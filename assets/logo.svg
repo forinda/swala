@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="t">
+  <title id="t">swala: an impala's head with a lightning bolt for its blaze</title>
+  <defs>
+    <linearGradient id="coat" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F59E0B"/>
+      <stop offset="1" stop-color="#C2410C"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="#0F172A"/>
+  <!-- lyre horns -->
+  <g fill="none" stroke="#E2E8F0" stroke-width="11" stroke-linecap="round">
+    <path d="M114 98 C 92 80, 70 62, 86 38 C 92 29, 99 24, 102 14"/>
+    <path d="M142 98 C 164 80, 186 62, 170 38 C 164 29, 157 24, 154 14"/>
+  </g>
+  <!-- ears -->
+  <path d="M108 112 C 86 98, 60 98, 46 110 C 62 122, 88 124, 108 120 Z" fill="url(#coat)"/>
+  <path d="M148 112 C 170 98, 196 98, 210 110 C 194 122, 168 124, 148 120 Z" fill="url(#coat)"/>
+  <path d="M100 113 C 86 106, 70 106, 62 110 C 72 116, 88 117, 100 116 Z" fill="#7C2D12"/>
+  <path d="M156 113 C 170 106, 186 106, 194 110 C 184 116, 168 117, 156 116 Z" fill="#7C2D12"/>
+  <!-- head -->
+  <path d="M128 92 C 152 92, 162 108, 160 130 C 158 160, 146 196, 128 216 C 110 196, 98 160, 96 130 C 94 108, 104 92, 128 92 Z" fill="url(#coat)"/>
+  <ellipse cx="128" cy="207" rx="13" ry="10" fill="#1E293B"/>
+  <!-- eyes -->
+  <ellipse cx="110" cy="134" rx="6" ry="8" fill="#0F172A" transform="rotate(-20 110 134)"/>
+  <ellipse cx="146" cy="134" rx="6" ry="8" fill="#0F172A" transform="rotate(20 146 134)"/>
+  <!-- the bolt: the blaze -->
+  <path d="M136 98 L114 148 L128 148 L118 194 L146 136 L131 136 L141 98 Z" fill="#FDE047"/>
+</svg>
