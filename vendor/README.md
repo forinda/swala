@@ -20,7 +20,7 @@ the queries swala uses and the license are copied. Nothing else is changed.
 
 The Zig and Markdown queries come from nvim-treesitter: where several patterns capture one node, the last written
 wins, and they use `#lua-match?` (Lua patterns, translated to swala's regex). swala reads them that way
-(`later_wins` in `src/editor/syntax/languages.zig`).
+(`later_wins` in `src/syntax/languages.zig`).
 
 To update: copy the same paths from the new tag, update the table, and run `zig build test`. A grammar's
 `LANGUAGE_VERSION` (in its `parser.c`) must lie between the runtime's `TREE_SITTER_MIN_COMPATIBLE_LANGUAGE_VERSION`
