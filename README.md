@@ -8,8 +8,8 @@
 
 *Swala* is Swahili for impala: quick on its feet, and gone before you blink. That's the goal for the editor.
 
-> **Status: pre-alpha.** swala is moving here from [forinda/z-ui](https://github.com/forinda/z-ui), where it grew up
-> alongside the UI kit (z-ui#322). Until the move lands, its code lives in `src/editor/` there.
+> **Status: pre-alpha.** swala grew up inside [forinda/z-ui](https://github.com/forinda/z-ui), alongside the UI kit,
+> and moved here with its history (forinda/z-ui#322).
 
 ## What it is
 
@@ -28,12 +28,16 @@ Linux (Wayland) today; Windows and macOS come with zui v1.0.
 
 ## Building
 
-Zig 0.17. During the move swala builds against a local checkout of zui next to this one (`../z-ui`, a `.path`
-dependency in `build.zig.zon`); once zui is released it depends on a tagged version.
+Zig 0.17. Until zui is released, swala builds against a checkout of zui beside this one (`../z-ui`, a `.path`
+dependency in `build.zig.zon`); then it depends on a tagged version.
 
 ```sh
+git clone https://github.com/forinda/z-ui
+git clone https://github.com/forinda/swala
+cd swala
 zig build run -- <file>
 zig build test
+zig build bench
 ```
 
 ## License

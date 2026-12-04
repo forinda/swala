@@ -1,0 +1,71 @@
+# AGENTS.md
+
+Guidance for AI agents (and humans) working in this repo.
+
+## What this is
+
+swala is a code editor written in Zig on [zui](https://github.com/forinda/z-ui), the UI kit built from scratch
+alongside it (window system protocols, renderer, fonts, text layout and widgets, all our own). swala grew up inside
+the z-ui repository and moved here (forinda/z-ui#322); its history came with it. Docs live on the website,
+https://forinda.github.io/z-ui-website/ (editor pages: Editor core, Regex, Performance). Status: pre-alpha, nothing
+stable.
+
+## Commands
+
+Zig 0.17. zui is a package dependency: `build.zig.zon` points at a checkout beside this one (`../z-ui`) until zui
+is released, then at a tagged version. Clone both side by side.
+
+```sh
+zig build test                        # swala's tests
+zig build run -- <file>               # run swala
+zig build run -Ddebug-server -- <file> # with zui's debug server (a Unix socket for tests and agents)
+zig build bench                       # benchmarks (release build): JSON lines on stdout, a table on stderr
+zig fmt src tools build.zig           # format; CI checks with --check
+```
+
+Run `zig fmt --check src tools build.zig` and `zig build test` before calling work done.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `build.zig` | executable `swala` (`src/main.zig`) and `bench` (always ReleaseFast) on the `zui` module of the `z_ui` dependency, with tree-sitter from `vendor/` and libc (`addTreeSitter`) |
+| `tools/gen_fold.zig` | regenerates `src/regex/fold_tables.zig` from the UCD's `CaseFolding.txt` (statuses C and S; URL in its header) |
+| `src/bench/`, `bench_main.zig` | `zig build bench`: `stats.zig` (median, min, max, spread as median absolute deviation; a JSON line per result), `suite.zig` (`Bench`: frames after typing and scrolling on 1 MB/100 MB/1 GB files, startup, heap per open file, find MB/s, project search over a tree, reparse after an edit; generated inputs kept in `.zig-cache/bench`; self-checks that each did its work; `tiny` scale in tests), `bench_main.zig` (the exe, always ReleaseFast: `--filter`, `--samples`, `--warmup`, `--dir`, `--tiny`) |
+| `src/project/` | project search: `glob.zig` (gitignore-style globs: `*`, `?`, `[..]`, `**`, linear), `ignore.zig` (`Rules`: .gitignore lines scoped to their folder, negation, last match wins), `walk.zig` (the files to search: ignore files read per folder, hidden files, `.git` and links skipped, include/exclude globs, sorted), `search.zig` (`Search`: a coordinator thread walks, workers search files (open buffers as they are), results polled per frame, capped, stopped by a newer search; each file's `Version`: the buffer's op count or the file's `Document.Disk`), `replace.zig` (`apply`: a finished search's matches replaced per file in one step through `Files`, files changed since refused, clean files saved) |
+| `src/regex/` | swala's regex engine, a search linear in the text (iterating every match can be quadratic: `ponytail:` in `Regex.zig`): `syntax.zig` (parser: Perl classes, `\p{..}`, groups, lazy and counted repetition, flags `imsx`; backreferences and lookaround refused with an error naming them; bounded), `class.zig` (code point sets, case closing by simple case folding, orbits in `fold_tables.zig`), `compile.zig` (Thompson program), `pike.zig` (Pike VM with captures, explicit stack), `literals.zig` (prefix prefilter, required literal), `input.zig` (haystacks in pieces: `Bytes`, `Pieces`, a rope; UTF-8 across pieces), `Regex.zig` (`compile`, `Matcher.find`/`group`/`iterator`, `Options.stop`: a flag that ends a search early, checked by the VM and every scan for literals (at least once a MiB); tests: a span table also run over 1-byte pieces, random patterns checked against a backtracking reference) |
+| `src/syntax/` | syntax trees: `tree_sitter.zig` (binding to the vendored C runtime: `Parser` reading any `len`/`leafAt` text in place (the rope), UTF-8 only, 4 GiB limit; `Tree`, `Node`, `Query` with a `Diagnostic`, `QueryCursor` (byte range, captures); `memory`: tree-sitter's allocator hooked to count bytes in use; grammars compiled in: JSON, Zig, Markdown (block and inline), their `highlights_*`/`injections_*`; `Parser.setIncludedRanges` for embedded languages; the raw API as `c`); `Syntax.zig`: a buffer's tree kept in step with its op log (`update`: each op as a `Tree.edit`, reparse with the edited tree, report the changed ranges and the edited text); `Background.zig`: that tree parsed on a worker thread per document (`submit` ops and a snapshot, never waiting; a newer submit cancels the parse through the progress check; `take` the published tree and changed ranges; `done` calls `Ui.wake`; limits: `max_bytes` cap and `budget_ms` per parse, after which it gives up (`gaveUp`), crash flags raised around each parse); `lexer.zig`: a per-language lexer (comments, strings, numbers, Markdown headings and code spans), one line at a time, for when tree-sitter isn't used (`Highlights.useLexer`); `crash.zig`: crash flags per language in the state dir (`crashed-<language>-<pid>`, up while parsing; a flag left by a process that's gone turns that grammar off at the next start; `Names.install`: SIGINT/SIGTERM/SIGHUP remove ours), `stateDir`; `highlight.zig`: `Highlighter` (a highlights.scm over a byte range: predicates `#eq?`/`#match?`/`#any-of?` and `#not-` forms evaluated here with our regex, others leave their pattern out; overlapping captures: the smaller node wins, then the pattern written first), captures styled by the theme (resolved once per capture: `Highlighter.styles`), `Highlights` (spans per line for the view, cached until the tree or text changes, old spans moved through edits the tree hasn't seen; injections parsed lazily for what shows, over their content's bytes, painted over the host), `Set` (each language's highlighter and parser, made on first use), `#lua-match?` translated to our regex; `languages.zig`: the grammars swala has, `detect` (extension, else a `#!` line or Emacs/Vim modeline), `byName` (injections, fenced code info strings) |
+| `src/` | swala (`main.zig`; `log.zig`: `SWALA_LOG` filter and log lines; `config.zig`: config.json (font, theme, `Options`: tab width and line numbers, per-language tab width, `file_types`), `set_option`; `jsonc.zig`: lenient JSON (comments, trailing commas) with line:column errors; `commands.zig`: the command registry (every command's name, description and JSON Schema of its arguments, `list_json` built at compile time from `Editor.Command`; `run` as any author; `no_args`: the commands the palette offers); `remote.zig`: `swala --remote`, JSON-RPC over a Unix socket in `$XDG_RUNTIME_DIR` (`list_commands`, `run_command`: a command's JSON result or a failure, `Reply`), served on a thread, commands run while no frame is built; `files.zig`: the files open (`Files`: each a Document with its highlighting and parse, opened once, kept; `find`, `open`), `View.show` puts one in the window; `project_panel.zig`: project search below the text (Ctrl+Shift+F: query, options, file globs, replacement with a preview per row, Replace all; results as a list, Enter opens the file at the match; `search_project`, `project_results`, `replace_project`); `watch.zig`: a thread polling a file's mtime, waking the UI on change (config.json reloads); `theme.zig`: swala's `Theme` (zui's plus a theme file's capture names), `resolve` (capture name → style by longest dotted prefix, aliases like `boolean` → constant), `load` (JSON theme files: `inherits`, `palette`, `ui`, `syntax`; read defensively), `pick` (config.json's `theme`), `themesDir`; `lines.zig`: lines of the rope by number or estimate, visible lines and columns for drawing only what shows; `rope.zig`: immutable balanced tree over owned or mapped (`mmap`) text, snapshots shared across threads (atomic counts), newlines counted in the background (a `Done` callback when finished), snapshots, `save` via temp file + rename; `mapped.zig`: file mappings that survive other programs truncating the file (SIGBUS handler maps zeros over the fault); `Buffer.zig`: edits as operations (author, replica, Lamport clock), anchors, undo/redo per author; `selection.zig`: cursors and selections, multi-cursor, moves by grapheme and column, typing as one undo step; `Editor.zig`: headless core, per-author selections, named `Command`s, JSON for agents; `find.zig`: find queries (literal, whole word, case, regex) compiled to our regex, replacement templates (`$1`, `${name}`), `Finder` (matches kept through edits, searched again on a worker thread over a rope snapshot, stopped by a newer query or edit); `find_bar.zig`: the find bar above the text (Ctrl+F, Ctrl+H: query, options, count, replace one/all; keys in its fields); `Document.zig`: an Editor over a file, save (refuses files changed on disk), modified state via `Buffer.mark`; `keymap.zig`: key strokes and chords bound to actions (commands, save, `set_option`), `Keymap.default` (Ctrl+Shift+P: `open_palette`), `shortcut` (a command's keys as text), keymap.json layered over it (`load`, `apply`: bad bindings reported and left out, reloaded on change); `view.zig`: the window's view of the Editor: lines, carets, selections, keys and clicks as commands; syntax colors from `View.syntax`; lines with right-to-left text laid out whole (one run, tab stops kept) and hit-tested with `zui.hit`) |
+| `vendor/` | third-party code swala builds from source (tree-sitter's runtime, grammars); `README.md` lists versions, licenses and how to update; zui never links it |
+## Rules
+
+- **From scratch.** No third-party dependencies but zui (ours) and tree-sitter (decided in forinda/z-ui#251): its C
+  runtime and grammars are vendored in `vendor/` (see its README) and built by `build.zig`, which links libc into
+  swala (the system libc, dynamically). Adding any dependency is a deliberate change discussed in an issue first.
+- **zui stays a UI kit.** What swala needs from zui that isn't there yet goes to zui as a general piece (an issue in
+  forinda/z-ui), not editor code in the kit. Editor-only code lives here.
+- **Untrusted input is parsed defensively.** Files opened in swala, config and theme files, clipboard data, project
+  trees and git data are bounds-checked: malformed input returns an error, never reads out of bounds or panics.
+- **Editor foundations for AI and collaboration:** buffer edits are operations with an author and replica id,
+  positions are anchors, every action is a named command, the editor core runs headless.
+- **Fast everywhere,** not only while typing; claims are measured (`zig build bench`, numbers in the PR).
+- **Tests first.** Write the failing test, watch it fail, then implement. Bug fixes start with a reproducing test.
+  Behavior that can't run in CI is verified by hand on a real system (zui's debug server) and said so in the PR.
+- **Docs change with the code.** A change to behavior or what is built comes with a website pull request
+  ([forinda/z-ui-website](https://github.com/forinda/z-ui-website)); the two link each other.
+- **Explain as you go.** Every file starts with the MPL header and a `//!` header saying what it does and linking the
+  spec it follows. Public declarations get `///` docs.
+- **Logging.** `SWALA_LOG` picks levels per scope, `SWALA_LOG_FILE` where they go (`src/log.zig`).
+- **Keep it small.** Deliberate shortcuts get a `ponytail:` comment naming the limit and the upgrade path.
+- **Code style** as zui's [CONTRIBUTING.md § Code style](https://github.com/forinda/z-ui/blob/main/CONTRIBUTING.md#code-style).
+
+## Work tracking
+
+Epics (label `epic`) hold stories (label `story`) as sub-issues; every story belongs to one milestone (swala v0.1.0
+first). One branch and one PR per story: `<issue>-short-name`, PR body says `Closes #<issue>`. Issues from before
+the move were transferred from forinda/z-ui; closed ones stayed there and still show under their epics.
+
+## Commits and PRs
+
+Conventional commits with a scope (`feat(find):`, `fix(view):`, `docs:`, `test:`…). AI attribution lines
+(`Co-Authored-By`, "Generated with") are fine.

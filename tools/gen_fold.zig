@@ -2,11 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Generates src/editor/regex/fold_tables.zig from the Unicode Character
+//! Generates src/regex/fold_tables.zig from the Unicode Character
 //! Database's CaseFolding.txt: the simple case folding (statuses C and S),
 //! as orbits for a regex's `(?i)`.
 //!
-//!   zig run tools/gen_fold.zig -- <ucd dir> 17.0.0 > fold_tables.tmp && mv fold_tables.tmp src/editor/regex/fold_tables.zig
+//!   zig run tools/gen_fold.zig -- <ucd dir> 17.0.0 > fold_tables.tmp && mv fold_tables.tmp src/regex/fold_tables.zig
 //!
 //! CaseFolding.txt: https://www.unicode.org/Public/17.0.0/ucd/CaseFolding.txt
 //!
