@@ -1,0 +1,19 @@
+# Text files are stored and checked out with LF line endings on every
+# platform: zig fmt --check and the tests expect them (git on Windows
+# would otherwise convert to CRLF on checkout).
+* text=auto eol=lf
+
+# Binary: never converted or diffed as text.
+*.png binary
+*.ttf binary
+*.otf binary
+*.ttc binary
+*.gz binary
+
+# Test data is compared byte for byte: never converted.
+**/testdata/** -text
+
+# Third-party code (tree-sitter, once it moves here): left out of
+# language stats and collapsed in diffs.
+vendor/** linguist-vendored
+vendor/**/parser.c linguist-generated
