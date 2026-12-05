@@ -10,4 +10,11 @@ at the top of the next one.
 
 ## [Unreleased]
 
-[Unreleased]: https://github.com/forinda/swala/compare/16d29ea...HEAD
+## [0.1.0] - 2026-12-05
+
+### Added
+
+- release binaries for Linux (x86_64, aarch64) and swala --version ([#34](https://github.com/forinda/swala/pull/34))
+
+[Unreleased]: https://github.com/forinda/swala/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/forinda/swala/releases/tag/v0.1.0
