@@ -38,6 +38,11 @@ Run `zig fmt --check src tools build.zig` and `zig build test` before calling wo
 | Path | What |
 |---|---|
 | `build.zig` | executable `swala` (`src/main.zig`) and `bench` (always ReleaseFast) on the `zui` module of the `z_ui` dependency, with tree-sitter from `vendor/` and libc (`addTreeSitter`) |
+| `CHANGELOG.md` | what changed per release (Keep a Changelog), generated from PR titles by the release PR |
+| `tools/changelog.zig` | the changelog from the commits (the same file as zui's): `next` (main's first-parent log since the last tag → the next version's section in CHANGELOG.md, the version in build.zig.zon), `notes` (a version's section: release notes), `breaking`; tested in `zig build test` |
+| `tools/release.sh`, `.github/workflows/release.yml`, `changes.yml` | on every push to main: `publish` (tag and release the zon's version if unreleased; nothing at 0.0.0), `propose` (the release PR on `release/next`, in a worktree, with the change files gathered and deleted); on PRs: `check-pr` (a `!` title brings a change file); runs for real only in CI, `RELEASE_DRY_RUN=1` elsewhere |
+| `.changes/` | change files: a PR's changelog text in place of its title (`README.md` says how) |
+| `docs/releasing.md` | how a release happens, the first one, dry runs |
 | `tools/gen_fold.zig` | regenerates `src/regex/fold_tables.zig` from the UCD's `CaseFolding.txt` (statuses C and S; URL in its header) |
 | `src/bench/`, `bench_main.zig` | `zig build bench`: `stats.zig` (median, min, max, spread as median absolute deviation; a JSON line per result), `suite.zig` (`Bench`: frames after typing and scrolling on 1 MB/100 MB/1 GB files, startup, heap per open file, find MB/s, project search over a tree, reparse after an edit; generated inputs kept in `.zig-cache/bench`; self-checks that each did its work; `tiny` scale in tests), `bench_main.zig` (the exe, always ReleaseFast: `--filter`, `--samples`, `--warmup`, `--dir`, `--tiny`) |
 | `src/project/` | project search: `glob.zig` (gitignore-style globs: `*`, `?`, `[..]`, `**`, linear), `ignore.zig` (`Rules`: .gitignore lines scoped to their folder, negation, last match wins), `walk.zig` (the files to search: ignore files read per folder, hidden files, `.git` and links skipped, include/exclude globs, sorted), `search.zig` (`Search`: a coordinator thread walks, workers search files (open buffers as they are), results polled per frame, capped, stopped by a newer search; each file's `Version`: the buffer's op count or the file's `Document.Disk`), `replace.zig` (`apply`: a finished search's matches replaced per file in one step through `Files`, files changed since refused, clean files saved) |
@@ -65,6 +70,11 @@ Run `zig fmt --check src tools build.zig` and `zig build test` before calling wo
   spec it follows. Public declarations get `///` docs.
 - **Logging.** `SWALA_LOG` picks levels per scope, `SWALA_LOG_FILE` where they go (`src/log.zig`).
 - **Keep it small.** Deliberate shortcuts get a `ponytail:` comment naming the limit and the upgrade path.
+- **Changelog.** A PR's line in the changelog is its change file (`.changes/<name>.md`, optional) or else its
+  title, gathered at release (`tools/changelog.zig`). Titles are conventional commits written for users; one that
+  breaks what users rely on (config or keymap keys, keybindings, command names, flags) has a `!` and must add a change
+  file saying what to do instead (CI: `changes.yml`). Nothing to add to `CHANGELOG.md` by hand; a note on a whole
+  release can go under `[Unreleased]`. Releases: `docs/releasing.md`.
 - **Code style** as zui's [CONTRIBUTING.md § Code style](https://github.com/forinda/z-ui/blob/main/CONTRIBUTING.md#code-style).
 
 ## Work tracking
