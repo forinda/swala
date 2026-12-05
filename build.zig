@@ -1,4 +1,6 @@
 const std = @import("std");
+/// The package manifest: its version is swala's (`swala --version`).
+const zon = @import("build.zig.zon");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -6,11 +8,13 @@ pub fn build(b: *std.Build) void {
 
     // zui, the UI kit swala is built on (forinda/z-ui), as a package:
     // build.zig.zon says where from.
-    const zui = b.dependency("z_ui", .{ .target = target, .optimize = optimize }).module("zui");
+    const zui_dep = b.dependency("z_ui", .{ .target = target, .optimize = optimize });
+    const zui = zui_dep.module("zui");
 
     // Opt-in: swala starts zui's debug server (a Unix socket for tests and
     // agents). Never on by default.
     const options = b.addOptions();
+    options.addOption([]const u8, "version", zon.version);
     options.addOption(bool, "debug_server", b.option(bool, "debug-server", "swala listens for debug requests (screenshot, tree, input) on a Unix socket") orelse false);
 
     const swala = b.addExecutable(.{
@@ -25,6 +29,23 @@ pub fn build(b: *std.Build) void {
     swala.root_module.addOptions("build_options", options);
     addTreeSitter(b, swala.root_module, target, optimize);
     b.installArtifact(swala);
+    // The licenses of what's in the binary besides swala's own, beside it
+    // in share/licenses/swala/ (the release archives carry the prefix):
+    // vendor/'s code and queries, the Unicode and X11 data in zui's and
+    // swala's tables (licenses/), and the fonts zui embeds.
+    for ([_][2][]const u8{
+        .{ "vendor/tree-sitter/LICENSE", "tree-sitter.txt" },
+        .{ "vendor/tree-sitter/lib/src/unicode/LICENSE", "tree-sitter-icu.txt" },
+        .{ "vendor/tree-sitter-json/LICENSE", "tree-sitter-json.txt" },
+        .{ "vendor/tree-sitter-zig/LICENSE", "tree-sitter-zig.txt" },
+        .{ "vendor/tree-sitter-markdown/LICENSE", "tree-sitter-markdown.txt" },
+        .{ "vendor/nvim-treesitter/LICENSE", "nvim-treesitter.txt" },
+        .{ "licenses/unicode.txt", "unicode.txt" },
+        .{ "licenses/x11-keysyms.txt", "x11-keysyms.txt" },
+    }) |l| b.installFile(l[0], b.fmt("share/licenses/swala/{s}", .{l[1]}));
+    for ([_][]const u8{ "Inter-OFL.txt", "JetBrainsMono-OFL.txt" }) |f| {
+        b.getInstallStep().dependOn(&b.addInstallFile(zui_dep.path(b.fmt("src/ui/font/bundled/{s}", .{f})), b.fmt("share/licenses/swala/{s}", .{f})).step);
+    }
 
     const run = b.addRunArtifact(swala);
     run.step.dependOn(b.getInstallStep());
@@ -54,6 +75,15 @@ pub fn build(b: *std.Build) void {
     // Tests make their files under .zig-cache/tmp, relative to the repo root.
     run_tests.setCwd(b.path("."));
     test_step.dependOn(&run_tests.step);
+    // `swala --version` prints the version in build.zig.zon. Linux only:
+    // swala opens its window through zui, which has a window there only
+    // (until zui v1.0), so the app builds for Linux only.
+    if (target.result.os.tag == .linux) {
+        const version_run = b.addRunArtifact(swala);
+        version_run.addArg("--version");
+        version_run.expectStdOutEqual("swala " ++ zon.version ++ "\n");
+        test_step.dependOn(&version_run.step);
+    }
     // The changelog generator's own tests (tools/release.sh runs it).
     const changelog = b.createModule(.{ .root_source_file = b.path("tools/changelog.zig"), .target = target, .optimize = optimize });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = changelog })).step);

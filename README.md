@@ -26,6 +26,28 @@
 
 Linux (Wayland) today; Windows and macOS come with zui v1.0.
 
+## Installing
+
+Each [release](https://github.com/forinda/swala/releases) has a static Linux binary for x86_64 and aarch64 (no
+libraries needed, any distribution with a Wayland desktop). For x86_64 (for aarch64, write `aarch64` in its place):
+
+```sh
+v=0.1.0  # the release you want
+curl -LO https://github.com/forinda/swala/releases/download/v$v/swala-v$v-x86_64-linux.tar.gz
+curl -LO https://github.com/forinda/swala/releases/download/v$v/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf swala-v$v-x86_64-linux.tar.gz
+swala-v$v-x86_64-linux/bin/swala <file>
+```
+
+The archive is an install prefix: `bin/swala`, and the licenses of what's compiled in with it (tree-sitter, its
+grammars and queries, Unicode and X11 data, the fonts, musl, Zig's runtime) in `share/licenses/swala/`. To install
+it for yourself, with `~/.local/bin` on your `PATH`:
+
+```sh
+cp -r swala-v$v-x86_64-linux/bin swala-v$v-x86_64-linux/share ~/.local/
+```
+
 ## Building
 
 Zig 0.17, nothing else. zui comes as a package, pinned to a release in `build.zig.zon`; `zig build` fetches it.

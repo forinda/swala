@@ -25,15 +25,25 @@ notes by hand. zui releases the same way (its `docs/releasing.md`); `tools/chang
    that file on main; a wrong title line, by a note under `[Unreleased]` on main. The next push to main rewrites the
    release pull request. A note about the whole release goes under `## [Unreleased]` on main; it ends up at the top
    of the section. Titles go in as plain text: an `@name` mentions nobody, and links and HTML are escaped.
-3. **Merging it.** On that push, `tools/release.sh publish` sees a version in `build.zig.zon` with no release. It
-   tags `vX.Y.Z` on the commit that set the version (the release pull request's merge, even if the run is for a later
-   push), and creates the GitHub release with the version's section as its notes (`tools/changelog.zig notes`). Then
-   `propose` runs and finds nothing new yet.
+3. **Merging it.** On that push, `tools/release.sh publish` sees a version in `build.zig.zon` with no release. From
+   the commit that set the version (the release pull request's merge, even if the run is for a later push), it builds
+   the release's files:
+   - `swala-vX.Y.Z-x86_64-linux.tar.gz` and `swala-vX.Y.Z-aarch64-linux.tar.gz`: static (musl) `ReleaseSafe`
+     binaries, as install prefixes (`bin/swala`, third-party licenses in `share/licenses/swala/`: those `build.zig`
+     installs, plus musl's and Zig's), with `LICENSE` and
+     `README.md`;
+   - `SHA256SUMS` over the two.
 
-   If `publish` fails (a version with no changelog section, say), the job fails and `propose` doesn't run. Fix the
-   cause and re-run the workflow. A tag pushed by a run that failed before its release is picked up: the release is
-   created for it.
-4. **Afterwards.** Update the website if it names the version, and close the milestone.
+   The binary for the runner's architecture (x86_64 on GitHub's runners) must print `swala X.Y.Z` for `--version`;
+   the aarch64 one is built but not run. Then `publish` tags `vX.Y.Z` on that commit and
+   creates the GitHub release with the version's section as its notes (`tools/changelog.zig notes`) and those files
+   attached. Then `propose` runs and finds nothing new yet.
+
+   If `publish` fails (a version with no changelog section, a build that fails), the job fails before tagging and
+   `propose` doesn't run. Fix the cause and re-run the workflow. A tag pushed by a run that failed before its release
+   is picked up: the files are built from the tagged commit and the release is created for it.
+4. **Afterwards.** Download an archive and run it (the README's install steps), update the website if it names the
+   version, and close the milestone.
 
 A tag is never moved once pushed: a fix ships as the next patch version.
 
@@ -71,7 +81,7 @@ publish. `propose` works in a temporary worktree, so the checkout isn't touched:
 
 ```sh
 RELEASE_DRY_RUN=1 tools/release.sh propose   # the next version, its section and the PR it would open
-RELEASE_DRY_RUN=1 tools/release.sh publish   # whether the zon's version would be tagged and released
+RELEASE_DRY_RUN=1 tools/release.sh publish   # whether the zon's version would be tagged and released; builds and lists the files
 zig run tools/changelog.zig -- notes 0.1.0   # a released version's notes (once 0.1.0 is out)
 ```
 

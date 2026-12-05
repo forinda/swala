@@ -9,10 +9,14 @@ decision made in an issue first ([#251](https://github.com/forinda/z-ui/issues/2
 | `tree-sitter/` | the parsing runtime: `lib/src` (built as the amalgamation `lib.c`, wasm off) and `lib/include` | [tree-sitter/tree-sitter](https://github.com/tree-sitter/tree-sitter) | v0.27.2 (`3fb7be4`) | MIT |
 | `tree-sitter-json/` | JSON grammar: the generated `src/parser.c` and its headers, `queries/` | [tree-sitter/tree-sitter-json](https://github.com/tree-sitter/tree-sitter-json) | `254c42a` on master: v0.24.8 and the fix for exponents with a `+` (`1e+2`), not yet in a release | MIT |
 | `tree-sitter-zig/` | Zig grammar: `src/parser.c` and its headers, `queries/highlights.scm` and `injections.scm` | [tree-sitter-grammars/tree-sitter-zig](https://github.com/tree-sitter-grammars/tree-sitter-zig) | `6479aa1` on master: v1.1.2 and ABI 15, queries synced with nvim-treesitter, corpus for Zig 0.15 | MIT |
+| `nvim-treesitter/` | only its `LICENSE`: the Zig and Markdown queries above come from nvim-treesitter (below) | [nvim-treesitter/nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter) | as synced into the grammars above | Apache-2.0 |
 | `tree-sitter-markdown/` | Markdown, two grammars: `tree-sitter-markdown` (blocks) and `tree-sitter-markdown-inline` (inline text), each `src/parser.c`, `src/scanner.c`, headers and `queries/` | [tree-sitter-grammars/tree-sitter-markdown](https://github.com/tree-sitter-grammars/tree-sitter-markdown) | v0.5.4 (`41ff24a`) | MIT |
 
 Building it links libc into swala: on Linux swala uses the system's glibc, dynamically, where it was a static binary
-before, and its release builds allocate with malloc.
+before, and its release builds allocate with malloc. The release archives are built for musl instead, statically,
+so they carry musl too (its license joins the others there, `tools/release.sh`).
+
+Every directory's license is installed with swala, into `share/licenses/swala/` (`build.zig`).
 
 Changes from upstream: `tree-sitter/lib/src/wasm-stdlib/` and the `.def` files (Windows DLL exports) are left out;
 swala builds neither wasm support nor a shared library. Of the grammars, only the generated sources, their headers,
