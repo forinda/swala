@@ -14,7 +14,7 @@
 //! the tab width (`tabWidth`, a setting: `tab_width` in config.json).
 
 const std = @import("std");
-const grapheme = @import("zui").grapheme;
+const grapheme = @import("zui").text.grapheme;
 const rope = @import("rope.zig");
 const Rope = rope.Rope;
 

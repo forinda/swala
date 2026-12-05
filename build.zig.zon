@@ -5,9 +5,12 @@
     .fingerprint = 0x34502155b1293b2e,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
-        // zui from a checkout beside this one while both change; a tagged
-        // release (.url and .hash) once zui v0.1.0 is out (forinda/z-ui#325).
-        .z_ui = .{ .path = "../z-ui" },
+        // zui, pinned to a release: AGENTS.md says how to move to a newer
+        // one, or to build against a local zui checkout.
+        .z_ui = .{
+            .url = "git+https://github.com/forinda/z-ui?ref=v0.1.0#2941a09c60a123e6f5863b32dd2fa250755cfe09",
+            .hash = "z_ui-0.1.0-Jcy4k-prXgBJxmadoOSpQEysGza1IqHfenlLGpKwx3CI",
+        },
     },
     .paths = .{
         "build.zig",

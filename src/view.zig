@@ -90,7 +90,7 @@ pub const View = struct {
     // author's) shifts what it points at.
     drag_from: ?usize = null,
     /// A caret, put by a click at the trailing edge of the
-    /// cluster before it (`zui.hit.Place.trailing`): where the direction
+    /// cluster before it (`zui.text.hit.Place.trailing`): where the direction
     /// changes, one offset has two places on screen, and the caret shows
     /// on the edge clicked. Dropped by the next command, or an edit.
     trailing: ?struct { at: usize, ops: usize } = null,
@@ -529,7 +529,7 @@ pub const View = struct {
             var buf: [20]u8 = undefined;
             const label = std.fmt.bufPrint(&buf, "{d}", .{i + 1}) catch unreachable;
             const r = try f.textRun(v.faces, label, size, .ltr);
-            try zui.run.draw(&f.list, f.arena, r, gutter_view.x + gutter_view.w - digit - r.width, baseline, f.theme.colors.text_muted);
+            try zui.text.run.draw(&f.list, f.arena, r, gutter_view.x + gutter_view.w - digit - r.width, baseline, f.theme.colors.text_muted);
         };
         try f.add(.pop_clip);
         try scroll.begin(f, text_view);
@@ -592,7 +592,7 @@ pub const View = struct {
                 if (laid) |ll| {
                     const a = @min(from -| start, ll.text.len);
                     const z = @min(to -| start, ll.text.len);
-                    for (try zui.hit.selection(f.arena, &ll.run, ll.text, a, z)) |span| try f.add(.{ .rect = .{
+                    for (try zui.text.hit.selection(f.arena, &ll.run, ll.text, a, z)) |span| try f.add(.{ .rect = .{
                         .rect = .{ .x = text_x + span.x0, .y = line_top, .w = span.x1 - span.x0, .h = line_h },
                         .color = match_color,
                     } });
@@ -618,7 +618,7 @@ pub const View = struct {
                 if (laid) |ll| {
                     const a = @min(from -| start, ll.text.len);
                     const z = @min(to - start, ll.text.len);
-                    for (try zui.hit.selection(f.arena, &ll.run, ll.text, a, z)) |span| try f.add(.{ .rect = .{
+                    for (try zui.text.hit.selection(f.arena, &ll.run, ll.text, a, z)) |span| try f.add(.{ .rect = .{
                         .rect = .{ .x = text_x + span.x0, .y = line_top, .w = span.x1 - span.x0, .h = line_h },
                         .color = selection_color,
                     } });
@@ -641,7 +641,7 @@ pub const View = struct {
             // plain; their glyphs' bytes are the line's, so drawColored
             // with the line's spans would do.
             if (laid) |ll|
-                try zui.run.drawSpan(&f.list, f.arena, &ll.shown, text_x, baseline, f.theme.colors.text, text_view.x, right)
+                try zui.text.run.drawSpan(&f.list, f.arena, &ll.shown, text_x, baseline, f.theme.colors.text, text_view.x, right)
             else
                 try v.drawLine(f, line, from_mark.col, text_x, baseline, size, digit, text_view.x, right, try v.colorsOf(f, s0, line.len));
             if (f.focused) for (0..sel.list.items.len) |k| {
@@ -649,7 +649,7 @@ pub const View = struct {
                 // A caret where a cut row ends is drawn on the next row.
                 if (head < start or head > end or (head == end and !row_end.breaks and next != null)) continue;
                 const caret_x = if (laid) |ll|
-                    text_x + zui.hit.caretAt(&ll.run, ll.text, v.placeOf(head, start, ll.text.len))
+                    text_x + zui.text.hit.caretAt(&ll.run, ll.text, v.placeOf(head, start, ll.text.len))
                 else x: {
                     // Left of what was read: left of the view, not drawn.
                     if (head < part.start and part.col > 0) continue;
@@ -704,10 +704,10 @@ pub const View = struct {
         const w = @ceil(r.width);
         const thick = @max(1, @round(caret_w / 2));
         try f.add(.{ .rect = .{ .rect = .{ .x = caret.x, .y = caret.y, .w = w, .h = caret.h }, .color = f.theme.colors.background } });
-        try zui.run.draw(&f.list, f.arena, r, caret.x, baseline, f.theme.colors.text);
+        try zui.text.run.draw(&f.list, f.arena, r, caret.x, baseline, f.theme.colors.text);
         try f.add(.{ .rect = .{ .rect = .{ .x = caret.x, .y = caret.y + caret.h - thick, .w = w, .h = thick }, .color = f.theme.colors.accent } });
         if (v.preedit.cursor) |c| {
-            const x = caret.x + zui.hit.caretX(r, text, c);
+            const x = caret.x + zui.text.hit.caretX(r, text, c);
             try f.add(.{ .rect = .{ .rect = .{ .x = @round(x), .y = caret.y, .w = caret_w, .h = caret.h }, .color = f.theme.colors.caret } });
         }
     }
@@ -827,13 +827,13 @@ pub const View = struct {
 
     /// Shows the first caret, just put at `place`, on the edge `place`
     /// says.
-    fn keepEdge(v: *View, place: zui.hit.Place) void {
+    fn keepEdge(v: *View, place: zui.text.hit.Place) void {
         if (place.trailing) v.trailing = .{ .at = place.at, .ops = v.editor.buffer.log.items.len };
     }
 
     /// The place nearest pixel `p` (by last frame's geometry): a byte
     /// offset, and on a line with right-to-left text the edge it shows on.
-    fn offsetAt(v: *View, f: *zui.Ui.Frame, p: zui.Event.Point) !zui.hit.Place {
+    fn offsetAt(v: *View, f: *zui.Ui.Frame, p: zui.Event.Point) !zui.text.hit.Place {
         const g = v.geometry;
         if (!(g.line_h > 0) or !(g.column_w > 0)) return .{ .at = 0 };
         const count: f64 = @floatFromInt(v.lines.count());
@@ -847,7 +847,7 @@ pub const View = struct {
         else
             v.lines.start(line);
         if (try v.laidLine(f, start, font_size * g.scale, g.column_w)) |laid| {
-            const place = zui.hit.hit(&laid.run, laid.text, @floatCast(@as(f64, p.x) - g.text_x));
+            const place = zui.text.hit.hit(&laid.run, laid.text, @floatCast(@as(f64, p.x) - g.text_x));
             return .{ .at = start + place.at, .trailing = place.trailing };
         }
         // From the last boundary a column before: the click may be nearer
@@ -954,7 +954,7 @@ pub const View = struct {
         var col = try v.columnOf(f.arena, caret);
         const start = b.text.lineStartAt(caret);
         if (try v.laidLine(f, start, font_size * g.scale, g.column_w)) |laid| {
-            const x = zui.hit.caretAt(&laid.run, laid.text, v.placeOf(caret, start, laid.text.len));
+            const x = zui.text.hit.caretAt(&laid.run, laid.text, v.placeOf(caret, start, laid.text.len));
             col = @intFromFloat(std.math.clamp(@floor(x / g.column_w), 0, 1 << 24));
             v.widest = @max(v.widest, columnsOf(laid.run.width, g.column_w));
         }
@@ -978,7 +978,7 @@ pub const View = struct {
     /// The place of a caret at `at` on the line starting at `start`
     /// (`len` bytes long): on the edge a click put it, if it is still
     /// there.
-    fn placeOf(v: *const View, at: usize, start: usize, len: usize) zui.hit.Place {
+    fn placeOf(v: *const View, at: usize, start: usize, len: usize) zui.text.hit.Place {
         const t = v.trailing;
         const kept = t != null and t.?.at == at and t.?.ops == v.editor.buffer.log.items.len;
         return .{ .at = @min(at - start, len), .trailing = kept };
@@ -1006,10 +1006,10 @@ pub const View = struct {
     /// their `Laid` instead, short enough ones (`max_laid`).
     /// The highlights of `len` bytes from offset `at`, as colors over
     /// those bytes (0 at `at`); none without syntax.
-    fn colorsOf(v: *View, f: *zui.Ui.Frame, at: usize, len: usize) ![]const zui.run.Colored {
+    fn colorsOf(v: *View, f: *zui.Ui.Frame, at: usize, len: usize) ![]const zui.text.run.Colored {
         const sy = v.syntax orelse return &.{};
         const spans = try sy.highlights.line(f.arena, &v.editor.buffer, at, at + len);
-        var out: std.ArrayList(zui.run.Colored) = .empty;
+        var out: std.ArrayList(zui.text.run.Colored) = .empty;
         for (spans) |span| {
             const c = (sy.highlights.set.theme.style(span.style) orelse continue).color;
             try out.append(f.arena, .{ .start = @intCast(span.start - at), .end = @intCast(span.end - at), .color = c });
@@ -1019,9 +1019,9 @@ pub const View = struct {
 
     /// `colored` (over `line`'s bytes) for the bytes `from..from+len` of
     /// it, moved to start at 0.
-    fn colorsIn(arena: std.mem.Allocator, colored: []const zui.run.Colored, from: usize, len: usize) ![]const zui.run.Colored {
+    fn colorsIn(arena: std.mem.Allocator, colored: []const zui.text.run.Colored, from: usize, len: usize) ![]const zui.text.run.Colored {
         if (colored.len == 0) return &.{};
-        var out: std.ArrayList(zui.run.Colored) = .empty;
+        var out: std.ArrayList(zui.text.run.Colored) = .empty;
         for (colored) |c| {
             const s = @max(c.start, from);
             const e = @min(c.end, from + len);
@@ -1030,7 +1030,7 @@ pub const View = struct {
         return out.items;
     }
 
-    fn drawLine(v: *const View, f: *zui.Ui.Frame, line: []const u8, col0: usize, x: f32, baseline: f32, size: f32, column_w: f32, left: f32, right: f32, colored: []const zui.run.Colored) !void {
+    fn drawLine(v: *const View, f: *zui.Ui.Frame, line: []const u8, col0: usize, x: f32, baseline: f32, size: f32, column_w: f32, left: f32, right: f32, colored: []const zui.text.run.Colored) !void {
         if (!(column_w > 0)) return; // a font without digit widths: nothing to place
         const most: f64 = @floatFromInt(col0 + line.len * lines.tabWidth() + 1);
         const first: usize = @intFromFloat(std.math.clamp(@floor((@as(f64, left) - x) / column_w), 0, most));
@@ -1055,12 +1055,12 @@ pub const View = struct {
                 if (from < to) {
                     const pen = x + @as(f32, @floatFromInt(column + from)) * column_w;
                     const colors = try colorsIn(f.arena, colored, seg_at + from, to - from);
-                    try zui.run.drawColored(&f.list, f.arena, try f.textRun(v.faces, seg[from..to], size, .ltr), pen, baseline, f.theme.colors.text, colors, -std.math.inf(f32), std.math.inf(f32));
+                    try zui.text.run.drawColored(&f.list, f.arena, try f.textRun(v.faces, seg[from..to], size, .ltr), pen, baseline, f.theme.colors.text, colors, -std.math.inf(f32), std.math.inf(f32));
                 }
             } else {
                 const pen = x + @as(f32, @floatFromInt(column)) * column_w;
                 const colors = try colorsIn(f.arena, colored, seg_at, seg.len);
-                try zui.run.drawColored(&f.list, f.arena, try f.textRun(v.faces, seg, size, .ltr), pen, baseline, f.theme.colors.text, colors, left, right);
+                try zui.text.run.drawColored(&f.list, f.arena, try f.textRun(v.faces, seg, size, .ltr), pen, baseline, f.theme.colors.text, colors, left, right);
             }
             if (tab == rest.len) break;
             column = ((column + width) / lines.tabWidth() + 1) * lines.tabWidth();
@@ -1100,9 +1100,9 @@ const Laid = struct {
     /// The line, without its ending.
     text: []const u8,
     /// Its glyphs, tabs too: each tab's advance reaches the next tab stop.
-    run: zui.run.Run,
+    run: zui.text.run.Run,
     /// `run` without the tabs' glyphs: what is drawn.
-    shown: zui.run.Run,
+    shown: zui.text.run.Run,
 };
 
 /// Lays `text`, a line with right-to-left text, out as `Laid`, in
@@ -1112,7 +1112,7 @@ const Laid = struct {
 /// to start at its tab stop column, as on other lines.
 fn layOut(f: *zui.Ui.Frame, faces: []const zui.text.Face, text: []const u8, size: f32, column_w: f32) error{OutOfMemory}!Laid {
     const r = try f.textRun(faces, text, size, .ltr);
-    const glyphs = try f.arena.dupe(zui.run.Glyph, r.glyphs);
+    const glyphs = try f.arena.dupe(zui.text.run.Glyph, r.glyphs);
     const tabs = std.mem.count(u8, text, "\t");
     // Segment k (after k tabs): its column, and its left edge in the run.
     const stop = try f.arena.alloc(f32, tabs + 1);
@@ -1150,7 +1150,7 @@ fn layOut(f: *zui.Ui.Frame, faces: []const zui.text.Face, text: []const u8, size
         pos[j] = @max(stop[j], tab_end);
     }
     k = 0;
-    var shown: std.ArrayList(zui.run.Glyph) = .empty;
+    var shown: std.ArrayList(zui.text.run.Glyph) = .empty;
     var width: f32 = 0;
     for (glyphs) |*g| {
         while (k < tabs and g.byte > tab_at[k]) k += 1;
@@ -1202,14 +1202,14 @@ fn columnsOf(w: f32, column_w: f32) usize {
 }
 
 /// Whether `text` has anything bidi lays out right to left: what makes
-/// `zui.run.shape` reorder.
+/// `zui.text.run.shape` reorder.
 fn hasRtl(text: []const u8) bool {
     if (isAscii(text)) return false;
     var i: usize = 0;
     while (i < text.len) {
-        const d = zui.utf8.decode(text[i..]);
+        const d = zui.text.utf8.decode(text[i..]);
         i += d.len;
-        switch (zui.bidi.classOf(d.cp)) {
+        switch (zui.text.bidi.classOf(d.cp)) {
             .r, .al, .an, .rle, .rlo, .rli, .fsi => return true,
             else => {},
         }

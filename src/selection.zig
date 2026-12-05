@@ -324,7 +324,7 @@ fn left(b: *const Buffer, at: usize) error{OutOfMemory}!usize {
     // Regional indicators pair from the start of their run: one more
     // before the window than the window shows pairs differently.
     if (isRegional(before[i..]) and regionalBefore(b, from + i) % 2 == 1) i += 4;
-    var it: zui.grapheme.Iterator = .{ .bytes = before, .i = i };
+    var it: zui.text.grapheme.Iterator = .{ .bytes = before, .i = i };
     var last = i;
     while (it.next()) |_| {
         if (it.i >= before.len) break;

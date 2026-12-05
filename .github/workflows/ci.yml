@@ -20,22 +20,15 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      # swala depends on zui through a checkout beside it (../z-ui in
-      # build.zig.zon) until zui is released.
+      # zui comes as a package, pinned in build.zig.zon. On Windows and
+      # macOS this checks swala's tests only: the app needs a window,
+      # which zui has on Linux (Wayland) until zui v1.0.
       - uses: actions/checkout@v4
-        with:
-          path: swala
-      - uses: actions/checkout@v4
-        with:
-          repository: forinda/z-ui
-          path: z-ui
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.0
       - name: Format
         if: matrix.os == 'ubuntu-latest'
-        working-directory: swala
         run: zig fmt --check src tools build.zig
       - name: Test
-        working-directory: swala
         run: zig build test --summary all

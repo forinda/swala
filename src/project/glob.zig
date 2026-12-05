@@ -17,7 +17,7 @@
 //! last place only, as wildcard matchers do.
 
 const std = @import("std");
-const utf8 = @import("zui").utf8;
+const utf8 = @import("zui").text.utf8;
 
 /// Whether `path` (segments separated by `/`, no leading or trailing
 /// `/`) matches `pattern` as a whole.

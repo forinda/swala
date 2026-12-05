@@ -19,7 +19,7 @@
 const std = @import("std");
 const zui = @import("zui");
 const fold = @import("fold_tables.zig");
-const Category = zui.category.Category;
+const Category = zui.text.category.Category;
 
 /// The last Unicode code point.
 pub const max_cp: u21 = 0x10FFFF;
@@ -100,7 +100,7 @@ pub const Set = struct {
     /// Adds every code point whose category `pick` accepts.
     pub fn addCategories(s: *Set, gpa: std.mem.Allocator, pick: *const fn (Category) bool) error{OutOfMemory}!void {
         var next: u32 = 0; // code points before the next range are Cn
-        for (zui.category.ranges) |r| {
+        for (zui.text.category.ranges) |r| {
             if (r.lo > next and pick(.cn)) try s.add(gpa, @intCast(next), r.lo - 1);
             if (pick(r.cat)) try s.add(gpa, r.lo, r.hi);
             next = @as(u32, r.hi) + 1;
@@ -149,7 +149,7 @@ pub fn isWordCategory(c: Category) bool {
 /// Whether `cp` is a word character (`\w`, and the sides of `\b`).
 pub fn isWord(cp: u21) bool {
     if (cp < 0x80) return std.ascii.isAlphanumeric(@intCast(cp)) or cp == '_';
-    return cp == 0x200C or cp == 0x200D or isWordCategory(zui.category.of(cp));
+    return cp == 0x200C or cp == 0x200D or isWordCategory(zui.text.category.of(cp));
 }
 
 /// White_Space (PropList.txt): `\s`.
