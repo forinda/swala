@@ -227,11 +227,9 @@ pub fn main(init: std.process.Init) !void {
     view.project.background = .{ .io = io, .wake = wake };
     view.files = &files;
 
-    var socket_buf: [108]u8 = undefined;
-    const socket = try zui.wayland.Connection.socketPath(&socket_buf, env.get("XDG_RUNTIME_DIR"), env.get("WAYLAND_DISPLAY"));
     var title_buf: [256]u8 = undefined;
     const title = std.fmt.bufPrint(&title_buf, "{s} - swala", .{std.fs.path.basename(path)}) catch "swala";
-    var window = try zui.wayland.Window.open(gpa, try zui.wayland.Connection.connect(socket), title);
+    var window = try zui.Window.openFromEnv(gpa, env, title);
     window.setComposeEnv(.{
         .xcomposefile = env.get("XCOMPOSEFILE"),
         .xdg_config_home = env.get("XDG_CONFIG_HOME"),

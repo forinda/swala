@@ -12,11 +12,19 @@ stable.
 
 ## Commands
 
-Zig 0.17. zui is a package dependency: `build.zig.zon` points at a checkout beside this one (`../z-ui`) until zui
-is released, then at a tagged version. Clone both side by side.
+Zig 0.17. zui is a package dependency pinned to a release (`build.zig.zon`, zui v0.1.0): a change on zui's main
+never breaks swala; swala moves to a new zui release when it chooses to.
+
+- **A new zui release:** `zig fetch --save=z_ui git+https://github.com/forinda/z-ui#vX.Y.Z`, then follow zui's
+  CHANGELOG.md for what to rename (its breaking lines say what to write instead). Check the `.z_ui` entry after: when
+  it was a `.path`, `zig fetch --save` keeps that key and writes the URL into it; it must read `.url` and `.hash`.
+- **Working on zui and swala together:** clone zui beside swala and build with `--fork=../z-ui` (any `zig build`
+  command), which uses that checkout instead of the pinned release, uncommitted changes included. Once the zui
+  change is released, move to that release.
 
 ```sh
 zig build test                        # swala's tests
+zig build test --fork=../z-ui         # the same, against a local zui checkout
 zig build run -- <file>               # run swala
 zig build run -Ddebug-server -- <file> # with zui's debug server (a Unix socket for tests and agents)
 zig build bench                       # benchmarks (release build): JSON lines on stdout, a table on stderr

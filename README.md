@@ -28,11 +28,9 @@ Linux (Wayland) today; Windows and macOS come with zui v1.0.
 
 ## Building
 
-Zig 0.17. Until zui is released, swala builds against a checkout of zui beside this one (`../z-ui`, a `.path`
-dependency in `build.zig.zon`); then it depends on a tagged version.
+Zig 0.17, nothing else. zui comes as a package, pinned to a release in `build.zig.zon`; `zig build` fetches it.
 
 ```sh
-git clone https://github.com/forinda/z-ui
 git clone https://github.com/forinda/swala
 cd swala
 zig build run -- <file>

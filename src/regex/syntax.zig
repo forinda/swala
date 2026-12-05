@@ -723,9 +723,9 @@ fn addProperty(s: *Set, gpa: std.mem.Allocator, raw: []const u8) error{OutOfMemo
     for (groups) |g| if (std.mem.eql(u8, name, g[0]) or std.mem.eql(u8, name, g[1])) {
         var it = std.mem.tokenizeScalar(u8, g[2], ' ');
         var next: u32 = 0;
-        var want = std.EnumSet(zui.category.Category){};
-        while (it.next()) |cat| want.insert(std.meta.stringToEnum(zui.category.Category, cat).?);
-        for (zui.category.ranges) |r| {
+        var want = std.EnumSet(zui.text.category.Category){};
+        while (it.next()) |cat| want.insert(std.meta.stringToEnum(zui.text.category.Category, cat).?);
+        for (zui.text.category.ranges) |r| {
             if (r.lo > next and want.contains(.cn)) try s.add(gpa, @intCast(next), r.lo - 1);
             if (want.contains(r.cat)) try s.add(gpa, r.lo, r.hi);
             next = @as(u32, r.hi) + 1;

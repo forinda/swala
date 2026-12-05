@@ -36,7 +36,7 @@ pub fn compile(gpa: std.mem.Allocator, q: Query, diag: ?*Regex.Diagnostic) Regex
     var p: std.ArrayList(u8) = .empty;
     defer p.deinit(gpa);
     if (!q.case_sensitive) try p.appendSlice(gpa, "(?i)");
-    const word_start = q.regex or class.isWord(zui.utf8.decode(q.pattern).cp);
+    const word_start = q.regex or class.isWord(zui.text.utf8.decode(q.pattern).cp);
     const word_end = q.regex or class.isWord(lastCodePoint(q.pattern));
     if (q.whole_word and word_start) try p.appendSlice(gpa, "\\b");
     try p.appendSlice(gpa, "(?:");
@@ -55,8 +55,8 @@ pub fn compile(gpa: std.mem.Allocator, q: Query, diag: ?*Regex.Diagnostic) Regex
 fn lastCodePoint(text: []const u8) u21 {
     var i = text.len - 1;
     while (i > 0 and text.len - i < 4 and text[i] & 0xC0 == 0x80) i -= 1;
-    const d = zui.utf8.decode(text[i..]);
-    return if (i + d.len == text.len) d.cp else zui.utf8.replacement;
+    const d = zui.text.utf8.decode(text[i..]);
+    return if (i + d.len == text.len) d.cp else zui.text.utf8.replacement;
 }
 
 /// A replacement: `template` with `$1` or `${1}` (a group), `${name}`

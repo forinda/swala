@@ -325,7 +325,7 @@ pub const ProjectPanel = struct {
                 // The match in the accent color; with a replacement, the
                 // match muted and the replacement after it.
                 const t = (try p.rowText(f.arena, r.index)).?;
-                const hl = try f.arena.alloc(zui.run.Colored, 2);
+                const hl = try f.arena.alloc(zui.text.run.Colored, 2);
                 hl[0] = .{ .start = @intCast(t.old.start), .end = @intCast(t.old.end), .color = if (p.with.items.len > 0) c.text_muted else c.accent };
                 hl[1] = .{ .start = @intCast(t.new.start), .end = @intCast(t.new.end), .color = c.accent };
                 try w.label(f, .{ .x = inner.x + pad, .y = inner.y, .w = @max(0, inner.w - pad), .h = inner.h }, t.text, .{ .highlight = hl });
