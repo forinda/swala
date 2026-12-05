@@ -54,6 +54,9 @@ pub fn build(b: *std.Build) void {
     // Tests make their files under .zig-cache/tmp, relative to the repo root.
     run_tests.setCwd(b.path("."));
     test_step.dependOn(&run_tests.step);
+    // The changelog generator's own tests (tools/release.sh runs it).
+    const changelog = b.createModule(.{ .root_source_file = b.path("tools/changelog.zig"), .target = target, .optimize = optimize });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = changelog })).step);
 }
 
 /// tree-sitter (vendor/tree-sitter, MIT): swala's one third-party
