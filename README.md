@@ -40,9 +40,13 @@ tar -xzf swala-v$v-x86_64-linux.tar.gz
 swala-v$v-x86_64-linux/bin/swala <file>
 ```
 
-The archive is an install prefix: `bin/swala`, and the licenses of the code inside it (tree-sitter, its grammars and
-queries, the fonts, musl) in `share/licenses/swala/`. Copy `bin` and `share` into `~/.local` to have `swala` on your
-`PATH`.
+The archive is an install prefix: `bin/swala`, and the licenses of what's compiled in with it (tree-sitter, its
+grammars and queries, Unicode and X11 data, the fonts, musl, Zig's runtime) in `share/licenses/swala/`. To install
+it for yourself, with `~/.local/bin` on your `PATH`:
+
+```sh
+cp -r swala-v$v-x86_64-linux/bin swala-v$v-x86_64-linux/share ~/.local/
+```
 
 ## Building
 

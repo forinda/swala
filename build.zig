@@ -31,13 +31,17 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(swala);
     // The licenses of what's in the binary besides swala's own, beside it
     // in share/licenses/swala/ (the release archives carry the prefix):
-    // vendor/'s code and queries, and the fonts zui embeds.
+    // vendor/'s code and queries, the Unicode and X11 data in zui's and
+    // swala's tables (licenses/), and the fonts zui embeds.
     for ([_][2][]const u8{
         .{ "vendor/tree-sitter/LICENSE", "tree-sitter.txt" },
+        .{ "vendor/tree-sitter/lib/src/unicode/LICENSE", "tree-sitter-icu.txt" },
         .{ "vendor/tree-sitter-json/LICENSE", "tree-sitter-json.txt" },
         .{ "vendor/tree-sitter-zig/LICENSE", "tree-sitter-zig.txt" },
         .{ "vendor/tree-sitter-markdown/LICENSE", "tree-sitter-markdown.txt" },
         .{ "vendor/nvim-treesitter/LICENSE", "nvim-treesitter.txt" },
+        .{ "licenses/unicode.txt", "unicode.txt" },
+        .{ "licenses/x11-keysyms.txt", "x11-keysyms.txt" },
     }) |l| b.installFile(l[0], b.fmt("share/licenses/swala/{s}", .{l[1]}));
     for ([_][]const u8{ "Inter-OFL.txt", "JetBrainsMono-OFL.txt" }) |f| {
         b.getInstallStep().dependOn(&b.addInstallFile(zui_dep.path(b.fmt("src/ui/font/bundled/{s}", .{f})), b.fmt("share/licenses/swala/{s}", .{f})).step);

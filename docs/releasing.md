@@ -29,11 +29,13 @@ notes by hand. zui releases the same way (its `docs/releasing.md`); `tools/chang
    the commit that set the version (the release pull request's merge, even if the run is for a later push), it builds
    the release's files:
    - `swala-vX.Y.Z-x86_64-linux.tar.gz` and `swala-vX.Y.Z-aarch64-linux.tar.gz`: static (musl) `ReleaseSafe`
-     binaries, as install prefixes (`bin/swala`, third-party licenses in `share/licenses/swala/`), with `LICENSE` and
+     binaries, as install prefixes (`bin/swala`, third-party licenses in `share/licenses/swala/`: those `build.zig`
+     installs, plus musl's and Zig's), with `LICENSE` and
      `README.md`;
    - `SHA256SUMS` over the two.
 
-   The x86_64 binary must print `swala X.Y.Z` for `--version`. Then `publish` tags `vX.Y.Z` on that commit and
+   The binary for the runner's architecture (x86_64 on GitHub's runners) must print `swala X.Y.Z` for `--version`;
+   the aarch64 one is built but not run. Then `publish` tags `vX.Y.Z` on that commit and
    creates the GitHub release with the version's section as its notes (`tools/changelog.zig notes`) and those files
    attached. Then `propose` runs and finds nothing new yet.
 

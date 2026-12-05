@@ -36,7 +36,8 @@ branch=release/next
 scratch=$(mktemp -d)
 tree=""
 cleanup() {
-    if [ -n "$tree" ]; then git -C "$root" worktree remove --force "$tree"; fi
+    # Never stops the cleanup: the scratch folder goes either way.
+    if [ -n "$tree" ]; then git -C "$root" worktree remove --force "$tree" || true; fi
     rm -rf "$scratch"
 }
 trap cleanup EXIT
@@ -72,15 +73,17 @@ version_commit() {
 # SHA256SUMS over them. Each archive is a folder of that name: the
 # install prefix (bin/swala, the third-party licenses in
 # share/licenses/swala/), LICENSE and README.md. Static (musl) binaries,
-# so they run on any distribution, which puts musl in them: its
-# COPYRIGHT, from Zig's copy of musl, joins the licenses. ReleaseSafe
+# so they run on any distribution, which puts musl in them, and Zig's
+# runtime (its standard library, compiler-rt) as in every Zig program:
+# musl's COPYRIGHT and Zig's LICENSE, from the Zig that builds them, join
+# the licenses. ReleaseSafe
 # keeps safety checks and debug info, for stack traces in bug reports. Built in a worktree at that commit: the release
 # PR's merge, whatever this run checked out.
 # ponytail: Linux only until zui has Windows and macOS windows (zui v1.0);
 # each is one more target here.
 build_dist() {
+    git worktree add -q --detach "$scratch/tree" "$1"
     tree="$scratch/tree"
-    git worktree add -q --detach "$tree" "$1"
     dist="$scratch/dist"
     mkdir -p "$dist"
     zig_lib=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')
@@ -89,11 +92,13 @@ build_dist() {
         out="$scratch/stage/$name"
         (cd "$tree" && zig build -Doptimize=ReleaseSafe -Dtarget="$arch-linux-musl" --prefix "$out")
         cp "$zig_lib/libc/musl/COPYRIGHT" "$out/share/licenses/swala/musl.txt"
+        cp "$zig_lib/../LICENSE" "$out/share/licenses/swala/zig.txt"
         cp "$tree/LICENSE" "$tree/README.md" "$out/"
         tar -C "$scratch/stage" --owner=0 --group=0 --numeric-owner -czf "$dist/$name.tar.gz" "$name"
     done
-    # The binary runs and is the version it says, on the runner's own
-    # architecture, before anything is published.
+    # The binary runs and is the version it says, before anything is
+    # published: the one for the runner's architecture (x86_64 on
+    # GitHub's ubuntu-latest). The other is built, never run here.
     got=$("$scratch/stage/swala-v$2-$(uname -m)-linux/bin/swala" --version)
     if [ "$got" != "swala $2" ]; then
         echo "release.sh: the built swala says \"$got\", not \"swala $2\"" >&2
@@ -190,8 +195,8 @@ propose() {
     build_log
     # The release commit is made in a worktree of its own, on top of
     # HEAD: the checkout it runs in stays as it was.
+    git worktree add -q --detach "$scratch/tree" HEAD
     tree="$scratch/tree"
-    git worktree add -q --detach "$tree" HEAD
     cd "$tree"
     version=$(zig run "$root/tools/changelog.zig" -- next "$(date -u +%F)" <"$scratch/log")
     # The change files are in the changelog now.
