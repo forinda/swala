@@ -43,7 +43,8 @@ swala's version is `0.0.0` until its first release, and `publish` does nothing a
 pull request covers everything merged to main since swala got its own repository (forinda/z-ui#322). The history
 from before then came in through that merge's second parent, so it isn't read. Pull request titles alone don't say
 what swala is, so write the first release's introduction as a note under `## [Unreleased]` before merging its
-release pull request: it goes at the top of `[0.1.0]`.
+release pull request: it goes at the top of the first section. That section is `[0.1.0]` when anything in it is a
+feature, `[0.0.1]` if it holds only fixes.
 
 ## Change files
 
@@ -71,7 +72,7 @@ publish. `propose` works in a temporary worktree, so the checkout isn't touched:
 ```sh
 RELEASE_DRY_RUN=1 tools/release.sh propose   # the next version, its section and the PR it would open
 RELEASE_DRY_RUN=1 tools/release.sh publish   # whether the zon's version would be tagged and released
-zig run tools/changelog.zig -- notes 0.1.0   # a version's release notes
+zig run tools/changelog.zig -- notes 0.1.0   # a released version's notes (once 0.1.0 is out)
 ```
 
 `tools/changelog.zig next` itself rewrites `CHANGELOG.md` and `build.zig.zon` in the current directory; use the

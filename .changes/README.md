@@ -13,7 +13,7 @@ The file is a list item's text, markdown allowed; the section (Added, Changed, F
 from the pull request's title, and its number is added:
 
 ```markdown
-**Themes:** the `theme` key in `config.json` takes `"dark"` or `"light"`; `"default"` is gone, write `"dark"`.
+**Project search** (Ctrl+Shift+F) also skips what your global gitignore (`core.excludesFile`) ignores.
 ```
 
 Several files in one pull request make several lines.
