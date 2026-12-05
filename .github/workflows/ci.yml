@@ -20,7 +20,9 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      # zui comes as a package, pinned in build.zig.zon.
+      # zui comes as a package, pinned in build.zig.zon. On Windows and
+      # macOS this checks swala's tests only: the app needs a window,
+      # which zui has on Linux (Wayland) until zui v1.0.
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
         with:

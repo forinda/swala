@@ -5,8 +5,6 @@
     .fingerprint = 0x34502155b1293b2e,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
-        // zui from a checkout beside this one while both change; a tagged
-        // release (.url and .hash) once zui v0.1.0 is out (forinda/z-ui#325).
         // zui, pinned to a release: AGENTS.md says how to move to a newer
         // one, or to build against a local zui checkout.
         .z_ui = .{
