@@ -91,10 +91,14 @@ pub fn main(init: std.process.Init) !void {
     if (args.len >= 2 and std.mem.eql(u8, std.mem.span(args[1]), "--remote")) {
         std.process.exit(remoteMain(gpa, io, env, args[2..]));
     }
+    if (args.len == 2 and std.mem.eql(u8, std.mem.span(args[1]), "--version")) {
+        try std.Io.File.stdout().writeStreamingAll(io, "swala " ++ build_options.version ++ "\n");
+        return;
+    }
     log.init(io, env, if (args.len == 2) std.mem.span(args[1]) else null);
     defer log.deinit();
     if (args.len != 2) {
-        std.debug.print("usage: swala <file>\n       swala --remote <command> [json arguments]\n       swala --remote list_commands\n", .{});
+        std.debug.print("usage: swala <file>\n       swala --version\n       swala --remote <command> [json arguments]\n       swala --remote list_commands\n", .{});
         std.process.exit(2);
     }
     const path = std.mem.span(args[1]);

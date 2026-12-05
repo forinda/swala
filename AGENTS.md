@@ -37,10 +37,10 @@ Run `zig fmt --check src tools build.zig` and `zig build test` before calling wo
 
 | Path | What |
 |---|---|
-| `build.zig` | executable `swala` (`src/main.zig`) and `bench` (always ReleaseFast) on the `zui` module of the `z_ui` dependency, with tree-sitter from `vendor/` and libc (`addTreeSitter`) |
+| `build.zig` | executable `swala` (`src/main.zig`) and `bench` (always ReleaseFast) on the `zui` module of the `z_ui` dependency, with tree-sitter from `vendor/` and libc (`addTreeSitter`); the version from `build.zig.zon` (`swala --version`, checked by `zig build test` on Linux); third-party licenses installed into `share/licenses/swala/` |
 | `CHANGELOG.md` | what changed per release (Keep a Changelog), generated from PR titles by the release PR |
 | `tools/changelog.zig` | the changelog from the commits (the same file as zui's): `next` (main's first-parent log since the last tag → the next version's section in CHANGELOG.md, the version in build.zig.zon), `notes` (a version's section: release notes), `breaking`; tested in `zig build test` |
-| `tools/release.sh`, `.github/workflows/release.yml`, `changes.yml` | on every push to main: `publish` (tag and release the zon's version if unreleased; nothing at 0.0.0), `propose` (the release PR on `release/next`, in a worktree, with the change files gathered and deleted); on PRs: `check-pr` (a `!` title brings a change file); runs for real only in CI, `RELEASE_DRY_RUN=1` elsewhere |
+| `tools/release.sh`, `.github/workflows/release.yml`, `changes.yml` | on every push to main: `publish` (tag and release the zon's version if unreleased, nothing at 0.0.0; with static musl Linux archives for x86_64 and aarch64 built from the tagged commit, the install prefix plus musl's license, and `SHA256SUMS`), `propose` (the release PR on `release/next`, in a worktree, with the change files gathered and deleted); on PRs: `check-pr` (a `!` title brings a change file); runs for real only in CI, `RELEASE_DRY_RUN=1` elsewhere |
 | `.changes/` | change files: a PR's changelog text in place of its title (`README.md` says how) |
 | `docs/releasing.md` | how a release happens, the first one, dry runs |
 | `tools/gen_fold.zig` | regenerates `src/regex/fold_tables.zig` from the UCD's `CaseFolding.txt` (statuses C and S; URL in its header) |
