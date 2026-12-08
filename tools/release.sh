@@ -158,16 +158,43 @@ changes_added() {
 # line since $last (all of it when $last is empty: no release yet), with
 # the change files it added; the files that are
 # still there go into $scratch/files, for the release commit to remove.
+# A stack of pull requests, each merged into the branch below it, reaches
+# main as one merge: the pull requests merged inside it are listed too.
+# A change file belongs to the first of them, oldest first, whose merge
+# added it: the merges below it in the stack add it again. Oldest by
+# ancestry (--topo-order), not by date: a rebased or amended merge can
+# be dated before the merges it holds. The history brought over from
+# forinda/z-ui ($imported) is never looked into: its pull request numbers
+# are z-ui's.
 # Each step writes a file first: a failing git command stops the script
 # instead of reading as nothing to release.
+imported=c05f8d5581f84b800d606372baab2af7e947421c
 build_log() {
-    git rev-list --first-parent "${last:+$last..}HEAD" >"$scratch/commits"
+    git rev-list --first-parent "${last:+$last..}HEAD" >"$scratch/main"
+    # Newest first: each merge, then the merges inside it.
+    : >"$scratch/commits"
+    while read -r c; do
+        echo "$c" >>"$scratch/commits"
+        if git rev-parse -q --verify "$c^2" >/dev/null; then
+            git rev-list --topo-order --merges --grep='^Merge pull request #' \
+                "$c^2" "^$c^1" "^$imported" >>"$scratch/commits"
+        fi
+    done <"$scratch/main"
+    # Who brought each change file, oldest first: $scratch/own/<commit>.
+    mkdir "$scratch/own"
+    : >"$scratch/seen"
+    sed -n '1!G;h;$p' "$scratch/commits" >"$scratch/oldest"
+    while read -r c; do
+        parent=$(git rev-parse -q --verify "$c^1") || parent=$empty_tree
+        changes_added "$parent" "$c"
+        grep -vxF -f "$scratch/seen" "$scratch/added" >"$scratch/own/$c" || true
+        cat "$scratch/own/$c" >>"$scratch/seen"
+    done <"$scratch/oldest"
     : >"$scratch/log"
     : >"$scratch/files"
     while read -r c; do
         git log -1 --format='%s%x1f%b%x1f' "$c" >>"$scratch/log"
-        parent=$(git rev-parse -q --verify "$c^1") || parent=$empty_tree
-        changes_added "$parent" "$c"
+        cp "$scratch/own/$c" "$scratch/added"
         while read -r f; do
             # The file as main has it now (fixed after its pull request), or
             # as it came if it's gone since.
