@@ -69,9 +69,10 @@ the section and the version bump; the file only gives the text.
   General → "Allow GitHub Actions to create and approve pull requests".
 - **CI on the release pull request waits for approval.** Its workflows start, but GitHub holds them as "action
   required" because the workflow's bot opened it: the pull request shows as unstable until someone presses "Approve
-  and run workflows" on it. Merging without them is fine, since it only changes `CHANGELOG.md` and `build.zig.zon`,
-  which CI ran on as part of main, and `publish` builds and runs the binary before it tags. If main ever requires
-  status checks to merge, approve the runs first.
+  and run workflows" on it. Merging without them is fine, since it only changes `CHANGELOG.md` and `build.zig.zon`:
+  before it tags, `publish` builds the Linux binaries and checks that `--version` gives the new version. It runs no
+  tests and doesn't wait for CI on main, which starts with the merge: look that the last run on main passed before
+  merging. If main ever requires status checks to merge, approve the runs first.
 - **Merge commits.** The changelog reads GitHub's "Merge pull request #N" commits (their body is the title) and
   squash merges ("title (#N)"). Rebase merges would put every commit on main and list each one.
 
