@@ -84,6 +84,19 @@ Epics (label `epic`) hold stories (label `story`) as sub-issues; every story bel
 first). One branch and one PR per story: `<issue>-short-name`, PR body says `Closes #<issue>`. Issues from before
 the move were transferred from forinda/z-ui; closed ones stayed there and still show under their epics.
 
+## Agents
+
+Claude Code setup in `.claude/`:
+
+- **Agents** (`agents/`): `planner` (read-only; returns a story's plan, decisions for the maintainer first) and
+  read-only reviewers: `ui-reviewer`, `a11y-reviewer`, `editor-reviewer` (commands, keymaps, undo, large files),
+  `zui-boundary` (editor code stays here; zui needs become zui issues).
+- **Skill** `skills/story/SKILL.md`: a story from issue to PR, and which reviewers run for which changes.
+- **Hooks** (`settings.json`, scripts in `hooks/`): `zig fmt --check` on each edited `.zig` file; a refusal of
+  `git commit` and `gh` text naming projects outside this work. `.claude/settings.local.json` is yours, gitignored.
+
+The UI reviewers read the [Desktop UI review checklist](https://forinda.github.io/z-ui-website/design/ui-checklist).
+
 ## Commits and PRs
 
 Conventional commits with a scope (`feat(find):`, `fix(view):`, `docs:`, `test:`…). AI attribution lines
