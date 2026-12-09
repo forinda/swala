@@ -4,3 +4,4 @@ zig-pkg/
 .scratch/
 docs/superpowers/
 .superpowers/
+.claude/settings.local.json
