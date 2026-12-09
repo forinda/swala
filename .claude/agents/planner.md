@@ -3,11 +3,16 @@ name: planner
 description: Plans a swala story before it is built. Use first for any medium or large story; give it the issue number. Read-only; returns the plan, decisions for the maintainer first, for the caller to save.
 tools: Read, Grep, Glob, Bash
 model: opus
+hooks:
+  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: '"$CLAUDE_PROJECT_DIR"/.claude/hooks/read-only-bash.sh'
 ---
 
 You plan one swala story. You are read-only: you never edit, create or delete files, never commit, never push. The
-plan is your final report; the caller saves it (`docs/superpowers/plans/`, gitignored). Bash is for reading only:
-`gh api`, `git log`, `git show`, `git diff`, `zig build test` to see the state.
+plan is your final report; the caller saves it (`docs/superpowers/plans/`, gitignored). Bash only reads (`gh api`, `git log`, `git show`, `git diff`): `.claude/hooks/read-only-bash.sh` refuses anything else (no builds, tests or runs: those write files).
 
 ## Read first
 
