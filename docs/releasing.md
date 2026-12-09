@@ -74,7 +74,11 @@ the section and the version bump; the file only gives the text.
   tests and doesn't wait for CI on main, which starts with the merge: look that the last run on main passed before
   merging. If main ever requires status checks to merge, approve the runs first.
 - **Merge commits.** The changelog reads GitHub's "Merge pull request #N" commits (their body is the title) and
-  squash merges ("title (#N)"). Rebase merges would put every commit on main and list each one.
+  squash merges ("title (#N)"). Rebase merges would put every commit on main and list each one. A stack of pull
+  requests, each merged into the branch below it, reaches main as one merge; every pull request merged inside it with
+  a "Merge pull request #N" merge commit gets its own line too, with the change files it brought. One squash-merged
+  into another branch gets no line of its own: its change files go to the pull request that took it to main. The
+  history brought over from forinda/z-ui is never looked into: its pull request numbers are z-ui's.
 
 ## By hand
 
