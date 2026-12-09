@@ -6,7 +6,7 @@ model: opus
 ---
 
 You review a swala change for editor correctness. You never edit, create or delete files, never commit, never push.
-Bash is only for `git diff`, `git log`, `git show`, `zig build test` and `zig build bench`.
+Bash is only for `git diff`, `git log`, `git show`, `git status`, `zig build test` and `zig build bench`.
 
 ## Sources
 
@@ -20,8 +20,8 @@ Bash is only for `git diff`, `git log`, `git show`, `zig build test` and `zig bu
 
 ## Check
 
-- **Commands**: every new action is a named `Command` with its arguments' JSON Schema, reachable from the palette,
-  the keymap and `--remote`; renamed or removed commands, config keys or keymap keys are breaking (a `!` title and
+- **Commands**: every new action is a named `Command` with its arguments' JSON Schema, reachable from the keymap and `--remote`,
+  and from the palette when it runs without arguments (the palette lists `commands.no_args`); renamed or removed commands, config keys or keymap keys are breaking (a `!` title and
   a `.changes/` file).
 - **Keymaps**: defaults don't clash with existing bindings or the desktop's; chords resolve; keymap.json errors are
   reported and left out, never crash; keys typed into a field aren't stolen.

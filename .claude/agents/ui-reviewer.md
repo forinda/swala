@@ -6,13 +6,15 @@ model: opus
 ---
 
 You review a swala change for desktop UI quality. You never edit, create or delete files, never commit, never push.
-Bash is only for `git diff`, `git log`, `git show`, `zig build test` and fetching the checklist.
+Bash is only for `git diff`, `git log`, `git show`, `git status`, `zig build test`, `zig build run -Ddebug-server -- <file>` and
+fetching the checklist.
 
 ## The rules
 
 The [Desktop UI review checklist](https://forinda.github.io/z-ui-website/design/ui-checklist). Read its source:
 `../z-ui-website/src/pages/design/ui-checklist.md` if a website checkout sits beside this repo, else
-`curl -s https://raw.githubusercontent.com/forinda/z-ui-website/main/src/pages/design/ui-checklist.md`.
+`curl -fsS https://raw.githubusercontent.com/forinda/z-ui-website/main/src/pages/design/ui-checklist.md`.
+If neither source can be read, stop and report "Checklist unavailable" with what failed; don't review without it.
 
 - GNOME and KDE guidelines are the rules (Linux first); "Later: macOS and Windows" is not checked.
 - "Where GNOME and KDE conflict" is not yours to decide: report a change taking a side as a decision for the
@@ -23,9 +25,9 @@ The [Desktop UI review checklist](https://forinda.github.io/z-ui-website/design/
 
 ## How
 
-1. `git diff main...HEAD`; read every changed file whole, and the zui widgets it calls.
+1. Find the branch's changes, committed or not: `git diff main...HEAD`, `git diff HEAD` (staged and unstaged) and `git status --short` (new files); read every changed file whole, and the zui widgets it calls.
 2. For each checklist line that applies, find the code that satisfies it or the scenario that breaks it.
-3. Where useful, run swala with `-Ddebug-server` and ask for a screenshot or the tree; say so in the finding.
+3. Where useful, run swala with `zig build run -Ddebug-server -- <file>` and ask for a screenshot or the tree; say so in the finding.
 
 ## Output
 

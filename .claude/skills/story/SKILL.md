@@ -32,7 +32,7 @@ One story, one branch, one pull request. The issue's "Done when" list is the bar
 - Test the edge cases: large files and long lines, undo grouping, several cursors and authors, edits racing a
   background parse or search, untrusted files (config, themes, keymaps, project trees), out of memory
   (`std.testing.checkAllAllocationFailures`), two events in one frame. The editor core is tested headless.
-- What only a real desktop shows is checked by hand with zui's debug server (`zig build run -Ddebug-server`),
+- What only a real desktop shows is checked by hand with zui's debug server (`zig build run -Ddebug-server -- <file>`),
   harmlessly (kill what you start), and said so in the PR.
 
 ## 4. Design rules
@@ -57,7 +57,8 @@ Update the `AGENTS.md` rows for what changed.
 
 ## 6. Review
 
-Run the reviewers for what the branch touches (`git diff --stat main...HEAD`), in parallel:
+Run the reviewers for what the branch touches, committed or not (`git diff --stat main...HEAD`, `git diff --stat HEAD`,
+`git status --short`), in parallel:
 
 | Change | Reviewers |
 |---|---|
