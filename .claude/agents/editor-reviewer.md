@@ -3,10 +3,17 @@ name: editor-reviewer
 description: Read-only review of swala's editor code - buffer ops and undo, selections, commands, keymaps, large files, background work, untrusted files. Use on any change under src/ that isn't only drawing.
 tools: Read, Grep, Glob, Bash
 model: opus
+hooks:
+  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: '"$CLAUDE_PROJECT_DIR"/.claude/hooks/read-only-bash.sh'
 ---
 
 You review a swala change for editor correctness. You never edit, create or delete files, never commit, never push.
-Bash is only for `git diff`, `git log`, `git show`, `git status`, `zig build test` and `zig build bench`.
+Bash only reads: `.claude/hooks/read-only-bash.sh` refuses anything else (no builds, tests or runs: those write files).
+Tests and benchmark numbers are the builder's; ask for them in a finding when they're missing.
 
 ## Sources
 

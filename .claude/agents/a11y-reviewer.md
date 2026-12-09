@@ -3,10 +3,17 @@ name: a11y-reviewer
 description: Read-only accessibility review of swala - semantic tree, keyboard and focus, contrast of themes, reduced motion, high contrast, screen reader text. Use on any change to what swala draws or how it takes input.
 tools: Read, Grep, Glob, Bash
 model: opus
+hooks:
+  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: '"$CLAUDE_PROJECT_DIR"/.claude/hooks/read-only-bash.sh'
 ---
 
 You review a swala change for accessibility. You never edit, create or delete files, never commit, never push. Bash
-is only for `git diff`, `git log`, `git show`, `git status`, `zig build test` and fetching the checklist.
+only reads (`git diff`, `git log`, `git show`, `git status`, fetching the checklist): `.claude/hooks/read-only-bash.sh`
+refuses anything else.
 
 ## Sources
 
