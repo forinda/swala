@@ -255,6 +255,8 @@ pub const View = struct {
         v.editor = editor;
         v.document = document;
         v.syntax = colors;
+        if (document) |d| if (d.marked_binary)
+            v.say(.warning, "{f} is marked binary in .gitattributes: editing it may damage it.", .{std.unicode.fmtUtf8(std.fs.path.basename(d.path))});
         v.lines = .init(text);
         v.preedit = .{};
         v.drag_from = null;
@@ -436,7 +438,12 @@ pub const View = struct {
     /// `ei`: the key's event.
     fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: usize) !bool {
         switch (a) {
-            .command => |cmd| {
+            .command => |bound| {
+                // A line break bound to a key is the document's (#17).
+                var cmd = bound;
+                if (cmd == .insert and std.mem.eql(u8, cmd.insert.text, "\n")) if (v.document) |d| {
+                    cmd.insert.text = d.eol.text();
+                };
                 // A selection command with no pattern asks for one; what's
                 // typed after the shortcut goes to its field.
                 if (PromptKind.of(cmd)) |kind| {
@@ -5888,7 +5895,8 @@ test "#60 review: a close cancelled while Save waits for the save dialog doesn't
 }
 
 test "#60 review: a save error says the file's whole name and goes once a save works" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    // Windows and macOS (APFS) refuse a name that isn't UTF-8.
+    if (@import("builtin").os.tag == .windows or @import("builtin").os.tag.isDarwin()) return error.SkipZigTest;
     var h: Harness = undefined;
     try h.init("");
     defer h.deinit();
@@ -5918,4 +5926,39 @@ test "#60 review: a save error says the file's whole name and goes once a save w
     try h.frame();
     try std.testing.expect(!doc.modified());
     try std.testing.expect(!h.view.notice.revealed);
+}
+
+test "#17: Enter gives a line the document's line ending; a file marked binary says so when shown" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.createDirPath(io, ".git");
+    try tmp.dir.writeFile(io, .{ .sub_path = ".gitattributes", .data = "*.bat eol=crlf\n*.bin binary\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.bat", .data = "ab" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "x.bin", .data = "x" });
+    var bat = try Document.open(std.testing.allocator, io, tmp.dir, "a.bat");
+    defer bat.deinit();
+    defer h.view.show(&h.editor, null, null) catch {}; // before the documents go
+    try h.view.show(&bat.editor, &bat, null);
+    try h.frame();
+    try std.testing.expect(!h.view.notice.revealed);
+    h.key(.end, .{ .ctrl = true });
+    h.key(.enter, .{});
+    h.key(.enter, .{ .shift = true });
+    try h.frame();
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("ab\r\n\r\n", bat.editor.buffer.text.copy(0, buf[0..bat.editor.buffer.text.len()]));
+
+    var bin = try Document.open(std.testing.allocator, io, tmp.dir, "x.bin");
+    defer bin.deinit();
+    try h.view.show(&bin.editor, &bin, null);
+    try h.frame();
+    try std.testing.expect(h.view.notice.revealed);
+    try std.testing.expectEqualStrings("x.bin is marked binary in .gitattributes: editing it may damage it.", h.view.notice.text());
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.expectEqualStrings("\nx", bin.editor.buffer.text.copy(0, buf[0..bin.editor.buffer.text.len()]));
 }

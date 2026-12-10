@@ -115,8 +115,10 @@ it. swala needs a Wayland desktop session; without one it says what's missing an
   categories `\p{L}`, groups `(...)`, `(?:...)`, `(?<name>...)`, repetition `* + ? {n,m}` (lazy with `?`), anchors
   `^ $ \b`, flags `(?i)`, `(?m)`, `(?s)`, `(?x)`. No backreferences or lookaround: every search runs in linear time.
   Replacements take `$1`, `${name}`, `$0` (the whole match) and `$$` (a dollar sign).
-- **Project search:** Ctrl+Shift+F searches every file in the project that `.gitignore` and `.ignore` don't exclude,
-  as you type, with the same options and a file filter. Results are listed by file; Enter or a click opens one.
+- **Project search:** Ctrl+Shift+F searches every file in the project that `.gitignore`, `.ignore`,
+  `.git/info/exclude` and your global ignore file don't exclude (git's `core.excludesFile`, else
+  `$XDG_CONFIG_HOME/git/ignore`, or `~/.config/git/ignore` without it), as you type, with the same options and a file filter. Files `.gitattributes` marks
+  `binary` or `-text` are skipped, and so are those it marks `linguist-generated` or `linguist-vendored`. Results are listed by file; Enter or a click opens one.
   Replace all changes every match, one undo step per file; a file changed since the search is left alone and
   counted. At most 10,000 matches are listed.
 - **Undo and redo:** Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y. Each edit command is one step.
@@ -153,6 +155,8 @@ instead. A grammar that crashed swala isn't run again until you delete its flag 
 
 - **Saving:** Ctrl+S. An untitled document asks where, in the desktop's save dialog.
 - **Changed on disk:** swala refuses to save over a file another program changed since you opened it, and says so.
+- **`.gitattributes`:** a new line gets the file's `eol` (`lf` or `crlf`), else LF. A file marked `binary` or `-text`
+  opens with a warning that editing it may damage it.
 - **Large files** open at once, whatever their size: they're mapped, not read, and their lines counted in the
   background (until then the line numbers are hidden and scrolling is by estimate).
 - **Closing with unsaved changes** asks "Save Changes?": Cancel keeps the window, Discard closes it, Save saves every

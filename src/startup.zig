@@ -293,6 +293,7 @@ pub const Startup = struct {
         try s.view.show(&s.opened.doc.editor, &s.opened.doc, s.opened.syntax());
         // Project search (Ctrl+Shift+F) in the working folder, on threads.
         s.view.project.background = .{ .io = io, .wake = wake };
+        s.view.project.global_ignore = .{ .home = env.get("HOME"), .xdg_config_home = env.get("XDG_CONFIG_HOME") };
         s.view.files = &s.files;
         s.phases.mark(io, .view);
 
