@@ -454,8 +454,10 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             };
             j.path = path;
             // Placed in the file's text: the server's copy if it has it
-            // open, else as it is (opened).
-            const o = s.files.open(path) catch |e| {
+            // open, else as it is (opened). Only a regular file: a FIFO
+            // the server names would hold the open, and the window.
+            const regular = if (s.files.dir.statFile(s.files.io, path, .{})) |st| st.kind == .file else |_| false;
+            const o = (if (regular) s.files.open(path) else error.NotAFile) catch |e| {
                 log.warn("{s}: not opened: {t}", .{ path, e });
                 s.notice = .{ .severity = .warning, .text = "The definition's file couldn't be opened." };
                 return;
@@ -903,6 +905,18 @@ test "edited while a definition is pending: no jump, and the request is cancelle
     try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"uri\":\"https://example.com/x\",\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":0}}}}}}}}", .{web});
     try testing.expectEqual(null, r.s.jump);
     try testing.expect(r.s.notice != null);
+    // A FIFO named by the server: not opened (an open would wait for a
+    // writer, the window with it), said.
+    const linux = std.os.linux;
+    try testing.expectEqual(.SUCCESS, linux.errno(linux.mknodat(r.tmp.dir.handle, "fifo", linux.S.IFIFO | 0o600, 0)));
+    const fifo = root_buf[0..try r.tmp.dir.realPathFile(testing.io, "fifo", &root_buf)];
+    r.s.notice = null;
+    try testing.expect(try r.s.askDefinition(&o.doc, 1));
+    try r.frame(0);
+    const to_fifo = (try r.last("textDocument/definition")).object.get("id").?.integer;
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":0}}}}}}}}", .{ to_fifo, fifo });
+    try testing.expectEqual(null, r.s.jump);
+    try testing.expectEqualStrings("The definition's file couldn't be opened.", r.s.notice.?.text);
 }
 
 test "hover: replies out of order, a newer question makes the older reply unused; the text is for the text asked" {
