@@ -5120,4 +5120,22 @@ test "lsp: the problems panel lists every source's problems; Enter goes to one; 
     r.w.inject(.{ .text = .init("x") });
     try r.frame();
     try std.testing.expectEqual(21, r.range()[0]); // typed in the text
+    // From the palette: the keys go to the list.
+    r.key(.p, .{ .ctrl = true, .shift = true });
+    r.w.inject(.{ .text = .init("toggle_problems") });
+    try r.frame();
+    r.key(.enter, .{});
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(nodeOf(&r.ui, .list, "problems").?.state.focused);
+    r.key(.escape, .{});
+    try r.frame();
+    // An agent's: shown, the keys left where they are.
+    _ = try commands.run(&r.view, r.arena.allocator(), 7, "toggle_problems", null);
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(!nodeOf(&r.ui, .list, "problems").?.state.focused);
+    r.w.inject(.{ .text = .init("y") });
+    try r.frame();
+    try std.testing.expectEqual(22, r.range()[0]);
 }

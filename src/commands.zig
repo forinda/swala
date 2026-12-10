@@ -220,6 +220,11 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems } }) |c| if (std.mem.eql(u8, name, c[0])) {
         if (given.object.count() != 0) return error.BadArguments;
         try c[1](v);
+        // An agent's toggle leaves the keys where they are.
+        if (author != Buffer.local) {
+            v.problems.focus_list = false;
+            v.problems.give_back = false;
+        }
         return null;
     };
     if (std.mem.eql(u8, name, "problems")) {
