@@ -4007,6 +4007,7 @@ test "the palette over the find bar gives the keys back to the bar's query; Ctrl
 /// on threads, waking nothing (frames poll).
 const ProjectFixture = struct {
     tmp: std.testing.TmpDir,
+    h: *Harness,
     root_buf: [128]u8 = undefined,
     opened: std.ArrayList(u8) = .empty,
     config: @import("config.zig").Config = undefined,
@@ -4014,7 +4015,7 @@ const ProjectFixture = struct {
     files: ?@import("files.zig").Files = null,
 
     fn init(p: *ProjectFixture, h: *Harness) !void {
-        p.* = .{ .tmp = std.testing.tmpDir(.{ .iterate = true }) };
+        p.* = .{ .tmp = std.testing.tmpDir(.{ .iterate = true }), .h = h };
         try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.txt", .data = "one\ntwo cat\n" });
         try p.tmp.dir.createDirPath(std.testing.io, "src");
         try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/b.zig", .data = "const cat = 1;\n" });
@@ -4035,6 +4036,10 @@ const ProjectFixture = struct {
     }
 
     fn deinit(p: *ProjectFixture) void {
+        // The search ends before its tree goes: on Windows a folder being
+        // deleted can't be opened (DELETE_PENDING), and std prints a trace
+        // for that in debug builds (#62's quiet check caught it).
+        p.h.view.project.stop(p.h.view.editor.gpa);
         p.opened.deinit(std.testing.allocator);
         if (p.files) |*fs| {
             fs.deinit();
