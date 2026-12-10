@@ -1,0 +1,50 @@
+// Budgets for `zig build bench -- --check src/bench/budgets.zon`, what CI
+// runs on ubuntu-latest (src/bench/budget.zig says how they're held).
+// Made by `--propose` from two runs on a desktop (Ryzen 5 5600G, Linux:
+// all 12 threads, and `taskset -c 0-3` for a runner's 4), the wider of
+// the two each:
+//
+// - best: the best sample's bound in the result's unit. Times (ms) 10
+//   times the fastest sample, throughput (MB/s) a tenth of the highest:
+//   only a step change fails on a noisy runner. Bytes (`memory_*`, one
+//   exact count) a quarter over.
+// - allocs: allocations per operation, a quarter over (they're counted,
+//   the same with 4 threads or 12 bar a few in a start or a search).
+// - kb: peak heap KiB, a quarter over, rounded up to 64.
+//
+// The startup's own budget, 31 ms warm on a desktop (#26), is checked
+// there by hand (`--filter startup_warm`); CI holds startup_warm_1MB, as
+// every time, to 10 times its fastest run here (330 ms).
+//
+// A change that moves a number past its budget on purpose changes the
+// budget here, in the same pull request, with the numbers in it.
+.{
+    .{ .name = "type_1MB", .best = 13, .allocs = 28, .kb = 20864 },
+    .{ .name = "scroll_1MB", .best = 160, .allocs = 661, .kb = 21184 },
+    .{ .name = "memory_open_1MB", .best = 1100, .allocs = 10, .kb = 64 },
+    .{ .name = "memory_edited_1MB", .best = 650000, .allocs = 48, .kb = 640 },
+    .{ .name = "find_literal_1MB", .best = 33, .allocs = 0, .kb = 64 },
+    .{ .name = "find_regex_1MB", .best = 3.7, .allocs = 0, .kb = 64 },
+    .{ .name = "type_100MB", .best = 13, .allocs = 28, .kb = 20864 },
+    .{ .name = "scroll_100MB", .best = 160, .allocs = 661, .kb = 21184 },
+    .{ .name = "memory_open_100MB", .best = 2600, .allocs = 10, .kb = 64 },
+    .{ .name = "memory_edited_100MB", .best = 650000, .allocs = 48, .kb = 640 },
+    .{ .name = "find_literal_100MB", .best = 29, .allocs = 0, .kb = 64 },
+    .{ .name = "find_regex_100MB", .best = 3.8, .allocs = 0, .kb = 64 },
+    .{ .name = "type_1GB", .best = 13, .allocs = 28, .kb = 20864 },
+    .{ .name = "scroll_1GB", .best = 180, .allocs = 661, .kb = 21248 },
+    .{ .name = "memory_open_1GB", .best = 17000, .allocs = 10, .kb = 64 },
+    .{ .name = "memory_edited_1GB", .best = 670000, .allocs = 48, .kb = 704 },
+    .{ .name = "startup_cold_1MB", .best = 450, .allocs = 2743, .kb = 21632 },
+    .{ .name = "startup_warm_1MB", .best = 330, .allocs = 1227, .kb = 21440 },
+    .{ .name = "font_catalog_cold", .best = 180, .allocs = 1523, .kb = 896 },
+    .{ .name = "font_catalog_warm", .best = 40, .allocs = 7, .kb = 384 },
+    .{ .name = "project_search_5000_files", .best = 9400, .allocs = 6683, .kb = 68672 },
+    .{ .name = "highlight_edit_1MB", .best = 330, .allocs = 40, .kb = 2624 },
+    // #2, #46, #3 (one desktop run, all threads, when the stacks met):
+    .{ .name = "type_1MB_decorated", .best = 8.8, .allocs = 56, .kb = 26816 },
+    .{ .name = "type_1MB_lsp", .best = 6.9, .allocs = 63, .kb = 22848 },
+    .{ .name = "lsp_offset_1MB_line", .best = 58, .allocs = 0, .kb = 2624 },
+    .{ .name = "lsp_diagnose_10k_1MB_line", .best = 33, .allocs = 0, .kb = 2624 },
+    .{ .name = "type_100k_carets", .best = 2300, .allocs = 9084403, .kb = 507392 },
+}

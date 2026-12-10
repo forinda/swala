@@ -293,7 +293,18 @@ pub fn columns(line: []const u8) usize {
 /// the line's start).
 pub fn columnsFrom(col: usize, text: []const u8) usize {
     var n = col;
-    var it: grapheme.Iterator = .{ .bytes = text };
+    // An ASCII byte followed by another is a cluster of its own (UAX #29:
+    // only CR LF joins two), so code's usual lines skip the segmenter;
+    // from the first byte that isn't, it counts the rest.
+    const w = tabWidth();
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        const c = text[i];
+        if (c >= 0x80) break;
+        if (i + 1 < text.len and (text[i + 1] >= 0x80 or (c == '\r' and text[i + 1] == '\n'))) break;
+        n = if (c == '\t') (n / w + 1) * w else n + 1;
+    }
+    var it: grapheme.Iterator = .{ .bytes = text[i..] };
     while (it.next()) |g| n = advance(n, g);
     return n;
 }
@@ -438,6 +449,36 @@ test "columns count code points and expand tabs to the next stop" {
     try testing.expectEqual(4, columns("\t"));
     try testing.expectEqual(5, columns("ab\tc"));
     try testing.expectEqual(8, columns("abcd\t"));
+}
+
+test "columns: ASCII counted a byte at a time counts as the segmenter does (marks, CR LF, tabs, bad bytes)" {
+    const slow = struct {
+        fn columns(col: usize, text: []const u8) usize {
+            var n = col;
+            var it: grapheme.Iterator = .{ .bytes = text };
+            while (it.next()) |g| n = advance(n, g);
+            return n;
+        }
+    }.columns;
+    for ([_][]const u8{ "", "abc", "e\u{301}x", "ab\u{301}", "a\r\nb", "\r\r\n", "\r", "x\r", "\t\ta\tb", "a\u{200d}b", "a\u{1F600}b", "\x80a\xccb", "a\xcc", "1\u{fe0f}\u{20e3}x", "a\u{0915}\u{094D}b" }) |t| {
+        try testing.expectEqual(slow(0, t), columnsFrom(0, t));
+        try testing.expectEqual(slow(3, t), columnsFrom(3, t));
+    }
+    // Bytes from an alphabet of ASCII, marks, CR, LF and pieces of
+    // sequences, a thousand ways.
+    const alphabet = [_][]const u8{ "a", " ", "\t", "\r", "\n", "\u{301}", "\u{200d}", "\xcc", "\x80", "\u{1F1E6}", "\u{0915}" };
+    var prng: std.Random.DefaultPrng = .init(26);
+    const r = prng.random();
+    var buf: [64]u8 = undefined;
+    for (0..1000) |_| {
+        var len: usize = 0;
+        while (len + 4 <= buf.len and r.uintLessThan(u8, 12) != 0) {
+            const piece = alphabet[r.uintLessThan(usize, alphabet.len)];
+            @memcpy(buf[len..][0..piece.len], piece);
+            len += piece.len;
+        }
+        try testing.expectEqual(slow(1, buf[0..len]), columnsFrom(1, buf[0..len]));
+    }
 }
 
 test "malformed UTF-8 counts like the decoder draws it" {
