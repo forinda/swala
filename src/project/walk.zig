@@ -62,9 +62,10 @@ pub fn files(arena: std.mem.Allocator, io: std.Io, root: std.Io.Dir, opts: Optio
         // In a linked worktree, the repository's (`git_config.commonDir`).
         if (try git_config.commonDir(arena, io, root)) |git| {
             const exclude_path = try std.fs.path.join(arena, &.{ git, "info", "exclude" });
-            try readRules(arena, io, if (std.fs.path.isAbsolute(exclude_path)) std.Io.Dir.cwd() else root, "", exclude_path, &rules);
+            const in = if (std.fs.path.isAbsolute(git)) std.Io.Dir.cwd() else root;
+            try readRules(arena, io, in, "", exclude_path, &rules);
+            try readAttributes(arena, io, in, "", try std.fs.path.join(arena, &.{ git, "info", "attributes" }), &info);
         }
-        try readAttributes(arena, io, root, "", ".git/info/attributes", &info);
     }
 
     var out: std.ArrayList([]const u8) = .empty;
@@ -278,12 +279,14 @@ test ".gitattributes: binary and not-text files skipped, generated and vendored 
     try expectFiles(d, .{ .ignore_files = false }, &.{ "a.zig", "gen/out.zig", "keep.dat", "third/lib.c", "third/own.c", "x.bin", "x.dat" });
 }
 
-test "a linked worktree: the repository's info/exclude applies" {
+test "a linked worktree: the repository's info/exclude and info/attributes apply" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
     const abs = abs_buf[0..try tmp.dir.realPathFile(testing.io, ".", &abs_buf)];
     try write(tmp.dir, "main/.git/info/exclude", "secret.txt\n");
+    try write(tmp.dir, "main/.git/info/attributes", "*.bin binary\n");
+    try write(tmp.dir, "wt/x.bin", "");
     try write(tmp.dir, "main/.git/worktrees/wt/commondir", "../..\n");
     const gitdir = try std.fs.path.join(testing.allocator, &.{ abs, "main", ".git", "worktrees", "wt" });
     defer testing.allocator.free(gitdir);

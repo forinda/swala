@@ -26,6 +26,7 @@
 const std = @import("std");
 const glob = @import("glob.zig");
 const ignore = @import("ignore.zig");
+const git_config = @import("git_config.zig");
 
 const log = std.log.scoped(.swala);
 
@@ -326,9 +327,21 @@ pub fn forFile(gpa: std.mem.Allocator, io: std.Io, path: []const u8) error{OutOf
         const file = std.fmt.bufPrint(&buf, "{s}{c}.gitattributes", .{ std.mem.trimEnd(u8, f, "/\\"), sep }) catch continue;
         try addFile(arena, io, &rules, base, file);
     }
-    if (std.fmt.bufPrint(&buf, "{s}{c}.git{c}info{c}attributes", .{ std.mem.trimEnd(u8, top, "/\\"), sep, sep, sep })) |file|
-        try addFile(arena, io, &rules, "", file)
-    else |_| {}
+    // The repository's own, through a linked worktree's `.git` file too.
+    if (cwd.openDir(io, top, .{})) |top_dir| {
+        var d = top_dir;
+        defer d.close(io);
+        if (try git_config.commonDir(arena, io, d)) |git| {
+            // An ordinary repository's on the stack: no allocation.
+            const file = if (std.mem.eql(u8, git, ".git"))
+                std.fmt.bufPrint(&buf, "{s}{c}.git{c}info{c}attributes", .{ std.mem.trimEnd(u8, top, "/\\"), sep, sep, sep }) catch return .{}
+            else if (std.fs.path.isAbsolute(git))
+                try std.fs.path.join(arena, &.{ git, "info", "attributes" })
+            else
+                try std.fs.path.join(arena, &.{ top, git, "info", "attributes" });
+            try addFile(arena, io, &rules, "", file);
+        }
+    } else |_| {}
     var attrs: Attrs = .{};
     rules.apply(try slashed(arena, path[below_top..]), &attrs);
     return attrs;
