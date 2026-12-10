@@ -111,8 +111,18 @@ test "Phases add up and format in order, in milliseconds" {
 
 test "a mark adds the time since the last one to its phase" {
     var p: Phases = .begin(testing.io);
+    // Two clock reads can be equal (Windows' clock is coarse): each mark
+    // waits until the clock has moved.
+    const Wait = struct {
+        fn moved(phases: *const Phases) void {
+            while (phases.last.durationTo(.now(testing.io, .awake)).toNanoseconds() <= 0) {}
+        }
+    };
+    Wait.moved(&p);
     p.mark(testing.io, .config);
+    Wait.moved(&p);
     p.mark(testing.io, .config);
+    Wait.moved(&p);
     p.mark(testing.io, .fonts);
     try testing.expect(p.ns.get(.config) > 0);
     try testing.expect(p.ns.get(.fonts) > 0);
