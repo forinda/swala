@@ -663,6 +663,8 @@ fn tmpPath(tmp: *const testing.TmpDir) [".zig-cache/tmp/".len + tmp.sub_path.len
 }
 
 test "every benchmark runs, tiny: one JSON line each, numbers above zero" {
+    // The startup benchmarks date fonts back, which std can't do on Windows yet.
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var buf: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -735,6 +737,8 @@ test "every result a filter lets through has its name in it, the full names incl
 }
 
 test "the warm startup benchmarks run alone, in a fresh folder: the cache is written first" {
+    // The startup benchmarks date fonts back, which std can't do on Windows yet.
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const dir_path = tmpPath(&tmp);
