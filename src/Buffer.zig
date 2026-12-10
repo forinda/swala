@@ -220,9 +220,14 @@ pub fn endTyping(b: *Buffer, author: Author) void {
 /// inserted: typing there must stay its own undo step, or undoing the
 /// group would have to remove text with new text in the middle of it.
 fn landsInside(b: *const Buffer, edits: []const Edit) bool {
-    for (edits) |e| for (b.typing.items) |r| {
+    // Both sorted: one walk.
+    var k: usize = 0;
+    for (edits) |e| {
+        while (k < b.typing.items.len and b.typing.items[k].to <= e.from) k += 1;
+        if (k == b.typing.items.len) return false;
+        const r = b.typing.items[k];
         if (r.from < e.from and e.from < r.to) return true;
-    };
+    }
     return false;
 }
 
@@ -232,12 +237,11 @@ fn landsInside(b: *const Buffer, edits: []const Edit) bool {
 fn noteTyping(b: *Buffer, edits: []const Edit, joined: bool) void {
     if (joined) {
         // None landed inside a range: each moves by what went in at or
-        // before its start.
+        // before or at its start. Both sorted: one walk.
+        var shift: usize = 0;
+        var k: usize = 0;
         for (b.typing.items) |*r| {
-            var shift: usize = 0;
-            for (edits) |e| if (e.from <= r.from) {
-                shift += e.text.len;
-            };
+            while (k < edits.len and edits[k].from <= r.from) : (k += 1) shift += edits[k].text.len;
             r.from += shift;
             r.to += shift;
         }
@@ -375,16 +379,18 @@ fn apply(b: *Buffer, author: Author, edits: []const Edit, inverts: ?u32) error{O
         ops[made] = .{ .id = .{ .replica = b.replica, .clock = b.clock + made + 1 }, .author = author, .group = g, .at = e.from, .removed = removed, .inserted = inserted };
         made += 1;
     }
+    var runs: Runs = try .init(b.gpa, ops);
+    defer runs.deinit(b.gpa);
 
     b.text.deinit();
     b.text = next.?;
     const first = b.log.items.len;
-    for (ops) |op| {
-        b.log.appendAssumeCapacity(op);
-        for (b.anchors.items) |*slot| if (slot.*) |*a| {
-            a.offset = transform(a.offset, a.bias, op);
-        };
-    }
+    b.log.appendSliceAssumeCapacity(ops);
+    // Each anchor moved through the ops by a binary search, not op by op:
+    // an edit at n cursors costs n log n, not n².
+    for (b.anchors.items) |*slot| if (slot.*) |*a| {
+        a.offset = runs.position(a.offset, a.bias, 0, ops.len);
+    };
     b.clock += ops.len;
     b.groups.appendAssumeCapacity(.{ .author = author, .first = first, .count = ops.len, .inverts = inverts });
     return g;
@@ -402,11 +408,11 @@ fn invert(b: *Buffer, g: u32) error{OutOfMemory}!?[]Edit {
     // ops sit before earlier ones and shift them; merged typing goes
     // forward and leaves earlier text alone), then the groups since.
     for (ops, out) |op, *e| e.* = .{ .from = op.at, .to = op.at + op.inserted.len, .text = op.removed };
-    for (out, 0..) |*e, k| for (ops[k + 1 ..]) |later| {
-        if (!moveThrough(e, later)) {
-            b.gpa.free(out);
-            return null;
-        }
+    var own: Runs = try .init(b.gpa, ops);
+    defer own.deinit(b.gpa);
+    for (out, 0..) |*e, k| if (!own.moveEdit(e, k + 1)) {
+        b.gpa.free(out);
+        return null;
     };
     // Then through every group since, except those an adjacent later one
     // reverted (an edit and its undo, an undo and its redo): together they
@@ -420,11 +426,17 @@ fn invert(b: *Buffer, g: u32) error{OutOfMemory}!?[]Edit {
             _ = since.pop();
         } else try since.append(b.gpa, h);
     }
-    for (since.items) |h| for (b.log.items[b.groups.items[h].first..][0..b.groups.items[h].count]) |later| {
-        for (out) |*e| if (!moveThrough(e, later)) {
-            b.gpa.free(out);
-            return null;
-        };
+    const later = try b.gpa.alloc(Runs, since.items.len);
+    defer b.gpa.free(later);
+    var built: usize = 0;
+    defer for (later[0..built]) |*r| r.deinit(b.gpa);
+    for (since.items, later) |h, *r| {
+        r.* = try .init(b.gpa, b.log.items[b.groups.items[h].first..][0..b.groups.items[h].count]);
+        built += 1;
+    }
+    for (out) |*e| for (later) |*r| if (!r.moveEdit(e, 0)) {
+        b.gpa.free(out);
+        return null;
     };
     // Insertions at one place: the group's later op is earlier in the
     // text (edits apply last to first). Reverse, then a stable sort.
@@ -436,6 +448,94 @@ fn invert(b: *Buffer, g: u32) error{OutOfMemory}!?[]Edit {
     }.less);
     return out;
 }
+
+/// A group's ops split into runs in which each op ends at or before the
+/// one before it starts: one `edit` call's ops (applied last to first, so
+/// all in the offsets it was given). Within a run, the ops that touch a
+/// position are found by binary search, and those wholly before it then
+/// move it by their sum (`shift`): moving through n ops costs log n.
+/// Merged typing (a run per key) and others' groups are runs one after
+/// another.
+const Runs = struct {
+    ops: []const Op,
+    /// shift[i]: what ops[i..] to the end of its run add (or remove).
+    shift: []isize,
+    /// end[i]: where op i's run ends.
+    end: []usize,
+
+    fn init(gpa: std.mem.Allocator, ops: []const Op) error{OutOfMemory}!Runs {
+        const shift = try gpa.alloc(isize, ops.len);
+        errdefer gpa.free(shift);
+        const end = try gpa.alloc(usize, ops.len);
+        var i = ops.len;
+        while (i > 0) {
+            i -= 1;
+            const delta = @as(isize, @intCast(ops[i].inserted.len)) - @as(isize, @intCast(ops[i].removed.len));
+            const chained = i + 1 < ops.len and ops[i + 1].at + ops[i + 1].removed.len <= ops[i].at;
+            shift[i] = delta + if (chained) shift[i + 1] else 0;
+            end[i] = if (chained) end[i + 1] else i + 1;
+        }
+        return .{ .ops = ops, .shift = shift, .end = end };
+    }
+
+    fn deinit(r: *Runs, gpa: std.mem.Allocator) void {
+        gpa.free(r.shift);
+        gpa.free(r.end);
+    }
+
+    /// The first op of `ops[i..end]` at or before `at` (their `at`s go down).
+    fn firstAtOrBefore(r: *const Runs, i: usize, end: usize, at: usize) usize {
+        return i + std.sort.partitionPoint(Op, r.ops[i..end], at, struct {
+            fn after(x: usize, op: Op) bool {
+                return op.at > x;
+            }
+        }.after);
+    }
+
+    /// Where `pos` goes through ops[from..to] (`to` a run's end), as
+    /// `transform` op by op would take it.
+    fn position(r: *const Runs, pos: usize, bias: Bias, from: usize, to: usize) usize {
+        var at = pos;
+        var i = from;
+        while (i < to) {
+            const end = r.end[i];
+            // Ops after it leave it; touching ones go one by one; once
+            // one is wholly before it, so are the rest of the run.
+            var j = r.firstAtOrBefore(i, end, at);
+            while (j < end) : (j += 1) {
+                const op = r.ops[j];
+                if (at > op.at + op.removed.len) {
+                    at = @intCast(@as(isize, @intCast(at)) + r.shift[j]);
+                    break;
+                }
+                at = transform(at, bias, op);
+            }
+            i = end;
+        }
+        return at;
+    }
+
+    /// Moves `e` through ops[from..], as `moveThrough` op by op would;
+    /// false when one overlaps it.
+    fn moveEdit(r: *const Runs, e: *Edit, from: usize) bool {
+        var i = from;
+        while (i < r.ops.len) {
+            const end = r.end[i];
+            var j = r.firstAtOrBefore(i, end, e.to);
+            while (j < end) : (j += 1) {
+                const op = r.ops[j];
+                if (e.from > op.at + op.removed.len) {
+                    e.from = @intCast(@as(isize, @intCast(e.from)) + r.shift[j]);
+                    e.to = @intCast(@as(isize, @intCast(e.to)) + r.shift[j]);
+                    break;
+                }
+                if (!moveThrough(e, op)) return false;
+            }
+            i = end;
+        }
+        return true;
+    }
+};
 
 /// Moves `e`'s range through `later`: shifted when `later` is entirely
 /// before it, unchanged when entirely after; false when they overlap.
@@ -796,4 +896,148 @@ test "another author's typing after a mark changes the mark, even when it joins 
     const saved = try b.mark(local);
     try b.editWith(7, &.{.{ .from = 1, .to = 1, .text = "b" }}, .{ .merge = true });
     try testing.expect(!std.meta.eql(saved, try b.mark(local)));
+}
+
+/// Random sorted, non-overlapping edits of `b`'s text (touching and
+/// insertions at one place included), at most `max` of them.
+fn randomEdits(rand: std.Random, b: *const Buffer, out: []Edit) []Edit {
+    const texts = [_][]const u8{ "", "x", "yz", "\n", "abcd" };
+    var n: usize = 0;
+    var at: usize = 0;
+    while (n < out.len and at <= b.len() and rand.uintLessThan(u8, 8) != 0) : (n += 1) {
+        const from = at + rand.uintAtMost(usize, @min(4, b.len() - at));
+        const to = from + rand.uintAtMost(usize, @min(3, b.len() - from));
+        out[n] = .{ .from = from, .to = to, .text = texts[rand.uintLessThan(usize, texts.len)] };
+        at = to; // the next may touch, or insert at the same place
+    }
+    return out[0..n];
+}
+
+test "apply moves anchors as moving them through each op in turn does" {
+    var prng = std.Random.DefaultPrng.init(0x5e1);
+    const rand = prng.random();
+    var b = try Buffer.init(testing.allocator, 0, "the quick brown fox\njumps over\nthe lazy dog\n");
+    defer b.deinit();
+    var anchors: [24]Anchor = undefined;
+    for (&anchors, 0..) |*a, i| a.* = try b.addAnchor(i * 2, if (i % 2 == 0) .left else .right);
+    var buf: [12]Edit = undefined;
+    var before: [anchors.len]usize = undefined;
+    for (0..1000) |_| {
+        // Anchors anywhere, at edits' ends and inside them too.
+        for (anchors) |a| b.moveAnchor(a, rand.uintAtMost(usize, b.len()));
+        for (anchors, &before) |a, *p| p.* = b.offset(a);
+        const first = b.log.items.len;
+        try b.edit(rand.uintLessThan(Author, 2), randomEdits(rand, &b, &buf));
+        for (anchors, before) |a, p| {
+            var want = p;
+            for (b.log.items[first..]) |op| want = transform(want, b.anchors.items[@backingInt(a)].?.bias, op);
+            try testing.expectEqual(want, b.offset(a));
+        }
+    }
+}
+
+/// `invert` as it was, op by op through every later op: what the fast
+/// one must agree with.
+fn invertReference(b: *Buffer, g: u32) error{OutOfMemory}!?[]Edit {
+    const group = b.groups.items[g];
+    const ops = b.log.items[group.first..][0..group.count];
+    const out = try b.gpa.alloc(Edit, ops.len);
+    errdefer b.gpa.free(out);
+    for (ops, out) |op, *e| e.* = .{ .from = op.at, .to = op.at + op.inserted.len, .text = op.removed };
+    for (out, 0..) |*e, k| for (ops[k + 1 ..]) |later| {
+        if (!moveThrough(e, later)) {
+            b.gpa.free(out);
+            return null;
+        }
+    };
+    var since: std.ArrayList(u32) = .empty;
+    defer since.deinit(b.gpa);
+    for (g + 1..b.groups.items.len) |i| {
+        const h: u32 = @intCast(i);
+        const top = if (since.items.len > 0) since.items[since.items.len - 1] else null;
+        if (top != null and b.groups.items[h].inverts == top) {
+            _ = since.pop();
+        } else try since.append(b.gpa, h);
+    }
+    for (since.items) |h| for (b.log.items[b.groups.items[h].first..][0..b.groups.items[h].count]) |later| {
+        for (out) |*e| if (!moveThrough(e, later)) {
+            b.gpa.free(out);
+            return null;
+        };
+    };
+    std.mem.reverse(Edit, out);
+    std.mem.sort(Edit, out, {}, struct {
+        fn less(_: void, x: Edit, y: Edit) bool {
+            return x.from < y.from;
+        }
+    }.less);
+    return out;
+}
+
+test "invert gives what moving each op through every later one gives" {
+    var prng = std.Random.DefaultPrng.init(0x1a7);
+    const rand = prng.random();
+    var b = try Buffer.init(testing.allocator, 0, "the quick brown fox\njumps over\nthe lazy dog\n");
+    defer b.deinit();
+    var buf: [12]Edit = undefined;
+    for (0..600) |_| {
+        const author = rand.uintLessThan(Author, 3);
+        switch (rand.uintLessThan(u8, 6)) {
+            0 => _ = b.undo(author) catch {},
+            1 => _ = b.redo(author) catch {},
+            // Typing (merged groups: ops going forward) and plain edits.
+            2, 3 => try b.editWith(author, randomEdits(rand, &b, &buf), .{ .merge = true }),
+            else => try b.edit(author, randomEdits(rand, &b, &buf)),
+        }
+        // The last few groups, and a few anywhere.
+        const groups = b.groups.items.len;
+        for (0..8) |i| {
+            if (groups == 0) break;
+            const g: u32 = @intCast(if (i < 4) groups - 1 - @min(i, groups - 1) else rand.uintLessThan(usize, groups));
+            const want = try invertReference(&b, g);
+            defer if (want) |w| testing.allocator.free(w);
+            const got = try b.invert(g);
+            defer if (got) |x| testing.allocator.free(x);
+            try testing.expectEqual(want == null, got == null);
+            if (want) |w| for (w, got.?) |x, y| {
+                try testing.expectEqual(x.from, y.from);
+                try testing.expectEqual(x.to, y.to);
+                try testing.expectEqualStrings(x.text, y.text);
+            };
+        }
+    }
+}
+
+test "an edit at 100,000 cursors, typing more there, and undoing it all take moments, not hours" {
+    const n = 100_000;
+    // The testing allocator keeps a stack trace per allocation: too slow
+    // for a million of them.
+    const gpa = std.heap.smp_allocator;
+    const start = try gpa.alloc(u8, n * 2);
+    defer gpa.free(start);
+    for (0..n) |i| @memcpy(start[i * 2 ..][0..2], "a\n");
+    var b = try Buffer.init(gpa, 0, start);
+    defer b.deinit();
+    // A selection (two anchors) per line, as the editor keeps them.
+    const anchors = try gpa.alloc(Anchor, n * 2);
+    defer gpa.free(anchors);
+    for (anchors, 0..) |*a, i| a.* = try b.addAnchor((i / 2) * 2 + 1, .right);
+    const edits = try gpa.alloc(Edit, n);
+    defer gpa.free(edits);
+    for (0..3) |k| {
+        // Typing at the end of every line: one step, three keys.
+        for (edits, 0..) |*e, i| {
+            const at = b.offset(anchors[i * 2]);
+            e.* = .{ .from = at, .to = at, .text = "xyz"[k..][0..1] };
+        }
+        try b.editWith(local, edits, .{ .merge = true });
+    }
+    try testing.expectEqual(n * 5, b.len());
+    try testing.expectEqual(n * 5 - 1, b.offset(anchors[anchors.len - 1])); // after the typing
+    var head: [5]u8 = undefined;
+    try testing.expectEqualStrings("axyz\n", b.text.copy(0, &head));
+    try testing.expect(try b.undo(local));
+    try testing.expectEqual(n * 2, b.len());
+    try testing.expect(try b.redo(local));
+    try testing.expectEqual(n * 5, b.len());
 }

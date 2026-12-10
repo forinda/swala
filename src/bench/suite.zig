@@ -22,6 +22,8 @@
 //!   made a byte offset and back (`lsp/position.zig`, ms).
 //! - `lsp_diagnose_10k_1MB_line`: 20,000 positions in order on that line
 //!   made offsets, as a publish of 10,000 diagnostics maps them (ms).
+//! - `type_100k_carets`: a character typed at 100,000 carets (one per
+//!   line), then undone (ms; #3's selection commands edit so).
 //! - `startup_1MB`: the font read, a 1 MB file opened, the first frame.
 //! - `memory_open_<size>`, `memory_edited_<size>`: heap bytes for an
 //!   open file (mapped, its lines counted) and after 1000 edits.
@@ -93,6 +95,7 @@ pub const Bench = struct {
             // Throughput doesn't hang on the size: not 1 GB (minutes).
             if (size <= 100 << 20) try b.findThroughput(size);
         }
+        try b.carets();
         try b.startup();
         try b.projectSearch();
         try b.highlightEdit();
@@ -254,6 +257,33 @@ pub const Bench = struct {
             if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
         }
         try b.record(sweep_name, "time", "ms", samples);
+    }
+
+    /// A character typed at a caret on every line, then undone: an edit
+    /// of many ranges, anchors and all (`Buffer.apply`, `invert`).
+    fn carets(b: *Bench) !void {
+        const n: usize = if (b.scale == .tiny) 1000 else 100_000;
+        var name_buf: [64]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buf, "type_{d}k_carets", .{n / 1000});
+        if (!b.wants(name)) return;
+        const text = try b.gpa.alloc(u8, n * 2);
+        defer b.gpa.free(text);
+        for (0..n) |i| text[2 * i ..][0..2].* = "x\n".*;
+        var editor = try Editor.init(b.gpa, text);
+        defer editor.deinit();
+        try editor.run(Buffer.local, .{ .find = .{ .query = "x" } });
+        try editor.run(Buffer.local, .{ .select_all_matches = .{} });
+        try editor.run(Buffer.local, .{ .move = .{ .motion = .right } });
+        const samples = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(samples);
+        for (0..b.warmup + b.samples) |i| {
+            const t = b.now();
+            try editor.run(Buffer.local, .{ .insert = .{ .text = "a" } });
+            try editor.run(Buffer.local, .{ .undo = .{} });
+            if (editor.buffer.len() != n * 2) return error.WrongPlace;
+            if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+        }
+        try b.record(name, "time", "ms", samples);
     }
 
     fn startup(b: *Bench) !void {
@@ -687,7 +717,7 @@ test "every benchmark runs, tiny: one JSON line each, numbers above zero" {
         try names.append(testing.allocator, r.name);
     }
     try testing.expectEqual(b.count, names.items.len);
-    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_64KB", "project_search_20_files", "highlight_edit_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
+    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_64KB", "project_search_20_files", "highlight_edit_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line", "type_1k_carets" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
         for (names.items) |n| {
             if (std.mem.eql(u8, n, want)) break;
         } else {

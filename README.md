@@ -56,6 +56,15 @@ Started from the launcher with no file, swala opens an untitled document; Ctrl+S
 desktop's save dialog, through xdg-desktop-portal). Opening several files from a file manager opens the first: swala
 edits one file at a time for now, and says in the window which files it didn't open.
 
+## Selection commands
+
+Commands that work on every selection at once, from the palette (Ctrl+Shift+P) or a key: select the matches of a
+regular expression inside the selections (Ctrl+K S), split them at it (Ctrl+K Shift+S) or into lines (Shift+Alt+I),
+keep or drop those that match (Ctrl+K K, Ctrl+K Shift+K), replace in them with `$1` groups (Ctrl+K R, with a count of
+what it would replace), upper, lower and title case (Ctrl+K U, L, T), and trim, sort, unique, reverse, rotate, align
+and number them. A single selection works on its lines. Those that need a pattern ask for it (empty: the find query);
+each says what it did, and each is one undo step. An agent gets the same commands with their arguments.
+
 ## Language servers
 
 swala runs a language server for the files you open and shows what it says: errors and warnings underlined and in

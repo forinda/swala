@@ -23,6 +23,8 @@ const commands = @import("commands.zig");
 const ProjectPanel = @import("project_panel.zig").ProjectPanel;
 const problems_panel = @import("problems_panel.zig");
 const Servers = @import("lsp/Servers.zig");
+const Prompt = @import("prompt.zig").Prompt;
+const PromptKind = @import("prompt.zig").Kind;
 
 /// The palette's place in the source, for its ID.
 const palette_src = paletteSrc();
@@ -55,6 +57,11 @@ pub const View = struct {
     palette_query: std.ArrayList(u8) = .empty,
     /// What had the focus when the palette opened.
     palette_return: zui.Id = .none,
+    /// Asks a selection command for its pattern (prompt.zig).
+    prompt: Prompt = .{},
+    /// What selection commands did, or why they refused, for a moment
+    /// over the bottom right corner (announced: `status` nodes).
+    toasts: zui.widgets.Toasts = .{},
     /// Project search, below the text (Ctrl+Shift+F).
     project: ProjectPanel = .{},
     /// The files open (main's): searched as buffers, and where a
@@ -412,6 +419,7 @@ pub const View = struct {
         v.find_bar.deinit(v.editor.gpa);
         v.palette_query.deinit(v.editor.gpa);
         v.project.deinit(v.editor.gpa);
+        v.prompt.deinit(v.editor.gpa);
     }
 
     /// Does what a key bound to `a` asks (key `k`); true when the
@@ -420,6 +428,24 @@ pub const View = struct {
     fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: usize) !bool {
         switch (a) {
             .command => |cmd| {
+                // A selection command with no pattern asks for one; what's
+                // typed after the shortcut goes to its field.
+                if (PromptKind.of(cmd)) |kind| {
+                    if (k.repeat) return false;
+                    v.palette_open = false;
+                    v.prompt.show(kind);
+                    // The chord's last key types its letter right after:
+                    // not the field's.
+                    const own_text = !k.mods.ctrl and !k.mods.alt and !k.mods.super and ei + 1 < f.events.len and f.events[ei + 1] == .text;
+                    f.focusAfter(Prompt.fieldId(f), if (own_text) ei + 1 else ei);
+                    try zui.widgets.textInputSelectAll(f, Prompt.fieldId(f)); // the last pattern, typed over
+                    return false;
+                }
+                if (Editor.summarizes(cmd)) {
+                    if (k.repeat) return false; // held, a sort or split runs once
+                    _ = v.runLocalSummary(f.arena, cmd) catch |e| if (Editor.refusal(e) == null) return e;
+                    return true;
+                }
                 try v.run(cmd);
                 return true;
             },
@@ -482,6 +508,11 @@ pub const View = struct {
         }
         const chosen = try zui.widgets.palette(f, palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = "Run a command", .return_focus = v.palette_return }) orelse return false;
         const name = commands.no_args[chosen].name;
+        if (PromptKind.named(name)) |kind| {
+            v.prompt.show(kind);
+            v.prompt.focus_field = true;
+            return false;
+        }
         _ = commands.run(v, f.arena, Buffer.local, name, null) catch |e| {
             log.warn("command {s}: {t}", .{ name, e });
             return false;
@@ -550,7 +581,7 @@ pub const View = struct {
                     // it in this frame goes to the text.
                     // With the palette open, Escape is its (it closes);
                     // else it closes the bar or panel that has the keys.
-                    if (e.key.pressed and e.key.key == .escape and !v.palette_open and !f.escape_taken) {
+                    if (e.key.pressed and e.key.key == .escape and !v.palette_open and !v.prompt.open and !f.escape_taken) {
                         // The bar's own: zui closes it, after what came
                         // before in the frame (and takes the Escape).
                         if (v.find_bar.find.revealed and v.find_bar.owns(f.targets[ei])) {
@@ -605,6 +636,9 @@ pub const View = struct {
                     if (k.pressed) switch (v.keymap.press(k)) {
                         .action => |a| {
                             took = true;
+                            // Escape did something here (collapsed the
+                            // carets): a toast over it stays.
+                            if (k.key == .escape) f.escape_taken = true;
                             if (try v.act(f, a, k, ei)) moved = true;
                         },
                         .pending => took = true,
@@ -689,6 +723,12 @@ pub const View = struct {
         // The command palette, over everything (a popup layer); what it
         // runs shows in this frame.
         if (try v.buildPalette(f)) moved = true;
+        // A selection command's pattern, asked for over the text; what it
+        // runs shows in this frame.
+        if (try v.prompt.build(f, v.editor, click_id)) |cmd| {
+            _ = v.runLocalSummary(f.arena, cmd) catch |e| if (Editor.refusal(e) == null) return e;
+            moved = true;
+        }
         // Where to save an untitled document: asked, then answered.
         try v.saveAs(f);
         // Decorations through this frame's edits (the bar's, the
@@ -1064,6 +1104,8 @@ pub const View = struct {
         }
         f.endNode(); // document
         f.endNode(); // window
+        // What selection commands said, over everything, last.
+        _ = try zui.widgets.toasts(f, @src(), &v.toasts);
     }
 
     /// Draws the text an input method is composing at `caret`, over the
@@ -1183,6 +1225,30 @@ pub const View = struct {
 
     pub fn runLocal(v: *View, cmd: Editor.Command) Editor.Error!void {
         return v.run(cmd);
+    }
+
+    /// `runLocal`, saying what it did; a preview's texts in `arena`. A
+    /// selection command's summary, or why it refused, shows as a toast
+    /// (and the refusal is returned).
+    pub fn runLocalSummary(v: *View, arena: std.mem.Allocator, cmd: Editor.Command) Editor.Error!Editor.Summary {
+        v.trailing = null;
+        const sum = v.editor.runSummary(arena, Buffer.local, cmd) catch |err| switch (err) {
+            error.Conflict => {
+                log.info("{t}: someone else changed that text since; skipped", .{cmd});
+                return .{ .selections_before = 0, .selections = 0 };
+            },
+            else => |e| {
+                if (Editor.summarizes(cmd)) if (Editor.refusal(e)) |why| {
+                    _ = v.toasts.show(why, .{});
+                };
+                return e;
+            },
+        };
+        if (Editor.summarizes(cmd)) {
+            var buf: [128]u8 = undefined;
+            _ = v.toasts.show(Editor.describe(sum, cmd, &buf), .{});
+        }
+        return sum;
     }
 
     fn run(v: *View, cmd: Editor.Command) Editor.Error!void {
@@ -5159,4 +5225,203 @@ test "lsp: the problems panel lists every source's problems; Enter goes to one; 
     r.w.inject(.{ .text = .init("y") });
     try r.frame();
     try std.testing.expectEqual(22, r.range()[0]);
+}
+
+test "#3: Ctrl+K S asks for a pattern; Enter selects the matches and says so; the keys go back to the text" {
+    var h: Harness = undefined;
+    try h.init("a=1, b=2");
+    defer h.deinit();
+    h.key(.a, .{ .ctrl = true }); // select all
+    h.key(.k, .{ .ctrl = true });
+    // The chord's own key types its letter, which goes nowhere.
+    h.w.inject(.{ .key = .{ .key = .s, .code = 0, .mods = .{}, .pressed = true } });
+    h.w.inject(.{ .text = .init("s") });
+    h.w.inject(.{ .key = .{ .key = .s, .code = 0, .mods = .{}, .pressed = false } });
+    h.w.inject(.{ .text = .init("\\d") }); // right after the shortcut: the prompt's
+    try h.frame();
+    try std.testing.expect(h.view.prompt.open);
+    try std.testing.expectEqualStrings("\\d", h.view.prompt.pattern.items);
+    try std.testing.expect(nodeOf(&h.ui, .dialog, "Select Matches") != null);
+    try expectContents(&h, "a=1, b=2");
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.expect(!h.view.prompt.open);
+    try std.testing.expectEqual(2, (try h.view.editor.selectionsOf(Editor.Buffer.local)).list.items.len);
+    try std.testing.expectEqual(.{ 2, 3 }, h.range(0));
+    try std.testing.expectEqualStrings("1 selection, now 2", h.view.toasts.entries[0].text());
+    h.w.inject(.{ .text = .init("9") });
+    try h.frame();
+    try expectContents(&h, "a=9, b=9");
+}
+
+test "#3: in the prompt, a pattern that doesn't compile says why on Enter, not while typing; Escape changes nothing" {
+    var h: Harness = undefined;
+    try h.init("abc");
+    defer h.deinit();
+    h.key(.a, .{ .ctrl = true });
+    h.key(.k, .{ .ctrl = true });
+    h.key(.k, .{}); // keep_matching
+    h.w.inject(.{ .text = .init("(") });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.prompt.problem_len); // no alert per key
+    // The field says what Enter does: the command, on screen too.
+    try std.testing.expect(nodeOf(&h.ui, .text_input, "Keep selections matching") != null);
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.prompt.open);
+    try std.testing.expect(h.view.prompt.problem_len > 0);
+    try std.testing.expect(nodeOf(&h.ui, .alert, h.view.prompt.problem_buf[0..h.view.prompt.problem_len]) != null);
+    // Tab stays in the dialog: typing doesn't reach the text behind it.
+    h.key(.tab, .{});
+    h.key(.tab, .{ .shift = true });
+    try h.frame();
+    h.w.inject(.{ .text = .init("z") });
+    try h.frame();
+    try expectContents(&h, "abc");
+    try std.testing.expectEqual(0, h.view.prompt.problem_len); // changed: said again on Enter
+    h.key(.escape, .{});
+    try h.frame();
+    try std.testing.expect(!h.view.prompt.open);
+    try std.testing.expectEqual(.{ 0, 3 }, h.range(0));
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try expectContents(&h, "x");
+}
+
+test "#3: an empty pattern with no find query keeps the prompt open and says so; the last pattern comes back, selected" {
+    var h: Harness = undefined;
+    try h.init("a1 b2");
+    defer h.deinit();
+    h.key(.a, .{ .ctrl = true });
+    h.key(.k, .{ .ctrl = true });
+    h.key(.s, .{});
+    try h.frame();
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.expect(h.view.prompt.open);
+    try std.testing.expectEqualStrings("Type a pattern: there's no find query to use", h.view.prompt.problem_buf[0..h.view.prompt.problem_len]);
+    h.w.inject(.{ .text = .init("\\d") });
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.expectEqual(2, (try h.view.editor.selectionsOf(Editor.Buffer.local)).list.items.len);
+    // Again: the last pattern, typed over.
+    h.key(.a, .{ .ctrl = true });
+    h.key(.k, .{ .ctrl = true });
+    h.key(.k, .{ .shift = true }); // drop_matching
+    h.w.inject(.{ .text = .init("b") });
+    try h.frame();
+    try std.testing.expectEqualStrings("b", h.view.prompt.pattern.items);
+    // Its button runs it too.
+    h.clickNode(.button, "Drop");
+    try h.frame();
+    try std.testing.expect(!h.view.prompt.open);
+}
+
+test "#3: a press outside closes the prompt and keeps the focus where it went; Escape on carets leaves the toast" {
+    var h: Harness = undefined;
+    try h.init("a\nb\n");
+    defer h.deinit();
+    h.key(.a, .{ .ctrl = true });
+    h.key(.i, .{ .shift = true, .alt = true }); // split_lines
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.toasts.len);
+    h.key(.escape, .{}); // collapses the carets, not the toast too
+    try h.frame();
+    try std.testing.expectEqual(1, (try h.view.editor.selectionsOf(Editor.Buffer.local)).list.items.len);
+    try std.testing.expectEqual(1, h.view.toasts.len);
+    h.key(.f, .{ .ctrl = true }); // the find bar
+    try h.frame();
+    h.click(h.at(0, 0)); // the keys back to the text, the bar still open
+    try h.frame();
+    h.key(.k, .{ .ctrl = true });
+    h.key(.s, .{});
+    try h.frame();
+    try std.testing.expect(h.view.prompt.open);
+    // A press in the find bar's field: the prompt closes, the field keeps the keys.
+    const field = nodeOf(&h.ui, .text_input, "Find").?.bounds;
+    h.click(.{ .x = field.x + 4, .y = field.y + field.h / 2 });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.prompt.open);
+    h.w.inject(.{ .text = .init("q") });
+    try h.frame();
+    try std.testing.expect(std.mem.indexOfScalar(u8, h.view.find_bar.find.query.items, 'q') != null);
+    try expectContents(&h, "a\nb\n");
+}
+
+test "#3: Ctrl+K R asks for a pattern, then the replacement; its preview counts; Enter replaces once" {
+    var h: Harness = undefined;
+    try h.init("a1 b2 c3");
+    defer h.deinit();
+    h.key(.a, .{ .ctrl = true });
+    h.key(.k, .{ .ctrl = true });
+    h.key(.r, .{});
+    h.w.inject(.{ .text = .init("[ab]") });
+    try h.frame();
+    h.key(.enter, .{}); // on to the replacement
+    try h.frame();
+    h.w.inject(.{ .text = .init("_") });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("Would replace 2: a to _", h.view.prompt.would_buf[0..h.view.prompt.would_len]);
+    try expectContents(&h, "a1 b2 c3");
+    h.key(.enter, .{});
+    try h.frame();
+    try expectContents(&h, "_1 _2 c3");
+    try std.testing.expectEqualStrings("Replaced 2", h.view.toasts.entries[0].text());
+    _ = try h.view.editor.run(Editor.Buffer.local, .{ .undo = .{} });
+    try expectContents(&h, "a1 b2 c3");
+}
+
+test "#3: the palette's selection commands: a pattern one asks, the rest run; a refusal says why" {
+    var h: Harness = undefined;
+    try h.init("b\na\n");
+    defer h.deinit();
+    h.key(.a, .{ .ctrl = true });
+    h.key(.p, .{ .ctrl = true, .shift = true });
+    h.w.inject(.{ .text = .init("sort_selections") });
+    try h.frame();
+    h.key(.enter, .{});
+    try h.frame();
+    try expectContents(&h, "a\nb\n");
+    h.key(.p, .{ .ctrl = true, .shift = true });
+    h.w.inject(.{ .text = .init("drop_matching") });
+    try h.frame();
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.expect(h.view.prompt.open);
+    try h.frame(); // the field has the keys
+    h.w.inject(.{ .text = .init("a") });
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.expectEqualStrings("No selection would be left; nothing changed", h.view.toasts.entries[h.view.toasts.len - 1].text());
+    try std.testing.expectEqual(.{ 0, 4 }, h.range(0));
+}
+
+test "#3: a chord ending in Ctrl+S types nothing: what's typed right after is the prompt's (review)" {
+    var h: Harness = undefined;
+    try h.init("x1 y2");
+    defer h.deinit();
+    try h.view.keymap.bind("ctrl+k ctrl+s", .{ .command = .{ .select_matches = .{} } });
+    h.key(.k, .{ .ctrl = true });
+    // Typed fast: in the same frame, before Ctrl+S is let go.
+    h.w.inject(.{ .key = .{ .key = .s, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    h.w.inject(.{ .text = .init("\\d") });
+    h.w.inject(.{ .key = .{ .key = .s, .code = 0, .mods = .{ .ctrl = true }, .pressed = false } });
+    try h.frame();
+    try std.testing.expectEqualStrings("\\d", h.view.prompt.pattern.items);
+}
+
+test "#3: a binding that gives the pattern runs without asking" {
+    var h: Harness = undefined;
+    try h.init("x1 y2");
+    defer h.deinit();
+    try h.view.keymap.bind("alt+d", .{ .command = .{ .select_matches = .{ .pattern = "\\d" } } });
+    h.key(.a, .{ .ctrl = true });
+    h.key(.d, .{ .alt = true });
+    try h.frame();
+    try std.testing.expect(!h.view.prompt.open);
+    try std.testing.expectEqual(2, (try h.view.editor.selectionsOf(Editor.Buffer.local)).list.items.len);
 }
