@@ -122,6 +122,9 @@ const Entry = struct {
     disk: Document.Disk,
     /// Too big to send: said once.
     too_big: bool = false,
+    /// `doc.target` when its URI was made (borrowed, compared by
+    /// address): Save As gives a new one.
+    target: []const u8,
 };
 
 /// Servers for the files in `files`, as `config` sets them, in the
@@ -400,12 +403,20 @@ fn unwatch(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
 /// Opens `doc` on `sv` once it's ready, else sends its edits and saves.
 fn sync(s: *Servers, sv: *Server, doc: *Document) error{OutOfMemory}!void {
     if (sv.client.state != .ready) return;
+    // Saved as another file: closed under its old name, opened anew.
+    for (sv.docs.items, 0..) |*e, i| if (e.doc == doc and (e.target.ptr != doc.target.ptr or e.target.len != doc.target.len)) {
+        try sv.client.didClose(&e.lsp);
+        doc.editor.decorations.clear(sv.source);
+        e.lsp.deinit(s.gpa);
+        _ = sv.docs.swapRemove(i);
+        break;
+    };
     const e = for (sv.docs.items) |*e| {
         if (e.doc == doc) break e;
     } else blk: {
         try sv.docs.ensureUnusedCapacity(s.gpa, 1);
         const uri = try fileUri(s.gpa, s.root, doc.target);
-        sv.docs.appendAssumeCapacity(.{ .doc = doc, .lsp = .{ .uri = uri, .language = sv.language }, .disk = doc.disk });
+        sv.docs.appendAssumeCapacity(.{ .doc = doc, .lsp = .{ .uri = uri, .language = sv.language }, .disk = doc.disk, .target = doc.target });
         break :blk &sv.docs.items[sv.docs.items.len - 1];
     };
     const b = &doc.editor.buffer;
@@ -741,6 +752,20 @@ test "a Zig file starts zls (built in); didOpen waits for initialized; diagnosti
     // Another source's decorations stay through all of it.
 }
 
+test "Save As: the server closes the old file and opens the new one" {
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("a.zig", "x\n");
+    try r.frame(0);
+    try r.answerInit(caps);
+    const old = (try r.last("textDocument/didOpen")).object.get("params").?.object.get("textDocument").?.object.get("uri").?.string;
+    try o.doc.saveAs("b.zig");
+    try r.frame(0);
+    try testing.expectEqualStrings(old, (try r.last("textDocument/didClose")).object.get("params").?.object.get("textDocument").?.object.get("uri").?.string);
+    try testing.expect(std.mem.endsWith(u8, (try r.last("textDocument/didOpen")).object.get("params").?.object.get("textDocument").?.object.get("uri").?.string, "/b.zig"));
+}
+
 test "a crash clears the server's decorations and restarts it with back-off; five deaths in three minutes stop it" {
     var r: Rig = undefined;
     try r.init("{}");
@@ -970,7 +995,7 @@ fn diagnoseOnce(gpa: std.mem.Allocator, b: *Buffer, d: *decoration.Decorations) 
     defer sv.docs.deinit(gpa);
     var mirror = b.snapshot();
     defer mirror.deinit();
-    try sv.docs.append(gpa, .{ .doc = &doc, .lsp = .{ .uri = @constCast("file:///p/a.zig"), .language = "zig", .mirror = mirror, .version = 1 }, .disk = undefined });
+    try sv.docs.append(gpa, .{ .doc = &doc, .lsp = .{ .uri = @constCast("file:///p/a.zig"), .language = "zig", .mirror = mirror, .version = 1 }, .disk = undefined, .target = "" });
     var s: Servers = undefined;
     s.gpa = gpa;
     const items = [_]Client.Diagnostic{
