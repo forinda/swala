@@ -1064,6 +1064,12 @@ test "a server that stops reading is killed once too much waits" {
 }
 
 test "a write to a server gone (EPIPE) is a death, not swala's" {
+    // As in a program that left SIGPIPE as it comes (the test runner
+    // handles it): the client makes it EPIPE.
+    var old: linux.Sigaction = undefined;
+    const dfl: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.DFL }, .mask = linux.sigemptyset(), .flags = 0 };
+    _ = linux.sigaction(.PIPE, &dfl, &old);
+    defer _ = linux.sigaction(.PIPE, &old, null);
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1124,17 +1130,25 @@ test "a real process: its exit is heard through a Sources watch and it is reaped
     std.Io.Dir.cwd().access(testing.io, "/bin/sh", .{}) catch return error.SkipZigTest;
     var c: Client = .init(testing.allocator);
     defer c.deinit();
-    var io = testing.io;
-    const launch: Launch = .{ .ctx = &io, .call = struct {
+    // The process may be gone before `initialize` is written (EPIPE):
+    // its pid is kept here.
+    const Spawned = struct {
+        io: std.Io,
+        pid: ?linux.pid_t = null,
         fn call(ctx: *anyopaque, argv: []const []const u8) LaunchError!Pipes {
-            return spawn(@as(*std.Io, @ptrCast(@alignCast(ctx))).*, argv);
+            const sp: *@This() = @ptrCast(@alignCast(ctx));
+            const p = try spawn(sp.io, argv);
+            sp.pid = p.pid;
+            return p;
         }
-    }.call };
+    };
+    var spawned: Spawned = .{ .io = testing.io };
+    const launch: Launch = .{ .ctx = &spawned, .call = Spawned.call };
     try c.start(launch, &.{ "/bin/sh", "-c", "exit 3" }, "file:///p");
-    const pid = c.pid.?;
+    const pid = spawned.pid.?;
     var sources = @import("zui").Sources.init(testing.allocator);
     defer sources.deinit();
-    try sources.watchFd(c.from, .{ .readable = true });
+    if (c.from >= 0) try sources.watchFd(c.from, .{ .readable = true });
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var heard: std.ArrayList(Heard) = .empty;
