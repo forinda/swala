@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-//! swala's settings (#263): `config.json` in `$XDG_CONFIG_HOME/swala/`
-//! (else `~/.config/swala/`), lenient JSON (`jsonc.zig`: comments and
+//! swala's settings (#263): `config.json` in each settings layer
+//! (`layers.zig`: shipped, the machine's, the user's
+//! `$XDG_CONFIG_HOME/swala/`, else `~/.config/swala/`), each key from
+//! the most specific layer that sets it; lenient JSON (`jsonc.zig`: comments and
 //! trailing commas). Everything is optional:
 //!
 //! ```json
@@ -19,9 +21,11 @@
 //! }
 //! ```
 //!
-//! The file is untrusted input: a syntax error is reported by line and
-//! column and the defaults are used; a wrong value is reported by its
-//! place (`languages.markdown.tab_width`) and its default kept.
+//! Each file is untrusted input: a syntax error is reported by file,
+//! line and column and that file left out (the layers below apply); a
+//! wrong value is reported by its place (`languages.markdown.tab_width`)
+//! and the value below it kept. `assets/config.json`, installed as the
+//! shipped layer, is every setting at its default (a test checks).
 //! `tab_width` and `line_numbers` are `Options`, which can also change
 //! while swala runs: the file is watched and reloaded, and the view's
 //! `set_option` command sets one.
@@ -108,22 +112,32 @@ pub const Config = struct {
     /// `text`, read from `file` (for messages); problems are logged and
     /// the defaults kept for what they touch.
     pub fn parse(gpa: std.mem.Allocator, text: []const u8, file: []const u8) error{OutOfMemory}!Config {
-        var c: Config = .{ .arena = .init(gpa) };
+        var c: Config = .{};
         errdefer c.deinit();
+        try c.apply(gpa, text, file);
+        return c;
+    }
+
+    /// Lays one layer's `text` (read from `file`, for messages) over `c`:
+    /// each key it sets replaces the one below; `languages`, `file_types`
+    /// and `language_servers` replace by their keys. Not JSON, or not an
+    /// object: the whole layer is left out (logged) and `usable` cleared.
+    pub fn apply(c: *Config, gpa: std.mem.Allocator, text: []const u8, file: []const u8) error{OutOfMemory}!void {
+        if (c.arena == null) c.arena = .init(gpa);
         const a = c.arena.?.allocator();
         var place: jsonc.Place = undefined;
         const root = jsonc.parse(a, text, &place) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.SyntaxError => {
-                log.warn("{s}:{d}:{d}: not JSON; using the defaults", .{ file, place.line, place.column });
+                log.warn("{s}:{d}:{d}: not JSON; this file left out", .{ file, place.line, place.column });
                 c.usable = false;
-                return c;
+                return;
             },
         };
         if (root != .object) {
-            log.warn("{s}: not a JSON object; using the defaults", .{file});
+            log.warn("{s}: not a JSON object; this file left out", .{file});
             c.usable = false;
-            return c;
+            return;
         }
         var it = root.object.iterator();
         while (it.next()) |e| {
@@ -138,14 +152,28 @@ pub const Config = struct {
             } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers")) {
                 c.options.set(key, v) catch log.warn("{s}: {s}: {s}; left out", .{ file, key, if (key[0] == 't') "not a whole number from 1 to 16" else "not true or false" });
             } else if (std.mem.eql(u8, key, "languages")) {
-                c.languages = try parseLanguages(a, v, file);
+                c.languages = try merge(Language, "name", a, c.languages, try parseLanguages(a, v, file));
             } else if (std.mem.eql(u8, key, "file_types")) {
-                c.file_types = try parseFileTypes(a, v, file);
+                c.file_types = try merge(FileType, "pattern", a, c.file_types, try parseFileTypes(a, v, file));
             } else if (std.mem.eql(u8, key, "language_servers")) {
-                c.language_servers = try parseLanguageServers(a, v, file);
+                const all = try merge(LanguageServer, "language", a, c.language_servers, try parseLanguageServers(a, v, file));
+                c.language_servers = all[0..@min(all.len, max_language_servers)];
             } else log.warn("{s}: {s}: not a setting; left out", .{ file, key });
         }
-        return c;
+    }
+
+    /// A layer's entries, then those below it that it doesn't name (by
+    /// `field`): the higher layer's come first, so they're found first.
+    fn merge(comptime T: type, comptime field: []const u8, a: std.mem.Allocator, below: []const T, over: []const T) error{OutOfMemory}![]const T {
+        var out: std.ArrayList(T) = .empty;
+        try out.appendSlice(a, over);
+        for (below) |old| {
+            const named = for (over) |o| {
+                if (std.mem.eql(u8, @field(o, field), @field(old, field))) break true;
+            } else false;
+            if (!named) try out.append(a, old);
+        }
+        return out.items;
     }
 
     fn parseLanguages(a: std.mem.Allocator, v: std.json.Value, file: []const u8) error{OutOfMemory}![]const Language {
@@ -266,24 +294,33 @@ pub const Config = struct {
         return out;
     }
 
-    /// `config.json` in `dir`; the defaults when there's none (or no
-    /// `dir`), or when it can't be read (logged).
-    pub fn load(gpa: std.mem.Allocator, io: Io, dir: ?Io.Dir) error{OutOfMemory}!Config {
-        const d = dir orelse return .{};
-        const text = d.readFileAlloc(io, file_name, gpa, .limited(max_size)) catch |e| switch (e) {
-            error.FileNotFound => return .{},
-            error.OutOfMemory => return error.OutOfMemory,
-            error.StreamTooLong => {
-                log.warn("{s}: over {d} bytes; using the defaults", .{ file_name, max_size });
-                return .{ .usable = false };
-            },
-            else => {
-                log.warn("{s}: {t}; using the defaults", .{ file_name, e });
-                return .{ .usable = false };
-            },
-        };
-        defer gpa.free(text);
-        return parse(gpa, text, file_name);
+    /// `config.json` in each of `layers`, least specific first, over
+    /// the defaults (`layers.zig`). A layer with no file is none; one
+    /// that can't be read is left out (logged) and `usable` cleared.
+    pub fn load(gpa: std.mem.Allocator, io: Io, layers: []const Layer) error{OutOfMemory}!Config {
+        var c: Config = .{};
+        errdefer c.deinit();
+        for (layers) |l| {
+            var name_buf: [std.fs.max_path_bytes]u8 = undefined;
+            const name = std.fmt.bufPrint(&name_buf, "{s}/{s}", .{ l.path, file_name }) catch file_name;
+            const text = l.dir.readFileAlloc(io, file_name, gpa, .limited(max_size)) catch |e| switch (e) {
+                error.FileNotFound => continue,
+                error.OutOfMemory => return error.OutOfMemory,
+                error.StreamTooLong => {
+                    log.warn("{s}: over {d} bytes; this file left out", .{ name, max_size });
+                    c.usable = false;
+                    continue;
+                },
+                else => {
+                    log.warn("{s}: {t}; this file left out", .{ name, e });
+                    c.usable = false;
+                    continue;
+                },
+            };
+            defer gpa.free(text);
+            try c.apply(gpa, text, name);
+        }
+        return c;
     }
 
     const max_size = 1 << 20;
@@ -309,18 +346,14 @@ pub const Config = struct {
     }
 };
 
+/// Every setting's key, as config.json writes it.
+pub const settings = [_][]const u8{ "font", "theme", "tab_width", "line_numbers", "languages", "file_types", "language_servers" };
+
+/// A folder settings are read from (`layers.zig`).
+pub const Layer = @import("layers.zig").Layer;
+
 /// The file's name in the config directory.
 pub const file_name = "config.json";
-
-/// swala's config directory: `$XDG_CONFIG_HOME/swala`, else
-/// `$HOME/.config/swala`; null without either. Spec:
-/// https://specifications.freedesktop.org/basedir-spec/latest/
-pub fn configDir(buf: []u8, xdg_config_home: ?[]const u8, home: ?[]const u8) ?[]const u8 {
-    if (xdg_config_home) |x| if (std.fs.path.isAbsolute(x))
-        return std.fmt.bufPrint(buf, "{s}/swala", .{x}) catch null;
-    const h = home orelse return null;
-    return std.fmt.bufPrint(buf, "{s}/.config/swala", .{h}) catch null;
-}
 
 const testing = std.testing;
 
@@ -332,7 +365,7 @@ test "no file, or an empty one: the defaults" {
     try testing.expectEqual(Options{}, c.options);
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    var none = try Config.load(testing.allocator, testing.io, tmp.dir);
+    var none = try Config.load(testing.allocator, testing.io, &.{.{ .dir = tmp.dir, .path = "." }});
     defer none.deinit();
     try testing.expectEqual(Options{}, none.options);
 }
@@ -410,13 +443,9 @@ test "load reads config.json from the config directory" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(testing.io, .{ .sub_path = file_name, .data = "{ \"tab_width\": 3 }" });
-    var c = try Config.load(testing.allocator, testing.io, tmp.dir);
+    var c = try Config.load(testing.allocator, testing.io, &.{.{ .dir = tmp.dir, .path = "." }});
     defer c.deinit();
     try testing.expectEqual(3, c.options.tab_width);
-    var buf: [256]u8 = undefined;
-    try testing.expectEqualStrings("/c/swala", configDir(&buf, "/c", "/home/u").?);
-    try testing.expectEqualStrings("/home/u/.config/swala", configDir(&buf, null, "/home/u").?);
-    try testing.expectEqual(null, configDir(&buf, null, null));
 }
 
 test "a file that can't be read as settings says so, so a reload keeps what's in use" {
@@ -431,7 +460,7 @@ test "a file that can't be read as settings says so, so a reload keeps what's in
     try testing.expect(good.usable); // a wrong key isn't the whole file
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    var none = try Config.load(testing.allocator, testing.io, tmp.dir);
+    var none = try Config.load(testing.allocator, testing.io, &.{.{ .dir = tmp.dir, .path = "." }});
     defer none.deinit();
     try testing.expect(none.usable); // no file: the defaults, on purpose
 }
@@ -469,4 +498,109 @@ test "language servers: a command and file types per language id; null turns one
     try testing.expectEqualStrings("zig", c.language_servers[1].language);
     try testing.expectEqual(null, c.language_servers[1].command);
     try testing.expectEqualStrings("--stdio", c.language_servers[2].command.?[1]);
+}
+
+test "layers: each key from the most specific layer that sets it; nested objects merge by key" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "shipped");
+    try tmp.dir.createDirPath(testing.io, "machine");
+    try tmp.dir.createDirPath(testing.io, "user");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "shipped/config.json", .data =
+        \\{ "tab_width": 4, "line_numbers": true, "theme": "dark",
+        \\  "languages": { "markdown": { "tab_width": 2 }, "zig": { "tab_width": 4 } },
+        \\  "file_types": { ".jsonl": "json", ".json": "json" },
+        \\  "language_servers": { "rust": { "command": ["rust-analyzer"] }, "go": { "command": ["gopls"] } } }
+    });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "machine/config.json", .data =
+        \\{ "tab_width": 8, "language_servers": { "go": null } }
+    });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "user/config.json", .data =
+        \\{ "tab_width": 3, "languages": { "zig": { "tab_width": 8 } }, "file_types": { ".jsonl": "zig", "Zonfile": "zig", ".config.json": "zig" } }
+    });
+    var dirs: [3]Io.Dir = undefined;
+    for (&dirs, [_][]const u8{ "shipped", "machine", "user" }) |*d, n| d.* = try tmp.dir.openDir(testing.io, n, .{});
+    defer for (&dirs) |*d| d.close(testing.io);
+    const layers = [_]Layer{
+        .{ .dir = dirs[0], .path = "shipped" },
+        .{ .dir = dirs[1], .path = "machine" },
+        .{ .dir = dirs[2], .path = "user" },
+    };
+    var c = try Config.load(testing.allocator, testing.io, &layers);
+    defer c.deinit();
+    try testing.expect(c.usable);
+    try testing.expectEqual(3, c.options.tab_width); // the user's
+    try testing.expect(c.options.line_numbers); // the shipped one's
+    try testing.expectEqualStrings("dark", c.theme);
+    try testing.expectEqual(2, c.tabWidthFor("markdown")); // kept from below
+    try testing.expectEqual(8, c.tabWidthFor("zig")); // replaced by key
+    try testing.expectEqualStrings("zig", c.languageFor("a.jsonl").?.names[0]); // the user's pattern wins
+    try testing.expectEqualStrings("zig", c.languageFor("Zonfile").?.names[0]);
+    // Two patterns match: the user's is found before the shipped one.
+    try testing.expectEqualStrings("zig", c.languageFor("a.config.json").?.names[0]);
+    try testing.expectEqualStrings("json", c.languageFor("a.json").?.names[0]);
+    // The machine turned go off; rust stays as shipped.
+    var go_off = false;
+    var rust = false;
+    for (c.language_servers) |ls| {
+        if (std.mem.eql(u8, ls.language, "go")) go_off = ls.command == null;
+        if (std.mem.eql(u8, ls.language, "rust")) rust = ls.command != null;
+    }
+    try testing.expect(go_off and rust);
+    var go_count: usize = 0;
+    for (c.language_servers) |ls| go_count += @intFromBool(std.mem.eql(u8, ls.language, "go"));
+    try testing.expectEqual(1, go_count); // one entry per key, not one per layer
+}
+
+test "layers: a broken layer is skipped whole, the ones below it still apply; a missing file is no layer" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected (#62)
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "shipped");
+    try tmp.dir.createDirPath(testing.io, "machine");
+    try tmp.dir.createDirPath(testing.io, "user");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "shipped/config.json", .data = "{ \"tab_width\": 4, \"line_numbers\": false }" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "machine/config.json", .data = "{ \"tab_width\": 8,, }" });
+    var dirs: [3]Io.Dir = undefined;
+    for (&dirs, [_][]const u8{ "shipped", "machine", "user" }) |*d, n| d.* = try tmp.dir.openDir(testing.io, n, .{});
+    defer for (&dirs) |*d| d.close(testing.io);
+    const layers = [_]Layer{
+        .{ .dir = dirs[0], .path = "shipped" },
+        .{ .dir = dirs[1], .path = "machine" },
+        .{ .dir = dirs[2], .path = "user" },
+    };
+    var c = try Config.load(testing.allocator, testing.io, &layers);
+    defer c.deinit();
+    try testing.expectEqual(4, c.options.tab_width); // the broken 8 is not taken
+    try testing.expect(!c.options.line_numbers);
+    try testing.expect(!c.usable); // a reload keeps what's in use
+    // The user's file removed (here: never there): the layers below show.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "machine/config.json", .data = "{}" });
+    var after = try Config.load(testing.allocator, testing.io, &layers);
+    defer after.deinit();
+    try testing.expect(after.usable);
+    try testing.expectEqual(4, after.options.tab_width);
+}
+
+test "the shipped config.json is every setting, at its default" {
+    const text = @embedFile("shipped_config");
+    var c = try Config.parse(testing.allocator, text, "assets/config.json");
+    defer c.deinit();
+    try testing.expect(c.usable);
+    const d: Config = .{};
+    try testing.expectEqualStrings(d.font, c.font);
+    try testing.expectEqualStrings(d.theme, c.theme);
+    try testing.expectEqual(d.options, c.options);
+    try testing.expectEqual(0, c.languages.len);
+    try testing.expectEqual(0, c.file_types.len);
+    try testing.expectEqual(0, c.language_servers.len);
+    // Every setting is in it, and nothing else.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var place: jsonc.Place = undefined;
+    const root = try jsonc.parse(arena.allocator(), text, &place);
+    try testing.expectEqual(settings.len, root.object.count());
+    for (settings) |k| try testing.expect(root.object.contains(k));
 }

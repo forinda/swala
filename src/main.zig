@@ -192,7 +192,7 @@ pub fn main(init: std.process.Init) !u8 {
         std.log.info("debug server listening on {s}", .{p});
     }
     defer if (build_options.debug_server) debug.deinit();
-    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .dir = s.config_dir, .language = s.opened.languageName(), .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers };
+    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .language = s.opened.languageName(), .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers };
     // For timing a start (hyperfine): the run ends once the first frame
     // is shown.
     app.exit_after_first = std.mem.eql(u8, env.get("SWALA_STARTUP_EXIT") orelse "", "1");
@@ -204,9 +204,9 @@ pub fn main(init: std.process.Init) !u8 {
             u.wake();
         }
     }.call };
-    const watch: ?*Watch = if (s.config_dir) |dir| try Watch.start(gpa, io, dir, configMod.file_name, 1000, s.config_seen, wake_ui) else null;
+    const watch: ?*Watch = if (s.layers.len > 0) try Watch.start(gpa, io, s.layers.dirs(), configMod.file_name, 1000, s.config_seen, wake_ui) else null;
     defer if (watch) |w| w.stop(gpa);
-    const watch_keys: ?*Watch = if (s.config_dir) |dir| try Watch.start(gpa, io, dir, Keymap.file_name, 1000, s.keys_seen, wake_ui) else null;
+    const watch_keys: ?*Watch = if (s.layers.len > 0) try Watch.start(gpa, io, s.layers.dirs(), Keymap.file_name, 1000, s.keys_seen, wake_ui) else null;
     defer if (watch_keys) |w| w.stop(gpa);
     app.watch = watch;
     app.watch_keys = watch_keys;
@@ -244,7 +244,8 @@ const App = struct {
     io: std.Io,
     view: *View,
     config: *configMod.Config,
-    dir: ?std.Io.Dir,
+    /// The folders settings are read from (layers.zig).
+    layers: []const configMod.Layer,
     /// The document's language, for its tab width.
     language: ?[]const u8,
     watch: ?*Watch = null,
@@ -367,7 +368,7 @@ const App = struct {
     fn buildView(app: *App, f: *zui.Ui.Frame) !void {
         if (app.watch) |w| if (w.take()) try app.reload();
         if (app.watch_keys) |w| if (w.take()) {
-            var keys = try Keymap.load(app.gpa, app.io, app.dir);
+            var keys = try Keymap.load(app.gpa, app.io, app.layers);
             if (!keys.usable) {
                 keys.deinit();
                 std.log.warn("{s}: keeping the keys in use", .{Keymap.file_name});
@@ -385,7 +386,7 @@ const App = struct {
     // ponytail: font and theme are set up once (glyph cache, highlight
     // styles resolved per theme); applying them live needs both rebuilt.
     fn reload(app: *App) !void {
-        var fresh = try configMod.Config.load(app.gpa, app.io, app.dir);
+        var fresh = try configMod.Config.load(app.gpa, app.io, app.layers);
         if (!fresh.usable) {
             fresh.deinit();
             std.log.warn("{s}: keeping the settings in use", .{configMod.file_name});
@@ -409,7 +410,7 @@ test "the app applies config.json's options for the document's language" {
     defer @import("lines.zig").setTabWidth(4);
     var config = try configMod.Config.parse(gpa, "{ \"tab_width\": 8, \"line_numbers\": false, \"languages\": { \"zig\": { \"tab_width\": 3 } } }", "config.json");
     defer config.deinit();
-    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .dir = null, .language = "zig" };
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .language = "zig" };
     try app.apply();
     try std.testing.expectEqual(configMod.Options{ .tab_width = 3, .line_numbers = false }, view.options);
     try std.testing.expectEqual(3, @import("lines.zig").tabWidth());
@@ -431,9 +432,9 @@ test "a reload of a broken config.json keeps the settings in use" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = configMod.file_name, .data = "{ \"tab_width\": 3 }" });
-    var config = try configMod.Config.load(gpa, std.testing.io, tmp.dir);
+    var config = try configMod.Config.load(gpa, std.testing.io, &.{.{ .dir = tmp.dir, .path = "." }});
     defer config.deinit();
-    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .dir = tmp.dir, .language = null };
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{.{ .dir = tmp.dir, .path = "." }}, .language = null };
     try app.apply();
     // Saved half-written: the 3 stays.
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = configMod.file_name, .data = "{ \"tab_width\": " });
@@ -455,7 +456,7 @@ test "SWALA_STARTUP_EXIT: the run ends after the first frame shown, the start lo
     var s: Startup = undefined;
     try s.init(gpa, io, &env, &ui, null, .begin(io), false);
     defer s.deinit();
-    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .dir = null, .language = null, .ui = &ui, .phases = &s.phases, .exit_after_first = true };
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = &.{}, .language = null, .ui = &ui, .phases = &s.phases, .exit_after_first = true };
     var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
     defer w.close();
     // Without the exit, the run goes on until the clock runs out.
@@ -479,7 +480,7 @@ test "without SWALA_STARTUP_EXIT, the start is logged once by the next build, an
     var s: Startup = undefined;
     try s.init(gpa, io, &env, &ui, null, .begin(io), false);
     defer s.deinit();
-    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .dir = null, .language = null, .ui = &ui, .phases = &s.phases };
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = &.{}, .language = null, .ui = &ui, .phases = &s.phases };
     var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
     defer w.close();
     w.advance(10_000);
@@ -558,6 +559,7 @@ test {
     _ = @import("theme.zig");
     _ = @import("jsonc.zig");
     _ = @import("config.zig");
+    _ = @import("layers.zig");
     _ = @import("watch.zig");
     _ = @import("commands.zig");
     _ = @import("readme.zig");

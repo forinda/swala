@@ -243,7 +243,20 @@ with its description and a JSON Schema of its arguments.
 
 `~/.config/swala/config.json` (`$XDG_CONFIG_HOME/swala/config.json` when that's set). Every setting is optional;
 comments and trailing commas are fine. swala watches the file and applies changes while it runs; a mistake is
-reported in the log by its place (`languages.markdown.tab_width`) and the default kept.
+reported in the log by its file and place (`languages.markdown.tab_width`) and the value below it kept.
+
+Settings come in layers, each setting taken from the most specific one that sets it:
+
+1. built into swala;
+2. shipped: `/usr/share/swala/config.json` (each `swala/` in `$XDG_DATA_DIRS`), every setting at its default, with
+   a comment on each. An update of swala replaces it, so don't edit it: new defaults reach you this way;
+3. the machine's: `/etc/xdg/swala/config.json` (each `swala/` in `$XDG_CONFIG_DIRS`), for distributions and
+   admins;
+4. yours: `~/.config/swala/config.json`, holding only what you changed.
+
+`languages`, `file_types` and `language_servers` merge by their keys: your `"rust"` server replaces the shipped
+one, and `null` turns one off. Removing your file, or a setting from it, brings back the one below. A file that
+isn't JSON is left out whole, and the layers below it still apply.
 
 ```jsonc
 {
@@ -298,7 +311,9 @@ window's own colors are; switching back gives the theme's colors again.
 
 ### keymap.json
 
-`~/.config/swala/keymap.json` binds keys over the defaults, and is watched as `config.json` is. A key is strokes
+`~/.config/swala/keymap.json` binds keys over the defaults, and is watched as `config.json` is. It layers as
+`config.json` does (`keymap.json` in the same folders), each binding from the most specific file, `null` unbinding
+one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
 `open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, or `null` to unbind:

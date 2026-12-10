@@ -28,6 +28,7 @@ const languages = @import("syntax/languages.zig");
 const themeMod = @import("theme.zig");
 const configMod = @import("config.zig");
 const watchMod = @import("watch.zig");
+const layersMod = @import("layers.zig");
 const Keymap = @import("keymap.zig").Keymap;
 const Files = @import("files.zig").Files;
 const Rope = @import("rope.zig").Rope;
@@ -136,12 +137,13 @@ pub const Startup = struct {
     io: std.Io,
     phases: Phases,
 
-    /// ~/.config/swala (null: none, or it can't be opened).
-    config_dir: ?std.Io.Dir = null,
+    /// The folders settings are read from, least specific first, the
+    /// user's ~/.config/swala last (layers.zig).
+    layers: layersMod.Layers = .{},
     /// config.json's and keymap.json's stamps before they were read: an
     /// edit made before the watches start is seen.
-    config_seen: ?watchMod.Stamp = null,
-    keys_seen: ?watchMod.Stamp = null,
+    config_seen: u64 = 0,
+    keys_seen: u64 = 0,
     config: configMod.Config,
 
     catalog: ?d.Catalog = null,
@@ -187,16 +189,19 @@ pub const Startup = struct {
             }
         }.call };
 
-        // Settings: config.json in ~/.config/swala (config.zig).
-        var config_buf: [std.fs.max_path_bytes]u8 = undefined;
-        s.config_dir = if (configMod.configDir(&config_buf, env.get("XDG_CONFIG_HOME"), env.get("HOME"))) |p|
-            std.Io.Dir.cwd().openDir(io, p, .{}) catch null
-        else
-            null;
-        errdefer if (s.config_dir) |*dir| dir.close(io);
-        s.config_seen = if (s.config_dir) |dir| watchMod.stamp(io, dir, configMod.file_name) else null;
-        s.keys_seen = if (s.config_dir) |dir| watchMod.stamp(io, dir, Keymap.file_name) else null;
-        s.config = try configMod.Config.load(gpa, io, s.config_dir);
+        // Settings: config.json in layers, shipped, the machine's, the
+        // user's ~/.config/swala (layers.zig, config.zig).
+        s.layers = .{};
+        s.layers.open(io, .{
+            .home = env.get("HOME"),
+            .xdg_config_home = env.get("XDG_CONFIG_HOME"),
+            .xdg_config_dirs = env.get("XDG_CONFIG_DIRS"),
+            .xdg_data_dirs = env.get("XDG_DATA_DIRS"),
+        });
+        errdefer s.layers.close(io);
+        s.config_seen = watchMod.stamp(io, s.layers.dirs(), configMod.file_name);
+        s.keys_seen = watchMod.stamp(io, s.layers.dirs(), Keymap.file_name);
+        s.config = try configMod.Config.load(gpa, io, s.layers.all());
         errdefer s.config.deinit();
         s.phases.mark(io, .config);
 
@@ -298,7 +303,7 @@ pub const Startup = struct {
         s.phases.mark(io, .view);
 
         // keymap.json over the default keys (keymap.zig).
-        const keys = try Keymap.load(gpa, io, s.config_dir);
+        const keys = try Keymap.load(gpa, io, s.layers.all());
         s.view.keymap.deinit();
         s.view.keymap = keys;
         s.phases.mark(io, .keymap);
@@ -316,7 +321,7 @@ pub const Startup = struct {
         s.loaded.deinit();
         if (s.catalog) |*c| c.deinit();
         s.config.deinit();
-        if (s.config_dir) |*dir| dir.close(io);
+        s.layers.close(io);
     }
 };
 
@@ -406,7 +411,7 @@ test "Startup.init reads the settings, opens the file and shows it in a headless
     var light = themeMod.pick(gpa, io, null, "light");
     defer light.deinit();
     try testing.expectEqual(light.ui.colors.surface, ui.theme.colors.surface);
-    var defaults = try Keymap.load(gpa, io, null);
+    var defaults = try Keymap.load(gpa, io, &.{});
     defer defaults.deinit();
     try testing.expectEqual(defaults.bindings.items.len - 1, s.view.keymap.bindings.items.len);
     try testing.expect(s.opened.language != null); // Zig, by its extension
