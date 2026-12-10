@@ -561,6 +561,7 @@ test {
     _ = @import("bench/suite.zig");
     _ = @import("find.zig");
     _ = @import("decorations.zig");
+    _ = @import("lsp/framing.zig");
     _ = @import("find_bar.zig");
     _ = @import("syntax/lexer.zig");
     _ = @import("syntax/crash.zig");
