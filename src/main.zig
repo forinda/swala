@@ -6,7 +6,9 @@
 //! line numbers, scrolling, carets and selections, keys and clicks;
 //! Ctrl+S saves (`Document.zig`). The file is mapped, not
 //! read (`rope.Rope.fromFile`), so any size opens at once; line numbers
-//! show once its lines are counted in the background.
+//! show once its lines are counted in the background. With no file, an
+//! untitled document, which Ctrl+S saves where the desktop's save dialog
+//! says; with several, the first, the rest named in the window.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -101,15 +103,13 @@ pub fn main(init: std.process.Init) !void {
     }
     log.init(io, env, if (args.len >= 2) std.mem.span(args[1]) else null);
     defer log.deinit();
-    if (args.len < 2) {
-        std.debug.print("usage: swala <file>\n       swala --version\n       swala --remote <command> [json arguments]\n       swala --remote list_commands\n", .{});
-        std.process.exit(2);
-    }
-    const path = std.mem.span(args[1]);
+    // No file (a launcher with nothing chosen): an untitled document,
+    // saved through the save dialog.
+    const path: ?[]const u8 = if (args.len >= 2) std.mem.span(args[1]) else null;
     // A launcher passes every file chosen (`Exec=swala %F`).
-    // ponytail: one file a window, the rest named only in the log;
-    // opening them all, and saying so in the window: #57.
-    if (args.len > 2) std.log.warn("opening {s} only: swala opens one file at a time ({d} more not opened)", .{ path, args.len - 2 });
+    // ponytail: one file a window, the rest named in the window (and the
+    // log); opening them all comes with switching between files.
+    if (args.len > 2) std.log.warn("opening {s} only: swala opens one file at a time ({d} more not opened)", .{ path.?, args.len - 2 });
     // Made before the document: its line counter wakes the frame loop
     // when done (the document goes first, its counter joined).
     var ui = zui.Ui.init(gpa);
@@ -226,10 +226,10 @@ pub fn main(init: std.process.Init) !void {
         .flags = &flags,
     } };
     defer files.deinit();
-    const opened = files.open(path) catch |e| {
-        std.debug.print("swala: cannot read {s}: {s}\n", .{ path, @errorName(e) });
+    const opened = if (path) |p| files.open(p) catch |e| {
+        std.debug.print("swala: cannot read {s}: {s}\n", .{ p, @errorName(e) });
         std.process.exit(1);
-    };
+    } else try files.untitled();
     try files.parse(opened);
     var view = try View.init(gpa, faces, &opened.doc.editor);
     defer view.deinit();
@@ -237,9 +237,10 @@ pub fn main(init: std.process.Init) !void {
     // Project search (Ctrl+Shift+F) in the working folder, on threads.
     view.project.background = .{ .io = io, .wake = wake };
     view.files = &files;
+    if (args.len > 2) sayNotOpened(&view, path.?, args[2..]);
 
     var title_buf: [256]u8 = undefined;
-    const title = std.fmt.bufPrint(&title_buf, "{s} - swala", .{std.fs.path.basename(path)}) catch "swala";
+    const title = opened.doc.title(&title_buf) catch "swala";
     var diag: zui.Window.Diagnostics = .{};
     var window = zui.Window.openFromEnv(gpa, env, title, &diag) catch |e| {
         var err_buf: [512]u8 = undefined;
@@ -513,6 +514,24 @@ fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.proces
     }
 }
 
+/// Says in the window that only `first` was opened, naming the files in
+/// `rest` (as many as fit, the others counted).
+fn sayNotOpened(view: *View, first: []const u8, rest: []const [*:0]const u8) void {
+    var names_buf: [320]u8 = undefined;
+    var names: std.Io.Writer = .fixed(&names_buf);
+    var named: usize = 0;
+    for (rest) |p| {
+        const name = std.fs.path.basename(std.mem.span(p));
+        // Room kept for ", and 999 more".
+        if (names.buffered().len + name.len + 2 > names_buf.len - 16) break;
+        if (named > 0) names.writeAll(", ") catch unreachable;
+        names.writeAll(name) catch unreachable;
+        named += 1;
+    }
+    if (named < rest.len) names.print(", and {d} more", .{rest.len - named}) catch unreachable;
+    view.say(.info, "Opened {s} only: swala opens one file at a time. Not opened: {s}.", .{ std.fs.path.basename(first), names.buffered() });
+}
+
 /// Environment variable `name` as a whole number, else `default` (with
 /// a warning when it's set but not one).
 fn envNumber(env: *const std.process.Environ.Map, name: []const u8, default: u64) u64 {
@@ -669,4 +688,25 @@ test "envNumber: a whole number, else the default" {
     try std.testing.expectEqual(42, envNumber(&env, "A", 7));
     try std.testing.expectEqual(7, envNumber(&env, "B", 7));
     try std.testing.expectEqual(7, envNumber(&env, "C", 7));
+}
+
+test "#57: files not opened are named in the window, as many as fit" {
+    const gpa = std.testing.allocator;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    sayNotOpened(&view, "dir/a.txt", &.{ "dir/b.txt", "c.md" });
+    try std.testing.expectEqualStrings("Opened a.txt only: swala opens one file at a time. Not opened: b.txt, c.md.", view.notice.text());
+    try std.testing.expectEqual(.info, view.notice.severity);
+    try std.testing.expect(view.notice.revealed);
+
+    // A launcher's whole folder: the first few named, the rest counted.
+    var many: [200][*:0]const u8 = undefined;
+    for (&many) |*m| m.* = "a-rather-long-file-name.txt";
+    sayNotOpened(&view, "a.txt", &many);
+    const t = view.notice.text();
+    try std.testing.expect(std.mem.startsWith(u8, t, "Opened a.txt only: swala opens one file at a time. Not opened: a-rather-long-file-name.txt, "));
+    try std.testing.expect(std.mem.endsWith(u8, t, " more."));
+    try std.testing.expect(std.mem.indexOf(u8, t, "and ") != null);
 }

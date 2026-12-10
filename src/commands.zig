@@ -36,7 +36,7 @@ const editor_descriptions = .{
 
 /// The view's own commands, after the editor's.
 const view_commands = [_]struct { name: []const u8, description: []const u8, args: []const u8 }{
-    .{ .name = "save", .description = "Save the file (refused when it changed on disk since).", .args = schemaOf(struct {}) },
+    .{ .name = "save", .description = "Save the file (refused when it changed on disk since); an untitled one asks where, in the window's save dialog.", .args = schemaOf(struct {}) },
     .{ .name = "search_project", .description = "Search every file in the folder (ignore rules apply) for `query`, as the project search panel does; read the results with project_results.", .args = schemaOf(struct { query: []const u8, regex: bool = false, case_sensitive: bool = false, whole_word: bool = false, files: []const u8 = "" }) },
     .{ .name = "replace_project", .description = "Replace every match of the finished project search with `with` ($1, ${name} fill from groups), one undo step per file; files changed since the search are left alone. Returns what changed.", .args = schemaOf(struct { with: []const u8 }) },
     .{ .name = "project_results", .description = "The project search's results so far: done, files searched, matches (path, line, column, text).", .args = schemaOf(struct {}) },
