@@ -10,9 +10,12 @@
   // .ttc paths, or "monospace". $SWALA_FONT wins over it for one run.
   "font": "monospace",
 
-  // "dark", "light", or the name of a theme file in
-  // ~/.config/swala/themes/ (without .json).
-  "theme": "dark",
+  // The theme, following the desktop's light or dark color scheme:
+  // "default" (swala's own pair), "dark" or "light" (that one always), or
+  // a theme's name: <name>-light.json and <name>-dark.json (or one
+  // <name>.json) in ~/.config/swala/themes/, then swala's shipped themes.
+  // { "light": "<name>", "dark": "<name>" } picks one for each.
+  "theme": "default",
 
   // Columns per tab, 1 to 16.
   "tab_width": 4,

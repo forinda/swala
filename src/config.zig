@@ -66,6 +66,10 @@ pub const Options = struct {
 };
 
 /// One language's own settings.
+/// The theme drawn in the desktop's light and dark color schemes: a
+/// name (`default`, `dark`, `light`, a theme file's) for each.
+pub const Themes = struct { light: []const u8 = "default", dark: []const u8 = "default" };
+
 pub const Language = struct { name: []const u8, tab_width: ?u8 = null };
 
 /// Files named `pattern` (an extension with its dot, else a whole file
@@ -94,8 +98,8 @@ pub const Config = struct {
     arena: ?std.heap.ArenaAllocator = null,
     /// Fonts, as `$SWALA_FONT` (which wins over it).
     font: []const u8 = "monospace",
-    /// dark, light, or a theme file's name.
-    theme: []const u8 = "dark",
+    /// The theme for each of the desktop's color schemes (#81).
+    theme: Themes = .{},
     options: Options = .{},
     languages: []const Language = &.{},
     file_types: []const FileType = &.{},
@@ -143,12 +147,23 @@ pub const Config = struct {
         while (it.next()) |e| {
             const key = e.key_ptr.*;
             const v = e.value_ptr.*;
-            if (std.mem.eql(u8, key, "font") or std.mem.eql(u8, key, "theme")) {
+            if (std.mem.eql(u8, key, "theme") and v == .object) {
+                var tit = v.object.iterator();
+                while (tit.next()) |t| {
+                    const which = t.key_ptr.*;
+                    const light = std.mem.eql(u8, which, "light");
+                    if (!light and !std.mem.eql(u8, which, "dark")) {
+                        log.warn("{s}: theme.{s}: not light or dark; left out", .{ file, which });
+                    } else if (t.value_ptr.* != .string) {
+                        log.warn("{s}: theme.{s}: not a theme's name; left out", .{ file, which });
+                    } else if (light) c.theme.light = t.value_ptr.string else c.theme.dark = t.value_ptr.string;
+                }
+            } else if (std.mem.eql(u8, key, "font") or std.mem.eql(u8, key, "theme")) {
                 if (v != .string) {
                     log.warn("{s}: {s}: not a string; left out", .{ file, key });
                     continue;
                 }
-                if (key[0] == 'f') c.font = v.string else c.theme = v.string;
+                if (key[0] == 'f') c.font = v.string else c.theme = .{ .light = v.string, .dark = v.string };
             } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers")) {
                 c.options.set(key, v) catch log.warn("{s}: {s}: {s}; left out", .{ file, key, if (key[0] == 't') "not a whole number from 1 to 16" else "not true or false" });
             } else if (std.mem.eql(u8, key, "languages")) {
@@ -361,7 +376,8 @@ test "no file, or an empty one: the defaults" {
     var c = try Config.parse(testing.allocator, "{}", "config.json");
     defer c.deinit();
     try testing.expectEqualStrings("monospace", c.font);
-    try testing.expectEqualStrings("dark", c.theme);
+    try testing.expectEqualStrings("default", c.theme.light);
+    try testing.expectEqualStrings("default", c.theme.dark);
     try testing.expectEqual(Options{}, c.options);
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -385,7 +401,7 @@ test "every setting, with comments and trailing commas" {
     var c = try Config.parse(testing.allocator, text, "config.json");
     defer c.deinit();
     try testing.expectEqualStrings("JetBrains Mono, monospace", c.font);
-    try testing.expectEqualStrings("light", c.theme);
+    try testing.expectEqualStrings("light", c.theme.light);
     try testing.expectEqual(Options{ .tab_width = 8, .line_numbers = false }, c.options);
     try testing.expectEqual(2, c.tabWidthFor("markdown"));
     try testing.expectEqual(2, c.tabWidthFor("md")); // its other name
@@ -414,7 +430,7 @@ test "wrong values keep their defaults; a syntax error keeps them all" {
     var c = try Config.parse(testing.allocator, text, "config.json");
     defer c.deinit();
     try testing.expectEqual(Options{}, c.options);
-    try testing.expectEqualStrings("dark", c.theme);
+    try testing.expectEqualStrings("default", c.theme.dark);
     try testing.expectEqual(4, c.tabWidthFor("markdown"));
     try testing.expectEqual(null, c.languageFor("a.x"));
     try testing.expectEqual(null, c.languageFor("a.y"));
@@ -423,7 +439,7 @@ test "wrong values keep their defaults; a syntax error keeps them all" {
         var d = try Config.parse(testing.allocator, bad, "config.json");
         defer d.deinit();
         try testing.expectEqual(Options{}, d.options);
-        try testing.expectEqualStrings("dark", d.theme);
+        try testing.expectEqualStrings("default", d.theme.dark);
     }
 }
 
@@ -531,7 +547,7 @@ test "layers: each key from the most specific layer that sets it; nested objects
     try testing.expect(c.usable);
     try testing.expectEqual(3, c.options.tab_width); // the user's
     try testing.expect(c.options.line_numbers); // the shipped one's
-    try testing.expectEqualStrings("dark", c.theme);
+    try testing.expectEqualStrings("dark", c.theme.dark);
     try testing.expectEqual(2, c.tabWidthFor("markdown")); // kept from below
     try testing.expectEqual(8, c.tabWidthFor("zig")); // replaced by key
     try testing.expectEqualStrings("zig", c.languageFor("a.jsonl").?.names[0]); // the user's pattern wins
@@ -591,7 +607,9 @@ test "the shipped config.json is every setting, at its default" {
     try testing.expect(c.usable);
     const d: Config = .{};
     try testing.expectEqualStrings(d.font, c.font);
-    try testing.expectEqualStrings(d.theme, c.theme);
+    try testing.expectEqual(d.theme.light.len, c.theme.light.len);
+    try testing.expectEqualStrings(d.theme.light, c.theme.light);
+    try testing.expectEqualStrings(d.theme.dark, c.theme.dark);
     try testing.expectEqual(d.options, c.options);
     try testing.expectEqual(0, c.languages.len);
     try testing.expectEqual(0, c.file_types.len);
@@ -603,4 +621,26 @@ test "the shipped config.json is every setting, at its default" {
     const root = try jsonc.parse(arena.allocator(), text, &place);
     try testing.expectEqual(settings.len, root.object.count());
     for (settings) |k| try testing.expect(root.object.contains(k));
+}
+
+test "theme: a name for both variants, or one per variant; following the desktop by default" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected (#62)
+    var d = try Config.parse(testing.allocator, "{}", "config.json");
+    defer d.deinit();
+    try testing.expectEqualStrings("default", d.theme.light);
+    try testing.expectEqualStrings("default", d.theme.dark);
+    var one = try Config.parse(testing.allocator, "{ \"theme\": \"sea\" }", "config.json");
+    defer one.deinit();
+    try testing.expectEqualStrings("sea", one.theme.light);
+    try testing.expectEqualStrings("sea", one.theme.dark);
+    var two = try Config.parse(testing.allocator, "{ \"theme\": { \"light\": \"paper\", \"dark\": \"night\" } }", "config.json");
+    defer two.deinit();
+    try testing.expectEqualStrings("paper", two.theme.light);
+    try testing.expectEqualStrings("night", two.theme.dark);
+    // One left out keeps what's below; a wrong kind is left out.
+    try two.apply(testing.allocator, "{ \"theme\": { \"dark\": \"ink\", \"light\": 3, \"x\": \"y\" } }", "user");
+    try testing.expectEqualStrings("paper", two.theme.light);
+    try testing.expectEqualStrings("ink", two.theme.dark);
 }

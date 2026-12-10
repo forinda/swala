@@ -17,6 +17,7 @@ const log = @import("log.zig");
 const View = @import("view.zig").View;
 const configMod = @import("config.zig");
 const watchMod = @import("watch.zig");
+const themeMod = @import("theme.zig");
 const Watch = watchMod.Watch;
 const Keymap = @import("keymap.zig").Keymap;
 const remote = @import("remote.zig");
@@ -192,7 +193,7 @@ pub fn main(init: std.process.Init) !u8 {
         std.log.info("debug server listening on {s}", .{p});
     }
     defer if (build_options.debug_server) debug.deinit();
-    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .language = s.opened.languageName(), .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers };
+    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .language = s.opened.languageName(), .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme };
     // For timing a start (hyperfine): the run ends once the first frame
     // is shown.
     app.exit_after_first = std.mem.eql(u8, env.get("SWALA_STARTUP_EXIT") orelse "", "1");
@@ -244,6 +245,12 @@ const App = struct {
     io: std.Io,
     view: *View,
     config: *configMod.Config,
+    /// The theme's variants, and the one drawn (highlighters point at it):
+    /// `followScheme` copies the variant the desktop asks for into it.
+    themes: ?*const themeMod.Pair = null,
+    theme: ?*themeMod.Theme = null,
+    /// The scheme `theme` was last set for (null: not yet).
+    scheme: ?zui.Theme.Scheme = null,
     /// The folders settings are read from (layers.zig).
     layers: []const configMod.Layer,
     /// The document's language, for its tab width.
@@ -360,9 +367,25 @@ const App = struct {
         app.lock.lockUncancelable(app.io);
         defer app.lock.unlock(app.io);
         app.timeStartup(f);
+        app.followScheme(f);
         if (app.servers) |s| try s.poll(f);
         try app.buildView(f);
         if (app.servers) |s| try s.flush(f);
+    }
+
+    /// The theme's variant for the desktop's color scheme (dark when it
+    /// has no preference), switched while swala runs: the next frame is
+    /// drawn with it.
+    fn followScheme(app: *App, f: *zui.Ui.Frame) void {
+        const themes = app.themes orelse return;
+        const theme = app.theme orelse return;
+        const ui = app.ui orelse return;
+        const want: zui.Theme.Scheme = if (ui.system.color_scheme == .light) .light else .dark;
+        if (app.scheme == want) return;
+        app.scheme = want;
+        theme.* = themes.get(want).*;
+        ui.theme = theme.ui;
+        f.redraw_in = 0;
     }
 
     fn buildView(app: *App, f: *zui.Ui.Frame) !void {
@@ -392,7 +415,7 @@ const App = struct {
             std.log.warn("{s}: keeping the settings in use", .{configMod.file_name});
             return;
         }
-        if (!std.mem.eql(u8, fresh.font, app.config.font) or !std.mem.eql(u8, fresh.theme, app.config.theme))
+        if (!std.mem.eql(u8, fresh.font, app.config.font) or !std.mem.eql(u8, fresh.theme.light, app.config.theme.light) or !std.mem.eql(u8, fresh.theme.dark, app.config.theme.dark))
             std.log.info("{s}: the font and theme change when swala starts again", .{configMod.file_name});
         app.config.deinit();
         app.config.* = fresh;
@@ -738,4 +761,29 @@ test "#57: files not opened are named in the window, as many as fit" {
     // replacement character, the sentence whole.
     sayNotOpened(&view, "a.txt", &.{"caf\xe9.txt"});
     try std.testing.expectEqualStrings("Opened a.txt only: swala opens one file at a time. Not opened: caf\u{FFFD}.txt.", view.notice.text());
+}
+
+test "the theme follows the desktop's color scheme while swala runs, dark when it has none" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = &.{}, .language = null, .ui = &ui, .phases = &s.phases, .themes = &s.themes, .theme = &s.theme };
+    var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
+    defer w.close();
+    w.advance(100);
+    try ui.run(io, &w, &app, App.build); // no preference: dark
+    try std.testing.expectEqual(zui.Theme.dark.colors.background, ui.theme.colors.background);
+    try std.testing.expectEqual(zui.Theme.dark.colors.background, s.theme.ui.colors.background);
+    ui.system.color_scheme = .light;
+    w.advance(100);
+    try ui.run(io, &w, &app, App.build);
+    try std.testing.expectEqual(zui.Theme.light.colors.background, ui.theme.colors.background);
+    try std.testing.expectEqual(zui.Theme.light.colors.background, s.theme.ui.colors.background); // what highlighters read
 }

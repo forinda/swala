@@ -152,6 +152,9 @@ pub const Startup = struct {
     faces: []zui.text.Face,
     ui_faces: []zui.text.Face,
     sans: zui.Font,
+    /// The theme's two variants (they own what they hold), and the one
+    /// drawn, a copy of one of them that highlighters point at.
+    themes: themeMod.Pair,
     theme: themeMod.Theme,
 
     /// ~/.local/state/swala: grammars' crash flags.
@@ -234,18 +237,23 @@ pub const Startup = struct {
         errdefer ui.faces = &.{};
         s.phases.mark(io, .fonts);
 
-        // The theme: `theme` in config.json: dark (the default), light, or a
-        // theme file's name (<name>.json in ~/.config/swala/themes; see
-        // theme.zig).
+        // The theme: `theme` in config.json, a light and a dark variant
+        // (theme.zig's `Pair`), from `themes/` in each settings layer, the
+        // user's first; drawn as the desktop's color scheme says (dark
+        // until it says, `App.followScheme`).
         if (env.get("SWALA_THEME") != null) std.log.warn("SWALA_THEME is no longer read: set \"theme\" in config.json", .{});
-        var themes_buf: [std.fs.max_path_bytes]u8 = undefined;
-        var themes_dir: ?std.Io.Dir = if (themeMod.themesDir(&themes_buf, env.get("XDG_CONFIG_HOME"), env.get("HOME"))) |p|
-            std.Io.Dir.cwd().openDir(io, p, .{}) catch null
-        else
-            null;
-        s.theme = themeMod.pick(gpa, io, themes_dir, s.config.theme);
-        errdefer s.theme.deinit();
-        if (themes_dir) |*dir| dir.close(io);
+        var theme_dirs: [layersMod.max_layers]std.Io.Dir = undefined;
+        var theme_count: usize = 0;
+        defer for (theme_dirs[0..theme_count]) |*dir| dir.close(io);
+        var li = s.layers.len;
+        while (li > 0) {
+            li -= 1;
+            theme_dirs[theme_count] = s.layers.list[li].dir.openDir(io, "themes", .{}) catch continue;
+            theme_count += 1;
+        }
+        s.themes = themeMod.Pair.load(gpa, io, theme_dirs[0..theme_count], s.config.theme.light, s.config.theme.dark);
+        errdefer s.themes.deinit();
+        s.theme = s.themes.dark;
         ui.theme = s.theme.ui;
         s.phases.mark(io, .theme);
 
@@ -315,7 +323,7 @@ pub const Startup = struct {
         s.files.deinit();
         s.set.deinit();
         if (s.state_dir) |*dir| dir.close(io);
-        s.theme.deinit();
+        s.themes.deinit();
         s.gpa.free(s.ui_faces);
         s.gpa.free(s.faces);
         s.loaded.deinit();
@@ -378,7 +386,7 @@ fn testEnv(env: *std.process.Environ.Map, tmp: *const testing.TmpDir) !void {
     const root = buf[0..try tmp.dir.realPath(testing.io, &buf)];
     var p: [std.fs.max_path_bytes]u8 = undefined;
     try env.put("HOME", root);
-    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" } }) |v|
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
         try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
 }
 
@@ -408,9 +416,7 @@ test "Startup.init reads the settings, opens the file and shows it in a headless
     try s.init(gpa, io, &env, &ui, tmpFile(&path_buf, &tmp, "a.zig"), .begin(io), false);
     defer s.deinit();
     try testing.expectEqual(3, s.config.options.tab_width);
-    var light = themeMod.pick(gpa, io, null, "light");
-    defer light.deinit();
-    try testing.expectEqual(light.ui.colors.surface, ui.theme.colors.surface);
+    try testing.expectEqual(zui.Theme.light.colors.surface, ui.theme.colors.surface); // "light": always light
     var defaults = try Keymap.load(gpa, io, &.{});
     defer defaults.deinit();
     try testing.expectEqual(defaults.bindings.items.len - 1, s.view.keymap.bindings.items.len);
@@ -546,4 +552,28 @@ test "no cache folder (no HOME, no XDG_CACHE_HOME), or one that can't be made: s
     const r = try startFor(&env, "JetBrains Mono");
     try testing.expect(r.found);
     try testing.expectEqual(.scanned, r.catalog);
+}
+
+test "themes: the user's folder first, then the shipped one; a variant the user has replaces the shipped one" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try testEnv(&env, &tmp);
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.createDirPath(io, "system/swala/themes");
+    try tmp.dir.createDirPath(io, "config/swala/themes");
+    try tmp.dir.writeFile(io, .{ .sub_path = "system/swala/themes/sea-dark.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"surface\": \"#202020\" } }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "system/swala/themes/sea-light.json", .data = "{ \"inherits\": \"light\", \"ui\": { \"surface\": \"#f0f0f0\" } }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/sea-dark.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"surface\": \"#2a2a2a\" } }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"theme\": \"sea\" }" });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    try testing.expectEqual(zui.Color.hex(0x2a2a2a), s.themes.dark.ui.colors.surface); // the user's
+    try testing.expectEqual(zui.Color.hex(0xf0f0f0), s.themes.light.ui.colors.surface); // shipped
 }
