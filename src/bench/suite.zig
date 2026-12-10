@@ -31,6 +31,7 @@
 const std = @import("std");
 const zui = @import("zui");
 const stats = @import("stats.zig");
+const budget = @import("budget.zig");
 const Document = @import("../Document.zig");
 const View = @import("../view.zig").View;
 const Buffer = @import("../Buffer.zig");
@@ -74,8 +75,20 @@ pub const Bench = struct {
     on_result: ?*const fn (stats.Result) void = null,
     /// How many results were written.
     count: usize = 0,
-    /// Paths made for generated files (`pathFor`).
+    /// Paths made for generated files and results' names (`intern`).
     paths: std.ArrayList([]const u8) = .empty,
+    /// What `gpa` allocates, counted: each result's allocations and peak
+    /// (`begin`). Null: not counted (0 in the results).
+    counter: ?*stats.Counting = null,
+    /// The results written, names interned (`--check` reads them).
+    results: std.ArrayList(stats.Result) = .empty,
+    /// Only list the benchmarks a run would make (as results measuring
+    /// nothing), running none: what budgets.zon must name.
+    list_only: bool = false,
+    /// The allocations counted when the benchmark being run began, and
+    /// the operations it does (`begin`).
+    began_allocs: usize = 0,
+    ops: usize = 1,
 
     /// Runs every benchmark (`filter` permitting).
     pub fn all(b: *Bench) !void {
@@ -90,16 +103,37 @@ pub const Bench = struct {
         try b.highlightEdit();
     }
 
-    fn wants(b: *const Bench, name: []const u8) bool {
-        const f = b.filter orelse return true;
-        return std.mem.indexOf(u8, name, f) != null;
+    fn wants(b: *Bench, name: []const u8) bool {
+        if (b.filter) |f| if (std.mem.indexOf(u8, name, f) == null) return false;
+        if (!b.list_only) return true;
+        // Listed, not run.
+        const kept = b.intern(name) catch return false;
+        b.results.append(b.gpa, .{ .name = kept, .metric = "listed", .value = 0, .unit = "", .iterations = 0, .runs = 0, .min = 0, .max = 0, .spread = 0 }) catch {};
+        return false;
+    }
+
+    /// The next benchmark starts: its allocations counted from here, over
+    /// `ops` operations (warm-up and samples), and its peak.
+    fn begin(b: *Bench, ops: usize) void {
+        b.ops = @max(ops, 1);
+        const c = b.counter orelse return;
+        b.began_allocs = @atomicLoad(usize, &c.allocs, .monotonic);
+        c.resetPeak();
     }
 
     fn record(b: *Bench, name: []const u8, metric: []const u8, unit: []const u8, samples: []f64) !void {
+        // Counted first: what recording allocates isn't the benchmark's.
+        var allocs: u64 = 0;
+        var peak_kb: u64 = 0;
+        if (b.counter) |c| {
+            allocs = (@atomicLoad(usize, &c.allocs, .monotonic) - b.began_allocs) / b.ops;
+            peak_kb = std.math.divCeil(usize, @atomicLoad(usize, &c.peak, .monotonic), 1024) catch unreachable;
+        }
         const s = stats.summarize(samples);
-        const r: stats.Result = .{ .name = name, .metric = metric, .value = s.median, .unit = unit, .iterations = 1, .runs = samples.len, .min = s.min, .max = s.max, .spread = s.spread };
+        const r: stats.Result = .{ .name = try b.intern(name), .metric = metric, .value = s.median, .unit = unit, .iterations = 1, .runs = samples.len, .min = s.min, .max = s.max, .spread = s.spread, .allocs = allocs, .peak_kb = peak_kb };
         try stats.write(b.out, r);
         try b.out.flush();
+        try b.results.append(b.gpa, r);
         if (b.on_result) |f| f(r);
         b.count += 1;
     }
@@ -126,6 +160,7 @@ pub const Bench = struct {
         const samples = try b.gpa.alloc(f64, b.samples);
         defer b.gpa.free(samples);
         if (b.wants(typing)) {
+            b.begin(b.warmup + b.samples);
             for (0..b.warmup + b.samples) |i| {
                 s.w.inject(.{ .text = .init("x") });
                 const took = try s.oneFrame();
@@ -139,6 +174,7 @@ pub const Bench = struct {
             // The wheel, a page at a time, over the text.
             s.w.inject(.{ .pointer_enter = .{ .x = 960, .y = 540 } });
             const before = s.view.rows_first;
+            b.begin(b.warmup + b.samples);
             for (0..b.warmup + b.samples) |i| {
                 s.w.inject(.{ .scroll = .{ .x = 0, .y = 1000 } });
                 const took = try s.oneFrame();
@@ -156,7 +192,8 @@ pub const Bench = struct {
         const edited = try std.fmt.bufPrint(&name_buf[1], "memory_edited_{f}", .{Size{ .bytes = size }});
         if (!b.wants(opened) and !b.wants(edited)) return;
         const path = try b.textFile(size);
-        var counting: Counting = .{ .child = b.gpa };
+        b.begin(1);
+        var counting: stats.Counting = .{ .child = b.gpa };
         var doc = try Document.open(counting.allocator(), b.io, b.dir, path);
         defer doc.deinit();
         // Lines counted (a background thread), so their index is in.
@@ -167,6 +204,7 @@ pub const Bench = struct {
         // 1000 one-character edits spread over the text.
         var at: usize = 0;
         const step = @max(1, size / 1000);
+        b.begin(1000);
         for (0..1000) |_| {
             try doc.editor.buffer.edit(Buffer.local, &.{.{ .from = at, .to = at, .text = "x" }});
             at += step + 1;
@@ -196,6 +234,7 @@ pub const Bench = struct {
             defer re.deinit(b.gpa);
             var m = try Regex.Matcher.init(b.gpa, &re, .{ .captures = false });
             defer m.deinit();
+            b.begin(warmup + n);
             for (0..warmup + n) |i| {
                 const t = b.now();
                 var it = m.iterator(text, 0);
@@ -225,6 +264,7 @@ pub const Bench = struct {
         }.call };
         var got: std.ArrayList(search.FileMatches) = .empty;
         defer got.deinit(b.gpa);
+        b.begin(b.warmup + n);
         for (0..b.warmup + n) |i| {
             const t = b.now();
             const s = try search.Search.start(b.gpa, b.io, root, .{ .query = .{ .pattern = "compute\\(\\d+7, ", .regex = true }, .max_matches = std.math.maxInt(usize) }, &.{}, nothing);
@@ -255,6 +295,7 @@ pub const Bench = struct {
         first.deinit(b.gpa);
         const samples = try b.gpa.alloc(f64, b.samples);
         defer b.gpa.free(samples);
+        b.begin(b.warmup + b.samples);
         for (0..b.warmup + b.samples) |i| {
             // A character typed in the middle, then the reparse.
             try buf.edit(Buffer.local, &.{.{ .from = size / 2, .to = size / 2, .text = " " }});
@@ -293,6 +334,7 @@ pub const Bench = struct {
         for ([_][]const u8{ cold, warm }, [_]bool{ false, true }, wanted[0..2]) |name, cached, want| if (want) {
             // The cache written (or gone) before the first, checked, start.
             if (cached) _ = try startOnce(b, &home.env, file) else home.dropCache(b.io);
+            b.begin(b.warmup + n);
             for (0..b.warmup + n) |i| {
                 if (!cached) home.dropCache(b.io);
                 const p = try startOnce(b, &home.env, file);
@@ -319,6 +361,7 @@ pub const Bench = struct {
                 var c = try startup.catalogFor(b.gpa, b.io, &home.env);
                 c.deinit();
             }
+            b.begin(b.warmup + n);
             for (0..b.warmup + n) |i| {
                 if (!cached) home.dropCache(b.io);
                 const t = b.now();
@@ -343,7 +386,7 @@ pub const Bench = struct {
         // new files, never compares numbers over different texts.
         const name = try std.fmt.allocPrint(b.gpa, "text-v{d}-{d}.txt", .{ generator, size });
         defer b.gpa.free(name);
-        const path = try b.pathFor(name);
+        const path = try b.intern(name);
         if (b.dir.statFile(b.io, path, .{})) |st| {
             if (st.size == size) return path;
         } else |_| {}
@@ -368,7 +411,7 @@ pub const Bench = struct {
     fn tree(b: *Bench, files: usize, each: usize) ![]const u8 {
         const name = try std.fmt.allocPrint(b.gpa, "tree-v{d}-{d}x{d}", .{ generator, files, each });
         defer b.gpa.free(name);
-        const root = try b.pathFor(name);
+        const root = try b.intern(name);
         // Written last: a tree cut short by a killed run is made again.
         var marker_buf: [128]u8 = undefined;
         const marker = try std.fmt.bufPrint(&marker_buf, "{s}/.done", .{root});
@@ -394,8 +437,9 @@ pub const Bench = struct {
         return root;
     }
 
-    /// `name` under `dir`; lives as long as the bench (interned).
-    fn pathFor(b: *Bench, name: []const u8) ![]const u8 {
+    /// `name` (a path under `dir`, a result's name) kept as long as the
+    /// bench.
+    fn intern(b: *Bench, name: []const u8) ![]const u8 {
         for (b.paths.items) |p| if (std.mem.eql(u8, p, name)) return p;
         const p = try b.gpa.dupe(u8, name);
         try b.paths.append(b.gpa, p);
@@ -405,6 +449,7 @@ pub const Bench = struct {
     pub fn deinit(b: *Bench) void {
         for (b.paths.items) |p| b.gpa.free(p);
         b.paths.deinit(b.gpa);
+        b.results.deinit(b.gpa);
     }
 };
 
@@ -545,7 +590,7 @@ const Home = struct {
         h.fonts = copies * faces.len;
         const name = try std.fmt.allocPrint(b.gpa, "home-v{d}-{d}", .{ generator, h.fonts });
         defer b.gpa.free(name);
-        const root = try b.pathFor(name);
+        const root = try b.intern(name);
         h.cache = try std.fmt.allocPrint(b.gpa, "{s}/{s}/cache", .{ b.dir_path, root });
         errdefer b.gpa.free(h.cache);
         // Written last: a home cut short by a killed run is made again.
@@ -607,47 +652,6 @@ const Home = struct {
     }
 };
 
-/// An allocator counting the bytes its child holds for it.
-const Counting = struct {
-    child: std.mem.Allocator,
-    in_use: usize = 0,
-
-    fn allocator(c: *Counting) std.mem.Allocator {
-        return .{ .ptr = c, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
-    }
-
-    fn alloc(ctx: *anyopaque, len: usize, a: std.mem.Alignment, ra: usize) ?[*]u8 {
-        const c: *Counting = @ptrCast(@alignCast(ctx));
-        const p = c.child.rawAlloc(len, a, ra) orelse return null;
-        _ = @atomicRmw(usize, &c.in_use, .Add, len, .monotonic);
-        return p;
-    }
-
-    fn resize(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, n: usize, ra: usize) bool {
-        const c: *Counting = @ptrCast(@alignCast(ctx));
-        if (!c.child.rawResize(m, a, n, ra)) return false;
-        c.moved(m.len, n);
-        return true;
-    }
-
-    fn remap(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, n: usize, ra: usize) ?[*]u8 {
-        const c: *Counting = @ptrCast(@alignCast(ctx));
-        const p = c.child.rawRemap(m, a, n, ra) orelse return null;
-        c.moved(m.len, n);
-        return p;
-    }
-
-    fn free(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, ra: usize) void {
-        const c: *Counting = @ptrCast(@alignCast(ctx));
-        c.child.rawFree(m, a, ra);
-        _ = @atomicRmw(usize, &c.in_use, .Sub, m.len, .monotonic);
-    }
-
-    fn moved(c: *Counting, from: usize, to: usize) void {
-        if (to > from) _ = @atomicRmw(usize, &c.in_use, .Add, to - from, .monotonic) else _ = @atomicRmw(usize, &c.in_use, .Sub, from - to, .monotonic);
-    }
-};
-
 const testing = std.testing;
 
 /// A test's temporary folder, from the working folder.
@@ -666,9 +670,19 @@ test "every benchmark runs, tiny: one JSON line each, numbers above zero" {
     var buf: std.Io.Writer.Allocating = .init(testing.allocator);
     defer buf.deinit();
     const dir_path = tmpPath(&tmp);
-    var b: Bench = .{ .gpa = testing.allocator, .io = testing.io, .dir = tmp.dir, .dir_path = &dir_path, .scale = .tiny, .samples = 3, .warmup = 1, .out = &buf.writer };
+    var counting: stats.Counting = .{ .child = testing.allocator };
+    var b: Bench = .{ .gpa = counting.allocator(), .io = testing.io, .dir = tmp.dir, .dir_path = &dir_path, .scale = .tiny, .samples = 3, .warmup = 1, .out = &buf.writer, .counter = &counting };
     defer b.deinit();
     try b.all();
+    // Memory counted for each: a peak above zero, and a start allocates.
+    for (b.results.items) |r| {
+        if (!budget.gated(r)) continue;
+        if (r.peak_kb == 0) {
+            std.debug.print("{s}: no peak counted\n", .{r.name});
+            return error.TestExpectedEqual;
+        }
+        if (std.mem.startsWith(u8, r.name, "startup_")) try testing.expect(r.allocs > 0);
+    }
     var names: std.ArrayList([]const u8) = .empty;
     defer names.deinit(testing.allocator);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -736,4 +750,26 @@ test "the warm startup benchmarks run alone, in a fresh folder: the cache is wri
         try b.all();
         try testing.expect(b.count > 0);
     }
+}
+
+test "budgets.zon budgets every benchmark of a full run, and nothing else" {
+    var b: Bench = .{ .gpa = testing.allocator, .io = testing.io, .dir = undefined, .dir_path = "unused", .out = undefined, .list_only = true };
+    defer b.deinit();
+    try b.all();
+    try testing.expect(b.results.items.len > 10);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const budgets = try budget.readBudgets(arena.allocator(), @embedFile("budgets.zon"));
+    const failures = try budget.check(testing.allocator, b.results.items, budgets, true);
+    defer testing.allocator.free(failures);
+    // Only names are checked here: listed results measure nothing.
+    var wrong: usize = 0;
+    for (failures) |f| switch (f.kind) {
+        .unbudgeted, .unmeasured => {
+            std.debug.print("{s}: {t}\n", .{ f.name, f.kind });
+            wrong += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(0, wrong);
 }

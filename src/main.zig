@@ -533,6 +533,7 @@ test {
     _ = @import("files.zig");
     _ = @import("bench/stats.zig");
     _ = @import("bench/suite.zig");
+    _ = @import("bench/budget.zig");
     _ = @import("find.zig");
     _ = @import("find_bar.zig");
     _ = @import("syntax/lexer.zig");
