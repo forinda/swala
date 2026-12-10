@@ -22,7 +22,8 @@
 #
 # RELEASE_DRY_RUN=1 prints what would be pushed or published instead;
 # outside CI (CI=true), that's the only way it runs.
-# Needs git, zig and gh (GH_TOKEN), and curl for the AppImage tooling;
+# Needs git, zig and gh (GH_TOKEN), curl for the AppImage tooling and
+# dpkg-deb;
 # run from anywhere in the repository.
 set -eu
 # It pushes tags and publishes releases: for real only in CI (GitHub
@@ -130,9 +131,86 @@ appimage() {
     APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$2" "$tool" --runtime-file "$runtime" "$appdir" "$3"
 }
 
+# The .deb's Maintainer field: a name and an address that takes mail
+# (Debian Policy 3.3).
+maintainer="Felix Orinda <forinda82@gmail.com>"
+
+# deb PREFIX ARCH VERSION DIR: the install prefix as a Debian package,
+# DIR/swala_<version>_<amd64|arm64>.deb, for `apt install`: the prefix under usr/,
+# the licenses in usr/share/doc/swala/copyright (Debian's place for them,
+# so not also in usr/share/licenses), the changelog beside them, and
+# DEBIAN/control. No Depends: the binary is static. Native version (no
+# Debian revision): swala packages itself.
+# ponytail: no apt repository (signed Release file, hosting, a key), so
+# `apt update` doesn't bring new versions; that's its own story.
+deb() {
+    case $2 in
+    x86_64) debarch=amd64 ;;
+    aarch64) debarch=arm64 ;;
+    *)
+        echo "release.sh: no Debian architecture for $2" >&2
+        exit 1
+        ;;
+    esac
+    pkg="$scratch/$2.deb"
+    doc="$pkg/usr/share/doc/swala"
+    mkdir -p "$pkg/DEBIAN" "$doc"
+    cp -R "$1/bin" "$1/share" "$pkg/usr/"
+    rm -r "$pkg/usr/share/licenses"
+    {
+        echo "swala: MIT, below. Source: https://github.com/forinda/swala"
+        echo "What it compiles in keeps its own license, after it."
+        echo
+        cat "$tree/LICENSE"
+        for f in "$1"/share/licenses/swala/*; do
+            printf '\n%s\n\n' "-- ${f##*/} --"
+            # Debian ships Apache 2.0 itself: pointed to, not copied.
+            if grep -q 'Apache License' "$f" && grep -q 'Version 2.0, January 2004' "$f"; then
+                echo "Copyright its contributors (Apache-2.0's template names no holder)."
+                echo "Apache-2.0: /usr/share/common-licenses/Apache-2.0"
+            else
+                cat "$f"
+            fi
+        done
+    } >"$doc/copyright"
+    # A Debian changelog of one entry, pointing to the release's notes.
+    {
+        echo "swala ($3) unstable; urgency=medium"
+        echo
+        echo "  * https://github.com/forinda/swala/releases/tag/v$3"
+        echo
+        echo " -- $maintainer  $(git -C "$tree" log -1 --format=%cD)"
+    } | gzip -9n >"$doc/changelog.gz"
+    # Static and with its debug info on purpose: musl, and ReleaseSafe's
+    # stack traces for bug reports.
+    mkdir -p "$pkg/usr/share/lintian/overrides"
+    printf '%s\n' "swala: statically-linked-binary" "swala: unstripped-binary-or-object" \
+        >"$pkg/usr/share/lintian/overrides/swala"
+    cat >"$pkg/DEBIAN/control" <<CONTROL
+Package: swala
+Version: $3
+Architecture: $debarch
+Maintainer: $maintainer
+Installed-Size: $(du -sk --apparent-size "$pkg/usr" | cut -f1)
+Section: editors
+Priority: optional
+Homepage: https://github.com/forinda/swala
+Description: fast code editor built from scratch in Zig
+ swala is a code editor for Wayland desktops on its own UI kit, zui: its
+ own renderer, font engine and text layout. Files of any size open at
+ once, every action is a named command, and a running editor can be
+ driven over a socket.
+CONTROL
+    (cd "$pkg" && find usr -type f -exec md5sum {} + >DEBIAN/md5sums)
+    chmod -R u=rwX,go=rX "$pkg"
+    # xz: what lintian takes (dpkg-deb's default is zstd on Ubuntu).
+    dpkg-deb -Zxz --root-owner-group --build "$pkg" "$4/swala_$3_$debarch.deb" >/dev/null
+}
+
 # The release's files, built from commit $1 for version $2 into
 # $scratch/dist: per target, swala-v<version>-<arch>-linux.tar.gz and
-# swala-v<version>-<arch>.AppImage, and SHA256SUMS over them. Each archive is a folder of that name: the
+# swala-v<version>-<arch>.AppImage, swala_<version>_<amd64|arm64>.deb,
+# and SHA256SUMS over them. Each archive is a folder of that name: the
 # install prefix (bin/swala, the third-party licenses in
 # share/licenses/swala/), LICENSE and README.md. Static (musl) binaries,
 # so they run on any distribution, which puts musl in them, and Zig's
@@ -158,6 +236,7 @@ build_dist() {
         cp "$tree/LICENSE" "$tree/README.md" "$out/"
         tar -C "$scratch/stage" --owner=0 --group=0 --numeric-owner -czf "$dist/$name.tar.gz" "$name"
         appimage "$out" "$arch" "$dist/swala-v$2-$arch.AppImage"
+        deb "$out" "$arch" "$2" "$dist"
     done
     # The binary runs and is the version it says, before anything is
     # published, bare and from its AppImage (unpacked: no FUSE needed):
@@ -172,7 +251,7 @@ build_dist() {
             exit 1
         fi
     done
-    (cd "$dist" && sha256sum -- *.tar.gz *.AppImage >SHA256SUMS)
+    (cd "$dist" && sha256sum -- *.tar.gz *.AppImage *.deb >SHA256SUMS)
     git worktree remove --force "$tree"
     tree=""
 }

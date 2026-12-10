@@ -36,10 +36,16 @@ notes by hand. zui releases the same way (its `docs/releasing.md`); `tools/chang
      a link to `usr/bin/swala`, the desktop entry and icon at the top, `.DirIcon`), packed by `appimagetool` with the
      type-2 runtime for its architecture, both downloaded at pinned versions and checked against pinned SHA-256s
      (`tools/release.sh`; to move to newer ones, change the URLs and sums together);
+   - `swala_X.Y.Z_amd64.deb` and `swala_X.Y.Z_arm64.deb`: the prefix under `usr/` with `DEBIAN/control` (no `Depends`:
+     the binary is static), the licenses in `usr/share/doc/swala/copyright` (Debian's place; Apache 2.0 pointed to in
+     `/usr/share/common-licenses`), a one-entry Debian changelog pointing to the release, lintian overrides for the
+     static, unstripped binary on purpose; built by `dpkg-deb -Zxz --root-owner-group`;
    - `SHA256SUMS` over them all.
 
    The binary for the runner's architecture (x86_64 on GitHub's runners) must print `swala X.Y.Z` for `--version`,
-   bare and from its AppImage unpacked (`--appimage-extract`); the aarch64 ones are built but not run. Then `publish` tags `vX.Y.Z` on that commit and
+   bare and from its AppImage unpacked (`--appimage-extract`); the aarch64 ones are built but not run. CI's `package` job
+   also installs the amd64 `.deb` in a Debian container, runs `swala --version`, removes it, and runs lintian (its
+   errors fail the job). Then `publish` tags `vX.Y.Z` on that commit and
    creates the GitHub release with the version's section as its notes (`tools/changelog.zig notes`) and those files
    attached. Then `propose` runs and finds nothing new yet.
 
