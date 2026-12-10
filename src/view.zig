@@ -122,6 +122,9 @@ pub const View = struct {
     walked: usize = 0,
     /// A message in the window (`say`), in an info bar above the text.
     notice: Notice = .{},
+    /// Frames built: a notice said before the first shows from the
+    /// second, so screen readers hear it come (no events for the first).
+    frames_built: usize = 0,
     /// The save dialog asked for an untitled document: its id and the
     /// document, until a frame's `chosen` answers it.
     save_as: ?SaveAs = null,
@@ -140,6 +143,8 @@ pub const View = struct {
         /// Counts the notices said: each a bar of its own, so a new
         /// message is announced (its node appears) even while one shows.
         serial: u64 = 0,
+        /// About a save that failed: a save that works closes it.
+        about_save: bool = false,
 
         pub fn text(n: *const Notice) []const u8 {
             return n.buf[0..n.len];
@@ -235,6 +240,7 @@ pub const View = struct {
         n.severity = severity;
         n.revealed = true;
         n.serial +%= 1;
+        n.about_save = false;
     }
 
     pub fn deinit(v: *View) void {
@@ -346,7 +352,11 @@ pub const View = struct {
         // A notice (`say`) across the top, before the events: Escape or a
         // click on its close button is its, not the text's.
         var notice_h: f32 = 0;
-        if (v.notice.len > 0) {
+        defer v.frames_built +|= 1;
+        // Not in the first frame: screen readers hear what changes after
+        // it (zui's AT-SPI bridge sends no events for the first).
+        if (v.notice.len > 0 and v.frames_built == 0) f.redraw_in = 50;
+        if (v.notice.len > 0 and v.frames_built > 0) {
             const r = try zui.widgets.infoBar(f, @src(), .{ .x = 0, .y = 0, .w = f.width, .h = f.height }, v.notice.text(), &v.notice.revealed, .{
                 .severity = v.notice.severity,
                 .key = v.notice.serial,
@@ -373,7 +383,7 @@ pub const View = struct {
                     // it in this frame goes to the text.
                     // With the palette open, Escape is its (it closes);
                     // else it closes the bar or panel that has the keys.
-                    if (e.key.pressed and e.key.key == .escape and !v.palette_open) {
+                    if (e.key.pressed and e.key.key == .escape and !v.palette_open and !f.escape_taken) {
                         // The bar's own: zui closes it, after what came
                         // before in the frame (and takes the Escape).
                         if (v.find_bar.find.revealed and v.find_bar.owns(f.targets[ei])) {
@@ -826,6 +836,14 @@ pub const View = struct {
         else
             false;
         if (!here) {
+            // No switching between files yet: an untitled text left
+            // would be out of reach, its changes lost.
+            if (d) |doc| if (doc.isUntitled() and doc.modified()) {
+                var key_buf: [64]u8 = undefined;
+                const key = v.keymap.shortcut(&key_buf, "save") orelse "save";
+                v.say(.warning, "Save Untitled first ({s}): swala shows one file at a time, and Untitled has changes.", .{key});
+                return false;
+            };
             const o = v.open_file orelse return false;
             if (!o.call(o.ctx, path)) return false;
         }
@@ -867,13 +885,13 @@ pub const View = struct {
     }
 
     /// Saves the document, if any; false (and logged) when that failed.
-    /// An untitled one is saved through the save dialog the next frame
-    /// asks for (`saveAs`).
+    /// An untitled one isn't saved yet: the frame asks where, in the
+    /// save dialog (`saveAs`).
     pub fn saveNow(v: *View) bool {
         const d = v.document orelse return true;
         if (d.isUntitled()) {
-            v.save_wanted = true;
-            return true;
+            v.save_wanted = true; // the window asks where
+            return false;
         }
         d.save() catch |err| {
             switch (err) {
@@ -892,33 +910,80 @@ pub const View = struct {
     // ponytail: the dialog's current folder is the desktop's choice, not
     // the working folder.
     fn saveAs(v: *View, f: *zui.Ui.Frame) !void {
-        var key_buf: [64]u8 = undefined;
-        const key = v.keymap.shortcut(&key_buf, "save") orelse "Save";
+        var again_buf: [96]u8 = undefined;
+        const again = v.tryAgain(&again_buf);
         if (v.save_as) |asked| for (f.chosen) |c| if (c.id == asked.id) {
             v.save_as = null;
             switch (c.result) {
-                .chosen => asked.doc.saveAs(c.paths[0]) catch |e| {
-                    log.warn("saving as {s}: {t}", .{ c.paths[0], e });
-                    v.say(.@"error", "Not saved as {s}: {t}. The text is still here; press {s} to try again.", .{ c.paths[0], e, key });
-                },
+                .chosen => v.saveTo(asked.doc, c.paths[0]),
                 .cancelled => {},
-                .failed => v.say(.warning, "Untitled isn't saved: the file dialog failed. The text is still here; press {s} to try again.", .{key}),
+                // zui says failed for an answer it can't take too: a
+                // place that isn't a local folder.
+                .failed => v.sayAboutSave(.warning, "Untitled isn't saved: the file dialog failed, or chose a place that isn't a local folder. The text is still here; {s}.", .{again}),
             }
         };
         if (!v.save_wanted) return;
         v.save_wanted = false;
-        if (v.save_as != null) return; // one dialog at a time
+        if (v.save_as != null) return; // one dialog at a time: it's up
         const d = v.document orelse return;
         if (!d.isUntitled()) return;
         const id = f.chooseFile(.save, .{ .title = "Save As", .current_name = "Untitled.txt" }) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.NoPortal, error.InvalidOptions => {
-                log.warn("untitled not saved: no file dialog ({t})", .{e});
-                v.say(.warning, "Untitled isn't saved: there's no file dialog to ask where (xdg-desktop-portal isn't running). The text is still here; start the portal and press {s} again.", .{key});
+            error.NoPortal => {
+                log.warn("untitled not saved: no file dialog (no xdg-desktop-portal)", .{});
+                v.sayAboutSave(.warning, "Untitled isn't saved: this desktop has no file dialog to ask where (xdg-desktop-portal). The text is still here.", .{});
+                return;
+            },
+            error.InvalidOptions => {
+                log.err("the save dialog refused swala's options", .{});
+                v.sayAboutSave(.warning, "Untitled isn't saved: the file dialog couldn't open. The text is still here; {s}.", .{again});
                 return;
             },
         };
         v.save_as = .{ .id = id, .doc = d };
+    }
+
+    /// "press Ctrl+S to try again", with the key bound to save.
+    fn tryAgain(v: *const View, buf: []u8) []const u8 {
+        var key_buf: [64]u8 = undefined;
+        const msg = if (v.keymap.shortcut(&key_buf, "save")) |k|
+            std.fmt.bufPrint(buf, "press {s} to try again", .{k})
+        else
+            std.fmt.bufPrint(buf, "run save from the command palette to try again", .{});
+        return msg catch "save to try again";
+    }
+
+    /// `say`, for a save: a later save that works closes it.
+    fn sayAboutSave(v: *View, severity: zui.widgets.Severity, comptime fmt: []const u8, args: anytype) void {
+        v.say(severity, fmt, args);
+        v.notice.about_save = true;
+    }
+
+    /// Saves `doc` as `path` (the save dialog's answer, absolute). A file
+    /// open in another document is refused: two documents would edit
+    /// one file. A failure is said in the window, the text kept.
+    fn saveTo(v: *View, doc: *Document, path: []const u8) void {
+        var again_buf: [96]u8 = undefined;
+        const again = v.tryAgain(&again_buf);
+        const name = std.unicode.fmtUtf8(std.fs.path.basename(path));
+        if (v.files) |fs| if (fs.find(path)) |o| if (&o.doc != doc) {
+            v.sayAboutSave(.@"error", "Not saved as {f}: that file is open in swala already. The text is still here; save it under another name.", .{name});
+            return;
+        };
+        doc.saveAs(path) catch |e| {
+            log.warn("saving as {f}: {t}", .{ std.unicode.fmtUtf8(path), e });
+            const why = switch (e) {
+                error.AccessDenied, error.PermissionDenied => "swala may not write there",
+                error.NoSpaceLeft, error.DiskQuota => "the disk is full",
+                error.ReadOnlyFileSystem => "that disk is read-only",
+                error.FileNotFound, error.NotDir => "that folder isn't there",
+                error.OutOfMemory => "out of memory",
+                else => @errorName(e),
+            };
+            v.sayAboutSave(.@"error", "Not saved as {f}: {s}. The text is still here; {s}.", .{ name, why, again });
+            return;
+        };
+        if (v.notice.about_save) v.notice.revealed = false;
     }
 
     fn trackMods(v: *View, k: zui.Event.Key) void {
@@ -3585,6 +3650,7 @@ test "#57: Ctrl+S on an untitled document asks where (the save dialog) and saves
     defer tmp.cleanup();
     var doc = try Document.untitled(std.testing.allocator, std.testing.io, tmp.dir);
     defer doc.deinit();
+    defer h.view.show(&h.editor, null, null) catch {}; // before the document goes
     try h.view.show(&doc.editor, &doc, null);
     var portal: FakePortal = try .init(&h.ui);
     defer portal.deinit();
@@ -3616,6 +3682,7 @@ test "#57: a save dialog cancelled leaves the text untitled; one that failed say
     defer tmp.cleanup();
     var doc = try Document.untitled(std.testing.allocator, std.testing.io, tmp.dir);
     defer doc.deinit();
+    defer h.view.show(&h.editor, null, null) catch {}; // before the document goes
     try h.view.show(&doc.editor, &doc, null);
     var portal: FakePortal = try .init(&h.ui);
     defer portal.deinit();
@@ -3649,6 +3716,7 @@ test "#57: Ctrl+S on an untitled document with no file dialog says so in the win
     defer tmp.cleanup();
     var doc = try Document.untitled(std.testing.allocator, std.testing.io, tmp.dir);
     defer doc.deinit();
+    defer h.view.show(&h.editor, null, null) catch {}; // before the document goes
     try h.view.show(&doc.editor, &doc, null);
     h.w.inject(.{ .text = .init("notes") });
     h.key(.s, .{ .ctrl = true });
@@ -3659,4 +3727,85 @@ test "#57: Ctrl+S on an untitled document with no file dialog says so in the win
     const t = try h.contents();
     defer std.testing.allocator.free(t);
     try std.testing.expectEqualStrings("notes", t);
+}
+
+test "#57 review: an untitled document with changes isn't left for another file" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    var doc = try Document.untitled(std.testing.allocator, std.testing.io, p.tmp.dir);
+    defer doc.deinit();
+    defer h.view.show(&h.editor, null, null) catch {}; // before the document goes
+    try h.view.show(&doc.editor, &doc, null);
+    try h.view.runLocal(.{ .insert = .{ .text = "notes" } });
+    try std.testing.expect(!try h.view.openMatch(.{ .path = "a.txt", .start = 0, .end = 1 }));
+    try std.testing.expectEqual(0, p.opened.items.len);
+    try std.testing.expectEqual(.warning, h.view.notice.severity);
+    try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "Untitled") != null);
+    // Unchanged, nothing is lost: it opens.
+    try h.view.runLocal(.{ .undo = .{} });
+    try std.testing.expect(try h.view.openMatch(.{ .path = "a.txt", .start = 0, .end = 1 }));
+}
+
+test "#57 review: Save As onto a file already open is refused; a save that works closes a save notice" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    var path_buf: [192]u8 = undefined;
+    const open_path = try std.fmt.bufPrint(&path_buf, "{s}/a.txt", .{h.view.project.root});
+    _ = try p.files.?.open(open_path);
+    const u = try p.files.?.untitled();
+    defer h.view.show(&h.editor, null, null) catch {}; // before the files go
+    try h.view.show(&u.doc.editor, &u.doc, null);
+    try h.view.runLocal(.{ .insert = .{ .text = "notes" } });
+    h.view.saveTo(&u.doc, open_path);
+    try std.testing.expect(u.doc.isUntitled());
+    try std.testing.expectEqual(.@"error", h.view.notice.severity);
+    try std.testing.expect(h.view.notice.revealed);
+    const kept = try p.read("a.txt");
+    defer std.testing.allocator.free(kept);
+    try std.testing.expectEqualStrings("one\ntwo cat\n", kept);
+
+    var new_buf: [192]u8 = undefined;
+    h.view.saveTo(&u.doc, try std.fmt.bufPrint(&new_buf, "{s}/new.txt", .{h.view.project.root}));
+    try std.testing.expect(!u.doc.isUntitled());
+    try std.testing.expect(!h.view.notice.revealed);
+}
+
+test "#57 review: a path that isn't UTF-8 doesn't cut the message short" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var doc = try Document.untitled(std.testing.allocator, std.testing.io, tmp.dir);
+    defer doc.deinit();
+    try doc.editor.run(Buffer.local, .{ .insert = .{ .text = "x" } });
+    h.view.saveTo(&doc, "missing-folder/caf\xe9.txt");
+    try std.testing.expect(doc.isUntitled());
+    const t = h.view.notice.text();
+    try std.testing.expect(std.unicode.utf8ValidateSlice(t));
+    try std.testing.expect(std.mem.indexOf(u8, t, "caf\u{FFFD}.txt") != null);
+    try std.testing.expect(std.mem.endsWith(u8, t, "to try again."));
+}
+
+test "#57 review: a notice said before the first frame comes in a later one, so it's announced" {
+    var h: Harness = undefined;
+    try h.init("abc");
+    defer h.deinit();
+    h.view.frames_built = 0; // as a view not built yet
+    h.view.say(.info, "Opened a.txt only.", .{});
+    var f = try h.built();
+    _ = &f;
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .status, "Opened a.txt only."));
+    try std.testing.expect(f.redraw_in != null);
+    try h.frame();
+    _ = nodeOf(&h.ui, .status, "Opened a.txt only.") orelse return error.TestExpectedNotice;
 }

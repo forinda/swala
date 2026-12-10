@@ -110,15 +110,24 @@ pub fn saveAs(d: *Document, path: []const u8) SaveError!void {
     if (b.text.truncated()) return error.Truncated;
     const owned = try d.gpa.dupe(u8, path);
     errdefer d.gpa.free(owned);
-    // The path as given, unless its real one can be had once written.
-    var target = try d.gpa.dupe(u8, path);
+    // Written where `path` leads: a link stays a link (as `save`).
+    var target = if (d.dir.realPathFileAlloc(d.io, path, d.gpa)) |r| real: {
+        defer d.gpa.free(r); // with its sentinel
+        break :real try d.gpa.dupe(u8, r);
+    } else |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => try d.gpa.dupe(u8, path), // not there yet
+    };
     errdefer d.gpa.free(target);
-    const permissions = if (d.dir.statFile(d.io, path, .{})) |st| st.permissions else |_| null;
-    var pending = try b.text.write(d.io, d.dir, owned, .{ .permissions = permissions });
-    defer pending.deinit(d.io);
-    const stat = try pending.replace(d.io);
-    // Written: nothing fails after this.
-    if (d.dir.realPathFileAlloc(d.io, path, d.gpa)) |r| {
+    const permissions = if (d.dir.statFile(d.io, target, .{})) |st| st.permissions else |_| null;
+    const stat = written: {
+        var pending = try b.text.write(d.io, d.dir, target, .{ .permissions = permissions });
+        defer pending.deinit(d.io); // before `target` may be freed below
+        break :written try pending.replace(d.io);
+    };
+    // Written: nothing fails after this. A new file's real path, now
+    // that it's there.
+    if (d.dir.realPathFileAlloc(d.io, target, d.gpa)) |r| {
         defer d.gpa.free(r); // with its sentinel
         if (d.gpa.dupe(u8, r)) |real| {
             d.gpa.free(target);
@@ -479,4 +488,20 @@ test "save as over a file the dialog agreed to replace keeps its permissions" {
     try testing.expectEqualStrings("new", try tmp.dir.readFile(testing.io, "old.sh", &buf));
     const stat = try tmp.dir.statFile(testing.io, "old.sh", .{});
     try testing.expectEqual(0o750, stat.permissions.toMode() & 0o777);
+}
+
+test "save as onto a link writes the file it points to; the link stays a link" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "target.txt", .data = "old" });
+    try tmp.dir.symLink(testing.io, "target.txt", "link.txt", .{});
+    var d = try Document.untitled(testing.allocator, testing.io, tmp.dir);
+    defer d.deinit();
+    try d.editor.run(Buffer.local, .{ .insert = .{ .text = "new" } });
+    try d.saveAs("link.txt");
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("target.txt", buf[0..try tmp.dir.readLink(testing.io, "link.txt", &buf)]);
+    try testing.expectEqualStrings("new", try tmp.dir.readFile(testing.io, "target.txt", &buf));
+    try testing.expectEqualStrings("link.txt - swala", try d.title(&title_buf));
 }

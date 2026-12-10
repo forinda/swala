@@ -132,6 +132,9 @@ pub const Error = Editor.Error || error{
     NotStarted,
     /// The project search is still running.
     Busy,
+    /// An untitled document (`save`): not saved; the window asks
+    /// where, in the save dialog.
+    Untitled,
 };
 
 /// Runs the command `name` with `args` (an object, or null for none) as
@@ -143,7 +146,7 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     if (given != .object) return error.BadArguments;
     if (std.mem.eql(u8, name, "save")) {
         if (given.object.count() != 0) return error.BadArguments;
-        if (!v.saveNow()) return error.NotSaved;
+        if (!v.saveNow()) return if (v.document != null and v.document.?.isUntitled()) error.Untitled else error.NotSaved;
         return null;
     }
     if (std.mem.eql(u8, name, "search_project")) {
@@ -329,4 +332,19 @@ test "run: set_option and save" {
     const saved = try tmp.dir.readFileAlloc(testing.io, "f.txt", gpa, .limited(64));
     defer gpa.free(saved);
     try testing.expectEqualStrings("yx", saved);
+}
+
+test "#57 review: save on an untitled document says it isn't saved: the window asks where" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var doc = try @import("Document.zig").untitled(gpa, testing.io, tmp.dir);
+    defer doc.deinit();
+    var view = try testView(gpa, &doc.editor);
+    defer view.deinit();
+    view.document = &doc;
+    try testing.expectError(error.Untitled, run(&view, arena.allocator(), Buffer.local, "save", null));
+    try testing.expect(view.save_wanted);
 }

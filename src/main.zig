@@ -383,6 +383,7 @@ const App = struct {
             error.UnknownCommand => "no such command (list_commands lists them)",
             error.BadArguments => "arguments that don't fit the command (list_commands has their schema)",
             error.NotSaved => "not saved (see swala's log)",
+            error.Untitled => "untitled: not saved; swala's window asks where to save it",
             error.NotStarted => "the search or replace couldn't run (see swala's log)",
             error.Busy => "the search is still running (project_results says when it's done)",
             error.Conflict => "someone else changed that text since; skipped",
@@ -520,16 +521,21 @@ fn sayNotOpened(view: *View, first: []const u8, rest: []const [*:0]const u8) voi
     var names_buf: [320]u8 = undefined;
     var names: std.Io.Writer = .fixed(&names_buf);
     var named: usize = 0;
+    // As given (two files of one name in two folders read apart), and
+    // shown even when not UTF-8 (Linux allows any bytes).
     for (rest) |p| {
-        const name = std.fs.path.basename(std.mem.span(p));
+        const name = std.mem.span(p);
         // Room kept for ", and 999 more".
-        if (names.buffered().len + name.len + 2 > names_buf.len - 16) break;
+        if (names.buffered().len + name.len * 3 + 2 > names_buf.len - 16) break;
         if (named > 0) names.writeAll(", ") catch unreachable;
-        names.writeAll(name) catch unreachable;
+        names.print("{f}", .{std.unicode.fmtUtf8(name)}) catch unreachable;
         named += 1;
     }
-    if (named < rest.len) names.print(", and {d} more", .{rest.len - named}) catch unreachable;
-    view.say(.info, "Opened {s} only: swala opens one file at a time. Not opened: {s}.", .{ std.fs.path.basename(first), names.buffered() });
+    if (named == 0)
+        names.print("{d} files", .{rest.len}) catch unreachable
+    else if (named < rest.len)
+        names.print(", and {d} more", .{rest.len - named}) catch unreachable;
+    view.say(.info, "Opened {f} only: swala opens one file at a time. Not opened: {s}.", .{ std.unicode.fmtUtf8(first), names.buffered() });
 }
 
 /// Environment variable `name` as a whole number, else `default` (with
@@ -697,7 +703,8 @@ test "#57: files not opened are named in the window, as many as fit" {
     var view = try View.init(gpa, &.{}, &editor);
     defer view.deinit();
     sayNotOpened(&view, "dir/a.txt", &.{ "dir/b.txt", "c.md" });
-    try std.testing.expectEqualStrings("Opened a.txt only: swala opens one file at a time. Not opened: b.txt, c.md.", view.notice.text());
+    // As given: two files of one name in two folders read apart.
+    try std.testing.expectEqualStrings("Opened dir/a.txt only: swala opens one file at a time. Not opened: dir/b.txt, c.md.", view.notice.text());
     try std.testing.expectEqual(.info, view.notice.severity);
     try std.testing.expect(view.notice.revealed);
 
@@ -709,4 +716,14 @@ test "#57: files not opened are named in the window, as many as fit" {
     try std.testing.expect(std.mem.startsWith(u8, t, "Opened a.txt only: swala opens one file at a time. Not opened: a-rather-long-file-name.txt, "));
     try std.testing.expect(std.mem.endsWith(u8, t, " more."));
     try std.testing.expect(std.mem.indexOf(u8, t, "and ") != null);
+
+    // A name too long to list: counted.
+    const long: [400:0]u8 = @splat('x');
+    sayNotOpened(&view, "a.txt", &.{ &long, "b" });
+    try std.testing.expectEqualStrings("Opened a.txt only: swala opens one file at a time. Not opened: 2 files.", view.notice.text());
+
+    // A name that isn't UTF-8 (Linux allows any bytes): shown with a
+    // replacement character, the sentence whole.
+    sayNotOpened(&view, "a.txt", &.{"caf\xe9.txt"});
+    try std.testing.expectEqualStrings("Opened a.txt only: swala opens one file at a time. Not opened: caf\u{FFFD}.txt.", view.notice.text());
 }
