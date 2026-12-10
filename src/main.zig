@@ -231,7 +231,16 @@ pub fn main(init: std.process.Init) !void {
 
     var title_buf: [256]u8 = undefined;
     const title = std.fmt.bufPrint(&title_buf, "{s} - swala", .{std.fs.path.basename(path)}) catch "swala";
-    var window = try zui.Window.openFromEnv(gpa, env, title);
+    var diag: zui.Window.Diagnostics = .{};
+    var window = zui.Window.openFromEnv(gpa, env, title, &diag) catch |e| {
+        switch (e) {
+            error.NoDisplay => std.debug.print("swala: no Wayland display (set WAYLAND_DISPLAY and XDG_RUNTIME_DIR)\n", .{}),
+            error.ConnectionRefused => std.debug.print("swala: no compositor answers at the Wayland socket\n", .{}),
+            error.MissingGlobal => std.debug.print("swala: the compositor lacks {s}\n", .{diag.missing_global orelse "an interface swala needs"}),
+            else => std.debug.print("swala: cannot open a window: {t}\n", .{e}),
+        }
+        std.process.exit(1);
+    };
     window.setComposeEnv(.{
         .xcomposefile = env.get("XCOMPOSEFILE"),
         .xdg_config_home = env.get("XDG_CONFIG_HOME"),
