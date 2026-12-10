@@ -112,7 +112,7 @@ fn withoutArgs(cmd: Editor.Command) bool {
 
 /// "Ctrl+Shift+PageDown": modifiers, then the key, its name's words
 /// capitalized; after a space when `space`.
-fn writeStroke(w: *std.Io.Writer, st: Stroke, space: bool) std.Io.Writer.Error!void {
+pub fn writeStroke(w: *std.Io.Writer, st: Stroke, space: bool) std.Io.Writer.Error!void {
     if (space) try w.writeByte(' ');
     if (st.ctrl) try w.writeAll("Ctrl+");
     if (st.shift) try w.writeAll("Shift+");
@@ -510,7 +510,7 @@ const Strokes = struct {
     items: [Keymap.max_strokes]Stroke = undefined,
     len: usize = 0,
 
-    fn slice(s: *const Strokes) []const Stroke {
+    pub fn slice(s: *const Strokes) []const Stroke {
         return s.items[0..s.len];
     }
 

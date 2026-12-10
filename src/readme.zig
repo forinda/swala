@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MIT
+//! The README is swala's one document (#52): this test keeps it in step
+//! with the code. Every command (`commands.zig`), every config.json
+//! setting (`config.zig`), every environment variable swala reads and
+//! every default key binding (`keymap.zig`) must appear in it, so adding
+//! one without documenting it fails `zig build test`.
+const std = @import("std");
+const commands = @import("commands.zig");
+const config = @import("config.zig");
+const keymap = @import("keymap.zig");
+
+const readme = @embedFile("readme");
+
+/// What a name looks like in the README: `name`, in code.
+fn expectNamed(name: []const u8, what: []const u8) !void {
+    var buf: [128]u8 = undefined;
+    const quoted = try std.fmt.bufPrint(&buf, "`{s}`", .{name});
+    if (std.mem.indexOf(u8, readme, quoted) == null) {
+        std.debug.print("README.md doesn't name the {s} {s}\n", .{ what, quoted });
+        return error.Undocumented;
+    }
+}
+
+test "the README names every command" {
+    const list = try std.json.parseFromSlice([]const struct { name: []const u8 }, std.testing.allocator, commands.list_json, .{ .ignore_unknown_fields = true });
+    defer list.deinit();
+    for (list.value) |c| try expectNamed(c.name, "command");
+}
+
+test "the README names every config.json setting" {
+    for (std.meta.fieldNames(config.Options)) |name| try expectNamed(name, "setting");
+    for ([_][]const u8{ "font", "theme", "languages", "file_types", "language_servers" }) |name| try expectNamed(name, "setting");
+}
+
+test "the README names every environment variable swala reads" {
+    // swala's own; a new one (grep `SWALA_`) belongs here and there.
+    for ([_][]const u8{ "SWALA_FONT", "SWALA_FONT_DISCOVERY", "SWALA_LOG", "SWALA_LOG_FILE", "SWALA_SOCKET", "SWALA_STARTUP_EXIT", "SWALA_SYNTAX_BUDGET_MS", "SWALA_SYNTAX_MAX_MB" }) |name|
+        try expectNamed(name, "environment variable");
+}
+
+test "the README's key table has every default binding" {
+    var km = try keymap.Keymap.default(std.testing.allocator);
+    defer km.deinit();
+    for (km.bindings.items) |b| {
+        var buf: [64]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buf);
+        for (b.strokes.slice(), 0..) |st, i| try keymap.writeStroke(&w, st, i > 0);
+        try expectNamed(w.buffered(), "key binding");
+    }
+}

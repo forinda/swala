@@ -89,48 +89,298 @@ Started from the launcher with no file, swala opens an untitled document; Ctrl+S
 desktop's save dialog, through xdg-desktop-portal). Opening several files from a file manager opens the first: swala
 edits one file at a time for now, and says in the window which files it didn't open.
 
-## Selection commands
+## Starting it
 
-Commands that work on every selection at once, from the palette (Ctrl+Shift+P) or a key: select the matches of a
-regular expression inside the selections (Ctrl+K S), split them at it (Ctrl+K Shift+S) or into lines (Shift+Alt+I),
-keep or drop those that match (Ctrl+K K, Ctrl+K Shift+K), replace in them with `$1` groups (Ctrl+K R, with a count of
-what it would replace), upper, lower and title case (Ctrl+K U, L, T), and trim, sort, unique, reverse, rotate, align
-and number them. A single selection works on its lines. Those that need a pattern ask for it (empty: the find query);
-each says what it did, and each is one undo step. An agent gets the same commands with their arguments.
+```sh
+swala                 # an untitled document
+swala notes.md        # a file (several: the first, the rest named in the window)
+swala --version
+```
 
-## Language servers
+The folder you start swala in is its project: project search, the problems panel and the language servers work on
+it. swala needs a Wayland desktop session; without one it says what's missing and exits (see
+[Troubleshooting](#troubleshooting)).
+
+## Using it
+
+### Editing
+
+- **Multiple cursors:** Ctrl+Alt+Up and Ctrl+Alt+Down add a cursor above or below, Alt+click adds one where you click,
+  Escape goes back to one. Everything you type or delete happens at every cursor.
+- **Find and replace:** Ctrl+F opens the find bar (the selection as its query), Ctrl+H with the replacement field.
+  Match case, whole word and regex are toggles in the field (Alt+C, Alt+W, Alt+R). Enter and Shift+Enter (or F3,
+  Shift+F3) go to the next and previous match, Alt+Enter selects every match, Ctrl+Alt+Enter replaces all. The count
+  says "3 of 12"; on a big file it counts while the search runs.
+- **Regular expressions** are swala's own, close to Rust's regex crate: classes `[a-z]`, `\d \w \s`, Unicode
+  categories `\p{L}`, groups `(...)`, `(?:...)`, `(?<name>...)`, repetition `* + ? {n,m}` (lazy with `?`), anchors
+  `^ $ \b`, flags `(?i)`, `(?m)`, `(?s)`, `(?x)`. No backreferences or lookaround: every search runs in linear time.
+  Replacements take `$1`, `${name}`, `$0` (the whole match) and `$$` (a dollar sign).
+- **Project search:** Ctrl+Shift+F searches every file in the project that `.gitignore` and `.ignore` don't exclude,
+  as you type, with the same options and a file filter. Results are listed by file; Enter or a click opens one.
+  Replace all changes every match, one undo step per file; a file changed since the search is left alone and
+  counted. At most 10,000 matches are listed.
+- **Undo and redo:** Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y. Each edit command is one step.
+- **The command palette:** Ctrl+Shift+P lists every command that needs no arguments, filtered as you type.
+
+### Selection commands
+
+Commands that work on every selection at once, from the palette or a key: select the matches of a regular expression
+inside the selections (Ctrl+K S), split them at it (Ctrl+K Shift+S) or into lines (Shift+Alt+I), keep or drop those
+that match (Ctrl+K K, Ctrl+K Shift+K), replace in them with `$1` groups (Ctrl+K R, with a count of what it would
+replace), upper, lower and title case (Ctrl+K U, L, T), and trim, sort, unique, reverse, rotate, align and number
+them. A single selection works on its lines. Those that need a pattern ask for it (empty: the find query); each says
+what it did, and each is one undo step.
+
+### Language servers
 
 swala runs a language server for the files you open and shows what it says: errors and warnings underlined and in
-the gutter (F8 goes to the next), go to definition (F12), what a name is when the pointer rests on it (Ctrl+K Ctrl+I
-shows all of it at the caret), and the problems of every open file in a panel (Ctrl+Shift+M). Zig files get `zls`
-when it is on your `PATH`. Others are set in `config.json`, by
-[language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem):
+the gutter (F8 and Shift+F8 go to the next and previous), go to definition (F12), what a name is when the pointer rests
+on it (Ctrl+K Ctrl+I shows all of it at the caret), and the problems of every open file in a panel (Ctrl+Shift+M).
+Zig files get `zls` when it is on your `PATH`; others are set in `config.json` (`language_servers`, below). A server
+runs with your rights and may run the project's own code: `zls` builds the project's `build.zig` to find its
+packages. In a folder you don't trust, set `"zig": null` first. A server that stops is started again after a few
+seconds, up to five times in three minutes. At most 8 run at once.
 
-```json
+### Syntax highlighting
+
+JSON (`.json`, `.jsonc`), Zig (`.zig`, `.zon`) and Markdown (`.md`, `.markdown`, with code blocks colored in their
+own language), through tree-sitter. A file's language comes from its extension, else its first line (`#!`, an
+Emacs `-*- mode: x -*-` or a Vim `vim: ft=x` modeline), or from `file_types` in `config.json`. Files over 16 MB
+(`SWALA_SYNTAX_MAX_MB`) and parses that take over 3 seconds (`SWALA_SYNTAX_BUDGET_MS`) are colored by a small lexer
+instead. A grammar that crashed swala isn't run again until you delete its flag in `~/.local/state/swala`.
+
+### Files
+
+- **Saving:** Ctrl+S. An untitled document asks where, in the desktop's save dialog.
+- **Changed on disk:** swala refuses to save over a file another program changed since you opened it, and says so.
+- **Large files** open at once, whatever their size: they're mapped, not read, and their lines counted in the
+  background (until then the line numbers are hidden and scrolling is by estimate).
+- **Closing with unsaved changes** asks "Save Changes?": Cancel keeps the window, Discard closes it, Save saves every
+  changed file and then closes.
+- One file is shown at a time for now; project search can open others, and nothing closes them yet.
+
+### Key bindings
+
+The defaults; `keymap.json` changes them ([below](#keymapjson)).
+
+| Keys | Does |
+|---|---|
+| `Left`, `Right`, `Up`, `Down` | Move the carets (`move`) |
+| `Shift+Left`, `Shift+Right`, `Shift+Up`, `Shift+Down` | Select as they move |
+| `Ctrl+Left`, `Ctrl+Right` (`Ctrl+Shift+Left`, `Ctrl+Shift+Right`) | By word (selecting) |
+| `Home`, `End` (`Shift+Home`, `Shift+End`) | To the line's start or end (selecting) |
+| `Ctrl+Home`, `Ctrl+End` (`Ctrl+Shift+Home`, `Ctrl+Shift+End`) | To the text's start or end (selecting) |
+| `Backspace`, `Shift+Backspace`, `Ctrl+Backspace` | Delete before each caret, or the selection (`delete`; by character for now) |
+| `Delete`, `Ctrl+Delete` | Delete after each caret, or the selection |
+| `Enter`, `Shift+Enter` | A line break (`insert`) |
+| `Tab`, `Shift+Tab` | A tab |
+| `Escape` | One caret again (`collapse`) |
+| `Ctrl+A` | Select all (`select_all`) |
+| `Ctrl+Z` | Undo (`undo`) |
+| `Ctrl+Shift+Z`, `Ctrl+Y` | Redo (`redo`) |
+| `Ctrl+Alt+Up`, `Ctrl+Alt+Down` | A cursor above or below (`add_cursor`) |
+| `Ctrl+C`, `Ctrl+Insert` | Copy |
+| `Ctrl+X`, `Shift+Delete` | Cut |
+| `Ctrl+V`, `Shift+Insert` | Paste |
+| `Ctrl+S` | Save (`save`) |
+| `Ctrl+F`, `Ctrl+H` | The find bar, the replace bar |
+| `F3`, `Shift+F3` | Next, previous match (`find_next`, `find_previous`) |
+| `Ctrl+Shift+L` | Select every match (`select_all_matches`) |
+| `Ctrl+Shift+P` | The command palette |
+| `Ctrl+Shift+F` | Project search |
+| `F8`, `Shift+F8` | Next, previous problem (`next_problem`, `previous_problem`) |
+| `F12` | Go to definition (`go_to_definition`) |
+| `Ctrl+K Ctrl+I` | What's at the caret (`show_hover`) |
+| `Ctrl+Shift+M` | The problems panel (`toggle_problems`) |
+| `Ctrl+K S`, `Ctrl+K Shift+S` | Select matches, split at them (`select_matches`, `split_selections`) |
+| `Shift+Alt+I` | One selection per line (`split_lines`) |
+| `Ctrl+K K`, `Ctrl+K Shift+K` | Keep, drop the selections that match (`keep_matching`, `drop_matching`) |
+| `Ctrl+K R` | Replace in the selections (`replace_in_selections`) |
+| `Ctrl+K U`, `Ctrl+K L`, `Ctrl+K T` | Upper, lower, title case (`upper_case`, `lower_case`, `title_case`) |
+
+In the find bar: `Enter`/`Shift+Enter` next and previous, `Alt+Enter` select all matches, `Ctrl+Alt+Enter` replace
+all, `Alt+C`/`Alt+W`/`Alt+R` its options, `Escape` back to the text.
+
+### Commands
+
+Every action is a named command with JSON arguments: the palette runs those without required arguments, keys run any
+(keymap.json), and other programs run them all (`swala --remote`, below). `swala --remote list_commands` prints each
+with its description and a JSON Schema of its arguments.
+
+| Command | Does |
+|---|---|
+| `move` | Move every caret by `motion` (left, right, word_left, word_right, up, down, line_start, line_end, doc_start, doc_end); `extend` selects |
+| `insert` | Type `text` at every selection |
+| `delete` | Delete the selection, else the character before each caret (`forward`: after) |
+| `add_cursor`, `add_cursor_at` | A cursor below the last caret (`up`: above the first), or at byte offset `at` |
+| `collapse` | Keep only the first selection |
+| `select`, `select_all` | One selection from `tail` to `head`; the whole text |
+| `undo`, `redo` | This author's last change |
+| `find`, `find_next`, `find_previous` | Look for `query` (`regex`, `case_sensitive`, `whole_word`) and select a match |
+| `select_all_matches` | Every match of the find query selected |
+| `replace`, `replace_all` | Replace the selected match, or every match, `with` a text (`$1` groups) |
+| `select_matches`, `split_selections`, `split_lines` | Selections from a `pattern`'s matches, the pieces between them, or lines |
+| `keep_matching`, `drop_matching` | Keep or drop the selections a `pattern` matches |
+| `replace_in_selections` | Replace a `pattern`'s matches inside the selections (`preview` lists the edits only) |
+| `upper_case`, `lower_case`, `title_case` | Change the selections' case |
+| `trim_selections`, `sort_selections`, `unique_selections`, `reverse_selections` | Trim, sort (`numeric`, `reverse`), deduplicate, reverse |
+| `align_selections`, `rotate_selections`, `number_selections` | Align in a column, rotate the texts (`backward`), number (`start`, `step`, `width`) |
+| `decorate`, `clear_decorations` | Underline or highlight byte ranges from a `source` (with a `message` and a `hint`), or drop them |
+| `next_problem`, `previous_problem` | Select the next or previous error, warning or info |
+| `save` | Save the file |
+| `search_project`, `project_results`, `replace_project` | Search the project, read the results, replace them all |
+| `go_to_definition`, `show_hover` | Ask the language server |
+| `toggle_problems`, `problems` | The problems panel; the problems as JSON |
+| `set_option` | Set a setting while swala runs (`name`, `value`) |
+
+## Configuring
+
+### config.json
+
+`~/.config/swala/config.json` (`$XDG_CONFIG_HOME/swala/config.json` when that's set). Every setting is optional;
+comments and trailing commas are fine. swala watches the file and applies changes while it runs; a mistake is
+reported in the log by its place (`languages.markdown.tab_width`) and the default kept.
+
+```jsonc
 {
-  "language_servers": {
+  "font": "JetBrains Mono, monospace", // fonts in order, the bundled JetBrains Mono always last
+  "theme": "dark",                     // dark, light, or a theme file's name
+  "tab_width": 4,                      // 1 to 16
+  "line_numbers": true,
+  "languages": { "markdown": { "tab_width": 2 } },
+  "file_types": { ".jsonl": "json", "Zonfile": "zig" },
+  "language_servers": {                // by LSP language id
     "rust": { "command": ["rust-analyzer"], "file_types": [".rs"] },
     "typescript": { "command": ["typescript-language-server", "--stdio"], "file_types": [".ts", ".tsx"] },
-    "zig": null
+    "zig": null                        // no zls
   }
 }
 ```
 
-`null` turns a language's server off. A server runs with your rights and may run the project's own code: `zls`
-builds the project's `build.zig` to find its packages. In a folder you don't trust, set `"zig": null` first. A server that stops is started again after a few seconds, up to five times in
-three minutes. Linux only for now; at most 8 servers at once.
+| Setting | Default | What |
+|---|---|---|
+| `font` | `"monospace"` | Font families in order, comma-separated (`SWALA_FONT` wins over it) |
+| `theme` | `"dark"` | `dark`, `light`, or `<name>` for `~/.config/swala/themes/<name>.json` |
+| `tab_width` | `4` | Columns between tab stops, 1 to 16 |
+| `line_numbers` | `true` | Line numbers in a gutter left of the text |
+| `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width` |
+| `file_types` | none | A file name's extension (with its dot) or whole name → a language |
+| `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments) and `file_types`; `null` turns one off |
 
-## Building
+`tab_width` and `line_numbers` can also be set from a key or a script with `set_option`.
 
-Zig 0.17, nothing else. zui comes as a package, pinned to a release in `build.zig.zon`; `zig build` fetches it.
+### Themes
+
+A theme file is JSON in `~/.config/swala/themes/<name>.json`, picked with `"theme": "<name>"`. It starts from `dark`
+or `light` and changes what it names: the window's colors and a style per capture name (the names grammars give
+code, most general first: `keyword.control.import` falls back to `keyword`).
+
+```jsonc
+{
+  "inherits": "dark",
+  "palette": { "pink": "#f5c2e7" },
+  "ui": { "background": "#11111b", "accent": "pink" },
+  "syntax": {
+    "keyword": "pink",
+    "comment": { "italic": false },
+    "keyword.control.import": { "color": "#cba6f7", "bold": true }
+  }
+}
+```
+
+### keymap.json
+
+`~/.config/swala/keymap.json` binds keys over the defaults, and is watched as `config.json` is. A key is strokes
+joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
+its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, or `null` to unbind:
+
+```jsonc
+{
+  "ctrl+d": { "add_cursor": {} },
+  "ctrl+shift+s": "save",
+  "ctrl+k ctrl+l": { "set_option": { "name": "line_numbers", "value": false } },
+  "ctrl+y": null
+}
+```
+
+Bad keys, unknown commands and wrong arguments are reported in the log and left out; so is a binding that can never
+run (`ctrl+k` alone with `ctrl+k ctrl+c` bound).
+
+There's no EditorConfig support yet.
+
+### Environment variables
+
+| Variable | What |
+|---|---|
+| `SWALA_FONT` | Fonts, as `font` in `config.json` (wins over it) |
+| `SWALA_FONT_DISCOVERY` | `off`: don't scan the system's fonts (the bundled ones only) |
+| `SWALA_LOG` | What the log shows: a level for everything (`debug`), per part (`wayland:debug,font:info`) or both (`warn,font:debug`). Levels `off`, `error`, `warn`, `info`, `debug`; default `warn` (`info` in debug builds) |
+| `SWALA_LOG_FILE` | Write the log here instead of to stderr (replaced each run) |
+| `SWALA_SOCKET` | The `--remote` socket (default `$XDG_RUNTIME_DIR/swala.sock`) |
+| `SWALA_SYNTAX_MAX_MB` | Files over this many MB (16) are colored by the lexer, not tree-sitter |
+| `SWALA_SYNTAX_BUDGET_MS` | Parses over this many ms (3000) give way to the lexer |
+| `SWALA_STARTUP_EXIT` | `1`: exit once the first frame is shown (for timing a start) |
+
+## Driving it from outside
+
+The first swala to start serves its commands on a Unix socket (`$XDG_RUNTIME_DIR/swala.sock`, or `SWALA_SOCKET`),
+only you can connect to. `swala --remote` sends one:
+
+```sh
+swala --remote list_commands                     # every command, its description and arguments
+swala --remote insert '{"text": "hello\n"}'
+swala --remote find '{"query": "fn \\w+", "regex": true}'
+swala --remote search_project '{"query": "TODO"}'
+swala --remote project_results
+```
+
+It prints the reply, and exits with status 1 when the command failed (the message on stderr) and 2 on wrong usage.
+The protocol is JSON-RPC 2.0, one message per line: `list_commands`, and `run_command` with `name`, `args` and
+`author` (a number: an agent's edits are its own, undone separately from yours). Any program can speak it.
+
+## Building from source
+
+Zig 0.17, nothing else: no system libraries. zui comes as a package, pinned to a release in `build.zig.zon`, and
+`zig build` fetches it.
 
 ```sh
 git clone https://github.com/forinda/swala
 cd swala
-zig build run -- [file]
-zig build test
-zig build bench
+zig build run -- [file]                                  # a debug build
+zig build -Doptimize=ReleaseSafe --prefix ~/.local       # install for yourself: bin, desktop entry, icon, licenses
+zig build -Doptimize=ReleaseSafe -Dtarget=aarch64-linux-musl  # a static aarch64 build, from any machine
+zig build test                                           # every test
+zig build bench                                          # the benchmarks (a release build); --check src/bench/budgets.zon
+zig build -Ddebug-server run                             # with zui's debug server (screenshots, the widget tree, input)
+zig build --fork=../z-ui run                             # against a local zui checkout instead of the pinned release
 ```
+
+The releases are built as `zig build -Doptimize=ReleaseSafe -Dtarget=<arch>-linux-musl`: static, so they run on any
+distribution.
+
+## Troubleshooting
+
+- **"XDG_RUNTIME_DIR is not set" or "WAYLAND_DISPLAY is not set"**: there's no Wayland session where you ran it (SSH,
+  a TTY, a container, an X11 session). Run it in your desktop session. The second line of each message says what to
+  do.
+- **"there is no Wayland socket at ..." or "nothing answers at the Wayland socket ..."**: `WAYLAND_DISPLAY` names a
+  socket no compositor runs at (one that stopped, another session's). Set it to your session's socket (in
+  `$XDG_RUNTIME_DIR`, `wayland-0` for most), or restart your session.
+- **The launcher doesn't find it** after installing the archive into `~/.local`: `~/.local/bin` has to be on your
+  desktop session's `PATH`. Debian's and Ubuntu's `~/.profile` add it at login once it exists; elsewhere add it there.
+- **Fonts:** swala uses the fonts `font` (or `SWALA_FONT`) names, `monospace` by default (the system's), then its
+  bundled JetBrains Mono. A font it can't read is named in the log.
+- **Logs** go to stderr, or to `SWALA_LOG_FILE`. `SWALA_LOG=debug` shows everything.
+- **No syntax colors for a language:** a grammar that crashed swala is turned off; delete its flag in
+  `~/.local/state/swala` to try it again.
+
+## Releases
+
+Versions follow semver: before 1.0, a breaking change bumps the minor version. Each release ships static Linux builds
+for x86_64 and aarch64 as an AppImage, a `.deb` and an archive, with `SHA256SUMS`; the zui release it's built on is the one
+`build.zig.zon` pins at its tag. What changed is in [CHANGELOG.md](CHANGELOG.md). How a release is made:
+[docs/releasing.md](docs/releasing.md).
 
 ## License
 

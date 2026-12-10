@@ -29,6 +29,9 @@ pub fn build(b: *std.Build) void {
     swala.root_module.addOptions("build_options", options);
     // The desktop entry, for main.zig's test of it.
     swala.root_module.addAnonymousImport("desktop_entry", .{ .root_source_file = b.path("assets/io.github.forinda.swala.desktop") });
+    // The README, for readme.zig's test that it names every command,
+    // setting and key binding.
+    swala.root_module.addAnonymousImport("readme", .{ .root_source_file = b.path("README.md") });
     addTreeSitter(b, swala.root_module, target, optimize);
     b.installArtifact(swala);
     // The licenses of what's in the binary besides swala's own, beside it

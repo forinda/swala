@@ -554,6 +554,7 @@ test {
     _ = @import("config.zig");
     _ = @import("watch.zig");
     _ = @import("commands.zig");
+    _ = @import("readme.zig");
     _ = @import("remote.zig");
     _ = @import("files.zig");
     _ = @import("bench/stats.zig");
