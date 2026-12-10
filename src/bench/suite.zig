@@ -291,6 +291,8 @@ pub const Bench = struct {
         const phases = try b.gpa.alloc(startup.Phases, n);
         defer b.gpa.free(phases);
         for ([_][]const u8{ cold, warm }, [_]bool{ false, true }, wanted[0..2]) |name, cached, want| if (want) {
+            // The cache written (or gone) before the first, checked, start.
+            if (cached) _ = try startOnce(b, &home.env, file) else home.dropCache(b.io);
             for (0..b.warmup + n) |i| {
                 if (!cached) home.dropCache(b.io);
                 const p = try startOnce(b, &home.env, file);
@@ -313,6 +315,10 @@ pub const Bench = struct {
             }
         };
         for ([_][]const u8{ "font_catalog_cold", "font_catalog_warm" }, [_]bool{ false, true }, wanted[2..]) |name, cached, want| if (want) {
+            if (cached) {
+                var c = try startup.catalogFor(b.gpa, b.io, &home.env);
+                c.deinit();
+            }
             for (0..b.warmup + n) |i| {
                 if (!cached) home.dropCache(b.io);
                 const t = b.now();
@@ -506,7 +512,7 @@ fn startOnce(b: *Bench, env: *const std.process.Environ.Map, file: []const u8) !
     var ui = zui.Ui.init(b.gpa);
     defer ui.deinit();
     var s: startup.Startup = undefined;
-    try s.init(b.gpa, b.io, env, &ui, file, .begin(b.io));
+    try s.init(b.gpa, b.io, env, &ui, file, .begin(b.io), false);
     defer s.deinit();
     var w: zui.headless.Window = try .open(b.gpa, 1920, 1080, 1);
     defer w.close();
@@ -546,6 +552,9 @@ const Home = struct {
         var marker_buf: [128]u8 = undefined;
         const marker = try std.fmt.bufPrint(&marker_buf, "{s}/.done", .{root});
         if (b.dir.statFile(b.io, marker, .{})) |_| {} else |_| try make(b, root, copies);
+        // A grammar's crash flag left by a killed run would skip parsing.
+        var state_buf: [128]u8 = undefined;
+        b.dir.deleteTree(b.io, try std.fmt.bufPrint(&state_buf, "{s}/state", .{root})) catch {};
         var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
         const abs = abs_buf[0..try b.dir.realPathFile(b.io, root, &abs_buf)];
         h.env = .init(b.gpa);
@@ -708,5 +717,19 @@ test "every result a filter lets through has its name in it, the full names incl
             defer r.deinit();
             try testing.expect(std.mem.indexOf(u8, r.value.object.get("name").?.string, filter) != null);
         }
+    }
+}
+
+test "the warm startup benchmarks run alone, in a fresh folder: the cache is written first" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const dir_path = tmpPath(&tmp);
+    for ([_][]const u8{ "startup_warm", "font_catalog_warm" }) |filter| {
+        var buf: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer buf.deinit();
+        var b: Bench = .{ .gpa = testing.allocator, .io = testing.io, .dir = tmp.dir, .dir_path = &dir_path, .scale = .tiny, .samples = 3, .warmup = 0, .out = &buf.writer, .filter = filter };
+        defer b.deinit();
+        try b.all();
+        try testing.expect(b.count > 0);
     }
 }

@@ -161,8 +161,11 @@ pub const Startup = struct {
     /// Sets everything up for `path` (null: an untitled document) in
     /// `env`, the fonts and theme into `ui`, timing each phase from
     /// `phases`. The file not opened: `error.CannotOpen`, the reason in
-    /// `open_error`.
-    pub fn init(s: *Startup, gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, ui: *zui.Ui, path: ?[]const u8, phases: Phases) !void {
+    /// `open_error`. `signals`: the crash flags' Ctrl-C handler is
+    /// installed before any parse starts (`main` only: handlers are the
+    /// process's). After an error `ui` is only fit to be deinitialized:
+    /// its glyph cache holds fonts whose bytes are gone.
+    pub fn init(s: *Startup, gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, ui: *zui.Ui, path: ?[]const u8, phases: Phases, signals: bool) !void {
         s.gpa = gpa;
         s.io = io;
         s.phases = phases;
@@ -213,6 +216,7 @@ pub const Startup = struct {
         s.ui_faces[0] = .{ .font = &s.sans, .id = try ui.glyphs.addFont(s.sans) };
         @memcpy(s.ui_faces[1..], s.faces);
         ui.faces = s.ui_faces;
+        errdefer ui.faces = &.{};
         s.phases.mark(io, .fonts);
 
         // The theme: `theme` in config.json: dark (the default), light, or a
@@ -251,6 +255,8 @@ pub const Startup = struct {
             var names: [languages.all.len][]const u8 = undefined;
             for (&names, languages.all) |*n, l| n.* = l.names[0];
             s.flag_names.init(dir, s.flags.pid, &names);
+            // Ctrl-C mid-parse isn't a crash: the handler removes our flags.
+            if (signals) s.flag_names.install();
             s.flags.path = crash.stateDir(&s.state_buf, env.get("XDG_STATE_HOME"), env.get("HOME")).?;
         }
         s.set = highlight.Set.init(gpa, &s.theme);
@@ -383,7 +389,7 @@ test "Startup.init reads the settings, opens the file and shows it in a headless
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
     var s: Startup = undefined;
-    try s.init(gpa, io, &env, &ui, tmpFile(&path_buf, &tmp, "a.zig"), .begin(io));
+    try s.init(gpa, io, &env, &ui, tmpFile(&path_buf, &tmp, "a.zig"), .begin(io), false);
     defer s.deinit();
     try testing.expectEqual(3, s.config.options.tab_width);
     var light = themeMod.pick(gpa, io, null, "light");
@@ -417,7 +423,7 @@ test "Startup.init: a file that can't be read is CannotOpen, with the reason" {
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
     var s: Startup = undefined;
-    try testing.expectError(error.CannotOpen, s.init(gpa, testing.io, &env, &ui, tmpFile(&path_buf, &tmp, "missing.txt"), .begin(testing.io)));
+    try testing.expectError(error.CannotOpen, s.init(gpa, testing.io, &env, &ui, tmpFile(&path_buf, &tmp, "missing.txt"), .begin(testing.io), false));
     try testing.expectEqual(error.FileNotFound, s.open_error);
 }
 test "envNumber: a whole number, else the default" {
@@ -459,7 +465,7 @@ fn startFor(env: *const std.process.Environ.Map, family: []const u8) !struct { f
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
     var s: Startup = undefined;
-    try s.init(gpa, testing.io, env, &ui, null, .begin(testing.io));
+    try s.init(gpa, testing.io, env, &ui, null, .begin(testing.io), false);
     defer s.deinit();
     var found = false;
     if (s.catalog) |c| for (c.entries.items) |e| {

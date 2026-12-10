@@ -117,7 +117,7 @@ pub fn main(init: std.process.Init) !void {
     // (startup.zig); config.json and keymap.json are watched for changes
     // while swala runs.
     var s: Startup = undefined;
-    s.init(gpa, io, env, &ui, path, phases) catch |e| switch (e) {
+    s.init(gpa, io, env, &ui, path, phases, true) catch |e| switch (e) {
         error.CannotOpen => {
             std.debug.print("swala: cannot read {s}: {s}\n", .{ path.?, @errorName(s.open_error) });
             std.process.exit(1);
@@ -125,8 +125,6 @@ pub fn main(init: std.process.Init) !void {
         else => return e,
     };
     defer s.deinit();
-    // Ctrl-C mid-parse isn't a crash: the handler removes our flags.
-    if (s.state_dir != null) s.flag_names.install();
     const view = &s.view;
     if (args.len > 2) sayNotOpened(view, path.?, args[2..]);
 
@@ -424,7 +422,7 @@ test "SWALA_STARTUP_EXIT: the run ends after the first frame shown, the start lo
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
     var s: Startup = undefined;
-    try s.init(gpa, io, &env, &ui, null, .begin(io));
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
     defer s.deinit();
     var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .dir = null, .language = null, .ui = &ui, .phases = &s.phases, .exit_after_first = true };
     var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
@@ -448,7 +446,7 @@ test "without SWALA_STARTUP_EXIT, the start is logged once by the next build, an
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
     var s: Startup = undefined;
-    try s.init(gpa, io, &env, &ui, null, .begin(io));
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
     defer s.deinit();
     var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .dir = null, .language = null, .ui = &ui, .phases = &s.phases };
     var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
