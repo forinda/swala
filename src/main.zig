@@ -596,6 +596,7 @@ test {
     _ = @import("project/ignore.zig");
     _ = @import("project/walk.zig");
     _ = @import("project/git_config.zig");
+    _ = @import("project/attributes.zig");
     _ = @import("project/search.zig");
     _ = @import("project/replace.zig");
     _ = @import("syntax/tree_sitter.zig");
