@@ -56,6 +56,27 @@ Started from the launcher with no file, swala opens an untitled document; Ctrl+S
 desktop's save dialog, through xdg-desktop-portal). Opening several files from a file manager opens the first: swala
 edits one file at a time for now, and says in the window which files it didn't open.
 
+## Language servers
+
+swala runs a language server for the files you open and shows what it says: errors and warnings underlined and in
+the gutter (F8 goes to the next), go to definition (F12), what a name is when the pointer rests on it (Ctrl+K Ctrl+I
+shows all of it at the caret), and the problems of every open file in a panel (Ctrl+Shift+M). Zig files get `zls`
+when it is on your `PATH`. Others are set in `config.json`, by
+[language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem):
+
+```json
+{
+  "language_servers": {
+    "rust": { "command": ["rust-analyzer"], "file_types": [".rs"] },
+    "typescript": { "command": ["typescript-language-server", "--stdio"], "file_types": [".ts", ".tsx"] },
+    "zig": null
+  }
+}
+```
+
+`null` turns a language's server off. A server that stops is started again after a few seconds, up to five times in
+three minutes. Linux only for now; at most 8 servers at once.
+
 ## Building
 
 Zig 0.17, nothing else. zui comes as a package, pinned to a release in `build.zig.zon`; `zig build` fetches it.
