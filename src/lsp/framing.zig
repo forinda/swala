@@ -59,10 +59,13 @@ pub const Reader = struct {
     pub fn next(r: *Reader) Error!?[]const u8 {
         const rest = r.buf.items[r.taken..];
         const scan = rest[0..@min(rest.len, max_header)];
-        // A line ended by a bare newline is refused at once (no waiting
-        // for an empty line that never comes).
-        for (scan, 0..) |c, i| if (c == '\n' and (i == 0 or scan[i - 1] != '\r')) return error.Malformed;
-        const end = std.mem.indexOf(u8, scan, "\r\n\r\n") orelse {
+        const found = std.mem.indexOf(u8, scan, "\r\n\r\n");
+        // A header line ended by a bare newline is refused at once (no
+        // waiting for an empty line that never comes); the body's
+        // newlines are its own.
+        const head = if (found) |e| scan[0 .. e + 2] else scan;
+        for (head, 0..) |c, i| if (c == '\n' and (i == 0 or head[i - 1] != '\r')) return error.Malformed;
+        const end = found orelse {
             if (rest.len >= max_header) return error.Malformed;
             return null;
         };
@@ -136,6 +139,17 @@ test "two messages in one feed, then byte by byte: the same bodies; header names
         try testing.expectEqualStrings("{\"a\":1}", got.items[0]);
         try testing.expectEqualStrings("[]", got.items[1]);
         try testing.expectEqualStrings("", got.items[2]);
+    }
+}
+
+test "newlines in a body (pretty JSON) are the body's, fed whole or byte by byte" {
+    const stream = "Content-Length: 9\r\n\r\n{\n\"a\":1\n}Content-Length: 2\r\n\r\n{}";
+    for ([_]usize{ stream.len, 1 }) |step| {
+        var out: std.ArrayList([]u8) = .empty;
+        defer freeAll(testing.allocator, &out);
+        try bodies(testing.allocator, stream, step, &out);
+        try testing.expectEqual(2, out.items.len);
+        try testing.expectEqualStrings("{\n\"a\":1\n}", out.items[0]);
     }
 }
 

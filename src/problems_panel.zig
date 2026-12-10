@@ -12,6 +12,7 @@
 const std = @import("std");
 const zui = @import("zui");
 const w = zui.widgets;
+const lucide = zui.icons.lucide;
 const Document = @import("Document.zig");
 const Files = @import("files.zig").Files;
 const decoration = @import("decorations.zig");
@@ -57,7 +58,7 @@ pub const ProblemsPanel = struct {
         const pad = @round(8 * s);
         const ch = w.controlHeight(f);
         var counts = [_]usize{ 0, 0, 0 };
-        for (rows) |r| counts[@backingInt(r.severity)] += 1;
+        for (rows) |r| counts[rank(r.severity)] += 1;
         const title = try std.fmt.allocPrint(f.arena, "Problems: {d} {s}, {d} {s}, {d} {s}", .{
             counts[0], if (counts[0] == 1) "error" else "errors",
             counts[1], if (counts[1] == 1) "warning" else "warnings",
@@ -76,16 +77,20 @@ pub const ProblemsPanel = struct {
         while (try l.next()) |r| {
             const row = rows[r.index];
             const inner: zui.DrawList.Rect = .{ .x = r.rect.x + pad, .y = r.rect.y, .w = @max(0, r.rect.w - 2 * pad), .h = r.rect.h };
-            const text = try row.text(f.arena);
-            const word_end: u32 = @intCast(std.mem.indexOf(u8, text, "  ").? + 2 + row.severity.word().len);
-            const word_start: u32 = word_end - @as(u32, @intCast(row.severity.word().len));
-            const hl = try f.arena.alloc(zui.text.run.Colored, 1);
-            hl[0] = .{ .start = word_start, .end = word_end, .color = switch (row.severity) {
+            // The tone as a mark (3:1 on the row, selected or not); the
+            // word in the row's text color (4.5:1 on any row).
+            const isz = @round(16 * s);
+            try w.icon(f, .{ .x = inner.x, .y = inner.y + @round((inner.h - isz) / 2), .w = isz, .h = isz }, switch (row.severity) {
+                .@"error" => lucide.circle_x,
+                .warning => lucide.triangle_alert,
+                else => lucide.info,
+            }, .{ .color = switch (row.severity) {
                 .@"error" => c.invalid,
                 .warning => c.warningColor(),
-                .info => c.accent,
-            } };
-            try w.label(f, inner, text, .{ .highlight = hl });
+                else => c.accent,
+            } });
+            const after = isz + pad / 2;
+            try w.label(f, .{ .x = inner.x + after, .y = inner.y, .w = @max(0, inner.w - after), .h = inner.h }, try row.text(f.arena), .{});
         }
         const res = try l.end();
         p.selected = sel;
@@ -95,19 +100,25 @@ pub const ProblemsPanel = struct {
     }
 };
 
-pub const Severity = enum {
-    @"error",
-    warning,
-    info,
+/// A row's tone, as zui's info bar names them (no `question`s here).
+pub const Severity = zui.widgets.Severity;
 
-    pub fn word(s: Severity) []const u8 {
-        return switch (s) {
-            .@"error" => "Error",
-            .warning => "Warning",
-            .info => "Info",
-        };
-    }
-};
+/// Errors first.
+fn rank(s: Severity) usize {
+    return switch (s) {
+        .@"error" => 0,
+        .warning => 1,
+        else => 2,
+    };
+}
+
+fn word(s: Severity) []const u8 {
+    return switch (s) {
+        .@"error" => "Error",
+        .warning => "Warning",
+        else => "Info",
+    };
+}
 
 /// One row: a decoration with a tone the panel lists.
 pub const Problem = struct {
@@ -123,7 +134,7 @@ pub const Problem = struct {
 
     /// "src/a.zig:3:7  Error  expected ';' (lsp:zig)"
     pub fn text(r: Problem, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
-        return std.fmt.allocPrint(arena, "{s}:{d}:{d}  {s}  {s} ({s})", .{ r.path, r.line, r.column, r.severity.word(), firstLine(r.message), r.source });
+        return std.fmt.allocPrint(arena, "{s}:{d}:{d}  {s}  {s} ({s})", .{ r.path, r.line, r.column, word(r.severity), firstLine(r.message), r.source });
     }
 };
 
@@ -167,7 +178,7 @@ pub fn collect(arena: std.mem.Allocator, docs: []const *const Document) error{Ou
         };
         std.mem.sort(Problem, out.items[first..], {}, struct {
             fn less(_: void, a: Problem, b: Problem) bool {
-                return a.start < b.start or (a.start == b.start and @backingInt(a.severity) < @backingInt(b.severity));
+                return a.start < b.start or (a.start == b.start and rank(a.severity) < rank(b.severity));
             }
         }.less);
     }

@@ -568,11 +568,7 @@ pub fn fileUri(gpa: std.mem.Allocator, root: []const u8, path: []const u8) error
     const parts: [2][]const u8 = if (std.fs.path.isAbsolute(path)) .{ "", path } else .{ root, path };
     for (parts, 0..) |part, i| {
         if (i == 1 and parts[0].len > 0 and parts[0][parts[0].len - 1] != '/') try out.append(gpa, '/');
-        for (part) |c| {
-            if (std.ascii.isAlphanumeric(c) or c == '-' or c == '.' or c == '_' or c == '~' or c == '/') {
-                try out.append(gpa, c);
-            } else try out.print(gpa, "%{X:0>2}", .{c});
-        }
+        try zui.portal.application.encodePath(gpa, &out, part);
     }
     return out.toOwnedSlice(gpa);
 }
