@@ -970,6 +970,7 @@ test "edited while a definition is pending: no jump, and the request is cancelle
     try testing.expect(r.s.notice != null);
     // A FIFO named by the server: not opened (an open would wait for a
     // writer, the window with it), said.
+    if (comptime builtin.os.tag != .linux) return;
     const linux = std.os.linux;
     try testing.expectEqual(.SUCCESS, linux.errno(linux.mknodat(r.tmp.dir.handle, "fifo", linux.S.IFIFO | 0o600, 0)));
     const fifo = root_buf[0..try r.tmp.dir.realPathFile(testing.io, "fifo", &root_buf)];
