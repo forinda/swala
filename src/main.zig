@@ -78,6 +78,12 @@ const crash = @import("syntax/crash.zig");
 const highlight = @import("syntax/highlight.zig");
 const Background = @import("syntax/Background.zig");
 
+/// swala's app id (reverse DNS, as the Desktop Entry spec names
+/// `.desktop` files): set on the window, so desktops show the icon and
+/// name of `share/applications/io.github.forinda.swala.desktop` and group
+/// the window with its launcher.
+pub const app_id = "io.github.forinda.swala";
+
 /// Every message is compiled in; `log.logFn` filters at run time.
 pub const std_options: std.Options = .{ .log_level = .debug, .logFn = log.logFn };
 
@@ -93,13 +99,16 @@ pub fn main(init: std.process.Init) !void {
         try std.Io.File.stdout().writeStreamingAll(io, "swala " ++ build_options.version ++ "\n");
         return;
     }
-    log.init(io, env, if (args.len == 2) std.mem.span(args[1]) else null);
+    log.init(io, env, if (args.len >= 2) std.mem.span(args[1]) else null);
     defer log.deinit();
-    if (args.len != 2) {
+    if (args.len < 2) {
         std.debug.print("usage: swala <file>\n       swala --version\n       swala --remote <command> [json arguments]\n       swala --remote list_commands\n", .{});
         std.process.exit(2);
     }
     const path = std.mem.span(args[1]);
+    // A launcher passes every file chosen (`Exec=swala %F`).
+    // ponytail: one file a window; the rest open once swala has tabs.
+    if (args.len > 2) std.log.warn("opening {s} only: swala opens one file at a time ({d} more not opened)", .{ path, args.len - 2 });
     // Made before the document: its line counter wakes the frame loop
     // when done (the document goes first, its counter joined).
     var ui = zui.Ui.init(gpa);
@@ -249,6 +258,8 @@ pub fn main(init: std.process.Init) !void {
         .lang = env.get("LANG"),
     });
     defer window.close();
+    // Desktops show the desktop entry's name and icon for the window.
+    window.setAppId(app_id) catch |e| std.log.warn("app id not set: {t}", .{e});
     // Narrower, the find bar's controls leave the window (forinda/z-ui#627).
     window.setLimits(.{ .min_width = 240, .min_height = 120 }) catch |e| std.log.warn("window limits not set: {t}", .{e});
     // Screen readers (Orca) read the window when the accessibility bus
@@ -515,6 +526,24 @@ test {
     _ = @import("syntax/Background.zig");
     _ = @import("syntax/highlight.zig");
     _ = @import("syntax/languages.zig");
+}
+
+test "the desktop entry names swala's app id, its icon and the files it opens" {
+    const entry = @embedFile("desktop_entry");
+    const has = struct {
+        fn line(text: []const u8, want: []const u8) bool {
+            var it = std.mem.splitScalar(u8, text, '\n');
+            while (it.next()) |l| if (std.mem.eql(u8, l, want)) return true;
+            return false;
+        }
+    }.line;
+    try std.testing.expect(std.mem.startsWith(u8, entry, "[Desktop Entry]\n"));
+    try std.testing.expect(has(entry, "Type=Application"));
+    try std.testing.expect(has(entry, "Exec=swala %F"));
+    try std.testing.expect(has(entry, "Icon=" ++ app_id));
+    try std.testing.expect(has(entry, "StartupWMClass=" ++ app_id));
+    try std.testing.expect(std.mem.indexOf(u8, entry, "\nCategories=Development;TextEditor;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, entry, "\nMimeType=text/plain;") != null);
 }
 
 test "envNumber: a whole number, else the default" {

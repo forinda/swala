@@ -27,6 +27,8 @@ pub fn build(b: *std.Build) void {
         }),
     });
     swala.root_module.addOptions("build_options", options);
+    // The desktop entry, for main.zig's test of it.
+    swala.root_module.addAnonymousImport("desktop_entry", .{ .root_source_file = b.path("assets/io.github.forinda.swala.desktop") });
     addTreeSitter(b, swala.root_module, target, optimize);
     b.installArtifact(swala);
     // The licenses of what's in the binary besides swala's own, beside it
@@ -46,6 +48,11 @@ pub fn build(b: *std.Build) void {
     for ([_][]const u8{ "Inter-OFL.txt", "JetBrainsMono-OFL.txt" }) |f| {
         b.getInstallStep().dependOn(&b.addInstallFile(zui_dep.path(b.fmt("src/ui/font/bundled/{s}", .{f})), b.fmt("share/licenses/swala/{s}", .{f})).step);
     }
+
+    // In the launcher and the task bar: the desktop entry and the logo
+    // as the app's icon, named by its app id (main.zig's `app_id`).
+    b.installFile("assets/io.github.forinda.swala.desktop", "share/applications/io.github.forinda.swala.desktop");
+    b.installFile("assets/logo.svg", "share/icons/hicolor/scalable/apps/io.github.forinda.swala.svg");
 
     const run = b.addRunArtifact(swala);
     run.step.dependOn(b.getInstallStep());
@@ -83,6 +90,15 @@ pub fn build(b: *std.Build) void {
         version_run.addArg("--version");
         version_run.expectStdOutEqual("swala " ++ zon.version ++ "\n");
         test_step.dependOn(&version_run.step);
+        // Several files (a launcher's `Exec=swala %F`) are taken, the
+        // first opened: with no display, swala gets as far as the window
+        // (exit 1), not the usage (exit 2).
+        const files_run = b.addRunArtifact(swala);
+        files_run.setCwd(b.path("."));
+        files_run.clearEnvironment();
+        files_run.addArgs(&.{ "build.zig", "build.zig.zon" });
+        files_run.expectExitCode(1);
+        test_step.dependOn(&files_run.step);
     }
     // The changelog generator's own tests (tools/release.sh runs it).
     const changelog = b.createModule(.{ .root_source_file = b.path("tools/changelog.zig"), .target = target, .optimize = optimize });
