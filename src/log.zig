@@ -4,7 +4,7 @@
 //!
 //! zui only emits messages, each with a scope naming its layer
 //! (`std.log.scoped(.wayland)`, `.font`, `.text`, `.render`, `.core`;
-//! swala's own messages use `.swala`);
+//! swala's own messages use `.swala`, its startup times `.startup`);
 //! the app decides what to show. swala hooks `logFn` in through
 //! `std_options` and reads two environment variables at startup:
 //!
@@ -70,7 +70,7 @@ pub const Parsed = struct {
 
 /// Scopes `SWALA_LOG` may name: zui's layers, swala's own, and `default`
 /// for messages logged without a scope.
-pub const scopes = [_][]const u8{ "wayland", "font", "text", "render", "core", "swala", "default" };
+pub const scopes = [_][]const u8{ "wayland", "font", "text", "render", "core", "swala", "startup", "default" };
 
 /// Opens `path` (relative to `dir`) as the log file, emptied, unless it
 /// is the file being edited (`edited`): then null, and nothing is touched.
