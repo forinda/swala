@@ -141,10 +141,17 @@ pub const View = struct {
     servers: ?*Servers = null,
     /// The problems panel (Ctrl+Shift+M), below the text.
     problems: problems_panel.ProblemsPanel = .{},
-    /// Where the pointer rests on the text, and since when (frame
-    /// clock): past `hover_rest_ms` a language server is asked about it.
-    rest_at: ?usize = null,
+    /// Where the pointer last moved to, since when (frame clock), and
+    /// whether it still rests there (a key or text ends the rest until
+    /// it moves again): past `hover_rest_ms` a language server is asked
+    /// about the character under it.
+    rest_point: ?zui.Event.Point = null,
     rest_since: i64 = 0,
+    resting: bool = false,
+    /// The language server's tooltip shown last, kept while the pointer
+    /// is off its row (on the tooltip, WCAG 1.4.13; zui hides it once
+    /// the pointer leaves both).
+    hover_tip: ?struct { rect: zui.DrawList.Rect, key: u64 } = null,
 
     pub const SaveAs = struct { id: u32, doc: *Document };
 
@@ -294,39 +301,72 @@ pub const View = struct {
     // ponytail: one line (zui's tooltip: forinda/z-ui#626); the whole
     // text is `show_hover`'s.
     fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_view: zui.DrawList.Rect) !void {
+        for (f.events) |e| switch (e) {
+            .key, .text => v.resting = false,
+            else => {},
+        };
         const p = f.pointer orelse {
-            v.rest_at = null;
+            v.rest_point = null;
+            v.hover_tip = null;
             return;
         };
-        if (p.x < text_view.x or p.x >= text_view.x + text_view.w or p.y < text_view.y or p.y >= text_view.y + text_view.h) {
-            v.rest_at = null;
-            return;
-        }
-        // The character under the pointer (not the caret place nearest
-        // it): half a column to the left, rounded.
-        const at = (try v.offsetAt(f, .{ .x = p.x - v.geometry.column_w / 2, .y = p.y })).at;
-        if (v.rest_at != at) {
-            v.rest_at = at;
+        if (v.rest_point == null or v.rest_point.?.x != p.x or v.rest_point.?.y != p.y) {
+            v.rest_point = p;
             v.rest_since = f.time_ms;
+            v.resting = true;
         }
-        // Within what the last answer is about: shown at once.
-        const h = sv.hoverAt(doc, at) orelse {
-            const rested = f.time_ms - v.rest_since;
-            if (rested < hover_rest_ms) {
-                const left: u32 = @intCast(hover_rest_ms - rested);
-                f.redraw_in = @min(f.redraw_in orelse left, left);
-                return;
-            }
-            _ = try sv.askHover(doc, at, false);
+        if (p.x < text_view.x or p.x >= text_view.x + text_view.w or p.y < text_view.y or p.y >= text_view.y + text_view.h) {
+            v.hover_tip = null;
             return;
-        };
-        const first = firstTextLine(h.text.?);
-        const shown = if (first.len > 120 or first.len < h.text.?.len) try std.mem.concat(f.arena, u8, &.{ cutText(first, 120), "…" }) else first;
+        }
         const g = v.geometry;
+        const text = &v.editor.buffer.text;
         const row = @floor((@as(f64, p.y) - g.line0_y) / g.line_h);
-        const rect: zui.DrawList.Rect = .{ .x = text_view.x, .y = @floatCast(g.line0_y + row * g.line_h), .w = text_view.w, .h = g.line_h };
-        const r = clipTo(rect, text_view) orelse return;
-        try zui.widgets.tooltip(f, @src(), r, shown, .{ .widget = .none, .key = @as(u64, h.start) *% 31 +% h.at, .delay_ms = 0 });
+        const row_y: f32 = @floatCast(g.line0_y + row * g.line_h);
+        // The character under the pointer (not the caret place nearest
+        // it): half a column to the left, rounded; none past the line's
+        // end or below the last line.
+        const at = (try v.offsetAt(f, .{ .x = p.x - g.column_w / 2, .y = p.y })).at;
+        const ls = text.lineStartAt(at);
+        const le = text.lineEndAt(at);
+        const on_row = if (text.lineOf(at)) |l| @as(f64, @floatFromInt(l)) == row else true;
+        const x_of = struct {
+            fn x(vv: *View, o: usize) f32 {
+                return vv.geometry.text_x + @as(f32, @floatFromInt(vv.columnOf(undefined, o) catch 0)) * vv.geometry.column_w;
+            }
+        }.x;
+        const on_glyph = on_row and at < le and p.x < x_of(v, at) + 2 * g.column_w;
+        const under = if (on_glyph) sv.hoverAt(doc, at) else null;
+        if (under) |h| {
+            // By what it's about, on this row.
+            const a = @max(h.start, ls);
+            const b = @min(@max(h.end, a + 1), le);
+            const x0 = x_of(v, a);
+            const rect: zui.DrawList.Rect = .{ .x = x0, .y = row_y, .w = @max(g.column_w, x_of(v, b) - x0), .h = g.line_h };
+            v.hover_tip = if (clipTo(rect, text_view)) |r| .{ .rect = r, .key = @as(u64, h.start) *% 31 +% h.at } else null;
+        } else if (v.hover_tip) |t| {
+            // Off the row the last one showed on (on the tooltip): kept
+            // while that answer stands.
+            const h = sv.hoverAt(doc, sv.hover.at);
+            if ((p.y >= t.rect.y and p.y < t.rect.y + t.rect.h) or h == null or @as(u64, h.?.start) *% 31 +% h.?.at != t.key) v.hover_tip = null;
+        }
+        if (v.hover_tip) |t| {
+            const h = sv.hoverAt(doc, sv.hover.at).?;
+            const first = firstTextLine(h.text.?);
+            const said = if (first.len > 120 or first.len < h.text.?.len) try std.mem.concat(f.arena, u8, &.{ cutText(first, 120), "…" }) else first;
+            try zui.widgets.tooltip(f, @src(), t.rect, said, .{ .widget = .none, .key = t.key, .delay_ms = 0 });
+            return;
+        }
+        // Not while `show_hover` waits or shows.
+        if (!on_glyph or !v.resting or sv.hover.popup or (sv.hover.keyboard and sv.hover.text == null and sv.hover.id != null)) return;
+        const rested = f.time_ms - v.rest_since;
+        if (rested < hover_rest_ms) {
+            const left: u32 = @intCast(hover_rest_ms - rested);
+            f.redraw_in = @min(f.redraw_in orelse left, left);
+            return;
+        }
+        v.resting = false; // asked once per rest
+        _ = try sv.askHover(doc, at, false);
     }
 
     /// What the servers have to say, in the window.
@@ -982,7 +1022,7 @@ pub const View = struct {
         if (v.servers) |sv| if (v.document) |doc| {
             // Where no decoration speaks, a language server's word on
             // what's under the resting pointer.
-            if (v.tip_key == 0) try v.hoverTip(f, sv, doc, text_view) else v.rest_at = null;
+            if (v.tip_key == 0) try v.hoverTip(f, sv, doc, text_view) else v.hover_tip = null;
             // `show_hover`'s answer, whole, at the caret.
             try hoverPopup(f, sv, doc, caret, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h });
         };
@@ -4818,9 +4858,55 @@ test "lsp: the pointer resting on a name asks the server; the answer's first lin
     try r.frame();
     _ = nodeOf(&r.ui, .tooltip, "const abc: comptime_int…") orelse return error.TestExpectedTooltip;
     try std.testing.expectEqual(1, r.count("textDocument/hover"));
+    // By the name, not the row's start.
+    const tip = nodeOf(&r.ui, .tooltip, "const abc: comptime_int…").?;
+    try std.testing.expect(@abs(tip.bounds.x - r.at(0, 6).x) < r.view.geometry.column_w);
+    // Onto the tooltip, below the name (WCAG 1.4.13): it stays.
+    r.w.inject(.{ .pointer_motion = .{ .x = tip.bounds.x + tip.bounds.w / 2, .y = tip.bounds.y + tip.bounds.h / 2 } });
+    try r.frame();
+    _ = nodeOf(&r.ui, .tooltip, "const abc: comptime_int…") orelse return error.TestExpectedTooltip;
     r.w.inject(.{ .pointer_motion = r.at(1, 1) });
     try r.frame();
+    try r.frame();
     try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "const abc: comptime_int…"));
+    // Past a line's end, nothing is asked.
+    r.w.inject(.{ .pointer_motion = r.at(0, 30) });
+    try r.frame();
+    r.w.advance(View.hover_rest_ms + 10);
+    try r.frame();
+    try std.testing.expectEqual(1, r.count("textDocument/hover"));
+}
+
+test "lsp: typing with the pointer still asks nothing and shows no tooltip; show_hover isn't undone by a resting pointer" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    r.w.inject(.{ .pointer_motion = r.at(0, 7.5) });
+    try r.frame();
+    r.w.advance(View.hover_rest_ms + 10);
+    try r.frame();
+    try r.answer("textDocument/hover", "{\"contents\":\"abc: comptime_int\",\"range\":{\"start\":{\"line\":0,\"character\":6},\"end\":{\"line\":0,\"character\":9}}}");
+    _ = nodeOf(&r.ui, .tooltip, "abc: comptime_int") orelse return error.TestExpectedTooltip;
+    try r.view.runLocal(.{ .select = .{ .tail = 29, .head = 29 } });
+    for (0..3) |_| {
+        r.w.inject(.{ .text = .init("x") });
+        try r.frame();
+        r.w.advance(View.hover_rest_ms + 10);
+        try r.frame();
+    }
+    try std.testing.expectEqual(1, r.count("textDocument/hover"));
+    try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "abc: comptime_int"));
+    // Ctrl+K Ctrl+I with the pointer resting elsewhere: the caret's.
+    try r.view.runLocal(.{ .select = .{ .tail = 7, .head = 7 } });
+    r.key(.k, .{ .ctrl = true });
+    r.key(.i, .{ .ctrl = true });
+    try r.frame();
+    r.w.advance(View.hover_rest_ms + 10);
+    try r.frame();
+    try std.testing.expectEqual(0, r.count("$/cancelRequest"));
+    try r.answer("textDocument/hover", "{\"contents\":\"abc: comptime_int\"}");
+    _ = nodeOf(&r.ui, .tooltip, "Hover") orelse return error.TestExpectedPopup;
 }
 
 test "lsp: show_hover opens the whole answer in a popup at the caret, read by screen readers; Escape closes it and keeps the selection" {
