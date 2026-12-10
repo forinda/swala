@@ -96,7 +96,7 @@ pub const Rules = struct {
     }
 
     /// `path` relative to the folder `base`; null when not under it.
-    fn below(base: []const u8, path: []const u8) ?[]const u8 {
+    pub fn below(base: []const u8, path: []const u8) ?[]const u8 {
         if (base.len == 0) return path;
         if (path.len <= base.len or !std.mem.startsWith(u8, path, base) or path[base.len] != '/') return null;
         return path[base.len + 1 ..];

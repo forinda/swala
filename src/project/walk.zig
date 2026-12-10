@@ -7,6 +7,9 @@
 //!   (`core.excludesFile`, `git_config.zig`), `.git/info/exclude`, then each
 //!   folder's `.gitignore` and `.ignore`, read before the folder's entries
 //!   are judged; an ignored folder isn't entered.
+//! - `.gitattributes` (`attributes.zig`): files marked `binary` or
+//!   `-text` are left out, and so are generated and vendored ones unless
+//!   `not_own` is set.
 //! - Hidden files and folders (names starting with `.`) are left out
 //!   unless asked for; `.git` always is.
 //! - Symbolic links are not followed (a link can make a loop).
@@ -23,6 +26,7 @@
 const std = @import("std");
 const ignore = @import("ignore.zig");
 const git_config = @import("git_config.zig");
+const attributes = @import("attributes.zig");
 
 pub const Options = struct {
     /// Read hidden files and folders too.
@@ -36,6 +40,8 @@ pub const Options = struct {
     /// Where the user's global ignore file is looked for
     /// (`git_config.zig`); with no home, there's none.
     global: git_config.Places = .{},
+    /// Keep files `.gitattributes` marks generated or vendored.
+    not_own: bool = false,
 };
 
 /// The files under `root` (opened with `.iterate = true`) to search, in
@@ -44,6 +50,9 @@ pub fn files(arena: std.mem.Allocator, io: std.Io, root: std.Io.Dir, opts: Optio
     var rules: ignore.Rules = .init(arena);
     var include: ignore.Rules = .init(arena);
     var exclude: ignore.Rules = .init(arena);
+    // `.gitattributes` from the root down, then `.git/info/attributes`.
+    var attrs: attributes.Rules = .init(arena);
+    var info: attributes.Rules = .init(arena);
     for (opts.include) |g| try include.add("", g);
     for (opts.exclude) |g| try exclude.add("", g);
     if (opts.ignore_files) {
@@ -51,6 +60,7 @@ pub fn files(arena: std.mem.Allocator, io: std.Io, root: std.Io.Dir, opts: Optio
         if (try git_config.excludesFile(arena, io, root, opts.global)) |path|
             try readRules(arena, io, if (std.fs.path.isAbsolute(path)) std.Io.Dir.cwd() else root, "", path, &rules);
         try readRules(arena, io, root, "", ".git/info/exclude", &rules);
+        try readAttributes(arena, io, root, "", ".git/info/attributes", &info);
     }
 
     var out: std.ArrayList([]const u8) = .empty;
@@ -64,6 +74,7 @@ pub fn files(arena: std.mem.Allocator, io: std.Io, root: std.Io.Dir, opts: Optio
         if (opts.ignore_files) {
             try readRules(arena, io, dir, folder, ".gitignore", &rules);
             try readRules(arena, io, dir, folder, ".ignore", &rules);
+            try readAttributes(arena, io, dir, folder, ".gitattributes", &attrs);
         }
         var names: std.ArrayList(struct { name: []const u8, is_dir: bool }) = .empty;
         var it = dir.iterate();
@@ -93,6 +104,12 @@ pub fn files(arena: std.mem.Allocator, io: std.Io, root: std.Io.Dir, opts: Optio
             if (n.is_dir) {
                 try sub.append(arena, path);
             } else if (opts.include.len == 0 or include.ignored(path, false)) {
+                if (opts.ignore_files) {
+                    var at: attributes.Attrs = .{};
+                    attrs.apply(path, &at);
+                    info.apply(path, &at);
+                    if (at.binary() or (at.notOwn() and !opts.not_own)) continue;
+                }
                 try out.append(arena, path);
             }
         }
@@ -118,6 +135,17 @@ fn readRules(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, base: []cons
         else => return,
     };
     try rules.add(base, text);
+}
+
+/// Adds the attributes in `dir`/`name` (a folder `base` of the root),
+/// if it's there and readable.
+fn readAttributes(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, base: []const u8, name: []const u8, rules: *attributes.Rules) error{OutOfMemory}!void {
+    const text = dir.readFileAlloc(io, name, arena, .limited(1 << 20)) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return,
+    };
+    const shown = if (base.len == 0) name else try std.fmt.allocPrint(arena, "{s}/{s}", .{ base, name });
+    try rules.add(base, shown, text);
 }
 
 const testing = std.testing;
@@ -225,4 +253,23 @@ test "the user's global ignore file: core.excludesFile, else git/ignore under th
     try expectFiles(repo, .{ .global = .{ .home = home, .xdg_config_home = xdg } }, &.{ "a.swp", "keep.swp", "notes.local" });
     // Not with the ignore files off.
     try expectFiles(repo, .{ .ignore_files = false, .global = .{ .home = home, .xdg_config_home = xdg } }, &.{ "a.swp", "a.zig", "keep.swp", "notes.local" });
+}
+
+test ".gitattributes: binary and not-text files skipped, generated and vendored ones unless asked for; .git/info/attributes last" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const d = tmp.dir;
+    try write(d, ".gitattributes", "*.bin binary\n*.dat -text\ngen/** linguist-generated\n");
+    try write(d, ".git/info/attributes", "keep.dat text\n");
+    try write(d, "a.zig", "");
+    try write(d, "x.bin", "");
+    try write(d, "x.dat", "");
+    try write(d, "keep.dat", "");
+    try write(d, "gen/out.zig", "");
+    try write(d, "third/.gitattributes", "*.c linguist-vendored\nown.c -linguist-vendored\n");
+    try write(d, "third/lib.c", "");
+    try write(d, "third/own.c", "");
+    try expectFiles(d, .{}, &.{ "a.zig", "keep.dat", "third/own.c" });
+    try expectFiles(d, .{ .not_own = true }, &.{ "a.zig", "gen/out.zig", "keep.dat", "third/lib.c", "third/own.c" });
+    try expectFiles(d, .{ .ignore_files = false }, &.{ "a.zig", "gen/out.zig", "keep.dat", "third/lib.c", "third/own.c", "x.bin", "x.dat" });
 }
