@@ -297,32 +297,40 @@ pub const max_depth = 64;
 /// `.git/info/attributes`. Outside a repository, none.
 pub fn forFile(gpa: std.mem.Allocator, io: std.Io, path: []const u8) error{OutOfMemory}!Attrs {
     if (!std.fs.path.isAbsolute(path)) return .{};
-    var arena_state: std.heap.ArenaAllocator = .init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
+    // Paths on the stack: only a file that's there allocates.
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const sep = std.fs.path.sep;
     const cwd = std.Io.Dir.cwd();
     // The repository's top: the nearest folder up with a `.git`.
-    var folders: std.ArrayList([]const u8) = .empty;
+    var folders: [max_depth][]const u8 = undefined;
+    var n: usize = 0;
     var folder = std.fs.path.dirname(path);
     const top: []const u8 = while (folder) |f| : (folder = std.fs.path.dirname(f)) {
-        if (folders.items.len == max_depth) return .{};
-        try folders.append(arena, f);
-        const git = try std.fs.path.join(arena, &.{ f, ".git" });
+        if (n == max_depth) return .{};
+        folders[n] = f;
+        n += 1;
+        const git = std.fmt.bufPrint(&buf, "{s}{c}.git", .{ std.mem.trimEnd(u8, f, "/\\"), sep }) catch return .{};
         if (cwd.statFile(io, git, .{})) |_| break f else |_| {}
     } else return .{};
 
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
     var rules: Rules = .init(arena);
-    var k = folders.items.len;
+    const below_top = top.len + @intFromBool(top.len > 0 and top[top.len - 1] != sep);
+    var k = n;
     while (k > 0) {
         k -= 1;
-        const f = folders.items[k];
-        const base = try slashed(arena, f[@min(f.len, top.len + 1)..]);
-        const file = try std.fs.path.join(arena, &.{ f, ".gitattributes" });
+        const f = folders[k];
+        const base = try slashed(arena, f[@min(f.len, below_top)..]);
+        const file = std.fmt.bufPrint(&buf, "{s}{c}.gitattributes", .{ std.mem.trimEnd(u8, f, "/\\"), sep }) catch continue;
         try addFile(arena, io, &rules, base, file);
     }
-    try addFile(arena, io, &rules, "", try std.fs.path.join(arena, &.{ top, ".git", "info", "attributes" }));
+    if (std.fmt.bufPrint(&buf, "{s}{c}.git{c}info{c}attributes", .{ std.mem.trimEnd(u8, top, "/\\"), sep, sep, sep })) |file|
+        try addFile(arena, io, &rules, "", file)
+    else |_| {}
     var attrs: Attrs = .{};
-    rules.apply(try slashed(arena, path[top.len + 1 ..]), &attrs);
+    rules.apply(try slashed(arena, path[below_top..]), &attrs);
     return attrs;
 }
 
@@ -331,7 +339,7 @@ fn addFile(arena: std.mem.Allocator, io: std.Io, rules: *Rules, base: []const u8
         error.OutOfMemory => return error.OutOfMemory,
         else => return,
     };
-    try rules.add(base, file, text);
+    try rules.add(base, try arena.dupe(u8, file), text);
 }
 
 /// `p` with `/` between its parts, as patterns have them.
