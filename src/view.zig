@@ -140,6 +140,15 @@ pub const View = struct {
     /// A save of an untitled document was asked for (Ctrl+S, the
     /// palette, `swala --remote save`): the frame asks where.
     save_wanted: bool = false,
+    /// The window was asked to close with changes unsaved: the "Save
+    /// Changes?" dialog shows (#60).
+    close_dialog: bool = false,
+    /// Save in that dialog is waiting for an untitled document's save
+    /// dialog: the window closes once it's saved.
+    close_after_save: bool = false,
+    /// The view closed the window (`Frame.closeWindow`): this frame is
+    /// its last.
+    closing: bool = false,
     /// The decoration tooltip built last frame (its key), kept while its
     /// span shows so the pointer can move onto it.
     tip_key: u64 = 0,
@@ -729,6 +738,13 @@ pub const View = struct {
             _ = v.runLocalSummary(f.arena, cmd) catch |e| if (Editor.refusal(e) == null) return e;
             moved = true;
         }
+        // A close asked for (the window's close button, Alt+F4): at
+        // once with nothing unsaved, else after the "Save Changes?"
+        // dialog (main sets `Ui.confirm_close`).
+        if (f.close_requested) {
+            if ((try v.changedDocs(f.arena)).len == 0) v.close(f) else v.close_dialog = true;
+        }
+        try v.saveChangesDialog(f);
         // Where to save an untitled document: asked, then answered.
         try v.saveAs(f);
         // Decorations through this frame's edits (the bar's, the
@@ -1318,11 +1334,20 @@ pub const View = struct {
         if (v.save_as) |asked| for (f.chosen) |c| if (c.id == asked.id) {
             v.save_as = null;
             switch (c.result) {
-                .chosen => v.saveTo(asked.doc, c.paths[0]),
-                .cancelled => {},
+                .chosen => {
+                    v.saveTo(asked.doc, c.paths[0]);
+                    // Saved for a close (#60): the window goes once
+                    // nothing else is left unsaved.
+                    if (v.close_after_save and !asked.doc.isUntitled() and (try v.changedDocs(f.arena)).len == 0) v.close(f);
+                    v.close_after_save = false;
+                },
+                .cancelled => v.close_after_save = false,
                 // zui says failed for an answer it can't take too: a
                 // place that isn't a local folder.
-                .failed => v.sayAboutSave(.warning, "Untitled isn't saved: the file dialog failed, or chose a place that isn't a local folder. The text is still here; {s}.", .{again}),
+                .failed => {
+                    v.close_after_save = false;
+                    v.sayAboutSave(.warning, "Untitled isn't saved: the file dialog failed, or chose a place that isn't a local folder. The text is still here; {s}.", .{again});
+                },
             }
         };
         if (!v.save_wanted) return;
@@ -1344,6 +1369,99 @@ pub const View = struct {
             },
         };
         v.save_as = .{ .id = id, .doc = d };
+    }
+
+    /// Closes the window: this frame is its last.
+    fn close(v: *View, f: *zui.Ui.Frame) void {
+        v.closing = true;
+        f.closeWindow();
+    }
+
+    /// The documents with unsaved changes: the open files (those project
+    /// search opened too), and the one shown.
+    fn changedDocs(v: *View, arena: std.mem.Allocator) error{OutOfMemory}![]*Document {
+        var out: std.ArrayList(*Document) = .empty;
+        if (v.files) |fs| for (fs.list.items) |o| if (o.doc.modified()) try out.append(arena, &o.doc);
+        if (v.document) |d| if (d.modified() and std.mem.indexOfScalar(*Document, out.items, d) == null) try out.append(arena, d);
+        return out.items;
+    }
+
+    /// "a.txt, b.zig and 2 others have unsaved changes. ...".
+    fn changedSentence(arena: std.mem.Allocator, docs: []const *Document) error{OutOfMemory}![]const u8 {
+        var names: [2][]const u8 = undefined;
+        for (docs[0..@min(2, docs.len)], 0..) |d, i| names[i] = if (d.isUntitled()) "Untitled" else std.fs.path.basename(d.path);
+        const who = switch (docs.len) {
+            1 => names[0],
+            2 => try std.fmt.allocPrint(arena, "{s} and {s}", .{ names[0], names[1] }),
+            3 => try std.fmt.allocPrint(arena, "{s}, {s} and 1 other", .{ names[0], names[1] }),
+            else => try std.fmt.allocPrint(arena, "{s}, {s} and {d} others", .{ names[0], names[1], docs.len - 2 }),
+        };
+        const has = if (docs.len == 1) "has" else "have";
+        return std.fmt.allocPrint(arena, "{s} {s} unsaved changes. Closing without saving loses them.", .{ who, has });
+    }
+
+    /// The "Save Changes?" dialog (GNOME Text Editor's, Kate's): Cancel
+    /// (or Escape) keeps the window, Discard closes it, Save saves every
+    /// changed document (an untitled one through the save dialog) and
+    /// then closes. A save that fails says why and keeps the window.
+    fn saveChangesDialog(v: *View, f: *zui.Ui.Frame) !void {
+        if (!v.close_dialog) return;
+        const docs = try v.changedDocs(f.arena);
+        if (docs.len == 0) { // saved meanwhile (Ctrl+S under it)
+            v.close_dialog = false;
+            return;
+        }
+        const s = f.scale;
+        const ctrl = zui.widgets.controlHeight(f);
+        const gap = @round(f.theme.spacing.sm * s);
+        const pad = @round(f.theme.spacing.lg * s);
+        const w = @min(f.width, 420 * s);
+        const text_h = 2 * ctrl;
+        const h = 2 * pad + ctrl + gap + text_h + gap + ctrl;
+        const r = try zui.widgets.beginDialog(f, @src(), &v.close_dialog, w, h, .{ .title = "Save Changes?" }) orelse return;
+        // A window cut short (120 px at least) cuts the text, never
+        // the buttons.
+        try zui.widgets.label(f, .{ .x = r.x, .y = r.y, .w = r.w, .h = @max(0, @min(text_h, r.h - ctrl - gap)) }, try changedSentence(f.arena, docs), .{ .wrap = true });
+        const bw = @min(100 * s, @max(0, (r.w - 2 * gap) / 3));
+        const y = r.y + r.h - ctrl;
+        var x = r.x + r.w - 3 * bw - 2 * gap;
+        var cancel = false;
+        var discard = false;
+        var save_all = false;
+        cancel = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ctrl }, "Cancel", .{});
+        x += bw + gap;
+        discard = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ctrl }, "Discard", .{});
+        x += bw + gap;
+        save_all = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ctrl }, "Save", .{ .kind = .primary });
+        try zui.widgets.endDialog(f);
+        if (cancel) v.close_dialog = false;
+        if (discard) {
+            v.close_dialog = false;
+            v.close(f);
+        }
+        if (save_all) {
+            v.close_dialog = false;
+            var untitled = false;
+            for (docs) |d| {
+                if (d.isUntitled()) {
+                    untitled = true;
+                    continue;
+                }
+                d.save() catch |err| {
+                    log.warn("saving {s} before closing: {t}", .{ d.path, err });
+                    const why = switch (err) {
+                        error.ChangedOnDisk => "it changed on disk since it was opened",
+                        else => @errorName(err),
+                    };
+                    v.sayAboutSave(.@"error", "{s} isn't saved: {s}. The window stays open.", .{ std.fs.path.basename(d.path), why });
+                    return;
+                };
+            }
+            if (untitled) {
+                v.save_wanted = true; // `saveAs`, this frame
+                v.close_after_save = true;
+            } else v.close(f);
+        }
     }
 
     /// "press Ctrl+S to try again", with the key bound to save.
@@ -2385,6 +2503,7 @@ const Harness = struct {
         h.ui.faces = &h.faces; // widgets' font (the find bar's), as main sets it
         // The find bar shows at once, not sliding in over frames.
         h.ui.reduced_motion = true;
+        h.ui.confirm_close = true; // as main sets it (#60)
         h.editor = try Editor.init(gpa, text);
         h.view = try View.init(gpa, &h.faces, &h.editor);
         h.w = try .open(gpa, 300, 120, 1);
@@ -2400,6 +2519,13 @@ const Harness = struct {
 
     fn frame(h: *Harness) !void {
         try h.ui.run(std.testing.io, &h.w, &h.view, View.build);
+    }
+
+    /// A close asked for (Alt+F4), with time left after it: at the end
+    /// of a headless window's time a close is final, not asked.
+    fn askClose(h: *Harness) void {
+        h.w.advance(1000);
+        h.w.inject(.close);
     }
 
     fn key(h: *Harness, k: zui.Key, mods: zui.Mods) void {
@@ -5488,4 +5614,197 @@ test "#3: a binding that gives the pattern runs without asking" {
     try h.frame();
     try std.testing.expect(!h.view.prompt.open);
     try std.testing.expectEqual(2, (try h.view.editor.selectionsOf(Editor.Buffer.local)).list.items.len);
+}
+
+// Closing with unsaved changes (#60).
+
+test "#60: closing with nothing changed closes at once" {
+    var h: Harness = undefined;
+    try h.init("abc");
+    defer h.deinit();
+    h.askClose();
+    try h.frame();
+    try std.testing.expect(h.view.closing);
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .dialog, "Save Changes?"));
+}
+
+test "#60: closing with changes asks first; Cancel keeps the window and the text" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    var path_buf: [192]u8 = undefined;
+    const a = try p.files.?.open(try std.fmt.bufPrint(&path_buf, "{s}/a.txt", .{h.view.project.root}));
+    defer h.view.show(&h.editor, null, null) catch {}; // before the files go
+    try h.view.show(&a.doc.editor, &a.doc, null);
+    try h.view.runLocal(.{ .insert = .{ .text = "x" } });
+    h.askClose();
+    try h.frame();
+    try std.testing.expect(!h.view.closing);
+    _ = nodeOf(&h.ui, .dialog, "Save Changes?") orelse return error.TestExpectedDialog;
+    h.clickNode(.button, "Cancel");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.closing);
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .dialog, "Save Changes?"));
+    try std.testing.expect(a.doc.modified());
+    // Asked again, the dialog comes again; Escape is Cancel.
+    h.askClose();
+    try h.frame();
+    _ = nodeOf(&h.ui, .dialog, "Save Changes?") orelse return error.TestExpectedDialog;
+    h.key(.escape, .{});
+    try h.frame();
+    try std.testing.expect(!h.view.closing);
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .dialog, "Save Changes?"));
+}
+
+test "#60: the dialog names the changed files, shown or not; Discard closes without saving" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    var path_buf: [192]u8 = undefined;
+    const a = try p.files.?.open(try std.fmt.bufPrint(&path_buf, "{s}/a.txt", .{h.view.project.root}));
+    const b = try p.files.?.open(try std.fmt.bufPrint(&path_buf, "{s}/src/b.zig", .{h.view.project.root}));
+    defer h.view.show(&h.editor, null, null) catch {}; // before the files go
+    try h.view.show(&a.doc.editor, &a.doc, null);
+    try h.view.runLocal(.{ .insert = .{ .text = "x" } });
+    try b.doc.editor.run(Buffer.local, .{ .insert = .{ .text = "y" } }); // a replace from the project panel
+    h.askClose();
+    try h.frame();
+    const d = nodeOf(&h.ui, .dialog, "Save Changes?") orelse return error.TestExpectedDialog;
+    _ = d;
+    _ = nodeOf(&h.ui, .label, "a.txt and b.zig have unsaved changes. Closing without saving loses them.") orelse return error.TestExpectedNames;
+    h.clickNode(.button, "Discard");
+    try h.frame();
+    try std.testing.expect(h.view.closing);
+    const kept = try p.read("a.txt");
+    defer std.testing.allocator.free(kept);
+    try std.testing.expectEqualStrings("one\ntwo cat\n", kept);
+}
+
+test "#60: Save saves every changed document, then closes" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    var path_buf: [192]u8 = undefined;
+    const a = try p.files.?.open(try std.fmt.bufPrint(&path_buf, "{s}/a.txt", .{h.view.project.root}));
+    const b = try p.files.?.open(try std.fmt.bufPrint(&path_buf, "{s}/src/b.zig", .{h.view.project.root}));
+    defer h.view.show(&h.editor, null, null) catch {}; // before the files go
+    try h.view.show(&a.doc.editor, &a.doc, null);
+    try h.view.runLocal(.{ .insert = .{ .text = "x" } });
+    try b.doc.editor.run(Buffer.local, .{ .insert = .{ .text = "y" } });
+    h.askClose();
+    try h.frame();
+    h.clickNode(.button, "Save");
+    try h.frame();
+    try std.testing.expect(h.view.closing);
+    const sa = try p.read("a.txt");
+    defer std.testing.allocator.free(sa);
+    try std.testing.expectEqualStrings("xone\ntwo cat\n", sa);
+    const sb = try p.read("src/b.zig");
+    defer std.testing.allocator.free(sb);
+    try std.testing.expectEqualStrings("yconst cat = 1;\n", sb);
+}
+
+test "#60: Save with an untitled document asks where, saves, then closes; a cancelled dialog keeps the window" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var doc = try Document.untitled(std.testing.allocator, std.testing.io, tmp.dir);
+    defer doc.deinit();
+    defer h.view.show(&h.editor, null, null) catch {}; // before the document goes
+    try h.view.show(&doc.editor, &doc, null);
+    var portal: FakePortal = try .init(&h.ui);
+    defer portal.deinit();
+    h.w.inject(.{ .text = .init("notes") });
+    h.askClose();
+    try h.frame();
+    _ = nodeOf(&h.ui, .label, "Untitled has unsaved changes. Closing without saving loses them.") orelse return error.TestExpectedNames;
+
+    // The dialog cancelled: the window stays, the text untitled.
+    var cancel: SaveApp = .{ .view = &h.view, .portal = &portal, .response = 1, .uri = "" };
+    h.clickNode(.button, "Save");
+    try h.ui.run(std.testing.io, &h.w, &cancel, SaveApp.build);
+    try std.testing.expect(cancel.answered);
+    try h.frame();
+    try std.testing.expect(!h.view.closing);
+    try std.testing.expect(doc.isUntitled());
+
+    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = abs_buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &abs_buf)];
+    var uri_buf: [std.fs.max_path_bytes + 32]u8 = undefined;
+    const uri = try std.fmt.bufPrint(&uri_buf, "file://{s}/notes.txt", .{dir});
+    var app: SaveApp = .{ .view = &h.view, .portal = &portal, .response = 0, .uri = uri };
+    h.askClose();
+    try h.frame();
+    h.clickNode(.button, "Save");
+    try h.ui.run(std.testing.io, &h.w, &app, SaveApp.build);
+    try std.testing.expect(app.answered);
+    try h.frame();
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("notes", try tmp.dir.readFile(std.testing.io, "notes.txt", &buf));
+    try std.testing.expect(h.view.closing);
+}
+
+test "#60: a save that fails keeps the window, saying why" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    var path_buf: [192]u8 = undefined;
+    const a = try p.files.?.open(try std.fmt.bufPrint(&path_buf, "{s}/a.txt", .{h.view.project.root}));
+    defer h.view.show(&h.editor, null, null) catch {}; // before the files go
+    try h.view.show(&a.doc.editor, &a.doc, null);
+    try h.view.runLocal(.{ .insert = .{ .text = "x" } });
+    // Another program wrote the file since it was opened.
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.txt", .data = "theirs, and longer\n" });
+    h.askClose();
+    try h.frame();
+    h.clickNode(.button, "Save");
+    try h.frame();
+    try std.testing.expect(!h.view.closing);
+    try std.testing.expectEqual(.@"error", h.view.notice.severity);
+    try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "a.txt isn't saved") != null);
+    try std.testing.expect(a.doc.modified());
+}
+
+test "#60: in the smallest window the dialog's buttons stay inside it" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    try h.view.runLocal(.{ .insert = .{ .text = "x" } });
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var doc = try Document.untitled(std.testing.allocator, std.testing.io, tmp.dir);
+    defer doc.deinit();
+    defer h.view.show(&h.editor, null, null) catch {}; // before the document goes
+    try h.view.show(&doc.editor, &doc, null);
+    try h.view.runLocal(.{ .insert = .{ .text = "x" } });
+    try h.w.resize(240, 120, 1);
+    h.askClose();
+    try h.frame();
+    var buttons: usize = 0;
+    for (h.ui.semantics) |n| if (n.role == .button) {
+        buttons += 1;
+        try std.testing.expect(n.bounds.x >= 0 and n.bounds.x + n.bounds.w <= 240);
+        try std.testing.expect(n.bounds.y >= 0 and n.bounds.y + n.bounds.h <= 120);
+    };
+    try std.testing.expectEqual(3, buttons);
 }
