@@ -26,6 +26,7 @@ const remote = @import("remote.zig");
 const commands = @import("commands.zig");
 const Buffer = @import("Buffer.zig");
 const Files = @import("files.zig").Files;
+const Servers = @import("lsp/Servers.zig");
 
 /// `swala --remote <command> [json]`: runs a command in the running
 /// swala (`list_commands` lists them); the exit status says whether it ran.
@@ -237,6 +238,13 @@ pub fn main(init: std.process.Init) !void {
     // Project search (Ctrl+Shift+F) in the working folder, on threads.
     view.project.background = .{ .io = io, .wake = wake };
     view.files = &files;
+    // Language servers for the files open (#46), in the working folder.
+    var io_servers = io;
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = if (std.Io.Dir.cwd().realPathFile(io, ".", &root_buf)) |n| root_buf[0..n] else |_| "/";
+    var servers = try Servers.init(gpa, &config, &files, Servers.processLaunch(&io_servers), root);
+    defer servers.deinit();
+    view.servers = &servers;
     if (args.len > 2) sayNotOpened(&view, path.?, args[2..]);
 
     var title_buf: [256]u8 = undefined;
@@ -295,7 +303,7 @@ pub fn main(init: std.process.Init) !void {
     const keys = try Keymap.load(gpa, io, config_dir);
     view.keymap.deinit();
     view.keymap = keys;
-    var app: App = .{ .gpa = gpa, .io = io, .view = &view, .config = &config, .dir = config_dir, .language = opened.languageName(), .files = &files };
+    var app: App = .{ .gpa = gpa, .io = io, .view = &view, .config = &config, .dir = config_dir, .language = opened.languageName(), .files = &files, .servers = &servers };
     view.open_file = .{ .ctx = &app, .call = App.openFile };
     try app.apply();
     const wake_ui: @import("watch.zig").Done = .{ .ctx = &ui, .call = struct {
@@ -350,6 +358,9 @@ const App = struct {
     ui: ?*zui.Ui = null,
     /// The files open (null in tests of the app's settings).
     files: ?*Files = null,
+    /// Their language servers: polled before the view, sent the
+    /// frame's edits after it.
+    servers: ?*Servers = null,
 
     /// Shows `path` (opened if it isn't): `View.open_file`.
     fn openFile(ctx: *anyopaque, path: []const u8) bool {
@@ -387,6 +398,10 @@ const App = struct {
             error.NotStarted => "the search or replace couldn't run (see swala's log)",
             error.Busy => "the search is still running (project_results says when it's done)",
             error.Conflict => "someone else changed that text since; skipped",
+            error.InvalidPattern => "a pattern that doesn't compile, or none and no find query to use",
+            error.NothingLeft => "no selection would be left; nothing changed",
+            error.TooManySelections => std.fmt.comptimePrint("over {d} selections; nothing changed", .{@import("Editor.zig").max_selections}),
+            error.TooLarge => "too much text, or a number too big; nothing changed",
             error.OutOfMemory => "out of memory",
             else => "the command failed",
         } };
@@ -403,6 +418,12 @@ const App = struct {
     fn build(app: *App, f: *zui.Ui.Frame) !void {
         app.lock.lockUncancelable(app.io);
         defer app.lock.unlock(app.io);
+        if (app.servers) |s| try s.poll(f);
+        try app.buildView(f);
+        if (app.servers) |s| try s.flush(f);
+    }
+
+    fn buildView(app: *App, f: *zui.Ui.Frame) !void {
         if (app.watch) |w| if (w.take()) try app.reload();
         if (app.watch_keys) |w| if (w.take()) {
             var keys = try Keymap.load(app.gpa, app.io, app.dir);
@@ -561,6 +582,13 @@ test {
     _ = @import("bench/suite.zig");
     _ = @import("find.zig");
     _ = @import("decorations.zig");
+    _ = @import("lsp/framing.zig");
+    _ = @import("lsp/position.zig");
+    // Language servers run on Linux only (pipes and processes by syscall).
+    if (@import("builtin").os.tag == .linux) {
+        _ = @import("lsp/Client.zig");
+        _ = @import("lsp/Servers.zig");
+    }
     _ = @import("find_bar.zig");
     _ = @import("syntax/lexer.zig");
     _ = @import("syntax/crash.zig");
@@ -571,6 +599,7 @@ test {
     _ = @import("Buffer.zig");
     _ = @import("selection.zig");
     _ = @import("Editor.zig");
+    _ = @import("text_commands.zig");
     _ = @import("Document.zig");
     _ = @import("keymap.zig");
     _ = @import("regex/class.zig");

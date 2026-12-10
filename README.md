@@ -56,6 +56,37 @@ Started from the launcher with no file, swala opens an untitled document; Ctrl+S
 desktop's save dialog, through xdg-desktop-portal). Opening several files from a file manager opens the first: swala
 edits one file at a time for now, and says in the window which files it didn't open.
 
+## Selection commands
+
+Commands that work on every selection at once, from the palette (Ctrl+Shift+P) or a key: select the matches of a
+regular expression inside the selections (Ctrl+K S), split them at it (Ctrl+K Shift+S) or into lines (Shift+Alt+I),
+keep or drop those that match (Ctrl+K K, Ctrl+K Shift+K), replace in them with `$1` groups (Ctrl+K R, with a count of
+what it would replace), upper, lower and title case (Ctrl+K U, L, T), and trim, sort, unique, reverse, rotate, align
+and number them. A single selection works on its lines. Those that need a pattern ask for it (empty: the find query);
+each says what it did, and each is one undo step. An agent gets the same commands with their arguments.
+
+## Language servers
+
+swala runs a language server for the files you open and shows what it says: errors and warnings underlined and in
+the gutter (F8 goes to the next), go to definition (F12), what a name is when the pointer rests on it (Ctrl+K Ctrl+I
+shows all of it at the caret), and the problems of every open file in a panel (Ctrl+Shift+M). Zig files get `zls`
+when it is on your `PATH`. Others are set in `config.json`, by
+[language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem):
+
+```json
+{
+  "language_servers": {
+    "rust": { "command": ["rust-analyzer"], "file_types": [".rs"] },
+    "typescript": { "command": ["typescript-language-server", "--stdio"], "file_types": [".ts", ".tsx"] },
+    "zig": null
+  }
+}
+```
+
+`null` turns a language's server off. A server runs with your rights and may run the project's own code: `zls`
+builds the project's `build.zig` to find its packages. In a folder you don't trust, set `"zig": null` first. A server that stops is started again after a few seconds, up to five times in
+three minutes. Linux only for now; at most 8 servers at once.
+
 ## Building
 
 Zig 0.17, nothing else. zui comes as a package, pinned to a release in `build.zig.zon`; `zig build` fetches it.

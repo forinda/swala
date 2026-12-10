@@ -233,7 +233,7 @@ pub const Selections = struct {
     }
 
     /// Sorts, and merges selections that overlap (or cursors that meet).
-    fn normalize(s: *Selections, b: *Buffer) void {
+    pub fn normalize(s: *Selections, b: *Buffer) void {
         const Ctx = struct {
             b: *const Buffer,
             fn less(c: @This(), x: Selection, y: Selection) bool {

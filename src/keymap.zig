@@ -52,6 +52,12 @@ pub const Action = union(enum) {
     open_palette,
     /// Open the project search panel.
     open_project_search,
+    /// Go to the definition of what's at the caret (a language server's).
+    go_to_definition,
+    /// Show what a language server says about what's at the caret.
+    show_hover,
+    /// Show or hide the problems panel.
+    toggle_problems,
 };
 
 /// One key with the modifiers held, as bound. Caps Lock and Num Lock
@@ -269,7 +275,7 @@ pub const Keymap = struct {
         }
         // A binding that's the start of a longer one never runs (it stays
         // bound, harmless).
-        for (mine.items) |m| for (km.bindings.items) |b| {
+        for (mine.items) |m| shadows: for (km.bindings.items) |b| {
             const bs = b.strokes.slice();
             const ms = m.strokes.slice();
             if (ms.len == bs.len) continue;
@@ -277,6 +283,8 @@ pub const Keymap = struct {
             if (!sameStrokes(long[0..short.len], short)) continue;
             if (ms.len < bs.len) {
                 log.warn("{s}: \"{s}\" never runs: a longer binding starts with it", .{ file, m.keys });
+                problems += 1;
+                break :shadows; // said once, however many start with it
             } else {
                 // Each pair once: from its shorter side when both are the file's.
                 const theirs = for (mine.items) |x| {
@@ -295,7 +303,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -351,7 +359,7 @@ pub const Keymap = struct {
         for (km.bindings.items) |b| {
             const bound = switch (b.action) {
                 .command => |cmd| std.mem.eql(u8, @tagName(cmd), name) and withoutArgs(cmd),
-                .save => std.mem.eql(u8, name, "save"),
+                .save, .go_to_definition, .show_hover, .toggle_problems => std.mem.eql(u8, name, @tagName(b.action)),
                 else => false,
             };
             if (!bound or km.shadowed(b.strokes.slice())) continue;
@@ -464,7 +472,20 @@ pub const Keymap = struct {
             .{ "shift+f3", .{ .command = .{ .find_previous = .{} } } },
             .{ "f8", .{ .command = .{ .next_problem = .{} } } },
             .{ "shift+f8", .{ .command = .{ .previous_problem = .{} } } },
+            .{ "f12", .go_to_definition },
+            .{ "ctrl+k ctrl+i", .show_hover },
+            .{ "ctrl+shift+m", .toggle_problems },
             .{ "ctrl+shift+l", .{ .command = .{ .select_all_matches = .{} } } },
+            // Selection commands (#3); those with a pattern ask for it.
+            .{ "ctrl+k s", .{ .command = .{ .select_matches = .{} } } },
+            .{ "ctrl+k shift+s", .{ .command = .{ .split_selections = .{} } } },
+            .{ "shift+alt+i", .{ .command = .{ .split_lines = .{} } } },
+            .{ "ctrl+k k", .{ .command = .{ .keep_matching = .{} } } },
+            .{ "ctrl+k shift+k", .{ .command = .{ .drop_matching = .{} } } },
+            .{ "ctrl+k r", .{ .command = .{ .replace_in_selections = .{} } } },
+            .{ "ctrl+k u", .{ .command = .{ .upper_case = .{} } } },
+            .{ "ctrl+k l", .{ .command = .{ .lower_case = .{} } } },
+            .{ "ctrl+k t", .{ .command = .{ .title_case = .{} } } },
             .{ "ctrl+c", .copy },
             .{ "ctrl+insert", .copy },
             .{ "ctrl+x", .cut },
@@ -633,6 +654,20 @@ test "defaults: Shift+Tab, Ctrl+Backspace and Ctrl+Delete do what their plain ke
     try testing.expectEqual(Keymap.Result{ .action = .{ .command = .{ .delete = .{ .forward = true } } } }, km.press(stroke(.delete, .{ .ctrl = true })));
 }
 
+test "defaults: the selection commands (#3), next to Ctrl+K Ctrl+I" {
+    var km: Keymap = try .default(testing.allocator);
+    defer km.deinit();
+    try testing.expectEqual(Keymap.Result.pending, km.press(stroke(.k, .{ .ctrl = true })));
+    try testing.expectEqual(Keymap.Result{ .action = .{ .command = .{ .select_matches = .{} } } }, km.press(stroke(.s, .{})));
+    _ = km.press(stroke(.k, .{ .ctrl = true }));
+    try testing.expectEqual(Keymap.Result{ .action = .{ .command = .{ .drop_matching = .{} } } }, km.press(stroke(.k, .{ .shift = true })));
+    _ = km.press(stroke(.k, .{ .ctrl = true }));
+    try testing.expectEqual(Keymap.Result{ .action = .show_hover }, km.press(stroke(.i, .{ .ctrl = true })));
+    try testing.expectEqual(Keymap.Result{ .action = .{ .command = .{ .split_lines = .{} } } }, km.press(stroke(.i, .{ .shift = true, .alt = true })));
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("Ctrl+K U", km.shortcut(&buf, "upper_case").?);
+}
+
 test "keymap.json layers over the defaults: add, override, unbind" {
     var km: Keymap = try .default(testing.allocator);
     defer km.deinit();
@@ -678,7 +713,8 @@ test "keymap.json: mistakes are reported and left out, the rest applies" {
         \\  "ctrl+u": "paste"
         \\}
     ;
-    // Six bad bindings, and ctrl+k shadowed by the chord after it.
+    // Six bad bindings, and ctrl+k shadowed (by the chord after it and
+    // the default Ctrl+K chords: said once).
     try testing.expectEqual(7, try km.apply(text, "keymap.json"));
     try testing.expectEqual(Keymap.Result{ .action = .paste }, km.press(stroke(.u, .{ .ctrl = true })));
     try testing.expectEqual(Keymap.Result.none, km.press(stroke(.q, .{ .ctrl = true })));
@@ -725,6 +761,28 @@ test "keymap.json: keys spelled two ways are one binding; set_option takes only 
     defer km.deinit();
     try testing.expectEqual(0, try km.apply("{ \"ctrl+k\": \"save\", \"Ctrl+K\": null }", "keymap.json"));
     try testing.expectEqual(1, try km.apply("{ \"ctrl+j\": { \"set_option\": { \"name\": \"line_numbers\", \"value\": true, \"bogus\": 1 } } }", "keymap.json"));
+}
+
+test "language server actions: bound by default, named in keymap.json, shown in the palette" {
+    var km = try Keymap.default(testing.allocator);
+    defer km.deinit();
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("F12", km.shortcut(&buf, "go_to_definition").?);
+    try testing.expectEqualStrings("Ctrl+K Ctrl+I", km.shortcut(&buf, "show_hover").?);
+    try testing.expectEqualStrings("Ctrl+Shift+M", km.shortcut(&buf, "toggle_problems").?);
+    try testing.expectEqual(Action.go_to_definition, try Keymap.actionOf(testing.allocator, .{ .string = "go_to_definition" }));
+}
+
+test "a plain Ctrl+K binding works again once the default Ctrl+K chords are unbound" {
+    var km: Keymap = try .default(testing.allocator);
+    defer km.deinit();
+    const json =
+        \\{ "ctrl+k ctrl+i": null, "ctrl+k s": null, "ctrl+k shift+s": null, "ctrl+k k": null,
+        \\  "ctrl+k shift+k": null, "ctrl+k r": null, "ctrl+k u": null, "ctrl+k l": null,
+        \\  "ctrl+k t": null, "ctrl+k": "save" }
+    ;
+    try testing.expectEqual(0, try km.apply(json, "keymap.json"));
+    try testing.expectEqual(Keymap.Result{ .action = .save }, km.press(stroke(.k, .{ .ctrl = true })));
 }
 
 test "a command's shortcut, as the palette shows it; none when unbound" {

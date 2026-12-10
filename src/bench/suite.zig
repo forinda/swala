@@ -15,6 +15,15 @@
 //!   renders the window).
 //! - `type_1MB_decorated`: `type_1MB` with 10,000 decorations (#2) spread
 //!   over the text, every one moved by each character typed.
+//! - `type_1MB_lsp`: `type_1MB` with a language server (#46) taking the
+//!   edits: each frame also sends its edit (`Client.didChange`) into a
+//!   pipe nothing reads.
+//! - `lsp_offset_1MB_line`: a UTF-16 position at the end of a 1 MB line
+//!   made a byte offset and back (`lsp/position.zig`, ms).
+//! - `lsp_diagnose_10k_1MB_line`: 20,000 positions in order on that line
+//!   made offsets, as a publish of 10,000 diagnostics maps them (ms).
+//! - `type_100k_carets`: a character typed at 100,000 carets (one per
+//!   line), then undone (ms; #3's selection commands edit so).
 //! - `startup_1MB`: the font read, a 1 MB file opened, the first frame.
 //! - `memory_open_<size>`, `memory_edited_<size>`: heap bytes for an
 //!   open file (mapped, its lines counted) and after 1000 edits.
@@ -37,6 +46,7 @@ const Regex = @import("../regex/Regex.zig");
 const find = @import("../find.zig");
 const search = @import("../project/search.zig");
 const Background = @import("../syntax/Background.zig");
+const Client = @import("../lsp/Client.zig");
 
 /// How big the inputs are: `full` for numbers, `tiny` for tests.
 pub const Scale = enum {
@@ -79,10 +89,13 @@ pub const Bench = struct {
         for (b.scale.sizes(), 0..) |size, i| {
             try b.frames(size);
             if (i == 0) try b.decoratedFrames(size);
+            if (i == 0 and @import("builtin").os.tag == .linux) try b.lspFrames(size);
+            if (i == 0) try b.lspOffset(size);
             try b.memory(size);
             // Throughput doesn't hang on the size: not 1 GB (minutes).
             if (size <= 100 << 20) try b.findThroughput(size);
         }
+        try b.carets();
         try b.startup();
         try b.projectSearch();
         try b.highlightEdit();
@@ -180,6 +193,97 @@ pub const Bench = struct {
         while (it.next()) |d| : (n += 1) if (d.start != n * (size / count) + typed) return error.NotMoved;
         if (n != count) return error.NotMoved;
         try b.record(name, "frame", "ms", samples);
+    }
+
+    // Typing with a language server taking each edit.
+    fn lspFrames(b: *Bench, size: usize) !void {
+        var name_buf: [64]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buf, "type_{f}_lsp", .{Size{ .bytes = size }});
+        if (!b.wants(name)) return;
+        const path = try b.textFile(size);
+        var s: Screen = undefined;
+        try s.init(b.gpa, b.io, b.dir, path, .counted);
+        defer s.deinit();
+        var sink: LspSink = undefined;
+        try sink.init(b.gpa, &s);
+        defer sink.deinit();
+        const samples = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(samples);
+        for (0..b.warmup + b.samples) |i| {
+            s.w.inject(.{ .text = .init("x") });
+            const before = s.ui.frames_shown;
+            try s.ui.run(s.io, &s.w, &sink, LspSink.build);
+            if (s.ui.frames_shown != before + 1) return error.NotOneFrame;
+            if (i >= b.warmup) samples[i - b.warmup] = nsToMs(s.ui.last_frame.total());
+        }
+        // Self-check: every edit went to the server.
+        if (sink.doc.version != 1 + b.warmup + b.samples) return error.NotSent;
+        try b.record(name, "frame", "ms", samples);
+    }
+
+    // A position at the end of one long line, both ways.
+    fn lspOffset(b: *Bench, size: usize) !void {
+        var name_buf: [64]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buf, "lsp_offset_{f}_line", .{Size{ .bytes = size }});
+        if (!b.wants(name)) return;
+        const line = try b.gpa.alloc(u8, size);
+        defer b.gpa.free(line);
+        for (line, 0..) |*c, i| c.* = if (i % 64 == 63) 0xC3 else if (i % 64 == 0 and i > 0) 0xA9 else 'a'; // some é
+        line[0] = 'a';
+        var text = try Rope.init(b.gpa, line);
+        defer text.deinit();
+        const position = @import("../lsp/position.zig");
+        const end = position.of(&text, size, .utf16);
+        const samples = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(samples);
+        for (0..b.warmup + b.samples) |i| {
+            const t = b.now();
+            const at = position.offset(&text, end, .utf16);
+            const back = position.of(&text, at, .utf16);
+            if (at != size or back.character != end.character) return error.WrongPlace;
+            if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+        }
+        try b.record(name, "time", "ms", samples);
+        // 10,000 diagnostics' starts and ends, in order, as a publish
+        // maps them (`Sweep`: the line walked once).
+        const sweep_name = try std.fmt.bufPrint(&name_buf, "lsp_diagnose_10k_{f}_line", .{Size{ .bytes = size }});
+        if (!b.wants(sweep_name)) return;
+        for (0..b.warmup + b.samples) |i| {
+            const t = b.now();
+            var sw: position.Sweep = .{ .text = &text, .enc = .utf16 };
+            var last: usize = 0;
+            for (0..20_000) |k| last = sw.offset(.{ .line = 0, .character = @intCast(k * (end.character / 20_000)) });
+            if (last == 0) return error.WrongPlace;
+            if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+        }
+        try b.record(sweep_name, "time", "ms", samples);
+    }
+
+    /// A character typed at a caret on every line, then undone: an edit
+    /// of many ranges, anchors and all (`Buffer.apply`, `invert`).
+    fn carets(b: *Bench) !void {
+        const n: usize = if (b.scale == .tiny) 1000 else 100_000;
+        var name_buf: [64]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buf, "type_{d}k_carets", .{n / 1000});
+        if (!b.wants(name)) return;
+        const text = try b.gpa.alloc(u8, n * 2);
+        defer b.gpa.free(text);
+        for (0..n) |i| text[2 * i ..][0..2].* = "x\n".*;
+        var editor = try Editor.init(b.gpa, text);
+        defer editor.deinit();
+        try editor.run(Buffer.local, .{ .find = .{ .query = "x" } });
+        try editor.run(Buffer.local, .{ .select_all_matches = .{} });
+        try editor.run(Buffer.local, .{ .move = .{ .motion = .right } });
+        const samples = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(samples);
+        for (0..b.warmup + b.samples) |i| {
+            const t = b.now();
+            try editor.run(Buffer.local, .{ .insert = .{ .text = "a" } });
+            try editor.run(Buffer.local, .{ .undo = .{} });
+            if (editor.buffer.len() != n * 2) return error.WrongPlace;
+            if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+        }
+        try b.record(name, "time", "ms", samples);
     }
 
     fn startup(b: *Bench) !void {
@@ -493,6 +597,55 @@ const Screen = struct {
     }
 };
 
+/// A language server's client for a `Screen`'s file, writing into a
+/// pipe nothing reads (its output waits in memory): each frame's edit
+/// sent as the app sends it, after the view.
+const LspSink = struct {
+    client: Client,
+    doc: Client.Doc,
+    screen: *Screen,
+    read_end: i32 = -1,
+
+    fn init(l: *LspSink, gpa: std.mem.Allocator, s: *Screen) !void {
+        l.* = .{ .client = .init(gpa), .doc = .{ .uri = try gpa.dupe(u8, "file:///bench.txt"), .language = "plaintext" }, .screen = s };
+        try l.client.start(.{ .ctx = l, .call = launch }, &.{"sink"}, "file:///");
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        var heard: std.ArrayList(Client.Heard) = .empty;
+        const reply = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"textDocumentSync\":2}}}";
+        var framed: std.ArrayList(u8) = .empty;
+        defer framed.deinit(gpa);
+        try @import("../lsp/framing.zig").write(gpa, &framed, reply);
+        try l.client.take(arena.allocator(), framed.items, &heard);
+        if (l.client.state != .ready) return error.NotReady;
+        try l.client.didOpen(&l.doc, &s.doc.editor.buffer);
+    }
+
+    fn launch(ctx: *anyopaque, _: []const []const u8) Client.LaunchError!Client.Pipes {
+        const l: *LspSink = @ptrCast(@alignCast(ctx));
+        const linux = std.os.linux;
+        var to: [2]i32 = undefined;
+        var from: [2]i32 = undefined;
+        if (linux.errno(linux.pipe2(&to, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) return error.Failed;
+        if (linux.errno(linux.pipe2(&from, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) return error.Failed;
+        _ = linux.close(from[1]);
+        l.read_end = to[0];
+        return .{ .to_server = to[1], .from_server = from[0] };
+    }
+
+    fn build(l: *LspSink, f: *zui.Ui.Frame) !void {
+        try l.screen.view.build(f);
+        try l.client.didChange(&l.doc, &l.screen.doc.editor.buffer);
+    }
+
+    fn deinit(l: *LspSink) void {
+        const gpa = l.client.gpa;
+        l.doc.deinit(gpa);
+        l.client.deinit();
+        if (l.read_end >= 0) _ = std.os.linux.close(l.read_end);
+    }
+};
+
 /// An allocator counting the bytes its child holds for it.
 const Counting = struct {
     child: std.mem.Allocator,
@@ -564,7 +717,7 @@ test "every benchmark runs, tiny: one JSON line each, numbers above zero" {
         try names.append(testing.allocator, r.name);
     }
     try testing.expectEqual(b.count, names.items.len);
-    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_64KB", "project_search_20_files", "highlight_edit_64KB" }) |want| {
+    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_64KB", "project_search_20_files", "highlight_edit_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line", "type_1k_carets" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
         for (names.items) |n| {
             if (std.mem.eql(u8, n, want)) break;
         } else {
