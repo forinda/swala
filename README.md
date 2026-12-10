@@ -117,7 +117,7 @@ it. swala needs a Wayland desktop session; without one it says what's missing an
   Replacements take `$1`, `${name}`, `$0` (the whole match) and `$$` (a dollar sign).
 - **Project search:** Ctrl+Shift+F searches every file in the project that `.gitignore`, `.ignore`,
   `.git/info/exclude` and your global ignore file don't exclude (git's `core.excludesFile`, else
-  `~/.config/git/ignore`), as you type, with the same options and a file filter. Files `.gitattributes` marks
+  `$XDG_CONFIG_HOME/git/ignore`, or `~/.config/git/ignore` without it), as you type, with the same options and a file filter. Files `.gitattributes` marks
   `binary` or `-text` are skipped, and so are those it marks `linguist-generated` or `linguist-vendored`. Results are listed by file; Enter or a click opens one.
   Replace all changes every match, one undo step per file; a file changed since the search is left alone and
   counted. At most 10,000 matches are listed.

@@ -7,13 +7,15 @@
 //!
 //! Files are read in git's order, a later value replacing an earlier one:
 //! `$XDG_CONFIG_HOME/git/config` (else `~/.config/git/config`),
-//! `~/.gitconfig`, then the repository's `.git/config`. Without
+//! `~/.gitconfig`, then the repository's `config` (in `.git`, or for a
+//! linked worktree in the repository it belongs to: `commonDir`). Without
 //! `core.excludesFile`, the file is `$XDG_CONFIG_HOME/git/ignore` (else
 //! `~/.config/git/ignore`).
 //!
 //! The syntax read: `[section]` headers (a `[section "sub"]` is another
 //! section), `key = value` lines, `#` and `;` comments, quoted values with
-//! `\"`, `\\`, `\n` and `\t` escapes. Names are matched case aside. A
+//! `\"`, `\\`, `\n` and `\t` escapes (a value with a quote left open or a
+//! `\\` at its end is skipped). Names are matched case aside. A
 //! value starting with `~/` is under the home folder; a relative one is
 //! under the searched folder (git takes it from where it runs). Lines that
 //! don't read are skipped.
@@ -52,14 +54,41 @@ pub fn excludesFile(arena: std.mem.Allocator, io: std.Io, root: std.Io.Dir, plac
         };
         if (find(text, "core", "excludesfile")) |v| value = try unquote(arena, v);
     }
-    if (read(arena, io, root, ".git/config")) |text| {
-        if (find(text, "core", "excludesfile")) |v| value = try unquote(arena, v);
-    } else |e| if (e == error.OutOfMemory) return error.OutOfMemory;
+    if (try commonDir(arena, io, root)) |git| {
+        const config = try std.fs.path.join(arena, &.{ git, "config" });
+        if (read(arena, io, if (std.fs.path.isAbsolute(config)) std.Io.Dir.cwd() else root, config)) |text| {
+            if (find(text, "core", "excludesfile")) |v| value = try unquote(arena, v);
+        } else |e| if (e == error.OutOfMemory) return error.OutOfMemory;
+    }
 
     const v = value orelse return try std.fs.path.join(arena, &.{ config_dir, "git", "ignore" });
     if (v.len == 0) return null;
     if (std.mem.startsWith(u8, v, "~/")) return try std.fs.path.join(arena, &.{ home, v[2..] });
     return v; // absolute, or relative to the root (read from it)
+}
+
+/// The repository's own git folder (its config, `info/exclude`,
+/// `info/attributes`) for the work tree `root`: `.git` when that's a
+/// folder; for a linked worktree, whose `.git` is a file saying
+/// `gitdir: <folder>`, that folder's `commondir` (relative to it), else
+/// the folder itself (https://git-scm.com/docs/gitrepository-layout).
+/// Relative to `root` unless absolute; null when there's no `.git` or it
+/// doesn't read.
+pub fn commonDir(arena: std.mem.Allocator, io: std.Io, root: std.Io.Dir) error{OutOfMemory}!?[]const u8 {
+    const stat = root.statFile(io, ".git", .{}) catch return null;
+    if (stat.kind == .directory) return ".git";
+    const file = read(arena, io, root, ".git") catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else null;
+    const line = std.mem.trim(u8, file, " \t\r\n");
+    const prefix = "gitdir:";
+    if (!std.mem.startsWith(u8, line, prefix)) return null;
+    const gitdir = std.mem.trim(u8, line[prefix.len..], " \t");
+    if (gitdir.len == 0) return null;
+    const dir = if (std.fs.path.isAbsolute(gitdir)) std.Io.Dir.cwd() else root;
+    const commondir = try std.fs.path.join(arena, &.{ gitdir, "commondir" });
+    const common = read(arena, io, dir, commondir) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else gitdir;
+    const c = std.mem.trim(u8, common, " \t\r\n");
+    if (c.len == 0) return gitdir;
+    return if (std.fs.path.isAbsolute(c)) c else try std.fs.path.join(arena, &.{ gitdir, c });
 }
 
 fn read(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, path: []const u8) ![]const u8 {
@@ -85,12 +114,12 @@ pub fn find(text: []const u8, section: []const u8, key: []const u8) ?[]const u8 
             // `[core] key = value` on one line.
             const rest = std.mem.trim(u8, line[end + 1 ..], " \t");
             if (in_section and rest.len > 0) if (valueOf(rest, key)) |v| {
-                found = v;
+                if (wellFormed(v)) found = v;
             };
             continue;
         }
         if (in_section) if (valueOf(line, key)) |v| {
-            found = v;
+            if (wellFormed(v)) found = v;
         };
     }
     return found;
@@ -101,6 +130,22 @@ fn valueOf(line: []const u8, key: []const u8) ?[]const u8 {
     const name = std.mem.trim(u8, line[0..eq], " \t");
     if (!std.ascii.eqlIgnoreCase(name, key)) return null;
     return cutComment(std.mem.trim(u8, line[eq + 1 ..], " \t"));
+}
+
+/// Whether a value reads: its quotes closed, no `\\` left at its end.
+/// One that doesn't is skipped, keeping the value before it.
+fn wellFormed(v: []const u8) bool {
+    var quoted = false;
+    var i: usize = 0;
+    while (i < v.len) : (i += 1) switch (v[i]) {
+        '\\' => {
+            if (i + 1 == v.len) return false;
+            i += 1;
+        },
+        '"' => quoted = !quoted,
+        else => {},
+    };
+    return !quoted;
 }
 
 /// The value up to a `#` or `;` outside quotes, trimmed.
@@ -181,4 +226,45 @@ test "no home: no global file; an empty value: none either" {
     try tmp.dir.createDirPath(testing.io, ".git");
     try tmp.dir.writeFile(testing.io, .{ .sub_path = ".git/config", .data = "[core]\nexcludesFile =\n" });
     try testing.expectEqual(null, try excludesFile(arena.allocator(), testing.io, tmp.dir, .{ .home = "/nowhere" }));
+}
+
+test "a malformed value is skipped, not taken: the one before it stays" {
+    try testing.expectEqualStrings("/good", find("[core]\nexcludesFile = /good\nexcludesFile = \"\n", "core", "excludesfile").?);
+    try testing.expectEqualStrings("/good", find("[core]\nexcludesFile = /good\nexcludesFile = a\\\n", "core", "excludesfile").?);
+    // An intentional empty value, and a quoted one, still count.
+    try testing.expectEqualStrings("", find("[core]\nexcludesFile = /good\nexcludesFile =\n", "core", "excludesfile").?);
+    try testing.expectEqualStrings("\"\"", find("[core]\nexcludesFile = /good\nexcludesFile = \"\"\n", "core", "excludesfile").?);
+}
+
+test "a linked worktree reads the repository's config, through gitdir and commondir" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const abs = abs_buf[0..try tmp.dir.realPathFile(io, ".", &abs_buf)];
+    try tmp.dir.createDirPath(io, "main/.git/worktrees/wt");
+    try tmp.dir.createDirPath(io, "wt");
+    try tmp.dir.writeFile(io, .{ .sub_path = "main/.git/worktrees/wt/commondir", .data = "../..\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "main/.git/config", .data = "[core]\n\texcludesFile = /from/main\n" });
+    const gitdir = try std.fs.path.join(testing.allocator, &.{ abs, "main", ".git", "worktrees", "wt" });
+    defer testing.allocator.free(gitdir);
+    var line_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    try tmp.dir.writeFile(io, .{ .sub_path = "wt/.git", .data = try std.fmt.bufPrint(&line_buf, "gitdir: {s}\n", .{gitdir}) });
+    var wt = try tmp.dir.openDir(io, "wt", .{});
+    defer wt.close(io);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const common = (try commonDir(a, io, wt)).?;
+    const want = try std.fs.path.join(a, &.{ gitdir, "..", ".." });
+    try testing.expectEqualStrings(want, common);
+    try testing.expectEqualStrings("/from/main", (try excludesFile(a, io, wt, .{ .home = abs })).?);
+    // An ordinary repository: `.git`.
+    var main = try tmp.dir.openDir(io, "main", .{});
+    defer main.close(io);
+    try testing.expectEqualStrings(".git", (try commonDir(a, io, main)).?);
+    // None, or a `.git` file that doesn't say `gitdir:`: null.
+    try testing.expectEqual(null, try commonDir(a, io, tmp.dir));
+    try tmp.dir.writeFile(io, .{ .sub_path = "wt/.git", .data = "nonsense\n" });
+    try testing.expectEqual(null, try commonDir(a, io, wt));
 }

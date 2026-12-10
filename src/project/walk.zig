@@ -59,7 +59,11 @@ pub fn files(arena: std.mem.Allocator, io: std.Io, root: std.Io.Dir, opts: Optio
         // The user's global file first: every other file overrides it.
         if (try git_config.excludesFile(arena, io, root, opts.global)) |path|
             try readRules(arena, io, if (std.fs.path.isAbsolute(path)) std.Io.Dir.cwd() else root, "", path, &rules);
-        try readRules(arena, io, root, "", ".git/info/exclude", &rules);
+        // In a linked worktree, the repository's (`git_config.commonDir`).
+        if (try git_config.commonDir(arena, io, root)) |git| {
+            const exclude_path = try std.fs.path.join(arena, &.{ git, "info", "exclude" });
+            try readRules(arena, io, if (std.fs.path.isAbsolute(exclude_path)) std.Io.Dir.cwd() else root, "", exclude_path, &rules);
+        }
         try readAttributes(arena, io, root, "", ".git/info/attributes", &info);
     }
 
@@ -272,4 +276,22 @@ test ".gitattributes: binary and not-text files skipped, generated and vendored 
     try expectFiles(d, .{}, &.{ "a.zig", "keep.dat", "third/own.c" });
     try expectFiles(d, .{ .not_own = true }, &.{ "a.zig", "gen/out.zig", "keep.dat", "third/lib.c", "third/own.c" });
     try expectFiles(d, .{ .ignore_files = false }, &.{ "a.zig", "gen/out.zig", "keep.dat", "third/lib.c", "third/own.c", "x.bin", "x.dat" });
+}
+
+test "a linked worktree: the repository's info/exclude applies" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const abs = abs_buf[0..try tmp.dir.realPathFile(testing.io, ".", &abs_buf)];
+    try write(tmp.dir, "main/.git/info/exclude", "secret.txt\n");
+    try write(tmp.dir, "main/.git/worktrees/wt/commondir", "../..\n");
+    const gitdir = try std.fs.path.join(testing.allocator, &.{ abs, "main", ".git", "worktrees", "wt" });
+    defer testing.allocator.free(gitdir);
+    var line_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    try write(tmp.dir, "wt/.git", try std.fmt.bufPrint(&line_buf, "gitdir: {s}\n", .{gitdir}));
+    try write(tmp.dir, "wt/a.zig", "");
+    try write(tmp.dir, "wt/secret.txt", "");
+    var wt = try tmp.dir.openDir(testing.io, "wt", .{ .iterate = true });
+    defer wt.close(testing.io);
+    try expectFiles(wt, .{}, &.{"a.zig"});
 }
