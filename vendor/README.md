@@ -1,7 +1,7 @@
 # vendor
 
 Third-party code that swala builds from source. zui uses none of it: nothing under `src/ui/` links it, and zui stays
-free of libc. Each directory keeps its upstream license; none of it is under MPL-2.0. Adding anything here is a
+free of libc. Each directory keeps its upstream license; none of it is under swala's MIT license. Adding anything here is a
 decision made in an issue first ([#251](https://github.com/forinda/z-ui/issues/251) for tree-sitter).
 
 | Directory | What | Upstream | Version | License |

@@ -67,7 +67,7 @@ Run `zig fmt --check src tools build.zig` and `zig build test` before calling wo
   Behavior that can't run in CI is verified by hand on a real system (zui's debug server) and said so in the PR.
 - **Docs change with the code.** A change to behavior or what is built comes with a website pull request
   ([forinda/z-ui-website](https://github.com/forinda/z-ui-website)); the two link each other.
-- **Explain as you go.** Every file starts with the MPL header and a `//!` header saying what it does and linking the
+- **Explain as you go.** Every file starts with the license header (`// SPDX-License-Identifier: MIT`) and a `//!` header saying what it does and linking the
   spec it follows. Public declarations get `///` docs.
 - **Logging.** `SWALA_LOG` picks levels per scope, `SWALA_LOG_FILE` where they go (`src/log.zig`).
 - **Keep it small.** Deliberate shortcuts get a `ponytail:` comment naming the limit and the upgrade path.

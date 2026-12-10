@@ -1,6 +1,4 @@
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// SPDX-License-Identifier: MIT
 
 //! swala's theme: zui's `Theme` (the window's colors and a style per kind
 //! of code token, `zui.Theme.Syntax`) plus styles for capture names a
