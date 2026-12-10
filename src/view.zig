@@ -64,6 +64,11 @@ pub const View = struct {
     toasts: zui.widgets.Toasts = .{},
     /// Project search, below the text (Ctrl+Shift+F).
     project: ProjectPanel = .{},
+    /// Syntax colors raised for high contrast (`contrasted`), for this
+    /// background and theme.
+    contrast_cache: std.AutoHashMapUnmanaged(@import("theme.zig").Style, zui.Color) = .empty,
+    contrast_bg: zui.Color = .{ .r = 0, .g = 0, .b = 0, .a = 0 },
+    contrast_theme: ?*const @import("theme.zig").Theme = null,
     /// The files open (main's): searched as buffers, and where a
     /// project replace makes its edits. Null: only `document`.
     files: ?*@import("files.zig").Files = null,
@@ -424,6 +429,7 @@ pub const View = struct {
     }
 
     pub fn deinit(v: *View) void {
+        v.contrast_cache.deinit(v.editor.gpa);
         v.keymap.deinit();
         v.find_bar.deinit(v.editor.gpa);
         v.palette_query.deinit(v.editor.gpa);
@@ -1735,10 +1741,28 @@ pub const View = struct {
         const spans = try sy.highlights.line(f.arena, &v.editor.buffer, at, at + len);
         var out: std.ArrayList(zui.text.run.Colored) = .empty;
         for (spans) |span| {
-            const c = (sy.highlights.set.theme.style(span.style) orelse continue).color;
+            const own = (sy.highlights.set.theme.style(span.style) orelse continue).color;
+            // High contrast: raised to 7:1, as zui raises its own (#55).
+            const c = if (f.theme.level == .aaa) try v.contrasted(f.theme, sy.highlights.set.theme, span.style, own) else own;
             try out.append(f.arena, .{ .start = @intCast(span.start - at), .end = @intCast(span.end - at), .color = c });
         }
         return out.items;
+    }
+
+    /// Syntax style `s` (`own` in `theme`) for the frame's high contrast
+    /// `ui`: the theme's text color is the frame's text color, any other
+    /// raised to 7:1 on its background. Kept per style until the
+    /// background changes.
+    fn contrasted(v: *View, ui: *const zui.Theme, theme: *const @import("theme.zig").Theme, s: @import("theme.zig").Style, own: zui.Color) !zui.Color {
+        const gpa = v.editor.gpa;
+        if (!std.meta.eql(v.contrast_bg, ui.colors.background) or v.contrast_theme != theme) {
+            v.contrast_cache.clearRetainingCapacity();
+            v.contrast_bg = ui.colors.background;
+            v.contrast_theme = theme;
+        }
+        const e = try v.contrast_cache.getOrPut(gpa, s);
+        if (!e.found_existing) e.value_ptr.* = if (std.meta.eql(own, theme.ui.colors.text)) ui.colors.text else @import("theme.zig").raised(own, ui.colors.background, 7);
+        return e.value_ptr.*;
     }
 
     /// `colored` (over `line`'s bytes) for the bytes `from..from+len` of
@@ -5918,4 +5942,49 @@ test "#60 review: a save error says the file's whole name and goes once a save w
     try h.frame();
     try std.testing.expect(!doc.modified());
     try std.testing.expect(!h.view.notice.revealed);
+}
+
+test "#55: in high contrast every syntax color reads at 7:1, a theme file's own too; back again, the theme's" {
+    const gpa = std.testing.allocator;
+    var h: Harness = undefined;
+    try h.init("{\"key\": [true, 12, \"s\", null]}\n");
+    defer h.deinit();
+    const Theme = @import("theme.zig").Theme;
+    // Dim on purpose: a theme file's rule and a role it overrides.
+    const rules = [_]@import("theme.zig").Rule{.{ .name = "string.special.key", .style = .{ .color = .hex(0x404040) } }};
+    var mine: Theme = .{ .ui = .dark, .rules = &rules };
+    mine.ui.syntax.set(.number, .{ .color = .hex(0x303030) });
+    var set = highlight.Set.init(gpa, &mine);
+    defer set.deinit();
+    var highlights = highlight.Highlights.init(gpa, &set, &@import("syntax/languages.zig").json);
+    defer highlights.deinit();
+    const bg = try Background.start(gpa, std.testing.io, .json(), &h.editor.buffer, null);
+    defer bg.stop();
+    h.view.syntax = .{ .highlights = &highlights, .background = bg };
+    try bg.waitIdle();
+
+    h.ui.high_contrast = true;
+    try h.frame();
+    var f = try h.built();
+    const back = f.theme.colors.background;
+    var glyphs: usize = 0;
+    var colors: std.ArrayList(zui.Color) = .empty;
+    defer colors.deinit(gpa);
+    for (f.list.commands.items) |cmd| if (cmd == .glyph and cmd.glyph.x >= h.colX(0) - 0.5) {
+        glyphs += 1;
+        errdefer std.debug.print("{any} on {any}\n", .{ cmd.glyph.color, back });
+        try std.testing.expect(zui.Theme.contrast(cmd.glyph.color, back) >= 7);
+        try colors.append(gpa, cmd.glyph.color);
+    };
+    try std.testing.expect(glyphs > 20);
+
+    // Back: the theme's own colors, the dim ones too.
+    h.ui.high_contrast = false;
+    try h.frame();
+    f = try h.built();
+    var dim = false;
+    for (f.list.commands.items) |cmd| if (cmd == .glyph and std.meta.eql(cmd.glyph.color, zui.Color.hex(0x404040))) {
+        dim = true;
+    };
+    try std.testing.expect(dim);
 }

@@ -194,10 +194,64 @@ pub fn pick(gpa: std.mem.Allocator, io: std.Io, dir: ?std.Io.Dir, name: []const 
         log.warn("theme {s}: no config directory to find it in; using dark", .{name});
         return .dark;
     };
-    return Theme.load(gpa, io, d, name) catch |e| {
+    const t = Theme.load(gpa, io, d, name) catch |e| {
         log.warn("theme {s}: {t}; using dark", .{ name, e });
         return .dark;
     };
+    var bufs: [16][128]u8 = undefined;
+    var found: [16][]const u8 = undefined;
+    for (unreadable(&t, &bufs, &found)) |m| log.warn("theme {s}: syntax.{s} (WCAG 1.4.3)", .{ name, m });
+    return t;
+}
+
+/// `c` as drawn over `bg`: its alpha blended (in linear light, as the
+/// renderer does), opaque.
+fn over(c: zui.Color, bg: zui.Color) zui.Color {
+    var o = c;
+    o.a = 255;
+    var b = bg;
+    b.a = 255;
+    return b.mix(o, @as(f32, @floatFromInt(c.a)) / 255);
+}
+
+/// `c` mixed toward white (on a dark `bg`) or black (on a light one) in
+/// steps of 1/64 until it reads at `min` on `bg`, opaque; as zui's
+/// `Theme.highContrast` raises its own syntax colors, keeping the hue.
+pub fn raised(c: zui.Color, bg: zui.Color, min: f32) zui.Color {
+    const shown = over(c, bg);
+    const black: zui.Color = .hex(0x000000);
+    const white: zui.Color = .hex(0xffffff);
+    const to = if (zui.Theme.contrast(bg, white) >= zui.Theme.contrast(bg, black)) white else black;
+    var k: u8 = 0;
+    while (k <= 64) : (k += 1) {
+        const m = shown.mix(to, @as(f32, @floatFromInt(k)) / 64);
+        if (zui.Theme.contrast(m, bg) >= min) return m;
+    }
+    return to;
+}
+
+/// Text's least contrast with its background (WCAG 1.4.3, AA).
+pub const min_contrast = 4.5;
+
+/// The theme's syntax colors that don't read on its background at
+/// `min_contrast` (WCAG 1.4.3), as messages written into `bufs`: the
+/// roles' (`keyword`) first, then the file's names in its order. At most
+/// `bufs.len`.
+pub fn unreadable(t: *const Theme, bufs: [][128]u8, out: [][]const u8) []const []const u8 {
+    const bg = t.ui.colors.background;
+    var n: usize = 0;
+    const Check = struct {
+        fn one(name: []const u8, c: zui.Color, back: zui.Color, b: [][128]u8, o: [][]const u8, count: *usize) void {
+            if (count.* == o.len) return;
+            const ratio = zui.Theme.contrast(over(c, back), back);
+            if (ratio >= min_contrast) return;
+            o[count.*] = std.fmt.bufPrint(&b[count.*], "{s}: #{x:0>2}{x:0>2}{x:0>2} on #{x:0>2}{x:0>2}{x:0>2} is {d:.1}:1, under {d:.1}:1", .{ name, c.r, c.g, c.b, back.r, back.g, back.b, ratio, min_contrast }) catch return;
+            count.* += 1;
+        }
+    };
+    for (roles) |r| Check.one(@tagName(r), t.ui.syntax.get(r).color, bg, bufs, out, &n);
+    for (t.rules) |r| Check.one(r.name, r.style.color, bg, bufs, out, &n);
+    return out[0..n];
 }
 
 /// Capture names a theme (with what it inherits) styles, at most: far
@@ -648,4 +702,37 @@ test "a theme file's own names: parents first whatever the key order, and no mor
     defer b.deinit();
     try testing.expectEqual(max_rules, b.rules.len);
     try testing.expect(b.resolve("r0") != null);
+}
+
+test "raised: a color mixed toward white on dark or black on light until it reads; one that reads stays" {
+    const black: zui.Color = .hex(0x000000);
+    const white: zui.Color = .hex(0xffffff);
+    const dim = raised(.hex(0x203040), black, 7);
+    try testing.expect(zui.Theme.contrast(dim, black) >= 7);
+    try testing.expect(dim.b > dim.r); // its hue kept
+    const pale = raised(.hex(0xc0d0ff), white, 7);
+    try testing.expect(zui.Theme.contrast(pale, white) >= 7);
+    try testing.expectEqual(zui.Color.hex(0xffffff), raised(.hex(0xffffff), black, 7));
+    // Translucent: made opaque.
+    try testing.expectEqual(255, raised(.hexa(0xffffff80), black, 7).a);
+}
+
+test "a theme file's syntax colors are checked against its background when it loads" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "dim.json", .data =
+        \\{ "ui": { "background": "#000000" },
+        \\  "syntax": { "keyword": "#202020", "string": "#e0e0e0", "comment.block": "#303030" } }
+    });
+    var t = try Theme.load(testing.allocator, testing.io, tmp.dir, "dim");
+    defer t.deinit();
+    var buf: [8][128]u8 = undefined;
+    var found: [8][]const u8 = undefined;
+    const fails = unreadable(&t, &buf, &found);
+    try testing.expectEqual(2, fails.len);
+    try testing.expectEqualStrings("keyword: #202020 on #000000 is 1.3:1, under 4.5:1", fails[0]);
+    try testing.expectEqualStrings("comment.block: #303030 on #000000 is 1.6:1, under 4.5:1", fails[1]);
+    // The presets pass.
+    try testing.expectEqual(0, unreadable(&Theme.dark, &buf, &found).len);
+    try testing.expectEqual(0, unreadable(&Theme.light, &buf, &found).len);
 }
