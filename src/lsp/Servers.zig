@@ -734,6 +734,7 @@ fn only(d: *const decoration.Decorations, source: []const u8) []const decoration
 }
 
 test "a Zig file starts zls (built in); didOpen waits for initialized; diagnostics become decorations that follow edits" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{}");
     defer r.deinit();
@@ -769,6 +770,7 @@ test "a Zig file starts zls (built in); didOpen waits for initialized; diagnosti
 }
 
 test "Save As: the server closes the old file and opens the new one" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{}");
     defer r.deinit();
@@ -783,6 +785,7 @@ test "Save As: the server closes the old file and opens the new one" {
 }
 
 test "asked before the server is ready: said it's starting; with none set, said so" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{}");
     defer r.deinit();
@@ -797,6 +800,7 @@ test "asked before the server is ready: said it's starting; with none set, said 
 }
 
 test "a crash clears the server's decorations and restarts it with back-off; five deaths in three minutes stop it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{}");
     defer r.deinit();
@@ -836,6 +840,7 @@ test "a crash clears the server's decorations and restarts it with back-off; fiv
 }
 
 test "a server gone before it read initialize (EPIPE) is restarted too" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{}");
     defer r.deinit();
@@ -849,6 +854,7 @@ test "a server gone before it read initialize (EPIPE) is restarted too" {
 }
 
 test "a server that runs three minutes starts its count of deaths again" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{}");
     defer r.deinit();
@@ -866,6 +872,7 @@ test "a server that runs three minutes starts its count of deaths again" {
 }
 
 test "config: a server for other files by file_types, \"zig\": null turns zls off, a missing binary is a death" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{\"language_servers\":{\"zig\":null,\"rust\":{\"command\":[\"rust-analyzer\"],\"file_types\":[\".rs\"]}}}");
     defer r.deinit();
@@ -900,6 +907,7 @@ test "config: a server for other files by file_types, \"zig\": null turns zls of
 }
 
 test "a file over the size limit isn't sent" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{}");
     defer r.deinit();
@@ -913,6 +921,7 @@ test "a file over the size limit isn't sent" {
 }
 
 test "typed, then asked for the definition in one frame: the change goes first, the position in the new text" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{}");
     defer r.deinit();
@@ -934,6 +943,7 @@ test "typed, then asked for the definition in one frame: the change goes first, 
 }
 
 test "edited while a definition is pending: no jump, and the request is cancelled" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{}");
     defer r.deinit();
@@ -984,6 +994,7 @@ test "edited while a definition is pending: no jump, and the request is cancelle
 }
 
 test "hover: replies out of order, a newer question makes the older reply unused; the text is for the text asked" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{}");
     defer r.deinit();
@@ -1038,6 +1049,7 @@ fn diagnoseOnce(gpa: std.mem.Allocator, b: *Buffer, d: *decoration.Decorations) 
 }
 
 test "out of memory anywhere while mapping diagnostics: an error, nothing leaked" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var b = try Buffer.init(testing.allocator, 0, "abcd\nef\n");
     defer b.deinit();
     var d: decoration.Decorations = .init(testing.allocator);
