@@ -424,8 +424,8 @@ pub const View = struct {
         // (Document.openCounted), and the next frame shows the numbers.
         const known = v.lines.known();
         const count = v.lines.count();
-        const digits: f32 = @floatFromInt(std.fmt.count("{d}", .{count}));
-        const gutter_w = if (v.options.line_numbers) @round((digits + 2) * digit) else 0;
+        const gutter_opts: zui.widgets.GutterOptions = .{ .faces = v.faces, .icons = false, .bars = false };
+        const gutter_w = if (v.options.line_numbers) zui.widgets.gutterWidth(f, count, gutter_opts) else 0;
 
         // A row: the gutter, then the text in the rest. The text scrolls
         // both ways inside its viewport; the gutter follows it vertically
@@ -488,7 +488,6 @@ pub const View = struct {
         }
 
         try f.add(.{ .rect = .{ .rect = l.rect(body), .color = f.theme.colors.background } });
-        if (v.options.line_numbers) try f.add(.{ .rect = .{ .rect = gutter_view, .color = f.theme.colors.surface } });
 
         // Only the visible lines: line i spans pad + i * line_h, scrolled.
         const range = lines.visible(scroll.y, text_view.h, pad, line_h, count);
@@ -519,17 +518,30 @@ pub const View = struct {
         const top = @round(text_view.y + pad + m.ascent - scroll.y);
         const line0 = @round(text_view.y + pad - scroll.y);
         const text_x = v.geometry.text_x;
-        // Numbers only once known: an estimated line number is wrong.
-        // Clipped to the gutter: a row scrolled half under the find bar.
-        try f.add(.{ .push_clip = gutter_view });
-        if (known and v.options.line_numbers) for (range.first..range.end) |i| {
-            const baseline: f32 = @floatCast(top + @as(f64, @floatFromInt(i)) * line_h);
-            var buf: [20]u8 = undefined;
-            const label = std.fmt.bufPrint(&buf, "{d}", .{i + 1}) catch unreachable;
-            const r = try f.textRun(v.faces, label, size, .ltr);
-            try zui.text.run.draw(&f.list, f.arena, r, gutter_view.x + gutter_view.w - digit - r.width, baseline, f.theme.colors.text_muted);
-        };
-        try f.add(.pop_clip);
+        // Line numbers: zui's gutter (clipped to itself: a row scrolled
+        // half under the find bar), the caret's line in the text color.
+        // Numbers only once known: an estimated line number is wrong. A
+        // click on a line's number or margin selects the line.
+        if (v.options.line_numbers) {
+            const numbered = if (known) range.end -| range.first else 0;
+            const shown_lines = try f.arena.alloc(zui.widgets.VisibleLine, numbered);
+            // The gutter reads each line's index and place, not its bytes.
+            for (shown_lines, range.first..) |*ln, i| ln.* = .{ .index = i, .start = 0, .end = 0, .y = @floatCast(line0 + @as(f64, @floatFromInt(i)) * line_h), .rows = 1 };
+            const g = try zui.widgets.gutter(f, @src(), gutter_view, .{
+                .lines = shown_lines,
+                .count = count,
+                .current = if (known) b.text.lineOf(caret) orelse 0 else 0,
+                .row_h = line_h,
+                .baseline = @floatCast(top - line0),
+                .scroll_y = scroll.y,
+                .clip = text_view,
+            }, gutter_opts);
+            for (g.clicks) |c| {
+                const from = v.lines.start(c.line);
+                const to = if (c.line + 1 < count) v.lines.start(c.line + 1) else b.len();
+                try v.run(.{ .select = .{ .tail = from, .head = to } });
+            }
+        }
         try scroll.begin(f, text_view);
         // Each line is read to its end or up to the last visible column
         // (`Lines.text`), so short lines cost their length.
@@ -2439,6 +2451,40 @@ fn nodeOf(ui: *const zui.Ui, role: zui.semantics.Role, label: []const u8) ?zui.s
 fn findCount(ui: *const zui.Ui) []const u8 {
     for (ui.semantics) |n| if (n.role == .status) return n.label;
     return "(no count)";
+}
+
+test "a click on a line's number in the gutter selects the line" {
+    var h: Harness = undefined;
+    try h.init("one\ntwo\nthree");
+    defer h.deinit();
+    h.click(.{ .x = 2, .y = h.at(1, 0).y });
+    try h.frame();
+    try std.testing.expectEqual(.{ 4, 8 }, h.range(0)); // "two\n"
+    h.click(.{ .x = 2, .y = h.at(2, 0).y });
+    try h.frame();
+    try std.testing.expectEqual(.{ 8, 13 }, h.range(0)); // the last, to the end
+    // The keys stay the text's.
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try expectContents(&h, "one\ntwo\nx");
+}
+
+test "the caret's line number is drawn in the text color, the others muted" {
+    var h: Harness = undefined;
+    try h.init("a\nb\nc");
+    defer h.deinit();
+    h.key(.down, .{});
+    try h.frame();
+    const f = try h.built();
+    const c = zui.Theme.dark.colors;
+    var rows: [3]?zui.Color = @splat(null);
+    for (f.list.commands.items) |cmd| if (cmd == .glyph and cmd.glyph.x < h.view.geometry.text_x - h.view.geometry.column_w) {
+        const row: usize = @intFromFloat(@floor((cmd.glyph.y - h.view.geometry.line0_y) / h.view.geometry.line_h));
+        if (row < 3) rows[row] = cmd.glyph.color;
+    };
+    try std.testing.expectEqual(c.text_muted, rows[0].?);
+    try std.testing.expectEqual(c.text, rows[1].?);
+    try std.testing.expectEqual(c.text_muted, rows[2].?);
 }
 
 test "the find bar's options are toggle buttons: Alt+C, Alt+W, Alt+R flip them, pressed while on" {
