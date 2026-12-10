@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       # zui comes as a package, pinned in build.zig.zon. On Windows and
@@ -30,6 +30,11 @@ jobs:
       - name: Format
         if: matrix.os == 'ubuntu-latest'
         run: zig fmt --check src tools build.zig
+      # macOS runners often aren't to be had (jobs cancelled waiting for
+      # one), so macOS is checked by compiling the tests for it here.
+      - name: Compile for macOS
+        if: matrix.os == 'ubuntu-latest'
+        run: zig build check -Dtarget=aarch64-macos
       - name: Test
         shell: bash
         # A passing run prints nothing. Zig prints "failed command" above any

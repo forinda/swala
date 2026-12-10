@@ -24,6 +24,7 @@ never breaks swala; swala moves to a new zui release when it chooses to.
 
 ```sh
 zig build test                        # swala's tests
+zig build check -Dtarget=aarch64-macos # the tests compiled for macOS, not run (CI does this)
 zig build test --fork=../z-ui         # the same, against a local zui checkout
 zig build run -- <file>               # run swala
 zig build run -Ddebug-server -- <file> # with zui's debug server (a Unix socket for tests and agents)

@@ -81,7 +81,11 @@ pub fn build(b: *std.Build) void {
     b.step("bench", "Run swala's benchmarks (release build); JSON lines on stdout").dependOn(&run_bench.step);
 
     const test_step = b.step("test", "Run tests");
-    const run_tests = b.addRunArtifact(b.addTest(.{ .root_module = swala.root_module }));
+    const tests = b.addTest(.{ .root_module = swala.root_module });
+    // The tests compiled, not run: for a target this machine can't run
+    // (CI checks macOS this way, as its runners are scarce).
+    b.step("check", "Compile the tests without running them").dependOn(&tests.step);
+    const run_tests = b.addRunArtifact(tests);
     // Tests make their files under .zig-cache/tmp, relative to the repo root.
     run_tests.setCwd(b.path("."));
     test_step.dependOn(&run_tests.step);
