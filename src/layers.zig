@@ -34,8 +34,15 @@ pub const Places = struct {
 };
 
 /// The layers' folders, least specific first, the user's last: their
-/// paths only, written into `buf`.
+/// paths only, written into `buf`. Past `max_layers` (or `buf`), the
+/// least specific are the ones left out: the user's always counts.
 pub fn paths(buf: []u8, places: Places, out: *[max_layers][]const u8) []const []const u8 {
+    return pathsAndUser(buf, places, out, null);
+}
+
+/// `paths`, saying in `user` whether the last is the user's folder.
+fn pathsAndUser(buf: []u8, places: Places, out: *[max_layers][]const u8, user: ?*bool) []const []const u8 {
+    // Most specific first, then reversed.
     var n: usize = 0;
     var used: usize = 0;
     const add = struct {
@@ -47,22 +54,22 @@ pub fn paths(buf: []u8, places: Places, out: *[max_layers][]const u8) []const []
             count.* += 1;
         }
     }.add;
-    for ([_]struct { []const u8, []const u8 }{
-        .{ nonEmpty(places.xdg_data_dirs) orelse "/usr/local/share:/usr/share", "" },
-        .{ nonEmpty(places.xdg_config_dirs) orelse "/etc/xdg", "" },
+    if (places.xdg_config_home != null and std.fs.path.isAbsolute(places.xdg_config_home.?)) {
+        add(buf, &used, out, &n, "{s}/swala", .{std.mem.trimEnd(u8, places.xdg_config_home.?, "/")});
+    } else if (places.home) |h| if (std.fs.path.isAbsolute(h)) add(buf, &used, out, &n, "{s}/.config/swala", .{std.mem.trimEnd(u8, h, "/")});
+    if (user) |u| u.* = n == 1;
+    for ([_][]const u8{
+        nonEmpty(places.xdg_config_dirs) orelse "/etc/xdg",
+        nonEmpty(places.xdg_data_dirs) orelse "/usr/local/share:/usr/share",
     }) |list| {
-        // From the end: the first listed is the most important.
-        var it = std.mem.splitBackwardsScalar(u8, list[0], ':');
+        // The first listed is the most important.
+        var it = std.mem.splitScalar(u8, list, ':');
         while (it.next()) |dir| {
             if (!std.fs.path.isAbsolute(dir)) continue;
             add(buf, &used, out, &n, "{s}/swala", .{std.mem.trimEnd(u8, dir, "/")});
         }
     }
-    if (places.xdg_config_home) |x| if (std.fs.path.isAbsolute(x)) {
-        add(buf, &used, out, &n, "{s}/swala", .{std.mem.trimEnd(u8, x, "/")});
-        return out[0..n];
-    };
-    if (places.home) |h| if (std.fs.path.isAbsolute(h)) add(buf, &used, out, &n, "{s}/.config/swala", .{std.mem.trimEnd(u8, h, "/")});
+    std.mem.reverse([]const u8, out[0..n]);
     return out[0..n];
 }
 
@@ -85,13 +92,14 @@ pub const Layers = struct {
     pub fn open(l: *Layers, io: Io, places: Places) void {
         l.len = 0;
         l.has_user = false;
-        const found = paths(&l.buf, places, &l.path_list);
+        var has_user = false;
+        const found = pathsAndUser(&l.buf, places, &l.path_list, &has_user);
         for (found, 0..) |p, i| {
             const dir = Io.Dir.cwd().openDir(io, p, .{}) catch continue;
             l.list[l.len] = .{ .dir = dir, .path = p };
             l.dir_list[l.len] = dir;
             l.len += 1;
-            if (i == found.len - 1 and hasUser(places)) l.has_user = true;
+            if (i == found.len - 1 and has_user) l.has_user = true;
         }
     }
 
@@ -114,12 +122,6 @@ pub const Layers = struct {
     /// The user's folder, when it's there.
     pub fn user(l: *const Layers) ?Io.Dir {
         return if (l.has_user) l.list[l.len - 1].dir else null;
-    }
-
-    fn hasUser(places: Places) bool {
-        if (places.xdg_config_home) |x| if (std.fs.path.isAbsolute(x)) return true;
-        if (places.home) |h| return std.fs.path.isAbsolute(h);
-        return false;
     }
 };
 
@@ -153,13 +155,16 @@ test "paths: relative entries ignored, empty lists the defaults, no home no user
     try expectPaths(&.{ "/usr/share/swala", "/usr/local/share/swala", "/etc/xdg/swala" }, .{});
 }
 
-test "paths: a long list stops at max_layers" {
+test "paths: past max_layers the least specific are left out; the user's and the machine's stay" {
     var list: [40 * 3]u8 = undefined;
     var w: std.Io.Writer = .fixed(&list);
     for (0..40) |_| try w.writeAll("/a:");
     var buf: [max_layers * 256]u8 = undefined;
     var out: [max_layers][]const u8 = undefined;
-    try testing.expectEqual(max_layers, paths(&buf, .{ .xdg_data_dirs = w.buffered(), .home = "/h" }, &out).len);
+    const got = paths(&buf, .{ .xdg_data_dirs = w.buffered(), .xdg_config_dirs = "/m", .home = "/h" }, &out);
+    try testing.expectEqual(max_layers, got.len);
+    try testing.expectEqualStrings("/h/.config/swala", got[got.len - 1]);
+    try testing.expectEqualStrings("/m/swala", got[got.len - 2]);
 }
 
 test "Layers: only folders that are there; the user's is last when there" {
