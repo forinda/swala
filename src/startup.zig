@@ -194,19 +194,9 @@ pub const Startup = struct {
         // skips scanning system fonts.
         const setting = env.get("SWALA_FONT") orelse s.config.font;
         const discover = !std.mem.eql(u8, env.get("SWALA_FONT_DISCOVERY") orelse "on", "off") and d.wantsCatalog(setting);
-        s.catalog = null;
+        s.catalog = if (discover) try catalogFor(gpa, io, env) else null;
         errdefer if (s.catalog) |*c| c.deinit();
-        if (discover) {
-            var arena: std.heap.ArenaAllocator = .init(gpa);
-            defer arena.deinit();
-            const dirs = try d.linuxDirs(arena.allocator(), .{
-                .home = env.get("HOME"),
-                .xdg_data_home = env.get("XDG_DATA_HOME"),
-                .xdg_data_dirs = env.get("XDG_DATA_DIRS"),
-            });
-            s.catalog = try d.scan(gpa, io, dirs);
-            s.phases.catalog = if (s.catalog.?.cached) .cached else .scanned;
-        }
+        if (s.catalog) |c| s.phases.catalog = if (c.cached) .cached else .scanned;
         var sources: std.ArrayList(d.Source) = .empty;
         defer sources.deinit(gpa);
         try d.resolve(gpa, if (s.catalog) |*c| c else null, setting, .bundled_mono, &sources);
@@ -313,6 +303,33 @@ pub const Startup = struct {
     }
 };
 
+/// The system's fonts in `env` (the XDG data folders' `fonts`), through
+/// zui's cache of them in `cacheDir` (`fonts.cache`): a start with no
+/// font changed stats the fonts, opening none.
+// ponytail: a cache that's missing or stale (a font added) scans before
+// the first frame; a scan in the background would swap the font after.
+pub fn catalogFor(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map) error{OutOfMemory}!d.Catalog {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const dirs = try d.linuxDirs(arena.allocator(), .{
+        .home = env.get("HOME"),
+        .xdg_data_home = env.get("XDG_DATA_HOME"),
+        .xdg_data_dirs = env.get("XDG_DATA_DIRS"),
+    });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    return d.scanCached(gpa, io, dirs, cacheDir(&buf, env.get("XDG_CACHE_HOME"), env.get("HOME")));
+}
+
+/// Where swala keeps its caches: `$XDG_CACHE_HOME/swala`, else
+/// `~/.cache/swala` (as config.json's and crash flags' folders are
+/// found); null with neither.
+pub fn cacheDir(buf: []u8, xdg_cache_home: ?[]const u8, home: ?[]const u8) ?[]const u8 {
+    if (xdg_cache_home) |x| if (std.fs.path.isAbsolute(x))
+        return std.fmt.bufPrint(buf, "{s}/swala", .{x}) catch null;
+    const h = home orelse return null;
+    return std.fmt.bufPrint(buf, "{s}/.cache/swala", .{h}) catch null;
+}
+
 /// Environment variable `name` as a whole number, else `default` (with
 /// a warning when it's set but not one).
 pub fn envNumber(env: *const std.process.Environ.Map, name: []const u8, default: u64) u64 {
@@ -411,4 +428,91 @@ test "envNumber: a whole number, else the default" {
     try std.testing.expectEqual(42, envNumber(&env, "A", 7));
     try std.testing.expectEqual(7, envNumber(&env, "B", 7));
     try std.testing.expectEqual(7, envNumber(&env, "C", 7));
+}
+
+test "cacheDir: XDG_CACHE_HOME's swala, else ~/.cache/swala; a relative XDG_CACHE_HOME is ignored" {
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("/x/swala", cacheDir(&buf, "/x", "/h").?);
+    try testing.expectEqualStrings("/h/.cache/swala", cacheDir(&buf, null, "/h").?);
+    try testing.expectEqualStrings("/h/.cache/swala", cacheDir(&buf, "rel", "/h").?);
+    try testing.expectEqual(null, cacheDir(&buf, null, null));
+    var tiny: [4]u8 = undefined;
+    try testing.expectEqual(null, cacheDir(&tiny, "/long/path", null));
+}
+
+/// `data/fonts/<name>` in `tmp` holding `bytes`, dated an hour back:
+/// zui's cache doesn't trust a font changed within seconds of a scan.
+fn addFont(tmp: *const testing.TmpDir, name: []const u8, bytes: []const u8) !void {
+    const io = testing.io;
+    try tmp.dir.createDirPath(io, "data/fonts");
+    var p: [64]u8 = undefined;
+    const sub = try std.fmt.bufPrint(&p, "data/fonts/{s}", .{name});
+    try tmp.dir.writeFile(io, .{ .sub_path = sub, .data = bytes });
+    const hour_ago: std.Io.Timestamp = .fromNanoseconds(std.Io.Clock.real.now(io).nanoseconds - std.time.ns_per_hour);
+    for ([_][]const u8{ sub, "data/fonts" }) |path| try tmp.dir.setTimestamps(io, path, .{ .modify_timestamp = .{ .new = hour_ago } });
+}
+
+/// A start in `env` (untitled), its catalog's families checked: whether
+/// it has `family`, and how the catalog came.
+fn startFor(env: *const std.process.Environ.Map, family: []const u8) !struct { found: bool, catalog: @FieldType(Phases, "catalog") } {
+    const gpa = testing.allocator;
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, testing.io, env, &ui, null, .begin(testing.io));
+    defer s.deinit();
+    var found = false;
+    if (s.catalog) |c| for (c.entries.items) |e| {
+        if (std.mem.eql(u8, e.family, family)) found = true;
+    };
+    return .{ .found = found, .catalog = s.phases.catalog };
+}
+
+test "the font catalog is cached in swala's cache folder and read back by the next start" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env: std.process.Environ.Map = .init(testing.allocator);
+    defer env.deinit();
+    try testEnv(&env, &tmp);
+    try env.put("SWALA_FONT", "JetBrains Mono");
+    try addFont(&tmp, "mono.ttf", zui.fonts.mono);
+    try addFont(&tmp, "mono-bold.ttf", zui.fonts.mono_bold);
+    var r = try startFor(&env, "JetBrains Mono");
+    try testing.expect(r.found);
+    try testing.expectEqual(.scanned, r.catalog);
+    try tmp.dir.access(testing.io, "cache/swala/" ++ d.cache_name, .{});
+    r = try startFor(&env, "JetBrains Mono");
+    try testing.expect(r.found);
+    try testing.expectEqual(.cached, r.catalog);
+
+    // A font added since: the cache is stale, the new one found.
+    try addFont(&tmp, "inter.ttf", zui.fonts.sans);
+    r = try startFor(&env, "Inter");
+    try testing.expect(r.found);
+    try testing.expectEqual(.scanned, r.catalog);
+}
+
+test "no cache folder (no HOME, no XDG_CACHE_HOME), or one that can't be made: still starts, scanning" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env: std.process.Environ.Map = .init(testing.allocator);
+    defer env.deinit();
+    try testEnv(&env, &tmp);
+    try env.put("SWALA_FONT", "JetBrains Mono");
+    try addFont(&tmp, "mono.ttf", zui.fonts.mono);
+    // XDG_CACHE_HOME a file: no folder can be made in it.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "cache", .data = "a file" });
+    for (0..2) |_| {
+        const r = try startFor(&env, "JetBrains Mono");
+        try testing.expect(r.found);
+        try testing.expectEqual(.scanned, r.catalog);
+    }
+    _ = env.swapRemove("XDG_CACHE_HOME");
+    _ = env.swapRemove("HOME");
+    var root: [std.fs.max_path_bytes]u8 = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("XDG_DATA_HOME", try std.fmt.bufPrint(&buf, "{s}/data", .{root[0..try tmp.dir.realPath(testing.io, &root)]}));
+    const r = try startFor(&env, "JetBrains Mono");
+    try testing.expect(r.found);
+    try testing.expectEqual(.scanned, r.catalog);
 }
