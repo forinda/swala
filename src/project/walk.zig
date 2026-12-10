@@ -187,9 +187,12 @@ test "the user's global ignore file: core.excludesFile, else git/ignore under th
     defer tmp.cleanup();
     var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
     const abs = abs_buf[0..try tmp.dir.realPathFile(testing.io, ".", &abs_buf)];
-    var paths: [3][std.fs.max_path_bytes]u8 = undefined;
-    const home = try std.fmt.bufPrint(&paths[0], "{s}/home", .{abs});
-    const xdg = try std.fmt.bufPrint(&paths[1], "{s}/home/.config", .{abs});
+    // Joined with the system's separator: Windows doesn't read `/` in a
+    // `\\?\` path.
+    const home = try std.fs.path.join(testing.allocator, &.{ abs, "home" });
+    defer testing.allocator.free(home);
+    const xdg = try std.fs.path.join(testing.allocator, &.{ abs, "home", ".config" });
+    defer testing.allocator.free(xdg);
     try tmp.dir.createDirPath(testing.io, "repo");
     var repo = try tmp.dir.openDir(testing.io, "repo", .{ .iterate = true });
     defer repo.close(testing.io);
@@ -211,10 +214,14 @@ test "the user's global ignore file: core.excludesFile, else git/ignore under th
     try write(tmp.dir, "home/my-ignore", "*.local\n");
     try expectFiles(repo, .{ .global = .{ .home = home, .xdg_config_home = xdg } }, &.{ "a.swp", "a.zig", "keep.swp" });
     // The repository's own config is read last and wins.
-    const other = try std.fmt.bufPrint(&paths[2], "{s}/other-ignore", .{abs});
+    const other = try std.fs.path.join(testing.allocator, &.{ abs, "other-ignore" });
+    defer testing.allocator.free(other);
     try write(tmp.dir, "other-ignore", "a.zig\n");
-    var cfg_buf: [std.fs.max_path_bytes + 64]u8 = undefined;
-    try write(repo, ".git/config", try std.fmt.bufPrint(&cfg_buf, "[core]\n\texcludesfile = \"{s}\"\n", .{other}));
+    // In git's config a `\` is written `\\` (Windows paths).
+    var escaped: [2 * std.fs.max_path_bytes]u8 = undefined;
+    const n = std.mem.replace(u8, other, "\\", "\\\\", &escaped);
+    var cfg_buf: [2 * std.fs.max_path_bytes + 64]u8 = undefined;
+    try write(repo, ".git/config", try std.fmt.bufPrint(&cfg_buf, "[core]\n\texcludesfile = \"{s}\"\n", .{escaped[0 .. other.len + n]}));
     try expectFiles(repo, .{ .global = .{ .home = home, .xdg_config_home = xdg } }, &.{ "a.swp", "keep.swp", "notes.local" });
     // Not with the ignore files off.
     try expectFiles(repo, .{ .ignore_files = false, .global = .{ .home = home, .xdg_config_home = xdg } }, &.{ "a.swp", "a.zig", "keep.swp", "notes.local" });
