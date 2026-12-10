@@ -57,11 +57,15 @@ jobs:
             apt-get install -y -qq "$deb" >/dev/null
             test "$(swala --version)" = "swala $(dpkg-query -W -f "\${Version}" swala)"
             swala --version
+            dpkg -L swala >/tmp/files
             apt-get purge -y -qq swala >/dev/null
-            if dpkg -s swala >/dev/null 2>&1 || [ -e /usr/bin/swala ] || [ -e /usr/share/doc/swala ]; then
-              echo "swala left behind after its removal" >&2
-              exit 1
-            fi
+            if dpkg -s swala >/dev/null 2>&1; then exit 1; fi
+            while read -r p; do
+              if [ -f "$p" ] || [ -L "$p" ]; then
+                echo "left behind after its removal: $p" >&2
+                exit 1
+              fi
+            done </tmp/files
             apt-get install -y -qq --no-install-recommends lintian >/dev/null
             lintian --info --display-info --fail-on error "$deb"
           '

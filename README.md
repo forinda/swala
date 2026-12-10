@@ -34,7 +34,7 @@ examples are for x86_64 (for aarch64, write `aarch64` in its place, and `arm64` 
 
 ```sh
 v=0.1.0  # the release you want (AppImages and .debs from the release after v0.1.0)
-curl -LO https://github.com/forinda/swala/releases/download/v$v/SHA256SUMS
+curl -fLO https://github.com/forinda/swala/releases/download/v$v/SHA256SUMS
 ```
 
 ### AppImage
@@ -42,7 +42,7 @@ curl -LO https://github.com/forinda/swala/releases/download/v$v/SHA256SUMS
 One file to download and run (releases after v0.1.0):
 
 ```sh
-curl -LO https://github.com/forinda/swala/releases/download/v$v/swala-v$v-x86_64.AppImage
+curl -fLO https://github.com/forinda/swala/releases/download/v$v/swala-v$v-x86_64.AppImage
 sha256sum --check --ignore-missing SHA256SUMS
 chmod +x swala-v$v-x86_64.AppImage
 ./swala-v$v-x86_64.AppImage <file>
@@ -57,7 +57,7 @@ AppImageLauncher integrates it; the `.deb`, or the archive's prefix installed (b
 Releases after v0.1.0 have a `.deb`; installing it puts swala on your `PATH`, in the app launcher with its logo:
 
 ```sh
-curl -LO https://github.com/forinda/swala/releases/download/v$v/swala_${v}_amd64.deb
+curl -fLO https://github.com/forinda/swala/releases/download/v$v/swala_${v}_amd64.deb
 sha256sum --check --ignore-missing SHA256SUMS
 sudo apt install ./swala_${v}_amd64.deb
 ```
@@ -67,7 +67,7 @@ sudo apt install ./swala_${v}_amd64.deb
 ### Archive
 
 ```sh
-curl -LO https://github.com/forinda/swala/releases/download/v$v/swala-v$v-x86_64-linux.tar.gz
+curl -fLO https://github.com/forinda/swala/releases/download/v$v/swala-v$v-x86_64-linux.tar.gz
 sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf swala-v$v-x86_64-linux.tar.gz
 swala-v$v-x86_64-linux/bin/swala <file>

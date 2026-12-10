@@ -131,7 +131,9 @@ appimage() {
     APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$2" "$tool" --runtime-file "$runtime" "$appdir" "$3"
 }
 
-# The .deb's Maintainer field.
+# The .deb's Maintainer field. ponytail: a GitHub noreply address, which
+# takes no mail (Debian Policy 3.3 wants one that does); put the
+# maintainer's real address here.
 maintainer="forinda <forinda@users.noreply.github.com>"
 
 # deb PREFIX ARCH VERSION DIR: the install prefix as a Debian package,
@@ -165,6 +167,7 @@ deb() {
             printf '\n%s\n\n' "-- ${f##*/} --"
             # Debian ships Apache 2.0 itself: pointed to, not copied.
             if grep -q 'Apache License' "$f" && grep -q 'Version 2.0, January 2004' "$f"; then
+                echo "Copyright its contributors (Apache-2.0's template names no holder)."
                 echo "Apache-2.0: /usr/share/common-licenses/Apache-2.0"
             else
                 cat "$f"
@@ -189,7 +192,7 @@ Package: swala
 Version: $3
 Architecture: $debarch
 Maintainer: $maintainer
-Installed-Size: $(du -sk "$pkg/usr" | cut -f1)
+Installed-Size: $(du -sk --apparent-size "$pkg/usr" | cut -f1)
 Section: editors
 Priority: optional
 Homepage: https://github.com/forinda/swala
