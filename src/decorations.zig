@@ -25,6 +25,7 @@
 const std = @import("std");
 const zui = @import("zui");
 const Buffer = @import("Buffer.zig");
+const log = std.log.scoped(.swala);
 
 /// How a decoration looks; the theme picks its color.
 pub const Tone = enum {
@@ -91,6 +92,10 @@ pub const Error = error{
 pub const Decorations = struct {
     gpa: std.mem.Allocator,
     sets: std.ArrayList(Set) = .empty,
+    /// Most `follow`s one `sync` makes for a set (its items × the edits
+    /// since): past it the set is dropped for its source to send again,
+    /// rather than holding up a frame (a replace of 100,000 matches).
+    work_limit: usize = 1 << 24,
 
     const Set = struct {
         /// Owns the source's name, its items' texts and the items.
@@ -130,8 +135,8 @@ pub const Decorations = struct {
         const kept = try a.alloc(Item, @min(items.len, max_items));
         var longest: usize = 0;
         for (kept, items[0..kept.len]) |*k, in_| {
-            const x = @min(in_.from, len);
-            const y = @min(in_.to, len);
+            const x = boundary(b, @min(in_.from, len));
+            const y = boundary(b, @min(in_.to, len));
             k.* = .{
                 .start = @min(x, y),
                 .end = @max(x, y),
@@ -143,7 +148,8 @@ pub const Decorations = struct {
         }
         std.mem.sort(Item, kept, {}, struct {
             fn lessThan(_: void, p: Item, q: Item) bool {
-                return p.start < q.start;
+                // Ties by end: an empty item first, where `sync` keeps it.
+                return p.start < q.start or (p.start == q.start and p.end < q.end);
             }
         }.lessThan);
         const name = try a.dupe(u8, source);
@@ -174,8 +180,21 @@ pub const Decorations = struct {
     pub fn sync(d: *Decorations, b: *const Buffer) bool {
         const now = b.log.items.len;
         var moved = false;
-        for (d.sets.items) |*s| {
-            if (s.since == now) continue;
+        var i: usize = 0;
+        while (i < d.sets.items.len) {
+            const s = &d.sets.items[i];
+            if (s.since == now) {
+                i += 1;
+                continue;
+            }
+            if (s.items.len *| (now - s.since) > d.work_limit) {
+                log.info("decorations from {s}: too many edits to follow; dropped until sent again", .{s.source});
+                s.arena.deinit();
+                _ = d.sets.orderedRemove(i);
+                moved = true;
+                continue;
+            }
+            i += 1;
             var longest: usize = 0;
             for (s.items) |*it| {
                 const start = b.follow(it.start, .right, s.since);
@@ -232,6 +251,13 @@ pub const Decorations = struct {
         }
     };
 };
+
+/// `at`, or the start of the character it is inside.
+fn boundary(b: *const Buffer, at: usize) usize {
+    var i = at;
+    while (i > 0 and at - i < 3 and i < b.len() and b.text.byteAt(i) & 0xC0 == 0x80) i -= 1;
+    return i;
+}
 
 /// The first of `items` (sorted) starting at or after `pos`.
 fn firstFrom(items: []const Item, pos: usize) usize {
@@ -395,4 +421,42 @@ test "out of memory anywhere in set: an error, nothing leaked" {
     var b = try Buffer.init(testing.allocator, 0, "abcd");
     defer b.deinit();
     try testing.checkAllAllocationFailures(testing.allocator, setOnce, .{&b});
+}
+
+test "#2 review: items with the same start stay sorted through typing at it" {
+    var b = try Buffer.init(testing.allocator, 0, "0123456789");
+    defer b.deinit();
+    var d: Decorations = .init(testing.allocator);
+    defer d.deinit();
+    try d.set(&b, "a", &.{ .{ .from = 5, .to = 8 }, .{ .from = 5, .to = 5, .hint = "x" } });
+    try b.edit(0, &.{.{ .from = 5, .to = 5, .text = "y" }});
+    _ = d.sync(&b);
+    var buf: [4]usize = undefined;
+    try testing.expectEqualSlices(usize, &.{5}, starts(&d, 5, 5, &buf));
+    try testing.expectEqualSlices(usize, &.{ 5, 6 }, starts(&d, 5, 6, &buf));
+}
+
+test "#2 review: ends inside a character are moved back to its start" {
+    var b = try Buffer.init(testing.allocator, 0, "a\u{e9};\u{1F600}");
+    defer b.deinit();
+    var d: Decorations = .init(testing.allocator);
+    defer d.deinit();
+    try d.set(&b, "a", &.{ .{ .from = 2, .to = 6 }, .{ .from = 7, .to = 7 } });
+    const items = only(&d, "a");
+    try testing.expectEqual([2]usize{ 1, 4 }, [2]usize{ items[0].start, items[0].end });
+    try testing.expectEqual([2]usize{ 4, 4 }, [2]usize{ items[1].start, items[1].end });
+}
+
+test "#2 review: a set that would take too long to move through many edits is dropped" {
+    var b = try Buffer.init(testing.allocator, 0, "0123456789");
+    defer b.deinit();
+    var d: Decorations = .init(testing.allocator);
+    defer d.deinit();
+    d.work_limit = 10;
+    try d.set(&b, "big", &.{ .{ .from = 1, .to = 2 }, .{ .from = 3, .to = 4 }, .{ .from = 5, .to = 6 } });
+    try d.set(&b, "small", &.{.{ .from = 1, .to = 2 }});
+    for (0..4) |_| try b.edit(0, &.{.{ .from = 0, .to = 0, .text = "x" }});
+    try testing.expect(d.sync(&b));
+    try testing.expectEqual(0, only(&d, "big").len); // 3 items × 4 edits > 10
+    try testing.expectEqual(1, only(&d, "small").len); // 4 ≤ 10
 }

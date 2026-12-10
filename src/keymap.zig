@@ -462,6 +462,8 @@ pub const Keymap = struct {
             .{ "ctrl+shift+f", .open_project_search },
             .{ "f3", .{ .command = .{ .find_next = .{} } } },
             .{ "shift+f3", .{ .command = .{ .find_previous = .{} } } },
+            .{ "f8", .{ .command = .{ .next_problem = .{} } } },
+            .{ "shift+f8", .{ .command = .{ .previous_problem = .{} } } },
             .{ "ctrl+shift+l", .{ .command = .{ .select_all_matches = .{} } } },
             .{ "ctrl+c", .copy },
             .{ "ctrl+insert", .copy },

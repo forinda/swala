@@ -34,6 +34,8 @@ const editor_descriptions = .{
     .replace_all = "Replace every match of the find query with `with`, as one undo step.",
     .decorate = "Replace the decorations from `source` with `items`: byte ranges underlined by tone (error, warning, info: wavy; hint: straight), or highlighted (highlight), with a `message` on hover and a `hint` after the line. They follow edits.",
     .clear_decorations = "Drop the decorations from `source`.",
+    .next_problem = "Select the next error, warning or info decoration after the caret, wrapping.",
+    .previous_problem = "Select the error, warning or info decoration before the caret, wrapping.",
 };
 
 /// The view's own commands, after the editor's.

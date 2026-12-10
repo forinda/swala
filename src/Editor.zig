@@ -60,6 +60,11 @@ pub const Command = union(enum) {
     decorate: struct { source: []const u8, items: []const decoration.Input },
     /// Drops `source`'s decorations.
     clear_decorations: struct { source: []const u8 },
+    /// Select the next error, warning or info decoration after the first
+    /// selection's start, wrapping.
+    next_problem: struct {},
+    /// Select the one before the first selection's start, wrapping.
+    previous_problem: struct {},
 };
 
 /// `InvalidPattern`: a `find` query that doesn't compile.
@@ -143,6 +148,28 @@ pub fn run(e: *Editor, author: Buffer.Author, command: Command) Error!void {
             try e.decorations.set(b, d.source, d.items);
         },
         .clear_decorations => |d| e.decorations.clear(d.source),
+        .next_problem, .previous_problem => {
+            _ = e.decorations.sync(b);
+            const from, _ = s.range(b, 0);
+            const forward = command == .next_problem;
+            var best: ?[2]usize = null; // the nearest past `from` that way
+            var wrap: ?[2]usize = null; // else the first (last) of all
+            var it = e.decorations.in(0, b.len());
+            while (it.next()) |d| {
+                if (d.tone.rank() == 0) continue;
+                const r: [2]usize = .{ d.start, d.end };
+                if (forward) {
+                    if (d.start > from and (best == null or d.start < best.?[0])) best = r;
+                    if (wrap == null or d.start < wrap.?[0]) wrap = r;
+                } else {
+                    if (d.start < from and (best == null or d.start > best.?[0])) best = r;
+                    if (wrap == null or d.start > wrap.?[0]) wrap = r;
+                }
+            }
+            // ponytail: a walk over every decoration; a search from the
+            // caret in each source's sorted items if it shows.
+            if (best orelse wrap) |r| try s.set(b, r[0], r[1]);
+        },
     }
 }
 
