@@ -32,3 +32,16 @@ jobs:
         run: zig fmt --check src tools build.zig
       - name: Test
         run: zig build test --summary all
+
+  # The release's files as tools/release.sh publish builds them, nothing
+  # published: the archives, the AppImages (the x86_64 one unpacked and
+  # its swala run for --version by the script), SHA256SUMS.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+      - name: Release files
+        run: tools/release.sh dist dist

@@ -28,13 +28,33 @@ Linux (Wayland) today; Windows and macOS come with zui v1.0.
 
 ## Installing
 
-Each [release](https://github.com/forinda/swala/releases) has a static Linux binary for x86_64 and aarch64 (no
-libraries needed, any distribution with a Wayland desktop). For x86_64 (for aarch64, write `aarch64` in its place):
+Each [release](https://github.com/forinda/swala/releases) has static Linux builds for x86_64 and aarch64 (no
+libraries needed, any distribution with a Wayland desktop), as an AppImage and as an archive. The examples are for
+x86_64 (for aarch64, write `aarch64` in its place):
 
 ```sh
 v=0.1.0  # the release you want
-curl -LO https://github.com/forinda/swala/releases/download/v$v/swala-v$v-x86_64-linux.tar.gz
 curl -LO https://github.com/forinda/swala/releases/download/v$v/SHA256SUMS
+```
+
+### AppImage
+
+One file to download and run (releases after v0.1.0):
+
+```sh
+curl -LO https://github.com/forinda/swala/releases/download/v$v/swala-v$v-x86_64.AppImage
+sha256sum --check --ignore-missing SHA256SUMS
+chmod +x swala-v$v-x86_64.AppImage
+./swala-v$v-x86_64.AppImage <file>
+```
+
+Without FUSE (some containers, minimal systems), run it unpacked: `./swala-v$v-x86_64.AppImage --appimage-extract-and-run <file>`.
+It adds no launcher entry by itself; the archive does.
+
+### Archive
+
+```sh
+curl -LO https://github.com/forinda/swala/releases/download/v$v/swala-v$v-x86_64-linux.tar.gz
 sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf swala-v$v-x86_64-linux.tar.gz
 swala-v$v-x86_64-linux/bin/swala <file>

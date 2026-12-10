@@ -32,10 +32,14 @@ notes by hand. zui releases the same way (its `docs/releasing.md`); `tools/chang
      binaries, as install prefixes (`bin/swala`, third-party licenses in `share/licenses/swala/`: those `build.zig`
      installs, plus musl's and Zig's), with `LICENSE` and
      `README.md`;
-   - `SHA256SUMS` over the two.
+   - `swala-vX.Y.Z-x86_64.AppImage` and `swala-vX.Y.Z-aarch64.AppImage`: the same prefix as an AppDir (`usr/`, `AppRun`
+     a link to `usr/bin/swala`, the desktop entry and icon at the top, `.DirIcon`), packed by `appimagetool` with the
+     type-2 runtime for its architecture, both downloaded at pinned versions and checked against pinned SHA-256s
+     (`tools/release.sh`; to move to newer ones, change the URLs and sums together);
+   - `SHA256SUMS` over them all.
 
-   The binary for the runner's architecture (x86_64 on GitHub's runners) must print `swala X.Y.Z` for `--version`;
-   the aarch64 one is built but not run. Then `publish` tags `vX.Y.Z` on that commit and
+   The binary for the runner's architecture (x86_64 on GitHub's runners) must print `swala X.Y.Z` for `--version`,
+   bare and from its AppImage unpacked (`--appimage-extract`); the aarch64 ones are built but not run. Then `publish` tags `vX.Y.Z` on that commit and
    creates the GitHub release with the version's section as its notes (`tools/changelog.zig notes`) and those files
    attached. Then `propose` runs and finds nothing new yet.
 
@@ -83,11 +87,13 @@ the section and the version bump; the file only gives the text.
 ## By hand
 
 Outside CI, `tools/release.sh` runs only as a dry run (`RELEASE_DRY_RUN=1`): it prints what it would push or
-publish. `propose` works in a temporary worktree, so the checkout isn't touched:
+publish. `propose` works in a temporary worktree, so the checkout isn't touched. `dist` publishes nothing, so it runs
+anywhere; CI's `package` job runs it on every pull request:
 
 ```sh
 RELEASE_DRY_RUN=1 tools/release.sh propose   # the next version, its section and the PR it would open
 RELEASE_DRY_RUN=1 tools/release.sh publish   # whether the zon's version would be tagged and released; builds and lists the files
+tools/release.sh dist out                     # the release's files for the zon's version, built from HEAD into out/
 zig run tools/changelog.zig -- notes 0.1.0   # a released version's notes (once 0.1.0 is out)
 ```
 

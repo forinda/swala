@@ -16,17 +16,23 @@
 #   tools/release.sh check-pr  a pull request titled as a breaking change
 #                              (PR_TITLE) brings a change file since
 #                              BASE_SHA (.github/workflows/changes.yml)
+#   tools/release.sh dist DIR  the release's files for the zon's version,
+#                              built from HEAD into DIR, and nothing
+#                              published (CI's package job, by hand)
 #
 # RELEASE_DRY_RUN=1 prints what would be pushed or published instead;
 # outside CI (CI=true), that's the only way it runs.
-# Needs git, zig and gh (GH_TOKEN); run from anywhere in the repository.
+# Needs git, zig and gh (GH_TOKEN), and curl for the AppImage tooling;
+# run from anywhere in the repository.
 set -eu
 # It pushes tags and publishes releases: for real only in CI (GitHub
-# Actions sets CI=true), anywhere else as a dry run.
-if [ "${RELEASE_DRY_RUN:-}" != 1 ] && [ "${CI:-}" != true ]; then
+# Actions sets CI=true), anywhere else as a dry run. `dist` publishes
+# nothing.
+if [ "${1:-}" != dist ] && [ "${RELEASE_DRY_RUN:-}" != 1 ] && [ "${CI:-}" != true ]; then
     echo "release.sh: not in CI; run it with RELEASE_DRY_RUN=1" >&2
     exit 1
 fi
+start=$(pwd)
 cd "$(git rev-parse --show-toplevel)"
 root=$(pwd)
 branch=release/next
@@ -66,9 +72,64 @@ version_commit() {
     echo "$found"
 }
 
+# AppImages: appimagetool and its type-2 runtimes, pinned by version and
+# checksum, fetched once per run. The tool runs on this machine (x86_64
+# or aarch64) and packs any architecture with that architecture's
+# runtime; nothing of them is compiled into swala.
+# ponytail: no zsync update information yet (AppImageUpdate); add -u and
+# the .zsync files to the release if people ask for updates in place.
+appimagetool_url=https://github.com/AppImage/appimagetool/releases/download/1.9.1
+appimagetool_x86_64=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+appimagetool_aarch64=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+runtime_url=https://github.com/AppImage/type2-runtime/releases/download/20251108
+runtime_x86_64=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+runtime_aarch64=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
+
+# fetch URL SHA256 FILE: download, and stop unless it's the pinned file.
+fetch() {
+    curl -fsSL --retry 3 -o "$3" "$1"
+    if ! echo "$2  $3" | sha256sum --check --quiet --strict; then
+        echo "release.sh: $1 isn't the file pinned here" >&2
+        exit 1
+    fi
+    chmod +x "$3"
+}
+
+# appimage PREFIX ARCH FILE: the install prefix as an AppImage.
+# The AppDir: the prefix as usr/, AppRun a link to the binary (static: it
+# needs nothing the AppDir would set up), the desktop entry and icon at
+# the top, where appimagetool and desktops look, and .DirIcon.
+appimage() {
+    host=$(uname -m)
+    tool="$scratch/appimagetool"
+    if [ ! -e "$tool" ]; then
+        eval "sum=\${appimagetool_$host:-}"
+        if [ -z "$sum" ]; then
+            echo "release.sh: no appimagetool pinned for $host" >&2
+            exit 1
+        fi
+        fetch "$appimagetool_url/appimagetool-$host.AppImage" "$sum" "$tool"
+    fi
+    runtime="$scratch/runtime-$2"
+    if [ ! -e "$runtime" ]; then
+        eval "sum=\$runtime_$2"
+        fetch "$runtime_url/runtime-$2" "$sum" "$runtime"
+    fi
+    app=io.github.forinda.swala
+    appdir="$scratch/$2.AppDir"
+    mkdir -p "$appdir/usr"
+    cp -R "$1/bin" "$1/share" "$appdir/usr/"
+    ln -s usr/bin/swala "$appdir/AppRun"
+    cp "$1/share/applications/$app.desktop" "$appdir/"
+    cp "$1/share/icons/hicolor/scalable/apps/$app.svg" "$appdir/"
+    ln -s "$app.svg" "$appdir/.DirIcon"
+    # Unpacked and run, the tool needs no FUSE (CI's containers lack it).
+    APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$2" "$tool" --runtime-file "$runtime" "$appdir" "$3"
+}
+
 # The release's files, built from commit $1 for version $2 into
-# $scratch/dist: per target, swala-v<version>-<arch>-linux.tar.gz, and
-# SHA256SUMS over them. Each archive is a folder of that name: the
+# $scratch/dist: per target, swala-v<version>-<arch>-linux.tar.gz and
+# swala-v<version>-<arch>.AppImage, and SHA256SUMS over them. Each archive is a folder of that name: the
 # install prefix (bin/swala, the third-party licenses in
 # share/licenses/swala/), LICENSE and README.md. Static (musl) binaries,
 # so they run on any distribution, which puts musl in them, and Zig's
@@ -93,16 +154,22 @@ build_dist() {
         cp "$zig_lib/../LICENSE" "$out/share/licenses/swala/zig.txt"
         cp "$tree/LICENSE" "$tree/README.md" "$out/"
         tar -C "$scratch/stage" --owner=0 --group=0 --numeric-owner -czf "$dist/$name.tar.gz" "$name"
+        appimage "$out" "$arch" "$dist/swala-v$2-$arch.AppImage"
     done
     # The binary runs and is the version it says, before anything is
-    # published: the one for the runner's architecture (x86_64 on
-    # GitHub's ubuntu-latest). The other is built, never run here.
-    got=$("$scratch/stage/swala-v$2-$(uname -m)-linux/bin/swala" --version)
-    if [ "$got" != "swala $2" ]; then
-        echo "release.sh: the built swala says \"$got\", not \"swala $2\"" >&2
-        exit 1
-    fi
-    (cd "$dist" && sha256sum -- *.tar.gz >SHA256SUMS)
+    # published, bare and from its AppImage (unpacked: no FUSE needed):
+    # the one for the runner's architecture (x86_64 on GitHub's
+    # ubuntu-latest). The others are built, never run here.
+    host=$(uname -m)
+    (cd "$scratch" && "$dist/swala-v$2-$host.AppImage" --appimage-extract >/dev/null)
+    for bin in "$scratch/stage/swala-v$2-$host-linux/bin/swala" "$scratch/squashfs-root/AppRun"; do
+        got=$("$bin" --version)
+        if [ "$got" != "swala $2" ]; then
+            echo "release.sh: $bin says \"$got\", not \"swala $2\"" >&2
+            exit 1
+        fi
+    done
+    (cd "$dist" && sha256sum -- *.tar.gz *.AppImage >SHA256SUMS)
     git worktree remove --force "$tree"
     tree=""
 }
@@ -293,8 +360,18 @@ case "${1:-}" in
 publish) publish ;;
 propose) propose ;;
 check-pr) check_pr ;;
+dist)
+    if [ -z "${2:-}" ]; then
+        echo "usage: tools/release.sh dist DIR" >&2
+        exit 2
+    fi
+    dest=$(cd "$start" && mkdir -p "$2" && cd "$2" && pwd)
+    build_dist HEAD "$(version_in_zon)"
+    cp "$scratch"/dist/* "$dest/"
+    (cd "$dest" && ls -l && cat SHA256SUMS)
+    ;;
 *)
-    echo "usage: tools/release.sh publish|propose|check-pr" >&2
+    echo "usage: tools/release.sh publish|propose|check-pr|dist DIR" >&2
     exit 2
     ;;
 esac
