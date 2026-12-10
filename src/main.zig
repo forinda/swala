@@ -419,6 +419,7 @@ test "the app applies config.json's options for the document's language" {
 }
 
 test "a reload of a broken config.json keeps the settings in use" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     const gpa = std.testing.allocator;
     var editor = try @import("Editor.zig").init(gpa, "x");
     defer editor.deinit();

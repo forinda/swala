@@ -32,7 +32,9 @@ zig build bench -- --check src/bench/budgets.zon  # held to their budgets, as CI
 zig fmt src tools build.zig           # format; CI checks with --check
 ```
 
-Run `zig fmt --check src tools build.zig` and `zig build test` before calling work done.
+Run `zig fmt --check src tools build.zig` and `zig build test` before calling work done. A passing `zig build test` prints
+nothing (CI checks): Zig prints "failed command" above any test output, which reads as a failure (#62). A test
+that logs on purpose starts with `std.testing.log_level = .err;`.
 
 ## Layout
 

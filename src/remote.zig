@@ -388,6 +388,7 @@ test "an id that isn't a string, number or null is refused, however deep (never 
 }
 
 test "start never deletes a file that isn't a socket; stop works when the socket file is gone" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // see Server.start
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();

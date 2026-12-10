@@ -698,6 +698,7 @@ test "keymap.json layers over the defaults: add, override, unbind" {
 }
 
 test "keymap.json: mistakes are reported and left out, the rest applies" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     var km: Keymap = try .default(testing.allocator);
     defer km.deinit();
     const text =
@@ -738,12 +739,14 @@ test "load: the defaults with keymap.json from the config directory over them" {
 }
 
 test "keymap.json: a float for a whole-number argument is a bad binding, not a crash" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     var km: Keymap = try .default(testing.allocator);
     defer km.deinit();
     try testing.expectEqual(1, try km.apply("{ \"ctrl+q\": { \"add_cursor_at\": { \"at\": 1.8446744073709552e19 } } }", "keymap.json"));
 }
 
 test "load says whether keymap.json was usable, so a reload keeps the keys in use" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(testing.io, .{ .sub_path = Keymap.file_name, .data = "{ \"ctrl+s\": " });
@@ -757,6 +760,7 @@ test "load says whether keymap.json was usable, so a reload keeps the keys in us
 }
 
 test "keymap.json: keys spelled two ways are one binding; set_option takes only name and value" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     var km: Keymap = try .default(testing.allocator);
     defer km.deinit();
     try testing.expectEqual(0, try km.apply("{ \"ctrl+k\": \"save\", \"Ctrl+K\": null }", "keymap.json"));

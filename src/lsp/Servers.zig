@@ -800,6 +800,7 @@ test "asked before the server is ready: said it's starting; with none set, said 
 }
 
 test "a crash clears the server's decorations and restarts it with back-off; five deaths in three minutes stop it" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{}");
@@ -872,6 +873,7 @@ test "a server that runs three minutes starts its count of deaths again" {
 }
 
 test "config: a server for other files by file_types, \"zig\": null turns zls off, a missing binary is a death" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{\"language_servers\":{\"zig\":null,\"rust\":{\"command\":[\"rust-analyzer\"],\"file_types\":[\".rs\"]}}}");
@@ -943,6 +945,7 @@ test "typed, then asked for the definition in one frame: the change goes first, 
 }
 
 test "edited while a definition is pending: no jump, and the request is cancelled" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{}");

@@ -254,6 +254,7 @@ test "a folder's file applies below it and over its parent's" {
 }
 
 test "lines that can't be read are skipped; the rest still count" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     var r: Rules = .init(testing.allocator);
     defer r.deinit();
     try r.add("", ".gitattributes",
@@ -276,6 +277,7 @@ test "lines that can't be read are skipped; the rest still count" {
 }
 
 test "every prefix and byte flip of a file reads without a panic" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     const text = "* text=auto eol=lf\n*.png binary\n/gen/** linguist-generated=true -linguist-vendored\n!x y\n";
     var buf: [text.len]u8 = undefined;
     for (0..text.len + 1) |n| {

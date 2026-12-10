@@ -535,6 +535,7 @@ test "a text over the size cap isn't parsed: the worker gives up, and says so" {
 }
 
 test "a parse over its time budget is stopped, and the worker gives up" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     const gpa = testing.allocator;
     const text = try bigJson(gpa, 20_000);
     defer gpa.free(text);

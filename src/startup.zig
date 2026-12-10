@@ -438,6 +438,7 @@ test "Startup.init: a file that can't be read is CannotOpen, with the reason" {
     try testing.expectEqual(error.FileNotFound, s.open_error);
 }
 test "envNumber: a whole number, else the default" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     var env: std.process.Environ.Map = .init(std.testing.allocator);
     defer env.deinit();
     try env.put("A", "42");

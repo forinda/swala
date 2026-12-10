@@ -555,6 +555,7 @@ test "a theme file: inherits a preset, names colors, sets the window's and the c
 }
 
 test "a theme file is read defensively: unknown keys, bad colors and wrong kinds are left out" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try writeFiles(tmp.dir, &.{.{
@@ -587,6 +588,7 @@ test "a theme file is read defensively: unknown keys, bad colors and wrong kinds
 }
 
 test "theme files inherit from each other; a circle, broken JSON or a missing file is an error" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try writeFiles(tmp.dir, &.{
@@ -624,6 +626,7 @@ test "theme files live in the config directory: $XDG_CONFIG_HOME, else ~/.config
 }
 
 test "pick: a preset, a file, or dark with a warning when the file can't be used" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try writeFiles(tmp.dir, &.{ .{ "mine.json", "{\"inherits\": \"light\"}" }, .{ "bad.json", "{" } });
@@ -675,6 +678,7 @@ test "the example in this file's doc (and the website's) loads as described" {
 }
 
 test "a theme file's own names: parents first whatever the key order, and no more than max_rules" {
+    std.testing.log_level = .err; // its warnings are expected (#62)
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     // The child is written first; it still starts from its parent's red.
