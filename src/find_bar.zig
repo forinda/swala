@@ -34,6 +34,8 @@ pub const FindBar = struct {
     shown: f32 = 0,
     /// The query field's id, known once a frame was built.
     field: zui.Id = .none,
+    /// The replacement field's id (none while it isn't shown).
+    replace_field: zui.Id = .none,
     /// The ids of what the bar described in the last frame built (its
     /// fields and buttons): keys sent to them are the bar's.
     ids: [max_ids]zui.Id = undefined,
@@ -136,9 +138,13 @@ pub const FindBar = struct {
         bar.field = r.field;
         bar.shown = r.height;
         bar.ids_len = 0;
+        bar.replace_field = .none;
         for (f.semantics.nodes.items[nodes_from..]) |n| if (n.id != .none and bar.ids_len < max_ids) {
             bar.ids[bar.ids_len] = n.id;
             bar.ids_len += 1;
+            // The bar's other text field.
+            // ponytail: found by role; zui saying it (forinda/z-ui#629).
+            if (n.role == .text_input and n.id != r.field) bar.replace_field = n.id;
         };
 
         for (r.changes) |c| switch (c) {
@@ -163,29 +169,37 @@ pub const FindBar = struct {
         };
         if (!bar.find.revealed) return moved;
 
-        // swala's own keys, in the query field (zui's later:
-        // forinda/z-ui#630).
+        // swala's own keys, in the bar's fields (zui's later:
+        // forinda/z-ui#630): Alt+Enter in either, Ctrl+Alt+Enter in the
+        // query's (zui's in the replacement's), Shift+Enter in the
+        // replacement's (zui's in the query's).
         // ponytail: these run after the field took the frame's typing, so
         // Ctrl+Alt+Enter followed by more typing in the same frame
         // replaces with the text typed after it too (zui's own replace
         // keys carry the texts as they were at the key).
         if (f.targets.len != f.events.len) return moved;
         for (f.events, f.targets, 0..) |e, to, k| {
-            if (e != .key or !e.key.pressed or e.key.key != .enter or to != bar.field) continue;
+            if (e != .key or !e.key.pressed or e.key.key != .enter) continue;
+            const in_query = to == bar.field;
+            const in_replacement = to != .none and to == bar.replace_field;
+            if (!in_query and !in_replacement) continue;
             const m = e.key.mods;
             if (m.ctrl and m.alt) {
-                if (!bar.find.replacing) continue; // no replacement shown
+                if (!in_query or !bar.find.replacing) continue; // no replacement shown
                 try v.runLocal(.{ .replace_all = .{ .with = bar.find.replacement.items } });
                 moved = true;
             } else if (m.alt) {
                 try v.runLocal(.{ .select_all_matches = .{} });
-                // None: the bar stays, its field keeps the keys (a search
-                // still running may yet find some: the bar goes).
-                if (v.editor.finder.matches.items.len == 0 and v.editor.finder.done) continue;
+                // None (by its own scan, whether or not the background
+                // search is done): the bar stays, its field keeps the keys.
+                if (v.editor.selected_matches == 0) continue;
                 bar.find.revealed = false;
                 // What's typed after it goes to the text.
                 f.focusAfter(text_id, k);
                 return true;
+            } else if (in_replacement and m.shift and !m.ctrl and !m.super) {
+                try v.runLocal(.{ .find_previous = .{} });
+                moved = true;
             }
         }
         return moved;

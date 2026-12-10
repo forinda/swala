@@ -65,6 +65,9 @@ buffer: Buffer,
 selections: std.AutoHashMapUnmanaged(Buffer.Author, Selections) = .empty,
 /// The last `find`'s matches (one query, shared by every author).
 finder: find.Finder,
+/// How many matches the last `select_all_matches` selected (its own
+/// scan of the text, not the background search's list).
+selected_matches: usize = 0,
 /// A `find_next` or `find_previous` waiting for a background search to
 /// reach its match (`syncFind`).
 find_pending: ?struct { author: Buffer.Author, forward: bool, step: bool } = null,
@@ -125,6 +128,7 @@ pub fn run(e: *Editor, author: Buffer.Author, command: Command) Error!void {
             defer e.gpa.free(ranges);
             for (spans, ranges) |sp, *r| r.* = .{ sp.start, sp.end };
             try s.setAll(b, ranges);
+            e.selected_matches = spans.len;
         },
         .replace => |r| try e.replaceOne(author, r.with),
         .replace_all => |r| try e.replaceAll(author, r.with),
