@@ -54,7 +54,7 @@ pub const ProblemsPanel = struct {
         const c = f.theme.colors;
         try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
         try f.add(.{ .rect = .{ .rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = @max(1, @round(s)) }, .color = c.border } });
-        try f.beginNode(.{ .role = .group, .label = "problems", .bounds = rect });
+        try f.beginNode(.{ .role = .group, .bounds = rect });
         defer f.endNode();
         const pad = @round(8 * s);
         const ch = w.controlHeight(f);
@@ -69,7 +69,9 @@ pub const ProblemsPanel = struct {
         const list_rect: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, rect.h - ch) };
         p.selected = if (rows.len == 0) 0 else @min(p.selected, rows.len - 1);
         var sel = p.selected;
-        var l = try w.beginList(f, @src(), list_rect, rows.len, &sel, .{ .label = "problems" });
+        // Named by its counts: a screen reader hears how many (the list
+        // builds only the rows in view).
+        var l = try w.beginList(f, @src(), list_rect, rows.len, &sel, .{ .label = title });
         p.list_id = l.id;
         if (p.focus_list) {
             f.focus(l.id);
@@ -94,6 +96,7 @@ pub const ProblemsPanel = struct {
             try w.label(f, .{ .x = inner.x + after, .y = inner.y, .w = @max(0, inner.w - after), .h = inner.h }, try row.text(f.arena), .{});
         }
         const res = try l.end();
+        if (rows.len == 0) try w.label(f, .{ .x = list_rect.x + pad, .y = list_rect.y, .w = @max(0, list_rect.w - 2 * pad), .h = ch }, "No problems in the open files.", .{ .color = c.text_muted });
         p.selected = sel;
         const k = res.pressed orelse res.activated orelse return null;
         if (k >= rows.len) return null;

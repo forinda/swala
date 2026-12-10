@@ -3175,6 +3175,12 @@ fn nodeOf(ui: *const zui.Ui, role: zui.semantics.Role, label: []const u8) ?zui.s
     return null;
 }
 
+/// The problems panel's list (named by its counts).
+fn problemsList(ui: *const zui.Ui) ?zui.semantics.Node {
+    for (ui.semantics) |n| if (n.role == .list and std.mem.startsWith(u8, n.label, "Problems: ")) return n;
+    return null;
+}
+
 /// What the find bar's count says (its status node's name).
 fn findCount(ui: *const zui.Ui) []const u8 {
     for (ui.semantics) |n| if (n.role == .status) return n.label;
@@ -5043,7 +5049,19 @@ test "lsp: the show_hover popup: Markdown fences dropped, long text scrolls, a s
     try r.frame();
     try r.frame();
     try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "Documentation"));
-    _ = nodeOf(&r.ui, .list, "problems") orelse return error.TestExpectedPanel;
+    _ = problemsList(&r.ui) orelse return error.TestExpectedPanel;
+}
+
+test "lsp: the problems panel with none says so" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\n");
+    defer r.deinit();
+    r.key(.m, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.frame();
+    try std.testing.expectEqualStrings("Problems: 0 errors, 0 warnings, 0 info", problemsList(&r.ui).?.label);
+    _ = nodeOf(&r.ui, .label, "No problems in the open files.") orelse return error.TestExpectedEmptyState;
 }
 
 test "lsp: F12 selects the definition the server names; with no server for the file, it says so" {
@@ -5074,7 +5092,7 @@ test "lsp: F12 selects the definition the server names; with no server for the f
     try r.frame();
     try r.frame();
     try r.answer("textDocument/definition", try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}}}}", .{a}));
-    try std.testing.expect(nodeOf(&r.ui, .list, "problems").?.state.focused);
+    try std.testing.expect(problemsList(&r.ui).?.state.focused);
     try std.testing.expectEqual([2]usize{ 26, 26 }, r.range());
     try std.testing.expectEqualStrings("The definition came after the focus moved on; press F12 again to go there.", r.view.notice.text());
 
@@ -5098,25 +5116,26 @@ test "lsp: the problems panel lists every source's problems; Enter goes to one; 
     r.key(.m, .{ .ctrl = true, .shift = true });
     try r.frame();
     try r.frame();
-    _ = nodeOf(&r.ui, .list, "problems") orelse return error.TestExpectedPanel;
+    try std.testing.expectEqualStrings("Problems: 1 error, 1 warning, 0 info", problemsList(&r.ui).?.label);
+    for (r.ui.semantics) |n| if (n.role == .group) try std.testing.expect(!std.mem.eql(u8, n.label, "problems"));
     _ = nodeOf(&r.ui, .label, "a.zig:1:14  Error  expected ';' (lsp:zig)") orelse return error.TestExpectedRow;
     _ = nodeOf(&r.ui, .label, "a.zig:2:7  Warning  unused (agent)") orelse return error.TestExpectedRow;
     r.key(.down, .{});
     r.key(.enter, .{});
     try r.frame();
     try std.testing.expectEqual([2]usize{ 20, 21 }, r.range());
-    _ = nodeOf(&r.ui, .list, "problems") orelse return error.TestExpectedPanel; // stays open
+    _ = problemsList(&r.ui) orelse return error.TestExpectedPanel; // stays open
     // Closed and opened again: the keys on the list, Escape closes it.
     r.key(.m, .{ .ctrl = true, .shift = true });
     try r.frame();
-    try std.testing.expectEqual(null, nodeOf(&r.ui, .list, "problems"));
+    try std.testing.expectEqual(null, problemsList(&r.ui));
     r.key(.m, .{ .ctrl = true, .shift = true });
     try r.frame();
     try r.frame();
-    try std.testing.expect(nodeOf(&r.ui, .list, "problems").?.state.focused);
+    try std.testing.expect(problemsList(&r.ui).?.state.focused);
     r.key(.escape, .{});
     try r.frame();
-    try std.testing.expectEqual(null, nodeOf(&r.ui, .list, "problems"));
+    try std.testing.expectEqual(null, problemsList(&r.ui));
     r.w.inject(.{ .text = .init("x") });
     try r.frame();
     try std.testing.expectEqual(21, r.range()[0]); // typed in the text
@@ -5127,14 +5146,14 @@ test "lsp: the problems panel lists every source's problems; Enter goes to one; 
     r.key(.enter, .{});
     try r.frame();
     try r.frame();
-    try std.testing.expect(nodeOf(&r.ui, .list, "problems").?.state.focused);
+    try std.testing.expect(problemsList(&r.ui).?.state.focused);
     r.key(.escape, .{});
     try r.frame();
     // An agent's: shown, the keys left where they are.
     _ = try commands.run(&r.view, r.arena.allocator(), 7, "toggle_problems", null);
     try r.frame();
     try r.frame();
-    try std.testing.expect(!nodeOf(&r.ui, .list, "problems").?.state.focused);
+    try std.testing.expect(!problemsList(&r.ui).?.state.focused);
     r.w.inject(.{ .text = .init("y") });
     try r.frame();
     try std.testing.expectEqual(22, r.range()[0]);
