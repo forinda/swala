@@ -378,12 +378,17 @@ pub const View = struct {
 
     /// What the servers sent since the last frame for the view: what
     /// they have to say, and a definition to open; true when the
-    /// selection moved.
-    fn takeFromServers(v: *View) !bool {
+    /// selection moved. A definition that comes once the focus left
+    /// the text (`text`) is said, not gone to (WCAG 3.2.1).
+    fn takeFromServers(v: *View, f: *zui.Ui.Frame, text: zui.Id) !bool {
         const sv = v.servers orelse return false;
         v.sayServers(sv);
         const j = sv.jump orelse return false;
         sv.jump = null;
+        if (f.input) |in| if (in.focused != .none and in.focused != text) {
+            v.say(.info, "The definition came after the focus moved on; press F12 again to go there.", .{});
+            return false;
+        };
         const path = j.buf[0..j.path.len];
         const here = if (v.files) |fs|
             (if (fs.find(path)) |o| v.document == &o.doc else false)
@@ -640,7 +645,7 @@ pub const View = struct {
         // Built hidden too: it slides out and gives the focus back.
         if (try v.find_bar.build(f, .{ .x = 0, .y = notice_h, .w = f.width, .h = f.height - notice_h }, v, click_id)) moved = true;
         // A definition a language server answered opens.
-        if (try v.takeFromServers()) {
+        if (try v.takeFromServers(f, click_id)) {
             f.focus(click_id);
             moved = true;
         }
@@ -4965,6 +4970,17 @@ test "lsp: F12 selects the definition the server names; with no server for the f
     try r.frame();
     try r.answer("textDocument/definition", "[]");
     try std.testing.expectEqualStrings("No definition found.", r.view.notice.text());
+    // An answer that comes once the focus went elsewhere doesn't take it.
+    try r.view.runLocal(.{ .select = .{ .tail = 26, .head = 26 } });
+    r.key(.f12, .{});
+    try r.frame();
+    r.key(.m, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.frame();
+    try r.answer("textDocument/definition", try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}}}}", .{a}));
+    try std.testing.expect(nodeOf(&r.ui, .list, "problems").?.state.focused);
+    try std.testing.expectEqual([2]usize{ 26, 26 }, r.range());
+    try std.testing.expectEqualStrings("The definition came after the focus moved on; press F12 again to go there.", r.view.notice.text());
 
     var h: Harness = undefined;
     try h.init("x");
