@@ -120,6 +120,36 @@ pub const View = struct {
     /// Bytes walked over to reach columns, all told (tests check a step
     /// adds little).
     walked: usize = 0,
+    /// A message in the window (`say`), in an info bar above the text.
+    notice: Notice = .{},
+    /// Frames built: a notice said before the first shows from the
+    /// second, so screen readers hear it come (no events for the first).
+    frames_built: usize = 0,
+    /// The save dialog asked for an untitled document: its id and the
+    /// document, until a frame's `chosen` answers it.
+    save_as: ?SaveAs = null,
+    /// A save of an untitled document was asked for (Ctrl+S, the
+    /// palette, `swala --remote save`): the frame asks where.
+    save_wanted: bool = false,
+
+    pub const SaveAs = struct { id: u32, doc: *Document };
+
+    /// What `say` shows.
+    pub const Notice = struct {
+        buf: [512]u8 = undefined,
+        len: usize = 0,
+        severity: zui.widgets.Severity = .info,
+        revealed: bool = false,
+        /// Counts the notices said: each a bar of its own, so a new
+        /// message is announced (its node appears) even while one shows.
+        serial: u64 = 0,
+        /// About a save that failed: a save that works closes it.
+        about_save: bool = false,
+
+        pub fn text(n: *const Notice) []const u8 {
+            return n.buf[0..n.len];
+        }
+    };
 
     /// Highlighting for the view (`syntax`): both outlive it.
     /// The view's highlights; `background` parses for them (null when
@@ -194,6 +224,23 @@ pub const View = struct {
         v.paste_wanted = false;
         // An open find bar's query applies to this editor too.
         v.find_bar.refind = true;
+    }
+
+    /// Says `fmt` in the window (an info bar above the text, read by
+    /// screen readers: a status for `.info`, an alert for warnings and
+    /// errors) until it's closed or another replaces it.
+    pub fn say(v: *View, severity: zui.widgets.Severity, comptime fmt: []const u8, args: anytype) void {
+        const n = &v.notice;
+        var w: std.Io.Writer = .fixed(&n.buf);
+        w.print(fmt, args) catch {}; // cut short: what fits
+        var len = w.buffered().len;
+        // Not in the middle of a character.
+        while (len > 0 and !std.unicode.utf8ValidateSlice(n.buf[0..len])) len -= 1;
+        n.len = len;
+        n.severity = severity;
+        n.revealed = true;
+        n.serial +%= 1;
+        n.about_save = false;
     }
 
     pub fn deinit(v: *View) void {
@@ -302,6 +349,21 @@ pub const View = struct {
         // placed with last frame's geometry: what was drawn under the
         // pointer, even if a wheel in this frame scrolled since.
         const click_id = f.id(@src(), 0);
+        // A notice (`say`) across the top, before the events: Escape or a
+        // click on its close button is its, not the text's.
+        var notice_h: f32 = 0;
+        defer v.frames_built +|= 1;
+        // Not in the first frame: screen readers hear what changes after
+        // it (zui's AT-SPI bridge sends no events for the first).
+        if (v.notice.len > 0 and v.frames_built == 0) f.redraw_in = 50;
+        if (v.notice.len > 0 and v.frames_built > 0) {
+            const r = try zui.widgets.infoBar(f, @src(), .{ .x = 0, .y = 0, .w = f.width, .h = f.height }, v.notice.text(), &v.notice.revealed, .{
+                .severity = v.notice.severity,
+                .key = v.notice.serial,
+            });
+            notice_h = r.height;
+            if (r.closed) f.focus(click_id);
+        }
         // The scale event coordinates are in: last frame's, until a
         // resize in this frame changes it.
         var pointer_scale = v.geometry.scale;
@@ -321,7 +383,7 @@ pub const View = struct {
                     // it in this frame goes to the text.
                     // With the palette open, Escape is its (it closes);
                     // else it closes the bar or panel that has the keys.
-                    if (e.key.pressed and e.key.key == .escape and !v.palette_open) {
+                    if (e.key.pressed and e.key.key == .escape and !v.palette_open and !f.escape_taken) {
                         // The bar's own: zui closes it, after what came
                         // before in the frame (and takes the Escape).
                         if (v.find_bar.find.revealed and v.find_bar.owns(f.targets[ei])) {
@@ -353,6 +415,15 @@ pub const View = struct {
             switch (e) {
                 .key => |k| {
                     v.trackMods(k);
+                    // Escape in the text closes a notice first (VS Code's
+                    // hides its notifications so); the next one is the
+                    // keymap's.
+                    if (k.pressed and k.key == .escape and v.notice.revealed and !v.palette_open and !f.escape_taken) {
+                        v.notice.revealed = false;
+                        f.escape_taken = true;
+                        took = true;
+                        continue;
+                    }
                     if (k.pressed) switch (v.keymap.press(k)) {
                         .action => |a| {
                             took = true;
@@ -405,7 +476,7 @@ pub const View = struct {
         // The find bar, before the text is measured: what it runs (replace
         // all) shows in this frame.
         // Built hidden too: it slides out and gives the focus back.
-        if (try v.find_bar.build(f, .{ .x = 0, .y = 0, .w = f.width, .h = f.height }, v, click_id)) moved = true;
+        if (try v.find_bar.build(f, .{ .x = 0, .y = notice_h, .w = f.width, .h = f.height - notice_h }, v, click_id)) moved = true;
         // Project search, below the text; a match chosen opens.
         if (v.project.open) {
             const ph = v.project.height(f);
@@ -419,6 +490,8 @@ pub const View = struct {
         // The command palette, over everything (a popup layer); what it
         // runs shows in this frame.
         if (try v.buildPalette(f)) moved = true;
+        // Where to save an untitled document: asked, then answered.
+        try v.saveAs(f);
 
         if (v.document) |d| f.title = try d.title(try f.arena.alloc(u8, d.path.len + 32));
 
@@ -436,6 +509,7 @@ pub const View = struct {
         // The find bar, when open, above both.
         var l: zui.layout.Layout = .init(f.arena);
         const window = try l.node(.none, .{ .dir = .column, .width = .grow, .height = .grow });
+        _ = try l.node(window, .{ .width = .grow, .height = .fixed(notice_h) });
         _ = try l.node(window, .{ .width = .grow, .height = .fixed(v.find_bar.shown) });
         const body = try l.node(window, .{ .width = .grow, .height = .grow });
         const gutter = try l.node(body, .{ .width = .fixed(gutter_w), .height = .grow });
@@ -540,13 +614,17 @@ pub const View = struct {
                 .clip = text_view,
             }, gutter_opts);
             for (g.clicks) |c| {
-                const from = v.lines.start(c.line);
-                const to = if (c.line + 1 < count) v.lines.start(c.line + 1) else b.len();
+                // The line as drawn last frame (what was clicked), moved
+                // through edits made since, as a click on the text is.
+                const from = v.shownLineStart(c.line);
+                const now = b.text.lineOf(from) orelse 0;
+                const to = if (now + 1 < v.lines.count()) v.lines.start(now + 1) else b.len();
                 try v.run(.{ .select = .{ .tail = from, .head = to } });
                 // The keys go to the text, as after a click on it.
                 // ponytail: applied after the frame's typing (a gutter
                 // click doesn't say which event made it); typing in the
-                // same frame lands at the old caret.
+                // same frame lands at the old caret. Applied in order once
+                // it does (forinda/z-ui#636).
                 f.focus(click_id);
             }
         }
@@ -762,6 +840,14 @@ pub const View = struct {
         else
             false;
         if (!here) {
+            // No switching between files yet: an untitled text left
+            // would be out of reach, its changes lost.
+            if (d) |doc| if (doc.isUntitled() and doc.modified()) {
+                var key_buf: [64]u8 = undefined;
+                const key = v.keymap.shortcut(&key_buf, "save") orelse "save";
+                v.say(.warning, "Save Untitled first ({s}): swala shows one file at a time, and Untitled has changes.", .{key});
+                return false;
+            };
             const o = v.open_file orelse return false;
             if (!o.call(o.ctx, path)) return false;
         }
@@ -803,8 +889,14 @@ pub const View = struct {
     }
 
     /// Saves the document, if any; false (and logged) when that failed.
+    /// An untitled one isn't saved yet: the frame asks where, in the
+    /// save dialog (`saveAs`).
     pub fn saveNow(v: *View) bool {
         const d = v.document orelse return true;
+        if (d.isUntitled()) {
+            v.save_wanted = true; // the window asks where
+            return false;
+        }
         d.save() catch |err| {
             switch (err) {
                 error.ChangedOnDisk => log.warn("{s} changed on disk since it was opened; not saved", .{d.path}),
@@ -813,6 +905,89 @@ pub const View = struct {
             return false;
         };
         return true;
+    }
+
+    /// Asks the desktop's save dialog where to save an untitled document
+    /// (`save_wanted`), and saves it where an answer (`Frame.chosen`)
+    /// says. Without a dialog, or when it fails, the window says so: the
+    /// text stays, never lost without a word.
+    // ponytail: the dialog's current folder is the desktop's choice, not
+    // the working folder.
+    fn saveAs(v: *View, f: *zui.Ui.Frame) !void {
+        var again_buf: [96]u8 = undefined;
+        const again = v.tryAgain(&again_buf);
+        if (v.save_as) |asked| for (f.chosen) |c| if (c.id == asked.id) {
+            v.save_as = null;
+            switch (c.result) {
+                .chosen => v.saveTo(asked.doc, c.paths[0]),
+                .cancelled => {},
+                // zui says failed for an answer it can't take too: a
+                // place that isn't a local folder.
+                .failed => v.sayAboutSave(.warning, "Untitled isn't saved: the file dialog failed, or chose a place that isn't a local folder. The text is still here; {s}.", .{again}),
+            }
+        };
+        if (!v.save_wanted) return;
+        v.save_wanted = false;
+        if (v.save_as != null) return; // one dialog at a time: it's up
+        const d = v.document orelse return;
+        if (!d.isUntitled()) return;
+        const id = f.chooseFile(.save, .{ .title = "Save As", .current_name = "Untitled.txt" }) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NoPortal => {
+                log.warn("untitled not saved: no file dialog (no xdg-desktop-portal)", .{});
+                v.sayAboutSave(.warning, "Untitled isn't saved: this desktop has no file dialog to ask where (xdg-desktop-portal). The text is still here.", .{});
+                return;
+            },
+            error.InvalidOptions => {
+                log.err("the save dialog refused swala's options", .{});
+                v.sayAboutSave(.warning, "Untitled isn't saved: the file dialog couldn't open. The text is still here; {s}.", .{again});
+                return;
+            },
+        };
+        v.save_as = .{ .id = id, .doc = d };
+    }
+
+    /// "press Ctrl+S to try again", with the key bound to save.
+    fn tryAgain(v: *const View, buf: []u8) []const u8 {
+        var key_buf: [64]u8 = undefined;
+        const msg = if (v.keymap.shortcut(&key_buf, "save")) |k|
+            std.fmt.bufPrint(buf, "press {s} to try again", .{k})
+        else
+            std.fmt.bufPrint(buf, "run save from the command palette to try again", .{});
+        return msg catch "save to try again";
+    }
+
+    /// `say`, for a save: a later save that works closes it.
+    fn sayAboutSave(v: *View, severity: zui.widgets.Severity, comptime fmt: []const u8, args: anytype) void {
+        v.say(severity, fmt, args);
+        v.notice.about_save = true;
+    }
+
+    /// Saves `doc` as `path` (the save dialog's answer, absolute). A file
+    /// open in another document is refused: two documents would edit
+    /// one file. A failure is said in the window, the text kept.
+    fn saveTo(v: *View, doc: *Document, path: []const u8) void {
+        var again_buf: [96]u8 = undefined;
+        const again = v.tryAgain(&again_buf);
+        const name = std.unicode.fmtUtf8(std.fs.path.basename(path));
+        if (v.files) |fs| if (fs.find(path)) |o| if (&o.doc != doc) {
+            v.sayAboutSave(.@"error", "Not saved as {f}: that file is open in swala already. The text is still here; save it under another name.", .{name});
+            return;
+        };
+        doc.saveAs(path) catch |e| {
+            log.warn("saving as {f}: {t}", .{ std.unicode.fmtUtf8(path), e });
+            const why = switch (e) {
+                error.AccessDenied, error.PermissionDenied => "swala may not write there",
+                error.NoSpaceLeft, error.DiskQuota => "the disk is full",
+                error.ReadOnlyFileSystem => "that disk is read-only",
+                error.FileNotFound, error.NotDir => "that folder isn't there",
+                error.OutOfMemory => "out of memory",
+                else => @errorName(e),
+            };
+            v.sayAboutSave(.@"error", "Not saved as {f}: {s}. The text is still here; {s}.", .{ name, why, again });
+            return;
+        };
+        if (v.notice.about_save) v.notice.revealed = false;
     }
 
     fn trackMods(v: *View, k: zui.Event.Key) void {
@@ -849,6 +1024,15 @@ pub const View = struct {
         if (place.trailing) v.trailing = .{ .at = place.at, .ops = v.editor.buffer.log.items.len };
     }
 
+    /// Where line `line` as drawn last frame starts now: its row moved
+    /// through edits made since (earlier this frame); text typed at a
+    /// row's start is on that row, after any line break in it.
+    fn shownLineStart(v: *View, line: usize) usize {
+        if (line >= v.rows_first and line - v.rows_first < v.rows_len)
+            return v.editor.buffer.followLineStart(v.rows[line - v.rows_first], v.rows_ops);
+        return v.lines.start(line);
+    }
+
     /// The place nearest pixel `p` (by last frame's geometry): a byte
     /// offset, and on a line with right-to-left text the edge it shows on.
     fn offsetAt(v: *View, f: *zui.Ui.Frame, p: zui.Event.Point) !zui.text.hit.Place {
@@ -857,13 +1041,7 @@ pub const View = struct {
         const count: f64 = @floatFromInt(v.lines.count());
         const line: usize = @intFromFloat(std.math.clamp(@floor((@as(f64, p.y) - g.line0_y) / g.line_h), 0, count - 1));
         const col: usize = @intFromFloat(std.math.clamp(@round((@as(f64, p.x) - g.text_x) / g.column_w), 0, 1 << 24));
-        // Rows drawn last frame, moved through edits made since (earlier
-        // this frame); text typed at a row's start is on that row, after
-        // any line break in it.
-        const start = if (line >= v.rows_first and line - v.rows_first < v.rows_len)
-            v.editor.buffer.followLineStart(v.rows[line - v.rows_first], v.rows_ops)
-        else
-            v.lines.start(line);
+        const start = v.shownLineStart(line);
         if (try v.laidLine(f, start, font_size * g.scale, g.column_w)) |laid| {
             const place = zui.text.hit.hit(&laid.run, laid.text, @floatCast(@as(f64, p.x) - g.text_x));
             return .{ .at = start + place.at, .trailing = place.trailing };
@@ -2477,6 +2655,19 @@ test "a click on a line's number in the gutter selects the line" {
     try expectContents(&h, "one\ntwo\nx");
 }
 
+test "review: a gutter click after an edit earlier in its frame selects the line it was on" {
+    var h: Harness = undefined;
+    try h.init("a\nb\nc");
+    defer h.deinit();
+    // A line break typed at the start, then a click on "b"'s number, in
+    // one frame: "b" is the third line now.
+    h.key(.enter, .{});
+    h.click(.{ .x = 2, .y = h.at(1, 0).y });
+    try h.frame();
+    try expectContents(&h, "\na\nb\nc");
+    try std.testing.expectEqual(.{ 3, 5 }, h.range(0)); // "b\n"
+}
+
 test "the caret's line number is drawn in the text color, the others muted" {
     var h: Harness = undefined;
     try h.init("a\nb\nc");
@@ -2720,6 +2911,47 @@ test "Alt+Enter with no matches keeps the bar open, its field focused" {
     try h.frame();
     try expectContents(&h, "cat dog"); // "cat" not typed over
     try std.testing.expectEqualStrings("zzq", h.view.find_bar.find.query.items);
+}
+
+test "review: in the replacement field, Shift+Enter goes to the previous match and Alt+Enter selects them all" {
+    var h: Harness = undefined;
+    try h.init("cat cat cat");
+    defer h.deinit();
+    h.key(.h, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("cat") });
+    try h.frame();
+    try std.testing.expectEqual(.{ 0, 3 }, h.range(0));
+    h.clickNode(.text_input, "Replace");
+    try h.frame();
+    h.key(.enter, .{ .shift = true }); // back, wrapping
+    try h.frame();
+    try std.testing.expectEqual(.{ 8, 11 }, h.range(0));
+    try expectContents(&h, "cat cat cat"); // nothing replaced
+    h.key(.enter, .{ .alt = true });
+    try h.frame();
+    try std.testing.expect(!h.view.find_bar.find.revealed);
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try expectContents(&h, "x x x");
+}
+
+test "review: Alt+Enter finding nothing keeps the bar, even before the background search says it's done" {
+    var h: Harness = undefined;
+    try h.init("cat dog");
+    defer h.deinit();
+    try h.view.runLocal(.{ .select = .{ .tail = 0, .head = 3 } });
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    h.key(.a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("zz") });
+    try h.frame();
+    h.view.editor.finder.done = false; // a search still running
+    h.key(.enter, .{ .alt = true });
+    try h.frame();
+    try std.testing.expect(h.view.find_bar.find.revealed);
+    h.w.inject(.{ .text = .init("q") });
+    try h.frame();
+    try expectContents(&h, "cat dog");
 }
 
 test "the find bar's controls stay inside it when the window is narrow" {
@@ -3334,4 +3566,307 @@ test "Ctrl+Shift+F again: a one-line selection is the query, else the old query 
     h.key(.f, .{ .ctrl = true, .shift = true });
     try h.frame();
     try std.testing.expectEqualStrings("01", h.view.project.query.items);
+}
+
+/// The first node with `role` whose name has `part` in it.
+fn nodeWith(ui: *const zui.Ui, role: zui.semantics.Role, part: []const u8) ?zui.semantics.Node {
+    for (ui.semantics) |n| if (n.role == role and std.mem.indexOf(u8, n.label, part) != null) return n;
+    return null;
+}
+
+test "#57: a notice shows above the text as a status, until it's closed" {
+    var h: Harness = undefined;
+    try h.init("abc");
+    defer h.deinit();
+    h.view.say(.info, "Opened {s} only: {s} not opened.", .{ "a.txt", "b.txt" });
+    try h.frame();
+    const n = nodeOf(&h.ui, .status, "Opened a.txt only: b.txt not opened.") orelse return error.TestExpectedNotice;
+    // The text starts below it.
+    try std.testing.expect(h.view.geometry.line0_y >= n.bounds.y + n.bounds.h);
+    // Typing still goes to the text.
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    const t = try h.contents();
+    defer std.testing.allocator.free(t);
+    try std.testing.expectEqualStrings("xabc", t);
+    h.clickNode(.button, "Close");
+    try h.frame();
+    try std.testing.expectEqual(null, nodeWith(&h.ui, .status, "Opened"));
+    // The keys stay the text's.
+    h.w.inject(.{ .text = .init("y") });
+    try h.frame();
+    const t2 = try h.contents();
+    defer std.testing.allocator.free(t2);
+    try std.testing.expectEqualStrings("xyabc", t2);
+}
+
+test "#57: Escape in the text closes a notice (no Tab reaches it: Tab indents); the next is the text's" {
+    var h: Harness = undefined;
+    try h.init("abc");
+    defer h.deinit();
+    try h.view.runLocal(.{ .add_cursor_at = .{ .at = 3 } });
+    h.view.say(.warning, "Untitled isn't saved.", .{});
+    try h.frame();
+    _ = nodeOf(&h.ui, .alert, "Untitled isn't saved.") orelse return error.TestExpectedNotice;
+    h.key(.escape, .{});
+    try h.frame();
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .alert, "Untitled isn't saved."));
+    try std.testing.expectEqual(2, (try h.view.editor.selectionsOf(Buffer.local)).list.items.len);
+    h.key(.escape, .{});
+    try h.frame();
+    try std.testing.expectEqual(1, (try h.view.editor.selectionsOf(Buffer.local)).list.items.len);
+}
+
+/// A fake session bus with the FileChooser portal on it, for `ui`:
+/// the portal's answers given by the test, as zui's own tests do.
+const FakePortal = struct {
+    bus: zui.dbus.Connection,
+    /// zui's AddMatch for Requests' answers came (before the first).
+    matched: bool = false,
+    const gpa = std.testing.allocator;
+
+    fn init(ui: *zui.Ui) !FakePortal {
+        const linux = std.os.linux;
+        var sp: [2]linux.fd_t = undefined;
+        if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 0, &sp) != 0) return error.Unexpected;
+        ui.desktop = try zui.portal.Desktop.start(gpa, .{ .gpa = gpa, .fd = sp[0], .unix_fds = false, .guid = @splat('0') });
+        var p: FakePortal = .{ .bus = .{ .gpa = gpa, .fd = sp[1], .unix_fds = false, .guid = @splat('0') } };
+        errdefer p.bus.deinit();
+        // The Settings portal's AddMatch and ReadAll: no settings here.
+        for (0..2) |_| {
+            var m = try p.wait();
+            defer m.deinit(gpa);
+            try p.bus.replyError(m.message, "org.freedesktop.DBus.Error.ServiceUnknown", "none");
+        }
+        return p;
+    }
+
+    fn deinit(p: *FakePortal) void {
+        p.bus.deinit();
+    }
+
+    fn wait(p: *FakePortal) !zui.dbus.Connection.Received {
+        while (true) {
+            if (try p.bus.next()) |m| return m;
+            try p.bus.receive();
+        }
+    }
+
+    /// Answers the save dialog swala asked for: `response` 0 with `uri`
+    /// chosen, 1 cancelled, 2 failed.
+    fn answerSave(p: *FakePortal, response: u32, uri: []const u8) !void {
+        const wire = zui.dbus.wire;
+        if (!p.matched) {
+            var add = try p.wait(); // AddMatch for Requests' Response
+            add.deinit(gpa);
+            p.matched = true;
+        }
+        var call = try p.wait();
+        defer call.deinit(gpa);
+        try std.testing.expectEqualStrings("SaveFile", call.message.header.fields.member.?);
+        var body: std.ArrayList(u8) = .empty;
+        defer body.deinit(gpa);
+        var w: wire.Writer = .init(gpa, &body);
+        try w.objectPath("/org/freedesktop/portal/desktop/request/1_1/t");
+        try p.bus.reply(call.message, .{ .signature = "o", .bytes = body.items });
+        body.clearRetainingCapacity();
+        w = .init(gpa, &body);
+        try w.uint32(response);
+        const dict = try w.beginArray('{');
+        if (response == 0) {
+            try w.structure();
+            try w.string("uris");
+            try w.variant("as");
+            const uris = try w.beginArray('s');
+            try w.string(uri);
+            try w.endArray(uris);
+        }
+        try w.endArray(dict);
+        try p.bus.signal("/org/freedesktop/portal/desktop/request/1_1/t", "org.freedesktop.portal.Request", "Response", .{ .signature = "ua{sv}", .bytes = body.items });
+    }
+};
+
+/// The view, and the portal answering the first save dialog it asks for.
+const SaveApp = struct {
+    view: *View,
+    portal: *FakePortal,
+    response: u32,
+    uri: []const u8,
+    answered: bool = false,
+
+    fn build(app: *SaveApp, f: *zui.Ui.Frame) !void {
+        try app.view.build(f);
+        if (app.answered or app.view.save_as == null) return;
+        app.answered = true;
+        try app.portal.answerSave(app.response, app.uri);
+    }
+};
+
+test "#57: Ctrl+S on an untitled document asks where (the save dialog) and saves there" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var doc = try Document.untitled(std.testing.allocator, std.testing.io, tmp.dir);
+    defer doc.deinit();
+    defer h.view.show(&h.editor, null, null) catch {}; // before the document goes
+    try h.view.show(&doc.editor, &doc, null);
+    var portal: FakePortal = try .init(&h.ui);
+    defer portal.deinit();
+    h.w.inject(.{ .text = .init("notes") });
+    try h.frame();
+    try std.testing.expectEqualStrings("● Untitled - swala", h.w.title());
+
+    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = abs_buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &abs_buf)];
+    var uri_buf: [std.fs.max_path_bytes + 32]u8 = undefined;
+    const uri = try std.fmt.bufPrint(&uri_buf, "file://{s}/notes.txt", .{dir});
+    var app: SaveApp = .{ .view = &h.view, .portal = &portal, .response = 0, .uri = uri };
+    h.key(.s, .{ .ctrl = true });
+    try h.ui.run(std.testing.io, &h.w, &app, SaveApp.build);
+    try std.testing.expect(app.answered);
+    try h.frame(); // the window as it is now
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("notes", try tmp.dir.readFile(std.testing.io, "notes.txt", &buf));
+    try std.testing.expectEqualStrings("notes.txt - swala", h.w.title());
+    try std.testing.expectEqual(null, h.view.save_as);
+}
+
+test "#57: a save dialog cancelled leaves the text untitled; one that failed says so" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var doc = try Document.untitled(std.testing.allocator, std.testing.io, tmp.dir);
+    defer doc.deinit();
+    defer h.view.show(&h.editor, null, null) catch {}; // before the document goes
+    try h.view.show(&doc.editor, &doc, null);
+    var portal: FakePortal = try .init(&h.ui);
+    defer portal.deinit();
+    h.w.inject(.{ .text = .init("notes") });
+    try h.frame();
+
+    var app: SaveApp = .{ .view = &h.view, .portal = &portal, .response = 1, .uri = "" };
+    h.key(.s, .{ .ctrl = true });
+    try h.ui.run(std.testing.io, &h.w, &app, SaveApp.build);
+    try std.testing.expect(app.answered);
+    try h.frame(); // the window as it is now
+    try std.testing.expectEqualStrings("● Untitled - swala", h.w.title());
+    try std.testing.expectEqual(null, nodeWith(&h.ui, .alert, "Untitled"));
+    try std.testing.expectEqual(null, h.view.save_as);
+
+    // Asked again; the dialog fails: said in the window.
+    app = .{ .view = &h.view, .portal = &portal, .response = 2, .uri = "" };
+    h.key(.s, .{ .ctrl = true });
+    try h.ui.run(std.testing.io, &h.w, &app, SaveApp.build);
+    try std.testing.expect(app.answered);
+    try h.frame(); // the window as it is now
+    try std.testing.expectEqualStrings("● Untitled - swala", h.w.title());
+    _ = nodeWith(&h.ui, .alert, "Untitled isn't saved") orelse return error.TestExpectedNotice;
+}
+
+test "#57: Ctrl+S on an untitled document with no file dialog says so in the window; the text stays" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var doc = try Document.untitled(std.testing.allocator, std.testing.io, tmp.dir);
+    defer doc.deinit();
+    defer h.view.show(&h.editor, null, null) catch {}; // before the document goes
+    try h.view.show(&doc.editor, &doc, null);
+    h.w.inject(.{ .text = .init("notes") });
+    h.key(.s, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("● Untitled - swala", h.w.title());
+    const n = nodeWith(&h.ui, .alert, "Untitled isn't saved") orelse return error.TestExpectedNotice;
+    try std.testing.expect(std.mem.indexOf(u8, n.label, "file dialog") != null);
+    const t = try h.contents();
+    defer std.testing.allocator.free(t);
+    try std.testing.expectEqualStrings("notes", t);
+}
+
+test "#57 review: an untitled document with changes isn't left for another file" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    var doc = try Document.untitled(std.testing.allocator, std.testing.io, p.tmp.dir);
+    defer doc.deinit();
+    defer h.view.show(&h.editor, null, null) catch {}; // before the document goes
+    try h.view.show(&doc.editor, &doc, null);
+    try h.view.runLocal(.{ .insert = .{ .text = "notes" } });
+    try std.testing.expect(!try h.view.openMatch(.{ .path = "a.txt", .start = 0, .end = 1 }));
+    try std.testing.expectEqual(0, p.opened.items.len);
+    try std.testing.expectEqual(.warning, h.view.notice.severity);
+    try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "Untitled") != null);
+    // Unchanged, nothing is lost: it opens.
+    try h.view.runLocal(.{ .undo = .{} });
+    try std.testing.expect(try h.view.openMatch(.{ .path = "a.txt", .start = 0, .end = 1 }));
+}
+
+test "#57 review: Save As onto a file already open is refused; a save that works closes a save notice" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    var path_buf: [192]u8 = undefined;
+    const open_path = try std.fmt.bufPrint(&path_buf, "{s}/a.txt", .{h.view.project.root});
+    _ = try p.files.?.open(open_path);
+    const u = try p.files.?.untitled();
+    defer h.view.show(&h.editor, null, null) catch {}; // before the files go
+    try h.view.show(&u.doc.editor, &u.doc, null);
+    try h.view.runLocal(.{ .insert = .{ .text = "notes" } });
+    h.view.saveTo(&u.doc, open_path);
+    try std.testing.expect(u.doc.isUntitled());
+    try std.testing.expectEqual(.@"error", h.view.notice.severity);
+    try std.testing.expect(h.view.notice.revealed);
+    const kept = try p.read("a.txt");
+    defer std.testing.allocator.free(kept);
+    try std.testing.expectEqualStrings("one\ntwo cat\n", kept);
+
+    var new_buf: [192]u8 = undefined;
+    h.view.saveTo(&u.doc, try std.fmt.bufPrint(&new_buf, "{s}/new.txt", .{h.view.project.root}));
+    try std.testing.expect(!u.doc.isUntitled());
+    try std.testing.expect(!h.view.notice.revealed);
+}
+
+test "#57 review: a path that isn't UTF-8 doesn't cut the message short" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var doc = try Document.untitled(std.testing.allocator, std.testing.io, tmp.dir);
+    defer doc.deinit();
+    try doc.editor.run(Buffer.local, .{ .insert = .{ .text = "x" } });
+    h.view.saveTo(&doc, "missing-folder/caf\xe9.txt");
+    try std.testing.expect(doc.isUntitled());
+    const t = h.view.notice.text();
+    try std.testing.expect(std.unicode.utf8ValidateSlice(t));
+    try std.testing.expect(std.mem.indexOf(u8, t, "caf\u{FFFD}.txt") != null);
+    try std.testing.expect(std.mem.endsWith(u8, t, "to try again."));
+}
+
+test "#57 review: a notice said before the first frame comes in a later one, so it's announced" {
+    var h: Harness = undefined;
+    try h.init("abc");
+    defer h.deinit();
+    h.view.frames_built = 0; // as a view not built yet
+    h.view.say(.info, "Opened a.txt only.", .{});
+    var f = try h.built();
+    _ = &f;
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .status, "Opened a.txt only."));
+    try std.testing.expect(f.redraw_in != null);
+    try h.frame();
+    _ = nodeOf(&h.ui, .status, "Opened a.txt only.") orelse return error.TestExpectedNotice;
 }

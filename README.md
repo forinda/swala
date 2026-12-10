@@ -70,7 +70,7 @@ sudo apt install ./swala_${v}_amd64.deb
 curl -fLO https://github.com/forinda/swala/releases/download/v$v/swala-v$v-x86_64-linux.tar.gz
 sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf swala-v$v-x86_64-linux.tar.gz
-swala-v$v-x86_64-linux/bin/swala <file>
+swala-v$v-x86_64-linux/bin/swala [file]
 ```
 
 The archive is an install prefix: `bin/swala`, the desktop entry and icon, and the licenses of what's compiled in with it (tree-sitter, its
@@ -85,8 +85,9 @@ gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor  # if the icon doesn't 
 
 That puts swala in your desktop's app launcher with its logo (`share/applications/io.github.forinda.swala.desktop`,
 `share/icons/hicolor/scalable/apps/io.github.forinda.swala.svg`), and its windows show the logo in the task bar.
-Opening several files from a file manager opens the first: swala edits one file at a time for now, and the launcher
-entry needs a file to open (#57).
+Started from the launcher with no file, swala opens an untitled document; Ctrl+S asks where to save it (the
+desktop's save dialog, through xdg-desktop-portal). Opening several files from a file manager opens the first: swala
+edits one file at a time for now, and says in the window which files it didn't open.
 
 ## Building
 
@@ -95,7 +96,7 @@ Zig 0.17, nothing else. zui comes as a package, pinned to a release in `build.zi
 ```sh
 git clone https://github.com/forinda/swala
 cd swala
-zig build run -- <file>
+zig build run -- [file]
 zig build test
 zig build bench
 ```

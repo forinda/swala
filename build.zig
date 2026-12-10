@@ -101,6 +101,13 @@ pub fn build(b: *std.Build) void {
         // ...where it says, on stderr, what's missing.
         files_run.expectStdErrMatch("swala: XDG_RUNTIME_DIR is not set");
         test_step.dependOn(&files_run.step);
+        // No file (a launcher with nothing chosen): an untitled
+        // document, so it too gets as far as the window.
+        const bare_run = b.addRunArtifact(swala);
+        bare_run.clearEnvironment();
+        bare_run.expectExitCode(1);
+        bare_run.expectStdErrMatch("swala: XDG_RUNTIME_DIR is not set");
+        test_step.dependOn(&bare_run.step);
     }
     // The changelog generator's own tests (tools/release.sh runs it).
     const changelog = b.createModule(.{ .root_source_file = b.path("tools/changelog.zig"), .target = target, .optimize = optimize });

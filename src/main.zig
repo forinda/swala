@@ -6,16 +6,15 @@
 //! line numbers, scrolling, carets and selections, keys and clicks;
 //! Ctrl+S saves (`Document.zig`). The file is mapped, not
 //! read (`rope.Rope.fromFile`), so any size opens at once; line numbers
-//! show once its lines are counted in the background.
+//! show once its lines are counted in the background. With no file, an
+//! untitled document, which Ctrl+S saves where the desktop's save dialog
+//! says; with several, the first, the rest named in the window.
 
 const std = @import("std");
 const zui = @import("zui");
 const build_options = @import("build_options");
 const log = @import("log.zig");
 const View = @import("view.zig").View;
-const Document = @import("Document.zig");
-const languages = @import("syntax/languages.zig");
-const themeMod = @import("theme.zig");
 const configMod = @import("config.zig");
 const watchMod = @import("watch.zig");
 const Watch = watchMod.Watch;
@@ -24,6 +23,8 @@ const remote = @import("remote.zig");
 const commands = @import("commands.zig");
 const Buffer = @import("Buffer.zig");
 const Files = @import("files.zig").Files;
+const startup = @import("startup.zig");
+const Startup = startup.Startup;
 
 /// `swala --remote <command> [json]`: runs a command in the running
 /// swala (`list_commands` lists them); the exit status says whether it ran.
@@ -74,9 +75,6 @@ fn remoteMain(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Enviro
     };
     return 0;
 }
-const crash = @import("syntax/crash.zig");
-const highlight = @import("syntax/highlight.zig");
-const Background = @import("syntax/Background.zig");
 
 /// swala's app id (reverse DNS, as the Desktop Entry spec names
 /// `.desktop` files): set on the window, so desktops show the icon and
@@ -87,7 +85,7 @@ pub const app_id = "io.github.forinda.swala";
 /// Every message is compiled in; `log.logFn` filters at run time.
 pub const std_options: std.Options = .{ .log_level = .debug, .logFn = log.logFn };
 
-pub fn main(init: std.process.Init) !void {
+pub fn main(init: std.process.Init) !u8 {
     const gpa = init.gpa;
     const io = init.io;
     const env = init.environ_map;
@@ -97,156 +95,51 @@ pub fn main(init: std.process.Init) !void {
     }
     if (args.len == 2 and std.mem.eql(u8, std.mem.span(args[1]), "--version")) {
         try std.Io.File.stdout().writeStreamingAll(io, "swala " ++ build_options.version ++ "\n");
-        return;
+        return 0;
     }
+    // Each part of the start timed from here (startup.zig).
+    const phases: startup.Phases = .begin(io);
     log.init(io, env, if (args.len >= 2) std.mem.span(args[1]) else null);
     defer log.deinit();
-    if (args.len < 2) {
-        std.debug.print("usage: swala <file>\n       swala --version\n       swala --remote <command> [json arguments]\n       swala --remote list_commands\n", .{});
-        std.process.exit(2);
-    }
-    const path = std.mem.span(args[1]);
+    // No file (a launcher with nothing chosen): an untitled document,
+    // saved through the save dialog.
+    const path: ?[]const u8 = if (args.len >= 2) std.mem.span(args[1]) else null;
     // A launcher passes every file chosen (`Exec=swala %F`).
-    // ponytail: one file a window, the rest named only in the log;
-    // opening them all, and saying so in the window: #57.
-    if (args.len > 2) std.log.warn("opening {s} only: swala opens one file at a time ({d} more not opened)", .{ path, args.len - 2 });
+    // ponytail: one file a window, the rest named in the window (and the
+    // log); opening them all comes with switching between files.
+    if (args.len > 2) std.log.warn("opening {s} only: swala opens one file at a time ({d} more not opened)", .{ path.?, args.len - 2 });
     // Made before the document: its line counter wakes the frame loop
     // when done (the document goes first, its counter joined).
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
-    const wake: @import("rope.zig").Rope.Done = .{ .ctx = &ui, .call = struct {
-        fn call(ctx: *anyopaque) void {
-            const u: *zui.Ui = @ptrCast(@alignCast(ctx));
-            u.wake();
-        }
-    }.call };
 
-    // Settings: config.json in ~/.config/swala (config.zig), watched for
-    // changes while swala runs.
-    var config_buf: [std.fs.max_path_bytes]u8 = undefined;
-    var config_dir: ?std.Io.Dir = if (configMod.configDir(&config_buf, env.get("XDG_CONFIG_HOME"), env.get("HOME"))) |p|
-        std.Io.Dir.cwd().openDir(io, p, .{}) catch null
-    else
-        null;
-    defer if (config_dir) |*dir| dir.close(io);
-    // Taken before loading: an edit made before the watches start is seen.
-    const config_seen = if (config_dir) |dir| watchMod.stamp(io, dir, configMod.file_name) else null;
-    const keys_seen = if (config_dir) |dir| watchMod.stamp(io, dir, Keymap.file_name) else null;
-    var config = try configMod.Config.load(gpa, io, config_dir);
-    defer config.deinit();
-
-    // Fonts: `font` in config.json, or $SWALA_FONT for one run: tried
-    // left to right per character, as family names, .ttf/.ttc paths or
-    // `monospace`; the bundled mono font is always in the list (last
-    // unless the setting names it earlier). SWALA_FONT_DISCOVERY=off
-    // skips scanning system fonts.
-    const d = zui.fonts.discovery;
-    const setting = env.get("SWALA_FONT") orelse config.font;
-    const discover = !std.mem.eql(u8, env.get("SWALA_FONT_DISCOVERY") orelse "on", "off") and d.wantsCatalog(setting);
-    var catalog: ?d.Catalog = null;
-    defer if (catalog) |*c| c.deinit();
-    if (discover) {
-        var arena: std.heap.ArenaAllocator = .init(gpa);
-        defer arena.deinit();
-        const dirs = try d.linuxDirs(arena.allocator(), .{
-            .home = env.get("HOME"),
-            .xdg_data_home = env.get("XDG_DATA_HOME"),
-            .xdg_data_dirs = env.get("XDG_DATA_DIRS"),
-        });
-        catalog = try d.scan(gpa, io, dirs);
-    }
-    var sources: std.ArrayList(d.Source) = .empty;
-    defer sources.deinit(gpa);
-    try d.resolve(gpa, if (catalog) |*c| c else null, setting, .bundled_mono, &sources);
-    var loaded = try d.load(gpa, io, sources.items, env.get("HOME"));
-    defer loaded.deinit();
-
-    // The theme: `theme` in config.json: dark (the default), light, or a
-    // theme file's name (<name>.json in ~/.config/swala/themes; see
-    // theme.zig).
-    if (env.get("SWALA_THEME") != null) std.log.warn("SWALA_THEME is no longer read: set \"theme\" in config.json", .{});
-    var themes_buf: [std.fs.max_path_bytes]u8 = undefined;
-    var themes_dir: ?std.Io.Dir = if (themeMod.themesDir(&themes_buf, env.get("XDG_CONFIG_HOME"), env.get("HOME"))) |p|
-        std.Io.Dir.cwd().openDir(io, p, .{}) catch null
-    else
-        null;
-    var theme = themeMod.pick(gpa, io, themes_dir, config.theme);
-    defer theme.deinit();
-    if (themes_dir) |*dir| dir.close(io);
-    themes_dir = null;
-    ui.theme = theme.ui;
-    const faces = try gpa.alloc(zui.text.Face, loaded.fonts.items.len);
-    defer gpa.free(faces);
-    for (faces, loaded.fonts.items) |*face, *font| face.* = .{ .font = font, .id = try ui.glyphs.addFont(font.*) };
-    // The bundled sans for widgets (the find bar), then the text's
-    // fonts for what it lacks.
-    const sans = try zui.Font.parse(zui.fonts.sans);
-    const ui_faces = try gpa.alloc(zui.text.Face, faces.len + 1);
-    defer gpa.free(ui_faces);
-    ui_faces[0] = .{ .font = &sans, .id = try ui.glyphs.addFont(sans) };
-    @memcpy(ui_faces[1..], faces);
-    ui.faces = ui_faces;
-
-    // Syntax highlighting, for the languages swala has grammars for
-    // (by the file's extension, else its first line): parsed on a worker
-    // thread, which wakes the frame loop when a tree is in (files.zig).
-    //
-    // Safety limits (#259): files over $SWALA_SYNTAX_MAX_MB (16) and
-    // parses over $SWALA_SYNTAX_BUDGET_MS (3000) are colored by a small
-    // lexer instead; a grammar that crashed swala (its flag left in
-    // ~/.local/state/swala) isn't run again until the flag is deleted.
-    var state_buf: [std.fs.max_path_bytes]u8 = undefined;
-    var state_dir: ?std.Io.Dir = if (crash.stateDir(&state_buf, env.get("XDG_STATE_HOME"), env.get("HOME"))) |p|
-        std.Io.Dir.cwd().createDirPathOpen(io, p, .{ .open_options = .{ .iterate = true } }) catch |e| blk: {
-            std.log.warn("{s}: {t}; grammars' crash flags not kept", .{ p, e });
-            break :blk null;
-        }
-    else
-        null;
-    defer if (state_dir) |*dir| dir.close(io);
-    var flags: crash.Flags = .init(io, state_dir);
-    // Ctrl-C mid-parse isn't a crash: the handler removes our flags.
-    var flag_names: crash.Names = undefined;
-    if (state_dir) |dir| {
-        var names: [languages.all.len][]const u8 = undefined;
-        for (&names, languages.all) |*n, l| n.* = l.names[0];
-        flag_names.init(dir, flags.pid, &names);
-        flag_names.install();
-    }
-    if (state_dir != null) flags.path = crash.stateDir(&state_buf, env.get("XDG_STATE_HOME"), env.get("HOME")).?;
-    var set = highlight.Set.init(gpa, &theme);
-    set.flags = &flags;
-    defer set.deinit();
-
-    // The files open: the one named, then those project search opens.
-    // Documents go after the view and the frame loop (declared before).
-    var files: Files = .{ .gpa = gpa, .io = io, .dir = std.Io.Dir.cwd(), .wake = wake, .config = &config, .set = &set, .parsing = .{
-        .max_bytes = envNumber(env, "SWALA_SYNTAX_MAX_MB", Background.default_max_bytes >> 20) << 20,
-        .budget_ms = envNumber(env, "SWALA_SYNTAX_BUDGET_MS", Background.default_budget_ms),
-        .flags = &flags,
-    } };
-    defer files.deinit();
-    const opened = files.open(path) catch |e| {
-        std.debug.print("swala: cannot read {s}: {s}\n", .{ path, @errorName(e) });
-        std.process.exit(1);
+    // Settings, fonts, theme, syntax, the file, the view and its keys
+    // (startup.zig); config.json and keymap.json are watched for changes
+    // while swala runs.
+    var s: Startup = undefined;
+    s.init(gpa, io, env, &ui, path, phases, true) catch |e| switch (e) {
+        error.CannotOpen => {
+            std.debug.print("swala: cannot read {s}: {s}\n", .{ path.?, @errorName(s.open_error) });
+            std.process.exit(1);
+        },
+        else => return e,
     };
-    try files.parse(opened);
-    var view = try View.init(gpa, faces, &opened.doc.editor);
-    defer view.deinit();
-    try view.show(&opened.doc.editor, &opened.doc, opened.syntax());
-    // Project search (Ctrl+Shift+F) in the working folder, on threads.
-    view.project.background = .{ .io = io, .wake = wake };
-    view.files = &files;
+    defer s.deinit();
+    const view = &s.view;
+    if (args.len > 2) sayNotOpened(view, path.?, args[2..]);
 
     var title_buf: [256]u8 = undefined;
-    const title = std.fmt.bufPrint(&title_buf, "{s} - swala", .{std.fs.path.basename(path)}) catch "swala";
+    const title = s.opened.doc.title(&title_buf) catch "swala";
     var diag: zui.Window.Diagnostics = .{};
     var window = zui.Window.openFromEnv(gpa, env, title, &diag) catch |e| {
         var err_buf: [512]u8 = undefined;
         var err_out = std.Io.File.stderr().writer(io, &err_buf);
         noWindow(&err_out.interface, io, e, env, diag) catch {};
         err_out.interface.flush() catch {};
-        std.process.exit(1);
+        // Returned, not exited: the defers stop a parse under way, so its
+        // grammar's crash flag comes down (else the next start wouldn't
+        // run that grammar).
+        return 1;
     };
     window.setComposeEnv(.{
         .xcomposefile = env.get("XCOMPOSEFILE"),
@@ -264,6 +157,7 @@ pub fn main(init: std.process.Init) !void {
     if (env.get("XDG_ACTIVATION_TOKEN")) |token| window.activate(token) catch |e| std.log.warn("not activated: {t}", .{e});
     // Narrower, the find bar's controls leave the window (forinda/z-ui#627).
     window.setLimits(.{ .min_width = 240, .min_height = 120 }) catch |e| std.log.warn("window limits not set: {t}", .{e});
+    s.phases.mark(io, .window);
     // Screen readers (Orca) read the window when the accessibility bus
     // is there (zui's AT-SPI bridge; none: logged at info).
     var a11y = try zui.atspi.Bridge.open(gpa, env, "swala");
@@ -290,11 +184,10 @@ pub fn main(init: std.process.Init) !void {
         std.log.info("debug server listening on {s}", .{p});
     }
     defer if (build_options.debug_server) debug.deinit();
-    // keymap.json over the default keys (keymap.zig).
-    const keys = try Keymap.load(gpa, io, config_dir);
-    view.keymap.deinit();
-    view.keymap = keys;
-    var app: App = .{ .gpa = gpa, .io = io, .view = &view, .config = &config, .dir = config_dir, .language = opened.languageName(), .files = &files };
+    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .dir = s.config_dir, .language = s.opened.languageName(), .files = &s.files, .ui = &ui, .phases = &s.phases };
+    // For timing a start (hyperfine): the run ends once the first frame
+    // is shown.
+    app.exit_after_first = std.mem.eql(u8, env.get("SWALA_STARTUP_EXIT") orelse "", "1");
     view.open_file = .{ .ctx = &app, .call = App.openFile };
     try app.apply();
     const wake_ui: @import("watch.zig").Done = .{ .ctx = &ui, .call = struct {
@@ -303,9 +196,9 @@ pub fn main(init: std.process.Init) !void {
             u.wake();
         }
     }.call };
-    const watch: ?*Watch = if (config_dir) |dir| try Watch.start(gpa, io, dir, configMod.file_name, 1000, config_seen, wake_ui) else null;
+    const watch: ?*Watch = if (s.config_dir) |dir| try Watch.start(gpa, io, dir, configMod.file_name, 1000, s.config_seen, wake_ui) else null;
     defer if (watch) |w| w.stop(gpa);
-    const watch_keys: ?*Watch = if (config_dir) |dir| try Watch.start(gpa, io, dir, Keymap.file_name, 1000, keys_seen, wake_ui) else null;
+    const watch_keys: ?*Watch = if (s.config_dir) |dir| try Watch.start(gpa, io, dir, Keymap.file_name, 1000, s.keys_seen, wake_ui) else null;
     defer if (watch_keys) |w| w.stop(gpa);
     app.watch = watch;
     app.watch_keys = watch_keys;
@@ -326,8 +219,11 @@ pub fn main(init: std.process.Init) !void {
         }
     else
         null;
-    defer if (server) |s| s.stop();
+    defer if (server) |srv| srv.stop();
+    s.phases.mark(io, .servers);
     try ui.run(io, &window, &app, App.build);
+    app.startupDone();
+    return 0;
 }
 
 /// The frame loop's app: the view, and config.json reloaded when it
@@ -349,6 +245,16 @@ const App = struct {
     ui: ?*zui.Ui = null,
     /// The files open (null in tests of the app's settings).
     files: ?*Files = null,
+    /// The start's phases (startup.zig): logged once the first frame
+    /// is shown (null: not timed).
+    phases: ?*startup.Phases = null,
+    /// `SWALA_STARTUP_EXIT=1`: the run ends once the first frame is
+    /// shown, for timing a start from outside (`hyperfine`).
+    exit_after_first: bool = false,
+    /// The first build began (the `run` phase ended).
+    built: bool = false,
+    /// The startup line was logged.
+    logged: bool = false,
 
     /// Shows `path` (opened if it isn't): `View.open_file`.
     fn openFile(ctx: *anyopaque, path: []const u8) bool {
@@ -382,6 +288,7 @@ const App = struct {
             error.UnknownCommand => "no such command (list_commands lists them)",
             error.BadArguments => "arguments that don't fit the command (list_commands has their schema)",
             error.NotSaved => "not saved (see swala's log)",
+            error.Untitled => "untitled: not saved; swala's window asks where to save it",
             error.NotStarted => "the search or replace couldn't run (see swala's log)",
             error.Busy => "the search is still running (project_results says when it's done)",
             error.Conflict => "someone else changed that text since; skipped",
@@ -398,9 +305,42 @@ const App = struct {
         try app.view.setOptions(o);
     }
 
+    /// Times the start: the frame loop's set-up ends at the first
+    /// build; the first frame shown is logged at the next.
+    fn timeStartup(app: *App, f: *zui.Ui.Frame) void {
+        const p = app.phases orelse return;
+        const ui = app.ui orelse return;
+        if (!app.built) {
+            p.mark(app.io, .run);
+            app.built = true;
+        }
+        if (ui.frames_shown == 0) {
+            // ponytail: the next build waits for the compositor's frame
+            // callback (a refresh, ~16 ms), which `hyperfine` counts too;
+            // the logged times don't.
+            if (app.exit_after_first) f.redraw_in = 0;
+            return;
+        }
+        app.startupDone();
+        if (app.exit_after_first) f.closeWindow();
+    }
+
+    /// Logs the start once, if a first frame was shown (`main`, after
+    /// the run, when no build came after the first frame).
+    fn startupDone(app: *App) void {
+        const p = app.phases orelse return;
+        const ui = app.ui orelse return;
+        // Before the second frame is shown, the last is the first.
+        if (app.logged or ui.frames_shown != 1) return;
+        app.logged = true;
+        p.firstFrame(ui.last_frame);
+        std.log.scoped(.startup).info("{f}", .{p.*});
+    }
+
     fn build(app: *App, f: *zui.Ui.Frame) !void {
         app.lock.lockUncancelable(app.io);
         defer app.lock.unlock(app.io);
+        app.timeStartup(f);
         if (app.watch) |w| if (w.take()) try app.reload();
         if (app.watch_keys) |w| if (w.take()) {
             var keys = try Keymap.load(app.gpa, app.io, app.dir);
@@ -477,6 +417,55 @@ test "a reload of a broken config.json keeps the settings in use" {
     try std.testing.expectEqual(5, view.options.tab_width);
 }
 
+test "SWALA_STARTUP_EXIT: the run ends after the first frame shown, the start logged with its times" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .dir = null, .language = null, .ui = &ui, .phases = &s.phases, .exit_after_first = true };
+    var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
+    defer w.close();
+    // Without the exit, the run goes on until the clock runs out.
+    w.advance(10_000);
+    try ui.run(io, &w, &app, App.build);
+    try std.testing.expect(w.clock < 10_000);
+    try std.testing.expect(app.logged);
+    try std.testing.expect(ui.frames_shown <= 2);
+    try std.testing.expect(s.phases.ns.get(.first_frame) > 0);
+    try std.testing.expectEqual(s.phases.frame.total(), s.phases.ns.get(.first_frame));
+}
+
+test "without SWALA_STARTUP_EXIT, the start is logged once by the next build, and the run goes on" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .dir = null, .language = null, .ui = &ui, .phases = &s.phases };
+    var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
+    defer w.close();
+    w.advance(10_000);
+    try ui.run(io, &w, &app, App.build);
+    try std.testing.expectEqual(10_000, w.clock); // ran until the clock ran out
+    try std.testing.expect(app.logged);
+    try std.testing.expect(s.phases.ns.get(.run) > 0);
+    // The first frame's times, not the last's.
+    const first = s.phases.frame;
+    app.startupDone();
+    try std.testing.expectEqual(first, s.phases.frame);
+}
+
 /// Says on `w` why swala's window can't open (`err`, from
 /// `zui.Window.openFromEnv` in `env`): what's wrong on one line, what to
 /// do on the next. zui's `NoDisplay` and `ConnectionRefused` each cover two
@@ -513,18 +502,32 @@ fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.proces
     }
 }
 
-/// Environment variable `name` as a whole number, else `default` (with
-/// a warning when it's set but not one).
-fn envNumber(env: *const std.process.Environ.Map, name: []const u8, default: u64) u64 {
-    const v = env.get(name) orelse return default;
-    return std.fmt.parseInt(u64, v, 10) catch {
-        std.log.warn("{s}={s}: not a whole number; using {d}", .{ name, v, default });
-        return default;
-    };
+/// Says in the window that only `first` was opened, naming the files in
+/// `rest` (as many as fit, the others counted).
+fn sayNotOpened(view: *View, first: []const u8, rest: []const [*:0]const u8) void {
+    var names_buf: [320]u8 = undefined;
+    var names: std.Io.Writer = .fixed(&names_buf);
+    var named: usize = 0;
+    // As given (two files of one name in two folders read apart), and
+    // shown even when not UTF-8 (Linux allows any bytes).
+    for (rest) |p| {
+        const name = std.mem.span(p);
+        // Room kept for ", and 999 more".
+        if (names.buffered().len + name.len * 3 + 2 > names_buf.len - 16) break;
+        if (named > 0) names.writeAll(", ") catch unreachable;
+        names.print("{f}", .{std.unicode.fmtUtf8(name)}) catch unreachable;
+        named += 1;
+    }
+    if (named == 0)
+        names.print("{d} files", .{rest.len}) catch unreachable
+    else if (named < rest.len)
+        names.print(", and {d} more", .{rest.len - named}) catch unreachable;
+    view.say(.info, "Opened {f} only: swala opens one file at a time. Not opened: {s}.", .{ std.unicode.fmtUtf8(first), names.buffered() });
 }
 
 test {
     _ = @import("log.zig");
+    _ = @import("startup.zig");
     _ = @import("theme.zig");
     _ = @import("jsonc.zig");
     _ = @import("config.zig");
@@ -534,6 +537,7 @@ test {
     _ = @import("files.zig");
     _ = @import("bench/stats.zig");
     _ = @import("bench/suite.zig");
+    _ = @import("bench/budget.zig");
     _ = @import("find.zig");
     _ = @import("find_bar.zig");
     _ = @import("syntax/lexer.zig");
@@ -663,12 +667,34 @@ test "no window: a sentence saying what's missing for each reason, from the erro
     try expectTwoLines(out.buffered());
 }
 
-test "envNumber: a whole number, else the default" {
-    var env: std.process.Environ.Map = .init(std.testing.allocator);
-    defer env.deinit();
-    try env.put("A", "42");
-    try env.put("B", "lots");
-    try std.testing.expectEqual(42, envNumber(&env, "A", 7));
-    try std.testing.expectEqual(7, envNumber(&env, "B", 7));
-    try std.testing.expectEqual(7, envNumber(&env, "C", 7));
+test "#57: files not opened are named in the window, as many as fit" {
+    const gpa = std.testing.allocator;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    sayNotOpened(&view, "dir/a.txt", &.{ "dir/b.txt", "c.md" });
+    // As given: two files of one name in two folders read apart.
+    try std.testing.expectEqualStrings("Opened dir/a.txt only: swala opens one file at a time. Not opened: dir/b.txt, c.md.", view.notice.text());
+    try std.testing.expectEqual(.info, view.notice.severity);
+    try std.testing.expect(view.notice.revealed);
+
+    // A launcher's whole folder: the first few named, the rest counted.
+    var many: [200][*:0]const u8 = undefined;
+    for (&many) |*m| m.* = "a-rather-long-file-name.txt";
+    sayNotOpened(&view, "a.txt", &many);
+    const t = view.notice.text();
+    try std.testing.expect(std.mem.startsWith(u8, t, "Opened a.txt only: swala opens one file at a time. Not opened: a-rather-long-file-name.txt, "));
+    try std.testing.expect(std.mem.endsWith(u8, t, " more."));
+    try std.testing.expect(std.mem.indexOf(u8, t, "and ") != null);
+
+    // A name too long to list: counted.
+    const long: [400:0]u8 = @splat('x');
+    sayNotOpened(&view, "a.txt", &.{ &long, "b" });
+    try std.testing.expectEqualStrings("Opened a.txt only: swala opens one file at a time. Not opened: 2 files.", view.notice.text());
+
+    // A name that isn't UTF-8 (Linux allows any bytes): shown with a
+    // replacement character, the sentence whole.
+    sayNotOpened(&view, "a.txt", &.{"caf\xe9.txt"});
+    try std.testing.expectEqualStrings("Opened a.txt only: swala opens one file at a time. Not opened: caf\u{FFFD}.txt.", view.notice.text());
 }

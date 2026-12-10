@@ -69,3 +69,27 @@ jobs:
             apt-get install -y -qq --no-install-recommends lintian >/dev/null
             lintian --info --display-info --fail-on error "$deb"
           '
+
+  bench:
+    # swala's benchmarks held to their budgets (src/bench/budgets.zon;
+    # src/bench/budget.zig says how): counted allocations and peak heap
+    # close, times wide. Every number beside its budget in the job
+    # summary; the results kept as an artifact.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+      - name: Benchmarks
+        run: zig build bench -- --check src/bench/budgets.zon --summary bench.md > bench.jsonl
+      - name: Summary
+        if: always()
+        run: if [ -f bench.md ]; then cat bench.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench
+          path: |
+            bench.jsonl
+            bench.md
