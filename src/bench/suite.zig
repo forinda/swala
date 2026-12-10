@@ -13,6 +13,8 @@
 //! - `type_<size>`, `scroll_<size>`: a frame after typing a character,
 //!   after the wheel scrolls a page (milliseconds; the frame lays out, draws and
 //!   renders the window).
+//! - `type_1MB_decorated`: `type_1MB` with 10,000 decorations (#2) spread
+//!   over the text, every one moved by each character typed.
 //! - `startup_1MB`: the font read, a 1 MB file opened, the first frame.
 //! - `memory_open_<size>`, `memory_edited_<size>`: heap bytes for an
 //!   open file (mapped, its lines counted) and after 1000 edits.
@@ -27,6 +29,7 @@ const std = @import("std");
 const zui = @import("zui");
 const stats = @import("stats.zig");
 const Document = @import("../Document.zig");
+const Editor = @import("../Editor.zig");
 const View = @import("../view.zig").View;
 const Buffer = @import("../Buffer.zig");
 const Rope = @import("../rope.zig").Rope;
@@ -73,8 +76,9 @@ pub const Bench = struct {
 
     /// Runs every benchmark (`filter` permitting).
     pub fn all(b: *Bench) !void {
-        for (b.scale.sizes()) |size| {
+        for (b.scale.sizes(), 0..) |size, i| {
             try b.frames(size);
+            if (i == 0) try b.decoratedFrames(size);
             try b.memory(size);
             // Throughput doesn't hang on the size: not 1 GB (minutes).
             if (size <= 100 << 20) try b.findThroughput(size);
@@ -142,6 +146,40 @@ pub const Bench = struct {
             if (s.view.rows_first <= before) return error.NothingScrolled;
             try b.record(scrolling, "frame", "ms", samples);
         }
+    }
+
+    // Typing with 10,000 decorations, each moved through every edit.
+    fn decoratedFrames(b: *Bench, size: usize) !void {
+        var name_buf: [64]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buf, "type_{f}_decorated", .{Size{ .bytes = size }});
+        if (!b.wants(name)) return;
+        const path = try b.textFile(size);
+        var s: Screen = undefined;
+        try s.init(b.gpa, b.io, b.dir, path, .counted);
+        defer s.deinit();
+        const count = 10_000;
+        const items = try b.gpa.alloc(Editor.decoration.Input, count);
+        defer b.gpa.free(items);
+        const tones = std.enums.values(Editor.decoration.Tone);
+        for (items, 0..) |*it, i| {
+            const at = i * (size / count);
+            it.* = .{ .from = at, .to = at + 8, .tone = tones[i % tones.len], .message = "a message", .hint = if (i % 3 == 0) "a hint" else "" };
+        }
+        try s.doc.editor.run(7, .{ .decorate = .{ .source = "bench", .items = items } });
+        const samples = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(samples);
+        for (0..b.warmup + b.samples) |i| {
+            s.w.inject(.{ .text = .init("x") });
+            const took = try s.oneFrame();
+            if (i >= b.warmup) samples[i - b.warmup] = took;
+        }
+        // Self-check: typed at the start, every decoration moved along.
+        const typed = b.warmup + b.samples;
+        var it = s.doc.editor.decorations.in(0, s.doc.editor.buffer.len());
+        var n: usize = 0;
+        while (it.next()) |d| : (n += 1) if (d.start != n * (size / count) + typed) return error.NotMoved;
+        if (n != count) return error.NotMoved;
+        try b.record(name, "frame", "ms", samples);
     }
 
     fn startup(b: *Bench) !void {
@@ -526,7 +564,7 @@ test "every benchmark runs, tiny: one JSON line each, numbers above zero" {
         try names.append(testing.allocator, r.name);
     }
     try testing.expectEqual(b.count, names.items.len);
-    for ([_][]const u8{ "type_64KB", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_64KB", "project_search_20_files", "highlight_edit_64KB" }) |want| {
+    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_64KB", "project_search_20_files", "highlight_edit_64KB" }) |want| {
         for (names.items) |n| {
             if (std.mem.eql(u8, n, want)) break;
         } else {
