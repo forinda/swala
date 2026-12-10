@@ -75,8 +75,9 @@ pub const Heard = union(enum) {
     diagnostics: struct { uri: []const u8, version: ?i64, items: []const Diagnostic },
     /// A definition request's reply; `uri` null when there is none.
     definition: Definition,
-    /// A hover request's reply as plain text ("" for none).
-    hover: struct { id: u64, text: []const u8 },
+    /// A hover request's reply as plain text ("" for none), and the
+    /// range it's about, if it says.
+    hover: struct { id: u64, text: []const u8, range: ?Range = null },
 };
 
 /// Where a definition is: the first place a reply names.
@@ -474,7 +475,11 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
             try out.append(arena, .ready);
         },
         .definition => try out.append(arena, .{ .definition = definitionOf(kind.key, result) }),
-        .hover => try out.append(arena, .{ .hover = .{ .id = kind.key, .text = try hoverText(arena, get(result, "contents") orelse .null) } }),
+        .hover => try out.append(arena, .{ .hover = .{
+            .id = kind.key,
+            .text = try hoverText(arena, get(result, "contents") orelse .null),
+            .range = if (get(result, "range")) |r| rangeOf(r) else null,
+        } }),
         .shutdown => {},
     }
 }

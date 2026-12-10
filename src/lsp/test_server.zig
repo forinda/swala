@@ -25,6 +25,8 @@ pub const Fake = struct {
     launches: usize = 0,
     /// The next launches fail so.
     fail: ?Client.LaunchError = null,
+    /// Every message `received` gave, across launches.
+    seen: std.ArrayList(std.json.Value) = .empty,
     /// What the fake stopped reading: nothing more is read (a hung server).
     deaf: bool = false,
 
@@ -120,6 +122,7 @@ pub const Fake = struct {
         var out: std.ArrayList(std.json.Value) = .empty;
         const a = f.arena.allocator();
         while (try f.reader.next()) |body| try out.append(a, try std.json.parseFromSliceLeaky(std.json.Value, a, body, .{}));
+        try f.seen.appendSlice(a, out.items);
         return out.items;
     }
 
