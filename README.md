@@ -277,7 +277,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | Setting | Default | What |
 |---|---|---|
 | `font` | `"monospace"` | Font families in order, comma-separated (`SWALA_FONT` wins over it) |
-| `theme` | `"dark"` | `dark`, `light`, or `<name>` for `~/.config/swala/themes/<name>.json` |
+| `theme` | `"default"` | a theme, drawn light or dark as your desktop's color scheme says: `default` (swala's pair), `dark` or `light` (always that one), or a theme's `<name>`; `{ "light": "<name>", "dark": "<name>" }` picks one for each |
 | `tab_width` | `4` | Columns between tab stops, 1 to 16 |
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
 | `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width` |
@@ -288,9 +288,16 @@ isn't JSON is left out whole, and the layers below it still apply.
 
 ### Themes
 
-A theme file is JSON in `~/.config/swala/themes/<name>.json`, picked with `"theme": "<name>"`. It starts from `dark`
-or `light` and changes what it names: the window's colors and a style per capture name (the names grammars give
-code, most general first: `keyword.control.import` falls back to `keyword`).
+A theme has a light and a dark variant, and swala draws the one your desktop's color scheme asks for, switching as
+it changes (dark when the desktop has no preference). Its files are JSON, `<name>-light.json` and `<name>-dark.json`
+in `~/.config/swala/themes/`, picked with `"theme": "<name>"`; one `<name>.json` serves both (swala says so once).
+Themes are also read from `themes/` beside the shipped and the machine's `config.json` (`/usr/share/swala/themes/`,
+`/etc/xdg/swala/themes/`); a file of yours with the same name replaces theirs. Both variants' colors are checked
+for contrast (4.5:1 for code, WCAG 1.4.3), each named in the warning.
+
+A theme file starts from `dark` or `light` and changes what it names: the window's colors and a style per capture
+name (the names grammars give code, most general first: `keyword.control.import` falls back to `keyword`).
+`"variant": "light"` or `"dark"` says which of a pair it is; left out, it's what it inherits.
 
 ```jsonc
 {
