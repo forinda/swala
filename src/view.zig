@@ -623,7 +623,8 @@ pub const View = struct {
                 // The keys go to the text, as after a click on it.
                 // ponytail: applied after the frame's typing (a gutter
                 // click doesn't say which event made it); typing in the
-                // same frame lands at the old caret.
+                // same frame lands at the old caret. Applied in order once
+                // it does (forinda/z-ui#636).
                 f.focus(click_id);
             }
         }
