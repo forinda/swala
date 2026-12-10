@@ -4800,6 +4800,7 @@ const LspRig = struct {
 };
 
 test "lsp: the pointer resting on a name asks the server; the answer's first line is a tooltip until the pointer moves on" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;
     try r.init("const abc = 1;\nconst d = abc;\n");
     defer r.deinit();
@@ -4823,6 +4824,7 @@ test "lsp: the pointer resting on a name asks the server; the answer's first lin
 }
 
 test "lsp: show_hover opens the whole answer in a popup at the caret, read by screen readers; Escape closes it and keeps the selection" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;
     try r.init("const abc = 1;\n");
     defer r.deinit();
@@ -4861,6 +4863,7 @@ test "lsp: show_hover opens the whole answer in a popup at the caret, read by sc
 }
 
 test "lsp: F12 selects the definition the server names; with no server for the file, it says so" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;
     try r.init("const abc = 1;\nconst d = abc;\n");
     defer r.deinit();
@@ -4886,6 +4889,7 @@ test "lsp: F12 selects the definition the server names; with no server for the f
 }
 
 test "lsp: the problems panel lists every source's problems; Enter goes to one; Escape closes it, the keys back on the text" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;
     try r.init("const abc = 1\nconst d = abc;\n");
     defer r.deinit();

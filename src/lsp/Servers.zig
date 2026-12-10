@@ -298,6 +298,13 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
 
 fn start(s: *Servers, sv: *Server) void {
     if (sv.gave_up or sv.client.state != .dead) return;
+    // ponytail: Linux only (the client's pipes and processes are Linux
+    // syscalls); Windows and macOS want their own spawn and pipes.
+    if (builtin.os.tag != .linux) {
+        log.info("{s}: language servers run on Linux only for now", .{sv.language});
+        sv.gave_up = true;
+        return;
+    }
     sv.client.start(s.launch, @ptrCast(sv.argv), s.root_uri) catch |e| switch (e) {
         error.NotFound => if (sv.builtin) {
             // Not installed: nothing to say but once, at info.

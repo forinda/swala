@@ -580,8 +580,11 @@ test {
     _ = @import("decorations.zig");
     _ = @import("lsp/framing.zig");
     _ = @import("lsp/position.zig");
-    _ = @import("lsp/Client.zig");
-    _ = @import("lsp/Servers.zig");
+    // Language servers run on Linux only (pipes and processes by syscall).
+    if (@import("builtin").os.tag == .linux) {
+        _ = @import("lsp/Client.zig");
+        _ = @import("lsp/Servers.zig");
+    }
     _ = @import("find_bar.zig");
     _ = @import("syntax/lexer.zig");
     _ = @import("syntax/crash.zig");
