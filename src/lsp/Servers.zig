@@ -201,7 +201,7 @@ pub fn flush(s: *Servers, f: *zui.Ui.Frame) error{OutOfMemory}!void {
 /// Asks for the definition at `at` in `doc`; heard in a later `poll`.
 /// False when no server can (`notice` says why).
 pub fn askDefinition(s: *Servers, doc: *Document, at: usize) error{OutOfMemory}!bool {
-    const sv, const e = s.entryOf(doc) orelse return s.none("No language server is running for this file.");
+    const sv, const e = s.entryOf(doc) orelse return s.none(s.whyNot(doc));
     try sv.client.didChange(&e.lsp, &doc.editor.buffer);
     const id = try sv.client.ask(.definition, &e.lsp, at) orelse return s.none("This file's language server doesn't go to definitions.");
     if (s.definition) |d| try d.server.client.cancel(d.id);
@@ -221,7 +221,7 @@ pub fn askHover(s: *Servers, doc: *Document, at: usize, keyboard: bool) error{Ou
         }
         if (h.id != null or h.text != null) return true;
     }
-    const sv, const e = s.entryOf(doc) orelse return if (keyboard) s.none("No language server is running for this file.") else false;
+    const sv, const e = s.entryOf(doc) orelse return if (keyboard) s.none(s.whyNot(doc)) else false;
     try sv.client.didChange(&e.lsp, &doc.editor.buffer);
     const id = try sv.client.ask(.hover, &e.lsp, at) orelse return if (keyboard) s.none("This file's language server doesn't describe what's under the caret.") else false;
     if (h.id) |old| if (h.server) |o| try o.client.cancel(old);
@@ -238,6 +238,21 @@ pub fn hoverAt(s: *const Servers, doc: *const Document, at: usize) ?*const Hover
     if (t.len == 0) return null;
     if (at != h.at and !(at >= h.start and at < h.end)) return null;
     return h;
+}
+
+/// Why no server can answer for `doc`: none set, one starting, or one
+/// that isn't running (stopped, or its command missing).
+fn whyNot(s: *Servers, doc: *const Document) []const u8 {
+    const none_set = "No language server is set for this file.";
+    const o = for (s.files.list.items) |o| {
+        if (&o.doc == doc) break o;
+    } else return none_set;
+    const set = setFor(s.config, o) orelse return none_set;
+    for (s.servers.items) |sv| if (std.mem.eql(u8, sv.language, set.language)) {
+        if (!sv.gave_up and sv.client.state != .dead) return "This file's language server is starting; try again in a moment.";
+        break;
+    };
+    return "This file's language server isn't running.";
 }
 
 fn none(s: *Servers, text: []const u8) bool {
@@ -764,6 +779,20 @@ test "Save As: the server closes the old file and opens the new one" {
     try r.frame(0);
     try testing.expectEqualStrings(old, (try r.last("textDocument/didClose")).object.get("params").?.object.get("textDocument").?.object.get("uri").?.string);
     try testing.expect(std.mem.endsWith(u8, (try r.last("textDocument/didOpen")).object.get("params").?.object.get("textDocument").?.object.get("uri").?.string, "/b.zig"));
+}
+
+test "asked before the server is ready: said it's starting; with none set, said so" {
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("a.zig", "x\n");
+    try r.frame(0);
+    try testing.expect(!try r.s.askDefinition(&o.doc, 0));
+    try testing.expectEqualStrings("This file's language server is starting; try again in a moment.", r.s.notice.?.text);
+    const t = try r.open("a.txt", "x\n");
+    try r.frame(0);
+    try testing.expect(!try r.s.askDefinition(&t.doc, 0));
+    try testing.expectEqualStrings("No language server is set for this file.", r.s.notice.?.text);
 }
 
 test "a crash clears the server's decorations and restarts it with back-off; five deaths in three minutes stop it" {

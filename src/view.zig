@@ -800,6 +800,8 @@ pub const View = struct {
         // With a hover popup open, its text too: read as it opens.
         const hover_note: []const u8 = if (v.servers) |sv| if (sv.hover.popup) if (v.document) |doc| if (sv.hoverAt(doc, caret)) |h| cutText(try plainHover(f.arena, h.text.?), Editor.decoration.max_message) else "" else "" else "" else "";
         try f.describeBy(click_id, if (hover_note.len == 0) caret_notes else if (caret_notes.len == 0) hover_note else try std.mem.concat(f.arena, u8, &.{ caret_notes, "; ", hover_note }));
+        // A definition or `show_hover` asked and not answered yet.
+        if (v.servers) |sv| if (sv.definition != null or (sv.hover.keyboard and sv.hover.id != null)) f.setBusy(click_id);
         // Baseline and top of line 0, f64 (far above in a big file); row
         // positions are made from them in f64, then drawn as f32.
         const top = @round(text_view.y + pad + m.ascent - scroll.y);
@@ -5052,10 +5054,13 @@ test "lsp: F12 selects the definition the server names; with no server for the f
     try r.view.runLocal(.{ .select = .{ .tail = 26, .head = 26 } });
     r.key(.f12, .{});
     try r.frame();
+    try r.frame();
+    try std.testing.expect(nodeOf(&r.ui, .document, "text").?.state.busy); // waiting
     var root_buf: [std.fs.max_path_bytes]u8 = undefined;
     const a = root_buf[0..try r.tmp.dir.realPathFile(std.testing.io, "a.zig", &root_buf)];
     try r.answer("textDocument/definition", try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}}}}", .{a}));
     try std.testing.expectEqual([2]usize{ 6, 9 }, r.range());
+    try std.testing.expect(!nodeOf(&r.ui, .document, "text").?.state.busy);
     // Nothing found: said.
     r.key(.f12, .{});
     try r.frame();
