@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: MIT
+
+//! The little of git's configuration files project search needs
+//! (https://git-scm.com/docs/git-config#_configuration_file): which file
+//! holds the user's global ignore rules (`core.excludesFile`,
+//! https://git-scm.com/docs/gitignore).
+//!
+//! Files are read in git's order, a later value replacing an earlier one:
+//! `$XDG_CONFIG_HOME/git/config` (else `~/.config/git/config`),
+//! `~/.gitconfig`, then the repository's `.git/config`. Without
+//! `core.excludesFile`, the file is `$XDG_CONFIG_HOME/git/ignore` (else
+//! `~/.config/git/ignore`).
+//!
+//! The syntax read: `[section]` headers (a `[section "sub"]` is another
+//! section), `key = value` lines, `#` and `;` comments, quoted values with
+//! `\"`, `\\`, `\n` and `\t` escapes. Names are matched case aside. A
+//! value starting with `~/` is under the home folder; a relative one is
+//! under the searched folder (git takes it from where it runs). Lines that
+//! don't read are skipped.
+// ponytail: no system config (/etc/gitconfig), no `include`/`includeIf`,
+// no `~user/`, no continued lines; the git reader of E21 (#20) replaces
+// this.
+
+const std = @import("std");
+
+/// Where to look: the home folder and `$XDG_CONFIG_HOME`, absolute; null
+/// is unset (no home: no global file).
+pub const Places = struct {
+    home: ?[]const u8 = null,
+    xdg_config_home: ?[]const u8 = null,
+};
+
+/// Limit on each file read.
+pub const max_file = 1 << 20;
+
+/// The path of the user's global ignore file, in `arena`, or null when
+/// there's none to read. `root`: the searched folder, holding `.git`.
+pub fn excludesFile(arena: std.mem.Allocator, io: std.Io, root: std.Io.Dir, places: Places) error{OutOfMemory}!?[]const u8 {
+    const home = places.home orelse return null;
+    if (!std.fs.path.isAbsolute(home)) return null;
+    const xdg = if (places.xdg_config_home) |x| if (x.len > 0 and std.fs.path.isAbsolute(x)) x else null else null;
+    const config_dir = xdg orelse try std.fs.path.join(arena, &.{ home, ".config" });
+    var value: ?[]const u8 = null;
+    const files = [_][]const u8{
+        try std.fs.path.join(arena, &.{ config_dir, "git", "config" }),
+        try std.fs.path.join(arena, &.{ home, ".gitconfig" }),
+    };
+    for (files) |path| {
+        const text = read(arena, io, std.Io.Dir.cwd(), path) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => continue,
+        };
+        if (find(text, "core", "excludesfile")) |v| value = try unquote(arena, v);
+    }
+    if (read(arena, io, root, ".git/config")) |text| {
+        if (find(text, "core", "excludesfile")) |v| value = try unquote(arena, v);
+    } else |e| if (e == error.OutOfMemory) return error.OutOfMemory;
+
+    const v = value orelse return try std.fs.path.join(arena, &.{ config_dir, "git", "ignore" });
+    if (v.len == 0) return null;
+    if (std.mem.startsWith(u8, v, "~/")) return try std.fs.path.join(arena, &.{ home, v[2..] });
+    return v; // absolute, or relative to the root (read from it)
+}
+
+fn read(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, path: []const u8) ![]const u8 {
+    return dir.readFileAlloc(io, path, arena, .limited(max_file));
+}
+
+/// The raw value of the last `key` in `[section]` of `text`, its comment
+/// cut and its ends trimmed; null when it isn't there.
+pub fn find(text: []const u8, section: []const u8, key: []const u8) ?[]const u8 {
+    var in_section = false;
+    var found: ?[]const u8 = null;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (line.len == 0 or line[0] == '#' or line[0] == ';') continue;
+        if (line[0] == '[') {
+            const end = std.mem.indexOfScalar(u8, line, ']') orelse {
+                in_section = false;
+                continue;
+            };
+            const name = std.mem.trim(u8, line[1..end], " \t");
+            in_section = std.ascii.eqlIgnoreCase(name, section);
+            // `[core] key = value` on one line.
+            const rest = std.mem.trim(u8, line[end + 1 ..], " \t");
+            if (in_section and rest.len > 0) if (valueOf(rest, key)) |v| {
+                found = v;
+            };
+            continue;
+        }
+        if (in_section) if (valueOf(line, key)) |v| {
+            found = v;
+        };
+    }
+    return found;
+}
+
+fn valueOf(line: []const u8, key: []const u8) ?[]const u8 {
+    const eq = std.mem.indexOfScalar(u8, line, '=') orelse return null;
+    const name = std.mem.trim(u8, line[0..eq], " \t");
+    if (!std.ascii.eqlIgnoreCase(name, key)) return null;
+    return cutComment(std.mem.trim(u8, line[eq + 1 ..], " \t"));
+}
+
+/// The value up to a `#` or `;` outside quotes, trimmed.
+fn cutComment(v: []const u8) []const u8 {
+    var quoted = false;
+    var i: usize = 0;
+    while (i < v.len) : (i += 1) switch (v[i]) {
+        '\\' => i += 1,
+        '"' => quoted = !quoted,
+        '#', ';' => if (!quoted) return std.mem.trimEnd(u8, v[0..i], " \t"),
+        else => {},
+    };
+    return v;
+}
+
+/// The value with its quotes taken off and escapes read.
+fn unquote(arena: std.mem.Allocator, v: []const u8) error{OutOfMemory}![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < v.len) : (i += 1) switch (v[i]) {
+        '"' => {},
+        '\\' => {
+            i += 1;
+            if (i == v.len) break;
+            try out.append(arena, switch (v[i]) {
+                'n' => '\n',
+                't' => '\t',
+                else => v[i],
+            });
+        },
+        else => try out.append(arena, v[i]),
+    };
+    return out.items;
+}
+
+const testing = std.testing;
+
+test "find: sections and keys case aside, the last one wins, comments and quotes" {
+    const text =
+        \\# a comment
+        \\[user]
+        \\    excludesFile = not this
+        \\[core "sub"]
+        \\    excludesFile = nor this
+        \\[CORE]
+        \\    editor = vi
+        \\    ExcludesFile = first
+        \\[core]
+        \\    excludesfile = "a ;quoted\" #name" ; comment
+        \\[alias]
+        \\    excludesFile = no
+    ;
+    try testing.expectEqualStrings("\"a ;quoted\\\" #name\"", find(text, "core", "excludesfile").?);
+    try testing.expectEqual(null, find(text, "core", "pager"));
+    try testing.expectEqualStrings("x", find("[core] excludesfile = x", "core", "excludesfile").?);
+    try testing.expectEqual(null, find("[core\nexcludesfile = x", "core", "excludesfile"));
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqualStrings("a ;quoted\" #name", try unquote(arena.allocator(), find(text, "core", "excludesfile").?));
+    try testing.expectEqualStrings("a\tb\\", try unquote(arena.allocator(), "a\\tb\\\\"));
+}
+
+test "every prefix of a config file reads without a panic" {
+    const text = "[core]\n\texcludesFile = \"~/x\\\" ; y\" # z\n[core \"s\"] a = \\";
+    for (0..text.len + 1) |n| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        if (find(text[0..n], "core", "excludesfile")) |v| _ = try unquote(arena.allocator(), v);
+    }
+}
+
+test "no home: no global file; an empty value: none either" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqual(null, try excludesFile(arena.allocator(), testing.io, tmp.dir, .{}));
+    try tmp.dir.createDirPath(testing.io, ".git");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".git/config", .data = "[core]\nexcludesFile =\n" });
+    try testing.expectEqual(null, try excludesFile(arena.allocator(), testing.io, tmp.dir, .{ .home = "/nowhere" }));
+}

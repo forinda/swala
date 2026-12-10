@@ -50,6 +50,9 @@ pub const ProjectPanel = struct {
     /// How searches run: without it (no threads), none does.
     background: ?struct { io: std.Io, wake: Rope.Done } = null,
     search: ?*Search = null,
+    /// Where the user's global ignore file is (`HOME`,
+    /// `XDG_CONFIG_HOME`); unset in tests, so theirs is never read.
+    global_ignore: @import("project/git_config.zig").Places = .{},
     results: std.ArrayList(search.FileMatches) = .empty,
     progress: Search.Progress = .{},
     /// The query isn't a valid regex.
@@ -163,7 +166,7 @@ pub const ProjectPanel = struct {
         defer gpa.free(buffers);
         p.search = Search.start(gpa, bg.io, p.root, .{
             .query = .{ .pattern = p.query.items, .regex = p.regex, .case_sensitive = p.case_sensitive, .whole_word = p.whole_word },
-            .walk = .{ .include = include.items, .exclude = exclude.items },
+            .walk = .{ .include = include.items, .exclude = exclude.items, .global = p.global_ignore },
             .hold = p.hold,
             .max_matches = p.max_matches,
         }, buffers, bg.wake) catch |e| switch (e) {

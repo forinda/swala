@@ -115,8 +115,9 @@ it. swala needs a Wayland desktop session; without one it says what's missing an
   categories `\p{L}`, groups `(...)`, `(?:...)`, `(?<name>...)`, repetition `* + ? {n,m}` (lazy with `?`), anchors
   `^ $ \b`, flags `(?i)`, `(?m)`, `(?s)`, `(?x)`. No backreferences or lookaround: every search runs in linear time.
   Replacements take `$1`, `${name}`, `$0` (the whole match) and `$$` (a dollar sign).
-- **Project search:** Ctrl+Shift+F searches every file in the project that `.gitignore` and `.ignore` don't exclude,
-  as you type, with the same options and a file filter. Results are listed by file; Enter or a click opens one.
+- **Project search:** Ctrl+Shift+F searches every file in the project that `.gitignore`, `.ignore`,
+  `.git/info/exclude` and your global ignore file don't exclude (git's `core.excludesFile`, else
+  `~/.config/git/ignore`), as you type, with the same options and a file filter. Results are listed by file; Enter or a click opens one.
   Replace all changes every match, one undo step per file; a file changed since the search is left alone and
   counted. At most 10,000 matches are listed.
 - **Undo and redo:** Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y. Each edit command is one step.

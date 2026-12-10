@@ -3,7 +3,8 @@
 //! The files a project search reads: every file under a folder, as
 //! ripgrep picks them.
 //!
-//! - Ignore rules (`ignore.zig`) from `.git/info/exclude`, then each
+//! - Ignore rules (`ignore.zig`) from the user's global ignore file
+//!   (`core.excludesFile`, `git_config.zig`), `.git/info/exclude`, then each
 //!   folder's `.gitignore` and `.ignore`, read before the folder's entries
 //!   are judged; an ignored folder isn't entered.
 //! - Hidden files and folders (names starting with `.`) are left out
@@ -21,16 +22,20 @@
 
 const std = @import("std");
 const ignore = @import("ignore.zig");
+const git_config = @import("git_config.zig");
 
 pub const Options = struct {
     /// Read hidden files and folders too.
     hidden: bool = false,
-    /// Apply .gitignore, .ignore and .git/info/exclude.
+    /// Apply .gitignore, .ignore, .git/info/exclude and the global ignore file.
     ignore_files: bool = true,
     /// Only files matching one of these, when any.
     include: []const []const u8 = &.{},
     /// Never these files or folders.
     exclude: []const []const u8 = &.{},
+    /// Where the user's global ignore file is looked for
+    /// (`git_config.zig`); with no home, there's none.
+    global: git_config.Places = .{},
 };
 
 /// The files under `root` (opened with `.iterate = true`) to search, in
@@ -41,7 +46,12 @@ pub fn files(arena: std.mem.Allocator, io: std.Io, root: std.Io.Dir, opts: Optio
     var exclude: ignore.Rules = .init(arena);
     for (opts.include) |g| try include.add("", g);
     for (opts.exclude) |g| try exclude.add("", g);
-    if (opts.ignore_files) try readRules(arena, io, root, "", ".git/info/exclude", &rules);
+    if (opts.ignore_files) {
+        // The user's global file first: every other file overrides it.
+        if (try git_config.excludesFile(arena, io, root, opts.global)) |path|
+            try readRules(arena, io, if (std.fs.path.isAbsolute(path)) std.Io.Dir.cwd() else root, "", path, &rules);
+        try readRules(arena, io, root, "", ".git/info/exclude", &rules);
+    }
 
     var out: std.ArrayList([]const u8) = .empty;
     // Folders to read, depth first; each sorted so the list is too.
@@ -170,4 +180,42 @@ test "a raised stop flag ends the walk" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     try testing.expectEqual(0, (try files(arena.allocator(), testing.io, tmp.dir, .{}, &stop)).len);
+}
+
+test "the user's global ignore file: core.excludesFile, else git/ignore under the config folder; lowest priority" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const abs = abs_buf[0..try tmp.dir.realPathFile(testing.io, ".", &abs_buf)];
+    var paths: [3][std.fs.max_path_bytes]u8 = undefined;
+    const home = try std.fmt.bufPrint(&paths[0], "{s}/home", .{abs});
+    const xdg = try std.fmt.bufPrint(&paths[1], "{s}/home/.config", .{abs});
+    try tmp.dir.createDirPath(testing.io, "repo");
+    var repo = try tmp.dir.openDir(testing.io, "repo", .{ .iterate = true });
+    defer repo.close(testing.io);
+    try write(repo, "a.zig", "");
+    try write(repo, "a.swp", "");
+    try write(repo, "notes.local", "");
+    try write(repo, "keep.swp", "");
+    try write(repo, ".gitignore", "!keep.swp\n");
+
+    // No global file: nothing more ignored.
+    try expectFiles(repo, .{ .global = .{ .home = home, .xdg_config_home = xdg } }, &.{ "a.swp", "a.zig", "keep.swp", "notes.local" });
+    // The default place.
+    try write(tmp.dir, "home/.config/git/ignore", "*.swp\n");
+    try expectFiles(repo, .{ .global = .{ .home = home, .xdg_config_home = xdg } }, &.{ "a.zig", "keep.swp", "notes.local" });
+    // Without XDG_CONFIG_HOME: ~/.config.
+    try expectFiles(repo, .{ .global = .{ .home = home } }, &.{ "a.zig", "keep.swp", "notes.local" });
+    // core.excludesFile in ~/.gitconfig, with ~ for home, replaces the default.
+    try write(tmp.dir, "home/.gitconfig", "[user]\n\tname = x\n[Core]\n\texcludesFile = ~/my-ignore # mine\n");
+    try write(tmp.dir, "home/my-ignore", "*.local\n");
+    try expectFiles(repo, .{ .global = .{ .home = home, .xdg_config_home = xdg } }, &.{ "a.swp", "a.zig", "keep.swp" });
+    // The repository's own config is read last and wins.
+    const other = try std.fmt.bufPrint(&paths[2], "{s}/other-ignore", .{abs});
+    try write(tmp.dir, "other-ignore", "a.zig\n");
+    var cfg_buf: [std.fs.max_path_bytes + 64]u8 = undefined;
+    try write(repo, ".git/config", try std.fmt.bufPrint(&cfg_buf, "[core]\n\texcludesfile = \"{s}\"\n", .{other}));
+    try expectFiles(repo, .{ .global = .{ .home = home, .xdg_config_home = xdg } }, &.{ "a.swp", "keep.swp", "notes.local" });
+    // Not with the ignore files off.
+    try expectFiles(repo, .{ .ignore_files = false, .global = .{ .home = home, .xdg_config_home = xdg } }, &.{ "a.swp", "a.zig", "keep.swp", "notes.local" });
 }
