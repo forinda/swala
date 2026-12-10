@@ -163,6 +163,9 @@ pub const Keymap = struct {
     /// False when keymap.json was there but couldn't be read as bindings
     /// (not JSON, not an object, unreadable): a reload keeps the keys in use.
     usable: bool = true,
+    /// The layers (bits by index in `load`'s list) whose file was left
+    /// out as unreadable; see `config.Config.broken`.
+    broken: u16 = 0,
     bindings: std.ArrayList(Binding) = .empty,
     /// Strokes of a chord typed so far.
     pending: Strokes = .{},
@@ -208,7 +211,8 @@ pub const Keymap = struct {
     pub fn load(gpa: std.mem.Allocator, io: std.Io, layers: []const Layer) error{OutOfMemory}!Keymap {
         var km: Keymap = try .default(gpa);
         errdefer km.deinit();
-        for (layers) |l| {
+        for (layers, 0..) |l, i| {
+            const bit = @as(u16, 1) << @intCast(@min(i, 15));
             var name_buf: [std.fs.max_path_bytes]u8 = undefined;
             const name = std.fmt.bufPrint(&name_buf, "{s}/{s}", .{ l.path, file_name }) catch file_name;
             const text = l.dir.readFileAlloc(io, file_name, gpa, .limited(1 << 20)) catch |e| switch (e) {
@@ -216,13 +220,16 @@ pub const Keymap = struct {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => {
                     log.warn("{s}: {t}; this file left out", .{ name, e });
-                    km.usable = false;
+                    km.broken |= bit;
                     continue;
                 },
             };
             defer gpa.free(text);
+            km.usable = true;
             _ = try km.apply(text, name);
+            if (!km.usable) km.broken |= bit;
         }
+        km.usable = km.broken == 0;
         return km;
     }
 

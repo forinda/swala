@@ -369,7 +369,7 @@ const App = struct {
         if (app.watch) |w| if (w.take()) try app.reload();
         if (app.watch_keys) |w| if (w.take()) {
             var keys = try Keymap.load(app.gpa, app.io, app.layers);
-            if (!keys.usable) {
+            if (keys.broken & ~app.view.keymap.broken != 0) {
                 keys.deinit();
                 std.log.warn("{s}: keeping the keys in use", .{Keymap.file_name});
                 return app.view.build(f);
@@ -387,7 +387,7 @@ const App = struct {
     // styles resolved per theme); applying them live needs both rebuilt.
     fn reload(app: *App) !void {
         var fresh = try configMod.Config.load(app.gpa, app.io, app.layers);
-        if (!fresh.usable) {
+        if (fresh.broken & ~app.config.broken != 0) {
             fresh.deinit();
             std.log.warn("{s}: keeping the settings in use", .{configMod.file_name});
             return;
@@ -441,6 +441,42 @@ test "a reload of a broken config.json keeps the settings in use" {
     try app.reload();
     try std.testing.expectEqual(3, view.options.tab_width);
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = configMod.file_name, .data = "{ \"tab_width\": 5 }" });
+    try app.reload();
+    try std.testing.expectEqual(5, view.options.tab_width);
+}
+
+test "a layer broken from the start doesn't hold back the user's changes; one that breaks later does" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected (#62)
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    defer @import("lines.zig").setTabWidth(4);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "machine");
+    try tmp.dir.createDirPath(io, "user");
+    var machine = try tmp.dir.openDir(io, "machine", .{});
+    defer machine.close(io);
+    var user = try tmp.dir.openDir(io, "user", .{});
+    defer user.close(io);
+    try machine.writeFile(io, .{ .sub_path = configMod.file_name, .data = "{ \"tab_width\": " });
+    try user.writeFile(io, .{ .sub_path = configMod.file_name, .data = "{ \"tab_width\": 3 }" });
+    const layers: []const configMod.Layer = &.{ .{ .dir = machine, .path = "machine" }, .{ .dir = user, .path = "user" } };
+    var config = try configMod.Config.load(gpa, io, layers);
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &view, .config = &config, .layers = layers, .language = null };
+    try app.apply();
+    try std.testing.expectEqual(3, view.options.tab_width);
+    try user.writeFile(io, .{ .sub_path = configMod.file_name, .data = "{ \"tab_width\": 5 }" });
+    try app.reload();
+    try std.testing.expectEqual(5, view.options.tab_width);
+    // The user's file saved half-written: the 5 stays.
+    try user.writeFile(io, .{ .sub_path = configMod.file_name, .data = "{ \"tab_width\": " });
     try app.reload();
     try std.testing.expectEqual(5, view.options.tab_width);
 }

@@ -100,9 +100,14 @@ pub const Config = struct {
     languages: []const Language = &.{},
     file_types: []const FileType = &.{},
     language_servers: []const LanguageServer = &.{},
-    /// False when the file was there but couldn't be read as settings
-    /// (not JSON, not an object, unreadable): a reload keeps what's in use.
+    /// False when a file was there but couldn't be read as settings
+    /// (not JSON, not an object, unreadable).
     usable: bool = true,
+    /// The layers (bits by index in `load`'s list) whose file was left
+    /// out so: a reload keeps what's in use only when a layer read before
+    /// is now broken (a file half-written), so a layer already broken
+    /// doesn't hold back changes to the others.
+    broken: u16 = 0,
 
     pub fn deinit(c: *Config) void {
         if (c.arena) |*a| a.deinit();
@@ -152,7 +157,12 @@ pub const Config = struct {
             } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers")) {
                 c.options.set(key, v) catch log.warn("{s}: {s}: {s}; left out", .{ file, key, if (key[0] == 't') "not a whole number from 1 to 16" else "not true or false" });
             } else if (std.mem.eql(u8, key, "languages")) {
-                c.languages = try merge(Language, "name", a, c.languages, try parseLanguages(a, v, file));
+                const over = try parseLanguages(a, v, file);
+                // A setting left out or refused keeps the one below.
+                for (over) |*l| if (l.tab_width == null) for (c.languages) |old| {
+                    if (std.mem.eql(u8, old.name, l.name)) l.tab_width = old.tab_width;
+                };
+                c.languages = try merge(Language, "name", a, c.languages, over);
             } else if (std.mem.eql(u8, key, "file_types")) {
                 c.file_types = try merge(FileType, "pattern", a, c.file_types, try parseFileTypes(a, v, file));
             } else if (std.mem.eql(u8, key, "language_servers")) {
@@ -165,18 +175,16 @@ pub const Config = struct {
     /// A layer's entries, then those below it that it doesn't name (by
     /// `field`): the higher layer's come first, so they're found first.
     fn merge(comptime T: type, comptime field: []const u8, a: std.mem.Allocator, below: []const T, over: []const T) error{OutOfMemory}![]const T {
-        var out: std.ArrayList(T) = .empty;
-        try out.appendSlice(a, over);
-        for (below) |old| {
-            const named = for (over) |o| {
-                if (std.mem.eql(u8, @field(o, field), @field(old, field))) break true;
-            } else false;
-            if (!named) try out.append(a, old);
-        }
+        var named: std.StringHashMapUnmanaged(void) = .empty;
+        try named.ensureTotalCapacity(a, @intCast(over.len));
+        for (over) |o| named.putAssumeCapacity(@field(o, field), {});
+        var out: std.ArrayList(T) = try .initCapacity(a, over.len + below.len);
+        out.appendSliceAssumeCapacity(over);
+        for (below) |old| if (!named.contains(@field(old, field))) out.appendAssumeCapacity(old);
         return out.items;
     }
 
-    fn parseLanguages(a: std.mem.Allocator, v: std.json.Value, file: []const u8) error{OutOfMemory}![]const Language {
+    fn parseLanguages(a: std.mem.Allocator, v: std.json.Value, file: []const u8) error{OutOfMemory}![]Language {
         if (v != .object) {
             log.warn("{s}: languages: not an object; left out", .{file});
             return &.{};
@@ -300,7 +308,8 @@ pub const Config = struct {
     pub fn load(gpa: std.mem.Allocator, io: Io, layers: []const Layer) error{OutOfMemory}!Config {
         var c: Config = .{};
         errdefer c.deinit();
-        for (layers) |l| {
+        for (layers, 0..) |l, i| {
+            const bit = @as(u16, 1) << @intCast(@min(i, 15));
             var name_buf: [std.fs.max_path_bytes]u8 = undefined;
             const name = std.fmt.bufPrint(&name_buf, "{s}/{s}", .{ l.path, file_name }) catch file_name;
             const text = l.dir.readFileAlloc(io, file_name, gpa, .limited(max_size)) catch |e| switch (e) {
@@ -308,18 +317,23 @@ pub const Config = struct {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.StreamTooLong => {
                     log.warn("{s}: over {d} bytes; this file left out", .{ name, max_size });
-                    c.usable = false;
+                    c.broken |= bit;
                     continue;
                 },
                 else => {
                     log.warn("{s}: {t}; this file left out", .{ name, e });
-                    c.usable = false;
+                    c.broken |= bit;
                     continue;
                 },
             };
             defer gpa.free(text);
+            const before = c.usable;
+            c.usable = true;
             try c.apply(gpa, text, name);
+            if (!c.usable) c.broken |= bit;
+            c.usable = before;
         }
+        c.usable = c.broken == 0;
         return c;
     }
 
@@ -603,4 +617,32 @@ test "the shipped config.json is every setting, at its default" {
     const root = try jsonc.parse(arena.allocator(), text, &place);
     try testing.expectEqual(settings.len, root.object.count());
     for (settings) |k| try testing.expect(root.object.contains(k));
+}
+
+test "layers: an invalid value in a higher layer keeps the lower one's, inside languages too" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected (#62)
+    var c = try Config.parse(testing.allocator, "{ \"languages\": { \"markdown\": { \"tab_width\": 2 } } }", "machine");
+    defer c.deinit();
+    try c.apply(testing.allocator, "{ \"languages\": { \"markdown\": { \"tab_width\": 99 } } }", "user");
+    try testing.expectEqual(2, c.tabWidthFor("markdown"));
+    try c.apply(testing.allocator, "{ \"languages\": { \"markdown\": { \"tab_width\": 3 } } }", "user");
+    try testing.expectEqual(3, c.tabWidthFor("markdown"));
+}
+
+test "layers: many keys on both sides merge, each found" {
+    var a: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer a.deinit();
+    var c: Config = .{};
+    defer c.deinit();
+    for ([_]u8{ 'a', 'b' }) |side| {
+        var text: std.ArrayList(u8) = .empty;
+        try text.appendSlice(a.allocator(), "{ \"file_types\": {");
+        for (0..20_000) |i| try text.print(a.allocator(), "{s}\".{c}{d}\": \"zig\"", .{ if (i == 0) "" else ",", side, i });
+        try text.appendSlice(a.allocator(), "} }");
+        try c.apply(testing.allocator, text.items, "layer");
+    }
+    try testing.expectEqual(40_000, c.file_types.len);
+    try testing.expectEqualStrings(".b0", c.file_types[0].pattern); // the higher layer's first
 }
