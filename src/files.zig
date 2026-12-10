@@ -34,10 +34,10 @@ pub const Files = struct {
 
     /// One open file.
     pub const Open = struct {
+        /// Its `target` (absolute, links resolved; empty while
+        /// untitled) tells two ways of writing a path to one file apart
+        /// from two files.
         doc: Document,
-        /// The file's real path (absolute, links resolved): what tells
-        /// two ways of writing a path to one file apart from two files.
-        real: []const u8,
         language: ?*const languages.Language,
         highlights: ?highlight.Highlights,
         background: ?*Background,
@@ -53,18 +53,17 @@ pub const Files = struct {
             return if (o.language) |l| l.names[0] else null;
         }
 
-        fn deinit(o: *Open, gpa: std.mem.Allocator) void {
+        fn deinit(o: *Open) void {
             // The parse reads the buffer: stopped first.
             if (o.background) |bg| bg.stop();
             if (o.highlights) |*h| h.deinit();
             o.doc.deinit();
-            gpa.free(o.real);
         }
     };
 
     pub fn deinit(fs: *Files) void {
         for (fs.list.items) |o| {
-            o.deinit(fs.gpa);
+            o.deinit();
             fs.gpa.destroy(o);
         }
         fs.list.deinit(fs.gpa);
@@ -75,7 +74,7 @@ pub const Files = struct {
     pub fn find(fs: *const Files, path: []const u8) ?*Open {
         const real = fs.dir.realPathFileAlloc(fs.io, path, fs.gpa) catch return null;
         defer fs.gpa.free(real);
-        for (fs.list.items) |o| if (std.mem.eql(u8, o.real, real)) return o;
+        for (fs.list.items) |o| if (std.mem.eql(u8, o.doc.target, real)) return o;
         return null;
     }
 
@@ -92,11 +91,26 @@ pub const Files = struct {
         const base = fs.dir.realPathFileAlloc(fs.io, root, fs.gpa) catch return out.toOwnedSlice(gpa);
         defer fs.gpa.free(base);
         for (fs.list.items) |o| {
-            const rel = under(base, o.real) orelse continue;
+            const rel = under(base, o.doc.target) orelse continue;
             try out.ensureUnusedCapacity(gpa, 1);
             out.appendAssumeCapacity(.{ .path = rel, .text = o.doc.editor.buffer.snapshot(), .ops = o.doc.editor.buffer.log.items.len });
         }
         return out.toOwnedSlice(gpa);
+    }
+
+    /// A new untitled document (`Document.untitled`), open.
+    pub fn untitled(fs: *Files) !*Open {
+        try fs.list.ensureUnusedCapacity(fs.gpa, 1);
+        const o = try fs.gpa.create(Open);
+        errdefer fs.gpa.destroy(o);
+        o.doc = try Document.untitled(fs.gpa, fs.io, fs.dir);
+        errdefer o.doc.deinit();
+        o.doc.editor.finder.background = .{ .io = fs.io, .wake = fs.wake };
+        o.language = null;
+        o.highlights = null;
+        o.background = null;
+        fs.list.appendAssumeCapacity(o);
+        return o;
     }
 
     /// `path` open: the one already open, else opened now.
@@ -107,8 +121,6 @@ pub const Files = struct {
         errdefer fs.gpa.destroy(o);
         o.doc = try Document.openCounted(fs.gpa, fs.io, fs.dir, path, fs.wake);
         errdefer o.doc.deinit();
-        o.real = try fs.gpa.dupe(u8, o.doc.target); // resolved when opened
-        errdefer fs.gpa.free(o.real);
         // Find (Ctrl+F) searches on a worker thread, waking the frame loop
         // as matches come in.
         o.doc.editor.finder.background = .{ .io = fs.io, .wake = fs.wake };
@@ -231,4 +243,30 @@ test "one file, however its path is written: relative, absolute, with ./ or .." 
     try testing.expectEqual(a, try fs.open("a.txt"));
     try testing.expectEqual(null, fs.find("missing.txt"));
     try testing.expectEqual(1, fs.list.items.len);
+}
+
+test "an untitled document is open but no file; saved as one, it is that file" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var config = try Config.parse(testing.allocator, "{}", "config.json");
+    defer config.deinit();
+    var set = highlight.Set.init(testing.allocator, &@import("theme.zig").Theme.dark);
+    defer set.deinit();
+    var fs: Files = .{ .gpa = testing.allocator, .io = testing.io, .dir = tmp.dir, .wake = .{ .ctx = &config, .call = struct {
+        fn call(_: *anyopaque) void {}
+    }.call }, .config = &config, .set = &set };
+    defer fs.deinit();
+    const u = try fs.untitled();
+    try testing.expect(u.doc.isUntitled());
+    try testing.expectEqual(1, fs.list.items.len);
+    try testing.expectEqual(null, fs.find("."));
+    // Not searched as a file under the folder.
+    const none = try fs.buffers(testing.allocator, ".");
+    defer testing.allocator.free(none);
+    try testing.expectEqual(0, none.len);
+
+    try u.doc.editor.run(@import("Buffer.zig").local, .{ .insert = .{ .text = "hi" } });
+    try u.doc.saveAs("notes.txt");
+    try testing.expectEqual(u, fs.find("notes.txt").?);
+    try testing.expectEqual(u, try fs.open("./notes.txt")); // not opened twice
 }

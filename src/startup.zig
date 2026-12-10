@@ -1,0 +1,530 @@
+// SPDX-License-Identifier: MIT
+
+//! swala's start (#26): what is set up before the window opens, and how
+//! long each part took, up to the first frame shown.
+//!
+//! `Startup.init` reads the settings (config.json), finds and loads the
+//! fonts, picks the theme, sets up syntax highlighting, opens the file
+//! and makes the view with its keys: `main` and the startup benchmark
+//! both run it, so the numbers are of what users run.
+//!
+//! `Phases` times each part from `main`: once the first frame is shown,
+//! swala logs one line (scope `startup`, level info):
+//!
+//! ```text
+//! first frame 84.2 ms after main: config 0.3, fonts 61.0 (catalog scanned), theme 0.1, …
+//! ```
+//!
+//! `SWALA_LOG=startup:info swala file.zig` shows it.
+// ponytail: "shown" is the first frame handed to the compositor
+// (`wl_surface.commit`), not pixels on screen; wp-presentation-time in
+// zui would give the latter. The time from exec to `main` (the loader)
+// isn't logged: `hyperfine` with `SWALA_STARTUP_EXIT=1` sees it.
+
+const std = @import("std");
+const zui = @import("zui");
+const View = @import("view.zig").View;
+const languages = @import("syntax/languages.zig");
+const themeMod = @import("theme.zig");
+const configMod = @import("config.zig");
+const watchMod = @import("watch.zig");
+const Keymap = @import("keymap.zig").Keymap;
+const Files = @import("files.zig").Files;
+const Rope = @import("rope.zig").Rope;
+const crash = @import("syntax/crash.zig");
+const highlight = @import("syntax/highlight.zig");
+const Background = @import("syntax/Background.zig");
+
+const d = zui.fonts.discovery;
+
+/// The parts of a start, in order. `window` (the Wayland connection),
+/// `servers` (screen readers, the desktop's settings, watches, remote
+/// commands) and `run` (the frame loop's own set-up, up to the first
+/// build) are timed by `main` only.
+pub const Phase = enum { config, fonts, theme, syntax, file, view, keymap, window, servers, run, first_frame };
+
+/// How long each phase took, in nanoseconds.
+pub const Phases = struct {
+    ns: std.EnumArray(Phase, u64) = .initFill(0),
+    /// Whether the font catalog came from the cache.
+    catalog: enum { none, scanned, cached } = .none,
+    /// The first frame shown: build, render, present (`Ui.last_frame`).
+    frame: zui.Ui.FrameTime = .{},
+    /// When the last phase ended.
+    last: std.Io.Timestamp = .zero,
+
+    /// Starts timing now.
+    pub fn begin(io: std.Io) Phases {
+        return .{ .last = .now(io, .awake) };
+    }
+
+    /// Adds the time since the last mark to `phase`.
+    pub fn mark(p: *Phases, io: std.Io, phase: Phase) void {
+        const t: std.Io.Timestamp = .now(io, .awake);
+        const took: u64 = @intCast(@max(0, p.last.durationTo(t).toNanoseconds()));
+        p.ns.set(phase, p.ns.get(phase) + took);
+        p.last = t;
+    }
+
+    /// Records the first frame shown (its time is `first_frame`).
+    pub fn firstFrame(p: *Phases, t: zui.Ui.FrameTime) void {
+        p.frame = t;
+        p.ns.set(.first_frame, t.total());
+    }
+
+    /// All phases together.
+    pub fn total(p: *const Phases) u64 {
+        var sum: u64 = 0;
+        for (p.ns.values) |v| sum += v;
+        return sum;
+    }
+
+    /// "first frame 84.2 ms after main: config 0.3, fonts 61.0 (catalog
+    /// cached), …, first frame 11.4 (build 3.1, render 7.9, present
+    /// 0.4)", milliseconds.
+    pub fn format(p: Phases, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.print("first frame {d:.1} ms after main:", .{ms(p.total())});
+        var name_buf: [16]u8 = undefined;
+        for (std.enums.values(Phase), 0..) |phase, i| {
+            try w.print("{s} {s} {d:.1}", .{ if (i == 0) "" else ",", spaced(&name_buf, @tagName(phase)), ms(p.ns.get(phase)) });
+            if (phase == .fonts and p.catalog != .none) try w.print(" (catalog {t})", .{p.catalog});
+        }
+        try w.print(" (build {d:.1}, render {d:.1}, present {d:.1})", .{ ms(p.frame.build_ns), ms(p.frame.render_ns), ms(p.frame.present_ns) });
+    }
+};
+
+const testing = std.testing;
+
+test "Phases add up and format in order, in milliseconds" {
+    var p: Phases = .{};
+    p.ns.set(.config, 300_000);
+    p.ns.set(.fonts, 61_000_000);
+    p.ns.set(.window, 9_800_000);
+    p.catalog = .cached;
+    p.firstFrame(.{ .build_ns = 3_100_000, .render_ns = 7_900_000, .present_ns = 400_000 });
+    try testing.expectEqual(82_500_000, p.total());
+    var buf: [512]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try p.format(&w);
+    try testing.expectEqualStrings("first frame 82.5 ms after main: config 0.3, fonts 61.0 (catalog cached), theme 0.0, syntax 0.0, file 0.0, view 0.0, keymap 0.0, window 9.8, servers 0.0, run 0.0, first frame 11.4 (build 3.1, render 7.9, present 0.4)", w.buffered());
+}
+
+test "a mark adds the time since the last one to its phase" {
+    var p: Phases = .begin(testing.io);
+    p.mark(testing.io, .config);
+    p.mark(testing.io, .config);
+    p.mark(testing.io, .fonts);
+    try testing.expect(p.ns.get(.config) > 0);
+    try testing.expect(p.ns.get(.fonts) > 0);
+    try testing.expectEqual(p.ns.get(.config) + p.ns.get(.fonts), p.total());
+}
+
+/// Everything set up before the window opens, kept as long as swala
+/// runs (pointers into it are kept: it doesn't move once `init` began).
+pub const Startup = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    phases: Phases,
+
+    /// ~/.config/swala (null: none, or it can't be opened).
+    config_dir: ?std.Io.Dir = null,
+    /// config.json's and keymap.json's stamps before they were read: an
+    /// edit made before the watches start is seen.
+    config_seen: ?watchMod.Stamp = null,
+    keys_seen: ?watchMod.Stamp = null,
+    config: configMod.Config,
+
+    catalog: ?d.Catalog = null,
+    loaded: d.Loaded,
+    /// The text's fonts, and the bundled sans for widgets before them.
+    faces: []zui.text.Face,
+    ui_faces: []zui.text.Face,
+    sans: zui.Font,
+    theme: themeMod.Theme,
+
+    /// ~/.local/state/swala: grammars' crash flags.
+    state_buf: [std.fs.max_path_bytes]u8 = undefined,
+    state_dir: ?std.Io.Dir = null,
+    flags: crash.Flags,
+    /// This process's flag names, for `crash.Names.install` (`main`:
+    /// signal handlers are the process's, not a test's).
+    flag_names: crash.Names = undefined,
+    set: highlight.Set,
+
+    files: Files,
+    /// The file shown (untitled when none was named).
+    opened: *Files.Open,
+    view: View,
+    /// Why `init` failed with `error.CannotOpen`.
+    open_error: anyerror = error.Unexpected,
+
+    /// Sets everything up for `path` (null: an untitled document) in
+    /// `env`, the fonts and theme into `ui`, timing each phase from
+    /// `phases`. The file not opened: `error.CannotOpen`, the reason in
+    /// `open_error`. `signals`: the crash flags' Ctrl-C handler is
+    /// installed before any parse starts (`main` only: handlers are the
+    /// process's). After an error `ui` is only fit to be deinitialized:
+    /// its glyph cache holds fonts whose bytes are gone.
+    pub fn init(s: *Startup, gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, ui: *zui.Ui, path: ?[]const u8, phases: Phases, signals: bool) !void {
+        s.gpa = gpa;
+        s.io = io;
+        s.phases = phases;
+        s.open_error = error.Unexpected;
+        const wake: Rope.Done = .{ .ctx = ui, .call = struct {
+            fn call(ctx: *anyopaque) void {
+                const u: *zui.Ui = @ptrCast(@alignCast(ctx));
+                u.wake();
+            }
+        }.call };
+
+        // Settings: config.json in ~/.config/swala (config.zig).
+        var config_buf: [std.fs.max_path_bytes]u8 = undefined;
+        s.config_dir = if (configMod.configDir(&config_buf, env.get("XDG_CONFIG_HOME"), env.get("HOME"))) |p|
+            std.Io.Dir.cwd().openDir(io, p, .{}) catch null
+        else
+            null;
+        errdefer if (s.config_dir) |*dir| dir.close(io);
+        s.config_seen = if (s.config_dir) |dir| watchMod.stamp(io, dir, configMod.file_name) else null;
+        s.keys_seen = if (s.config_dir) |dir| watchMod.stamp(io, dir, Keymap.file_name) else null;
+        s.config = try configMod.Config.load(gpa, io, s.config_dir);
+        errdefer s.config.deinit();
+        s.phases.mark(io, .config);
+
+        // Fonts: `font` in config.json, or $SWALA_FONT for one run: tried
+        // left to right per character, as family names, .ttf/.ttc paths or
+        // `monospace`; the bundled mono font is always in the list (last
+        // unless the setting names it earlier). SWALA_FONT_DISCOVERY=off
+        // skips scanning system fonts.
+        const setting = env.get("SWALA_FONT") orelse s.config.font;
+        const discover = !std.mem.eql(u8, env.get("SWALA_FONT_DISCOVERY") orelse "on", "off") and d.wantsCatalog(setting);
+        s.catalog = if (discover) try catalogFor(gpa, io, env) else null;
+        errdefer if (s.catalog) |*c| c.deinit();
+        if (s.catalog) |c| s.phases.catalog = if (c.cached) .cached else .scanned;
+        var sources: std.ArrayList(d.Source) = .empty;
+        defer sources.deinit(gpa);
+        try d.resolve(gpa, if (s.catalog) |*c| c else null, setting, .bundled_mono, &sources);
+        s.loaded = try d.load(gpa, io, sources.items, env.get("HOME"));
+        errdefer s.loaded.deinit();
+        s.faces = try gpa.alloc(zui.text.Face, s.loaded.fonts.items.len);
+        errdefer gpa.free(s.faces);
+        for (s.faces, s.loaded.fonts.items) |*face, *font| face.* = .{ .font = font, .id = try ui.glyphs.addFont(font.*) };
+        // The bundled sans for widgets (the find bar), then the text's
+        // fonts for what it lacks.
+        s.sans = try zui.Font.parse(zui.fonts.sans);
+        s.ui_faces = try gpa.alloc(zui.text.Face, s.faces.len + 1);
+        errdefer gpa.free(s.ui_faces);
+        s.ui_faces[0] = .{ .font = &s.sans, .id = try ui.glyphs.addFont(s.sans) };
+        @memcpy(s.ui_faces[1..], s.faces);
+        ui.faces = s.ui_faces;
+        errdefer ui.faces = &.{};
+        s.phases.mark(io, .fonts);
+
+        // The theme: `theme` in config.json: dark (the default), light, or a
+        // theme file's name (<name>.json in ~/.config/swala/themes; see
+        // theme.zig).
+        if (env.get("SWALA_THEME") != null) std.log.warn("SWALA_THEME is no longer read: set \"theme\" in config.json", .{});
+        var themes_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var themes_dir: ?std.Io.Dir = if (themeMod.themesDir(&themes_buf, env.get("XDG_CONFIG_HOME"), env.get("HOME"))) |p|
+            std.Io.Dir.cwd().openDir(io, p, .{}) catch null
+        else
+            null;
+        s.theme = themeMod.pick(gpa, io, themes_dir, s.config.theme);
+        errdefer s.theme.deinit();
+        if (themes_dir) |*dir| dir.close(io);
+        ui.theme = s.theme.ui;
+        s.phases.mark(io, .theme);
+
+        // Syntax highlighting, for the languages swala has grammars for
+        // (by the file's extension, else its first line): parsed on a worker
+        // thread, which wakes the frame loop when a tree is in (files.zig).
+        //
+        // Safety limits (#259): files over $SWALA_SYNTAX_MAX_MB (16) and
+        // parses over $SWALA_SYNTAX_BUDGET_MS (3000) are colored by a small
+        // lexer instead; a grammar that crashed swala (its flag left in
+        // ~/.local/state/swala) isn't run again until the flag is deleted.
+        s.state_dir = if (crash.stateDir(&s.state_buf, env.get("XDG_STATE_HOME"), env.get("HOME"))) |p|
+            std.Io.Dir.cwd().createDirPathOpen(io, p, .{ .open_options = .{ .iterate = true } }) catch |e| blk: {
+                std.log.warn("{s}: {t}; grammars' crash flags not kept", .{ p, e });
+                break :blk null;
+            }
+        else
+            null;
+        errdefer if (s.state_dir) |*dir| dir.close(io);
+        s.flags = .init(io, s.state_dir);
+        if (s.state_dir) |dir| {
+            var names: [languages.all.len][]const u8 = undefined;
+            for (&names, languages.all) |*n, l| n.* = l.names[0];
+            s.flag_names.init(dir, s.flags.pid, &names);
+            // Ctrl-C mid-parse isn't a crash: the handler removes our flags.
+            if (signals) s.flag_names.install();
+            s.flags.path = crash.stateDir(&s.state_buf, env.get("XDG_STATE_HOME"), env.get("HOME")).?;
+        }
+        s.set = highlight.Set.init(gpa, &s.theme);
+        s.set.flags = &s.flags;
+        errdefer s.set.deinit();
+        s.phases.mark(io, .syntax);
+
+        // The files open: the one named, then those project search opens.
+        s.files = .{ .gpa = gpa, .io = io, .dir = std.Io.Dir.cwd(), .wake = wake, .config = &s.config, .set = &s.set, .parsing = .{
+            .max_bytes = envNumber(env, "SWALA_SYNTAX_MAX_MB", Background.default_max_bytes >> 20) << 20,
+            .budget_ms = envNumber(env, "SWALA_SYNTAX_BUDGET_MS", Background.default_budget_ms),
+            .flags = &s.flags,
+        } };
+        errdefer s.files.deinit();
+        s.opened = if (path) |p| s.files.open(p) catch |e| {
+            s.open_error = e;
+            return error.CannotOpen;
+        } else try s.files.untitled();
+        try s.files.parse(s.opened);
+        s.phases.mark(io, .file);
+
+        s.view = try View.init(gpa, s.faces, &s.opened.doc.editor);
+        errdefer s.view.deinit();
+        try s.view.show(&s.opened.doc.editor, &s.opened.doc, s.opened.syntax());
+        // Project search (Ctrl+Shift+F) in the working folder, on threads.
+        s.view.project.background = .{ .io = io, .wake = wake };
+        s.view.files = &s.files;
+        s.phases.mark(io, .view);
+
+        // keymap.json over the default keys (keymap.zig).
+        const keys = try Keymap.load(gpa, io, s.config_dir);
+        s.view.keymap.deinit();
+        s.view.keymap = keys;
+        s.phases.mark(io, .keymap);
+    }
+
+    pub fn deinit(s: *Startup) void {
+        const io = s.io;
+        s.view.deinit();
+        s.files.deinit();
+        s.set.deinit();
+        if (s.state_dir) |*dir| dir.close(io);
+        s.theme.deinit();
+        s.gpa.free(s.ui_faces);
+        s.gpa.free(s.faces);
+        s.loaded.deinit();
+        if (s.catalog) |*c| c.deinit();
+        s.config.deinit();
+        if (s.config_dir) |*dir| dir.close(io);
+    }
+};
+
+/// The system's fonts in `env` (the XDG data folders' `fonts`), through
+/// zui's cache of them in `cacheDir` (`fonts.cache`): a start with no
+/// font changed stats the fonts, opening none.
+// ponytail: a cache that's missing or stale (a font added) scans before
+// the first frame; a scan in the background would swap the font after.
+pub fn catalogFor(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map) error{OutOfMemory}!d.Catalog {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const dirs = try d.linuxDirs(arena.allocator(), .{
+        .home = env.get("HOME"),
+        .xdg_data_home = env.get("XDG_DATA_HOME"),
+        .xdg_data_dirs = env.get("XDG_DATA_DIRS"),
+    });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    return d.scanCached(gpa, io, dirs, cacheDir(&buf, env.get("XDG_CACHE_HOME"), env.get("HOME")));
+}
+
+/// Where swala keeps its caches: `$XDG_CACHE_HOME/swala`, else
+/// `~/.cache/swala` (as config.json's and crash flags' folders are
+/// found); null with neither.
+pub fn cacheDir(buf: []u8, xdg_cache_home: ?[]const u8, home: ?[]const u8) ?[]const u8 {
+    if (xdg_cache_home) |x| if (std.fs.path.isAbsolute(x))
+        return std.fmt.bufPrint(buf, "{s}/swala", .{x}) catch null;
+    const h = home orelse return null;
+    return std.fmt.bufPrint(buf, "{s}/.cache/swala", .{h}) catch null;
+}
+
+/// Environment variable `name` as a whole number, else `default` (with
+/// a warning when it's set but not one).
+pub fn envNumber(env: *const std.process.Environ.Map, name: []const u8, default: u64) u64 {
+    const v = env.get(name) orelse return default;
+    return std.fmt.parseInt(u64, v, 10) catch {
+        std.log.warn("{s}={s}: not a whole number; using {d}", .{ name, v, default });
+        return default;
+    };
+}
+
+fn spaced(buf: []u8, name: []const u8) []const u8 {
+    for (buf[0..name.len], name) |*o, c| o.* = if (c == '_') ' ' else c;
+    return buf[0..name.len];
+}
+
+fn ms(ns: u64) f64 {
+    return @as(f64, @floatFromInt(ns)) / std.time.ns_per_ms;
+}
+
+/// A home for a start in `tmp`: config, data, cache and state folders
+/// under it (absolute, as the XDG spec wants), no system fonts.
+fn testEnv(env: *std.process.Environ.Map, tmp: *const testing.TmpDir) !void {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(testing.io, &buf)];
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("HOME", root);
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+}
+
+/// `name` in `tmp`, from the working folder.
+fn tmpFile(buf: []u8, tmp: *const testing.TmpDir, name: []const u8) []const u8 {
+    return std.fmt.bufPrint(buf, ".zig-cache/tmp/{s}/{s}", .{ tmp.sub_path, name }) catch unreachable;
+}
+
+test "Startup.init reads the settings, opens the file and shows it in a headless frame" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try testEnv(&env, &tmp);
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.createDirPath(io, "config/swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"theme\": \"light\", \"tab_width\": 3 }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/keymap.json", .data = "{ \"ctrl+y\": null }" }); // unbinds redo
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = "const hello = 1;\n" });
+    var path_buf: [256]u8 = undefined;
+
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, tmpFile(&path_buf, &tmp, "a.zig"), .begin(io), false);
+    defer s.deinit();
+    try testing.expectEqual(3, s.config.options.tab_width);
+    var light = themeMod.pick(gpa, io, null, "light");
+    defer light.deinit();
+    try testing.expectEqual(light.ui.colors.surface, ui.theme.colors.surface);
+    var defaults = try Keymap.load(gpa, io, null);
+    defer defaults.deinit();
+    try testing.expectEqual(defaults.bindings.items.len - 1, s.view.keymap.bindings.items.len);
+    try testing.expect(s.opened.language != null); // Zig, by its extension
+    for ([_]Phase{ .config, .fonts, .theme, .syntax, .file, .view, .keymap }) |p| try testing.expect(s.phases.ns.get(p) > 0);
+    try testing.expectEqual(.none, s.phases.catalog); // discovery off
+
+    var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
+    defer w.close();
+    try ui.run(io, &w, &s.view, View.build);
+    try testing.expectEqual(1, ui.frames_shown);
+    for (ui.semantics) |n| {
+        if (n.role == .document) break;
+    } else return error.TestExpectedEqual;
+}
+
+test "Startup.init: a file that can't be read is CannotOpen, with the reason" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try testEnv(&env, &tmp);
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    var path_buf: [256]u8 = undefined;
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try testing.expectError(error.CannotOpen, s.init(gpa, testing.io, &env, &ui, tmpFile(&path_buf, &tmp, "missing.txt"), .begin(testing.io), false));
+    try testing.expectEqual(error.FileNotFound, s.open_error);
+}
+test "envNumber: a whole number, else the default" {
+    var env: std.process.Environ.Map = .init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("A", "42");
+    try env.put("B", "lots");
+    try std.testing.expectEqual(42, envNumber(&env, "A", 7));
+    try std.testing.expectEqual(7, envNumber(&env, "B", 7));
+    try std.testing.expectEqual(7, envNumber(&env, "C", 7));
+}
+
+test "cacheDir: XDG_CACHE_HOME's swala, else ~/.cache/swala; a relative XDG_CACHE_HOME is ignored" {
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("/x/swala", cacheDir(&buf, "/x", "/h").?);
+    try testing.expectEqualStrings("/h/.cache/swala", cacheDir(&buf, null, "/h").?);
+    try testing.expectEqualStrings("/h/.cache/swala", cacheDir(&buf, "rel", "/h").?);
+    try testing.expectEqual(null, cacheDir(&buf, null, null));
+    var tiny: [4]u8 = undefined;
+    try testing.expectEqual(null, cacheDir(&tiny, "/long/path", null));
+}
+
+/// `data/fonts/<name>` in `tmp` holding `bytes`, dated an hour back:
+/// zui's cache doesn't trust a font changed within seconds of a scan.
+fn addFont(tmp: *const testing.TmpDir, name: []const u8, bytes: []const u8) !void {
+    const io = testing.io;
+    try tmp.dir.createDirPath(io, "data/fonts");
+    var p: [64]u8 = undefined;
+    const sub = try std.fmt.bufPrint(&p, "data/fonts/{s}", .{name});
+    try tmp.dir.writeFile(io, .{ .sub_path = sub, .data = bytes });
+    const hour_ago: std.Io.Timestamp = .fromNanoseconds(std.Io.Clock.real.now(io).nanoseconds - std.time.ns_per_hour);
+    for ([_][]const u8{ sub, "data/fonts" }) |path| try tmp.dir.setTimestamps(io, path, .{ .modify_timestamp = .{ .new = hour_ago } });
+}
+
+/// A start in `env` (untitled), its catalog's families checked: whether
+/// it has `family`, and how the catalog came.
+fn startFor(env: *const std.process.Environ.Map, family: []const u8) !struct { found: bool, catalog: @FieldType(Phases, "catalog") } {
+    const gpa = testing.allocator;
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, testing.io, env, &ui, null, .begin(testing.io), false);
+    defer s.deinit();
+    var found = false;
+    if (s.catalog) |c| for (c.entries.items) |e| {
+        if (std.mem.eql(u8, e.family, family)) found = true;
+    };
+    return .{ .found = found, .catalog = s.phases.catalog };
+}
+
+test "the font catalog is cached in swala's cache folder and read back by the next start" {
+    // zui's font cache trusts files only once they're 2 s old, and Zig's
+    // std can't date a folder back on Windows yet (dirSetTimestamps).
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env: std.process.Environ.Map = .init(testing.allocator);
+    defer env.deinit();
+    try testEnv(&env, &tmp);
+    try env.put("SWALA_FONT", "JetBrains Mono");
+    try addFont(&tmp, "mono.ttf", zui.fonts.mono);
+    try addFont(&tmp, "mono-bold.ttf", zui.fonts.mono_bold);
+    var r = try startFor(&env, "JetBrains Mono");
+    try testing.expect(r.found);
+    try testing.expectEqual(.scanned, r.catalog);
+    try tmp.dir.access(testing.io, "cache/swala/" ++ d.cache_name, .{});
+    r = try startFor(&env, "JetBrains Mono");
+    try testing.expect(r.found);
+    try testing.expectEqual(.cached, r.catalog);
+
+    // A font added since: the cache is stale, the new one found.
+    try addFont(&tmp, "inter.ttf", zui.fonts.sans);
+    r = try startFor(&env, "Inter");
+    try testing.expect(r.found);
+    try testing.expectEqual(.scanned, r.catalog);
+}
+
+test "no cache folder (no HOME, no XDG_CACHE_HOME), or one that can't be made: still starts, scanning" {
+    // zui's font cache trusts files only once they're 2 s old, and Zig's
+    // std can't date a folder back on Windows yet (dirSetTimestamps).
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env: std.process.Environ.Map = .init(testing.allocator);
+    defer env.deinit();
+    try testEnv(&env, &tmp);
+    try env.put("SWALA_FONT", "JetBrains Mono");
+    try addFont(&tmp, "mono.ttf", zui.fonts.mono);
+    // XDG_CACHE_HOME a file: no folder can be made in it.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "cache", .data = "a file" });
+    for (0..2) |_| {
+        const r = try startFor(&env, "JetBrains Mono");
+        try testing.expect(r.found);
+        try testing.expectEqual(.scanned, r.catalog);
+    }
+    _ = env.swapRemove("XDG_CACHE_HOME");
+    _ = env.swapRemove("HOME");
+    var root: [std.fs.max_path_bytes]u8 = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("XDG_DATA_HOME", try std.fmt.bufPrint(&buf, "{s}/data", .{root[0..try tmp.dir.realPath(testing.io, &root)]}));
+    const r = try startFor(&env, "JetBrains Mono");
+    try testing.expect(r.found);
+    try testing.expectEqual(.scanned, r.catalog);
+}
