@@ -477,11 +477,9 @@ test "a reload of a broken config.json keeps the settings in use" {
     try std.testing.expectEqual(5, view.options.tab_width);
 }
 
-/// Environment variable `name` as a whole number, else `default` (with
-/// a warning when it's set but not one).
 /// Says on `w` why swala's window can't open (`err`, from
-/// `zui.Window.openFromEnv` in `env`), in a sentence the user can act on,
-/// as one line. zui's `NoDisplay` and `ConnectionRefused` each cover two
+/// `zui.Window.openFromEnv` in `env`): what's wrong on one line, what to
+/// do on the next. zui's `NoDisplay` and `ConnectionRefused` each cover two
 /// cases, told apart here by the environment and the socket's path.
 fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.process.Environ.Map, diag: zui.Window.Diagnostics) !void {
     const runtime_dir = env.get("XDG_RUNTIME_DIR");
@@ -490,21 +488,33 @@ fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.proces
     const socket = zui.wayland.Connection.socketPath(&buf, runtime_dir, display) catch null;
     switch (err) {
         error.NoDisplay => if (runtime_dir == null)
-            try w.writeAll("swala: XDG_RUNTIME_DIR is not set, so there is no Wayland session to open a window in (over SSH, in a TTY or a container): run swala from your desktop session, or set XDG_RUNTIME_DIR to its folder (/run/user/<uid>) and WAYLAND_DISPLAY to its socket\n")
+            try w.writeAll("swala: XDG_RUNTIME_DIR is not set, so there is no Wayland session here (SSH, a TTY, a container).\n" ++
+                "  Run swala in your desktop session, or set XDG_RUNTIME_DIR (/run/user/<uid>) and WAYLAND_DISPLAY.\n")
         else
-            try w.writeAll("swala: WAYLAND_DISPLAY is not set, so there is no Wayland session here (an X11 session, a TTY, SSH): swala needs a Wayland compositor; log in to a Wayland session (GNOME, KDE Plasma, Sway) and run swala there\n"),
+            try w.writeAll("swala: WAYLAND_DISPLAY is not set, so there is no Wayland session here (X11, a TTY, SSH).\n" ++
+                "  swala needs Wayland: log in to a Wayland session (GNOME, KDE Plasma, Sway) and run it there.\n"),
         error.ConnectionRefused => if (socket) |path| {
             if (std.Io.Dir.cwd().access(io, path, .{})) |_|
-                try w.print("swala: nothing answers at the Wayland socket {s}: the compositor has stopped; restart your session, or set WAYLAND_DISPLAY to a running compositor's socket\n", .{path})
+                try w.print("swala: nothing answers at the Wayland socket {s}: the compositor has stopped.\n" ++
+                    "  Restart your session, or set WAYLAND_DISPLAY to a running compositor's socket.\n", .{path})
             else |_|
-                try w.print("swala: there is no Wayland socket at {s}: WAYLAND_DISPLAY names a compositor that isn't running; set it to your session's socket (ls $XDG_RUNTIME_DIR shows them, wayland-0 for most)\n", .{path});
-        } else try w.writeAll("swala: no compositor answers at the Wayland socket: set WAYLAND_DISPLAY to a running compositor's socket\n"),
-        error.NameTooLong => try w.writeAll("swala: the Wayland socket's path (XDG_RUNTIME_DIR and WAYLAND_DISPLAY together) is longer than a socket allows (107 bytes): shorten one of them\n"),
-        error.MissingGlobal => try w.print("swala: the compositor lacks {s}, which swala needs for its window: run swala on a compositor that has it (GNOME, KDE Plasma, Sway and most others do)\n", .{diag.missing_global orelse "an interface"}),
-        else => try w.print("swala: cannot open a window: {t}\n", .{err}),
+                try w.print("swala: there is no Wayland socket at {s}: no compositor runs there.\n" ++
+                    "  Set WAYLAND_DISPLAY to your session's socket (in $XDG_RUNTIME_DIR, wayland-0 for most).\n", .{path});
+        } else try w.writeAll("swala: no compositor answers at the Wayland socket.\n" ++
+            "  Set WAYLAND_DISPLAY to a running compositor's socket.\n"),
+        error.NameTooLong => try w.writeAll("swala: the Wayland socket's path is longer than a socket allows (107 bytes).\n" ++
+            "  Shorten XDG_RUNTIME_DIR or WAYLAND_DISPLAY.\n"),
+        error.MissingGlobal => try w.print("swala: the compositor lacks {s}, which swala needs for its window.\n" ++
+            "  Run swala on a compositor that has it (GNOME, KDE Plasma, Sway and most others do).\n", .{diag.missing_global orelse "an interface"}),
+        // ponytail: a socket that isn't ours (EACCES) is zui's Unexpected,
+        // logged by zui; forinda/z-ui#632 gives it a name.
+        else => try w.print("swala: cannot open a window: {t}.\n" ++
+            "  Run swala in a Wayland desktop session; SWALA_LOG=debug says more.\n", .{err}),
     }
 }
 
+/// Environment variable `name` as a whole number, else `default` (with
+/// a warning when it's set but not one).
 fn envNumber(env: *const std.process.Environ.Map, name: []const u8, default: u64) u64 {
     const v = env.get(name) orelse return default;
     return std.fmt.parseInt(u64, v, 10) catch {
@@ -582,10 +592,19 @@ fn noWindowFor(buf: []u8, env: *const std.process.Environ.Map) ![]const u8 {
     var w = zui.Window.openFromEnv(std.testing.allocator, env, "t", &diag) catch |e| {
         var out: std.Io.Writer = .fixed(buf);
         try noWindow(&out, std.testing.io, e, env, diag);
+        try expectTwoLines(out.buffered());
         return out.buffered();
     };
     w.close();
     return error.TestUnexpectedResult;
+}
+
+/// What's wrong on one line, what to do on an indented second: short
+/// enough to read in a TTY.
+fn expectTwoLines(m: []const u8) !void {
+    const first = std.mem.indexOfScalar(u8, m, '\n') orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.startsWith(u8, m[first + 1 ..], "  "));
+    try std.testing.expectEqual(first + 1 + std.mem.indexOfScalar(u8, m[first + 1 ..], '\n').?, m.len - 1);
 }
 
 test "no window: a sentence saying what's missing for each reason, from the error it gives" {
@@ -628,13 +647,18 @@ test "no window: a sentence saying what's missing for each reason, from the erro
     m = try noWindowFor(&buf, &env);
     try std.testing.expect(std.mem.startsWith(u8, m, "swala: nothing answers at the Wayland socket "));
 
+    // A name too long for a socket's path.
+    const long: [200]u8 = @splat('w');
+    try env.put("WAYLAND_DISPLAY", &long);
+    m = try noWindowFor(&buf, &env);
+    try std.testing.expect(std.mem.startsWith(u8, m, "swala: the Wayland socket's path"));
+
     // A compositor without what swala needs.
     buf = undefined;
     var out: std.Io.Writer = .fixed(&buf);
     try noWindow(&out, io, error.MissingGlobal, &env, .{ .missing_global = "xdg_wm_base" });
     try std.testing.expect(std.mem.startsWith(u8, out.buffered(), "swala: the compositor lacks xdg_wm_base"));
-    // Every message is one line, ending in a newline.
-    try std.testing.expect(std.mem.endsWith(u8, out.buffered(), "\n"));
+    try expectTwoLines(out.buffered());
 }
 
 test "envNumber: a whole number, else the default" {
