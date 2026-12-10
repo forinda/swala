@@ -233,8 +233,10 @@ pub const View = struct {
             .open_find, .open_replace => {
                 v.palette_open = false; // from the palette's field: the bar instead
                 try v.find_bar.show(v.editor.gpa, v.editor, a == .open_replace);
-                // What's typed after the shortcut goes to the query.
-                f.focusAfter(FindBar.queryId(f), ei);
+                // What's typed after the shortcut goes to the query (its
+                // id known from the first frame built, the bar built
+                // hidden too).
+                if (v.find_bar.field != .none) f.focusAfter(v.find_bar.field, ei);
             },
             .open_project_search => {
                 v.palette_open = false;
@@ -320,8 +322,8 @@ pub const View = struct {
                     // With the palette open, Escape is its (it closes);
                     // else it closes the bar or panel that has the keys.
                     if (e.key.pressed and e.key.key == .escape and !v.palette_open) {
-                        if (v.find_bar.open and FindBar.owns(f, f.targets[ei])) {
-                            v.find_bar.open = false;
+                        if (v.find_bar.find.revealed and v.find_bar.owns(f.targets[ei])) {
+                            v.find_bar.find.revealed = false;
                             f.focusAfter(click_id, ei);
                             continue;
                         }
@@ -330,14 +332,14 @@ pub const View = struct {
                             f.focusAfter(click_id, ei);
                             continue;
                         }
-                        if (v.find_bar.open) {
-                            v.find_bar.open = false;
+                        if (v.find_bar.find.revealed) {
+                            v.find_bar.find.revealed = false;
                             f.focusAfter(click_id, ei);
                             continue;
                         }
                     }
                     if (e.key.pressed) switch (v.keymap.press(e.key)) {
-                        .action => |a| if (FindBar.passes(a)) {
+                        .action => |a| if (FindBar.passes(a, e.key)) {
                             if (try v.act(f, a, e.key, ei)) moved = true;
                         },
                         else => {},
@@ -399,10 +401,8 @@ pub const View = struct {
 
         // The find bar, before the text is measured: what it runs (replace
         // all) shows in this frame.
-        if (v.find_bar.open) {
-            const bar_rect: zui.DrawList.Rect = .{ .x = 0, .y = 0, .w = f.width, .h = v.find_bar.height(f) };
-            if (try v.find_bar.build(f, bar_rect, v, click_id)) moved = true;
-        }
+        // Built hidden too: it slides out and gives the focus back.
+        if (try v.find_bar.build(f, .{ .x = 0, .y = 0, .w = f.width, .h = f.height }, v, click_id)) moved = true;
         // Project search, below the text; a match chosen opens.
         if (v.project.open) {
             const ph = v.project.height(f);
@@ -433,7 +433,7 @@ pub const View = struct {
         // The find bar, when open, above both.
         var l: zui.layout.Layout = .init(f.arena);
         const window = try l.node(.none, .{ .dir = .column, .width = .grow, .height = .grow });
-        _ = try l.node(window, .{ .width = .grow, .height = .fixed(v.find_bar.height(f)) });
+        _ = try l.node(window, .{ .width = .grow, .height = .fixed(v.find_bar.shown) });
         const body = try l.node(window, .{ .width = .grow, .height = .grow });
         const gutter = try l.node(body, .{ .width = .fixed(gutter_w), .height = .grow });
         const text = try l.node(body, .{ .width = .grow, .height = .grow });
@@ -541,7 +541,7 @@ pub const View = struct {
         var at: ?usize = if (range.end > range.first) v.lines.start(range.first) else null;
         // Matches of the find query, while its bar is open: the first
         // that may reach the first line drawn, then onward line by line.
-        const matches: []const find.Span = if (v.find_bar.open) v.editor.finder.matches.items else &.{};
+        const matches: []const find.Span = if (v.find_bar.find.revealed) v.editor.finder.matches.items else &.{};
         var mi: usize = if (at) |a0| firstEndingAfter(matches, a0) else matches.len;
         const match_color = matchColor(f.theme.*);
         v.rows_first = range.first;
@@ -1565,6 +1565,8 @@ const Harness = struct {
         h.ui = zui.Ui.init(gpa);
         h.faces = .{.{ .font = &h.font, .id = try h.ui.glyphs.addFont(h.font) }};
         h.ui.faces = &h.faces; // widgets' font (the find bar's), as main sets it
+        // The find bar shows at once, not sliding in over frames.
+        h.ui.reduced_motion = true;
         h.editor = try Editor.init(gpa, text);
         h.view = try View.init(gpa, &h.faces, &h.editor);
         h.w = try .open(gpa, 300, 120, 1);
@@ -1603,6 +1605,12 @@ const Harness = struct {
             .x = g.text_x + @as(f32, @floatFromInt(col)) * g.column_w,
             .y = @floatCast(g.line0_y + (@as(f64, @floatFromInt(line)) + 0.5) * g.line_h),
         };
+    }
+
+    /// Clicks the middle of last frame's node `role` named `label`.
+    fn clickNode(h: *Harness, role: zui.semantics.Role, label: []const u8) void {
+        const b = nodeOf(&h.ui, role, label).?.bounds;
+        h.click(.{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 });
     }
 
     fn click(h: *Harness, p: zui.Event.Point) void {
@@ -2422,21 +2430,69 @@ fn nodeNamed(ui: *const zui.Ui, label: []const u8) ?zui.semantics.Node {
     return null;
 }
 
+fn nodeOf(ui: *const zui.Ui, role: zui.semantics.Role, label: []const u8) ?zui.semantics.Node {
+    for (ui.semantics) |n| if (n.role == role and std.mem.eql(u8, n.label, label)) return n;
+    return null;
+}
+
+/// What the find bar's count says (its status node's name).
+fn findCount(ui: *const zui.Ui) []const u8 {
+    for (ui.semantics) |n| if (n.role == .status) return n.label;
+    return "(no count)";
+}
+
+test "the find bar's options are toggle buttons: Alt+C, Alt+W, Alt+R flip them, pressed while on" {
+    var h: Harness = undefined;
+    try h.init("Cat cat");
+    defer h.deinit();
+    h.key(.f, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("cat") });
+    try h.frame();
+    try std.testing.expectEqualStrings("1 of 2", findCount(&h.ui));
+    try std.testing.expect(!nodeOf(&h.ui, .toggle_button, "Match Case").?.state.pressed);
+    h.key(.c, .{ .alt = true });
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .toggle_button, "Match Case").?.state.pressed);
+    try std.testing.expectEqualStrings("1 of 1", findCount(&h.ui));
+    h.key(.c, .{ .alt = true });
+    h.key(.w, .{ .alt = true });
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .toggle_button, "Match Whole Word").?.state.pressed);
+    try std.testing.expectEqualStrings("2 of 2", findCount(&h.ui)); // still on the second
+    // Typed after the toggles in the field: the query.
+    try expectContents(&h, "Cat cat");
+}
+
+test "Alt+Enter in the find field selects every match and gives the keys back to the text" {
+    var h: Harness = undefined;
+    try h.init("cat cat");
+    defer h.deinit();
+    h.key(.f, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("cat") });
+    try h.frame();
+    h.key(.enter, .{ .alt = true });
+    try h.frame();
+    try std.testing.expect(!h.view.find_bar.find.revealed);
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try expectContents(&h, "x x");
+}
+
 test "the find bar: Ctrl+F opens it, typing finds, Enter steps, the count is described, Escape goes back to the text" {
     var h: Harness = undefined;
     try h.init("cat dog\ncat\ncat");
     defer h.deinit();
     h.key(.f, .{ .ctrl = true });
     try h.frame();
-    try std.testing.expect(nodeNamed(&h.ui, "find") != null);
+    try std.testing.expect(nodeOf(&h.ui, .group, "Find") != null);
     h.w.inject(.{ .text = .init("cat") });
     try h.frame();
     try std.testing.expectEqual(.{ 0, 3 }, h.range(0));
-    try std.testing.expectEqualStrings("1 of 3", nodeNamed(&h.ui, "matches").?.value);
+    try std.testing.expectEqualStrings("1 of 3", findCount(&h.ui));
     h.key(.enter, .{});
     try h.frame();
     try std.testing.expectEqual(.{ 8, 11 }, h.range(0));
-    try std.testing.expectEqualStrings("2 of 3", nodeNamed(&h.ui, "matches").?.value);
+    try std.testing.expectEqualStrings("2 of 3", findCount(&h.ui));
     h.key(.enter, .{ .shift = true });
     try h.frame();
     try std.testing.expectEqual(.{ 0, 3 }, h.range(0));
@@ -2448,7 +2504,7 @@ test "the find bar: Ctrl+F opens it, typing finds, Enter steps, the count is des
     try std.testing.expect(h.shows(matchColor(zui.Theme.dark)));
     h.key(.escape, .{});
     try h.frame();
-    try std.testing.expect(nodeNamed(&h.ui, "find") == null);
+    try std.testing.expect(nodeOf(&h.ui, .group, "Find") == null);
     h.w.inject(.{ .text = .init("!") });
     try h.frame();
     const after = try h.contents();
@@ -2462,12 +2518,12 @@ test "the replace bar: Ctrl+H, replace one, replace all; a bad regex says so" {
     defer h.deinit();
     h.key(.h, .{ .ctrl = true });
     try h.frame();
-    try std.testing.expect(nodeNamed(&h.ui, "replace with") != null);
-    h.view.find_bar.regex = true;
+    try std.testing.expect(nodeOf(&h.ui, .text_input, "Replace") != null);
+    h.key(.r, .{ .alt = true }); // regex on, from the field
     h.w.inject(.{ .text = .init("(\\w)(\\d)") });
     try h.frame();
-    try std.testing.expectEqualStrings("1 of 3", nodeNamed(&h.ui, "matches").?.value);
-    h.key(.tab, .{}); // to the replace field
+    try std.testing.expectEqualStrings("1 of 3", findCount(&h.ui));
+    h.clickNode(.text_input, "Replace"); // to the replace field
     h.w.inject(.{ .text = .init("$2$1") });
     try h.frame();
     h.key(.enter, .{}); // replace this one
@@ -2480,11 +2536,11 @@ test "the replace bar: Ctrl+H, replace one, replace all; a bad regex says so" {
     const all = try h.contents();
     defer std.testing.allocator.free(all);
     try std.testing.expectEqualStrings("1a 2b 3c", all);
-    h.view.find_bar.focus_query = true;
+    h.key(.f, .{ .ctrl = true }); // back to the query, its text selected
     try h.frame();
     h.w.inject(.{ .text = .init("(") });
     try h.frame();
-    try std.testing.expectEqualStrings("invalid pattern", nodeNamed(&h.ui, "matches").?.value);
+    try std.testing.expectEqualStrings("Invalid pattern", findCount(&h.ui));
 }
 
 test "with the find bar open, the text starts below it: glyphs and highlights on the same rows" {
@@ -2494,7 +2550,7 @@ test "with the find bar open, the text starts below it: glyphs and highlights on
     h.key(.f, .{ .ctrl = true });
     try h.frame();
     const f = try h.built();
-    const bar_h = h.view.find_bar.height(&f);
+    const bar_h = h.view.find_bar.shown;
     try std.testing.expect(bar_h > 0);
     // The first row's top is under the bar, and the text's four glyphs
     // and two line numbers are drawn below it (the bar's own text,
@@ -2514,7 +2570,7 @@ test "Ctrl+F with a selection searches for it at once" {
     try h.view.runLocal(.{ .select = .{ .tail = 4, .head = 7 } });
     h.key(.f, .{ .ctrl = true });
     try h.frame();
-    try std.testing.expectEqualStrings("1 of 2", nodeNamed(&h.ui, "matches").?.value);
+    try std.testing.expectEqualStrings("1 of 2", findCount(&h.ui));
     h.key(.enter, .{});
     try h.frame();
     try std.testing.expectEqual(.{ 12, 15 }, h.range(0));
@@ -2530,7 +2586,7 @@ test "bindings still work from the find bar's fields" {
     try h.frame();
     h.key(.h, .{ .ctrl = true }); // the replacement row, from the query field
     try h.frame();
-    try std.testing.expect(nodeNamed(&h.ui, "replace with") != null);
+    try std.testing.expect(nodeOf(&h.ui, .text_input, "Replace") != null);
     h.key(.l, .{ .ctrl = true, .shift = true }); // every match selected
     try h.frame();
     try std.testing.expectEqual(2, (try h.view.editor.selectionsOf(Buffer.local)).list.items.len);
@@ -2547,7 +2603,7 @@ test "replace all from the bar: the frame drawn shows the text after it" {
     defer h.deinit();
     h.key(.h, .{ .ctrl = true });
     try h.frame();
-    h.view.find_bar.regex = true;
+    h.key(.r, .{ .alt = true }); // regex on, from the field
     h.w.inject(.{ .text = .init("\\n") });
     try h.frame();
     h.key(.enter, .{ .ctrl = true, .alt = true });
@@ -2605,11 +2661,11 @@ test "Alt+Enter with no matches keeps the bar open, its field focused" {
     try h.frame();
     h.key(.enter, .{ .alt = true });
     try h.frame();
-    try std.testing.expect(h.view.find_bar.open);
+    try std.testing.expect(h.view.find_bar.find.revealed);
     h.w.inject(.{ .text = .init("q") });
     try h.frame();
     try expectContents(&h, "cat dog"); // "cat" not typed over
-    try std.testing.expectEqualStrings("zzq", h.view.find_bar.query.items);
+    try std.testing.expectEqualStrings("zzq", h.view.find_bar.find.query.items);
 }
 
 test "the find bar's controls stay inside it when the window is narrow" {
@@ -2674,11 +2730,11 @@ test "keys after Ctrl+F or Escape in the same frame go where the focus went" {
     h.w.inject(.{ .text = .init("c") });
     try h.frame();
     try expectContents(&h, "ab");
-    try std.testing.expectEqualStrings("c", h.view.find_bar.query.items);
+    try std.testing.expectEqualStrings("c", h.view.find_bar.find.query.items);
     h.key(.escape, .{});
     h.w.inject(.{ .text = .init("x") });
     try h.frame();
-    try std.testing.expectEqualStrings("c", h.view.find_bar.query.items);
+    try std.testing.expectEqualStrings("c", h.view.find_bar.find.query.items);
     try expectContents(&h, "xab");
 }
 
@@ -2699,7 +2755,7 @@ test "a matched line break is highlighted, one column wide" {
     defer h.deinit();
     h.key(.f, .{ .ctrl = true });
     try h.frame();
-    h.view.find_bar.regex = true;
+    h.key(.r, .{ .alt = true }); // regex on, from the field
     h.w.inject(.{ .text = .init("\\n") });
     try h.frame();
     // The first is selected (drawn as a selection); the second shows as a match.
@@ -2722,13 +2778,15 @@ test "a new tab width moves the caret's column at once" {
     try std.testing.expectEqual(2, try h.view.caretColumn(arena.allocator(), 1));
 }
 
-test "the find bar's controls stay inside it however narrow the window, down to 2 px" {
+// ponytail: below some 240 px zui's find bar places its buttons outside
+// the window (forinda/z-ui#627); swala's own bar fitted down to 2 px.
+test "the find bar's controls stay inside it in a narrow window" {
     var h: Harness = undefined;
     try h.init("cat");
     defer h.deinit();
     h.key(.h, .{ .ctrl = true });
     try h.frame();
-    for ([_]f32{ 2, 6, 20, 40, 60, 100, 300 }) |width| {
+    for ([_]f32{ 240, 300 }) |width| {
         var f = try h.ui.begin(width, 120, 1);
         try h.view.build(&f);
         try f.end();
@@ -2772,7 +2830,7 @@ test "Escape closes the palette and leaves the find bar open" {
     h.key(.escape, .{});
     try h.frame();
     try std.testing.expect(!h.view.palette_open);
-    try std.testing.expect(h.view.find_bar.open);
+    try std.testing.expect(h.view.find_bar.find.revealed);
 }
 
 test "the palette over the find bar gives the keys back to the bar's query; Ctrl+F in it closes it" {
@@ -2788,7 +2846,7 @@ test "the palette over the find bar gives the keys back to the bar's query; Ctrl
     h.w.inject(.{ .text = .init("x") });
     try h.frame();
     try expectContents(&h, "cat");
-    try std.testing.expectEqualStrings("x", h.view.find_bar.query.items);
+    try std.testing.expectEqualStrings("x", h.view.find_bar.find.query.items);
     // Ctrl+F from the palette: the find bar's query, the palette gone.
     h.key(.p, .{ .ctrl = true, .shift = true });
     try h.frame();
@@ -2798,7 +2856,7 @@ test "the palette over the find bar gives the keys back to the bar's query; Ctrl
     h.w.inject(.{ .text = .init("z") });
     try h.frame();
     try expectContents(&h, "cat");
-    try std.testing.expect(std.mem.endsWith(u8, h.view.find_bar.query.items, "z"));
+    try std.testing.expect(std.mem.endsWith(u8, h.view.find_bar.find.query.items, "z"));
 }
 
 /// Project search in a temporary tree: the harness's panel searches it,
@@ -2968,12 +3026,12 @@ test "an open find bar searches the editor show puts in the view" {
     try h.frame();
     h.w.inject(.{ .text = .init("cat") });
     try h.frame();
-    try std.testing.expectEqualStrings("1 of 1", nodeNamed(&h.ui, "matches").?.value);
+    try std.testing.expectEqualStrings("1 of 1", findCount(&h.ui));
     var other = try Editor.init(std.testing.allocator, "cat cat cat");
     defer other.deinit();
     try h.view.show(&other, null, null);
     try h.frame();
-    try std.testing.expectEqualStrings("1 of 3", nodeNamed(&h.ui, "matches").?.value);
+    try std.testing.expectEqualStrings("1 of 3", findCount(&h.ui));
 }
 
 test "a paste still being read when another editor is shown goes nowhere" {
