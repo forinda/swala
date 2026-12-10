@@ -487,6 +487,10 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
     }
 }
 
+/// The most `workspace/configuration` items answered (a null each);
+/// past it, an error.
+pub const max_config_items = 1024;
+
 /// Answers a request from the server.
 fn answer(c: *Client, method: []const u8, id: std.json.Value, params: ?std.json.Value) error{OutOfMemory}!void {
     if (id != .integer and id != .string) return; // not an id: can't be answered
@@ -494,9 +498,15 @@ fn answer(c: *Client, method: []const u8, id: std.json.Value, params: ?std.json.
         // No settings of ours: null for each item asked (the server's
         // defaults).
         const items = get(params orelse .null, "items");
-        const n = if (items != null and items.? == .array) @min(items.?.array.items.len, 64) else 0;
-        const nulls: [64]?u8 = @splat(null);
-        return c.reply(id, nulls[0..n]);
+        const n = if (items != null and items.? == .array) items.?.array.items.len else 0;
+        if (n <= max_config_items) {
+            const nulls: [max_config_items]?u8 = @splat(null);
+            return c.reply(id, nulls[0..n]);
+        }
+        var body: std.ArrayList(u8) = .empty;
+        defer body.deinit(c.gpa);
+        try c.encode(&body, .{ .jsonrpc = "2.0", .id = id, .@"error" = .{ .code = -32602, .message = "too many items" } });
+        return c.queue(body.items);
     }
     if (std.mem.eql(u8, method, "client/registerCapability") or std.mem.eql(u8, method, "client/unregisterCapability") or
         std.mem.eql(u8, method, "window/workDoneProgress/create"))
@@ -1074,6 +1084,15 @@ test "the server's requests: configuration gets a null per item, unknown methods
     try testing.expectEqualStrings("s", msgs[1].object.get("id").?.string);
     try testing.expectEqual(-32601, msgs[1].object.get("error").?.object.get("code").?.integer);
     try testing.expectEqual(std.json.Value.null, msgs[2].object.get("result").?);
+    // One result per item (70); past `max_config_items`, an error.
+    for ([_]usize{ 70, max_config_items + 1 }) |n| {
+        var many: std.ArrayList(u8) = .empty;
+        defer many.deinit(testing.allocator);
+        for (0..n) |k| try many.appendSlice(testing.allocator, if (k == 0) "{}" else ",{}");
+        try r.send("{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"workspace/configuration\",\"params\":{{\"items\":[{s}]}}}}", .{many.items});
+        const got = (try r.f.received())[0].object;
+        if (n == 70) try testing.expectEqual(70, got.get("result").?.array.items.len) else try testing.expectEqual(-32602, got.get("error").?.object.get("code").?.integer);
+    }
 }
 
 test "a body that isn't JSON-RPC closes the server" {
