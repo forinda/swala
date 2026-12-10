@@ -62,4 +62,4 @@ zig build bench
 
 ## License
 
-[MPL-2.0](LICENSE).
+[MIT](LICENSE). Releases up to v0.1.0 are under MPL-2.0. What swala compiles in keeps its own license (`vendor/`, `licenses/`).

@@ -40,7 +40,7 @@ One story, one branch, one pull request. The issue's "Done when" list is the bar
 - The simplest correct design. Every action a named command. A renamed or removed command, config key, keymap key
   or keybinding is breaking: a `!` in the PR title and `.changes/<name>.md` saying what to do instead.
 - Fast everywhere: a hot path changed comes with `zig build bench` numbers before and after, in the PR.
-- MPL header and a `//!` header linking the spec in every file, `///` on public declarations, `ponytail:` on
+- The license header (`// SPDX-License-Identifier: MIT`) and a `//!` header linking the spec in every file, `///` on public declarations, `ponytail:` on
   deliberate limits, logging through `src/log.zig`.
 
 ## 5. Verify
