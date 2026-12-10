@@ -131,10 +131,9 @@ appimage() {
     APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$2" "$tool" --runtime-file "$runtime" "$appdir" "$3"
 }
 
-# The .deb's Maintainer field. ponytail: a GitHub noreply address, which
-# takes no mail (Debian Policy 3.3 wants one that does); put the
-# maintainer's real address here.
-maintainer="forinda <forinda@users.noreply.github.com>"
+# The .deb's Maintainer field: a name and an address that takes mail
+# (Debian Policy 3.3).
+maintainer="Felix Orinda <forinda82@gmail.com>"
 
 # deb PREFIX ARCH VERSION DIR: the install prefix as a Debian package,
 # DIR/swala_<version>_<amd64|arm64>.deb, for `apt install`: the prefix under usr/,
