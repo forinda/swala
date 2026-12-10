@@ -475,6 +475,9 @@ fn startFor(env: *const std.process.Environ.Map, family: []const u8) !struct { f
 }
 
 test "the font catalog is cached in swala's cache folder and read back by the next start" {
+    // zui's font cache trusts files only once they're 2 s old, and Zig's
+    // std can't date a folder back on Windows yet (dirSetTimestamps).
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var env: std.process.Environ.Map = .init(testing.allocator);
@@ -499,6 +502,9 @@ test "the font catalog is cached in swala's cache folder and read back by the ne
 }
 
 test "no cache folder (no HOME, no XDG_CACHE_HOME), or one that can't be made: still starts, scanning" {
+    // zui's font cache trusts files only once they're 2 s old, and Zig's
+    // std can't date a folder back on Windows yet (dirSetTimestamps).
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var env: std.process.Environ.Map = .init(testing.allocator);
