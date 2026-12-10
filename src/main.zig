@@ -107,7 +107,8 @@ pub fn main(init: std.process.Init) !void {
     }
     const path = std.mem.span(args[1]);
     // A launcher passes every file chosen (`Exec=swala %F`).
-    // ponytail: one file a window; the rest open once swala has tabs.
+    // ponytail: one file a window, the rest named only in the log;
+    // opening them all, and saying so in the window: #57.
     if (args.len > 2) std.log.warn("opening {s} only: swala opens one file at a time ({d} more not opened)", .{ path, args.len - 2 });
     // Made before the document: its line counter wakes the frame loop
     // when done (the document goes first, its counter joined).
@@ -260,6 +261,9 @@ pub fn main(init: std.process.Init) !void {
     defer window.close();
     // Desktops show the desktop entry's name and icon for the window.
     window.setAppId(app_id) catch |e| std.log.warn("app id not set: {t}", .{e});
+    // Started by a launcher (StartupNotify): its token brings the window
+    // to the front (xdg-activation), else the desktop may only say "ready".
+    if (env.get("XDG_ACTIVATION_TOKEN")) |token| window.activate(token) catch |e| std.log.warn("not activated: {t}", .{e});
     // Narrower, the find bar's controls leave the window (forinda/z-ui#627).
     window.setLimits(.{ .min_width = 240, .min_height = 120 }) catch |e| std.log.warn("window limits not set: {t}", .{e});
     // Screen readers (Orca) read the window when the accessibility bus
@@ -542,6 +546,7 @@ test "the desktop entry names swala's app id, its icon and the files it opens" {
     try std.testing.expect(has(entry, "Exec=swala %F"));
     try std.testing.expect(has(entry, "Icon=" ++ app_id));
     try std.testing.expect(has(entry, "StartupWMClass=" ++ app_id));
+    try std.testing.expect(has(entry, "StartupNotify=true"));
     try std.testing.expect(std.mem.indexOf(u8, entry, "\nCategories=Development;TextEditor;") != null);
     try std.testing.expect(std.mem.indexOf(u8, entry, "\nMimeType=text/plain;") != null);
 }

@@ -47,11 +47,13 @@ it for yourself, with `~/.local/bin` on your `PATH`:
 ```sh
 cp -r swala-v$v-x86_64-linux/bin swala-v$v-x86_64-linux/share ~/.local/
 update-desktop-database ~/.local/share/applications
+gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor  # if the icon doesn't show; or log in again
 ```
 
 That puts swala in your desktop's app launcher with its logo (`share/applications/io.github.forinda.swala.desktop`,
 `share/icons/hicolor/scalable/apps/io.github.forinda.swala.svg`), and its windows show the logo in the task bar.
-Opening several files from a file manager opens the first: swala edits one file at a time for now.
+Opening several files from a file manager opens the first: swala edits one file at a time for now, and the launcher
+entry needs a file to open (#57).
 
 ## Building
 
