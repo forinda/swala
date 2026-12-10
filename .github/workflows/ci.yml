@@ -44,4 +44,4 @@ jobs:
         with:
           version: 0.17.0
       - name: Release files
-        run: tools/release.sh dist dist
+        run: tools/release.sh dist zig-out/release

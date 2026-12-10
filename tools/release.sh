@@ -17,7 +17,7 @@
 #                              (PR_TITLE) brings a change file since
 #                              BASE_SHA (.github/workflows/changes.yml)
 #   tools/release.sh dist DIR  the release's files for the zon's version,
-#                              built from HEAD into DIR, and nothing
+#                              built from HEAD into DIR (new or empty), nothing
 #                              published (CI's package job, by hand)
 #
 # RELEASE_DRY_RUN=1 prints what would be pushed or published instead;
@@ -121,7 +121,10 @@ appimage() {
     cp -R "$1/bin" "$1/share" "$appdir/usr/"
     ln -s usr/bin/swala "$appdir/AppRun"
     cp "$1/share/applications/$app.desktop" "$appdir/"
+    cp "$1/LICENSE" "$appdir/usr/share/licenses/swala/LICENSE"
     cp "$1/share/icons/hicolor/scalable/apps/$app.svg" "$appdir/"
+    # ponytail: .DirIcon is the SVG; the spec asks a 256x256 PNG, which
+    # some thumbnailers want. A committed PNG of the logo would fix it.
     ln -s "$app.svg" "$appdir/.DirIcon"
     # Unpacked and run, the tool needs no FUSE (CI's containers lack it).
     APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$2" "$tool" --runtime-file "$runtime" "$appdir" "$3"
@@ -366,6 +369,11 @@ dist)
         exit 2
     fi
     dest=$(cd "$start" && mkdir -p "$2" && cd "$2" && pwd)
+    # Empty, so it holds this run's files only, as SHA256SUMS lists.
+    if [ -n "$(ls -A "$dest")" ]; then
+        echo "release.sh: $2 isn't empty" >&2
+        exit 1
+    fi
     build_dist HEAD "$(version_in_zon)"
     cp "$scratch"/dist/* "$dest/"
     (cd "$dest" && ls -l && cat SHA256SUMS)

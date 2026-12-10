@@ -93,7 +93,7 @@ anywhere; CI's `package` job runs it on every pull request:
 ```sh
 RELEASE_DRY_RUN=1 tools/release.sh propose   # the next version, its section and the PR it would open
 RELEASE_DRY_RUN=1 tools/release.sh publish   # whether the zon's version would be tagged and released; builds and lists the files
-tools/release.sh dist out                     # the release's files for the zon's version, built from HEAD into out/
+tools/release.sh dist zig-out/release         # the release's files for the zon's version, built from HEAD into a new or empty folder
 zig run tools/changelog.zig -- notes 0.1.0   # a released version's notes (once 0.1.0 is out)
 ```
 

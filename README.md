@@ -33,7 +33,7 @@ libraries needed, any distribution with a Wayland desktop), as an AppImage and a
 x86_64 (for aarch64, write `aarch64` in its place):
 
 ```sh
-v=0.1.0  # the release you want
+v=0.1.0  # the release you want (AppImages from the release after v0.1.0)
 curl -LO https://github.com/forinda/swala/releases/download/v$v/SHA256SUMS
 ```
 
@@ -49,7 +49,8 @@ chmod +x swala-v$v-x86_64.AppImage
 ```
 
 Without FUSE (some containers, minimal systems), run it unpacked: `./swala-v$v-x86_64.AppImage --appimage-extract-and-run <file>`.
-It adds no launcher entry by itself; the archive does.
+It adds no launcher entry by itself, so desktops show its logo only once a tool such as Gear Lever or
+AppImageLauncher integrates it; installing the archive's prefix (below) adds the entry.
 
 ### Archive
 
