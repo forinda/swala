@@ -154,7 +154,6 @@ pub fn main(init: std.process.Init) !void {
     // The theme: `theme` in config.json: dark (the default), light, or a
     // theme file's name (<name>.json in ~/.config/swala/themes; see
     // theme.zig).
-    // ponytail: until zui follows the desktop's choice (see core/theme.zig).
     if (env.get("SWALA_THEME") != null) std.log.warn("SWALA_THEME is no longer read: set \"theme\" in config.json", .{});
     var themes_buf: [std.fs.max_path_bytes]u8 = undefined;
     var themes_dir: ?std.Io.Dir = if (themeMod.themesDir(&themes_buf, env.get("XDG_CONFIG_HOME"), env.get("HOME"))) |p|
@@ -250,6 +249,18 @@ pub fn main(init: std.process.Init) !void {
         .lang = env.get("LANG"),
     });
     defer window.close();
+    // Screen readers (Orca) read the window when the accessibility bus
+    // is there (zui's AT-SPI bridge; none: logged at info).
+    var a11y = try zui.atspi.Bridge.open(gpa, env, "swala");
+    defer if (a11y) |*b| b.deinit();
+    ui.accessibility = if (a11y) |*b| b else null;
+    // The desktop's settings (portals): high contrast, reduced motion,
+    // caret blink, double-click time. The theme stays config.json's.
+    // ponytail: the desktop's dark or light style isn't followed: the
+    // syntax colors are resolved once from the theme (highlight.Set);
+    // a "theme": "system" would rebuild them when the desktop changes.
+    ui.follow_system = false;
+    try ui.connectDesktop(env);
     // Built with -Ddebug-server: tests and agents drive swala over a socket.
     var debug: zui.DebugServer = undefined;
     if (build_options.debug_server) {
