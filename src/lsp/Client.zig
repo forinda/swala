@@ -818,6 +818,7 @@ const Rig = struct {
 };
 
 test "initialize offers UTF-8 and UTF-16; the server's pick is used, UTF-16 without one" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -861,6 +862,7 @@ fn apply(gpa: std.mem.Allocator, text: *std.ArrayList(u8), change: std.json.Valu
 }
 
 test "edits go as incremental changes the server can apply: insert, a multi-cursor delete, undo; versions go up" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -911,6 +913,7 @@ test "edits go as incremental changes the server can apply: insert, a multi-curs
 }
 
 test "selection commands at many cursors reach the server as changes it can apply, their undo too (#3)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -948,6 +951,7 @@ test "selection commands at many cursors reach the server as changes it can appl
 }
 
 test "a character typed a byte at a time reaches the server whole: the edit that completes it sends the whole text" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     const gpa = testing.allocator;
     var r: Rig = undefined;
     r.init();
@@ -981,6 +985,7 @@ test "a character typed a byte at a time reaches the server whole: the edit that
 }
 
 test "a server syncing whole documents gets the whole text; so does one past 256 ops" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     const gpa = testing.allocator;
     for ([_][]const u8{ "{\"capabilities\":{\"textDocumentSync\":1}}", incremental }) |caps| {
         var r: Rig = undefined;
@@ -1006,6 +1011,7 @@ test "a server syncing whole documents gets the whole text; so does one past 256
 }
 
 test "replies out of order are each matched; unknown ids and string ids are ignored" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1045,6 +1051,7 @@ test "replies out of order are each matched; unknown ids and string ids are igno
 }
 
 test "definition replies: a list of links takes its first; null and junk are no place" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1074,6 +1081,7 @@ test "definition replies: a list of links takes its first; null and junk are no 
 }
 
 test "hostile diagnostics: huge lines clamped, bad ranges skipped, unknown severities errors, too many cut" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1105,6 +1113,7 @@ test "hostile diagnostics: huge lines clamped, bad ranges skipped, unknown sever
 }
 
 test "the server's requests: configuration gets a null per item, unknown methods -32601" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1134,6 +1143,7 @@ test "the server's requests: configuration gets a null per item, unknown methods
 }
 
 test "a body that isn't JSON-RPC closes the server" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     for ([_][]const u8{ "not json", "[1,2]", "{\"id\":1,\"result\":null}", "{\"jsonrpc\":\"1.0\"}" }) |bad| {
         var r: Rig = undefined;
         r.init();
@@ -1147,6 +1157,7 @@ test "a body that isn't JSON-RPC closes the server" {
 }
 
 test "a server that crashes: dead, its pipes closed" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1158,6 +1169,7 @@ test "a server that crashes: dead, its pipes closed" {
 }
 
 test "a server that stops reading is killed once too much waits" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1179,6 +1191,7 @@ test "a server that stops reading is killed once too much waits" {
 }
 
 test "a write to a server gone (EPIPE) is a death, not swala's" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     // As in a program that left SIGPIPE as it comes (the test runner
     // handles it): the client makes it EPIPE.
     var old: linux.Sigaction = undefined;
@@ -1200,6 +1213,7 @@ test "a write to a server gone (EPIPE) is a death, not swala's" {
 }
 
 test "every prefix and byte flip of a good stream from a server: no panic" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     const stream = "Content-Length: 58\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"a\":1}}}" ++
         "Content-Length: 150\r\n\r\n{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///a\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":1,\"character\":2}}}]}}" ++
         "Content-Length: 98\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"uri\":\"file:///a\",\"range\":{\"start\":{\"line\":0,\"character\":0}}}]}";
@@ -1237,10 +1251,12 @@ fn takeAll(gpa: std.mem.Allocator) !void {
 }
 
 test "out of memory anywhere while taking messages in: an error, nothing leaked" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     try testing.checkAllAllocationFailures(testing.allocator, takeAll, .{});
 }
 
 test "a real process: its exit is heard through a Sources watch and it is reaped; a missing one says so" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     std.Io.Dir.cwd().access(testing.io, "/bin/sh", .{}) catch return error.SkipZigTest;
     var c: Client = .init(testing.allocator);

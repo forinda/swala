@@ -222,7 +222,8 @@ test "a text over several leaves, and one whose lines aren't counted yet" {
     defer file.close(testing.io);
     var uncounted = try Rope.fromFile(testing.allocator, testing.io, file, .never);
     defer uncounted.deinit();
-    try testing.expect(!uncounted.linesKnown());
+    // Windows reads the file (no mapping): its lines are counted at once.
+    if (@import("builtin").os.tag != .windows) try testing.expect(!uncounted.linesKnown());
     try testing.expectEqual(Position{ .line = 1, .character = 4 }, of(&uncounted, 10, .utf16));
     try testing.expectEqual(10, offset(&uncounted, .{ .line = 1, .character = 4 }, .utf16));
     try testing.expectEqual(13, offset(&uncounted, .{ .line = 2, .character = 1 }, .utf16));

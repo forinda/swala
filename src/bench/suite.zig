@@ -966,6 +966,9 @@ test "budgets.zon budgets every benchmark of a full run, and nothing else" {
     var wrong: usize = 0;
     for (failures) |f| switch (f.kind) {
         .unbudgeted, .unmeasured => {
+            // Language servers run on Linux only: elsewhere their
+            // benchmarks are budgeted but not run.
+            if (f.kind == .unmeasured and @import("builtin").os.tag != .linux and std.mem.endsWith(u8, f.name, "_lsp")) continue;
             std.debug.print("{s}: {t}\n", .{ f.name, f.kind });
             wrong += 1;
         },
