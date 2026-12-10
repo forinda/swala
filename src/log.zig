@@ -4,7 +4,7 @@
 //!
 //! zui only emits messages, each with a scope naming its layer
 //! (`std.log.scoped(.wayland)`, `.font`, `.text`, `.render`, `.core`;
-//! swala's own messages use `.swala`);
+//! swala's own messages use `.swala`, its startup times `.startup`);
 //! the app decides what to show. swala hooks `logFn` in through
 //! `std_options` and reads two environment variables at startup:
 //!
