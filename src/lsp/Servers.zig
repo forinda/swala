@@ -107,7 +107,6 @@ const Server = struct {
     /// When it last died (frame clock), within the window.
     deaths: [max_deaths]i64 = undefined,
     deaths_len: usize = 0,
-    started_ms: i64 = 0,
     /// The restart waiting.
     timer: ?zui.Sources.Timer = null,
     /// Not restarted again.
@@ -163,7 +162,7 @@ fn freeServer(s: *Servers, sv: *Server) void {
 pub fn poll(s: *Servers, f: *zui.Ui.Frame) error{OutOfMemory}!void {
     for (f.timers) |t| for (s.servers.items) |sv| if (sv.timer == t) {
         sv.timer = null;
-        s.start(sv, f);
+        s.start(sv);
     };
     var heard: std.ArrayList(Client.Heard) = .empty;
     for (f.fds) |fd| for (s.servers.items) |sv| {
@@ -182,7 +181,7 @@ pub fn poll(s: *Servers, f: *zui.Ui.Frame) error{OutOfMemory}!void {
 pub fn flush(s: *Servers, f: *zui.Ui.Frame) error{OutOfMemory}!void {
     for (s.files.list.items) |o| {
         if (o.doc.isUntitled()) continue;
-        const sv = try s.serverFor(o, f) orelse continue;
+        const sv = try s.serverFor(o) orelse continue;
         try s.sync(sv, &o.doc);
     }
     // A definition asked before an edit is no longer for this text.
@@ -257,7 +256,7 @@ fn entryOf(s: *Servers, doc: *const Document) ?struct { *Server, *Entry } {
 
 /// The server for `o`'s language, started if it isn't running and
 /// may; null when none is set or allowed.
-fn serverFor(s: *Servers, o: *Files.Open, f: *zui.Ui.Frame) error{OutOfMemory}!?*Server {
+fn serverFor(s: *Servers, o: *Files.Open) error{OutOfMemory}!?*Server {
     const set = setFor(s.config, o) orelse return null;
     for (s.servers.items) |sv| if (std.mem.eql(u8, sv.language, set.language)) return if (sv.gave_up) null else sv;
     var running: usize = 0;
@@ -270,7 +269,7 @@ fn serverFor(s: *Servers, o: *Files.Open, f: *zui.Ui.Frame) error{OutOfMemory}!?
         return null;
     }
     const sv = try s.newServer(set);
-    s.start(sv, f);
+    s.start(sv);
     return sv;
 }
 
@@ -297,9 +296,8 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     return sv;
 }
 
-fn start(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
+fn start(s: *Servers, sv: *Server) void {
     if (sv.gave_up or sv.client.state != .dead) return;
-    sv.started_ms = f.time_ms;
     sv.client.start(s.launch, @ptrCast(sv.argv), s.root_uri) catch |e| switch (e) {
         error.NotFound => if (sv.builtin) {
             // Not installed: nothing to say but once, at info.
@@ -342,8 +340,6 @@ fn mourn(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
         s.hover = .{};
     }
     const now = f.time_ms;
-    // A server that ran a while starts its count again.
-    if (now - sv.started_ms >= death_window_ms) sv.deaths_len = 0;
     var kept: usize = 0;
     for (sv.deaths[0..sv.deaths_len]) |t| if (now - t < death_window_ms) {
         sv.deaths[kept] = t;
@@ -754,10 +750,13 @@ test "a crash clears the server's decorations and restarts it with back-off; fiv
     try testing.expectEqual(2, r.count("textDocument/didOpen")); // sent again
     // Four more deaths, each restarted after 2, 4, 8 s: then no more.
     var waits = [_]i64{ 2000, 4000, 8000 };
-    for (&waits) |w| {
+    for (&waits, 3..) |w, n| {
         r.f.closeOut();
         try r.frame(0);
-        try r.frame(w);
+        try r.frame(w - 1);
+        try testing.expectEqual(n - 1, r.f.launches); // not yet
+        try r.frame(1);
+        try testing.expectEqual(n, r.f.launches);
         try r.answerInit(caps);
     }
     try testing.expectEqual(5, r.f.launches);

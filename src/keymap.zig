@@ -52,6 +52,12 @@ pub const Action = union(enum) {
     open_palette,
     /// Open the project search panel.
     open_project_search,
+    /// Go to the definition of what's at the caret (a language server's).
+    go_to_definition,
+    /// Show what a language server says about what's at the caret.
+    show_hover,
+    /// Show or hide the problems panel.
+    toggle_problems,
 };
 
 /// One key with the modifiers held, as bound. Caps Lock and Num Lock
@@ -295,7 +301,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -351,7 +357,7 @@ pub const Keymap = struct {
         for (km.bindings.items) |b| {
             const bound = switch (b.action) {
                 .command => |cmd| std.mem.eql(u8, @tagName(cmd), name) and withoutArgs(cmd),
-                .save => std.mem.eql(u8, name, "save"),
+                .save, .go_to_definition, .show_hover, .toggle_problems => std.mem.eql(u8, name, @tagName(b.action)),
                 else => false,
             };
             if (!bound or km.shadowed(b.strokes.slice())) continue;
@@ -464,6 +470,9 @@ pub const Keymap = struct {
             .{ "shift+f3", .{ .command = .{ .find_previous = .{} } } },
             .{ "f8", .{ .command = .{ .next_problem = .{} } } },
             .{ "shift+f8", .{ .command = .{ .previous_problem = .{} } } },
+            .{ "f12", .go_to_definition },
+            .{ "ctrl+k ctrl+i", .show_hover },
+            .{ "ctrl+shift+m", .toggle_problems },
             .{ "ctrl+shift+l", .{ .command = .{ .select_all_matches = .{} } } },
             .{ "ctrl+c", .copy },
             .{ "ctrl+insert", .copy },
@@ -678,8 +687,9 @@ test "keymap.json: mistakes are reported and left out, the rest applies" {
         \\  "ctrl+u": "paste"
         \\}
     ;
-    // Six bad bindings, and ctrl+k shadowed by the chord after it.
-    try testing.expectEqual(7, try km.apply(text, "keymap.json"));
+    // Six bad bindings, and ctrl+k shadowed by the chord after it and
+    // by the default Ctrl+K Ctrl+I.
+    try testing.expectEqual(8, try km.apply(text, "keymap.json"));
     try testing.expectEqual(Keymap.Result{ .action = .paste }, km.press(stroke(.u, .{ .ctrl = true })));
     try testing.expectEqual(Keymap.Result.none, km.press(stroke(.q, .{ .ctrl = true })));
     // Not JSON, or not an object: nothing changes, one problem.
@@ -725,6 +735,16 @@ test "keymap.json: keys spelled two ways are one binding; set_option takes only 
     defer km.deinit();
     try testing.expectEqual(0, try km.apply("{ \"ctrl+k\": \"save\", \"Ctrl+K\": null }", "keymap.json"));
     try testing.expectEqual(1, try km.apply("{ \"ctrl+j\": { \"set_option\": { \"name\": \"line_numbers\", \"value\": true, \"bogus\": 1 } } }", "keymap.json"));
+}
+
+test "language server actions: bound by default, named in keymap.json, shown in the palette" {
+    var km = try Keymap.default(testing.allocator);
+    defer km.deinit();
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("F12", km.shortcut(&buf, "go_to_definition").?);
+    try testing.expectEqualStrings("Ctrl+K Ctrl+I", km.shortcut(&buf, "show_hover").?);
+    try testing.expectEqualStrings("Ctrl+Shift+M", km.shortcut(&buf, "toggle_problems").?);
+    try testing.expectEqual(Action.go_to_definition, try Keymap.actionOf(testing.allocator, .{ .string = "go_to_definition" }));
 }
 
 test "a command's shortcut, as the palette shows it; none when unbound" {

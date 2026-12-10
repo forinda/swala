@@ -21,6 +21,8 @@ const config = @import("config.zig");
 const FindBar = @import("find_bar.zig").FindBar;
 const commands = @import("commands.zig");
 const ProjectPanel = @import("project_panel.zig").ProjectPanel;
+const problems_panel = @import("problems_panel.zig");
+const Servers = @import("lsp/Servers.zig");
 
 /// The palette's place in the source, for its ID.
 const palette_src = paletteSrc();
@@ -134,8 +136,21 @@ pub const View = struct {
     /// The decoration tooltip built last frame (its key), kept while its
     /// span shows so the pointer can move onto it.
     tip_key: u64 = 0,
+    /// The language servers (main's), if any: definitions, hovers, and
+    /// what they say (#46).
+    servers: ?*Servers = null,
+    /// The problems panel (Ctrl+Shift+M), below the text.
+    problems: problems_panel.ProblemsPanel = .{},
+    /// Where the pointer rests on the text, and since when (frame
+    /// clock): past `hover_rest_ms` a language server is asked about it.
+    rest_at: ?usize = null,
+    rest_since: i64 = 0,
 
     pub const SaveAs = struct { id: u32, doc: *Document };
+
+    /// The pointer rests this long on the text before a language server
+    /// is asked about what's under it.
+    pub const hover_rest_ms = 500;
 
     /// What `say` shows.
     pub const Notice = struct {
@@ -246,6 +261,96 @@ pub const View = struct {
         n.about_save = false;
     }
 
+    /// Asks the language server where what's at the caret is defined;
+    /// the answer opens it (`takeFromServers`). Says so when no server
+    /// can.
+    pub fn goToDefinition(v: *View) Editor.Error!void {
+        const sv = v.servers orelse return v.say(.info, "No language server is set for this file.", .{});
+        const doc = v.document orelse return v.say(.info, "No language server is running for this file.", .{});
+        const caret = (try v.editor.selectionsOf(Buffer.local)).caret(&v.editor.buffer, 0);
+        if (!try sv.askDefinition(doc, caret)) v.sayServers(sv);
+    }
+
+    /// Asks the language server about what's at the caret; its answer
+    /// shows in a popup there.
+    pub fn showHover(v: *View) Editor.Error!void {
+        const sv = v.servers orelse return v.say(.info, "No language server is set for this file.", .{});
+        const doc = v.document orelse return v.say(.info, "No language server is running for this file.", .{});
+        const caret = (try v.editor.selectionsOf(Buffer.local)).caret(&v.editor.buffer, 0);
+        if (!try sv.askHover(doc, caret, true)) v.sayServers(sv);
+    }
+
+    pub fn toggleProblems(v: *View) Editor.Error!void {
+        v.problems.toggle();
+    }
+
+    fn hoverOpen(v: *const View) bool {
+        return if (v.servers) |sv| sv.hover.popup else false;
+    }
+
+    /// The pointer resting on the text past `hover_rest_ms` asks the
+    /// language server about what's under it; its answer's first line
+    /// shows as a tooltip on the row while the pointer stays on it.
+    // ponytail: one line (zui's tooltip: forinda/z-ui#626); the whole
+    // text is `show_hover`'s.
+    fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_view: zui.DrawList.Rect) !void {
+        const p = f.pointer orelse {
+            v.rest_at = null;
+            return;
+        };
+        if (p.x < text_view.x or p.x >= text_view.x + text_view.w or p.y < text_view.y or p.y >= text_view.y + text_view.h) {
+            v.rest_at = null;
+            return;
+        }
+        // The character under the pointer (not the caret place nearest
+        // it): half a column to the left, rounded.
+        const at = (try v.offsetAt(f, .{ .x = p.x - v.geometry.column_w / 2, .y = p.y })).at;
+        if (v.rest_at != at) {
+            v.rest_at = at;
+            v.rest_since = f.time_ms;
+        }
+        // Within what the last answer is about: shown at once.
+        const h = sv.hoverAt(doc, at) orelse {
+            const rested = f.time_ms - v.rest_since;
+            if (rested < hover_rest_ms) {
+                const left: u32 = @intCast(hover_rest_ms - rested);
+                f.redraw_in = @min(f.redraw_in orelse left, left);
+                return;
+            }
+            _ = try sv.askHover(doc, at, false);
+            return;
+        };
+        const first = firstTextLine(h.text.?);
+        const shown = if (first.len > 120 or first.len < h.text.?.len) try std.mem.concat(f.arena, u8, &.{ cutText(first, 120), "…" }) else first;
+        const g = v.geometry;
+        const row = @floor((@as(f64, p.y) - g.line0_y) / g.line_h);
+        const rect: zui.DrawList.Rect = .{ .x = text_view.x, .y = @floatCast(g.line0_y + row * g.line_h), .w = text_view.w, .h = g.line_h };
+        const r = clipTo(rect, text_view) orelse return;
+        try zui.widgets.tooltip(f, @src(), r, shown, .{ .widget = .none, .key = @as(u64, h.start) *% 31 +% h.at, .delay_ms = 0 });
+    }
+
+    /// What the servers have to say, in the window.
+    fn sayServers(v: *View, sv: *Servers) void {
+        const n = sv.notice orelse return;
+        sv.notice = null;
+        v.say(n.severity, "{s}", .{n.text});
+    }
+
+    /// What the servers sent since the last frame for the view: what
+    /// they have to say, and a definition to open; true when the
+    /// selection moved.
+    fn takeFromServers(v: *View) !bool {
+        const sv = v.servers orelse return false;
+        v.sayServers(sv);
+        const j = sv.jump orelse return false;
+        sv.jump = null;
+        const path = j.buf[0..j.path.len];
+        const here = if (v.files) |fs|
+            (if (fs.find(path)) |o| v.document == &o.doc else false)
+        else if (v.document) |d| std.mem.eql(u8, d.target, path) else false;
+        return v.openAt(path, here, j.start, j.end);
+    }
+
     pub fn deinit(v: *View) void {
         v.keymap.deinit();
         v.find_bar.deinit(v.editor.gpa);
@@ -294,6 +399,9 @@ pub const View = struct {
                 // What's typed after the shortcut goes to the query.
                 f.focusAfter(ProjectPanel.queryId(f), ei);
             },
+            .go_to_definition => if (!k.repeat) try v.goToDefinition(),
+            .show_hover => if (!k.repeat) try v.showHover(),
+            .toggle_problems => if (!k.repeat) try v.toggleProblems(),
             .open_palette => {
                 if (!v.palette_open) v.palette_return = f.input.?.focused;
                 v.palette_open = true;
@@ -393,6 +501,12 @@ pub const View = struct {
                             f.focusAfter(click_id, ei);
                             continue;
                         }
+                        if (v.problems.open and f.targets[ei] == v.problems.list_id) {
+                            v.problems.open = false;
+                            f.escape_taken = true;
+                            f.focusAfter(click_id, ei);
+                            continue;
+                        }
                         if (v.project.open) {
                             v.project.close(v.editor.gpa);
                             f.escape_taken = true;
@@ -421,6 +535,11 @@ pub const View = struct {
                     // Escape in the text closes a notice first (VS Code's
                     // hides its notifications so); the next one is the
                     // keymap's.
+                    // A hover popup open takes Escape (closing), not the text.
+                    if (k.pressed and k.key == .escape and v.hoverOpen() and !f.escape_taken) {
+                        took = true;
+                        continue;
+                    }
                     if (k.pressed and k.key == .escape and v.notice.revealed and !v.palette_open and !f.escape_taken) {
                         v.notice.revealed = false;
                         f.escape_taken = true;
@@ -480,6 +599,27 @@ pub const View = struct {
         // all) shows in this frame.
         // Built hidden too: it slides out and gives the focus back.
         if (try v.find_bar.build(f, .{ .x = 0, .y = notice_h, .w = f.width, .h = f.height - notice_h }, v, click_id)) moved = true;
+        // A definition a language server answered opens.
+        if (try v.takeFromServers()) {
+            f.focus(click_id);
+            moved = true;
+        }
+        // The problems, below the text; one chosen opens.
+        if (v.problems.open) {
+            const ph = v.problems.height(f);
+            const rows = try problems_panel.collect(f.arena, try problems_panel.docsOf(f.arena, v.files, v.document));
+            if (try v.problems.build(f, .{ .x = 0, .y = f.height - ph - v.project.height(f), .w = f.width, .h = ph }, rows)) |c| {
+                const here = if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false;
+                if (try v.openAt(c.path, here, c.start, c.end)) {
+                    f.focus(click_id);
+                    moved = true;
+                }
+            }
+        }
+        if (v.problems.give_back) {
+            v.problems.give_back = false;
+            f.focus(click_id);
+        }
         // Project search, below the text; a match chosen opens.
         if (v.project.open) {
             const ph = v.project.height(f);
@@ -522,6 +662,7 @@ pub const View = struct {
         const body = try l.node(window, .{ .width = .grow, .height = .grow });
         const gutter = try l.node(body, .{ .width = .fixed(gutter_w), .height = .grow });
         const text = try l.node(body, .{ .width = .grow, .height = .grow });
+        _ = try l.node(window, .{ .width = .grow, .height = .fixed(v.problems.height(f)) });
         _ = try l.node(window, .{ .width = .grow, .height = .fixed(v.project.height(f)) });
         l.solve(.{ .x = 0, .y = 0, .w = f.width, .h = f.height });
         const gutter_view = l.rect(gutter);
@@ -602,7 +743,9 @@ pub const View = struct {
         // AT-SPI description change screen readers read. Drawn after its
         // line too.
         const caret_notes = try decorationsAt(f.arena, v.editor, caret);
-        try f.describeBy(click_id, caret_notes);
+        // With a hover popup open, its text too: read as it opens.
+        const hover_note: []const u8 = if (v.servers) |sv| if (sv.hover.popup) if (v.document) |doc| if (sv.hoverAt(doc, caret)) |h| h.text.? else "" else "" else "" else "";
+        try f.describeBy(click_id, if (hover_note.len == 0) caret_notes else if (caret_notes.len == 0) hover_note else try std.mem.concat(f.arena, u8, &.{ caret_notes, "; ", hover_note }));
         // Baseline and top of line 0, f64 (far above in a big file); row
         // positions are made from them in f64, then drawn as f32.
         const top = @round(text_view.y + pad + m.ascent - scroll.y);
@@ -666,6 +809,8 @@ pub const View = struct {
         const Tip = struct { rect: zui.DrawList.Rect, item: *const Editor.decoration.Item, key: u64 };
         var tip: ?Tip = null;
         var kept: ?Tip = null;
+        // The first caret, where drawn: a hover popup opens by it.
+        var caret_rect: ?zui.DrawList.Rect = null;
 
         v.rows_first = range.first;
         v.rows_len = 0;
@@ -801,6 +946,7 @@ pub const View = struct {
                 };
                 const at_caret: zui.DrawList.Rect = .{ .x = @round(caret_x), .y = line_top, .w = caret_w, .h = line_h };
                 if (k == 0) {
+                    caret_rect = at_caret;
                     // Input methods open their candidates by the first caret.
                     // Unless a find field has the keys (and put its caret).
                     if (f.text_area == null) f.text_area = .{ .x = at_caret.x, .y = at_caret.y, .w = at_caret.w, .h = at_caret.h };
@@ -832,6 +978,13 @@ pub const View = struct {
             const said = try std.fmt.allocPrint(f.arena, "{s}: {s}", .{ word, cutText(t.item.message, 120) });
             const cut = if (t.item.message.len > 120) try std.mem.concat(f.arena, u8, &.{ said, "…" }) else said;
             try zui.widgets.tooltip(f, @src(), r, cut, .{ .widget = .none, .key = t.key });
+        };
+        if (v.servers) |sv| if (v.document) |doc| {
+            // Where no decoration speaks, a language server's word on
+            // what's under the resting pointer.
+            if (v.tip_key == 0) try v.hoverTip(f, sv, doc, text_view) else v.rest_at = null;
+            // `show_hover`'s answer, whole, at the caret.
+            try hoverPopup(f, sv, doc, caret, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h });
         };
         try scroll.bars(f, text_id, bounds, f.theme.scrollbar());
         // Where the matches are in the whole text: ticks on the right edge.
@@ -946,6 +1099,14 @@ pub const View = struct {
             (if (@import("project_panel.zig").relative(root, doc.path)) |rel| std.mem.eql(u8, rel, c.path) else false)
         else
             false;
+        return v.openAt(path, here, c.start, c.end);
+    }
+
+    /// Selects `start`..`end` in the file at `path`: the one shown
+    /// (`here`), else opened through `open_file`. False when it
+    /// couldn't be opened.
+    fn openAt(v: *View, path: []const u8, here: bool, start: usize, end: usize) !bool {
+        const d = v.document;
         if (!here) {
             // No switching between files yet: an untitled text left
             // would be out of reach, its changes lost.
@@ -958,7 +1119,7 @@ pub const View = struct {
             const o = v.open_file orelse return false;
             if (!o.call(o.ctx, path)) return false;
         }
-        try v.runLocal(.{ .select = .{ .tail = c.start, .head = c.end } });
+        try v.runLocal(.{ .select = .{ .tail = start, .head = end } });
         return true;
     }
 
@@ -1557,6 +1718,40 @@ fn toneColor(t: zui.Theme, tone: Editor.decoration.Tone) zui.Color {
 /// The messages and hints of the decorations at `at`, for screen readers
 /// and drawn after the caret's line: "error: expected ';'; hint: = 3",
 /// at most `max_message` bytes (the first always, cut if need be).
+/// `show_hover`'s answer for the caret, whole, in a popup by it
+/// (Escape or a press outside closes it).
+// ponytail: plain text, as the server wrote it (Markdown's marks show);
+// taller than 60% of the window, it's cut (no scrolling).
+fn hoverPopup(f: *zui.Ui.Frame, sv: *Servers, doc: *Document, caret: usize, anchor: zui.DrawList.Rect) !void {
+    if (!sv.hover.popup) return;
+    const h = sv.hoverAt(doc, caret) orelse {
+        sv.hover.popup = false;
+        return;
+    };
+    const text = h.text.?;
+    const s = f.scale;
+    const pad = @round(f.theme.spacing.sm * s);
+    const w = @round(@min(f.width * 0.8, 560 * s));
+    const c = try zui.widgets.richLabelContent(f, text, &.{}, .{});
+    const height = @round(@min(c.height(c.ctx, w - 2 * pad) + 2 * pad, f.height * 0.6));
+    if (try zui.widgets.beginPopup(f, @src(), &sv.hover.popup, anchor, w, height, .{ .role = .tooltip, .label = "Hover" })) |r| {
+        _ = try zui.widgets.richLabel(f, @src(), r, text, &.{}, .{ .selectable = true });
+        try zui.widgets.endPopup(f);
+    }
+}
+
+/// The first line of `text` with words: not blank, not a Markdown code
+/// fence ("```zig").
+fn firstTextLine(text: []const u8) []const u8 {
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (line.len == 0 or std.mem.startsWith(u8, line, "```")) continue;
+        return line;
+    }
+    return std.mem.trim(u8, text, " \t\r\n");
+}
+
 fn decorationsAt(arena: std.mem.Allocator, e: *const Editor, at: usize) error{OutOfMemory}![]const u8 {
     const max = Editor.decoration.max_message;
     var out: std.ArrayList(u8) = .empty;
@@ -4478,4 +4673,249 @@ test "#2 review: info is a dashed wave, so it isn't told from an error by color 
     // Text over a highlight keeps its contrast, in every theme.
     for ([_]zui.Theme{ .dark, .light, zui.Theme.dark.highContrast(), zui.Theme.light.highContrast() }) |t|
         try std.testing.expect(zui.Theme.contrast(t.colors.text, highlightColor(t)) >= 4.5);
+}
+
+/// The view over a file in a temporary folder with its language server
+/// (a fake), built as main builds it: servers polled, the view, servers
+/// flushed (#46).
+const LspRig = struct {
+    tmp: std.testing.TmpDir,
+    config: config.Config,
+    set: highlight.Set,
+    files: @import("files.zig").Files,
+    fake: @import("lsp/test_server.zig").Fake,
+    servers: Servers,
+    font: zui.Font,
+    ui: zui.Ui,
+    faces: [1]zui.text.Face,
+    view: View,
+    w: zui.headless.Window,
+    arena: std.heap.ArenaAllocator,
+
+    const caps = "{\"capabilities\":{\"textDocumentSync\":2,\"definitionProvider\":true,\"hoverProvider\":true}}";
+
+    fn init(r: *LspRig, text: []const u8) !void {
+        const gpa = std.testing.allocator;
+        r.tmp = std.testing.tmpDir(.{});
+        r.config = try config.Config.parse(gpa, "{}", "config.json");
+        r.set = .init(gpa, &@import("theme.zig").Theme.dark);
+        r.files = .{ .gpa = gpa, .io = std.testing.io, .dir = r.tmp.dir, .wake = .{ .ctx = r, .call = struct {
+            fn call(_: *anyopaque) void {}
+        }.call }, .config = &r.config, .set = &r.set };
+        r.fake = .init(gpa);
+        r.arena = .init(gpa);
+        var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const root = root_buf[0..try r.tmp.dir.realPathFile(std.testing.io, ".", &root_buf)];
+        r.servers = try .init(gpa, &r.config, &r.files, r.fake.launch(), root);
+        try r.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.zig", .data = text });
+        const o = try r.files.open("a.zig");
+        r.font = try zui.Font.parse(zui.fonts.mono);
+        r.ui = zui.Ui.init(gpa);
+        r.faces = .{.{ .font = &r.font, .id = try r.ui.glyphs.addFont(r.font) }};
+        r.ui.faces = &r.faces;
+        r.ui.reduced_motion = true;
+        r.view = try View.init(gpa, &r.faces, &o.doc.editor);
+        try r.view.show(&o.doc.editor, &o.doc, null);
+        r.view.files = &r.files;
+        r.view.servers = &r.servers;
+        r.w = try .open(gpa, 400, 300, 1);
+        try r.frame();
+        const init_ = try r.last("initialize");
+        try r.fake.send(try std.fmt.allocPrint(r.arena.allocator(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}", .{ init_.object.get("id").?.integer, caps }));
+        try r.frame();
+        try r.frame();
+        _ = try r.last("textDocument/didOpen");
+    }
+
+    fn deinit(r: *LspRig) void {
+        r.w.close();
+        r.view.deinit();
+        r.ui.deinit();
+        r.servers.deinit();
+        r.fake.deinit();
+        r.files.deinit();
+        r.set.deinit();
+        r.config.deinit();
+        r.arena.deinit();
+        r.tmp.cleanup();
+    }
+
+    fn build(r: *LspRig, f: *zui.Ui.Frame) !void {
+        try r.servers.poll(f);
+        try r.view.build(f);
+        try r.servers.flush(f);
+    }
+
+    /// Runs the loop until it waits (the fake's bytes moved before),
+    /// then a frame's time on, so what was built last is shown.
+    fn frame(r: *LspRig) !void {
+        r.fake.flush();
+        try r.ui.run(std.testing.io, &r.w, r, build);
+        r.w.advance(20);
+        try r.ui.run(std.testing.io, &r.w, r, build);
+        _ = try r.fake.received();
+    }
+
+    fn last(r: *LspRig, method: []const u8) !std.json.Value {
+        var i = r.fake.seen.items.len;
+        while (i > 0) {
+            i -= 1;
+            const m = r.fake.seen.items[i];
+            if (m.object.get("method")) |n| if (std.mem.eql(u8, n.string, method)) return m;
+        }
+        return error.NotSent;
+    }
+
+    fn count(r: *LspRig, method: []const u8) usize {
+        var n: usize = 0;
+        for (r.fake.seen.items) |m| if (m.object.get("method")) |x| {
+            if (std.mem.eql(u8, x.string, method)) n += 1;
+        };
+        return n;
+    }
+
+    /// Answers the last request `method` with `result` (JSON).
+    fn answer(r: *LspRig, method: []const u8, result: []const u8) !void {
+        const id = (try r.last(method)).object.get("id").?.integer;
+        try r.fake.send(try std.fmt.allocPrint(r.arena.allocator(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}", .{ id, result }));
+        try r.frame();
+        try r.frame();
+    }
+
+    fn at(r: *LspRig, line: usize, col: f32) zui.Event.Point {
+        const g = r.view.geometry;
+        return .{ .x = g.text_x + col * g.column_w, .y = @floatCast(g.line0_y + (@as(f64, @floatFromInt(line)) + 0.5) * g.line_h) };
+    }
+
+    fn key(r: *LspRig, k: zui.Key, mods: zui.Mods) void {
+        r.w.inject(.{ .key = .{ .key = k, .code = 0, .mods = mods, .pressed = true } });
+        r.w.inject(.{ .key = .{ .key = k, .code = 0, .mods = mods, .pressed = false } });
+    }
+
+    fn range(r: *LspRig) [2]usize {
+        const s = r.view.editor.selectionsOf(Editor.Buffer.local) catch unreachable;
+        const a, const b = s.range(&r.view.editor.buffer, 0);
+        return .{ a, b };
+    }
+};
+
+test "lsp: the pointer resting on a name asks the server; the answer's first line is a tooltip until the pointer moves on" {
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    r.w.inject(.{ .pointer_motion = r.at(0, 7.5) });
+    try r.frame();
+    try std.testing.expectEqual(0, r.count("textDocument/hover")); // not yet
+    r.w.advance(View.hover_rest_ms + 10);
+    try r.frame();
+    try std.testing.expectEqual(1, r.count("textDocument/hover"));
+    try std.testing.expectEqual(7, (try r.last("textDocument/hover")).object.get("params").?.object.get("position").?.object.get("character").?.integer);
+    try r.answer("textDocument/hover", "{\"contents\":{\"kind\":\"markdown\",\"value\":\"```zig\\nconst abc: comptime_int\\n```\\nA number.\"},\"range\":{\"start\":{\"line\":0,\"character\":6},\"end\":{\"line\":0,\"character\":9}}}");
+    _ = nodeOf(&r.ui, .tooltip, "const abc: comptime_int…") orelse return error.TestExpectedTooltip;
+    // Along the name: the same answer, nothing asked again.
+    r.w.inject(.{ .pointer_motion = r.at(0, 8.5) });
+    try r.frame();
+    _ = nodeOf(&r.ui, .tooltip, "const abc: comptime_int…") orelse return error.TestExpectedTooltip;
+    try std.testing.expectEqual(1, r.count("textDocument/hover"));
+    r.w.inject(.{ .pointer_motion = r.at(1, 1) });
+    try r.frame();
+    try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "const abc: comptime_int…"));
+}
+
+test "lsp: show_hover opens the whole answer in a popup at the caret, read by screen readers; Escape closes it and keeps the selection" {
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\n");
+    defer r.deinit();
+    try r.view.runLocal(.{ .select = .{ .tail = 6, .head = 8 } });
+    r.key(.k, .{ .ctrl = true });
+    r.key(.i, .{ .ctrl = true });
+    try r.frame();
+    try std.testing.expectEqual(8, (try r.last("textDocument/hover")).object.get("params").?.object.get("position").?.object.get("character").?.integer);
+    try r.answer("textDocument/hover", "{\"contents\":\"abc: comptime_int\\n\\nA number.\"}");
+    _ = nodeOf(&r.ui, .tooltip, "Hover") orelse return error.TestExpectedPopup;
+    try std.testing.expect(std.mem.indexOf(u8, nodeOf(&r.ui, .document, "text").?.description, "A number.") != null);
+    r.key(.escape, .{});
+    try r.frame();
+    try r.frame();
+    try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "Hover"));
+    try std.testing.expectEqual([2]usize{ 6, 8 }, r.range()); // not collapsed
+    try std.testing.expectEqualStrings("", nodeOf(&r.ui, .document, "text").?.description);
+    // Asked again there: the answer kept opens at once.
+    r.key(.k, .{ .ctrl = true });
+    r.key(.i, .{ .ctrl = true });
+    try r.frame();
+    try r.frame();
+    _ = nodeOf(&r.ui, .tooltip, "Hover") orelse return error.TestExpectedPopup;
+    try std.testing.expectEqual(1, r.count("textDocument/hover"));
+    r.key(.escape, .{});
+    try r.frame();
+    try r.frame();
+    // An empty answer: said, no popup.
+    try r.view.runLocal(.{ .select = .{ .tail = 0, .head = 0 } });
+    r.key(.k, .{ .ctrl = true });
+    r.key(.i, .{ .ctrl = true });
+    try r.frame();
+    try r.answer("textDocument/hover", "null");
+    try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "Hover"));
+    try std.testing.expectEqualStrings("Nothing to show here.", r.view.notice.text());
+}
+
+test "lsp: F12 selects the definition the server names; with no server for the file, it says so" {
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    try r.view.runLocal(.{ .select = .{ .tail = 26, .head = 26 } });
+    r.key(.f12, .{});
+    try r.frame();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const a = root_buf[0..try r.tmp.dir.realPathFile(std.testing.io, "a.zig", &root_buf)];
+    try r.answer("textDocument/definition", try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}}}}", .{a}));
+    try std.testing.expectEqual([2]usize{ 6, 9 }, r.range());
+    // Nothing found: said.
+    r.key(.f12, .{});
+    try r.frame();
+    try r.answer("textDocument/definition", "[]");
+    try std.testing.expectEqualStrings("No definition found.", r.view.notice.text());
+
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    h.key(.f12, .{});
+    try h.frame();
+    try std.testing.expectEqualStrings("No language server is set for this file.", h.view.notice.text());
+}
+
+test "lsp: the problems panel lists every source's problems; Enter goes to one; Escape closes it, the keys back on the text" {
+    var r: LspRig = undefined;
+    try r.init("const abc = 1\nconst d = abc;\n");
+    defer r.deinit();
+    const uri = (try r.last("textDocument/didOpen")).object.get("params").?.object.get("textDocument").?.object.get("uri").?.string;
+    try r.fake.send(try std.fmt.allocPrint(r.arena.allocator(), "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":\"{s}\",\"diagnostics\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":13}},\"end\":{{\"line\":0,\"character\":14}}}},\"severity\":1,\"message\":\"expected ';'\"}}]}}}}", .{uri}));
+    try r.frame();
+    try r.view.editor.decorations.set(&r.view.editor.buffer, "agent", &.{.{ .from = 20, .to = 21, .tone = .warning, .message = "unused" }});
+    r.key(.m, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.frame();
+    _ = nodeOf(&r.ui, .list, "problems") orelse return error.TestExpectedPanel;
+    _ = nodeOf(&r.ui, .label, "a.zig:1:14  Error  expected ';' (lsp:zig)") orelse return error.TestExpectedRow;
+    _ = nodeOf(&r.ui, .label, "a.zig:2:7  Warning  unused (agent)") orelse return error.TestExpectedRow;
+    r.key(.down, .{});
+    r.key(.enter, .{});
+    try r.frame();
+    try std.testing.expectEqual([2]usize{ 20, 21 }, r.range());
+    _ = nodeOf(&r.ui, .list, "problems") orelse return error.TestExpectedPanel; // stays open
+    // Closed and opened again: the keys on the list, Escape closes it.
+    r.key(.m, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try std.testing.expectEqual(null, nodeOf(&r.ui, .list, "problems"));
+    r.key(.m, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(nodeOf(&r.ui, .list, "problems").?.state.focused);
+    r.key(.escape, .{});
+    try r.frame();
+    try std.testing.expectEqual(null, nodeOf(&r.ui, .list, "problems"));
+    r.w.inject(.{ .text = .init("x") });
+    try r.frame();
+    try std.testing.expectEqual(21, r.range()[0]); // typed in the text
 }

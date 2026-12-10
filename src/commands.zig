@@ -44,6 +44,10 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "search_project", .description = "Search every file in the folder (ignore rules apply) for `query`, as the project search panel does; read the results with project_results.", .args = schemaOf(struct { query: []const u8, regex: bool = false, case_sensitive: bool = false, whole_word: bool = false, files: []const u8 = "" }) },
     .{ .name = "replace_project", .description = "Replace every match of the finished project search with `with` ($1, ${name} fill from groups), one undo step per file; files changed since the search are left alone. Returns what changed.", .args = schemaOf(struct { with: []const u8 }) },
     .{ .name = "project_results", .description = "The project search's results so far: done, files searched, matches (path, line, column, text).", .args = schemaOf(struct {}) },
+    .{ .name = "go_to_definition", .description = "Ask the file's language server where what is at the caret is defined, and open it there once it answers.", .args = schemaOf(struct {}) },
+    .{ .name = "show_hover", .description = "Ask the file's language server about what is at the caret, and show its answer in a popup at the caret.", .args = schemaOf(struct {}) },
+    .{ .name = "toggle_problems", .description = "Show or hide the problems panel: the errors, warnings and infos of the open files.", .args = schemaOf(struct {}) },
+    .{ .name = "problems", .description = "The errors, warnings and infos of the open files, from every source: path, line and column (from 1, columns in code points), severity, message, source.", .args = schemaOf(struct {}) },
     .{ .name = "set_option", .description = "Set an option while swala runs, as config.json would.", .args = std.fmt.comptimePrint(
         \\{{"type":"object","properties":{{"name":{{"enum":{s}}},"value":{{}}}},"required":["name","value"],"additionalProperties":false}}
     , .{enumList(std.meta.fieldNames(config.Options))}) },
@@ -212,6 +216,16 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     if (std.mem.eql(u8, name, "project_results")) {
         if (given.object.count() != 0) return error.BadArguments;
         return v.project.json(v.editor.gpa, arena) catch return error.OutOfMemory; // writing to memory
+    }
+    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems } }) |c| if (std.mem.eql(u8, name, c[0])) {
+        if (given.object.count() != 0) return error.BadArguments;
+        try c[1](v);
+        return null;
+    };
+    if (std.mem.eql(u8, name, "problems")) {
+        if (given.object.count() != 0) return error.BadArguments;
+        const problems = @import("problems_panel.zig");
+        return try problems.json(arena, try problems.collect(arena, try problems.docsOf(arena, v.files, v.document)));
     }
     if (std.mem.eql(u8, name, "set_option")) {
         const o = given.object;
