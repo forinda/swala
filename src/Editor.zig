@@ -18,6 +18,7 @@ pub const Buffer = @import("Buffer.zig");
 const selection = @import("selection.zig");
 const find = @import("find.zig");
 const Regex = @import("regex/Regex.zig");
+pub const decoration = @import("decorations.zig");
 pub const Selections = selection.Selections;
 pub const Motion = selection.Motion;
 
@@ -54,10 +55,16 @@ pub const Command = union(enum) {
     replace: struct { with: []const u8 },
     /// Replace every match with `with`, as one undo step.
     replace_all: struct { with: []const u8 },
+    /// Replaces `source`'s decorations (decorations.zig) with `items`:
+    /// underlines, highlights and hints over ranges of the text.
+    decorate: struct { source: []const u8, items: []const decoration.Input },
+    /// Drops `source`'s decorations.
+    clear_decorations: struct { source: []const u8 },
 };
 
 /// `InvalidPattern`: a `find` query that doesn't compile.
-pub const Error = Buffer.Error || error{ Conflict, InvalidPattern };
+/// `TooManySources`: a `decorate` from a source past `decoration.max_sources`.
+pub const Error = Buffer.Error || error{ Conflict, InvalidPattern, TooManySources };
 
 gpa: std.mem.Allocator,
 buffer: Buffer,
@@ -68,14 +75,16 @@ finder: find.Finder,
 /// A `find_next` or `find_previous` waiting for a background search to
 /// reach its match (`syncFind`).
 find_pending: ?struct { author: Buffer.Author, forward: bool, step: bool } = null,
+/// Underlines, highlights and hints others put on the text (`decorate`).
+decorations: decoration.Decorations,
 
 pub fn init(gpa: std.mem.Allocator, initial: []const u8) error{OutOfMemory}!Editor {
-    return .{ .gpa = gpa, .buffer = try Buffer.init(gpa, 0, initial), .finder = .init(gpa) };
+    return .{ .gpa = gpa, .buffer = try Buffer.init(gpa, 0, initial), .finder = .init(gpa), .decorations = .init(gpa) };
 }
 
 /// An editor over `initial`, which it takes (a file's mapped rope, say).
 pub fn fromRope(gpa: std.mem.Allocator, initial: Buffer.Rope) Editor {
-    return .{ .gpa = gpa, .buffer = .fromRope(gpa, 0, initial), .finder = .init(gpa) };
+    return .{ .gpa = gpa, .buffer = .fromRope(gpa, 0, initial), .finder = .init(gpa), .decorations = .init(gpa) };
 }
 
 pub fn deinit(e: *Editor) void {
@@ -83,6 +92,7 @@ pub fn deinit(e: *Editor) void {
     while (it.next()) |s| s.deinit(&e.buffer);
     e.selections.deinit(e.gpa);
     e.finder.deinit();
+    e.decorations.deinit();
     e.buffer.deinit();
 }
 
@@ -128,6 +138,11 @@ pub fn run(e: *Editor, author: Buffer.Author, command: Command) Error!void {
         },
         .replace => |r| try e.replaceOne(author, r.with),
         .replace_all => |r| try e.replaceAll(author, r.with),
+        .decorate => |d| {
+            _ = e.decorations.sync(b);
+            try e.decorations.set(b, d.source, d.items);
+        },
+        .clear_decorations => |d| e.decorations.clear(d.source),
     }
 }
 
@@ -247,19 +262,28 @@ pub fn commandFrom(arena: std.mem.Allocator, value: std.json.Value) error{ OutOf
     };
 }
 
-/// Whether `v` holds a float; commands are two objects deep, so deeper
-/// values count as floats too (refused either way, without recursing far).
+/// Whether `v` holds a float; commands are at most `max_depth` deep
+/// (`decorate`: the command, its arguments, `items`, an item, its
+/// fields), so deeper values count as floats too (refused either way,
+/// without recursing further).
 fn hasFloat(v: std.json.Value) bool {
-    if (v != .object) return v == .float or v == .number_string;
-    for (v.object.values()) |args| {
-        if (args != .object) {
-            if (args == .float or args == .number_string) return true;
-            continue;
-        }
-        for (args.object.values()) |x| switch (x) {
-            .float, .number_string, .object, .array => return true,
-            else => {},
-        };
+    return floatWithin(v, 0);
+}
+
+const max_depth = 4;
+
+fn floatWithin(v: std.json.Value, depth: usize) bool {
+    switch (v) {
+        .float, .number_string => return true,
+        .object => |o| {
+            if (depth >= max_depth) return true;
+            for (o.values()) |x| if (floatWithin(x, depth + 1)) return true;
+        },
+        .array => |a| {
+            if (depth >= max_depth) return true;
+            for (a.items) |x| if (floatWithin(x, depth + 1)) return true;
+        },
+        else => {},
     }
     return false;
 }
@@ -484,4 +508,31 @@ test "replace: the selected match, then on to the next; replace all as one undo 
     try plain.run(me, .{ .find_next = .{} });
     try plain.run(me, .{ .replace_all = .{ .with = "x" } });
     try expectText(&plain, "abc");
+}
+
+test "decorate: an agent's items as JSON, three levels deep; clear_decorations drops them" {
+    var e = try Editor.init(testing.allocator, "let x = 1");
+    defer e.deinit();
+    try e.runJson(7, "{\"decorate\": {\"source\": \"a\", \"items\": [{\"from\": 0, \"to\": 3, \"tone\": \"error\", \"message\": \"no\"}, {\"from\": 4, \"to\": 5}]}}");
+    var it = e.decorations.in(0, e.buffer.len());
+    const first = it.next().?;
+    try testing.expectEqual(.@"error", first.tone);
+    try testing.expectEqualStrings("no", first.message);
+    try testing.expectEqual(4, it.next().?.start);
+    try testing.expectEqual(null, it.next());
+    try e.runJson(7, "{\"clear_decorations\": {\"source\": \"a\"}}");
+    try testing.expect(!e.decorations.any());
+}
+
+test "decorate from untrusted JSON: a float in an item, nesting past the limit, a bad tone are refused" {
+    var e = try Editor.init(testing.allocator, "abc");
+    defer e.deinit();
+    for ([_][]const u8{
+        "{\"decorate\": {\"source\": \"a\", \"items\": [{\"from\": 1.8446744073709552e19, \"to\": 1}]}}",
+        "{\"decorate\": {\"source\": \"a\", \"items\": [{\"from\": 0, \"to\": 1e2}]}}",
+        "{\"decorate\": {\"source\": \"a\", \"items\": [{\"from\": 0, \"to\": 1, \"tone\": \"red\"}]}}",
+        "{\"decorate\": {\"source\": \"a\", \"items\": [{\"from\": 0, \"to\": 1, \"message\": {\"a\": [[[[1]]]]}}]}}",
+        "{\"decorate\": {\"source\": \"a\", \"items\": [{\"from\": -1, \"to\": 1}]}}",
+    }) |bad| try testing.expectError(error.InvalidCommand, e.runJson(Buffer.local, bad));
+    try testing.expect(!e.decorations.any());
 }

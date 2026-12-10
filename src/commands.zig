@@ -32,6 +32,8 @@ const editor_descriptions = .{
     .select_all_matches = "Select every match of the find query: one selection each.",
     .replace = "Replace the selected match with `with` ($1 or ${name}: a group; $$: a dollar sign), then select the next.",
     .replace_all = "Replace every match of the find query with `with`, as one undo step.",
+    .decorate = "Replace the decorations from `source` with `items`: byte ranges underlined by tone (error, warning, info: wavy; hint: straight), or highlighted (highlight), with a `message` on hover and a `hint` after the line. They follow edits.",
+    .clear_decorations = "Drop the decorations from `source`.",
 };
 
 /// The view's own commands, after the editor's.
@@ -78,7 +80,7 @@ fn schemaOf(comptime T: type) []const u8 {
         .bool => "{\"type\":\"boolean\"}",
         .int => |i| if (i.signedness == .unsigned) "{\"type\":\"integer\",\"minimum\":0}" else "{\"type\":\"integer\"}",
         .@"enum" => "{\"enum\":" ++ enumList(std.meta.fieldNames(T)) ++ "}",
-        .pointer => if (T == []const u8) "{\"type\":\"string\"}" else @compileError("no schema for " ++ @typeName(T)),
+        .pointer => |p| if (T == []const u8) "{\"type\":\"string\"}" else if (p.size == .slice) "{\"type\":\"array\",\"items\":" ++ schemaOf(p.child) ++ "}" else @compileError("no schema for " ++ @typeName(T)),
         .@"struct" => |s| blk: {
             var props: []const u8 = "";
             var required: []const u8 = "";
@@ -269,9 +271,19 @@ test "the list names every command, with its arguments as a JSON Schema" {
         } else if (std.mem.eql(u8, name, "set_option")) {
             found += 1;
             try testing.expectEqualStrings("tab_width", args.get("properties").?.object.get("name").?.object.get("enum").?.array.items[0].string);
+        } else if (std.mem.eql(u8, name, "decorate")) {
+            found += 1;
+            const items = args.get("properties").?.object.get("items").?.object;
+            try testing.expectEqualStrings("array", items.get("type").?.string);
+            const item = items.get("items").?.object;
+            try testing.expectEqualStrings("object", item.get("type").?.string);
+            try testing.expect(item.get("properties").?.object.get("tone").?.object.get("enum").?.array.items.len == 5);
+            try testing.expectEqual(2, item.get("required").?.array.items.len); // from, to
+        } else if (std.mem.eql(u8, name, "clear_decorations")) {
+            found += 1;
         }
     }
-    try testing.expectEqual(3, found);
+    try testing.expectEqual(5, found);
 }
 
 fn testView(gpa: std.mem.Allocator, editor: *Editor) !View {
