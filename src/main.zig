@@ -398,6 +398,10 @@ const App = struct {
             error.NotStarted => "the search or replace couldn't run (see swala's log)",
             error.Busy => "the search is still running (project_results says when it's done)",
             error.Conflict => "someone else changed that text since; skipped",
+            error.InvalidPattern => "a pattern that doesn't compile, or none and no find query to use",
+            error.NothingLeft => "no selection would be left; nothing changed",
+            error.TooManySelections => std.fmt.comptimePrint("over {d} selections; nothing changed", .{@import("Editor.zig").max_selections}),
+            error.TooLarge => "too much text, or a number too big; nothing changed",
             error.OutOfMemory => "out of memory",
             else => "the command failed",
         } };
@@ -595,6 +599,7 @@ test {
     _ = @import("Buffer.zig");
     _ = @import("selection.zig");
     _ = @import("Editor.zig");
+    _ = @import("text_commands.zig");
     _ = @import("Document.zig");
     _ = @import("keymap.zig");
     _ = @import("regex/class.zig");

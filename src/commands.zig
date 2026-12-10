@@ -36,6 +36,22 @@ const editor_descriptions = .{
     .clear_decorations = "Drop the decorations from `source`.",
     .next_problem = "Select the next error, warning or info decoration after the caret, wrapping.",
     .previous_problem = "Select the error, warning or info decoration before the caret, wrapping.",
+    .select_matches = "Within each selection, select every non-empty match of the regular expression `pattern` (empty: the find query). Returns how many selections there were and are.",
+    .split_selections = "Split each selection on the matches of `pattern` (empty: the find query): the pieces between them, empty ones dropped.",
+    .split_lines = "One selection per line of each selection, line breaks left out.",
+    .keep_matching = "Keep the selections that hold a match of `pattern` (empty: the find query).",
+    .drop_matching = "Drop the selections that hold a match of `pattern` (empty: the find query).",
+    .replace_in_selections = "Replace each match of `pattern` (empty: the find query) inside the selections with `with` ($1 or ${name}: a group; $$: a dollar sign), as one undo step. With `preview`, change nothing and list the edits it would make.",
+    .upper_case = "Each selection in upper case (simple case mapping).",
+    .lower_case = "Each selection in lower case (simple case mapping).",
+    .title_case = "Each word of each selection with its first letter in upper case, the rest lower.",
+    .trim_selections = "Remove spaces, tabs and line breaks at both ends of each selection.",
+    .sort_selections = "Sort several selections' texts among themselves, or one selection's lines: by bytes, or `numeric` by the number each starts with (those without one last); `reverse` the other way.",
+    .unique_selections = "Remove repeated lines of one selection, or empty and drop selections whose text an earlier one has.",
+    .reverse_selections = "Reverse the order of several selections' texts, or of one selection's lines.",
+    .align_selections = "Pad with spaces so that the n-th selection of each line starts in one column.",
+    .rotate_selections = "Move each selection's text (or one selection's line) to the next, the last to the first; `backward` the other way.",
+    .number_selections = "Replace each selection, and type at each caret, `start`, `start` + `step`, ... with zeros in front up to `width` digits.",
 };
 
 /// The view's own commands, after the editor's.
@@ -252,8 +268,30 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
         error.OutOfMemory => error.OutOfMemory,
         error.InvalidCommand => error.BadArguments,
     };
-    if (author == Buffer.local) try v.runLocal(cmd) else try v.editor.run(author, cmd);
-    return null;
+    const sum = if (author == Buffer.local) try v.runLocalSummary(arena, cmd) else try v.editor.runSummary(arena, author, cmd);
+    if (!Editor.summarizes(cmd)) return null;
+    return try summaryJson(arena, sum, cmd);
+}
+
+/// A selection command's summary as JSON: `{"selections_before": 2,
+/// "selections": 30, "changed": 0, "text": "2 selections, now 30"}`, and
+/// a preview's edits (`preview`: from, to, old, new).
+fn summaryJson(arena: std.mem.Allocator, sum: Editor.Summary, cmd: Editor.Command) error{OutOfMemory}![]const u8 {
+    var buf: [128]u8 = undefined;
+    const is_preview = cmd == .replace_in_selections and cmd.replace_in_selections.preview;
+    const Out = struct {
+        selections_before: usize,
+        selections: usize,
+        changed: usize,
+        text: []const u8,
+        preview: ?[]const Editor.PreviewEdit,
+    };
+    // The file's text may not be UTF-8; JSON must be.
+    const sanitize = @import("lsp/Client.zig").sanitize;
+    const edits = try arena.alloc(Editor.PreviewEdit, sum.preview.len);
+    for (edits, sum.preview) |*e, p| e.* = .{ .from = p.from, .to = p.to, .old = try sanitize(arena, p.old), .new = try sanitize(arena, p.new) };
+    const out: Out = .{ .selections_before = sum.selections_before, .selections = sum.selections, .changed = sum.changed, .text = Editor.describe(sum, cmd, &buf), .preview = if (is_preview) edits else null };
+    return std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(out, .{ .emit_null_optional_fields = false })});
 }
 
 const testing = std.testing;
@@ -365,6 +403,38 @@ test "run: set_option and save" {
     const saved = try tmp.dir.readFileAlloc(testing.io, "f.txt", gpa, .limited(64));
     defer gpa.free(saved);
     try testing.expectEqualStrings("yx", saved);
+}
+
+test "run: a selection command answers with what it did; a preview with its edits" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var editor = try Editor.init(gpa, "a=1\nb=2\n");
+    defer editor.deinit();
+    var view = try testView(gpa, &editor);
+    defer view.deinit();
+    const agent: Buffer.Author = 7;
+    _ = try run(&view, a, agent, "select_all", null);
+    try testing.expectEqualStrings(
+        \\{"selections_before":1,"selections":2,"changed":0,"text":"1 selection, now 2"}
+    , (try run(&view, a, agent, "split_lines", null)).?);
+    try testing.expectEqualStrings(
+        \\{"selections_before":2,"selections":2,"changed":2,"text":"Would replace 2","preview":[{"from":0,"to":3,"old":"a=1","new":"1=a"},{"from":4,"to":7,"old":"b=2","new":"2=b"}]}
+    , (try run(&view, a, agent, "replace_in_selections", try parse(a, "{\"pattern\": \"(\\\\w)=(\\\\d)\", \"with\": \"$2=$1\", \"preview\": true}"))).?);
+    try testing.expectEqual(null, try run(&view, a, agent, "select_all", null));
+    try testing.expectError(error.NothingLeft, run(&view, a, agent, "keep_matching", try parse(a, "{\"pattern\": \"z\"}")));
+    // A preview of text that isn't UTF-8 is still JSON: U+FFFD (review).
+    const edits = [_]Editor.PreviewEdit{.{ .from = 0, .to = 2, .old = "\xffx", .new = "y" }};
+    const answer = try summaryJson(a, .{ .selections_before = 1, .selections = 1, .changed = 1, .preview = &edits }, .{ .replace_in_selections = .{ .preview = true } });
+    try testing.expect(std.unicode.utf8ValidateSlice(answer));
+    try testing.expect(std.mem.indexOf(u8, answer, "\"old\":\"\u{FFFD}x\"") != null);
+    // In the list, with their schemas; the palette has them (all defaulted).
+    for ([_][]const u8{ "select_matches", "number_selections", "replace_in_selections", "split_lines" }) |n| {
+        for (no_args) |c| {
+            if (std.mem.eql(u8, c.name, n)) break;
+        } else return error.TestMissing;
+    }
 }
 
 test "#57 review: save on an untitled document says it isn't saved: the window asks where" {

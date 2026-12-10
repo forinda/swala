@@ -727,7 +727,7 @@ fn textOf(gpa: std.mem.Allocator, r: *const Rope) error{OutOfMemory}![]u8 {
 
 /// `text`, its bytes that aren't UTF-8 replaced by U+FFFD (one unit, as
 /// `position.zig` counts them), in `gpa`.
-fn sanitize(gpa: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]u8 {
+pub fn sanitize(gpa: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]u8 {
     if (std.unicode.utf8ValidateSlice(text)) return gpa.dupe(u8, text);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
@@ -903,6 +903,43 @@ test "edits go as incremental changes the server can apply: insert, a multi-curs
             try testing.expect(ch.object.get("range") != null);
             try apply(gpa, &copy, ch, .utf16);
         }
+    }
+    const now = try e.text(gpa);
+    defer gpa.free(now);
+    try testing.expectEqualStrings(now, copy.items);
+    try testing.expectEqual(e.buffer.log.items.len, doc.sent);
+}
+
+test "selection commands at many cursors reach the server as changes it can apply, their undo too (#3)" {
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    const gpa = testing.allocator;
+    try r.ready(incremental);
+    const Editor = @import("../Editor.zig");
+    var e = try Editor.init(gpa, "b=2 \u{1F600}\nc=3\na=1  \n");
+    defer e.deinit();
+    var doc: Doc = .{ .uri = try gpa.dupe(u8, "file:///project/a.zig"), .language = "zig" };
+    defer doc.deinit(gpa);
+    try r.c.didOpen(&doc, &e.buffer);
+    try r.pump();
+    var copy: std.ArrayList(u8) = .empty;
+    defer copy.deinit(gpa);
+    try copy.appendSlice(gpa, (try r.f.named(try r.f.received(), "textDocument/didOpen"))[0].object.get("params").?.object.get("textDocument").?.object.get("text").?.string);
+    try e.run(0, .{ .select_all = .{} });
+    try e.run(0, .{ .split_lines = .{} });
+    try e.run(0, .{ .trim_selections = .{} });
+    try e.run(0, .{ .replace_in_selections = .{ .pattern = "(\\w)=(\\d)", .with = "$2:$1" } });
+    try r.c.didChange(&doc, &e.buffer);
+    try e.run(0, .{ .upper_case = .{} });
+    try e.run(0, .{ .sort_selections = .{} });
+    try e.run(0, .{ .number_selections = .{} });
+    try e.run(0, .{ .undo = .{} });
+    try e.run(0, .{ .align_selections = .{} });
+    try r.c.didChange(&doc, &e.buffer);
+    try r.pump();
+    for (try r.f.named(try r.f.received(), "textDocument/didChange")) |m| {
+        for (m.object.get("params").?.object.get("contentChanges").?.array.items) |ch| try apply(gpa, &copy, ch, .utf16);
     }
     const now = try e.text(gpa);
     defer gpa.free(now);
