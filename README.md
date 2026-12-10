@@ -292,6 +292,10 @@ code, most general first: `keyword.control.import` falls back to `keyword`).
 }
 ```
 
+A syntax color that reads at less than 4.5:1 on the theme's background is logged when the theme loads, with its
+name and ratio. With the desktop's high contrast on, every syntax color is raised to 7:1, keeping its hue, as the
+window's own colors are; switching back gives the theme's colors again.
+
 ### keymap.json
 
 `~/.config/swala/keymap.json` binds keys over the defaults, and is watched as `config.json` is. A key is strokes
