@@ -8,6 +8,7 @@ const std = @import("std");
 const Editor = @import("Editor.zig");
 const Buffer = Editor.Buffer;
 const Rope = Buffer.Rope;
+const attributes = @import("project/attributes.zig");
 
 gpa: std.mem.Allocator,
 io: std.Io,
@@ -24,6 +25,12 @@ editor: Editor,
 disk: Disk,
 /// The local author's history when last saved (or opened).
 saved: Buffer.Mark,
+/// The line ending new lines get: `eol` in `.gitattributes`, else LF.
+// ponytail: a file's own line endings aren't looked at; a CRLF file with
+// no attribute gets LF lines.
+eol: attributes.Eol = .lf,
+/// `.gitattributes` says it isn't text (`binary`, `-text`).
+marked_binary: bool = false,
 
 /// What tells a file apart from what it was: another program writing it
 /// changes size or mtime; one renaming a file over it (`cp -p`, rsync)
@@ -68,7 +75,10 @@ pub fn openCounted(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, path: []
     var editor: Editor = .fromRope(gpa, try Rope.fromFile(gpa, io, file, .{ .background = counted }));
     errdefer editor.deinit();
     const saved = try editor.buffer.mark(Buffer.local);
+    const attrs = try attributes.forFile(gpa, io, target);
     return .{
+        .eol = attrs.eol orelse .lf,
+        .marked_binary = attrs.binary(),
         .gpa = gpa,
         .io = io,
         .dir = dir,
@@ -504,4 +514,32 @@ test "save as onto a link writes the file it points to; the link stays a link" {
     try testing.expectEqualStrings("target.txt", buf[0..try tmp.dir.readLink(testing.io, "link.txt", &buf)]);
     try testing.expectEqualStrings("new", try tmp.dir.readFile(testing.io, "target.txt", &buf));
     try testing.expectEqualStrings("link.txt - swala", try d.title(&title_buf));
+}
+
+test "a file's .gitattributes: its line ending for new lines, marked binary; from its folders up to the repository's top" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.createDirPath(io, "repo/.git/info");
+    try tmp.dir.createDirPath(io, "repo/win");
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/.gitattributes", .data = "*.bin binary\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/win/.gitattributes", .data = "*.bat eol=crlf\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/.git/info/attributes", .data = "last.bat eol=lf\n" });
+    // Outside the repository: not read.
+    try tmp.dir.writeFile(io, .{ .sub_path = ".gitattributes", .data = "* eol=crlf\n" });
+    for ([_][]const u8{ "repo/win/a.bat", "repo/win/last.bat", "repo/a.zig", "repo/x.bin" }) |p|
+        try tmp.dir.writeFile(io, .{ .sub_path = p, .data = "x\n" });
+    const Want = struct { path: []const u8, eol: @import("project/attributes.zig").Eol, binary: bool };
+    for ([_]Want{
+        .{ .path = "repo/win/a.bat", .eol = .crlf, .binary = false },
+        .{ .path = "repo/win/last.bat", .eol = .lf, .binary = false },
+        .{ .path = "repo/a.zig", .eol = .lf, .binary = false }, // the folder above isn't the repository's
+        .{ .path = "repo/x.bin", .eol = .lf, .binary = true },
+    }) |w| {
+        var d = try Document.open(std.testing.allocator, io, tmp.dir, w.path);
+        defer d.deinit();
+        errdefer std.debug.print("{s}\n", .{w.path});
+        try std.testing.expectEqual(w.eol, d.eol);
+        try std.testing.expectEqual(w.binary, d.marked_binary);
+    }
 }

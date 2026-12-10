@@ -143,6 +143,8 @@ pub const Search = struct {
         s.opts.query.pattern = try a.dupe(u8, opts.query.pattern);
         s.opts.walk.include = try dupeAll(a, opts.walk.include);
         s.opts.walk.exclude = try dupeAll(a, opts.walk.exclude);
+        if (opts.walk.global.home) |h| s.opts.walk.global.home = try a.dupe(u8, h);
+        if (opts.walk.global.xdg_config_home) |x| s.opts.walk.global.xdg_config_home = try a.dupe(u8, x);
         s.open = try a.alloc(Open, open.len);
         for (open, s.open) |o, *mine| {
             // `/`-separated, as the walk gives paths (Windows gives `\`).
