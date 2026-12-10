@@ -317,7 +317,8 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
 fn start(s: *Servers, sv: *Server) void {
     if (sv.gave_up or sv.client.state != .dead) return;
     // ponytail: Linux only (the client's pipes and processes are Linux
-    // syscalls); Windows and macOS want their own spawn and pipes.
+    // syscalls); Windows and macOS want their own spawn and pipes
+    // (forinda/z-ui#633).
     if (builtin.os.tag != .linux) {
         log.info("{s}: language servers run on Linux only for now", .{sv.language});
         sv.gave_up = true;

@@ -306,9 +306,11 @@ pub const View = struct {
 
     /// The pointer resting on the text past `hover_rest_ms` asks the
     /// language server about what's under it; its answer's first line
-    /// shows as a tooltip on the row while the pointer stays on it.
+    /// shows as a tooltip by what it's about while the pointer stays on
+    /// it, or on the tooltip.
     // ponytail: one line (zui's tooltip: forinda/z-ui#626); the whole
-    // text is `show_hover`'s.
+    // text is `show_hover`'s. The rest is timed here, not by zui's
+    // tooltip (its text comes later: forinda/z-ui#634).
     fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_view: zui.DrawList.Rect) !void {
         for (f.events) |e| switch (e) {
             .key, .text => v.resting = false,

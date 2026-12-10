@@ -74,7 +74,8 @@ when it is on your `PATH`. Others are set in `config.json`, by
 }
 ```
 
-`null` turns a language's server off. A server that stops is started again after a few seconds, up to five times in
+`null` turns a language's server off. A server runs with your rights and may run the project's own code: `zls`
+builds the project's `build.zig` to find its packages. In a folder you don't trust, set `"zig": null` first. A server that stops is started again after a few seconds, up to five times in
 three minutes. Linux only for now; at most 8 servers at once.
 
 ## Building
