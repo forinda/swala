@@ -249,16 +249,21 @@ pub fn main(init: std.process.Init) !void {
         .lang = env.get("LANG"),
     });
     defer window.close();
+    // Narrower, the find bar's controls leave the window (forinda/z-ui#627).
+    window.setLimits(.{ .min_width = 240, .min_height = 120 }) catch |e| std.log.warn("window limits not set: {t}", .{e});
     // Screen readers (Orca) read the window when the accessibility bus
     // is there (zui's AT-SPI bridge; none: logged at info).
     var a11y = try zui.atspi.Bridge.open(gpa, env, "swala");
     defer if (a11y) |*b| b.deinit();
     ui.accessibility = if (a11y) |*b| b else null;
-    // The desktop's settings (portals): high contrast, reduced motion,
-    // caret blink, double-click time. The theme stays config.json's.
-    // ponytail: the desktop's dark or light style isn't followed: the
-    // syntax colors are resolved once from the theme (highlight.Set);
-    // a "theme": "system" would rebuild them when the desktop changes.
+    // The desktop's settings (portals): high contrast (the window's
+    // colors; the syntax colors stay the theme's: #55),
+    // reduced motion, caret blink, double-click time. The theme stays
+    // config.json's.
+    // ponytail: the desktop's dark or light style and its accent aren't
+    // followed (zui follows both or neither): the syntax colors are
+    // resolved once from the theme (highlight.Set); a "theme": "system"
+    // would rebuild them when the desktop changes.
     ui.follow_system = false;
     try ui.connectDesktop(env);
     // Built with -Ddebug-server: tests and agents drive swala over a socket.

@@ -322,24 +322,27 @@ pub const View = struct {
                     // With the palette open, Escape is its (it closes);
                     // else it closes the bar or panel that has the keys.
                     if (e.key.pressed and e.key.key == .escape and !v.palette_open) {
+                        // The bar's own: zui closes it, after what came
+                        // before in the frame (and takes the Escape).
                         if (v.find_bar.find.revealed and v.find_bar.owns(f.targets[ei])) {
-                            v.find_bar.find.revealed = false;
                             f.focusAfter(click_id, ei);
                             continue;
                         }
                         if (v.project.open) {
                             v.project.close(v.editor.gpa);
+                            f.escape_taken = true;
                             f.focusAfter(click_id, ei);
                             continue;
                         }
                         if (v.find_bar.find.revealed) {
                             v.find_bar.find.revealed = false;
+                            f.escape_taken = true;
                             f.focusAfter(click_id, ei);
                             continue;
                         }
                     }
                     if (e.key.pressed) switch (v.keymap.press(e.key)) {
-                        .action => |a| if (FindBar.passes(a, e.key)) {
+                        .action => |a| if (v.find_bar.passes(a, e.key, f.targets[ei])) {
                             if (try v.act(f, a, e.key, ei)) moved = true;
                         },
                         else => {},
@@ -540,6 +543,11 @@ pub const View = struct {
                 const from = v.lines.start(c.line);
                 const to = if (c.line + 1 < count) v.lines.start(c.line + 1) else b.len();
                 try v.run(.{ .select = .{ .tail = from, .head = to } });
+                // The keys go to the text, as after a click on it.
+                // ponytail: applied after the frame's typing (a gutter
+                // click doesn't say which event made it); typing in the
+                // same frame lands at the old caret.
+                f.focus(click_id);
             }
         }
         try scroll.begin(f, text_view);
@@ -2863,6 +2871,70 @@ test "Ctrl+Shift+P opens the command palette; typing filters, Enter runs the com
     h.w.inject(.{ .text = .init("x") });
     try h.frame();
     try expectContents(&h, "x");
+}
+
+test "F3 still steps from the palette's field: only the find bar's own keys skip their bindings" {
+    var h: Harness = undefined;
+    try h.init("cat cat cat");
+    defer h.deinit();
+    h.key(.f, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("cat") });
+    try h.frame();
+    try std.testing.expectEqual(.{ 0, 3 }, h.range(0));
+    h.key(.p, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    h.key(.f3, .{});
+    try h.frame();
+    try std.testing.expectEqual(.{ 4, 7 }, h.range(0));
+}
+
+test "Escape that closes the find bar is taken: palette, Ctrl+F from it, Escape, typing goes to the text" {
+    var h: Harness = undefined;
+    try h.init("ab");
+    defer h.deinit();
+    h.key(.p, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    h.key(.escape, .{});
+    try h.frame();
+    try std.testing.expect(!h.view.find_bar.find.revealed);
+    try std.testing.expect(!h.view.palette_open);
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try expectContents(&h, "xab");
+}
+
+test "with motion on, what's typed after Ctrl+F goes to the query, in that frame and the next" {
+    var h: Harness = undefined;
+    try h.init("ab");
+    defer h.deinit();
+    h.ui.reduced_motion = false;
+    h.key(.f, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("c") });
+    try h.frame();
+    h.w.advance(1);
+    h.w.inject(.{ .text = .init("a") });
+    try h.frame();
+    try expectContents(&h, "ab");
+    try std.testing.expectEqualStrings("ca", h.view.find_bar.find.query.items);
+}
+
+test "Escape after Enter in one frame: the step happens, then the bar closes and the keys are the text's" {
+    var h: Harness = undefined;
+    try h.init("cat cat");
+    defer h.deinit();
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    h.w.inject(.{ .text = .init("cat") });
+    h.key(.enter, .{});
+    h.key(.escape, .{});
+    try h.frame();
+    try std.testing.expect(!h.view.find_bar.find.revealed);
+    try std.testing.expectEqual(.{ 4, 7 }, h.range(0)); // stepped to the second
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try expectContents(&h, "cat x");
 }
 
 test "Escape closes the palette and leaves the find bar open" {

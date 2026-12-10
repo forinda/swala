@@ -64,11 +64,12 @@ pub const FindBar = struct {
         }
     }
 
-    /// Whether key `k`, bound to `a`, runs while the bar has the keys:
+    /// Whether key `k`, bound to `a`, runs while a widget other than the
+    /// text (`to`: the bar, the palette, project search) has the keys:
     /// not those about editing text, which are the field's own, nor keys
-    /// the bar acts on itself (`takes`).
-    pub fn passes(a: Action, k: zui.Event.Key) bool {
-        if (takes(k)) return false;
+    /// the bar acts on itself (`takes`) when it has them.
+    pub fn passes(bar: *const FindBar, a: Action, k: zui.Event.Key, to: zui.Id) bool {
+        if (bar.owns(to) and takes(k)) return false;
         return switch (a) {
             .save, .option, .open_find, .open_replace, .open_palette, .open_project_search => true,
             .copy, .cut, .paste => false,
@@ -81,12 +82,18 @@ pub const FindBar = struct {
 
     /// Keys zui's bar acts on (F3 and Ctrl+G step, Alt+C/W/R flip the
     /// options, Enter): a binding of the same keys doesn't run as well.
+    // ponytail: a copy of zui's key table, and `ids` guesses the bar's
+    // controls from its nodes; zui saying both (forinda/z-ui#629)
+    // would replace them.
     fn takes(k: zui.Event.Key) bool {
         const m = k.mods;
+        if (m.super) return false;
         return switch (k.key) {
-            .f3, .enter => true,
+            .f3 => !m.ctrl and !m.alt,
             .g => m.ctrl and !m.alt,
             .c, .w, .r => m.alt and !m.ctrl,
+            // zui's Enter, Shift+Enter, Ctrl+Alt+Enter; swala's Alt+Enter.
+            .enter => !(m.ctrl and !m.alt),
             else => false,
         };
     }
@@ -113,6 +120,14 @@ pub const FindBar = struct {
         if (bar.refind and bar.find.revealed) moved = try bar.search(v);
         bar.refind = false;
 
+        // Opening, it shows at once: while it slides in from 0 px its
+        // field isn't built, and what's typed right after Ctrl+F would be
+        // lost, then typed into the text.
+        // ponytail: no slide in; zui building the field from the first
+        // frame (forinda/z-ui#631) would bring it back.
+        const motion = f.reduced_motion;
+        if (bar.find.revealed and bar.find.focus_field) f.reduced_motion = true;
+        defer f.reduced_motion = motion;
         const nodes_from = f.semantics.nodes.items.len;
         const r = try w.findBar(f, @src(), rect, v.editor.gpa, &bar.find, .{
             .count = count(v),
@@ -148,7 +163,8 @@ pub const FindBar = struct {
         };
         if (!bar.find.revealed) return moved;
 
-        // swala's own keys, in the query field.
+        // swala's own keys, in the query field (zui's later:
+        // forinda/z-ui#630).
         // ponytail: these run after the field took the frame's typing, so
         // Ctrl+Alt+Enter followed by more typing in the same frame
         // replaces with the text typed after it too (zui's own replace
@@ -163,8 +179,9 @@ pub const FindBar = struct {
                 moved = true;
             } else if (m.alt) {
                 try v.runLocal(.{ .select_all_matches = .{} });
-                // None: the bar stays, its field keeps the keys.
-                if (v.editor.finder.matches.items.len == 0) continue;
+                // None: the bar stays, its field keeps the keys (a search
+                // still running may yet find some: the bar goes).
+                if (v.editor.finder.matches.items.len == 0 and v.editor.finder.done) continue;
                 bar.find.revealed = false;
                 // What's typed after it goes to the text.
                 f.focusAfter(text_id, k);
