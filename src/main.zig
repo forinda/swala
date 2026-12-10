@@ -229,6 +229,9 @@ pub fn main(init: std.process.Init) !u8 {
         null;
     defer if (server) |srv| srv.stop();
     s.phases.mark(io, .servers);
+    // A close is the view's to answer: "Save Changes?" when a document
+    // has unsaved changes (#60).
+    ui.confirm_close = true;
     try ui.run(io, &window, &app, App.build);
     app.startupDone();
     return 0;
