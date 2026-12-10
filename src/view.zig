@@ -472,6 +472,8 @@ pub const View = struct {
         // match once it's in.
         const waiting = v.editor.find_pending != null;
         if (try v.editor.syncFind() and waiting and v.editor.find_pending == null) moved = true;
+        // Decorations through this frame's edits, before they're drawn.
+        _ = v.editor.decorations.sync(&v.editor.buffer);
 
         // The find bar, before the text is measured: what it runs (replace
         // all) shows in this frame.
@@ -500,7 +502,9 @@ pub const View = struct {
         // (Document.openCounted), and the next frame shows the numbers.
         const known = v.lines.known();
         const count = v.lines.count();
-        const gutter_opts: zui.widgets.GutterOptions = .{ .faces = v.faces, .icons = false, .bars = false };
+        // The icon column holds decorations' markers; always there, so the
+        // text doesn't move when they come and go.
+        const gutter_opts: zui.widgets.GutterOptions = .{ .faces = v.faces, .bars = false };
         const gutter_w = if (v.options.line_numbers) zui.widgets.gutterWidth(f, count, gutter_opts) else 0;
 
         // A row: the gutter, then the text in the rest. The text scrolls
@@ -590,6 +594,9 @@ pub const View = struct {
         // Its state (hovered) is the text's click region's, on top of the
         // scroll region.
         try f.beginNode(.{ .id = click_id, .role = .document, .label = "text", .value = shown, .bounds = text_view });
+        // The messages of the decorations at the caret: a change is an
+        // AT-SPI description change screen readers read.
+        try f.describeBy(click_id, try decorationsAt(f.arena, v.editor, caret));
         // Baseline and top of line 0, f64 (far above in a big file); row
         // positions are made from them in f64, then drawn as f32.
         const top = @round(text_view.y + pad + m.ascent - scroll.y);
@@ -604,6 +611,10 @@ pub const View = struct {
             const shown_lines = try f.arena.alloc(zui.widgets.VisibleLine, numbered);
             // The gutter reads each line's index and place, not its bytes.
             for (shown_lines, range.first..) |*ln, i| ln.* = .{ .index = i, .start = 0, .end = 0, .y = @floatCast(line0 + @as(f64, @floatFromInt(i)) * line_h), .rows = 1 };
+            const marks = try v.markers(f.arena, f.theme.*, range, known);
+            var opts = gutter_opts;
+            opts.markers = marks.markers;
+            opts.label = "Problems";
             const g = try zui.widgets.gutter(f, @src(), gutter_view, .{
                 .lines = shown_lines,
                 .count = count,
@@ -612,10 +623,13 @@ pub const View = struct {
                 .baseline = @floatCast(top - line0),
                 .scroll_y = scroll.y,
                 .clip = text_view,
-            }, gutter_opts);
+            }, opts);
             for (g.clicks) |c| {
-                const from = v.lines.start(c.line);
-                const to = if (c.line + 1 < count) v.lines.start(c.line + 1) else b.len();
+                // A marker selects its decoration, a number its line.
+                const from, const to = switch (c.on) {
+                    .marker => |k| marks.ranges[k],
+                    else => .{ v.lines.start(c.line), if (c.line + 1 < count) v.lines.start(c.line + 1) else b.len() },
+                };
                 try v.run(.{ .select = .{ .tail = from, .head = to } });
                 // The keys go to the text, as after a click on it.
                 // ponytail: applied after the frame's typing (a gutter
@@ -638,6 +652,10 @@ pub const View = struct {
         const matches: []const find.Span = if (v.find_bar.find.revealed) v.editor.finder.matches.items else &.{};
         var mi: usize = if (at) |a0| firstEndingAfter(matches, a0) else matches.len;
         const match_color = matchColor(f.theme.*);
+        const decorated = v.editor.decorations.any();
+        const under = underlineAt(v.faces[0].font, size);
+        // The decoration under the pointer with a message: its tooltip.
+        var tip: ?struct { rect: zui.DrawList.Rect, text: []const u8, key: u64 } = null;
         v.rows_first = range.first;
         v.rows_len = 0;
         v.rows_ops = b.log.items.len;
@@ -677,29 +695,22 @@ pub const View = struct {
             // Only those in view: from the first reaching what was read,
             // up to the first past it (right of the view).
             var mj = if (laid == null) @max(mi, firstEndingAfter(matches, s0)) else mi;
+            const llaid: ?*const Laid = if (laid) |*ll| ll else null;
+            // Decorations' backgrounds, under everything else.
+            if (decorated) {
+                var it = v.editor.decorations.in(start, end);
+                while (it.next()) |d| if (d.tone == .highlight) {
+                    for (try decorationSpans(f, llaid, part, start, end, row_end, d.start, d.end, text_x, digit)) |sp| try f.add(.{ .rect = .{
+                        .rect = .{ .x = sp[0], .y = line_top, .w = sp[1] - sp[0], .h = line_h },
+                        .color = f.theme.colors.selection_unfocused,
+                    } });
+                };
+            }
             while (mj < matches.len and matches[mj].start <= end) : (mj += 1) {
                 const from = matches[mj].start;
-                const to = matches[mj].end;
                 if (laid == null and from > s0 + line.len) break;
-                if (laid) |ll| {
-                    const a = @min(from -| start, ll.text.len);
-                    const z = @min(to -| start, ll.text.len);
-                    for (try zui.text.hit.selection(f.arena, &ll.run, ll.text, a, z)) |span| try f.add(.{ .rect = .{
-                        .rect = .{ .x = text_x + span.x0, .y = line_top, .w = span.x1 - span.x0, .h = line_h },
-                        .color = match_color,
-                    } });
-                    // A matched line break: a column after the line's end.
-                    if (to > end and row_end.breaks) try f.add(.{ .rect = .{
-                        .rect = .{ .x = text_x + ll.run.width, .y = line_top, .w = digit, .h = line_h },
-                        .color = match_color,
-                    } });
-                    continue;
-                }
-                const c0 = if (from <= start) 0 else part.colOf(from);
-                const c1 = if (to > end) part.colOf(end) + @intFromBool(row_end.breaks) else part.colOf(to);
-                if (c1 <= c0) continue;
-                try f.add(.{ .rect = .{
-                    .rect = .{ .x = text_x + @as(f32, @floatFromInt(c0)) * digit, .y = line_top, .w = @as(f32, @floatFromInt(c1 - c0)) * digit, .h = line_h },
+                for (try xSpans(f, llaid, part, start, end, row_end, from, matches[mj].end, text_x, digit)) |sp| try f.add(.{ .rect = .{
+                    .rect = .{ .x = sp[0], .y = line_top, .w = sp[1] - sp[0], .h = line_h },
                     .color = match_color,
                 } });
             }
@@ -707,25 +718,8 @@ pub const View = struct {
             for (0..sel.list.items.len) |k| {
                 const from, const to = sel.range(b, k);
                 if (from == to or to < start or from > end) continue;
-                if (laid) |ll| {
-                    const a = @min(from -| start, ll.text.len);
-                    const z = @min(to - start, ll.text.len);
-                    for (try zui.text.hit.selection(f.arena, &ll.run, ll.text, a, z)) |span| try f.add(.{ .rect = .{
-                        .rect = .{ .x = text_x + span.x0, .y = line_top, .w = span.x1 - span.x0, .h = line_h },
-                        .color = selection_color,
-                    } });
-                    // The line break: a column after the line's end.
-                    if (to > end and row_end.breaks) try f.add(.{ .rect = .{
-                        .rect = .{ .x = text_x + ll.run.width, .y = line_top, .w = digit, .h = line_h },
-                        .color = selection_color,
-                    } });
-                    continue;
-                }
-                const c0 = if (from <= start) 0 else part.colOf(from);
-                const c1 = if (to > end) part.colOf(end) + @intFromBool(row_end.breaks) else part.colOf(to);
-                if (c1 <= c0) continue; // both past the right edge
-                try f.add(.{ .rect = .{
-                    .rect = .{ .x = text_x + @as(f32, @floatFromInt(c0)) * digit, .y = line_top, .w = @as(f32, @floatFromInt(c1 - c0)) * digit, .h = line_h },
+                for (try xSpans(f, llaid, part, start, end, row_end, from, to, text_x, digit)) |sp| try f.add(.{ .rect = .{
+                    .rect = .{ .x = sp[0], .y = line_top, .w = sp[1] - sp[0], .h = line_h },
                     .color = selection_color,
                 } });
             }
@@ -736,6 +730,38 @@ pub const View = struct {
                 try zui.text.run.drawSpan(&f.list, f.arena, &ll.shown, text_x, baseline, f.theme.colors.text, text_view.x, right)
             else
                 try v.drawLine(f, line, from_mark.col, text_x, baseline, size, digit, text_view.x, right, try v.colorsOf(f, s0, line.len));
+            // Decorations' underlines over the text, then their hints
+            // after the line's end, where it is known: read whole or
+            // laid out.
+            // ponytail: hints only after the line's end: carets, clicks
+            // and `widest` go by column, so text pushed aside would break
+            // them; inlay hints between characters wait for text layout
+            // (E4). Decorations don't tick the scrollbar as find matches
+            // do: a tick when diagnostics want one. On right-to-left lines
+            // past `max_laid` they go by logical column, as selections do.
+            if (decorated) {
+                const line_end_x = if (laid) |ll| text_x + ll.run.width else text_x + @as(f32, @floatFromInt(part.colOf(end))) * digit;
+                var hint_x = line_end_x + 2 * digit;
+                var it = v.editor.decorations.in(start, end);
+                while (it.next()) |d| {
+                    const color = toneColor(f.theme.*, d.tone);
+                    for (try decorationSpans(f, llaid, part, start, end, row_end, d.start, d.end, text_x, digit)) |sp| {
+                        if (d.tone != .highlight) try drawUnderline(f, d.tone, sp[0], sp[1], baseline, line_top + line_h, under, color);
+                        if (tip == null and d.message.len > 0) if (f.pointer) |p| {
+                            if (p.x >= sp[0] and p.x < sp[1] and p.y >= line_top and p.y < line_top + line_h) tip = .{
+                                .rect = .{ .x = sp[0], .y = line_top, .w = sp[1] - sp[0], .h = line_h },
+                                .text = d.message,
+                                .key = d.start,
+                            };
+                        };
+                    }
+                    if (d.hint.len > 0 and d.start >= start and (whole or laid != null)) {
+                        const r = try f.textRun(v.faces, d.hint, size, .ltr);
+                        try zui.text.run.drawSpan(&f.list, f.arena, r, hint_x, baseline, f.theme.colors.text_muted, text_view.x, right);
+                        hint_x += r.width + 2 * digit;
+                    }
+                }
+            }
             if (f.focused) for (0..sel.list.items.len) |k| {
                 const head = sel.caret(b, k);
                 // A caret where a cut row ends is drawn on the next row.
@@ -765,6 +791,13 @@ pub const View = struct {
         // methods stay on, their window at the view's top.
         if (f.focused and f.text_area == null) f.text_area = .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h };
         try scroll.end(f);
+        // A decoration's message, once the pointer rests on it (only the
+        // part in the text's view).
+        // ponytail: one tooltip, the first decoration under the pointer;
+        // one line, unwrapped (zui's tooltip).
+        if (tip) |t| if (clipTo(t.rect, text_view)) |r| {
+            try zui.widgets.tooltip(f, @src(), r, t.text, .{ .widget = .none, .key = t.key });
+        };
         try scroll.bars(f, text_id, bounds, f.theme.scrollbar());
         // Where the matches are in the whole text: ticks on the right edge.
         // ponytail: placed by byte, not by line (lines may still be being
@@ -803,6 +836,48 @@ pub const View = struct {
             try f.add(.{ .rect = .{ .rect = .{ .x = @round(x), .y = caret.y, .w = caret_w, .h = caret.h }, .color = f.theme.colors.caret } });
         }
     }
+
+    /// The gutter's markers for the lines in `range`: one a line holding
+    /// an error, a warning or an info decoration, the worst (the first of
+    /// those on the line), and the range each selects when clicked.
+    /// None while lines are being counted (line numbers aren't shown).
+    fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: lines.Range, known: bool) error{OutOfMemory}!Markers {
+        if (!known or !v.editor.decorations.any() or range.end <= range.first) return .{};
+        var list: std.ArrayList(zui.widgets.GutterMarker) = .empty;
+        var ranges: std.ArrayList([2]usize) = .empty;
+        var at: ?usize = v.lines.start(range.first);
+        for (range.first..range.end) |i| {
+            const start = at orelse break;
+            const next = v.lines.next(start);
+            var worst: ?*const Editor.decoration.Item = null;
+            var it = v.editor.decorations.in(start, v.lines.rowEnd(next).at);
+            while (it.next()) |d| if (d.tone.rank() > if (worst) |w| w.tone.rank() else 0) {
+                worst = d;
+            };
+            if (worst) |d| {
+                const word = switch (d.tone) {
+                    .@"error" => "Error",
+                    .warning => "Warning",
+                    else => "Info",
+                };
+                try list.append(arena, .{
+                    .line = i,
+                    .mark = .{ .icon = switch (d.tone) {
+                        .@"error" => zui.icons.lucide.circle_x,
+                        .warning => zui.icons.lucide.triangle_alert,
+                        else => zui.icons.lucide.info,
+                    } },
+                    .color = toneColor(theme, d.tone),
+                    .label = try std.fmt.allocPrint(arena, "{s} on line {d}", .{ word, i + 1 }),
+                });
+                try ranges.append(arena, .{ d.start, d.end });
+            }
+            at = next;
+        }
+        return .{ .markers = list.items, .ranges = ranges.items };
+    }
+
+    const Markers = struct { markers: []const zui.widgets.GutterMarker = &.{}, ranges: []const [2]usize = &.{} };
 
     /// Uses `o` from the next frame.
     pub fn setOptions(v: *View, o: config.Options) error{OutOfMemory}!void {
@@ -1373,6 +1448,116 @@ pub fn matchColor(t: zui.Theme) zui.Color {
         }
     }.of;
     return .{ .r = mix(bg.r, ac.r), .g = mix(bg.g, ac.g), .b = mix(bg.b, ac.b) };
+}
+
+/// The x spans (absolute) of `from`..`to` on a line drawn from `part`
+/// (or laid out, `laid`): pieces where the direction changes; past the
+/// line's end, a column for its line break. None for an empty range.
+fn xSpans(f: *zui.Ui.Frame, laid: ?*const Laid, part: Part, start: usize, end: usize, row_end: lines.Lines.RowEnd, from: usize, to: usize, text_x: f32, digit: f32) error{OutOfMemory}![]const [2]f32 {
+    if (laid) |ll| {
+        const a = @min(from -| start, ll.text.len);
+        const z = @min(to -| start, ll.text.len);
+        const pieces = try zui.text.hit.selection(f.arena, &ll.run, ll.text, a, z);
+        const out = try f.arena.alloc([2]f32, pieces.len + 1);
+        for (pieces, out[0..pieces.len]) |p, *o| o.* = .{ text_x + p.x0, text_x + p.x1 };
+        if (to > end and row_end.breaks) {
+            out[pieces.len] = .{ text_x + ll.run.width, text_x + ll.run.width + digit };
+            return out;
+        }
+        return out[0..pieces.len];
+    }
+    const c0 = if (from <= start) 0 else part.colOf(from);
+    const c1 = if (to > end) part.colOf(end) + @intFromBool(row_end.breaks) else part.colOf(to);
+    if (c1 <= c0) return &.{}; // both past the right edge
+    const out = try f.arena.alloc([2]f32, 1);
+    out[0] = .{ text_x + @as(f32, @floatFromInt(c0)) * digit, text_x + @as(f32, @floatFromInt(c1)) * digit };
+    return out;
+}
+
+/// `xSpans` for a decoration: an empty one takes the column after it.
+fn decorationSpans(f: *zui.Ui.Frame, laid: ?*const Laid, part: Part, start: usize, end: usize, row_end: lines.Lines.RowEnd, from: usize, to: usize, text_x: f32, digit: f32) error{OutOfMemory}![]const [2]f32 {
+    if (from != to) return xSpans(f, laid, part, start, end, row_end, from, to, text_x, digit);
+    const x = if (laid) |ll|
+        text_x + zui.text.hit.caretX(&ll.run, ll.text, @min(from -| start, ll.text.len))
+    else x: {
+        // Left of what was read: left of the view.
+        if (from < part.start and part.col > 0) return &.{};
+        break :x text_x + @as(f32, @floatFromInt(part.colOf(from))) * digit;
+    };
+    const out = try f.arena.alloc([2]f32, 1);
+    out[0] = .{ x, x + digit };
+    return out;
+}
+
+/// A decoration's color: the theme's, by tone (audited there: 3:1 for
+/// the underlines, text's contrast over the highlight).
+fn toneColor(t: zui.Theme, tone: Editor.decoration.Tone) zui.Color {
+    return switch (tone) {
+        .@"error" => t.colors.invalid,
+        .warning => t.colors.warningColor(),
+        .info => t.colors.accent,
+        .hint => t.colors.text_muted,
+        .highlight => t.colors.selection_unfocused,
+    };
+}
+
+/// The messages of the decorations at `at`, for screen readers:
+/// "error: expected ';'; hint: unused", at most `max_message` bytes.
+fn decorationsAt(arena: std.mem.Allocator, e: *const Editor, at: usize) error{OutOfMemory}![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var it = e.decorations.in(at, at);
+    while (it.next()) |d| {
+        if (d.message.len == 0) continue;
+        if (out.items.len + d.message.len + 16 > Editor.decoration.max_message) break;
+        if (out.items.len > 0) try out.appendSlice(arena, "; ");
+        try out.print(arena, "{t}: {s}", .{ d.tone, d.message });
+    }
+    return out.items;
+}
+
+/// Where an underline goes under text of `size` px: its top below the
+/// baseline and its thickness, from the font's post table (else made up
+/// from the size), as zui's text measures it.
+// ponytail: zui's `measure.underline` isn't exported; swala's copy until
+// forinda/z-ui#625 is released.
+fn underlineAt(font: *const zui.Font, size: f32) struct { top: f32, thickness: f32 } {
+    const u = font.underline orelse return .{ .top = size / 10, .thickness = size / 14 };
+    const k = size / @as(f32, @floatFromInt(font.units_per_em));
+    return .{ .top = -@as(f32, @floatFromInt(u.position)) * k, .thickness = @max(1, @as(f32, @floatFromInt(u.thickness)) * k) };
+}
+
+/// A decoration's underline from `x0` to `x1`: straight for a hint, else
+/// a wave of quadratics kept inside the line (above `bottom`).
+// ponytail: zui's text area draws the same wave privately; swala's copy
+// until forinda/z-ui#625 exports it.
+fn drawUnderline(f: *zui.Ui.Frame, tone: Editor.decoration.Tone, x0: f32, x1: f32, baseline: f32, bottom: f32, u: anytype, color: zui.Color) error{OutOfMemory}!void {
+    const t = u.thickness;
+    if (tone == .hint) {
+        const y = baseline + u.top + t / 2;
+        return f.add(.{ .line = .{ .from = .{ .x = x0, .y = y }, .to = .{ .x = x1, .y = y }, .width = t, .color = color } });
+    }
+    const mid = @min(baseline + u.top + t / 2, bottom - 1.5 * t);
+    const half = 3 * t;
+    var b = zui.path.Builder.init(f.arena);
+    try b.moveTo(.{ .x = x0, .y = mid });
+    var x = x0;
+    var up = true;
+    while (x < x1) : (up = !up) {
+        const to = @min(x1, x + half);
+        try b.quadTo(.{ .x = (x + to) / 2, .y = if (up) mid - 2 * t else mid + 2 * t }, .{ .x = to, .y = mid });
+        x = to;
+    }
+    try f.add(.{ .path = .{ .segments = b.segments.items, .paint = .{ .solid = color }, .stroke = .{ .width = t } } });
+}
+
+/// The part of `r` inside `clip`, if any.
+fn clipTo(r: zui.DrawList.Rect, clip: zui.DrawList.Rect) ?zui.DrawList.Rect {
+    const x0 = @max(r.x, clip.x);
+    const y0 = @max(r.y, clip.y);
+    const x1 = @min(r.x + r.w, clip.x + clip.w);
+    const y1 = @min(r.y + r.h, clip.y + clip.h);
+    if (x1 <= x0 or y1 <= y0) return null;
+    return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
 }
 
 /// The first of `matches` (sorted) ending after `pos`.
@@ -3808,4 +3993,254 @@ test "#57 review: a notice said before the first frame comes in a later one, so 
     try std.testing.expect(f.redraw_in != null);
     try h.frame();
     _ = nodeOf(&h.ui, .status, "Opened a.txt only.") orelse return error.TestExpectedNotice;
+}
+
+// Decorations (#2).
+
+/// The box of the points (ends and controls) of each path drawn in `c`
+/// right of `min_x` (the text, not the gutter's icons).
+fn pathsIn(f: *const zui.Ui.Frame, c: zui.Color, min_x: f32, out: []zui.DrawList.Rect) []zui.DrawList.Rect {
+    var n: usize = 0;
+    for (f.list.commands.items) |cmd| if (cmd == .path and cmd.path.paint == .solid and std.meta.eql(cmd.path.paint.solid, c) and n < out.len) {
+        var lo: zui.path.Point = .{ .x = std.math.inf(f32), .y = std.math.inf(f32) };
+        var hi: zui.path.Point = .{ .x = -std.math.inf(f32), .y = -std.math.inf(f32) };
+        for (cmd.path.segments) |seg| {
+            const pts: [2]?zui.path.Point = switch (seg) {
+                .move, .line => |p| .{ p, null },
+                .quad => |q| .{ q.c, q.to },
+                .cubic => |q| .{ q.c1, q.to },
+                .close => .{ null, null },
+            };
+            for (pts) |maybe| if (maybe) |p| {
+                lo = .{ .x = @min(lo.x, p.x), .y = @min(lo.y, p.y) };
+                hi = .{ .x = @max(hi.x, p.x), .y = @max(hi.y, p.y) };
+            };
+        }
+        if (hi.x < min_x) continue;
+        out[n] = .{ .x = lo.x, .y = lo.y, .w = hi.x - lo.x, .h = hi.y - lo.y };
+        n += 1;
+    };
+    return out[0..n];
+}
+
+/// Expects `r` (a path's points' box) to span x0..x1.
+fn expectSpan(r: zui.DrawList.Rect, x0: f32, x1: f32) !void {
+    try std.testing.expectApproxEqAbs(x0, r.x, 0.01);
+    try std.testing.expectApproxEqAbs(x1, r.x + r.w, 0.01);
+}
+
+/// Builds a frame with `events`, as if they came in it, and keeps it for
+/// looking at what it draws.
+fn builtWith(h: *Harness, events: []const zui.Event) !zui.Ui.Frame {
+    var f = try h.ui.begin(300, 120, 1);
+    f.events = events;
+    const targets = try f.arena.alloc(zui.Id, events.len);
+    @memset(targets, .none); // none a widget's: the text's
+    f.targets = targets;
+    try h.view.build(&f);
+    try f.end();
+    return f;
+}
+
+fn decorate(h: *Harness, items: []const Editor.decoration.Input) !void {
+    try h.editor.run(7, .{ .decorate = .{ .source = "test", .items = items } });
+}
+
+test "decorations: an error is a wavy underline under its columns, below the baseline, in the error color" {
+    var h: Harness = undefined;
+    try h.init("one\nabcdefgh\nthree");
+    defer h.deinit();
+    try decorate(&h, &.{.{ .from = 6, .to = 9, .tone = .@"error" }}); // line 1, columns 2-5
+    const f = try h.built();
+    var buf: [4]zui.DrawList.Rect = undefined;
+    const waves = pathsIn(&f, zui.Theme.dark.colors.invalid, h.colX(0) - 4, &buf);
+    try std.testing.expectEqual(1, waves.len);
+    try expectSpan(waves[0], h.colX(2), h.colX(5));
+    const g = h.view.geometry;
+    const top: f32 = @floatCast(g.line0_y + g.line_h);
+    // Below the line's middle, inside the line.
+    try std.testing.expect(waves[0].y > top + g.line_h / 2 and waves[0].y + waves[0].h <= top + g.line_h + 1.5);
+    // Warning and info in their colors; a hint a straight line.
+    try decorate(&h, &.{
+        .{ .from = 0, .to = 1, .tone = .warning },
+        .{ .from = 1, .to = 2, .tone = .info },
+        .{ .from = 2, .to = 3, .tone = .hint },
+    });
+    const f2 = try h.built();
+    try std.testing.expectEqual(1, pathsIn(&f2, zui.Theme.dark.colors.warningColor(), h.colX(0) - 4, &buf).len);
+    try std.testing.expectEqual(1, pathsIn(&f2, zui.Theme.dark.colors.accent, h.colX(0) - 4, &buf).len);
+    var lines_drawn: usize = 0;
+    for (f2.list.commands.items) |cmd| if (cmd == .line and std.meta.eql(cmd.line.color, zui.Theme.dark.colors.text_muted)) {
+        try std.testing.expectApproxEqAbs(h.colX(2), cmd.line.from.x, 0.01);
+        try std.testing.expectApproxEqAbs(h.colX(3), cmd.line.to.x, 0.01);
+        lines_drawn += 1;
+    };
+    try std.testing.expectEqual(1, lines_drawn);
+}
+
+test "decorations: a highlight is a background, drawn before the selection" {
+    var h: Harness = undefined;
+    try h.init("abcdefgh");
+    defer h.deinit();
+    try decorate(&h, &.{.{ .from = 1, .to = 4, .tone = .highlight }});
+    try h.editor.run(Buffer.local, .{ .select = .{ .tail = 2, .head = 3 } });
+    const f = try h.built();
+    const c = zui.Theme.dark.colors;
+    var hl: ?usize = null;
+    var sel: ?usize = null;
+    for (f.list.commands.items, 0..) |cmd, i| if (cmd == .rect) {
+        if (std.meta.eql(cmd.rect.color, c.selection_unfocused) and hl == null) {
+            hl = i;
+            try std.testing.expectApproxEqAbs(h.colX(1), cmd.rect.rect.x, 0.01);
+            try std.testing.expectApproxEqAbs(3 * h.view.geometry.column_w, cmd.rect.rect.w, 0.01);
+        }
+        if (std.meta.eql(cmd.rect.color, c.selection)) sel = i;
+    };
+    try std.testing.expect(hl.? < sel.?);
+}
+
+test "decorations: a hint is drawn after its line's end, muted; not on a line read only in part" {
+    var h: Harness = undefined;
+    var long: [5000]u8 = undefined;
+    @memset(&long, 'x');
+    try h.init("abc\n" ++ long ++ "\n");
+    defer h.deinit();
+    try decorate(&h, &.{
+        .{ .from = 1, .to = 2, .hint = "= 3" },
+        .{ .from = 5, .to = 6, .hint = "far" },
+    });
+    const f = try h.built();
+    const g = h.view.geometry;
+    var at_line: [2]usize = .{ 0, 0 };
+    for (f.list.commands.items) |cmd| if (cmd == .glyph and std.meta.eql(cmd.glyph.color, zui.Theme.dark.colors.text_muted) and cmd.glyph.x >= g.text_x) {
+        const row: usize = @intFromFloat(@floor((cmd.glyph.y - g.line0_y) / g.line_h));
+        if (row < 2) at_line[row] += 1;
+        if (row == 0) try std.testing.expect(cmd.glyph.x >= h.colX(5) - 0.01); // "abc", two columns, then the hint
+    };
+    try std.testing.expect(at_line[0] >= 2); // "=", "3" (and the space, as a glyph with no outline)
+    try std.testing.expectEqual(0, at_line[1]);
+}
+
+test "decorations: typing before an item in the same frame draws it where it moved" {
+    var h: Harness = undefined;
+    try h.init("abcdefgh");
+    defer h.deinit();
+    try decorate(&h, &.{.{ .from = 2, .to = 5, .tone = .@"error" }});
+    const f = try builtWith(&h, &.{ .{ .text = .init("XY") }, .{ .text = .init("Z") } });
+    var buf: [4]zui.DrawList.Rect = undefined;
+    const waves = pathsIn(&f, zui.Theme.dark.colors.invalid, h.colX(0) - 4, &buf);
+    try std.testing.expectEqual(1, waves.len);
+    try expectSpan(waves[0], h.colX(5), h.colX(8));
+}
+
+test "decorations: on a long line scrolled far right, from a mark, an underline sits at its columns" {
+    const gpa = std.testing.allocator;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    try text.appendNTimes(gpa, 'x', 20_000);
+    var h: Harness = undefined;
+    try h.init(text.items);
+    defer h.deinit();
+    h.key(.end, .{});
+    try h.frame();
+    try h.frame();
+    try decorate(&h, &.{.{ .from = 19_990, .to = 19_995, .tone = .warning }});
+    const f = try h.built();
+    var buf: [4]zui.DrawList.Rect = undefined;
+    const waves = pathsIn(&f, zui.Theme.dark.colors.warningColor(), 100, &buf);
+    try std.testing.expectEqual(1, waves.len);
+    try expectSpan(waves[0], h.colX(19_990), h.colX(19_995));
+}
+
+test "decorations: on a right-to-left line the underline follows the glyphs" {
+    var h: Harness = undefined;
+    try h.init(rtl_line);
+    defer h.deinit();
+    // Alef and bet: columns 4 and 5 (they read right to left).
+    try decorate(&h, &.{.{ .from = 3, .to = 7, .tone = .@"error" }});
+    const f = try h.built();
+    var buf: [4]zui.DrawList.Rect = undefined;
+    const waves = pathsIn(&f, zui.Theme.dark.colors.invalid, h.colX(0) - 4, &buf);
+    try std.testing.expectEqual(1, waves.len);
+    try expectSpan(waves[0], h.colX(4), h.colX(6));
+}
+
+test "decorations: the pointer resting on one shows its message as a tooltip; moving off hides it" {
+    var h: Harness = undefined;
+    try h.init("one\nabcdefgh\nthree");
+    defer h.deinit();
+    try decorate(&h, &.{.{ .from = 6, .to = 9, .tone = .@"error", .message = "expected ';'" }});
+    try h.frame();
+    h.w.inject(.{ .pointer_motion = h.atX(1, 3.5) });
+    try h.frame();
+    h.w.advance(600);
+    try h.frame();
+    _ = nodeOf(&h.ui, .tooltip, "expected ';'") orelse return error.TestExpectedTooltip;
+    h.w.inject(.{ .pointer_motion = h.atX(2, 1) });
+    try h.frame();
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .tooltip, "expected ';'"));
+}
+
+test "decorations: with the caret in one, the text's node is described by its message" {
+    var h: Harness = undefined;
+    try h.init("one\nabcdefgh\nthree");
+    defer h.deinit();
+    try decorate(&h, &.{
+        .{ .from = 6, .to = 9, .tone = .@"error", .message = "expected ';'" },
+        .{ .from = 7, .to = 8, .tone = .hint, .message = "unused" },
+        .{ .from = 0, .to = 2, .tone = .warning, .message = "far" },
+    });
+    try h.editor.run(Buffer.local, .{ .select = .{ .tail = 7, .head = 7 } });
+    try h.frame();
+    const doc = nodeOf(&h.ui, .document, "text").?;
+    try std.testing.expectEqualStrings("error: expected ';'; hint: unused", doc.description);
+    try h.editor.run(Buffer.local, .{ .select = .{ .tail = 13, .head = 13 } });
+    try h.frame();
+    try std.testing.expectEqualStrings("", nodeOf(&h.ui, .document, "text").?.description);
+}
+
+test "decorations: a line with an error has a labelled marker in the gutter; a click on it selects the error" {
+    var h: Harness = undefined;
+    try h.init("one\nabcdefgh\nthree");
+    defer h.deinit();
+    try decorate(&h, &.{
+        .{ .from = 6, .to = 9, .tone = .@"error", .message = "expected ';'" },
+        .{ .from = 5, .to = 6, .tone = .warning },
+        .{ .from = 10, .to = 11, .tone = .hint },
+        .{ .from = 0, .to = 1, .tone = .info },
+    });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .button, "Error on line 2") orelse return error.TestExpectedMarker;
+    _ = nodeOf(&h.ui, .button, "Info on line 1") orelse return error.TestExpectedMarker;
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .button, "Warning on line 2")); // the worst wins
+    h.clickNode(.button, "Error on line 2");
+    try h.frame();
+    try std.testing.expectEqual(.{ 6, 9 }, h.range(0));
+}
+
+test "decorations: 10,000 on a big file: typing moves them all, a frame draws only those in view" {
+    const gpa = std.testing.allocator;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    const line_len = 22;
+    for (0..48_000) |i| try text.print(gpa, "line {d:0>8} of text\n", .{i}); // ~1 MB
+    try std.testing.expectEqual(48_000 * line_len, text.items.len);
+    var h: Harness = undefined;
+    try h.init(text.items);
+    defer h.deinit();
+    const items = try gpa.alloc(Editor.decoration.Input, 10_000);
+    defer gpa.free(items);
+    for (items, 0..) |*it, i| it.* = .{ .from = i * 4 * line_len + 5, .to = i * 4 * line_len + 13, .tone = .@"error", .message = "m" };
+    try decorate(&h, items);
+    const before = h.view.walked;
+    const f = try builtWith(&h, &.{.{ .text = .init("!") }});
+    var buf: [64]zui.DrawList.Rect = undefined;
+    const waves = pathsIn(&f, zui.Theme.dark.colors.invalid, h.colX(0) - 4, &buf);
+    try std.testing.expect(waves.len > 0 and waves.len <= 3); // 120 px: some 6 lines, one in four decorated
+    try std.testing.expect(h.view.walked - before < 64); // the caret's column, not the decorations
+    var it = h.editor.decorations.in(0, h.editor.buffer.len());
+    var n: usize = 0;
+    while (it.next()) |d| : (n += 1) try std.testing.expectEqual(n * 4 * line_len + 6, d.start);
+    try std.testing.expectEqual(10_000, n);
 }
