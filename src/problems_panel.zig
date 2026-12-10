@@ -17,6 +17,7 @@ const Document = @import("Document.zig");
 const Files = @import("files.zig").Files;
 const decoration = @import("decorations.zig");
 const position = @import("lsp/position.zig");
+const Rope = @import("rope.zig").Rope;
 
 /// At most this many rows.
 pub const max_rows = 10_000;
@@ -123,18 +124,35 @@ fn word(s: Severity) []const u8 {
 /// One row: a decoration with a tone the panel lists.
 pub const Problem = struct {
     path: []const u8,
-    /// From 1; `column` in code points from 1.
-    line: usize,
-    column: usize,
+    /// Its file's text: the line and column are worked out from it only
+    /// for the rows shown (`place`), not for every row every frame.
+    text_of: *const Rope,
     severity: Severity,
     message: []const u8,
     source: []const u8,
     start: usize,
     end: usize,
 
+    /// Its line from 1 and column in code points from 1.
+    // ponytail: walks the line to `start` (up to `max_column` code
+    // points, bytes past it), and lines from the file's start while
+    // they're being counted: per row shown, not per row.
+    pub fn place(r: Problem) struct { line: usize, column: usize } {
+        const t = r.text_of;
+        const p = position.of(t, r.start, .utf8);
+        const line_start = r.start - p.character;
+        var cols: usize = 0;
+        if (p.character <= max_column) {
+            var k = line_start;
+            while (k < r.start) : (k += 1) cols += @intFromBool(t.byteAt(k) & 0xC0 != 0x80);
+        } else cols = p.character;
+        return .{ .line = @as(usize, p.line) + 1, .column = cols + 1 };
+    }
+
     /// "src/a.zig:3:7  Error  expected ';' (lsp:zig)"
     pub fn text(r: Problem, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
-        return std.fmt.allocPrint(arena, "{s}:{d}:{d}  {s}  {s} ({s})", .{ r.path, r.line, r.column, word(r.severity), firstLine(r.message), r.source });
+        const at = r.place();
+        return std.fmt.allocPrint(arena, "{s}:{d}:{d}  {s}  {s} ({s})", .{ r.path, at.line, at.column, word(r.severity), firstLine(r.message), r.source });
     }
 };
 
@@ -158,17 +176,9 @@ pub fn collect(arena: std.mem.Allocator, docs: []const *const Document) error{Ou
                 .info => .info,
                 else => continue,
             };
-            const p = position.of(text, it.start, .utf8);
-            const line_start = it.start - p.character;
-            var cols: usize = 0;
-            if (p.character <= max_column) {
-                var k = line_start;
-                while (k < it.start) : (k += 1) cols += @intFromBool(text.byteAt(k) & 0xC0 != 0x80);
-            } else cols = p.character;
             try out.append(arena, .{
                 .path = d.path,
-                .line = @as(usize, p.line) + 1,
-                .column = cols + 1,
+                .text_of = text,
                 .severity = sev,
                 .message = it.message,
                 .source = set.source,
@@ -198,7 +208,7 @@ pub fn docsOf(arena: std.mem.Allocator, files: ?*Files, shown: ?*Document) error
 pub fn json(arena: std.mem.Allocator, rows: []const Problem) error{OutOfMemory}![]const u8 {
     const Out = struct { path: []const u8, line: usize, column: usize, severity: []const u8, message: []const u8, source: []const u8 };
     const list = try arena.alloc(Out, rows.len);
-    for (rows, list) |r, *o| o.* = .{ .path = r.path, .line = r.line, .column = r.column, .severity = @tagName(r.severity), .message = r.message, .source = r.source };
+    for (rows, list) |r, *o| o.* = .{ .path = r.path, .line = r.place().line, .column = r.place().column, .severity = @tagName(r.severity), .message = r.message, .source = r.source };
     return std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(list, .{})});
 }
 
@@ -223,8 +233,8 @@ test "problems: errors, warnings and infos of every source, by place; columns in
     const rows = try collect(arena.allocator(), &.{&d});
     try testing.expectEqual(2, rows.len);
     try testing.expectEqual(.@"error", rows[0].severity);
-    try testing.expectEqual([2]usize{ 1, 2 }, [2]usize{ rows[0].line, rows[0].column });
-    try testing.expectEqual([2]usize{ 2, 4 }, [2]usize{ rows[1].line, rows[1].column }); // "xé " is 3 code points
+    try testing.expectEqual([2]usize{ 1, 2 }, [2]usize{ rows[0].place().line, rows[0].place().column });
+    try testing.expectEqual([2]usize{ 2, 4 }, [2]usize{ rows[1].place().line, rows[1].place().column }); // "xé " is 3 code points
     try testing.expectEqualStrings("a.zig:2:4  Warning  w more (lsp:zig)", try rows[1].text(arena.allocator()));
     try testing.expectEqualStrings(
         \\[{"path":"a.zig","line":1,"column":2,"severity":"error","message":"e","source":"agent"},{"path":"a.zig","line":2,"column":4,"severity":"warning","message":"w more","source":"lsp:zig"}]

@@ -500,12 +500,26 @@ fn diagnose(sv: *Server, arena: std.mem.Allocator, uri: []const u8, version: ?i6
     const b = &e.doc.editor.buffer;
     const since = e.lsp.sent;
     const enc = sv.client.caps.encoding;
+    // Every start and end mapped in the text the server has, in order
+    // (each line walked once), then moved through edits made since.
+    const Place = struct { p: position.Position, i: u32 };
+    const places = try arena.alloc(Place, 2 * items.len);
+    for (items, 0..) |d, i| {
+        places[2 * i] = .{ .p = d.range.start, .i = @intCast(2 * i) };
+        places[2 * i + 1] = .{ .p = d.range.end, .i = @intCast(2 * i + 1) };
+    }
+    std.mem.sort(Place, places, {}, struct {
+        fn less(_: void, x: Place, y: Place) bool {
+            return x.p.line < y.p.line or (x.p.line == y.p.line and x.p.character < y.p.character);
+        }
+    }.less);
+    const offsets = try arena.alloc(usize, places.len);
+    var sw: position.Sweep = .{ .text = m, .enc = enc };
+    for (places) |pl| offsets[pl.i] = sw.offset(pl.p);
     const inputs = try arena.alloc(decoration.Input, items.len);
-    for (items, inputs) |d, *in| {
-        // Mapped in the text the server has, then moved through edits
-        // made since it was sent.
-        const first = position.offset(m, d.range.start, enc);
-        const end = @max(first, position.offset(m, d.range.end, enc));
+    for (items, inputs, 0..) |d, *in, i| {
+        const first = offsets[2 * i];
+        const end = @max(first, offsets[2 * i + 1]);
         in.* = .{
             .from = b.follow(first, .right, since),
             .to = b.follow(end, .left, since),

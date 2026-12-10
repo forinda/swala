@@ -13,7 +13,8 @@
 //! line is read.
 // ponytail: lines end at "\n" ("\r\n" too: the "\r" isn't on the line),
 // not at a lone "\r", which LSP also counts. A position walks its line
-// from the start: a 100 MB line costs that much per position.
+// from the start: a 100 MB line costs that much per position (`Sweep`:
+// positions in order walk it once).
 
 const std = @import("std");
 const Rope = @import("../rope.zig").Rope;
@@ -39,31 +40,58 @@ pub fn of(text: *const Rope, at: usize, enc: Encoding) Position {
 
 /// The offset in `text` of `p`, clamped as the file's header says.
 pub fn offset(text: *const Rope, p: Position, enc: Encoding) usize {
-    const start = text.lineStart(p.line) orelse slowLineStart(text, p.line);
-    const end = text.lineEndAt(start);
-    var c: Cursor = .{ .text = text, .at = start };
-    var units: u64 = 0;
-    while (c.at < end) {
-        const ch = c.char(end);
-        if (units + ch.units(enc) > p.character) break; // inside it: its start
-        units += ch.units(enc);
-        c.at += ch.len;
-    }
-    return c.at;
+    var sw: Sweep = .{ .text = text, .enc = enc };
+    return sw.offset(p);
 }
 
-/// One character: its bytes, whether it is a 4-byte one (two UTF-16
-/// units), and whether it is a stray byte (sent as U+FFFD: three UTF-8
-/// units).
+/// `offset` for many positions: one in order (by line, then character)
+/// after another goes on from where the last stopped, so positions
+/// sorted walk each line once; out of order, it starts the line over.
+pub const Sweep = struct {
+    text: *const Rope,
+    enc: Encoding,
+    line: ?u32 = null,
+    /// Where the walk stopped, the units before it, and the line's end.
+    at: usize = 0,
+    units: u64 = 0,
+    end: usize = 0,
+
+    pub fn offset(sw: *Sweep, p: Position) usize {
+        if (sw.line != p.line or p.character < sw.units) {
+            const start = sw.text.lineStart(p.line) orelse slowLineStart(sw.text, p.line);
+            sw.* = .{ .text = sw.text, .enc = sw.enc, .line = p.line, .at = start, .end = sw.text.lineEndAt(start) };
+        }
+        var c: Cursor = .{ .text = sw.text, .at = sw.at };
+        var units = sw.units;
+        const end = sw.end;
+        const enc = sw.enc;
+        while (c.at < end) {
+            const ch = c.char(end);
+            if (units + ch.units(enc) > p.character) break;
+            units += ch.units(enc);
+            c.at += ch.len;
+        }
+        sw.at = c.at;
+        sw.units = units;
+        return c.at;
+    }
+};
+
+/// One character: its bytes, and its units in each encoding (a 4-byte
+/// one is two UTF-16 units; a stray byte is sent as U+FFFD: one UTF-16
+/// unit, three UTF-8 ones).
 const Char = struct {
     len: u3,
-    wide: bool,
-    stray: bool = false,
+    u8s: u3,
+    u16s: u2,
+
+    const ascii: Char = .{ .len = 1, .u8s = 1, .u16s = 1 };
+    const stray: Char = .{ .len = 1, .u8s = 3, .u16s = 1 };
 
     fn units(ch: Char, enc: Encoding) u3 {
         return switch (enc) {
-            .utf8 => if (ch.stray) 3 else ch.len,
-            .utf16 => if (ch.wide) 2 else 1,
+            .utf8 => ch.u8s,
+            .utf16 => ch.u16s,
         };
     }
 };
@@ -89,9 +117,10 @@ const Cursor = struct {
             0xC2...0xDF => 2,
             0xE0...0xEF => 3,
             0xF0...0xF4 => 4,
-            else => return .{ .len = 1, .wide = false, .stray = b0 >= 0x80 },
+            0...0x7F => return .ascii,
+            else => return .stray,
         };
-        if (c.at + n > limit) return .{ .len = 1, .wide = false, .stray = true };
+        if (c.at + n > limit) return .stray;
         // The second byte's range rules out overlong forms, surrogates
         // and code points past U+10FFFF (Unicode's table 3-7).
         const lo: u8, const hi: u8 = switch (b0) {
@@ -102,9 +131,9 @@ const Cursor = struct {
             else => .{ 0x80, 0xBF },
         };
         const b1 = c.byte(c.at + 1);
-        if (b1 < lo or b1 > hi) return .{ .len = 1, .wide = false, .stray = true };
-        for (2..n) |k| if (c.byte(c.at + k) & 0xC0 != 0x80) return .{ .len = 1, .wide = false, .stray = true };
-        return .{ .len = n, .wide = n == 4 };
+        if (b1 < lo or b1 > hi) return .stray;
+        for (2..n) |k| if (c.byte(c.at + k) & 0xC0 != 0x80) return .stray;
+        return .{ .len = n, .u8s = n, .u16s = if (n == 4) 2 else 1 };
     }
 };
 
@@ -158,6 +187,20 @@ test "UTF-8: a stray byte is U+FFFD as sent, three bytes" {
     try testing.expectEqual(Position{ .line = 0, .character = 4 }, of(&r, 2, .utf8));
     try testing.expectEqual(2, offset(&r, .{ .line = 0, .character = 4 }, .utf8));
     try testing.expectEqual(1, offset(&r, .{ .line = 0, .character = 2 }, .utf8)); // inside it
+}
+
+test "a sweep over positions in order gives what offset gives, walking each line once" {
+    var r = try Rope.init(testing.allocator, "a\u{1F600}b\u{e9}c\nxyz\n\xff\u{e9}");
+    defer r.deinit();
+    for ([_]Encoding{ .utf8, .utf16 }) |enc| {
+        var sw: Sweep = .{ .text = &r, .enc = enc };
+        for (0..4) |line| for (0..9) |ch| {
+            const p: Position = .{ .line = @intCast(line), .character = @intCast(ch) };
+            try testing.expectEqual(offset(&r, p, enc), sw.offset(p));
+        };
+        // Out of order: still right (started over).
+        try testing.expectEqual(offset(&r, .{ .line = 0, .character = 1 }, enc), sw.offset(.{ .line = 0, .character = 1 }));
+    }
 }
 
 test "a text over several leaves, and one whose lines aren't counted yet" {

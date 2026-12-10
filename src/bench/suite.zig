@@ -20,6 +20,8 @@
 //!   pipe nothing reads.
 //! - `lsp_offset_1MB_line`: a UTF-16 position at the end of a 1 MB line
 //!   made a byte offset and back (`lsp/position.zig`, ms).
+//! - `lsp_diagnose_10k_1MB_line`: 20,000 positions in order on that line
+//!   made offsets, as a publish of 10,000 diagnostics maps them (ms).
 //! - `startup_1MB`: the font read, a 1 MB file opened, the first frame.
 //! - `memory_open_<size>`, `memory_edited_<size>`: heap bytes for an
 //!   open file (mapped, its lines counted) and after 1000 edits.
@@ -239,6 +241,19 @@ pub const Bench = struct {
             if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
         }
         try b.record(name, "time", "ms", samples);
+        // 10,000 diagnostics' starts and ends, in order, as a publish
+        // maps them (`Sweep`: the line walked once).
+        const sweep_name = try std.fmt.bufPrint(&name_buf, "lsp_diagnose_10k_{f}_line", .{Size{ .bytes = size }});
+        if (!b.wants(sweep_name)) return;
+        for (0..b.warmup + b.samples) |i| {
+            const t = b.now();
+            var sw: position.Sweep = .{ .text = &text, .enc = .utf16 };
+            var last: usize = 0;
+            for (0..20_000) |k| last = sw.offset(.{ .line = 0, .character = @intCast(k * (end.character / 20_000)) });
+            if (last == 0) return error.WrongPlace;
+            if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+        }
+        try b.record(sweep_name, "time", "ms", samples);
     }
 
     fn startup(b: *Bench) !void {
@@ -672,7 +687,7 @@ test "every benchmark runs, tiny: one JSON line each, numbers above zero" {
         try names.append(testing.allocator, r.name);
     }
     try testing.expectEqual(b.count, names.items.len);
-    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_64KB", "project_search_20_files", "highlight_edit_64KB", "lsp_offset_64KB_line" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
+    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_64KB", "project_search_20_files", "highlight_edit_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
         for (names.items) |n| {
             if (std.mem.eql(u8, n, want)) break;
         } else {
