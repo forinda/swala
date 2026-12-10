@@ -256,7 +256,8 @@ test "a linked worktree reads the repository's config, through gitdir and common
     defer arena.deinit();
     const a = arena.allocator();
     const common = (try commonDir(a, io, wt)).?;
-    const want = try std.fs.path.join(a, &.{ gitdir, "..", ".." });
+    // `commondir` as git writes it, joined as it is.
+    const want = try std.fs.path.join(a, &.{ gitdir, "../.." });
     try testing.expectEqualStrings(want, common);
     try testing.expectEqualStrings("/from/main", (try excludesFile(a, io, wt, .{ .home = abs })).?);
     // An ordinary repository: `.git`.

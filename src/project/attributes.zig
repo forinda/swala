@@ -86,10 +86,15 @@ pub const Rules = struct {
     arena: std.heap.ArenaAllocator,
     rules: std.ArrayList(Rule) = .empty,
 
+    /// No rules yet. Everything `add` keeps (the rules, their patterns
+    /// and bases) goes in an arena on `gpa`, freed all at once by
+    /// `deinit`.
     pub fn init(gpa: std.mem.Allocator) Rules {
         return .{ .arena = .init(gpa) };
     }
 
+    /// Frees every rule and the text they point into; the caller's last
+    /// use of the rules, and of `Rule`s taken from them.
     pub fn deinit(r: *Rules) void {
         r.arena.deinit();
     }
