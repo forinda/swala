@@ -633,6 +633,8 @@ fn expectTwoLines(m: []const u8) !void {
 }
 
 test "no window: a sentence saying what's missing for each reason, from the error it gives" {
+    // zui's window is Wayland's only on Linux; elsewhere it has no Diagnostics.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
