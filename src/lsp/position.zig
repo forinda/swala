@@ -8,7 +8,8 @@
 //! Positions from a server are untrusted: a line past the end is the
 //! text's end, a character past the line is the line's end, one inside a
 //! surrogate pair or a UTF-8 sequence is that character's start. A byte
-//! that isn't UTF-8 is one unit (U+FFFD, as it is sent). Only the one
+//! that isn't UTF-8 is U+FFFD, as it is sent: one UTF-16 unit, three
+//! UTF-8 ones. Only the one
 //! line is read.
 // ponytail: lines end at "\n" ("\r\n" too: the "\r" isn't on the line),
 // not at a lone "\r", which LSP also counts. A position walks its line
@@ -51,15 +52,17 @@ pub fn offset(text: *const Rope, p: Position, enc: Encoding) usize {
     return c.at;
 }
 
-/// One character: its bytes, and whether it is a 4-byte one (two UTF-16
+/// One character: its bytes, whether it is a 4-byte one (two UTF-16
+/// units), and whether it is a stray byte (sent as U+FFFD: three UTF-8
 /// units).
 const Char = struct {
     len: u3,
     wide: bool,
+    stray: bool = false,
 
     fn units(ch: Char, enc: Encoding) u3 {
         return switch (enc) {
-            .utf8 => ch.len,
+            .utf8 => if (ch.stray) 3 else ch.len,
             .utf16 => if (ch.wide) 2 else 1,
         };
     }
@@ -86,9 +89,9 @@ const Cursor = struct {
             0xC2...0xDF => 2,
             0xE0...0xEF => 3,
             0xF0...0xF4 => 4,
-            else => return .{ .len = 1, .wide = false },
+            else => return .{ .len = 1, .wide = false, .stray = b0 >= 0x80 },
         };
-        if (c.at + n > limit) return .{ .len = 1, .wide = false };
+        if (c.at + n > limit) return .{ .len = 1, .wide = false, .stray = true };
         // The second byte's range rules out overlong forms, surrogates
         // and code points past U+10FFFF (Unicode's table 3-7).
         const lo: u8, const hi: u8 = switch (b0) {
@@ -99,8 +102,8 @@ const Cursor = struct {
             else => .{ 0x80, 0xBF },
         };
         const b1 = c.byte(c.at + 1);
-        if (b1 < lo or b1 > hi) return .{ .len = 1, .wide = false };
-        for (2..n) |k| if (c.byte(c.at + k) & 0xC0 != 0x80) return .{ .len = 1, .wide = false };
+        if (b1 < lo or b1 > hi) return .{ .len = 1, .wide = false, .stray = true };
+        for (2..n) |k| if (c.byte(c.at + k) & 0xC0 != 0x80) return .{ .len = 1, .wide = false, .stray = true };
         return .{ .len = n, .wide = n == 4 };
     }
 };
@@ -147,6 +150,14 @@ test "UTF-8: characters are bytes; inside a sequence is its start" {
     try testing.expectEqual(6, offset(&r, .{ .line = 1, .character = 2 }, .utf8)); // inside the emoji
     try testing.expectEqual(Position{ .line = 1, .character = 4 }, of(&r, 10, .utf8));
     try testing.expectEqual(Position{ .line = 0, .character = 3 }, of(&r, 3, .utf8));
+}
+
+test "UTF-8: a stray byte is U+FFFD as sent, three bytes" {
+    var r = try Rope.init(testing.allocator, "x\xffy");
+    defer r.deinit();
+    try testing.expectEqual(Position{ .line = 0, .character = 4 }, of(&r, 2, .utf8));
+    try testing.expectEqual(2, offset(&r, .{ .line = 0, .character = 4 }, .utf8));
+    try testing.expectEqual(1, offset(&r, .{ .line = 0, .character = 2 }, .utf8)); // inside it
 }
 
 test "a text over several leaves, and one whose lines aren't counted yet" {

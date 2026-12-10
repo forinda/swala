@@ -286,7 +286,10 @@ pub fn didOpen(c: *Client, doc: *Doc, b: *const Buffer) error{OutOfMemory}!void 
 /// Sends `b`'s edits since `doc` was last synced: each op as an
 /// incremental change, positions in the text before it; one full text
 /// when the server syncs whole documents or past `max_ops_per_change`.
-/// Out of memory: nothing sent, the doc as it was.
+/// Out of memory: nothing sent, the doc as it was. An edit that splits
+/// or completes a character (a byte at a time, from `--remote`) sends
+/// the whole text: the server's U+FFFD for each half would leave its
+/// copy apart from ours.
 pub fn didChange(c: *Client, doc: *Doc, b: *const Buffer) error{OutOfMemory}!void {
     if (c.state != .ready) return;
     const old = &(doc.mirror orelse return);
@@ -303,7 +306,7 @@ pub fn didChange(c: *Client, doc: *Doc, b: *const Buffer) error{OutOfMemory}!voi
     var mirror: Rope = undefined;
     var body: std.ArrayList(u8) = .empty;
     defer body.deinit(c.gpa);
-    if (c.caps.sync == .full or ops.len > max_ops_per_change) {
+    if (c.caps.sync == .full or ops.len > max_ops_per_change or !try whole(old, ops)) {
         mirror = b.snapshot();
         errdefer mirror.deinit();
         const text = try textOf(c.gpa, &mirror);
@@ -687,6 +690,23 @@ fn queue(c: *Client, body: []const u8) error{OutOfMemory}!void {
 }
 
 /// A whole text as valid UTF-8 (bytes that aren't: U+FFFD), for JSON.
+/// Whether every op inserts and removes whole characters at character
+/// boundaries of the text as it is then (`old` with the ops before it).
+fn whole(old: *const Rope, ops: []const Buffer.Op) error{OutOfMemory}!bool {
+    var text = old.clone();
+    defer text.deinit();
+    for (ops) |op| {
+        if (!std.unicode.utf8ValidateSlice(op.inserted) or !std.unicode.utf8ValidateSlice(op.removed)) return false;
+        for ([_]usize{ op.at, op.at + op.removed.len }) |at| {
+            if (at < text.len() and text.byteAt(at) & 0xC0 == 0x80) return false;
+        }
+        const next = try text.replace(op.at, op.at + op.removed.len, op.inserted);
+        text.deinit();
+        text = next;
+    }
+    return true;
+}
+
 fn textOf(gpa: std.mem.Allocator, r: *const Rope) error{OutOfMemory}![]u8 {
     const raw = try r.dupe(gpa, 0, r.len());
     if (std.unicode.utf8ValidateSlice(raw)) return raw;
@@ -877,6 +897,39 @@ test "edits go as incremental changes the server can apply: insert, a multi-curs
     defer gpa.free(now);
     try testing.expectEqualStrings(now, copy.items);
     try testing.expectEqual(e.buffer.log.items.len, doc.sent);
+}
+
+test "a character typed a byte at a time reaches the server whole: the edit that completes it sends the whole text" {
+    const gpa = testing.allocator;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.ready(incremental);
+    var e = try @import("../Editor.zig").init(gpa, "ab");
+    defer e.deinit();
+    var doc: Doc = .{ .uri = try gpa.dupe(u8, "file:///p/a"), .language = "zig" };
+    defer doc.deinit(gpa);
+    try r.c.didOpen(&doc, &e.buffer);
+    try r.pump();
+    var copy: std.ArrayList(u8) = .empty;
+    defer copy.deinit(gpa);
+    try copy.appendSlice(gpa, (try r.f.named(try r.f.received(), "textDocument/didOpen"))[0].object.get("params").?.object.get("textDocument").?.object.get("text").?.string);
+    // One frame with half of "é", the next with the rest; then both
+    // halves of another in one frame.
+    for ([_][]const []const u8{ &.{"\xc3"}, &.{"\xa9"}, &.{ "\xc3", "\xa9" } }, [_]usize{ 1, 2, 3 }) |parts, at| {
+        for (parts, 0..) |part, k| try e.buffer.edit(0, &.{.{ .from = at + k, .to = at + k, .text = part }});
+        try r.c.didChange(&doc, &e.buffer);
+    }
+    try r.pump();
+    for (try r.f.named(try r.f.received(), "textDocument/didChange")) |m| {
+        for (m.object.get("params").?.object.get("contentChanges").?.array.items) |ch| {
+            if (ch.object.get("range") == null) {
+                copy.clearRetainingCapacity();
+                try copy.appendSlice(gpa, ch.object.get("text").?.string);
+            } else try apply(gpa, &copy, ch, .utf16);
+        }
+    }
+    try testing.expectEqualStrings("a\u{e9}\u{e9}b", copy.items);
 }
 
 test "a server syncing whole documents gets the whole text; so does one past 256 ops" {
