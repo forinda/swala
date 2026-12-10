@@ -563,6 +563,7 @@ test {
     _ = @import("decorations.zig");
     _ = @import("lsp/framing.zig");
     _ = @import("lsp/position.zig");
+    _ = @import("lsp/Client.zig");
     _ = @import("find_bar.zig");
     _ = @import("syntax/lexer.zig");
     _ = @import("syntax/crash.zig");

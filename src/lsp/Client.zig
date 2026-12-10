@@ -1,0 +1,1156 @@
+// SPDX-License-Identifier: MIT
+
+//! One language server (#46), spoken to over its stdin and stdout with
+//! JSON-RPC 2.0 (`framing.zig`): `initialize`, documents kept in sync
+//! (`didOpen`, incremental `didChange`, `didSave`), requests (definition,
+//! hover) matched to their replies by id, the server's own requests
+//! answered, and what it publishes (diagnostics) handed to the caller
+//! (`Heard`), for `Servers.zig` to apply.
+//! https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/
+//!
+//! Never blocks: both pipes are nonblocking; the caller reads when the
+//! server's stdout is readable (`readable`) and writes while output waits
+//! (`wantsWrite`, `writable`), through zui's `Sources`. Everything the
+//! server sends is untrusted: a stream that can't be framed, a body that
+//! isn't a JSON-RPC object, or output it stops reading (`max_out`) kills
+//! it (`state` `.dead`): never the editor. A write to a server that went
+//! away (EPIPE) is a death too, with SIGPIPE ignored.
+// ponytail: Linux only (the pipes are read with Linux's syscalls, as
+// zui's `Sources` watches fds only there). No timeout for `initialize`
+// or requests: a server that never answers is only killed once its
+// unread input passes `max_out`.
+
+const Client = @This();
+const std = @import("std");
+const builtin = @import("builtin");
+const linux = std.os.linux;
+const framing = @import("framing.zig");
+const position = @import("position.zig");
+const Buffer = @import("../Buffer.zig");
+const Rope = Buffer.Rope;
+
+const log = std.log.scoped(.lsp);
+
+pub const State = enum { starting, ready, dead };
+
+/// How the server wants documents synced.
+pub const Sync = enum { none, full, incremental };
+
+/// What the server said it does (`initialize`'s reply).
+pub const Capabilities = struct {
+    sync: Sync = .none,
+    open_close: bool = false,
+    save: bool = false,
+    definition: bool = false,
+    hover: bool = false,
+    encoding: position.Encoding = .utf16,
+};
+
+/// The client's ends of the server's stdin and stdout, and its process.
+pub const Pipes = struct { to_server: i32, from_server: i32, pid: ?linux.pid_t = null };
+
+pub const LaunchError = error{ OutOfMemory, NotFound, Failed };
+
+/// Starts a server: a real process (`spawn`), or the tests' pipes.
+pub const Launch = struct {
+    ctx: *anyopaque,
+    call: *const fn (ctx: *anyopaque, argv: []const []const u8) LaunchError!Pipes,
+};
+
+pub const Range = struct { start: position.Position, end: position.Position };
+
+/// A diagnostic as published, its text in the caller's arena.
+pub const Diagnostic = struct {
+    range: Range,
+    /// 1 error, 2 warning, 3 information, 4 hint.
+    severity: u3 = 1,
+    message: []const u8 = "",
+    source: []const u8 = "",
+};
+
+/// What came in, in the caller's arena.
+pub const Heard = union(enum) {
+    /// `initialize` answered and `initialized` sent: documents may open.
+    ready,
+    diagnostics: struct { uri: []const u8, version: ?i64, items: []const Diagnostic },
+    /// A definition request's reply; `uri` null when there is none.
+    definition: Definition,
+    /// A hover request's reply as plain text ("" for none).
+    hover: struct { id: u64, text: []const u8 },
+};
+
+/// Where a definition is: the first place a reply names.
+pub const Definition = struct {
+    id: u64,
+    uri: ?[]const u8 = null,
+    range: Range = .{ .start = .{ .line = 0, .character = 0 }, .end = .{ .line = 0, .character = 0 } },
+};
+
+/// A document as the server has it.
+pub const Doc = struct {
+    /// Owned.
+    uri: []u8,
+    /// The LSP language id; borrowed.
+    language: []const u8,
+    version: i64 = 0,
+    /// The text the server has: positions sent and read are in it.
+    mirror: ?Rope = null,
+    /// The buffer's log length `mirror` is at.
+    sent: usize = 0,
+
+    pub fn deinit(d: *Doc, gpa: std.mem.Allocator) void {
+        gpa.free(d.uri);
+        if (d.mirror) |*m| m.deinit();
+        d.* = undefined;
+    }
+};
+
+pub const Method = enum { definition, hover };
+const Kind = enum { initialize, definition, hover, shutdown };
+
+/// Output waiting past this: the server stopped reading, it's hung.
+pub const max_out = 64 << 20;
+/// Edits since the last sync past this go as one full text.
+pub const max_ops_per_change = 256;
+/// Most diagnostics kept from one publish (decorations' own limit).
+pub const max_diagnostics = 10_000;
+/// Longest hover text, in bytes (cut at a character).
+pub const max_hover = 64 << 10;
+/// Most requests waiting for a reply.
+pub const max_pending = 1024;
+/// Most bytes read in one `readable`: a server that never stops
+/// writing still lets frames be drawn.
+pub const max_read = 4 << 20;
+
+gpa: std.mem.Allocator,
+state: State = .dead,
+pid: ?linux.pid_t = null,
+to: i32 = -1,
+from: i32 = -1,
+reader: framing.Reader = .{},
+out: std.ArrayList(u8) = .empty,
+/// Bytes of `out` already written.
+written: usize = 0,
+next_id: u64 = 1,
+pending: std.AutoHashMapUnmanaged(u64, Kind) = .empty,
+caps: Capabilities = .{},
+/// `max_out`; less in tests.
+out_limit: usize = max_out,
+
+pub fn init(gpa: std.mem.Allocator) Client {
+    return .{ .gpa = gpa };
+}
+
+/// Starts the server and sends `initialize` for the folder `root_uri`.
+/// The state is `.starting` until it answers (`Heard.ready`); on an
+/// error, `.dead`.
+pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []const u8) (LaunchError || error{OutOfMemory})!void {
+    std.debug.assert(c.state == .dead);
+    ignoreSigpipe();
+    const p = try launch.call(launch.ctx, argv);
+    c.state = .starting;
+    c.pid = p.pid;
+    c.to = p.to_server;
+    c.from = p.from_server;
+    c.reader.buf.clearRetainingCapacity();
+    c.reader.taken = 0;
+    c.out.clearRetainingCapacity();
+    c.written = 0;
+    c.pending.clearRetainingCapacity();
+    c.caps = .{};
+    const name = std.fs.path.basename(root_uri);
+    c.request(.initialize, .{
+        .processId = if (builtin.os.tag == .linux) @as(?i64, linux.getpid()) else null,
+        .clientInfo = .{ .name = "swala" },
+        .rootUri = root_uri,
+        .workspaceFolders = &[_]struct { uri: []const u8, name: []const u8 }{.{ .uri = root_uri, .name = name }},
+        .capabilities = .{
+            .general = .{ .positionEncodings = &[_][]const u8{ "utf-8", "utf-16" } },
+            .textDocument = .{
+                .synchronization = .{ .didSave = true },
+                .hover = .{ .contentFormat = &[_][]const u8{ "plaintext", "markdown" } },
+                .definition = .{ .linkSupport = true },
+                .publishDiagnostics = .{ .versionSupport = true },
+            },
+            .workspace = .{ .configuration = true, .workspaceFolders = true },
+        },
+    }) catch |e| {
+        c.kill();
+        return e;
+    };
+}
+
+/// Frees everything; the server is killed if it still runs (`shutdown`
+/// asks it to go first).
+pub fn deinit(c: *Client) void {
+    c.kill();
+    c.reader.deinit(c.gpa);
+    c.out.deinit(c.gpa);
+    c.pending.deinit(c.gpa);
+    c.* = undefined;
+}
+
+/// Whether output waits to be written: watch the server's stdin.
+pub fn wantsWrite(c: *const Client) bool {
+    return c.state != .dead and c.written < c.out.items.len;
+}
+
+/// Reads what the server wrote, to where it would block (at most
+/// `max_read`), and adds what it means to `out` (in `arena`). End of
+/// file, a read error or a stream that can't be trusted: `.dead`.
+pub fn readable(c: *Client, arena: std.mem.Allocator, out: *std.ArrayList(Heard)) error{OutOfMemory}!void {
+    if (c.state == .dead) return;
+    var buf: [64 << 10]u8 = undefined;
+    var total: usize = 0;
+    while (total < max_read) {
+        const rc = linux.read(c.from, &buf, buf.len);
+        switch (linux.errno(rc)) {
+            .SUCCESS => {},
+            .AGAIN => break,
+            .INTR => continue,
+            else => |e| {
+                log.info("server's output: {t}; stopped", .{e});
+                return c.kill();
+            },
+        }
+        if (rc == 0) {
+            log.info("server closed its output; stopped", .{});
+            return c.kill();
+        }
+        total += rc;
+        try c.take(arena, buf[0..rc], out);
+        if (c.state == .dead) return;
+    }
+}
+
+/// `bytes` as read from the server: framed, each message handled.
+pub fn take(c: *Client, arena: std.mem.Allocator, bytes: []const u8, out: *std.ArrayList(Heard)) error{OutOfMemory}!void {
+    c.reader.feed(c.gpa, bytes) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            log.warn("server sent a message too big ({t}); stopped", .{e});
+            return c.kill();
+        },
+    };
+    while (c.state != .dead) {
+        const body = (c.reader.next() catch |e| {
+            log.warn("server sent what isn't a message ({t}); stopped", .{e});
+            return c.kill();
+        }) orelse break;
+        try c.handle(arena, body, out);
+    }
+}
+
+/// Writes what waits, to where it would block. A server gone (EPIPE),
+/// or one not reading while `max_out` waits: `.dead`.
+pub fn writable(c: *Client) void {
+    while (c.state != .dead and c.written < c.out.items.len) {
+        const left = c.out.items[c.written..];
+        const rc = linux.write(c.to, left.ptr, left.len);
+        switch (linux.errno(rc)) {
+            .SUCCESS => c.written += rc,
+            .AGAIN => break,
+            .INTR => continue,
+            else => |e| {
+                log.info("server's input: {t}; stopped", .{e});
+                return c.kill();
+            },
+        }
+    }
+    if (c.written == c.out.items.len) {
+        c.out.clearRetainingCapacity();
+        c.written = 0;
+    } else if (c.out.items.len - c.written > c.out_limit) {
+        log.warn("server stopped reading ({d} bytes waiting); stopped", .{c.out.items.len - c.written});
+        c.kill();
+    }
+}
+
+/// Opens `doc` on the server with `b`'s text, as version 1. Only once
+/// the server is ready.
+pub fn didOpen(c: *Client, doc: *Doc, b: *const Buffer) error{OutOfMemory}!void {
+    std.debug.assert(c.state == .ready and doc.mirror == null);
+    var mirror = b.snapshot();
+    errdefer mirror.deinit();
+    if (c.caps.open_close) {
+        const text = try textOf(c.gpa, &mirror);
+        defer c.gpa.free(text);
+        try c.notify("textDocument/didOpen", .{ .textDocument = .{ .uri = doc.uri, .languageId = doc.language, .version = 1, .text = text } });
+    }
+    doc.mirror = mirror;
+    doc.version = 1;
+    doc.sent = b.log.items.len;
+}
+
+/// Sends `b`'s edits since `doc` was last synced: each op as an
+/// incremental change, positions in the text before it; one full text
+/// when the server syncs whole documents or past `max_ops_per_change`.
+/// Out of memory: nothing sent, the doc as it was.
+pub fn didChange(c: *Client, doc: *Doc, b: *const Buffer) error{OutOfMemory}!void {
+    if (c.state != .ready) return;
+    const old = &(doc.mirror orelse return);
+    const ops = b.log.items[@min(doc.sent, b.log.items.len)..];
+    if (ops.len == 0) return;
+    if (!c.caps.open_close or c.caps.sync == .none) {
+        // The server reads files itself: only positions follow.
+        const now = b.snapshot();
+        old.deinit();
+        doc.mirror = now;
+        doc.sent = b.log.items.len;
+        return;
+    }
+    var mirror: Rope = undefined;
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(c.gpa);
+    if (c.caps.sync == .full or ops.len > max_ops_per_change) {
+        mirror = b.snapshot();
+        errdefer mirror.deinit();
+        const text = try textOf(c.gpa, &mirror);
+        defer c.gpa.free(text);
+        try c.encode(&body, .{ .jsonrpc = "2.0", .method = "textDocument/didChange", .params = .{
+            .textDocument = .{ .uri = doc.uri, .version = doc.version + 1 },
+            .contentChanges = &[_]struct { text: []const u8 }{.{ .text = text }},
+        } });
+    } else {
+        const Change = struct { range: Range, text: []const u8 };
+        const changes = try c.gpa.alloc(Change, ops.len);
+        defer c.gpa.free(changes);
+        var texts: std.heap.ArenaAllocator = .init(c.gpa);
+        defer texts.deinit();
+        mirror = old.clone();
+        errdefer mirror.deinit();
+        for (ops, changes) |op, *ch| {
+            ch.* = .{
+                .range = .{ .start = position.of(&mirror, op.at, c.caps.encoding), .end = position.of(&mirror, op.at + op.removed.len, c.caps.encoding) },
+                .text = try sanitize(texts.allocator(), op.inserted),
+            };
+            const next = try mirror.replace(op.at, op.at + op.removed.len, op.inserted);
+            mirror.deinit();
+            mirror = next;
+        }
+        try c.encode(&body, .{ .jsonrpc = "2.0", .method = "textDocument/didChange", .params = .{
+            .textDocument = .{ .uri = doc.uri, .version = doc.version + 1 },
+            .contentChanges = changes,
+        } });
+    }
+    c.queue(body.items) catch |e| {
+        mirror.deinit();
+        return e;
+    };
+    old.deinit();
+    doc.mirror = mirror;
+    doc.version += 1;
+    doc.sent = b.log.items.len;
+}
+
+/// Says `doc` was saved, if the server asked to hear it.
+pub fn didSave(c: *Client, doc: *const Doc) error{OutOfMemory}!void {
+    if (c.state != .ready or !c.caps.save or doc.mirror == null) return;
+    try c.notify("textDocument/didSave", .{ .textDocument = .{ .uri = doc.uri } });
+}
+
+/// Says `doc` was closed.
+pub fn didClose(c: *Client, doc: *const Doc) error{OutOfMemory}!void {
+    if (c.state != .ready or !c.caps.open_close or doc.mirror == null) return;
+    try c.notify("textDocument/didClose", .{ .textDocument = .{ .uri = doc.uri } });
+}
+
+/// Asks for `method` at `at` in `doc`'s text as last synced (sync it
+/// first: `didChange`): the request's id, its reply heard later; null
+/// when the server can't (not ready, not offered, too many waiting).
+pub fn ask(c: *Client, method: Method, doc: *const Doc, at: usize) error{OutOfMemory}!?u64 {
+    if (c.state != .ready or c.pending.count() >= max_pending) return null;
+    const mirror = &(doc.mirror orelse return null);
+    const offered = switch (method) {
+        .definition => c.caps.definition,
+        .hover => c.caps.hover,
+    };
+    if (!offered) return null;
+    const id = c.next_id;
+    try c.request(switch (method) {
+        .definition => .definition,
+        .hover => .hover,
+    }, .{ .textDocument = .{ .uri = doc.uri }, .position = position.of(mirror, at, c.caps.encoding) });
+    return id;
+}
+
+/// Gives up on request `id`: its reply is dropped, and the server told.
+pub fn cancel(c: *Client, id: u64) error{OutOfMemory}!void {
+    if (!c.pending.remove(id) or c.state == .dead) return;
+    try c.notify("$/cancelRequest", .{ .id = id });
+}
+
+/// Asks the server to go (`shutdown`, `exit`), waits for it at most
+/// `wait_ms`, then kills it. Blocks: for quitting only.
+pub fn shutdown(c: *Client, wait_ms: u32) void {
+    if (c.state == .ready) {
+        c.request(.shutdown, null) catch {};
+        c.notify("exit", null) catch {};
+        c.writable();
+    }
+    if (c.to >= 0) {
+        _ = linux.close(c.to);
+        c.to = -1;
+    }
+    if (c.pid) |pid| {
+        var waited: u32 = 0;
+        while (waited < wait_ms) : (waited += 10) {
+            var status: i32 = 0;
+            const rc = linux.wait4(pid, &status, linux.W.NOHANG, null);
+            if (linux.errno(rc) != .SUCCESS or rc == pid) {
+                c.pid = null;
+                break;
+            }
+            var ts: linux.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
+            _ = linux.nanosleep(&ts, null);
+        }
+    }
+    c.kill();
+}
+
+/// Ends the server now: pipes closed, the process killed and reaped.
+pub fn kill(c: *Client) void {
+    if (c.to >= 0) _ = linux.close(c.to);
+    if (c.from >= 0) _ = linux.close(c.from);
+    c.to = -1;
+    c.from = -1;
+    if (c.pid) |pid| {
+        _ = linux.kill(pid, .KILL);
+        var status: i32 = 0;
+        while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {}
+    }
+    c.pid = null;
+    c.state = .dead;
+    c.pending.clearRetainingCapacity();
+    c.out.clearRetainingCapacity();
+    c.written = 0;
+}
+
+// --- what comes in
+
+fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.ArrayList(Heard)) error{OutOfMemory}!void {
+    const msg = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{ .duplicate_field_behavior = .use_last }) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            log.warn("server sent what isn't JSON; stopped", .{});
+            return c.kill();
+        },
+    };
+    const version = get(msg, "jsonrpc");
+    if (msg != .object or version == null or version.? != .string or !std.mem.eql(u8, version.?.string, "2.0")) {
+        log.warn("server sent what isn't JSON-RPC 2.0; stopped", .{});
+        return c.kill();
+    }
+    const method = get(msg, "method");
+    const id = get(msg, "id");
+    if (method) |m| {
+        if (m != .string) return; // nothing to answer to
+        if (id) |i| return c.answer(m.string, i, get(msg, "params"));
+        return c.notified(arena, m.string, get(msg, "params"), out);
+    }
+    // A reply: to one of ours (an integer id we sent), else ignored.
+    const i = id orelse return;
+    if (i != .integer or i.integer < 1) return;
+    const kind = c.pending.fetchRemove(@intCast(i.integer)) orelse return;
+    if (get(msg, "error")) |err| {
+        const text = get(err, "message");
+        log.info("server: {t} failed: {s}", .{ kind.value, if (text != null and text.? == .string) text.?.string else "" });
+        if (kind.value == .initialize) return c.kill();
+        // An answer all the same: the request is over.
+        switch (kind.value) {
+            .definition => try out.append(arena, .{ .definition = .{ .id = kind.key } }),
+            .hover => try out.append(arena, .{ .hover = .{ .id = kind.key, .text = "" } }),
+            else => {},
+        }
+        return;
+    }
+    const result = get(msg, "result") orelse std.json.Value.null;
+    switch (kind.value) {
+        .initialize => {
+            c.caps = capabilities(get(result, "capabilities") orelse .null, get(result, "positionEncoding") orelse
+                get(get(result, "capabilities") orelse .null, "positionEncoding") orelse .null);
+            try c.notify("initialized", struct {}{});
+            c.state = .ready;
+            try out.append(arena, .ready);
+        },
+        .definition => try out.append(arena, .{ .definition = definitionOf(kind.key, result) }),
+        .hover => try out.append(arena, .{ .hover = .{ .id = kind.key, .text = try hoverText(arena, get(result, "contents") orelse .null) } }),
+        .shutdown => {},
+    }
+}
+
+/// Answers a request from the server.
+fn answer(c: *Client, method: []const u8, id: std.json.Value, params: ?std.json.Value) error{OutOfMemory}!void {
+    if (id != .integer and id != .string) return; // not an id: can't be answered
+    if (std.mem.eql(u8, method, "workspace/configuration")) {
+        // No settings of ours: null for each item asked (the server's
+        // defaults).
+        const items = get(params orelse .null, "items");
+        const n = if (items != null and items.? == .array) @min(items.?.array.items.len, 64) else 0;
+        const nulls: [64]?u8 = @splat(null);
+        return c.reply(id, nulls[0..n]);
+    }
+    if (std.mem.eql(u8, method, "client/registerCapability") or std.mem.eql(u8, method, "client/unregisterCapability") or
+        std.mem.eql(u8, method, "window/workDoneProgress/create"))
+        return c.reply(id, null);
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(c.gpa);
+    try c.encode(&body, .{ .jsonrpc = "2.0", .id = id, .@"error" = .{ .code = -32601, .message = "not supported" } });
+    try c.queue(body.items);
+}
+
+fn notified(c: *Client, arena: std.mem.Allocator, method: []const u8, params: ?std.json.Value, out: *std.ArrayList(Heard)) error{OutOfMemory}!void {
+    _ = c;
+    const p = params orelse return;
+    if (std.mem.eql(u8, method, "textDocument/publishDiagnostics")) {
+        const uri = get(p, "uri") orelse return;
+        if (uri != .string) return;
+        const version: ?i64 = if (get(p, "version")) |v| (if (v == .integer) v.integer else null) else null;
+        const list = get(p, "diagnostics") orelse return;
+        if (list != .array) return;
+        const items = try arena.alloc(Diagnostic, @min(list.array.items.len, max_diagnostics));
+        var n: usize = 0;
+        for (list.array.items[0..items.len]) |d| {
+            const range = rangeOf(get(d, "range") orelse continue) orelse continue;
+            const sev = get(d, "severity");
+            const message = get(d, "message");
+            const source = get(d, "source");
+            items[n] = .{
+                .range = range,
+                .severity = if (sev != null and sev.? == .integer and sev.?.integer >= 1 and sev.?.integer <= 4) @intCast(sev.?.integer) else 1,
+                .message = if (message != null and message.? == .string) message.?.string else "",
+                .source = if (source != null and source.? == .string) source.?.string else "",
+            };
+            n += 1;
+        }
+        return out.append(arena, .{ .diagnostics = .{ .uri = uri.string, .version = version, .items = items[0..n] } });
+    }
+    if (std.mem.eql(u8, method, "window/logMessage") or std.mem.eql(u8, method, "window/showMessage")) {
+        const m = get(p, "message") orelse return;
+        const t = get(p, "type");
+        const serious = t != null and t.? == .integer and t.?.integer <= 2;
+        const text = if (m == .string) m.string[0..@min(m.string.len, 1024)] else "";
+        if (serious) log.info("server: {s}", .{text}) else log.debug("server: {s}", .{text});
+    }
+}
+
+fn capabilities(caps: std.json.Value, encoding: std.json.Value) Capabilities {
+    var out: Capabilities = .{};
+    if (get(caps, "textDocumentSync")) |s| switch (s) {
+        .integer => |k| {
+            out.sync = syncKind(k);
+            out.open_close = out.sync != .none;
+        },
+        .object => {
+            if (get(s, "change")) |k| if (k == .integer) {
+                out.sync = syncKind(k.integer);
+            };
+            if (get(s, "openClose")) |o| out.open_close = o == .bool and o.bool;
+            if (get(s, "save")) |v| out.save = (v == .bool and v.bool) or v == .object;
+        },
+        else => {},
+    };
+    out.definition = provided(get(caps, "definitionProvider"));
+    out.hover = provided(get(caps, "hoverProvider"));
+    if (encoding == .string and std.mem.eql(u8, encoding.string, "utf-8")) out.encoding = .utf8;
+    return out;
+}
+
+fn syncKind(k: i64) Sync {
+    return switch (k) {
+        1 => .full,
+        2 => .incremental,
+        else => .none,
+    };
+}
+
+fn provided(v: ?std.json.Value) bool {
+    const x = v orelse return false;
+    return (x == .bool and x.bool) or x == .object;
+}
+
+/// The first place a definition reply names: a `Location`, a list of
+/// them, or a list of `LocationLink`s.
+fn definitionOf(id: u64, result: std.json.Value) Definition {
+    const first = switch (result) {
+        .array => |a| if (a.items.len > 0) a.items[0] else return .{ .id = id },
+        .object => result,
+        else => return .{ .id = id },
+    };
+    if (get(first, "targetUri")) |u| {
+        const range = get(first, "targetSelectionRange") orelse get(first, "targetRange") orelse return .{ .id = id };
+        if (u != .string) return .{ .id = id };
+        return .{ .id = id, .uri = u.string, .range = rangeOf(range) orelse return .{ .id = id } };
+    }
+    const u = get(first, "uri") orelse return .{ .id = id };
+    if (u != .string) return .{ .id = id };
+    return .{ .id = id, .uri = u.string, .range = rangeOf(get(first, "range") orelse return .{ .id = id }) orelse return .{ .id = id } };
+}
+
+/// A hover's contents as plain text: a string, `{language, value}`, a
+/// list of those (blank lines between), or `MarkupContent`; Markdown
+/// kept as written (code fences as lines). At most `max_hover` bytes.
+fn hoverText(arena: std.mem.Allocator, contents: std.json.Value) error{OutOfMemory}![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    const parts: []const std.json.Value = switch (contents) {
+        .array => |a| a.items,
+        else => (&contents)[0..1],
+    };
+    for (parts) |p| {
+        const text = switch (p) {
+            .string => |s| s,
+            .object => if (get(p, "value")) |v| (if (v == .string) v.string else continue) else continue,
+            else => continue,
+        };
+        if (text.len == 0) continue;
+        if (out.items.len > 0) try out.appendSlice(arena, "\n\n");
+        try out.appendSlice(arena, text);
+        if (out.items.len >= max_hover) break;
+    }
+    var n = @min(out.items.len, max_hover);
+    while (n > 0 and n < out.items.len and out.items[n] & 0xC0 == 0x80) n -= 1;
+    return sanitize(arena, out.items[0..n]);
+}
+
+fn get(v: std.json.Value, key: []const u8) ?std.json.Value {
+    return if (v == .object) v.object.get(key) else null;
+}
+
+fn rangeOf(v: std.json.Value) ?Range {
+    return .{ .start = positionOf(get(v, "start") orelse return null) orelse return null, .end = positionOf(get(v, "end") orelse return null) orelse return null };
+}
+
+/// Lines and characters past `u32` are clamped (the text's end anyway);
+/// negative ones, or not integers, aren't positions.
+fn positionOf(v: std.json.Value) ?position.Position {
+    const l = get(v, "line") orelse return null;
+    const ch = get(v, "character") orelse return null;
+    if (l != .integer or ch != .integer or l.integer < 0 or ch.integer < 0) return null;
+    return .{ .line = std.math.lossyCast(u32, l.integer), .character = std.math.lossyCast(u32, ch.integer) };
+}
+
+// --- what goes out
+
+fn request(c: *Client, kind: Kind, params: anytype) error{OutOfMemory}!void {
+    try c.pending.ensureUnusedCapacity(c.gpa, 1);
+    const id = c.next_id;
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(c.gpa);
+    const method = switch (kind) {
+        .initialize => "initialize",
+        .definition => "textDocument/definition",
+        .hover => "textDocument/hover",
+        .shutdown => "shutdown",
+    };
+    if (@TypeOf(params) == @TypeOf(null))
+        try c.encode(&body, .{ .jsonrpc = "2.0", .id = id, .method = method })
+    else
+        try c.encode(&body, .{ .jsonrpc = "2.0", .id = id, .method = method, .params = params });
+    try c.queue(body.items);
+    c.pending.putAssumeCapacity(id, kind);
+    c.next_id += 1;
+}
+
+fn notify(c: *Client, method: []const u8, params: anytype) error{OutOfMemory}!void {
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(c.gpa);
+    if (@TypeOf(params) == @TypeOf(null))
+        try c.encode(&body, .{ .jsonrpc = "2.0", .method = method })
+    else
+        try c.encode(&body, .{ .jsonrpc = "2.0", .method = method, .params = params });
+    try c.queue(body.items);
+}
+
+fn reply(c: *Client, id: std.json.Value, result: anytype) error{OutOfMemory}!void {
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(c.gpa);
+    try c.encode(&body, .{ .jsonrpc = "2.0", .id = id, .result = result });
+    try c.queue(body.items);
+}
+
+fn encode(c: *Client, body: *std.ArrayList(u8), value: anytype) error{OutOfMemory}!void {
+    var w: std.Io.Writer.Allocating = .fromArrayList(c.gpa, body);
+    defer body.* = w.toArrayList();
+    std.json.Stringify.value(value, .{}, &w.writer) catch return error.OutOfMemory;
+}
+
+/// Frames `body` into the output and writes what it can at once.
+fn queue(c: *Client, body: []const u8) error{OutOfMemory}!void {
+    if (c.state == .dead) return;
+    try framing.write(c.gpa, &c.out, body);
+    c.writable();
+}
+
+/// A whole text as valid UTF-8 (bytes that aren't: U+FFFD), for JSON.
+fn textOf(gpa: std.mem.Allocator, r: *const Rope) error{OutOfMemory}![]u8 {
+    const raw = try r.dupe(gpa, 0, r.len());
+    if (std.unicode.utf8ValidateSlice(raw)) return raw;
+    defer gpa.free(raw);
+    return sanitize(gpa, raw);
+}
+
+/// `text`, its bytes that aren't UTF-8 replaced by U+FFFD (one unit, as
+/// `position.zig` counts them), in `gpa`.
+fn sanitize(gpa: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]u8 {
+    if (std.unicode.utf8ValidateSlice(text)) return gpa.dupe(u8, text);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var i: usize = 0;
+    while (i < text.len) {
+        const n = std.unicode.utf8ByteSequenceLength(text[i]) catch 0;
+        if (n > 0 and i + n <= text.len and std.unicode.utf8ValidateSlice(text[i..][0..n])) {
+            try out.appendSlice(gpa, text[i..][0..n]);
+            i += n;
+        } else {
+            try out.appendSlice(gpa, "\u{FFFD}");
+            i += 1;
+        }
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+/// A write to a pipe whose reader is gone raises SIGPIPE, which kills
+/// the process unless handled: made EPIPE (ignored), unless the
+/// program already handles it.
+fn ignoreSigpipe() void {
+    if (builtin.os.tag != .linux) return;
+    var old: linux.Sigaction = undefined;
+    _ = linux.sigaction(.PIPE, null, &old);
+    if (old.handler.handler != linux.SIG.DFL) return;
+    const ign: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
+    _ = linux.sigaction(.PIPE, &ign, null);
+}
+
+/// Starts `argv` as a process with piped stdin and stdout (stderr is
+/// swala's), its pipes nonblocking.
+pub fn spawn(io: std.Io, argv: []const []const u8) LaunchError!Pipes {
+    const child = std.process.spawn(io, .{ .argv = argv, .stdin = .pipe, .stdout = .pipe, .stderr = .inherit }) catch |e| return switch (e) {
+        error.FileNotFound => error.NotFound,
+        error.OutOfMemory => error.OutOfMemory,
+        else => {
+            log.warn("{s}: not started: {t}", .{ argv[0], e });
+            return error.Failed;
+        },
+    };
+    const p: Pipes = .{ .to_server = child.stdin.?.handle, .from_server = child.stdout.?.handle, .pid = child.id.? };
+    for ([_]i32{ p.to_server, p.from_server }) |fd| {
+        const flags = linux.fcntl(fd, linux.F.GETFL, 0);
+        _ = linux.fcntl(fd, linux.F.SETFL, flags | @as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
+    }
+    return p;
+}
+
+const testing = std.testing;
+const fake = @import("test_server.zig");
+const Fake = fake.Fake;
+
+const incremental = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":{}},\"definitionProvider\":true,\"hoverProvider\":true}}";
+
+/// What a test's client and fake share.
+const Rig = struct {
+    arena: std.heap.ArenaAllocator,
+    f: Fake,
+    c: Client,
+    heard: std.ArrayList(Heard) = .empty,
+
+    fn init(r: *Rig) void {
+        r.* = .{ .arena = .init(testing.allocator), .f = .init(testing.allocator), .c = .init(testing.allocator) };
+    }
+
+    fn deinit(r: *Rig) void {
+        r.c.deinit();
+        r.f.deinit();
+        r.arena.deinit();
+    }
+
+    fn a(r: *Rig) std.mem.Allocator {
+        return r.arena.allocator();
+    }
+
+    fn pump(r: *Rig) !void {
+        try fake.pump(&r.f, &r.c, r.a(), &r.heard);
+    }
+
+    fn ready(r: *Rig, result: []const u8) !void {
+        try fake.ready(&r.f, &r.c, r.a(), result);
+    }
+
+    fn send(r: *Rig, comptime fmt: []const u8, args: anytype) !void {
+        try r.f.send(try std.fmt.allocPrint(r.a(), fmt, args));
+        try r.pump();
+    }
+};
+
+test "initialize offers UTF-8 and UTF-16; the server's pick is used, UTF-16 without one" {
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.c.start(r.f.launch(), &.{"fake"}, "file:///project");
+    try r.pump();
+    const init_ = (try r.f.named(try r.f.received(), "initialize"))[0];
+    const caps = init_.object.get("params").?.object.get("capabilities").?;
+    const encs = caps.object.get("general").?.object.get("positionEncodings").?.array.items;
+    try testing.expectEqualStrings("utf-8", encs[0].string);
+    try testing.expectEqualStrings("utf-16", encs[1].string);
+    try testing.expectEqualStrings("file:///project", init_.object.get("params").?.object.get("rootUri").?.string);
+    try testing.expectEqual(.starting, r.c.state);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"capabilities\":{{\"positionEncoding\":\"utf-8\",\"textDocumentSync\":1}}}}}}", .{init_.object.get("id").?.integer});
+    try testing.expectEqual(.ready, r.c.state);
+    try testing.expectEqual(.utf8, r.c.caps.encoding);
+    try testing.expectEqual(.full, r.c.caps.sync);
+    try testing.expect(r.c.caps.open_close);
+    try testing.expectEqual(Heard.ready, r.heard.items[0]);
+    try testing.expectEqual(1, (try r.f.named(try r.f.received(), "initialized")).len);
+
+    var u: Rig = undefined;
+    u.init();
+    defer u.deinit();
+    try u.ready("{\"capabilities\":{\"positionEncoding\":\"utf-32\"}}");
+    try testing.expectEqual(.utf16, u.c.caps.encoding);
+    try testing.expectEqual(.none, u.c.caps.sync);
+}
+
+/// The fake's copy of a document, changed as `didChange` says.
+fn apply(gpa: std.mem.Allocator, text: *std.ArrayList(u8), change: std.json.Value, enc: position.Encoding) !void {
+    const new = change.object.get("text").?.string;
+    const range = change.object.get("range") orelse {
+        text.clearRetainingCapacity();
+        return text.appendSlice(gpa, new);
+    };
+    var rope = try Rope.init(gpa, text.items);
+    defer rope.deinit();
+    const from = position.offset(&rope, positionOf(range.object.get("start").?).?, enc);
+    const to = position.offset(&rope, positionOf(range.object.get("end").?).?, enc);
+    try text.replaceRange(gpa, from, to - from, new);
+}
+
+test "edits go as incremental changes the server can apply: insert, a multi-cursor delete, undo; versions go up" {
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    const gpa = testing.allocator;
+    try r.ready(incremental);
+    var e = try @import("../Editor.zig").init(gpa, "a\u{1F600}b\nline two\n");
+    defer e.deinit();
+    var doc: Doc = .{ .uri = try gpa.dupe(u8, "file:///project/a.zig"), .language = "zig" };
+    defer doc.deinit(gpa);
+    try r.c.didOpen(&doc, &e.buffer);
+    try r.pump();
+    const opened = (try r.f.named(try r.f.received(), "textDocument/didOpen"))[0].object.get("params").?.object.get("textDocument").?;
+    var copy: std.ArrayList(u8) = .empty;
+    defer copy.deinit(gpa);
+    try copy.appendSlice(gpa, opened.object.get("text").?.string);
+    try testing.expectEqual(1, opened.object.get("version").?.integer);
+
+    // Frame 1: typed after the emoji (a UTF-16 pair before it).
+    try e.run(0, .{ .select = .{ .tail = 5, .head = 5 } });
+    try e.run(0, .{ .insert = .{ .text = "XY" } });
+    try r.c.didChange(&doc, &e.buffer);
+    // Frame 2: two cursors deleting, then undo of the typing.
+    try e.run(0, .{ .select = .{ .tail = 1, .head = 1 } });
+    try e.run(0, .{ .add_cursor_at = .{ .at = 10 } });
+    try e.run(0, .{ .delete = .{ .forward = true } });
+    try e.run(0, .{ .collapse = .{} });
+    try e.run(0, .{ .undo = .{} });
+    try r.c.didChange(&doc, &e.buffer);
+    try r.c.didChange(&doc, &e.buffer); // nothing new: nothing sent
+    try r.pump();
+    const changes = try r.f.named(try r.f.received(), "textDocument/didChange");
+    try testing.expectEqual(2, changes.len);
+    var version: i64 = 1;
+    for (changes) |m| {
+        const p = m.object.get("params").?.object;
+        const v = p.get("textDocument").?.object.get("version").?.integer;
+        try testing.expect(v > version);
+        version = v;
+        for (p.get("contentChanges").?.array.items) |ch| {
+            try testing.expect(ch.object.get("range") != null);
+            try apply(gpa, &copy, ch, .utf16);
+        }
+    }
+    const now = try e.text(gpa);
+    defer gpa.free(now);
+    try testing.expectEqualStrings(now, copy.items);
+    try testing.expectEqual(e.buffer.log.items.len, doc.sent);
+}
+
+test "a server syncing whole documents gets the whole text; so does one past 256 ops" {
+    const gpa = testing.allocator;
+    for ([_][]const u8{ "{\"capabilities\":{\"textDocumentSync\":1}}", incremental }) |caps| {
+        var r: Rig = undefined;
+        r.init();
+        defer r.deinit();
+        try r.ready(caps);
+        var e = try @import("../Editor.zig").init(gpa, &@as([300]u8, @splat('x')));
+        defer e.deinit();
+        var doc: Doc = .{ .uri = try gpa.dupe(u8, "file:///p/a"), .language = "zig" };
+        defer doc.deinit(gpa);
+        try r.c.didOpen(&doc, &e.buffer);
+        const ops: usize = if (caps.len == incremental.len) 300 else 1;
+        for (0..ops) |i| try e.buffer.edit(0, &.{.{ .from = i, .to = i + 1, .text = "y" }});
+        try r.c.didChange(&doc, &e.buffer);
+        try r.pump();
+        const ch = (try r.f.named(try r.f.received(), "textDocument/didChange"))[0].object.get("params").?.object.get("contentChanges").?.array.items;
+        try testing.expectEqual(1, ch.len);
+        try testing.expectEqual(null, ch[0].object.get("range"));
+        const now = try e.text(gpa);
+        defer gpa.free(now);
+        try testing.expectEqualStrings(now, ch[0].object.get("text").?.string);
+    }
+}
+
+test "replies out of order are each matched; unknown ids and string ids are ignored" {
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    const gpa = testing.allocator;
+    try r.ready(incremental);
+    var e = try @import("../Editor.zig").init(gpa, "const a = 1;\n");
+    defer e.deinit();
+    var doc: Doc = .{ .uri = try gpa.dupe(u8, "file:///p/a.zig"), .language = "zig" };
+    defer doc.deinit(gpa);
+    try r.c.didOpen(&doc, &e.buffer);
+    const hover = (try r.c.ask(.hover, &doc, 6)).?;
+    const def = (try r.c.ask(.definition, &doc, 6)).?;
+    try r.pump();
+    const asked = try r.f.named(try r.f.received(), "textDocument/hover");
+    try testing.expectEqual(6, asked[0].object.get("params").?.object.get("position").?.object.get("character").?.integer);
+    r.heard.clearRetainingCapacity();
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"uri\":\"file:///p/b.zig\",\"range\":{{\"start\":{{\"line\":2,\"character\":4}},\"end\":{{\"line\":2,\"character\":5}}}}}}}}", .{def});
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":\"{d}\",\"result\":null}}", .{hover}); // a string id: never ours
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":999,\"result\":null}}", .{});
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"contents\":[\"const a\",{{\"language\":\"zig\",\"value\":\"comptime_int\"}}]}}}}", .{hover});
+    try testing.expectEqual(2, r.heard.items.len);
+    try testing.expectEqual(def, r.heard.items[0].definition.id);
+    try testing.expectEqualStrings("file:///p/b.zig", r.heard.items[0].definition.uri.?);
+    try testing.expectEqual(2, r.heard.items[0].definition.range.start.line);
+    try testing.expectEqual(hover, r.heard.items[1].hover.id);
+    try testing.expectEqualStrings("const a\n\ncomptime_int", r.heard.items[1].hover.text);
+    try testing.expectEqual(.ready, r.c.state);
+    // A cancelled request's reply is dropped; the server is told.
+    const again = (try r.c.ask(.definition, &doc, 0)).?;
+    try r.c.cancel(again);
+    try r.pump();
+    const cancels = try r.f.named(try r.f.received(), "$/cancelRequest");
+    try testing.expectEqual(@as(i64, @intCast(again)), cancels[0].object.get("params").?.object.get("id").?.integer);
+    r.heard.clearRetainingCapacity();
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[]}}", .{again});
+    try testing.expectEqual(0, r.heard.items.len);
+}
+
+test "definition replies: a list of links takes its first; null and junk are no place" {
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    const gpa = testing.allocator;
+    try r.ready(incremental);
+    var e = try @import("../Editor.zig").init(gpa, "x");
+    defer e.deinit();
+    var doc: Doc = .{ .uri = try gpa.dupe(u8, "file:///p/a.zig"), .language = "zig" };
+    defer doc.deinit(gpa);
+    try r.c.didOpen(&doc, &e.buffer);
+    for ([_][]const u8{
+        "[{\"targetUri\":\"file:///p/c.zig\",\"targetRange\":{\"start\":{\"line\":9,\"character\":0},\"end\":{\"line\":12,\"character\":1}},\"targetSelectionRange\":{\"start\":{\"line\":9,\"character\":4},\"end\":{\"line\":9,\"character\":7}}},{\"targetUri\":\"file:///p/d.zig\"}]",
+        "null",
+        "[]",
+        "{\"uri\":5}",
+        "{\"uri\":\"file:///p/c.zig\",\"range\":{\"start\":{\"line\":-1,\"character\":0},\"end\":{\"line\":0,\"character\":0}}}",
+    }) |result| {
+        const id = (try r.c.ask(.definition, &doc, 0)).?;
+        r.heard.clearRetainingCapacity();
+        try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}", .{ id, result });
+        const d = r.heard.items[0].definition;
+        if (result[0] == '[' and result.len > 2) {
+            try testing.expectEqualStrings("file:///p/c.zig", d.uri.?);
+            try testing.expectEqual(4, d.range.start.character);
+        } else try testing.expectEqual(null, d.uri);
+    }
+}
+
+test "hostile diagnostics: huge lines clamped, bad ranges skipped, unknown severities errors, too many cut" {
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.ready(incremental);
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(testing.allocator);
+    try body.appendSlice(testing.allocator, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///p/a.zig\",\"version\":3,\"diagnostics\":[" ++
+        "{\"range\":{\"start\":{\"line\":4294967296,\"character\":0},\"end\":{\"line\":4294967297,\"character\":1}},\"message\":\"far\",\"severity\":7}," ++
+        "{\"range\":{\"start\":{\"line\":0,\"character\":-1},\"end\":{\"line\":0,\"character\":1}},\"message\":\"negative\"}," ++
+        "{\"message\":\"no range\"}," ++
+        "{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"message\":\"");
+    try body.appendNTimes(testing.allocator, 'm', 1 << 20);
+    try body.appendSlice(testing.allocator, "\",\"severity\":2,\"source\":\"zls\"}");
+    for (0..max_diagnostics + 1) |_| try body.appendSlice(testing.allocator, ",{\"range\":{\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":0}},\"message\":\"x\"}");
+    try body.appendSlice(testing.allocator, "]}}");
+    try r.f.send(body.items);
+    try r.pump();
+    const d = r.heard.items[r.heard.items.len - 1].diagnostics;
+    try testing.expectEqualStrings("file:///p/a.zig", d.uri);
+    try testing.expectEqual(3, d.version.?);
+    try testing.expectEqual(std.math.maxInt(u32), d.items[0].range.start.line);
+    try testing.expectEqual(1, d.items[0].severity);
+    try testing.expectEqual(2, d.items[1].severity);
+    try testing.expectEqualStrings("zls", d.items[1].source);
+    try testing.expectEqual(1 << 20, d.items[1].message.len); // cut by decorations
+    // Of the first 10,000: two skipped.
+    try testing.expectEqual(max_diagnostics - 2, d.items.len);
+    try testing.expectEqual(.ready, r.c.state);
+}
+
+test "the server's requests: configuration gets a null per item, unknown methods -32601" {
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.ready(incremental);
+    _ = try r.f.received();
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"workspace/configuration\",\"params\":{{\"items\":[{{}},{{}},{{\"section\":\"zls\"}}]}}}}", .{});
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":\"s\",\"method\":\"workspace/applyEdit\",\"params\":{{}}}}", .{});
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"client/registerCapability\",\"params\":{{}}}}", .{});
+    const msgs = try r.f.received();
+    try testing.expectEqual(3, msgs.len);
+    try testing.expectEqual(7, msgs[0].object.get("id").?.integer);
+    const nulls = msgs[0].object.get("result").?.array.items;
+    try testing.expectEqual(3, nulls.len);
+    for (nulls) |n| try testing.expectEqual(std.json.Value.null, n);
+    try testing.expectEqualStrings("s", msgs[1].object.get("id").?.string);
+    try testing.expectEqual(-32601, msgs[1].object.get("error").?.object.get("code").?.integer);
+    try testing.expectEqual(std.json.Value.null, msgs[2].object.get("result").?);
+}
+
+test "a body that isn't JSON-RPC closes the server" {
+    for ([_][]const u8{ "not json", "[1,2]", "{\"id\":1,\"result\":null}", "{\"jsonrpc\":\"1.0\"}" }) |bad| {
+        var r: Rig = undefined;
+        r.init();
+        defer r.deinit();
+        try r.ready(incremental);
+        try r.f.send(bad);
+        try r.pump();
+        try testing.expectEqual(.dead, r.c.state);
+        try testing.expectEqual(-1, r.c.from);
+    }
+}
+
+test "a server that crashes: dead, its pipes closed" {
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.ready(incremental);
+    r.f.closeOut();
+    try r.pump();
+    try testing.expectEqual(.dead, r.c.state);
+    try testing.expectEqual(-1, r.c.to);
+}
+
+test "a server that stops reading is killed once too much waits" {
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    const gpa = testing.allocator;
+    try r.ready(incremental);
+    r.c.out_limit = 256 << 10;
+    r.f.deaf = true;
+    var e = try @import("../Editor.zig").init(gpa, &@as([4096]u8, @splat('x')));
+    defer e.deinit();
+    var doc: Doc = .{ .uri = try gpa.dupe(u8, "file:///p/a"), .language = "zig" };
+    defer doc.deinit(gpa);
+    try r.c.didOpen(&doc, &e.buffer);
+    var i: usize = 0;
+    while (r.c.state == .ready and i < 1000) : (i += 1) {
+        try e.buffer.edit(0, &.{.{ .from = 0, .to = 4096, .text = &@as([4096]u8, @splat('y')) }});
+        try r.c.didChange(&doc, &e.buffer);
+    }
+    try testing.expectEqual(.dead, r.c.state);
+}
+
+test "a write to a server gone (EPIPE) is a death, not swala's" {
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    const gpa = testing.allocator;
+    try r.ready(incremental);
+    r.f.closeIn();
+    var e = try @import("../Editor.zig").init(gpa, "x");
+    defer e.deinit();
+    var doc: Doc = .{ .uri = try gpa.dupe(u8, "file:///p/a"), .language = "zig" };
+    defer doc.deinit(gpa);
+    try r.c.didOpen(&doc, &e.buffer);
+    try testing.expectEqual(.dead, r.c.state);
+}
+
+test "every prefix and byte flip of a good stream from a server: no panic" {
+    const stream = "Content-Length: 58\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"a\":1}}}" ++
+        "Content-Length: 150\r\n\r\n{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///a\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":1,\"character\":2}}}]}}" ++
+        "Content-Length: 98\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"uri\":\"file:///a\",\"range\":{\"start\":{\"line\":0,\"character\":0}}}]}";
+    var copy: [stream.len]u8 = undefined;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for (0..stream.len + 1) |n| for ([_]?u8{ null, 0x01, 0x20, 0x22, 0x5b, 0x7b, 0x80, 0xff }) |x| {
+        @memcpy(&copy, stream);
+        if (x) |flip| if (n < stream.len) {
+            copy[n] ^= flip;
+        };
+        const len = if (x == null) n else stream.len;
+        var c: Client = .init(testing.allocator);
+        defer c.deinit();
+        c.state = .starting; // no pipes: what it writes is lost (EBADF: dead)
+        c.pending.put(testing.allocator, 1, .initialize) catch unreachable;
+        c.pending.put(testing.allocator, 2, .definition) catch unreachable;
+        var heard: std.ArrayList(Heard) = .empty;
+        try c.take(arena.allocator(), copy[0..len], &heard);
+        _ = arena.reset(.retain_capacity);
+    };
+}
+
+fn takeAll(gpa: std.mem.Allocator) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var c: Client = .init(gpa);
+    defer c.deinit();
+    c.state = .ready;
+    try c.pending.put(gpa, 2, .definition);
+    var heard: std.ArrayList(Heard) = .empty;
+    try c.take(arena.allocator(), "Content-Length: 150\r\n\r\n{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///a\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":1,\"character\":2}}}]}}", &heard);
+    try c.take(arena.allocator(), "Content-Length: 98\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"uri\":\"file:///a\",\"range\":{\"start\":{\"line\":0,\"character\":0}}}]}", &heard);
+    if (heard.items.len != 2) return error.TestUnexpectedResult;
+}
+
+test "out of memory anywhere while taking messages in: an error, nothing leaked" {
+    try testing.checkAllAllocationFailures(testing.allocator, takeAll, .{});
+}
+
+test "a real process: its exit is heard through a Sources watch and it is reaped; a missing one says so" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    std.Io.Dir.cwd().access(testing.io, "/bin/sh", .{}) catch return error.SkipZigTest;
+    var c: Client = .init(testing.allocator);
+    defer c.deinit();
+    var io = testing.io;
+    const launch: Launch = .{ .ctx = &io, .call = struct {
+        fn call(ctx: *anyopaque, argv: []const []const u8) LaunchError!Pipes {
+            return spawn(@as(*std.Io, @ptrCast(@alignCast(ctx))).*, argv);
+        }
+    }.call };
+    try c.start(launch, &.{ "/bin/sh", "-c", "exit 3" }, "file:///p");
+    const pid = c.pid.?;
+    var sources = @import("zui").Sources.init(testing.allocator);
+    defer sources.deinit();
+    try sources.watchFd(c.from, .{ .readable = true });
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var heard: std.ArrayList(Heard) = .empty;
+    var waited: usize = 0;
+    while (c.state != .dead and waited < 500) : (waited += 1) {
+        if (sources.tick(0)) {
+            const got = try sources.take(arena.allocator());
+            for (got.fds) |fd| if (fd.fd == c.from) try c.readable(arena.allocator(), &heard);
+        } else {
+            var ts: linux.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
+            _ = linux.nanosleep(&ts, null);
+        }
+    }
+    try testing.expectEqual(.dead, c.state);
+    var status: i32 = 0;
+    try testing.expectEqual(.CHILD, linux.errno(linux.wait4(pid, &status, linux.W.NOHANG, null))); // reaped: no zombie
+    try testing.expectError(error.NotFound, c.start(launch, &.{"/nonexistent/swala-no-such-server"}, "file:///p"));
+    try testing.expectEqual(.dead, c.state);
+}
