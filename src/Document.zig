@@ -80,6 +80,68 @@ pub fn openCounted(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, path: []
     };
 }
 
+/// An untitled document: empty, with no file until `saveAs` gives it one.
+pub fn untitled(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) error{OutOfMemory}!Document {
+    const path = try gpa.dupe(u8, "");
+    errdefer gpa.free(path);
+    const target = try gpa.dupe(u8, "");
+    errdefer gpa.free(target);
+    var editor = try Editor.init(gpa, "");
+    errdefer editor.deinit();
+    const saved = try editor.buffer.mark(Buffer.local);
+    return .{ .gpa = gpa, .io = io, .dir = dir, .path = path, .target = target, .editor = editor, .disk = std.mem.zeroes(Disk), .saved = saved };
+}
+
+/// Whether the document has no file yet (`untitled`).
+pub fn isUntitled(d: *const Document) bool {
+    return d.path.len == 0;
+}
+
+/// Writes the text to `path` (relative to `dir`, or absolute: a save
+/// dialog's) and makes that the document's file. A file already there
+/// is replaced (the dialog asked), keeping its permissions; on any error
+/// the document is as it was.
+// ponytail: the language (colors, tab width) stays what it was opened
+// with: an untitled text saved as .zig is colored from the next start.
+pub fn saveAs(d: *Document, path: []const u8) SaveError!void {
+    const b = &d.editor.buffer;
+    b.endTyping(Buffer.local);
+    const mark = try b.mark(Buffer.local);
+    if (b.text.truncated()) return error.Truncated;
+    const owned = try d.gpa.dupe(u8, path);
+    errdefer d.gpa.free(owned);
+    // Written where `path` leads: a link stays a link (as `save`).
+    var target = if (d.dir.realPathFileAlloc(d.io, path, d.gpa)) |r| real: {
+        defer d.gpa.free(r); // with its sentinel
+        break :real try d.gpa.dupe(u8, r);
+    } else |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => try d.gpa.dupe(u8, path), // not there yet
+    };
+    errdefer d.gpa.free(target);
+    const permissions = if (d.dir.statFile(d.io, target, .{})) |st| st.permissions else |_| null;
+    const stat = written: {
+        var pending = try b.text.write(d.io, d.dir, target, .{ .permissions = permissions });
+        defer pending.deinit(d.io); // before `target` may be freed below
+        break :written try pending.replace(d.io);
+    };
+    // Written: nothing fails after this. A new file's real path, now
+    // that it's there.
+    if (d.dir.realPathFileAlloc(d.io, target, d.gpa)) |r| {
+        defer d.gpa.free(r); // with its sentinel
+        if (d.gpa.dupe(u8, r)) |real| {
+            d.gpa.free(target);
+            target = real;
+        } else |_| {}
+    } else |_| {}
+    d.gpa.free(d.path);
+    d.gpa.free(d.target);
+    d.path = owned;
+    d.target = target;
+    d.disk = .of(stat);
+    d.saved = mark;
+}
+
 pub fn deinit(d: *Document) void {
     d.editor.deinit();
     d.gpa.free(d.path);
@@ -105,6 +167,8 @@ pub const SaveError = Rope.SaveError || error{
     // ponytail: such a text can't be saved at all; reloading the file
     // or saving the edits elsewhere comes with reload and save-as.
     Truncated,
+    /// An untitled document has no file to write: `saveAs` gives it one.
+    Untitled,
 };
 
 /// Writes the text to the file (temp file, sync, rename: see
@@ -135,6 +199,7 @@ pub const PendingSave = struct {
 /// The first half of `save`: checks the file is as last read or saved,
 /// then writes and syncs the text into a temp file beside it.
 pub fn prepareSave(d: *Document) SaveError!PendingSave {
+    if (d.isUntitled()) return error.Untitled;
     const stat = try d.dir.statFile(d.io, d.target, .{});
     if (!std.meta.eql(Disk.of(stat), d.disk)) return error.ChangedOnDisk;
     const b = &d.editor.buffer;
@@ -173,7 +238,8 @@ pub fn title(d: *Document, buf: []u8) error{NoSpaceLeft}![]const u8 {
     // Another program cut the file short: what was past its end shows as
     // NULs (rope.zig, mapped.zig), and saving refuses (changed on disk).
     const shrank = if (d.editor.buffer.text.truncated()) " (shrank on disk)" else "";
-    return std.fmt.bufPrint(buf, "{s}{s}{s} - swala", .{ dot, std.fs.path.basename(d.path), shrank });
+    const name = if (d.isUntitled()) "Untitled" else std.fs.path.basename(d.path);
+    return std.fmt.bufPrint(buf, "{s}{s}{s} - swala", .{ dot, name, shrank });
 }
 
 test "saving writes exactly the buffer; modified follows edits and undo" {
@@ -380,4 +446,62 @@ test "saving through a link writes the file it points to; the link stays a link"
     try d.editor.run(Buffer.local, .{ .insert = .{ .text = "y" } });
     try d.save();
     try testing.expectEqualStrings("xyone", try tmp.dir.readFile(testing.io, "target.txt", &buf));
+}
+
+test "an untitled document: titled Untitled, saved only once it has a path" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d = try Document.untitled(testing.allocator, testing.io, tmp.dir);
+    defer d.deinit();
+    try testing.expect(d.isUntitled());
+    try testing.expect(!d.modified());
+    try testing.expectEqualStrings("Untitled - swala", try d.title(&title_buf));
+    try d.editor.run(Buffer.local, .{ .insert = .{ .text = "notes" } });
+    try testing.expectEqualStrings("● Untitled - swala", try d.title(&title_buf));
+    // Nowhere to write it: refused, the text kept.
+    try testing.expectError(error.Untitled, d.save());
+    try testing.expect(d.modified());
+
+    // Saved as a file: it's that file from then on.
+    try d.saveAs("notes.txt");
+    try testing.expect(!d.isUntitled());
+    try testing.expect(!d.modified());
+    try testing.expectEqualStrings("notes.txt - swala", try d.title(&title_buf));
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("notes", try tmp.dir.readFile(testing.io, "notes.txt", &buf));
+    try d.editor.run(Buffer.local, .{ .insert = .{ .text = "!" } });
+    try d.save();
+    try testing.expectEqualStrings("notes!", try tmp.dir.readFile(testing.io, "notes.txt", &buf));
+}
+
+test "save as over a file the dialog agreed to replace keeps its permissions" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "old.sh", .data = "old" });
+    try tmp.dir.setFilePermissions(testing.io, "old.sh", .fromMode(0o750), .{});
+    var d = try Document.untitled(testing.allocator, testing.io, tmp.dir);
+    defer d.deinit();
+    try d.editor.run(Buffer.local, .{ .insert = .{ .text = "new" } });
+    try d.saveAs("old.sh");
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("new", try tmp.dir.readFile(testing.io, "old.sh", &buf));
+    const stat = try tmp.dir.statFile(testing.io, "old.sh", .{});
+    try testing.expectEqual(0o750, stat.permissions.toMode() & 0o777);
+}
+
+test "save as onto a link writes the file it points to; the link stays a link" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "target.txt", .data = "old" });
+    try tmp.dir.symLink(testing.io, "target.txt", "link.txt", .{});
+    var d = try Document.untitled(testing.allocator, testing.io, tmp.dir);
+    defer d.deinit();
+    try d.editor.run(Buffer.local, .{ .insert = .{ .text = "new" } });
+    try d.saveAs("link.txt");
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("target.txt", buf[0..try tmp.dir.readLink(testing.io, "link.txt", &buf)]);
+    try testing.expectEqualStrings("new", try tmp.dir.readFile(testing.io, "target.txt", &buf));
+    try testing.expectEqualStrings("link.txt - swala", try d.title(&title_buf));
 }
