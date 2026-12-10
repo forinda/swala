@@ -314,17 +314,12 @@ fn start(s: *Servers, sv: *Server) void {
             return;
         } else {
             log.warn("{s}: not found; set language_servers.{s}.command in config.json", .{ sv.argv[0], sv.language });
-            sv.mourned = false;
         },
-        else => {
-            log.warn("{s}: not started: {t}", .{ sv.argv[0], e });
-            sv.mourned = false;
-        },
+        else => log.warn("{s}: not started: {t}", .{ sv.argv[0], e }),
     };
-    if (sv.client.state != .dead) {
-        sv.mourned = false;
-        log.info("{s}: started for {s} files", .{ sv.argv[0], sv.language });
-    }
+    // Mourned when dead, gone at once (EPIPE on `initialize`) too.
+    sv.mourned = false;
+    if (sv.client.state != .dead) log.info("{s}: started for {s} files", .{ sv.argv[0], sv.language });
 }
 
 /// Takes care of a server that died: its fds unwatched, its
@@ -783,6 +778,19 @@ test "a crash clears the server's decorations and restarts it with back-off; fiv
     try r.frame(0);
     try r.frame(60_000);
     try testing.expectEqual(5, r.f.launches);
+}
+
+test "a server gone before it read initialize (EPIPE) is restarted too" {
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    r.f.gone_at_start = true;
+    _ = try r.open("a.zig", "x\n");
+    try r.frame(0);
+    try testing.expectEqual(1, r.f.launches);
+    r.f.gone_at_start = false;
+    try r.frame(1000);
+    try testing.expectEqual(2, r.f.launches);
 }
 
 test "a server that runs three minutes starts its count of deaths again" {

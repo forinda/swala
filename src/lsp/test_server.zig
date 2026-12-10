@@ -29,6 +29,9 @@ pub const Fake = struct {
     seen: std.ArrayList(std.json.Value) = .empty,
     /// What the fake stopped reading: nothing more is read (a hung server).
     deaf: bool = false,
+    /// The next launches close the server's stdin at once: gone before
+    /// it reads `initialize` (EPIPE on the first write).
+    gone_at_start: bool = false,
 
     pub fn init(gpa: std.mem.Allocator) Fake {
         return .{ .gpa = gpa, .arena = .init(gpa) };
@@ -63,6 +66,7 @@ pub const Fake = struct {
         f.in = to[0];
         f.out = from[1];
         f.launches += 1;
+        if (f.gone_at_start) f.closeIn();
         return .{ .to_server = to[1], .from_server = from[0] };
     }
 
