@@ -35,7 +35,7 @@ jobs:
 
   # The release's files as tools/release.sh publish builds them, nothing
   # published: the archives, the AppImages (the x86_64 one unpacked and
-  # its swala run for --version by the script), SHA256SUMS.
+  # its swala run for --version by the script), the .debs, SHA256SUMS.
   package:
     runs-on: ubuntu-latest
     steps:
@@ -45,3 +45,23 @@ jobs:
           version: 0.17.0
       - name: Release files
         run: tools/release.sh dist zig-out/release
+      # The amd64 .deb on Debian: installed, run, removed without a
+      # trace, and lintian's errors fail the job (its warnings and
+      # notes are printed).
+      - name: Debian package
+        run: |
+          docker run --rm -v "$PWD/zig-out/release:/dist:ro" debian:stable-slim sh -euc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            deb=$(ls /dist/swala_*_amd64.deb)
+            apt-get install -y -qq "$deb" >/dev/null
+            test "$(swala --version)" = "swala $(dpkg-query -W -f "\${Version}" swala)"
+            swala --version
+            apt-get purge -y -qq swala >/dev/null
+            if dpkg -s swala >/dev/null 2>&1 || [ -e /usr/bin/swala ] || [ -e /usr/share/doc/swala ]; then
+              echo "swala left behind after its removal" >&2
+              exit 1
+            fi
+            apt-get install -y -qq --no-install-recommends lintian >/dev/null
+            lintian --info --display-info --fail-on error "$deb"
+          '
