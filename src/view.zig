@@ -4007,6 +4007,7 @@ test "the palette over the find bar gives the keys back to the bar's query; Ctrl
 /// on threads, waking nothing (frames poll).
 const ProjectFixture = struct {
     tmp: std.testing.TmpDir,
+    h: *Harness,
     root_buf: [128]u8 = undefined,
     opened: std.ArrayList(u8) = .empty,
     config: @import("config.zig").Config = undefined,
@@ -4014,7 +4015,7 @@ const ProjectFixture = struct {
     files: ?@import("files.zig").Files = null,
 
     fn init(p: *ProjectFixture, h: *Harness) !void {
-        p.* = .{ .tmp = std.testing.tmpDir(.{ .iterate = true }) };
+        p.* = .{ .tmp = std.testing.tmpDir(.{ .iterate = true }), .h = h };
         try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.txt", .data = "one\ntwo cat\n" });
         try p.tmp.dir.createDirPath(std.testing.io, "src");
         try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/b.zig", .data = "const cat = 1;\n" });
@@ -4035,6 +4036,10 @@ const ProjectFixture = struct {
     }
 
     fn deinit(p: *ProjectFixture) void {
+        // The search ends before its tree goes: on Windows a folder being
+        // deleted can't be opened (DELETE_PENDING), and std prints a trace
+        // for that in debug builds (#62's quiet check caught it).
+        p.h.view.project.stop(p.h.view.editor.gpa);
         p.opened.deinit(std.testing.allocator);
         if (p.files) |*fs| {
             fs.deinit();
@@ -4564,6 +4569,9 @@ test "#57: a save dialog cancelled leaves the text untitled; one that failed say
 }
 
 test "#57: Ctrl+S on an untitled document with no file dialog says so in the window; the text stays" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected (#62)
     var h: Harness = undefined;
     try h.init("");
     defer h.deinit();
@@ -4635,6 +4643,9 @@ test "#57 review: Save As onto a file already open is refused; a save that works
 }
 
 test "#57 review: a path that isn't UTF-8 doesn't cut the message short" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected (#62)
     var h: Harness = undefined;
     try h.init("");
     defer h.deinit();
@@ -5803,6 +5814,9 @@ test "#60: Save with an untitled document asks where, saves, then closes; a canc
 }
 
 test "#60: a save that fails keeps the window, saying why" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected (#62)
     var h: Harness = undefined;
     try h.init("");
     defer h.deinit();
@@ -5919,6 +5933,9 @@ test "#60 review: a close cancelled while Save waits for the save dialog doesn't
 }
 
 test "#60 review: a save error says the file's whole name and goes once a save works" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected (#62)
     // Windows and macOS (APFS) refuse a name that isn't UTF-8.
     if (@import("builtin").os.tag == .windows or @import("builtin").os.tag.isDarwin()) return error.SkipZigTest;
     var h: Harness = undefined;

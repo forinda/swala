@@ -115,7 +115,9 @@ pub const ProjectPanel = struct {
         p.stop(gpa);
     }
 
-    fn stop(p: *ProjectPanel, gpa: std.mem.Allocator) void {
+    /// Ends the search under way, if any (its threads joined), and
+    /// forgets its results.
+    pub fn stop(p: *ProjectPanel, gpa: std.mem.Allocator) void {
         if (p.search) |s| s.stop();
         p.search = null;
         p.results.clearAndFree(gpa);

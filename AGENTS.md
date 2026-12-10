@@ -24,6 +24,7 @@ never breaks swala; swala moves to a new zui release when it chooses to.
 
 ```sh
 zig build test                        # swala's tests
+zig build check -Dtarget=aarch64-macos # the tests compiled for macOS, not run (CI does this)
 zig build test --fork=../z-ui         # the same, against a local zui checkout
 zig build run -- <file>               # run swala
 zig build run -Ddebug-server -- <file> # with zui's debug server (a Unix socket for tests and agents)
@@ -32,7 +33,10 @@ zig build bench -- --check src/bench/budgets.zon  # held to their budgets, as CI
 zig fmt src tools build.zig           # format; CI checks with --check
 ```
 
-Run `zig fmt --check src tools build.zig` and `zig build test` before calling work done.
+Run `zig fmt --check src tools build.zig` and `zig build test` before calling work done. A passing `zig build test` prints
+nothing (CI checks): Zig prints "failed command" above any test output, which reads as a failure (#62). A test
+that logs on purpose lowers `std.testing.log_level` to `.err` and puts it back with `defer` (under `zig build`
+the test runner doesn't reset it between tests).
 
 ## Layout
 

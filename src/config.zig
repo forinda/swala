@@ -365,6 +365,9 @@ test "every setting, with comments and trailing commas" {
 }
 
 test "wrong values keep their defaults; a syntax error keeps them all" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected (#62)
     const text =
         \\{
         \\  "tab_width": 0,
@@ -417,6 +420,9 @@ test "load reads config.json from the config directory" {
 }
 
 test "a file that can't be read as settings says so, so a reload keeps what's in use" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected (#62)
     var bad = try Config.parse(testing.allocator, "{ \"tab_width\": 2,, }", "config.json");
     defer bad.deinit();
     try testing.expect(!bad.usable);
@@ -439,6 +445,9 @@ test "file types: a dotfile pattern also matches the file of that name; duplicat
 }
 
 test "language servers: a command and file types per language id; null turns one off; bad ones are left out" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected (#62)
     const text =
         \\{ "language_servers": {
         \\  "rust": { "command": ["rust-analyzer"], "file_types": [".rs"] },
