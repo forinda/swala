@@ -5895,7 +5895,8 @@ test "#60 review: a close cancelled while Save waits for the save dialog doesn't
 }
 
 test "#60 review: a save error says the file's whole name and goes once a save works" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    // Windows and macOS (APFS) refuse a name that isn't UTF-8.
+    if (@import("builtin").os.tag == .windows or @import("builtin").os.tag.isDarwin()) return error.SkipZigTest;
     var h: Harness = undefined;
     try h.init("");
     defer h.deinit();
