@@ -4569,6 +4569,8 @@ test "#57: a save dialog cancelled leaves the text untitled; one that failed say
 }
 
 test "#57: Ctrl+S on an untitled document with no file dialog says so in the window; the text stays" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     var h: Harness = undefined;
     try h.init("");
@@ -4641,6 +4643,8 @@ test "#57 review: Save As onto a file already open is refused; a save that works
 }
 
 test "#57 review: a path that isn't UTF-8 doesn't cut the message short" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     var h: Harness = undefined;
     try h.init("");
@@ -5810,6 +5814,8 @@ test "#60: Save with an untitled document asks where, saves, then closes; a canc
 }
 
 test "#60: a save that fails keeps the window, saying why" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     var h: Harness = undefined;
     try h.init("");
@@ -5927,6 +5933,8 @@ test "#60 review: a close cancelled while Save waits for the save dialog doesn't
 }
 
 test "#60 review: a save error says the file's whole name and goes once a save works" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     // Windows and macOS (APFS) refuse a name that isn't UTF-8.
     if (@import("builtin").os.tag == .windows or @import("builtin").os.tag.isDarwin()) return error.SkipZigTest;

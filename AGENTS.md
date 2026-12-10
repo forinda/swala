@@ -35,7 +35,8 @@ zig fmt src tools build.zig           # format; CI checks with --check
 
 Run `zig fmt --check src tools build.zig` and `zig build test` before calling work done. A passing `zig build test` prints
 nothing (CI checks): Zig prints "failed command" above any test output, which reads as a failure (#62). A test
-that logs on purpose starts with `std.testing.log_level = .err;`.
+that logs on purpose lowers `std.testing.log_level` to `.err` and puts it back with `defer` (under `zig build`
+the test runner doesn't reset it between tests).
 
 ## Layout
 

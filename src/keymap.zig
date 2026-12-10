@@ -698,6 +698,8 @@ test "keymap.json layers over the defaults: add, override, unbind" {
 }
 
 test "keymap.json: mistakes are reported and left out, the rest applies" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     var km: Keymap = try .default(testing.allocator);
     defer km.deinit();
@@ -739,6 +741,8 @@ test "load: the defaults with keymap.json from the config directory over them" {
 }
 
 test "keymap.json: a float for a whole-number argument is a bad binding, not a crash" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     var km: Keymap = try .default(testing.allocator);
     defer km.deinit();
@@ -746,6 +750,8 @@ test "keymap.json: a float for a whole-number argument is a bad binding, not a c
 }
 
 test "load says whether keymap.json was usable, so a reload keeps the keys in use" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -760,6 +766,8 @@ test "load says whether keymap.json was usable, so a reload keeps the keys in us
 }
 
 test "keymap.json: keys spelled two ways are one binding; set_option takes only name and value" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     var km: Keymap = try .default(testing.allocator);
     defer km.deinit();

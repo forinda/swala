@@ -903,6 +903,8 @@ test "predicates: eq, not-eq, match, any-of, between captures and strings" {
 }
 
 test "a pattern with a predicate we don't know, or a bad regex, is left out; the rest work" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     var h = try Highlighter.init(testing.allocator, .json(),
         \\((string) @keyword (#unknown-match? @keyword "^x"))
@@ -1174,6 +1176,8 @@ test "when the worker gives up (a text over the cap), follow switches to the lex
 }
 
 test "an embedded language whose grammar crashed swala isn't parsed; one that's fine is, its flag up meanwhile" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     if (!@import("crash.zig").Flags.supported) return error.SkipZigTest;
     const gpa = testing.allocator;

@@ -1143,6 +1143,8 @@ test "the server's requests: configuration gets a null per item, unknown methods
 }
 
 test "a body that isn't JSON-RPC closes the server" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     for ([_][]const u8{ "not json", "[1,2]", "{\"id\":1,\"result\":null}", "{\"jsonrpc\":\"1.0\"}" }) |bad| {
@@ -1170,6 +1172,8 @@ test "a server that crashes: dead, its pipes closed" {
 }
 
 test "a server that stops reading is killed once too much waits" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
@@ -1215,6 +1219,8 @@ test "a write to a server gone (EPIPE) is a death, not swala's" {
 }
 
 test "every prefix and byte flip of a good stream from a server: no panic" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     const stream = "Content-Length: 58\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"a\":1}}}" ++

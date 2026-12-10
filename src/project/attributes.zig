@@ -254,6 +254,8 @@ test "a folder's file applies below it and over its parent's" {
 }
 
 test "lines that can't be read are skipped; the rest still count" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     var r: Rules = .init(testing.allocator);
     defer r.deinit();
@@ -277,6 +279,8 @@ test "lines that can't be read are skipped; the rest still count" {
 }
 
 test "every prefix and byte flip of a file reads without a panic" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     const text = "* text=auto eol=lf\n*.png binary\n/gen/** linguist-generated=true -linguist-vendored\n!x y\n";
     var buf: [text.len]u8 = undefined;
