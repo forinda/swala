@@ -92,12 +92,14 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&version_run.step);
         // Several files (a launcher's `Exec=swala %F`) are taken, the
         // first opened: with no display, swala gets as far as the window
-        // (exit 1), not the usage (exit 2).
+        // (exit 1), not the usage (exit 2)...
         const files_run = b.addRunArtifact(swala);
         files_run.setCwd(b.path("."));
         files_run.clearEnvironment();
         files_run.addArgs(&.{ "build.zig", "build.zig.zon" });
         files_run.expectExitCode(1);
+        // ...where it says, on stderr, what's missing.
+        files_run.expectStdErrMatch("swala: XDG_RUNTIME_DIR is not set");
         test_step.dependOn(&files_run.step);
     }
     // The changelog generator's own tests (tools/release.sh runs it).
