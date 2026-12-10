@@ -747,6 +747,13 @@ test "language server actions: bound by default, named in keymap.json, shown in 
     try testing.expectEqual(Action.go_to_definition, try Keymap.actionOf(testing.allocator, .{ .string = "go_to_definition" }));
 }
 
+test "a plain Ctrl+K binding works again once the default Ctrl+K Ctrl+I is unbound" {
+    var km: Keymap = try .default(testing.allocator);
+    defer km.deinit();
+    try testing.expectEqual(0, try km.apply("{ \"ctrl+k ctrl+i\": null, \"ctrl+k\": \"save\" }", "keymap.json"));
+    try testing.expectEqual(Keymap.Result{ .action = .save }, km.press(stroke(.k, .{ .ctrl = true })));
+}
+
 test "a command's shortcut, as the palette shows it; none when unbound" {
     var km = try Keymap.default(testing.allocator);
     defer km.deinit();
