@@ -872,16 +872,23 @@ pub const View = struct {
                 .clip = text_view,
             }, opts);
             for (g.clicks) |c| {
-                // A marker selects its decoration, a number its line.
+                // A marker selects its decoration (where it is now); a
+                // number its line as drawn last frame (what was clicked),
+                // moved through edits made since, as a click on the text is.
                 const from, const to = switch (c.on) {
                     .marker => |k| marks.ranges[k],
-                    else => .{ v.lines.start(c.line), if (c.line + 1 < count) v.lines.start(c.line + 1) else b.len() },
+                    else => line: {
+                        const start = v.shownLineStart(c.line);
+                        const now = b.text.lineOf(start) orelse 0;
+                        break :line .{ start, if (now + 1 < v.lines.count()) v.lines.start(now + 1) else b.len() };
+                    },
                 };
                 try v.run(.{ .select = .{ .tail = from, .head = to } });
                 // The keys go to the text, as after a click on it.
                 // ponytail: applied after the frame's typing (a gutter
                 // click doesn't say which event made it); typing in the
-                // same frame lands at the old caret.
+                // same frame lands at the old caret. Applied in order once
+                // it does (forinda/z-ui#636).
                 f.focus(click_id);
             }
         }
@@ -1416,6 +1423,15 @@ pub const View = struct {
         if (place.trailing) v.trailing = .{ .at = place.at, .ops = v.editor.buffer.log.items.len };
     }
 
+    /// Where line `line` as drawn last frame starts now: its row moved
+    /// through edits made since (earlier this frame); text typed at a
+    /// row's start is on that row, after any line break in it.
+    fn shownLineStart(v: *View, line: usize) usize {
+        if (line >= v.rows_first and line - v.rows_first < v.rows_len)
+            return v.editor.buffer.followLineStart(v.rows[line - v.rows_first], v.rows_ops);
+        return v.lines.start(line);
+    }
+
     /// The place nearest pixel `p` (by last frame's geometry): a byte
     /// offset, and on a line with right-to-left text the edge it shows on.
     fn offsetAt(v: *View, f: *zui.Ui.Frame, p: zui.Event.Point) !zui.text.hit.Place {
@@ -1424,13 +1440,7 @@ pub const View = struct {
         const count: f64 = @floatFromInt(v.lines.count());
         const line: usize = @intFromFloat(std.math.clamp(@floor((@as(f64, p.y) - g.line0_y) / g.line_h), 0, count - 1));
         const col: usize = @intFromFloat(std.math.clamp(@round((@as(f64, p.x) - g.text_x) / g.column_w), 0, 1 << 24));
-        // Rows drawn last frame, moved through edits made since (earlier
-        // this frame); text typed at a row's start is on that row, after
-        // any line break in it.
-        const start = if (line >= v.rows_first and line - v.rows_first < v.rows_len)
-            v.editor.buffer.followLineStart(v.rows[line - v.rows_first], v.rows_ops)
-        else
-            v.lines.start(line);
+        const start = v.shownLineStart(line);
         if (try v.laidLine(f, start, font_size * g.scale, g.column_w)) |laid| {
             const place = zui.text.hit.hit(&laid.run, laid.text, @floatCast(@as(f64, p.x) - g.text_x));
             return .{ .at = start + place.at, .trailing = place.trailing };
@@ -3271,6 +3281,19 @@ test "a click on a line's number in the gutter selects the line" {
     try expectContents(&h, "one\ntwo\nx");
 }
 
+test "review: a gutter click after an edit earlier in its frame selects the line it was on" {
+    var h: Harness = undefined;
+    try h.init("a\nb\nc");
+    defer h.deinit();
+    // A line break typed at the start, then a click on "b"'s number, in
+    // one frame: "b" is the third line now.
+    h.key(.enter, .{});
+    h.click(.{ .x = 2, .y = h.at(1, 0).y });
+    try h.frame();
+    try expectContents(&h, "\na\nb\nc");
+    try std.testing.expectEqual(.{ 3, 5 }, h.range(0)); // "b\n"
+}
+
 test "the caret's line number is drawn in the text color, the others muted" {
     var h: Harness = undefined;
     try h.init("a\nb\nc");
@@ -3514,6 +3537,47 @@ test "Alt+Enter with no matches keeps the bar open, its field focused" {
     try h.frame();
     try expectContents(&h, "cat dog"); // "cat" not typed over
     try std.testing.expectEqualStrings("zzq", h.view.find_bar.find.query.items);
+}
+
+test "review: in the replacement field, Shift+Enter goes to the previous match and Alt+Enter selects them all" {
+    var h: Harness = undefined;
+    try h.init("cat cat cat");
+    defer h.deinit();
+    h.key(.h, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("cat") });
+    try h.frame();
+    try std.testing.expectEqual(.{ 0, 3 }, h.range(0));
+    h.clickNode(.text_input, "Replace");
+    try h.frame();
+    h.key(.enter, .{ .shift = true }); // back, wrapping
+    try h.frame();
+    try std.testing.expectEqual(.{ 8, 11 }, h.range(0));
+    try expectContents(&h, "cat cat cat"); // nothing replaced
+    h.key(.enter, .{ .alt = true });
+    try h.frame();
+    try std.testing.expect(!h.view.find_bar.find.revealed);
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try expectContents(&h, "x x x");
+}
+
+test "review: Alt+Enter finding nothing keeps the bar, even before the background search says it's done" {
+    var h: Harness = undefined;
+    try h.init("cat dog");
+    defer h.deinit();
+    try h.view.runLocal(.{ .select = .{ .tail = 0, .head = 3 } });
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    h.key(.a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("zz") });
+    try h.frame();
+    h.view.editor.finder.done = false; // a search still running
+    h.key(.enter, .{ .alt = true });
+    try h.frame();
+    try std.testing.expect(h.view.find_bar.find.revealed);
+    h.w.inject(.{ .text = .init("q") });
+    try h.frame();
+    try expectContents(&h, "cat dog");
 }
 
 test "the find bar's controls stay inside it when the window is narrow" {

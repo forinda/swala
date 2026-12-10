@@ -205,6 +205,9 @@ selections: std.AutoHashMapUnmanaged(Buffer.Author, Selections) = .empty,
 finder: find.Finder,
 /// Most bytes a transform reads; past it, `TooLarge`.
 transform_limit: usize = max_transform_bytes,
+/// How many matches the last `select_all_matches` selected (its own
+/// scan of the text, not the background search's list).
+selected_matches: usize = 0,
 /// A `find_next` or `find_previous` waiting for a background search to
 /// reach its match (`syncFind`).
 find_pending: ?struct { author: Buffer.Author, forward: bool, step: bool } = null,
@@ -284,6 +287,7 @@ fn runCommand(e: *Editor, arena: std.mem.Allocator, author: Buffer.Author, comma
             defer e.gpa.free(ranges);
             for (spans, ranges) |sp, *r| r.* = .{ sp.start, sp.end };
             try s.setAll(b, ranges);
+            e.selected_matches = spans.len;
         },
         .replace => |r| try e.replaceOne(author, r.with),
         .replace_all => |r| try e.replaceAll(author, r.with),

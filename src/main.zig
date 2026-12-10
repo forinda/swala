@@ -86,7 +86,7 @@ pub const app_id = "io.github.forinda.swala";
 /// Every message is compiled in; `log.logFn` filters at run time.
 pub const std_options: std.Options = .{ .log_level = .debug, .logFn = log.logFn };
 
-pub fn main(init: std.process.Init) !void {
+pub fn main(init: std.process.Init) !u8 {
     const gpa = init.gpa;
     const io = init.io;
     const env = init.environ_map;
@@ -96,7 +96,7 @@ pub fn main(init: std.process.Init) !void {
     }
     if (args.len == 2 and std.mem.eql(u8, std.mem.span(args[1]), "--version")) {
         try std.Io.File.stdout().writeStreamingAll(io, "swala " ++ build_options.version ++ "\n");
-        return;
+        return 0;
     }
     // Each part of the start timed from here (startup.zig).
     const phases: startup.Phases = .begin(io);
@@ -144,7 +144,10 @@ pub fn main(init: std.process.Init) !void {
         var err_out = std.Io.File.stderr().writer(io, &err_buf);
         noWindow(&err_out.interface, io, e, env, diag) catch {};
         err_out.interface.flush() catch {};
-        std.process.exit(1);
+        // Returned, not exited: the defers stop a parse under way, so its
+        // grammar's crash flag comes down (else the next start wouldn't
+        // run that grammar).
+        return 1;
     };
     window.setComposeEnv(.{
         .xcomposefile = env.get("XCOMPOSEFILE"),
@@ -228,6 +231,7 @@ pub fn main(init: std.process.Init) !void {
     s.phases.mark(io, .servers);
     try ui.run(io, &window, &app, App.build);
     app.startupDone();
+    return 0;
 }
 
 /// The frame loop's app: the view, and config.json reloaded when it
