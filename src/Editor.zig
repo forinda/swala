@@ -18,6 +18,9 @@ pub const Buffer = @import("Buffer.zig");
 const selection = @import("selection.zig");
 const find = @import("find.zig");
 const Regex = @import("regex/Regex.zig");
+const text_commands = @import("text_commands.zig");
+const lines = @import("lines.zig");
+pub const decoration = @import("decorations.zig");
 pub const Selections = selection.Selections;
 pub const Motion = selection.Motion;
 
@@ -54,10 +57,145 @@ pub const Command = union(enum) {
     replace: struct { with: []const u8 },
     /// Replace every match with `with`, as one undo step.
     replace_all: struct { with: []const u8 },
+    /// Replaces `source`'s decorations (decorations.zig) with `items`:
+    /// underlines, highlights and hints over ranges of the text.
+    decorate: struct { source: []const u8, items: []const decoration.Input },
+    /// Drops `source`'s decorations.
+    clear_decorations: struct { source: []const u8 },
+    /// Select the next error, warning or info decoration after the first
+    /// selection's start, wrapping.
+    next_problem: struct {},
+    /// Select the one before the first selection's start, wrapping.
+    previous_problem: struct {},
+
+    // Selection commands (#3): Kakoune's and Helix's "select, then act".
+    // Each acts on all of the author's selections; one that edits is one
+    // undo step. A `pattern` is a regular expression (regex/Regex.zig,
+    // case-sensitive), matched inside each selection: the text before it
+    // is seen (`\b`, `^`), its end is the end (`$`). Empty: the find
+    // query's.
+
+    /// Within each selection, select every non-empty match.
+    select_matches: struct { pattern: []const u8 = "" },
+    /// Split each selection on the matches: the pieces between them,
+    /// empty ones dropped. A selection with no match stays whole.
+    split_selections: struct { pattern: []const u8 = "" },
+    /// A selection per line of each selection, line breaks left out.
+    split_lines: struct {},
+    /// Keep the selections holding a match.
+    keep_matching: struct { pattern: []const u8 = "" },
+    /// Drop the selections holding a match.
+    drop_matching: struct { pattern: []const u8 = "" },
+    /// Replace each match inside the selections with `with` (`$1`,
+    /// `${name}`: groups; `$$`: a `$`). `preview`: change nothing, say
+    /// what would change (`Summary.preview`).
+    replace_in_selections: struct { pattern: []const u8 = "", with: []const u8 = "", preview: bool = false },
+    upper_case: struct {},
+    lower_case: struct {},
+    /// Each word's first letter upper case, the rest lower.
+    title_case: struct {},
+    /// Remove whitespace at both ends of each selection.
+    trim_selections: struct {},
+    /// Sort the items: several selections' texts among themselves, or
+    /// one selection's lines. By bytes, or `numeric` by the number each
+    /// starts with (those without one last).
+    sort_selections: struct { numeric: bool = false, reverse: bool = false },
+    /// Keep the first of equal items: a later line is removed, a later
+    /// selection emptied and dropped.
+    unique_selections: struct {},
+    /// The items in reverse order.
+    reverse_selections: struct {},
+    /// Pad with spaces so that the n-th selection of each line starts in
+    /// one column.
+    align_selections: struct {},
+    /// Each item to the next place, the last to the first (`backward`:
+    /// the other way).
+    rotate_selections: struct { backward: bool = false },
+    /// Replace each selection (and type at each caret) `start`, then
+    /// `start + step`, ..., with zeros in front up to `width` digits.
+    number_selections: struct { start: i64 = 1, step: i64 = 1, width: u8 = 0 },
 };
 
-/// `InvalidPattern`: a `find` query that doesn't compile.
-pub const Error = Buffer.Error || error{ Conflict, InvalidPattern };
+/// `InvalidPattern`: a `find` query or a pattern that doesn't compile (or
+/// none given and no find query).
+/// `TooManySources`: a `decorate` from a source past `decoration.max_sources`.
+/// `TooManySelections`: a command that would make more than
+/// `max_selections`. `TooLarge`: a transform of more than
+/// `transform_limit` bytes, or a number past an `i64`. `NothingLeft`: a
+/// command that would leave no selection. Each changes nothing.
+pub const Error = Buffer.Error || error{ Conflict, InvalidPattern, TooManySources, TooManySelections, TooLarge, NothingLeft };
+
+/// Most selections a command makes.
+pub const max_selections = 100_000;
+/// Most bytes a transform reads (`transform_limit`'s default).
+pub const max_transform_bytes = 256 << 20;
+/// Most edits a replace's preview lists.
+pub const max_preview = 100;
+
+/// What a command did: how many selections before and after, and how
+/// many places it changed (matches replaced, selections or lines whose
+/// text changed; with `preview`, would change).
+pub const Summary = struct {
+    selections_before: usize,
+    selections: usize,
+    changed: usize = 0,
+    /// A preview's first `max_preview` edits.
+    preview: []const PreviewEdit = &.{},
+};
+
+/// An edit a preview would make: `old` (at `from`..`to`) becomes `new`.
+pub const PreviewEdit = struct { from: usize, to: usize, old: []const u8, new: []const u8 };
+
+/// Whether `cmd` is a selection command, which says what it did
+/// (`Summary`, `describe`).
+pub fn summarizes(cmd: Command) bool {
+    return switch (cmd) {
+        .select_matches, .split_selections, .split_lines, .keep_matching, .drop_matching, .replace_in_selections, .upper_case, .lower_case, .title_case, .trim_selections, .sort_selections, .unique_selections, .reverse_selections, .rotate_selections, .align_selections, .number_selections => true,
+        else => false,
+    };
+}
+
+/// `sum` in words, for people: "Replaced 41", "2 selections, now 30",
+/// "Nothing changed".
+pub fn describe(sum: Summary, cmd: Command, buf: []u8) []const u8 {
+    var out: std.Io.Writer = .fixed(buf);
+    const preview = cmd == .replace_in_selections and cmd.replace_in_selections.preview;
+    if (sum.changed > 0) {
+        const verb: []const u8 = switch (cmd) {
+            .replace_in_selections => if (preview) "Would replace" else "Replaced",
+            .upper_case => "Upper-cased",
+            .lower_case => "Lower-cased",
+            .title_case => "Title-cased",
+            .trim_selections => "Trimmed",
+            .sort_selections, .reverse_selections, .rotate_selections => "Moved",
+            .align_selections => "Aligned",
+            .number_selections => "Numbered",
+            else => "Changed",
+        };
+        if (cmd == .unique_selections)
+            out.print("Removed {d} {s}", .{ sum.changed, if (sum.changed == 1) "duplicate" else "duplicates" }) catch {}
+        else
+            out.print("{s} {d}", .{ verb, sum.changed }) catch {};
+    }
+    if (sum.selections != sum.selections_before) {
+        if (sum.changed > 0) out.writeAll("; ") catch {};
+        out.print("{d} {s}, now {d}", .{ sum.selections_before, if (sum.selections_before == 1) "selection" else "selections", sum.selections }) catch {};
+    }
+    if (out.end == 0) out.writeAll("Nothing changed") catch {};
+    return out.buffered();
+}
+
+/// Why a selection command refused, in words; null for errors that
+/// aren't a refusal.
+pub fn refusal(err: Error) ?[]const u8 {
+    return switch (err) {
+        error.NothingLeft => "No selection would be left; nothing changed",
+        error.TooManySelections => std.fmt.comptimePrint("Over {d} selections; nothing changed", .{max_selections}),
+        error.TooLarge => "Too much text, or a number too big; nothing changed",
+        error.InvalidPattern => "Not a pattern, or no find query to use",
+        else => null,
+    };
+}
 
 gpa: std.mem.Allocator,
 buffer: Buffer,
@@ -65,17 +203,24 @@ buffer: Buffer,
 selections: std.AutoHashMapUnmanaged(Buffer.Author, Selections) = .empty,
 /// The last `find`'s matches (one query, shared by every author).
 finder: find.Finder,
+/// Most bytes a transform reads; past it, `TooLarge`.
+transform_limit: usize = max_transform_bytes,
+/// How many matches the last `select_all_matches` selected (its own
+/// scan of the text, not the background search's list).
+selected_matches: usize = 0,
 /// A `find_next` or `find_previous` waiting for a background search to
 /// reach its match (`syncFind`).
 find_pending: ?struct { author: Buffer.Author, forward: bool, step: bool } = null,
+/// Underlines, highlights and hints others put on the text (`decorate`).
+decorations: decoration.Decorations,
 
 pub fn init(gpa: std.mem.Allocator, initial: []const u8) error{OutOfMemory}!Editor {
-    return .{ .gpa = gpa, .buffer = try Buffer.init(gpa, 0, initial), .finder = .init(gpa) };
+    return .{ .gpa = gpa, .buffer = try Buffer.init(gpa, 0, initial), .finder = .init(gpa), .decorations = .init(gpa) };
 }
 
 /// An editor over `initial`, which it takes (a file's mapped rope, say).
 pub fn fromRope(gpa: std.mem.Allocator, initial: Buffer.Rope) Editor {
-    return .{ .gpa = gpa, .buffer = .fromRope(gpa, 0, initial), .finder = .init(gpa) };
+    return .{ .gpa = gpa, .buffer = .fromRope(gpa, 0, initial), .finder = .init(gpa), .decorations = .init(gpa) };
 }
 
 pub fn deinit(e: *Editor) void {
@@ -83,12 +228,29 @@ pub fn deinit(e: *Editor) void {
     while (it.next()) |s| s.deinit(&e.buffer);
     e.selections.deinit(e.gpa);
     e.finder.deinit();
+    e.decorations.deinit();
     e.buffer.deinit();
 }
 
 /// Runs `command` as `author`. `error.Conflict`: undo or redo of a change
 /// someone else has since edited over (it is dropped, see Buffer.undo).
 pub fn run(e: *Editor, author: Buffer.Author, command: Command) Error!void {
+    var arena: std.heap.ArenaAllocator = .init(e.gpa);
+    defer arena.deinit();
+    _ = try e.runSummary(arena.allocator(), author, command);
+}
+
+/// `run`, saying what the command did; a preview's texts in `arena`.
+pub fn runSummary(e: *Editor, arena: std.mem.Allocator, author: Buffer.Author, command: Command) Error!Summary {
+    const before = (try e.selectionsOf(author)).list.items.len;
+    var sum = try e.runCommand(arena, author, command);
+    sum.selections_before = before;
+    sum.selections = (try e.selectionsOf(author)).list.items.len;
+    return sum;
+}
+
+fn runCommand(e: *Editor, arena: std.mem.Allocator, author: Buffer.Author, command: Command) Error!Summary {
+    const none: Summary = .{ .selections_before = 0, .selections = 0 };
     const s = try e.selectionsOf(author);
     const b = &e.buffer;
     // Anything but typing ends a run of typing (one undo step per run).
@@ -125,9 +287,377 @@ pub fn run(e: *Editor, author: Buffer.Author, command: Command) Error!void {
             defer e.gpa.free(ranges);
             for (spans, ranges) |sp, *r| r.* = .{ sp.start, sp.end };
             try s.setAll(b, ranges);
+            e.selected_matches = spans.len;
         },
         .replace => |r| try e.replaceOne(author, r.with),
         .replace_all => |r| try e.replaceAll(author, r.with),
+        .decorate => |d| {
+            _ = e.decorations.sync(b);
+            try e.decorations.set(b, d.source, d.items);
+        },
+        .clear_decorations => |d| e.decorations.clear(d.source),
+        .next_problem, .previous_problem => {
+            _ = e.decorations.sync(b);
+            const from, _ = s.range(b, 0);
+            const forward = command == .next_problem;
+            var best: ?[2]usize = null; // the nearest past `from` that way
+            var wrap: ?[2]usize = null; // else the first (last) of all
+            var it = e.decorations.in(0, b.len());
+            while (it.next()) |d| {
+                if (d.tone.rank() == 0) continue;
+                const r: [2]usize = .{ d.start, d.end };
+                if (forward) {
+                    if (d.start > from and (best == null or d.start < best.?[0])) best = r;
+                    if (wrap == null or d.start < wrap.?[0]) wrap = r;
+                } else {
+                    if (d.start < from and (best == null or d.start > best.?[0])) best = r;
+                    if (wrap == null or d.start > wrap.?[0]) wrap = r;
+                }
+            }
+            // ponytail: a walk over every decoration; a search from the
+            // caret in each source's sorted items if it shows.
+            if (best orelse wrap) |r| try s.set(b, r[0], r[1]);
+        },
+        .select_matches, .split_selections, .split_lines, .keep_matching, .drop_matching => try e.reselect(author, command),
+        .replace_in_selections => |r| return e.replaceInSelections(arena, author, r.pattern, r.with, r.preview),
+        .upper_case, .lower_case, .title_case, .trim_selections, .number_selections, .align_selections => return e.eachSelection(author, command),
+        .sort_selections, .unique_selections, .reverse_selections, .rotate_selections => return e.items(author, command),
+    }
+    return none;
+}
+
+/// A rope seen only up to `end`: a selection's text for a regex, the text
+/// before it still read (`\b`, lookbehind of `^`), its end the end.
+const Clipped = struct {
+    rope: *const Buffer.Rope,
+    end: usize,
+
+    pub fn len(c: *const Clipped) usize {
+        return c.end;
+    }
+
+    pub fn leafAt(c: *const Clipped, pos: usize) struct { []const u8, usize } {
+        const leaf, const base = c.rope.leafAt(pos);
+        return .{ leaf[0..@min(leaf.len, c.end - base)], base };
+    }
+};
+
+/// The regex `pattern` names (`own`, freed by the caller), or the find
+/// query's when empty.
+fn patternRe(e: *Editor, pattern: []const u8, own: *?Regex) Error!*const Regex {
+    if (pattern.len == 0) {
+        if (e.finder.re) |*re| return re;
+        return error.InvalidPattern;
+    }
+    own.* = try find.compile(e.gpa, .{ .pattern = pattern, .regex = true, .case_sensitive = true }, null);
+    return &own.*.?;
+}
+
+/// The selection commands that only change which text is selected.
+// ponytail: matching runs on the frame thread, as `allMatches` does
+// (here and in `replaceInSelections`, its preview too): a huge selection
+// blocks for a scan. On the Finder's worker if it shows.
+fn reselect(e: *Editor, author: Buffer.Author, command: Command) Error!void {
+    const s = try e.selectionsOf(author);
+    const b = &e.buffer;
+    const pattern = switch (command) {
+        .select_matches => |c| c.pattern,
+        .split_selections => |c| c.pattern,
+        .keep_matching => |c| c.pattern,
+        .drop_matching => |c| c.pattern,
+        else => "",
+    };
+    var own: ?Regex = null;
+    defer if (own) |*re| re.deinit(e.gpa);
+    var m: ?Regex.Matcher = if (command == .split_lines) null else try .init(e.gpa, try e.patternRe(pattern, &own), .{ .captures = false });
+    defer if (m) |*x| x.deinit();
+    var ranges: std.ArrayList([2]usize) = .empty;
+    defer ranges.deinit(e.gpa);
+    for (s.list.items, 0..) |sel, i| {
+        const from, const to = s.range(b, i);
+        var hay: Clipped = .{ .rope = &b.text, .end = to };
+        switch (command) {
+            .select_matches => if (from < to) {
+                var it = m.?.iterator(&hay, from);
+                while (try it.next()) |sp| if (sp.end > sp.start) try add(e.gpa, &ranges, .{ sp.start, sp.end });
+            },
+            .split_selections => {
+                if (from == to) try add(e.gpa, &ranges, .{ from, to }) else {
+                    var at = from;
+                    var it = m.?.iterator(&hay, from);
+                    while (try it.next()) |sp| {
+                        if (sp.end == sp.start) continue;
+                        if (sp.start > at) try add(e.gpa, &ranges, .{ at, sp.start });
+                        at = sp.end;
+                    }
+                    if (to > at) try add(e.gpa, &ranges, .{ at, to });
+                }
+            },
+            .split_lines => {
+                if (from == to) try add(e.gpa, &ranges, .{ from, to }) else {
+                    var at = from;
+                    while (true) {
+                        const next = b.text.nextLineStartBefore(at, to);
+                        var end = if (next) |n| n - 1 else to;
+                        if (next != null and end > at and b.text.byteAt(end - 1) == '\r') end -= 1;
+                        try add(e.gpa, &ranges, .{ at, end });
+                        at = next orelse break;
+                        if (at >= to) break;
+                    }
+                }
+            },
+            .keep_matching, .drop_matching => {
+                const holds = try m.?.find(&hay, from) != null;
+                if (holds == (command == .keep_matching)) try add(e.gpa, &ranges, .{ b.offset(sel.tail), b.offset(sel.head) });
+            },
+            else => unreachable,
+        }
+    }
+    if (ranges.items.len == 0) return error.NothingLeft;
+    try s.setAll(b, ranges.items);
+}
+
+fn add(gpa: std.mem.Allocator, ranges: *std.ArrayList([2]usize), r: [2]usize) Error!void {
+    if (ranges.items.len >= max_selections) return error.TooManySelections;
+    try ranges.append(gpa, r);
+}
+
+/// Replaces the matches of `pattern` inside `author`'s selections with
+/// `with`: one edit, one undo step. With `preview`, changes nothing.
+fn replaceInSelections(e: *Editor, arena: std.mem.Allocator, author: Buffer.Author, pattern: []const u8, with: []const u8, preview: bool) Error!Summary {
+    const s = try e.selectionsOf(author);
+    const b = &e.buffer;
+    var own: ?Regex = null;
+    defer if (own) |*re| re.deinit(e.gpa);
+    const re = try e.patternRe(pattern, &own);
+    var scratch: std.heap.ArenaAllocator = .init(e.gpa);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    var m = try Regex.Matcher.init(a, re, .{});
+    defer m.deinit();
+    var edits: std.ArrayList(Buffer.Edit) = .empty;
+    var shown: std.ArrayList(PreviewEdit) = .empty;
+    var count: usize = 0;
+    var bytes: usize = 0;
+    for (0..s.list.items.len) |i| {
+        const from, const to = s.range(b, i);
+        if (from == to) continue;
+        var hay: Clipped = .{ .rope = &b.text, .end = to };
+        var it = m.iterator(&hay, from);
+        while (try it.next()) |sp| {
+            const new = try find.expand(a, with, re, &m, &b.text);
+            // What's matched counts too (at least a byte each): a short
+            // replacement of many matches is as much work.
+            bytes += new.len + @max(1, sp.end - sp.start);
+            if (bytes > e.transform_limit) return error.TooLarge;
+            count += 1;
+            if (count > max_selections) return error.TooManySelections;
+            if (preview) {
+                if (shown.items.len < max_preview) try shown.append(arena, .{ .from = sp.start, .to = sp.end, .old = try b.text.dupe(arena, sp.start, sp.end), .new = try arena.dupe(u8, new) });
+            } else try edits.append(a, .{ .from = sp.start, .to = sp.end, .text = new });
+        }
+    }
+    if (!preview) try b.edit(author, edits.items);
+    return .{ .selections_before = 0, .selections = 0, .changed = count, .preview = shown.items };
+}
+
+/// The text of each of `author`'s selections, in `a`; `TooLarge` past
+/// `transform_limit` bytes in all.
+fn selectionTexts(e: *Editor, a: std.mem.Allocator, s: *const Selections) Error![][]const u8 {
+    const b = &e.buffer;
+    var total: usize = 0;
+    for (0..s.list.items.len) |i| {
+        const from, const to = s.range(b, i);
+        total += to - from;
+    }
+    if (total > e.transform_limit) return error.TooLarge;
+    const out = try a.alloc([]const u8, s.list.items.len);
+    for (out, 0..) |*t, i| {
+        const from, const to = s.range(b, i);
+        t.* = try b.text.dupe(a, from, to);
+    }
+    return out;
+}
+
+/// Case, trim, number and align: each selection on its own, one edit.
+fn eachSelection(e: *Editor, author: Buffer.Author, command: Command) Error!Summary {
+    const s = try e.selectionsOf(author);
+    const b = &e.buffer;
+    var scratch: std.heap.ArenaAllocator = .init(e.gpa);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    const n = s.list.items.len;
+    // Every number first: one past an i64 changes nothing.
+    if (command == .number_selections) {
+        const c = command.number_selections;
+        _ = std.math.add(i64, c.start, std.math.mul(i64, c.step, @intCast(n - 1)) catch return error.TooLarge) catch return error.TooLarge;
+    }
+    const texts: []const []const u8 = switch (command) {
+        .number_selections, .align_selections => &.{},
+        else => try e.selectionTexts(a, s),
+    };
+    const pads: []const usize = if (command == .align_selections) try e.alignPads(a, s) else &.{};
+    var edits: std.ArrayList(Buffer.Edit) = try .initCapacity(a, n * 2);
+    var changed: usize = 0;
+    for (0..n) |i| {
+        const from, const to = s.range(b, i);
+        const edits_before = edits.items.len;
+        defer changed += @intFromBool(edits.items.len > edits_before);
+        switch (command) {
+            .upper_case, .lower_case, .title_case => {
+                var out: std.ArrayList(u8) = .empty;
+                try text_commands.changeCase(a, &out, texts[i], switch (command) {
+                    .upper_case => .upper,
+                    .lower_case => .lower,
+                    else => .title,
+                });
+                if (!std.mem.eql(u8, out.items, texts[i])) edits.appendAssumeCapacity(.{ .from = from, .to = to, .text = out.items });
+            },
+            .trim_selections => {
+                const keep_from, const keep_to = text_commands.trimmed(texts[i]);
+                if (keep_from > 0) edits.appendAssumeCapacity(.{ .from = from, .to = from + keep_from, .text = "" });
+                if (keep_to < texts[i].len and keep_to > keep_from) edits.appendAssumeCapacity(.{ .from = from + keep_to, .to = to, .text = "" });
+            },
+            .number_selections => |c| {
+                const buf = try a.alloc(u8, text_commands.max_number_len);
+                const value = c.start + c.step * @as(i64, @intCast(i)); // checked above
+                edits.appendAssumeCapacity(.{ .from = from, .to = to, .text = text_commands.formatNumber(buf, value, c.width) });
+            },
+            .align_selections => if (pads[i] > 0) {
+                const spaces = try a.alloc(u8, pads[i]);
+                @memset(spaces, ' ');
+                edits.appendAssumeCapacity(.{ .from = from, .to = from, .text = spaces });
+            },
+            else => unreachable,
+        }
+    }
+    try b.edit(author, edits.items);
+    s.normalize(b); // trimmed away, a selection may meet the next
+    return .{ .selections_before = 0, .selections = 0, .changed = changed };
+}
+
+/// The spaces to put before each selection so that the n-th of each
+/// line starts in one column (tabs as drawn).
+fn alignPads(e: *Editor, a: std.mem.Allocator, s: *const Selections) Error![]usize {
+    const b = &e.buffer;
+    const n = s.list.items.len;
+    const from = try a.alloc(usize, n);
+    const nth = try a.alloc(usize, n); // which on its line
+    for (0..n) |i| {
+        from[i] = s.range(b, i)[0];
+        const same = i > 0 and b.text.lineStartAt(from[i]) == b.text.lineStartAt(from[i - 1]);
+        nth[i] = if (same) nth[i - 1] + 1 else 0;
+    }
+    // Round by round (every line's first, then second...). Each column
+    // is measured from where the selection before on its line now starts
+    // (`at`: padded), not the line's start: a tab after it moves with
+    // the padding, and a line of many selections is read once.
+    const order = try a.alloc(usize, n);
+    for (order, 0..) |*o, i| o.* = i;
+    std.sort.block(usize, order, nth, struct {
+        fn less(k: []usize, x: usize, y: usize) bool {
+            return k[x] < k[y];
+        }
+    }.less);
+    const col = try a.alloc(usize, n);
+    const at = try a.alloc(usize, n);
+    const pads = try a.alloc(usize, n);
+    var r: usize = 0;
+    while (r < n) {
+        var end = r;
+        var target: usize = 0;
+        while (end < n and nth[order[end]] == nth[order[r]]) : (end += 1) {
+            const i = order[end];
+            const first = nth[i] == 0;
+            var c: lines.Clusters = .init(&b.text, if (first) b.text.lineStartAt(from[i]) else from[i - 1], from[i]);
+            var x: usize = if (first) 0 else at[i - 1];
+            while (c.next()) |g| x = lines.advance(x, g);
+            col[i] = x;
+            target = @max(target, x);
+        }
+        for (order[r..end]) |i| {
+            pads[i] = target - col[i];
+            at[i] = target;
+        }
+        r = end;
+    }
+    return pads;
+}
+
+/// Sort, unique, reverse, rotate: over the items, several selections'
+/// texts or one selection's lines.
+fn items(e: *Editor, author: Buffer.Author, command: Command) Error!Summary {
+    const s = try e.selectionsOf(author);
+    const b = &e.buffer;
+    var scratch: std.heap.ArenaAllocator = .init(e.gpa);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    const texts = try e.selectionTexts(a, s);
+    if (texts.len == 1) {
+        var l = try text_commands.Lines.split(a, texts[0]);
+        const old = try a.dupe([]const u8, l.items);
+        try permute(a, &l.items, command);
+        var out: std.ArrayList(u8) = .empty;
+        try l.join(a, &out);
+        if (std.mem.eql(u8, out.items, texts[0])) return .{ .selections_before = 0, .selections = 0 };
+        const from, const to = s.range(b, 0);
+        try b.edit(author, &.{.{ .from = from, .to = to, .text = out.items }});
+        // Lines removed, or lines now different.
+        var changed = old.len - l.items.len;
+        if (changed == 0) for (old, l.items) |x, y| {
+            changed += @intFromBool(!std.mem.eql(u8, x, y));
+        };
+        return .{ .selections_before = 0, .selections = 0, .changed = changed };
+    }
+    // Unique: the later of equal texts are emptied and their selections
+    // dropped.
+    const kept = try a.alloc(bool, texts.len);
+    @memset(kept, true);
+    if (command == .unique_selections) {
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        for (texts, kept) |t, *keep| keep.* = !(try seen.getOrPut(a, t)).found_existing;
+    }
+    var now: std.ArrayList([]const u8) = try .initCapacity(a, texts.len);
+    for (texts, kept) |t, keep| if (keep) now.appendAssumeCapacity(t);
+    if (command != .unique_selections) try permute(a, &now.items, command);
+    var edits: std.ArrayList(Buffer.Edit) = try .initCapacity(a, texts.len);
+    var k: usize = 0;
+    for (texts, kept, 0..) |t, keep, i| {
+        const new: []const u8 = if (!keep) "" else blk: {
+            defer k += 1;
+            break :blk now.items[k];
+        };
+        if (!std.mem.eql(u8, new, t)) {
+            const from, const to = s.range(b, i);
+            edits.appendAssumeCapacity(.{ .from = from, .to = to, .text = new });
+        }
+    }
+    // The selections to keep, taken before the edit: their anchors.
+    const keep_sel = try a.alloc(selection.Selection, now.items.len);
+    {
+        var j: usize = 0;
+        for (s.list.items, kept) |sel, keep| if (keep) {
+            keep_sel[j] = sel;
+            j += 1;
+        };
+    }
+    try b.edit(author, edits.items);
+    if (command == .unique_selections and now.items.len < texts.len) {
+        const ranges = try a.alloc([2]usize, now.items.len);
+        for (keep_sel, ranges) |sel, *rg| rg.* = .{ b.offset(sel.tail), b.offset(sel.head) };
+        try s.setAll(b, ranges);
+    }
+    return .{ .selections_before = 0, .selections = 0, .changed = edits.items.len };
+}
+
+/// Sorts, uniques, reverses or rotates `list` (shortened by unique).
+fn permute(a: std.mem.Allocator, list: *[][]const u8, command: Command) Error!void {
+    switch (command) {
+        .sort_selections => |c| text_commands.sort(list.*, .{ .numeric = c.numeric, .reverse = c.reverse }),
+        .unique_selections => list.* = list.*[0..try text_commands.unique(a, list.*)],
+        .reverse_selections => std.mem.reverse([]const u8, list.*),
+        .rotate_selections => |c| text_commands.rotate(list.*, c.backward),
+        else => unreachable,
     }
 }
 
@@ -247,19 +777,28 @@ pub fn commandFrom(arena: std.mem.Allocator, value: std.json.Value) error{ OutOf
     };
 }
 
-/// Whether `v` holds a float; commands are two objects deep, so deeper
-/// values count as floats too (refused either way, without recursing far).
+/// Whether `v` holds a float; commands are at most `max_depth` deep
+/// (`decorate`: the command, its arguments, `items`, an item, its
+/// fields), so deeper values count as floats too (refused either way,
+/// without recursing further).
 fn hasFloat(v: std.json.Value) bool {
-    if (v != .object) return v == .float or v == .number_string;
-    for (v.object.values()) |args| {
-        if (args != .object) {
-            if (args == .float or args == .number_string) return true;
-            continue;
-        }
-        for (args.object.values()) |x| switch (x) {
-            .float, .number_string, .object, .array => return true,
-            else => {},
-        };
+    return floatWithin(v, 0);
+}
+
+const max_depth = 4;
+
+fn floatWithin(v: std.json.Value, depth: usize) bool {
+    switch (v) {
+        .float, .number_string => return true,
+        .object => |o| {
+            if (depth >= max_depth) return true;
+            for (o.values()) |x| if (floatWithin(x, depth + 1)) return true;
+        },
+        .array => |a| {
+            if (depth >= max_depth) return true;
+            for (a.items) |x| if (floatWithin(x, depth + 1)) return true;
+        },
+        else => {},
     }
     return false;
 }
@@ -484,4 +1023,376 @@ test "replace: the selected match, then on to the next; replace all as one undo 
     try plain.run(me, .{ .find_next = .{} });
     try plain.run(me, .{ .replace_all = .{ .with = "x" } });
     try expectText(&plain, "abc");
+}
+
+test "decorate: an agent's items as JSON, three levels deep; clear_decorations drops them" {
+    var e = try Editor.init(testing.allocator, "let x = 1");
+    defer e.deinit();
+    try e.runJson(7, "{\"decorate\": {\"source\": \"a\", \"items\": [{\"from\": 0, \"to\": 3, \"tone\": \"error\", \"message\": \"no\"}, {\"from\": 4, \"to\": 5}]}}");
+    var it = e.decorations.in(0, e.buffer.len());
+    const first = it.next().?;
+    try testing.expectEqual(.@"error", first.tone);
+    try testing.expectEqualStrings("no", first.message);
+    try testing.expectEqual(4, it.next().?.start);
+    try testing.expectEqual(null, it.next());
+    try e.runJson(7, "{\"clear_decorations\": {\"source\": \"a\"}}");
+    try testing.expect(!e.decorations.any());
+}
+
+test "decorate from untrusted JSON: a float in an item, nesting past the limit, a bad tone are refused" {
+    var e = try Editor.init(testing.allocator, "abc");
+    defer e.deinit();
+    for ([_][]const u8{
+        "{\"decorate\": {\"source\": \"a\", \"items\": [{\"from\": 1.8446744073709552e19, \"to\": 1}]}}",
+        "{\"decorate\": {\"source\": \"a\", \"items\": [{\"from\": 0, \"to\": 1e2}]}}",
+        "{\"decorate\": {\"source\": \"a\", \"items\": [{\"from\": 0, \"to\": 1, \"tone\": \"red\"}]}}",
+        "{\"decorate\": {\"source\": \"a\", \"items\": [{\"from\": 0, \"to\": 1, \"message\": {\"a\": [[[[1]]]]}}]}}",
+        "{\"decorate\": {\"source\": \"a\", \"items\": [{\"from\": -1, \"to\": 1}]}}",
+    }) |bad| try testing.expectError(error.InvalidCommand, e.runJson(Buffer.local, bad));
+    try testing.expect(!e.decorations.any());
+}
+
+// Selection commands (#3).
+
+/// The buffer's text with `[` `]` around each of `author`'s selections
+/// and `|` at carets.
+fn expectMarked(e: *Editor, author: Buffer.Author, want: []const u8) !void {
+    const s = try e.selectionsOf(author);
+    const t = try e.text(testing.allocator);
+    defer testing.allocator.free(t);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(testing.allocator);
+    var i: usize = 0;
+    for (0..s.list.items.len) |k| {
+        const from, const to = s.range(&e.buffer, k);
+        try out.appendSlice(testing.allocator, t[i..from]);
+        if (from == to) try out.append(testing.allocator, '|') else {
+            try out.append(testing.allocator, '[');
+            try out.appendSlice(testing.allocator, t[from..to]);
+            try out.append(testing.allocator, ']');
+        }
+        i = to;
+    }
+    try out.appendSlice(testing.allocator, t[i..]);
+    try testing.expectEqualStrings(want, out.items);
+}
+
+/// Runs `command` as the local user; its summary.
+fn summarize(e: *Editor, command: Command) !Summary {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var got = try e.runSummary(arena.allocator(), Buffer.local, command);
+    got.preview = &.{};
+    return got;
+}
+
+test "select_matches: every match inside each selection; carets and empty matches give none" {
+    var e = try Editor.init(testing.allocator, "a=1, b=2; c");
+    defer e.deinit();
+    const me = Buffer.local;
+    try e.run(me, .{ .select = .{ .tail = 0, .head = 8 } });
+    try e.run(me, .{ .add_cursor_at = .{ .at = 10 } }); // a caret: nothing in it
+    const sum = try summarize(&e, .{ .select_matches = .{ .pattern = "\\w+" } });
+    try testing.expectEqual(Summary{ .selections_before = 2, .selections = 4 }, sum);
+    try expectMarked(&e, me, "[a]=[1], [b]=[2]; c");
+    // A match running past a selection's end is cut there.
+    try e.run(me, .{ .select = .{ .tail = 0, .head = 6 } });
+    try e.run(me, .{ .select_matches = .{ .pattern = "\\w+" } });
+    try expectMarked(&e, me, "[a]=[1], [b]=2; c");
+    // Nothing found, or only empty matches: refused, selections kept.
+    try testing.expectError(error.NothingLeft, e.run(me, .{ .select_matches = .{ .pattern = "x*" } }));
+    try expectMarked(&e, me, "[a]=[1], [b]=2; c");
+    try testing.expectError(error.InvalidPattern, e.run(me, .{ .select_matches = .{ .pattern = "(" } }));
+}
+
+test "selection commands with no pattern use the find query; without one, InvalidPattern" {
+    var e = try Editor.init(testing.allocator, "cat dog cat");
+    defer e.deinit();
+    const me = Buffer.local;
+    try e.run(me, .{ .select_all = .{} });
+    try testing.expectError(error.InvalidPattern, e.run(me, .{ .select_matches = .{} }));
+    try e.run(me, .{ .find = .{ .query = "CAT" } }); // not case-sensitive, as the bar
+    try e.run(me, .{ .select_all = .{} });
+    try e.run(me, .{ .select_matches = .{} });
+    try expectMarked(&e, me, "[cat] dog [cat]");
+}
+
+test "split_selections: the pieces between matches, empty ones dropped" {
+    var e = try Editor.init(testing.allocator, "a, b,,c  x");
+    defer e.deinit();
+    const me = Buffer.local;
+    try e.run(me, .{ .select = .{ .tail = 0, .head = 7 } });
+    try e.run(me, .{ .add_cursor_at = .{ .at = 9 } });
+    try e.run(me, .{ .split_selections = .{ .pattern = ",\\s*" } });
+    try expectMarked(&e, me, "[a], [b],,[c]  |x");
+    // No match: whole.
+    try e.run(me, .{ .split_selections = .{ .pattern = ";" } });
+    try expectMarked(&e, me, "[a], [b],,[c]  |x");
+}
+
+test "split_lines: a selection per line, line breaks left out; carets stay" {
+    var e = try Editor.init(testing.allocator, "ab\r\ncd\n\nef\ngh");
+    defer e.deinit();
+    const me = Buffer.local;
+    try e.run(me, .{ .select = .{ .tail = 1, .head = 12 } }); // b ... g
+    try e.run(me, .{ .add_cursor_at = .{ .at = 14 } });
+    const sum = try summarize(&e, .{ .split_lines = .{} });
+    try testing.expectEqual(Summary{ .selections_before = 2, .selections = 6 }, sum);
+    try expectMarked(&e, me, "a[b]\r\n[cd]\n|\n[ef]\n[g]h|");
+    // Ending right after a line break: no empty selection after it.
+    try e.run(me, .{ .select = .{ .tail = 0, .head = 4 } });
+    try e.run(me, .{ .split_lines = .{} });
+    try expectMarked(&e, me, "[ab]\r\ncd\n\nef\ngh");
+}
+
+test "keep_matching and drop_matching" {
+    var e = try Editor.init(testing.allocator, "TODO a\nb\nTODO c\n");
+    defer e.deinit();
+    const me = Buffer.local;
+    try e.run(me, .{ .select_all = .{} });
+    try e.run(me, .{ .split_lines = .{} });
+    const kept = try summarize(&e, .{ .keep_matching = .{ .pattern = "TODO" } });
+    try testing.expectEqual(Summary{ .selections_before = 3, .selections = 2 }, kept);
+    try expectMarked(&e, me, "[TODO a]\nb\n[TODO c]\n");
+    try e.run(me, .{ .drop_matching = .{ .pattern = "c$" } }); // $: the selection's end
+    try expectMarked(&e, me, "[TODO a]\nb\nTODO c\n");
+    try testing.expectError(error.NothingLeft, e.run(me, .{ .drop_matching = .{ .pattern = "TODO" } }));
+    try expectMarked(&e, me, "[TODO a]\nb\nTODO c\n");
+}
+
+test "anchors inside a selection: the text before it is real, its end is the end" {
+    var e = try Editor.init(testing.allocator, "foobar foo");
+    defer e.deinit();
+    const me = Buffer.local;
+    try e.run(me, .{ .select = .{ .tail = 3, .head = 10 } }); // "bar foo"
+    try e.run(me, .{ .select_matches = .{ .pattern = "\\b\\w+" } }); // "bar" isn't a word start
+    try expectMarked(&e, me, "foobar [foo]");
+    try e.run(me, .{ .select = .{ .tail = 0, .head = 3 } }); // "foo" of foobar
+    try e.run(me, .{ .select_matches = .{ .pattern = "o$" } });
+    try expectMarked(&e, me, "fo[o]bar foo");
+}
+
+test "past max_selections: refused, nothing changed" {
+    const gpa = testing.allocator;
+    const n = max_selections + 10;
+    const lines_text = try gpa.alloc(u8, n * 2);
+    defer gpa.free(lines_text);
+    for (0..n) |i| @memcpy(lines_text[i * 2 ..][0..2], "a\n");
+    var e = try Editor.init(gpa, lines_text);
+    defer e.deinit();
+    const me = Buffer.local;
+    try e.run(me, .{ .select_all = .{} });
+    try testing.expectError(error.TooManySelections, e.run(me, .{ .split_lines = .{} }));
+    try testing.expectError(error.TooManySelections, e.run(me, .{ .select_matches = .{ .pattern = "a" } }));
+    try testing.expectEqual(1, (try e.selectionsOf(me)).list.items.len);
+    try testing.expectEqual(0, e.buffer.log.items.len);
+}
+
+test "an agent's selection commands leave the user's selections alone" {
+    var e = try Editor.init(testing.allocator, "x y z");
+    defer e.deinit();
+    const agent: Buffer.Author = 7;
+    try e.run(Buffer.local, .{ .select = .{ .tail = 2, .head = 3 } });
+    try e.runJson(agent, "{\"select_all\": {}}");
+    try e.runJson(agent, "{\"select_matches\": {\"pattern\": \"\\\\w\"}}");
+    try e.runJson(agent, "{\"upper_case\": {}}");
+    try expectText(&e, "X Y Z");
+    try expectMarked(&e, Buffer.local, "X [Y] Z");
+    try testing.expectEqual(3, (try e.selectionsOf(agent)).list.items.len);
+}
+
+test "replace_in_selections: matches inside the selections only, one undo step; preview changes nothing" {
+    var e = try Editor.init(testing.allocator, "a=1 b=2 c=3");
+    defer e.deinit();
+    const me = Buffer.local;
+    try e.run(me, .{ .select = .{ .tail = 0, .head = 7 } }); // not c=3
+    const changes_before = e.buffer.changes;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const preview = try e.runSummary(arena.allocator(), me, .{ .replace_in_selections = .{ .pattern = "(\\w)=(\\d)", .with = "$2=$1", .preview = true } });
+    try testing.expectEqual(2, preview.changed);
+    try testing.expectEqual(2, preview.preview.len);
+    try testing.expectEqualStrings("b=2", preview.preview[1].old);
+    try testing.expectEqualStrings("2=b", preview.preview[1].new);
+    try testing.expectEqual(4, preview.preview[1].from);
+    try expectText(&e, "a=1 b=2 c=3");
+    try testing.expectEqual(changes_before, e.buffer.changes);
+    const sum = try summarize(&e, .{ .replace_in_selections = .{ .pattern = "(\\w)=(\\d)", .with = "$2=$1" } });
+    try testing.expectEqual(2, sum.changed);
+    try expectMarked(&e, me, "[1=a 2=b] c=3"); // the selection covers what replaced its text
+    try e.run(me, .{ .undo = .{} });
+    try expectText(&e, "a=1 b=2 c=3");
+    try testing.expectError(error.InvalidPattern, e.run(me, .{ .replace_in_selections = .{ .pattern = "[", .with = "" } }));
+}
+
+test "replace_in_selections preview: at most max_preview edits, the full count" {
+    const gpa = testing.allocator;
+    const t = try gpa.alloc(u8, max_preview * 3);
+    defer gpa.free(t);
+    @memset(t, 'x');
+    var e = try Editor.init(gpa, t);
+    defer e.deinit();
+    try e.run(Buffer.local, .{ .select_all = .{} });
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const sum = try e.runSummary(arena.allocator(), Buffer.local, .{ .replace_in_selections = .{ .pattern = "x", .with = "y", .preview = true } });
+    try testing.expectEqual(max_preview * 3, sum.changed);
+    try testing.expectEqual(max_preview, sum.preview.len);
+}
+
+test "case and trim: each selection, one undo step; typing after is a step of its own" {
+    var e = try Editor.init(testing.allocator, "  hello wORLD-foo \nstraße");
+    defer e.deinit();
+    const me = Buffer.local;
+    try e.run(me, .{ .select = .{ .tail = 0, .head = 18 } });
+    try e.run(me, .{ .add_cursor_at = .{ .at = 19 } });
+    try e.run(me, .{ .move = .{ .motion = .line_end, .extend = true } });
+    try testing.expectEqual(2, (try summarize(&e, .{ .title_case = .{} })).changed);
+    try expectText(&e, "  Hello World-Foo \nStraße");
+    try e.run(me, .{ .upper_case = .{} });
+    try expectText(&e, "  HELLO WORLD-FOO \nSTRAßE");
+    try e.run(me, .{ .trim_selections = .{} });
+    try expectMarked(&e, me, "[HELLO WORLD-FOO]\n[STRAßE]");
+    try e.run(me, .{ .lower_case = .{} });
+    try e.run(me, .{ .move = .{ .motion = .line_end } });
+    try e.run(me, .{ .insert = .{ .text = "!" } });
+    try expectText(&e, "hello world-foo!\nstraße!");
+    for ([_][]const u8{ "hello world-foo\nstraße", "HELLO WORLD-FOO\nSTRAßE", "  HELLO WORLD-FOO \nSTRAßE", "  Hello World-Foo \nStraße", "  hello wORLD-foo \nstraße" }) |want| {
+        try e.run(me, .{ .undo = .{} });
+        try expectText(&e, want);
+    }
+}
+
+test "sort, unique, reverse, rotate: one selection's lines, or several selections' texts" {
+    var e = try Editor.init(testing.allocator, "b\n10\na\n9\na\n");
+    defer e.deinit();
+    const me = Buffer.local;
+    try e.run(me, .{ .select_all = .{} });
+    try e.run(me, .{ .sort_selections = .{} });
+    try expectText(&e, "10\n9\na\na\nb\n");
+    try e.run(me, .{ .sort_selections = .{ .numeric = true, .reverse = true } });
+    try expectText(&e, "10\n9\na\na\nb\n");
+    try e.run(me, .{ .sort_selections = .{ .numeric = true } });
+    try expectText(&e, "9\n10\na\na\nb\n");
+    try e.run(me, .{ .unique_selections = .{} });
+    try expectText(&e, "9\n10\na\nb\n");
+    try e.run(me, .{ .reverse_selections = .{} });
+    try expectText(&e, "b\na\n10\n9\n");
+    try e.run(me, .{ .rotate_selections = .{} });
+    try expectText(&e, "9\nb\na\n10\n");
+    // Several selections: their texts among themselves.
+    try e.run(me, .{ .split_lines = .{} });
+    try e.run(me, .{ .rotate_selections = .{ .backward = true } });
+    try expectMarked(&e, me, "[b]\n[a]\n[10]\n[9]\n");
+    try e.run(me, .{ .sort_selections = .{} });
+    try expectMarked(&e, me, "[10]\n[9]\n[a]\n[b]\n");
+    try e.run(me, .{ .insert = .{ .text = "a" } });
+    try e.run(me, .{ .move = .{ .motion = .left, .extend = true } });
+    const sum = try summarize(&e, .{ .unique_selections = .{} });
+    try testing.expectEqual(Summary{ .selections_before = 4, .selections = 1, .changed = 3 }, sum);
+    try expectMarked(&e, me, "[a]\n\n\n\n");
+    try e.run(me, .{ .undo = .{} });
+    try expectText(&e, "a\na\na\na\n");
+}
+
+test "align: the n-th selection of each line starts in one column, tabs as drawn" {
+    var e = try Editor.init(testing.allocator, "a b c\n\tx y\nlong_name z w");
+    defer e.deinit();
+    const me = Buffer.local;
+    try e.run(me, .{ .select = .{ .tail = 2, .head = 3 } }); // b
+    for ([_]usize{ 4, 7, 9, 21, 23 }) |at| try e.run(me, .{ .add_cursor_at = .{ .at = at } });
+    try e.run(me, .{ .align_selections = .{} });
+    try expectMarked(&e, me, "a         [b] |c\n\t      |x |y\nlong_name |z |w");
+    try e.run(me, .{ .undo = .{} });
+    try expectText(&e, "a b c\n\tx y\nlong_name z w");
+}
+
+test "align: a tab after a padded selection is measured where the padding puts it (review)" {
+    var e = try Editor.init(testing.allocator, "xy\tz\nxxxy\tz");
+    defer e.deinit();
+    const me = Buffer.local;
+    try e.run(me, .{ .select = .{ .tail = 1, .head = 1 } });
+    for ([_]usize{ 3, 8, 10 }) |at| try e.run(me, .{ .add_cursor_at = .{ .at = at } });
+    try e.run(me, .{ .align_selections = .{} });
+    try expectMarked(&e, me, "x  |y\t|z\nxxx|y\t|z");
+}
+
+test "replace in selections: past max_selections matches refused, nothing changed (review)" {
+    const n = max_selections + 1;
+    const many = try testing.allocator.alloc(u8, n);
+    defer testing.allocator.free(many);
+    @memset(many, 'a');
+    var e = try Editor.init(testing.allocator, many);
+    defer e.deinit();
+    const me = Buffer.local;
+    try e.run(me, .{ .select_all = .{} });
+    try testing.expectError(error.TooManySelections, e.run(me, .{ .replace_in_selections = .{ .pattern = ".", .with = "" } }));
+    try testing.expectEqual(0, e.buffer.log.items.len);
+    try testing.expectEqual(n, e.buffer.len());
+}
+
+test "number: each selection and caret, zeros in front, a step; overflow refused" {
+    var e = try Editor.init(testing.allocator, "x\nx\nx\n");
+    defer e.deinit();
+    const me = Buffer.local;
+    try e.run(me, .{ .select_all = .{} });
+    try e.run(me, .{ .split_lines = .{} });
+    try e.run(me, .{ .number_selections = .{ .start = 9, .step = -2, .width = 3 } });
+    try expectMarked(&e, me, "[009]\n[007]\n[005]\n");
+    try e.run(me, .{ .move = .{ .motion = .line_end } });
+    try e.run(me, .{ .number_selections = .{} });
+    try expectText(&e, "0091\n0072\n0053\n");
+    try testing.expectError(error.TooLarge, e.run(me, .{ .number_selections = .{ .start = std.math.maxInt(i64) } }));
+    try expectText(&e, "0091\n0072\n0053\n");
+}
+
+test "transforms past the byte limit are refused, nothing changed" {
+    var e = try Editor.init(testing.allocator, "abcdef");
+    defer e.deinit();
+    e.transform_limit = 4;
+    try e.run(Buffer.local, .{ .select_all = .{} });
+    try testing.expectError(error.TooLarge, e.run(Buffer.local, .{ .upper_case = .{} }));
+    try testing.expectError(error.TooLarge, e.run(Buffer.local, .{ .sort_selections = .{} }));
+    try expectText(&e, "abcdef");
+}
+
+test "a summary in words" {
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("2 selections, now 30", describe(.{ .selections_before = 2, .selections = 30 }, .{ .split_lines = .{} }, &buf));
+    try testing.expectEqualStrings("Replaced 41", describe(.{ .selections_before = 1, .selections = 1, .changed = 41 }, .{ .replace_in_selections = .{} }, &buf));
+    try testing.expectEqualStrings("Would replace 3", describe(.{ .selections_before = 1, .selections = 1, .changed = 3 }, .{ .replace_in_selections = .{ .preview = true } }, &buf));
+    try testing.expectEqualStrings("Removed 3 duplicates; 4 selections, now 1", describe(.{ .selections_before = 4, .selections = 1, .changed = 3 }, .{ .unique_selections = .{} }, &buf));
+    try testing.expectEqualStrings("Nothing changed", describe(.{ .selections_before = 1, .selections = 1 }, .{ .upper_case = .{} }, &buf));
+    try testing.expectEqualStrings("Upper-cased 2", describe(.{ .selections_before = 2, .selections = 2, .changed = 2 }, .{ .upper_case = .{} }, &buf));
+    try testing.expectEqualStrings("Moved 5", describe(.{ .selections_before = 1, .selections = 1, .changed = 5 }, .{ .sort_selections = .{} }, &buf));
+    try testing.expect(summarizes(.{ .number_selections = .{} }));
+    try testing.expect(!summarizes(.{ .previous_problem = .{} }));
+}
+
+test "selection commands from JSON, with their defaults" {
+    var e = try Editor.init(testing.allocator, "b a");
+    defer e.deinit();
+    try e.runJson(Buffer.local, "{\"select_all\": {}}");
+    try e.runJson(Buffer.local, "{\"split_selections\": {\"pattern\": \" \"}}");
+    try e.runJson(Buffer.local, "{\"sort_selections\": {}}");
+    try e.runJson(Buffer.local, "{\"number_selections\": {\"start\": 0, \"width\": 2}}");
+    try expectText(&e, "00 01");
+    try testing.expectError(error.InvalidCommand, e.runJson(Buffer.local, "{\"number_selections\": {\"width\": 300}}"));
+}
+
+test "selection commands run out of memory cleanly" {
+    try testing.checkAllAllocationFailures(testing.allocator, struct {
+        fn run(gpa: std.mem.Allocator) !void {
+            var e = try Editor.init(gpa, "b=1\na=2\n");
+            defer e.deinit();
+            try e.run(Buffer.local, .{ .select_all = .{} });
+            try e.run(Buffer.local, .{ .split_lines = .{} });
+            try e.run(Buffer.local, .{ .replace_in_selections = .{ .pattern = "(\\w)=(\\d)", .with = "$2=$1" } });
+            try e.run(Buffer.local, .{ .sort_selections = .{} });
+            try e.run(Buffer.local, .{ .select_matches = .{ .pattern = "\\d" } });
+            try e.run(Buffer.local, .{ .align_selections = .{} });
+            try e.run(Buffer.local, .{ .number_selections = .{} });
+            try e.run(Buffer.local, .{ .unique_selections = .{} });
+        }
+    }.run, .{});
 }

@@ -13,7 +13,23 @@
 //! - `type_<size>`, `scroll_<size>`: a frame after typing a character,
 //!   after the wheel scrolls a page (milliseconds; the frame lays out, draws and
 //!   renders the window).
-//! - `startup_1MB`: the font read, a 1 MB file opened, the first frame.
+//! - `type_1MB_decorated`: `type_1MB` with 10,000 decorations (#2) spread
+//!   over the text, every one moved by each character typed.
+//! - `type_1MB_lsp`: `type_1MB` with a language server (#46) taking the
+//!   edits: each frame also sends its edit (`Client.didChange`) into a
+//!   pipe nothing reads.
+//! - `lsp_offset_1MB_line`: a UTF-16 position at the end of a 1 MB line
+//!   made a byte offset and back (`lsp/position.zig`, ms).
+//! - `lsp_diagnose_10k_1MB_line`: 20,000 positions in order on that line
+//!   made offsets, as a publish of 10,000 diagnostics maps them (ms).
+//! - `type_100k_carets`: a character typed at 100,000 carets (one per
+//!   line), then undone (ms; #3's selection commands edit so).
+//! - `startup_cold_1MB`, `startup_warm_1MB` (#26): swala's start as
+//!   `main` runs it (`startup.zig`: settings, fonts from a tree of 1200,
+//!   theme, syntax, a 1 MB file, view, keys), then the first frame (ms);
+//!   cold without the font catalog's cache, warm with it. Each phase too:
+//!   `startup_warm_1MB/fonts`.
+//! - `font_catalog_cold`, `font_catalog_warm`: the fonts found (ms).
 //! - `memory_open_<size>`, `memory_edited_<size>`: heap bytes for an
 //!   open file (mapped, its lines counted) and after 1000 edits.
 //! - `find_literal_<size>`, `find_regex_<size>`: find's search over the
@@ -26,7 +42,9 @@
 const std = @import("std");
 const zui = @import("zui");
 const stats = @import("stats.zig");
+const budget = @import("budget.zig");
 const Document = @import("../Document.zig");
+const Editor = @import("../Editor.zig");
 const View = @import("../view.zig").View;
 const Buffer = @import("../Buffer.zig");
 const Rope = @import("../rope.zig").Rope;
@@ -34,6 +52,8 @@ const Regex = @import("../regex/Regex.zig");
 const find = @import("../find.zig");
 const search = @import("../project/search.zig");
 const Background = @import("../syntax/Background.zig");
+const Client = @import("../lsp/Client.zig");
+const startup = @import("../startup.zig");
 
 /// How big the inputs are: `full` for numbers, `tiny` for tests.
 pub const Scale = enum {
@@ -68,32 +88,69 @@ pub const Bench = struct {
     on_result: ?*const fn (stats.Result) void = null,
     /// How many results were written.
     count: usize = 0,
-    /// Paths made for generated files (`pathFor`).
+    /// Paths made for generated files and results' names (`intern`).
     paths: std.ArrayList([]const u8) = .empty,
+    /// What `gpa` allocates, counted: each result's allocations and peak
+    /// (`begin`). Null: not counted (0 in the results).
+    counter: ?*stats.Counting = null,
+    /// The results written, names interned (`--check` reads them).
+    results: std.ArrayList(stats.Result) = .empty,
+    /// Only list the benchmarks a run would make (as results measuring
+    /// nothing), running none: what budgets.zon must name.
+    list_only: bool = false,
+    /// The allocations counted when the benchmark being run began, and
+    /// the operations it does (`begin`).
+    began_allocs: usize = 0,
+    ops: usize = 1,
 
     /// Runs every benchmark (`filter` permitting).
     pub fn all(b: *Bench) !void {
-        for (b.scale.sizes()) |size| {
+        for (b.scale.sizes(), 0..) |size, i| {
             try b.frames(size);
+            if (i == 0) try b.decoratedFrames(size);
+            if (i == 0 and @import("builtin").os.tag == .linux) try b.lspFrames(size);
+            if (i == 0) try b.lspOffset(size);
             try b.memory(size);
             // Throughput doesn't hang on the size: not 1 GB (minutes).
             if (size <= 100 << 20) try b.findThroughput(size);
         }
-        try b.startup();
+        try b.carets();
+        try b.startups();
         try b.projectSearch();
         try b.highlightEdit();
     }
 
-    fn wants(b: *const Bench, name: []const u8) bool {
-        const f = b.filter orelse return true;
-        return std.mem.indexOf(u8, name, f) != null;
+    fn wants(b: *Bench, name: []const u8) bool {
+        if (b.filter) |f| if (std.mem.indexOf(u8, name, f) == null) return false;
+        if (!b.list_only) return true;
+        // Listed, not run.
+        const kept = b.intern(name) catch return false;
+        b.results.append(b.gpa, .{ .name = kept, .metric = "listed", .value = 0, .unit = "", .iterations = 0, .runs = 0, .min = 0, .max = 0, .spread = 0 }) catch {};
+        return false;
+    }
+
+    /// The next benchmark starts: its allocations counted from here, over
+    /// `ops` operations (warm-up and samples), and its peak.
+    fn begin(b: *Bench, ops: usize) void {
+        b.ops = @max(ops, 1);
+        const c = b.counter orelse return;
+        b.began_allocs = @atomicLoad(usize, &c.allocs, .monotonic);
+        c.resetPeak();
     }
 
     fn record(b: *Bench, name: []const u8, metric: []const u8, unit: []const u8, samples: []f64) !void {
+        // Counted first: what recording allocates isn't the benchmark's.
+        var allocs: u64 = 0;
+        var peak_kb: u64 = 0;
+        if (b.counter) |c| {
+            allocs = (@atomicLoad(usize, &c.allocs, .monotonic) - b.began_allocs) / b.ops;
+            peak_kb = std.math.divCeil(usize, @atomicLoad(usize, &c.peak, .monotonic), 1024) catch unreachable;
+        }
         const s = stats.summarize(samples);
-        const r: stats.Result = .{ .name = name, .metric = metric, .value = s.median, .unit = unit, .iterations = 1, .runs = samples.len, .min = s.min, .max = s.max, .spread = s.spread };
+        const r: stats.Result = .{ .name = try b.intern(name), .metric = metric, .value = s.median, .unit = unit, .iterations = 1, .runs = samples.len, .min = s.min, .max = s.max, .spread = s.spread, .allocs = allocs, .peak_kb = peak_kb };
         try stats.write(b.out, r);
         try b.out.flush();
+        try b.results.append(b.gpa, r);
         if (b.on_result) |f| f(r);
         b.count += 1;
     }
@@ -120,6 +177,7 @@ pub const Bench = struct {
         const samples = try b.gpa.alloc(f64, b.samples);
         defer b.gpa.free(samples);
         if (b.wants(typing)) {
+            b.begin(b.warmup + b.samples);
             for (0..b.warmup + b.samples) |i| {
                 s.w.inject(.{ .text = .init("x") });
                 const took = try s.oneFrame();
@@ -133,6 +191,7 @@ pub const Bench = struct {
             // The wheel, a page at a time, over the text.
             s.w.inject(.{ .pointer_enter = .{ .x = 960, .y = 540 } });
             const before = s.view.rows_first;
+            b.begin(b.warmup + b.samples);
             for (0..b.warmup + b.samples) |i| {
                 s.w.inject(.{ .scroll = .{ .x = 0, .y = 1000 } });
                 const took = try s.oneFrame();
@@ -144,25 +203,138 @@ pub const Bench = struct {
         }
     }
 
-    fn startup(b: *Bench) !void {
-        const size: usize = if (b.scale == .tiny) 64 << 10 else 1 << 20;
+    // Typing with 10,000 decorations, each moved through every edit.
+    fn decoratedFrames(b: *Bench, size: usize) !void {
         var name_buf: [64]u8 = undefined;
-        const name = try std.fmt.bufPrint(&name_buf, "startup_{f}", .{Size{ .bytes = size }});
+        const name = try std.fmt.bufPrint(&name_buf, "type_{f}_decorated", .{Size{ .bytes = size }});
         if (!b.wants(name)) return;
         const path = try b.textFile(size);
-        const n = @max(3, b.samples / 4);
-        const samples = try b.gpa.alloc(f64, n);
+        var s: Screen = undefined;
+        try s.init(b.gpa, b.io, b.dir, path, .counted);
+        defer s.deinit();
+        const count = 10_000;
+        const items = try b.gpa.alloc(Editor.decoration.Input, count);
+        defer b.gpa.free(items);
+        const tones = std.enums.values(Editor.decoration.Tone);
+        for (items, 0..) |*it, i| {
+            const at = i * (size / count);
+            it.* = .{ .from = at, .to = at + 8, .tone = tones[i % tones.len], .message = "a message", .hint = if (i % 3 == 0) "a hint" else "" };
+        }
+        try s.doc.editor.run(7, .{ .decorate = .{ .source = "bench", .items = items } });
+        const samples = try b.gpa.alloc(f64, b.samples);
         defer b.gpa.free(samples);
-        for (0..b.warmup + n) |i| {
-            const t = b.now();
-            var s: Screen = undefined;
-            try s.init(b.gpa, b.io, b.dir, path, .uncounted); // swala counts lines later
-            // Up to the first frame drawn (not the run's closing build).
-            const took = between(t, s.ready) + nsToMs(s.ui.last_frame.total());
-            s.deinit();
+        b.begin(b.warmup + b.samples);
+        for (0..b.warmup + b.samples) |i| {
+            s.w.inject(.{ .text = .init("x") });
+            const took = try s.oneFrame();
             if (i >= b.warmup) samples[i - b.warmup] = took;
         }
-        try b.record(name, "first_frame", "ms", samples);
+        // Self-check: typed at the start, every decoration moved along.
+        const typed = b.warmup + b.samples;
+        var it = s.doc.editor.decorations.in(0, s.doc.editor.buffer.len());
+        var n: usize = 0;
+        while (it.next()) |d| : (n += 1) if (d.start != n * (size / count) + typed) return error.NotMoved;
+        if (n != count) return error.NotMoved;
+        try b.record(name, "frame", "ms", samples);
+    }
+
+    // Typing with a language server taking each edit.
+    fn lspFrames(b: *Bench, size: usize) !void {
+        var name_buf: [64]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buf, "type_{f}_lsp", .{Size{ .bytes = size }});
+        if (!b.wants(name)) return;
+        const path = try b.textFile(size);
+        var s: Screen = undefined;
+        try s.init(b.gpa, b.io, b.dir, path, .counted);
+        defer s.deinit();
+        var sink: LspSink = undefined;
+        try sink.init(b.gpa, &s);
+        defer sink.deinit();
+        const samples = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(samples);
+        b.begin(b.warmup + b.samples);
+        for (0..b.warmup + b.samples) |i| {
+            s.w.inject(.{ .text = .init("x") });
+            const before = s.ui.frames_shown;
+            try s.ui.run(s.io, &s.w, &sink, LspSink.build);
+            if (s.ui.frames_shown != before + 1) return error.NotOneFrame;
+            if (i >= b.warmup) samples[i - b.warmup] = nsToMs(s.ui.last_frame.total());
+        }
+        // Self-check: every edit went to the server.
+        if (sink.doc.version != 1 + b.warmup + b.samples) return error.NotSent;
+        try b.record(name, "frame", "ms", samples);
+    }
+
+    // A position at the end of one long line, both ways.
+    fn lspOffset(b: *Bench, size: usize) !void {
+        var name_buf: [64]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buf, "lsp_offset_{f}_line", .{Size{ .bytes = size }});
+        var sweep_buf: [64]u8 = undefined;
+        const sweep_name = try std.fmt.bufPrint(&sweep_buf, "lsp_diagnose_10k_{f}_line", .{Size{ .bytes = size }});
+        // Both asked first: a listing names both.
+        const offset_wanted = b.wants(name);
+        const sweep_wanted = b.wants(sweep_name);
+        if (!offset_wanted and !sweep_wanted) return;
+        const line = try b.gpa.alloc(u8, size);
+        defer b.gpa.free(line);
+        for (line, 0..) |*c, i| c.* = if (i % 64 == 63) 0xC3 else if (i % 64 == 0 and i > 0) 0xA9 else 'a'; // some é
+        line[0] = 'a';
+        var text = try Rope.init(b.gpa, line);
+        defer text.deinit();
+        const position = @import("../lsp/position.zig");
+        const end = position.of(&text, size, .utf16);
+        const samples = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(samples);
+        b.begin(b.warmup + b.samples);
+        for (0..b.warmup + b.samples) |i| {
+            const t = b.now();
+            const at = position.offset(&text, end, .utf16);
+            const back = position.of(&text, at, .utf16);
+            if (at != size or back.character != end.character) return error.WrongPlace;
+            if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+        }
+        if (offset_wanted) try b.record(name, "time", "ms", samples);
+        // 10,000 diagnostics' starts and ends, in order, as a publish
+        // maps them (`Sweep`: the line walked once).
+        if (!sweep_wanted) return;
+        b.begin(b.warmup + b.samples);
+        for (0..b.warmup + b.samples) |i| {
+            const t = b.now();
+            var sw: position.Sweep = .{ .text = &text, .enc = .utf16 };
+            var last: usize = 0;
+            for (0..20_000) |k| last = sw.offset(.{ .line = 0, .character = @intCast(k * (end.character / 20_000)) });
+            if (last == 0) return error.WrongPlace;
+            if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+        }
+        try b.record(sweep_name, "time", "ms", samples);
+    }
+
+    /// A character typed at a caret on every line, then undone: an edit
+    /// of many ranges, anchors and all (`Buffer.apply`, `invert`).
+    fn carets(b: *Bench) !void {
+        const n: usize = if (b.scale == .tiny) 1000 else 100_000;
+        var name_buf: [64]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buf, "type_{d}k_carets", .{n / 1000});
+        if (!b.wants(name)) return;
+        const text = try b.gpa.alloc(u8, n * 2);
+        defer b.gpa.free(text);
+        for (0..n) |i| text[2 * i ..][0..2].* = "x\n".*;
+        var editor = try Editor.init(b.gpa, text);
+        defer editor.deinit();
+        try editor.run(Buffer.local, .{ .find = .{ .query = "x" } });
+        try editor.run(Buffer.local, .{ .select_all_matches = .{} });
+        try editor.run(Buffer.local, .{ .move = .{ .motion = .right } });
+        const samples = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(samples);
+        b.begin(b.warmup + b.samples);
+        for (0..b.warmup + b.samples) |i| {
+            const t = b.now();
+            try editor.run(Buffer.local, .{ .insert = .{ .text = "a" } });
+            try editor.run(Buffer.local, .{ .undo = .{} });
+            if (editor.buffer.len() != n * 2) return error.WrongPlace;
+            if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+        }
+        try b.record(name, "time", "ms", samples);
     }
 
     fn memory(b: *Bench, size: usize) !void {
@@ -171,7 +343,8 @@ pub const Bench = struct {
         const edited = try std.fmt.bufPrint(&name_buf[1], "memory_edited_{f}", .{Size{ .bytes = size }});
         if (!b.wants(opened) and !b.wants(edited)) return;
         const path = try b.textFile(size);
-        var counting: Counting = .{ .child = b.gpa };
+        b.begin(1);
+        var counting: stats.Counting = .{ .child = b.gpa };
         var doc = try Document.open(counting.allocator(), b.io, b.dir, path);
         defer doc.deinit();
         // Lines counted (a background thread), so their index is in.
@@ -182,6 +355,7 @@ pub const Bench = struct {
         // 1000 one-character edits spread over the text.
         var at: usize = 0;
         const step = @max(1, size / 1000);
+        b.begin(1000);
         for (0..1000) |_| {
             try doc.editor.buffer.edit(Buffer.local, &.{.{ .from = at, .to = at, .text = "x" }});
             at += step + 1;
@@ -211,6 +385,7 @@ pub const Bench = struct {
             defer re.deinit(b.gpa);
             var m = try Regex.Matcher.init(b.gpa, &re, .{ .captures = false });
             defer m.deinit();
+            b.begin(warmup + n);
             for (0..warmup + n) |i| {
                 const t = b.now();
                 var it = m.iterator(text, 0);
@@ -240,6 +415,7 @@ pub const Bench = struct {
         }.call };
         var got: std.ArrayList(search.FileMatches) = .empty;
         defer got.deinit(b.gpa);
+        b.begin(b.warmup + n);
         for (0..b.warmup + n) |i| {
             const t = b.now();
             const s = try search.Search.start(b.gpa, b.io, root, .{ .query = .{ .pattern = "compute\\(\\d+7, ", .regex = true }, .max_matches = std.math.maxInt(usize) }, &.{}, nothing);
@@ -270,6 +446,7 @@ pub const Bench = struct {
         first.deinit(b.gpa);
         const samples = try b.gpa.alloc(f64, b.samples);
         defer b.gpa.free(samples);
+        b.begin(b.warmup + b.samples);
         for (0..b.warmup + b.samples) |i| {
             // A character typed in the middle, then the reparse.
             try buf.edit(Buffer.local, &.{.{ .from = size / 2, .to = size / 2, .text = " " }});
@@ -285,6 +462,74 @@ pub const Bench = struct {
         try b.record(name, "reparse", "ms", samples);
     }
 
+    // Startup (#26): `startup.Startup.init` in a home of its own.
+
+    /// `startup_cold_*`, `startup_warm_*` and `font_catalog_*`.
+    fn startups(b: *Bench) !void {
+        const size: usize = if (b.scale == .tiny) 64 << 10 else 1 << 20;
+        var name_buf: [2][64]u8 = undefined;
+        const cold = try std.fmt.bufPrint(&name_buf[0], "startup_cold_{f}", .{Size{ .bytes = size }});
+        const warm = try std.fmt.bufPrint(&name_buf[1], "startup_warm_{f}", .{Size{ .bytes = size }});
+        const wanted = [_]bool{ b.wants(cold), b.wants(warm), b.wants("font_catalog_cold"), b.wants("font_catalog_warm") };
+        if (std.mem.allEqual(bool, &wanted, false)) return;
+        var home: Home = undefined;
+        try home.init(b);
+        defer home.deinit();
+        const file = try std.fmt.allocPrint(b.gpa, "{s}/{s}", .{ b.dir_path, try b.textFile(size) });
+        defer b.gpa.free(file);
+        const n = @max(3, b.samples / 4);
+        const samples = try b.gpa.alloc(f64, n);
+        defer b.gpa.free(samples);
+        const phases = try b.gpa.alloc(startup.Phases, n);
+        defer b.gpa.free(phases);
+        for ([_][]const u8{ cold, warm }, [_]bool{ false, true }, wanted[0..2]) |name, cached, want| if (want) {
+            // The cache written (or gone) before the first, checked, start.
+            if (cached) _ = try startOnce(b, &home.env, file) else home.dropCache(b.io);
+            b.begin(b.warmup + n);
+            for (0..b.warmup + n) |i| {
+                if (!cached) home.dropCache(b.io);
+                const p = try startOnce(b, &home.env, file);
+                // Self-check: cold and warm aren't the same start.
+                if (p.catalog != @as(@TypeOf(p.catalog), if (cached) .cached else .scanned)) return error.CacheNotAsNamed;
+                if (i >= b.warmup) phases[i - b.warmup] = p;
+            }
+            for (samples, phases) |*x, p| x.* = nsToMs(p.total());
+            try b.record(name, "first_frame", "ms", samples);
+            for ([_]startup.Phase{ .config, .fonts, .theme, .syntax, .file, .view, .keymap, .first_frame }) |phase| {
+                var sub_buf: [64]u8 = undefined;
+                for (samples, phases) |*x, p| x.* = nsToMs(p.ns.get(phase));
+                try b.record(try std.fmt.bufPrint(&sub_buf, "{s}/{t}", .{ name, phase }), "phase", "ms", samples);
+            }
+            // The first frame's parts.
+            inline for (.{ "build", "render", "present" }) |part| {
+                var sub_buf: [64]u8 = undefined;
+                for (samples, phases) |*x, p| x.* = nsToMs(@field(p.frame, part ++ "_ns"));
+                try b.record(try std.fmt.bufPrint(&sub_buf, "{s}/first_frame/{s}", .{ name, part }), "phase", "ms", samples);
+            }
+        };
+        for ([_][]const u8{ "font_catalog_cold", "font_catalog_warm" }, [_]bool{ false, true }, wanted[2..]) |name, cached, want| if (want) {
+            if (cached) {
+                var c = try startup.catalogFor(b.gpa, b.io, &home.env);
+                c.deinit();
+            }
+            b.begin(b.warmup + n);
+            for (0..b.warmup + n) |i| {
+                if (!cached) home.dropCache(b.io);
+                const t = b.now();
+                var c = try startup.catalogFor(b.gpa, b.io, &home.env);
+                const took = b.ms(t);
+                // Self-check: the tree's fonts were found.
+                const found = c.entries.items.len;
+                const from_cache = c.cached;
+                c.deinit();
+                if (found != home.fonts) return error.FontsNotFound;
+                if (from_cache != cached) return error.CacheNotAsNamed;
+                if (i >= b.warmup) samples[i - b.warmup] = took;
+            }
+            try b.record(name, "catalog", "ms", samples);
+        };
+    }
+
     /// A text file of `size` bytes in `dir` (made if it isn't there):
     /// lines like code, about 60 bytes each.
     fn textFile(b: *Bench, size: usize) ![]const u8 {
@@ -292,7 +537,7 @@ pub const Bench = struct {
         // new files, never compares numbers over different texts.
         const name = try std.fmt.allocPrint(b.gpa, "text-v{d}-{d}.txt", .{ generator, size });
         defer b.gpa.free(name);
-        const path = try b.pathFor(name);
+        const path = try b.intern(name);
         if (b.dir.statFile(b.io, path, .{})) |st| {
             if (st.size == size) return path;
         } else |_| {}
@@ -317,7 +562,7 @@ pub const Bench = struct {
     fn tree(b: *Bench, files: usize, each: usize) ![]const u8 {
         const name = try std.fmt.allocPrint(b.gpa, "tree-v{d}-{d}x{d}", .{ generator, files, each });
         defer b.gpa.free(name);
-        const root = try b.pathFor(name);
+        const root = try b.intern(name);
         // Written last: a tree cut short by a killed run is made again.
         var marker_buf: [128]u8 = undefined;
         const marker = try std.fmt.bufPrint(&marker_buf, "{s}/.done", .{root});
@@ -343,8 +588,9 @@ pub const Bench = struct {
         return root;
     }
 
-    /// `name` under `dir`; lives as long as the bench (interned).
-    fn pathFor(b: *Bench, name: []const u8) ![]const u8 {
+    /// `name` (a path under `dir`, a result's name) kept as long as the
+    /// bench.
+    fn intern(b: *Bench, name: []const u8) ![]const u8 {
         for (b.paths.items) |p| if (std.mem.eql(u8, p, name)) return p;
         const p = try b.gpa.dupe(u8, name);
         try b.paths.append(b.gpa, p);
@@ -354,6 +600,7 @@ pub const Bench = struct {
     pub fn deinit(b: *Bench) void {
         for (b.paths.items) |p| b.gpa.free(p);
         b.paths.deinit(b.gpa);
+        b.results.deinit(b.gpa);
     }
 };
 
@@ -455,44 +702,153 @@ const Screen = struct {
     }
 };
 
-/// An allocator counting the bytes its child holds for it.
-const Counting = struct {
-    child: std.mem.Allocator,
-    in_use: usize = 0,
+/// A language server's client for a `Screen`'s file, writing into a
+/// pipe nothing reads (its output waits in memory): each frame's edit
+/// sent as the app sends it, after the view.
+const LspSink = struct {
+    client: Client,
+    doc: Client.Doc,
+    screen: *Screen,
+    read_end: i32 = -1,
 
-    fn allocator(c: *Counting) std.mem.Allocator {
-        return .{ .ptr = c, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    fn init(l: *LspSink, gpa: std.mem.Allocator, s: *Screen) !void {
+        l.* = .{ .client = .init(gpa), .doc = .{ .uri = try gpa.dupe(u8, "file:///bench.txt"), .language = "plaintext" }, .screen = s };
+        try l.client.start(.{ .ctx = l, .call = launch }, &.{"sink"}, "file:///");
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        var heard: std.ArrayList(Client.Heard) = .empty;
+        const reply = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"textDocumentSync\":2}}}";
+        var framed: std.ArrayList(u8) = .empty;
+        defer framed.deinit(gpa);
+        try @import("../lsp/framing.zig").write(gpa, &framed, reply);
+        try l.client.take(arena.allocator(), framed.items, &heard);
+        if (l.client.state != .ready) return error.NotReady;
+        try l.client.didOpen(&l.doc, &s.doc.editor.buffer);
     }
 
-    fn alloc(ctx: *anyopaque, len: usize, a: std.mem.Alignment, ra: usize) ?[*]u8 {
-        const c: *Counting = @ptrCast(@alignCast(ctx));
-        const p = c.child.rawAlloc(len, a, ra) orelse return null;
-        _ = @atomicRmw(usize, &c.in_use, .Add, len, .monotonic);
-        return p;
+    fn launch(ctx: *anyopaque, _: []const []const u8) Client.LaunchError!Client.Pipes {
+        const l: *LspSink = @ptrCast(@alignCast(ctx));
+        const linux = std.os.linux;
+        var to: [2]i32 = undefined;
+        var from: [2]i32 = undefined;
+        if (linux.errno(linux.pipe2(&to, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) return error.Failed;
+        if (linux.errno(linux.pipe2(&from, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) return error.Failed;
+        _ = linux.close(from[1]);
+        l.read_end = to[0];
+        return .{ .to_server = to[1], .from_server = from[0] };
     }
 
-    fn resize(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, n: usize, ra: usize) bool {
-        const c: *Counting = @ptrCast(@alignCast(ctx));
-        if (!c.child.rawResize(m, a, n, ra)) return false;
-        c.moved(m.len, n);
-        return true;
+    fn build(l: *LspSink, f: *zui.Ui.Frame) !void {
+        try l.screen.view.build(f);
+        try l.client.didChange(&l.doc, &l.screen.doc.editor.buffer);
     }
 
-    fn remap(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, n: usize, ra: usize) ?[*]u8 {
-        const c: *Counting = @ptrCast(@alignCast(ctx));
-        const p = c.child.rawRemap(m, a, n, ra) orelse return null;
-        c.moved(m.len, n);
-        return p;
+    fn deinit(l: *LspSink) void {
+        const gpa = l.client.gpa;
+        l.doc.deinit(gpa);
+        l.client.deinit();
+        if (l.read_end >= 0) _ = std.os.linux.close(l.read_end);
+    }
+};
+
+/// One start (`startup.Startup.init`, then the first frame on a
+/// headless window) of `file` in `env`: its phases.
+fn startOnce(b: *Bench, env: *const std.process.Environ.Map, file: []const u8) !startup.Phases {
+    var ui = zui.Ui.init(b.gpa);
+    defer ui.deinit();
+    var s: startup.Startup = undefined;
+    try s.init(b.gpa, b.io, env, &ui, file, .begin(b.io), false);
+    defer s.deinit();
+    var w: zui.headless.Window = try .open(b.gpa, 1920, 1080, 1);
+    defer w.close();
+    try ui.run(b.io, &w, &s.view, View.build);
+    if (ui.frames_shown != 1) return error.NotOneFrame;
+    s.phases.firstFrame(ui.last_frame);
+    return s.phases;
+}
+
+/// A home for the startup benchmarks, under the bench's folder (made
+/// once): config.json, a theme file and keymap.json in `config/swala`, a
+/// font tree in `data/fonts` (the bundled fonts, hard links where the
+/// filesystem has them, dated an hour back so zui's cache trusts them at
+/// once), caches in `cache`, no system fonts.
+// ponytail: the tree is copies of two families, 1200 files as a desktop
+// has; a real desktop's mix of formats and sizes would scan slower.
+const Home = struct {
+    gpa: std.mem.Allocator,
+    env: std.process.Environ.Map,
+    /// Where the cache folder is, from the working folder.
+    cache: []const u8,
+    /// Fonts in the tree.
+    fonts: usize,
+
+    const faces = [_][]const u8{ zui.fonts.mono, zui.fonts.mono_bold, zui.fonts.mono_italic, zui.fonts.sans };
+
+    fn init(h: *Home, b: *Bench) !void {
+        const copies: usize = if (b.scale == .tiny) 2 else 300;
+        h.gpa = b.gpa;
+        h.fonts = copies * faces.len;
+        const name = try std.fmt.allocPrint(b.gpa, "home-v{d}-{d}", .{ generator, h.fonts });
+        defer b.gpa.free(name);
+        const root = try b.intern(name);
+        h.cache = try std.fmt.allocPrint(b.gpa, "{s}/{s}/cache", .{ b.dir_path, root });
+        errdefer b.gpa.free(h.cache);
+        // Written last: a home cut short by a killed run is made again.
+        var marker_buf: [128]u8 = undefined;
+        const marker = try std.fmt.bufPrint(&marker_buf, "{s}/.done", .{root});
+        if (b.dir.statFile(b.io, marker, .{})) |_| {} else |_| try make(b, root, copies);
+        // A grammar's crash flag left by a killed run would skip parsing.
+        var state_buf: [128]u8 = undefined;
+        b.dir.deleteTree(b.io, try std.fmt.bufPrint(&state_buf, "{s}/state", .{root})) catch {};
+        var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const abs = abs_buf[0..try b.dir.realPathFile(b.io, root, &abs_buf)];
+        h.env = .init(b.gpa);
+        errdefer h.env.deinit();
+        var p: [std.fs.max_path_bytes]u8 = undefined;
+        try h.env.put("HOME", abs);
+        inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" } }) |v|
+            try h.env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ abs, v[1] }));
     }
 
-    fn free(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, ra: usize) void {
-        const c: *Counting = @ptrCast(@alignCast(ctx));
-        c.child.rawFree(m, a, ra);
-        _ = @atomicRmw(usize, &c.in_use, .Sub, m.len, .monotonic);
+    fn make(b: *Bench, root: []const u8, copies: usize) !void {
+        var p: [256]u8 = undefined;
+        try b.dir.createDirPath(b.io, try std.fmt.bufPrint(&p, "{s}/config/swala/themes", .{root}));
+        try b.dir.writeFile(b.io, .{ .sub_path = try std.fmt.bufPrint(&p, "{s}/config/swala/config.json", .{root}), .data = "{ \"font\": \"JetBrains Mono, Inter\", \"theme\": \"bench\" }" });
+        try b.dir.writeFile(b.io, .{ .sub_path = try std.fmt.bufPrint(&p, "{s}/config/swala/themes/bench.json", .{root}), .data = "{ \"inherits\": \"dark\", \"syntax\": { \"keyword\": \"#f5c2e7\" } }" });
+        try b.dir.writeFile(b.io, .{ .sub_path = try std.fmt.bufPrint(&p, "{s}/config/swala/keymap.json", .{root}), .data = "{ \"ctrl+y\": null }" });
+        const hour_ago: std.Io.Timestamp = .fromNanoseconds(std.Io.Clock.real.now(b.io).nanoseconds - std.time.ns_per_hour);
+        const old: std.Io.Dir.SetTimestampsOptions = .{ .modify_timestamp = .{ .new = hour_ago } };
+        const per_dir = 40;
+        var made: [faces.len]?[]const u8 = @splat(null);
+        var name_buf: [faces.len][256]u8 = undefined;
+        for (0..copies * faces.len) |i| {
+            const k = i % faces.len;
+            const dir = try std.fmt.bufPrint(&p, "{s}/data/fonts/d{d}", .{ root, i / per_dir });
+            try b.dir.createDirPath(b.io, dir);
+            var f_buf: [256]u8 = undefined;
+            const f = try std.fmt.bufPrint(&f_buf, "{s}/f{d}.ttf", .{ dir, i });
+            if (made[k]) |first| {
+                b.dir.hardLink(first, b.dir, f, b.io, .{}) catch try b.dir.writeFile(b.io, .{ .sub_path = f, .data = faces[k] });
+            } else {
+                try b.dir.writeFile(b.io, .{ .sub_path = f, .data = faces[k] });
+                made[k] = try std.fmt.bufPrint(&name_buf[k], "{s}", .{f});
+            }
+            try b.dir.setTimestamps(b.io, f, old);
+        }
+        for (0..(copies * faces.len + per_dir - 1) / per_dir) |i|
+            try b.dir.setTimestamps(b.io, try std.fmt.bufPrint(&p, "{s}/data/fonts/d{d}", .{ root, i }), old);
+        try b.dir.setTimestamps(b.io, try std.fmt.bufPrint(&p, "{s}/data/fonts", .{root}), old);
+        try b.dir.writeFile(b.io, .{ .sub_path = try std.fmt.bufPrint(&p, "{s}/.done", .{root}), .data = "" });
     }
 
-    fn moved(c: *Counting, from: usize, to: usize) void {
-        if (to > from) _ = @atomicRmw(usize, &c.in_use, .Add, to - from, .monotonic) else _ = @atomicRmw(usize, &c.in_use, .Sub, from - to, .monotonic);
+    /// The font catalog's cache gone: the next start scans.
+    fn dropCache(h: *Home, io: std.Io) void {
+        std.Io.Dir.cwd().deleteTree(io, h.cache) catch {};
+    }
+
+    fn deinit(h: *Home) void {
+        h.env.deinit();
+        h.gpa.free(h.cache);
     }
 };
 
@@ -507,14 +863,26 @@ fn tmpPath(tmp: *const testing.TmpDir) [".zig-cache/tmp/".len + tmp.sub_path.len
 }
 
 test "every benchmark runs, tiny: one JSON line each, numbers above zero" {
+    // The startup benchmarks date fonts back, which std can't do on Windows yet.
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var buf: std.Io.Writer.Allocating = .init(testing.allocator);
     defer buf.deinit();
     const dir_path = tmpPath(&tmp);
-    var b: Bench = .{ .gpa = testing.allocator, .io = testing.io, .dir = tmp.dir, .dir_path = &dir_path, .scale = .tiny, .samples = 3, .warmup = 1, .out = &buf.writer };
+    var counting: stats.Counting = .{ .child = testing.allocator };
+    var b: Bench = .{ .gpa = counting.allocator(), .io = testing.io, .dir = tmp.dir, .dir_path = &dir_path, .scale = .tiny, .samples = 3, .warmup = 1, .out = &buf.writer, .counter = &counting };
     defer b.deinit();
     try b.all();
+    // Memory counted for each: a peak above zero, and a start allocates.
+    for (b.results.items) |r| {
+        if (!budget.gated(r)) continue;
+        if (r.peak_kb == 0) {
+            std.debug.print("{s}: no peak counted\n", .{r.name});
+            return error.TestExpectedEqual;
+        }
+        if (std.mem.startsWith(u8, r.name, "startup_")) try testing.expect(r.allocs > 0);
+    }
     var names: std.ArrayList([]const u8) = .empty;
     defer names.deinit(testing.allocator);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -526,7 +894,7 @@ test "every benchmark runs, tiny: one JSON line each, numbers above zero" {
         try names.append(testing.allocator, r.name);
     }
     try testing.expectEqual(b.count, names.items.len);
-    for ([_][]const u8{ "type_64KB", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_64KB", "project_search_20_files", "highlight_edit_64KB" }) |want| {
+    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_cold_64KB", "startup_warm_64KB", "startup_warm_64KB/fonts", "font_catalog_cold", "font_catalog_warm", "project_search_20_files", "highlight_edit_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line", "type_1k_carets" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
         for (names.items) |n| {
             if (std.mem.eql(u8, n, want)) break;
         } else {
@@ -566,4 +934,42 @@ test "every result a filter lets through has its name in it, the full names incl
             try testing.expect(std.mem.indexOf(u8, r.value.object.get("name").?.string, filter) != null);
         }
     }
+}
+
+test "the warm startup benchmarks run alone, in a fresh folder: the cache is written first" {
+    // The startup benchmarks date fonts back, which std can't do on Windows yet.
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const dir_path = tmpPath(&tmp);
+    for ([_][]const u8{ "startup_warm", "font_catalog_warm" }) |filter| {
+        var buf: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer buf.deinit();
+        var b: Bench = .{ .gpa = testing.allocator, .io = testing.io, .dir = tmp.dir, .dir_path = &dir_path, .scale = .tiny, .samples = 3, .warmup = 0, .out = &buf.writer, .filter = filter };
+        defer b.deinit();
+        try b.all();
+        try testing.expect(b.count > 0);
+    }
+}
+
+test "budgets.zon budgets every benchmark of a full run, and nothing else" {
+    var b: Bench = .{ .gpa = testing.allocator, .io = testing.io, .dir = undefined, .dir_path = "unused", .out = undefined, .list_only = true };
+    defer b.deinit();
+    try b.all();
+    try testing.expect(b.results.items.len > 10);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const budgets = try budget.readBudgets(arena.allocator(), @embedFile("budgets.zon"));
+    const failures = try budget.check(testing.allocator, b.results.items, budgets, true);
+    defer testing.allocator.free(failures);
+    // Only names are checked here: listed results measure nothing.
+    var wrong: usize = 0;
+    for (failures) |f| switch (f.kind) {
+        .unbudgeted, .unmeasured => {
+            std.debug.print("{s}: {t}\n", .{ f.name, f.kind });
+            wrong += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(0, wrong);
 }

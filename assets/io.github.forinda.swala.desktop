@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=swala
+GenericName=Text Editor
+Comment=Edit text and code
+Exec=swala %F
+Icon=io.github.forinda.swala
+Terminal=false
+StartupWMClass=io.github.forinda.swala
+StartupNotify=true
+Categories=Development;TextEditor;
+MimeType=text/plain;text/markdown;text/x-zig;application/json;
+Keywords=editor;code;text;zig;

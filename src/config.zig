@@ -12,6 +12,10 @@
 //!   "line_numbers": true,
 //!   "languages": { "markdown": { "tab_width": 2 } },
 //!   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
+//!   "language_servers": {                // by LSP language id (#46)
+//!     "rust": { "command": ["rust-analyzer"], "file_types": [".rs"] },
+//!     "zig": null,                       // no zls (built in when on PATH)
+//!   },
 //! }
 //! ```
 //!
@@ -64,6 +68,23 @@ pub const Language = struct { name: []const u8, tab_width: ?u8 = null };
 /// name; `.eslintrc` is both) are in `language`.
 pub const FileType = struct { pattern: []const u8, language: []const u8 };
 
+/// A language server to run (#46): `language_servers` in config.json.
+pub const LanguageServer = struct {
+    /// The LSP language id (`zig`, `rust`, `typescript`): the key.
+    language: []const u8,
+    /// The program and its arguments; null turns the language's server
+    /// off (`"zig": null`: no built-in zls).
+    command: ?[]const []const u8,
+    /// The files it takes (as `file_types`' patterns: `.rs`, `Cargo.lock`);
+    /// none: the files swala knows to be in `language`.
+    file_types: []const []const u8 = &.{},
+};
+
+/// Limits on `language_servers` (untrusted, as all of config.json).
+pub const max_language_servers = 64;
+pub const max_args = 64;
+pub const max_arg_len = 4096;
+
 pub const Config = struct {
     /// Holds the strings; null for the defaults.
     arena: ?std.heap.ArenaAllocator = null,
@@ -74,6 +95,7 @@ pub const Config = struct {
     options: Options = .{},
     languages: []const Language = &.{},
     file_types: []const FileType = &.{},
+    language_servers: []const LanguageServer = &.{},
     /// False when the file was there but couldn't be read as settings
     /// (not JSON, not an object, unreadable): a reload keeps what's in use.
     usable: bool = true,
@@ -119,6 +141,8 @@ pub const Config = struct {
                 c.languages = try parseLanguages(a, v, file);
             } else if (std.mem.eql(u8, key, "file_types")) {
                 c.file_types = try parseFileTypes(a, v, file);
+            } else if (std.mem.eql(u8, key, "language_servers")) {
+                c.language_servers = try parseLanguageServers(a, v, file);
             } else log.warn("{s}: {s}: not a setting; left out", .{ file, key });
         }
         return c;
@@ -173,6 +197,73 @@ pub const Config = struct {
             try out.append(a, .{ .pattern = pattern, .language = lang.?.names[0] });
         }
         return out.items;
+    }
+
+    fn parseLanguageServers(a: std.mem.Allocator, v: std.json.Value, file: []const u8) error{OutOfMemory}![]const LanguageServer {
+        if (v != .object) {
+            log.warn("{s}: language_servers: not an object; left out", .{file});
+            return &.{};
+        }
+        var out: std.ArrayList(LanguageServer) = .empty;
+        var it = v.object.iterator();
+        while (it.next()) |e| {
+            const name = e.key_ptr.*;
+            if (out.items.len >= max_language_servers) {
+                log.warn("{s}: language_servers: over {d}; the rest left out", .{ file, max_language_servers });
+                break;
+            }
+            const ok = name.len > 0 and name.len <= 64 and for (name) |ch| {
+                if (ch <= ' ' or ch >= 0x7f or ch == '"' or ch == '\\') break false;
+            } else true;
+            if (!ok) {
+                log.warn("{s}: language_servers: \"{s}\": not a language id; left out", .{ file, name[0..@min(name.len, 64)] });
+                continue;
+            }
+            const val = e.value_ptr.*;
+            if (val == .null) {
+                try out.append(a, .{ .language = name, .command = null });
+                continue;
+            }
+            if (val != .object) {
+                log.warn("{s}: language_servers.{s}: not an object or null; left out", .{ file, name });
+                continue;
+            }
+            var ls: LanguageServer = .{ .language = name, .command = null };
+            var bad = false;
+            var fit = val.object.iterator();
+            while (fit.next()) |f| {
+                const k = f.key_ptr.*;
+                if (std.mem.eql(u8, k, "command") or std.mem.eql(u8, k, "file_types")) {
+                    const list = strings(a, f.value_ptr.*) catch |err| switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        error.Bad => {
+                            log.warn("{s}: language_servers.{s}.{s}: not a list of up to {d} strings of up to {d} bytes, without NULs; left out", .{ file, name, k, max_args, max_arg_len });
+                            bad = true;
+                            continue;
+                        },
+                    };
+                    if (k[0] == 'c') ls.command = list else ls.file_types = list;
+                } else log.warn("{s}: language_servers.{s}.{s}: not a setting; left out", .{ file, name, k });
+            }
+            const cmd = ls.command orelse &.{};
+            if (bad or cmd.len == 0 or cmd[0].len == 0) {
+                if (!bad) log.warn("{s}: language_servers.{s}: no command; left out", .{ file, name });
+                continue;
+            }
+            try out.append(a, ls);
+        }
+        return out.items;
+    }
+
+    /// `v` as a list of strings within the limits; `Bad` otherwise.
+    fn strings(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }![]const []const u8 {
+        if (v != .array or v.array.items.len > max_args) return error.Bad;
+        const out = try a.alloc([]const u8, v.array.items.len);
+        for (v.array.items, out) |item, *o| {
+            if (item != .string or item.string.len > max_arg_len or std.mem.indexOfScalar(u8, item.string, 0) != null) return error.Bad;
+            o.* = item.string;
+        }
+        return out;
     }
 
     /// `config.json` in `dir`; the defaults when there's none (or no
@@ -345,4 +436,28 @@ test "file types: a dotfile pattern also matches the file of that name; duplicat
     try testing.expectEqual(&languages.json, c.languageFor("/p/.eslintrc").?);
     try testing.expectEqual(&languages.json, c.languageFor("/p/x.eslintrc").?);
     try testing.expectEqual(6, c.options.tab_width);
+}
+
+test "language servers: a command and file types per language id; null turns one off; bad ones are left out" {
+    const text =
+        \\{ "language_servers": {
+        \\  "rust": { "command": ["rust-analyzer"], "file_types": [".rs"] },
+        \\  "zig": null,
+        \\  "empty": { "command": [] },
+        \\  "number": { "command": ["x", 1] },
+        \\  "nul": { "command": ["x\u0000y"] },
+        \\  "nothing": {},
+        \\  "bad id": { "command": ["x"] },
+        \\  "ts": { "command": ["typescript-language-server", "--stdio"], "oops": 1 }
+        \\} }
+    ;
+    var c = try Config.parse(testing.allocator, text, "config.json");
+    defer c.deinit();
+    try testing.expectEqual(3, c.language_servers.len);
+    try testing.expectEqualStrings("rust", c.language_servers[0].language);
+    try testing.expectEqualStrings("rust-analyzer", c.language_servers[0].command.?[0]);
+    try testing.expectEqualStrings(".rs", c.language_servers[0].file_types[0]);
+    try testing.expectEqualStrings("zig", c.language_servers[1].language);
+    try testing.expectEqual(null, c.language_servers[1].command);
+    try testing.expectEqualStrings("--stdio", c.language_servers[2].command.?[1]);
 }
