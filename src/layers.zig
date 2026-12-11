@@ -20,7 +20,18 @@ const std = @import("std");
 const Io = std.Io;
 
 /// One folder settings are read from: `path` names it in messages.
-pub const Layer = struct { dir: Io.Dir, path: []const u8 };
+pub const Layer = struct { dir: Io.Dir, path: []const u8, kind: Kind = .user };
+
+/// Whose a layer is, as the settings window says where a value comes
+/// from.
+pub const Kind = enum {
+    /// What swala's package installs (`$XDG_DATA_DIRS`).
+    shipped,
+    /// The machine's administrator's (`$XDG_CONFIG_DIRS`).
+    machine,
+    /// The user's own (`$XDG_CONFIG_HOME`).
+    user,
+};
 
 /// At most this many layers; the rest of a long list are left out.
 pub const max_layers = 16;
@@ -37,11 +48,12 @@ pub const Places = struct {
 /// paths only, written into `buf`. Past `max_layers` (or `buf`), the
 /// least specific are the ones left out: the user's always counts.
 pub fn paths(buf: []u8, places: Places, out: *[max_layers][]const u8) []const []const u8 {
-    return pathsAndUser(buf, places, out, null);
+    var kinds: [max_layers]Kind = undefined;
+    return pathsAndKinds(buf, places, out, &kinds);
 }
 
-/// `paths`, saying in `user` whether the last is the user's folder.
-fn pathsAndUser(buf: []u8, places: Places, out: *[max_layers][]const u8, user: ?*bool) []const []const u8 {
+/// `paths`, with each one's `Kind` in `kinds`.
+fn pathsAndKinds(buf: []u8, places: Places, out: *[max_layers][]const u8, kinds: *[max_layers]Kind) []const []const u8 {
     // Most specific first, then reversed.
     var n: usize = 0;
     var used: usize = 0;
@@ -57,19 +69,22 @@ fn pathsAndUser(buf: []u8, places: Places, out: *[max_layers][]const u8, user: ?
     if (places.xdg_config_home != null and std.fs.path.isAbsolute(places.xdg_config_home.?)) {
         add(buf, &used, out, &n, "{s}/swala", .{std.mem.trimEnd(u8, places.xdg_config_home.?, "/")});
     } else if (places.home) |h| if (std.fs.path.isAbsolute(h)) add(buf, &used, out, &n, "{s}/.config/swala", .{std.mem.trimEnd(u8, h, "/")});
-    if (user) |u| u.* = n == 1;
-    for ([_][]const u8{
-        nonEmpty(places.xdg_config_dirs) orelse "/etc/xdg",
-        nonEmpty(places.xdg_data_dirs) orelse "/usr/local/share:/usr/share",
+    if (n == 1) kinds[0] = .user;
+    for ([_]struct { []const u8, Kind }{
+        .{ nonEmpty(places.xdg_config_dirs) orelse "/etc/xdg", .machine },
+        .{ nonEmpty(places.xdg_data_dirs) orelse "/usr/local/share:/usr/share", .shipped },
     }) |list| {
         // The first listed is the most important.
-        var it = std.mem.splitScalar(u8, list, ':');
+        var it = std.mem.splitScalar(u8, list[0], ':');
         while (it.next()) |dir| {
             if (!std.fs.path.isAbsolute(dir)) continue;
+            const before = n;
             add(buf, &used, out, &n, "{s}/swala", .{std.mem.trimEnd(u8, dir, "/")});
+            if (n > before) kinds[before] = list[1];
         }
     }
     std.mem.reverse([]const u8, out[0..n]);
+    std.mem.reverse(Kind, kinds[0..n]);
     return out[0..n];
 }
 
@@ -87,19 +102,23 @@ pub const Layers = struct {
     len: usize = 0,
     /// Whether the last layer is the user's (their folder is there).
     has_user: bool = false,
+    /// Where the user's folder is, there or not (the settings window
+    /// makes it); null without a home.
+    user_path: ?[]const u8 = null,
 
     /// Opens what's there; `l` must not move while its layers are used.
     pub fn open(l: *Layers, io: Io, places: Places) void {
         l.len = 0;
         l.has_user = false;
-        var has_user = false;
-        const found = pathsAndUser(&l.buf, places, &l.path_list, &has_user);
-        for (found, 0..) |p, i| {
+        var kinds: [max_layers]Kind = undefined;
+        const found = pathsAndKinds(&l.buf, places, &l.path_list, &kinds);
+        l.user_path = if (found.len > 0 and kinds[found.len - 1] == .user) found[found.len - 1] else null;
+        for (found, kinds[0..found.len]) |p, kind| {
             const dir = Io.Dir.cwd().openDir(io, p, .{}) catch continue;
-            l.list[l.len] = .{ .dir = dir, .path = p };
+            l.list[l.len] = .{ .dir = dir, .path = p, .kind = kind };
             l.dir_list[l.len] = dir;
             l.len += 1;
-            if (i == found.len - 1 and has_user) l.has_user = true;
+            if (kind == .user) l.has_user = true;
         }
     }
 
@@ -124,6 +143,20 @@ pub const Layers = struct {
         return if (l.has_user) l.list[l.len - 1].dir else null;
     }
 };
+
+/// The folder `name` in each of `layers` that has one, most specific
+/// first (the user's first: what's looked up there wins), in `out`; the
+/// caller closes them.
+pub fn openSub(layers: []const Layer, io: Io, name: []const u8, out: *[max_layers]Io.Dir) []Io.Dir {
+    var n: usize = 0;
+    var i = layers.len;
+    while (i > 0) {
+        i -= 1;
+        out[n] = layers[i].dir.openDir(io, name, .{ .iterate = true }) catch continue;
+        n += 1;
+    }
+    return out[0..n];
+}
 
 const testing = std.testing;
 
@@ -187,4 +220,29 @@ test "Layers: only folders that are there; the user's is last when there" {
     try testing.expectEqual(2, l.all().len);
     try testing.expect(l.user() != null);
     try testing.expect(std.mem.endsWith(u8, l.all()[1].path, "home/swala"));
+    try testing.expectEqual(Kind.shipped, l.all()[0].kind);
+    try testing.expectEqual(Kind.user, l.all()[1].kind);
+    try testing.expect(std.mem.endsWith(u8, l.user_path.?, "home/swala"));
+}
+
+test "Layers: kinds by list; the user's path known before its folder is made" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "data/swala");
+    try tmp.dir.createDirPath(testing.io, "etc/swala");
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(testing.io, &root_buf)];
+    var a: [3][std.fs.max_path_bytes]u8 = undefined;
+    var l: Layers = .{};
+    l.open(testing.io, .{
+        .xdg_data_dirs = try std.fmt.bufPrint(&a[0], "{s}/data", .{root}),
+        .xdg_config_dirs = try std.fmt.bufPrint(&a[1], "{s}/etc", .{root}),
+        .xdg_config_home = try std.fmt.bufPrint(&a[2], "{s}/home", .{root}),
+    });
+    defer l.close(testing.io);
+    try testing.expectEqual(2, l.all().len);
+    try testing.expectEqual(Kind.shipped, l.all()[0].kind);
+    try testing.expectEqual(Kind.machine, l.all()[1].kind);
+    try testing.expect(l.user() == null);
+    try testing.expect(std.mem.endsWith(u8, l.user_path.?, "home/swala"));
 }

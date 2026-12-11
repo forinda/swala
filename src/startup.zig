@@ -195,12 +195,21 @@ pub const Startup = struct {
         // Settings: config.json in layers, shipped, the machine's, the
         // user's ~/.config/swala (layers.zig, config.zig).
         s.layers = .{};
-        s.layers.open(io, .{
+        const places: layersMod.Places = .{
             .home = env.get("HOME"),
             .xdg_config_home = env.get("XDG_CONFIG_HOME"),
             .xdg_config_dirs = env.get("XDG_CONFIG_DIRS"),
             .xdg_data_dirs = env.get("XDG_DATA_DIRS"),
-        });
+        };
+        s.layers.open(io, places);
+        // The user's folder made when it isn't there, so it's a layer (and
+        // watched) from the start: the settings window writes into it.
+        if (!s.layers.has_user) if (s.layers.user_path) |p| {
+            if (std.Io.Dir.cwd().createDirPath(io, p)) {
+                s.layers.close(io);
+                s.layers.open(io, places);
+            } else |e| std.log.info("{s}: {t}; settings can't be saved there", .{ p, e });
+        };
         errdefer s.layers.close(io);
         s.config_seen = watchMod.stamp(io, s.layers.dirs(), configMod.file_name);
         s.keys_seen = watchMod.stamp(io, s.layers.dirs(), Keymap.file_name);
@@ -242,16 +251,10 @@ pub const Startup = struct {
         // user's first; drawn as the desktop's color scheme says (dark
         // until it says, `App.followScheme`).
         if (env.get("SWALA_THEME") != null) std.log.warn("SWALA_THEME is no longer read: set \"theme\" in config.json", .{});
-        var theme_dirs: [layersMod.max_layers]std.Io.Dir = undefined;
-        var theme_count: usize = 0;
-        defer for (theme_dirs[0..theme_count]) |*dir| dir.close(io);
-        var li = s.layers.len;
-        while (li > 0) {
-            li -= 1;
-            theme_dirs[theme_count] = s.layers.list[li].dir.openDir(io, "themes", .{}) catch continue;
-            theme_count += 1;
-        }
-        s.themes = themeMod.Pair.load(gpa, io, theme_dirs[0..theme_count], s.config.theme.light, s.config.theme.dark);
+        var theme_buf: [layersMod.max_layers]std.Io.Dir = undefined;
+        const theme_dirs = layersMod.openSub(s.layers.all(), io, "themes", &theme_buf);
+        defer for (theme_dirs) |*dir| dir.close(io);
+        s.themes = themeMod.Pair.load(gpa, io, theme_dirs, s.config.theme.light, s.config.theme.dark);
         errdefer s.themes.deinit();
         s.theme = s.themes.dark;
         ui.theme = s.theme.ui;

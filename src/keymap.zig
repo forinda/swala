@@ -58,6 +58,8 @@ pub const Action = union(enum) {
     show_hover,
     /// Show or hide the problems panel.
     toggle_problems,
+    /// Open the settings window (#82).
+    open_settings,
 };
 
 /// One key with the modifiers held, as bound. Caps Lock and Num Lock
@@ -316,7 +318,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "open_settings" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -372,7 +374,7 @@ pub const Keymap = struct {
         for (km.bindings.items) |b| {
             const bound = switch (b.action) {
                 .command => |cmd| std.mem.eql(u8, @tagName(cmd), name) and withoutArgs(cmd),
-                .save, .go_to_definition, .show_hover, .toggle_problems => std.mem.eql(u8, name, @tagName(b.action)),
+                .save, .go_to_definition, .show_hover, .toggle_problems, .open_settings => std.mem.eql(u8, name, @tagName(b.action)),
                 else => false,
             };
             if (!bound or km.shadowed(b.strokes.slice())) continue;
@@ -488,6 +490,7 @@ pub const Keymap = struct {
             .{ "f12", .go_to_definition },
             .{ "ctrl+k ctrl+i", .show_hover },
             .{ "ctrl+shift+m", .toggle_problems },
+            .{ "ctrl+comma", .open_settings },
             .{ "ctrl+shift+l", .{ .command = .{ .select_all_matches = .{} } } },
             // Selection commands (#3); those with a pattern ask for it.
             .{ "ctrl+k s", .{ .command = .{ .select_matches = .{} } } },

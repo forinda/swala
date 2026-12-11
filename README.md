@@ -196,6 +196,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `F12` | Go to definition (`go_to_definition`) |
 | `Ctrl+K Ctrl+I` | What's at the caret (`show_hover`) |
 | `Ctrl+Shift+M` | The problems panel (`toggle_problems`) |
+| `Ctrl+Comma` | The settings window (`open_settings`) |
 | `Ctrl+K S`, `Ctrl+K Shift+S` | Select matches, split at them (`select_matches`, `split_selections`) |
 | `Shift+Alt+I` | One selection per line (`split_lines`) |
 | `Ctrl+K K`, `Ctrl+K Shift+K` | Keep, drop the selections that match (`keep_matching`, `drop_matching`) |
@@ -235,9 +236,22 @@ with its description and a JSON Schema of its arguments.
 | `search_project`, `project_results`, `replace_project` | Search the project, read the results, replace them all |
 | `go_to_definition`, `show_hover` | Ask the language server |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
+| `open_settings` | The settings window |
 | `set_option` | Set a setting while swala runs (`name`, `value`) |
 
 ## Configuring
+
+### The settings window
+
+Ctrl+Comma (or `open_settings` in the palette) opens a window with the settings most people change: tab width,
+line numbers, the theme and whether it follows the desktop's light or dark style or stays one, and the font. Each
+row says where its value comes from (built in, shipped with swala, set for this machine, or set by you); a value
+of yours has a Reset row, which takes it out of your file so the one below shows again. The theme and font apply
+the next time swala starts.
+
+A change is saved at once into your `config.json`: only that key, set where it is or added after the last one, so
+your other settings and comments stay. A `config.json` of yours that can't be read is never written over: the
+window says so and offers to open it.
 
 ### config.json
 
@@ -323,7 +337,7 @@ window's own colors are; switching back gives the theme's colors again.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `open_settings`, or `null` to unbind:
 
 ```jsonc
 {
