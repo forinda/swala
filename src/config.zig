@@ -34,6 +34,7 @@ const std = @import("std");
 const Io = std.Io;
 const jsonc = @import("jsonc.zig");
 const languages = @import("syntax/languages.zig");
+const plugin = @import("plugin.zig");
 
 const log = std.log.scoped(.swala);
 
@@ -94,6 +95,13 @@ pub const LanguageServer = struct {
     /// The files it takes (as `file_types`' patterns: `.rs`, `Cargo.lock`);
     /// none: the files swala knows to be in `language`.
     file_types: []const []const u8 = &.{},
+    /// Sent as `initializationOptions` (a plugin's server's `settings`).
+    settings: ?std.json.Value = null,
+    /// The plugin it came from (#96); null: config.json's.
+    plugin: ?[]const u8 = null,
+    /// A plugin's server named in config.json (`"rust": "b-rust:ra"`, or
+    /// its short name while unique); `load` replaces it with that server.
+    pick: ?[]const u8 = null,
 };
 
 /// Limits on `language_servers` (untrusted, as all of config.json).
@@ -123,6 +131,13 @@ pub const Config = struct {
     /// The layer each setting the settings window shows came from; null:
     /// built in.
     from: From = .{},
+    /// The plugins turned off (`plugins.disabled`; a higher layer's list
+    /// replaces a lower one's).
+    disabled: []const []const u8 = &.{},
+    /// The plugins whose contributions apply, by id.
+    plugins_used: []const []const u8 = &.{},
+    /// Those plugins (`loadWith`'s set must outlive the config).
+    enabled: []const *const plugin.Plugin = &.{},
     /// The kind of layer `apply` is reading (`load` sets it).
     kind: layersMod.Kind = .user,
 
@@ -207,6 +222,25 @@ pub const Config = struct {
             } else if (std.mem.eql(u8, key, "language_servers")) {
                 const all = try merge(LanguageServer, "language", a, c.language_servers, try parseLanguageServers(a, v, file));
                 c.language_servers = all[0..@min(all.len, max_language_servers)];
+            } else if (std.mem.eql(u8, key, "plugins")) {
+                if (v != .object) {
+                    log.warn("{s}: plugins: not an object; left out", .{file});
+                    continue;
+                }
+                var pit = v.object.iterator();
+                while (pit.next()) |pe| {
+                    if (!std.mem.eql(u8, pe.key_ptr.*, "disabled")) {
+                        log.warn("{s}: plugins.{s}: not a setting; left out", .{ file, pe.key_ptr.* });
+                        continue;
+                    }
+                    c.disabled = strings(a, pe.value_ptr.*) catch |err| switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        error.Bad => {
+                            log.warn("{s}: plugins.disabled: not a list of plugin ids; left out", .{file});
+                            continue;
+                        },
+                    };
+                }
             } else log.warn("{s}: {s}: not a setting; left out", .{ file, key });
         }
     }
@@ -299,8 +333,16 @@ pub const Config = struct {
                 try out.append(a, .{ .language = name, .command = null });
                 continue;
             }
+            if (val == .string) {
+                if (val.string.len == 0 or val.string.len > 2 * plugin.max_id + 1) {
+                    log.warn("{s}: language_servers.{s}: not a plugin's server; left out", .{ file, name });
+                    continue;
+                }
+                try out.append(a, .{ .language = name, .command = null, .pick = val.string });
+                continue;
+            }
             if (val != .object) {
-                log.warn("{s}: language_servers.{s}: not an object or null; left out", .{ file, name });
+                log.warn("{s}: language_servers.{s}: not an object, a plugin's server or null; left out", .{ file, name });
                 continue;
             }
             var ls: LanguageServer = .{ .language = name, .command = null };
@@ -345,13 +387,28 @@ pub const Config = struct {
     /// the defaults (`layers.zig`). A layer with no file is none; one
     /// that can't be read is left out (logged) and `usable` cleared.
     pub fn load(gpa: std.mem.Allocator, io: Io, layers: []const Layer) error{OutOfMemory}!Config {
+        return loadWith(gpa, io, layers, null);
+    }
+
+    /// `load`, with the contributions of `plugins` (#96) laid between
+    /// the machine's layer and the user's: the user's settings win, and
+    /// `plugins.disabled` (the user's own list when it has one) turns
+    /// plugins off. `plugins` must outlive the config.
+    pub fn loadWith(gpa: std.mem.Allocator, io: Io, layers: []const Layer, plugins: ?*const plugin.Set) error{OutOfMemory}!Config {
         var c: Config = .{};
         errdefer c.deinit();
+        var plugins_done = plugins == null;
         for (layers, 0..) |l, i| {
             const bit = @as(u16, 1) << @intCast(@min(i, 15));
             var name_buf: [std.fs.max_path_bytes]u8 = undefined;
             const name = std.fmt.bufPrint(&name_buf, "{s}/{s}", .{ l.path, file_name }) catch file_name;
-            const text = l.dir.readFileAlloc(io, file_name, gpa, .limited(max_size)) catch |e| switch (e) {
+            const read = l.dir.readFileAlloc(io, file_name, gpa, .limited(max_size));
+            if (!plugins_done and l.kind == .user) {
+                plugins_done = true;
+                const own = if (read) |t| try disabledIn(&c, gpa, t) else |_| null;
+                try c.applyPlugins(gpa, plugins.?, own orelse c.disabled);
+            }
+            const text = read catch |e| switch (e) {
                 error.FileNotFound => continue,
                 error.OutOfMemory => return error.OutOfMemory,
                 error.StreamTooLong => {
@@ -373,8 +430,120 @@ pub const Config = struct {
             if (!c.usable) c.broken |= bit;
             c.usable = before;
         }
+        if (!plugins_done) try c.applyPlugins(gpa, plugins.?, c.disabled);
+        if (plugins != null) try c.resolvePicks();
         c.usable = c.broken == 0;
         return c;
+    }
+
+    /// `plugins.disabled` in a layer's `text`, when it says.
+    fn disabledIn(c: *Config, gpa: std.mem.Allocator, text: []const u8) error{OutOfMemory}!?[]const []const u8 {
+        if (c.arena == null) c.arena = .init(gpa);
+        const a = c.arena.?.allocator();
+        var place: jsonc.Place = undefined;
+        const root = jsonc.parse(a, text, &place) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.SyntaxError => return null,
+        };
+        if (root != .object) return null;
+        const p = root.object.get("plugins") orelse return null;
+        if (p != .object) return null;
+        const d = p.object.get("disabled") orelse return null;
+        return strings(a, d) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Bad => null,
+        };
+    }
+
+    /// The enabled plugins' file types and servers over what's there. Two
+    /// plugins giving one language or pattern: the first by id, warned.
+    fn applyPlugins(c: *Config, gpa: std.mem.Allocator, set: *const plugin.Set, disabled: []const []const u8) error{OutOfMemory}!void {
+        if (c.arena == null) c.arena = .init(gpa);
+        const a = c.arena.?.allocator();
+        for (disabled) |id| if (set.get(id) == null) log.warn("plugins.disabled: {s}: no such plugin", .{id});
+        var used: std.ArrayList([]const u8) = .empty;
+        var enabled: std.ArrayList(*const plugin.Plugin) = .empty;
+        var types: std.ArrayList(FileType) = .empty;
+        var servers: std.ArrayList(LanguageServer) = .empty;
+        var owner: std.StringHashMapUnmanaged([]const u8) = .empty;
+        var type_owner: std.StringHashMapUnmanaged([]const u8) = .empty;
+        for (set.plugins) |*p| {
+            if (contains(disabled, p.id)) continue;
+            try used.append(a, p.id);
+            try enabled.append(a, p);
+            for (p.file_types) |t| {
+                const got = try type_owner.getOrPut(a, t.pattern);
+                if (got.found_existing) {
+                    if (!std.mem.eql(u8, got.value_ptr.*, p.id)) log.warn("file type {s}: from both {s} and {s}; {s}'s used", .{ t.pattern, got.value_ptr.*, p.id, got.value_ptr.* });
+                    continue;
+                }
+                got.value_ptr.* = p.id;
+                try types.append(a, t);
+            }
+            for (p.language_servers) |s| {
+                const got = try owner.getOrPut(a, s.language);
+                if (got.found_existing) {
+                    if (!std.mem.eql(u8, got.value_ptr.*, p.id)) log.warn("{s}: servers from both {s} and {s}; {s}'s used. To use the other: \"language_servers\": {{ \"{s}\": \"{s}:{s}\" }}", .{ s.language, got.value_ptr.*, p.id, got.value_ptr.*, s.language, p.id, s.name });
+                    continue;
+                }
+                got.value_ptr.* = p.id;
+                try servers.append(a, fromPlugin(p.id, s, s.language));
+            }
+        }
+        c.plugins_used = used.items;
+        c.enabled = enabled.items;
+        c.file_types = try merge(FileType, "pattern", a, c.file_types, types.items);
+        const all = try merge(LanguageServer, "language", a, c.language_servers, servers.items);
+        c.language_servers = all[0..@min(all.len, max_language_servers)];
+    }
+
+    fn fromPlugin(id: []const u8, s: plugin.Server, language: []const u8) LanguageServer {
+        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id };
+    }
+
+    /// Each `pick` replaced by the plugin's server it names; one naming
+    /// none (or, by short name, several) falls back to the first enabled
+    /// plugin's server for its language, else is dropped, warned.
+    fn resolvePicks(c: *Config) error{OutOfMemory}!void {
+        const a = c.arena.?.allocator();
+        var out: std.ArrayList(LanguageServer) = try .initCapacity(a, c.language_servers.len);
+        for (c.language_servers) |ls| {
+            const pick = ls.pick orelse {
+                out.appendAssumeCapacity(ls);
+                continue;
+            };
+            if (c.findServer(pick)) |found| {
+                out.appendAssumeCapacity(fromPlugin(found[0], found[1], ls.language));
+                continue;
+            }
+            log.warn("language_servers.{s}: \"{s}\": no such plugin server (or more than one by that name); the plugins' own used", .{ ls.language, pick });
+            fallback: for (c.enabled) |p| for (p.language_servers) |s| if (std.mem.eql(u8, s.language, ls.language)) {
+                out.appendAssumeCapacity(fromPlugin(p.id, s, ls.language));
+                break :fallback;
+            };
+        }
+        c.language_servers = out.items;
+    }
+
+    fn findServer(c: *const Config, pick: []const u8) ?struct { []const u8, plugin.Server } {
+        if (std.mem.indexOfScalar(u8, pick, ':')) |colon| {
+            const id = pick[0..colon];
+            for (c.enabled) |p| if (std.mem.eql(u8, p.id, id)) for (p.language_servers) |s| {
+                if (std.mem.eql(u8, s.name, pick[colon + 1 ..])) return .{ p.id, s };
+            };
+            return null;
+        }
+        var hit: ?struct { []const u8, plugin.Server } = null;
+        for (c.enabled) |p| for (p.language_servers) |s| if (std.mem.eql(u8, s.name, pick)) {
+            if (hit != null) return null;
+            hit = .{ p.id, s };
+        };
+        return hit;
+    }
+
+    fn contains(list: []const []const u8, s: []const u8) bool {
+        for (list) |x| if (std.mem.eql(u8, x, s)) return true;
+        return false;
     }
 
     const max_size = 1 << 20;
@@ -401,7 +570,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "theme", "tab_width", "line_numbers", "languages", "file_types", "language_servers" };
+pub const settings = [_][]const u8{ "font", "theme", "tab_width", "line_numbers", "languages", "file_types", "language_servers", "plugins" };
 
 /// A folder settings are read from (`layers.zig`).
 const layersMod = @import("layers.zig");
@@ -732,4 +901,147 @@ test "each setting says which layer it came from; a refused value doesn't count"
     var c = try Config.load(testing.allocator, io, &.{ .{ .dir = dirs[0], .path = "s", .kind = .shipped }, .{ .dir = dirs[1], .path = "m", .kind = .machine }, .{ .dir = dirs[2], .path = "u", .kind = .user } });
     defer c.deinit();
     try testing.expectEqual(From{ .tab_width = .machine, .font = .machine, .theme = .user, .line_numbers = null }, c.from);
+}
+
+fn testPlugins(list: []const [2][]const u8) !plugin.Set {
+    var set: plugin.Set = .{ .arena = .init(testing.allocator) };
+    errdefer set.deinit();
+    const a = set.arena.allocator();
+    const out = try a.alloc(plugin.Plugin, list.len);
+    for (list, out) |item, *p| {
+        const text = try std.fmt.allocPrint(a, "{{ \"schema\": 1, \"id\": \"{s}\", \"name\": \"{s}\", \"version\": \"1.0.0\", \"swala\": \">=0.0.1\", \"contributes\": {s} }}", .{ item[0], item[0], item[1] });
+        p.* = (try plugin.parse(a, text, item[0], try std.fmt.allocPrint(a, "/p/{s}", .{item[0]}), .user, "1.0.0")).?;
+    }
+    set.plugins = out;
+    return set;
+}
+
+/// `machine` and `user` (null: no file) as layers, with `set`.
+fn loadTest(tmp: *testing.TmpDir, machine: []const u8, user: ?[]const u8, set: *const plugin.Set) !Config {
+    try tmp.dir.createDirPath(testing.io, "m");
+    try tmp.dir.createDirPath(testing.io, "u");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "m/config.json", .data = machine });
+    if (user) |u| try tmp.dir.writeFile(testing.io, .{ .sub_path = "u/config.json", .data = u }) else tmp.dir.deleteFile(testing.io, "u/config.json") catch {};
+    var m = try tmp.dir.openDir(testing.io, "m", .{});
+    defer m.close(testing.io);
+    var u = try tmp.dir.openDir(testing.io, "u", .{});
+    defer u.close(testing.io);
+    return Config.loadWith(testing.allocator, testing.io, &.{ .{ .dir = m, .path = "m", .kind = .machine }, .{ .dir = u, .path = "u", .kind = .user } }, set);
+}
+
+fn serverFor(c: *const Config, language: []const u8) ?LanguageServer {
+    for (c.language_servers) |ls| if (std.mem.eql(u8, ls.language, language)) return ls;
+    return null;
+}
+
+const rust_plugin = .{ "rust", "{ \"language_servers\": [ { \"name\": \"ra\", \"language\": \"rust\", \"command\": [\"rust-analyzer\"], \"settings\": { \"x\": 1 } } ] }" };
+
+test "a plugin's server and file types apply over the machine's, under the user's" {
+    var set = try testPlugins(&.{rust_plugin});
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const machine = "{ \"language_servers\": { \"rust\": { \"command\": [\"machine-ra\"] } } }";
+    var c = try loadTest(&tmp, machine, null, &set);
+    defer c.deinit();
+    const s = serverFor(&c, "rust").?;
+    try testing.expectEqualStrings("rust-analyzer", s.command.?[0]);
+    try testing.expectEqualStrings("rust", s.plugin.?);
+    try testing.expectEqual(1, s.settings.?.object.get("x").?.integer);
+    try testing.expectEqualStrings("rust", c.plugins_used[0]);
+    var mine = try loadTest(&tmp, machine, "{ \"language_servers\": { \"rust\": { \"command\": [\"mine\"] } } }", &set);
+    defer mine.deinit();
+    try testing.expectEqualStrings("mine", serverFor(&mine, "rust").?.command.?[0]);
+    try testing.expectEqual(null, serverFor(&mine, "rust").?.plugin);
+}
+
+test "the user's null turns a plugin's server off" {
+    var set = try testPlugins(&.{rust_plugin});
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var c = try loadTest(&tmp, "{}", "{ \"language_servers\": { \"rust\": null } }", &set);
+    defer c.deinit();
+    try testing.expectEqual(null, serverFor(&c, "rust").?.command);
+}
+
+test "plugins.disabled turns a plugin off" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // an unknown id warns
+    var set = try testPlugins(&.{ .{ "go", "{ \"language_servers\": [ { \"name\": \"gopls\", \"language\": \"go\", \"command\": [\"gopls\"] } ] }" }, rust_plugin });
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var off = try loadTest(&tmp, "{}", "{ \"plugins\": { \"disabled\": [\"rust\"] } }", &set);
+    defer off.deinit();
+    try testing.expect(serverFor(&off, "rust") == null);
+    try testing.expect(serverFor(&off, "go") != null);
+    // The user's list replaces the machine's.
+    var back = try loadTest(&tmp, "{ \"plugins\": { \"disabled\": [\"rust\"] } }", "{ \"plugins\": { \"disabled\": [] } }", &set);
+    defer back.deinit();
+    try testing.expect(serverFor(&back, "rust") != null);
+    var machine_off = try loadTest(&tmp, "{ \"plugins\": { \"disabled\": [\"rust\"] } }", "{}", &set);
+    defer machine_off.deinit();
+    try testing.expect(serverFor(&machine_off, "rust") == null);
+    var unknown = try loadTest(&tmp, "{}", "{ \"plugins\": { \"disabled\": [\"nope\"] } }", &set);
+    defer unknown.deinit();
+    try testing.expect(serverFor(&unknown, "rust") != null and serverFor(&unknown, "go") != null);
+}
+
+test "two plugins with one language: the first by id" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // the clash warns
+    var set = try testPlugins(&.{
+        .{ "a-rust", "{ \"language_servers\": [ { \"name\": \"ra\", \"language\": \"rust\", \"command\": [\"a\"] } ] }" },
+        .{ "b-rust", "{ \"language_servers\": [ { \"name\": \"ra2\", \"language\": \"rust\", \"command\": [\"b\"] }, { \"name\": \"t\", \"language\": \"toml\", \"command\": [\"taplo\"] } ] }" },
+    });
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var c = try loadTest(&tmp, "{}", null, &set);
+    defer c.deinit();
+    try testing.expectEqualStrings("a", serverFor(&c, "rust").?.command.?[0]);
+    try testing.expectEqualStrings("taplo", serverFor(&c, "toml").?.command.?[0]);
+    try testing.expectEqual(2, c.plugins_used.len);
+}
+
+test "a full name picks a plugin's server" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var set = try testPlugins(&.{
+        .{ "a-rust", "{ \"language_servers\": [ { \"name\": \"ra\", \"language\": \"rust\", \"command\": [\"a\"] } ] }" },
+        .{ "b-rust", "{ \"language_servers\": [ { \"name\": \"ra2\", \"language\": \"rust\", \"command\": [\"b\"], \"settings\": { \"y\": 2 } } ] }" },
+    });
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "b-rust:ra2", "ra2" }) |pick| {
+        const user = try std.fmt.allocPrint(testing.allocator, "{{ \"language_servers\": {{ \"rust\": \"{s}\" }} }}", .{pick});
+        defer testing.allocator.free(user);
+        var c = try loadTest(&tmp, "{}", user, &set);
+        defer c.deinit();
+        const s = serverFor(&c, "rust").?;
+        try testing.expectEqualStrings("b", s.command.?[0]);
+        try testing.expectEqualStrings("b-rust", s.plugin.?);
+        try testing.expectEqual(2, s.settings.?.object.get("y").?.integer);
+    }
+    var bad = try loadTest(&tmp, "{}", "{ \"language_servers\": { \"rust\": \"nope:x\" } }", &set);
+    defer bad.deinit();
+    try testing.expectEqualStrings("a", serverFor(&bad, "rust").?.command.?[0]);
+}
+
+test "a plugin's file types merge by pattern" {
+    var set = try testPlugins(&.{.{ "foo", "{ \"file_types\": { \".foo\": \"json\" } }" }});
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var c = try loadTest(&tmp, "{}", null, &set);
+    defer c.deinit();
+    try testing.expectEqualStrings("json", c.languageFor("x.foo").?.names[0]);
+    var mine = try loadTest(&tmp, "{}", "{ \"file_types\": { \".foo\": \"zig\" } }", &set);
+    defer mine.deinit();
+    try testing.expectEqualStrings("zig", mine.languageFor("x.foo").?.names[0]);
 }

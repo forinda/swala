@@ -33,5 +33,10 @@
   // Language servers by LSP language id: a command and the file types it
   // takes; null turns one off. zls is built in for Zig when it's on PATH.
   // { "rust": { "command": ["rust-analyzer"], "file_types": [".rs"] } }
-  "language_servers": {}
+  // A plugin's server by its full name: { "rust": "rust:rust-analyzer" }.
+  "language_servers": {},
+
+  // Plugins (folders in ~/.local/share/swala/plugins/): those turned off
+  // by id, still installed. { "disabled": ["rust"] }
+  "plugins": { "disabled": [] }
 }
