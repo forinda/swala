@@ -54,6 +54,11 @@ const search = @import("../project/search.zig");
 const Background = @import("../syntax/Background.zig");
 const Client = @import("../lsp/Client.zig");
 const startup = @import("../startup.zig");
+const git = struct {
+    const Repo = @import("../git/Repo.zig");
+    const Oid = Repo.Oid;
+    const object = @import("../git/object.zig");
+};
 
 /// How big the inputs are: `full` for numbers, `tiny` for tests.
 pub const Scale = enum {
@@ -98,6 +103,9 @@ pub const Bench = struct {
     /// Only list the benchmarks a run would make (as results measuring
     /// nothing), running none: what budgets.zon must name.
     list_only: bool = false,
+    /// The folder `git_read_head` finds its repository from: null, the
+    /// working folder's (full) or the test fixture (tiny).
+    git_repo: ?[]const u8 = null,
     /// The allocations counted when the benchmark being run began, and
     /// the operations it does (`begin`).
     began_allocs: usize = 0,
@@ -118,6 +126,7 @@ pub const Bench = struct {
         try b.startups();
         try b.projectSearch();
         try b.highlightEdit();
+        try b.gitRead();
     }
 
     fn wants(b: *Bench, name: []const u8) bool {
@@ -427,6 +436,57 @@ pub const Bench = struct {
             got.clearRetainingCapacity();
         }
         try b.record(result, "done", "ms", samples);
+    }
+
+    /// A repository's HEAD read as `git archive` would: HEAD's commit,
+    /// every tree under it and every blob, each object inflated and its
+    /// deltas applied; a fresh `Repo` per sample (its packs mapped anew,
+    /// its delta cache empty), as `git cat-file --batch` starts.
+    fn gitRead(b: *Bench) !void {
+        const name = "git_read_head";
+        if (!b.wants(name)) return;
+        const fixture = "src/git/testdata/fixture.git";
+        var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const from = b.git_repo orelse cwd_buf[0..try std.Io.Dir.cwd().realPathFile(b.io, ".", &cwd_buf)];
+        const n = @max(3, b.samples / 4);
+        const samples = try b.gpa.alloc(f64, n);
+        defer b.gpa.free(samples);
+        var stack: std.ArrayList(git.Oid) = .empty;
+        defer stack.deinit(b.gpa);
+        b.begin(b.warmup + n);
+        for (0..b.warmup + n) |i| {
+            const t = b.now();
+            var repo = (if (b.scale == .tiny and b.git_repo == null) null else try git.Repo.discover(b.gpa, b.io, from, .{})) orelse
+                try git.Repo.open(b.gpa, b.io, fixture, null, .{});
+            defer repo.deinit();
+            var head_buf: [256]u8 = undefined;
+            const commit = (try repo.head(&head_buf)).oid orelse return error.NoCommit;
+            const c = (try repo.read(b.gpa, commit)) orelse return error.MissingObject;
+            stack.clearRetainingCapacity();
+            try stack.append(b.gpa, (try git.object.Commit.parse(c.data)).tree);
+            c.deinit(b.gpa);
+            var blobs: usize = 0;
+            var bytes: usize = 0;
+            while (stack.pop()) |tree_id| {
+                const t_obj = (try repo.read(b.gpa, tree_id)) orelse return error.MissingObject;
+                defer t_obj.deinit(b.gpa);
+                var it: git.object.TreeIterator = .init(t_obj.data);
+                while (try it.next()) |e| switch (e.kind() orelse continue) {
+                    .tree => try stack.append(b.gpa, e.oid),
+                    .submodule => {},
+                    .file, .executable, .symlink => {
+                        const blob = (try repo.read(b.gpa, e.oid)) orelse return error.MissingObject;
+                        bytes += blob.data.len;
+                        blobs += 1;
+                        blob.deinit(b.gpa);
+                    },
+                };
+            }
+            if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+            // A read that found nothing didn't measure anything.
+            if (blobs == 0 or bytes == 0) return error.NothingRead;
+        }
+        try b.record(name, "read", "ms", samples);
     }
 
     fn highlightEdit(b: *Bench) !void {

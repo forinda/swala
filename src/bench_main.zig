@@ -10,6 +10,7 @@
 //! zig build bench -- --samples 50 > out.jsonl
 //! zig build bench -- --check src/bench/budgets.zon --summary bench.md   # what CI runs
 //! zig build bench -- --propose                    # budgets for this machine, on stderr
+//! zig build bench -- --filter git_ --git ~/src/linux   # read another repository's HEAD
 //! ```
 //!
 //! `--check` holds the results to the budgets (`bench/budget.zig` says
@@ -27,7 +28,7 @@ const budget = @import("bench/budget.zig");
 
 const usage =
     \\usage: bench [--filter <text>] [--samples <n>] [--warmup <n>] [--dir <path>] [--tiny]
-    \\             [--check <budgets.zon>] [--summary <file.md>] [--propose]
+    \\             [--check <budgets.zon>] [--summary <file.md>] [--propose] [--git <folder>]
     \\
 ;
 
@@ -47,6 +48,7 @@ pub fn main(init: std.process.Init) !void {
     var propose = false;
     var check_path: ?[]const u8 = null;
     var summary_path: ?[]const u8 = null;
+    var git_repo: ?[]const u8 = null;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = std.mem.span(args[i]);
@@ -74,6 +76,8 @@ pub fn main(init: std.process.Init) !void {
             check_path = v;
         } else if (std.mem.eql(u8, a, "--summary")) {
             summary_path = v;
+        } else if (std.mem.eql(u8, a, "--git")) {
+            git_repo = v;
         } else return fail(usage);
     }
     // Allocations per operation spread one-time costs over warm-up and
@@ -94,7 +98,7 @@ pub fn main(init: std.process.Init) !void {
     var stdout = std.Io.File.stdout().writer(io, &out_buf);
     // Everything the benchmarks allocate is counted.
     var counting: stats.Counting = .{ .child = gpa };
-    var b: Bench = .{ .gpa = counting.allocator(), .counter = &counting, .io = io, .dir = dir, .dir_path = dir_path, .scale = if (tiny) .tiny else .full, .samples = samples, .warmup = warmup, .filter = filter, .out = &stdout.interface, .on_result = row };
+    var b: Bench = .{ .gpa = counting.allocator(), .counter = &counting, .io = io, .dir = dir, .dir_path = dir_path, .scale = if (tiny) .tiny else .full, .samples = samples, .warmup = warmup, .filter = filter, .out = &stdout.interface, .on_result = row, .git_repo = git_repo };
     defer b.deinit();
     std.debug.print("{s:<36} {s:>12} {s:<6} {s:>7}  {s:>9} {s:>9}  {s}\n", .{ "benchmark", "median", "unit", "spread", "allocs/op", "peak KiB", "min .. max" });
     try b.all();
