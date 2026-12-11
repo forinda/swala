@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: MIT
+
+//! The frame's input and what runs from it (#124, out of view.zig): keys
+//! and text through the keymap (`takeEvents`), a keymap action run
+//! (`act`), and the bars, panels, palette, prompt and dialogs around the
+//! text with what is chosen in them (`buildChrome`).
+
+const std = @import("std");
+const zui = @import("zui");
+const Editor = @import("../Editor.zig");
+const commands = @import("../commands.zig");
+const keymap = @import("../keymap.zig");
+const menu_bar = @import("../menu_bar.zig");
+const problems_panel = @import("../problems_panel.zig");
+const prompt = @import("../prompt.zig");
+const view_mod = @import("../view.zig");
+const Buffer = Editor.Buffer;
+const ProjectPanel = @import("../project_panel.zig").ProjectPanel;
+const Prompt = prompt.Prompt;
+const PromptKind = prompt.Kind;
+const View = view_mod.View;
+const log = std.log.scoped(.swala);
+
+/// The frame's keys, text and presses, in order: the keymap's actions
+/// run, text typed, a press on the text placed; true when the
+/// text or its selections changed.
+pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
+    var moved = false;
+    // Modifiers as they were when the left button went down, in event
+    // order (Alt can be released in the same frame as the click).
+    var press_mods = v.mods;
+    // A key the keymap took (an action, or part of a chord) types
+    // nothing: its text event, right after it, is dropped. Text with
+    // no key right before it (an input method's) always types.
+    var took = false;
+    // The scale event coordinates are in: last frame's, until a
+    // resize in this frame changes it.
+    var pointer_scale = v.geometry.scale;
+    // The "Save Changes?" dialog, open since last frame, is modal: its
+    // keys are its own (zui's widgets and its Escape), none for the
+    // text, the bar or the panels behind it.
+    const dialog_keys = v.close_dialog;
+    for (f.events, 0..) |e, ei| {
+        if (dialog_keys and (e == .key or e == .text or e == .preedit or e == .paste)) {
+            if (e == .key) v.trackMods(e.key);
+            continue;
+        }
+        const drop_text = took;
+        took = false;
+        // Keys and text for the find bar's fields are theirs, but for
+        // bindings that aren't about editing text (save, find next,
+        // ...): those still run.
+        // A paste the text asked for (Ctrl+V before the bar opened) is
+        // still the text's.
+        const bar_event = e == .key or e == .text or e == .preedit or (e == .paste and !v.paste_wanted);
+        if (bar_event) if (@import("../find_bar.zig").FindBar.took(f, ei, click_id)) {
+            if (e == .key) {
+                v.trackMods(e.key);
+                // Escape closes the bar here, so what's typed after
+                // it in this frame goes to the text.
+                // With the palette open, Escape is its (it closes);
+                // else it closes the bar or panel that has the keys.
+                if (e.key.pressed and e.key.key == .escape and !v.palette_open and !v.prompt.open and !f.escape_taken) {
+                    // The bar's own: zui closes it, after what came
+                    // before in the frame (and takes the Escape).
+                    if (v.find_bar.find.revealed and v.find_bar.owns(f.targets[ei])) {
+                        f.focusAfter(click_id, ei);
+                        continue;
+                    }
+                    if (v.problems.open and f.targets[ei] == v.problems.list_id and !v.hoverOpen()) {
+                        v.problems.open = false;
+                        f.escape_taken = true;
+                        f.focusAfter(click_id, ei);
+                        continue;
+                    }
+                    if (v.project.open) {
+                        v.project.close(v.editor.gpa);
+                        f.escape_taken = true;
+                        f.focusAfter(click_id, ei);
+                        continue;
+                    }
+                    if (v.find_bar.find.revealed) {
+                        v.find_bar.find.revealed = false;
+                        f.escape_taken = true;
+                        f.focusAfter(click_id, ei);
+                        continue;
+                    }
+                }
+                if (e.key.pressed) switch (v.keymap.press(e.key)) {
+                    .action => |a| if (v.find_bar.passes(a, e.key, f.targets[ei])) {
+                        if (try v.act(f, a, e.key, ei)) moved = true;
+                    },
+                    else => {},
+                };
+            }
+            continue;
+        };
+        switch (e) {
+            .key => |k| {
+                v.trackMods(k);
+                // Escape in the text closes a notice first (VS Code's
+                // hides its notifications so); the next one is the
+                // keymap's.
+                // A hover popup open takes Escape (closing), not the text.
+                if (k.pressed and k.key == .escape and v.hoverOpen() and !f.escape_taken) {
+                    took = true;
+                    continue;
+                }
+                if (k.pressed and k.key == .escape and v.notice.revealed and !v.palette_open and !f.escape_taken) {
+                    v.notice.revealed = false;
+                    f.escape_taken = true;
+                    took = true;
+                    continue;
+                }
+                if (k.pressed) switch (v.keymap.press(k)) {
+                    .action => |a| {
+                        took = true;
+                        // Escape did something here (collapsed the
+                        // carets): a toast over it stays.
+                        if (k.key == .escape) f.escape_taken = true;
+                        if (try v.act(f, a, k, ei)) moved = true;
+                    },
+                    .pending => took = true,
+                    .none => {},
+                };
+            },
+            .text => |t| {
+                if (drop_text) continue;
+                try v.run(.{ .insert = .{ .text = t.slice() } });
+                moved = true;
+            },
+            .preedit => |p| if (!std.meta.eql(p, v.preedit)) {
+                v.preedit = p;
+                moved = true; // composing shows the caret
+            },
+            // Only text coming back answers the Ctrl+V: a paste event
+            // for a read the selection changed under starts another.
+            .paste => if (v.paste_wanted) if (try f.paste()) |text| {
+                v.paste_wanted = false;
+                try v.run(.{ .insert = .{ .text = text } });
+                moved = true;
+            },
+            .resize => |r| pointer_scale = r.scale,
+            .keyboard_leave => {
+                v.mods = .{};
+                v.preedit = .{};
+                v.keymap.reset(); // a chord doesn't wait across focus changes
+            },
+            .pointer_button => |p| if (p.pressed and p.button == .left) {
+                press_mods = v.mods;
+                if (ei < f.targets.len and f.targets[ei] == click_id) {
+                    // Into last frame's pixels, where the text was drawn.
+                    const k = if (pointer_scale > 0) v.geometry.scale / pointer_scale else 1;
+                    try v.press(f, .{ .x = p.x * k, .y = p.y * k }, press_mods);
+                    moved = true;
+                }
+            },
+            else => {},
+        }
+    }
+    return moved;
+}
+
+/// Does what a key bound to `a` asks (key `k`); true when the
+/// selection moved.
+/// `ei`: the key's event.
+pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: usize) !bool {
+    switch (a) {
+        .command => |bound| {
+            // A line break bound to a key is the document's (#17).
+            var cmd = bound;
+            if (cmd == .insert and std.mem.eql(u8, cmd.insert.text, "\n")) if (v.document) |d| {
+                cmd.insert.text = d.eol.text();
+            };
+            // A selection command with no pattern asks for one; what's
+            // typed after the shortcut goes to its field.
+            if (PromptKind.of(cmd)) |kind| {
+                if (k.repeat) return false;
+                v.palette_open = false;
+                v.prompt.show(kind);
+                // The chord's last key types its letter right after:
+                // not the field's.
+                const own_text = !k.mods.ctrl and !k.mods.alt and !k.mods.super and ei + 1 < f.events.len and f.events[ei + 1] == .text;
+                f.focusAfter(Prompt.fieldId(f), if (own_text) ei + 1 else ei);
+                try zui.widgets.textInputSelectAll(f, Prompt.fieldId(f)); // the last pattern, typed over
+                return false;
+            }
+            if (Editor.summarizes(cmd)) {
+                if (k.repeat) return false; // held, a sort or split runs once
+                _ = v.runLocalSummary(f.arena, cmd) catch |e| if (Editor.refusal(e) == null) return e;
+                return true;
+            }
+            try v.run(cmd);
+            return true;
+        },
+        .save => if (!k.repeat) v.save(), // holding Ctrl+S saves once
+        .copy => try v.copy(f, false),
+        .cut => {
+            try v.copy(f, true);
+            return true;
+        },
+        .option => |o| {
+            var opts = v.options;
+            // Checked when bound (keymap.json).
+            opts.set(o.name, o.value) catch {};
+            try v.setOptions(opts);
+        },
+        .paste => if (try f.paste()) |text| {
+            try v.run(.{ .insert = .{ .text = text } });
+            return true;
+        } else {
+            v.paste_wanted = true;
+        },
+        .open_find, .open_replace => {
+            v.palette_open = false; // from the palette's field: the bar instead
+            try v.find_bar.show(v.editor.gpa, v.editor, a == .open_replace);
+            // What's typed after the shortcut goes to the query (its
+            // id known from the first frame built, the bar built
+            // hidden too).
+            if (v.find_bar.field != .none) f.focusAfter(v.find_bar.field, ei);
+        },
+        .open_project_search => {
+            v.palette_open = false;
+            try v.project.show(v.editor.gpa, v.editor);
+            // What's typed after the shortcut goes to the query.
+            f.focusAfter(ProjectPanel.queryId(f), ei);
+        },
+        .go_to_definition => if (!k.repeat) try v.goToDefinition(),
+        .show_hover => if (!k.repeat) try v.showHover(),
+        .toggle_problems => if (!k.repeat) try v.toggleProblems(),
+        .open_settings => if (!k.repeat) try v.openSettings(),
+        .open_palette => {
+            if (!v.palette_open) v.palette_return = f.input.?.focused;
+            v.palette_open = true;
+            f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
+        },
+    }
+    return false;
+}
+
+/// The command palette, while open: the commands that need no
+/// arguments, with their shortcuts; true when it ran one.
+pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
+    if (!v.palette_open) {
+        // Built closed too: it gives the focus back when it closes.
+        _ = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &.{}, .{});
+        return false;
+    }
+    const items = try f.arena.alloc(zui.widgets.PaletteItem, commands.palette.len);
+    for (commands.palette, items) |c, *it| {
+        const buf = try f.arena.alloc(u8, 128);
+        it.* = .{ .label = c.title, .detail = v.keymap.shortcut(buf, c.name) orelse "" };
+    }
+    const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = "Run a command", .return_focus = v.palette_return }) orelse return false;
+    const name = commands.palette[chosen].name;
+    if (PromptKind.named(name)) |kind| {
+        v.prompt.show(kind);
+        v.prompt.focus_field = true;
+        return false;
+    }
+    _ = commands.run(v, f.arena, Buffer.local, name, null) catch |e| {
+        log.warn("command {s}: {t}", .{ name, e });
+        return false;
+    };
+    return true;
+}
+
+/// The bars, panels, palette, prompt and dialogs around the text,
+/// each running what was chosen in it; true when that changed the
+/// text or its selections.
+pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, area: zui.DrawList.Rect, notice_h: f32, click_id: zui.Id) !bool {
+    var moved = false;
+    // A find_next waiting on a search in the background selects its
+    // match once it's in.
+    const waiting = v.editor.find_pending != null;
+    if (try v.editor.syncFind() and waiting and v.editor.find_pending == null) moved = true;
+
+    // The menu bar: an item runs as its shortcut would, before the
+    // bars and panels it may open are built.
+    if (try menu_bar.build(f, menu_rect, &v.keymap, .{ .problems_open = v.problems.open })) |entry| switch (entry) {
+        .action => |a| if (try v.act(f, a, .{ .code = 0, .pressed = true }, f.events.len)) {
+            moved = true;
+        },
+        .quit => if ((try v.changedDocs(f.arena)).len == 0) v.close(f) else {
+            v.close_dialog = true;
+        },
+    };
+    // The find bar, before the text is measured: what it runs (replace
+    // all) shows in this frame.
+    // Built hidden too: it slides out and gives the focus back.
+    if (try v.find_bar.build(f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = area.h - notice_h }, v, click_id)) moved = true;
+    // A definition a language server answered opens.
+    if (try v.takeFromServers(f, click_id)) {
+        f.focus(click_id);
+        moved = true;
+    }
+    // The problems, below the text; one chosen opens.
+    if (v.problems.open) {
+        const ph = v.problems.height(f);
+        const rows = try problems_panel.collect(f.arena, try problems_panel.docsOf(f.arena, v.files, v.document));
+        if (try v.problems.build(f, .{ .x = area.x, .y = area.y + area.h - ph - v.project.height(f), .w = area.w, .h = ph }, rows)) |c| {
+            const here = if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false;
+            if (try v.openAt(c.path, here, c.start, c.end)) {
+                f.focus(click_id);
+                moved = true;
+            }
+        }
+    }
+    if (v.problems.give_back) {
+        v.problems.give_back = false;
+        f.focus(click_id);
+    }
+    // Project search, below the text; a match chosen opens.
+    if (v.project.open) {
+        const ph = v.project.height(f);
+        if (try v.project.build(f, .{ .x = area.x, .y = area.y + area.h - ph, .w = area.w, .h = ph }, v)) |c| {
+            if (try v.openMatch(c)) {
+                f.focus(click_id);
+                moved = true;
+            }
+        }
+    }
+    // The command palette, over everything (a popup layer); what it
+    // runs shows in this frame.
+    if (try v.buildPalette(f)) moved = true;
+    // Over the text, below the bars above it (the find bar's field
+    // stays reachable).
+    const bars_h = notice_h + v.find_bar.shown;
+    const below_bars: zui.DrawList.Rect = .{ .x = area.x, .y = area.y + bars_h, .w = area.w, .h = @max(0, area.h - bars_h) };
+    // A selection command's pattern, asked for over the text; what it
+    // runs shows in this frame.
+    if (try v.prompt.build(f, below_bars, v.editor, click_id)) |cmd| {
+        _ = v.runLocalSummary(f.arena, cmd) catch |e| if (Editor.refusal(e) == null) return e;
+        moved = true;
+    }
+    // A close asked for (the window's close button, Alt+F4): at
+    // once with nothing unsaved, else after the "Save Changes?"
+    // dialog (main sets `Ui.confirm_close`).
+    if (f.close_requested) {
+        if ((try v.changedDocs(f.arena)).len == 0) v.close(f) else v.close_dialog = true;
+    }
+    try v.saveChangesDialog(f);
+    // Where to save an untitled document: asked, then answered.
+    try v.saveAs(f);
+    // Decorations through this frame's edits (the bar's, the
+    // palette's too), before they're drawn.
+    _ = v.editor.decorations.sync(&v.editor.buffer);
+
+    if (v.document) |d| f.title = try d.title(try f.arena.alloc(u8, d.path.len + 32));
+
+    return moved;
+}

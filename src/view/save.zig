@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: MIT
+
+//! Saving and closing (#124, out of view.zig): save in place (refused
+//! when the file changed on disk since), save an untitled document where
+//! the window's save dialog says, the "Save Changes?" dialog before a
+//! close with unsaved files, and what the view says about each.
+
+const std = @import("std");
+const zui = @import("zui");
+const Document = @import("../Document.zig");
+const View = @import("../view.zig").View;
+const log = std.log.scoped(.swala);
+
+pub fn save(v: *View) void {
+    _ = v.saveNow();
+}
+
+/// Saves the document, if any; false (and logged) when that failed.
+/// An untitled one isn't saved yet: the frame asks where, in the
+/// save dialog (`saveAs`).
+pub fn saveNow(v: *View) bool {
+    const d = v.document orelse return true;
+    if (d.isUntitled()) {
+        v.save_wanted = true; // the window asks where
+        return false;
+    }
+    d.save() catch |err| {
+        switch (err) {
+            error.ChangedOnDisk => log.warn("{s} changed on disk since it was opened; not saved", .{d.path}),
+            else => log.err("saving {s}: {t}", .{ d.path, err }),
+        }
+        return false;
+    };
+    // A save that works closes what an earlier one said.
+    if (v.notice.about_save) v.notice.revealed = false;
+    return true;
+}
+
+/// Asks the desktop's save dialog where to save an untitled document
+/// (`save_wanted`), and saves it where an answer (`Frame.chosen`)
+/// says. Without a dialog, or when it fails, the window says so: the
+/// text stays, never lost without a word.
+// ponytail: the dialog's current folder is the desktop's choice, not
+// the working folder.
+pub fn saveAs(v: *View, f: *zui.Ui.Frame) !void {
+    var again_buf: [96]u8 = undefined;
+    const again = v.tryAgain(&again_buf);
+    if (v.save_as) |asked| for (f.chosen) |c| if (c.id == asked.id) {
+        v.save_as = null;
+        switch (c.result) {
+            .chosen => {
+                v.saveTo(asked.doc, c.paths[0]);
+                // Saved for a close (#60): the window goes once
+                // nothing else is left unsaved.
+                if (v.close_after_save and !asked.doc.isUntitled() and (try v.changedDocs(f.arena)).len == 0) v.close(f);
+                v.close_after_save = false;
+            },
+            .cancelled => v.close_after_save = false,
+            // zui says failed for an answer it can't take too: a
+            // place that isn't a local folder.
+            .failed => {
+                v.close_after_save = false;
+                v.sayAboutSave(.warning, "Untitled isn't saved: the file dialog failed, or chose a place that isn't a local folder. The text is still here; {s}.", .{again});
+            },
+        }
+    };
+    if (!v.save_wanted) return;
+    v.save_wanted = false;
+    if (v.save_as != null) return; // one dialog at a time: it's up
+    const d = v.document orelse return;
+    if (!d.isUntitled()) return;
+    const id = f.chooseFile(.save, .{ .title = "Save As", .current_name = "Untitled.txt" }) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NoPortal => {
+            log.warn("untitled not saved: no file dialog (no xdg-desktop-portal)", .{});
+            v.sayAboutSave(.warning, "Untitled isn't saved: this desktop has no file dialog to ask where (xdg-desktop-portal). The text is still here.", .{});
+            return;
+        },
+        error.InvalidOptions => {
+            log.err("the save dialog refused swala's options", .{});
+            v.sayAboutSave(.warning, "Untitled isn't saved: the file dialog couldn't open. The text is still here; {s}.", .{again});
+            return;
+        },
+    };
+    v.save_as = .{ .id = id, .doc = d };
+}
+
+/// Closes the window: this frame is its last.
+pub fn close(v: *View, f: *zui.Ui.Frame) void {
+    v.closing = true;
+    f.closeWindow();
+}
+
+/// The documents with unsaved changes: the open files (those project
+/// search opened too), and the one shown.
+pub fn changedDocs(v: *View, arena: std.mem.Allocator) error{OutOfMemory}![]*Document {
+    var out: std.ArrayList(*Document) = .empty;
+    if (v.files) |fs| for (fs.list.items) |o| if (o.doc.modified()) try out.append(arena, &o.doc);
+    if (v.document) |d| if (d.modified() and std.mem.indexOfScalar(*Document, out.items, d) == null) try out.append(arena, d);
+    return out.items;
+}
+
+/// "a.txt, b.zig and 2 others have unsaved changes. ...".
+pub fn changedSentence(arena: std.mem.Allocator, docs: []const *Document) error{OutOfMemory}![]const u8 {
+    var names: [2][]const u8 = undefined;
+    for (docs[0..@min(2, docs.len)], 0..) |d, i| names[i] = if (d.isUntitled()) "Untitled" else std.fs.path.basename(d.path);
+    const who = switch (docs.len) {
+        1 => names[0],
+        2 => try std.fmt.allocPrint(arena, "{s} and {s}", .{ names[0], names[1] }),
+        3 => try std.fmt.allocPrint(arena, "{s}, {s} and 1 other", .{ names[0], names[1] }),
+        else => try std.fmt.allocPrint(arena, "{s}, {s} and {d} others", .{ names[0], names[1], docs.len - 2 }),
+    };
+    const has = if (docs.len == 1) "has" else "have";
+    return std.fmt.allocPrint(arena, "{s} {s} unsaved changes. Closing without saving loses them.", .{ who, has });
+}
+
+/// The "Save Changes?" dialog (GNOME Text Editor's, Kate's): Cancel
+/// (or Escape) keeps the window, Discard closes it, Save saves every
+/// changed document (an untitled one through the save dialog) and
+/// then closes. A save that fails says why and keeps the window.
+pub fn saveChangesDialog(v: *View, f: *zui.Ui.Frame) !void {
+    if (!v.close_dialog) return;
+    const docs = try v.changedDocs(f.arena);
+    if (docs.len == 0) { // saved meanwhile (Ctrl+S under it)
+        v.close_dialog = false;
+        return;
+    }
+    const s = f.scale;
+    const ctrl = zui.widgets.controlHeight(f);
+    const gap = @round(f.theme.spacing.sm * s);
+    const pad = @round(f.theme.spacing.lg * s);
+    const w = @min(f.width, 420 * s);
+    const text_h = 2 * ctrl;
+    const h = 2 * pad + ctrl + gap + text_h + pad + ctrl;
+    const r = try zui.widgets.beginDialog(f, @src(), &v.close_dialog, w, h, .{ .title = "Save Changes?" }) orelse return;
+    // A window cut short (120 px at least) cuts the text, never
+    // the buttons.
+    try zui.widgets.label(f, .{ .x = r.x, .y = r.y, .w = r.w, .h = @max(0, @min(text_h, r.h - ctrl - pad)) }, try changedSentence(f.arena, docs), .{ .wrap = true });
+    const bw = @min(100 * s, @max(0, (r.w - 2 * gap) / 3));
+    const y = r.y + r.h - ctrl;
+    var x = r.x + r.w - 3 * bw - 2 * gap;
+    var cancel = false;
+    var discard = false;
+    var save_all = false;
+    cancel = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ctrl }, "Cancel", .{});
+    x += bw + gap;
+    // Destructive: a primary button in the theme's error color, as
+    // zui's widgets example draws one (red text on the hover gray
+    // would fall under 4.5:1).
+    discard = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ctrl }, "Discard", .{ .kind = .primary, .style = .{ .colors = .{ .accent = f.theme.colors.invalid } } });
+    x += bw + gap;
+    save_all = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ctrl }, "Save", .{ .kind = .primary });
+    // Closed before `endDialog`, which then gives the focus back to
+    // where it was (the text, the find field).
+    if (cancel or discard or save_all) v.close_dialog = false;
+    try zui.widgets.endDialog(f);
+    // Dismissed without Save (Cancel, Escape): a close waiting for an
+    // earlier Save's save dialog is called off too.
+    if (!v.close_dialog and !save_all and !discard) v.close_after_save = false;
+    if (discard) v.close(f);
+    if (save_all) {
+        var untitled = false;
+        for (docs) |d| {
+            if (d.isUntitled()) {
+                untitled = true;
+                continue;
+            }
+            d.save() catch |err| {
+                log.warn("saving {f} before closing: {t}", .{ std.unicode.fmtUtf8(d.path), err });
+                const why = switch (err) {
+                    error.ChangedOnDisk => "it changed on disk since it was opened",
+                    else => @errorName(err),
+                };
+                v.sayAboutSave(.@"error", "{f} isn't saved: {s}. The window stays open.", .{ std.unicode.fmtUtf8(std.fs.path.basename(d.path)), why });
+                return;
+            };
+        }
+        if (untitled) {
+            v.save_wanted = true; // `saveAs`, this frame
+            v.close_after_save = true;
+        } else v.close(f);
+    }
+}
+
+/// "press Ctrl+S to try again", with the key bound to save.
+pub fn tryAgain(v: *const View, buf: []u8) []const u8 {
+    var key_buf: [64]u8 = undefined;
+    const msg = if (v.keymap.shortcut(&key_buf, "save")) |k|
+        std.fmt.bufPrint(buf, "press {s} to try again", .{k})
+    else
+        std.fmt.bufPrint(buf, "run save from the command palette to try again", .{});
+    return msg catch "save to try again";
+}
+
+/// `say`, for a save: a later save that works closes it.
+pub fn sayAboutSave(v: *View, severity: zui.widgets.Severity, comptime fmt: []const u8, args: anytype) void {
+    v.say(severity, fmt, args);
+    v.notice.about_save = true;
+}
+
+/// Saves `doc` as `path` (the save dialog's answer, absolute). A file
+/// open in another document is refused: two documents would edit
+/// one file. A failure is said in the window, the text kept.
+pub fn saveTo(v: *View, doc: *Document, path: []const u8) void {
+    var again_buf: [96]u8 = undefined;
+    const again = v.tryAgain(&again_buf);
+    const name = std.unicode.fmtUtf8(std.fs.path.basename(path));
+    if (v.files) |fs| if (fs.find(path)) |o| if (&o.doc != doc) {
+        v.sayAboutSave(.@"error", "Not saved as {f}: that file is open in swala already. The text is still here; save it under another name.", .{name});
+        return;
+    };
+    doc.saveAs(path) catch |e| {
+        log.warn("saving as {f}: {t}", .{ std.unicode.fmtUtf8(path), e });
+        const why = switch (e) {
+            error.AccessDenied, error.PermissionDenied => "swala may not write there",
+            error.NoSpaceLeft, error.DiskQuota => "the disk is full",
+            error.ReadOnlyFileSystem => "that disk is read-only",
+            error.FileNotFound, error.NotDir => "that folder isn't there",
+            error.OutOfMemory => "out of memory",
+            else => @errorName(e),
+        };
+        v.sayAboutSave(.@"error", "Not saved as {f}: {s}. The text is still here; {s}.", .{ name, why, again });
+        return;
+    };
+    if (v.notice.about_save) v.notice.revealed = false;
+}
