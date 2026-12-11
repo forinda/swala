@@ -79,11 +79,13 @@ pub const max_servers = 16;
 pub const max_file_types = 256;
 /// The longest plugin id or server name, in bytes.
 pub const max_id = 64;
-/// Authors read from one manifest, and the longest, in bytes.
+/// Authors read from one manifest; the rest are left out.
 pub const max_authors = 16;
+/// The longest author kept, in bytes; longer ones are left out.
 pub const max_author = 128;
-/// Tags read from one manifest, and the longest, in bytes.
+/// Tags read from one manifest; the rest are left out.
 pub const max_tags = 16;
+/// The longest tag kept, in bytes; longer ones are left out.
 pub const max_tag = 32;
 
 /// Reads a plugin's manifest `text`, found in folder `id` at `path`
