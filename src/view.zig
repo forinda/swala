@@ -38,6 +38,10 @@ const log = std.log.scoped(.swala);
 /// Text size in logical pixels.
 pub const font_size = 14;
 
+/// How long the carets blink after the last input before they hold
+/// still (ms), as GTK's `gtk-cursor-blink-timeout`.
+const blink_timeout_ms = 10_000;
+
 pub const View = struct {
     /// Fallback chain, primary first; line metrics come from the primary.
     faces: []const zui.text.Face,
@@ -141,6 +145,11 @@ pub const View = struct {
     /// Frames built: a notice said before the first shows from the
     /// second, so screen readers hear it come (no events for the first).
     frames_built: usize = 0,
+    /// When the carets' blink started (`Frame.time_ms`): input, or a
+    /// caret moved or added, starts it over (`caretOn`).
+    blink_from: ?i64 = null,
+    /// The carets as last drawn (a hash), to see them move.
+    blink_carets: u64 = 0,
     /// The save dialog asked for an untitled document: its id and the
     /// document, until a frame's `chosen` answers it.
     save_as: ?SaveAs = null,
@@ -552,7 +561,6 @@ pub const View = struct {
     }
 
     pub fn build(v: *View, f: *zui.Ui.Frame) !void {
-        f.cursor = .text; // the whole window is text, for now
         const s = f.scale;
         const size = font_size * s;
         // One line height from the primary font (not lineMetricsFor): line
@@ -581,12 +589,15 @@ pub const View = struct {
         // A notice (`say`) across the top, before the events: Escape or a
         // click on its close button is its, not the text's.
         var notice_h: f32 = 0;
+        // The window less zui's title bar, which it draws over the top
+        // where the desktop draws none (GNOME).
+        const area = f.content;
         defer v.frames_built +|= 1;
         // Not in the first frame: screen readers hear what changes after
         // it (zui's AT-SPI bridge sends no events for the first).
         if (v.notice.len > 0 and v.frames_built == 0) f.redraw_in = 50;
         if (v.notice.len > 0 and v.frames_built > 0) {
-            const r = try zui.widgets.infoBar(f, @src(), .{ .x = 0, .y = 0, .w = f.width, .h = f.height }, v.notice.text(), &v.notice.revealed, .{
+            const r = try zui.widgets.infoBar(f, @src(), area, v.notice.text(), &v.notice.revealed, .{
                 .severity = v.notice.severity,
                 .key = v.notice.serial,
             });
@@ -727,7 +738,7 @@ pub const View = struct {
         // The find bar, before the text is measured: what it runs (replace
         // all) shows in this frame.
         // Built hidden too: it slides out and gives the focus back.
-        if (try v.find_bar.build(f, .{ .x = 0, .y = notice_h, .w = f.width, .h = f.height - notice_h }, v, click_id)) moved = true;
+        if (try v.find_bar.build(f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = area.h - notice_h }, v, click_id)) moved = true;
         // A definition a language server answered opens.
         if (try v.takeFromServers(f, click_id)) {
             f.focus(click_id);
@@ -737,7 +748,7 @@ pub const View = struct {
         if (v.problems.open) {
             const ph = v.problems.height(f);
             const rows = try problems_panel.collect(f.arena, try problems_panel.docsOf(f.arena, v.files, v.document));
-            if (try v.problems.build(f, .{ .x = 0, .y = f.height - ph - v.project.height(f), .w = f.width, .h = ph }, rows)) |c| {
+            if (try v.problems.build(f, .{ .x = area.x, .y = area.y + area.h - ph - v.project.height(f), .w = area.w, .h = ph }, rows)) |c| {
                 const here = if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false;
                 if (try v.openAt(c.path, here, c.start, c.end)) {
                     f.focus(click_id);
@@ -752,7 +763,7 @@ pub const View = struct {
         // Project search, below the text; a match chosen opens.
         if (v.project.open) {
             const ph = v.project.height(f);
-            if (try v.project.build(f, .{ .x = 0, .y = f.height - ph, .w = f.width, .h = ph }, v)) |c| {
+            if (try v.project.build(f, .{ .x = area.x, .y = area.y + area.h - ph, .w = area.w, .h = ph }, v)) |c| {
                 if (try v.openMatch(c)) {
                     f.focus(click_id);
                     moved = true;
@@ -806,7 +817,7 @@ pub const View = struct {
         const text = try l.node(body, .{ .width = .grow, .height = .grow });
         _ = try l.node(window, .{ .width = .grow, .height = .fixed(v.problems.height(f)) });
         _ = try l.node(window, .{ .width = .grow, .height = .fixed(v.project.height(f)) });
-        l.solve(.{ .x = 0, .y = 0, .w = f.width, .h = f.height });
+        l.solve(area);
         const gutter_view = l.rect(gutter);
         const text_view = l.rect(text);
         // Room for the scrollbars after the last column and line.
@@ -839,6 +850,9 @@ pub const View = struct {
         // Focusable, so a click on the text takes the keys back from the
         // find bar; Tab stays the text's (it indents).
         const click = try f.interact(click_id, text_view, .{ .click = true, .focus = true, .tab = true });
+        // A text cursor over the text (and while a drag selects), not the
+        // gutter, scrollbars or panels: those regions are theirs.
+        if (click.hovered or click.active) f.cursor = .text;
         // A press was taken with the events above; a held one drags.
         if (click.active and !click.pressed) {
             if (v.drag_from) |from| if (f.pointer) |p| {
@@ -861,6 +875,7 @@ pub const View = struct {
         const range = lines.visible(scroll.y, text_view.h, pad, line_h, count);
         const sel = try v.editor.selectionsOf(Buffer.local);
         const b = &v.editor.buffer;
+        const carets_on = v.caretsOn(f, sel, b);
         // This frame's edits to the parser; its newest tree, if one is in.
         if (v.syntax) |sy| if (sy.background) |bg| sy.highlights.follow(bg, b);
         const caret = sel.caret(b, 0);
@@ -1106,7 +1121,8 @@ pub const View = struct {
                         continue;
                     }
                 }
-                try f.add(.{ .rect = .{ .rect = at_caret, .color = f.theme.colors.caret } });
+                // Blinked off: not drawn (input methods still use its place).
+                if (carets_on) try f.add(.{ .rect = .{ .rect = at_caret, .color = f.theme.colors.caret } });
             };
             at = next;
         }
@@ -1693,6 +1709,38 @@ pub const View = struct {
         _ = arena;
         const start = v.editor.buffer.text.lineStartAt(at);
         return v.walkTo(start, std.math.maxInt(usize), at - start, .point).col;
+    }
+
+    /// Whether the carets show now: they blink at the desktop's pace
+    /// (`Frame.system`, else GTK's 1200 ms) for `blink_timeout_ms` after
+    /// the last input or caret move, the window focused and nothing
+    /// selected; otherwise they hold still, shown. Asks a frame for the
+    /// next change. As zui's text fields blink theirs (text_input.zig's
+    /// `caretOn`, private in zui v0.5.0).
+    fn caretsOn(v: *View, f: *zui.Ui.Frame, sel: *const Editor.Selections, b: *const Buffer) bool {
+        var hash: std.hash.Wyhash = .init(0);
+        var selected = false;
+        for (0..sel.list.items.len) |k| {
+            const lo, const hi = sel.range(b, k);
+            selected = selected or lo != hi;
+            hash.update(std.mem.asBytes(&sel.caret(b, k)));
+        }
+        const carets = hash.final();
+        var input = carets != v.blink_carets;
+        for (f.events) |e| switch (e) {
+            .key, .text, .pointer_button => input = true,
+            else => {},
+        };
+        v.blink_carets = carets;
+        if (input or v.blink_from == null) v.blink_from = f.time_ms;
+        const period: i64 = f.system.caret_blink_ms orelse 1200;
+        const half = @divTrunc(period, 2);
+        if (!(f.system.caret_blink orelse true) or !f.focused or selected or half <= 0) return true;
+        const elapsed = @max(0, f.time_ms - v.blink_from.?);
+        if (elapsed >= blink_timeout_ms) return true;
+        const next: u32 = @intCast(@min(half - @mod(elapsed, half), blink_timeout_ms - elapsed));
+        f.redraw_in = @min(f.redraw_in orelse next, next);
+        return @mod(@divTrunc(elapsed, half), 2) == 0;
     }
 
     /// Scrolls so the first caret shows, with a column and the scrollbar's
@@ -2638,6 +2686,20 @@ const Harness = struct {
         var p = h.at(line, 0);
         p.x = h.colX(col);
         return p;
+    }
+
+    /// Whether the first caret is drawn: the pixel in the middle of its
+    /// place has the caret's color (drawn over the text).
+    fn caretShown(h: *Harness) bool {
+        const g = h.view.geometry;
+        const b = &h.view.editor.buffer;
+        const sel = h.view.editor.selectionsOf(Editor.Buffer.local) catch unreachable;
+        const head = sel.caret(b, 0);
+        const line = b.text.lineOf(head).?;
+        const col = head - b.text.lineStartAt(head);
+        const x: i32 = @intFromFloat(@round(g.text_x + @as(f32, @floatFromInt(col)) * g.column_w));
+        const y: i32 = @intFromFloat(g.line0_y + (@as(f64, @floatFromInt(line)) + 0.5) * g.line_h);
+        return h.w.bitmap().get(x, y) == zui.Bitmap.pack(zui.Theme.dark.colors.caret);
     }
 
     fn shows(h: *Harness, c: zui.Color) bool {
@@ -3595,6 +3657,83 @@ test "the replace bar: Ctrl+H, replace one, replace all; a bad regex says so" {
     h.w.inject(.{ .text = .init("(") });
     try h.frame();
     try std.testing.expectEqualStrings("Invalid pattern", findCount(&h.ui));
+}
+
+test "the pointer is a text cursor over the text only: a hand over line numbers, an arrow over the scrollbar" {
+    var h: Harness = undefined;
+    try h.init("ab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\nab\ncd\n");
+    defer h.deinit();
+    const over_text = h.at(0, 1);
+    h.w.inject(.{ .pointer_motion = over_text });
+    try h.frame();
+    try std.testing.expectEqual(.text, h.w.cursor);
+    // The gutter's line numbers: a hand (a click selects the line).
+    h.w.inject(.{ .pointer_motion = .{ .x = 2, .y = over_text.y } });
+    try h.frame();
+    try std.testing.expectEqual(.pointer, h.w.cursor);
+    // The vertical scrollbar, at the window's right edge.
+    h.w.inject(.{ .pointer_motion = .{ .x = 298, .y = over_text.y } });
+    try h.frame();
+    try std.testing.expectEqual(.default, h.w.cursor);
+}
+
+test "the caret blinks at the desktop's pace; input shows it at once; a selection or 10 s idle holds it still" {
+    var h: Harness = undefined;
+    try h.init("ab\ncd");
+    defer h.deinit();
+    h.ui.system.caret_blink_ms = 1000;
+    h.key(.right, .{}); // input: the blink starts over
+    try h.frame();
+    try std.testing.expect(h.caretShown());
+    h.w.advance(600); // past half a blink: off
+    try h.frame();
+    try std.testing.expect(!h.caretShown());
+    h.w.advance(500); // on again
+    try h.frame();
+    try std.testing.expect(h.caretShown());
+    h.w.advance(450); // off (mid-phase: 1550 ms)
+    try h.frame();
+    try std.testing.expect(!h.caretShown());
+    h.key(.right, .{}); // a key shows it at once
+    try h.frame();
+    try std.testing.expect(h.caretShown());
+    // Idle 10 s: it holds still, shown, and asks no more frames.
+    h.w.advance(10_100);
+    try h.frame();
+    try std.testing.expect(h.caretShown());
+    h.w.advance(500);
+    try h.frame();
+    try std.testing.expect(h.caretShown());
+    // A selection: shown, still.
+    h.key(.right, .{ .shift = true });
+    try h.frame();
+    h.w.advance(600);
+    try h.frame();
+    try std.testing.expect(h.caretShown());
+    // Blinking off in the desktop's settings: always shown.
+    h.ui.system.caret_blink = false;
+    h.key(.left, .{});
+    try h.frame();
+    h.w.advance(600);
+    try h.frame();
+    try std.testing.expect(h.caretShown());
+}
+
+test "where the desktop doesn't draw title bars (GNOME), the text starts below zui's" {
+    var h: Harness = undefined;
+    try h.init("first\nsecond");
+    defer h.deinit();
+    h.w.close();
+    h.w = try .open(std.testing.allocator, 300, 120, 1);
+    h.w.offers_decorations = false;
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(.client, h.w.decorations);
+    const line0_y = h.view.geometry.line0_y;
+    const bar_h = zui.widgets.titleBarHeight(&(try h.built()));
+    try std.testing.expect(bar_h > 0);
+    // Line 1's top is under the title bar, not behind it.
+    try std.testing.expect(line0_y >= bar_h);
 }
 
 test "with the find bar open, the text starts below it: glyphs and highlights on the same rows" {

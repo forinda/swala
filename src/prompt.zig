@@ -155,7 +155,7 @@ pub const Prompt = struct {
         const wc = try w.fieldContent(f, "Replace with", try w.fixedContent(f, field_w, ch), with_opts);
         const with_h = if (replace) @ceil(wc.height(wc.ctx, field_w)) else 0;
         const height = 2 * pad + pattern_h + (if (replace) gap + with_h else 0) + gap + ch;
-        const anchor: zui.DrawList.Rect = .{ .x = @round((f.width - width) / 2), .y = @round(f.height * 0.15), .w = width, .h = 0 };
+        const anchor: zui.DrawList.Rect = .{ .x = @round((f.width - width) / 2), .y = @round(f.content.y + f.content.h * 0.15), .w = width, .h = 0 };
         var run: ?Editor.Command = null;
         var closed_by_press = false;
         if (try w.beginPopup(f, @src(), &p.open, anchor, width, height, .{ .role = .dialog, .label = p.kind.title() })) |r| {
