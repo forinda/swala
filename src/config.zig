@@ -66,6 +66,14 @@ pub const Options = struct {
 };
 
 /// One language's own settings.
+/// Where the settings the settings window shows come from.
+pub const From = struct {
+    font: ?layersMod.Kind = null,
+    theme: ?layersMod.Kind = null,
+    tab_width: ?layersMod.Kind = null,
+    line_numbers: ?layersMod.Kind = null,
+};
+
 /// The theme drawn in the desktop's light and dark color schemes: a
 /// name (`default`, `dark`, `light`, a theme file's) for each.
 pub const Themes = struct { light: []const u8 = "default", dark: []const u8 = "default" };
@@ -112,6 +120,11 @@ pub const Config = struct {
     /// is now broken (a file half-written), so a layer already broken
     /// doesn't hold back changes to the others.
     broken: u16 = 0,
+    /// The layer each setting the settings window shows came from; null:
+    /// built in.
+    from: From = .{},
+    /// The kind of layer `apply` is reading (`load` sets it).
+    kind: layersMod.Kind = .user,
 
     pub fn deinit(c: *Config) void {
         if (c.arena) |*a| a.deinit();
@@ -161,16 +174,27 @@ pub const Config = struct {
                         log.warn("{s}: theme.{s}: not light or dark; left out", .{ file, which });
                     } else if (t.value_ptr.* != .string) {
                         log.warn("{s}: theme.{s}: not a theme's name; left out", .{ file, which });
-                    } else if (light) c.theme.light = t.value_ptr.string else c.theme.dark = t.value_ptr.string;
+                    } else {
+                        if (light) c.theme.light = t.value_ptr.string else c.theme.dark = t.value_ptr.string;
+                        c.from.theme = c.kind;
+                    }
                 }
             } else if (std.mem.eql(u8, key, "font") or std.mem.eql(u8, key, "theme")) {
                 if (v != .string) {
                     log.warn("{s}: {s}: not a string; left out", .{ file, key });
                     continue;
                 }
-                if (key[0] == 'f') c.font = v.string else c.theme = .{ .light = v.string, .dark = v.string };
+                if (key[0] == 'f') {
+                    c.font = v.string;
+                    c.from.font = c.kind;
+                } else {
+                    c.theme = .{ .light = v.string, .dark = v.string };
+                    c.from.theme = c.kind;
+                }
             } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers")) {
-                c.options.set(key, v) catch log.warn("{s}: {s}: {s}; left out", .{ file, key, if (key[0] == 't') "not a whole number from 1 to 16" else "not true or false" });
+                if (c.options.set(key, v)) {
+                    if (key[0] == 't') c.from.tab_width = c.kind else c.from.line_numbers = c.kind;
+                } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, if (key[0] == 't') "not a whole number from 1 to 16" else "not true or false" });
             } else if (std.mem.eql(u8, key, "languages")) {
                 const over = try parseLanguages(a, v, file);
                 // A setting left out or refused keeps the one below.
@@ -344,6 +368,7 @@ pub const Config = struct {
             defer gpa.free(text);
             const before = c.usable;
             c.usable = true;
+            c.kind = l.kind;
             try c.apply(gpa, text, name);
             if (!c.usable) c.broken |= bit;
             c.usable = before;
@@ -379,7 +404,8 @@ pub const Config = struct {
 pub const settings = [_][]const u8{ "font", "theme", "tab_width", "line_numbers", "languages", "file_types", "language_servers" };
 
 /// A folder settings are read from (`layers.zig`).
-pub const Layer = @import("layers.zig").Layer;
+const layersMod = @import("layers.zig");
+pub const Layer = layersMod.Layer;
 
 /// The file's name in the config directory.
 pub const file_name = "config.json";
@@ -685,4 +711,25 @@ test "layers: many keys on both sides merge, each found" {
     }
     try testing.expectEqual(40_000, c.file_types.len);
     try testing.expectEqualStrings(".b0", c.file_types[0].pattern); // the higher layer's first
+}
+
+test "each setting says which layer it came from; a refused value doesn't count" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected (#62)
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.createDirPath(io, "shipped");
+    try tmp.dir.createDirPath(io, "machine");
+    try tmp.dir.createDirPath(io, "user");
+    try tmp.dir.writeFile(io, .{ .sub_path = "shipped/config.json", .data = "{ \"tab_width\": 4, \"theme\": \"default\" }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "machine/config.json", .data = "{ \"tab_width\": 2, \"font\": \"Mono\" }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "user/config.json", .data = "{ \"tab_width\": 99, \"theme\": { \"dark\": \"night\" } }" });
+    var dirs: [3]std.Io.Dir = undefined;
+    for (&dirs, [_][]const u8{ "shipped", "machine", "user" }) |*d, n| d.* = try tmp.dir.openDir(io, n, .{});
+    defer for (&dirs) |*d| d.close(io);
+    var c = try Config.load(testing.allocator, io, &.{ .{ .dir = dirs[0], .path = "s", .kind = .shipped }, .{ .dir = dirs[1], .path = "m", .kind = .machine }, .{ .dir = dirs[2], .path = "u", .kind = .user } });
+    defer c.deinit();
+    try testing.expectEqual(From{ .tab_width = .machine, .font = .machine, .theme = .user, .line_numbers = null }, c.from);
 }

@@ -18,6 +18,8 @@ const View = @import("view.zig").View;
 const configMod = @import("config.zig");
 const watchMod = @import("watch.zig");
 const themeMod = @import("theme.zig");
+const SettingsWindow = @import("settings_window.zig").Window;
+const layersMod = @import("layers.zig");
 const Watch = watchMod.Watch;
 const Keymap = @import("keymap.zig").Keymap;
 const remote = @import("remote.zig");
@@ -193,7 +195,8 @@ pub fn main(init: std.process.Init) !u8 {
         std.log.info("debug server listening on {s}", .{p});
     }
     defer if (build_options.debug_server) debug.deinit();
-    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .language = s.opened.languageName(), .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme };
+    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .language = s.opened.languageName(), .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .user_path = s.layers.user_path };
+    defer app.settings.deinit(gpa);
     // For timing a start (hyperfine): the run ends once the first frame
     // is shown.
     app.exit_after_first = std.mem.eql(u8, env.get("SWALA_STARTUP_EXIT") orelse "", "1");
@@ -253,6 +256,10 @@ const App = struct {
     scheme: ?zui.Theme.Scheme = null,
     /// The folders settings are read from (layers.zig).
     layers: []const configMod.Layer,
+    /// The user's settings folder, there or not (`Layers.user_path`).
+    user_path: ?[]const u8 = null,
+    /// The settings window (#82).
+    settings: SettingsWindow = .{},
     /// The document's language, for its tab width.
     language: ?[]const u8,
     watch: ?*Watch = null,
@@ -366,11 +373,42 @@ const App = struct {
     fn build(app: *App, f: *zui.Ui.Frame) !void {
         app.lock.lockUncancelable(app.io);
         defer app.lock.unlock(app.io);
+        if (f.window_id != .main) {
+            if (app.settings.id == f.window_id) try app.buildSettings(f);
+            return;
+        }
         app.timeStartup(f);
         app.followScheme(f);
         if (app.servers) |s| try s.poll(f);
         try app.buildView(f);
+        try app.openSettings(f);
         if (app.servers) |s| try s.flush(f);
+    }
+
+    /// A frame of the settings window: a change written reads
+    /// config.json again; "Open config.json" opens it in the main
+    /// window.
+    fn buildSettings(app: *App, f: *zui.Ui.Frame) !void {
+        const n = app.layers.len;
+        const user_broken = n > 0 and app.layers[n - 1].kind == .user and app.config.broken & (@as(u16, 1) << @intCast(@min(n - 1, 15))) != 0;
+        const out = try app.settings.build(f, .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken });
+        if (out.wrote) try app.reload();
+        if (out.open_file) if (app.user_path) |p| {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const path = std.fmt.bufPrint(&buf, "{s}/{s}", .{ p, configMod.file_name }) catch return;
+            _ = try app.view.openPath(path);
+        };
+    }
+
+    /// Opens the settings window when the view asked (Ctrl+,, the
+    /// palette): its themes listed from each layer's `themes/`.
+    fn openSettings(app: *App, f: *zui.Ui.Frame) !void {
+        if (!app.view.settings_asked) return;
+        app.view.settings_asked = false;
+        var buf: [layersMod.max_layers]std.Io.Dir = undefined;
+        const dirs = layersMod.openSub(app.layers, app.io, "themes", &buf);
+        defer for (dirs) |*d| d.close(app.io);
+        try app.settings.open(f, app.gpa, app.io, dirs);
     }
 
     /// The theme's variant for the desktop's color scheme (dark when it
@@ -619,6 +657,7 @@ test {
     _ = @import("jsonc.zig");
     _ = @import("config.zig");
     _ = @import("layers.zig");
+    _ = @import("settings_window.zig");
     _ = @import("watch.zig");
     _ = @import("commands.zig");
     _ = @import("readme.zig");
@@ -822,4 +861,51 @@ test "the theme follows the desktop's color scheme while swala runs, dark when i
     try ui.run(io, &w, &app, App.build);
     try std.testing.expectEqual(zui.Theme.light.colors.background, ui.theme.colors.background);
     try std.testing.expectEqual(zui.Theme.light.colors.background, s.theme.ui.colors.background); // what highlighters read
+}
+
+test "Ctrl+, opens the settings window, once; a change there reaches the editor" {
+    const gpa = std.testing.allocator;
+    defer @import("lines.zig").setTabWidth(4);
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("HOME", root);
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    ui.reduced_motion = true;
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path };
+    defer app.settings.deinit(gpa);
+    var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
+    defer w.close();
+    w.advance(50);
+    try ui.run(io, &w, &app, App.build);
+    for (0..2) |_| {
+        w.inject(.{ .key = .{ .key = .comma, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+        w.advance(50);
+        try ui.run(io, &w, &app, App.build);
+    }
+    try std.testing.expectEqual(1, w.others.items.len); // asked twice, opened once
+    const sw = w.others.items[0];
+    sw.advance(50);
+    w.advance(50);
+    try ui.run(io, &w, &app, App.build);
+    // Its frames are the settings window's: drawn in the theme's colors.
+    const bm = sw.bitmap();
+    const bg = ui.theme.colors.background;
+    try std.testing.expectEqual(@as(u32, 0xff) << 24 | @as(u32, bg.r) << 16 | @as(u32, bg.g) << 8 | bg.b, bm.pixels[@as(usize, @intCast(bm.width)) * 600 + 3]);
+    // What it writes reaches the editor.
+    try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "tab_width", "7");
+    try app.reload();
+    try std.testing.expectEqual(7, s.view.options.tab_width);
 }

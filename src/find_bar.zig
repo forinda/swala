@@ -73,7 +73,7 @@ pub const FindBar = struct {
     pub fn passes(bar: *const FindBar, a: Action, k: zui.Event.Key, to: zui.Id) bool {
         if (bar.owns(to) and takes(k)) return false;
         return switch (a) {
-            .save, .option, .open_find, .open_replace, .open_palette, .open_project_search, .toggle_problems => true,
+            .save, .option, .open_find, .open_replace, .open_palette, .open_project_search, .toggle_problems, .open_settings => true,
             .copy, .cut, .paste, .go_to_definition, .show_hover => false,
             .command => |c| switch (c) {
                 .find, .find_next, .find_previous, .select_all_matches, .replace, .replace_all => true,
