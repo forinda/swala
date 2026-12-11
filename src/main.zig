@@ -391,12 +391,6 @@ const App = struct {
     /// config.json again; "Open config.json" opens it in the main
     /// window.
     fn buildSettings(app: *App, f: *zui.Ui.Frame) !void {
-        // Nothing to save there: a close (its button, the desktop's)
-        // closes it at once, though swala asks for the main window.
-        if (f.close_requested) {
-            f.closeWindow();
-            return;
-        }
         const n = app.layers.len;
         const user_broken = n > 0 and app.layers[n - 1].kind == .user and app.config.broken & (@as(u16, 1) << @intCast(@min(n - 1, 15))) != 0;
         const out = try app.settings.build(f, .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken });

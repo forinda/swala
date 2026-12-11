@@ -200,6 +200,11 @@ pub const Window = struct {
 
     /// A frame of the window.
     pub fn build(w: *Window, f: *zui.Ui.Frame, ctx: Context) !Outcome {
+        // A close (its button, the desktop's) closes it at once, though
+        // swala asks for the main window (unsaved changes): there's
+        // nothing to save here. After the rows, so a value confirmed in
+        // the same frame (Enter in the font field) is written first.
+        defer if (f.close_requested) f.closeWindow();
         const ws = zui.widgets;
         const c = ctx.config;
         const a = f.arena;
@@ -391,6 +396,8 @@ const Harness = struct {
     w: zui.headless.Window,
     win: Window = .{},
     out: Outcome = .{},
+    /// A frame closed the window (`Frame.closeWindow`).
+    closed: bool = false,
 
     fn init(h: *Harness, shipped: []const u8, user: ?[]const u8) !void {
         const io = testing.io;
@@ -408,6 +415,7 @@ const Harness = struct {
         h.ui.reduced_motion = true;
         h.w = try .open(testing.allocator, 560, 760, 1);
         h.win = .{};
+        h.closed = false;
         try h.frame();
     }
 
@@ -431,6 +439,7 @@ const Harness = struct {
     fn build(h: *Harness, f: *zui.Ui.Frame) !void {
         const out = try h.win.build(f, .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .user_broken = h.config.broken & 4 != 0 });
         if (out.open_file) h.out.open_file = true;
+        if (f.close_window) h.closed = true;
         if (out.wrote) {
             h.out.wrote = true;
             const fresh = try h.load();
@@ -541,6 +550,22 @@ test "the window: the font saved on Enter" {
     h.w.inject(.{ .key = .{ .key = .enter, .code = 0, .mods = .{}, .pressed = true } });
     try h.frame();
     try testing.expectEqualStrings("monospace, Noto", h.config.font);
+}
+
+test "the window: a font typed, Enter and a close in one frame: saved, then closed" {
+    var h: Harness = undefined;
+    try h.init("{ \"font\": \"monospace\" }", null);
+    defer h.deinit();
+    h.ui.confirm_close = true; // as swala sets it: a close is asked
+    try h.click(.text_input, "Font");
+    h.w.inject(.{ .key = .{ .key = .end, .code = 0, .mods = .{}, .pressed = true } });
+    h.w.inject(.{ .text = .init(", Noto") });
+    h.w.inject(.{ .key = .{ .key = .enter, .code = 0, .mods = .{}, .pressed = true } });
+    h.w.advance(1000);
+    h.w.inject(.close);
+    try h.frame();
+    try testing.expectEqualStrings("monospace, Noto", h.config.font);
+    try testing.expect(h.closed);
 }
 
 test "the window in dark, light and high contrast: drawn in each theme's colors, the same rows" {
