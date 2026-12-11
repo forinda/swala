@@ -296,9 +296,44 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
 | `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
-| `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments) and `file_types`; `null` turns one off |
+| `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`) |
+| `plugins` | `{ "disabled": [] }` | `disabled`: plugins turned off by id, still installed ([Plugins](#plugins)) |
 
 `tab_width` and `line_numbers` can also be set from a key or a script with `set_option`.
+
+### Plugins
+
+A plugin is a folder holding a `plugin.json`, named for its id: `~/.local/share/swala/plugins/<id>/`
+(`$XDG_DATA_HOME/swala/plugins/` when that's set), or a distribution's in `swala/plugins/` in each of
+`$XDG_DATA_DIRS`; the same id in both, yours is used. Add the folder to add a plugin, delete it to remove it. A
+plugin brings language servers and file types for now (themes, icon sets, formatters and linters come later):
+
+```jsonc
+{
+  "schema": 1,
+  "id": "rust",                        // the folder's name: a-z, 0-9 and -
+  "name": "Rust",
+  "version": "1.2.0",
+  "authors": ["Ada Lovelace <ada@example.org>"],
+  "tags": ["rust", "language-server"],
+  "swala": ">=0.3.0",                  // the swala versions it works with
+  "contributes": {
+    "file_types": { ".ron": "json" },
+    "language_servers": [
+      { "name": "rust-analyzer", "language": "rust", "file_types": [".rs"],
+        "command": ["rust-analyzer"],  // on PATH, or "bin/<name>" in the plugin's folder
+        "settings": { "checkOnSave": true } }
+    ]
+  }
+}
+```
+
+Plugins sit between the machine's settings and yours: a plugin's server replaces the shipped or machine one for its
+language, and yours replaces the plugin's. Two plugins with a server for one language: the first by id is used, and
+the log says how to pick the other by its full name, `<plugin>:<server>`:
+`"language_servers": { "rust": "other-rust:ra" }`. `"plugins": { "disabled": ["rust"] }` turns a plugin off
+without removing it. A plugin whose manifest is wrong, or whose `swala` range leaves this version out, is left out
+and the log says why; the plugins in use are logged at the start.
 
 ### Themes
 

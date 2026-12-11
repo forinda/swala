@@ -1005,6 +1005,9 @@ test "two plugins with one language: the first by id" {
     var c = try loadTest(&tmp, "{}", null, &set);
     defer c.deinit();
     try testing.expectEqualStrings("a", serverFor(&c, "rust").?.command.?[0]);
+    var rust_servers: usize = 0;
+    for (c.language_servers) |ls| rust_servers += @intFromBool(std.mem.eql(u8, ls.language, "rust"));
+    try testing.expectEqual(1, rust_servers); // the other isn't kept behind it
     try testing.expectEqualStrings("taplo", serverFor(&c, "toml").?.command.?[0]);
     try testing.expectEqual(2, c.plugins_used.len);
 }
