@@ -391,6 +391,12 @@ const App = struct {
     /// config.json again; "Open config.json" opens it in the main
     /// window.
     fn buildSettings(app: *App, f: *zui.Ui.Frame) !void {
+        // Nothing to save there: a close (its button, the desktop's)
+        // closes it at once, though swala asks for the main window.
+        if (f.close_requested) {
+            f.closeWindow();
+            return;
+        }
         const n = app.layers.len;
         const user_broken = n > 0 and app.layers[n - 1].kind == .user and app.config.broken & (@as(u16, 1) << @intCast(@min(n - 1, 15))) != 0;
         const out = try app.settings.build(f, .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken });
@@ -911,6 +917,14 @@ test "Ctrl+, opens the settings window, once; a change there reaches the editor"
     try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "tab_width", "7");
     try app.reload();
     try std.testing.expectEqual(7, s.view.options.tab_width);
+    // Its close button (or the desktop's close) closes it alone, though
+    // swala asks before closing (confirm_close, for unsaved changes).
+    ui.confirm_close = true;
+    sw.advance(1000);
+    w.advance(1000);
+    sw.inject(.close);
+    try ui.run(io, &w, &app, App.build);
+    try std.testing.expectEqual(0, w.others.items.len);
 }
 
 test "a plugin in the data folder gives a server; turning it off in config.json takes it away on reload" {
