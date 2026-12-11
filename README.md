@@ -403,6 +403,22 @@ zig build --fork=../z-ui run                             # against a local zui c
 The releases are built as `zig build -Doptimize=ReleaseSafe -Dtarget=<arch>-linux-musl`: static, so they run on any
 distribution.
 
+### Testing on Windows
+
+Without Windows, `zig build test -Dtarget=x86_64-windows` compiles the tests for it (errors other than "unable to
+spawn" are real), and CI's `windows-latest` job runs them on every pull request.
+
+With a Windows VM you can reach over SSH, run them there yourself. A [dockur/windows](https://github.com/dockur/windows)
+container works well on Linux: real Windows under KVM, its SSH on `localhost:2222`. Install Zig 0.17 and Git in it,
+and put your public key in `C:\ProgramData\ssh\administrators_authorized_keys` (only Administrators and SYSTEM may
+access it, or Windows' OpenSSH ignores it). Windows has no rsync, so push your branch and have the VM fetch it:
+
+```sh
+ssh -p 2222 dev@localhost 'if (!(Test-Path C:\src\swala)) { git clone -q https://github.com/forinda/swala.git C:\src\swala }; cd C:\src\swala; git fetch -q origin <branch>; git checkout -q -B <branch> FETCH_HEAD; zig build test; "rc=$LASTEXITCODE"'
+```
+
+The shell there is PowerShell; `rc=0` and nothing else is a pass.
+
 ## Troubleshooting
 
 - **"XDG_RUNTIME_DIR is not set" or "WAYLAND_DISPLAY is not set"**: there's no Wayland session where you ran it (SSH,

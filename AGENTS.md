@@ -38,6 +38,10 @@ nothing (CI checks): Zig prints "failed command" above any test output, which re
 that logs on purpose lowers `std.testing.log_level` to `.err` and puts it back with `defer` (under `zig build`
 the test runner doesn't reset it between tests).
 
+**On real Windows:** README.md's "Testing on Windows" (a Windows VM over SSH, the branch fetched with git; else the
+Windows cross-build and CI). Pass the ssh command as one string, not through a shell variable (zsh doesn't split
+it).
+
 ## Layout
 
 | Path | What |
