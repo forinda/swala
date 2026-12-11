@@ -54,7 +54,7 @@ pub const ProblemsPanel = struct {
         const c = f.theme.colors;
         try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
         try f.add(.{ .rect = .{ .rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = @max(1, @round(s)) }, .color = c.border } });
-        try f.beginNode(.{ .role = .group, .bounds = rect });
+        try f.beginNode(.{ .role = .group, .label = "Problems", .bounds = rect });
         defer f.endNode();
         const pad = @round(8 * s);
         const ch = w.controlHeight(f);

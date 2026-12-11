@@ -122,7 +122,8 @@ it. swala needs a Wayland desktop session; without one it says what's missing an
   Replace all changes every match, one undo step per file; a file changed since the search is left alone and
   counted. At most 10,000 matches are listed.
 - **Undo and redo:** Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y. Each edit command is one step.
-- **The command palette:** Ctrl+Shift+P lists every command that needs no arguments, filtered as you type.
+- **The command palette:** Ctrl+Shift+P lists every command that needs no arguments by its title ("Select All
+  Matches", with its shortcut), filtered as you type.
 
 ### Selection commands
 
@@ -243,7 +244,7 @@ with its description and a JSON Schema of its arguments.
 
 ### The settings window
 
-Ctrl+Comma (or `open_settings` in the palette) opens a window with the settings most people change: tab width,
+Ctrl+Comma (or Open Settings in the palette) opens a window with the settings most people change: tab width,
 line numbers, the theme and whether it follows the desktop's light or dark style or stays one, and the font. Each
 row says where its value comes from (built in, shipped with swala, set for this machine, or set by you); a value
 of yours has a Reset row, which takes it out of your file so the one below shows again. The theme and font apply

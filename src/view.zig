@@ -541,13 +541,13 @@ pub const View = struct {
             _ = try zui.widgets.palette(f, palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &.{}, .{});
             return false;
         }
-        const items = try f.arena.alloc(zui.widgets.PaletteItem, commands.no_args.len);
-        for (commands.no_args, items) |c, *it| {
+        const items = try f.arena.alloc(zui.widgets.PaletteItem, commands.palette.len);
+        for (commands.palette, items) |c, *it| {
             const buf = try f.arena.alloc(u8, 128);
-            it.* = .{ .label = c.name, .detail = v.keymap.shortcut(buf, c.name) orelse "" };
+            it.* = .{ .label = c.title, .detail = v.keymap.shortcut(buf, c.name) orelse "" };
         }
         const chosen = try zui.widgets.palette(f, palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = "Run a command", .return_focus = v.palette_return }) orelse return false;
-        const name = commands.no_args[chosen].name;
+        const name = commands.palette[chosen].name;
         if (PromptKind.named(name)) |kind| {
             v.prompt.show(kind);
             v.prompt.focus_field = true;
@@ -1471,11 +1471,11 @@ pub const View = struct {
         const pad = @round(f.theme.spacing.lg * s);
         const w = @min(f.width, 420 * s);
         const text_h = 2 * ctrl;
-        const h = 2 * pad + ctrl + gap + text_h + gap + ctrl;
+        const h = 2 * pad + ctrl + gap + text_h + pad + ctrl;
         const r = try zui.widgets.beginDialog(f, @src(), &v.close_dialog, w, h, .{ .title = "Save Changes?" }) orelse return;
         // A window cut short (120 px at least) cuts the text, never
         // the buttons.
-        try zui.widgets.label(f, .{ .x = r.x, .y = r.y, .w = r.w, .h = @max(0, @min(text_h, r.h - ctrl - gap)) }, try changedSentence(f.arena, docs), .{ .wrap = true });
+        try zui.widgets.label(f, .{ .x = r.x, .y = r.y, .w = r.w, .h = @max(0, @min(text_h, r.h - ctrl - pad)) }, try changedSentence(f.arena, docs), .{ .wrap = true });
         const bw = @min(100 * s, @max(0, (r.w - 2 * gap) / 3));
         const y = r.y + r.h - ctrl;
         var x = r.x + r.w - 3 * bw - 2 * gap;
@@ -1484,7 +1484,10 @@ pub const View = struct {
         var save_all = false;
         cancel = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ctrl }, "Cancel", .{});
         x += bw + gap;
-        discard = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ctrl }, "Discard", .{});
+        // Destructive: a primary button in the theme's error color, as
+        // zui's widgets example draws one (red text on the hover gray
+        // would fall under 4.5:1).
+        discard = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ctrl }, "Discard", .{ .kind = .primary, .style = .{ .colors = .{ .accent = f.theme.colors.invalid } } });
         x += bw + gap;
         save_all = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ctrl }, "Save", .{ .kind = .primary });
         // Closed before `endDialog`, which then gives the focus back to
@@ -4053,6 +4056,32 @@ test "Ctrl+Shift+P opens the command palette; typing filters, Enter runs the com
     try expectContents(&h, "x");
 }
 
+test "the palette names commands in words, title case, and leaves out what only agents read" {
+    var h: Harness = undefined;
+    try h.init("cat dog");
+    defer h.deinit();
+    h.key(.p, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    var labels: usize = 0;
+    for (h.ui.semantics) |n| if (n.role == .label and n.parent != null and h.ui.semantics[n.parent.?].role == .list_item) {
+        labels += 1;
+        // A shortcut ("Ctrl+A") or a title: no command ids.
+        try std.testing.expect(std.mem.indexOfScalar(u8, n.label, '_') == null);
+        try std.testing.expect(std.ascii.isUpper(n.label[0]));
+    };
+    try std.testing.expect(labels > 0);
+    for ([_][]const u8{ "problems", "project_results", "Problems", "Project Results" }) |hidden|
+        for (@import("commands.zig").palette) |c| try std.testing.expect(!std.mem.eql(u8, c.title, hidden));
+    // Typing a word of the title finds it.
+    h.w.inject(.{ .text = .init("all matches") });
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .label, "Select All Matches") != null);
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.expect(!h.view.palette_open);
+}
+
 test "F3 still steps from the palette's field: only the find bar's own keys skip their bindings" {
     var h: Harness = undefined;
     try h.init("cat cat cat");
@@ -4257,6 +4286,31 @@ test "Ctrl+Shift+F searches the project; Enter opens the selected match" {
     try std.testing.expect(!h.view.project.open);
     try std.testing.expectEqual(null, h.view.project.search); // stopped
     try std.testing.expectEqualStrings("678", h.view.project.query.items); // reopened on the selected match: it's the query
+}
+
+test "project search: its options are toggle buttons named in words, pressed when on; one match in one file says so" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    h.key(.f, .{ .ctrl = true, .shift = true });
+    h.w.inject(.{ .text = .init("const cat") }); // in src/b.zig only
+    try h.frame();
+    try ProjectFixture.settle(&h);
+    _ = nodeOf(&h.ui, .group, "Project Search") orelse return error.TestUnnamedPanel;
+    _ = nodeOf(&h.ui, .label, "1 match in 1 file") orelse return error.TestPlural;
+    for ([_][]const u8{ "Match Case", "Match Whole Word", "Use Regular Expression" }) |name| {
+        const n = nodeOf(&h.ui, .toggle_button, name) orelse return error.TestNoToggle;
+        try std.testing.expect(!n.state.pressed);
+    }
+    const n = nodeOf(&h.ui, .toggle_button, "Match Case").?;
+    h.click(.{ .x = n.bounds.x + n.bounds.w / 2, .y = n.bounds.y + n.bounds.h / 2 });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.project.case_sensitive);
+    try std.testing.expect(nodeOf(&h.ui, .toggle_button, "Match Case").?.state.pressed);
 }
 
 test "a folder in the files field (src/) searches the files under it" {
@@ -5527,6 +5581,8 @@ test "lsp: the problems panel with none says so" {
     try r.frame();
     try std.testing.expectEqualStrings("Problems: 0 errors, 0 warnings, 0 info", problemsList(&r.ui).?.label);
     _ = nodeOf(&r.ui, .label, "No problems in the open files.") orelse return error.TestExpectedEmptyState;
+    // The panel itself is named, for screen readers moving by region.
+    _ = nodeOf(&r.ui, .group, "Problems") orelse return error.TestUnnamedPanel;
 }
 
 test "lsp: F12 selects the definition the server names; with no server for the file, it says so" {
@@ -5606,7 +5662,7 @@ test "lsp: the problems panel lists every source's problems; Enter goes to one; 
     try std.testing.expectEqual(21, r.range()[0]); // typed in the text
     // From the palette: the keys go to the list.
     r.key(.p, .{ .ctrl = true, .shift = true });
-    r.w.inject(.{ .text = .init("toggle_problems") });
+    r.w.inject(.{ .text = .init("toggle problems") });
     try r.frame();
     r.key(.enter, .{});
     try r.frame();
@@ -5778,13 +5834,13 @@ test "#3: the palette's selection commands: a pattern one asks, the rest run; a 
     defer h.deinit();
     h.key(.a, .{ .ctrl = true });
     h.key(.p, .{ .ctrl = true, .shift = true });
-    h.w.inject(.{ .text = .init("sort_selections") });
+    h.w.inject(.{ .text = .init("sort selections") });
     try h.frame();
     h.key(.enter, .{});
     try h.frame();
     try expectContents(&h, "a\nb\n");
     h.key(.p, .{ .ctrl = true, .shift = true });
-    h.w.inject(.{ .text = .init("drop_matching") });
+    h.w.inject(.{ .text = .init("drop selections matching") });
     try h.frame();
     h.key(.enter, .{});
     try h.frame();
@@ -5833,6 +5889,38 @@ test "#60: closing with nothing changed closes at once" {
     try h.frame();
     try std.testing.expect(h.view.closing);
     try std.testing.expectEqual(null, nodeOf(&h.ui, .dialog, "Save Changes?"));
+}
+
+test "#60: Save Changes?: Discard filled in the theme's error color, the message clear of the buttons" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    var path_buf: [192]u8 = undefined;
+    const a = try p.files.?.open(try std.fmt.bufPrint(&path_buf, "{s}/a.txt", .{h.view.project.root}));
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.view.show(&a.doc.editor, &a.doc, null);
+    try h.view.runLocal(.{ .insert = .{ .text = "x" } });
+    h.w.close();
+    h.w = try .open(std.testing.allocator, 800, 500, 1);
+    h.askClose();
+    try h.frame();
+    const msg = nodeOf(&h.ui, .label, "a.txt has unsaved changes. Closing without saving loses them.") orelse return error.TestExpectedDialog;
+    const discard = nodeOf(&h.ui, .button, "Discard").?;
+    try std.testing.expect(msg.bounds.y + msg.bounds.h + 8 <= discard.bounds.y);
+    // Filled with the error color: some pixel of it is that red.
+    const red = zui.Bitmap.pack(h.ui.theme.colors.invalid);
+    const bm = h.w.bitmap();
+    var found = false;
+    const x0: usize = @intFromFloat(discard.bounds.x);
+    const y0: usize = @intFromFloat(discard.bounds.y);
+    for (y0..y0 + @as(usize, @intFromFloat(discard.bounds.h))) |y| for (x0..x0 + @as(usize, @intFromFloat(discard.bounds.w))) |x| {
+        if (bm.pixels[y * bm.stride + x] == red) found = true;
+    };
+    try std.testing.expect(found);
 }
 
 test "#60: closing with changes asks first; Cancel keeps the window and the text" {
@@ -6212,7 +6300,7 @@ test "Ctrl+, and the palette's open_settings ask for the settings window" {
     try std.testing.expect(h.view.settings_asked);
     h.view.settings_asked = false;
     h.key(.p, .{ .ctrl = true, .shift = true });
-    h.w.inject(.{ .text = .init("open_settings") });
+    h.w.inject(.{ .text = .init("open settings") });
     try h.frame();
     h.key(.enter, .{});
     try h.frame();
