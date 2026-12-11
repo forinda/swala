@@ -54,6 +54,12 @@ const search = @import("../project/search.zig");
 const Background = @import("../syntax/Background.zig");
 const Client = @import("../lsp/Client.zig");
 const startup = @import("../startup.zig");
+const git = struct {
+    const Repo = @import("../git/Repo.zig");
+    const Oid = Repo.Oid;
+    const object = @import("../git/object.zig");
+    const status = @import("../git/status.zig");
+};
 
 /// How big the inputs are: `full` for numbers, `tiny` for tests.
 pub const Scale = enum {
@@ -98,6 +104,9 @@ pub const Bench = struct {
     /// Only list the benchmarks a run would make (as results measuring
     /// nothing), running none: what budgets.zon must name.
     list_only: bool = false,
+    /// The folder `git_read_head` finds its repository from: null, the
+    /// working folder's (full) or the test fixture (tiny).
+    git_repo: ?[]const u8 = null,
     /// The allocations counted when the benchmark being run began, and
     /// the operations it does (`begin`).
     began_allocs: usize = 0,
@@ -118,6 +127,8 @@ pub const Bench = struct {
         try b.startups();
         try b.projectSearch();
         try b.highlightEdit();
+        try b.gitRead();
+        try b.gitStatus();
     }
 
     fn wants(b: *Bench, name: []const u8) bool {
@@ -427,6 +438,92 @@ pub const Bench = struct {
             got.clearRetainingCapacity();
         }
         try b.record(result, "done", "ms", samples);
+    }
+
+    /// A repository's HEAD read as `git archive` would: HEAD's commit,
+    /// every tree under it and every blob, each object inflated and its
+    /// deltas applied; a fresh `Repo` per sample (its packs mapped anew,
+    /// its delta cache empty), as `git cat-file --batch` starts.
+    fn gitRead(b: *Bench) !void {
+        const name = "git_read_head";
+        if (!b.wants(name)) return;
+        const fixture = "src/git/testdata/fixture.git";
+        var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const from = b.git_repo orelse cwd_buf[0..try std.Io.Dir.cwd().realPathFile(b.io, ".", &cwd_buf)];
+        const n = @max(3, b.samples / 4);
+        const samples = try b.gpa.alloc(f64, n);
+        defer b.gpa.free(samples);
+        // Trees to read, and how deep each is: a tree that names one of
+        // its folders above it (a damaged repository) is refused, not
+        // walked forever.
+        const Todo = struct { oid: git.Oid, depth: usize };
+        var stack: std.ArrayList(Todo) = .empty;
+        var above: std.ArrayList(git.Oid) = .empty;
+        defer above.deinit(b.gpa);
+        defer stack.deinit(b.gpa);
+        b.begin(b.warmup + n);
+        for (0..b.warmup + n) |i| {
+            const t = b.now();
+            // The fixture only for a tiny run with no `--git`: a folder
+            // outside any repository is an error, not another repository.
+            var repo = if (b.scale == .tiny and b.git_repo == null)
+                try git.Repo.open(b.gpa, b.io, fixture, null, .{})
+            else
+                (try git.Repo.discover(b.gpa, b.io, from, .{})) orelse return error.NoRepository;
+            defer repo.deinit();
+            var head_buf: [512]u8 = undefined;
+            const commit = (try repo.head(&head_buf)).oid orelse return error.NoCommit;
+            stack.clearRetainingCapacity();
+            {
+                const c = (try repo.read(b.gpa, commit)) orelse return error.MissingObject;
+                defer c.deinit(b.gpa);
+                try stack.append(b.gpa, .{ .oid = (try git.object.Commit.parse(c.data)).tree, .depth = 0 });
+            }
+            while (stack.pop()) |todo| {
+                above.shrinkRetainingCapacity(todo.depth);
+                for (above.items) |a| if (std.mem.eql(u8, &a, &todo.oid)) return error.Malformed;
+                try above.append(b.gpa, todo.oid);
+                const t_obj = (try repo.read(b.gpa, todo.oid)) orelse return error.MissingObject;
+                defer t_obj.deinit(b.gpa);
+                var it: git.object.TreeIterator = .init(t_obj.data);
+                while (try it.next()) |e| switch (e.kind() orelse continue) {
+                    .tree => try stack.append(b.gpa, .{ .oid = e.oid, .depth = todo.depth + 1 }),
+                    .submodule => {},
+                    .file, .executable, .symlink => {
+                        const blob = (try repo.read(b.gpa, e.oid)) orelse return error.MissingObject;
+                        blob.deinit(b.gpa);
+                    },
+                };
+            }
+            if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+        }
+        try b.record(name, "read", "ms", samples);
+    }
+
+    /// `git status` of a repository (`git_repo`, else the working
+    /// folder's; tiny: the fixture's work tree as `status.zig`'s test
+    /// writes it isn't at hand, so swala's own): index against HEAD,
+    /// every tracked file's stat data, untracked files walked. A fresh
+    /// `Repo` per sample; the OS's file cache warm, as for `git status`
+    /// run twice.
+    fn gitStatus(b: *Bench) !void {
+        const name = "git_status";
+        if (!b.wants(name)) return;
+        var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const from = b.git_repo orelse cwd_buf[0..try std.Io.Dir.cwd().realPathFile(b.io, ".", &cwd_buf)];
+        const n = @max(3, b.samples / 4);
+        const samples = try b.gpa.alloc(f64, n);
+        defer b.gpa.free(samples);
+        b.begin(b.warmup + n);
+        for (0..b.warmup + n) |i| {
+            const t = b.now();
+            var repo = (try git.Repo.discover(b.gpa, b.io, from, .{})) orelse return error.NoRepository;
+            defer repo.deinit();
+            var s = try git.status.status(b.gpa, b.io, &repo, .{ .walk = .{ .hidden = true, .git = true, .global = .{} } });
+            defer s.deinit();
+            if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+        }
+        try b.record(name, "done", "ms", samples);
     }
 
     fn highlightEdit(b: *Bench) !void {

@@ -98,6 +98,17 @@ fn read(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, path: []const u8)
 /// The raw value of the last `key` in `[section]` of `text`, its comment
 /// cut and its ends trimmed; null when it isn't there.
 pub fn find(text: []const u8, section: []const u8, key: []const u8) ?[]const u8 {
+    return last(text, section, key, true);
+}
+
+/// The last `key` in `[section]` of `text` as `find` gives it, but even
+/// a value `find` can't read (a line continued with `\\`, an open
+/// quote): when it isn't `find`'s, the setting is there but unread.
+pub fn rawValue(text: []const u8, section: []const u8, key: []const u8) ?[]const u8 {
+    return last(text, section, key, false);
+}
+
+fn last(text: []const u8, section: []const u8, key: []const u8, readable: bool) ?[]const u8 {
     var in_section = false;
     var found: ?[]const u8 = null;
     var lines = std.mem.splitScalar(u8, text, '\n');
@@ -114,12 +125,12 @@ pub fn find(text: []const u8, section: []const u8, key: []const u8) ?[]const u8 
             // `[core] key = value` on one line.
             const rest = std.mem.trim(u8, line[end + 1 ..], " \t");
             if (in_section and rest.len > 0) if (valueOf(rest, key)) |v| {
-                if (wellFormed(v)) found = v;
+                if (!readable or wellFormed(v)) found = v;
             };
             continue;
         }
         if (in_section) if (valueOf(line, key)) |v| {
-            if (wellFormed(v)) found = v;
+            if (!readable or wellFormed(v)) found = v;
         };
     }
     return found;

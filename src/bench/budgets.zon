@@ -47,4 +47,10 @@
     .{ .name = "lsp_offset_1MB_line", .best = 58, .allocs = 0, .kb = 2624 },
     .{ .name = "lsp_diagnose_10k_1MB_line", .best = 33, .allocs = 0, .kb = 2624 },
     .{ .name = "type_100k_carets", .best = 2300, .allocs = 9084403, .kb = 507392 },
+    // swala's own repository (CI's checkout): it grows with every story,
+    // so these two are held loosely, about twice what's measured (HEAD
+    // read: 756 allocations, 9216 KiB; status: 1 ms, 27, 192 KiB). Raise
+    // them when its tree has doubled.
+    .{ .name = "git_read_head", .best = 180, .allocs = 1200, .kb = 18432 },
+    .{ .name = "git_status", .best = 20, .allocs = 60, .kb = 512 },
 }

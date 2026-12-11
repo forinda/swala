@@ -670,6 +670,12 @@ test {
     _ = @import("bench/suite.zig");
     _ = @import("bench/budget.zig");
     _ = @import("find.zig");
+    _ = @import("git/object.zig");
+    _ = @import("git/delta.zig");
+    _ = @import("git/pack.zig");
+    _ = @import("git/index.zig");
+    _ = @import("git/Repo.zig");
+    _ = @import("git/status.zig");
     _ = @import("decorations.zig");
     _ = @import("lsp/framing.zig");
     _ = @import("lsp/position.zig");
