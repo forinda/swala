@@ -58,6 +58,7 @@ const git = struct {
     const Repo = @import("../git/Repo.zig");
     const Oid = Repo.Oid;
     const object = @import("../git/object.zig");
+    const status = @import("../git/status.zig");
 };
 
 /// How big the inputs are: `full` for numbers, `tiny` for tests.
@@ -127,6 +128,7 @@ pub const Bench = struct {
         try b.projectSearch();
         try b.highlightEdit();
         try b.gitRead();
+        try b.gitStatus();
     }
 
     fn wants(b: *Bench, name: []const u8) bool {
@@ -496,6 +498,32 @@ pub const Bench = struct {
             if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
         }
         try b.record(name, "read", "ms", samples);
+    }
+
+    /// `git status` of a repository (`git_repo`, else the working
+    /// folder's; tiny: the fixture's work tree as `status.zig`'s test
+    /// writes it isn't at hand, so swala's own): index against HEAD,
+    /// every tracked file's stat data, untracked files walked. A fresh
+    /// `Repo` per sample; the OS's file cache warm, as for `git status`
+    /// run twice.
+    fn gitStatus(b: *Bench) !void {
+        const name = "git_status";
+        if (!b.wants(name)) return;
+        var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const from = b.git_repo orelse cwd_buf[0..try std.Io.Dir.cwd().realPathFile(b.io, ".", &cwd_buf)];
+        const n = @max(3, b.samples / 4);
+        const samples = try b.gpa.alloc(f64, n);
+        defer b.gpa.free(samples);
+        b.begin(b.warmup + n);
+        for (0..b.warmup + n) |i| {
+            const t = b.now();
+            var repo = (try git.Repo.discover(b.gpa, b.io, from, .{})) orelse return error.NoRepository;
+            defer repo.deinit();
+            var s = try git.status.status(b.gpa, b.io, &repo, .{ .walk = .{ .hidden = true, .git = true, .global = .{} } });
+            defer s.deinit();
+            if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+        }
+        try b.record(name, "done", "ms", samples);
     }
 
     fn highlightEdit(b: *Bench) !void {

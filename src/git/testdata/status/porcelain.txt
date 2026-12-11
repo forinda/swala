@@ -1,0 +1,12 @@
+A  added.txt
+MM both.txt
+ D deleted.txt
+ A intent.txt
+ M modified.txt
+ M script.sh
+M  staged.txt
+D  staged_deleted.txt
+ T typechange
+?? .hidden
+?? newdir/a/b.txt
+?? untracked.txt
