@@ -195,7 +195,7 @@ pub fn main(init: std.process.Init) !u8 {
         std.log.info("debug server listening on {s}", .{p});
     }
     defer if (build_options.debug_server) debug.deinit();
-    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .language = s.opened.languageName(), .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .user_path = s.layers.user_path };
+    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = s.opened.languageName(), .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .user_path = s.layers.user_path };
     defer app.settings.deinit(gpa);
     // For timing a start (hyperfine): the run ends once the first frame
     // is shown.
@@ -256,6 +256,8 @@ const App = struct {
     scheme: ?zui.Theme.Scheme = null,
     /// The folders settings are read from (layers.zig).
     layers: []const configMod.Layer,
+    /// The plugins found at startup (plugin.zig).
+    plugins: ?*const @import("plugin.zig").Set = null,
     /// The user's settings folder, there or not (`Layers.user_path`).
     user_path: ?[]const u8 = null,
     /// The settings window (#82).
@@ -447,7 +449,7 @@ const App = struct {
     // ponytail: font and theme are set up once (glyph cache, highlight
     // styles resolved per theme); applying them live needs both rebuilt.
     fn reload(app: *App) !void {
-        var fresh = try configMod.Config.load(app.gpa, app.io, app.layers);
+        var fresh = try configMod.Config.loadWith(app.gpa, app.io, app.layers, app.plugins);
         if (fresh.broken & ~app.config.broken != 0) {
             fresh.deinit();
             std.log.warn("{s}: keeping the settings in use", .{configMod.file_name});
@@ -658,6 +660,7 @@ test {
     _ = @import("config.zig");
     _ = @import("layers.zig");
     _ = @import("settings_window.zig");
+    _ = @import("plugin.zig");
     _ = @import("watch.zig");
     _ = @import("commands.zig");
     _ = @import("readme.zig");
@@ -908,4 +911,42 @@ test "Ctrl+, opens the settings window, once; a change there reaches the editor"
     try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "tab_width", "7");
     try app.reload();
     try std.testing.expectEqual(7, s.view.options.tab_width);
+}
+
+test "a plugin in the data folder gives a server; turning it off in config.json takes it away on reload" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("HOME", root);
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.createDirPath(io, "data/swala/plugins/rust");
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/rust/plugin.json", .data =
+        \\{ "schema": 1, "id": "rust", "name": "Rust", "version": "1.0.0", "swala": ">=0.0.1",
+        \\  "contributes": { "language_servers": [ { "name": "ra", "language": "rust", "file_types": [".rs"], "command": ["bin/ra"] } ] } }
+    });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path };
+    const rust = struct {
+        fn command(c: *const configMod.Config) ?[]const u8 {
+            for (c.language_servers) |ls| if (std.mem.eql(u8, ls.language, "rust")) return (ls.command orelse return null)[0];
+            return null;
+        }
+    }.command;
+    const want = try std.fmt.bufPrint(&p, "{s}/data/swala/plugins/rust/bin/ra", .{root});
+    try std.testing.expectEqualStrings(want, rust(&s.config).?);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"plugins\": { \"disabled\": [\"rust\"] } }" });
+    try app.reload();
+    try std.testing.expectEqual(null, rust(&s.config));
 }

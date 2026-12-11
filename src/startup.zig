@@ -29,6 +29,8 @@ const themeMod = @import("theme.zig");
 const configMod = @import("config.zig");
 const watchMod = @import("watch.zig");
 const layersMod = @import("layers.zig");
+const plugin = @import("plugin.zig");
+const build_options = @import("build_options");
 const Keymap = @import("keymap.zig").Keymap;
 const Files = @import("files.zig").Files;
 const Rope = @import("rope.zig").Rope;
@@ -144,6 +146,8 @@ pub const Startup = struct {
     /// edit made before the watches start is seen.
     config_seen: u64 = 0,
     keys_seen: u64 = 0,
+    /// The plugins found at startup (plugin.zig); the config points into them.
+    plugins: plugin.Set,
     config: configMod.Config,
 
     catalog: ?d.Catalog = null,
@@ -200,6 +204,7 @@ pub const Startup = struct {
             .xdg_config_home = env.get("XDG_CONFIG_HOME"),
             .xdg_config_dirs = env.get("XDG_CONFIG_DIRS"),
             .xdg_data_dirs = env.get("XDG_DATA_DIRS"),
+            .xdg_data_home = env.get("XDG_DATA_HOME"),
         };
         s.layers.open(io, places);
         // The user's folder made when it isn't there, so it's a layer (and
@@ -213,7 +218,17 @@ pub const Startup = struct {
         errdefer s.layers.close(io);
         s.config_seen = watchMod.stamp(io, s.layers.dirs(), configMod.file_name);
         s.keys_seen = watchMod.stamp(io, s.layers.dirs(), Keymap.file_name);
-        s.config = try configMod.Config.load(gpa, io, s.layers.all());
+        // Plugins: folders in the data folders (#96), between the
+        // machine's layer and the user's.
+        s.plugins = try plugin.scan(gpa, io, places, build_options.version);
+        errdefer s.plugins.deinit();
+        if (s.plugins.plugins.len > 0) {
+            var line: std.Io.Writer.Allocating = .init(gpa);
+            defer line.deinit();
+            for (s.plugins.plugins, 0..) |p, i| line.writer.print("{s}{s} {s}", .{ if (i > 0) ", " else "", p.id, p.version }) catch {};
+            std.log.info("plugins: {s}", .{line.written()});
+        }
+        s.config = try configMod.Config.loadWith(gpa, io, s.layers.all(), &s.plugins);
         errdefer s.config.deinit();
         s.phases.mark(io, .config);
 
@@ -332,6 +347,7 @@ pub const Startup = struct {
         s.loaded.deinit();
         if (s.catalog) |*c| c.deinit();
         s.config.deinit();
+        s.plugins.deinit();
         s.layers.close(io);
     }
 };

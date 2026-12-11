@@ -146,7 +146,9 @@ pub fn init(gpa: std.mem.Allocator) Client {
 /// Starts the server and sends `initialize` for the folder `root_uri`.
 /// The state is `.starting` until it answers (`Heard.ready`); on an
 /// error, `.dead`.
-pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []const u8) (LaunchError || error{OutOfMemory})!void {
+/// Starts the server `argv` for the project at `root_uri`, sending
+/// `init_options` (its settings) as `initializationOptions` when given.
+pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []const u8, init_options: ?std.json.Value) (LaunchError || error{OutOfMemory})!void {
     std.debug.assert(c.state == .dead);
     ignoreSigpipe();
     const p = try launch.call(launch.ctx, argv);
@@ -161,22 +163,34 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
     c.pending.clearRetainingCapacity();
     c.caps = .{};
     const name = std.fs.path.basename(root_uri);
-    c.request(.initialize, .{
-        .processId = if (builtin.os.tag == .linux) @as(?i64, linux.getpid()) else null,
+    const pid = if (builtin.os.tag == .linux) @as(?i64, linux.getpid()) else null;
+    const folders = &[_]struct { uri: []const u8, name: []const u8 }{.{ .uri = root_uri, .name = name }};
+    const offered = .{
+        .general = .{ .positionEncodings = &[_][]const u8{ "utf-8", "utf-16" } },
+        .textDocument = .{
+            .synchronization = .{ .didSave = true },
+            .hover = .{ .contentFormat = &[_][]const u8{ "plaintext", "markdown" } },
+            .definition = .{ .linkSupport = true },
+            .publishDiagnostics = .{ .versionSupport = true },
+        },
+        .workspace = .{ .configuration = true, .workspaceFolders = true },
+    };
+    // Two literals: `initializationOptions` left out, not null, without any.
+    const sent = if (init_options) |o| c.request(.initialize, .{
+        .processId = pid,
         .clientInfo = .{ .name = "swala" },
         .rootUri = root_uri,
-        .workspaceFolders = &[_]struct { uri: []const u8, name: []const u8 }{.{ .uri = root_uri, .name = name }},
-        .capabilities = .{
-            .general = .{ .positionEncodings = &[_][]const u8{ "utf-8", "utf-16" } },
-            .textDocument = .{
-                .synchronization = .{ .didSave = true },
-                .hover = .{ .contentFormat = &[_][]const u8{ "plaintext", "markdown" } },
-                .definition = .{ .linkSupport = true },
-                .publishDiagnostics = .{ .versionSupport = true },
-            },
-            .workspace = .{ .configuration = true, .workspaceFolders = true },
-        },
-    }) catch |e| {
+        .workspaceFolders = folders,
+        .capabilities = offered,
+        .initializationOptions = o,
+    }) else c.request(.initialize, .{
+        .processId = pid,
+        .clientInfo = .{ .name = "swala" },
+        .rootUri = root_uri,
+        .workspaceFolders = folders,
+        .capabilities = offered,
+    });
+    sent catch |e| {
         c.kill();
         return e;
     };
@@ -817,14 +831,29 @@ const Rig = struct {
     }
 };
 
+test "a server's settings go as initializationOptions" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const opts = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), "{\"checkOnSave\":true}", .{});
+    try r.c.start(r.f.launch(), &.{"fake"}, "file:///project", opts);
+    try r.pump();
+    const init_ = (try r.f.named(try r.f.received(), "initialize"))[0];
+    try testing.expect(init_.object.get("params").?.object.get("initializationOptions").?.object.get("checkOnSave").?.bool);
+}
+
 test "initialize offers UTF-8 and UTF-16; the server's pick is used, UTF-16 without one" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
-    try r.c.start(r.f.launch(), &.{"fake"}, "file:///project");
+    try r.c.start(r.f.launch(), &.{"fake"}, "file:///project", null);
     try r.pump();
     const init_ = (try r.f.named(try r.f.received(), "initialize"))[0];
+    try testing.expect(init_.object.get("params").?.object.get("initializationOptions") == null);
     const caps = init_.object.get("params").?.object.get("capabilities").?;
     const encs = caps.object.get("general").?.object.get("positionEncodings").?.array.items;
     try testing.expectEqualStrings("utf-8", encs[0].string);
@@ -1284,7 +1313,7 @@ test "a real process: its exit is heard through a Sources watch and it is reaped
     };
     var spawned: Spawned = .{ .io = testing.io };
     const launch: Launch = .{ .ctx = &spawned, .call = Spawned.call };
-    try c.start(launch, &.{ "/bin/sh", "-c", "exit 3" }, "file:///p");
+    try c.start(launch, &.{ "/bin/sh", "-c", "exit 3" }, "file:///p", null);
     const pid = spawned.pid.?;
     var sources = @import("zui").Sources.init(testing.allocator);
     defer sources.deinit();
@@ -1305,6 +1334,6 @@ test "a real process: its exit is heard through a Sources watch and it is reaped
     try testing.expectEqual(.dead, c.state);
     var status: i32 = 0;
     try testing.expectEqual(.CHILD, linux.errno(linux.wait4(pid, &status, linux.W.NOHANG, null))); // reaped: no zombie
-    try testing.expectError(error.NotFound, c.start(launch, &.{"/nonexistent/swala-no-such-server"}, "file:///p"));
+    try testing.expectError(error.NotFound, c.start(launch, &.{"/nonexistent/swala-no-such-server"}, "file:///p", null));
     try testing.expectEqual(.dead, c.state);
 }

@@ -78,6 +78,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "zui", .module = bench_zui }},
         }),
     });
+    bench.root_module.addOptions("build_options", options);
     addTreeSitter(b, bench.root_module, target, .ReleaseFast);
     const run_bench = b.addRunArtifact(bench);
     run_bench.setCwd(b.path("."));

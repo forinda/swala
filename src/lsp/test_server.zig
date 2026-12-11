@@ -158,7 +158,7 @@ pub fn pump(f: *Fake, c: *Client, arena: std.mem.Allocator, heard: *std.ArrayLis
 /// Starts `c` on `f` and answers its `initialize` with `result` (JSON):
 /// the client is ready.
 pub fn ready(f: *Fake, c: *Client, arena: std.mem.Allocator, result: []const u8) !void {
-    try c.start(f.launch(), &.{"fake"}, "file:///project");
+    try c.start(f.launch(), &.{"fake"}, "file:///project", null);
     var heard: std.ArrayList(Client.Heard) = .empty;
     try pump(f, c, arena, &heard);
     const init = (try f.named(try f.received(), "initialize"))[0];

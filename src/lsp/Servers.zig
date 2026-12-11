@@ -97,6 +97,9 @@ const Server = struct {
     argv: [][]u8,
     /// `zig → zls` with no setting: a missing zls is no error.
     builtin: bool,
+    /// Its settings, copied (the config holding them goes on a reload),
+    /// sent as `initializationOptions`; owned.
+    init_options: ?std.json.Parsed(std.json.Value) = null,
     /// "lsp:<language>": its decorations' source; owned.
     source: []u8,
     client: Client,
@@ -156,6 +159,7 @@ fn freeServer(s: *Servers, sv: *Server) void {
     sv.client.deinit();
     for (sv.argv) |a| s.gpa.free(a);
     s.gpa.free(sv.argv);
+    if (sv.init_options) |*o| o.deinit();
     s.gpa.free(sv.language);
     s.gpa.free(sv.source);
     s.gpa.destroy(sv);
@@ -309,9 +313,23 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
         argv[n] = try s.gpa.dupe(u8, a);
         n += 1;
     }
-    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .source = source, .client = .init(s.gpa) };
+    var init_options = if (set.settings) |v| try copyValue(s.gpa, v) else null;
+    errdefer if (init_options) |*o| o.deinit();
+    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .init_options = init_options, .source = source, .client = .init(s.gpa) };
     s.servers.appendAssumeCapacity(sv);
     return sv;
+}
+
+/// `v` copied into an arena of its own: written out and read back
+/// (config.zig keeps settings within `max_settings_depth`, so the writer's
+/// depth limit isn't reached).
+fn copyValue(gpa: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!std.json.Parsed(std.json.Value) {
+    const text = try std.json.Stringify.valueAlloc(gpa, v, .{});
+    defer gpa.free(text);
+    return std.json.parseFromSlice(std.json.Value, gpa, text, .{}) catch |e| switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => unreachable, // the writer's own output
+    };
 }
 
 fn start(s: *Servers, sv: *Server) void {
@@ -324,7 +342,7 @@ fn start(s: *Servers, sv: *Server) void {
         sv.gave_up = true;
         return;
     }
-    sv.client.start(s.launch, @ptrCast(sv.argv), s.root_uri) catch |e| switch (e) {
+    sv.client.start(s.launch, @ptrCast(sv.argv), s.root_uri, if (sv.init_options) |o| o.value else null) catch |e| switch (e) {
         error.NotFound => if (sv.builtin) {
             // Not installed: nothing to say but once, at info.
             if (!s.zls_missing) log.info("{s}: not found on PATH; no language server for {s} files", .{ sv.argv[0], sv.language });
@@ -566,7 +584,7 @@ fn diagnose(sv: *Server, arena: std.mem.Allocator, uri: []const u8, version: ?i6
 // --- config
 
 /// A server set for a language.
-pub const Set = struct { language: []const u8, command: []const []const u8, builtin: bool = false };
+pub const Set = struct { language: []const u8, command: []const []const u8, builtin: bool = false, settings: ?std.json.Value = null };
 
 const zls: []const []const u8 = &.{"zls"};
 
@@ -582,7 +600,7 @@ pub fn setFor(config: *const Config, o: *const Files.Open) ?Set {
             if (std.mem.eql(u8, n, ls.language)) break true;
         } else false else false;
         if (!hit) continue;
-        return .{ .language = ls.language, .command = ls.command orelse return null };
+        return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings };
     }
     for (config.language_servers) |ls| if (std.mem.eql(u8, ls.language, "zig")) return null;
     const l = o.language orelse return null;
@@ -891,6 +909,14 @@ test "config: a server for other files by file_types, \"zig\": null turns zls of
     try r.answerInit(caps);
     const td = (try r.last("textDocument/didOpen")).object.get("params").?.object.get("textDocument").?.object;
     try testing.expectEqualStrings("rust", td.get("languageId").?.string);
+
+    var o: Rig = undefined;
+    try o.init("{\"language_servers\":{\"rust\":{\"command\":[\"ra\"],\"file_types\":[\".rs\"],\"settings\":{\"checkOnSave\":true}}}}");
+    defer o.deinit();
+    _ = try o.open("m.rs", "fn main() {}");
+    try o.frame(0);
+    const init_ = try o.last("initialize");
+    try testing.expect(init_.object.get("params").?.object.get("initializationOptions").?.object.get("checkOnSave").?.bool);
 
     var m: Rig = undefined;
     try m.init("{\"language_servers\":{\"rust\":{\"command\":[\"nope\"],\"file_types\":[\".rs\"]}}}");
