@@ -187,22 +187,28 @@ fn isLink(mode: u32) bool {
 
 /// HEAD's tree flattened into its files, sorted by path as the index is.
 fn headFiles(a: std.mem.Allocator, repo: *Repo) Error![]HeadFile {
-    var buf: [256]u8 = undefined;
+    var buf: [512]u8 = undefined;
     const commit_id = (try repo.head(&buf)).oid orelse return &.{};
     const commit = (try repo.read(a, commit_id)) orelse return error.Malformed;
     const tree_id = (try object.Commit.parse(commit.data)).tree;
     var files: std.ArrayList(HeadFile) = .empty;
-    const Todo = struct { prefix: []const u8, oid: object.Oid };
+    // Each tree's depth: one naming a folder above it (only a damaged
+    // repository can) is refused, not walked forever.
+    const Todo = struct { prefix: []const u8, oid: object.Oid, depth: usize };
     var todo: std.ArrayList(Todo) = .empty;
-    try todo.append(a, .{ .prefix = "", .oid = tree_id });
+    var above: std.ArrayList(object.Oid) = .empty;
+    try todo.append(a, .{ .prefix = "", .oid = tree_id, .depth = 0 });
     while (todo.pop()) |t| {
+        above.shrinkRetainingCapacity(t.depth);
+        for (above.items) |o| if (std.mem.eql(u8, &o, &t.oid)) return error.Malformed;
+        try above.append(a, t.oid);
         const tree = (try repo.read(a, t.oid)) orelse return error.Malformed;
         if (tree.kind != .tree) return error.Malformed;
         var it: object.TreeIterator = .init(tree.data);
         while (try it.next()) |e| {
             const path = if (t.prefix.len == 0) try a.dupe(u8, e.name) else try std.fmt.allocPrint(a, "{s}/{s}", .{ t.prefix, e.name });
             if (e.kind() == .tree) {
-                try todo.append(a, .{ .prefix = path, .oid = e.oid });
+                try todo.append(a, .{ .prefix = path, .oid = e.oid, .depth = t.depth + 1 });
             } else try files.append(a, .{ .path = path, .mode = e.mode, .oid = e.oid });
         }
     }
@@ -419,6 +425,41 @@ test "stat data: equal and older than the index is clean; racy, or any field off
         st.permissions = .executable_file;
         try testing.expect(!statMatches(e, st, ns + 1));
     }
+}
+
+test "a tree naming itself (a damaged repository) is an error, not a walk forever" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    // A tree stored under an id it doesn't hash to, holding that id as
+    // its folder `sub`.
+    const loop_hex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const loop = object.parseHex(loop_hex).?;
+    try tmp.dir.createDirPath(io, ".git/objects/aa");
+    try tmp.dir.createDirPath(io, ".git/refs/heads");
+    const tree = "tree 32\x0040000 sub\x00" ++ loop;
+    const tree_z = try object.zlibOf(tree);
+    defer testing.allocator.free(tree_z);
+    try tmp.dir.writeFile(io, .{ .sub_path = ".git/objects/aa/" ++ loop_hex[2..], .data = tree_z });
+    const body = "tree " ++ loop_hex ++ "\nauthor Test <test@example.com> 0 +0000\ncommitter Test <test@example.com> 0 +0000\n\nx\n";
+    var head_buf: [32]u8 = undefined;
+    const commit = try std.fmt.bufPrint(&head_buf, "commit {d}\x00", .{body.len});
+    const whole = try std.mem.concat(testing.allocator, u8, &.{ commit, body });
+    defer testing.allocator.free(whole);
+    const id = object.hash(.commit, body);
+    const commit_z = try object.zlibOf(whole);
+    defer testing.allocator.free(commit_z);
+    const hex = object.hex(id);
+    var name_buf: [64]u8 = undefined;
+    try tmp.dir.createDirPath(io, try std.fmt.bufPrint(&name_buf, ".git/objects/{s}", .{hex[0..2]}));
+    try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&name_buf, ".git/objects/{s}/{s}", .{ hex[0..2], hex[2..] }), .data = commit_z });
+    try tmp.dir.writeFile(io, .{ .sub_path = ".git/HEAD", .data = "ref: refs/heads/main\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = ".git/refs/heads/main", .data = &hex });
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = path_buf[0..try tmp.dir.realPathFile(io, ".", &path_buf)];
+    var repo = (try Repo.discover(testing.allocator, io, root, .{})).?;
+    defer repo.deinit();
+    try testing.expectError(error.Malformed, status(testing.allocator, io, &repo, .{ .untracked = false }));
 }
 
 test "a bare repository has no status" {

@@ -199,7 +199,8 @@ pub const TreeIterator = struct {
 
 const testing = std.testing;
 
-fn zlibOf(data: []const u8) ![]u8 {
+/// `data` as zlib, for tests writing loose objects.
+pub fn zlibOf(data: []const u8) ![]u8 {
     const flate = std.compress.flate;
     var out: std.Io.Writer.Allocating = try .initCapacity(testing.allocator, 64);
     defer out.deinit();
