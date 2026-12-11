@@ -42,6 +42,8 @@ pub const Places = struct {
     xdg_config_home: ?[]const u8 = null,
     xdg_config_dirs: ?[]const u8 = null,
     xdg_data_dirs: ?[]const u8 = null,
+    /// Where the user's plugins are (`plugin.zig`).
+    xdg_data_home: ?[]const u8 = null,
 };
 
 /// The layers' folders, least specific first, the user's last: their

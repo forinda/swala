@@ -306,6 +306,101 @@ fn refuse(path: []const u8, why: []const u8) ?Plugin {
     return null;
 }
 
+/// The plugins found, sorted by id; strings in its arena.
+pub const Set = struct {
+    arena: std.heap.ArenaAllocator,
+    plugins: []const Plugin = &.{},
+
+    pub fn deinit(s: *Set) void {
+        s.arena.deinit();
+    }
+
+    pub fn get(s: *const Set, id: []const u8) ?*const Plugin {
+        for (s.plugins) |*p| if (std.mem.eql(u8, p.id, id)) return p;
+        return null;
+    }
+};
+
+/// At most this many plugins are read.
+pub const max_plugins = 256;
+
+/// The plugins in the user's folder (`$XDG_DATA_HOME/swala/plugins`, else
+/// `~/.local/share/swala/plugins`) and a distribution's (`swala/plugins`
+/// in each of `$XDG_DATA_DIRS`), for this swala (`swala_version`). The
+/// same id twice: the user's, else the first data dir's. Folders that
+/// are links, start with a dot or hold no readable manifest are skipped.
+pub fn scan(gpa: std.mem.Allocator, io: Io, places: layers.Places, swala_version: []const u8) error{OutOfMemory}!Set {
+    var set: Set = .{ .arena = .init(gpa) };
+    errdefer set.deinit();
+    const a = set.arena.allocator();
+    var found: std.ArrayList(Plugin) = .empty;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+
+    var roots: std.ArrayList(struct { []const u8, Source }) = .empty;
+    if (absolute(places.xdg_data_home)) |h| {
+        try roots.append(a, .{ try std.fmt.allocPrint(a, "{s}/swala/plugins", .{std.mem.trimEnd(u8, h, "/")}), .user });
+    } else if (absolute(places.home)) |h| try roots.append(a, .{ try std.fmt.allocPrint(a, "{s}/.local/share/swala/plugins", .{std.mem.trimEnd(u8, h, "/")}), .user });
+    const dirs = if (places.xdg_data_dirs) |d| (if (d.len == 0) "/usr/local/share:/usr/share" else d) else "/usr/local/share:/usr/share";
+    var it = std.mem.splitScalar(u8, dirs, ':');
+    while (it.next()) |d| if (absolute(d)) |dir|
+        try roots.append(a, .{ try std.fmt.allocPrint(a, "{s}/swala/plugins", .{std.mem.trimEnd(u8, dir, "/")}), .distribution });
+
+    for (roots.items) |r| {
+        const root, const source = r;
+        var dir = Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch |e| {
+            if (e != error.FileNotFound) log.info("{s}: {t}; no plugins from there", .{ root, e });
+            continue;
+        };
+        defer dir.close(io);
+        var entries = dir.iterate();
+        while (entries.next(io) catch |e| {
+            log.info("{s}: {t}; the rest of its plugins left out", .{ root, e });
+            break;
+        }) |e| {
+            if (e.name.len == 0 or e.name[0] == '.') continue;
+            if (e.kind == .sym_link) {
+                log.warn("{s}/{s}: a link; plugins must be folders of their own, left out", .{ root, e.name });
+                continue;
+            }
+            if (e.kind != .directory) continue;
+            if (seen.contains(e.name)) {
+                log.info("{s}/{s}: another copy is used", .{ root, e.name });
+                continue;
+            }
+            if (found.items.len == max_plugins) {
+                log.warn("{s}: over {d} plugins; the rest left out", .{ root, max_plugins });
+                break;
+            }
+            const id = try a.dupe(u8, e.name);
+            const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ root, id });
+            var name_buf: [std.fs.max_path_bytes]u8 = undefined;
+            const manifest = std.fmt.bufPrint(&name_buf, "{s}/plugin.json", .{id}) catch continue;
+            const text = dir.readFileAlloc(io, manifest, a, .limited(max_manifest)) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => {
+                    log.warn("{s}/plugin.json: {t}; plugin left out", .{ path, err });
+                    continue;
+                },
+            };
+            const p = try parse(a, text, id, path, source, swala_version) orelse continue;
+            try seen.put(a, id, {});
+            try found.append(a, p);
+        }
+    }
+    std.mem.sort(Plugin, found.items, {}, struct {
+        fn less(_: void, x: Plugin, y: Plugin) bool {
+            return std.mem.order(u8, x.id, y.id) == .lt;
+        }
+    }.less);
+    set.plugins = found.items;
+    return set;
+}
+
+fn absolute(p: ?[]const u8) ?[]const u8 {
+    const s = p orelse return null;
+    return if (s.len > 0 and std.fs.path.isAbsolute(s)) s else null;
+}
+
 const testing = std.testing;
 
 const rust_manifest =
@@ -476,4 +571,102 @@ test "every prefix and byte flip of a manifest" {
         defer arena.deinit();
         _ = try parseTest(arena.allocator(), &buf, "rust");
     }
+}
+
+fn manifestFor(a: std.mem.Allocator, id: []const u8, version: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a,
+        \\{{ "schema": 1, "id": "{s}", "name": "{s}", "version": "{s}", "swala": ">=0.0.1",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "s", "language": "{s}", "command": ["bin/s"] }} ] }} }}
+    , .{ id, id, version, id });
+}
+
+fn putPlugin(dir: Io.Dir, under: []const u8, id: []const u8, text: []const u8) !void {
+    var buf: [256]u8 = undefined;
+    const sub = try std.fmt.bufPrint(&buf, "{s}/swala/plugins/{s}", .{ under, id });
+    try dir.createDirPath(testing.io, sub);
+    var d = try dir.openDir(testing.io, sub, .{});
+    defer d.close(testing.io);
+    try d.writeFile(testing.io, .{ .sub_path = "plugin.json", .data = text });
+}
+
+fn tmpRoot(tmp: *testing.TmpDir, buf: []u8) ![]const u8 {
+    return buf[0..try tmp.dir.realPath(testing.io, buf)];
+}
+
+test "plugins come from the user's folder and the distribution's" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try putPlugin(tmp.dir, "home", "rust", try manifestFor(a, "rust", "1.0.0"));
+    try putPlugin(tmp.dir, "dist", "go", try manifestFor(a, "go", "1.0.0"));
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try tmpRoot(&tmp, &root_buf);
+    var set = try scan(testing.allocator, testing.io, .{
+        .xdg_data_home = try std.fmt.allocPrint(a, "{s}/home", .{root}),
+        .xdg_data_dirs = try std.fmt.allocPrint(a, "rel:{s}/dist", .{root}),
+    }, "1.0.0");
+    defer set.deinit();
+    try testing.expectEqual(2, set.plugins.len);
+    try testing.expectEqualStrings("go", set.plugins[0].id);
+    try testing.expectEqual(Source.distribution, set.plugins[0].source);
+    try testing.expectEqualStrings("rust", set.plugins[1].id);
+    try testing.expectEqual(Source.user, set.plugins[1].source);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}/home/swala/plugins/rust", .{root}), set.plugins[1].path);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}/home/swala/plugins/rust/bin/s", .{root}), set.plugins[1].language_servers[0].command[0]);
+    try testing.expect(set.get("go") != null);
+    try testing.expect(set.get("nope") == null);
+}
+
+test "the user's copy wins" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .warn; // the shadowed copy is logged at info
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try putPlugin(tmp.dir, "home", "rust", try manifestFor(a, "rust", "2.0.0"));
+    try putPlugin(tmp.dir, "dist", "rust", try manifestFor(a, "rust", "1.0.0"));
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try tmpRoot(&tmp, &root_buf);
+    var set = try scan(testing.allocator, testing.io, .{
+        .xdg_data_home = try std.fmt.allocPrint(a, "{s}/home", .{root}),
+        .xdg_data_dirs = try std.fmt.allocPrint(a, "{s}/dist", .{root}),
+    }, "1.0.0");
+    defer set.deinit();
+    try testing.expectEqual(1, set.plugins.len);
+    try testing.expectEqualStrings("2.0.0", set.plugins[0].version);
+}
+
+test "what isn't a plugin is skipped" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try putPlugin(tmp.dir, "home", "good", try manifestFor(a, "good", "1.0.0"));
+    try putPlugin(tmp.dir, "home", "broken", "{ nope");
+    try putPlugin(tmp.dir, "home", ".rust.new", try manifestFor(a, ".rust.new", "1.0.0"));
+    try putPlugin(tmp.dir, "elsewhere", "linked", try manifestFor(a, "linked", "1.0.0"));
+    try tmp.dir.createDirPath(testing.io, "home/swala/plugins/empty");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "home/swala/plugins/x", .data = "" });
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try tmpRoot(&tmp, &root_buf);
+    try tmp.dir.symLink(testing.io, try std.fmt.allocPrint(a, "{s}/elsewhere/swala/plugins/linked", .{root}), "home/swala/plugins/linked", .{ .is_directory = true });
+    var set = try scan(testing.allocator, testing.io, .{ .xdg_data_home = try std.fmt.allocPrint(a, "{s}/home", .{root}), .xdg_data_dirs = "/nonexistent" }, "1.0.0");
+    defer set.deinit();
+    try testing.expectEqual(1, set.plugins.len);
+    try testing.expectEqualStrings("good", set.plugins[0].id);
+}
+
+test "no places, no plugins" {
+    var set = try scan(testing.allocator, testing.io, .{ .xdg_data_dirs = "/nonexistent" }, "1.0.0");
+    defer set.deinit();
+    try testing.expectEqual(0, set.plugins.len);
 }
