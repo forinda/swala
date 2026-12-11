@@ -132,7 +132,7 @@ pub const Prompt = struct {
     /// until the next `show`). `editor`: for the find query and a
     /// replace's preview. `text_id`: where the keys go back when it
     /// closes, unless a press outside put them on another control.
-    pub fn build(p: *Prompt, f: *zui.Ui.Frame, editor: *Editor, text_id: zui.Id) !?Editor.Command {
+    pub fn build(p: *Prompt, f: *zui.Ui.Frame, area: zui.DrawList.Rect, editor: *Editor, text_id: zui.Id) !?Editor.Command {
         if (!p.open) return null;
         const gpa = editor.gpa;
         const s = f.scale;
@@ -155,7 +155,7 @@ pub const Prompt = struct {
         const wc = try w.fieldContent(f, "Replace with", try w.fixedContent(f, field_w, ch), with_opts);
         const with_h = if (replace) @ceil(wc.height(wc.ctx, field_w)) else 0;
         const height = 2 * pad + pattern_h + (if (replace) gap + with_h else 0) + gap + ch;
-        const anchor: zui.DrawList.Rect = .{ .x = @round((f.width - width) / 2), .y = @round(f.content.y + f.content.h * 0.15), .w = width, .h = 0 };
+        const anchor: zui.DrawList.Rect = .{ .x = @round((f.width - width) / 2), .y = @round(area.y + area.h * 0.15), .w = width, .h = 0 };
         var run: ?Editor.Command = null;
         var closed_by_press = false;
         if (try w.beginPopup(f, @src(), &p.open, anchor, width, height, .{ .role = .dialog, .label = p.kind.title() })) |r| {

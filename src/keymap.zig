@@ -374,8 +374,8 @@ pub const Keymap = struct {
         for (km.bindings.items) |b| {
             const bound = switch (b.action) {
                 .command => |cmd| std.mem.eql(u8, @tagName(cmd), name) and withoutArgs(cmd),
-                .save, .go_to_definition, .show_hover, .toggle_problems, .open_settings => std.mem.eql(u8, name, @tagName(b.action)),
-                else => false,
+                .option => false,
+                else => std.mem.eql(u8, name, @tagName(b.action)),
             };
             if (!bound or km.shadowed(b.strokes.slice())) continue;
             var w: std.Io.Writer = .fixed(buf);

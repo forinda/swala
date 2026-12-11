@@ -670,6 +670,7 @@ test {
     _ = @import("bench/suite.zig");
     _ = @import("bench/budget.zig");
     _ = @import("find.zig");
+    _ = @import("menu_bar.zig");
     _ = @import("git/object.zig");
     _ = @import("git/delta.zig");
     _ = @import("git/pack.zig");

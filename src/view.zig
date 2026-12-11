@@ -13,6 +13,7 @@ const Editor = @import("Editor.zig");
 const Buffer = Editor.Buffer;
 const Document = @import("Document.zig");
 const keymap = @import("keymap.zig");
+const menu_bar = @import("menu_bar.zig");
 const Keymap = keymap.Keymap;
 const syntax = @import("syntax/tree_sitter.zig");
 const highlight = @import("syntax/highlight.zig");
@@ -591,7 +592,10 @@ pub const View = struct {
         var notice_h: f32 = 0;
         // The window less zui's title bar, which it draws over the top
         // where the desktop draws none (GNOME).
-        const area = f.content;
+        // The menu bar along the top, then the rest.
+        const bar_h = menu_bar.height(f);
+        const menu_rect: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y, .w = f.content.w, .h = bar_h };
+        const area: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y + bar_h, .w = f.content.w, .h = @max(0, f.content.h - bar_h) };
         defer v.frames_built +|= 1;
         // Not in the first frame: screen readers hear what changes after
         // it (zui's AT-SPI bridge sends no events for the first).
@@ -735,6 +739,16 @@ pub const View = struct {
         const waiting = v.editor.find_pending != null;
         if (try v.editor.syncFind() and waiting and v.editor.find_pending == null) moved = true;
 
+        // The menu bar: an item runs as its shortcut would, before the
+        // bars and panels it may open are built.
+        if (try menu_bar.build(f, menu_rect, &v.keymap, .{ .problems_open = v.problems.open })) |entry| switch (entry) {
+            .action => |a| if (try v.act(f, a, .{ .code = 0, .pressed = true }, f.events.len)) {
+                moved = true;
+            },
+            .quit => if ((try v.changedDocs(f.arena)).len == 0) v.close(f) else {
+                v.close_dialog = true;
+            },
+        };
         // The find bar, before the text is measured: what it runs (replace
         // all) shows in this frame.
         // Built hidden too: it slides out and gives the focus back.
@@ -773,9 +787,13 @@ pub const View = struct {
         // The command palette, over everything (a popup layer); what it
         // runs shows in this frame.
         if (try v.buildPalette(f)) moved = true;
+        // Over the text, below the bars above it (the find bar's field
+        // stays reachable).
+        const bars_h = notice_h + v.find_bar.shown;
+        const below_bars: zui.DrawList.Rect = .{ .x = area.x, .y = area.y + bars_h, .w = area.w, .h = @max(0, area.h - bars_h) };
         // A selection command's pattern, asked for over the text; what it
         // runs shows in this frame.
-        if (try v.prompt.build(f, v.editor, click_id)) |cmd| {
+        if (try v.prompt.build(f, below_bars, v.editor, click_id)) |cmd| {
             _ = v.runLocalSummary(f.arena, cmd) catch |e| if (Editor.refusal(e) == null) return e;
             moved = true;
         }
@@ -2732,7 +2750,7 @@ test "keys and text typed into swala edit the buffer; caret and selection are dr
     try std.testing.expectEqualStrings("hello!\nworld", t);
     try std.testing.expectEqual(.{ 11, 12 }, h.range(0));
     try std.testing.expect(h.shows(zui.Theme.dark.colors.selection));
-    try std.testing.expectEqualStrings("lines 1-2 of 2; line 2, column 5", h.ui.semantics[2].value);
+    try std.testing.expectEqualStrings("lines 1-2 of 2; line 2, column 5", docNode(&h.ui).value);
 }
 
 test "Enter, Tab, Backspace, Delete, word moves, undo and redo" {
@@ -2803,8 +2821,8 @@ test "typing past the bottom scrolls the caret into view" {
     defer h.deinit();
     for (0..30) |_| h.key(.enter, .{});
     try h.frame();
-    try std.testing.expect(std.mem.startsWith(u8, h.ui.semantics[2].value, "lines 2"));
-    try std.testing.expect(std.mem.endsWith(u8, h.ui.semantics[2].value, "line 31, column 1"));
+    try std.testing.expect(std.mem.startsWith(u8, docNode(&h.ui).value, "lines 2"));
+    try std.testing.expect(std.mem.endsWith(u8, docNode(&h.ui).value, "line 31, column 1"));
 }
 
 test "a selection on a long line read only in part draws without overflowing" {
@@ -3010,7 +3028,7 @@ test "a caret far into a long line is drawn and clicked from the columns in view
     try h.frame();
     var want: [64]u8 = undefined;
     const cols = lines.columns(text.items[0..line_len]);
-    try std.testing.expect(std.mem.endsWith(u8, h.ui.semantics[2].value, try std.fmt.bufPrint(&want, "line 1, column {d}", .{cols + 1})));
+    try std.testing.expect(std.mem.endsWith(u8, docNode(&h.ui).value, try std.fmt.bufPrint(&want, "line 1, column {d}", .{cols + 1})));
     // A frame reads from a column near the view, not the line's start.
     var before = h.view.walked;
     try h.frame();
@@ -3197,7 +3215,8 @@ fn rectsOf(f: *const zui.Ui.Frame, c: zui.Color, out: []zui.DrawList.Rect) []zui
 
 /// x of the first glyph `glyph` drawn in `f`.
 fn glyphAt(f: *const zui.Ui.Frame, glyph: u16) ?f32 {
-    for (f.list.commands.items) |cmd| if (cmd == .glyph and cmd.glyph.glyph == glyph) return cmd.glyph.x;
+    // Below the menu bar: its titles' letters aren't the text's.
+    for (f.list.commands.items) |cmd| if (cmd == .glyph and cmd.glyph.glyph == glyph and cmd.glyph.y > menu_bar.height(f)) return cmd.glyph.x;
     return null;
 }
 
@@ -3478,7 +3497,7 @@ test "highlighted: typing during a slow parse keeps drawing, and ends in the col
     const x0 = h.colX(0);
     const x1 = h.colX(@floatFromInt(first_line));
     const y_first = h.view.geometry.line0_y + h.view.geometry.line_h;
-    for (f.list.commands.items) |cmd| if (cmd == .glyph and cmd.glyph.y < y_first and cmd.glyph.x >= x0 - 0.5 and cmd.glyph.x < x1) {
+    for (f.list.commands.items) |cmd| if (cmd == .glyph and cmd.glyph.y >= h.view.geometry.line0_y and cmd.glyph.y < y_first and cmd.glyph.x >= x0 - 0.5 and cmd.glyph.x < x1) {
         const col: usize = @intFromFloat(@round((cmd.glyph.x - x0) / h.view.geometry.column_w));
         const style = for (spans.items) |s| {
             if (s.start <= col and col < s.end) break s.style;
@@ -3494,6 +3513,12 @@ test "highlighted: typing during a slow parse keeps drawing, and ends in the col
 fn nodeNamed(ui: *const zui.Ui, label: []const u8) ?zui.semantics.Node {
     for (ui.semantics) |n| if (std.mem.eql(u8, n.label, label)) return n;
     return null;
+}
+
+/// The text's node.
+fn docNode(ui: *const zui.Ui) zui.semantics.Node {
+    for (ui.semantics) |n| if (n.role == .document) return n;
+    unreachable;
 }
 
 fn nodeOf(ui: *const zui.Ui, role: zui.semantics.Role, label: []const u8) ?zui.semantics.Node {
@@ -3551,7 +3576,7 @@ test "the caret's line number is drawn in the text color, the others muted" {
     const f = try h.built();
     const c = zui.Theme.dark.colors;
     var rows: [3]?zui.Color = @splat(null);
-    for (f.list.commands.items) |cmd| if (cmd == .glyph and cmd.glyph.x < h.view.geometry.text_x - h.view.geometry.column_w) {
+    for (f.list.commands.items) |cmd| if (cmd == .glyph and cmd.glyph.y >= h.view.geometry.line0_y and cmd.glyph.x < h.view.geometry.text_x - h.view.geometry.column_w) {
         const row: usize = @intFromFloat(@floor((cmd.glyph.y - h.view.geometry.line0_y) / h.view.geometry.line_h));
         if (row < 3) rows[row] = cmd.glyph.color;
     };
@@ -3753,7 +3778,7 @@ test "with the find bar open, the text starts below it: glyphs and highlights on
     // "Find", above).
     try std.testing.expect(h.view.geometry.line0_y >= bar_h);
     var below: usize = 0;
-    for (f.list.commands.items) |c| if (c == .glyph and c.glyph.y >= bar_h) {
+    for (f.list.commands.items) |c| if (c == .glyph and c.glyph.y >= h.view.geometry.line0_y) {
         below += 1;
     };
     try std.testing.expectEqual(6, below);
@@ -4034,6 +4059,113 @@ test "the find bar's controls stay inside it in a narrow window" {
             };
         };
     }
+}
+
+test "the menu bar runs an item as its shortcut would, and gives the keys back to the text" {
+    var h: Harness = undefined;
+    try h.init("cat dog");
+    defer h.deinit();
+    try h.w.resize(600, 480, 1); // room for a whole menu
+    try h.frame();
+    h.clickNode(.menuitem, "Edit");
+    try h.frame();
+    h.clickNode(.menuitem, "Select All");
+    try h.frame();
+    try std.testing.expectEqual(.{ 0, 7 }, h.range(0));
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try expectContents(&h, "x");
+}
+
+test "the menu bar by keyboard: Alt+E opens Edit, Escape gives the keys back to the text" {
+    var h: Harness = undefined;
+    try h.init("cat dog");
+    defer h.deinit();
+    try h.w.resize(600, 480, 1);
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Undo") == null);
+    h.key(.e, .{ .alt = true });
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Undo") != null);
+    try expectContents(&h, "cat dog");
+    h.key(.escape, .{});
+    try h.frame();
+    h.key(.escape, .{});
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Undo") == null);
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try expectContents(&h, "xcat dog");
+}
+
+test "File › Quit with unsaved changes asks first" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    var path_buf: [192]u8 = undefined;
+    const a = try p.files.?.open(try std.fmt.bufPrint(&path_buf, "{s}/a.txt", .{h.view.project.root}));
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.view.show(&a.doc.editor, &a.doc, null);
+    try h.view.runLocal(.{ .insert = .{ .text = "x" } });
+    try h.w.resize(600, 480, 1);
+    try h.frame();
+    try std.testing.expect(!h.view.close_dialog);
+    h.clickNode(.menuitem, "File");
+    try h.frame();
+    h.clickNode(.menuitem, "Quit");
+    try h.frame();
+    try std.testing.expect(h.view.close_dialog);
+}
+
+test "Edit › Find opens the find bar with what's typed next in its field" {
+    var h: Harness = undefined;
+    try h.init("cat dog");
+    defer h.deinit();
+    try h.w.resize(600, 480, 1); // room for a whole menu
+    try h.frame();
+    h.clickNode(.menuitem, "Edit");
+    try h.frame();
+    h.clickNode(.menuitem, "Find");
+    try h.frame();
+    h.w.inject(.{ .text = .init("dog") });
+    try h.frame();
+    try expectContents(&h, "cat dog");
+    try std.testing.expectEqualStrings("dog", h.view.find_bar.find.query.items);
+}
+
+test "menu items show the keymap's shortcuts, rebinding followed; Problems checked while shown" {
+    var h: Harness = undefined;
+    try h.init("cat dog");
+    defer h.deinit();
+    try h.w.resize(600, 480, 1); // room for a whole menu
+    try h.frame();
+    h.clickNode(.menuitem, "Edit");
+    try h.frame();
+    try std.testing.expectEqualStrings("Ctrl+Z", nodeOf(&h.ui, .menuitem, "Undo").?.shortcut);
+    try std.testing.expectEqualStrings("Ctrl+F", nodeOf(&h.ui, .menuitem, "Find").?.shortcut);
+    h.key(.escape, .{});
+    try h.view.keymap.unbind("ctrl+z");
+    try h.view.keymap.bind("ctrl+u", .{ .command = .{ .undo = .{} } });
+    try h.frame();
+    h.clickNode(.menuitem, "Edit");
+    try h.frame();
+    try std.testing.expectEqualStrings("Ctrl+U", nodeOf(&h.ui, .menuitem, "Undo").?.shortcut);
+    h.key(.escape, .{});
+    try h.frame();
+    h.clickNode(.menuitem, "View");
+    try h.frame();
+    try std.testing.expectEqualStrings("Ctrl+Shift+P", nodeOf(&h.ui, .menuitem, "Command Palette").?.shortcut);
+    try std.testing.expect(!nodeOf(&h.ui, .menuitem, "Problems").?.state.checked);
+    h.clickNode(.menuitem, "Problems");
+    try h.frame();
+    try std.testing.expect(h.view.problems.open);
+    h.clickNode(.menuitem, "View");
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Problems").?.state.checked);
 }
 
 test "Ctrl+Shift+P opens the command palette; typing filters, Enter runs the command" {
@@ -5776,6 +5908,8 @@ test "#3: a press outside closes the prompt and keeps the focus where it went; E
     var h: Harness = undefined;
     try h.init("a\nb\n");
     defer h.deinit();
+    // Room for the prompt below the menu and find bars, as a window has.
+    try h.w.resize(300, 260, 1);
     h.key(.a, .{ .ctrl = true });
     h.key(.i, .{ .shift = true, .alt = true }); // split_lines
     try h.frame();
