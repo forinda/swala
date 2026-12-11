@@ -142,6 +142,60 @@ pub const no_args: []const Described = blk: {
     break :blk out;
 };
 
+/// What the command palette lists: a command and its title.
+pub const Titled = struct { name: []const u8, title: []const u8 };
+
+/// Each command the palette could run, by name: its title there, in
+/// title case as GNOME's menus are; null leaves it out (what only an
+/// agent reads, as data). A command with no entry doesn't compile.
+const titles = .{
+    .delete = "Delete Left",
+    .add_cursor = "Add Cursor Below",
+    .collapse = "Keep First Selection",
+    .select_all = "Select All",
+    .undo = "Undo",
+    .redo = "Redo",
+    .find_next = "Find Next",
+    .find_previous = "Find Previous",
+    .select_all_matches = "Select All Matches",
+    .clear_decorations = null,
+    .next_problem = "Next Problem",
+    .previous_problem = "Previous Problem",
+    .select_matches = "Select Matches",
+    .split_selections = "Split Selections",
+    .split_lines = "Split Selections into Lines",
+    .keep_matching = "Keep Selections Matching",
+    .drop_matching = "Drop Selections Matching",
+    .replace_in_selections = "Replace in Selections",
+    .upper_case = "Upper Case",
+    .lower_case = "Lower Case",
+    .title_case = "Title Case",
+    .trim_selections = "Trim Selections",
+    .sort_selections = "Sort Selections",
+    .unique_selections = "Unique Selections",
+    .reverse_selections = "Reverse Selections",
+    .align_selections = "Align Selections",
+    .rotate_selections = "Rotate Selections",
+    .number_selections = "Number Selections",
+    .save = "Save",
+    .project_results = null,
+    .go_to_definition = "Go to Definition",
+    .show_hover = "Show Hover",
+    .toggle_problems = "Toggle Problems",
+    .open_settings = "Open Settings",
+    .problems = null,
+};
+
+pub const palette: []const Titled = blk: {
+    var out: []const Titled = &.{};
+    for (no_args) |c| {
+        if (!@hasField(@TypeOf(titles), c.name)) @compileError("no palette title for the command " ++ c.name ++ " (null leaves it out)");
+        const t: ?[]const u8 = @field(titles, c.name);
+        if (t) |title| out = out ++ [_]Titled{.{ .name = c.name, .title = title }};
+    }
+    break :blk out;
+};
+
 /// A command's name and what it does.
 pub const Described = struct { name: []const u8, description: []const u8 };
 

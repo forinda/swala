@@ -541,13 +541,13 @@ pub const View = struct {
             _ = try zui.widgets.palette(f, palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &.{}, .{});
             return false;
         }
-        const items = try f.arena.alloc(zui.widgets.PaletteItem, commands.no_args.len);
-        for (commands.no_args, items) |c, *it| {
+        const items = try f.arena.alloc(zui.widgets.PaletteItem, commands.palette.len);
+        for (commands.palette, items) |c, *it| {
             const buf = try f.arena.alloc(u8, 128);
-            it.* = .{ .label = c.name, .detail = v.keymap.shortcut(buf, c.name) orelse "" };
+            it.* = .{ .label = c.title, .detail = v.keymap.shortcut(buf, c.name) orelse "" };
         }
         const chosen = try zui.widgets.palette(f, palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = "Run a command", .return_focus = v.palette_return }) orelse return false;
-        const name = commands.no_args[chosen].name;
+        const name = commands.palette[chosen].name;
         if (PromptKind.named(name)) |kind| {
             v.prompt.show(kind);
             v.prompt.focus_field = true;
@@ -4053,6 +4053,32 @@ test "Ctrl+Shift+P opens the command palette; typing filters, Enter runs the com
     try expectContents(&h, "x");
 }
 
+test "the palette names commands in words, title case, and leaves out what only agents read" {
+    var h: Harness = undefined;
+    try h.init("cat dog");
+    defer h.deinit();
+    h.key(.p, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    var labels: usize = 0;
+    for (h.ui.semantics) |n| if (n.role == .label and n.parent != null and h.ui.semantics[n.parent.?].role == .list_item) {
+        labels += 1;
+        // A shortcut ("Ctrl+A") or a title: no command ids.
+        try std.testing.expect(std.mem.indexOfScalar(u8, n.label, '_') == null);
+        try std.testing.expect(std.ascii.isUpper(n.label[0]));
+    };
+    try std.testing.expect(labels > 0);
+    for ([_][]const u8{ "problems", "project_results", "Problems", "Project Results" }) |hidden|
+        for (@import("commands.zig").palette) |c| try std.testing.expect(!std.mem.eql(u8, c.title, hidden));
+    // Typing a word of the title finds it.
+    h.w.inject(.{ .text = .init("all matches") });
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .label, "Select All Matches") != null);
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.expect(!h.view.palette_open);
+}
+
 test "F3 still steps from the palette's field: only the find bar's own keys skip their bindings" {
     var h: Harness = undefined;
     try h.init("cat cat cat");
@@ -4257,6 +4283,31 @@ test "Ctrl+Shift+F searches the project; Enter opens the selected match" {
     try std.testing.expect(!h.view.project.open);
     try std.testing.expectEqual(null, h.view.project.search); // stopped
     try std.testing.expectEqualStrings("678", h.view.project.query.items); // reopened on the selected match: it's the query
+}
+
+test "project search: its options are toggle buttons named in words, pressed when on; one match in one file says so" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    h.key(.f, .{ .ctrl = true, .shift = true });
+    h.w.inject(.{ .text = .init("const cat") }); // in src/b.zig only
+    try h.frame();
+    try ProjectFixture.settle(&h);
+    _ = nodeOf(&h.ui, .group, "Project Search") orelse return error.TestUnnamedPanel;
+    _ = nodeOf(&h.ui, .label, "1 match in 1 file") orelse return error.TestPlural;
+    for ([_][]const u8{ "Match Case", "Match Whole Word", "Use Regular Expression" }) |name| {
+        const n = nodeOf(&h.ui, .toggle_button, name) orelse return error.TestNoToggle;
+        try std.testing.expect(!n.state.pressed);
+    }
+    const n = nodeOf(&h.ui, .toggle_button, "Match Case").?;
+    h.click(.{ .x = n.bounds.x + n.bounds.w / 2, .y = n.bounds.y + n.bounds.h / 2 });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.project.case_sensitive);
+    try std.testing.expect(nodeOf(&h.ui, .toggle_button, "Match Case").?.state.pressed);
 }
 
 test "a folder in the files field (src/) searches the files under it" {
@@ -5527,6 +5578,8 @@ test "lsp: the problems panel with none says so" {
     try r.frame();
     try std.testing.expectEqualStrings("Problems: 0 errors, 0 warnings, 0 info", problemsList(&r.ui).?.label);
     _ = nodeOf(&r.ui, .label, "No problems in the open files.") orelse return error.TestExpectedEmptyState;
+    // The panel itself is named, for screen readers moving by region.
+    _ = nodeOf(&r.ui, .group, "Problems") orelse return error.TestUnnamedPanel;
 }
 
 test "lsp: F12 selects the definition the server names; with no server for the file, it says so" {
@@ -5606,7 +5659,7 @@ test "lsp: the problems panel lists every source's problems; Enter goes to one; 
     try std.testing.expectEqual(21, r.range()[0]); // typed in the text
     // From the palette: the keys go to the list.
     r.key(.p, .{ .ctrl = true, .shift = true });
-    r.w.inject(.{ .text = .init("toggle_problems") });
+    r.w.inject(.{ .text = .init("toggle problems") });
     try r.frame();
     r.key(.enter, .{});
     try r.frame();
@@ -5778,13 +5831,13 @@ test "#3: the palette's selection commands: a pattern one asks, the rest run; a 
     defer h.deinit();
     h.key(.a, .{ .ctrl = true });
     h.key(.p, .{ .ctrl = true, .shift = true });
-    h.w.inject(.{ .text = .init("sort_selections") });
+    h.w.inject(.{ .text = .init("sort selections") });
     try h.frame();
     h.key(.enter, .{});
     try h.frame();
     try expectContents(&h, "a\nb\n");
     h.key(.p, .{ .ctrl = true, .shift = true });
-    h.w.inject(.{ .text = .init("drop_matching") });
+    h.w.inject(.{ .text = .init("drop selections matching") });
     try h.frame();
     h.key(.enter, .{});
     try h.frame();
@@ -6212,7 +6265,7 @@ test "Ctrl+, and the palette's open_settings ask for the settings window" {
     try std.testing.expect(h.view.settings_asked);
     h.view.settings_asked = false;
     h.key(.p, .{ .ctrl = true, .shift = true });
-    h.w.inject(.{ .text = .init("open_settings") });
+    h.w.inject(.{ .text = .init("open settings") });
     try h.frame();
     h.key(.enter, .{});
     try h.frame();

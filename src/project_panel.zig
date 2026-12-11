@@ -222,7 +222,7 @@ pub const ProjectPanel = struct {
         const c = f.theme.colors;
         try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
         try f.add(.{ .rect = .{ .rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = @max(1, @round(s)) }, .color = c.border } });
-        try f.beginNode(.{ .role = .group, .label = "project search", .bounds = rect });
+        try f.beginNode(.{ .role = .group, .label = "Project Search", .bounds = rect });
         defer f.endNode();
         const query_id = queryId(f);
         if (p.focus_query) {
@@ -265,13 +265,19 @@ pub const ProjectPanel = struct {
         const q = try w.textInput(f, query_src, .{ .x = rect.x + gap, .y = row1, .w = field_w, .h = ch }, gpa, &p.query, .{ .placeholder = "Search the project", .label = "search the project" });
         if (q.changed) again = true;
         var x = rect.x + gap + field_w + gap;
-        inline for (.{ .{ "Aa", "case_sensitive" }, .{ "ab", "whole_word" }, .{ ".*", "regex" } }, 0..) |t, i| {
-            const on = &@field(p, t[1]);
-            if (try w.button(f, @src(), .{ .x = x, .y = row1, .w = toggle_w, .h = ch }, t[0], .{ .key = i, .kind = if (on.*) .primary else .normal })) {
-                on.* = !on.*;
+        // ponytail: short text on zui's toggle button, its node named
+        // in words after it; zui's find bar draws Lucide icons in its own
+        // private toggle, to export (forinda/z-ui#629 asks for its parts).
+        inline for (.{ .{ "Aa", "Match Case", "case_sensitive" }, .{ "ab", "Match Whole Word", "whole_word" }, .{ ".*", "Use Regular Expression", "regex" } }, 0..) |t, i| {
+            const on = &@field(p, t[2]);
+            const r: zui.DrawList.Rect = .{ .x = x, .y = row1, .w = toggle_w, .h = ch };
+            const nodes = f.semantics.nodes.items.len;
+            if (try w.toggleButton(f, @src(), r, t[0], on, .{ .key = i })) {
                 again = true;
                 f.focus(query_id);
             }
+            if (f.semantics.nodes.items.len > nodes) f.semantics.nodes.items[nodes].label = t[1];
+            try w.tooltip(f, @src(), r, t[1], .{ .key = i });
             x += toggle_w + gap;
         }
         const g = try w.textInput(f, @src(), .{ .x = x, .y = row1, .w = files_w, .h = ch }, gpa, &p.files, .{ .placeholder = "files: src/ *.zig !vendor", .label = "files to search" });
@@ -421,7 +427,8 @@ pub const ProjectPanel = struct {
         for (p.results.items) |fm| matches += fm.matches.len;
         const pr = p.progress;
         const more = if (pr.more > 0) std.fmt.bufPrint(buf[64..], " ({d} more not shown)", .{pr.more}) catch "" else "";
-        if (pr.done) return std.fmt.bufPrint(buf[0..64], "{d} matches in {d} files{s}", .{ matches, p.results.items.len, more }) catch "";
+        const files = p.results.items.len;
+        if (pr.done) return std.fmt.bufPrint(buf[0..64], "{d} {s} in {d} {s}{s}", .{ matches, if (matches == 1) "match" else "matches", files, if (files == 1) "file" else "files", more }) catch "";
         return std.fmt.bufPrint(buf[0..64], "{d} matches, searching {d}/{d} files", .{ matches, pr.searched, pr.files orelse 0 }) catch "";
     }
 
