@@ -15,9 +15,15 @@
 //! nothing. Highlighters resolve each capture once (`resolve`), so
 //! drawing is a table lookup (`style`).
 //!
-//! Theme files are JSON, in `$XDG_CONFIG_HOME/swala/themes/<name>.json`
-//! (`~/.config` without it), picked with `"theme": "<name>"` in
-//! config.json (`config.zig`):
+//! A theme is a pair (#81, `Pair`): a light and a dark variant, drawn as
+//! the desktop's color scheme says. Its files are JSON, `<name>-light.json`
+//! and `<name>-dark.json` (or one `<name>.json` for both), in `themes/` of
+//! each settings layer (`layers.zig`), the user's
+//! `$XDG_CONFIG_HOME/swala/themes/` (`~/.config` without it) first, then
+//! the machine's and the shipped ones: a file the user has replaces the
+//! shipped one. Picked with `"theme": "<name>"` in config.json
+//! (`config.zig`), or `{ "light": "<name>", "dark": "<name>" }`; `default`
+//! is zui's two presets, `dark` and `light` one of them always:
 //!
 //! ```json
 //! {
@@ -34,6 +40,8 @@
 //!
 //! - `inherits`: `dark`, `light` (the presets) or another theme file's
 //!   name; `dark` when left out.
+//! - `variant`: `light` or `dark`, which of a pair it is; what it
+//!   inherits when left out.
 //! - `palette`: names for colors, used anywhere a color goes.
 //! - `ui`: the window's colors, by `zui.Theme.Colors` field.
 //! - `syntax`: a color, or `color`, `bold`, `italic`; what's left out
@@ -170,39 +178,142 @@ pub const Theme = struct {
             gpa.destroy(arena);
         }
         var chain: std.ArrayList([]const u8) = .empty;
-        var t = try loadFile(arena.allocator(), io, dir, name, &chain);
+        var t = try loadFile(arena.allocator(), io, &.{dir}, name, &chain);
+        t.arena = arena;
+        return t;
+    }
+
+    /// `load` from the first of `dirs` holding each file (a file may
+    /// inherit from one in a later folder).
+    pub fn loadFrom(gpa: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, name: []const u8) LoadError!Theme {
+        if (preset(name)) |p| return p;
+        const arena = try gpa.create(std.heap.ArenaAllocator);
+        arena.* = .init(gpa);
+        errdefer {
+            arena.deinit();
+            gpa.destroy(arena);
+        }
+        var chain: std.ArrayList([]const u8) = .empty;
+        var t = try loadFile(arena.allocator(), io, dirs, name, &chain);
         t.arena = arena;
         return t;
     }
 };
 
-/// Where theme files are: `$XDG_CONFIG_HOME/swala/themes`, else
-/// `$HOME/.config/swala/themes`; null without either. Spec:
-/// https://specifications.freedesktop.org/basedir-spec/latest/
-pub fn themesDir(buf: []u8, xdg_config_home: ?[]const u8, home: ?[]const u8) ?[]const u8 {
-    if (xdg_config_home) |x| if (std.fs.path.isAbsolute(x))
-        return std.fmt.bufPrint(buf, "{s}/swala/themes", .{x}) catch null;
-    const h = home orelse return null;
-    return std.fmt.bufPrint(buf, "{s}/.config/swala/themes", .{h}) catch null;
-}
+/// A theme's two variants, light and dark (#81): what config.json's
+/// `theme` names, drawn as the desktop's color scheme says. Both have
+/// the same names in the same order, so a capture resolves to the same
+/// `Style` in either: switching swaps colors only, and what highlighters
+/// resolved stays good.
+pub const Pair = struct {
+    light: Theme,
+    dark: Theme,
+    /// Holds the aligned rules.
+    arena: ?*std.heap.ArenaAllocator = null,
 
-/// The theme named `name` (config.json's `theme`): a preset or a file in `dir`;
-/// dark, with a warning, when it can't be used.
-pub fn pick(gpa: std.mem.Allocator, io: std.Io, dir: ?std.Io.Dir, name: []const u8) Theme {
-    if (preset(name)) |p| return p;
-    const d = dir orelse {
-        log.warn("theme {s}: no config directory to find it in; using dark", .{name});
-        return .dark;
-    };
-    const t = Theme.load(gpa, io, d, name) catch |e| {
-        log.warn("theme {s}: {t}; using dark", .{ name, e });
-        return .dark;
-    };
-    var bufs: [16][128]u8 = undefined;
-    var found: [16][]const u8 = undefined;
-    for (unreadable(&t, &bufs, &found)) |m| log.warn("theme {s}: syntax.{s} (WCAG 1.4.3)", .{ name, m });
-    return t;
-}
+    pub fn deinit(p: *Pair) void {
+        p.light.deinit();
+        p.dark.deinit();
+        if (p.arena) |a| {
+            const gpa = a.child_allocator;
+            a.deinit();
+            gpa.destroy(a);
+        }
+        p.* = undefined;
+    }
+
+    pub fn get(p: *const Pair, scheme: zui.Theme.Scheme) *const Theme {
+        return if (scheme == .light) &p.light else &p.dark;
+    }
+
+    /// The light variant of theme `light_name` and the dark one of
+    /// `dark_name`, from the first of `dirs` holding each file (the
+    /// user's folder first). A name: `dark` or `light` (that preset for
+    /// both), `default` (the two presets), or a theme: `<name>-light.json`
+    /// and `<name>-dark.json`, else `<name>.json` whatever its variant
+    /// (said once when one name has a single variant). What can't be
+    /// used is the default's variant, with a warning; colors that don't
+    /// read are warned of per variant.
+    pub fn load(gpa: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, light_name: []const u8, dark_name: []const u8) Pair {
+        var light_one = false;
+        var dark_one = false;
+        var p: Pair = .{
+            .light = variant(gpa, io, dirs, light_name, .light, &light_one),
+            .dark = variant(gpa, io, dirs, dark_name, .dark, &dark_one),
+        };
+        if (std.mem.eql(u8, light_name, dark_name) and (light_one or dark_one))
+            log.warn("theme {s}: no {t} variant; its {t} one is used for both", .{ light_name, @as(zui.Theme.Scheme, if (light_one) .light else .dark), @as(zui.Theme.Scheme, if (light_one) .dark else .light) });
+        for ([_]struct { *const Theme, []const u8 }{ .{ &p.light, light_name }, .{ &p.dark, dark_name } }) |v| {
+            var bufs: [16][128]u8 = undefined;
+            var found: [16][]const u8 = undefined;
+            for (unreadable(v[0], &bufs, &found)) |m| log.warn("theme {s} ({t}): syntax.{s} (WCAG 1.4.3)", .{ v[1], v[0].ui.scheme, m });
+        }
+        p.align_(gpa) catch {
+            // Out of memory: the presets, whose names agree.
+            p.light.deinit();
+            p.dark.deinit();
+            return .{ .light = .light, .dark = .dark };
+        };
+        return p;
+    }
+
+    /// Gives both variants every name either styles, in one order, each
+    /// drawn as it was in that variant.
+    fn align_(p: *Pair, gpa: std.mem.Allocator) error{OutOfMemory}!void {
+        if (p.light.rules.len == 0 and p.dark.rules.len == 0) return;
+        const arena = try gpa.create(std.heap.ArenaAllocator);
+        arena.* = .init(gpa);
+        errdefer {
+            arena.deinit();
+            gpa.destroy(arena);
+        }
+        const a = arena.allocator();
+        var names: std.ArrayList([]const u8) = .empty;
+        for (p.light.rules) |r| try names.append(a, r.name);
+        for (p.dark.rules) |r| {
+            for (p.light.rules) |l| {
+                if (std.mem.eql(u8, l.name, r.name)) break;
+            } else try names.append(a, r.name);
+        }
+        var aligned: [2][]Rule = undefined;
+        for ([_]*Theme{ &p.light, &p.dark }, &aligned) |t, *out| {
+            out.* = try a.alloc(Rule, names.items.len);
+            for (names.items, out.*) |n, *r| {
+                const plain_style: TokenStyle = .{ .color = t.ui.colors.text };
+                const st = if (t.resolve(n)) |x| t.style(x) orelse plain_style else plain_style;
+                r.* = .{ .name = n, .style = st };
+            }
+        }
+        p.light.rules = aligned[0];
+        p.dark.rules = aligned[1];
+        p.arena = arena;
+    }
+
+    fn variant(gpa: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, name: []const u8, want: zui.Theme.Scheme, one: *bool) Theme {
+        if (preset(name)) |t| return t;
+        const fallback: Theme = if (want == .light) .light else .dark;
+        if (std.mem.eql(u8, name, "default")) return fallback;
+        var buf: [256]u8 = undefined;
+        const own = std.fmt.bufPrint(&buf, "{s}-{t}", .{ name, want }) catch name;
+        const file = if (own.len < buf.len - 5 and exists(io, dirs, own)) own else name;
+        const t = Theme.loadFrom(gpa, io, dirs, file) catch |e| {
+            log.warn("theme {s}: {t}; using the default {t} theme", .{ name, e, want });
+            return fallback;
+        };
+        one.* = t.ui.scheme != want;
+        return t;
+    }
+
+    fn exists(io: std.Io, dirs: []const std.Io.Dir, name: []const u8) bool {
+        var buf: [262]u8 = undefined;
+        const file = std.fmt.bufPrint(&buf, "{s}.json", .{name}) catch return false;
+        for (dirs) |d| {
+            _ = d.statFile(io, file, .{}) catch continue;
+            return true;
+        }
+        return false;
+    }
+};
 
 /// `c` as drawn over `bg`: its alpha blended (in linear light, as the
 /// renderer does), opaque.
@@ -271,7 +382,7 @@ fn preset(name: []const u8) ?Theme {
 
 /// `<name>.json` in `dir` over what it inherits, in `a`; `chain` holds
 /// the files being read, to catch a circle.
-fn loadFile(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8, chain: *std.ArrayList([]const u8)) Theme.LoadError!Theme {
+fn loadFile(a: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, name: []const u8, chain: *std.ArrayList([]const u8)) Theme.LoadError!Theme {
     if (name.len == 0 or std.mem.indexOfAny(u8, name, "/\\") != null or std.mem.startsWith(u8, name, ".")) {
         log.warn("theme \"{s}\": not a theme name", .{name});
         return error.BadTheme;
@@ -288,13 +399,16 @@ fn loadFile(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8,
     defer _ = chain.pop();
 
     const file = try std.fmt.allocPrint(a, "{s}.json", .{name});
-    const text = dir.readFileAlloc(io, file, a, .limited(max_size)) catch |e| switch (e) {
-        error.StreamTooLong => {
-            log.warn("theme {s}: over {d} bytes", .{ file, max_size });
-            return error.TooBig;
-        },
-        else => |other| return other,
-    };
+    const text = for (dirs, 0..) |dir, i| {
+        break dir.readFileAlloc(io, file, a, .limited(max_size)) catch |e| switch (e) {
+            error.FileNotFound => if (i + 1 < dirs.len) continue else return e,
+            error.StreamTooLong => {
+                log.warn("theme {s}: over {d} bytes", .{ file, max_size });
+                return error.TooBig;
+            },
+            else => |other| return other,
+        };
+    } else return error.FileNotFound;
     const root = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch |e| {
         log.warn("theme {s}: not JSON: {t}", .{ file, e });
         return error.BadTheme;
@@ -307,9 +421,13 @@ fn loadFile(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8,
 
     var t: Theme = .dark;
     if (obj.get("inherits")) |v| switch (v) {
-        .string => |base| t = preset(base) orelse try loadFile(a, io, dir, base, chain),
+        .string => |base| t = preset(base) orelse try loadFile(a, io, dirs, base, chain),
         else => log.warn("theme {s}: inherits: not a name; inheriting dark", .{file}),
     };
+    if (obj.get("variant")) |v| {
+        const scheme: ?zui.Theme.Scheme = if (v == .string) std.meta.stringToEnum(zui.Theme.Scheme, v.string) else null;
+        if (scheme) |sc| t.ui.scheme = sc else log.warn("theme {s}: variant: not \"light\" or \"dark\"; left out", .{file});
+    }
     var rules: std.ArrayList(Rule) = .empty;
     try rules.appendSlice(a, t.rules);
 
@@ -319,7 +437,7 @@ fn loadFile(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8,
     while (it.next()) |kv| {
         const key = kv.key_ptr.*;
         const v = kv.value_ptr.*;
-        if (std.mem.eql(u8, key, "inherits")) continue;
+        if (std.mem.eql(u8, key, "inherits") or std.mem.eql(u8, key, "variant")) continue;
         if (std.mem.eql(u8, key, "palette")) {
             const p = place.at("palette");
             const entries = p.object(v) orelse continue;
@@ -620,37 +738,6 @@ test "theme files inherit from each other; a circle, broken JSON or a missing fi
     try testing.expectError(error.BadTheme, Theme.load(gpa, testing.io, tmp.dir, "../x"));
 }
 
-test "theme files live in the config directory: $XDG_CONFIG_HOME, else ~/.config" {
-    var buf: [256]u8 = undefined;
-    try testing.expectEqualStrings("/x/swala/themes", themesDir(&buf, "/x", "/home/u").?);
-    try testing.expectEqualStrings("/home/u/.config/swala/themes", themesDir(&buf, null, "/home/u").?);
-    // A relative XDG_CONFIG_HOME is ignored, as the spec says.
-    try testing.expectEqualStrings("/home/u/.config/swala/themes", themesDir(&buf, "rel", "/home/u").?);
-    try testing.expectEqual(null, themesDir(&buf, null, null));
-}
-
-test "pick: a preset, a file, or dark with a warning when the file can't be used" {
-    const log_level = std.testing.log_level;
-    defer std.testing.log_level = log_level;
-    std.testing.log_level = .err; // its warnings are expected (#62)
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try writeFiles(tmp.dir, &.{ .{ "mine.json", "{\"inherits\": \"light\"}" }, .{ "bad.json", "{" } });
-    const gpa = testing.allocator;
-    var a = pick(gpa, testing.io, tmp.dir, "mine");
-    defer a.deinit();
-    try testing.expectEqual(.light, a.ui.scheme);
-    var b = pick(gpa, testing.io, tmp.dir, "bad");
-    defer b.deinit();
-    try testing.expectEqual(.dark, b.ui.scheme);
-    var c = pick(gpa, testing.io, null, "light");
-    defer c.deinit();
-    try testing.expectEqual(.light, c.ui.scheme);
-    var d = pick(gpa, testing.io, null, "mine");
-    defer d.deinit();
-    try testing.expectEqual(.dark, d.ui.scheme);
-}
-
 test "a value's place in a theme file, for messages" {
     const p: Place = .{ .file = "t.json" };
     try testing.expectEqualStrings("syntax", p.at("syntax").parent);
@@ -747,4 +834,100 @@ test "a theme file's syntax colors are checked against its background when it lo
     // The presets pass.
     try testing.expectEqual(0, unreadable(&Theme.dark, &buf, &found).len);
     try testing.expectEqual(0, unreadable(&Theme.light, &buf, &found).len);
+}
+
+test "variant: a file says which it is, else it's what it inherits" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFiles(tmp.dir, &.{
+        .{ "a.json", "{ \"inherits\": \"dark\", \"variant\": \"light\" }" },
+        .{ "b.json", "{ \"inherits\": \"light\" }" },
+        .{ "c.json", "{ \"inherits\": \"b\" }" },
+    });
+    for ([_]struct { []const u8, zui.Theme.Scheme }{ .{ "a", .light }, .{ "b", .light }, .{ "c", .light } }) |want| {
+        var t = try Theme.load(testing.allocator, testing.io, tmp.dir, want[0]);
+        defer t.deinit();
+        try testing.expectEqual(want[1], t.ui.scheme);
+    }
+}
+
+fn pairOf(dirs: []const std.Io.Dir, light: []const u8, dark: []const u8) Pair {
+    return Pair.load(testing.allocator, testing.io, dirs, light, dark);
+}
+
+test "a pair: <name>-light.json and <name>-dark.json; the same styles in both, so switching keeps what highlighters resolved" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFiles(tmp.dir, &.{
+        .{ "sea-light.json", "{ \"inherits\": \"light\", \"syntax\": { \"keyword.control\": \"#0000aa\" } }" },
+        .{ "sea-dark.json", "{ \"inherits\": \"dark\", \"syntax\": { \"string.special\": \"#aaaaff\" } }" },
+    });
+    var p = pairOf(&.{tmp.dir}, "sea", "sea");
+    defer p.deinit();
+    try testing.expectEqual(.light, p.light.ui.scheme);
+    try testing.expectEqual(.dark, p.dark.ui.scheme);
+    // Each capture resolves to the same style in both, drawn each its way.
+    for ([_][]const u8{ "keyword.control.flow", "string.special.url", "keyword", "comment" }) |name| {
+        try testing.expectEqual(p.light.resolve(name), p.dark.resolve(name));
+    }
+    const kc = p.light.resolve("keyword.control").?;
+    try testing.expectEqual(zui.Color.hex(0x0000aa), p.light.style(kc).?.color);
+    try testing.expectEqual(zui.Theme.dark.syntax.get(.keyword).color, p.dark.style(kc).?.color); // dark has none of its own
+    const ss = p.dark.resolve("string.special").?;
+    try testing.expectEqual(zui.Color.hex(0xaaaaff), p.dark.style(ss).?.color);
+    try testing.expectEqual(zui.Theme.light.syntax.get(.string).color, p.light.style(ss).?.color);
+}
+
+test "a pair: presets, default, a two-name pick, and a theme with one variant used for both (said once)" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected (#62)
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFiles(tmp.dir, &.{
+        .{ "night.json", "{ \"inherits\": \"dark\", \"ui\": { \"background\": \"#000000\" } }" },
+        .{ "paper.json", "{ \"inherits\": \"light\" }" },
+    });
+    var d = pairOf(&.{tmp.dir}, "default", "default");
+    defer d.deinit();
+    try testing.expectEqual(zui.Theme.light.colors.background, d.light.ui.colors.background);
+    try testing.expectEqual(zui.Theme.dark.colors.background, d.dark.ui.colors.background);
+    var always = pairOf(&.{tmp.dir}, "dark", "dark");
+    defer always.deinit();
+    try testing.expectEqual(zui.Theme.dark.colors.background, always.light.ui.colors.background);
+    var two = pairOf(&.{tmp.dir}, "paper", "night");
+    defer two.deinit();
+    try testing.expectEqual(.light, two.light.ui.scheme);
+    try testing.expectEqual(zui.Color.hex(0x000000), two.dark.ui.colors.background);
+    var one = pairOf(&.{tmp.dir}, "night", "night");
+    defer one.deinit();
+    try testing.expectEqual(zui.Color.hex(0x000000), one.light.ui.colors.background); // its dark, for both
+    try testing.expectEqual(zui.Color.hex(0x000000), one.dark.ui.colors.background);
+    var gone = pairOf(&.{tmp.dir}, "nope", "nope");
+    defer gone.deinit();
+    try testing.expectEqual(zui.Theme.light.colors.background, gone.light.ui.colors.background); // the default pair
+    try testing.expectEqual(zui.Theme.dark.colors.background, gone.dark.ui.colors.background);
+}
+
+test "a pair: the user's folder first, then the shipped ones; a file inherits across them" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // light colors on its dark background: warned of, per variant
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "user");
+    try tmp.dir.createDirPath(testing.io, "shipped");
+    var dirs: [2]std.Io.Dir = .{ try tmp.dir.openDir(testing.io, "user", .{}), try tmp.dir.openDir(testing.io, "shipped", .{}) };
+    defer for (&dirs) |*x| x.close(testing.io);
+    try writeFiles(dirs[1], &.{
+        .{ "sea-light.json", "{ \"inherits\": \"light\", \"ui\": { \"accent\": \"#000080\" } }" },
+        .{ "sea-dark.json", "{ \"inherits\": \"dark\", \"ui\": { \"accent\": \"#8080ff\" } }" },
+    });
+    try writeFiles(dirs[0], &.{.{ "sea-dark.json", "{ \"inherits\": \"sea-light\", \"variant\": \"dark\", \"ui\": { \"background\": \"#111111\" } }" }});
+    var p = pairOf(&dirs, "sea", "sea");
+    defer p.deinit();
+    try testing.expectEqual(zui.Color.hex(0x000080), p.light.ui.colors.accent); // shipped
+    try testing.expectEqual(zui.Color.hex(0x111111), p.dark.ui.colors.background); // the user's
+    try testing.expectEqual(zui.Color.hex(0x000080), p.dark.ui.colors.accent); // inherited from the shipped light
+    try testing.expectEqual(.dark, p.dark.ui.scheme);
 }

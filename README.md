@@ -196,6 +196,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `F12` | Go to definition (`go_to_definition`) |
 | `Ctrl+K Ctrl+I` | What's at the caret (`show_hover`) |
 | `Ctrl+Shift+M` | The problems panel (`toggle_problems`) |
+| `Ctrl+Comma` | The settings window (`open_settings`) |
 | `Ctrl+K S`, `Ctrl+K Shift+S` | Select matches, split at them (`select_matches`, `split_selections`) |
 | `Shift+Alt+I` | One selection per line (`split_lines`) |
 | `Ctrl+K K`, `Ctrl+K Shift+K` | Keep, drop the selections that match (`keep_matching`, `drop_matching`) |
@@ -235,15 +236,41 @@ with its description and a JSON Schema of its arguments.
 | `search_project`, `project_results`, `replace_project` | Search the project, read the results, replace them all |
 | `go_to_definition`, `show_hover` | Ask the language server |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
+| `open_settings` | The settings window |
 | `set_option` | Set a setting while swala runs (`name`, `value`) |
 
 ## Configuring
+
+### The settings window
+
+Ctrl+Comma (or `open_settings` in the palette) opens a window with the settings most people change: tab width,
+line numbers, the theme and whether it follows the desktop's light or dark style or stays one, and the font. Each
+row says where its value comes from (built in, shipped with swala, set for this machine, or set by you); a value
+of yours has a Reset row, which takes it out of your file so the one below shows again. The theme and font apply
+the next time swala starts.
+
+A change is saved at once into your `config.json`: only that key, set where it is or added after the last one, so
+your other settings and comments stay. A `config.json` of yours that can't be read is never written over: the
+window says so and offers to open it.
 
 ### config.json
 
 `~/.config/swala/config.json` (`$XDG_CONFIG_HOME/swala/config.json` when that's set). Every setting is optional;
 comments and trailing commas are fine. swala watches the file and applies changes while it runs; a mistake is
-reported in the log by its place (`languages.markdown.tab_width`) and the default kept.
+reported in the log by its file and place (`languages.markdown.tab_width`) and the value below it kept.
+
+Settings come in layers, each setting taken from the most specific one that sets it:
+
+1. built into swala;
+2. shipped: `/usr/share/swala/config.json` (each `swala/` in `$XDG_DATA_DIRS`), every setting at its default, with
+   a comment on each. An update of swala replaces it, so don't edit it: new defaults reach you this way;
+3. the machine's: `/etc/xdg/swala/config.json` (each `swala/` in `$XDG_CONFIG_DIRS`), for distributions and
+   admins;
+4. yours: `~/.config/swala/config.json`, holding only what you changed.
+
+`languages`, `file_types` and `language_servers` merge by their keys: your `"rust"` server replaces the shipped
+one, and `null` turns one off. Removing your file, or a setting from it, brings back the one below. A file that
+isn't JSON is left out whole, and the layers below it still apply.
 
 ```jsonc
 {
@@ -264,7 +291,7 @@ reported in the log by its place (`languages.markdown.tab_width`) and the defaul
 | Setting | Default | What |
 |---|---|---|
 | `font` | `"monospace"` | Font families in order, comma-separated (`SWALA_FONT` wins over it) |
-| `theme` | `"dark"` | `dark`, `light`, or `<name>` for `~/.config/swala/themes/<name>.json` |
+| `theme` | `"default"` | a theme, drawn light or dark as your desktop's color scheme says: `default` (swala's pair), `dark` or `light` (always that one), or a theme's `<name>`; `{ "light": "<name>", "dark": "<name>" }` picks one for each |
 | `tab_width` | `4` | Columns between tab stops, 1 to 16 |
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
 | `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width` |
@@ -275,9 +302,16 @@ reported in the log by its place (`languages.markdown.tab_width`) and the defaul
 
 ### Themes
 
-A theme file is JSON in `~/.config/swala/themes/<name>.json`, picked with `"theme": "<name>"`. It starts from `dark`
-or `light` and changes what it names: the window's colors and a style per capture name (the names grammars give
-code, most general first: `keyword.control.import` falls back to `keyword`).
+A theme has a light and a dark variant, and swala draws the one your desktop's color scheme asks for, switching as
+it changes (dark when the desktop has no preference). Its files are JSON, `<name>-light.json` and `<name>-dark.json`
+in `~/.config/swala/themes/`, picked with `"theme": "<name>"`; one `<name>.json` serves both (swala says so once).
+Themes are also read from `themes/` beside the shipped and the machine's `config.json` (`/usr/share/swala/themes/`,
+`/etc/xdg/swala/themes/`); a file of yours with the same name replaces theirs. Both variants' colors are checked
+for contrast (4.5:1 for code, WCAG 1.4.3), each named in the warning.
+
+A theme file starts from `dark` or `light` and changes what it names: the window's colors and a style per capture
+name (the names grammars give code, most general first: `keyword.control.import` falls back to `keyword`).
+`"variant": "light"` or `"dark"` says which of a pair it is; left out, it's what it inherits.
 
 ```jsonc
 {
@@ -298,10 +332,12 @@ window's own colors are; switching back gives the theme's colors again.
 
 ### keymap.json
 
-`~/.config/swala/keymap.json` binds keys over the defaults, and is watched as `config.json` is. A key is strokes
+`~/.config/swala/keymap.json` binds keys over the defaults, and is watched as `config.json` is. It layers as
+`config.json` does (`keymap.json` in the same folders), each binding from the most specific file, `null` unbinding
+one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `open_settings`, or `null` to unbind:
 
 ```jsonc
 {

@@ -806,7 +806,7 @@ const Home = struct {
         errdefer h.env.deinit();
         var p: [std.fs.max_path_bytes]u8 = undefined;
         try h.env.put("HOME", abs);
-        inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" } }) |v|
+        inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
             try h.env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ abs, v[1] }));
     }
 
@@ -814,7 +814,9 @@ const Home = struct {
         var p: [256]u8 = undefined;
         try b.dir.createDirPath(b.io, try std.fmt.bufPrint(&p, "{s}/config/swala/themes", .{root}));
         try b.dir.writeFile(b.io, .{ .sub_path = try std.fmt.bufPrint(&p, "{s}/config/swala/config.json", .{root}), .data = "{ \"font\": \"JetBrains Mono, Inter\", \"theme\": \"bench\" }" });
-        try b.dir.writeFile(b.io, .{ .sub_path = try std.fmt.bufPrint(&p, "{s}/config/swala/themes/bench.json", .{root}), .data = "{ \"inherits\": \"dark\", \"syntax\": { \"keyword\": \"#f5c2e7\" } }" });
+        // A theme with both variants (#81), as a start reads one.
+        try b.dir.writeFile(b.io, .{ .sub_path = try std.fmt.bufPrint(&p, "{s}/config/swala/themes/bench-dark.json", .{root}), .data = "{ \"inherits\": \"dark\", \"syntax\": { \"keyword\": \"#f5c2e7\" } }" });
+        try b.dir.writeFile(b.io, .{ .sub_path = try std.fmt.bufPrint(&p, "{s}/config/swala/themes/bench-light.json", .{root}), .data = "{ \"inherits\": \"light\", \"syntax\": { \"keyword.control\": \"#8839ef\" } }" });
         try b.dir.writeFile(b.io, .{ .sub_path = try std.fmt.bufPrint(&p, "{s}/config/swala/keymap.json", .{root}), .data = "{ \"ctrl+y\": null }" });
         const hour_ago: std.Io.Timestamp = .fromNanoseconds(std.Io.Clock.real.now(b.io).nanoseconds - std.time.ns_per_hour);
         const old: std.Io.Dir.SetTimestampsOptions = .{ .modify_timestamp = .{ .new = hour_ago } };

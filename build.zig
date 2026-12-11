@@ -29,6 +29,8 @@ pub fn build(b: *std.Build) void {
     swala.root_module.addOptions("build_options", options);
     // The desktop entry, for main.zig's test of it.
     swala.root_module.addAnonymousImport("desktop_entry", .{ .root_source_file = b.path("assets/io.github.forinda.swala.desktop") });
+    // The shipped settings, for config.zig's test that they're the defaults.
+    swala.root_module.addAnonymousImport("shipped_config", .{ .root_source_file = b.path("assets/config.json") });
     // The README, for readme.zig's test that it names every command,
     // setting and key binding.
     swala.root_module.addAnonymousImport("readme", .{ .root_source_file = b.path("README.md") });
@@ -56,6 +58,8 @@ pub fn build(b: *std.Build) void {
     // as the app's icon, named by its app id (main.zig's `app_id`).
     b.installFile("assets/io.github.forinda.swala.desktop", "share/applications/io.github.forinda.swala.desktop");
     b.installFile("assets/logo.svg", "share/icons/hicolor/scalable/apps/io.github.forinda.swala.svg");
+    // The shipped settings layer (layers.zig): every setting at its default.
+    b.installFile("assets/config.json", "share/swala/config.json");
 
     const run = b.addRunArtifact(swala);
     run.step.dependOn(b.getInstallStep());

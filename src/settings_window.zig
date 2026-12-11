@@ -1,0 +1,560 @@
+//! The settings window (#82): the settings most people change, without
+//! editing JSON. A window of its own (zui's `Frame.openWindow`), built
+//! of zui's preference rows: tab width and line numbers, the theme and
+//! its light and dark style, the font. Each row says where its value
+//! comes from (`config.From`: built in, shipped, the machine's, yours);
+//! a value of yours has a Reset row, which takes the key out of your
+//! config.json so the layer below shows.
+//!
+//! A change is written at once into the user's config.json
+//! (`writeSetting`): that key alone, set in place or added after the
+//! last one (`jsonc.setKey`), so the user's other keys and comments
+//! stay; written to a temporary file and renamed over it. A file that
+//! can't be read as settings is never written: the window says so and
+//! offers to open it. The app reads config.json again after a change
+//! (main.zig), so the editor and the window agree.
+
+const std = @import("std");
+const zui = @import("zui");
+const config = @import("config.zig");
+const jsonc = @import("jsonc.zig");
+const layers = @import("layers.zig");
+
+const Io = std.Io;
+
+/// Sets `key` to `value` (JSON text) in the user's config.json, in the
+/// folder at `user_path` (made when missing), or takes it out (`value`
+/// null). The rest of the file is kept as it is. `error.Broken` when the
+/// file there isn't a JSON object: nothing is written; `error.NoHome`
+/// without a user folder (no `$HOME` nor `$XDG_CONFIG_HOME`).
+pub fn writeSetting(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, key: []const u8, value: ?[]const u8) !void {
+    const path = user_path orelse return error.NoHome;
+    var dir = try Io.Dir.cwd().createDirPathOpen(io, path, .{});
+    defer dir.close(io);
+    const old = dir.readFileAlloc(io, config.file_name, gpa, .limited(1 << 20)) catch |e| switch (e) {
+        error.FileNotFound => try gpa.dupe(u8, ""),
+        else => |other| return other,
+    };
+    defer gpa.free(old);
+    if (std.mem.trim(u8, old, " \t\r\n").len > 0) {
+        // Every byte checked, not only the top level the edit reads.
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        var place: jsonc.Place = undefined;
+        const root = jsonc.parse(arena.allocator(), old, &place) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.SyntaxError => return error.Broken,
+        };
+        if (root != .object) return error.Broken;
+    } else if (value == null) return;
+    const new = (if (value) |v| jsonc.setKey(gpa, old, key, v) else jsonc.removeKey(gpa, old, key)) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.SyntaxError => return error.Broken,
+    };
+    defer gpa.free(new);
+    var file = try dir.createFileAtomic(io, config.file_name, .{ .replace = true });
+    defer file.deinit(io);
+    try file.file.writeStreamingAll(io, new);
+    try file.file.sync(io);
+    try file.replace(io);
+}
+
+/// How the theme is drawn, the window's "Style" row.
+pub const Style = enum { follow, light, dark };
+
+/// config.json's `theme` as the window shows it: a theme and a style;
+/// null `name` for a pair it can't show (two themes picked by hand).
+pub const Choice = struct { name: ?[]const u8, style: Style };
+
+/// What `theme` says, as a theme and a style. `default` is swala's own
+/// pair; always light or dark is that variant named for both slots
+/// (`"light"` and `"dark"` for the default's, `<name>-light` in the dark
+/// slot for a theme's), as `themeValue` writes them.
+pub fn themeChoice(t: config.Themes) Choice {
+    const eql = std.mem.eql;
+    if (eql(u8, t.light, t.dark)) {
+        if (eql(u8, t.light, "light")) return .{ .name = "default", .style = .light };
+        if (eql(u8, t.light, "dark")) return .{ .name = "default", .style = .dark };
+        return .{ .name = t.light, .style = .follow };
+    }
+    if (t.dark.len == t.light.len + 6 and std.mem.startsWith(u8, t.dark, t.light) and std.mem.endsWith(u8, t.dark, "-light"))
+        return .{ .name = t.light, .style = .light };
+    if (t.light.len == t.dark.len + 5 and std.mem.startsWith(u8, t.light, t.dark) and std.mem.endsWith(u8, t.light, "-dark"))
+        return .{ .name = t.dark, .style = .dark };
+    return .{ .name = null, .style = .follow };
+}
+
+/// The JSON for `theme` that `themeChoice` reads back as `name` and
+/// `style`, in `arena`.
+pub fn themeValue(arena: std.mem.Allocator, name: []const u8, style: Style) error{OutOfMemory}![]const u8 {
+    const q = std.json.fmt;
+    if (std.mem.eql(u8, name, "default")) return switch (style) {
+        .follow => "\"default\"",
+        .light => "\"light\"",
+        .dark => "\"dark\"",
+    };
+    return switch (style) {
+        .follow => std.fmt.allocPrint(arena, "{f}", .{q(name, .{})}),
+        .light => std.fmt.allocPrint(arena, "{{ \"light\": {f}, \"dark\": {f} }}", .{ q(name, .{}), q(try std.fmt.allocPrint(arena, "{s}-light", .{name}), .{}) }),
+        .dark => std.fmt.allocPrint(arena, "{{ \"light\": {f}, \"dark\": {f} }}", .{ q(try std.fmt.allocPrint(arena, "{s}-dark", .{name}), .{}), q(name, .{}) }),
+    };
+}
+
+/// What the window needs from the app each frame.
+pub const Context = struct {
+    gpa: std.mem.Allocator,
+    io: Io,
+    config: *const config.Config,
+    /// The user's folder, there or not (`layers.Layers.user_path`).
+    user_path: ?[]const u8,
+    /// The user's config.json was left out as unreadable.
+    user_broken: bool,
+};
+
+/// What a frame of the window asks of the app.
+pub const Outcome = struct {
+    /// A setting was written: config.json is to be read again.
+    wrote: bool = false,
+    /// "Open config.json" was pressed: the user's file is to be opened.
+    open_file: bool = false,
+};
+
+/// Where a value comes from, as a row's subtitle says it.
+pub fn sourceText(from: ?layers.Kind) []const u8 {
+    return switch (from orelse return "Built in") {
+        .shipped => "Shipped with swala",
+        .machine => "Set for this machine",
+        .user => "Set by you",
+    };
+}
+
+const styles = [_][]const u8{ "Follow the desktop", "Always light", "Always dark" };
+
+/// The settings window: open or not, and what its rows keep between
+/// frames.
+pub const Window = struct {
+    /// The window, once asked for (`open`).
+    id: ?zui.Ui.WindowId = null,
+    /// The themes with both variants, by name, sorted; owned.
+    themes: std.ArrayList([]const u8) = .empty,
+    /// The font field's text, and the font it was last set from.
+    font: std.ArrayList(u8) = .empty,
+    font_from: u64 = 0,
+    /// Why the last change wasn't saved; empty when it was.
+    failed_buf: [160]u8 = undefined,
+    failed: []const u8 = "",
+
+    pub fn deinit(w: *Window, gpa: std.mem.Allocator) void {
+        for (w.themes.items) |n| gpa.free(n);
+        w.themes.deinit(gpa);
+        w.font.deinit(gpa);
+        w.* = undefined;
+    }
+
+    /// Opens the window, unless it's open; the themes listed anew from
+    /// `dirs` (each layer's `themes/`).
+    // ponytail: an open window isn't raised (zui can't raise its own
+    // windows yet: xdg-activation from the last input's serial).
+    pub fn open(w: *Window, f: *zui.Ui.Frame, gpa: std.mem.Allocator, io: Io, dirs: []const Io.Dir) !void {
+        if (w.id) |id| if (f.windowOpen(id)) return;
+        try w.listThemes(gpa, io, dirs);
+        w.failed = "";
+        w.font_from = 0;
+        w.id = try f.openWindow(.{ .title = "Settings", .width = 560, .height = 760, .limits = .{ .min_width = 400, .min_height = 300 } });
+    }
+
+    /// The names that have `<name>-light.json` and `<name>-dark.json` in
+    /// any of `dirs`.
+    pub fn listThemes(w: *Window, gpa: std.mem.Allocator, io: Io, dirs: []const Io.Dir) !void {
+        for (w.themes.items) |n| gpa.free(n);
+        w.themes.clearRetainingCapacity();
+        for (dirs) |d| {
+            var it = d.iterate();
+            while (it.next(io) catch null) |e| {
+                const name = std.mem.cutSuffix(u8, e.name, "-light.json") orelse continue;
+                if (name.len == 0 or w.has(name)) continue;
+                var buf: [std.fs.max_name_bytes]u8 = undefined;
+                const dark = std.fmt.bufPrint(&buf, "{s}-dark.json", .{name}) catch continue;
+                const both = for (dirs) |d2| {
+                    if (d2.statFile(io, dark, .{})) |_| break true else |_| {}
+                } else false;
+                if (!both) continue;
+                const owned = try gpa.dupe(u8, name);
+                w.themes.append(gpa, owned) catch |err| {
+                    gpa.free(owned);
+                    return err;
+                };
+            }
+        }
+        std.mem.sort([]const u8, w.themes.items, {}, struct {
+            fn lt(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.lessThan(u8, a, b);
+            }
+        }.lt);
+    }
+
+    fn has(w: *const Window, name: []const u8) bool {
+        for (w.themes.items) |n| if (std.mem.eql(u8, n, name)) return true;
+        return false;
+    }
+
+    /// A frame of the window.
+    pub fn build(w: *Window, f: *zui.Ui.Frame, ctx: Context) !Outcome {
+        const ws = zui.widgets;
+        const c = ctx.config;
+        const a = f.arena;
+        f.title = "Settings";
+        var out: Outcome = .{};
+        const s = f.scale;
+        const pad = @round(f.theme.spacing.xl * s);
+        const gap = @round(f.theme.spacing.lg * s);
+        const width = @min(f.content.w - 2 * pad, @round(600 * s));
+        const x = f.content.x + @round((f.content.w - width) / 2);
+        var y = f.content.y + pad;
+        const locked = ctx.user_broken or ctx.user_path == null;
+        try f.add(.{ .rect = .{ .rect = f.content, .color = f.theme.colors.background } });
+
+        if (ctx.user_broken) {
+            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Your config.json can't be read", "swala won't write over it: fix it, then change settings here.", .{});
+            if (try g.actionRow(@src(), "Open config.json", .{ .end_icon = zui.icons.lucide.chevron_right })) out.open_file = true;
+            y += try g.end() + gap;
+        } else if (ctx.user_path == null) {
+            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "No home folder", "Settings can't be saved without $HOME or $XDG_CONFIG_HOME.", .{});
+            y += try g.end() + gap;
+        }
+        if (w.failed.len > 0) {
+            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Not saved", w.failed, .{});
+            y += try g.end() + gap;
+        }
+
+        // Editor.
+        var ed = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Editor", "", .{});
+        var tab: f64 = @floatFromInt(c.options.tab_width);
+        if (try ed.spinRow(@src(), "Tab width", &tab, .{ .min = 1, .max = 16 }, .{ .subtitle = sourceText(c.from.tab_width), .disabled = locked }))
+            out.wrote = w.write(ctx, "tab_width", try std.fmt.allocPrint(a, "{d}", .{@as(u8, @intFromFloat(std.math.clamp(@round(tab), 1, 16)))})) or out.wrote;
+        var lines = c.options.line_numbers;
+        if (try ed.switchRow(@src(), "Line numbers", &lines, .{ .subtitle = sourceText(c.from.line_numbers), .disabled = locked }))
+            out.wrote = w.write(ctx, "line_numbers", if (lines) "true" else "false") or out.wrote;
+        if (c.from.tab_width == .user and !locked and try ed.buttonRow(@src(), "Reset tab width", .{}))
+            out.wrote = w.write(ctx, "tab_width", null) or out.wrote;
+        if (c.from.line_numbers == .user and !locked and try ed.buttonRow(@src(), "Reset line numbers", .{}))
+            out.wrote = w.write(ctx, "line_numbers", null) or out.wrote;
+        y += try ed.end() + gap;
+
+        // Appearance: the theme, and which of its variants shows.
+        const restart = " · from the next start";
+        var look = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Appearance", "", .{});
+        const choice = themeChoice(c.theme);
+        var names: std.ArrayList([]const u8) = .empty;
+        try names.append(a, "Default");
+        try names.appendSlice(a, w.themes.items);
+        var picked: usize = names.items.len;
+        if (choice.name) |n| {
+            if (std.mem.eql(u8, n, "default")) picked = 0;
+            for (w.themes.items, 1..) |t, i| {
+                if (std.mem.eql(u8, t, n)) picked = i;
+            }
+        }
+        // A theme the window doesn't list (a pair picked by hand, one
+        // file for both, one missing) shows as it's written.
+        if (picked == names.items.len) try names.append(a, if (choice.name) |n| n else try std.fmt.allocPrint(a, "{s} / {s}", .{ c.theme.light, c.theme.dark }));
+        const theme_sub = try std.fmt.allocPrint(a, "{s}{s}", .{ sourceText(c.from.theme), restart });
+        var now = picked;
+        if (try look.comboRow(@src(), "Theme", names.items, &now, .{ .subtitle = theme_sub, .disabled = locked }) and now < 1 + w.themes.items.len) {
+            const name = if (now == 0) "default" else w.themes.items[now - 1];
+            out.wrote = w.write(ctx, "theme", try themeValue(a, name, if (choice.name != null) choice.style else .follow)) or out.wrote;
+        }
+        var style: usize = @backingInt(choice.style);
+        if (try look.comboRow(@src(), "Style", &styles, &style, .{ .subtitle = "Light or dark, as the desktop's color scheme says, or always one", .disabled = locked or choice.name == null }) and choice.name != null)
+            out.wrote = w.write(ctx, "theme", try themeValue(a, choice.name.?, @fromBackingInt(@intCast(style)))) or out.wrote;
+        if (c.from.theme == .user and !locked and try look.buttonRow(@src(), "Reset theme", .{}))
+            out.wrote = w.write(ctx, "theme", null) or out.wrote;
+        y += try look.end() + gap;
+
+        // Font.
+        const font_hash = std.hash.Wyhash.hash(0, c.font);
+        if (font_hash != w.font_from) {
+            w.font.clearRetainingCapacity();
+            try w.font.appendSlice(ctx.gpa, c.font);
+            w.font_from = font_hash;
+        }
+        var fg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Font", "Families tried left to right for each character; Enter saves", .{});
+        const font_sub = try std.fmt.allocPrint(a, "{s}{s}", .{ sourceText(c.from.font), restart });
+        const entry = try fg.entryRow(@src(), "Font", ctx.gpa, &w.font, .{ .subtitle = font_sub, .disabled = locked });
+        if (entry.submitted and !locked) {
+            const v = std.mem.trim(u8, w.font.items, " ");
+            if (v.len > 0) out.wrote = w.write(ctx, "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(v, .{})})) or out.wrote;
+        }
+        if (c.from.font == .user and !locked and try fg.buttonRow(@src(), "Reset font", .{})) {
+            out.wrote = w.write(ctx, "font", null) or out.wrote;
+            w.font_from = 0; // the font below shows in the field
+        }
+        _ = try fg.end();
+        return out;
+    }
+
+    /// `writeSetting`, saying why it failed in the window; true when it
+    /// wrote.
+    fn write(w: *Window, ctx: Context, key: []const u8, value: ?[]const u8) bool {
+        writeSetting(ctx.gpa, ctx.io, ctx.user_path, key, value) catch |e| {
+            w.failed = switch (e) {
+                error.Broken => "Your config.json changed and can't be read: nothing was written.",
+                error.NoHome => "There's no home folder to save settings in.",
+                else => std.fmt.bufPrint(&w.failed_buf, "config.json couldn't be written: {t}.", .{e}) catch "config.json couldn't be written.",
+            };
+            std.log.warn("settings: {s}: {s}", .{ key, w.failed });
+            return false;
+        };
+        w.failed = "";
+        return true;
+    }
+};
+
+const testing = std.testing;
+
+fn userFile(tmp: *testing.TmpDir) ![]u8 {
+    return tmp.dir.readFileAlloc(testing.io, "user/config.json", testing.allocator, .limited(1 << 20));
+}
+
+fn userPath(buf: []u8, tmp: *testing.TmpDir) ![]const u8 {
+    var root: [std.fs.max_path_bytes]u8 = undefined;
+    return std.fmt.bufPrint(buf, "{s}/user", .{root[0..try tmp.dir.realPath(testing.io, &root)]});
+}
+
+test "writeSetting: the folder and file made; a key set and taken out, the rest kept" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try userPath(&buf, &tmp);
+    const gpa = testing.allocator;
+    try writeSetting(gpa, testing.io, path, "tab_width", null); // nothing there, nothing to take out
+    try testing.expectError(error.FileNotFound, userFile(&tmp));
+    try writeSetting(gpa, testing.io, path, "tab_width", "2");
+    const made = try userFile(&tmp);
+    defer gpa.free(made);
+    try testing.expectEqualStrings("{\n  \"tab_width\": 2\n}\n", made);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "user/config.json", .data = "{\n  // mine\n  \"font\": \"Mono\", // yes\n  \"tab_width\": 2\n}\n" });
+    try writeSetting(gpa, testing.io, path, "tab_width", "8");
+    const set = try userFile(&tmp);
+    defer gpa.free(set);
+    try testing.expectEqualStrings("{\n  // mine\n  \"font\": \"Mono\", // yes\n  \"tab_width\": 8\n}\n", set);
+    try writeSetting(gpa, testing.io, path, "tab_width", null);
+    const gone = try userFile(&tmp);
+    defer gpa.free(gone);
+    try testing.expectEqualStrings("{\n  // mine\n  \"font\": \"Mono\" // yes\n}\n", gone);
+    try testing.expectError(error.NoHome, writeSetting(gpa, testing.io, null, "tab_width", "2"));
+}
+
+test "writeSetting: a file that isn't a JSON object is left as it is" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try userPath(&buf, &tmp);
+    try tmp.dir.createDirPath(testing.io, "user");
+    for ([_][]const u8{ "{ \"tab_width\": ", "{ \"a\": [1,, 2] }", "[1]" }) |bad| {
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "user/config.json", .data = bad });
+        try testing.expectError(error.Broken, writeSetting(testing.allocator, testing.io, path, "tab_width", "2"));
+        try testing.expectError(error.Broken, writeSetting(testing.allocator, testing.io, path, "tab_width", null));
+        const kept = try userFile(&tmp);
+        defer testing.allocator.free(kept);
+        try testing.expectEqualStrings(bad, kept);
+    }
+}
+
+test "themeChoice reads back what themeValue writes; a hand-picked pair is neither" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "default", "sea" }) |name| for ([_]Style{ .follow, .light, .dark }) |style| {
+        var c = try config.Config.parse(testing.allocator, try std.fmt.allocPrint(a, "{{ \"theme\": {s} }}", .{try themeValue(a, name, style)}), "t");
+        defer c.deinit();
+        const got = themeChoice(c.theme);
+        try testing.expectEqualStrings(name, got.name.?);
+        try testing.expectEqual(style, got.style);
+    };
+    try testing.expectEqual(null, themeChoice(.{ .light = "paper", .dark = "night" }).name);
+    try testing.expectEqualStrings("{ \"light\": \"a\\\"b\", \"dark\": \"a\\\"b-light\" }", try themeValue(a, "a\"b", .light));
+}
+
+/// The window over settings in a temporary tree: shipped, machine and
+/// user folders, config.json read again after each change, as the app
+/// does.
+const Harness = struct {
+    tmp: testing.TmpDir,
+    dirs: [3]Io.Dir,
+    user_buf: [std.fs.max_path_bytes]u8,
+    user_path: []const u8,
+    config: config.Config,
+    font: zui.Font,
+    faces: [1]zui.text.Face,
+    ui: zui.Ui,
+    w: zui.headless.Window,
+    win: Window = .{},
+    out: Outcome = .{},
+
+    fn init(h: *Harness, shipped: []const u8, user: ?[]const u8) !void {
+        const io = testing.io;
+        h.tmp = testing.tmpDir(.{});
+        for ([_][]const u8{ "shipped/themes", "machine", "user" }) |d| try h.tmp.dir.createDirPath(io, d);
+        try h.tmp.dir.writeFile(io, .{ .sub_path = "shipped/config.json", .data = shipped });
+        if (user) |u| try h.tmp.dir.writeFile(io, .{ .sub_path = "user/config.json", .data = u });
+        for (&h.dirs, [_][]const u8{ "shipped", "machine", "user" }) |*d, n| d.* = try h.tmp.dir.openDir(io, n, .{ .iterate = true });
+        h.user_path = try userPath(&h.user_buf, &h.tmp);
+        h.config = try h.load();
+        h.font = try zui.Font.parse(zui.fonts.mono);
+        h.ui = zui.Ui.init(testing.allocator);
+        h.faces = .{.{ .font = &h.font, .id = try h.ui.glyphs.addFont(h.font) }};
+        h.ui.faces = &h.faces;
+        h.ui.reduced_motion = true;
+        h.w = try .open(testing.allocator, 560, 760, 1);
+        h.win = .{};
+        try h.frame();
+    }
+
+    fn deinit(h: *Harness) void {
+        h.w.close();
+        h.ui.deinit();
+        h.win.deinit(testing.allocator);
+        h.config.deinit();
+        for (&h.dirs) |*d| d.close(testing.io);
+        h.tmp.cleanup();
+    }
+
+    fn load(h: *Harness) !config.Config {
+        return config.Config.load(testing.allocator, testing.io, &.{
+            .{ .dir = h.dirs[0], .path = "shipped", .kind = .shipped },
+            .{ .dir = h.dirs[1], .path = "machine", .kind = .machine },
+            .{ .dir = h.dirs[2], .path = "user", .kind = .user },
+        });
+    }
+
+    fn build(h: *Harness, f: *zui.Ui.Frame) !void {
+        const out = try h.win.build(f, .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .user_broken = h.config.broken & 4 != 0 });
+        if (out.open_file) h.out.open_file = true;
+        if (out.wrote) {
+            h.out.wrote = true;
+            const fresh = try h.load();
+            h.config.deinit();
+            h.config = fresh;
+        }
+    }
+
+    fn frame(h: *Harness) !void {
+        h.w.advance(50);
+        try h.ui.run(testing.io, &h.w, h, build);
+    }
+
+    fn node(h: *Harness, role: zui.semantics.Role, label: []const u8) ?zui.semantics.Node {
+        for (h.ui.semantics) |n| if (n.role == role and std.mem.eql(u8, n.label, label)) return n;
+        return null;
+    }
+
+    fn click(h: *Harness, role: zui.semantics.Role, label: []const u8) !void {
+        const b = h.node(role, label).?.bounds;
+        const p: zui.Event.Point = .{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 };
+        h.w.inject(.{ .pointer_motion = p });
+        h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = p.x, .y = p.y } });
+        h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = p.x, .y = p.y } });
+        try h.frame();
+    }
+
+    fn userText(h: *Harness) ![]u8 {
+        return userFile(&h.tmp);
+    }
+};
+
+test "the window: each row says where its value comes from; a change is saved to the user's file, Reset takes it out" {
+    var h: Harness = undefined;
+    try h.init("{ \"tab_width\": 4, \"line_numbers\": true }", "{\n  // mine\n  \"tab_width\": 2\n}\n");
+    defer h.deinit();
+    try testing.expectEqualStrings("Set by you", h.node(.spinbutton, "Tab width").?.description);
+    try testing.expectEqualStrings("Shipped with swala", h.node(.@"switch", "Line numbers").?.description);
+    try testing.expect(h.node(.button, "Reset tab width") != null);
+    try testing.expect(h.node(.button, "Reset line numbers") == null);
+    try h.click(.@"switch", "Line numbers");
+    try testing.expect(!h.config.options.line_numbers);
+    const after = try h.userText();
+    defer testing.allocator.free(after);
+    try testing.expectEqualStrings("{\n  // mine\n  \"tab_width\": 2,\n  \"line_numbers\": false\n}\n", after);
+    try h.frame();
+    try testing.expectEqualStrings("Set by you", h.node(.@"switch", "Line numbers").?.description);
+    try h.click(.button, "Reset tab width");
+    try testing.expectEqual(4, h.config.options.tab_width);
+    try h.frame();
+    try testing.expectEqualStrings("Shipped with swala", h.node(.spinbutton, "Tab width").?.description);
+    try testing.expect(h.node(.button, "Reset tab width") == null);
+}
+
+test "the window: a user file that can't be read isn't written; it offers to open it" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected (#62)
+    var h: Harness = undefined;
+    try h.init("{}", "{ \"tab_width\": ");
+    defer h.deinit();
+    try testing.expect(h.node(.@"switch", "Line numbers").?.state.disabled);
+    try h.click(.@"switch", "Line numbers");
+    const kept = try h.userText();
+    defer testing.allocator.free(kept);
+    try testing.expectEqualStrings("{ \"tab_width\": ", kept);
+    try h.click(.button, "Open config.json");
+    try testing.expect(h.out.open_file);
+}
+
+test "the window: themes with both variants listed; a theme and a style written as a pair" {
+    var h: Harness = undefined;
+    try h.init("{ \"theme\": \"default\" }", null);
+    defer h.deinit();
+    var themes = try h.dirs[0].openDir(testing.io, "themes", .{ .iterate = true });
+    defer themes.close(testing.io);
+    for ([_][]const u8{ "sea-light.json", "sea-dark.json", "ink-dark.json", "one.json" }) |n|
+        try themes.writeFile(testing.io, .{ .sub_path = n, .data = "{}" });
+    try h.win.listThemes(testing.allocator, testing.io, &.{themes});
+    try testing.expectEqual(1, h.win.themes.items.len);
+    try testing.expectEqualStrings("sea", h.win.themes.items[0]);
+    try h.frame();
+    try testing.expectEqualStrings("Default", h.node(.combobox, "Theme").?.value);
+    try h.click(.combobox, "Theme");
+    try h.click(.menuitem, "sea");
+    try testing.expectEqualStrings("sea", h.config.theme.light);
+    try testing.expectEqualStrings("sea", h.config.theme.dark);
+    try h.frame();
+    try h.click(.combobox, "Style");
+    try h.click(.menuitem, "Always dark");
+    try testing.expectEqualStrings("sea-dark", h.config.theme.light);
+    try testing.expectEqualStrings("sea", h.config.theme.dark);
+    try h.frame();
+    try testing.expectEqualStrings("sea", h.node(.combobox, "Theme").?.value);
+    try testing.expectEqualStrings("Always dark", h.node(.combobox, "Style").?.value);
+    try testing.expectEqualStrings("Set by you · from the next start", h.node(.combobox, "Theme").?.description);
+}
+
+test "the window: the font saved on Enter" {
+    var h: Harness = undefined;
+    try h.init("{ \"font\": \"monospace\" }", null);
+    defer h.deinit();
+    try h.click(.text_input, "Font");
+    h.w.inject(.{ .key = .{ .key = .end, .code = 0, .mods = .{}, .pressed = true } });
+    h.w.inject(.{ .text = .init(", Noto") });
+    try h.frame();
+    try testing.expectEqualStrings("monospace", h.config.font); // not yet
+    h.w.inject(.{ .key = .{ .key = .enter, .code = 0, .mods = .{}, .pressed = true } });
+    try h.frame();
+    try testing.expectEqualStrings("monospace, Noto", h.config.font);
+}
+
+test "the window in dark, light and high contrast: drawn in each theme's colors, the same rows" {
+    var h: Harness = undefined;
+    try h.init("{}", "{ \"tab_width\": 2 }");
+    defer h.deinit();
+    var count: ?usize = null;
+    for ([_]zui.Theme{ .dark, .light, zui.Theme.dark.highContrast(), zui.Theme.light.highContrast() }) |t| {
+        h.ui.theme = t;
+        h.ui.follow_system = false;
+        try h.frame();
+        const bm = h.w.bitmap();
+        const bg = t.colors.background; // opaque: premultiplied is itself
+        try testing.expectEqual(@as(u32, 0xff) << 24 | @as(u32, bg.r) << 16 | @as(u32, bg.g) << 8 | bg.b, bm.pixels[@as(usize, @intCast(bm.width)) * 700 + 5]);
+        if (count) |n| try testing.expectEqual(n, h.ui.semantics.len) else count = h.ui.semantics.len;
+    }
+}

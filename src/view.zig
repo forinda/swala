@@ -54,6 +54,8 @@ pub const View = struct {
     find_bar: FindBar = .{},
     /// The command palette (Ctrl+Shift+P): shown, and what's typed in it.
     palette_open: bool = false,
+    /// `open_settings` ran: the app opens the settings window (main.zig).
+    settings_asked: bool = false,
     palette_query: std.ArrayList(u8) = .empty,
     /// What had the focus when the palette opened.
     palette_return: zui.Id = .none,
@@ -323,6 +325,12 @@ pub const View = struct {
         v.problems.toggle();
     }
 
+    /// Asks for the settings window: the app opens it (or keeps the one
+    /// open) once the frame is built.
+    pub fn openSettings(v: *View) Editor.Error!void {
+        v.settings_asked = true;
+    }
+
     fn hoverOpen(v: *const View) bool {
         return if (v.servers) |sv| sv.hover.popup else false;
     }
@@ -506,6 +514,7 @@ pub const View = struct {
             .go_to_definition => if (!k.repeat) try v.goToDefinition(),
             .show_hover => if (!k.repeat) try v.showHover(),
             .toggle_problems => if (!k.repeat) try v.toggleProblems(),
+            .open_settings => if (!k.repeat) try v.openSettings(),
             .open_palette => {
                 if (!v.palette_open) v.palette_return = f.input.?.focused;
                 v.palette_open = true;
@@ -1249,6 +1258,12 @@ pub const View = struct {
     /// Selects `start`..`end` in the file at `path`: the one shown
     /// (`here`), else opened through `open_file`. False when it
     /// couldn't be opened.
+    /// Opens the file at `path` in the window (the settings window's
+    /// "Open config.json"); false when it couldn't be.
+    pub fn openPath(v: *View, path: []const u8) !bool {
+        return v.openAt(path, false, 0, 0);
+    }
+
     fn openAt(v: *View, path: []const u8, here: bool, start: usize, end: usize) !bool {
         const d = v.document;
         if (!here) {
@@ -6047,4 +6062,22 @@ test "#17: Enter gives a line the document's line ending; a file marked binary s
     h.key(.enter, .{});
     try h.frame();
     try std.testing.expectEqualStrings("\nx", bin.editor.buffer.text.copy(0, buf[0..bin.editor.buffer.text.len()]));
+}
+
+test "Ctrl+, and the palette's open_settings ask for the settings window" {
+    var h: Harness = undefined;
+    try h.init("cat");
+    defer h.deinit();
+    h.key(.comma, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(h.view.settings_asked);
+    h.view.settings_asked = false;
+    h.key(.p, .{ .ctrl = true, .shift = true });
+    h.w.inject(.{ .text = .init("open_settings") });
+    try h.frame();
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.expect(h.view.settings_asked);
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("Ctrl+Comma", h.view.keymap.shortcut(&buf, "open_settings").?);
 }

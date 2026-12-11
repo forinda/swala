@@ -58,6 +58,8 @@ pub const Action = union(enum) {
     show_hover,
     /// Show or hide the problems panel.
     toggle_problems,
+    /// Open the settings window (#82).
+    open_settings,
 };
 
 /// One key with the modifiers held, as bound. Caps Lock and Num Lock
@@ -163,6 +165,9 @@ pub const Keymap = struct {
     /// False when keymap.json was there but couldn't be read as bindings
     /// (not JSON, not an object, unreadable): a reload keeps the keys in use.
     usable: bool = true,
+    /// The layers (bits by index in `load`'s list) whose file was left
+    /// out as unreadable; see `config.Config.broken`.
+    broken: u16 = 0,
     bindings: std.ArrayList(Binding) = .empty,
     /// Strokes of a chord typed so far.
     pending: Strokes = .{},
@@ -198,25 +203,35 @@ pub const Keymap = struct {
     }
 
     /// The file's name in the config directory.
+    /// A folder settings are read from (`layers.zig`).
+    pub const Layer = @import("layers.zig").Layer;
+
     pub const file_name = "keymap.json";
 
     /// The defaults with keymap.json in `dir` over them (none, or no
     /// `dir`: the defaults).
-    pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: ?std.Io.Dir) error{OutOfMemory}!Keymap {
+    pub fn load(gpa: std.mem.Allocator, io: std.Io, layers: []const Layer) error{OutOfMemory}!Keymap {
         var km: Keymap = try .default(gpa);
         errdefer km.deinit();
-        const d = dir orelse return km;
-        const text = d.readFileAlloc(io, file_name, gpa, .limited(1 << 20)) catch |e| switch (e) {
-            error.FileNotFound => return km,
-            error.OutOfMemory => return error.OutOfMemory,
-            else => {
-                log.warn("{s}: {t}; using the default keys", .{ file_name, e });
-                km.usable = false;
-                return km;
-            },
-        };
-        defer gpa.free(text);
-        _ = try km.apply(text, file_name);
+        for (layers, 0..) |l, i| {
+            const bit = @as(u16, 1) << @intCast(@min(i, 15));
+            var name_buf: [std.fs.max_path_bytes]u8 = undefined;
+            const name = std.fmt.bufPrint(&name_buf, "{s}/{s}", .{ l.path, file_name }) catch file_name;
+            const text = l.dir.readFileAlloc(io, file_name, gpa, .limited(1 << 20)) catch |e| switch (e) {
+                error.FileNotFound => continue,
+                error.OutOfMemory => return error.OutOfMemory,
+                else => {
+                    log.warn("{s}: {t}; this file left out", .{ name, e });
+                    km.broken |= bit;
+                    continue;
+                },
+            };
+            defer gpa.free(text);
+            km.usable = true;
+            _ = try km.apply(text, name);
+            if (!km.usable) km.broken |= bit;
+        }
+        km.usable = km.broken == 0;
         return km;
     }
 
@@ -228,13 +243,13 @@ pub const Keymap = struct {
         const root = jsonc.parse(a, text, &place) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.SyntaxError => {
-                log.warn("{s}:{d}:{d}: not JSON; using the default keys", .{ file, place.line, place.column });
+                log.warn("{s}:{d}:{d}: not JSON; this file left out", .{ file, place.line, place.column });
                 km.usable = false;
                 return 1;
             },
         };
         if (root != .object) {
-            log.warn("{s}: not a JSON object of keys to commands; using the default keys", .{file});
+            log.warn("{s}: not a JSON object of keys to commands; this file left out", .{file});
             km.usable = false;
             return 1;
         }
@@ -303,7 +318,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "open_settings" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -359,7 +374,7 @@ pub const Keymap = struct {
         for (km.bindings.items) |b| {
             const bound = switch (b.action) {
                 .command => |cmd| std.mem.eql(u8, @tagName(cmd), name) and withoutArgs(cmd),
-                .save, .go_to_definition, .show_hover, .toggle_problems => std.mem.eql(u8, name, @tagName(b.action)),
+                .save, .go_to_definition, .show_hover, .toggle_problems, .open_settings => std.mem.eql(u8, name, @tagName(b.action)),
                 else => false,
             };
             if (!bound or km.shadowed(b.strokes.slice())) continue;
@@ -475,6 +490,7 @@ pub const Keymap = struct {
             .{ "f12", .go_to_definition },
             .{ "ctrl+k ctrl+i", .show_hover },
             .{ "ctrl+shift+m", .toggle_problems },
+            .{ "ctrl+comma", .open_settings },
             .{ "ctrl+shift+l", .{ .command = .{ .select_all_matches = .{} } } },
             // Selection commands (#3); those with a pattern ask for it.
             .{ "ctrl+k s", .{ .command = .{ .select_matches = .{} } } },
@@ -731,11 +747,11 @@ test "keymap.json: mistakes are reported and left out, the rest applies" {
 test "load: the defaults with keymap.json from the config directory over them" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    var none = try Keymap.load(testing.allocator, testing.io, tmp.dir);
+    var none = try Keymap.load(testing.allocator, testing.io, &.{.{ .dir = tmp.dir, .path = "." }});
     defer none.deinit();
     try testing.expectEqual(Keymap.Result{ .action = .save }, none.press(stroke(.s, .{ .ctrl = true })));
     try tmp.dir.writeFile(testing.io, .{ .sub_path = Keymap.file_name, .data = "{ \"ctrl+s\": null }" });
-    var km = try Keymap.load(testing.allocator, testing.io, tmp.dir);
+    var km = try Keymap.load(testing.allocator, testing.io, &.{.{ .dir = tmp.dir, .path = "." }});
     defer km.deinit();
     try testing.expectEqual(Keymap.Result.none, km.press(stroke(.s, .{ .ctrl = true })));
 }
@@ -756,11 +772,11 @@ test "load says whether keymap.json was usable, so a reload keeps the keys in us
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(testing.io, .{ .sub_path = Keymap.file_name, .data = "{ \"ctrl+s\": " });
-    var km = try Keymap.load(testing.allocator, testing.io, tmp.dir);
+    var km = try Keymap.load(testing.allocator, testing.io, &.{.{ .dir = tmp.dir, .path = "." }});
     defer km.deinit();
     try testing.expect(!km.usable);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = Keymap.file_name, .data = "{ \"ctrl+s\": null, \"ctrl+bogus\": \"save\" }" });
-    var ok = try Keymap.load(testing.allocator, testing.io, tmp.dir);
+    var ok = try Keymap.load(testing.allocator, testing.io, &.{.{ .dir = tmp.dir, .path = "." }});
     defer ok.deinit();
     try testing.expect(ok.usable); // a bad binding isn't the whole file
 }
@@ -814,4 +830,22 @@ test "a command's shortcut, as the palette shows it; none when unbound" {
     // A longer chord starting with Ctrl+Shift+Z makes it wait: not shown.
     try km.bind("ctrl+shift+z x", .{ .command = .{ .undo = .{} } });
     try testing.expectEqualStrings("Ctrl+Y", km.shortcut(&buf, "redo").?);
+}
+
+test "load: keymap.json in layers, each binding from the most specific; null unbinds one from below" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "machine");
+    try tmp.dir.createDirPath(testing.io, "user");
+    var dirs: [2]std.Io.Dir = .{ try tmp.dir.openDir(testing.io, "machine", .{}), try tmp.dir.openDir(testing.io, "user", .{}) };
+    defer for (&dirs) |*d| d.close(testing.io);
+    try dirs[0].writeFile(testing.io, .{ .sub_path = Keymap.file_name, .data = "{ \"ctrl+u\": \"save\", \"ctrl+j\": \"save\" }" });
+    try dirs[1].writeFile(testing.io, .{ .sub_path = Keymap.file_name, .data = "{ \"ctrl+j\": null }" });
+    const layers = [_]Keymap.Layer{ .{ .dir = dirs[0], .path = "machine" }, .{ .dir = dirs[1], .path = "user" } };
+    var km = try Keymap.load(testing.allocator, testing.io, &layers);
+    defer km.deinit();
+    try testing.expect(km.usable);
+    try testing.expectEqual(Keymap.Result{ .action = .save }, km.press(stroke(.u, .{ .ctrl = true }))); // the machine's
+    try testing.expectEqual(Keymap.Result.none, km.press(stroke(.j, .{ .ctrl = true }))); // the user unbound it
+    try testing.expectEqual(Keymap.Result{ .action = .save }, km.press(stroke(.s, .{ .ctrl = true }))); // built in
 }
