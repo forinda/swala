@@ -305,7 +305,9 @@ isn't JSON is left out whole, and the layers below it still apply.
 
 A plugin is a folder holding a `plugin.json`, named for its id: `~/.local/share/swala/plugins/<id>/`
 (`$XDG_DATA_HOME/swala/plugins/` when that's set), or a distribution's in `swala/plugins/` in each of
-`$XDG_DATA_DIRS`; the same id in both, yours is used. Add the folder to add a plugin, delete it to remove it. A
+`$XDG_DATA_DIRS`; the same id in both, yours is used. Add the folder to add a plugin, delete it to remove it, then
+start swala again: plugin folders are read when it starts (turning one off with `plugins.disabled` works while it
+runs). A
 plugin brings language servers and file types for now (themes, icon sets, formatters and linters come later):
 
 ```jsonc

@@ -97,8 +97,9 @@ const Server = struct {
     argv: [][]u8,
     /// `zig → zls` with no setting: a missing zls is no error.
     builtin: bool,
-    /// Its settings as JSON text, sent as `initializationOptions`; owned.
-    init_options: ?[]u8 = null,
+    /// Its settings, copied (the config holding them goes on a reload),
+    /// sent as `initializationOptions`; owned.
+    init_options: ?std.json.Parsed(std.json.Value) = null,
     /// "lsp:<language>": its decorations' source; owned.
     source: []u8,
     client: Client,
@@ -158,7 +159,7 @@ fn freeServer(s: *Servers, sv: *Server) void {
     sv.client.deinit();
     for (sv.argv) |a| s.gpa.free(a);
     s.gpa.free(sv.argv);
-    if (sv.init_options) |o| s.gpa.free(o);
+    if (sv.init_options) |*o| o.deinit();
     s.gpa.free(sv.language);
     s.gpa.free(sv.source);
     s.gpa.destroy(sv);
@@ -312,12 +313,23 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
         argv[n] = try s.gpa.dupe(u8, a);
         n += 1;
     }
-    // Kept as text: the config holding the value goes on a reload.
-    const init_options = if (set.settings) |v| try std.json.Stringify.valueAlloc(s.gpa, v, .{}) else null;
-    errdefer if (init_options) |o| s.gpa.free(o);
+    var init_options = if (set.settings) |v| try copyValue(s.gpa, v) else null;
+    errdefer if (init_options) |*o| o.deinit();
     sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .init_options = init_options, .source = source, .client = .init(s.gpa) };
     s.servers.appendAssumeCapacity(sv);
     return sv;
+}
+
+/// `v` copied into an arena of its own: written out and read back
+/// (config.zig keeps settings within `max_settings_depth`, so the writer's
+/// depth limit isn't reached).
+fn copyValue(gpa: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!std.json.Parsed(std.json.Value) {
+    const text = try std.json.Stringify.valueAlloc(gpa, v, .{});
+    defer gpa.free(text);
+    return std.json.parseFromSlice(std.json.Value, gpa, text, .{}) catch |e| switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => unreachable, // the writer's own output
+    };
 }
 
 fn start(s: *Servers, sv: *Server) void {
@@ -330,12 +342,7 @@ fn start(s: *Servers, sv: *Server) void {
         sv.gave_up = true;
         return;
     }
-    var parsed: ?std.json.Parsed(std.json.Value) = if (sv.init_options) |o| std.json.parseFromSlice(std.json.Value, s.gpa, o, .{}) catch {
-        log.warn("{s}: out of memory; not started", .{sv.language});
-        return;
-    } else null;
-    defer if (parsed) |*p| p.deinit();
-    sv.client.start(s.launch, @ptrCast(sv.argv), s.root_uri, if (parsed) |p| p.value else null) catch |e| switch (e) {
+    sv.client.start(s.launch, @ptrCast(sv.argv), s.root_uri, if (sv.init_options) |o| o.value else null) catch |e| switch (e) {
         error.NotFound => if (sv.builtin) {
             // Not installed: nothing to say but once, at info.
             if (!s.zls_missing) log.info("{s}: not found on PATH; no language server for {s} files", .{ sv.argv[0], sv.language });

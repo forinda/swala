@@ -106,6 +106,25 @@ pub const LanguageServer = struct {
 
 /// Limits on `language_servers` (untrusted, as all of config.json).
 pub const max_language_servers = 64;
+/// How deep a server's `settings` may nest (JSON's writer stops at 256).
+pub const max_settings_depth = 64;
+
+/// Whether `v` nests deeper than `limit` (arrays and objects); looks no
+/// deeper than that, so a hostile value costs at most `limit` frames.
+pub fn deeperThan(v: std.json.Value, limit: usize) bool {
+    switch (v) {
+        .array => |a| {
+            if (limit == 0) return true;
+            for (a.items) |x| if (deeperThan(x, limit - 1)) return true;
+        },
+        .object => |o| {
+            if (limit == 0) return true;
+            for (o.values()) |x| if (deeperThan(x, limit - 1)) return true;
+        },
+        else => {},
+    }
+    return false;
+}
 pub const max_args = 64;
 pub const max_arg_len = 4096;
 
@@ -136,6 +155,9 @@ pub const Config = struct {
     disabled: []const []const u8 = &.{},
     /// The plugins whose contributions apply, by id.
     plugins_used: []const []const u8 = &.{},
+    /// What each pick replaced, by language (the last per language
+    /// counts): kept when the pick names no server.
+    shadowed: []const LanguageServer = &.{},
     /// Those plugins (`loadWith`'s set must outlive the config).
     enabled: []const *const plugin.Plugin = &.{},
     /// The kind of layer `apply` is reading (`load` sets it).
@@ -220,7 +242,14 @@ pub const Config = struct {
             } else if (std.mem.eql(u8, key, "file_types")) {
                 c.file_types = try merge(FileType, "pattern", a, c.file_types, try parseFileTypes(a, v, file));
             } else if (std.mem.eql(u8, key, "language_servers")) {
-                const all = try merge(LanguageServer, "language", a, c.language_servers, try parseLanguageServers(a, v, file));
+                const over = try parseLanguageServers(a, v, file);
+                var shadowed: std.ArrayList(LanguageServer) = .fromOwnedSlice(@constCast(c.shadowed));
+                for (over) |o| if (o.pick != null) for (c.language_servers) |old| if (std.mem.eql(u8, old.language, o.language)) {
+                    try shadowed.append(a, old);
+                    break;
+                };
+                c.shadowed = shadowed.items;
+                const all = try merge(LanguageServer, "language", a, c.language_servers, over);
                 c.language_servers = all[0..@min(all.len, max_language_servers)];
             } else if (std.mem.eql(u8, key, "plugins")) {
                 if (v != .object) {
@@ -361,7 +390,9 @@ pub const Config = struct {
                     };
                     if (k[0] == 'c') ls.command = list else ls.file_types = list;
                 } else if (std.mem.eql(u8, k, "settings")) {
-                    ls.settings = f.value_ptr.*;
+                    if (deeperThan(f.value_ptr.*, max_settings_depth)) {
+                        log.warn("{s}: language_servers.{s}.settings: nested over {d} deep; left out", .{ file, name, max_settings_depth });
+                    } else ls.settings = f.value_ptr.*;
                 } else log.warn("{s}: language_servers.{s}.{s}: not a setting; left out", .{ file, name, k });
             }
             const cmd = ls.command orelse &.{};
@@ -518,11 +549,15 @@ pub const Config = struct {
                 out.appendAssumeCapacity(fromPlugin(found[0], found[1], ls.language));
                 continue;
             }
-            log.warn("language_servers.{s}: \"{s}\": no such plugin server (or more than one by that name); the plugins' own used", .{ ls.language, pick });
-            fallback: for (c.enabled) |p| for (p.language_servers) |s| if (std.mem.eql(u8, s.language, ls.language)) {
-                out.appendAssumeCapacity(fromPlugin(p.id, s, ls.language));
-                break :fallback;
-            };
+            log.warn("language_servers.{s}: \"{s}\": no such plugin server (or more than one by that name); the one below kept", .{ ls.language, pick });
+            var i = c.shadowed.len;
+            while (i > 0) {
+                i -= 1;
+                if (!std.mem.eql(u8, c.shadowed[i].language, ls.language)) continue;
+                // That one may be a pick too, already resolved or not.
+                if (c.shadowed[i].pick == null) out.appendAssumeCapacity(c.shadowed[i]);
+                break;
+            }
         }
         c.language_servers = out.items;
     }
@@ -1036,6 +1071,36 @@ test "a full name picks a plugin's server" {
     var bad = try loadTest(&tmp, "{}", "{ \"language_servers\": { \"rust\": \"nope:x\" } }", &set);
     defer bad.deinit();
     try testing.expectEqualStrings("a", serverFor(&bad, "rust").?.command.?[0]);
+}
+
+test "a pick naming no server keeps what it replaced: a server turned off stays off" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var set = try testPlugins(&.{rust_plugin});
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var c = try loadTest(&tmp, "{ \"language_servers\": { \"zig\": null } }", "{ \"language_servers\": { \"zig\": \"missing:server\" } }", &set);
+    defer c.deinit();
+    const zig = serverFor(&c, "zig").?;
+    try testing.expectEqual(null, zig.command);
+    try testing.expectEqual(null, zig.pick);
+}
+
+test "config.json settings nested too deep are left out" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    try text.appendSlice(testing.allocator, "{ \"language_servers\": { \"rust\": { \"command\": [\"ra\"], \"settings\": ");
+    try text.appendNTimes(testing.allocator, '[', 300);
+    try text.appendNTimes(testing.allocator, ']', 300);
+    try text.appendSlice(testing.allocator, " } } }");
+    var c = try Config.parse(testing.allocator, text.items, "config.json");
+    defer c.deinit();
+    try testing.expectEqual(null, serverFor(&c, "rust").?.settings);
 }
 
 test "a plugin's file types merge by pattern" {

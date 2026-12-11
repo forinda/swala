@@ -71,13 +71,18 @@ pub const Plugin = struct {
     language_servers: []const Server = &.{},
 };
 
-/// Limits on a manifest.
+/// A manifest's size limit, in bytes.
 pub const max_manifest = 256 * 1024;
+/// Language servers read from one manifest; the rest are left out.
 pub const max_servers = 16;
+/// File types read from one manifest; the rest are left out.
 pub const max_file_types = 256;
+/// The longest plugin id or server name, in bytes.
 pub const max_id = 64;
+/// Authors read from one manifest, and the longest, in bytes.
 pub const max_authors = 16;
 pub const max_author = 128;
+/// Tags read from one manifest, and the longest, in bytes.
 pub const max_tags = 16;
 pub const max_tag = 32;
 
@@ -201,7 +206,9 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
             };
             if (k[0] == 'c') s.command = list else s.file_types = list;
         } else if (std.mem.eql(u8, k, "settings")) {
-            s.settings = e.value_ptr.*;
+            if (config.deeperThan(e.value_ptr.*, config.max_settings_depth)) {
+                log.warn("{s}/plugin.json: language_servers.{s}.settings: nested over {d} deep; left out", .{ path, name, config.max_settings_depth });
+            } else s.settings = e.value_ptr.*;
         } else if (!known(k, &.{ "name", "language", "download", "install_hint" }))
             log.warn("{s}/plugin.json: language_servers.{s}.{s}: not a setting; left out", .{ path, name, k });
     }
@@ -311,10 +318,12 @@ pub const Set = struct {
     arena: std.heap.ArenaAllocator,
     plugins: []const Plugin = &.{},
 
+    /// Frees every plugin and its strings.
     pub fn deinit(s: *Set) void {
         s.arena.deinit();
     }
 
+    /// The plugin with `id`, if found; it lives as long as the set.
     pub fn get(s: *const Set, id: []const u8) ?*const Plugin {
         for (s.plugins) |*p| if (std.mem.eql(u8, p.id, id)) return p;
         return null;
@@ -375,6 +384,15 @@ pub fn scan(gpa: std.mem.Allocator, io: Io, places: layers.Places, swala_version
             const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ root, id });
             var name_buf: [std.fs.max_path_bytes]u8 = undefined;
             const manifest = std.fmt.bufPrint(&name_buf, "{s}/plugin.json", .{id}) catch continue;
+            // A regular file only: opening a FIFO would wait for a writer.
+            const st = dir.statFile(io, manifest, .{}) catch |err| {
+                log.warn("{s}/plugin.json: {t}; plugin left out", .{ path, err });
+                continue;
+            };
+            if (st.kind != .file) {
+                log.warn("{s}/plugin.json: not a regular file; plugin left out", .{path});
+                continue;
+            }
             const text = dir.readFileAlloc(io, manifest, a, .limited(max_manifest)) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => {
@@ -669,4 +687,42 @@ test "no places, no plugins" {
     var set = try scan(testing.allocator, testing.io, .{ .xdg_data_dirs = "/nonexistent" }, "1.0.0");
     defer set.deinit();
     try testing.expectEqual(0, set.plugins.len);
+}
+
+test "a plugin.json that isn't a regular file is skipped without blocking" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "home/swala/plugins/fifo");
+    const linux = std.os.linux;
+    try testing.expectEqual(.SUCCESS, linux.errno(linux.mknodat(tmp.dir.handle, "home/swala/plugins/fifo/plugin.json", linux.S.IFIFO | 0o600, 0)));
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try putPlugin(tmp.dir, "home", "good", try manifestFor(a, "good", "1.0.0"));
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try tmpRoot(&tmp, &root_buf);
+    var set = try scan(testing.allocator, testing.io, .{ .xdg_data_home = try std.fmt.allocPrint(a, "{s}/home", .{root}), .xdg_data_dirs = "/nonexistent" }, "1.0.0");
+    defer set.deinit();
+    try testing.expectEqual(1, set.plugins.len);
+}
+
+test "settings nested too deep are left out; the server stays" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(a, "{ \"schema\": 1, \"id\": \"rust\", \"name\": \"R\", \"version\": \"1.0.0\", \"swala\": \">=0.1.0\", \"contributes\": { \"language_servers\": [ { \"name\": \"ra\", \"language\": \"rust\", \"command\": [\"ra\"], \"settings\": ");
+    try text.appendNTimes(a, '[', 300);
+    try text.appendNTimes(a, ']', 300);
+    try text.appendSlice(a, " } ] } }");
+    const p = (try parseTest(a, text.items, "rust")).?;
+    try testing.expectEqual(1, p.language_servers.len);
+    try testing.expectEqual(null, p.language_servers[0].settings);
 }
