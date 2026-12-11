@@ -30,6 +30,7 @@ const Repo = @This();
 const std = @import("std");
 const builtin = @import("builtin");
 const mapped = @import("../mapped.zig");
+const git_config = @import("../project/git_config.zig");
 const object = @import("object.zig");
 const pack = @import("pack.zig");
 const delta = @import("delta.zig");
@@ -153,7 +154,9 @@ const DeltaCache = struct {
 /// The repository `start` (a folder) is in: the nearest `.git` at or
 /// above it. Null when there's none up to the root.
 pub fn discover(gpa: std.mem.Allocator, io: std.Io, start: []const u8, options: Options) Error!?Repo {
-    var dir: []const u8 = start;
+    // Made absolute, so the walk up passes through the working folder too.
+    var start_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var dir: []const u8 = if (std.fs.path.isAbsolute(start)) start else start_buf[0 .. std.Io.Dir.cwd().realPathFile(io, start, &start_buf) catch return error.Unreadable];
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     while (true) {
         const dot_git = std.fmt.bufPrint(&buf, "{s}/.git", .{trimSlash(dir)}) catch return error.Unreadable;
@@ -182,10 +185,15 @@ fn trimSlash(path: []const u8) []const u8 {
 /// A `.git` folder git would take: a HEAD and an objects folder, or a
 /// commondir.
 fn looksLikeGitDir(io: std.Io, path: []const u8) bool {
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const head_path = std.fmt.bufPrint(&buf, "{s}/HEAD", .{path}) catch return false;
-    std.Io.Dir.cwd().access(io, head_path, .{}) catch return false;
-    return true;
+    const exists = struct {
+        fn f(io2: std.Io, dir: []const u8, name: []const u8) bool {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const p = std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, name }) catch return false;
+            std.Io.Dir.cwd().access(io2, p, .{}) catch return false;
+            return true;
+        }
+    }.f;
+    return exists(io, path, "HEAD") and (exists(io, path, "objects") or exists(io, path, "commondir"));
 }
 
 /// The repository whose git folder is `git_dir`, checked out in
@@ -225,7 +233,6 @@ pub fn deinit(r: *Repo) void {
 }
 
 /// SHA-256 repositories (`extensions.objectFormat = sha256`) are refused.
-// ponytail: a line scan of the config, not git_config.zig's parser.
 fn checkFormat(r: *Repo) Error!void {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = std.fmt.bufPrint(&buf, "{s}/config", .{r.common_dir}) catch return error.Unreadable;
@@ -235,13 +242,8 @@ fn checkFormat(r: *Repo) Error!void {
         else => return error.Unreadable,
     };
     defer r.gpa.free(text);
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |line| {
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
-        const key = std.mem.trim(u8, line[0..eq], " \t");
-        const value = std.mem.trim(u8, line[eq + 1 ..], " \t\r");
-        if (std.ascii.eqlIgnoreCase(key, "objectformat") and !std.ascii.eqlIgnoreCase(value, "sha1")) return error.Unsupported;
-    }
+    const format = git_config.find(text, "extensions", "objectformat") orelse return;
+    if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, format, "\""), "sha1")) return error.Unsupported;
 }
 
 fn openPacks(r: *Repo) Error!void {
@@ -311,8 +313,9 @@ pub const Head = struct {
     oid: ?Oid,
 };
 
-/// HEAD, its branch's name written into `buf`.
-pub fn head(r: *Repo, buf: *[256]u8) Error!Head {
+/// HEAD, its branch's name written into `buf` (512 bytes hold any a
+/// loose ref can name).
+pub fn head(r: *Repo, buf: []u8) Error!Head {
     var text_buf: [512]u8 = undefined;
     const text = (try r.readLooseRef("HEAD", &text_buf)) orelse return error.Malformed;
     if (std.mem.startsWith(u8, text, "ref: ")) {
@@ -329,7 +332,7 @@ pub fn head(r: *Repo, buf: *[256]u8) Error!Head {
 /// The id a ref holds (`HEAD`, `refs/heads/main`…), symbolic refs
 /// followed; null when there's no such ref.
 pub fn resolve(r: *Repo, name: []const u8) Error!?Oid {
-    var current_buf: [256]u8 = undefined;
+    var current_buf: [512]u8 = undefined;
     var current: []const u8 = name;
     for (0..max_symref_depth + 1) |_| {
         if (!validRefName(current)) return error.Malformed;
@@ -394,7 +397,7 @@ fn packedRef(r: *Repo, name: []const u8) Error!?Oid {
 /// A name git-check-ref-format would take, or an all-caps pseudo ref
 /// (`HEAD`, `FETCH_HEAD`): never a path out of the git folder.
 pub fn validRefName(name: []const u8) bool {
-    if (name.len == 0 or name.len > 255) return false;
+    if (name.len == 0) return false;
     if (!std.mem.startsWith(u8, name, "refs/")) {
         for (name) |c| if (!(std.ascii.isUpper(c) or c == '_')) return false;
         return true;
@@ -567,7 +570,7 @@ test "every object of the fixture reads, hashing to its id" {
 test "refs: loose over packed, symbolic followed, a branch with no commit" {
     var r = try openFixture();
     defer r.deinit();
-    var buf: [256]u8 = undefined;
+    var buf: [512]u8 = undefined;
     const h = try r.head(&buf);
     try testing.expectEqualStrings("main", h.branch.?);
     try testing.expectEqualStrings("f0ebbe526819b7e9226a1b39ee139f0f6a1dc47d", &object.hex(h.oid.?));
@@ -617,7 +620,7 @@ test "found from a folder below the work tree, through a .git folder or a gitdir
     var r = (try discover(testing.allocator, testing.io, try std.fmt.bufPrint(&start_buf, "{s}/wt/a/b", .{root}), .{})).?;
     defer r.deinit();
     try testing.expect(std.mem.endsWith(u8, r.work_tree.?, "/wt"));
-    var buf: [256]u8 = undefined;
+    var buf: [512]u8 = undefined;
     const h = try r.head(&buf);
     try testing.expectEqualStrings("topic", h.branch.?);
     try testing.expectEqualStrings("b7c84b4892d18cac3bb5b8395a0083bc42355975", &object.hex(h.oid.?));
@@ -636,6 +639,61 @@ test "found from a folder below the work tree, through a .git folder or a gitdir
     const ph = try p.head(&buf);
     try testing.expectEqualStrings("main", ph.branch.?);
     try testing.expect(ph.oid == null);
+
+    // A `.git` with a HEAD but no objects isn't one: the search goes on up.
+    try tmp.dir.createDirPath(testing.io, "plain/src/half/.git");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "plain/src/half/.git/HEAD", .data = "ref: refs/heads/x\n" });
+    var q = (try discover(testing.allocator, testing.io, try std.fmt.bufPrint(&start_buf, "{s}/plain/src/half", .{root}), .{})).?;
+    defer q.deinit();
+    try testing.expect(std.mem.endsWith(u8, q.git_dir, "/plain/.git"));
+}
+
+test "found from a relative folder, the working folder included" {
+    // The tests run in swala's checkout: `src` is below its `.git`.
+    var r = (try discover(testing.allocator, testing.io, "src", .{})) orelse return error.TestUnexpectedResult;
+    defer r.deinit();
+    var buf: [512]u8 = undefined;
+    _ = try r.head(&buf);
+}
+
+test "a config names the object format only in [extensions], comments aside" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "g/objects");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "g/HEAD", .data = "ref: refs/heads/main\n" });
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const g = path_buf[0..try tmp.dir.realPathFile(testing.io, "g", &path_buf)];
+    for ([_][]const u8{ "[custom]\n\tobjectFormat = sha256\n", "[extensions]\n\tobjectFormat = sha1 ; note\n", "[extensions]\n\tobjectFormat = sha1 # note\n[core]\n\tbare = true\n" }) |ok| {
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "g/config", .data = ok });
+        var r = try open(testing.allocator, testing.io, g, null, .{});
+        r.deinit();
+    }
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "g/config", .data = "[Extensions]\nobjectformat=sha256 ; x\n" });
+    try testing.expectError(error.Unsupported, open(testing.allocator, testing.io, g, null, .{}));
+}
+
+test "a branch name longer than 255 bytes, as git takes" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const part = "abcdefghijklmnopqrst";
+    const branch = comptime blk: {
+        var b: []const u8 = part;
+        for (0..12) |_| b = b ++ "/" ++ part;
+        break :blk b; // 272 bytes
+    };
+    try tmp.dir.createDirPath(testing.io, "g/objects");
+    try tmp.dir.createDirPath(testing.io, "g/refs/heads/" ++ branch[0 .. branch.len - part.len - 1]);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "g/HEAD", .data = "ref: refs/heads/" ++ branch ++ "\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "g/refs/heads/" ++ branch, .data = "f0ebbe526819b7e9226a1b39ee139f0f6a1dc47d\n" });
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const g = path_buf[0..try tmp.dir.realPathFile(testing.io, "g", &path_buf)];
+    var r = try open(testing.allocator, testing.io, g, null, .{});
+    defer r.deinit();
+    var buf: [512]u8 = undefined;
+    const h = try r.head(&buf);
+    try testing.expectEqualStrings(branch, h.branch.?);
+    try testing.expect(h.oid != null);
+    try testing.expect(validRefName("refs/heads/" ++ branch));
 }
 
 test "hostile refs and repositories are refused, never followed out" {
@@ -651,7 +709,7 @@ test "hostile refs and repositories are refused, never followed out" {
     const g = path_buf[0..try tmp.dir.realPathFile(testing.io, "g", &path_buf)];
     var r = try open(testing.allocator, testing.io, g, null, .{});
     defer r.deinit();
-    var buf: [256]u8 = undefined;
+    var buf: [512]u8 = undefined;
     try testing.expectError(error.Malformed, r.head(&buf));
     try testing.expectError(error.Malformed, r.resolve("refs/heads/a"));
     try testing.expectError(error.Malformed, r.resolve("refs/heads/c"));
@@ -693,9 +751,10 @@ test "a damaged pack's objects are errors, not crashes or wrong bytes" {
         for (0..x.count) |k| {
             const oid = x.oidAt(@intCast(k));
             if (r.read(testing.allocator, oid)) |o| {
-                defer o.?.deinit(testing.allocator);
-                // What reads is right or detectably not: never a crash.
-                _ = object.hash(o.?.kind, o.?.data);
+                const got = o orelse continue;
+                defer got.deinit(testing.allocator);
+                // What reads is the object, or an error: never other bytes.
+                try testing.expectEqual(oid, object.hash(got.kind, got.data));
             } else |_| {}
         }
     }

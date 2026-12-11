@@ -169,21 +169,71 @@ pub fn header(pack: []const u8, offset: u64) Error!Header {
 /// (its direct mode: the output is the window). zui's (`zui.media.inflate`,
 /// what loose objects go through) took a quarter longer than `git
 /// cat-file` reading a HEAD's objects.
-// ponytail: the stream is read up to the stated size, not to its end, so
-// its Adler-32 isn't checked and bytes past the size aren't noticed (an
-// object's id would tell). Back to zui's inflate once it's as fast.
+/// The stream is read to its end: its Adler-32 is checked, and bytes
+/// past the stated size are an error.
+// ponytail: back to zui's inflate once it's as fast.
 pub fn inflate(gpa: std.mem.Allocator, pack: []const u8, h: Header, limit: usize) (Error || error{ TooLarge, OutOfMemory })![]u8 {
     if (h.size > limit) return error.TooLarge;
-    const out = try gpa.alloc(u8, @intCast(h.size));
+    // A byte of room past the size, so a longer stream is noticed.
+    const out = try gpa.alloc(u8, @intCast(h.size + 1));
     errdefer gpa.free(out);
     var in: std.Io.Reader = .fixed(pack[h.data .. pack.len - 20]);
     var d: std.compress.flate.Decompress = .init(&in, .zlib, &.{});
     var w: std.Io.Writer = .fixed(out);
-    d.reader.streamExact(&w, out.len) catch return error.Malformed;
-    return out;
+    // To the stream's end, for its Adler-32 (std reads it, doesn't check it).
+    const n = d.reader.streamRemaining(&w) catch return error.Malformed;
+    if (n != h.size or d.container_metadata.zlib.adler != adler32(out[0..n])) return error.Malformed;
+    return gpa.realloc(out, n);
+}
+
+/// Adler-32 (RFC 1950 §9), 32 bytes at a time: the sums are those of
+/// `std.hash.Adler32`'s loop, which takes a byte at a time and made
+/// reading packs a tenth slower.
+fn adler32(data: []const u8) u32 {
+    const base = 65521;
+    // The most bytes before the sums could pass 32 bits (zlib's NMAX,
+    // 5552), cut to whole vectors.
+    const block = 5552 / 32 * 32;
+    const weights: @Vector(32, u32) = comptime blk: {
+        var w: [32]u32 = undefined;
+        for (&w, 0..) |*x, k| x.* = 32 - k;
+        break :blk w;
+    };
+    var s1: u32 = 1;
+    var s2: u32 = 0;
+    var i: usize = 0;
+    while (i < data.len) {
+        const end = @min(data.len, i + block);
+        while (i + 32 <= end) : (i += 32) {
+            const v: @Vector(32, u32) = @as(@Vector(32, u8), data[i..][0..32].*);
+            s2 += 32 * s1 + @reduce(.Add, v * weights);
+            s1 += @reduce(.Add, v);
+        }
+        while (i < end) : (i += 1) {
+            s1 += data[i];
+            s2 += s1;
+        }
+        s1 %= base;
+        s2 %= base;
+    }
+    return s1 | s2 << 16;
 }
 
 const testing = std.testing;
+
+test "Adler-32 by vectors is std's, at every length around its blocks" {
+    var bytes: [3 * 5552 + 100]u8 = undefined;
+    var rng: std.Random.DefaultPrng = .init(1);
+    rng.random().bytes(&bytes);
+    for ([_]?u8{ null, 0, 0xff }) |fill| {
+        if (fill) |f| @memset(&bytes, f);
+        for (0..bytes.len) |n| {
+            try testing.expectEqual(std.hash.Adler32.hash(bytes[0..n]), adler32(bytes[0..n]));
+        }
+    }
+    const ones: [5553]u8 = @splat(1);
+    try testing.expectEqual(@as(u32, 0x707f15b2), adler32(&ones));
+}
 
 fn fixture(name: []const u8) ![]u8 {
     var buf: [256]u8 = undefined;

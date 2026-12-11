@@ -67,7 +67,9 @@ pub const Index = struct {
         const body = bytes[0 .. bytes.len - 20];
         var sum: [20]u8 = undefined;
         std.crypto.hash.Sha1.hash(body, &sum, .{});
-        if (!std.mem.eql(u8, &sum, bytes[body.len..])) return error.Malformed;
+        // `index.skipHash` (git 2.40) writes zeros instead.
+        const trailer = bytes[body.len..];
+        if (!std.mem.eql(u8, &sum, trailer) and !std.mem.allEqual(u8, trailer, 0)) return error.Malformed;
         const version = be32(bytes, 4);
         if (version < 2 or version > 4) return error.Unsupported;
         const count = be32(bytes, 8);
@@ -226,6 +228,8 @@ test "indexes of versions 2, 3 and 4 read as git lists them" {
     try expectListing("index.v2", 2);
     try expectListing("index.v3", 3);
     try expectListing("index.v4", 4);
+    // `index.skipHash`: git 2.40 and later may write zeros for the checksum.
+    try expectListing("index.skiphash", 2);
 }
 
 test "an index's every prefix and byte flip: an error or entries, never a crash" {
