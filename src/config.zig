@@ -331,7 +331,7 @@ pub const Config = struct {
     }
 
     /// `v` as a list of strings within the limits; `Bad` otherwise.
-    fn strings(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }![]const []const u8 {
+    pub fn strings(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }![]const []const u8 {
         if (v != .array or v.array.items.len > max_args) return error.Bad;
         const out = try a.alloc([]const u8, v.array.items.len);
         for (v.array.items, out) |item, *o| {
