@@ -175,7 +175,8 @@ pub fn header(pack: []const u8, offset: u64) Error!Header {
 pub fn inflate(gpa: std.mem.Allocator, pack: []const u8, h: Header, limit: usize) (Error || error{ TooLarge, OutOfMemory })![]u8 {
     if (h.size > limit) return error.TooLarge;
     // A byte of room past the size, so a longer stream is noticed.
-    const out = try gpa.alloc(u8, @intCast(h.size + 1));
+    const room = std.math.add(usize, std.math.cast(usize, h.size) orelse return error.TooLarge, 1) catch return error.TooLarge;
+    const out = try gpa.alloc(u8, room);
     errdefer gpa.free(out);
     var in: std.Io.Reader = .fixed(pack[h.data .. pack.len - 20]);
     var d: std.compress.flate.Decompress = .init(&in, .zlib, &.{});
@@ -220,6 +221,12 @@ fn adler32(data: []const u8) u32 {
 }
 
 const testing = std.testing;
+
+test "a size at the limit's very top is too large, not an overflow" {
+    const pack: [32]u8 = @splat(0);
+    const h: Header = .{ .data = 12, .size = std.math.maxInt(u64), .what = .{ .whole = .blob } };
+    try testing.expectError(error.TooLarge, inflate(testing.allocator, &pack, h, std.math.maxInt(usize)));
+}
 
 test "Adler-32 by vectors is std's, at every length around its blocks" {
     var bytes: [3 * 5552 + 100]u8 = undefined;

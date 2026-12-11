@@ -242,7 +242,10 @@ fn checkFormat(r: *Repo) Error!void {
         else => return error.Unreadable,
     };
     defer r.gpa.free(text);
-    const format = git_config.find(text, "extensions", "objectformat") orelse return;
+    const set = git_config.rawValue(text, "extensions", "objectformat") orelse return;
+    // The last setting must be one we can read: one we can't isn't SHA-1.
+    const format = git_config.find(text, "extensions", "objectformat") orelse return error.Unsupported;
+    if (format.ptr != set.ptr) return error.Unsupported;
     if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, format, "\""), "sha1")) return error.Unsupported;
 }
 
@@ -668,8 +671,12 @@ test "a config names the object format only in [extensions], comments aside" {
         var r = try open(testing.allocator, testing.io, g, null, .{});
         r.deinit();
     }
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "g/config", .data = "[Extensions]\nobjectformat=sha256 ; x\n" });
-    try testing.expectError(error.Unsupported, open(testing.allocator, testing.io, g, null, .{}));
+    // A value continued on the next line (git reads `sha256`), or any
+    // the parser can't read, isn't taken as no format at all.
+    for ([_][]const u8{ "[Extensions]\nobjectformat=sha256 ; x\n", "[extensions]\n\tobjectformat = sha\\\n256\n", "[extensions]\n\tobjectformat = \"sha256\n", "[extensions]\n\tobjectformat = sha1\n\tobjectformat = sha\\\n256\n" }) |bad| {
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "g/config", .data = bad });
+        try testing.expectError(error.Unsupported, open(testing.allocator, testing.io, g, null, .{}));
+    }
 }
 
 test "a branch name longer than 255 bytes, as git takes" {
