@@ -33,6 +33,7 @@ const Repo = @import("Repo.zig");
 const object = @import("object.zig");
 const index = @import("index.zig");
 const walk = @import("../project/walk.zig");
+const git_config = @import("../project/git_config.zig");
 
 /// A change, as the short format's letter.
 pub const Code = enum(u8) {
@@ -61,6 +62,37 @@ pub const Options = struct {
     walk: walk.Options = .{ .hidden = true, .git = true },
 };
 
+/// The repository's settings status follows (`[core]` in its config).
+pub const Config = struct {
+    /// `core.fileMode`: the executable bit is compared.
+    file_mode: bool = true,
+    /// `core.symlinks`: links are checked out as links; without, as a
+    /// file holding the target, which a link's entry then compares to.
+    symlinks: bool = true,
+
+    /// Read from the repository's config; missing or unreadable: git's
+    /// defaults.
+    // ponytail: the repository's config only, not the global or system
+    // one, nor `includeIf`.
+    pub fn read(gpa: std.mem.Allocator, io: std.Io, repo: *const Repo) Config {
+        var c: Config = .{};
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = std.fmt.bufPrint(&buf, "{s}/config", .{repo.common_dir}) catch return c;
+        const text = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20)) catch return c;
+        defer gpa.free(text);
+        if (git_config.find(text, "core", "filemode")) |v| c.file_mode = boolOf(v) orelse true;
+        if (git_config.find(text, "core", "symlinks")) |v| c.symlinks = boolOf(v) orelse true;
+        return c;
+    }
+
+    /// A git boolean (`git config --type=bool`); null when it isn't one.
+    fn boolOf(v: []const u8) ?bool {
+        for ([_][]const u8{ "true", "yes", "on", "1" }) |t| if (std.ascii.eqlIgnoreCase(v, t)) return true;
+        for ([_][]const u8{ "false", "no", "off", "0", "" }) |f| if (std.ascii.eqlIgnoreCase(v, f)) return false;
+        return null;
+    }
+};
+
 pub const Error = Repo.Error || error{
     /// A bare repository: there's no work tree to compare.
     NoWorkTree,
@@ -75,8 +107,9 @@ pub const Status = struct {
         s.arena.deinit();
     }
 
-    /// `git status --porcelain=v1 -uall`'s lines (paths as they are, not
-    /// quoted).
+    /// `git status --porcelain=v1 -uall`'s lines, paths as they are: git
+    /// quotes one with control characters or non-ASCII bytes, so a path
+    /// holding a newline takes two lines here.
     pub fn writePorcelain(s: Status, w: *std.Io.Writer) std.Io.Writer.Error!void {
         for (s.entries) |e| {
             if (e.staged == .untracked) {
@@ -122,7 +155,7 @@ pub fn status(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, opts: Options) Er
 
     // Unstaged, on workers.
     const unstaged = try a.alloc(Code, idx.entries.len);
-    try checkWorkTree(io, root, idx.entries, index_mtime, unstaged, opts.threads);
+    try checkWorkTree(io, root, idx.entries, index_mtime, Config.read(gpa, io, repo), unstaged, opts.threads);
 
     var out: std.ArrayList(Entry) = .empty;
     // Staged: HEAD against the index, both sorted by path.
@@ -141,8 +174,13 @@ pub fn status(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, opts: Options) Er
                 if (order == .eq) h += 1;
                 // A merge in progress: the path's stages come together.
                 if (e.stage != 0) {
-                    try out.append(a, .{ .path = try a.dupe(u8, e.path), .staged = .unmerged, .unstaged = .unmerged });
-                    while (i < idx.entries.len and std.mem.eql(u8, idx.entries[i].path, e.path)) i += 1;
+                    var stages: u3 = 0;
+                    while (i < idx.entries.len and std.mem.eql(u8, idx.entries[i].path, e.path)) : (i += 1) {
+                        const st = idx.entries[i].stage;
+                        if (st != 0) stages |= @as(u3, 1) << @intCast(st - 1);
+                    }
+                    const us, const them = unmergedCodes(stages);
+                    try out.append(a, .{ .path = try a.dupe(u8, e.path), .staged = us, .unstaged = them });
                     continue;
                 }
                 const staged: Code = if (e.intent_to_add) .none else if (in_head) |hf|
@@ -178,6 +216,20 @@ const Walker = struct {
         w.files = walk.files(w.arena.allocator(), w.io, w.root, w.opts, null);
     }
 };
+
+/// An unmerged path's two codes from the stages it has (bit 0: stage
+/// 1, the base; bit 1: stage 2, ours; bit 2: stage 3, theirs).
+fn unmergedCodes(stages: u3) struct { Code, Code } {
+    return switch (stages) {
+        0b001 => .{ .deleted, .deleted },
+        0b010 => .{ .added, .unmerged },
+        0b011 => .{ .unmerged, .deleted },
+        0b100 => .{ .unmerged, .added },
+        0b101 => .{ .deleted, .unmerged },
+        0b110 => .{ .added, .added },
+        else => .{ .unmerged, .unmerged },
+    };
+}
 
 const HeadFile = struct { path: []const u8, mode: u32, oid: object.Oid };
 
@@ -252,20 +304,21 @@ fn split(ns: i128) struct { u32, u32 } {
 
 /// Whether the file's stat data is the entry's, so it needn't be read:
 /// git's `ie_match_stat`, with its racy check.
-pub fn statMatches(e: index.Entry, st: std.Io.File.Stat, index_mtime: ?i128) bool {
+pub fn statMatches(e: index.Entry, st: std.Io.File.Stat, index_mtime: ?i128, config: Config) bool {
     const m_s, const m_ns = split(st.mtime.nanoseconds);
     const c_s, const c_ns = split(st.ctime.nanoseconds);
     if (e.mtime_s != m_s or e.mtime_ns != m_ns or e.ctime_s != c_s or e.ctime_ns != c_ns) return false;
     if (e.size != @as(u32, @truncate(st.size)) or e.ino != @as(u32, @truncate(@as(u64, @intCast(st.inode))))) return false;
-    if (execChanged(e, st)) return false;
+    if (execChanged(e, st, config)) return false;
     // Racily clean: written no earlier than the index, the file may have
     // changed again within the same tick.
     const written = index_mtime orelse return false;
     return st.mtime.nanoseconds < written;
 }
 
-fn execChanged(e: index.Entry, st: std.Io.File.Stat) bool {
+fn execChanged(e: index.Entry, st: std.Io.File.Stat, config: Config) bool {
     if (comptime !std.Io.File.Permissions.has_executable_bit) return false;
+    if (!config.file_mode) return false;
     if (isLink(e.mode)) return false;
     const exec = st.permissions.toMode() & 0o100 != 0;
     return exec != (e.mode == 0o100755);
@@ -276,6 +329,7 @@ const Shared = struct {
     root: std.Io.Dir,
     entries: []const index.Entry,
     index_mtime: ?i128,
+    config: Config,
     out: []Code,
     next: std.atomic.Value(usize) = .init(0),
 
@@ -286,13 +340,13 @@ const Shared = struct {
         while (true) {
             const start = s.next.fetchAdd(chunk, .monotonic);
             if (start >= s.entries.len) return;
-            for (start..@min(start + chunk, s.entries.len)) |i| s.out[i] = check(s.io, s.root, s.entries[i], s.index_mtime, &buf);
+            for (start..@min(start + chunk, s.entries.len)) |i| s.out[i] = check(s.io, s.root, s.entries[i], s.index_mtime, s.config, &buf);
         }
     }
 };
 
-fn checkWorkTree(io: std.Io, root: std.Io.Dir, entries: []const index.Entry, index_mtime: ?i128, out: []Code, threads: usize) Error!void {
-    var shared: Shared = .{ .io = io, .root = root, .entries = entries, .index_mtime = index_mtime, .out = out };
+fn checkWorkTree(io: std.Io, root: std.Io.Dir, entries: []const index.Entry, index_mtime: ?i128, config: Config, out: []Code, threads: usize) Error!void {
+    var shared: Shared = .{ .io = io, .root = root, .entries = entries, .index_mtime = index_mtime, .config = config, .out = out };
     const want = if (threads != 0) threads else std.Thread.getCpuCount() catch 1;
     // A thread per 256 entries at most: small repositories stay on this one.
     const n = @min(want, entries.len / 256 + 1);
@@ -306,7 +360,7 @@ fn checkWorkTree(io: std.Io, root: std.Io.Dir, entries: []const index.Entry, ind
 }
 
 /// One entry's file against the index: its unstaged change.
-fn check(io: std.Io, root: std.Io.Dir, e: index.Entry, index_mtime: ?i128, buf: []u8) Code {
+fn check(io: std.Io, root: std.Io.Dir, e: index.Entry, index_mtime: ?i128, config: Config, buf: []u8) Code {
     if (e.stage != 0 or e.skip_worktree or e.assume_valid) return .none;
     if (e.mode & 0o170000 == 0o160000) return .none; // a submodule
     const st = root.statFile(io, e.path, .{ .follow_symlinks = false }) catch return .deleted;
@@ -314,11 +368,12 @@ fn check(io: std.Io, root: std.Io.Dir, e: index.Entry, index_mtime: ?i128, buf: 
     switch (st.kind) {
         .directory => return .deleted,
         .sym_link => if (!isLink(e.mode)) return .type_changed,
-        else => if (isLink(e.mode)) return .type_changed,
+        // Without links, git checks one out as a file of its target.
+        else => if (isLink(e.mode) and config.symlinks) return .type_changed,
     }
-    if (statMatches(e, st, index_mtime)) return .none;
+    if (statMatches(e, st, index_mtime, config)) return .none;
     const oid = hashFile(io, root, e.path, st, buf) catch return .modified;
-    if (!std.mem.eql(u8, &oid, &e.oid) or execChanged(e, st)) return .modified;
+    if (!std.mem.eql(u8, &oid, &e.oid) or execChanged(e, st, config)) return .modified;
     return .none;
 }
 
@@ -406,24 +461,24 @@ test "stat data: equal and older than the index is clean; racy, or any field off
     const e: index.Entry = .{ .ctime_s = 10, .ctime_ns = 5, .mtime_s = 10, .mtime_ns = 5, .dev = 0, .ino = 7, .mode = 0o100644, .uid = 0, .gid = 0, .size = 3, .oid = @splat(0), .stage = 0, .assume_valid = false, .skip_worktree = false, .intent_to_add = false, .path = "a" };
     const ns: i128 = 10 * std.time.ns_per_s + 5;
     var st: std.Io.File.Stat = .{ .inode = 7, .nlink = 1, .size = 3, .permissions = .default_file, .kind = .file, .atime = null, .mtime = .{ .nanoseconds = ns }, .ctime = .{ .nanoseconds = ns }, .block_size = 1 };
-    try testing.expect(statMatches(e, st, ns + 1));
-    try testing.expect(!statMatches(e, st, ns)); // racily clean
-    try testing.expect(!statMatches(e, st, null));
+    try testing.expect(statMatches(e, st, ns + 1, .{}));
+    try testing.expect(!statMatches(e, st, ns, .{})); // racily clean
+    try testing.expect(!statMatches(e, st, null, .{}));
     st.size = 4;
-    try testing.expect(!statMatches(e, st, ns + 1));
+    try testing.expect(!statMatches(e, st, ns + 1, .{}));
     st.size = 3;
     st.inode = 8;
-    try testing.expect(!statMatches(e, st, ns + 1));
+    try testing.expect(!statMatches(e, st, ns + 1, .{}));
     st.inode = 7;
     st.mtime.nanoseconds += 1;
-    try testing.expect(!statMatches(e, st, ns + 2));
+    try testing.expect(!statMatches(e, st, ns + 2, .{}));
     st.mtime.nanoseconds = ns;
     st.ctime.nanoseconds += std.time.ns_per_s;
-    try testing.expect(!statMatches(e, st, ns + 2));
+    try testing.expect(!statMatches(e, st, ns + 2, .{}));
     st.ctime.nanoseconds = ns;
     if (std.Io.File.Permissions.has_executable_bit) {
         st.permissions = .executable_file;
-        try testing.expect(!statMatches(e, st, ns + 1));
+        try testing.expect(!statMatches(e, st, ns + 1, .{}));
     }
 }
 
@@ -460,6 +515,46 @@ test "a tree naming itself (a damaged repository) is an error, not a walk foreve
     var repo = (try Repo.discover(testing.allocator, io, root, .{})).?;
     defer repo.deinit();
     try testing.expectError(error.Malformed, status(testing.allocator, io, &repo, .{ .untracked = false }));
+}
+
+test "an unmerged path's codes say which sides have it, as git status does" {
+    // git-status(1), Short Format: stages 1 (base), 2 (ours), 3 (theirs).
+    const want = [_]struct { u3, *const [2]u8 }{
+        .{ 0b001, "DD" }, .{ 0b010, "AU" }, .{ 0b011, "UD" }, .{ 0b100, "UA" },
+        .{ 0b101, "DU" }, .{ 0b110, "AA" }, .{ 0b111, "UU" },
+    };
+    for (want) |w| {
+        const staged, const unstaged = unmergedCodes(w[0]);
+        try testing.expectEqualStrings(w[1], &.{ @backingInt(staged), @backingInt(unstaged) });
+    }
+}
+
+test "core.fileMode false: the executable bit isn't compared; core.symlinks false: a link may be a file of its target" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try writeWorkTree(tmp.dir);
+    const io = testing.io;
+    // As git checks a link out without links: a file holding its target.
+    try tmp.dir.deleteFile(io, "link");
+    try tmp.dir.writeFile(io, .{ .sub_path = "link", .data = "target.txt" });
+    try tmp.dir.writeFile(io, .{ .sub_path = ".git/config", .data = "[core]\n\tfileMode = false\n\tsymlinks = false\n" });
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = path_buf[0..try tmp.dir.realPathFile(io, ".", &path_buf)];
+    var repo = (try Repo.discover(testing.allocator, io, root, .{})).?;
+    defer repo.deinit();
+    const base = try std.Io.Dir.cwd().readFileAlloc(io, "src/git/testdata/status/porcelain.txt", testing.allocator, .limited(1 << 16));
+    defer testing.allocator.free(base);
+    // git 2.56.1 on the same tree: script.sh's mode change gone, the
+    // link a file clean, the file turned link (typechange) still T.
+    const want = try std.mem.replaceOwned(u8, testing.allocator, base, " M script.sh\n", "");
+    defer testing.allocator.free(want);
+    var s = try status(testing.allocator, io, &repo, .{});
+    defer s.deinit();
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try s.writePorcelain(&out.writer);
+    try testing.expectEqualStrings(want, out.written());
 }
 
 test "a bare repository has no status" {

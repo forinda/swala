@@ -85,7 +85,7 @@ pub const Index = struct {
         var prev: []const u8 = "";
         var path_buf: std.ArrayList(u8) = .empty;
         defer path_buf.deinit(gpa);
-        for (entries) |*e| {
+        for (entries, 0..) |*e, k| {
             if (body.len - pos < 62) return error.Malformed;
             const start = pos;
             const flags = std.mem.readInt(u16, body[pos + 60 ..][0..2], .big);
@@ -137,6 +137,15 @@ pub const Index = struct {
                 pos = start + size;
             }
             if (!validPath(e.path)) return error.Malformed;
+            // Git's order, which status merges by: path, then stage.
+            if (k > 0) {
+                const before = entries[k - 1];
+                switch (std.mem.order(u8, before.path, e.path)) {
+                    .lt => {},
+                    .eq => if (before.stage >= e.stage) return error.Malformed,
+                    .gt => return error.Malformed,
+                }
+            }
             prev = e.path;
         }
         // Extensions: a signature and a size each, up to the checksum.
@@ -253,6 +262,45 @@ test "an index's every prefix and byte flip: an error or entries, never a crash"
                 y.deinit();
             } else |_| {}
         }
+    }
+}
+
+/// A version 2 index of entries named and staged as given, all else
+/// zero, its checksum right.
+fn indexOf(entries: []const struct { []const u8, u2 }) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    errdefer out.deinit();
+    const w = &out.writer;
+    try w.writeAll("DIRC");
+    try w.writeInt(u32, 2, .big);
+    try w.writeInt(u32, @intCast(entries.len), .big);
+    for (entries) |e| {
+        try w.splatByteAll(0, 24);
+        try w.writeInt(u32, 0o100644, .big);
+        try w.splatByteAll(0, 32);
+        try w.writeInt(u16, @as(u16, e[1]) << 12 | @as(u16, @intCast(e[0].len)), .big);
+        try w.writeAll(e[0]);
+        try w.splatByteAll(0, std.mem.alignForward(usize, 62 + e[0].len + 1, 8) - 62 - e[0].len);
+    }
+    var sum: [20]u8 = undefined;
+    std.crypto.hash.Sha1.hash(out.written(), &sum, .{});
+    try w.writeAll(&sum);
+    return out.toOwnedSlice();
+}
+
+test "entries out of git's order are refused: by path, then stage" {
+    const ok = try indexOf(&.{ .{ "a", 0 }, .{ "b", 1 }, .{ "b", 2 }, .{ "b", 3 }, .{ "b/c", 0 } });
+    defer testing.allocator.free(ok);
+    var x = try Index.parse(testing.allocator, ok);
+    x.deinit();
+    for ([_][]const struct { []const u8, u2 }{
+        &.{ .{ "b", 0 }, .{ "a", 0 } },
+        &.{ .{ "a", 0 }, .{ "a", 0 } },
+        &.{ .{ "a", 3 }, .{ "a", 2 } },
+    }) |bad| {
+        const bytes = try indexOf(bad);
+        defer testing.allocator.free(bytes);
+        try testing.expectError(error.Malformed, Index.parse(testing.allocator, bytes));
     }
 }
 

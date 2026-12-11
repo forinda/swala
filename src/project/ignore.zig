@@ -40,6 +40,7 @@ pub const Rule = struct {
     /// The pattern's shape, so the common ones skip the glob matcher.
     shape: Shape = .glob,
 
+    /// What a pattern is, so the common ones skip the glob matcher.
     pub const Shape = enum {
         /// No wildcard or escape: matched by equality.
         literal,

@@ -42,14 +42,19 @@ pub const Options = struct {
     global: git_config.Places = .{},
     /// Keep files `.gitattributes` marks generated or vendored.
     not_own: bool = false,
-    /// The files as git sees them (git status's untracked files): only
-    /// git's ignore files (no `.ignore`), nothing left out for its
-    /// attributes, symbolic links listed as files.
+    /// The files as git sees them (git status's untracked files):
+    /// hidden ones too (`hidden` needn't be set), only git's ignore
+    /// files (no `.ignore`, and none that is a link), nothing left out
+    /// for its attributes, symbolic links listed as files.
     git: bool = false,
-    /// Files to leave out without judging them by the ignore rules
-    /// (git status: those the index tracks, as git's own walk skips them).
+    /// Files and folders to leave out without judging them by the ignore
+    /// rules (git status: what the index tracks, as git's own walk skips
+    /// it; a folder there is a gitlink, a submodule, not looked into).
     known: ?Known = null,
 
+    /// A predicate on paths relative to the root: `has(ctx, path)`,
+    /// called from the walk's thread while it runs, so `ctx` must stay
+    /// valid and unchanged until `files` returns.
     pub const Known = struct {
         ctx: *const anyopaque,
         has: *const fn (ctx: *const anyopaque, path: []const u8) bool,
@@ -94,20 +99,23 @@ pub fn files(arena: std.mem.Allocator, io: std.Io, root: std.Io.Dir, opts: Optio
         var names: std.ArrayList(struct { name: []const u8, is_dir: bool }) = .empty;
         var it = dir.iterate();
         while (it.next(io) catch null) |e| {
-            if (std.mem.eql(u8, e.name, ".gitignore")) has.gitignore = true;
-            if (std.mem.eql(u8, e.name, ".ignore")) has.ignore = true;
-            if (std.mem.eql(u8, e.name, ".gitattributes")) has.attributes = true;
             // Some file systems (some FUSE and network mounts) don't
             // say what an entry is: ask.
             const kind = if (e.kind == .unknown) (dir.statFile(io, e.name, .{ .follow_symlinks = false }) catch continue).kind else e.kind;
+            // Git reads no ignore file that is a link (since 2.32).
+            const rules_file = !opts.git or kind == .file;
+            if (rules_file and std.mem.eql(u8, e.name, ".gitignore")) has.gitignore = true;
+            if (rules_file and std.mem.eql(u8, e.name, ".ignore")) has.ignore = true;
+            if (rules_file and std.mem.eql(u8, e.name, ".gitattributes")) has.attributes = true;
             const is_dir = switch (kind) {
                 .directory => true,
                 .file => false,
                 .sym_link => if (opts.git) false else continue,
                 else => continue, // links (they may loop), devices, sockets
             };
-            if (std.mem.eql(u8, e.name, ".git") and is_dir) continue;
-            if (!opts.hidden and e.name.len > 0 and e.name[0] == '.') continue;
+            // A folder, or in a linked worktree a file naming one.
+            if (std.mem.eql(u8, e.name, ".git")) continue;
+            if (!opts.hidden and !opts.git and e.name.len > 0 and e.name[0] == '.') continue;
             try names.append(arena, .{ .name = try arena.dupe(u8, e.name), .is_dir = is_dir });
         }
         if (opts.ignore_files) {
@@ -124,7 +132,8 @@ pub fn files(arena: std.mem.Allocator, io: std.Io, root: std.Io.Dir, opts: Optio
         var sub: std.ArrayList([]const u8) = .empty;
         for (names.items) |n| {
             const path = if (folder.len == 0) n.name else try std.fmt.allocPrint(arena, "{s}/{s}", .{ folder, n.name });
-            if (!n.is_dir) if (opts.known) |k| if (k.has(k.ctx, path)) continue;
+            // A known folder is a gitlink (a submodule): not looked into.
+            if (opts.known) |k| if (k.has(k.ctx, path)) continue;
             if (rules.ignored(path, n.is_dir) or exclude.ignored(path, n.is_dir)) continue;
             if (n.is_dir) {
                 try sub.append(arena, path);
@@ -234,6 +243,25 @@ test "git's view: no .ignore files, nothing left out for attributes, links liste
     }.has };
     try expectFiles(d, .{ .hidden = true, .git = true, .known = known }, &.{ ".gitattributes", ".gitignore", ".ignore", "data.bin", "gen.zig", "link", "rg.txt" });
     try expectFiles(d, .{ .hidden = true }, &.{ ".gitattributes", ".gitignore", ".ignore", "tracked.zig" });
+}
+
+test "git's view: a .git file left out, a linked .gitignore not read, a known folder (a gitlink) not entered" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // links
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const d = tmp.dir;
+    try write(d, ".git", "gitdir: ../elsewhere\n");
+    try write(d, "rules", "*.txt\n");
+    try d.symLink(testing.io, "rules", ".gitignore", .{});
+    try write(d, "a.txt", "");
+    try write(d, "sub/file.txt", "");
+    try write(d, "tracked/new.txt", "");
+    const known: Options.Known = .{ .ctx = undefined, .has = struct {
+        fn has(_: *const anyopaque, path: []const u8) bool {
+            return std.mem.eql(u8, path, "sub");
+        }
+    }.has };
+    try expectFiles(d, .{ .git = true, .known = known }, &.{ ".gitignore", "a.txt", "rules", "tracked/new.txt" });
 }
 
 test "include and exclude globs" {
