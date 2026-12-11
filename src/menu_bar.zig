@@ -101,6 +101,9 @@ pub fn height(f: *const zui.Ui.Frame) f32 {
 /// The bar in `rect`; the entry chosen this frame, if any.
 pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap, state: State) !?Entry {
     if (rect.h == 0) return null;
+    // zui's bar paints only a title lit (hovered, open): the row behind
+    // them is the app's, else it shows through.
+    try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
     var built: [menus.len]zui.widgets.Menu = undefined;
     for (menus, &built) |m, *b| {
         const items = try f.arena.alloc(zui.widgets.MenuItem, m.items.len);

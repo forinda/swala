@@ -4098,6 +4098,16 @@ test "the menu bar by keyboard: Alt+E opens Edit, Escape gives the keys back to 
     try expectContents(&h, "xcat dog");
 }
 
+test "the menu bar's row is filled, not see-through behind its titles" {
+    var h: Harness = undefined;
+    try h.init("text");
+    defer h.deinit();
+    const f = try h.built();
+    const want: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y, .w = f.content.w, .h = menu_bar.height(&f) };
+    for (f.list.commands.items) |c| if (c == .rect and std.meta.eql(c.rect.color, f.theme.colors.surface) and std.meta.eql(c.rect.rect, want)) return;
+    return error.TestExpectedBarFill;
+}
+
 test "File › Quit with unsaved changes asks first" {
     var h: Harness = undefined;
     try h.init("");
