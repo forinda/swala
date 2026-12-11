@@ -186,6 +186,8 @@ const titles = .{
     .problems = null,
 };
 
+/// The commands the palette lists, in `no_args` order, each with its
+/// title from `titles`; those titled null are left out.
 pub const palette: []const Titled = blk: {
     var out: []const Titled = &.{};
     for (no_args) |c| {
