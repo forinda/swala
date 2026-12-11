@@ -1471,11 +1471,11 @@ pub const View = struct {
         const pad = @round(f.theme.spacing.lg * s);
         const w = @min(f.width, 420 * s);
         const text_h = 2 * ctrl;
-        const h = 2 * pad + ctrl + gap + text_h + gap + ctrl;
+        const h = 2 * pad + ctrl + gap + text_h + pad + ctrl;
         const r = try zui.widgets.beginDialog(f, @src(), &v.close_dialog, w, h, .{ .title = "Save Changes?" }) orelse return;
         // A window cut short (120 px at least) cuts the text, never
         // the buttons.
-        try zui.widgets.label(f, .{ .x = r.x, .y = r.y, .w = r.w, .h = @max(0, @min(text_h, r.h - ctrl - gap)) }, try changedSentence(f.arena, docs), .{ .wrap = true });
+        try zui.widgets.label(f, .{ .x = r.x, .y = r.y, .w = r.w, .h = @max(0, @min(text_h, r.h - ctrl - pad)) }, try changedSentence(f.arena, docs), .{ .wrap = true });
         const bw = @min(100 * s, @max(0, (r.w - 2 * gap) / 3));
         const y = r.y + r.h - ctrl;
         var x = r.x + r.w - 3 * bw - 2 * gap;
@@ -1484,7 +1484,10 @@ pub const View = struct {
         var save_all = false;
         cancel = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ctrl }, "Cancel", .{});
         x += bw + gap;
-        discard = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ctrl }, "Discard", .{});
+        // Destructive: a primary button in the theme's error color, as
+        // zui's widgets example draws one (red text on the hover gray
+        // would fall under 4.5:1).
+        discard = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ctrl }, "Discard", .{ .kind = .primary, .style = .{ .colors = .{ .accent = f.theme.colors.invalid } } });
         x += bw + gap;
         save_all = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ctrl }, "Save", .{ .kind = .primary });
         // Closed before `endDialog`, which then gives the focus back to
@@ -5886,6 +5889,38 @@ test "#60: closing with nothing changed closes at once" {
     try h.frame();
     try std.testing.expect(h.view.closing);
     try std.testing.expectEqual(null, nodeOf(&h.ui, .dialog, "Save Changes?"));
+}
+
+test "#60: Save Changes?: Discard filled in the theme's error color, the message clear of the buttons" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    var path_buf: [192]u8 = undefined;
+    const a = try p.files.?.open(try std.fmt.bufPrint(&path_buf, "{s}/a.txt", .{h.view.project.root}));
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.view.show(&a.doc.editor, &a.doc, null);
+    try h.view.runLocal(.{ .insert = .{ .text = "x" } });
+    h.w.close();
+    h.w = try .open(std.testing.allocator, 800, 500, 1);
+    h.askClose();
+    try h.frame();
+    const msg = nodeOf(&h.ui, .label, "a.txt has unsaved changes. Closing without saving loses them.") orelse return error.TestExpectedDialog;
+    const discard = nodeOf(&h.ui, .button, "Discard").?;
+    try std.testing.expect(msg.bounds.y + msg.bounds.h + 8 <= discard.bounds.y);
+    // Filled with the error color: some pixel of it is that red.
+    const red = zui.Bitmap.pack(h.ui.theme.colors.invalid);
+    const bm = h.w.bitmap();
+    var found = false;
+    const x0: usize = @intFromFloat(discard.bounds.x);
+    const y0: usize = @intFromFloat(discard.bounds.y);
+    for (y0..y0 + @as(usize, @intFromFloat(discard.bounds.h))) |y| for (x0..x0 + @as(usize, @intFromFloat(discard.bounds.w))) |x| {
+        if (bm.pixels[y * bm.stride + x] == red) found = true;
+    };
+    try std.testing.expect(found);
 }
 
 test "#60: closing with changes asks first; Cancel keeps the window and the text" {

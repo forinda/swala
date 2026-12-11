@@ -270,7 +270,7 @@ pub const Window = struct {
             out.wrote = w.write(ctx, "theme", try themeValue(a, name, if (choice.name != null) choice.style else .follow)) or out.wrote;
         }
         var style: usize = @backingInt(choice.style);
-        if (try look.comboRow(@src(), "Style", &styles, &style, .{ .subtitle = "Light or dark, as the desktop's color scheme says, or always one", .disabled = locked or choice.name == null }) and choice.name != null)
+        if (try look.comboRow(@src(), "Style", &styles, &style, .{ .subtitle = "Light, dark, or as the desktop says", .disabled = locked or choice.name == null }) and choice.name != null)
             out.wrote = w.write(ctx, "theme", try themeValue(a, choice.name.?, @fromBackingInt(@intCast(style)))) or out.wrote;
         if (c.from.theme == .user and !locked and try look.buttonRow(@src(), "Reset theme", .{}))
             out.wrote = w.write(ctx, "theme", null) or out.wrote;
