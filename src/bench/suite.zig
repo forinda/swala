@@ -713,7 +713,7 @@ const LspSink = struct {
 
     fn init(l: *LspSink, gpa: std.mem.Allocator, s: *Screen) !void {
         l.* = .{ .client = .init(gpa), .doc = .{ .uri = try gpa.dupe(u8, "file:///bench.txt"), .language = "plaintext" }, .screen = s };
-        try l.client.start(.{ .ctx = l, .call = launch }, &.{"sink"}, "file:///");
+        try l.client.start(.{ .ctx = l, .call = launch }, &.{"sink"}, "file:///", null);
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         var heard: std.ArrayList(Client.Heard) = .empty;

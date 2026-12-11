@@ -360,6 +360,8 @@ pub const Config = struct {
                         },
                     };
                     if (k[0] == 'c') ls.command = list else ls.file_types = list;
+                } else if (std.mem.eql(u8, k, "settings")) {
+                    ls.settings = f.value_ptr.*;
                 } else log.warn("{s}: language_servers.{s}.{s}: not a setting; left out", .{ file, name, k });
             }
             const cmd = ls.command orelse &.{};
