@@ -38,18 +38,9 @@ nothing (CI checks): Zig prints "failed command" above any test output, which re
 that logs on purpose lowers `std.testing.log_level` to `.err` and puts it back with `defer` (under `zig build`
 the test runner doesn't reset it between tests).
 
-**On real Windows,** for whoever has a Windows VM with SSH (a [dockur/windows](https://github.com/dockur/windows)
-container answering on `localhost:2222`, Zig 0.17 and Git installed, your key in
-`C:\ProgramData\ssh\administrators_authorized_keys`): push the branch, then run its tests there. Windows has no
-rsync, so the VM fetches the branch with git:
-
-```sh
-ssh -p 2222 dev@localhost 'if (!(Test-Path C:\src\swala)) { git clone -q https://github.com/forinda/swala.git C:\src\swala }; cd C:\src\swala; git fetch -q origin <branch>; git checkout -q -B <branch> FETCH_HEAD; zig build test; "rc=$LASTEXITCODE"'
-```
-
-The shell there is PowerShell. Pass the command as one string, not through a shell variable holding `ssh ...`
-(zsh doesn't split it). Without a VM, `zig build test -Dtarget=x86_64-windows` compiles the tests for Windows
-(errors other than "unable to spawn" are real) and CI's `windows-latest` job runs them.
+**On real Windows:** README.md's "Testing on Windows" (a Windows VM over SSH, the branch fetched with git; else the
+Windows cross-build and CI). Pass the ssh command as one string, not through a shell variable (zsh doesn't split
+it).
 
 ## Layout
 
