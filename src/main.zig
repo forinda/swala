@@ -1069,7 +1069,10 @@ test "a new font in config.json applies while swala runs: the view's and widgets
     try ui.run(io, &w, &app, App.build);
     try std.testing.expectEqual(zui.fonts.mono.len, s.view.faces[0].font.data.len);
     const clears = ui.glyphs.clears;
-    const value = try std.fmt.bufPrint(&p, "\"{s}/sans.ttf\"", .{root});
+    // A JSON string: Windows' backslashes escaped.
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "{s}/sans.ttf", .{root});
+    const value = try std.fmt.bufPrint(&p, "{f}", .{std.json.fmt(path, .{})});
     try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "font", value);
     try app.reload();
     try std.testing.expectEqual(zui.fonts.sans.len, s.view.faces[0].font.data.len);
