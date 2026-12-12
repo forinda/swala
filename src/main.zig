@@ -1011,7 +1011,7 @@ test "a new theme in config.json applies while swala runs: colors and syntax, st
         try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
     try env.put("SWALA_FONT_DISCOVERY", "off");
     try tmp.dir.createDirPath(io, "config/swala/themes");
-    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/sea-dark.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"surface\": \"#202020\" }, \"syntax\": { \"string.special.key\": \"#40a0ff\" } }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/sea-dark.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"surface\": \"#181818\" }, \"syntax\": { \"string.special.key\": \"#40a0ff\" } }" });
     try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/sea-light.json", .data = "{ \"inherits\": \"light\", \"ui\": { \"surface\": \"#f0f0f0\" } }" });
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
@@ -1028,8 +1028,8 @@ test "a new theme in config.json applies while swala runs: colors and syntax, st
     const before = s.set.generation;
     try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "theme", "\"sea\"");
     try app.reload();
-    try std.testing.expectEqual(zui.Color.hex(0x202020), ui.theme.colors.surface);
-    try std.testing.expectEqual(zui.Color.hex(0x202020), s.theme.ui.colors.surface); // what highlighters read
+    try std.testing.expectEqual(zui.Color.hex(0x181818), ui.theme.colors.surface);
+    try std.testing.expectEqual(zui.Color.hex(0x181818), s.theme.ui.colors.surface); // what highlighters read
     try std.testing.expect(s.set.generation != before); // their styles resolved again
     try std.testing.expect(s.theme.resolve("string.special.key") != null);
     try std.testing.expectEqual(zui.Color.hex(0x40a0ff), s.theme.style(s.theme.resolve("string.special.key").?).?.color);
