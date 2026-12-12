@@ -332,6 +332,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
         return e;
     };
     v.project.stop(gpa);
+    v.palette_open = false; // quick open lists the old folder's files
     if (v.project_root) |r| gpa.free(r);
     v.project_root = owned;
     v.project.root = owned;
@@ -360,8 +361,13 @@ pub fn openChosen(v: *View, f: *zui.Ui.Frame) !void {
         }
     };
     const kind = v.open_wanted orelse return;
+    // One dialog at a time: the same one asked again while it's up is
+    // that one; the other kind waits for its answer.
+    if (v.open_dialog != null) {
+        if (kind == v.open_kind) v.open_wanted = null;
+        return;
+    }
     v.open_wanted = null;
-    if (v.open_dialog != null) return; // one at a time: it's up
     const folder = kind == .folder;
     const id = (if (folder) f.chooseFile(.folder, .{ .title = "Open Folder" }) else f.chooseFile(.open, .{ .title = "Open", .multiple = true })) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,

@@ -595,3 +595,20 @@ test "a key binding wins over a menu's Alt+letter: Alt+E bound runs its action, 
     try h.frame();
     _ = nodeOf(&h.ui, .menu, "File") orelse return error.TestExpectedMenu;
 }
+
+test "F10 then the arrows into Edit: the text still has the keys, so Cut is enabled" {
+    var h: Harness = undefined;
+    try h.init("one two\n");
+    defer h.deinit();
+    try h.w.resize(700, 500, 1);
+    try h.frame();
+    h.key(.f10, .{});
+    try h.frame();
+    h.key(.right, .{});
+    try h.frame();
+    h.key(.down, .{});
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .menu, "Edit") orelse return error.TestExpectedMenu;
+    try std.testing.expect(!(nodeOf(&h.ui, .menuitem, "Cut") orelse return error.TestExpectedItem).state.disabled);
+}

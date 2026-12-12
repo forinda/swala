@@ -37,6 +37,7 @@ const OpenApp = struct {
     uris: []const []const u8,
     answered: bool = false,
 
+    /// Builds the view, and answers the first dialog it asks for once.
     pub fn build(app: *OpenApp, f: *zui.Ui.Frame) !void {
         try app.view.build(f);
         if (app.answered or app.view.open_dialog == null) return;
@@ -124,4 +125,44 @@ test "Open Folder: cancelled changes nothing; failed says so; File › Open Fold
         const said = nodeWith(&h.ui, .alert, "No folder opened");
         if (response == 1) try std.testing.expectEqual(null, said) else _ = said orelse return error.TestExpectedNotice;
     }
+}
+
+test "Open Folder asked while the open dialog is up waits for it, then asks; quick open shown closes when the project changes" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var portal: FakePortal = try .init(&h.ui);
+    defer portal.deinit();
+    h.key(.o, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqual(.files, h.view.open_kind);
+    const first = h.view.open_dialog orelse return error.TestExpectedDialog;
+    try h.view.openFolder(); // as `swala --remote open_folder` would
+    try h.frame();
+    try std.testing.expectEqual(first, h.view.open_dialog.?);
+    var app: OpenApp = .{ .view = &h.view, .portal = &portal, .response = 1, .uris = &.{} };
+    try h.ui.run(std.testing.io, &h.w, &app, OpenApp.build);
+    try h.frame();
+    try h.frame();
+    // The open dialog answered (cancelled): the folder dialog's turn.
+    const second = h.view.open_dialog orelse return error.TestExpectedFolderDialog;
+    try std.testing.expect(second != first);
+    try std.testing.expectEqual(.folder, h.view.open_kind);
+    // Quick open shown, then the project changes under it: it closes
+    // (its list is the old folder's).
+    h.key(.p, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.palette_open);
+    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = abs_buf[0..try p.tmp.dir.realPathFile(std.testing.io, "other", &abs_buf)];
+    try h.view.setProject(null, dir);
+    try h.frame();
+    try std.testing.expect(!h.view.palette_open);
 }

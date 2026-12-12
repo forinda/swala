@@ -371,6 +371,21 @@ pub const FakePortal = struct {
         return p.answer("OpenFile", response, uris);
     }
 
+    /// Whether a FileChooser call (`ssa{sv}`) has `directory` true.
+    fn askedFolder(m: zui.dbus.wire.Message) !bool {
+        var r = m.reader();
+        _ = try r.string(); // parent window
+        _ = try r.string(); // title
+        var options = try r.array();
+        while (options.peek() != null) {
+            var entry = try options.structure();
+            const key = try entry.string();
+            var value = try entry.variant();
+            if (std.mem.eql(u8, key, "directory")) return value.boolean();
+        }
+        return false;
+    }
+
     fn answer(p: *FakePortal, member: []const u8, response: u32, uris: []const []const u8) !void {
         const wire = zui.dbus.wire;
         if (!p.matched) {
@@ -381,7 +396,7 @@ pub const FakePortal = struct {
         var call = try p.wait();
         defer call.deinit(gpa);
         try std.testing.expectEqualStrings(member, call.message.header.fields.member.?);
-        p.asked_folder = std.mem.indexOf(u8, call.message.body, "directory") != null;
+        p.asked_folder = try askedFolder(call.message);
         var body: std.ArrayList(u8) = .empty;
         defer body.deinit(gpa);
         var w: wire.Writer = .init(gpa, &body);

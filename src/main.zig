@@ -460,6 +460,7 @@ const App = struct {
         pair.* = fresh;
         if (app.ui) |ui| ui.theme = theme.ui;
         if (app.files) |fs| fs.set.restyle();
+        app.view.contrast_cache.clearRetainingCapacity(); // the old theme's raised colors
         std.log.info("{s}: theme {s} / {s}", .{ configMod.file_name, app.config.theme.light, app.config.theme.dark });
     }
 
@@ -1055,11 +1056,15 @@ test "a new theme in config.json applies while swala runs: colors and syntax, st
     try ui.run(io, &w, &app, App.build);
     try std.testing.expectEqual(zui.Theme.dark.colors.surface, ui.theme.colors.surface);
     const before = s.set.generation;
+    // A high contrast color kept for the old theme: dropped by the
+    // reload (the theme's address and background may stay the same).
+    try s.view.contrast_cache.put(gpa, 0, zui.Color.hex(0x123456));
     try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "theme", "\"sea\"");
     try app.reload();
     try std.testing.expectEqual(zui.Color.hex(0x181818), ui.theme.colors.surface);
     try std.testing.expectEqual(zui.Color.hex(0x181818), s.theme.ui.colors.surface); // what highlighters read
     try std.testing.expect(s.set.generation != before); // their styles resolved again
+    try std.testing.expectEqual(0, s.view.contrast_cache.count());
     try std.testing.expect(s.theme.resolve("string.special.key") != null);
     try std.testing.expectEqual(zui.Color.hex(0x40a0ff), s.theme.style(s.theme.resolve("string.special.key").?).?.color);
     // The desktop turns light: the new theme's light variant.

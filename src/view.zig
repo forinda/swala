@@ -367,8 +367,13 @@ pub const View = struct {
     pub const openProjectFile = input.openProjectFile;
     pub const toggleExplorer = input.toggleExplorer;
     pub const openFile_ = input.openFile_;
+    /// Asks for the folder dialog in the next frame (File › Open Folder…).
     pub const openFolder = input.openFolder;
+    /// Makes a folder the project: search, quick open, the explorer and
+    /// the language servers follow it; tabs stay.
     pub const setProject = input.setProject;
+    /// What the open dialog asks for: files to open in tabs, or a folder
+    /// to make the project.
     pub const OpenKind = enum { files, folder };
     pub const openChosen = input.openChosen;
     pub const buildChrome = input.buildChrome;
@@ -510,12 +515,15 @@ pub const View = struct {
             if (try v.openProjectFile(f, rel)) moved = true;
         };
         try v.drawText(f, metrics, area, notice_h, click_id, moved);
-        v.menu_up = for (f.semantics.nodes.items) |n| {
+        // A menu shown, or the keys on the menu bar's titles (F10): the
+        // menus have them, and the text keeps what it had.
+        const nodes = f.semantics.nodes.items;
+        const focused = if (f.input) |in| in.focused else .none;
+        v.menu_up = for (nodes) |n| {
             if (n.role == .menu) break true;
+            if (focused != .none and n.id == focused) if (n.parent) |p| if (nodes[p].role == .menubar) break true;
         } else false;
-        if (!v.menu_up) if (f.input) |in| {
-            v.text_keys = in.focused == click_id or in.focused == .none;
-        };
+        if (!v.menu_up) v.text_keys = focused == click_id or focused == .none;
     }
 
     pub const Markers = struct { markers: []const zui.widgets.GutterMarker = &.{}, ranges: []const [2]usize = &.{} };

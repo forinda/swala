@@ -382,16 +382,16 @@ pub const Keymap = struct {
         };
     }
 
-    /// The keys bound to the command `name` run with no arguments (or to
-    /// the view's `save`), written as "Ctrl+Shift+Z" ("Ctrl+K Ctrl+U" for
-    /// a chord) into `buf`: the first such binding. Null when none is
-    /// bound, or it doesn't fit.
     /// Whether a binding starts with `st` (alone or as a chord's first).
     pub fn starts(km: *const Keymap, st: Stroke) bool {
         for (km.bindings.items) |b| if (b.strokes.len > 0 and std.meta.eql(b.strokes.items[0], st)) return true;
         return false;
     }
 
+    /// The keys bound to the command `name` run with no arguments (or to
+    /// the view's `save`), written as "Ctrl+Shift+Z" ("Ctrl+K Ctrl+U" for
+    /// a chord) into `buf`: the first such binding. Null when none is
+    /// bound, or it doesn't fit.
     pub fn shortcut(km: *const Keymap, buf: []u8, name: []const u8) ?[]const u8 {
         for (km.bindings.items) |b| {
             const bound = switch (b.action) {
