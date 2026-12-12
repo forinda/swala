@@ -19,6 +19,7 @@ test "the find bar's options are toggle buttons: Alt+C, Alt+W, Alt+R flip them, 
     var h: Harness = undefined;
     try h.init("Cat cat");
     defer h.deinit();
+    try h.w.resize(600, 120, 1); // room for the count (a narrow bar leaves it out)
     h.key(.f, .{ .ctrl = true });
     h.w.inject(.{ .text = .init("cat") });
     try h.frame();
@@ -56,6 +57,7 @@ test "the find bar: Ctrl+F opens it, typing finds, Enter steps, the count is des
     var h: Harness = undefined;
     try h.init("cat dog\ncat\ncat");
     defer h.deinit();
+    try h.w.resize(600, 120, 1); // room for the count (a narrow bar leaves it out)
     h.key(.f, .{ .ctrl = true });
     try h.frame();
     try std.testing.expect(nodeOf(&h.ui, .group, "Find") != null);
@@ -90,6 +92,7 @@ test "the replace bar: Ctrl+H, replace one, replace all; a bad regex says so" {
     var h: Harness = undefined;
     try h.init("a1 b2 c3");
     defer h.deinit();
+    try h.w.resize(600, 120, 1); // room for the count (a narrow bar leaves it out)
     h.key(.h, .{ .ctrl = true });
     try h.frame();
     try std.testing.expect(nodeOf(&h.ui, .text_input, "Replace") != null);
@@ -218,6 +221,7 @@ test "Ctrl+F with a selection searches for it at once" {
     var h: Harness = undefined;
     try h.init("cat dog cat dog");
     defer h.deinit();
+    try h.w.resize(600, 120, 1); // room for the count (a narrow bar leaves it out)
     try h.view.runLocal(.{ .select = .{ .tail = 4, .head = 7 } });
     h.key(.f, .{ .ctrl = true });
     try h.frame();
@@ -376,6 +380,25 @@ test "Ctrl+Alt+Enter replaces all only with the replacement field shown" {
     h.key(.enter, .{ .ctrl = true, .alt = true });
     try h.frame();
     try expectContents(&h, "cat cat");
+}
+
+test "Ctrl+Alt+Enter in the query with the replace row shown replaces all once (zui's key, not swala's too)" {
+    var h: Harness = undefined;
+    try h.init("a b a");
+    defer h.deinit();
+    try h.w.resize(600, 120, 1); // room for the count (a narrow bar leaves it out)
+    h.key(.h, .{ .ctrl = true });
+    try h.frame();
+    h.w.inject(.{ .text = .init("a") });
+    try h.frame();
+    h.clickNode(.text_input, "Replace");
+    h.w.inject(.{ .text = .init("aa") });
+    try h.frame();
+    h.clickNode(.text_input, "Find");
+    try h.frame();
+    h.key(.enter, .{ .ctrl = true, .alt = true });
+    try h.frame();
+    try expectContents(&h, "aa b aa");
 }
 
 test "F3 in a find field steps one match" {

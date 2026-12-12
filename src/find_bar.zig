@@ -134,6 +134,7 @@ pub const FindBar = struct {
         const r = try w.findBar(f, @src(), rect, v.editor.gpa, &bar.find, .{
             .count = count(v),
             .problem = if (bar.invalid) "Invalid pattern" else "",
+            .select_all = true,
         });
         bar.field = r.field;
         bar.shown = r.height;
@@ -165,44 +166,40 @@ pub const FindBar = struct {
                 try v.runLocal(.{ .replace_all = .{ .with = t.replacement } });
                 moved = true;
             },
+            .select_all => if (try bar.selectAll(f, v, text_id, null)) return true,
             .closed => return moved,
         };
         if (!bar.find.revealed) return moved;
 
-        // swala's own keys, in the bar's fields (zui's later:
-        // forinda/z-ui#630): Alt+Enter in either, Ctrl+Alt+Enter in the
-        // query's (zui's in the replacement's), Shift+Enter in the
-        // replacement's (zui's in the query's).
-        // ponytail: these run after the field took the frame's typing, so
-        // Ctrl+Alt+Enter followed by more typing in the same frame
-        // replaces with the text typed after it too (zui's own replace
-        // keys carry the texts as they were at the key).
+        // swala's own keys in the replacement's field (zui's take the
+        // rest: Enter, Shift+Enter, Alt+Enter and Ctrl+Alt+Enter in the
+        // query's, Ctrl+Alt+Enter in this one): Alt+Enter selects every
+        // match, Shift+Enter goes to the previous one.
+        // ponytail: these run after the field took the frame's typing.
         if (f.targets.len != f.events.len) return moved;
         for (f.events, f.targets, 0..) |e, to, k| {
             if (e != .key or !e.key.pressed or e.key.key != .enter) continue;
-            const in_query = to == bar.field;
-            const in_replacement = to != .none and to == bar.replace_field;
-            if (!in_query and !in_replacement) continue;
+            if (to == .none or to != bar.replace_field) continue;
             const m = e.key.mods;
-            if (m.ctrl and m.alt) {
-                if (!in_query or !bar.find.replacing) continue; // no replacement shown
-                try v.runLocal(.{ .replace_all = .{ .with = bar.find.replacement.items } });
-                moved = true;
-            } else if (m.alt) {
-                try v.runLocal(.{ .select_all_matches = .{} });
-                // None (by its own scan, whether or not the background
-                // search is done): the bar stays, its field keeps the keys.
-                if (v.editor.selected_matches == 0) continue;
-                bar.find.revealed = false;
-                // What's typed after it goes to the text.
-                f.focusAfter(text_id, k);
-                return true;
-            } else if (in_replacement and m.shift and !m.ctrl and !m.super) {
+            if (m.alt and !m.ctrl and !m.super) {
+                if (try bar.selectAll(f, v, text_id, k)) return true;
+            } else if (m.shift and !m.ctrl and !m.super) {
                 try v.runLocal(.{ .find_previous = .{} });
                 moved = true;
             }
         }
         return moved;
+    }
+
+    /// Selects every match and, when there are some, hides the bar and
+    /// sends what's typed after event `k` (null: this frame's last) to
+    /// the text. None: the bar stays, its field keeps the keys.
+    fn selectAll(bar: *FindBar, f: *zui.Ui.Frame, v: *View, text_id: zui.Id, k: ?usize) !bool {
+        try v.runLocal(.{ .select_all_matches = .{} });
+        if (v.editor.selected_matches == 0) return false;
+        bar.find.revealed = false;
+        f.focusAfter(text_id, k orelse f.events.len -| 1);
+        return true;
     }
 
     /// Runs `find` with the query and options; an empty query finds

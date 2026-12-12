@@ -135,6 +135,7 @@ test "an open find bar searches the editor show puts in the view" {
     var h: Harness = undefined;
     try h.init("cat dog");
     defer h.deinit();
+    try h.w.resize(600, 120, 1); // room for the count (a narrow bar leaves it out)
     h.key(.f, .{ .ctrl = true });
     try h.frame();
     h.w.inject(.{ .text = .init("cat") });
