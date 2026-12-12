@@ -58,6 +58,8 @@ pub const Action = union(enum) {
     show_hover,
     /// Show or hide the problems panel.
     toggle_problems,
+    /// Show or hide the explorer side bar (#120).
+    toggle_explorer,
     /// Open the settings window (#82).
     open_settings,
     /// Show the next open file's tab (#117), wrapping.
@@ -330,7 +332,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "open_settings", "next_tab", "previous_tab", "close_tab", "quick_open", "new_file", "open_file" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_explorer", "open_settings", "next_tab", "previous_tab", "close_tab", "quick_open", "new_file", "open_file" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -502,6 +504,7 @@ pub const Keymap = struct {
             .{ "f12", .go_to_definition },
             .{ "ctrl+k ctrl+i", .show_hover },
             .{ "ctrl+shift+m", .toggle_problems },
+            .{ "ctrl+b", .toggle_explorer },
             .{ "ctrl+comma", .open_settings },
             .{ "ctrl+tab", .next_tab },
             .{ "ctrl+pagedown", .next_tab },

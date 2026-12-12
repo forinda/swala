@@ -20,6 +20,7 @@ const zui = @import("zui");
 const Background = @import("syntax/Background.zig");
 const Document = @import("Document.zig");
 const Editor = @import("Editor.zig");
+const Explorer = @import("explorer.zig").Explorer;
 const FindBar = @import("find_bar.zig").FindBar;
 const ProjectPanel = @import("project_panel.zig").ProjectPanel;
 const Prompt = @import("prompt.zig").Prompt;
@@ -86,6 +87,8 @@ pub const View = struct {
     /// What the palette lists: commands (Ctrl+Shift+P), or the project's
     /// files to open (Ctrl+P, quick open, #118).
     palette_mode: enum { commands, files } = .commands,
+    /// The project's folders and files, a side bar (#120).
+    explorer: Explorer = .{},
     /// A menu bar item chosen, run in the next frame (`buildChrome`).
     menu_action: ?keymap.Action = null,
     /// The open dialog asked for (File › Open…), until it answers.
@@ -349,6 +352,8 @@ pub const View = struct {
     pub const openPalette = input.openPalette;
     pub const quickOpen = input.quickOpen;
     pub const newFile = input.newFile;
+    pub const openProjectFile = input.openProjectFile;
+    pub const toggleExplorer = input.toggleExplorer;
     pub const openFile_ = input.openFile_;
     pub const openChosen = input.openChosen;
     pub const buildChrome = input.buildChrome;
@@ -428,6 +433,7 @@ pub const View = struct {
         v.find_bar.deinit(v.editor.gpa);
         v.palette_query.deinit(v.editor.gpa);
         if (v.files_arena) |*a| a.deinit();
+        v.explorer.deinit(v.editor.gpa);
         v.project.deinit(v.editor.gpa);
         v.prompt.deinit(v.editor.gpa);
     }
@@ -457,9 +463,19 @@ pub const View = struct {
         // The window less zui's title bar, which it draws over the top
         // where the desktop draws none (GNOME).
         // The menu bar along the top, then the rest.
-        const bar_h = menu_bar.height(f) + tabs.height(v, f);
-        const menu_rect: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y, .w = f.content.w, .h = menu_bar.height(f) };
-        const area: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y + bar_h, .w = f.content.w, .h = @max(0, f.content.h - bar_h) };
+        // Below it, the explorer on the left when shown (a divider to
+        // resize it), the tabs and the text on the right.
+        const menu_h = menu_bar.height(f);
+        const menu_rect: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y, .w = f.content.w, .h = menu_h };
+        var main: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y + menu_h, .w = f.content.w, .h = @max(0, f.content.h - menu_h) };
+        var side: ?zui.DrawList.Rect = null;
+        if (v.explorer.shown) {
+            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = "Explorer" });
+            side = parts[0];
+            main = parts[1];
+        }
+        const tabs_h = tabs.height(v, f);
+        const area: zui.DrawList.Rect = .{ .x = main.x, .y = main.y + tabs_h, .w = main.w, .h = @max(0, main.h - tabs_h) };
         defer v.frames_built +|= 1;
         // Not in the first frame: screen readers hear what changes after
         // it (zui's AT-SPI bridge sends no events for the first).
@@ -474,6 +490,9 @@ pub const View = struct {
         }
         var moved = try v.takeEvents(f, click_id);
         if (try v.buildChrome(f, menu_rect, area, notice_h, click_id)) moved = true;
+        if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r)) |rel| {
+            if (try v.openProjectFile(f, rel)) moved = true;
+        };
         try v.drawText(f, metrics, area, notice_h, click_id, moved);
     }
 
@@ -618,6 +637,7 @@ test {
     _ = @import("view/tests/tabs_test.zig");
     _ = @import("view/tests/quick_open_test.zig");
     _ = @import("view/tests/file_menu_test.zig");
+    _ = @import("view/tests/explorer_test.zig");
 }
 
 test "#55: in high contrast every syntax color reads at 7:1, a theme file's own too; back again, the theme's" {
