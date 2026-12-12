@@ -40,7 +40,12 @@ const Menu = struct { title: []const u8, items: []const Item };
 /// The menus, in order; titles with their mnemonic after `&`.
 pub const menus = [_]Menu{
     .{ .title = "&File", .items = &.{
+        act("New", .new_file),
+        act("Open…", .open_file),
+        sep,
         act("Save", .save),
+        act("Close Tab", .close_tab),
+        sep,
         act("Settings", .open_settings),
         sep,
         .{ .label = "Quit", .entry = .quit },
@@ -75,11 +80,16 @@ pub const menus = [_]Menu{
     } },
     .{ .title = "&View", .items = &.{
         act("Command Palette", .open_palette),
+        act("Explorer", .toggle_explorer),
         act("Problems", .toggle_problems),
     } },
     .{ .title = "&Go", .items = &.{
+        act("Go to File", .quick_open),
         act("Go to Definition", .go_to_definition),
         act("Show Hover", .show_hover),
+        sep,
+        act("Next Tab", .next_tab),
+        act("Previous Tab", .previous_tab),
         sep,
         cmd("Next Problem", .{ .next_problem = .{} }),
         cmd("Previous Problem", .{ .previous_problem = .{} }),
@@ -90,6 +100,10 @@ pub const menus = [_]Menu{
 pub const State = struct {
     /// The problems panel is shown (View › Problems checked).
     problems_open: bool,
+    /// The explorer is shown (View › Explorer checked).
+    explorer_shown: bool = false,
+    /// The desktop has a file dialog (File › Open… enabled).
+    can_open: bool = true,
 };
 
 /// The bar's height: none without the Ui's faces to write its titles
@@ -117,6 +131,8 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                     else => |a| @tagName(a),
                 }) orelse "";
                 if (e.action == .toggle_problems) out.checked = state.problems_open;
+                if (e.action == .toggle_explorer) out.checked = state.explorer_shown;
+                if (e.action == .open_file) out.disabled = !state.can_open;
             }
         }
         b.* = .{ .label = m.title, .items = items };

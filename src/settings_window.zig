@@ -247,7 +247,6 @@ pub const Window = struct {
         y += try ed.end() + gap;
 
         // Appearance: the theme, and which of its variants shows.
-        const restart = " · from the next start";
         var look = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Appearance", "", .{});
         const choice = themeChoice(c.theme);
         var names: std.ArrayList([]const u8) = .empty;
@@ -263,7 +262,7 @@ pub const Window = struct {
         // A theme the window doesn't list (a pair picked by hand, one
         // file for both, one missing) shows as it's written.
         if (picked == names.items.len) try names.append(a, if (choice.name) |n| n else try std.fmt.allocPrint(a, "{s} / {s}", .{ c.theme.light, c.theme.dark }));
-        const theme_sub = try std.fmt.allocPrint(a, "{s}{s}", .{ sourceText(c.from.theme), restart });
+        const theme_sub = sourceText(c.from.theme);
         var now = picked;
         if (try look.comboRow(@src(), "Theme", names.items, &now, .{ .subtitle = theme_sub, .disabled = locked }) and now < 1 + w.themes.items.len) {
             const name = if (now == 0) "default" else w.themes.items[now - 1];
@@ -284,7 +283,7 @@ pub const Window = struct {
             w.font_from = font_hash;
         }
         var fg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Font", "Families tried left to right for each character; Enter saves", .{});
-        const font_sub = try std.fmt.allocPrint(a, "{s}{s}", .{ sourceText(c.from.font), restart });
+        const font_sub = sourceText(c.from.font);
         const entry = try fg.entryRow(@src(), "Font", ctx.gpa, &w.font, .{ .subtitle = font_sub, .disabled = locked });
         if (entry.submitted and !locked) {
             const v = std.mem.trim(u8, w.font.items, " ");
@@ -535,7 +534,7 @@ test "the window: themes with both variants listed; a theme and a style written 
     try h.frame();
     try testing.expectEqualStrings("sea", h.node(.combobox, "Theme").?.value);
     try testing.expectEqualStrings("Always dark", h.node(.combobox, "Style").?.value);
-    try testing.expectEqualStrings("Set by you · from the next start", h.node(.combobox, "Theme").?.description);
+    try testing.expectEqualStrings("Set by you", h.node(.combobox, "Theme").?.description); // applies at once: no restart said
 }
 
 test "the window: the font saved on Enter" {
