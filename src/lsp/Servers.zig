@@ -14,8 +14,7 @@
 // ponytail: one workspace folder, the working folder. At most
 // `max_servers` (zui's `Sources.max_fds` is 16: a server's stdout is
 // always watched, its stdin while output waits; stderr is swala's).
-// Files past `max_file` aren't sent. `didClose` only at quit (files
-// never close). Diagnostics for files that aren't open are dropped. A
+// Files past `max_file` aren't sent. Diagnostics for files that aren't open are dropped. A
 // definition in a file with edits not yet sent is placed in its text as
 // it is now. Config changes start servers for languages newly set but
 // don't restart running ones.
@@ -151,6 +150,64 @@ pub fn deinit(s: *Servers) void {
     s.gpa.free(s.root_uri);
     s.gpa.free(s.root);
     s.* = undefined;
+}
+
+/// The project is now the folder `root` (absolute; Open Folder): every
+/// server stops (as `deinit` stops them), its decorations cleared, and
+/// starts again for the new folder when its files next flush.
+pub fn setRoot(s: *Servers, sources: ?*zui.Sources, root: []const u8) error{OutOfMemory}!void {
+    const owned = try s.gpa.dupe(u8, root);
+    errdefer s.gpa.free(owned);
+    const uri = try fileUri(s.gpa, "/", root);
+    const each: u32 = @intCast(500 / @max(1, s.servers.items.len));
+    for (s.servers.items) |sv| {
+        if (sources) |src| {
+            if (sv.watched_from >= 0) src.unwatchFd(sv.watched_from);
+            if (sv.watched_to >= 0) src.unwatchFd(sv.watched_to);
+            if (sv.timer) |t| src.removeTimer(t);
+        }
+        for (sv.docs.items) |*e| {
+            e.doc.editor.decorations.clear(sv.source);
+            sv.client.didClose(&e.lsp) catch {};
+        }
+        sv.client.shutdown(each);
+        s.freeServer(sv);
+    }
+    s.servers.clearRetainingCapacity();
+    s.definition = null;
+    if (s.hover.text) |t| s.gpa.free(t);
+    s.hover = .{};
+    s.zls_missing = false;
+    s.gpa.free(s.root_uri);
+    s.gpa.free(s.root);
+    s.root = owned;
+    s.root_uri = uri;
+}
+
+/// `doc` is closing (its tab closed): `didClose` sent, and nothing
+/// asked about it waited for.
+pub fn forget(s: *Servers, doc: *Document) void {
+    for (s.servers.items) |sv| {
+        var i: usize = 0;
+        while (i < sv.docs.items.len) {
+            const e = &sv.docs.items[i];
+            if (e.doc != doc) {
+                i += 1;
+                continue;
+            }
+            if (sv.client.state != .dead) sv.client.didClose(&e.lsp) catch |err| log.info("{s}: didClose not sent: {t}", .{ sv.language, err });
+            e.lsp.deinit(s.gpa);
+            _ = sv.docs.orderedRemove(i);
+        }
+    }
+    if (s.definition) |d| if (d.doc == doc) {
+        d.server.client.cancel(d.id) catch {};
+        s.definition = null;
+    };
+    if (s.hover.doc == doc) {
+        if (s.hover.text) |t| s.gpa.free(t);
+        s.hover = .{};
+    }
 }
 
 fn freeServer(s: *Servers, sv: *Server) void {
@@ -1090,4 +1147,45 @@ test "out of memory anywhere while mapping diagnostics: an error, nothing leaked
     var d: decoration.Decorations = .init(testing.allocator);
     defer d.deinit();
     try testing.checkAllAllocationFailures(testing.allocator, diagnoseOnce, .{ &b, &d });
+}
+
+test "a new root (Open Folder): the servers stop, their decorations go, and they start again for the new folder" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("a.zig", "foo\n");
+    try r.frame(0);
+    try r.answerInit(caps);
+    const uri = (try r.last("textDocument/didOpen")).object.get("params").?.object.get("textDocument").?.object.get("uri").?.string;
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":\"{s}\",\"diagnostics\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":1}}}},\"severity\":1,\"message\":\"x\"}}]}}}}", .{uri});
+    try testing.expectEqual(1, only(&o.doc.editor.decorations, "lsp:zig").len);
+    try r.s.setRoot(&r.ui.sources, "/elsewhere/project");
+    try testing.expectEqual(0, r.s.servers.items.len);
+    try testing.expectEqual(0, only(&o.doc.editor.decorations, "lsp:zig").len);
+    try testing.expectEqualStrings("/elsewhere/project", r.s.root);
+    try r.frame(0);
+    try testing.expectEqual(2, r.f.launches);
+    const params = (try r.last("initialize")).object.get("params").?.object;
+    try testing.expectEqualStrings("file:///elsewhere/project", params.get("rootUri").?.string);
+}
+
+test "a file closed (its tab): didClose sent, a definition asked about it dropped, not opened again" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("a.zig", "foo\n");
+    try r.frame(0);
+    try r.answerInit(caps);
+    const uri = (try r.last("textDocument/didOpen")).object.get("params").?.object.get("textDocument").?.object.get("uri").?.string;
+    try testing.expect(try r.s.askDefinition(&o.doc, 0));
+    try r.frame(0);
+    r.s.forget(&o.doc);
+    try testing.expectEqual(null, r.s.definition);
+    r.files.close(o);
+    try r.frame(0); // sent as the pipe takes it
+    try testing.expectEqualStrings(uri, (try r.last("textDocument/didClose")).object.get("params").?.object.get("textDocument").?.object.get("uri").?.string);
+    try testing.expectEqual(1, r.count("textDocument/didOpen"));
+    try testing.expectEqual(1, r.count("textDocument/didClose"));
 }

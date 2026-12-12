@@ -58,8 +58,24 @@ pub const Action = union(enum) {
     show_hover,
     /// Show or hide the problems panel.
     toggle_problems,
+    /// Show or hide the explorer side bar (#120).
+    toggle_explorer,
+    /// File › Open Folder…: the folder dialog; the folder chosen is the project (#121).
+    open_folder,
     /// Open the settings window (#82).
     open_settings,
+    /// Show the next open file's tab (#117), wrapping.
+    next_tab,
+    /// Show the previous open file's tab, wrapping.
+    previous_tab,
+    /// Close the file shown (asking first when it has changes).
+    close_tab,
+    /// Open the palette of the project's files (#118).
+    quick_open,
+    /// An untitled file in a new tab (#119).
+    new_file,
+    /// The desktop's open dialog; each file chosen opens in a tab (#119).
+    open_file,
 };
 
 /// One key with the modifiers held, as bound. Caps Lock and Num Lock
@@ -318,7 +334,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "open_settings" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_explorer", "open_settings", "next_tab", "previous_tab", "close_tab", "quick_open", "new_file", "open_file", "open_folder" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -366,6 +382,12 @@ pub const Keymap = struct {
         };
     }
 
+    /// Whether a binding starts with `st` (alone or as a chord's first).
+    pub fn starts(km: *const Keymap, st: Stroke) bool {
+        for (km.bindings.items) |b| if (b.strokes.len > 0 and std.meta.eql(b.strokes.items[0], st)) return true;
+        return false;
+    }
+
     /// The keys bound to the command `name` run with no arguments (or to
     /// the view's `save`), written as "Ctrl+Shift+Z" ("Ctrl+K Ctrl+U" for
     /// a chord) into `buf`: the first such binding. Null when none is
@@ -374,8 +396,8 @@ pub const Keymap = struct {
         for (km.bindings.items) |b| {
             const bound = switch (b.action) {
                 .command => |cmd| std.mem.eql(u8, @tagName(cmd), name) and withoutArgs(cmd),
-                .save, .go_to_definition, .show_hover, .toggle_problems, .open_settings => std.mem.eql(u8, name, @tagName(b.action)),
-                else => false,
+                .option => false,
+                else => std.mem.eql(u8, name, @tagName(b.action)),
             };
             if (!bound or km.shadowed(b.strokes.slice())) continue;
             var w: std.Io.Writer = .fixed(buf);
@@ -490,7 +512,17 @@ pub const Keymap = struct {
             .{ "f12", .go_to_definition },
             .{ "ctrl+k ctrl+i", .show_hover },
             .{ "ctrl+shift+m", .toggle_problems },
+            .{ "ctrl+b", .toggle_explorer },
+            .{ "ctrl+k ctrl+o", .open_folder },
             .{ "ctrl+comma", .open_settings },
+            .{ "ctrl+tab", .next_tab },
+            .{ "ctrl+pagedown", .next_tab },
+            .{ "ctrl+shift+tab", .previous_tab },
+            .{ "ctrl+pageup", .previous_tab },
+            .{ "ctrl+w", .close_tab },
+            .{ "ctrl+p", .quick_open },
+            .{ "ctrl+n", .new_file },
+            .{ "ctrl+o", .open_file },
             .{ "ctrl+shift+l", .{ .command = .{ .select_all_matches = .{} } } },
             // Selection commands (#3); those with a pattern ask for it.
             .{ "ctrl+k s", .{ .command = .{ .select_matches = .{} } } },
@@ -807,7 +839,7 @@ test "a plain Ctrl+K binding works again once the default Ctrl+K chords are unbo
     const json =
         \\{ "ctrl+k ctrl+i": null, "ctrl+k s": null, "ctrl+k shift+s": null, "ctrl+k k": null,
         \\  "ctrl+k shift+k": null, "ctrl+k r": null, "ctrl+k u": null, "ctrl+k l": null,
-        \\  "ctrl+k t": null, "ctrl+k": "save" }
+        \\  "ctrl+k t": null, "ctrl+k ctrl+o": null, "ctrl+k": "save" }
     ;
     try testing.expectEqual(0, try km.apply(json, "keymap.json"));
     try testing.expectEqual(Keymap.Result{ .action = .save }, km.press(stroke(.k, .{ .ctrl = true })));

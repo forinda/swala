@@ -94,6 +94,7 @@ edits one file at a time for now, and says in the window which files it didn't o
 ```sh
 swala                 # an untitled document
 swala notes.md        # a file (several: the first, the rest named in the window)
+swala ~/code/app      # a folder: the project (File › Open Folder… changes it while swala runs)
 swala --version
 ```
 
@@ -198,6 +199,14 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+K Ctrl+I` | What's at the caret (`show_hover`) |
 | `Ctrl+Shift+M` | The problems panel (`toggle_problems`) |
 | `Ctrl+Comma` | The settings window (`open_settings`) |
+| `Ctrl+Tab`, `Ctrl+PageDown` | The next open file's tab (`next_tab`) |
+| `Ctrl+Shift+Tab`, `Ctrl+PageUp` | The previous open file's tab (`previous_tab`) |
+| `Ctrl+W` | Close the file shown, asking first when it has changes (`close_tab`) |
+| `Ctrl+P` | Go to a file of the project by fuzzy name (`quick_open`) |
+| `Ctrl+N` | An untitled file in a new tab (`new_file`) |
+| `Ctrl+K Ctrl+O` | Open a folder as the project (`open_folder`) |
+| `Ctrl+B` | Show or hide the explorer, the project's folders and files (`toggle_explorer`) |
+| `Ctrl+O` | Open files through the desktop's file dialog, each in a tab (`open_file`) |
 | `Ctrl+K S`, `Ctrl+K Shift+S` | Select matches, split at them (`select_matches`, `split_selections`) |
 | `Shift+Alt+I` | One selection per line (`split_lines`) |
 | `Ctrl+K K`, `Ctrl+K Shift+K` | Keep, drop the selections that match (`keep_matching`, `drop_matching`) |
@@ -238,6 +247,13 @@ with its description and a JSON Schema of its arguments.
 | `go_to_definition`, `show_hover` | Ask the language server |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
 | `open_settings` | The settings window |
+| `next_tab`, `previous_tab` | The next or previous open file's tab, wrapping |
+| `close_tab` | Close the file shown (with changes, the window asks first) |
+| `new_file` | An untitled file in a new tab; saving it asks where |
+| `open_folder` | Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it; open tabs stay |
+| `toggle_explorer` | Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab |
+| `open_file` | The desktop's open dialog (xdg-desktop-portal); each file chosen opens in a tab |
+| `quick_open` | The palette of the project's files (ignore rules apply), matched as typed; the one chosen opens in a tab |
 | `set_option` | Set a setting while swala runs (`name`, `value`) |
 
 ## Configuring
@@ -257,7 +273,7 @@ window says so and offers to open it.
 ### config.json
 
 `~/.config/swala/config.json` (`$XDG_CONFIG_HOME/swala/config.json` when that's set). Every setting is optional;
-comments and trailing commas are fine. swala watches the file and applies changes while it runs; a mistake is
+comments and trailing commas are fine. swala watches the file and applies changes while it runs, the theme and font included; a mistake is
 reported in the log by its file and place (`languages.markdown.tab_width`) and the value below it kept.
 
 Settings come in layers, each setting taken from the most specific one that sets it:
@@ -375,7 +391,7 @@ window's own colors are; switching back gives the theme's colors again.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `open_settings`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, or `null` to unbind:
 
 ```jsonc
 {

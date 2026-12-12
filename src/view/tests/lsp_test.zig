@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: MIT
+
+//! Language servers in the view (#46): hover, show_hover, go to definition, the problems panel. (#124: out of view.zig)
+
+const std = @import("std");
+const Editor = @import("../../Editor.zig");
+const commands = @import("../../commands.zig");
+const view_mod = @import("../../view.zig");
+const harness = @import("../test_harness.zig");
+const Harness = harness.Harness;
+const LspRig = harness.LspRig;
+const View = view_mod.View;
+const nodeOf = harness.nodeOf;
+const problemsList = harness.problemsList;
+
+test "lsp: the pointer resting on a name asks the server; the answer's first line is a tooltip until the pointer moves on" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    r.w.inject(.{ .pointer_motion = r.at(0, 7.5) });
+    try r.frame();
+    try std.testing.expectEqual(0, r.count("textDocument/hover")); // not yet
+    r.w.advance(View.hover_rest_ms + 10);
+    try r.frame();
+    try std.testing.expectEqual(1, r.count("textDocument/hover"));
+    try std.testing.expectEqual(7, (try r.last("textDocument/hover")).object.get("params").?.object.get("position").?.object.get("character").?.integer);
+    try r.answer("textDocument/hover", "{\"contents\":{\"kind\":\"markdown\",\"value\":\"```zig\\nconst abc: comptime_int\\n```\\nA number.\"},\"range\":{\"start\":{\"line\":0,\"character\":6},\"end\":{\"line\":0,\"character\":9}}}");
+    _ = nodeOf(&r.ui, .tooltip, "const abc: comptime_int…") orelse return error.TestExpectedTooltip;
+    // Along the name: the same answer, nothing asked again.
+    r.w.inject(.{ .pointer_motion = r.at(0, 8.5) });
+    try r.frame();
+    _ = nodeOf(&r.ui, .tooltip, "const abc: comptime_int…") orelse return error.TestExpectedTooltip;
+    try std.testing.expectEqual(1, r.count("textDocument/hover"));
+    // By the name, not the row's start.
+    const tip = nodeOf(&r.ui, .tooltip, "const abc: comptime_int…").?;
+    try std.testing.expect(@abs(tip.bounds.x - r.at(0, 6).x) < r.view.geometry.column_w);
+    // Onto the tooltip, below the name (WCAG 1.4.13): it stays.
+    r.w.inject(.{ .pointer_motion = .{ .x = tip.bounds.x + tip.bounds.w / 2, .y = tip.bounds.y + tip.bounds.h / 2 } });
+    try r.frame();
+    _ = nodeOf(&r.ui, .tooltip, "const abc: comptime_int…") orelse return error.TestExpectedTooltip;
+    r.w.inject(.{ .pointer_motion = r.at(1, 1) });
+    try r.frame();
+    try r.frame();
+    try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "const abc: comptime_int…"));
+    // Past a line's end, nothing is asked.
+    r.w.inject(.{ .pointer_motion = r.at(0, 30) });
+    try r.frame();
+    r.w.advance(View.hover_rest_ms + 10);
+    try r.frame();
+    try std.testing.expectEqual(1, r.count("textDocument/hover"));
+}
+
+test "lsp: typing with the pointer still asks nothing and shows no tooltip; show_hover isn't undone by a resting pointer" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    r.w.inject(.{ .pointer_motion = r.at(0, 7.5) });
+    try r.frame();
+    r.w.advance(View.hover_rest_ms + 10);
+    try r.frame();
+    try r.answer("textDocument/hover", "{\"contents\":\"abc: comptime_int\",\"range\":{\"start\":{\"line\":0,\"character\":6},\"end\":{\"line\":0,\"character\":9}}}");
+    _ = nodeOf(&r.ui, .tooltip, "abc: comptime_int") orelse return error.TestExpectedTooltip;
+    try r.view.runLocal(.{ .select = .{ .tail = 29, .head = 29 } });
+    for (0..3) |_| {
+        r.w.inject(.{ .text = .init("x") });
+        try r.frame();
+        r.w.advance(View.hover_rest_ms + 10);
+        try r.frame();
+    }
+    try std.testing.expectEqual(1, r.count("textDocument/hover"));
+    try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "abc: comptime_int"));
+    // Ctrl+K Ctrl+I with the pointer resting elsewhere: the caret's.
+    try r.view.runLocal(.{ .select = .{ .tail = 7, .head = 7 } });
+    r.key(.k, .{ .ctrl = true });
+    r.key(.i, .{ .ctrl = true });
+    try r.frame();
+    r.w.advance(View.hover_rest_ms + 10);
+    try r.frame();
+    try std.testing.expectEqual(0, r.count("$/cancelRequest"));
+    try r.answer("textDocument/hover", "{\"contents\":\"abc: comptime_int\"}");
+    _ = nodeOf(&r.ui, .tooltip, "Documentation") orelse return error.TestExpectedPopup;
+}
+
+test "lsp: show_hover opens the whole answer in a popup at the caret, read by screen readers; Escape closes it and keeps the selection" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\n");
+    defer r.deinit();
+    try r.view.runLocal(.{ .select = .{ .tail = 6, .head = 8 } });
+    r.key(.k, .{ .ctrl = true });
+    r.key(.i, .{ .ctrl = true });
+    try r.frame();
+    try std.testing.expectEqual(8, (try r.last("textDocument/hover")).object.get("params").?.object.get("position").?.object.get("character").?.integer);
+    try r.answer("textDocument/hover", "{\"contents\":\"abc: comptime_int\\n\\nA number.\"}");
+    _ = nodeOf(&r.ui, .tooltip, "Documentation") orelse return error.TestExpectedPopup;
+    try std.testing.expect(std.mem.indexOf(u8, nodeOf(&r.ui, .document, "text").?.description, "A number.") != null);
+    // Escape closes the popup, not a notice under it.
+    r.view.say(.info, "Something.", .{});
+    try r.frame();
+    r.key(.escape, .{});
+    try r.frame();
+    try r.frame();
+    try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "Documentation"));
+    try std.testing.expect(r.view.notice.revealed);
+    try std.testing.expectEqual([2]usize{ 6, 8 }, r.range()); // not collapsed
+    try std.testing.expectEqualStrings("", nodeOf(&r.ui, .document, "text").?.description);
+    // Asked again there: the answer kept opens at once.
+    r.key(.k, .{ .ctrl = true });
+    r.key(.i, .{ .ctrl = true });
+    try r.frame();
+    try r.frame();
+    _ = nodeOf(&r.ui, .tooltip, "Documentation") orelse return error.TestExpectedPopup;
+    try std.testing.expectEqual(1, r.count("textDocument/hover"));
+    r.key(.escape, .{});
+    try r.frame();
+    try r.frame();
+    // An empty answer: said, no popup.
+    try r.view.runLocal(.{ .select = .{ .tail = 0, .head = 0 } });
+    r.key(.k, .{ .ctrl = true });
+    r.key(.i, .{ .ctrl = true });
+    try r.frame();
+    try r.answer("textDocument/hover", "null");
+    try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "Documentation"));
+    try std.testing.expectEqualStrings("Nothing to show here.", r.view.notice.text());
+}
+
+test "lsp: the show_hover popup: Markdown fences dropped, long text scrolls, a second Ctrl+K Ctrl+I focuses it, Escape gives the keys back; over the problems list Escape closes it first" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\n");
+    defer r.deinit();
+    try r.view.runLocal(.{ .select = .{ .tail = 7, .head = 7 } });
+    r.key(.k, .{ .ctrl = true });
+    r.key(.i, .{ .ctrl = true });
+    try r.frame();
+    var long: std.ArrayList(u8) = .empty;
+    try long.appendSlice(r.arena.allocator(), "```zig\\nconst abc: comptime_int\\n```");
+    for (0..200) |i| try long.print(r.arena.allocator(), "\\nLine {d}.", .{i});
+    try r.answer("textDocument/hover", try std.fmt.allocPrint(r.arena.allocator(), "{{\"contents\":{{\"kind\":\"markdown\",\"value\":\"{s}\"}}}}", .{long.items}));
+    _ = nodeOf(&r.ui, .tooltip, "Documentation") orelse return error.TestExpectedPopup;
+    const said = nodeOf(&r.ui, .document, "text").?.description;
+    try std.testing.expect(std.mem.indexOf(u8, said, "```") == null);
+    try std.testing.expect(std.mem.indexOf(u8, said, "const abc: comptime_int") != null);
+    try std.testing.expect(said.len <= Editor.decoration.max_message + 8);
+    _ = nodeOf(&r.ui, .scrollbar, "vertical") orelse return error.TestExpectedScrollbar;
+    // Again: the keys go into it; Escape closes it and gives them back.
+    r.key(.k, .{ .ctrl = true });
+    r.key(.i, .{ .ctrl = true });
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(!nodeOf(&r.ui, .document, "text").?.state.focused);
+    try std.testing.expectEqual(1, r.count("textDocument/hover"));
+    r.key(.escape, .{});
+    try r.frame();
+    try r.frame();
+    try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "Documentation"));
+    r.w.inject(.{ .text = .init("x") });
+    try r.frame();
+    try std.testing.expectEqual(8, r.range()[0]); // typed in the text
+    // Open over the problems list: Escape there closes the popup only.
+    r.key(.k, .{ .ctrl = true });
+    r.key(.i, .{ .ctrl = true });
+    try r.frame();
+    try r.answer("textDocument/hover", "{\"contents\":\"abc\"}");
+    r.key(.m, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.frame();
+    _ = nodeOf(&r.ui, .tooltip, "Documentation") orelse return error.TestExpectedPopup;
+    r.key(.escape, .{});
+    try r.frame();
+    try r.frame();
+    try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "Documentation"));
+    _ = problemsList(&r.ui) orelse return error.TestExpectedPanel;
+}
+
+test "lsp: the problems panel with none says so" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\n");
+    defer r.deinit();
+    r.key(.m, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.frame();
+    try std.testing.expectEqualStrings("Problems: 0 errors, 0 warnings, 0 info", problemsList(&r.ui).?.label);
+    _ = nodeOf(&r.ui, .label, "No problems in the open files.") orelse return error.TestExpectedEmptyState;
+    // The panel itself is named, for screen readers moving by region.
+    _ = nodeOf(&r.ui, .group, "Problems") orelse return error.TestUnnamedPanel;
+}
+
+test "lsp: F12 selects the definition the server names; with no server for the file, it says so" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    try r.view.runLocal(.{ .select = .{ .tail = 26, .head = 26 } });
+    r.key(.f12, .{});
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(nodeOf(&r.ui, .document, "text").?.state.busy); // waiting
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const a = root_buf[0..try r.tmp.dir.realPathFile(std.testing.io, "a.zig", &root_buf)];
+    try r.answer("textDocument/definition", try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}}}}", .{a}));
+    try std.testing.expectEqual([2]usize{ 6, 9 }, r.range());
+    try std.testing.expect(!nodeOf(&r.ui, .document, "text").?.state.busy);
+    // Nothing found: said.
+    r.key(.f12, .{});
+    try r.frame();
+    try r.answer("textDocument/definition", "[]");
+    try std.testing.expectEqualStrings("No definition found.", r.view.notice.text());
+    // An answer that comes once the focus went elsewhere doesn't take it.
+    try r.view.runLocal(.{ .select = .{ .tail = 26, .head = 26 } });
+    r.key(.f12, .{});
+    try r.frame();
+    r.key(.m, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.frame();
+    try r.answer("textDocument/definition", try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}}}}", .{a}));
+    try std.testing.expect(problemsList(&r.ui).?.state.focused);
+    try std.testing.expectEqual([2]usize{ 26, 26 }, r.range());
+    try std.testing.expectEqualStrings("The definition came after the focus moved on; press F12 again to go there.", r.view.notice.text());
+
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    h.key(.f12, .{});
+    try h.frame();
+    try std.testing.expectEqualStrings("No language server is set for this file.", h.view.notice.text());
+}
+
+test "lsp: the problems panel lists every source's problems; Enter goes to one; Escape closes it, the keys back on the text" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1\nconst d = abc;\n");
+    defer r.deinit();
+    const uri = (try r.last("textDocument/didOpen")).object.get("params").?.object.get("textDocument").?.object.get("uri").?.string;
+    try r.fake.send(try std.fmt.allocPrint(r.arena.allocator(), "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":\"{s}\",\"diagnostics\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":13}},\"end\":{{\"line\":0,\"character\":14}}}},\"severity\":1,\"message\":\"expected ';'\"}}]}}}}", .{uri}));
+    try r.frame();
+    try r.view.editor.decorations.set(&r.view.editor.buffer, "agent", &.{.{ .from = 20, .to = 21, .tone = .warning, .message = "unused" }});
+    r.key(.m, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.frame();
+    try std.testing.expectEqualStrings("Problems: 1 error, 1 warning, 0 info", problemsList(&r.ui).?.label);
+    for (r.ui.semantics) |n| if (n.role == .group) try std.testing.expect(!std.mem.eql(u8, n.label, "problems"));
+    _ = nodeOf(&r.ui, .label, "a.zig:1:14  Error  expected ';' (lsp:zig)") orelse return error.TestExpectedRow;
+    _ = nodeOf(&r.ui, .label, "a.zig:2:7  Warning  unused (agent)") orelse return error.TestExpectedRow;
+    r.key(.down, .{});
+    r.key(.enter, .{});
+    try r.frame();
+    try std.testing.expectEqual([2]usize{ 20, 21 }, r.range());
+    _ = problemsList(&r.ui) orelse return error.TestExpectedPanel; // stays open
+    // Closed and opened again: the keys on the list, Escape closes it.
+    r.key(.m, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try std.testing.expectEqual(null, problemsList(&r.ui));
+    r.key(.m, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(problemsList(&r.ui).?.state.focused);
+    r.key(.escape, .{});
+    try r.frame();
+    try std.testing.expectEqual(null, problemsList(&r.ui));
+    r.w.inject(.{ .text = .init("x") });
+    try r.frame();
+    try std.testing.expectEqual(21, r.range()[0]); // typed in the text
+    // From the palette: the keys go to the list.
+    r.key(.p, .{ .ctrl = true, .shift = true });
+    r.w.inject(.{ .text = .init("toggle problems") });
+    try r.frame();
+    r.key(.enter, .{});
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(problemsList(&r.ui).?.state.focused);
+    r.key(.escape, .{});
+    try r.frame();
+    // An agent's: shown, the keys left where they are.
+    _ = try commands.run(&r.view, r.arena.allocator(), 7, "toggle_problems", null);
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(!problemsList(&r.ui).?.state.focused);
+    r.w.inject(.{ .text = .init("y") });
+    try r.frame();
+    try std.testing.expectEqual(22, r.range()[0]);
+}
