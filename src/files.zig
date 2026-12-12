@@ -298,6 +298,9 @@ test "an untitled document is open but no file; saved as one, it is that file" {
 }
 
 test "openAll opens each file named, in order, and lists those it couldn't" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // its warning for missing.txt is expected
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "a" });
