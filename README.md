@@ -264,7 +264,7 @@ window says so and offers to open it.
 ### config.json
 
 `~/.config/swala/config.json` (`$XDG_CONFIG_HOME/swala/config.json` when that's set). Every setting is optional;
-comments and trailing commas are fine. swala watches the file and applies changes while it runs; a mistake is
+comments and trailing commas are fine. swala watches the file and applies changes while it runs, the theme and font included; a mistake is
 reported in the log by its file and place (`languages.markdown.tab_width`) and the value below it kept.
 
 Settings come in layers, each setting taken from the most specific one that sets it:

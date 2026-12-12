@@ -44,6 +44,9 @@ const d = zui.fonts.discovery;
 /// `servers` (screen readers, the desktop's settings, watches, remote
 /// commands) and `run` (the frame loop's own set-up, up to the first
 /// build) are timed by `main` only.
+/// Fonts `Startup.setFont` replaced.
+const Retired = struct { loaded: d.Loaded, faces: []zui.text.Face, ui_faces: []zui.text.Face };
+
 pub const Phase = enum { config, fonts, theme, syntax, file, view, keymap, window, servers, run, first_frame };
 
 /// How long each phase took, in nanoseconds.
@@ -156,6 +159,11 @@ pub const Startup = struct {
     faces: []zui.text.Face,
     ui_faces: []zui.text.Face,
     sans: zui.Font,
+    sans_id: u16,
+    /// Fonts replaced while swala ran (`setFont`), kept until `deinit`.
+    retired: std.ArrayList(Retired),
+    /// What startup read; fonts read it again (`setFont`).
+    env: *const std.process.Environ.Map,
     /// The theme's two variants (they own what they hold), and the one
     /// drawn, a copy of one of them that highlighters point at.
     themes: themeMod.Pair,
@@ -237,27 +245,19 @@ pub const Startup = struct {
         // `monospace`; the bundled mono font is always in the list (last
         // unless the setting names it earlier). SWALA_FONT_DISCOVERY=off
         // skips scanning system fonts.
-        const setting = env.get("SWALA_FONT") orelse s.config.font;
-        const discover = !std.mem.eql(u8, env.get("SWALA_FONT_DISCOVERY") orelse "on", "off") and d.wantsCatalog(setting);
-        s.catalog = if (discover) try catalogFor(gpa, io, env) else null;
+        s.env = env;
+        s.catalog = null;
+        s.retired = .empty;
         errdefer if (s.catalog) |*c| c.deinit();
-        if (s.catalog) |c| s.phases.catalog = if (c.cached) .cached else .scanned;
-        var sources: std.ArrayList(d.Source) = .empty;
-        defer sources.deinit(gpa);
-        try d.resolve(gpa, if (s.catalog) |*c| c else null, setting, .bundled_mono, &sources);
-        s.loaded = try d.load(gpa, io, sources.items, env.get("HOME"));
-        errdefer s.loaded.deinit();
-        s.faces = try gpa.alloc(zui.text.Face, s.loaded.fonts.items.len);
-        errdefer gpa.free(s.faces);
-        for (s.faces, s.loaded.fonts.items) |*face, *font| face.* = .{ .font = font, .id = try ui.glyphs.addFont(font.*) };
-        // The bundled sans for widgets (the find bar), then the text's
-        // fonts for what it lacks.
         s.sans = try zui.Font.parse(zui.fonts.sans);
-        s.ui_faces = try gpa.alloc(zui.text.Face, s.faces.len + 1);
-        errdefer gpa.free(s.ui_faces);
-        s.ui_faces[0] = .{ .font = &s.sans, .id = try ui.glyphs.addFont(s.sans) };
-        @memcpy(s.ui_faces[1..], s.faces);
-        ui.faces = s.ui_faces;
+        s.sans_id = try ui.glyphs.addFont(s.sans);
+        try s.loadFonts(ui, env.get("SWALA_FONT") orelse s.config.font);
+        errdefer {
+            gpa.free(s.ui_faces);
+            gpa.free(s.faces);
+            s.loaded.deinit();
+        }
+        if (s.catalog) |c| s.phases.catalog = if (c.cached) .cached else .scanned;
         errdefer ui.faces = &.{};
         s.phases.mark(io, .fonts);
 
@@ -335,6 +335,47 @@ pub const Startup = struct {
         s.phases.mark(io, .keymap);
     }
 
+    /// The fonts `setting` names (config.json's `font`) into `faces`,
+    /// `ui_faces` (the bundled sans first, then the text's fonts for what
+    /// it lacks) and `ui.faces`; the catalog of system fonts scanned
+    /// first when the setting names a family and none is at hand.
+    /// Nothing changes on an error.
+    fn loadFonts(s: *Startup, ui: *zui.Ui, setting: []const u8) !void {
+        const gpa = s.gpa;
+        const discover = !std.mem.eql(u8, s.env.get("SWALA_FONT_DISCOVERY") orelse "on", "off") and d.wantsCatalog(setting);
+        if (discover and s.catalog == null) s.catalog = try catalogFor(gpa, s.io, s.env);
+        var sources: std.ArrayList(d.Source) = .empty;
+        defer sources.deinit(gpa);
+        try d.resolve(gpa, if (discover) &s.catalog.? else null, setting, .bundled_mono, &sources);
+        var loaded = try d.load(gpa, s.io, sources.items, s.env.get("HOME"));
+        errdefer loaded.deinit();
+        const faces = try gpa.alloc(zui.text.Face, loaded.fonts.items.len);
+        errdefer gpa.free(faces);
+        for (faces, loaded.fonts.items) |*face, *font| face.* = .{ .font = font, .id = try ui.glyphs.addFont(font.*) };
+        const ui_faces = try gpa.alloc(zui.text.Face, faces.len + 1);
+        ui_faces[0] = .{ .font = &s.sans, .id = s.sans_id };
+        @memcpy(ui_faces[1..], faces);
+        s.loaded = loaded;
+        s.faces = faces;
+        s.ui_faces = ui_faces;
+        ui.faces = ui_faces;
+    }
+
+    /// Another font while swala runs (config.json's `font` changed): the
+    /// view and widgets draw with it from the next frame, glyphs drawn
+    /// anew. The fonts it replaces stay mapped until `deinit`.
+    // ponytail: zui's glyph cache can't drop a font, so each change keeps
+    // the old files mapped (cheap: pages are read only when used); a
+    // `GlyphCache.removeFont` would let them go.
+    pub fn setFont(s: *Startup, ui: *zui.Ui, setting: []const u8) !void {
+        try s.retired.ensureUnusedCapacity(s.gpa, 1);
+        const old: Retired = .{ .loaded = s.loaded, .faces = s.faces, .ui_faces = s.ui_faces };
+        try s.loadFonts(ui, setting);
+        s.retired.appendAssumeCapacity(old);
+        s.view.faces = s.faces;
+        ui.glyphs.clear();
+    }
+
     pub fn deinit(s: *Startup) void {
         const io = s.io;
         s.view.deinit();
@@ -345,6 +386,12 @@ pub const Startup = struct {
         s.gpa.free(s.ui_faces);
         s.gpa.free(s.faces);
         s.loaded.deinit();
+        for (s.retired.items) |*r| {
+            s.gpa.free(r.ui_faces);
+            s.gpa.free(r.faces);
+            r.loaded.deinit();
+        }
+        s.retired.deinit(s.gpa);
         if (s.catalog) |*c| c.deinit();
         s.config.deinit();
         s.plugins.deinit();
