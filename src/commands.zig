@@ -66,6 +66,7 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "open_settings", .description = "Open the settings window: the settings most people change, written to your config.json.", .args = schemaOf(struct {}) },
     .{ .name = "next_tab", .description = "Show the next open file's tab, wrapping round.", .args = schemaOf(struct {}) },
     .{ .name = "previous_tab", .description = "Show the previous open file's tab, wrapping round.", .args = schemaOf(struct {}) },
+    .{ .name = "quick_open", .description = "Open the palette of the project's files (ignore rules apply), matched as typed: the one chosen opens in a tab.", .args = schemaOf(struct {}) },
     .{ .name = "close_tab", .description = "Close the file shown; with unsaved changes the window asks first (Save, Discard or Cancel).", .args = schemaOf(struct {}) },
     .{ .name = "problems", .description = "The errors, warnings and infos of the open files, from every source: path, line and column (from 1, columns in code points), severity, message, source.", .args = schemaOf(struct {}) },
     .{ .name = "set_option", .description = "Set an option while swala runs, as config.json would.", .args = std.fmt.comptimePrint(
@@ -189,6 +190,7 @@ const titles = .{
     .next_tab = "Next Tab",
     .previous_tab = "Previous Tab",
     .close_tab = "Close Tab",
+    .quick_open = "Go to File",
     .problems = null,
 };
 
@@ -296,7 +298,7 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
         if (given.object.count() != 0) return error.BadArguments;
         return v.project.json(v.editor.gpa, arena) catch return error.OutOfMemory; // writing to memory
     }
-    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab } }) |c| if (std.mem.eql(u8, name, c[0])) {
+    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "quick_open", View.quickOpen } }) |c| if (std.mem.eql(u8, name, c[0])) {
         if (given.object.count() != 0) return error.BadArguments;
         try c[1](v);
         // An agent's toggle leaves the keys where they are.

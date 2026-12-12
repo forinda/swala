@@ -80,6 +80,7 @@ pub const menus = [_]Menu{
         act("Problems", .toggle_problems),
     } },
     .{ .title = "&Go", .items = &.{
+        act("Go to File", .quick_open),
         act("Go to Definition", .go_to_definition),
         act("Show Hover", .show_hover),
         sep,

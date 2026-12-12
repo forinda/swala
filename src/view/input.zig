@@ -232,9 +232,9 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .previous_tab => try v.previousTab(),
         .close_tab => if (!k.repeat) try v.closeShownTab(),
         .open_settings => if (!k.repeat) try v.openSettings(),
-        .open_palette => {
+        .open_palette, .quick_open => {
             if (!v.palette_open) v.palette_return = f.input.?.focused;
-            v.palette_open = true;
+            try v.openPalette(if (a == .quick_open) .files else .commands);
             f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
         },
     }
@@ -243,11 +243,54 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
 
 /// The command palette, while open: the commands that need no
 /// arguments, with their shortcuts; true when it ran one.
+/// Quick open's list (#118): the files under the project's root, as
+/// project search walks them (ignore rules apply), again each time it
+/// opens.
+// ponytail: walked on the frame that opens it (48 ms on angular's 11,729
+// files); a walk on a worker thread, the list filling in, past that.
+pub fn listProjectFiles(v: *View) !void {
+    const gpa = v.editor.gpa;
+    if (v.files_arena) |*a| _ = a.reset(.retain_capacity) else v.files_arena = .init(gpa);
+    v.project_files = &.{};
+    // Project search's Io: set where swala searches (main, tests).
+    const io = (v.project.background orelse return).io;
+    var root = std.Io.Dir.cwd().openDir(io, v.project.root, .{ .iterate = true }) catch |e| {
+        log.warn("quick open: {s} not read: {t}", .{ v.project.root, e });
+        return;
+    };
+    defer root.close(io);
+    v.project_files = try @import("../project/walk.zig").files(v.files_arena.?.allocator(), io, root, .{}, null);
+}
+
+/// Opens the palette listing `mode`'s items: from one list to the
+/// other, its own from an empty query.
+pub fn openPalette(v: *View, mode: @TypeOf(@as(View, undefined).palette_mode)) !void {
+    if (mode != v.palette_mode) v.palette_query.clearRetainingCapacity();
+    v.palette_mode = mode;
+    if (mode == .files) try v.listProjectFiles();
+    v.palette_open = true;
+}
+
+/// Quick open (the `quick_open` command): the palette of the project's
+/// files.
+pub fn quickOpen(v: *View) Editor.Error!void {
+    v.openPalette(.files) catch return error.OutOfMemory;
+}
+
 pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
     if (!v.palette_open) {
         // Built closed too: it gives the focus back when it closes.
         _ = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &.{}, .{});
         return false;
+    }
+    if (v.palette_mode == .files) {
+        const items = try f.arena.alloc(zui.widgets.PaletteItem, v.project_files.len);
+        for (v.project_files, items) |p, *it| it.* = .{ .label = p };
+        const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = "Go to a file", .return_focus = v.palette_return }) orelse return false;
+        const root = v.project.root;
+        const rel = v.project_files[chosen];
+        const path = if (std.mem.eql(u8, root, ".")) rel else try std.fmt.allocPrint(f.arena, "{s}/{s}", .{ root, rel });
+        return try v.openFile(path);
     }
     const items = try f.arena.alloc(zui.widgets.PaletteItem, commands.palette.len);
     for (commands.palette, items) |c, *it| {
@@ -278,11 +321,18 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     const waiting = v.editor.find_pending != null;
     if (try v.editor.syncFind() and waiting and v.editor.find_pending == null) moved = true;
 
-    // The menu bar: an item runs as its shortcut would, before the
-    // bars and panels it may open are built.
+    // A menu item chosen last frame runs as its shortcut would, before
+    // the bars and panels it may open are built. Not in the frame of
+    // the click that chose it: a popup it opens (the palette) would take
+    // that click for a press outside it, and close.
+    if (v.menu_action) |a| {
+        v.menu_action = null;
+        if (try v.act(f, a, .{ .code = 0, .pressed = true }, f.events.len)) moved = true;
+    }
     if (try menu_bar.build(f, menu_rect, &v.keymap, .{ .problems_open = v.problems.open })) |entry| switch (entry) {
-        .action => |a| if (try v.act(f, a, .{ .code = 0, .pressed = true }, f.events.len)) {
-            moved = true;
+        .action => |a| {
+            v.menu_action = a;
+            f.redraw_in = 0;
         },
         .quit => if ((try v.changedDocs(f.arena)).len == 0) v.close(f) else {
             v.closing_tab = null;

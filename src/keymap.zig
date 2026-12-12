@@ -66,6 +66,8 @@ pub const Action = union(enum) {
     previous_tab,
     /// Close the file shown (asking first when it has changes).
     close_tab,
+    /// Open the palette of the project's files (#118).
+    quick_open,
 };
 
 /// One key with the modifiers held, as bound. Caps Lock and Num Lock
@@ -324,7 +326,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "open_settings", "next_tab", "previous_tab", "close_tab" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "open_settings", "next_tab", "previous_tab", "close_tab", "quick_open" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -502,6 +504,7 @@ pub const Keymap = struct {
             .{ "ctrl+shift+tab", .previous_tab },
             .{ "ctrl+pageup", .previous_tab },
             .{ "ctrl+w", .close_tab },
+            .{ "ctrl+p", .quick_open },
             .{ "ctrl+shift+l", .{ .command = .{ .select_all_matches = .{} } } },
             // Selection commands (#3); those with a pattern ask for it.
             .{ "ctrl+k s", .{ .command = .{ .select_matches = .{} } } },

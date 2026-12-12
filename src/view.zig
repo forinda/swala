@@ -83,6 +83,15 @@ pub const View = struct {
     palette_query: std.ArrayList(u8) = .empty,
     /// What had the focus when the palette opened.
     palette_return: zui.Id = .none,
+    /// What the palette lists: commands (Ctrl+Shift+P), or the project's
+    /// files to open (Ctrl+P, quick open, #118).
+    palette_mode: enum { commands, files } = .commands,
+    /// A menu bar item chosen, run in the next frame (`buildChrome`).
+    menu_action: ?keymap.Action = null,
+    /// Quick open's list: the project's files when it last opened,
+    /// relative to `project.root` (in `files_arena`).
+    project_files: []const []const u8 = &.{},
+    files_arena: ?std.heap.ArenaAllocator = null,
     /// Asks a selection command for its pattern (prompt.zig).
     prompt: Prompt = .{},
     /// What selection commands did, or why they refused, for a moment
@@ -332,6 +341,9 @@ pub const View = struct {
     pub const takeEvents = input.takeEvents;
     pub const act = input.act;
     pub const buildPalette = input.buildPalette;
+    pub const listProjectFiles = input.listProjectFiles;
+    pub const openPalette = input.openPalette;
+    pub const quickOpen = input.quickOpen;
     pub const buildChrome = input.buildChrome;
 
     pub const drawText = text_pane.drawText;
@@ -408,6 +420,7 @@ pub const View = struct {
         v.keymap.deinit();
         v.find_bar.deinit(v.editor.gpa);
         v.palette_query.deinit(v.editor.gpa);
+        if (v.files_arena) |*a| a.deinit();
         v.project.deinit(v.editor.gpa);
         v.prompt.deinit(v.editor.gpa);
     }
@@ -503,27 +516,32 @@ pub const View = struct {
     }
 
     pub fn openAt(v: *View, path: []const u8, here: bool, start: usize, end: usize) !bool {
-        if (!here) {
-            if (v.files) |fs| {
-                const o = fs.open(path) catch |e| {
-                    log.warn("{f}: not opened: {t}", .{ std.unicode.fmtUtf8(path), e });
-                    return false;
-                };
-                try v.showOpen(o);
-            } else {
-                // No tabs without `files`: an untitled text left would
-                // be out of reach, its changes lost.
-                if (v.document) |doc| if (doc.isUntitled() and doc.modified()) {
-                    var key_buf: [64]u8 = undefined;
-                    const key = v.keymap.shortcut(&key_buf, "save") orelse "save";
-                    v.say(.warning, "Save Untitled first ({s}): swala shows one file at a time, and Untitled has changes.", .{key});
-                    return false;
-                };
-                const o = v.open_file orelse return false;
-                if (!o.call(o.ctx, path)) return false;
-            }
-        }
+        if (!here and !try v.openFile(path)) return false;
         try v.runLocal(.{ .select = .{ .tail = start, .head = end } });
+        return true;
+    }
+
+    /// Shows the file at `path`, opened if it isn't (its selections
+    /// kept if it is); false when it couldn't be.
+    pub fn openFile(v: *View, path: []const u8) !bool {
+        if (v.files) |fs| {
+            const o = fs.open(path) catch |e| {
+                log.warn("{f}: not opened: {t}", .{ std.unicode.fmtUtf8(path), e });
+                return false;
+            };
+            try v.showOpen(o);
+        } else {
+            // No tabs without `files`: an untitled text left would
+            // be out of reach, its changes lost.
+            if (v.document) |doc| if (doc.isUntitled() and doc.modified()) {
+                var key_buf: [64]u8 = undefined;
+                const key = v.keymap.shortcut(&key_buf, "save") orelse "save";
+                v.say(.warning, "Save Untitled first ({s}): swala shows one file at a time, and Untitled has changes.", .{key});
+                return false;
+            };
+            const o = v.open_file orelse return false;
+            if (!o.call(o.ctx, path)) return false;
+        }
         return true;
     }
 
@@ -591,6 +609,7 @@ test {
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/lsp_test.zig");
     _ = @import("view/tests/tabs_test.zig");
+    _ = @import("view/tests/quick_open_test.zig");
 }
 
 test "#55: in high contrast every syntax color reads at 7:1, a theme file's own too; back again, the theme's" {

@@ -36,6 +36,11 @@
 //!   text (MB/s).
 //! - `project_search`: a search over a generated tree (ms to done).
 //! - `highlight_edit_1MB`: a 1 MB Zig file reparsed after an edit (ms).
+//! - `quick_open_walk`, `quick_open_rank` (#118): quick open's list, the
+//!   files of `git_repo` (else the working folder) walked with ignore
+//!   rules (ms), and every path fuzzy-ranked against a query as typed,
+//!   "c" to "component", as zui's palette ranks its items each frame
+//!   (ms per keystroke, the slowest of them per sample).
 // ponytail: frames are timed in the window's 1920×1080 at scale 1; the
 // 4K budget is #310's.
 
@@ -129,6 +134,7 @@ pub const Bench = struct {
         try b.highlightEdit();
         try b.gitRead();
         try b.gitStatus();
+        try b.quickOpen();
     }
 
     fn wants(b: *Bench, name: []const u8) bool {
@@ -524,6 +530,53 @@ pub const Bench = struct {
             if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
         }
         try b.record(name, "done", "ms", samples);
+    }
+
+    /// Quick open's walk, and its ranking per keystroke.
+    fn quickOpen(b: *Bench) !void {
+        const walking = "quick_open_walk";
+        const ranking = "quick_open_rank";
+        if (!b.wants(walking) and !b.wants(ranking)) return;
+        const walk = @import("../project/walk.zig");
+        var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const from = b.git_repo orelse cwd_buf[0..try std.Io.Dir.cwd().realPathFile(b.io, ".", &cwd_buf)];
+        var root = try std.Io.Dir.cwd().openDir(b.io, from, .{ .iterate = true });
+        defer root.close(b.io);
+        const n = @max(3, b.samples / 4);
+        const samples = try b.gpa.alloc(f64, n);
+        defer b.gpa.free(samples);
+        var arena: std.heap.ArenaAllocator = .init(b.gpa);
+        defer arena.deinit();
+        var paths: []const []const u8 = &.{};
+        b.begin(b.warmup + n);
+        for (0..b.warmup + n) |i| {
+            _ = arena.reset(.retain_capacity);
+            const t = b.now();
+            paths = try walk.files(arena.allocator(), b.io, root, .{}, null);
+            if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+        }
+        if (paths.len == 0) return error.NoFiles;
+        if (b.wants(walking)) try b.record(walking, "done", "ms", samples);
+        if (!b.wants(ranking)) return;
+        const Labels = struct {
+            paths: []const []const u8,
+            pub fn label(l: @This(), k: usize) ?[]const u8 {
+                return l.paths[k];
+            }
+        };
+        const query = "component";
+        b.begin(b.warmup + n);
+        for (0..b.warmup + n) |i| {
+            var slowest: f64 = 0;
+            for (1..query.len + 1) |len| {
+                const t = b.now();
+                const ranked = try zui.text.fuzzy.rank(b.gpa, query[0..len], paths.len, Labels{ .paths = paths });
+                slowest = @max(slowest, b.ms(t));
+                b.gpa.free(ranked);
+            }
+            if (i >= b.warmup) samples[i - b.warmup] = slowest;
+        }
+        try b.record(ranking, "keystroke", "ms", samples);
     }
 
     fn highlightEdit(b: *Bench) !void {
