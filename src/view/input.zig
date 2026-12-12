@@ -228,6 +228,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .go_to_definition => if (!k.repeat) try v.goToDefinition(),
         .show_hover => if (!k.repeat) try v.showHover(),
         .toggle_problems => if (!k.repeat) try v.toggleProblems(),
+        .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
         .next_tab => try v.nextTab(),
         .previous_tab => try v.previousTab(),
         .close_tab => if (!k.repeat) try v.closeShownTab(),
@@ -279,6 +280,20 @@ pub fn openPalette(v: *View, mode: @TypeOf(@as(View, undefined).palette_mode)) !
 /// files.
 pub fn quickOpen(v: *View) Editor.Error!void {
     v.openPalette(.files) catch return error.OutOfMemory;
+}
+
+/// Opens `rel`, a path from the project's root, in a tab.
+pub fn openProjectFile(v: *View, f: *zui.Ui.Frame, rel: []const u8) !bool {
+    const root = v.project.root;
+    const path = if (std.mem.eql(u8, root, ".")) rel else try std.fmt.allocPrint(f.arena, "{s}/{s}", .{ root, rel });
+    return try v.openFile(path);
+}
+
+/// View › Explorer (the `toggle_explorer` command): the side bar shown,
+/// the tree read again, or hidden.
+pub fn toggleExplorer(v: *View) Editor.Error!void {
+    const io = if (v.project.background) |bg| bg.io else null;
+    v.explorer.toggle(v.editor.gpa, io, v.project.root) catch return error.OutOfMemory;
 }
 
 /// Whether the desktop has a file dialog to open files with (the
@@ -342,10 +357,7 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         const items = try f.arena.alloc(zui.widgets.PaletteItem, v.project_files.len);
         for (v.project_files, items) |p, *it| it.* = .{ .label = p };
         const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = "Go to a file", .return_focus = v.palette_return }) orelse return false;
-        const root = v.project.root;
-        const rel = v.project_files[chosen];
-        const path = if (std.mem.eql(u8, root, ".")) rel else try std.fmt.allocPrint(f.arena, "{s}/{s}", .{ root, rel });
-        return try v.openFile(path);
+        return try v.openProjectFile(f, v.project_files[chosen]);
     }
     const items = try f.arena.alloc(zui.widgets.PaletteItem, commands.palette.len);
     for (commands.palette, items) |c, *it| {
@@ -384,7 +396,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         v.menu_action = null;
         if (try v.act(f, a, .{ .code = 0, .pressed = true }, f.events.len)) moved = true;
     }
-    if (try menu_bar.build(f, menu_rect, &v.keymap, .{ .problems_open = v.problems.open, .can_open = canOpen(f) })) |entry| switch (entry) {
+    if (try menu_bar.build(f, menu_rect, &v.keymap, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .can_open = canOpen(f) })) |entry| switch (entry) {
         .action => |a| {
             v.menu_action = a;
             f.redraw_in = 0;
