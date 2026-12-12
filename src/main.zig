@@ -108,10 +108,8 @@ pub fn main(init: std.process.Init) !u8 {
     // No file (a launcher with nothing chosen): an untitled document,
     // saved through the save dialog.
     const path: ?[]const u8 = if (args.len >= 2) std.mem.span(args[1]) else null;
-    // A launcher passes every file chosen (`Exec=swala %F`).
-    // ponytail: one file a window, the rest named in the window (and the
-    // log); opening them all comes with switching between files.
-    if (args.len > 2) std.log.warn("opening {s} only: swala opens one file at a time ({d} more not opened)", .{ path.?, args.len - 2 });
+    // A launcher passes every file chosen (`Exec=swala %F`): the first
+    // shown, the rest opened in tabs behind it (below).
     // Made before the document: its line counter wakes the frame loop
     // when done (the document goes first, its counter joined).
     var ui = zui.Ui.init(gpa);
@@ -137,7 +135,11 @@ pub fn main(init: std.process.Init) !u8 {
     var servers = try Servers.init(gpa, &s.config, &s.files, Servers.processLaunch(&io_servers), root);
     defer servers.deinit();
     view.servers = &servers;
-    if (args.len > 2) sayNotOpened(view, path.?, args[2..]);
+    if (args.len > 2) {
+        const failed = try s.files.openAll(gpa, args[2..]);
+        defer gpa.free(failed);
+        if (failed.len > 0) sayNotOpened(view, failed);
+    }
 
     var title_buf: [256]u8 = undefined;
     const title = s.opened.doc.title(&title_buf) catch "swala";
@@ -200,7 +202,7 @@ pub fn main(init: std.process.Init) !u8 {
     // For timing a start (hyperfine): the run ends once the first frame
     // is shown.
     app.exit_after_first = std.mem.eql(u8, env.get("SWALA_STARTUP_EXIT") orelse "", "1");
-    view.open_file = .{ .ctx = &app, .call = App.openFile };
+    view.shown = .{ .ctx = &app, .call = App.shown };
     try app.apply();
     const wake_ui: @import("watch.zig").Done = .{ .ctx = &ui, .call = struct {
         fn call(ctx: *anyopaque) void {
@@ -287,22 +289,11 @@ const App = struct {
     /// The startup line was logged.
     logged: bool = false,
 
-    /// Shows `path` (opened if it isn't): `View.open_file`.
-    fn openFile(ctx: *anyopaque, path: []const u8) bool {
+    /// An open file is shown (`View.shown`): its language's options.
+    fn shown(ctx: *anyopaque, o: *Files.Open) void {
         const app: *App = @ptrCast(@alignCast(ctx));
-        const fs = app.files orelse return false;
-        const o = fs.open(path) catch |e| {
-            std.log.warn("{s}: not opened: {t}", .{ path, e });
-            return false;
-        };
-        fs.parse(o) catch |e| std.log.warn("{s}: not parsed: {t}", .{ path, e });
-        app.view.show(&o.doc.editor, &o.doc, o.syntax()) catch |e| {
-            std.log.warn("{s}: not shown: {t}", .{ path, e });
-            return false;
-        };
         app.language = o.languageName();
-        app.apply() catch |e| std.log.warn("{s}: options not applied: {t}", .{ path, e });
-        return true;
+        app.apply() catch |e| std.log.warn("{s}: options not applied: {t}", .{ o.doc.path, e });
     }
 
     fn handler(app: *App, ui: *zui.Ui) remote.Handler {
@@ -629,9 +620,9 @@ fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.proces
     }
 }
 
-/// Says in the window that only `first` was opened, naming the files in
-/// `rest` (as many as fit, the others counted).
-fn sayNotOpened(view: *View, first: []const u8, rest: []const [*:0]const u8) void {
+/// Says in the window which files named on the command line couldn't be
+/// opened (as many as fit, the others counted).
+fn sayNotOpened(view: *View, rest: []const [*:0]const u8) void {
     var names_buf: [320]u8 = undefined;
     var names: std.Io.Writer = .fixed(&names_buf);
     var named: usize = 0;
@@ -649,7 +640,7 @@ fn sayNotOpened(view: *View, first: []const u8, rest: []const [*:0]const u8) voi
         names.print("{d} files", .{rest.len}) catch unreachable
     else if (named < rest.len)
         names.print(", and {d} more", .{rest.len - named}) catch unreachable;
-    view.say(.info, "Opened {f} only: swala opens one file at a time. Not opened: {s}.", .{ std.unicode.fmtUtf8(first), names.buffered() });
+    view.say(.warning, "Couldn't open {s}: swala's log says why.", .{names.buffered()});
 }
 
 test {
@@ -816,36 +807,36 @@ test "no window: a sentence saying what's missing for each reason, from the erro
     try expectTwoLines(out.buffered());
 }
 
-test "#57: files not opened are named in the window, as many as fit" {
+test "#57: files that couldn't be opened are named in the window, as many as fit" {
     const gpa = std.testing.allocator;
     var editor = try @import("Editor.zig").init(gpa, "x");
     defer editor.deinit();
     var view = try View.init(gpa, &.{}, &editor);
     defer view.deinit();
-    sayNotOpened(&view, "dir/a.txt", &.{ "dir/b.txt", "c.md" });
+    sayNotOpened(&view, &.{ "dir/b.txt", "c.md" });
     // As given: two files of one name in two folders read apart.
-    try std.testing.expectEqualStrings("Opened dir/a.txt only: swala opens one file at a time. Not opened: dir/b.txt, c.md.", view.notice.text());
-    try std.testing.expectEqual(.info, view.notice.severity);
+    try std.testing.expectEqualStrings("Couldn't open dir/b.txt, c.md: swala's log says why.", view.notice.text());
+    try std.testing.expectEqual(.warning, view.notice.severity);
     try std.testing.expect(view.notice.revealed);
 
     // A launcher's whole folder: the first few named, the rest counted.
     var many: [200][*:0]const u8 = undefined;
     for (&many) |*m| m.* = "a-rather-long-file-name.txt";
-    sayNotOpened(&view, "a.txt", &many);
+    sayNotOpened(&view, &many);
     const t = view.notice.text();
-    try std.testing.expect(std.mem.startsWith(u8, t, "Opened a.txt only: swala opens one file at a time. Not opened: a-rather-long-file-name.txt, "));
-    try std.testing.expect(std.mem.endsWith(u8, t, " more."));
+    try std.testing.expect(std.mem.startsWith(u8, t, "Couldn't open a-rather-long-file-name.txt, "));
+    try std.testing.expect(std.mem.endsWith(u8, t, " more: swala's log says why."));
     try std.testing.expect(std.mem.indexOf(u8, t, "and ") != null);
 
     // A name too long to list: counted.
     const long: [400:0]u8 = @splat('x');
-    sayNotOpened(&view, "a.txt", &.{ &long, "b" });
-    try std.testing.expectEqualStrings("Opened a.txt only: swala opens one file at a time. Not opened: 2 files.", view.notice.text());
+    sayNotOpened(&view, &.{ &long, "b" });
+    try std.testing.expectEqualStrings("Couldn't open 2 files: swala's log says why.", view.notice.text());
 
     // A name that isn't UTF-8 (Linux allows any bytes): shown with a
     // replacement character, the sentence whole.
-    sayNotOpened(&view, "a.txt", &.{"caf\xe9.txt"});
-    try std.testing.expectEqualStrings("Opened a.txt only: swala opens one file at a time. Not opened: caf\u{FFFD}.txt.", view.notice.text());
+    sayNotOpened(&view, &.{"caf\xe9.txt"});
+    try std.testing.expectEqualStrings("Couldn't open caf\u{FFFD}.txt: swala's log says why.", view.notice.text());
 }
 
 test "the theme follows the desktop's color scheme while swala runs, dark when it has none" {

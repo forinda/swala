@@ -2,11 +2,10 @@
 
 //! The files swala has open: each a `Document` with its syntax
 //! highlighting (a parse on a worker thread, or the lexer), opened once
-//! and kept until swala quits, so edits in a file you moved away from
-//! stay. The window shows one at a time (`View.show`); a project search
+//! and kept until its tab closes (`close`), so edits in a file you moved
+//! away from stay. The window shows one at a time (`View.show`), a tab
+//! for each (`view/tabs.zig`, in `list`'s order); a project search
 //! result opens another (`open`).
-// ponytail: nothing closes a file, and no list of them shows; tabs (or
-// a switcher) come with closing.
 
 const std = @import("std");
 const Document = @import("Document.zig");
@@ -67,6 +66,33 @@ pub const Files = struct {
             fs.gpa.destroy(o);
         }
         fs.list.deinit(fs.gpa);
+    }
+
+    /// Opens each of `paths` (a command line's), in order; those it
+    /// couldn't open (logged) returned, the slice the caller's.
+    pub fn openAll(fs: *Files, gpa: std.mem.Allocator, paths: []const [*:0]const u8) ![]const [*:0]const u8 {
+        var failed: std.ArrayList([*:0]const u8) = .empty;
+        errdefer failed.deinit(gpa);
+        for (paths) |p| {
+            const path = std.mem.span(p);
+            _ = fs.open(path) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => {
+                    std.log.scoped(.swala).warn("{f}: not opened: {t}", .{ std.unicode.fmtUtf8(path), e });
+                    try failed.append(gpa, p);
+                },
+            };
+        }
+        return failed.toOwnedSlice(gpa);
+    }
+
+    /// Closes `o`: its parse stopped, its document freed. Its changes
+    /// are lost: the caller asked first.
+    pub fn close(fs: *Files, o: *Open) void {
+        const i = std.mem.indexOfScalar(*Open, fs.list.items, o) orelse return;
+        _ = fs.list.orderedRemove(i);
+        o.deinit();
+        fs.gpa.destroy(o);
     }
 
     /// `path`, if it's open (by its real path: `./a`, `b/../a` and
@@ -269,4 +295,26 @@ test "an untitled document is open but no file; saved as one, it is that file" {
     try u.doc.saveAs("notes.txt");
     try testing.expectEqual(u, fs.find("notes.txt").?);
     try testing.expectEqual(u, try fs.open("./notes.txt")); // not opened twice
+}
+
+test "openAll opens each file named, in order, and lists those it couldn't" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "a" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "b.txt", .data = "b" });
+    var config = try Config.parse(testing.allocator, "{}", "config.json");
+    defer config.deinit();
+    var set = highlight.Set.init(testing.allocator, &@import("theme.zig").Theme.dark);
+    defer set.deinit();
+    var fs: Files = .{ .gpa = testing.allocator, .io = testing.io, .dir = tmp.dir, .wake = .{ .ctx = &config, .call = struct {
+        fn call(_: *anyopaque) void {}
+    }.call }, .config = &config, .set = &set };
+    defer fs.deinit();
+    _ = try fs.open("a.txt");
+    const failed = try fs.openAll(testing.allocator, &.{ "b.txt", "missing.txt", "a.txt" });
+    defer testing.allocator.free(failed);
+    try testing.expectEqual(2, fs.list.items.len); // a.txt not twice
+    try testing.expectEqualStrings("b.txt", fs.list.items[1].doc.path);
+    try testing.expectEqual(1, failed.len);
+    try testing.expectEqualStrings("missing.txt", std.mem.span(failed[0]));
 }

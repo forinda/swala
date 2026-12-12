@@ -37,6 +37,7 @@ const draw = @import("view/draw.zig");
 const hover = @import("view/hover.zig");
 const input = @import("view/input.zig");
 const saving = @import("view/save.zig");
+const tabs = @import("view/tabs.zig");
 const text_pane = @import("view/text_pane.zig");
 const Buffer = Editor.Buffer;
 const Keymap = keymap.Keymap;
@@ -100,6 +101,12 @@ pub const View = struct {
     /// Opens another file (a project search result): true when it's
     /// open, in this view's editor. Unset, only the file shown opens.
     open_file: ?struct { ctx: *anyopaque, call: *const fn (ctx: *anyopaque, path: []const u8) bool } = null,
+    /// Told when one of `files` is shown (`showOpen`): main applies its
+    /// language's options.
+    shown: ?struct { ctx: *anyopaque, call: *const fn (ctx: *anyopaque, o: *@import("files.zig").Files.Open) void } = null,
+    /// The tab the Save Changes? dialog asks about (#117); null: the
+    /// dialog asks about closing the window.
+    closing_tab: ?*@import("files.zig").Files.Open = null,
     /// Syntax highlighting, when the text's language is known: the
     /// highlights drawn and the worker parsing the text. Plain otherwise.
     syntax: ?Syntax = null,
@@ -277,6 +284,14 @@ pub const View = struct {
 
     pub const save = saving.save;
     pub const saveNow = saving.saveNow;
+    pub const buildTabs = tabs.buildTabs;
+    pub const finishClose = saving.finishClose;
+    pub const stepTab = tabs.stepTab;
+    pub const nextTab = tabs.nextTab;
+    pub const previousTab = tabs.previousTab;
+    pub const closeShownTab = tabs.closeShownTab;
+    pub const closeTab = tabs.closeTab;
+    pub const closeTabNow = tabs.closeTabNow;
     pub const saveAs = saving.saveAs;
     pub const close = saving.close;
     pub const changedDocs = saving.changedDocs;
@@ -354,6 +369,13 @@ pub const View = struct {
         v.find_bar.refind = true;
     }
 
+    /// Shows the open file `o`: its parse started, `shown` told.
+    pub fn showOpen(v: *View, o: *@import("files.zig").Files.Open) !void {
+        if (v.files) |fs| fs.parse(o) catch |e| log.warn("{s}: not parsed: {t}", .{ o.doc.path, e });
+        try v.show(&o.doc.editor, &o.doc, o.syntax());
+        if (v.shown) |h| h.call(h.ctx, o);
+    }
+
     /// Says `fmt` in the window (an info bar above the text, read by
     /// screen readers: a status for `.info`, an alert for warnings and
     /// errors) until it's closed or another replaces it.
@@ -415,8 +437,8 @@ pub const View = struct {
         // The window less zui's title bar, which it draws over the top
         // where the desktop draws none (GNOME).
         // The menu bar along the top, then the rest.
-        const bar_h = menu_bar.height(f);
-        const menu_rect: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y, .w = f.content.w, .h = bar_h };
+        const bar_h = menu_bar.height(f) + tabs.height(v, f);
+        const menu_rect: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y, .w = f.content.w, .h = menu_bar.height(f) };
         const area: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y + bar_h, .w = f.content.w, .h = @max(0, f.content.h - bar_h) };
         defer v.frames_built +|= 1;
         // Not in the first frame: screen readers hear what changes after
@@ -481,18 +503,25 @@ pub const View = struct {
     }
 
     pub fn openAt(v: *View, path: []const u8, here: bool, start: usize, end: usize) !bool {
-        const d = v.document;
         if (!here) {
-            // No switching between files yet: an untitled text left
-            // would be out of reach, its changes lost.
-            if (d) |doc| if (doc.isUntitled() and doc.modified()) {
-                var key_buf: [64]u8 = undefined;
-                const key = v.keymap.shortcut(&key_buf, "save") orelse "save";
-                v.say(.warning, "Save Untitled first ({s}): swala shows one file at a time, and Untitled has changes.", .{key});
-                return false;
-            };
-            const o = v.open_file orelse return false;
-            if (!o.call(o.ctx, path)) return false;
+            if (v.files) |fs| {
+                const o = fs.open(path) catch |e| {
+                    log.warn("{f}: not opened: {t}", .{ std.unicode.fmtUtf8(path), e });
+                    return false;
+                };
+                try v.showOpen(o);
+            } else {
+                // No tabs without `files`: an untitled text left would
+                // be out of reach, its changes lost.
+                if (v.document) |doc| if (doc.isUntitled() and doc.modified()) {
+                    var key_buf: [64]u8 = undefined;
+                    const key = v.keymap.shortcut(&key_buf, "save") orelse "save";
+                    v.say(.warning, "Save Untitled first ({s}): swala shows one file at a time, and Untitled has changes.", .{key});
+                    return false;
+                };
+                const o = v.open_file orelse return false;
+                if (!o.call(o.ctx, path)) return false;
+            }
         }
         try v.runLocal(.{ .select = .{ .tail = start, .head = end } });
         return true;
@@ -561,6 +590,7 @@ test {
     _ = @import("view/tests/save_test.zig");
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/lsp_test.zig");
+    _ = @import("view/tests/tabs_test.zig");
 }
 
 test "#55: in high contrast every syntax color reads at 7:1, a theme file's own too; back again, the theme's" {

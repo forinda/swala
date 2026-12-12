@@ -228,6 +228,9 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .go_to_definition => if (!k.repeat) try v.goToDefinition(),
         .show_hover => if (!k.repeat) try v.showHover(),
         .toggle_problems => if (!k.repeat) try v.toggleProblems(),
+        .next_tab => try v.nextTab(),
+        .previous_tab => try v.previousTab(),
+        .close_tab => if (!k.repeat) try v.closeShownTab(),
         .open_settings => if (!k.repeat) try v.openSettings(),
         .open_palette => {
             if (!v.palette_open) v.palette_return = f.input.?.focused;
@@ -282,9 +285,16 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
             moved = true;
         },
         .quit => if ((try v.changedDocs(f.arena)).len == 0) v.close(f) else {
+            v.closing_tab = null;
             v.close_dialog = true;
         },
     };
+    // The tabs: one chosen is shown before the text is drawn.
+    const tabs_top = menu_rect.y + menu_rect.h;
+    if (try v.buildTabs(f, .{ .x = area.x, .y = tabs_top, .w = area.w, .h = area.y - tabs_top })) {
+        f.focus(click_id);
+        moved = true;
+    }
     // The find bar, before the text is measured: what it runs (replace
     // all) shows in this frame.
     // Built hidden too: it slides out and gives the focus back.

@@ -41,6 +41,8 @@ const Menu = struct { title: []const u8, items: []const Item };
 pub const menus = [_]Menu{
     .{ .title = "&File", .items = &.{
         act("Save", .save),
+        act("Close Tab", .close_tab),
+        sep,
         act("Settings", .open_settings),
         sep,
         .{ .label = "Quit", .entry = .quit },
@@ -80,6 +82,9 @@ pub const menus = [_]Menu{
     .{ .title = "&Go", .items = &.{
         act("Go to Definition", .go_to_definition),
         act("Show Hover", .show_hover),
+        sep,
+        act("Next Tab", .next_tab),
+        act("Previous Tab", .previous_tab),
         sep,
         cmd("Next Problem", .{ .next_problem = .{} }),
         cmd("Previous Problem", .{ .previous_problem = .{} }),

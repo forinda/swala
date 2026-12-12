@@ -52,14 +52,19 @@ pub fn saveAs(v: *View, f: *zui.Ui.Frame) !void {
                 v.saveTo(asked.doc, c.paths[0]);
                 // Saved for a close (#60): the window goes once
                 // nothing else is left unsaved.
-                if (v.close_after_save and !asked.doc.isUntitled() and (try v.changedDocs(f.arena)).len == 0) v.close(f);
+                if (v.close_after_save and !asked.doc.isUntitled() and (v.closing_tab != null or (try v.changedDocs(f.arena)).len == 0)) try v.finishClose(f);
                 v.close_after_save = false;
+                v.closing_tab = null;
             },
-            .cancelled => v.close_after_save = false,
+            .cancelled => {
+                v.close_after_save = false;
+                v.closing_tab = null;
+            },
             // zui says failed for an answer it can't take too: a
             // place that isn't a local folder.
             .failed => {
                 v.close_after_save = false;
+                v.closing_tab = null;
                 v.sayAboutSave(.warning, "Untitled isn't saved: the file dialog failed, or chose a place that isn't a local folder. The text is still here; {s}.", .{again});
             },
         }
@@ -114,15 +119,33 @@ pub fn changedSentence(arena: std.mem.Allocator, docs: []const *Document) error{
     return std.fmt.allocPrint(arena, "{s} {s} unsaved changes. Closing without saving loses them.", .{ who, has });
 }
 
+/// What the Save Changes? dialog's close closes: the tab it asks about,
+/// else the window.
+pub fn finishClose(v: *View, f: *zui.Ui.Frame) !void {
+    if (v.closing_tab) |o| {
+        v.closing_tab = null;
+        try v.closeTabNow(o);
+    } else v.close(f);
+}
+
 /// The "Save Changes?" dialog (GNOME Text Editor's, Kate's): Cancel
 /// (or Escape) keeps the window, Discard closes it, Save saves every
 /// changed document (an untitled one through the save dialog) and
 /// then closes. A save that fails says why and keeps the window.
+/// Asked by a tab's close (`closing_tab`), it is about that file alone
+/// and closes its tab, never the window.
 pub fn saveChangesDialog(v: *View, f: *zui.Ui.Frame) !void {
-    if (!v.close_dialog) return;
-    const docs = try v.changedDocs(f.arena);
+    if (!v.close_dialog) {
+        v.closing_tab = null;
+        return;
+    }
+    const docs = if (v.closing_tab) |o|
+        (if (o.doc.modified()) try f.arena.dupe(*Document, &.{&o.doc}) else &.{})
+    else
+        try v.changedDocs(f.arena);
     if (docs.len == 0) { // saved meanwhile (Ctrl+S under it)
         v.close_dialog = false;
+        v.closing_tab = null;
         return;
     }
     const s = f.scale;
@@ -156,8 +179,11 @@ pub fn saveChangesDialog(v: *View, f: *zui.Ui.Frame) !void {
     try zui.widgets.endDialog(f);
     // Dismissed without Save (Cancel, Escape): a close waiting for an
     // earlier Save's save dialog is called off too.
-    if (!v.close_dialog and !save_all and !discard) v.close_after_save = false;
-    if (discard) v.close(f);
+    if (!v.close_dialog and !save_all and !discard) {
+        v.close_after_save = false;
+        v.closing_tab = null;
+    }
+    if (discard) try v.finishClose(f);
     if (save_all) {
         var untitled = false;
         for (docs) |d| {
@@ -178,7 +204,7 @@ pub fn saveChangesDialog(v: *View, f: *zui.Ui.Frame) !void {
         if (untitled) {
             v.save_wanted = true; // `saveAs`, this frame
             v.close_after_save = true;
-        } else v.close(f);
+        } else try v.finishClose(f);
     }
 }
 
