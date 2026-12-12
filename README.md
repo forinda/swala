@@ -94,6 +94,7 @@ edits one file at a time for now, and says in the window which files it didn't o
 ```sh
 swala                 # an untitled document
 swala notes.md        # a file (several: the first, the rest named in the window)
+swala ~/code/app      # a folder: the project (File › Open Folder… changes it while swala runs)
 swala --version
 ```
 
@@ -203,6 +204,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+W` | Close the file shown, asking first when it has changes (`close_tab`) |
 | `Ctrl+P` | Go to a file of the project by fuzzy name (`quick_open`) |
 | `Ctrl+N` | An untitled file in a new tab (`new_file`) |
+| `Ctrl+K Ctrl+O` | Open a folder as the project (`open_folder`) |
 | `Ctrl+B` | Show or hide the explorer, the project's folders and files (`toggle_explorer`) |
 | `Ctrl+O` | Open files through the desktop's file dialog, each in a tab (`open_file`) |
 | `Ctrl+K S`, `Ctrl+K Shift+S` | Select matches, split at them (`select_matches`, `split_selections`) |
@@ -248,6 +250,7 @@ with its description and a JSON Schema of its arguments.
 | `next_tab`, `previous_tab` | The next or previous open file's tab, wrapping |
 | `close_tab` | Close the file shown (with changes, the window asks first) |
 | `new_file` | An untitled file in a new tab; saving it asks where |
+| `open_folder` | Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it; open tabs stay |
 | `toggle_explorer` | Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab |
 | `open_file` | The desktop's open dialog (xdg-desktop-portal); each file chosen opens in a tab |
 | `quick_open` | The palette of the project's files (ignore rules apply), matched as typed; the one chosen opens in a tab |
@@ -388,7 +391,7 @@ window's own colors are; switching back gives the theme's colors again.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `quick_open`, `new_file`, `open_file`, `toggle_explorer`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, or `null` to unbind:
 
 ```jsonc
 {

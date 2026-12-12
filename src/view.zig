@@ -101,7 +101,12 @@ pub const View = struct {
     /// The open dialog asked for (File › Open…), until it answers.
     open_dialog: ?u32 = null,
     /// File › Open… chosen: the dialog asked for in the frame.
-    open_wanted: bool = false,
+    open_wanted: ?OpenKind = null,
+    /// What the open dialog up is for.
+    open_kind: OpenKind = .files,
+    /// The project's folder when Open Folder chose it (owned;
+    /// `project.root` points at it).
+    project_root: ?[]u8 = null,
     /// Quick open's list: the project's files when it last opened,
     /// relative to `project.root` (in `files_arena`).
     project_files: []const []const u8 = &.{},
@@ -362,6 +367,9 @@ pub const View = struct {
     pub const openProjectFile = input.openProjectFile;
     pub const toggleExplorer = input.toggleExplorer;
     pub const openFile_ = input.openFile_;
+    pub const openFolder = input.openFolder;
+    pub const setProject = input.setProject;
+    pub const OpenKind = enum { files, folder };
     pub const openChosen = input.openChosen;
     pub const buildChrome = input.buildChrome;
 
@@ -441,6 +449,7 @@ pub const View = struct {
         v.palette_query.deinit(v.editor.gpa);
         if (v.files_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
+        if (v.project_root) |r| v.editor.gpa.free(r);
         v.project.deinit(v.editor.gpa);
         v.prompt.deinit(v.editor.gpa);
     }
@@ -651,6 +660,7 @@ test {
     _ = @import("view/tests/quick_open_test.zig");
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");
+    _ = @import("view/tests/open_folder_test.zig");
 }
 
 test "#55: in high contrast every syntax color reads at 7:1, a theme file's own too; back again, the theme's" {

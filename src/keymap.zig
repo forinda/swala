@@ -60,6 +60,8 @@ pub const Action = union(enum) {
     toggle_problems,
     /// Show or hide the explorer side bar (#120).
     toggle_explorer,
+    /// File › Open Folder…: the folder dialog; the folder chosen is the project (#121).
+    open_folder,
     /// Open the settings window (#82).
     open_settings,
     /// Show the next open file's tab (#117), wrapping.
@@ -332,7 +334,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_explorer", "open_settings", "next_tab", "previous_tab", "close_tab", "quick_open", "new_file", "open_file" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_explorer", "open_settings", "next_tab", "previous_tab", "close_tab", "quick_open", "new_file", "open_file", "open_folder" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -511,6 +513,7 @@ pub const Keymap = struct {
             .{ "ctrl+k ctrl+i", .show_hover },
             .{ "ctrl+shift+m", .toggle_problems },
             .{ "ctrl+b", .toggle_explorer },
+            .{ "ctrl+k ctrl+o", .open_folder },
             .{ "ctrl+comma", .open_settings },
             .{ "ctrl+tab", .next_tab },
             .{ "ctrl+pagedown", .next_tab },
@@ -836,7 +839,7 @@ test "a plain Ctrl+K binding works again once the default Ctrl+K chords are unbo
     const json =
         \\{ "ctrl+k ctrl+i": null, "ctrl+k s": null, "ctrl+k shift+s": null, "ctrl+k k": null,
         \\  "ctrl+k shift+k": null, "ctrl+k r": null, "ctrl+k u": null, "ctrl+k l": null,
-        \\  "ctrl+k t": null, "ctrl+k": "save" }
+        \\  "ctrl+k t": null, "ctrl+k ctrl+o": null, "ctrl+k": "save" }
     ;
     try testing.expectEqual(0, try km.apply(json, "keymap.json"));
     try testing.expectEqual(Keymap.Result{ .action = .save }, km.press(stroke(.k, .{ .ctrl = true })));

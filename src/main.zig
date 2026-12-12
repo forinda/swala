@@ -107,7 +107,11 @@ pub fn main(init: std.process.Init) !u8 {
     defer log.deinit();
     // No file (a launcher with nothing chosen): an untitled document,
     // saved through the save dialog.
-    const path: ?[]const u8 = if (args.len >= 2) std.mem.span(args[1]) else null;
+    // `swala <folder>`: that folder is the project, nothing opened in it
+    // (an untitled document).
+    var folder_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const folder = if (args.len >= 2) folderArg(io, std.mem.span(args[1]), &folder_buf) else null;
+    const path: ?[]const u8 = if (args.len >= 2 and folder == null) std.mem.span(args[1]) else null;
     // A launcher passes every file chosen (`Exec=swala %F`): the first
     // shown, the rest opened in tabs behind it (below).
     // Made before the document: its line counter wakes the frame loop
@@ -131,7 +135,8 @@ pub fn main(init: std.process.Init) !u8 {
     // Language servers for the files open (#46), in the working folder.
     var io_servers = io;
     var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root = if (std.Io.Dir.cwd().realPathFile(io, ".", &root_buf)) |n| root_buf[0..n] else |_| "/";
+    const root = folder orelse if (std.Io.Dir.cwd().realPathFile(io, ".", &root_buf)) |n| root_buf[0..n] else |_| "/";
+    if (folder) |dir| view.project.root = dir;
     var servers = try Servers.init(gpa, &s.config, &s.files, Servers.processLaunch(&io_servers), root);
     defer servers.deinit();
     view.servers = &servers;
@@ -661,6 +666,30 @@ fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.proces
 
 /// Says in the window which files named on the command line couldn't be
 /// opened (as many as fit, the others counted).
+/// `arg`, when it names a folder (`swala <folder>`): its absolute path
+/// in `buf`, the project to open; null for a file or nothing there.
+fn folderArg(io: std.Io, arg: []const u8, buf: []u8) ?[]const u8 {
+    var dir = std.Io.Dir.cwd().openDir(io, arg, .{}) catch return null;
+    defer dir.close(io);
+    const n = dir.realPathFile(io, ".", buf) catch return null;
+    return buf[0..n];
+}
+
+test "swala <folder>: a folder named is the project, by its absolute path; a file or nothing isn't" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(std.testing.io, "proj");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "f.txt", .data = "" });
+    var want_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const want = want_buf[0..try tmp.dir.realPathFile(std.testing.io, "proj", &want_buf)];
+    var path_buf: [256]u8 = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const rel = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/proj", .{tmp.sub_path});
+    try std.testing.expectEqualStrings(want, folderArg(std.testing.io, rel, &buf) orelse return error.TestExpectedFolder);
+    try std.testing.expectEqual(null, folderArg(std.testing.io, try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/f.txt", .{tmp.sub_path}), &buf));
+    try std.testing.expectEqual(null, folderArg(std.testing.io, try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/none", .{tmp.sub_path}), &buf));
+}
+
 fn sayNotOpened(view: *View, rest: []const [*:0]const u8) void {
     var names_buf: [320]u8 = undefined;
     var names: std.Io.Writer = .fixed(&names_buf);
