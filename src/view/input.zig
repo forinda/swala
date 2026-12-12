@@ -228,9 +228,14 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .go_to_definition => if (!k.repeat) try v.goToDefinition(),
         .show_hover => if (!k.repeat) try v.showHover(),
         .toggle_problems => if (!k.repeat) try v.toggleProblems(),
+        .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
         .next_tab => try v.nextTab(),
         .previous_tab => try v.previousTab(),
         .close_tab => if (!k.repeat) try v.closeShownTab(),
+        .new_file => if (!k.repeat) try v.newFile(),
+        .open_file => if (!k.repeat) {
+            v.open_wanted = true;
+        },
         .open_settings => if (!k.repeat) try v.openSettings(),
         .open_palette, .quick_open => {
             if (!v.palette_open) v.palette_return = f.input.?.focused;
@@ -277,6 +282,71 @@ pub fn quickOpen(v: *View) Editor.Error!void {
     v.openPalette(.files) catch return error.OutOfMemory;
 }
 
+/// Opens `rel`, a path from the project's root, in a tab.
+pub fn openProjectFile(v: *View, f: *zui.Ui.Frame, rel: []const u8) !bool {
+    const root = v.project.root;
+    const path = if (std.mem.eql(u8, root, ".")) rel else try std.fmt.allocPrint(f.arena, "{s}/{s}", .{ root, rel });
+    return try v.openFile(path);
+}
+
+/// View › Explorer (the `toggle_explorer` command): the side bar shown,
+/// the tree read again, or hidden.
+pub fn toggleExplorer(v: *View) Editor.Error!void {
+    const io = if (v.project.background) |bg| bg.io else null;
+    v.explorer.toggle(v.editor.gpa, io, v.project.root) catch return error.OutOfMemory;
+}
+
+/// Whether the desktop has a file dialog to open files with (the
+/// FileChooser portal: on Linux, with a session bus).
+fn canOpen(f: *const zui.Ui.Frame) bool {
+    return @import("builtin").os.tag == .linux and f.desktop != null;
+}
+
+/// File › New: an untitled file in a new tab (the `new_file` command).
+pub fn newFile(v: *View) Editor.Error!void {
+    const fs = v.files orelse return;
+    const o = fs.untitled() catch return error.OutOfMemory;
+    v.showOpen(o) catch return error.OutOfMemory;
+}
+
+/// File › Open… (the `open_file` command): the dialog is asked for in
+/// the frame (`openChosen`).
+pub fn openFile_(v: *View) Editor.Error!void {
+    v.open_wanted = true;
+}
+
+/// Asks the desktop's open dialog (`open_wanted`), and opens each file
+/// an answer (`Frame.chosen`) names in a tab, the last shown. Without a
+/// dialog, or when it fails, the window says so.
+pub fn openChosen(v: *View, f: *zui.Ui.Frame) !void {
+    if (v.open_dialog) |asked| for (f.chosen) |c| if (c.id == asked) {
+        v.open_dialog = null;
+        switch (c.result) {
+            .chosen => for (c.paths) |path| {
+                _ = try v.openFile(path);
+            },
+            .cancelled => {},
+            .failed => v.say(.warning, "Nothing opened: the file dialog failed, or chose a place that isn't a local folder.", .{}),
+        }
+    };
+    if (!v.open_wanted) return;
+    v.open_wanted = false;
+    if (v.open_dialog != null) return; // one at a time: it's up
+    const id = f.chooseFile(.open, .{ .title = "Open", .multiple = true }) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NoPortal => {
+            v.say(.warning, "Nothing opened: this desktop has no file dialog (xdg-desktop-portal). Pass files to swala on its command line instead.", .{});
+            return;
+        },
+        error.InvalidOptions => {
+            log.err("the open dialog refused swala's options", .{});
+            v.say(.warning, "Nothing opened: the file dialog couldn't open.", .{});
+            return;
+        },
+    };
+    v.open_dialog = id;
+}
+
 pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
     if (!v.palette_open) {
         // Built closed too: it gives the focus back when it closes.
@@ -287,10 +357,7 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         const items = try f.arena.alloc(zui.widgets.PaletteItem, v.project_files.len);
         for (v.project_files, items) |p, *it| it.* = .{ .label = p };
         const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = "Go to a file", .return_focus = v.palette_return }) orelse return false;
-        const root = v.project.root;
-        const rel = v.project_files[chosen];
-        const path = if (std.mem.eql(u8, root, ".")) rel else try std.fmt.allocPrint(f.arena, "{s}/{s}", .{ root, rel });
-        return try v.openFile(path);
+        return try v.openProjectFile(f, v.project_files[chosen]);
     }
     const items = try f.arena.alloc(zui.widgets.PaletteItem, commands.palette.len);
     for (commands.palette, items) |c, *it| {
@@ -329,7 +396,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         v.menu_action = null;
         if (try v.act(f, a, .{ .code = 0, .pressed = true }, f.events.len)) moved = true;
     }
-    if (try menu_bar.build(f, menu_rect, &v.keymap, .{ .problems_open = v.problems.open })) |entry| switch (entry) {
+    if (try menu_bar.build(f, menu_rect, &v.keymap, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .can_open = canOpen(f) })) |entry| switch (entry) {
         .action => |a| {
             v.menu_action = a;
             f.redraw_in = 0;
@@ -402,6 +469,8 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     try v.saveChangesDialog(f);
     // Where to save an untitled document: asked, then answered.
     try v.saveAs(f);
+    // What to open (File › Open…): asked, then answered.
+    try v.openChosen(f);
     // Decorations through this frame's edits (the bar's, the
     // palette's too), before they're drawn.
     _ = v.editor.decorations.sync(&v.editor.buffer);
