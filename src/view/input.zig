@@ -233,9 +233,8 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .previous_tab => try v.previousTab(),
         .close_tab => if (!k.repeat) try v.closeShownTab(),
         .new_file => if (!k.repeat) try v.newFile(),
-        .open_file => if (!k.repeat) {
-            v.open_wanted = true;
-        },
+        .open_file => if (!k.repeat) try v.openFile_(),
+        .open_folder => if (!k.repeat) try v.openFolder(),
         .open_settings => if (!k.repeat) try v.openSettings(),
         .open_palette, .quick_open => {
             if (!v.palette_open) v.palette_return = f.input.?.focused;
@@ -312,7 +311,35 @@ pub fn newFile(v: *View) Editor.Error!void {
 /// File › Open… (the `open_file` command): the dialog is asked for in
 /// the frame (`openChosen`).
 pub fn openFile_(v: *View) Editor.Error!void {
-    v.open_wanted = true;
+    v.open_wanted = .files;
+}
+
+/// File › Open Folder… (the `open_folder` command): the folder dialog,
+/// asked for in the frame (`openChosen`); the folder chosen is the
+/// project (`setProject`).
+pub fn openFolder(v: *View) Editor.Error!void {
+    v.open_wanted = .folder;
+}
+
+/// Makes the folder `path` (absolute) the project: project search
+/// stops, quick open lists it next time, the explorer (shown) reads it,
+/// the language servers start again in it. Open tabs stay open.
+pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutOfMemory}!void {
+    const gpa = v.editor.gpa;
+    const owned = try gpa.dupe(u8, path);
+    if (v.servers) |s| s.setRoot(sources, owned) catch |e| {
+        gpa.free(owned);
+        return e;
+    };
+    v.project.stop(gpa);
+    if (v.project_root) |r| gpa.free(r);
+    v.project_root = owned;
+    v.project.root = owned;
+    if (v.explorer.shown) {
+        v.explorer.shown = false;
+        const io = if (v.project.background) |bg| bg.io else null;
+        try v.explorer.toggle(gpa, io, owned);
+    }
 }
 
 /// Asks the desktop's open dialog (`open_wanted`), and opens each file
@@ -321,30 +348,39 @@ pub fn openFile_(v: *View) Editor.Error!void {
 pub fn openChosen(v: *View, f: *zui.Ui.Frame) !void {
     if (v.open_dialog) |asked| for (f.chosen) |c| if (c.id == asked) {
         v.open_dialog = null;
+        const folder = v.open_kind == .folder;
         switch (c.result) {
-            .chosen => for (c.paths) |path| {
+            .chosen => if (folder) {
+                if (c.paths.len > 0) try v.setProject(f.sources, c.paths[0]);
+            } else for (c.paths) |path| {
                 _ = try v.openFile(path);
             },
             .cancelled => {},
-            .failed => v.say(.warning, "Nothing opened: the file dialog failed, or chose a place that isn't a local folder.", .{}),
+            .failed => v.say(.warning, "{s}: the file dialog failed, or chose a place that isn't a local folder.", .{nothing(folder)}),
         }
     };
-    if (!v.open_wanted) return;
-    v.open_wanted = false;
+    const kind = v.open_wanted orelse return;
+    v.open_wanted = null;
     if (v.open_dialog != null) return; // one at a time: it's up
-    const id = f.chooseFile(.open, .{ .title = "Open", .multiple = true }) catch |e| switch (e) {
+    const folder = kind == .folder;
+    const id = (if (folder) f.chooseFile(.folder, .{ .title = "Open Folder" }) else f.chooseFile(.open, .{ .title = "Open", .multiple = true })) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoPortal => {
-            v.say(.warning, "Nothing opened: this desktop has no file dialog (xdg-desktop-portal). Pass files to swala on its command line instead.", .{});
+            v.say(.warning, "{s}: this desktop has no file dialog (xdg-desktop-portal). Pass {s} to swala on its command line instead.", .{ nothing(folder), if (folder) "the folder" else "files" });
             return;
         },
         error.InvalidOptions => {
             log.err("the open dialog refused swala's options", .{});
-            v.say(.warning, "Nothing opened: the file dialog couldn't open.", .{});
+            v.say(.warning, "{s}: the file dialog couldn't open.", .{nothing(folder)});
             return;
         },
     };
     v.open_dialog = id;
+    v.open_kind = kind;
+}
+
+fn nothing(folder: bool) []const u8 {
+    return if (folder) "No folder opened" else "Nothing opened";
 }
 
 pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {

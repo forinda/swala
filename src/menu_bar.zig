@@ -44,6 +44,7 @@ pub const menus = [_]Menu{
     .{ .title = "&File", .items = &.{
         act("New", .new_file),
         act("Open…", .open_file),
+        act("Open Folder…", .open_folder),
         sep,
         act("Save", .save),
         act("Close Tab", .close_tab),
@@ -167,7 +168,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                 }) orelse "";
                 if (e.action == .toggle_problems) out.checked = state.problems_open;
                 if (e.action == .toggle_explorer) out.checked = state.explorer_shown;
-                if (e.action == .open_file) out.disabled = !state.can_open;
+                if (e.action == .open_file or e.action == .open_folder) out.disabled = !state.can_open;
                 if (textOnly(e)) out.disabled = !state.text_keys;
             }
         }

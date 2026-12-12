@@ -328,6 +328,8 @@ pub const FakePortal = struct {
     bus: zui.dbus.Connection,
     /// zui's AddMatch for Requests' answers came (before the first).
     matched: bool = false,
+    /// The last dialog asked for a folder (its `directory` option).
+    asked_folder: bool = false,
     const gpa = std.testing.allocator;
 
     pub fn init(ui: *zui.Ui) !FakePortal {
@@ -379,6 +381,7 @@ pub const FakePortal = struct {
         var call = try p.wait();
         defer call.deinit(gpa);
         try std.testing.expectEqualStrings(member, call.message.header.fields.member.?);
+        p.asked_folder = std.mem.indexOf(u8, call.message.body, "directory") != null;
         var body: std.ArrayList(u8) = .empty;
         defer body.deinit(gpa);
         var w: wire.Writer = .init(gpa, &body);
