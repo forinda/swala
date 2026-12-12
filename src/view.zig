@@ -91,6 +91,13 @@ pub const View = struct {
     explorer: Explorer = .{},
     /// A menu bar item chosen, run in the next frame (`buildChrome`).
     menu_action: ?keymap.Action = null,
+    /// A menu showed in the last frame (the menu bar's, a context
+    /// menu): Escape is its, not the bars' and panels' behind it.
+    menu_up: bool = false,
+    /// The text had the keys when no menu showed: Edit's Cut, Copy,
+    /// Paste, Select All, Undo and Redo act on it; else (the find field
+    /// has them) they're disabled, the field's own keys doing them.
+    text_keys: bool = true,
     /// The open dialog asked for (File › Open…), until it answers.
     open_dialog: ?u32 = null,
     /// File › Open… chosen: the dialog asked for in the frame.
@@ -494,6 +501,12 @@ pub const View = struct {
             if (try v.openProjectFile(f, rel)) moved = true;
         };
         try v.drawText(f, metrics, area, notice_h, click_id, moved);
+        v.menu_up = for (f.semantics.nodes.items) |n| {
+            if (n.role == .menu) break true;
+        } else false;
+        if (!v.menu_up) if (f.input) |in| {
+            v.text_keys = in.focused == click_id or in.focused == .none;
+        };
     }
 
     pub const Markers = struct { markers: []const zui.widgets.GutterMarker = &.{}, ranges: []const [2]usize = &.{} };

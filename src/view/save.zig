@@ -136,7 +136,9 @@ pub fn finishClose(v: *View, f: *zui.Ui.Frame) !void {
 /// and closes its tab, never the window.
 pub fn saveChangesDialog(v: *View, f: *zui.Ui.Frame) !void {
     if (!v.close_dialog) {
-        v.closing_tab = null;
+        // Save chose the save dialog for an untitled tab: its close
+        // waits for the answer (`saveAs`), which ends it either way.
+        if (!v.close_after_save) v.closing_tab = null;
         return;
     }
     const docs = if (v.closing_tab) |o|

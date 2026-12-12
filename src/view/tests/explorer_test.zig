@@ -175,3 +175,31 @@ test "explorer: a press on a folder's arrow opens it once (not the arrow and the
     var buf: [256]u8 = undefined;
     try std.testing.expectEqualStrings("src/- deep/ b.zig .gitignore a.txt ", try rows(&h, &buf));
 }
+
+test "explorer: an arrow click and keys in one frame: each acts on the row it was meant for, no row out of range" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.clickNode(.treeitem, "src");
+    try h.frame();
+    try h.frame();
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("src/- deep/ b.zig .gitignore a.txt ", try rows(&h, &buf));
+    // In one frame: src's arrow (closing it: 3 rows left), then Down to
+    // the last row of the 5 there were, and Right.
+    const b = (nodeOf(&h.ui, .treeitem, "src") orelse return error.TestExpectedRow).bounds;
+    h.click(.{ .x = b.x + 8, .y = b.y + b.h / 2 });
+    for (0..4) |_| h.key(.down, .{});
+    h.key(.right, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("src/ .gitignore a.txt ", try rows(&h, &buf));
+}

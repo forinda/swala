@@ -37,7 +37,9 @@ fn act(label: []const u8, a: keymap.Action) Item {
 
 const Menu = struct { title: []const u8, items: []const Item };
 
-/// The menus, in order; titles with their mnemonic after `&`.
+/// The menus, in order; titles with their mnemonic after `&`. Items
+/// ending in "…" ask for more: the commands with no pattern open the
+/// pattern prompt (`PromptKind.of`).
 pub const menus = [_]Menu{
     .{ .title = "&File", .items = &.{
         act("New", .new_file),
@@ -68,6 +70,10 @@ pub const menus = [_]Menu{
         cmd("Add Cursor Below", .{ .add_cursor = .{} }),
         cmd("Select All Matches", .{ .select_all_matches = .{} }),
         cmd("Split Selections into Lines", .{ .split_lines = .{} }),
+        cmd("Select Matching…", .{ .select_matches = .{} }),
+        cmd("Split Selections…", .{ .split_selections = .{} }),
+        cmd("Keep Selections Matching…", .{ .keep_matching = .{} }),
+        cmd("Drop Selections Matching…", .{ .drop_matching = .{} }),
         cmd("Keep First Selection", .{ .collapse = .{} }),
         sep,
         cmd("Upper Case", .{ .upper_case = .{} }),
@@ -104,12 +110,41 @@ pub const State = struct {
     explorer_shown: bool = false,
     /// The desktop has a file dialog (File › Open… enabled).
     can_open: bool = true,
+    /// The text has the keys (Edit's text items enabled).
+    text_keys: bool = true,
 };
+
+/// Edit's items that act on the text with the keys: with a field
+/// (find) having them, they're disabled, as the field's own keys do them.
+// ponytail: zui has no way for an app to send Cut or Paste to one of its
+// fields (forinda/z-ui#665); with one, these would act on the field.
+fn textOnly(e: Entry) bool {
+    return switch (e) {
+        .action => |a| switch (a) {
+            .cut, .copy, .paste => true,
+            .command => |c| c == .select_all or c == .undo or c == .redo,
+            else => false,
+        },
+        else => false,
+    };
+}
 
 /// The bar's height: none without the Ui's faces to write its titles
 /// in (zui's `menuBar` measures with them).
 pub fn height(f: *const zui.Ui.Frame) f32 {
     return if (f.faces.len == 0) 0 else zui.widgets.controlHeight(f);
+}
+
+/// A menu's title as the bar shows it: its `&` mnemonic left out when
+/// the keymap binds that Alt+letter (the binding wins; zui would open
+/// the menu on the same key).
+// ponytail: F10 and Alt alone stay the bar's even when bound.
+fn title(arena: std.mem.Allocator, t: []const u8, km: *const keymap.Keymap) error{OutOfMemory}![]const u8 {
+    const amp = std.mem.indexOfScalar(u8, t, '&') orelse return t;
+    if (amp + 1 >= t.len) return t;
+    const key = std.meta.stringToEnum(zui.Key, &.{std.ascii.toLower(t[amp + 1])}) orelse return t;
+    if (!km.starts(.{ .key = key, .alt = true })) return t;
+    return std.mem.concat(arena, u8, &.{ t[0..amp], t[amp + 1 ..] });
 }
 
 /// The bar in `rect`; the entry chosen this frame, if any.
@@ -133,9 +168,10 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                 if (e.action == .toggle_problems) out.checked = state.problems_open;
                 if (e.action == .toggle_explorer) out.checked = state.explorer_shown;
                 if (e.action == .open_file) out.disabled = !state.can_open;
+                if (textOnly(e)) out.disabled = !state.text_keys;
             }
         }
-        b.* = .{ .label = m.title, .items = items };
+        b.* = .{ .label = try title(f.arena, m.title, km), .items = items };
     }
     const choice = try zui.widgets.menuBar(f, @src(), rect, &built, .{ .label = "Main Menu" }) orelse return null;
     return menus[choice.menu].items[choice.item].entry;

@@ -309,3 +309,44 @@ test "tabs: closing one of two changed files asks about it alone; Save saves onl
     try std.testing.expectEqualStrings("b.txt", b);
     try std.testing.expectEqual(@as(usize, 2), t.files().list.items.len);
 }
+
+test "tabs: Save on a closing Untitled tab saves it through the save dialog, then closes that tab alone, even with another file changed" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    var portal: harness.FakePortal = try .init(&h.ui);
+    defer portal.deinit();
+    // b.txt changed, not shown: the window has other unsaved work.
+    try t.open[1].doc.editor.run(@import("../../Editor.zig").Buffer.local, .{ .insert = .{ .text = "y" } });
+    h.key(.n, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("new") });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.document.?.isUntitled());
+    h.key(.w, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "Save");
+    try h.frame();
+    try h.frame();
+    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = abs_buf[0..try t.p.tmp.dir.realPathFile(std.testing.io, ".", &abs_buf)];
+    var uri_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    const uri = try std.fmt.bufPrint(&uri_buf, "file://{s}/new.txt", .{dir});
+    var app: harness.SaveApp = .{ .view = &h.view, .portal = &portal, .response = 0, .uri = uri };
+    try h.ui.run(std.testing.io, &h.w, &app, harness.SaveApp.build);
+    try std.testing.expect(app.answered);
+    try h.frame();
+    try h.frame();
+    const saved = try t.p.read("new.txt");
+    defer std.testing.allocator.free(saved);
+    try std.testing.expectEqualStrings("new", saved);
+    // Its tab closed; the window and the other files stay.
+    try std.testing.expect(!h.view.closing);
+    try std.testing.expectEqual(@as(usize, 3), t.files().list.items.len);
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .tab, "new.txt"));
+}

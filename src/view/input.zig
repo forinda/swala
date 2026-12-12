@@ -60,7 +60,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 // it in this frame goes to the text.
                 // With the palette open, Escape is its (it closes);
                 // else it closes the bar or panel that has the keys.
-                if (e.key.pressed and e.key.key == .escape and !v.palette_open and !v.prompt.open and !f.escape_taken) {
+                if (e.key.pressed and e.key.key == .escape and !v.palette_open and !v.prompt.open and !v.menu_up and !f.escape_taken) {
                     // The bar's own: zui closes it, after what came
                     // before in the frame (and takes the Escape).
                     if (v.find_bar.find.revealed and v.find_bar.owns(f.targets[ei])) {
@@ -396,7 +396,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         v.menu_action = null;
         if (try v.act(f, a, .{ .code = 0, .pressed = true }, f.events.len)) moved = true;
     }
-    if (try menu_bar.build(f, menu_rect, &v.keymap, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .can_open = canOpen(f) })) |entry| switch (entry) {
+    if (try menu_bar.build(f, menu_rect, &v.keymap, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .can_open = canOpen(f), .text_keys = v.text_keys })) |entry| switch (entry) {
         .action => |a| {
             v.menu_action = a;
             f.redraw_in = 0;

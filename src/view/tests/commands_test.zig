@@ -498,3 +498,100 @@ test "View › Command Palette opens the palette, and the click that chose it do
     try h.frame();
     try std.testing.expectEqualStrings("save", h.view.palette_query.items);
 }
+
+test "Selection › the commands that ask for a pattern open its prompt" {
+    const Want = struct { label: []const u8, kind: @import("../../prompt.zig").Kind };
+    for ([_]Want{
+        .{ .label = "Select Matching…", .kind = .select_matches },
+        .{ .label = "Split Selections…", .kind = .split_selections },
+        .{ .label = "Keep Selections Matching…", .kind = .keep_matching },
+        .{ .label = "Drop Selections Matching…", .kind = .drop_matching },
+    }) |want| {
+        var h: Harness = undefined;
+        try h.init("one two one\n");
+        defer h.deinit();
+        try h.w.resize(600, 500, 1);
+        try h.frame();
+        h.clickNode(.menuitem, "Selection");
+        try h.frame();
+        h.clickNode(.menuitem, want.label);
+        try h.frame();
+        try h.frame();
+        try std.testing.expect(h.view.prompt.open);
+        try std.testing.expectEqual(want.kind, h.view.prompt.kind);
+    }
+}
+
+test "Escape in an open menu closes the menu alone: the find bar, the problems and search panels stay" {
+    var h: Harness = undefined;
+    try h.init("one two\n");
+    defer h.deinit();
+    try h.w.resize(700, 500, 1);
+    try h.frame();
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.find_bar.find.revealed);
+    h.clickNode(.menuitem, "Edit");
+    try h.frame();
+    _ = nodeOf(&h.ui, .menu, "Edit") orelse return error.TestExpectedMenu;
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .menu, "Edit"));
+    try std.testing.expect(h.view.find_bar.find.revealed);
+}
+
+test "Edit › Cut, Copy, Paste, Select All, Undo and Redo are the text's: disabled while another field (find) has the keys" {
+    var h: Harness = undefined;
+    try h.init("one two\n");
+    defer h.deinit();
+    try h.w.resize(700, 500, 1);
+    try h.frame();
+    h.key(.a, .{ .ctrl = true }); // the whole text selected
+    try h.frame();
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.clickNode(.menuitem, "Edit");
+    try h.frame();
+    for ([_][]const u8{ "Cut", "Copy", "Paste", "Select All", "Undo", "Redo" }) |name| {
+        const item = nodeOf(&h.ui, .menuitem, name) orelse return error.TestExpectedItem;
+        try std.testing.expect(item.state.disabled);
+    }
+    h.clickNode(.menuitem, "Cut");
+    try h.frame();
+    try h.frame();
+    try expectContents(&h, "one two\n");
+    // Escape closes the menu (a disabled item clicked kept it), then
+    // the find bar: the text has the keys, the items enabled again.
+    for (0..2) |_| {
+        h.key(.escape, .{});
+        try h.frame();
+        try h.frame();
+    }
+    try std.testing.expect(!h.view.find_bar.find.revealed);
+    h.clickNode(.menuitem, "Edit");
+    try h.frame();
+    try std.testing.expect(!(nodeOf(&h.ui, .menuitem, "Cut") orelse return error.TestExpectedItem).state.disabled);
+}
+
+test "a key binding wins over a menu's Alt+letter: Alt+E bound runs its action, the Edit menu stays shut and loses its underline" {
+    var h: Harness = undefined;
+    try h.init("one\n");
+    defer h.deinit();
+    try h.w.resize(700, 500, 1);
+    _ = try h.view.keymap.apply("{ \"alt+e\": { \"upper_case\": {} } }", "keymap.json");
+    try h.frame();
+    h.key(.a, .{ .ctrl = true });
+    h.key(.e, .{ .alt = true });
+    try h.frame();
+    try h.frame();
+    try expectContents(&h, "ONE\n");
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .menu, "Edit"));
+    // Alt+F, not bound, still opens File.
+    h.key(.f, .{ .alt = true });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .menu, "File") orelse return error.TestExpectedMenu;
+}
