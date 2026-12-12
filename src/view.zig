@@ -88,6 +88,10 @@ pub const View = struct {
     palette_mode: enum { commands, files } = .commands,
     /// A menu bar item chosen, run in the next frame (`buildChrome`).
     menu_action: ?keymap.Action = null,
+    /// The open dialog asked for (File › Open…), until it answers.
+    open_dialog: ?u32 = null,
+    /// File › Open… chosen: the dialog asked for in the frame.
+    open_wanted: bool = false,
     /// Quick open's list: the project's files when it last opened,
     /// relative to `project.root` (in `files_arena`).
     project_files: []const []const u8 = &.{},
@@ -344,6 +348,9 @@ pub const View = struct {
     pub const listProjectFiles = input.listProjectFiles;
     pub const openPalette = input.openPalette;
     pub const quickOpen = input.quickOpen;
+    pub const newFile = input.newFile;
+    pub const openFile_ = input.openFile_;
+    pub const openChosen = input.openChosen;
     pub const buildChrome = input.buildChrome;
 
     pub const drawText = text_pane.drawText;
@@ -610,6 +617,7 @@ test {
     _ = @import("view/tests/lsp_test.zig");
     _ = @import("view/tests/tabs_test.zig");
     _ = @import("view/tests/quick_open_test.zig");
+    _ = @import("view/tests/file_menu_test.zig");
 }
 
 test "#55: in high contrast every syntax color reads at 7:1, a theme file's own too; back again, the theme's" {
