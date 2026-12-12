@@ -53,4 +53,8 @@
     // them when its tree has doubled.
     .{ .name = "git_read_head", .best = 180, .allocs = 1200, .kb = 18432 },
     .{ .name = "git_status", .best = 20, .allocs = 60, .kb = 512 },
+    // swala's own tree in CI; angular's 11,729 files: 48 ms and 19.5 ms
+    // a keystroke (#118, forinda/z-ui#649).
+    .{ .name = "quick_open_walk", .best = 15, .allocs = 20, .kb = 1024 },
+    .{ .name = "quick_open_rank", .best = 2, .allocs = 40, .kb = 1024 },
 }

@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: MIT
+
+//! The explorer side bar (#120): the project's folders and files as a
+//! tree (ignore rules applied, folders first), shown and hidden by
+//! Ctrl+B or View › Explorer; a file clicked or entered opens in a tab.
+
+const std = @import("std");
+const zui = @import("zui");
+const harness = @import("../test_harness.zig");
+const Harness = harness.Harness;
+const ProjectFixture = harness.ProjectFixture;
+const nodeOf = harness.nodeOf;
+
+fn shown(h: *Harness) []const u8 {
+    return std.fs.path.basename(h.view.document.?.path);
+}
+
+/// The project's a.txt, src/b.zig and src/deep/c.txt (x.log ignored),
+/// a.txt shown in a tab.
+fn setUp(h: *Harness, p: *ProjectFixture, path_buf: []u8) !void {
+    try p.init(h);
+    errdefer p.deinit();
+    try p.withFiles(h);
+    h.view.open_file = null;
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".gitignore", .data = "*.log\n" });
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "x.log", .data = "" });
+    try p.tmp.dir.createDirPath(std.testing.io, "src/deep");
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/deep/c.txt", .data = "c" });
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(path_buf, "{s}/a.txt", .{h.view.project.root})));
+    try h.w.resize(700, 400, 1);
+    try h.frame();
+}
+
+/// The tree's rows, top down, as "name" (indented two spaces a level).
+fn rows(h: *Harness, buf: []u8) ![]const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    const tree = for (h.ui.semantics, 0..) |n, i| {
+        if (n.role == .tree) break i;
+    } else return error.TestExpectedTree;
+    for (h.ui.semantics) |n| if (n.role == .treeitem and n.parent != null and n.parent.? == tree) {
+        try w.print("{s}{s}{s} ", .{ n.label, if (n.state.expandable) "/" else "", if (n.state.expanded) "-" else "" });
+    };
+    return w.buffered();
+}
+
+test "explorer: Ctrl+B shows the project's tree, folders first, ignored files left out; the text moves right" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .tree, "Explorer"));
+    const text_x = h.view.geometry.text_x;
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .tree, "Explorer") orelse return error.TestExpectedTree;
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("src/ .gitignore a.txt ", try rows(&h, &buf));
+    try std.testing.expect(h.view.geometry.text_x > text_x);
+    // Again: hidden, the text back where it was.
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .tree, "Explorer"));
+    try std.testing.expectEqual(text_x, h.view.geometry.text_x);
+}
+
+test "explorer: a folder clicked opens, again closes; Right and Left too" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.clickNode(.treeitem, "src");
+    try h.frame();
+    try h.frame();
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("src/- deep/ b.zig .gitignore a.txt ", try rows(&h, &buf));
+    // The tree has the keys: Down to deep, Right opens it, Left closes it.
+    h.key(.down, .{});
+    try h.frame();
+    h.key(.right, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("src/- deep/- c.txt b.zig .gitignore a.txt ", try rows(&h, &buf));
+    h.key(.left, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("src/- deep/ b.zig .gitignore a.txt ", try rows(&h, &buf));
+    h.clickNode(.treeitem, "src");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("src/ .gitignore a.txt ", try rows(&h, &buf));
+}
+
+test "explorer: a file clicked opens in a tab; Enter on one too" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.clickNode(.treeitem, "src");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.treeitem, "b.zig");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("b.zig", shown(&h));
+    _ = nodeOf(&h.ui, .tab, "b.zig") orelse return error.TestExpectedTab;
+    // Back in the tree (a click on a.txt's row selects it, then Enter).
+    h.clickNode(.treeitem, "src"); // closes src: rows move up
+    try h.frame();
+    try h.frame();
+    h.key(.end, .{});
+    try h.frame();
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("a.txt", shown(&h));
+}
+
+test "explorer: View › Explorer shows and hides it, checked while shown" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.clickNode(.menuitem, "View");
+    try h.frame();
+    h.clickNode(.menuitem, "Explorer");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .tree, "Explorer") orelse return error.TestExpectedTree;
+    h.clickNode(.menuitem, "View");
+    try h.frame();
+    const item = nodeOf(&h.ui, .menuitem, "Explorer") orelse return error.TestExpectedItem;
+    try std.testing.expect(item.state.checked);
+}
+
+test "explorer: a press on a folder's arrow opens it once (not the arrow and the row both)" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    const b = (nodeOf(&h.ui, .treeitem, "src") orelse return error.TestExpectedRow).bounds;
+    h.click(.{ .x = b.x + 8, .y = b.y + b.h / 2 }); // the arrow: the row's first 16 px at depth 0
+    try h.frame();
+    try h.frame();
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("src/- deep/ b.zig .gitignore a.txt ", try rows(&h, &buf));
+}
