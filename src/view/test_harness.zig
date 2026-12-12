@@ -360,6 +360,16 @@ pub const FakePortal = struct {
     /// Answers the save dialog swala asked for: `response` 0 with `uri`
     /// chosen, 1 cancelled, 2 failed.
     fn answerSave(p: *FakePortal, response: u32, uri: []const u8) !void {
+        return p.answer("SaveFile", response, &.{uri});
+    }
+
+    /// Answers the open dialog swala asked for: `response` 0 with `uris`
+    /// chosen, 1 cancelled, 2 failed.
+    pub fn answerOpen(p: *FakePortal, response: u32, uris: []const []const u8) !void {
+        return p.answer("OpenFile", response, uris);
+    }
+
+    fn answer(p: *FakePortal, member: []const u8, response: u32, uris: []const []const u8) !void {
         const wire = zui.dbus.wire;
         if (!p.matched) {
             var add = try p.wait(); // AddMatch for Requests' Response
@@ -368,7 +378,7 @@ pub const FakePortal = struct {
         }
         var call = try p.wait();
         defer call.deinit(gpa);
-        try std.testing.expectEqualStrings("SaveFile", call.message.header.fields.member.?);
+        try std.testing.expectEqualStrings(member, call.message.header.fields.member.?);
         var body: std.ArrayList(u8) = .empty;
         defer body.deinit(gpa);
         var w: wire.Writer = .init(gpa, &body);
@@ -382,9 +392,9 @@ pub const FakePortal = struct {
             try w.structure();
             try w.string("uris");
             try w.variant("as");
-            const uris = try w.beginArray('s');
-            try w.string(uri);
-            try w.endArray(uris);
+            const list = try w.beginArray('s');
+            for (uris) |uri| try w.string(uri);
+            try w.endArray(list);
         }
         try w.endArray(dict);
         try p.bus.signal("/org/freedesktop/portal/desktop/request/1_1/t", "org.freedesktop.portal.Request", "Response", .{ .signature = "ua{sv}", .bytes = body.items });

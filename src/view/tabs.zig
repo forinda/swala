@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: MIT
+
+//! Tabs for the open files (#117): one per file in `Files`, in its order,
+//! under the menu bar (zui's `tabBar`, closable and reorderable). A click
+//! or Ctrl+Tab/Ctrl+PageDown switch, the x, a middle click or Ctrl+W
+//! close (the Save Changes? dialog first, for that file alone, when it
+//! has changes), a drag or Ctrl+Shift+PageUp/PageDown move. Closing the
+//! last leaves an untitled file.
+// ponytail: zui's tabBar takes labels only, so a modified file's tab
+// says so with "● " in its label (read as "black circle"); two files of
+// one name aren't told apart by their folders. Both with a richer tab.
+
+const std = @import("std");
+const zui = @import("zui");
+const Files = @import("../files.zig").Files;
+const View = @import("../view.zig").View;
+const log = std.log.scoped(.swala);
+
+/// The strip's height: none without open files to show, or fonts.
+pub fn height(v: *const View, f: *const zui.Ui.Frame) f32 {
+    if (v.files == null or f.faces.len == 0) return 0;
+    return zui.widgets.controlHeight(f);
+}
+
+/// The index of the file shown, if it's one of the open files.
+pub fn shownIndex(v: *const View) ?usize {
+    const fs = v.files orelse return null;
+    const d = v.document orelse return null;
+    for (fs.list.items, 0..) |o, i| if (&o.doc == d) return i;
+    return null;
+}
+
+/// The strip across `rect`; true when the text shown changed.
+pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
+    if (rect.h == 0) return false;
+    const fs = v.files orelse return false;
+    // zui's strip paints only tabs lit (hovered, chosen): the row is
+    // the app's, else it shows through.
+    try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
+    const list = fs.list.items;
+    const labels = try f.arena.alloc([]const u8, list.len);
+    for (list, labels) |o, *l| {
+        const name = if (o.doc.isUntitled()) "Untitled" else std.fs.path.basename(o.doc.path);
+        l.* = if (o.doc.modified()) try std.fmt.allocPrint(f.arena, "● {s}", .{name}) else name;
+    }
+    const before = shownIndex(v);
+    var sel = before orelse 0;
+    const r = try zui.widgets.tabBar(f, @src(), rect, labels, &sel, .{ .label = "Open Files", .closable = true, .reorder = true });
+    if (r.moved) |m| {
+        const o = fs.list.orderedRemove(m.from);
+        fs.list.insertAssumeCapacity(m.to, o);
+        return false;
+    }
+    if (r.closed.len > 0) {
+        // Each asked once; by file, as closing one moves the others'
+        // indexes.
+        const asked = try f.arena.alloc(*Files.Open, r.closed.len);
+        for (r.closed, asked) |i, *o| o.* = list[i];
+        for (asked) |o| if (!try v.closeTab(o)) break; // asking: the rest wait
+        return true;
+    }
+    if (r.changed and sel != before) {
+        try v.showOpen(list[sel]);
+        return true;
+    }
+    return false;
+}
+
+/// Shows the next file (`by` 1) or the previous (-1), wrapping.
+pub fn stepTab(v: *View, by: isize) !void {
+    const fs = v.files orelse return;
+    const n = fs.list.items.len;
+    if (n == 0) return;
+    const at: isize = @intCast(shownIndex(v) orelse 0);
+    const to: usize = @intCast(@mod(at + by, @as(isize, @intCast(n))));
+    try v.showOpen(fs.list.items[to]);
+}
+
+pub fn nextTab(v: *View) !void {
+    try v.stepTab(1);
+}
+
+pub fn previousTab(v: *View) !void {
+    try v.stepTab(-1);
+}
+
+/// Closes the file shown (Ctrl+W).
+pub fn closeShownTab(v: *View) !void {
+    const fs = v.files orelse return;
+    const i = shownIndex(v) orelse return;
+    _ = try v.closeTab(fs.list.items[i]);
+}
+
+/// Closes `o`'s tab; with changes it's shown and the Save Changes?
+/// dialog asks about it first (false: asking).
+pub fn closeTab(v: *View, o: *Files.Open) !bool {
+    if (!o.doc.modified()) {
+        try v.closeTabNow(o);
+        return true;
+    }
+    if (&o.doc != v.document) try v.showOpen(o);
+    v.closing_tab = o;
+    v.close_dialog = true;
+    return false;
+}
+
+/// Closes `o`'s tab whatever its changes: the file shown next is the
+/// one after it (the one before when it was the last), and closing the
+/// last leaves an untitled one.
+pub fn closeTabNow(v: *View, o: *Files.Open) !void {
+    const fs = v.files orelse return;
+    const i = std.mem.indexOfScalar(*Files.Open, fs.list.items, o) orelse return;
+    if (v.closing_tab == o) v.closing_tab = null;
+    if (v.save_as) |a| if (a.doc == &o.doc) {
+        v.save_as = null;
+    };
+    if (v.servers) |sv| sv.forget(&o.doc);
+    const was_shown = v.document == &o.doc;
+    const n = fs.list.items.len;
+    if (n == 1) {
+        // Never none shown: an untitled one in its place.
+        const u = try fs.untitled();
+        try v.showOpen(u);
+    } else if (was_shown) {
+        try v.showOpen(fs.list.items[if (i + 1 < n) i + 1 else i - 1]);
+    }
+    fs.close(o);
+}

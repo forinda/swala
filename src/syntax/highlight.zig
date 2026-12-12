@@ -525,6 +525,8 @@ pub const Set = struct {
     /// Per language: its flag was up when the set first asked.
     crashed: [languages.all.len]?bool = @splat(null),
     highlighters: [languages.all.len]?Highlighter = @splat(null),
+    /// Counts `restyle`s: spans cached before the last are in old styles.
+    generation: u32 = 0,
     parsers: [languages.all.len]?ts.Parser = @splat(null),
 
     pub fn init(gpa: std.mem.Allocator, theme: *const Theme) Set {
@@ -539,6 +541,16 @@ pub const Set = struct {
     fn index(l: *const languages.Language) usize {
         for (languages.all, 0..) |x, i| if (x == l) return i;
         unreachable; // only languages.all's
+    }
+
+    /// After `theme` changed in place (another theme loaded): every
+    /// highlighter's captures resolved in it again, and the spans that
+    /// `Highlights` cached in the old one's styles dropped.
+    pub fn restyle(set: *Set) void {
+        for (&set.highlighters) |*slot| if (slot.*) |*h| {
+            for (h.styles, 0..) |*st, i| st.* = set.theme.resolve(h.highlights.query.captureName(@intCast(i)));
+        };
+        set.generation +%= 1;
     }
 
     pub fn highlighter(set: *Set, l: *const languages.Language) error{ OutOfMemory, InvalidQuery, TooBig }!*Highlighter {
@@ -597,6 +609,8 @@ pub const Highlights = struct {
     cache: std.AutoHashMapUnmanaged(ts.Range, []Span) = .empty,
     /// The buffer's log length the cache is for.
     cache_ops: usize = 0,
+    /// The set's `generation` the cache is for.
+    cache_generation: u32 = 0,
     /// Embedded languages' trees, for `tree`.
     injected: std.AutoHashMapUnmanaged(InjectedKey, ts.Tree) = .empty,
     /// Bytes queried, all told (tests).
@@ -684,9 +698,10 @@ pub const Highlights = struct {
             else => return &.{}, // a vendored query that doesn't compile: tests catch it
         };
         const now = buffer.log.items.len;
-        if (now != hl.cache_ops or hl.cache.count() >= max_lines) {
+        if (now != hl.cache_ops or hl.set.generation != hl.cache_generation or hl.cache.count() >= max_lines) {
             hl.clear();
             hl.cache_ops = now;
+            hl.cache_generation = hl.set.generation;
         }
         const key: ts.Range = .{ .start = from, .end = to };
         if (hl.cache.get(key)) |cached| return arena.dupe(Span, cached);
@@ -1016,6 +1031,46 @@ test "a theme's own capture names change what's drawn: precompiled per theme" {
     for (h.styles, 0..) |st, i| if (std.mem.eql(u8, h.highlights.query.captureName(@intCast(i)), "string.special.key")) {
         try testing.expectEqual(blue, mine.style(st.?).?);
     };
+}
+
+test "a new theme in the set's place: restyle resolves its highlighters and drops cached spans" {
+    const gpa = testing.allocator;
+    var theme: Theme = Theme.dark;
+    var set = Set.init(gpa, &theme);
+    defer set.deinit();
+    const text = "{\"a\": 1}";
+    var b = try Buffer.init(gpa, 1, text);
+    defer b.deinit();
+    var p = try ts.Parser.init(languages.json.grammar());
+    defer p.deinit();
+    var rope = b.snapshot();
+    const tree = try p.parse(&rope, null);
+    var hl = Highlights.init(gpa, &set, &languages.json);
+    defer hl.deinit();
+    hl.show(tree, rope, b.log.items.len);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const before = try hl.line(arena.allocator(), &b, 0, text.len); // cached
+    const blue: zui.Theme.TokenStyle = .{ .color = .hex(0x0000ff) };
+    for (before) |sp| if (sp.start == 1) try testing.expect(!std.meta.eql(blue, theme.style(sp.style).?));
+    // Another theme, styling JSON keys its own way, copied in place.
+    theme = .{ .ui = .dark, .rules = &.{.{ .name = "string.special.key", .style = blue }} };
+    set.restyle();
+    const h = try set.highlighter(&languages.json);
+    for (h.styles, 0..) |st, i| if (std.mem.eql(u8, h.highlights.query.captureName(@intCast(i)), "string.special.key")) {
+        try testing.expectEqual(blue, theme.style(st.?).?);
+    };
+    const after = try hl.line(arena.allocator(), &b, 0, text.len);
+    var keys: usize = 0;
+    for (after) |sp| if (sp.start == 1) {
+        keys += 1;
+        try testing.expectEqual(blue, theme.style(sp.style).?);
+    };
+    try testing.expectEqual(1, keys);
+    // Cached again in the new styles: asked again, nothing queried.
+    const queried = hl.queried;
+    _ = try hl.line(arena.allocator(), &b, 0, text.len);
+    try testing.expectEqual(queried, hl.queried);
 }
 
 /// A JSON document of `n` lines, each `  {"k": <i>, "s": "v"},`.

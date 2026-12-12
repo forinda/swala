@@ -480,3 +480,21 @@ test "the menu bar's row is filled, not see-through behind its titles" {
     for (f.list.commands.items) |c| if (c == .rect and std.meta.eql(c.rect.color, f.theme.colors.surface) and std.meta.eql(c.rect.rect, want)) return;
     return error.TestExpectedBarFill;
 }
+
+test "View › Command Palette opens the palette, and the click that chose it doesn't close it" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    try h.w.resize(600, 400, 1);
+    try h.frame();
+    h.clickNode(.menuitem, "View");
+    try h.frame();
+    h.clickNode(.menuitem, "Command Palette");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.palette_open);
+    // Typed next: the palette's query.
+    h.w.inject(.{ .text = .init("save") });
+    try h.frame();
+    try std.testing.expectEqualStrings("save", h.view.palette_query.items);
+}

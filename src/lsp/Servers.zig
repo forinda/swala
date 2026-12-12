@@ -14,8 +14,7 @@
 // ponytail: one workspace folder, the working folder. At most
 // `max_servers` (zui's `Sources.max_fds` is 16: a server's stdout is
 // always watched, its stdin while output waits; stderr is swala's).
-// Files past `max_file` aren't sent. `didClose` only at quit (files
-// never close). Diagnostics for files that aren't open are dropped. A
+// Files past `max_file` aren't sent. Diagnostics for files that aren't open are dropped. A
 // definition in a file with edits not yet sent is placed in its text as
 // it is now. Config changes start servers for languages newly set but
 // don't restart running ones.
@@ -151,6 +150,32 @@ pub fn deinit(s: *Servers) void {
     s.gpa.free(s.root_uri);
     s.gpa.free(s.root);
     s.* = undefined;
+}
+
+/// `doc` is closing (its tab closed): `didClose` sent, and nothing
+/// asked about it waited for.
+pub fn forget(s: *Servers, doc: *Document) void {
+    for (s.servers.items) |sv| {
+        var i: usize = 0;
+        while (i < sv.docs.items.len) {
+            const e = &sv.docs.items[i];
+            if (e.doc != doc) {
+                i += 1;
+                continue;
+            }
+            if (sv.client.state != .dead) sv.client.didClose(&e.lsp) catch |err| log.info("{s}: didClose not sent: {t}", .{ sv.language, err });
+            e.lsp.deinit(s.gpa);
+            _ = sv.docs.orderedRemove(i);
+        }
+    }
+    if (s.definition) |d| if (d.doc == doc) {
+        d.server.client.cancel(d.id) catch {};
+        s.definition = null;
+    };
+    if (s.hover.doc == doc) {
+        if (s.hover.text) |t| s.gpa.free(t);
+        s.hover = .{};
+    }
 }
 
 fn freeServer(s: *Servers, sv: *Server) void {
@@ -1090,4 +1115,24 @@ test "out of memory anywhere while mapping diagnostics: an error, nothing leaked
     var d: decoration.Decorations = .init(testing.allocator);
     defer d.deinit();
     try testing.checkAllAllocationFailures(testing.allocator, diagnoseOnce, .{ &b, &d });
+}
+
+test "a file closed (its tab): didClose sent, a definition asked about it dropped, not opened again" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("a.zig", "foo\n");
+    try r.frame(0);
+    try r.answerInit(caps);
+    const uri = (try r.last("textDocument/didOpen")).object.get("params").?.object.get("textDocument").?.object.get("uri").?.string;
+    try testing.expect(try r.s.askDefinition(&o.doc, 0));
+    try r.frame(0);
+    r.s.forget(&o.doc);
+    try testing.expectEqual(null, r.s.definition);
+    r.files.close(o);
+    try r.frame(0); // sent as the pipe takes it
+    try testing.expectEqualStrings(uri, (try r.last("textDocument/didClose")).object.get("params").?.object.get("textDocument").?.object.get("uri").?.string);
+    try testing.expectEqual(1, r.count("textDocument/didOpen"));
+    try testing.expectEqual(1, r.count("textDocument/didClose"));
 }

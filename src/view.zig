@@ -20,6 +20,7 @@ const zui = @import("zui");
 const Background = @import("syntax/Background.zig");
 const Document = @import("Document.zig");
 const Editor = @import("Editor.zig");
+const Explorer = @import("explorer.zig").Explorer;
 const FindBar = @import("find_bar.zig").FindBar;
 const ProjectPanel = @import("project_panel.zig").ProjectPanel;
 const Prompt = @import("prompt.zig").Prompt;
@@ -37,6 +38,7 @@ const draw = @import("view/draw.zig");
 const hover = @import("view/hover.zig");
 const input = @import("view/input.zig");
 const saving = @import("view/save.zig");
+const tabs = @import("view/tabs.zig");
 const text_pane = @import("view/text_pane.zig");
 const Buffer = Editor.Buffer;
 const Keymap = keymap.Keymap;
@@ -82,6 +84,21 @@ pub const View = struct {
     palette_query: std.ArrayList(u8) = .empty,
     /// What had the focus when the palette opened.
     palette_return: zui.Id = .none,
+    /// What the palette lists: commands (Ctrl+Shift+P), or the project's
+    /// files to open (Ctrl+P, quick open, #118).
+    palette_mode: enum { commands, files } = .commands,
+    /// The project's folders and files, a side bar (#120).
+    explorer: Explorer = .{},
+    /// A menu bar item chosen, run in the next frame (`buildChrome`).
+    menu_action: ?keymap.Action = null,
+    /// The open dialog asked for (File › Open…), until it answers.
+    open_dialog: ?u32 = null,
+    /// File › Open… chosen: the dialog asked for in the frame.
+    open_wanted: bool = false,
+    /// Quick open's list: the project's files when it last opened,
+    /// relative to `project.root` (in `files_arena`).
+    project_files: []const []const u8 = &.{},
+    files_arena: ?std.heap.ArenaAllocator = null,
     /// Asks a selection command for its pattern (prompt.zig).
     prompt: Prompt = .{},
     /// What selection commands did, or why they refused, for a moment
@@ -100,6 +117,12 @@ pub const View = struct {
     /// Opens another file (a project search result): true when it's
     /// open, in this view's editor. Unset, only the file shown opens.
     open_file: ?struct { ctx: *anyopaque, call: *const fn (ctx: *anyopaque, path: []const u8) bool } = null,
+    /// Told when one of `files` is shown (`showOpen`): main applies its
+    /// language's options.
+    shown: ?struct { ctx: *anyopaque, call: *const fn (ctx: *anyopaque, o: *@import("files.zig").Files.Open) void } = null,
+    /// The tab the Save Changes? dialog asks about (#117); null: the
+    /// dialog asks about closing the window.
+    closing_tab: ?*@import("files.zig").Files.Open = null,
     /// Syntax highlighting, when the text's language is known: the
     /// highlights drawn and the worker parsing the text. Plain otherwise.
     syntax: ?Syntax = null,
@@ -277,6 +300,14 @@ pub const View = struct {
 
     pub const save = saving.save;
     pub const saveNow = saving.saveNow;
+    pub const buildTabs = tabs.buildTabs;
+    pub const finishClose = saving.finishClose;
+    pub const stepTab = tabs.stepTab;
+    pub const nextTab = tabs.nextTab;
+    pub const previousTab = tabs.previousTab;
+    pub const closeShownTab = tabs.closeShownTab;
+    pub const closeTab = tabs.closeTab;
+    pub const closeTabNow = tabs.closeTabNow;
     pub const saveAs = saving.saveAs;
     pub const close = saving.close;
     pub const changedDocs = saving.changedDocs;
@@ -317,6 +348,14 @@ pub const View = struct {
     pub const takeEvents = input.takeEvents;
     pub const act = input.act;
     pub const buildPalette = input.buildPalette;
+    pub const listProjectFiles = input.listProjectFiles;
+    pub const openPalette = input.openPalette;
+    pub const quickOpen = input.quickOpen;
+    pub const newFile = input.newFile;
+    pub const openProjectFile = input.openProjectFile;
+    pub const toggleExplorer = input.toggleExplorer;
+    pub const openFile_ = input.openFile_;
+    pub const openChosen = input.openChosen;
     pub const buildChrome = input.buildChrome;
 
     pub const drawText = text_pane.drawText;
@@ -354,6 +393,13 @@ pub const View = struct {
         v.find_bar.refind = true;
     }
 
+    /// Shows the open file `o`: its parse started, `shown` told.
+    pub fn showOpen(v: *View, o: *@import("files.zig").Files.Open) !void {
+        if (v.files) |fs| fs.parse(o) catch |e| log.warn("{s}: not parsed: {t}", .{ o.doc.path, e });
+        try v.show(&o.doc.editor, &o.doc, o.syntax());
+        if (v.shown) |h| h.call(h.ctx, o);
+    }
+
     /// Says `fmt` in the window (an info bar above the text, read by
     /// screen readers: a status for `.info`, an alert for warnings and
     /// errors) until it's closed or another replaces it.
@@ -386,6 +432,8 @@ pub const View = struct {
         v.keymap.deinit();
         v.find_bar.deinit(v.editor.gpa);
         v.palette_query.deinit(v.editor.gpa);
+        if (v.files_arena) |*a| a.deinit();
+        v.explorer.deinit(v.editor.gpa);
         v.project.deinit(v.editor.gpa);
         v.prompt.deinit(v.editor.gpa);
     }
@@ -415,9 +463,19 @@ pub const View = struct {
         // The window less zui's title bar, which it draws over the top
         // where the desktop draws none (GNOME).
         // The menu bar along the top, then the rest.
-        const bar_h = menu_bar.height(f);
-        const menu_rect: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y, .w = f.content.w, .h = bar_h };
-        const area: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y + bar_h, .w = f.content.w, .h = @max(0, f.content.h - bar_h) };
+        // Below it, the explorer on the left when shown (a divider to
+        // resize it), the tabs and the text on the right.
+        const menu_h = menu_bar.height(f);
+        const menu_rect: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y, .w = f.content.w, .h = menu_h };
+        var main: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y + menu_h, .w = f.content.w, .h = @max(0, f.content.h - menu_h) };
+        var side: ?zui.DrawList.Rect = null;
+        if (v.explorer.shown) {
+            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = "Explorer" });
+            side = parts[0];
+            main = parts[1];
+        }
+        const tabs_h = tabs.height(v, f);
+        const area: zui.DrawList.Rect = .{ .x = main.x, .y = main.y + tabs_h, .w = main.w, .h = @max(0, main.h - tabs_h) };
         defer v.frames_built +|= 1;
         // Not in the first frame: screen readers hear what changes after
         // it (zui's AT-SPI bridge sends no events for the first).
@@ -432,6 +490,9 @@ pub const View = struct {
         }
         var moved = try v.takeEvents(f, click_id);
         if (try v.buildChrome(f, menu_rect, area, notice_h, click_id)) moved = true;
+        if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r)) |rel| {
+            if (try v.openProjectFile(f, rel)) moved = true;
+        };
         try v.drawText(f, metrics, area, notice_h, click_id, moved);
     }
 
@@ -481,11 +542,24 @@ pub const View = struct {
     }
 
     pub fn openAt(v: *View, path: []const u8, here: bool, start: usize, end: usize) !bool {
-        const d = v.document;
-        if (!here) {
-            // No switching between files yet: an untitled text left
-            // would be out of reach, its changes lost.
-            if (d) |doc| if (doc.isUntitled() and doc.modified()) {
+        if (!here and !try v.openFile(path)) return false;
+        try v.runLocal(.{ .select = .{ .tail = start, .head = end } });
+        return true;
+    }
+
+    /// Shows the file at `path`, opened if it isn't (its selections
+    /// kept if it is); false when it couldn't be.
+    pub fn openFile(v: *View, path: []const u8) !bool {
+        if (v.files) |fs| {
+            const o = fs.open(path) catch |e| {
+                log.warn("{f}: not opened: {t}", .{ std.unicode.fmtUtf8(path), e });
+                return false;
+            };
+            try v.showOpen(o);
+        } else {
+            // No tabs without `files`: an untitled text left would
+            // be out of reach, its changes lost.
+            if (v.document) |doc| if (doc.isUntitled() and doc.modified()) {
                 var key_buf: [64]u8 = undefined;
                 const key = v.keymap.shortcut(&key_buf, "save") orelse "save";
                 v.say(.warning, "Save Untitled first ({s}): swala shows one file at a time, and Untitled has changes.", .{key});
@@ -494,7 +568,6 @@ pub const View = struct {
             const o = v.open_file orelse return false;
             if (!o.call(o.ctx, path)) return false;
         }
-        try v.runLocal(.{ .select = .{ .tail = start, .head = end } });
         return true;
     }
 
@@ -561,6 +634,10 @@ test {
     _ = @import("view/tests/save_test.zig");
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/lsp_test.zig");
+    _ = @import("view/tests/tabs_test.zig");
+    _ = @import("view/tests/quick_open_test.zig");
+    _ = @import("view/tests/file_menu_test.zig");
+    _ = @import("view/tests/explorer_test.zig");
 }
 
 test "#55: in high contrast every syntax color reads at 7:1, a theme file's own too; back again, the theme's" {

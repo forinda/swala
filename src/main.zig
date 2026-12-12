@@ -108,10 +108,8 @@ pub fn main(init: std.process.Init) !u8 {
     // No file (a launcher with nothing chosen): an untitled document,
     // saved through the save dialog.
     const path: ?[]const u8 = if (args.len >= 2) std.mem.span(args[1]) else null;
-    // A launcher passes every file chosen (`Exec=swala %F`).
-    // ponytail: one file a window, the rest named in the window (and the
-    // log); opening them all comes with switching between files.
-    if (args.len > 2) std.log.warn("opening {s} only: swala opens one file at a time ({d} more not opened)", .{ path.?, args.len - 2 });
+    // A launcher passes every file chosen (`Exec=swala %F`): the first
+    // shown, the rest opened in tabs behind it (below).
     // Made before the document: its line counter wakes the frame loop
     // when done (the document goes first, its counter joined).
     var ui = zui.Ui.init(gpa);
@@ -137,7 +135,11 @@ pub fn main(init: std.process.Init) !u8 {
     var servers = try Servers.init(gpa, &s.config, &s.files, Servers.processLaunch(&io_servers), root);
     defer servers.deinit();
     view.servers = &servers;
-    if (args.len > 2) sayNotOpened(view, path.?, args[2..]);
+    if (args.len > 2) {
+        const failed = try s.files.openAll(gpa, args[2..]);
+        defer gpa.free(failed);
+        if (failed.len > 0) sayNotOpened(view, failed);
+    }
 
     var title_buf: [256]u8 = undefined;
     const title = s.opened.doc.title(&title_buf) catch "swala";
@@ -195,12 +197,12 @@ pub fn main(init: std.process.Init) !u8 {
         std.log.info("debug server listening on {s}", .{p});
     }
     defer if (build_options.debug_server) debug.deinit();
-    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = s.opened.languageName(), .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .user_path = s.layers.user_path };
+    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = s.opened.languageName(), .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path };
     defer app.settings.deinit(gpa);
     // For timing a start (hyperfine): the run ends once the first frame
     // is shown.
     app.exit_after_first = std.mem.eql(u8, env.get("SWALA_STARTUP_EXIT") orelse "", "1");
-    view.open_file = .{ .ctx = &app, .call = App.openFile };
+    view.shown = .{ .ctx = &app, .call = App.shown };
     try app.apply();
     const wake_ui: @import("watch.zig").Done = .{ .ctx = &ui, .call = struct {
         fn call(ctx: *anyopaque) void {
@@ -250,7 +252,7 @@ const App = struct {
     config: *configMod.Config,
     /// The theme's variants, and the one drawn (highlighters point at it):
     /// `followScheme` copies the variant the desktop asks for into it.
-    themes: ?*const themeMod.Pair = null,
+    themes: ?*themeMod.Pair = null,
     theme: ?*themeMod.Theme = null,
     /// The scheme `theme` was last set for (null: not yet).
     scheme: ?zui.Theme.Scheme = null,
@@ -273,6 +275,8 @@ const App = struct {
     ui: ?*zui.Ui = null,
     /// The files open (null in tests of the app's settings).
     files: ?*Files = null,
+    /// What the fonts are loaded into (`Startup.setFont`).
+    startup: ?*Startup = null,
     /// Their language servers: polled before the view, sent the
     /// frame's edits after it.
     servers: ?*Servers = null,
@@ -287,22 +291,11 @@ const App = struct {
     /// The startup line was logged.
     logged: bool = false,
 
-    /// Shows `path` (opened if it isn't): `View.open_file`.
-    fn openFile(ctx: *anyopaque, path: []const u8) bool {
+    /// An open file is shown (`View.shown`): its language's options.
+    fn shown(ctx: *anyopaque, o: *Files.Open) void {
         const app: *App = @ptrCast(@alignCast(ctx));
-        const fs = app.files orelse return false;
-        const o = fs.open(path) catch |e| {
-            std.log.warn("{s}: not opened: {t}", .{ path, e });
-            return false;
-        };
-        fs.parse(o) catch |e| std.log.warn("{s}: not parsed: {t}", .{ path, e });
-        app.view.show(&o.doc.editor, &o.doc, o.syntax()) catch |e| {
-            std.log.warn("{s}: not shown: {t}", .{ path, e });
-            return false;
-        };
         app.language = o.languageName();
-        app.apply() catch |e| std.log.warn("{s}: options not applied: {t}", .{ path, e });
-        return true;
+        app.apply() catch |e| std.log.warn("{s}: options not applied: {t}", .{ o.doc.path, e });
     }
 
     fn handler(app: *App, ui: *zui.Ui) remote.Handler {
@@ -444,10 +437,45 @@ const App = struct {
         try app.view.build(f);
     }
 
-    /// Reads config.json again: options apply now; a new font or theme
-    /// from the next start.
-    // ponytail: font and theme are set up once (glyph cache, highlight
-    // styles resolved per theme); applying them live needs both rebuilt.
+    /// The theme config.json names, loaded again from the layers'
+    /// `themes/` (as at startup: what can't be used is the default's,
+    /// warned of), drawn from the next frame in the variant the desktop
+    /// asks for; highlighters resolve their captures in it again.
+    fn reloadTheme(app: *App) void {
+        const pair = app.themes orelse return;
+        const theme = app.theme orelse return;
+        var buf: [layersMod.max_layers]std.Io.Dir = undefined;
+        const dirs = layersMod.openSub(app.layers, app.io, "themes", &buf);
+        defer for (dirs) |*dir| dir.close(app.io);
+        const fresh = themeMod.Pair.load(app.gpa, app.io, dirs, app.config.theme.light, app.config.theme.dark);
+        // `theme` and the highlighters point into the old pair: replaced
+        // before it goes.
+        theme.* = fresh.get(app.scheme orelse .dark).*;
+        pair.deinit();
+        pair.* = fresh;
+        if (app.ui) |ui| ui.theme = theme.ui;
+        if (app.files) |fs| fs.set.restyle();
+        std.log.info("{s}: theme {s} / {s}", .{ configMod.file_name, app.config.theme.light, app.config.theme.dark });
+    }
+
+    /// The font config.json names, loaded again (`Startup.setFont`);
+    /// $SWALA_FONT, set for this run, stays.
+    fn reloadFont(app: *App) void {
+        const s = app.startup orelse return;
+        const ui = app.ui orelse return;
+        if (s.env.get("SWALA_FONT") != null) {
+            std.log.info("{s}: font: SWALA_FONT is set for this run", .{configMod.file_name});
+            return;
+        }
+        s.setFont(ui, app.config.font) catch |e| {
+            std.log.warn("{s}: font {s}: {t}; keeping the one in use", .{ configMod.file_name, app.config.font, e });
+            return;
+        };
+        std.log.info("{s}: font {s}", .{ configMod.file_name, app.config.font });
+    }
+
+    /// Reads config.json again: options, the theme and the font apply
+    /// now.
     fn reload(app: *App) !void {
         var fresh = try configMod.Config.loadWith(app.gpa, app.io, app.layers, app.plugins);
         if (fresh.broken & ~app.config.broken != 0) {
@@ -455,10 +483,12 @@ const App = struct {
             std.log.warn("{s}: keeping the settings in use", .{configMod.file_name});
             return;
         }
-        if (!std.mem.eql(u8, fresh.font, app.config.font) or !std.mem.eql(u8, fresh.theme.light, app.config.theme.light) or !std.mem.eql(u8, fresh.theme.dark, app.config.theme.dark))
-            std.log.info("{s}: the font and theme change when swala starts again", .{configMod.file_name});
+        const new_font = !std.mem.eql(u8, fresh.font, app.config.font);
+        const new_theme = !std.mem.eql(u8, fresh.theme.light, app.config.theme.light) or !std.mem.eql(u8, fresh.theme.dark, app.config.theme.dark);
         app.config.deinit();
         app.config.* = fresh;
+        if (new_theme) app.reloadTheme();
+        if (new_font) app.reloadFont();
         try app.apply();
         std.log.info("{s}: reloaded", .{configMod.file_name});
     }
@@ -629,9 +659,9 @@ fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.proces
     }
 }
 
-/// Says in the window that only `first` was opened, naming the files in
-/// `rest` (as many as fit, the others counted).
-fn sayNotOpened(view: *View, first: []const u8, rest: []const [*:0]const u8) void {
+/// Says in the window which files named on the command line couldn't be
+/// opened (as many as fit, the others counted).
+fn sayNotOpened(view: *View, rest: []const [*:0]const u8) void {
     var names_buf: [320]u8 = undefined;
     var names: std.Io.Writer = .fixed(&names_buf);
     var named: usize = 0;
@@ -649,7 +679,7 @@ fn sayNotOpened(view: *View, first: []const u8, rest: []const [*:0]const u8) voi
         names.print("{d} files", .{rest.len}) catch unreachable
     else if (named < rest.len)
         names.print(", and {d} more", .{rest.len - named}) catch unreachable;
-    view.say(.info, "Opened {f} only: swala opens one file at a time. Not opened: {s}.", .{ std.unicode.fmtUtf8(first), names.buffered() });
+    view.say(.warning, "Couldn't open {s}: swala's log says why.", .{names.buffered()});
 }
 
 test {
@@ -816,36 +846,36 @@ test "no window: a sentence saying what's missing for each reason, from the erro
     try expectTwoLines(out.buffered());
 }
 
-test "#57: files not opened are named in the window, as many as fit" {
+test "#57: files that couldn't be opened are named in the window, as many as fit" {
     const gpa = std.testing.allocator;
     var editor = try @import("Editor.zig").init(gpa, "x");
     defer editor.deinit();
     var view = try View.init(gpa, &.{}, &editor);
     defer view.deinit();
-    sayNotOpened(&view, "dir/a.txt", &.{ "dir/b.txt", "c.md" });
+    sayNotOpened(&view, &.{ "dir/b.txt", "c.md" });
     // As given: two files of one name in two folders read apart.
-    try std.testing.expectEqualStrings("Opened dir/a.txt only: swala opens one file at a time. Not opened: dir/b.txt, c.md.", view.notice.text());
-    try std.testing.expectEqual(.info, view.notice.severity);
+    try std.testing.expectEqualStrings("Couldn't open dir/b.txt, c.md: swala's log says why.", view.notice.text());
+    try std.testing.expectEqual(.warning, view.notice.severity);
     try std.testing.expect(view.notice.revealed);
 
     // A launcher's whole folder: the first few named, the rest counted.
     var many: [200][*:0]const u8 = undefined;
     for (&many) |*m| m.* = "a-rather-long-file-name.txt";
-    sayNotOpened(&view, "a.txt", &many);
+    sayNotOpened(&view, &many);
     const t = view.notice.text();
-    try std.testing.expect(std.mem.startsWith(u8, t, "Opened a.txt only: swala opens one file at a time. Not opened: a-rather-long-file-name.txt, "));
-    try std.testing.expect(std.mem.endsWith(u8, t, " more."));
+    try std.testing.expect(std.mem.startsWith(u8, t, "Couldn't open a-rather-long-file-name.txt, "));
+    try std.testing.expect(std.mem.endsWith(u8, t, " more: swala's log says why."));
     try std.testing.expect(std.mem.indexOf(u8, t, "and ") != null);
 
     // A name too long to list: counted.
     const long: [400:0]u8 = @splat('x');
-    sayNotOpened(&view, "a.txt", &.{ &long, "b" });
-    try std.testing.expectEqualStrings("Opened a.txt only: swala opens one file at a time. Not opened: 2 files.", view.notice.text());
+    sayNotOpened(&view, &.{ &long, "b" });
+    try std.testing.expectEqualStrings("Couldn't open 2 files: swala's log says why.", view.notice.text());
 
     // A name that isn't UTF-8 (Linux allows any bytes): shown with a
     // replacement character, the sentence whole.
-    sayNotOpened(&view, "a.txt", &.{"caf\xe9.txt"});
-    try std.testing.expectEqualStrings("Opened a.txt only: swala opens one file at a time. Not opened: caf\u{FFFD}.txt.", view.notice.text());
+    sayNotOpened(&view, &.{"caf\xe9.txt"});
+    try std.testing.expectEqualStrings("Couldn't open caf\u{FFFD}.txt: swala's log says why.", view.notice.text());
 }
 
 test "the theme follows the desktop's color scheme while swala runs, dark when it has none" {
@@ -964,4 +994,91 @@ test "a plugin in the data folder gives a server; turning it off in config.json 
     try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"plugins\": { \"disabled\": [\"rust\"] } }" });
     try app.reload();
     try std.testing.expectEqual(null, rust(&s.config));
+}
+
+test "a new theme in config.json applies while swala runs: colors and syntax, still following the scheme" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("HOME", root);
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.createDirPath(io, "config/swala/themes");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/sea-dark.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"surface\": \"#181818\" }, \"syntax\": { \"string.special.key\": \"#40a0ff\" } }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/sea-light.json", .data = "{ \"inherits\": \"light\", \"ui\": { \"surface\": \"#f0f0f0\" } }" });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .language = null, .ui = &ui, .phases = &s.phases, .themes = &s.themes, .theme = &s.theme, .files = &s.files, .user_path = s.layers.user_path };
+    defer app.settings.deinit(gpa);
+    var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
+    defer w.close();
+    w.advance(50);
+    try ui.run(io, &w, &app, App.build);
+    try std.testing.expectEqual(zui.Theme.dark.colors.surface, ui.theme.colors.surface);
+    const before = s.set.generation;
+    try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "theme", "\"sea\"");
+    try app.reload();
+    try std.testing.expectEqual(zui.Color.hex(0x181818), ui.theme.colors.surface);
+    try std.testing.expectEqual(zui.Color.hex(0x181818), s.theme.ui.colors.surface); // what highlighters read
+    try std.testing.expect(s.set.generation != before); // their styles resolved again
+    try std.testing.expect(s.theme.resolve("string.special.key") != null);
+    try std.testing.expectEqual(zui.Color.hex(0x40a0ff), s.theme.style(s.theme.resolve("string.special.key").?).?.color);
+    // The desktop turns light: the new theme's light variant.
+    ui.system.color_scheme = .light;
+    w.advance(50);
+    try ui.run(io, &w, &app, App.build);
+    try std.testing.expectEqual(zui.Color.hex(0xf0f0f0), ui.theme.colors.surface);
+}
+
+test "a new font in config.json applies while swala runs: the view's and widgets' faces, glyphs drawn anew" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("HOME", root);
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    // A font file of its own: the bundled sans, by path.
+    try tmp.dir.writeFile(io, .{ .sub_path = "sans.ttf", .data = zui.fonts.sans });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .language = null, .ui = &ui, .phases = &s.phases, .themes = &s.themes, .theme = &s.theme, .files = &s.files, .startup = &s, .user_path = s.layers.user_path };
+    defer app.settings.deinit(gpa);
+    var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
+    defer w.close();
+    w.advance(50);
+    try ui.run(io, &w, &app, App.build);
+    try std.testing.expectEqual(zui.fonts.mono.len, s.view.faces[0].font.data.len);
+    const clears = ui.glyphs.clears;
+    // A JSON string: Windows' backslashes escaped.
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "{s}/sans.ttf", .{root});
+    const value = try std.fmt.bufPrint(&p, "{f}", .{std.json.fmt(path, .{})});
+    try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "font", value);
+    try app.reload();
+    try std.testing.expectEqual(zui.fonts.sans.len, s.view.faces[0].font.data.len);
+    try std.testing.expectEqual(zui.fonts.sans.len, ui.faces[1].font.data.len); // widgets': the bundled sans, then the text's
+    try std.testing.expect(ui.glyphs.clears > clears);
+    // Drawn with it.
+    w.advance(50);
+    try ui.run(io, &w, &app, App.build);
 }
