@@ -165,3 +165,13 @@ test "welcome: an untouched untitled file behind it isn't a tab; closing the las
     try std.testing.expect(nodeOf(&h.ui, .tab, "Untitled") == null);
     try std.testing.expect(nodeOf(&h.ui, .tab, "Welcome") != null);
 }
+
+test "welcome: the repository is a link under the version" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try welcome(&h, &p);
+    defer done(&h, &p);
+    try std.testing.expect(nodeOf(&h.ui, .link, "github.com/forinda/swala") != null);
+}

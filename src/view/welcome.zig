@@ -31,7 +31,12 @@ pub const Choice = union(enum) {
     action: keymap.Action,
     /// An entry of `View.recent`, by index.
     recent: usize,
+    /// swala's repository, to open in the browser.
+    website,
 };
+
+/// swala's home: its repository.
+pub const website = "https://github.com/forinda/swala";
 
 const logo_svg = @embedFile("logo");
 
@@ -56,9 +61,10 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
     const x = rect.x + (rect.w - w) / 2;
     var sections: [2]usize = .{ 0, 0 };
     for (recent.items()) |*e| sections[@intFromBool(e.kind == .file)] += 1;
-    var h = logo + 12 * s + name_h + line + 24 * s + line * @as(f32, start.len + 1);
+    const gap = 32 * s; // a separator's room
+    var h = logo + 12 * s + name_h + 2 * line + gap + line * @as(f32, start.len + 1);
     for (sections) |n| if (n > 0) {
-        h += line * (@as(f32, @floatFromInt(n)) + 1.5);
+        h += gap + line * (@as(f32, @floatFromInt(n)) + 1);
     };
     var y = rect.y + @max(32 * s, (rect.h - h) / 2);
     var choice: ?Choice = null;
@@ -70,7 +76,16 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
     try zui.widgets.label(f, .{ .x = x, .y = y, .w = w, .h = name_h }, "swala", .{ .size = f.theme.text.title, .@"align" = .center });
     y += name_h;
     try zui.widgets.label(f, .{ .x = x, .y = y, .w = w, .h = line }, "Version " ++ build_options.version, .{ .color = f.theme.colors.text_muted, .@"align" = .center });
-    y += line + 24 * s;
+    y += line;
+    {
+        const text = website["https://".len..];
+        const tw = @min(w, zui.text.width(f.faces, text, body) + 2 * s);
+        const spans = [_]zui.widgets.RichSpan{.{ .start = 0, .end = text.len, .link = website }};
+        const r = try zui.widgets.richLabel(f, @src(), .{ .x = x + (w - tw) / 2, .y = y + 4 * s, .w = tw, .h = line - 8 * s }, text, &spans, .{});
+        if (r.activated.len > 0) choice = .website;
+        y += line;
+    }
+    try separator(f, x, &y, w, gap);
 
     try beginSection(f, x, &y, w, line, start.len, "Start");
     for (start, 0..) |it, i| {
@@ -84,7 +99,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
     // Folders, then files, each most recent first.
     for ([_]@import("../recent.zig").Kind{ .folder, .file }, sections) |kind, count| {
         if (count == 0) continue;
-        y += line / 2;
+        try separator(f, x, &y, w, gap);
         try beginSection(f, x, &y, w, line, count, if (kind == .folder) "Recent Folders" else "Recent Files");
         defer f.endNode();
         for (recent.items(), 0..) |*e, i| {
@@ -96,6 +111,12 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
         }
     }
     return choice;
+}
+
+/// A line across the column, in the middle of `gap`.
+fn separator(f: *zui.Ui.Frame, x: f32, y: *f32, w: f32, gap: f32) !void {
+    try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = @round(y.* + gap / 2), .w = w, .h = @max(1, @round(f.scale)) }, .color = f.theme.colors.border.fade(0.5) } });
+    y.* += gap;
 }
 
 /// A section's title, then its group of `n` entries begun (the

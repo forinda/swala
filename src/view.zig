@@ -577,6 +577,7 @@ pub const View = struct {
                 v.menu_action = a;
                 f.redraw_in = 0;
             },
+            .website => _ = f.openUri(welcome.website) catch |e| v.say(.warning, "The website didn't open: {t}.", .{e}),
             .recent => |i| {
                 const e = v.recent.items()[i];
                 const path = try f.arena.dupe(u8, e.path());
