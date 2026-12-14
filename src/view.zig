@@ -580,14 +580,13 @@ pub const View = struct {
             .recent => |i| {
                 const e = v.recent.items()[i];
                 const path = try f.arena.dupe(u8, e.path());
+                // Gone since: taken off, said once (not logged as well).
+                std.Io.Dir.cwd().access((v.recent_store orelse return).io, path, .{}) catch {
+                    v.forgetRecent(path);
+                    return;
+                };
                 switch (e.kind) {
-                    .folder => {
-                        std.Io.Dir.cwd().access((v.recent_store orelse return).io, path, .{}) catch {
-                            v.forgetRecent(path);
-                            return;
-                        };
-                        try v.switchFolder(f, path);
-                    },
+                    .folder => try v.switchFolder(f, path),
                     .file => if (!try v.openFile(path)) v.forgetRecent(path),
                 }
             },
