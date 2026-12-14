@@ -146,3 +146,22 @@ test "welcome: with no folder open, Go to File says how to open one" {
     try std.testing.expect(!h.view.palette_open);
     try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "No folder is open") != null);
 }
+
+test "welcome: an untouched untitled file behind it isn't a tab; closing the last tab brings it back" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try welcome(&h, &p);
+    defer done(&h, &p);
+    try std.testing.expect(nodeOf(&h.ui, .tab, "Untitled") == null);
+    // A file opened, then closed: the Welcome tab again, no Untitled.
+    var buf: [256]u8 = undefined;
+    try std.testing.expect(try h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/a.txt", .{h.view.project.root})));
+    try h.view.closeTabNow(h.view.files.?.list.items[0]);
+    try h.view.closeTabNow(h.view.files.?.list.items[0]);
+    try h.frame();
+    try std.testing.expect(h.view.welcome_shown);
+    try std.testing.expect(nodeOf(&h.ui, .tab, "Untitled") == null);
+    try std.testing.expect(nodeOf(&h.ui, .tab, "Welcome") != null);
+}

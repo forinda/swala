@@ -38,7 +38,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     // zui's strip paints only tabs lit (hovered, chosen): the row is
     // the app's, else it shows through.
     try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
-    const list = fs.list.items;
+    const list = if (placeholder(v, fs)) fs.list.items[0..0] else fs.list.items;
     const off: usize = @intFromBool(v.welcome);
     const labels = try f.arena.alloc([]const u8, list.len + off);
     if (v.welcome) labels[0] = "Welcome";
@@ -77,6 +77,15 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         return true;
     }
     return false;
+}
+
+/// The only file is an untitled one nobody typed in, under the Welcome
+/// tab: there only because the view always has a document, so the strip
+/// leaves it out.
+fn placeholder(v: *const View, fs: *const Files) bool {
+    if (!v.welcome or fs.list.items.len != 1) return false;
+    const d = &fs.list.items[0].doc;
+    return d.isUntitled() and !d.modified();
 }
 
 /// Shows the next file (`by` 1) or the previous (-1), wrapping.
@@ -131,9 +140,11 @@ pub fn closeTabNow(v: *View, o: *Files.Open) !void {
     const was_shown = v.document == &o.doc;
     const n = fs.list.items.len;
     if (n == 1) {
-        // Never none shown: an untitled one in its place.
+        // Never none behind the view: an untitled one in its place,
+        // kept out of the strip under the Welcome tab (`placeholder`).
         const u = try fs.untitled();
         try v.showOpen(u);
+        try v.showWelcome();
     } else if (was_shown) {
         try v.showOpen(fs.list.items[if (i + 1 < n) i + 1 else i - 1]);
     }

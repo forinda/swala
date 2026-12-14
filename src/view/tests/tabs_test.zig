@@ -113,7 +113,7 @@ test "tabs: a modified file's tab says so" {
     _ = nodeOf(&h.ui, .tab, "b.txt") orelse return error.TestExpectedTab;
 }
 
-test "tabs: Ctrl+W closes the shown file, the next one shown; the last closed leaves an untitled one" {
+test "tabs: Ctrl+W closes the shown file, the next one shown; the last closed brings the Welcome tab" {
     var h: Harness = undefined;
     try h.init("");
     defer h.deinit();
@@ -138,7 +138,9 @@ test "tabs: Ctrl+W closes the shown file, the next one shown; the last closed le
     try h.frame();
     try std.testing.expectEqual(@as(usize, 1), t.files().list.items.len);
     try std.testing.expect(h.view.document.?.isUntitled());
-    _ = nodeOf(&h.ui, .tab, "Untitled") orelse return error.TestExpectedUntitled;
+    // #122: the Welcome tab in its place, the untitled one behind it.
+    try std.testing.expect(h.view.welcome_shown);
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .tab, "Untitled"));
 }
 
 test "tabs: a tab's close button closes that file, the one shown stays" {
