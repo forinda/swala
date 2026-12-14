@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT
+
+//! The window's top row (#135): logo, menus, title and window buttons
+//! in one row where swala draws the frame; the menu bar alone where the
+//! desktop does.
+
+const std = @import("std");
+const zui = @import("zui");
+const harness = @import("../test_harness.zig");
+const Harness = harness.Harness;
+const nodeOf = harness.nodeOf;
+
+fn menuBar(ui: *const zui.Ui) ?zui.semantics.Node {
+    for (ui.semantics) |n| if (n.role == .menubar) return n;
+    return null;
+}
+
+test "title row: swala's frame: menus, title and window buttons in one row; its blank space moves the window" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    h.ui.title_bar = .app;
+    h.w.offers_decorations = false;
+    h.w.decorations = .client;
+    try h.w.resize(800, 300, 1);
+    try h.frame();
+    const bar = menuBar(&h.ui) orelse return error.TestNoMenuBar;
+    const close = nodeOf(&h.ui, .button, "Close") orelse return error.TestNoClose;
+    try std.testing.expect(nodeOf(&h.ui, .button, "Minimize") != null);
+    try std.testing.expect(close.bounds.y < bar.bounds.y + bar.bounds.h); // one row
+    try std.testing.expect(close.bounds.x > bar.bounds.x + bar.bounds.w);
+    try std.testing.expect(nodeOf(&h.ui, .label, "Untitled — swala") != null);
+    // A double click between the menus and the title: maximize.
+    const p: zui.Event.Point = .{ .x = bar.bounds.x + bar.bounds.w + 20, .y = close.bounds.y + close.bounds.h / 2 };
+    h.w.inject(.{ .pointer_motion = p });
+    for ([_]u32{ 1000, 1100 }) |t| {
+        h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = p.x, .y = p.y, .time = t } });
+        h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = p.x, .y = p.y, .time = t } });
+    }
+    try h.frame();
+    var maximized = false;
+    for (h.w.requests()) |r| maximized = maximized or r == .maximize;
+    try std.testing.expect(maximized);
+}
+
+test "title row: the desktop's frame: the menu bar alone, no window buttons" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    // The desktop draws it (KDE: the harness's window offers to).
+    try std.testing.expectEqual(.server, h.w.decorations);
+    try h.w.resize(800, 300, 1);
+    try h.frame();
+    try std.testing.expect(menuBar(&h.ui) != null);
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .button, "Close"));
+}

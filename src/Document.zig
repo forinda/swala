@@ -249,7 +249,7 @@ pub fn title(d: *Document, buf: []u8) error{NoSpaceLeft}![]const u8 {
     // NULs (rope.zig, mapped.zig), and saving refuses (changed on disk).
     const shrank = if (d.editor.buffer.text.truncated()) " (shrank on disk)" else "";
     const name = if (d.isUntitled()) "Untitled" else std.fs.path.basename(d.path);
-    return std.fmt.bufPrint(buf, "{s}{s}{s} - swala", .{ dot, name, shrank });
+    return std.fmt.bufPrint(buf, "{s}{s}{s} — swala", .{ dot, name, shrank });
 }
 
 test "saving writes exactly the buffer; modified follows edits and undo" {
@@ -259,11 +259,11 @@ test "saving writes exactly the buffer; modified follows edits and undo" {
     var d = try Document.open(testing.allocator, testing.io, tmp.dir, "a.txt");
     defer d.deinit();
     try testing.expect(!d.modified());
-    try testing.expectEqualStrings("a.txt - swala", try d.title(&title_buf));
+    try testing.expectEqualStrings("a.txt — swala", try d.title(&title_buf));
 
     try d.editor.run(Buffer.local, .{ .insert = .{ .text = "zero\n" } });
     try testing.expect(d.modified());
-    try testing.expectEqualStrings("● a.txt - swala", try d.title(&title_buf));
+    try testing.expectEqualStrings("● a.txt — swala", try d.title(&title_buf));
     try d.save();
     try testing.expect(!d.modified());
     var buf: [64]u8 = undefined;
@@ -346,7 +346,7 @@ test "a file truncated by another program says so in the title" {
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "log.txt", .data = "" }); // truncated in place
     var buf: [64]u8 = undefined;
     _ = d.editor.buffer.text.copy(60 << 10, &buf); // drawn: past the new end
-    try testing.expectEqualStrings("log.txt (shrank on disk) - swala", try d.title(&title_buf));
+    try testing.expectEqualStrings("log.txt (shrank on disk) — swala", try d.title(&title_buf));
 }
 
 test "a file replaced while the save was being written is not overwritten" {
@@ -465,9 +465,9 @@ test "an untitled document: titled Untitled, saved only once it has a path" {
     defer d.deinit();
     try testing.expect(d.isUntitled());
     try testing.expect(!d.modified());
-    try testing.expectEqualStrings("Untitled - swala", try d.title(&title_buf));
+    try testing.expectEqualStrings("Untitled — swala", try d.title(&title_buf));
     try d.editor.run(Buffer.local, .{ .insert = .{ .text = "notes" } });
-    try testing.expectEqualStrings("● Untitled - swala", try d.title(&title_buf));
+    try testing.expectEqualStrings("● Untitled — swala", try d.title(&title_buf));
     // Nowhere to write it: refused, the text kept.
     try testing.expectError(error.Untitled, d.save());
     try testing.expect(d.modified());
@@ -476,7 +476,7 @@ test "an untitled document: titled Untitled, saved only once it has a path" {
     try d.saveAs("notes.txt");
     try testing.expect(!d.isUntitled());
     try testing.expect(!d.modified());
-    try testing.expectEqualStrings("notes.txt - swala", try d.title(&title_buf));
+    try testing.expectEqualStrings("notes.txt — swala", try d.title(&title_buf));
     var buf: [64]u8 = undefined;
     try testing.expectEqualStrings("notes", try tmp.dir.readFile(testing.io, "notes.txt", &buf));
     try d.editor.run(Buffer.local, .{ .insert = .{ .text = "!" } });
@@ -513,7 +513,7 @@ test "save as onto a link writes the file it points to; the link stays a link" {
     var buf: [64]u8 = undefined;
     try testing.expectEqualStrings("target.txt", buf[0..try tmp.dir.readLink(testing.io, "link.txt", &buf)]);
     try testing.expectEqualStrings("new", try tmp.dir.readFile(testing.io, "target.txt", &buf));
-    try testing.expectEqualStrings("link.txt - swala", try d.title(&title_buf));
+    try testing.expectEqualStrings("link.txt — swala", try d.title(&title_buf));
 }
 
 test "a file's .gitattributes: its line ending for new lines, marked binary; from its folders up to the repository's top" {

@@ -464,7 +464,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         v.menu_action = null;
         if (try v.act(f, a, .{ .code = 0, .pressed = true }, f.events.len)) moved = true;
     }
-    if (try menu_bar.build(f, menu_rect, &v.keymap, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .can_open = canOpen(f), .text_keys = v.text_keys })) |entry| switch (entry) {
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .can_open = canOpen(f), .text_keys = v.text_keys })) |entry| switch (entry) {
         .action => |a| {
             v.menu_action = a;
             f.redraw_in = 0;
@@ -543,7 +543,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     // palette's too), before they're drawn.
     _ = v.editor.decorations.sync(&v.editor.buffer);
 
-    if (v.document) |d| f.title = try d.title(try f.arena.alloc(u8, d.path.len + 32));
+    f.title = try @import("title_row.zig").title(v, f.arena);
 
     return moved;
 }

@@ -524,7 +524,7 @@ pub const View = struct {
         // The menu bar along the top, then the rest.
         // Below it, the explorer on the left when shown (a divider to
         // resize it), the tabs and the text on the right.
-        const menu_h = menu_bar.height(f);
+        const menu_h = @import("view/title_row.zig").height(f);
         const menu_rect: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y, .w = f.content.w, .h = menu_h };
         var main: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y + menu_h, .w = f.content.w, .h = @max(0, f.content.h - menu_h) };
         var side: ?zui.DrawList.Rect = null;
@@ -741,6 +741,7 @@ test {
     _ = @import("view/tests/tabs_test.zig");
     _ = @import("view/tests/welcome_test.zig");
     _ = @import("view/tests/session_test.zig");
+    _ = @import("view/tests/title_row_test.zig");
     _ = @import("view/tests/quick_open_test.zig");
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");

@@ -89,6 +89,13 @@ Started from the launcher with no file, swala opens an untitled document; Ctrl+S
 desktop's save dialog, through xdg-desktop-portal). Opening several files from a file manager opens the first: swala
 edits one file at a time for now, and says in the window which files it didn't open.
 
+## The window
+
+On GNOME, where apps draw their own window frame, swala's logo, menus, the window's title and the minimize,
+maximize and close buttons share one row; drag its blank space to move the window, double-click it to maximize,
+right-click it for the window menu. Where the desktop draws the frame (KDE), the menus are a row of their own under it.
+The title reads `● file — folder — swala` (the dot while the file has unsaved changes).
+
 ## Starting it
 
 ```sh

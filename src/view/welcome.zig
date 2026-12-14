@@ -38,7 +38,7 @@ pub const Choice = union(enum) {
 /// swala's home: its repository.
 pub const website = "https://github.com/forinda/swala";
 
-const logo_svg = @embedFile("logo");
+pub const logo_svg = @embedFile("logo");
 
 /// The page in `rect`, centred as Neovim's intro and Zed's welcome
 /// page are: the logo, name and version over one column of entries,

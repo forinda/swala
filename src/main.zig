@@ -209,6 +209,9 @@ pub fn main(init: std.process.Init) !u8 {
     // resolved once from the theme (highlight.Set); a "theme": "system"
     // would rebuild them when the desktop changes.
     ui.follow_system = false;
+    // One row for the logo, menus, title and window buttons where swala
+    // draws the frame (#135).
+    ui.title_bar = .app;
     try ui.connectDesktop(env);
     // Built with -Ddebug-server: tests and agents drive swala over a socket.
     var debug: zui.DebugServer = undefined;
