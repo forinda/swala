@@ -298,6 +298,24 @@ test "a long line of matches: those in view are drawn" {
     try std.testing.expect(n > 0 and n < 200);
 }
 
+test "Alt+Enter in the query selects every match before the search has counted them" {
+    var h: Harness = undefined;
+    try h.init("cat cat cat");
+    defer h.deinit();
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    h.w.inject(.{ .text = .init("cat") });
+    try h.frame();
+    // The background search hasn't published its matches yet: the bar
+    // counts none.
+    h.view.editor.finder.matches.clearRetainingCapacity();
+    try h.frame();
+    h.key(.enter, .{ .alt = true });
+    try h.frame();
+    try std.testing.expectEqual(3, h.view.editor.selected_matches);
+    try std.testing.expect(!h.view.find_bar.find.revealed);
+}
+
 test "Alt+Enter with no matches keeps the bar open, its field focused" {
     var h: Harness = undefined;
     try h.init("cat dog");

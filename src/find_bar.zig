@@ -148,6 +148,7 @@ pub const FindBar = struct {
             if (n.role == .text_input and n.id != r.field) bar.replace_field = n.id;
         };
 
+        var zui_selected = false;
         for (r.changes) |c| switch (c) {
             .query, .options => moved = try bar.search(v) or moved,
             .next => {
@@ -166,21 +167,32 @@ pub const FindBar = struct {
                 try v.runLocal(.{ .replace_all = .{ .with = t.replacement } });
                 moved = true;
             },
-            .select_all => if (try bar.selectAll(f, v, text_id, null)) return true,
+            .select_all => {
+                zui_selected = true;
+                if (try bar.selectAll(f, v, text_id, null)) return true;
+            },
             .closed => return moved,
         };
         if (!bar.find.revealed) return moved;
 
-        // swala's own keys in the replacement's field (zui's take the
-        // rest: Enter, Shift+Enter, Alt+Enter and Ctrl+Alt+Enter in the
-        // query's, Ctrl+Alt+Enter in this one): Alt+Enter selects every
-        // match, Shift+Enter goes to the previous one.
+        // swala's own keys (zui's take the rest: Enter, Shift+Enter,
+        // Alt+Enter and Ctrl+Alt+Enter in the query's field,
+        // Ctrl+Alt+Enter in the replacement's): in the replacement's,
+        // Alt+Enter selects every match and Shift+Enter goes to the
+        // previous one; in the query's, Alt+Enter while zui counts no
+        // match yet (the background search hasn't published them: zui
+        // asks only with a count) selects them by swala's own scan.
         // ponytail: these run after the field took the frame's typing.
         if (f.targets.len != f.events.len) return moved;
         for (f.events, f.targets, 0..) |e, to, k| {
             if (e != .key or !e.key.pressed or e.key.key != .enter) continue;
-            if (to == .none or to != bar.replace_field) continue;
             const m = e.key.mods;
+            if (to == bar.field and to != .none) {
+                if (m.alt and !m.ctrl and !m.super and !m.shift and !zui_selected)
+                    if (try bar.selectAll(f, v, text_id, k)) return true;
+                continue;
+            }
+            if (to == .none or to != bar.replace_field) continue;
             if (m.alt and !m.ctrl and !m.super) {
                 if (try bar.selectAll(f, v, text_id, k)) return true;
             } else if (m.shift and !m.ctrl and !m.super) {
