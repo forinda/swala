@@ -323,7 +323,7 @@ pub fn openFolder(v: *View) Editor.Error!void {
 
 /// Makes the folder `path` (absolute) the project: project search
 /// stops, quick open lists it next time, the explorer (shown) reads it,
-/// the language servers start again in it. Open tabs stay open.
+/// the language servers start again in it. Its caller closes the tabs first (`switchFolder`).
 pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutOfMemory}!void {
     const gpa = v.editor.gpa;
     const owned = try gpa.dupe(u8, path);
@@ -352,7 +352,7 @@ pub fn openChosen(v: *View, f: *zui.Ui.Frame) !void {
         const folder = v.open_kind == .folder;
         switch (c.result) {
             .chosen => if (folder) {
-                if (c.paths.len > 0) try v.setProject(f.sources, c.paths[0]);
+                if (c.paths.len > 0) try v.switchFolder(f, c.paths[0]);
             } else for (c.paths) |path| {
                 _ = try v.openFile(path);
             },
@@ -444,7 +444,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
             f.redraw_in = 0;
         },
         .quit => if ((try v.changedDocs(f.arena)).len == 0) v.close(f) else {
-            v.closing_tab = null;
+            v.callOff();
             v.close_dialog = true;
         },
     };

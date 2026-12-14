@@ -135,6 +135,9 @@ pub const View = struct {
     /// The tab the Save Changes? dialog asks about (#117); null: the
     /// dialog asks about closing the window.
     closing_tab: ?*@import("files.zig").Files.Open = null,
+    /// The folder Open Folder chose, waiting on the Save Changes?
+    /// dialog (#136): its close switches to it, not the window (owned).
+    closing_folder: ?[]u8 = null,
     /// Syntax highlighting, when the text's language is known: the
     /// highlights drawn and the worker parsing the text. Plain otherwise.
     syntax: ?Syntax = null,
@@ -314,6 +317,8 @@ pub const View = struct {
     pub const saveNow = saving.saveNow;
     pub const buildTabs = tabs.buildTabs;
     pub const finishClose = saving.finishClose;
+    pub const switchFolder = saving.switchFolder;
+    pub const callOff = saving.callOff;
     pub const stepTab = tabs.stepTab;
     pub const nextTab = tabs.nextTab;
     pub const previousTab = tabs.previousTab;
@@ -370,7 +375,7 @@ pub const View = struct {
     /// Asks for the folder dialog in the next frame (File › Open Folder…).
     pub const openFolder = input.openFolder;
     /// Makes a folder the project: search, quick open, the explorer and
-    /// the language servers follow it; tabs stay.
+    /// the language servers follow it; the old tabs close first (`switchFolder`).
     pub const setProject = input.setProject;
     /// What the open dialog asks for: files to open in tabs, or a folder
     /// to make the project.
@@ -455,6 +460,7 @@ pub const View = struct {
         if (v.files_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
         if (v.project_root) |r| v.editor.gpa.free(r);
+        if (v.closing_folder) |p| v.editor.gpa.free(p);
         v.project.deinit(v.editor.gpa);
         v.prompt.deinit(v.editor.gpa);
     }
