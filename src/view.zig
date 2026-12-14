@@ -527,6 +527,11 @@ pub const View = struct {
         const menu_h = @import("view/title_row.zig").height(f);
         const menu_rect: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y, .w = f.content.w, .h = menu_h };
         var main: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y + menu_h, .w = f.content.w, .h = @max(0, f.content.h - menu_h) };
+        // The activity bar down the left edge (#164).
+        const bar_w = @min(main.w, @import("view/activity_bar.zig").width(f));
+        const bar_rect: zui.DrawList.Rect = .{ .x = main.x, .y = main.y, .w = bar_w, .h = main.h };
+        main.x += bar_w;
+        main.w -= bar_w;
         var side: ?zui.DrawList.Rect = null;
         if (v.explorer.shown) {
             const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = "Explorer" });
@@ -549,6 +554,18 @@ pub const View = struct {
         }
         var moved = try v.takeEvents(f, click_id);
         if (try v.buildChrome(f, menu_rect, area, notice_h, click_id)) moved = true;
+        if (try @import("view/activity_bar.zig").build(v, f, bar_rect)) |a| {
+            v.menu_action = a;
+            f.redraw_in = 0;
+        }
+        // The explorer under the folder's name: what's open (#164).
+        if (side) |sr| {
+            const head = @min(sr.h, zui.widgets.controlHeight(f));
+            const inset = 12 * f.scale;
+            try f.add(.{ .rect = .{ .rect = .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, .color = f.theme.colors.surface } });
+            if (sr.w > 2 * inset) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset, .h = head }, std.fs.path.basename(v.project.root), .{ .color = f.theme.colors.text_muted });
+            side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
+        }
         if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r)) |rel| {
             if (try v.openProjectFile(f, rel)) moved = true;
         };
@@ -742,6 +759,7 @@ test {
     _ = @import("view/tests/welcome_test.zig");
     _ = @import("view/tests/session_test.zig");
     _ = @import("view/tests/title_row_test.zig");
+    _ = @import("view/tests/activity_bar_test.zig");
     _ = @import("view/tests/quick_open_test.zig");
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");

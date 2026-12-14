@@ -362,11 +362,10 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     v.project_root = owned;
     v.project.root = owned;
     v.noteRecent(.folder, owned);
-    if (v.explorer.shown) {
-        v.explorer.shown = false;
-        const io = if (v.project.background) |bg| bg.io else null;
-        try v.explorer.toggle(gpa, io, owned);
-    }
+    // Its tree shown, read again (#164: a folder opened is plain to see).
+    v.explorer.shown = false;
+    const io = if (v.project.background) |bg| bg.io else null;
+    try v.explorer.toggle(gpa, io, owned);
 }
 
 /// Asks the desktop's open dialog (`open_wanted`), and opens each file

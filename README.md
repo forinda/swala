@@ -94,7 +94,9 @@ edits one file at a time for now, and says in the window which files it didn't o
 On GNOME, where apps draw their own window frame, swala's logo, menus, the window's title and the minimize,
 maximize and close buttons share one row; drag its blank space to move the window, double-click it to maximize,
 right-click it for the window menu. Where the desktop draws the frame (KDE), the menus are a row of their own under it.
-The title reads `● file — folder — swala` (the dot while the file has unsaved changes).
+Down the left edge, the activity bar's buttons open the Explorer, project Search and the Problems panel (the open ones
+marked), and Settings at the bottom; hover one for its shortcut. Opening a folder shows the explorer, its name at
+the top. The title reads `● file — folder — swala` (the dot while the file has unsaved changes).
 
 ## Starting it
 
