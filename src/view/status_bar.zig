@@ -81,6 +81,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
     if (try zui.widgets.button(f, @src(), .{ .x = rect.x + pad / 2, .y = rect.y + 2 * s, .w = pw, .h = rect.h - 4 * s }, ptext, .{
         .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text.small },
     })) chosen = .toggle_problems;
+    v.status_id = f.semantics.nodes.items[f.semantics.nodes.items.len - 1].id;
 
     // Right: the file's, from the right edge.
     const items = try fileItems(v, f);

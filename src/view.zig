@@ -94,6 +94,8 @@ pub const View = struct {
     /// The activity bar (#164) and the status bar (#139) are shown.
     // ponytail: no setting or menu item hides them yet (#149).
     activity_bar_shown: bool = true,
+    /// The status bar's first control, for F6 (#140).
+    status_id: zui.Id = .none,
     status_bar_shown: bool = true,
     /// The Welcome tab is open (#122): first in the strip.
     welcome: bool = false,
@@ -773,6 +775,7 @@ test {
     _ = @import("view/tests/title_row_test.zig");
     _ = @import("view/tests/activity_bar_test.zig");
     _ = @import("view/tests/status_bar_test.zig");
+    _ = @import("view/tests/regions_test.zig");
     _ = @import("view/tests/quick_open_test.zig");
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");

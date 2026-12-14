@@ -47,6 +47,18 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
         }
         const drop_text = took;
         took = false;
+        // F6 and Shift+F6 (#140): the next or previous region.
+        if (e == .key and e.key.pressed and e.key.key == .f6 and !e.key.mods.ctrl and !e.key.mods.alt) {
+            if (nextRegion(v, f, click_id, f.targets[ei], e.key.mods.shift)) |id| f.focusAfter(id, ei);
+            took = true;
+            continue;
+        }
+        // Escape in the side bar: back to the text, the bar kept.
+        if (e == .key and e.key.pressed and e.key.key == .escape and v.explorer.shown and f.targets[ei] == v.explorer.list_id and !f.escape_taken) {
+            f.escape_taken = true;
+            f.focusAfter(click_id, ei);
+            continue;
+        }
         // Keys and text for the find bar's fields are theirs, but for
         // bindings that aren't about editing text (save, find next,
         // ...): those still run.
@@ -545,4 +557,33 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     f.title = try @import("title_row.zig").title(v, f.arena);
 
     return moved;
+}
+
+/// The region after (or before) the one holding `at`, in VS Code's
+/// order: side bar, editor, panel, status bar; null with only one.
+// ponytail: a region gets its main control, not the one focused last in it.
+fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
+    var ids: [5]zui.Id = undefined;
+    var n: usize = 0;
+    if (v.explorer.shown and v.explorer.list_id != .none) {
+        ids[n] = v.explorer.list_id;
+        n += 1;
+    }
+    ids[n] = text_id;
+    n += 1;
+    if (v.project.open) {
+        ids[n] = @import("../project_panel.zig").ProjectPanel.queryId(f);
+        n += 1;
+    }
+    if (v.problems.open and v.problems.list_id != .none) {
+        ids[n] = v.problems.list_id;
+        n += 1;
+    }
+    if (v.status_bar_shown and v.status_id != .none) {
+        ids[n] = v.status_id;
+        n += 1;
+    }
+    if (n == 1) return null;
+    const here = std.mem.indexOfScalar(zui.Id, ids[0..n], at) orelse std.mem.indexOfScalar(zui.Id, ids[0..n], text_id).?; // elsewhere: as from the text
+    return ids[if (back) (here + n - 1) % n else (here + 1) % n];
 }

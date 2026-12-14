@@ -42,6 +42,9 @@ pub const Explorer = struct {
     rows: std.ArrayList(u32) = .empty,
     selected: usize = 0,
 
+    /// The tree's list, for F6 (#140); `.none` until built.
+    list_id: zui.Id = .none,
+
     pub fn deinit(e: *Explorer, gpa: std.mem.Allocator) void {
         e.nodes.deinit(gpa);
         e.rows.deinit(gpa);
@@ -164,6 +167,7 @@ pub const Explorer = struct {
     pub fn build(e: *Explorer, f: *zui.Ui.Frame, gpa: std.mem.Allocator, rect: zui.DrawList.Rect) !?[]const u8 {
         try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
         var l = try zui.widgets.beginList(f, @src(), rect, e.rows.items.len, &e.selected, .{ .label = "Explorer", .tree = true });
+        e.list_id = l.id;
         while (l.next() catch |err| {
             _ = try l.end();
             return err;

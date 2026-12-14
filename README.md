@@ -96,7 +96,8 @@ maximize and close buttons share one row; drag its blank space to move the windo
 right-click it for the window menu. Where the desktop draws the frame (KDE), the menus are a row of their own under it.
 Down the left edge, the activity bar's buttons open the Explorer, project Search and the Problems panel (the open ones
 marked), and Settings at the bottom; hover one for its shortcut. Opening a folder shows the explorer, its name at
-the top. Along the bottom, the status bar shows the problems' count (click it for the panel) and, on the right, the
+the top. F6 and Shift+F6 move between the explorer, the text, the open panels and the status bar; Escape in the
+explorer goes back to the text. Along the bottom, the status bar shows the problems' count (click it for the panel) and, on the right, the
 caret's line and column, the tab size, the line ending and the language. The title reads `● file — folder — swala` (the dot while the file has unsaved changes).
 
 ## Starting it
