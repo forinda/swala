@@ -92,14 +92,18 @@ edits one file at a time for now, and says in the window which files it didn't o
 ## Starting it
 
 ```sh
-swala                 # an untitled document
+swala                 # the Welcome tab, no folder open
 swala notes.md        # a file (several: the first, the rest named in the window)
 swala ~/code/app      # a folder: the project (File › Open Folder… changes it while swala runs)
+swala .               # the folder you're in, as the project
 swala --version
 ```
 
-The folder you start swala in is its project: project search, the problems panel and the language servers work on
-it. swala needs a Wayland desktop session; without one it says what's missing and exits (see
+Only a folder you name (or open with File › Open Folder…) is the project: project search, quick open and the explorer
+work on it, and say so when there's none. The folder you start swala in isn't taken for one. With no arguments swala
+shows the Welcome tab (Help › Welcome brings it back): New File, Open File…, Open Folder…, Go to File and the Command
+Palette, then the folders and files you opened lately (the last 10, kept in `$XDG_STATE_HOME/swala/recent.txt`; one
+that's gone is dropped). Tab moves through them and Enter opens one; a folder opens as the project. swala needs a Wayland desktop session; without one it says what's missing and exits (see
 [Troubleshooting](#troubleshooting)).
 
 ## Using it
@@ -247,6 +251,7 @@ with its description and a JSON Schema of its arguments.
 | `go_to_definition`, `show_hover` | Ask the language server |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
 | `open_settings` | The settings window |
+| `show_welcome` | The Welcome tab: ways to start, the folders and files opened lately |
 | `next_tab`, `previous_tab` | The next or previous open file's tab, wrapping |
 | `close_tab` | Close the file shown (with changes, the window asks first) |
 | `new_file` | An untitled file in a new tab; saving it asks where |
@@ -391,7 +396,7 @@ window's own colors are; switching back gives the theme's colors again.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `show_welcome`, or `null` to unbind:
 
 ```jsonc
 {

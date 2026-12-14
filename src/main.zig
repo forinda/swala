@@ -134,9 +134,17 @@ pub fn main(init: std.process.Init) !u8 {
     const view = &s.view;
     // Language servers for the files open (#46), in the working folder.
     var io_servers = io;
+    // The project is the folder named (`swala <folder>`, `swala .`), else
+    // none (#122): the working folder isn't taken for one. With no
+    // arguments, the Welcome tab.
     var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root = folder orelse if (std.Io.Dir.cwd().realPathFile(io, ".", &root_buf)) |n| root_buf[0..n] else |_| "/";
-    if (folder) |dir| view.project.root = dir;
+    // ponytail: with no project the language servers start in the file's
+    // folder (the working one with none); per-file roots (the nearest
+    // build file) would be better.
+    const cwd_root = if (std.Io.Dir.cwd().realPathFile(io, if (path) |p| std.fs.path.dirname(p) orelse "." else ".", &root_buf)) |n| root_buf[0..n] else |_| "/";
+    const root = folder orelse cwd_root;
+    view.project.root = folder orelse "";
+    if (args.len < 2) try view.showWelcome();
     var servers = try Servers.init(gpa, &s.config, &s.files, Servers.processLaunch(&io_servers), root);
     defer servers.deinit();
     view.servers = &servers;

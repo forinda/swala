@@ -115,6 +115,8 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 if (k.pressed) switch (v.keymap.press(k)) {
                     .action => |a| {
                         took = true;
+                        // The Welcome page shows: no text to edit.
+                        if (v.welcome_shown and editsText(a)) continue;
                         // Escape did something here (collapsed the
                         // carets): a toast over it stays.
                         if (k.key == .escape) f.escape_taken = true;
@@ -125,7 +127,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 };
             },
             .text => |t| {
-                if (drop_text) continue;
+                if (drop_text or v.welcome_shown) continue;
                 try v.run(.{ .insert = .{ .text = t.slice() } });
                 moved = true;
             },
@@ -219,7 +221,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             // hidden too).
             if (v.find_bar.field != .none) f.focusAfter(v.find_bar.field, ei);
         },
-        .open_project_search => {
+        .open_project_search => if (v.hasProject()) {
             v.palette_open = false;
             try v.project.show(v.editor.gpa, v.editor);
             // What's typed after the shortcut goes to the query.
@@ -235,6 +237,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .new_file => if (!k.repeat) try v.newFile(),
         .open_file => if (!k.repeat) try v.openFile_(),
         .open_folder => if (!k.repeat) try v.openFolder(),
+        .show_welcome => if (!k.repeat) try v.showWelcome(),
         .open_settings => if (!k.repeat) try v.openSettings(),
         .open_palette, .quick_open => {
             if (!v.palette_open) v.palette_return = f.input.?.focused;
@@ -278,6 +281,7 @@ pub fn openPalette(v: *View, mode: @TypeOf(@as(View, undefined).palette_mode)) !
 /// Quick open (the `quick_open` command): the palette of the project's
 /// files.
 pub fn quickOpen(v: *View) Editor.Error!void {
+    if (!v.hasProject()) return;
     v.openPalette(.files) catch return error.OutOfMemory;
 }
 
@@ -291,6 +295,7 @@ pub fn openProjectFile(v: *View, f: *zui.Ui.Frame, rel: []const u8) !bool {
 /// View › Explorer (the `toggle_explorer` command): the side bar shown,
 /// the tree read again, or hidden.
 pub fn toggleExplorer(v: *View) Editor.Error!void {
+    if (!v.explorer.shown and !v.hasProject()) return;
     const io = if (v.project.background) |bg| bg.io else null;
     v.explorer.toggle(v.editor.gpa, io, v.project.root) catch return error.OutOfMemory;
 }
@@ -312,6 +317,26 @@ pub fn newFile(v: *View) Editor.Error!void {
 /// the frame (`openChosen`).
 pub fn openFile_(v: *View) Editor.Error!void {
     v.open_wanted = .files;
+}
+
+/// Whether a folder is open as the project (#122: none until one is
+/// named or opened); without one, says how to open one.
+pub fn hasProject(v: *View) bool {
+    if (v.project.root.len > 0) return true;
+    var buf: [64]u8 = undefined;
+    const key = v.keymap.shortcut(&buf, "open_folder") orelse "File › Open Folder…";
+    v.say(.info, "No folder is open: open one ({s}) to search it, list its files or see its tree.", .{key});
+    return false;
+}
+
+/// Whether `a` acts on the text shown (typing, selections, the
+/// clipboard), not the window.
+fn editsText(a: keymap.Action) bool {
+    return switch (a) {
+        .command => |c| c != .find and c != .next_problem and c != .previous_problem,
+        .cut, .copy, .paste, .go_to_definition, .show_hover => true,
+        else => false,
+    };
 }
 
 /// File › Open Folder… (the `open_folder` command): the folder dialog,
@@ -336,6 +361,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     if (v.project_root) |r| gpa.free(r);
     v.project_root = owned;
     v.project.root = owned;
+    v.noteRecent(.folder, owned);
     if (v.explorer.shown) {
         v.explorer.shown = false;
         const io = if (v.project.background) |bg| bg.io else null;

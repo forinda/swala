@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: MIT
+
+//! The Welcome tab (#122): the ways in and the recent folders and
+//! files, each a link; no project until one is opened.
+
+const std = @import("std");
+const zui = @import("zui");
+const harness = @import("../test_harness.zig");
+const Harness = harness.Harness;
+const ProjectFixture = harness.ProjectFixture;
+const nodeOf = harness.nodeOf;
+const Recent = @import("../../recent.zig").Recent;
+
+/// The Welcome tab shown in a window with room for it, files open in
+/// tabs, the recent list kept in the fixture's folder.
+fn welcome(h: *Harness, p: *ProjectFixture) !void {
+    try p.init(h);
+    try p.withFiles(h);
+    h.view.open_file = null;
+    h.view.recent_store = .{ .io = std.testing.io, .dir = p.tmp.dir };
+    _ = try h.view.files.?.untitled();
+    try h.view.showWelcome();
+    try h.w.resize(600, 500, 1);
+    try h.frame();
+}
+
+fn done(h: *Harness, p: *ProjectFixture) void {
+    h.view.show(&h.editor, null, null) catch {};
+    p.deinit();
+}
+
+test "welcome: the first tab, the ways in as links, sections named for screen readers" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try welcome(&h, &p);
+    defer done(&h, &p);
+    try std.testing.expect(nodeOf(&h.ui, .group, "Start") != null);
+    for ([_][]const u8{ "New File", "Open File…", "Open Folder…", "Go to File", "Command Palette" }) |l|
+        try std.testing.expect(nodeOf(&h.ui, .link, l) != null);
+    const tab = nodeOf(&h.ui, .tab, "Welcome") orelse return error.TestNoWelcomeTab;
+    try std.testing.expect(tab.state.selected);
+}
+
+test "welcome: New File opens an untitled tab in its place" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try welcome(&h, &p);
+    defer done(&h, &p);
+    const before = h.view.files.?.list.items.len;
+    h.clickNode(.link, "New File");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.welcome_shown);
+    try std.testing.expectEqual(before + 1, h.view.files.?.list.items.len);
+    try std.testing.expect(h.view.document.?.isUntitled());
+}
+
+test "welcome: typing on the page edits nothing" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try welcome(&h, &p);
+    defer done(&h, &p);
+    h.w.inject(.{ .text = .init("x") });
+    h.key(.a, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(h.view.welcome_shown);
+    try harness.expectContents(&h, "");
+}
+
+test "welcome: a file opened is listed, kept and read back; one gone is dropped" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try welcome(&h, &p);
+    defer done(&h, &p);
+    var buf: [256]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, "{s}/a.txt", .{h.view.project.root});
+    try std.testing.expect(try h.view.openFile(path));
+    try std.testing.expectEqual(1, h.view.recent.len);
+    try std.testing.expectEqualStrings("a.txt", std.fs.path.basename(h.view.recent.items()[0].path()));
+    // Read back from the state folder.
+    var again = Recent.load(std.testing.io, p.tmp.dir);
+    try std.testing.expectEqual(1, again.len);
+    try h.view.showWelcome();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .group, "Recent Files") != null);
+    try std.testing.expect(nodeOf(&h.ui, .link, "a.txt") != null);
+    // Gone: left out when read, taken off when followed.
+    try p.tmp.dir.deleteFile(std.testing.io, "a.txt");
+    again = Recent.load(std.testing.io, p.tmp.dir);
+    try std.testing.expectEqual(0, again.len);
+    h.clickNode(.link, "a.txt");
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.recent.len);
+}
+
+test "welcome: a recent folder opens as the project" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try welcome(&h, &p);
+    defer done(&h, &p);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const n = try std.Io.Dir.cwd().realPathFile(std.testing.io, h.view.project.root, &buf);
+    const src = try std.fmt.allocPrint(std.testing.allocator, "{s}/src", .{buf[0..n]});
+    defer std.testing.allocator.free(src);
+    h.view.recent.add(.folder, src);
+    try h.frame();
+    h.clickNode(.link, "src");
+    try h.frame();
+    try std.testing.expectEqualStrings(src, h.view.project.root);
+}
+
+test "welcome: closing its tab shows the file behind it; Help › Welcome brings it back" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try welcome(&h, &p);
+    defer done(&h, &p);
+    const tab = nodeOf(&h.ui, .button, "Close Welcome") orelse return error.TestNoClose;
+    h.click(.{ .x = tab.bounds.x + tab.bounds.w / 2, .y = tab.bounds.y + tab.bounds.h / 2 });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.welcome);
+    try std.testing.expect(nodeOf(&h.ui, .tab, "Welcome") == null);
+    try harness.runJsonForTest(&h.view, "{\"show_welcome\": {}}");
+    try h.frame();
+    try std.testing.expect(h.view.welcome_shown);
+}
+
+test "welcome: with no folder open, Go to File says how to open one" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    h.view.project.root = "";
+    try h.view.quickOpen();
+    try std.testing.expect(!h.view.palette_open);
+    try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "No folder is open") != null);
+}

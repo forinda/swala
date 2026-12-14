@@ -39,6 +39,8 @@ const hover = @import("view/hover.zig");
 const input = @import("view/input.zig");
 const saving = @import("view/save.zig");
 const tabs = @import("view/tabs.zig");
+const welcome = @import("view/welcome.zig");
+const Recent = @import("recent.zig").Recent;
 const text_pane = @import("view/text_pane.zig");
 const Buffer = Editor.Buffer;
 const Keymap = keymap.Keymap;
@@ -89,6 +91,15 @@ pub const View = struct {
     palette_mode: enum { commands, files } = .commands,
     /// The project's folders and files, a side bar (#120).
     explorer: Explorer = .{},
+    /// The Welcome tab is open (#122): first in the strip.
+    welcome: bool = false,
+    /// It's the tab shown: its page in place of the text.
+    welcome_shown: bool = false,
+    /// The folders and files opened lately, for the Welcome tab.
+    recent: Recent = .{},
+    /// Where `recent` is kept (swala's state folder); none in tests
+    /// that don't say.
+    recent_store: ?struct { io: std.Io, dir: std.Io.Dir } = null,
     /// A menu bar item chosen, run in the next frame (`buildChrome`).
     menu_action: ?keymap.Action = null,
     /// A menu showed in the last frame (the menu bar's, a context
@@ -374,6 +385,7 @@ pub const View = struct {
     pub const openFile_ = input.openFile_;
     /// Asks for the folder dialog in the next frame (File › Open Folder…).
     pub const openFolder = input.openFolder;
+    pub const hasProject = input.hasProject;
     /// Makes a folder the project: search, quick open, the explorer and
     /// the language servers follow it; the old tabs close first (`switchFolder`).
     pub const setProject = input.setProject;
@@ -423,6 +435,23 @@ pub const View = struct {
         if (v.files) |fs| fs.parse(o) catch |e| log.warn("{s}: not parsed: {t}", .{ o.doc.path, e });
         try v.show(&o.doc.editor, &o.doc, o.syntax());
         if (v.shown) |h| h.call(h.ctx, o);
+        v.welcome_shown = false;
+        if (!o.doc.isUntitled()) v.noteRecent(.file, o.doc.path);
+    }
+
+    /// Puts `path` first in the recent list, kept at once.
+    pub fn noteRecent(v: *View, kind: @import("recent.zig").Kind, path: []const u8) void {
+        const store = v.recent_store orelse return;
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const n = std.Io.Dir.cwd().realPathFile(store.io, path, &buf) catch return;
+        v.recent.add(kind, buf[0..n]);
+        v.recent.save(store.io, store.dir);
+    }
+
+    /// The Welcome tab, opened and shown (Help › Welcome).
+    pub fn showWelcome(v: *View) Editor.Error!void {
+        v.welcome = true;
+        v.welcome_shown = true;
     }
 
     /// Says `fmt` in the window (an info bar above the text, read by
@@ -520,7 +549,10 @@ pub const View = struct {
         if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r)) |rel| {
             if (try v.openProjectFile(f, rel)) moved = true;
         };
-        try v.drawText(f, metrics, area, notice_h, click_id, moved);
+        if (v.welcome_shown) {
+            const page: zui.DrawList.Rect = .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) };
+            if (try welcome.build(f, page, &v.keymap, &v.recent)) |c| try v.followWelcome(f, c);
+        } else try v.drawText(f, metrics, area, notice_h, click_id, moved);
         // A menu shown, or the keys on the menu bar's titles (F10): the
         // menus have them, and the text keeps what it had.
         const nodes = f.semantics.nodes.items;
@@ -530,6 +562,38 @@ pub const View = struct {
             if (focused != .none and n.id == focused) if (n.parent) |p| if (nodes[p].role == .menubar) break true;
         } else false;
         if (!v.menu_up) v.text_keys = focused == click_id or focused == .none;
+    }
+
+    /// Runs what the Welcome page was asked: an action as the menu's
+    /// do (next frame), or a recent folder or file opened; one that
+    /// can't be is taken off the list.
+    fn followWelcome(v: *View, f: *zui.Ui.Frame, c: welcome.Choice) !void {
+        switch (c) {
+            .action => |a| {
+                v.menu_action = a;
+                f.redraw_in = 0;
+            },
+            .recent => |i| {
+                const e = v.recent.items()[i];
+                const path = try f.arena.dupe(u8, e.path());
+                switch (e.kind) {
+                    .folder => {
+                        std.Io.Dir.cwd().access((v.recent_store orelse return).io, path, .{}) catch {
+                            v.forgetRecent(path);
+                            return;
+                        };
+                        try v.switchFolder(f, path);
+                    },
+                    .file => if (!try v.openFile(path)) v.forgetRecent(path),
+                }
+            },
+        }
+    }
+
+    fn forgetRecent(v: *View, path: []const u8) void {
+        v.recent.remove(path);
+        if (v.recent_store) |st| v.recent.save(st.io, st.dir);
+        v.say(.warning, "{s} isn't there any more.", .{std.fs.path.basename(path)});
     }
 
     pub const Markers = struct { markers: []const zui.widgets.GutterMarker = &.{}, ranges: []const [2]usize = &.{} };
@@ -671,6 +735,7 @@ test {
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/lsp_test.zig");
     _ = @import("view/tests/tabs_test.zig");
+    _ = @import("view/tests/welcome_test.zig");
     _ = @import("view/tests/quick_open_test.zig");
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");

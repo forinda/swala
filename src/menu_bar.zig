@@ -101,6 +101,9 @@ pub const menus = [_]Menu{
         cmd("Next Problem", .{ .next_problem = .{} }),
         cmd("Previous Problem", .{ .previous_problem = .{} }),
     } },
+    .{ .title = "&Help", .items = &.{
+        act("Welcome", .show_welcome),
+    } },
 };
 
 /// What the bar needs to know of the view.

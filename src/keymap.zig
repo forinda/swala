@@ -64,6 +64,8 @@ pub const Action = union(enum) {
     open_folder,
     /// Open the settings window (#82).
     open_settings,
+    /// Help › Welcome: the Welcome tab (#122).
+    show_welcome,
     /// Show the next open file's tab (#117), wrapping.
     next_tab,
     /// Show the previous open file's tab, wrapping.
@@ -334,7 +336,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_explorer", "open_settings", "next_tab", "previous_tab", "close_tab", "quick_open", "new_file", "open_file", "open_folder" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_explorer", "open_settings", "next_tab", "previous_tab", "close_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {

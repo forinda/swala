@@ -5,7 +5,8 @@
 //! or Ctrl+Tab/Ctrl+PageDown switch, the x, a middle click or Ctrl+W
 //! close (the Save Changes? dialog first, for that file alone, when it
 //! has changes), a drag or Ctrl+Shift+PageUp/PageDown move. Closing the
-//! last leaves an untitled file.
+//! last leaves an untitled file. The Welcome tab (#122), when open,
+//! comes first; it can be closed, not moved.
 // ponytail: zui's tabBar takes labels only, so a modified file's tab
 // says so with "● " in its label (read as "black circle"); two files of
 // one name aren't told apart by their folders. Both with a richer tab.
@@ -38,29 +39,41 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     // the app's, else it shows through.
     try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
     const list = fs.list.items;
-    const labels = try f.arena.alloc([]const u8, list.len);
-    for (list, labels) |o, *l| {
+    const off: usize = @intFromBool(v.welcome);
+    const labels = try f.arena.alloc([]const u8, list.len + off);
+    if (v.welcome) labels[0] = "Welcome";
+    for (list, labels[off..]) |o, *l| {
         const name = if (o.doc.isUntitled()) "Untitled" else std.fs.path.basename(o.doc.path);
         l.* = if (o.doc.modified()) try std.fmt.allocPrint(f.arena, "● {s}", .{name}) else name;
     }
-    const before = shownIndex(v);
+    const before: ?usize = if (v.welcome_shown) 0 else if (shownIndex(v)) |i| i + off else null;
     var sel = before orelse 0;
     const r = try zui.widgets.tabBar(f, @src(), rect, labels, &sel, .{ .label = "Open Files", .closable = true, .reorder = true });
     if (r.moved) |m| {
-        const o = fs.list.orderedRemove(m.from);
-        fs.list.insertAssumeCapacity(m.to, o);
+        if (m.from < off or m.to < off) return false; // Welcome stays first
+        const o = fs.list.orderedRemove(m.from - off);
+        fs.list.insertAssumeCapacity(m.to - off, o);
         return false;
     }
     if (r.closed.len > 0) {
         // Each asked once; by file, as closing one moves the others'
         // indexes.
-        const asked = try f.arena.alloc(*Files.Open, r.closed.len);
-        for (r.closed, asked) |i, *o| o.* = list[i];
-        for (asked) |o| if (!try v.closeTab(o)) break; // asking: the rest wait
+        var asked: std.ArrayList(*Files.Open) = .empty;
+        for (r.closed) |i| {
+            if (i < off) {
+                v.welcome = false;
+                v.welcome_shown = false;
+            } else try asked.append(f.arena, list[i - off]);
+        }
+        for (asked.items) |o| if (!try v.closeTab(o)) break; // asking: the rest wait
         return true;
     }
     if (r.changed and sel != before) {
-        try v.showOpen(list[sel]);
+        if (sel < off) {
+            v.welcome_shown = true;
+            return true;
+        }
+        try v.showOpen(list[sel - off]);
         return true;
     }
     return false;

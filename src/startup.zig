@@ -326,6 +326,11 @@ pub const Startup = struct {
         s.view.project.background = .{ .io = io, .wake = wake };
         s.view.project.global_ignore = .{ .home = env.get("HOME"), .xdg_config_home = env.get("XDG_CONFIG_HOME") };
         s.view.files = &s.files;
+        // The recent folders and files (#122), for the Welcome tab.
+        if (s.state_dir) |dir| {
+            s.view.recent = .load(io, dir);
+            s.view.recent_store = .{ .io = io, .dir = dir };
+        }
         s.phases.mark(io, .view);
 
         // keymap.json over the default keys (keymap.zig).
