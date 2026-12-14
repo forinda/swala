@@ -160,6 +160,7 @@ fn switchFolderNow(v: *View, f: *zui.Ui.Frame, path: []const u8) !void {
         for (old) |o| try v.closeTabNow(o);
     }
     try v.setProject(f.sources, path);
+    if (!try @import("../session.zig").restore(v)) try v.showWelcome();
 }
 
 /// The "Save Changes?" dialog (GNOME Text Editor's, Kate's): Cancel

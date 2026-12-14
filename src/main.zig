@@ -142,12 +142,23 @@ pub fn main(init: std.process.Init) !u8 {
     // folder (the working one with none); per-file roots (the nearest
     // build file) would be better.
     const cwd_root = if (std.Io.Dir.cwd().realPathFile(io, if (path) |p| std.fs.path.dirname(p) orelse "." else ".", &root_buf)) |n| root_buf[0..n] else |_| "/";
-    const root = folder orelse cwd_root;
-    view.project.root = folder orelse "";
-    if (args.len < 2) try view.showWelcome();
+    // No arguments: the last folder opened, if it's still there (#138).
+    const last: ?[]const u8 = if (args.len < 2) for (view.recent.items()) |*e| {
+        if (e.kind != .folder) continue;
+        std.Io.Dir.cwd().access(io, e.path(), .{}) catch continue;
+        break try gpa.dupe(u8, e.path());
+    } else null else null;
+    defer if (last) |l| gpa.free(l);
+    const project = folder orelse last;
+    const root = project orelse cwd_root;
+    view.project.root = project orelse "";
     var servers = try Servers.init(gpa, &s.config, &s.files, Servers.processLaunch(&io_servers), root);
     defer servers.deinit();
     view.servers = &servers;
+    // The project's session (#138): its tabs back; with no arguments and
+    // none, the Welcome tab.
+    const restored = try @import("session.zig").restore(view);
+    if (args.len < 2 and !restored) try view.showWelcome();
     if (args.len > 2) {
         const failed = try s.files.openAll(gpa, args[2..]);
         defer gpa.free(failed);
@@ -722,6 +733,7 @@ fn sayNotOpened(view: *View, rest: []const [*:0]const u8) void {
 
 test {
     _ = @import("recent.zig");
+    _ = @import("session.zig");
     _ = @import("log.zig");
     _ = @import("startup.zig");
     _ = @import("theme.zig");

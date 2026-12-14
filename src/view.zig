@@ -100,6 +100,9 @@ pub const View = struct {
     /// Where `recent` is kept (swala's state folder); none in tests
     /// that don't say.
     recent_store: ?struct { io: std.Io, dir: std.Io.Dir } = null,
+    /// The project's session as last written (session.zig): written
+    /// again only when it changes.
+    session_hash: ?u64 = null,
     /// A menu bar item chosen, run in the next frame (`buildChrome`).
     menu_action: ?keymap.Action = null,
     /// A menu showed in the last frame (the menu bar's, a context
@@ -562,6 +565,7 @@ pub const View = struct {
             if (focused != .none and n.id == focused) if (n.parent) |p| if (nodes[p].role == .menubar) break true;
         } else false;
         if (!v.menu_up) v.text_keys = focused == click_id or focused == .none;
+        @import("session.zig").sync(v);
     }
 
     /// Runs what the Welcome page was asked: an action as the menu's
@@ -736,6 +740,7 @@ test {
     _ = @import("view/tests/lsp_test.zig");
     _ = @import("view/tests/tabs_test.zig");
     _ = @import("view/tests/welcome_test.zig");
+    _ = @import("view/tests/session_test.zig");
     _ = @import("view/tests/quick_open_test.zig");
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");
