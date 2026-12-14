@@ -91,6 +91,10 @@ pub const View = struct {
     palette_mode: enum { commands, files } = .commands,
     /// The project's folders and files, a side bar (#120).
     explorer: Explorer = .{},
+    /// The activity bar (#164) and the status bar (#139) are shown.
+    // ponytail: no setting or menu item hides them yet (#149).
+    activity_bar_shown: bool = true,
+    status_bar_shown: bool = true,
     /// The Welcome tab is open (#122): first in the strip.
     welcome: bool = false,
     /// It's the tab shown: its page in place of the text.
@@ -526,9 +530,12 @@ pub const View = struct {
         // resize it), the tabs and the text on the right.
         const menu_h = @import("view/title_row.zig").height(f);
         const menu_rect: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y, .w = f.content.w, .h = menu_h };
-        var main: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y + menu_h, .w = f.content.w, .h = @max(0, f.content.h - menu_h) };
+        // The status bar along the bottom (#139), the window's width.
+        const status_h = if (!v.status_bar_shown) 0 else @min(@max(0, f.content.h - menu_h), @import("view/status_bar.zig").height(f));
+        const status_rect: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y + f.content.h - status_h, .w = f.content.w, .h = status_h };
+        var main: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y + menu_h, .w = f.content.w, .h = @max(0, f.content.h - menu_h - status_h) };
         // The activity bar down the left edge (#164).
-        const bar_w = @min(main.w, @import("view/activity_bar.zig").width(f));
+        const bar_w = if (!v.activity_bar_shown) 0 else @min(main.w, @import("view/activity_bar.zig").width(f));
         const bar_rect: zui.DrawList.Rect = .{ .x = main.x, .y = main.y, .w = bar_w, .h = main.h };
         main.x += bar_w;
         main.w -= bar_w;
@@ -554,10 +561,6 @@ pub const View = struct {
         }
         var moved = try v.takeEvents(f, click_id);
         if (try v.buildChrome(f, menu_rect, area, notice_h, click_id)) moved = true;
-        if (try @import("view/activity_bar.zig").build(v, f, bar_rect)) |a| {
-            v.menu_action = a;
-            f.redraw_in = 0;
-        }
         // The explorer under the folder's name: what's open (#164).
         if (side) |sr| {
             const head = @min(sr.h, zui.widgets.controlHeight(f));
@@ -573,6 +576,15 @@ pub const View = struct {
             const page: zui.DrawList.Rect = .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) };
             if (try welcome.build(f, page, &v.keymap, &v.recent)) |c| try v.followWelcome(f, c);
         } else try v.drawText(f, metrics, area, notice_h, click_id, moved);
+        // After the text: it comes first in the Tab order.
+        if (try @import("view/status_bar.zig").build(v, f, status_rect)) |a| {
+            v.menu_action = a;
+            f.redraw_in = 0;
+        }
+        if (try @import("view/activity_bar.zig").build(v, f, bar_rect)) |a| {
+            v.menu_action = a;
+            f.redraw_in = 0;
+        }
         // A menu shown, or the keys on the menu bar's titles (F10): the
         // menus have them, and the text keeps what it had.
         const nodes = f.semantics.nodes.items;
@@ -760,6 +772,7 @@ test {
     _ = @import("view/tests/session_test.zig");
     _ = @import("view/tests/title_row_test.zig");
     _ = @import("view/tests/activity_bar_test.zig");
+    _ = @import("view/tests/status_bar_test.zig");
     _ = @import("view/tests/quick_open_test.zig");
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");

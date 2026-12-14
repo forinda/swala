@@ -17,6 +17,7 @@ test "activity bar: a button per view; a click opens its view and presses its bu
     var p: ProjectFixture = undefined;
     try p.init(&h);
     defer p.deinit();
+    h.view.activity_bar_shown = true;
     try h.w.resize(600, 400, 1);
     try h.frame();
     const bar = for (h.ui.semantics) |n| {

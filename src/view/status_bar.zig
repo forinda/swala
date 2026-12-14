@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: MIT
+
+//! The status bar (#139) along the window's bottom, in the order every
+//! editor has: the workspace's state on the left (the problems; later the
+//! branch), the file's on the right: the caret's line and column (or how
+//! many carets), the tab size, the line ending, the language. What has a
+//! command is a flat button running it (the problems toggle their
+//! panel); the rest are labels. The bar is a group, not a live region:
+//! a caret moving isn't announced on every key.
+// ponytail: Ln:Col, tab size, line ending and language open no picker
+// yet (go to line and those pickers are stories of their own); no count
+// of selected characters.
+
+const std = @import("std");
+const zui = @import("zui");
+const keymap = @import("../keymap.zig");
+const View = @import("../view.zig").View;
+const problems_panel = @import("../problems_panel.zig");
+
+/// The bar's height.
+pub fn height(f: *const zui.Ui.Frame) f32 {
+    return if (f.faces.len == 0) 0 else @round(24 * f.scale);
+}
+
+/// The problems' counts in words: "2 errors, 1 warning", "No problems".
+fn problemsText(arena: std.mem.Allocator, rows: []const problems_panel.Problem) ![]const u8 {
+    var errors: usize = 0;
+    var warnings: usize = 0;
+    for (rows) |r| switch (r.severity) {
+        .@"error" => errors += 1,
+        .warning => warnings += 1,
+        else => {},
+    };
+    if (errors == 0 and warnings == 0) return "No problems";
+    return std.fmt.allocPrint(arena, "{d} {s}, {d} {s}", .{ errors, if (errors == 1) "error" else "errors", warnings, if (warnings == 1) "warning" else "warnings" });
+}
+
+/// The file's items, left to right.
+fn fileItems(v: *View, f: *zui.Ui.Frame) ![]const []const u8 {
+    if (v.welcome_shown) return &.{};
+    const a = f.arena;
+    var items: std.ArrayList([]const u8) = .empty;
+    const sels = try v.editor.selectionsOf(@import("../Buffer.zig").local);
+    if (sels.list.items.len > 1) {
+        try items.append(a, try std.fmt.allocPrint(a, "{d} selections", .{sels.list.items.len}));
+    } else if (sels.list.items.len == 1) {
+        const at = sels.caret(&v.editor.buffer, 0);
+        const line = v.editor.buffer.text.lineOf(at) orelse 0;
+        const col = try v.caretColumn(a, at);
+        try items.append(a, try std.fmt.allocPrint(a, "Ln {d}, Col {d}", .{ line + 1, col + 1 }));
+    }
+    try items.append(a, try std.fmt.allocPrint(a, "Tab Size: {d}", .{v.options.tab_width}));
+    if (v.document) |d| try items.append(a, if (d.eol == .crlf) "CRLF" else "LF");
+    const open = if (v.files) |fs| for (fs.list.items) |o| {
+        if (v.document == &o.doc) break o;
+    } else null else null;
+    try items.append(a, if (open) |o| o.languageName() orelse "Plain Text" else "Plain Text");
+    return items.items;
+}
+
+/// The bar across `rect`; the action of the item clicked, if any.
+pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Action {
+    if (rect.h == 0) return null;
+    const c = f.theme.colors;
+    const s = f.scale;
+    try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
+    try f.add(.{ .rect = .{ .rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = @max(1, @round(s)) }, .color = c.border.fade(0.5) } });
+    try f.beginNode(.{ .role = .group, .label = "Status Bar", .bounds = rect });
+    defer f.endNode();
+    try f.add(.{ .push_clip = rect });
+    defer f.add(.pop_clip) catch {};
+    const size = f.theme.text.small * s;
+    const pad = @round(8 * s);
+    const muted: zui.widgets.LabelOptions = .{ .size = f.theme.text.small, .color = c.text_muted };
+    var chosen: ?keymap.Action = null;
+
+    // Left: the problems, a button opening their panel.
+    const rows = try problems_panel.collect(f.arena, try problems_panel.docsOf(f.arena, v.files, v.document));
+    const ptext = try problemsText(f.arena, rows);
+    const pw = @ceil(zui.text.width(f.faces, ptext, size)) + 2 * pad;
+    if (try zui.widgets.button(f, @src(), .{ .x = rect.x + pad / 2, .y = rect.y + 2 * s, .w = pw, .h = rect.h - 4 * s }, ptext, .{
+        .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text.small },
+    })) chosen = .toggle_problems;
+
+    // Right: the file's, from the right edge.
+    const items = try fileItems(v, f);
+    var x = rect.x + rect.w - pad;
+    var k = items.len;
+    while (k > 0) {
+        k -= 1;
+        const w = @ceil(zui.text.width(f.faces, items[k], size));
+        x -= w;
+        if (x < rect.x + pw + pad) break; // no room
+        try zui.widgets.label(f, .{ .x = x, .y = rect.y, .w = w, .h = rect.h }, items[k], muted);
+        x -= 2 * pad;
+    }
+    return chosen;
+}
