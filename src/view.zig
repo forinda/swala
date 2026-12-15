@@ -99,6 +99,11 @@ pub const View = struct {
     palette_mode: enum { commands, files } = .commands,
     /// The project's folders and files, a side bar (#120).
     explorer: Explorer = .{},
+    /// The Source Control view (#168), in the explorer's place.
+    scm: @import("scm_panel.zig").SourceControl = .{},
+    /// The window had the focus last frame: getting it back reads the
+    /// repository's status again.
+    was_focused: bool = true,
     /// The activity bar (#164) and the status bar (#139) are shown.
     // ponytail: no setting or menu item hides them yet (#149).
     activity_bar_shown: bool = true,
@@ -399,6 +404,7 @@ pub const View = struct {
     pub const newFile = input.newFile;
     pub const openProjectFile = input.openProjectFile;
     pub const toggleExplorer = input.toggleExplorer;
+    pub const toggleSourceControl = input.toggleSourceControl;
     pub const openFile_ = input.openFile_;
     /// Asks for the folder dialog in the next frame (File › Open Folder…).
     pub const openFolder = input.openFolder;
@@ -526,6 +532,7 @@ pub const View = struct {
         v.palette_query.deinit(v.editor.gpa);
         if (v.files_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
+        v.scm.deinit();
         if (v.project_root) |r| v.editor.gpa.free(r);
         if (v.closing_folder) |p| v.editor.gpa.free(p);
         v.project.deinit(v.editor.gpa);
@@ -571,8 +578,9 @@ pub const View = struct {
         main.x += bar_w;
         main.w -= bar_w;
         var side: ?zui.DrawList.Rect = null;
-        if (v.explorer.shown) {
-            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = "Explorer" });
+        if (v.explorer.shown or v.scm.shown) {
+            // One side bar: its width the explorer's, whichever shows.
+            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.scm.shown) "Source Control" else "Explorer" });
             side = parts[0];
             main = parts[1];
         }
@@ -597,10 +605,19 @@ pub const View = struct {
             const head = @min(sr.h, zui.widgets.controlHeight(f));
             const inset = 12 * f.scale;
             try f.add(.{ .rect = .{ .rect = .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, .color = f.theme.colors.surface } });
-            if (sr.w > 2 * inset) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset, .h = head }, std.fs.path.basename(v.project.root), .{ .color = f.theme.colors.text_muted });
+            const heading = if (v.scm.shown) "Source Control" else std.fs.path.basename(v.project.root);
+            if (sr.w > 2 * inset) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
             side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
         }
-        if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r)) |rel| {
+        // The window's focus back: the repository may have changed.
+        if (f.focused and !v.was_focused) v.scm.stale = true;
+        v.was_focused = f.focused;
+        if (v.scm.shown) {
+            if (v.project.background) |bg| v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
+            if (side) |r| if (try v.scm.build(f, r)) |path| {
+                if (try v.openFile(path)) moved = true;
+            };
+        } else if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r)) |rel| {
             if (try v.openProjectFile(f, rel)) moved = true;
         };
         v.settings_area = null;
@@ -811,6 +828,7 @@ test {
     _ = @import("view/tests/regions_test.zig");
     _ = @import("view/tests/dividers_test.zig");
     _ = @import("view/tests/icons_test.zig");
+    _ = @import("view/tests/scm_test.zig");
     _ = @import("view/tests/quick_open_test.zig");
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");

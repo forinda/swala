@@ -405,7 +405,7 @@ const testing = std.testing;
 
 /// The fixture's work tree as git left it after `testdata/status`'s
 /// script: committed, staged, then changed.
-fn writeWorkTree(dir: std.Io.Dir) !void {
+pub fn writeWorkTree(dir: std.Io.Dir) !void {
     const io = testing.io;
     const files = [_][2][]const u8{
         .{ "same.txt", "same\n" },            .{ "modified.txt", "new\n" },  .{ "staged.txt", "new\n" },

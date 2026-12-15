@@ -96,7 +96,7 @@ maximize and close buttons share one row; drag its blank space to move the windo
 right-click it for the window menu. Where the desktop draws the frame (KDE), the menus are a row of their own under it.
 Down the left edge, the activity bar's buttons open the Explorer, project Search and the Problems panel (the open ones
 marked), and Settings at the bottom; hover one for its shortcut. Opening a folder shows the explorer, its name at
-the top. Each file in it has an icon for its kind (code, text, config, image, script, archive…), folders open or closed. F6 and Shift+F6 move between the explorer, the text, the open panels and the status bar; Escape in the
+the top. Source Control (Ctrl+Shift+G, or its button in the activity bar, which counts the changed files) takes the explorer's place: the repository's changes under "Staged Changes" and "Changes", each with its letter (M modified, A added, D deleted, U untracked, C conflict) and folder; a file chosen opens. It's read again when it opens, after a save and when the window gets the focus back, never holding up a frame. Each file in the explorer has an icon for its kind (code, text, config, image, script, archive…), folders open or closed. F6 and Shift+F6 move between the explorer, the text, the open panels and the status bar; Escape in the
 explorer goes back to the text. Along the bottom, the status bar shows the problems' count (click it for the panel) and, on the right, the
 caret's line and column, the tab size, the line ending and the language. The title reads `● file — folder — swala` (the dot while the file has unsaved changes).
 
@@ -221,6 +221,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+N` | An untitled file in a new tab (`new_file`) |
 | `Ctrl+K Ctrl+O` | Open a folder as the project (`open_folder`) |
 | `Ctrl+B` | Show or hide the explorer, the project's folders and files (`toggle_explorer`) |
+| `Ctrl+Shift+G` | Show or hide Source Control, what changed in the project's Git repository (`toggle_source_control`) |
 | `Ctrl+O` | Open files through the desktop's file dialog, each in a tab (`open_file`) |
 | `Ctrl+K S`, `Ctrl+K Shift+S` | Select matches, split at them (`select_matches`, `split_selections`) |
 | `Shift+Alt+I` | One selection per line (`split_lines`) |
@@ -268,6 +269,7 @@ with its description and a JSON Schema of its arguments.
 | `new_file` | An untitled file in a new tab; saving it asks where |
 | `open_folder` | Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it; the old folder's tabs close first (Save Changes? for unsaved ones) |
 | `toggle_explorer` | Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab |
+| `toggle_source_control` | Show or hide the Source Control view: what changed in the project's Git repository, staged and not; a file chosen opens |
 | `open_file` | The desktop's open dialog (xdg-desktop-portal); each file chosen opens in a tab |
 | `quick_open` | The palette of the project's files (ignore rules apply), matched as typed; the one chosen opens in a tab |
 | `set_option` | Set a setting while swala runs (`name`, `value`) |
@@ -412,7 +414,7 @@ window's own colors are; switching back gives the theme's colors again.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `show_welcome`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `show_welcome`, or `null` to unbind:
 
 ```jsonc
 {

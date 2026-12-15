@@ -88,6 +88,7 @@ pub const menus = [_]Menu{
     .{ .title = "&View", .items = &.{
         act("Command Palette", .open_palette),
         act("Explorer", .toggle_explorer),
+        act("Source Control", .toggle_source_control),
         act("Problems", .toggle_problems),
     } },
     .{ .title = "&Go", .items = &.{

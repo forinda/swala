@@ -19,6 +19,7 @@ const Item = struct { label: []const u8, icon: zui.icons.Icon, action: keymap.Ac
 const top = [_]Item{
     .{ .label = "Explorer", .icon = icons.ui(.explorer), .action = .toggle_explorer },
     .{ .label = "Search", .icon = icons.ui(.search), .action = .open_project_search },
+    .{ .label = "Source Control", .icon = icons.ui(.source_control), .action = .toggle_source_control },
     .{ .label = "Problems", .icon = icons.ui(.problems), .action = .toggle_problems },
 };
 const bottom = [_]Item{
@@ -34,6 +35,7 @@ pub fn width(f: *const zui.Ui.Frame) f32 {
 fn isOpen(v: *const View, a: keymap.Action) ?bool {
     return switch (a) {
         .toggle_explorer => v.explorer.shown,
+        .toggle_source_control => v.scm.shown,
         .open_project_search => v.project.open,
         .toggle_problems => v.problems.open,
         .open_settings => v.settings_shown,
@@ -80,5 +82,11 @@ fn button(v: *const View, f: *zui.Ui.Frame, r: zui.DrawList.Rect, it: Item, key:
     const keys = v.keymap.shortcut(&buf, @tagName(it.action));
     const tip = if (keys) |k| try std.fmt.allocPrint(f.arena, "{s} ({s})", .{ it.label, k }) else it.label;
     try zui.widgets.tooltip(f, @src(), r, tip, .{ .key = key });
+    // Source Control's count of changed files (#168), at the bottom
+    // right, read with the button.
+    if (it.action == .toggle_source_control and v.scm.changed() > 0) {
+        const pad = @round(2 * s);
+        _ = try zui.widgets.badge(f, .{ .x = r.x, .y = r.y + r.h / 2, .w = r.w - pad, .h = r.h / 2 - pad }, .{ .count = @intCast(@min(v.scm.changed(), std.math.maxInt(u32))) }, .{ .label = "changed" });
+    }
     return clicked;
 }

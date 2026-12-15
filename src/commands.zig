@@ -63,6 +63,7 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "go_to_definition", .description = "Ask the file's language server where what is at the caret is defined, and open it there once it answers.", .args = schemaOf(struct {}) },
     .{ .name = "show_hover", .description = "Ask the file's language server about what is at the caret, and show its answer in a popup at the caret.", .args = schemaOf(struct {}) },
     .{ .name = "open_folder", .description = "Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it. Open tabs stay.", .args = schemaOf(struct {}) },
+    .{ .name = "toggle_source_control", .description = "Show or hide the Source Control view: what changed in the project's Git repository, staged and not; a file chosen opens.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_explorer", .description = "Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_problems", .description = "Show or hide the problems panel: the errors, warnings and infos of the open files.", .args = schemaOf(struct {}) },
     .{ .name = "show_welcome", .description = "Show the Welcome tab: ways to start and the folders and files opened lately.", .args = schemaOf(struct {}) },
@@ -192,6 +193,7 @@ const titles = .{
     .show_hover = "Show Hover",
     .toggle_problems = "Toggle Problems",
     .toggle_explorer = "Toggle Explorer",
+    .toggle_source_control = "Toggle Source Control",
     .open_folder = "Open Folder…",
     .open_settings = "Open Settings",
     .show_welcome = "Welcome",
@@ -308,7 +310,7 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
         if (given.object.count() != 0) return error.BadArguments;
         return v.project.json(v.editor.gpa, arena) catch return error.OutOfMemory; // writing to memory
     }
-    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_explorer", View.toggleExplorer }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
+    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
         if (given.object.count() != 0) return error.BadArguments;
         try c[1](v);
         // An agent's toggle leaves the keys where they are.

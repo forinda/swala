@@ -243,6 +243,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .show_hover => if (!k.repeat) try v.showHover(),
         .toggle_problems => if (!k.repeat) try v.toggleProblems(),
         .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
+        .toggle_source_control => if (!k.repeat) try v.toggleSourceControl(),
         .next_tab => try v.nextTab(),
         .previous_tab => try v.previousTab(),
         .close_tab => if (!k.repeat) try v.closeShownTab(),
@@ -308,8 +309,27 @@ pub fn openProjectFile(v: *View, f: *zui.Ui.Frame, rel: []const u8) !bool {
 /// the tree read again, or hidden.
 pub fn toggleExplorer(v: *View) Editor.Error!void {
     if (!v.explorer.shown and !v.hasProject()) return;
+    // The Source Control view in its place: the explorer instead.
+    if (v.scm.shown) {
+        v.scm.shown = false;
+        if (v.explorer.shown) return;
+    }
     const io = if (v.project.background) |bg| bg.io else null;
     v.explorer.toggle(v.editor.gpa, io, v.project.root) catch return error.OutOfMemory;
+}
+
+/// View › Source Control (the `toggle_source_control` command, #168):
+/// the repository's changes in the side bar, in the explorer's place,
+/// or hidden.
+pub fn toggleSourceControl(v: *View) Editor.Error!void {
+    if (v.scm.shown) {
+        v.scm.shown = false;
+        return;
+    }
+    if (!v.hasProject()) return;
+    v.explorer.shown = false;
+    v.scm.shown = true;
+    v.scm.stale = true;
 }
 
 /// Whether the desktop has a file dialog to open files with (the
