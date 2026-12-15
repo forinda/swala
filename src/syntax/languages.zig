@@ -56,6 +56,9 @@ pub const Library = struct {
 
     const Fn = *const fn () callconv(.c) @FieldType(ts.Language, "raw");
 
+    /// Whether this build loads grammar libraries at all.
+    pub const loads_grammars = !(builtin.os.tag == .windows or (builtin.os.tag == .linux and !builtin.link_libc));
+
     fn get(lib: *Library, name: []const u8) ?ts.Language {
         switch (lib.state) {
             .loaded => |l| return l,
@@ -66,7 +69,7 @@ pub const Library = struct {
         // ponytail: std has no Windows loader yet; LoadLibraryW when
         // swala runs there. Without libc, std's loader can't run a
         // library's relocations.
-        if (comptime builtin.os.tag == .windows or (builtin.os.tag == .linux and !builtin.link_libc)) {
+        if (comptime !loads_grammars) {
             log.info("{s}: no grammar plugins in this build; colored by the lexer", .{name});
             return null;
         }
@@ -232,6 +235,8 @@ test "plugin languages (#215): after the built-ins, by name, extension, file nam
 }
 
 test "a plugin's grammar (#215): loaded from its library once; one that won't load is null, once" {
+    // This build loads no grammar libraries (Windows, Linux without libc).
+    if (!Library.loads_grammars) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err; // failures are warned of

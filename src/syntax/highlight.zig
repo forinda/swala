@@ -1282,6 +1282,8 @@ test "lexing part of a line (scrolled right) starts from the line's start" {
 }
 
 test "a plugin's grammar (#215): colors a file, and embedded by name; a query that won't compile: the lexer" {
+    // This build loads no grammar libraries (Windows, Linux without libc).
+    if (!languages.Library.loads_grammars) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err; // the broken query is warned of
