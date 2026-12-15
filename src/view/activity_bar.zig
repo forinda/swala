@@ -47,7 +47,7 @@ pub fn build(v: *const View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap
     const s = f.scale;
     try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
     const lw = @max(1, @round(s));
-    try f.add(.{ .rect = .{ .rect = .{ .x = rect.x + rect.w - lw, .y = rect.y, .w = lw, .h = rect.h }, .color = c.border.fade(0.5) } });
+    try @import("../divider.zig").vertical(f, rect.x + rect.w - lw, rect.y, rect.h);
     try f.beginNode(.{ .role = .toolbar, .label = "Views", .bounds = rect });
     defer f.endNode();
     var chosen: ?keymap.Action = null;

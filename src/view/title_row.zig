@@ -12,6 +12,7 @@
 // layout needs zui's `windowControlsStart` (forinda/z-ui#667), coming with
 // the next zui release.
 
+const divider = @import("../divider.zig");
 const std = @import("std");
 const zui = @import("zui");
 const menu_bar = @import("../menu_bar.zig");
@@ -45,9 +46,16 @@ pub fn title(v: *const View, arena: std.mem.Allocator) ![]const u8 {
 /// The row across `rect`; the menu entry chosen this frame, if any.
 pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, state: menu_bar.State) !?menu_bar.Entry {
     if (rect.h == 0) return null;
-    if (!ownFrame(f)) return menu_bar.build(f, rect, &v.keymap, state);
+    const line = @max(1, @round(f.scale));
+    if (!ownFrame(f)) {
+        const chosen = try menu_bar.build(f, rect, &v.keymap, state);
+        try divider.horizontal(f, rect.x, rect.y + rect.h - line, rect.w);
+        return chosen;
+    }
     const s = f.scale;
     try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
+    // The region line under the row (#169).
+    try divider.horizontal(f, rect.x, rect.y + rect.h - line, rect.w);
     // Built first, so the menus and buttons over it take their clicks.
     try zui.widgets.dragArea(f, @src(), rect, .{});
     const logo = @round(rect.h - 12 * s);

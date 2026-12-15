@@ -11,6 +11,7 @@
 // says so with "● " in its label (read as "black circle"); two files of
 // one name aren't told apart by their folders. Both with a richer tab.
 
+const divider = @import("../divider.zig");
 const std = @import("std");
 const zui = @import("zui");
 const Files = @import("../files.zig").Files;
@@ -48,7 +49,13 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     }
     const before: ?usize = if (v.welcome_shown) 0 else if (shownIndex(v)) |i| i + off else null;
     var sel = before orelse 0;
+    const first_node = f.semantics.nodes.items.len;
     const r = try zui.widgets.tabBar(f, @src(), rect, labels, &sel, .{ .label = "Open Files", .closable = true, .reorder = true });
+    // Region lines (#169): under the strip, after each tab.
+    try divider.horizontal(f, rect.x, rect.y + rect.h - @max(1, @round(f.scale)), rect.w);
+    for (f.semantics.nodes.items[first_node..]) |n| if (n.role == .tab and n.bounds.x + n.bounds.w < rect.x + rect.w) {
+        try divider.vertical(f, @round(n.bounds.x + n.bounds.w), rect.y, rect.h);
+    };
     if (r.moved) |m| {
         if (m.from < off or m.to < off) return false; // Welcome stays first
         const o = fs.list.orderedRemove(m.from - off);

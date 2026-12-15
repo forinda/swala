@@ -64,7 +64,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
     const c = f.theme.colors;
     const s = f.scale;
     try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
-    try f.add(.{ .rect = .{ .rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = @max(1, @round(s)) }, .color = c.border.fade(0.5) } });
+    try @import("../divider.zig").horizontal(f, rect.x, rect.y, rect.w);
     try f.beginNode(.{ .role = .group, .label = "Status Bar", .bounds = rect });
     defer f.endNode();
     try f.add(.{ .push_clip = rect });
