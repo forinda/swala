@@ -177,7 +177,14 @@ pub const Explorer = struct {
             const depth = n.depth -| 1;
             const content = try row.disclosure(depth, if (!n.folder) .leaf else if (n.open) .open else .closed);
             const pad = @round(4 * f.scale);
-            try zui.widgets.label(f, .{ .x = content.x + pad, .y = content.y, .w = @max(0, content.w - pad), .h = content.h }, n.name, .{});
+            // Its icon (#153), muted, then its name.
+            const size = @round(16 * f.scale);
+            var x = content.x + pad;
+            if (content.w > size + 2 * pad) {
+                try zui.widgets.icon(f, .{ .x = x, .y = content.y + @round((content.h - size) / 2), .w = size, .h = size }, @import("icons.zig").file(n.name, n.folder, n.open), .{ .color = f.theme.colors.text_muted });
+                x += size + pad;
+            }
+            try zui.widgets.label(f, .{ .x = x, .y = content.y, .w = @max(0, content.x + content.w - x), .h = content.h }, n.name, .{});
         }
         const r = try l.end();
         // The result names rows as built; each becomes its node before

@@ -768,6 +768,7 @@ fn sayNotOpened(view: *View, rest: []const [*:0]const u8) void {
 test {
     _ = @import("recent.zig");
     _ = @import("session.zig");
+    _ = @import("icons.zig");
     _ = @import("log.zig");
     _ = @import("startup.zig");
     _ = @import("theme.zig");

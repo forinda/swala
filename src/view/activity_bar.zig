@@ -12,17 +12,17 @@ const std = @import("std");
 const zui = @import("zui");
 const keymap = @import("../keymap.zig");
 const View = @import("../view.zig").View;
-const lucide = zui.icons.lucide;
+const icons = @import("../icons.zig");
 
 const Item = struct { label: []const u8, icon: zui.icons.Icon, action: keymap.Action };
 
 const top = [_]Item{
-    .{ .label = "Explorer", .icon = lucide.files, .action = .toggle_explorer },
-    .{ .label = "Search", .icon = lucide.search, .action = .open_project_search },
-    .{ .label = "Problems", .icon = lucide.circle_alert, .action = .toggle_problems },
+    .{ .label = "Explorer", .icon = icons.ui(.explorer), .action = .toggle_explorer },
+    .{ .label = "Search", .icon = icons.ui(.search), .action = .open_project_search },
+    .{ .label = "Problems", .icon = icons.ui(.problems), .action = .toggle_problems },
 };
 const bottom = [_]Item{
-    .{ .label = "Settings", .icon = lucide.settings, .action = .open_settings },
+    .{ .label = "Settings", .icon = icons.ui(.settings), .action = .open_settings },
 };
 
 /// The strip's width.

@@ -810,6 +810,7 @@ test {
     _ = @import("view/tests/status_bar_test.zig");
     _ = @import("view/tests/regions_test.zig");
     _ = @import("view/tests/dividers_test.zig");
+    _ = @import("view/tests/icons_test.zig");
     _ = @import("view/tests/quick_open_test.zig");
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");
