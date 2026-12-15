@@ -426,7 +426,14 @@ const App = struct {
         const name = std.fmt.bufPrint(&name_buf, "{s}", .{shell}) catch "the shell";
         if (p.finish()) |map| {
             if (app.penv) |pe| {
-                if (root) |r| try pe.putProject(r, map) else {
+                if (root) |r| {
+                    // Trust may have been taken back while it ran: a
+                    // folder no longer trusted keeps none.
+                    if (app.view.trusts(r)) try pe.putProject(r, map) else {
+                        var m = map;
+                        m.deinit();
+                    }
+                } else {
                     if (pe.login) |*old| old.deinit();
                     pe.login = map;
                 }
@@ -485,6 +492,12 @@ const App = struct {
         if (app.penv) |pe| if (app.project.root) |r| {
             if (!app.project.trusted) {
                 pe.removeProject(r);
+                // One waiting to start is dropped; one running is
+                // checked again when it ends (`pollProbe`).
+                if (app.want_probe) |w| if (std.mem.eql(u8, w, r)) {
+                    app.gpa.free(w);
+                    app.want_probe = null;
+                };
             } else if (!pe.projects.contains(r)) {
                 if (app.want_probe) |w| app.gpa.free(w);
                 app.want_probe = try app.gpa.dupe(u8, r);
@@ -909,6 +922,16 @@ test "the login shell's environment (#150): taken when read; a slow one said, a 
     // Its trust taken back: its environment goes.
     try view.restrictFolder();
     try app.followProject();
+    try std.testing.expect(!penv.projects.contains(proj));
+    // Taken back while its probe still runs: what the probe brings is
+    // dropped, not kept for a folder no longer trusted.
+    try view.trustFolder();
+    try app.followProject();
+    try std.testing.expect(app.probe != null);
+    try view.restrictFolder();
+    try app.followProject();
+    while (!app.probe.?.finished()) try io.sleep(.fromMilliseconds(1), .awake);
+    _ = try app.pollProbe(0);
     try std.testing.expect(!penv.projects.contains(proj));
 }
 
