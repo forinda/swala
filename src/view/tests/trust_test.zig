@@ -41,3 +41,25 @@ test "trust question: a bar names the settings left out; Trust Folder trusts the
     try harness.runJsonForTest(&h.view, "{\"restrict_folder\": {}}");
     try std.testing.expect(!h.view.trusts(root));
 }
+
+test "trust question: an agent can't trust a folder (only the person at the keyboard can); it can restrict one" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try std.Io.Dir.cwd().realPathFile(std.testing.io, h.view.project.root, &buf)];
+    try h.view.setProject(null, root);
+    const commands = @import("../../commands.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.NotAllowed, commands.run(&h.view, arena.allocator(), 7, "trust_folder", null));
+    try std.testing.expect(!h.view.trusts(root) and !h.view.trust_changed);
+    // At the keyboard (the palette): trusted.
+    _ = try commands.run(&h.view, arena.allocator(), @import("../../Buffer.zig").local, "trust_folder", null);
+    try std.testing.expect(h.view.trusts(root));
+    _ = try commands.run(&h.view, arena.allocator(), 7, "restrict_folder", null);
+    try std.testing.expect(!h.view.trusts(root));
+}

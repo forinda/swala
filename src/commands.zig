@@ -64,7 +64,7 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "show_hover", .description = "Ask the file's language server about what is at the caret, and show its answer in a popup at the caret.", .args = schemaOf(struct {}) },
     .{ .name = "open_folder", .description = "Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it. Open tabs stay.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_source_control", .description = "Show or hide the Source Control view: what changed in the project's Git repository, staged and not; a file chosen opens.", .args = schemaOf(struct {}) },
-    .{ .name = "trust_folder", .description = "Trust the folder open: its own settings that run programs (.swala/config.json's language_servers, plugins) apply, now and next time.", .args = schemaOf(struct {}) },
+    .{ .name = "trust_folder", .description = "Trust the folder open: its own settings that run programs (.swala/config.json's language_servers, plugins) apply, now and next time. Only from swala's own window (the palette, a key): refused for agents.", .args = schemaOf(struct {}) },
     .{ .name = "restrict_folder", .description = "Take back the folder open's trust: its own settings that run programs are left out.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_explorer", .description = "Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_problems", .description = "Show or hide the problems panel: the errors, warnings and infos of the open files.", .args = schemaOf(struct {}) },
@@ -228,6 +228,9 @@ pub const Described = struct { name: []const u8, description: []const u8 };
 pub const Error = Editor.Error || error{
     /// No command has that name.
     UnknownCommand,
+    /// Only the person at the keyboard may run it (`trust_folder`: an
+    /// agent trusting a folder would let it run programs unasked).
+    NotAllowed,
     /// The arguments don't fit the command's schema.
     BadArguments,
     /// The file couldn't be saved (`save`): logged with the reason.
@@ -314,6 +317,9 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
         if (given.object.count() != 0) return error.BadArguments;
         return v.project.json(v.editor.gpa, arena) catch return error.OutOfMemory; // writing to memory
     }
+    // Trust is the person's to give (#152): not an agent's or a remote
+    // client's, which could then run the folder's programs unasked.
+    if (std.mem.eql(u8, name, "trust_folder") and author != Buffer.local) return error.NotAllowed;
     inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
         if (given.object.count() != 0) return error.BadArguments;
         try c[1](v);

@@ -357,6 +357,7 @@ const App = struct {
         const now = v.project_root;
         const same = if (app.project.root) |r| now != null and std.mem.eql(u8, r, now.?) else now == null;
         if (same and !v.trust_changed) return;
+        const trust_changed = v.trust_changed;
         v.trust_changed = false;
         if (!same) {
             app.project.deinit(app.io, app.gpa);
@@ -369,8 +370,13 @@ const App = struct {
             }
         }
         app.project.trusted = if (now) |r| v.trusts(r) else false;
-        // Another folder: its settings whatever the last one's were.
-        try app.reloadWith(!same);
+        // Another folder, or its trust changed: its settings whatever the
+        // last ones were, so a trust taken back never leaves settings
+        // made under it in use; failing that, its servers go.
+        app.reloadWith(!same or trust_changed) catch |e| {
+            if (!app.project.trusted) app.config.language_servers = &.{};
+            return e;
+        };
         v.askTrust(if (app.project.trusted) &.{} else app.config.gated);
     }
 
@@ -393,6 +399,7 @@ const App = struct {
         defer if (app.ui) |u| u.wake();
         const result = commands.run(app.view, arena, author, name, args) catch |e| return .{ .failure = switch (e) {
             error.UnknownCommand => "no such command (list_commands lists them)",
+            error.NotAllowed => "only the person at swala's window may do that",
             error.BadArguments => "arguments that don't fit the command (list_commands has their schema)",
             error.NotSaved => "not saved (see swala's log)",
             error.Untitled => "untitled: not saved; swala's window asks where to save it",
@@ -694,7 +701,9 @@ test "a folder's own settings: those that run programs wait for its trust (#152)
     var kept = try @import("trust.zig").Trust.load(gpa, io, state);
     defer kept.deinit(gpa);
     try std.testing.expect(kept.trusts(root));
-    // Restricted again: off.
+    // Restricted again: off, even with the folder's file broken since
+    // (a reload would otherwise keep the settings in use).
+    try tmp.dir.writeFile(io, .{ .sub_path = "project/.swala/config.json", .data = "{ \"tab_width\": " });
     try view.restrictFolder();
     try app.followProject();
     try std.testing.expect(!serverNamed(&config, "./run-me"));
