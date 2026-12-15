@@ -472,7 +472,7 @@ plugins in the folders above are loaded, never a project's own.
 exit status is 1 on any. Beyond the manifest, it wants `authors` and `tags`, a grammar library for each target the
 repo builds (`x86_64-linux`, `aarch64-linux`), the one for this system loading, and the queries compiling. A
 grammar's `source` (`{ "repository": "https://…", "rev": "<40 hex>", "path": "src" }`) is what the repo builds it
-from.
+from. Loading a grammar runs its code: check only plugins you would install.
 
 Plugins sit between the machine's settings and yours: a plugin's server replaces the shipped or machine one for its
 language, and yours replaces the plugin's. Two plugins with a server for one language: the first by id is used, and

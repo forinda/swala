@@ -454,6 +454,10 @@ pub const targets = [_][]const u8{ "x86_64-linux", "aarch64-linux" };
 /// grammar without its library for one of `need` (`<arch>-<os>`), or
 /// whose library for this system won't load or whose queries don't
 /// compile.
+///
+/// It loads that library: native code that runs as it loads. Check only
+/// plugins you'd install, or somewhere with nothing to lose (the plugins
+/// repo's CI: a read-only token, no secrets).
 pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []const u8, need: []const []const u8) error{OutOfMemory}!usize {
     const before = problems;
     var arena: std.heap.ArenaAllocator = .init(gpa);
