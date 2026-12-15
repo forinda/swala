@@ -24,6 +24,7 @@
 // changes, not virtualized past that.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const zui = @import("zui");
 const md = @import("../markdown.zig");
 const view_mod = @import("../view.zig");
@@ -231,13 +232,12 @@ fn imageOf(v: *View, src: []const u8) !?zui.widgets.Pixels {
         gpa.free(path);
         return got.value_ptr.*;
     }
-    got.value_ptr.* = decode(v, gpa, path);
+    got.value_ptr.* = decode(gpa, path);
     return got.value_ptr.*;
 }
 
-fn decode(v: *View, gpa: std.mem.Allocator, path: []const u8) ?zui.widgets.Pixels {
-    const io = ioOf(v) orelse return null;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_image_bytes)) catch return null;
+fn decode(gpa: std.mem.Allocator, path: []const u8) ?zui.widgets.Pixels {
+    const bytes = readRegular(gpa, path, max_image_bytes) orelse return null;
     defer gpa.free(bytes);
     const ext = std.fs.path.extension(path);
     if (std.ascii.eqlIgnoreCase(ext, ".svg")) return null; // drawn as paths, below
@@ -255,22 +255,72 @@ fn decode(v: *View, gpa: std.mem.Allocator, path: []const u8) ?zui.widgets.Pixel
     return .{ .pixels = img.pixels, .width = img.width, .height = img.height };
 }
 
-fn ioOf(v: *const View) ?std.Io {
-    if (v.project.background) |bg| return bg.io;
-    if (v.recent_store) |st| return st.io;
-    return null;
+/// A regular file's bytes, at most `max`; null for anything else. Opened
+/// without blocking, so a FIFO with no writer can't hang the frame, and
+/// checked to be a regular file on the open handle (not a device).
+// ponytail: Linux only (its syscalls); elsewhere images show their alt
+// text until swala reads files without blocking there.
+fn readRegular(gpa: std.mem.Allocator, path: []const u8, max: usize) ?[]u8 {
+    if (builtin.os.tag != .linux) return null;
+    const linux = std.os.linux;
+    var z: [std.fs.max_path_bytes:0]u8 = undefined;
+    if (path.len >= z.len) return null;
+    @memcpy(z[0..path.len], path);
+    z[path.len] = 0;
+    const rc = linux.open(&z, .{ .CLOEXEC = true, .NONBLOCK = true, .NOCTTY = true }, 0);
+    if (linux.errno(rc) != .SUCCESS) return null;
+    const fd: linux.fd_t = @intCast(rc);
+    defer _ = linux.close(fd);
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true, .SIZE = true }, &st)) != .SUCCESS) return null;
+    if (!linux.S.ISREG(st.mode) or st.size > max) return null;
+    const out = gpa.alloc(u8, @intCast(st.size)) catch return null;
+    var n: usize = 0;
+    while (n < out.len) {
+        const got = linux.read(fd, out[n..].ptr, out.len - n);
+        switch (linux.errno(got)) {
+            .SUCCESS => if (got == 0) break else {
+                n += got;
+            },
+            .INTR => {},
+            else => {
+                gpa.free(out);
+                return null;
+            },
+        }
+    }
+    return out[0..n];
 }
 
-/// `rel` beside the shown document (owned), or null for an untitled one,
-/// an absolute path or one climbing out with `..` past the root.
-fn pathBeside(v: *const View, gpa: std.mem.Allocator, rel: []const u8) !?[]u8 {
+/// `rel` beside the shown document (owned), or null: for an untitled
+/// document, an absolute path, or one that leaves the project's folder
+/// (the document's own folder when there's no project) by `..`.
+// ponytail: a link (symlink) inside the folder can still point out of it;
+// what's read is only shown, and only regular files are.
+pub fn pathBeside(v: *const View, gpa: std.mem.Allocator, rel: []const u8) !?[]u8 {
     const d = v.document orelse return null;
     if (d.isUntitled() or rel.len == 0 or std.fs.path.isAbsolute(rel)) return null;
     // Without its query or fragment.
     const clean = rel[0 .. std.mem.indexOfAny(u8, rel, "?#") orelse rel.len];
     if (clean.len == 0) return null;
     const dir = std.fs.path.dirname(d.path) orelse ".";
-    return try std.fs.path.resolve(gpa, &.{ dir, clean });
+    const path = try std.fs.path.resolve(gpa, &.{ dir, clean });
+    errdefer gpa.free(path);
+    // The project's folder, when it's given the way the path is
+    // (both absolute or both relative); else the document's.
+    const project = v.project.root;
+    const base = if (project.len > 0 and std.fs.path.isAbsolute(project) == std.fs.path.isAbsolute(path)) project else dir;
+    const root = try std.fs.path.resolve(gpa, &.{base});
+    defer gpa.free(root);
+    const inside = if (std.mem.eql(u8, root, "."))
+        !std.fs.path.isAbsolute(path) and !std.mem.eql(u8, path, "..") and !std.mem.startsWith(u8, path, "../")
+    else
+        std.mem.startsWith(u8, path, root) and path.len > root.len and std.fs.path.isSep(path[root.len]);
+    if (!inside) {
+        gpa.free(path);
+        return null;
+    }
+    return path;
 }
 
 /// Draws the preview into `page`; what a click asked for, if anything.

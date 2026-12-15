@@ -607,11 +607,9 @@ pub const View = struct {
                 v.reveal_editor = v.editor;
             },
             .open => |rel| {
-                const d = v.document orelse return;
-                const clean = rel[0 .. std.mem.indexOfAny(u8, rel, "?#") orelse rel.len];
-                if (d.isUntitled() or clean.len == 0 or std.fs.path.isAbsolute(clean)) return;
-                const path = try std.fs.path.resolve(f.arena, &.{ std.fs.path.dirname(d.path) orelse ".", clean });
-                if (!(v.openFile(path) catch false)) v.say(.warning, "{s} didn't open.", .{clean});
+                const path = try @import("view/markdown_preview.zig").pathBeside(v, f.arena, rel) orelse
+                    return v.say(.info, "{s} is outside the folder; it isn't opened.", .{rel});
+                if (!(v.openFile(path) catch false)) v.say(.warning, "{s} didn't open.", .{rel});
             },
         }
     }

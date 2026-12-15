@@ -194,3 +194,44 @@ test "markdown preview (#211): each construct drawn, dark and light (goldens)" {
     try golden(&Theme.vscode_dark, "src/testdata/golden/markdown_preview_dark.png");
     try golden(&Theme.vscode_light, "src/testdata/golden/markdown_preview_light.png");
 }
+
+test "markdown preview (#211): nothing outside the folder is read or opened, and a FIFO never blocks the frame" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &path_buf,
+        \\![out](../../../outside.png)
+        \\
+        \\![pipe](pipe.png)
+        \\
+        \\![cat](cat.png)
+        \\
+        \\[out](../../../outside.md)
+        \\
+    );
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    // A FIFO with no writer: a blocking open would hang here.
+    var z_buf: [std.fs.max_path_bytes:0]u8 = undefined;
+    const fifo = try std.fmt.bufPrintSentinel(&z_buf, "{s}/pipe.png", .{h.view.project.root}, 0);
+    try std.testing.expectEqual(.SUCCESS, std.os.linux.errno(std.os.linux.mknodat(std.os.linux.AT.FDCWD, fifo, std.os.linux.S.IFIFO | 0o600, 0)));
+    try harness.runJsonForTest(&h.view, "{\"markdown_preview_toggle\": {}}");
+    try h.frame();
+    try h.frame();
+    // The image outside never looked up; the FIFO looked up, not read.
+    var it = h.view.md_preview.images.iterator();
+    var decoded: usize = 0;
+    while (it.next()) |e| {
+        try std.testing.expect(std.mem.indexOf(u8, e.key_ptr.*, "outside") == null);
+        if (e.value_ptr.* != null) decoded += 1;
+    }
+    try std.testing.expectEqual(2, h.view.md_preview.images.count());
+    try std.testing.expectEqual(1, decoded);
+    h.clickNode(.link, "out");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(std.mem.endsWith(u8, h.view.document.?.path, "doc.md"));
+}
