@@ -397,6 +397,9 @@ const App = struct {
         app.lock.lockUncancelable(app.io);
         defer app.lock.unlock(app.io);
         defer if (app.ui) |u| u.wake();
+        // Trust is given at swala's window only (#152): a remote client
+        // names whatever author it likes, the local one too.
+        if (std.mem.eql(u8, name, "trust_folder")) return .{ .failure = "only the person at swala's window may do that" };
         const result = commands.run(app.view, arena, author, name, args) catch |e| return .{ .failure = switch (e) {
             error.UnknownCommand => "no such command (list_commands lists them)",
             error.NotAllowed => "only the person at swala's window may do that",
@@ -707,6 +710,23 @@ test "a folder's own settings: those that run programs wait for its trust (#152)
     try view.restrictFolder();
     try app.followProject();
     try std.testing.expect(!serverNamed(&config, "./run-me"));
+}
+
+test "a remote client can't trust a folder, whatever author it names (#152)" {
+    const gpa = std.testing.allocator;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    try view.setProject(null, "/some/folder");
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const reply = App.runRemote(&app, arena.allocator(), Buffer.local, "trust_folder", null);
+    try std.testing.expect(reply == .failure);
+    try std.testing.expect(!view.trusts("/some/folder") and !view.trust_changed);
 }
 
 fn serverNamed(c: *const configMod.Config, cmd: []const u8) bool {
