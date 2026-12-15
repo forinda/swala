@@ -477,3 +477,12 @@ test "words (#22): the changed words of two lines, spaces and punctuation their 
     defer same.deinit(testing.allocator);
     try testing.expectEqual(0, same.a.len + same.b.len);
 }
+
+test "lines (#22): equal texts, one line or none, have no hunks" {
+    const gpa = std.testing.allocator;
+    for ([_][]const u8{ "same\n", "", "a\nb\n", "x" }) |t| {
+        const h = try lines(gpa, t, t, .{});
+        defer gpa.free(h);
+        try std.testing.expectEqual(0, h.len);
+    }
+}

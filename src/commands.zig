@@ -71,6 +71,17 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "toggle_panel", .description = "Show or hide the bottom panel (the problems).", .args = schemaOf(struct {}) },
     .{ .name = "focus_explorer", .description = "Show the explorer and give it the keys.", .args = schemaOf(struct {}) },
     .{ .name = "focus_problems", .description = "Show the problems panel and give it the keys.", .args = schemaOf(struct {}) },
+    .{ .name = "next_change", .description = "Go to the next change against HEAD (the gutter's bars), wrapping round.", .args = schemaOf(struct {}) },
+    .{ .name = "previous_change", .description = "Go to the change against HEAD before the caret, wrapping round.", .args = schemaOf(struct {}) },
+    .{ .name = "show_change", .description = "Say what the lines of the change against HEAD at the caret were.", .args = schemaOf(struct {}) },
+    .{ .name = "open_diff", .description = "Show the file's changes since HEAD in the text's place, inline or side by side; Escape closes them.", .args = schemaOf(struct {}) },
+    .{ .name = "revert_change", .description = "Put the change at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back.", .args = schemaOf(struct {}) },
+    .{ .name = "split_editor", .description = "The shown file in a new editor group right of the active one, which gets the keys; each group has its own tabs, and closing its last tab closes it. At most 4 groups.", .args = schemaOf(struct {}) },
+    .{ .name = "focus_group_1", .description = "The keys to the first editor group.", .args = schemaOf(struct {}) },
+    .{ .name = "focus_group_2", .description = "The keys to the second editor group, if there is one.", .args = schemaOf(struct {}) },
+    .{ .name = "focus_group_3", .description = "The keys to the third editor group, if there is one.", .args = schemaOf(struct {}) },
+    .{ .name = "focus_group_4", .description = "The keys to the fourth editor group, if there is one.", .args = schemaOf(struct {}) },
+    .{ .name = "review_changes", .description = "Every changed file's changes since HEAD in one list in the text's place: Enter on a line opens its file there, revert_change reverts a change; Escape closes it.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_tab_moves_focus", .description = "Make Tab move the focus between regions instead of typing a tab, or type it again.", .args = schemaOf(struct {}) },
     .{ .name = "show_accessibility_help", .description = "Say the keys for moving between regions, the command palette and Tab's mode.", .args = schemaOf(struct {}) },
     .{ .name = "zoom_in", .description = "Make the text bigger, a step of 10%, for this run (to 300%).", .args = schemaOf(struct {}) },
@@ -86,6 +97,9 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "quick_open", .description = "Open the palette of the project's files (ignore rules apply), matched as typed: the one chosen opens in a tab.", .args = schemaOf(struct {}) },
     .{ .name = "new_file", .description = "Open an untitled file in a new tab; saving it asks where.", .args = schemaOf(struct {}) },
     .{ .name = "open_file", .description = "Ask the desktop's open dialog for files; each one chosen opens in a tab. Needs xdg-desktop-portal.", .args = schemaOf(struct {}) },
+    .{ .name = "close_other_tabs", .description = "Close every tab of the editor group but the one shown; one with unsaved changes asks first, and the rest wait.", .args = schemaOf(struct {}) },
+    .{ .name = "close_tabs_to_right", .description = "Close the tabs right of the one shown; one with unsaved changes asks first, and the rest wait.", .args = schemaOf(struct {}) },
+    .{ .name = "close_all_tabs", .description = "Close every tab of the editor group; one with unsaved changes asks first, and the rest wait.", .args = schemaOf(struct {}) },
     .{ .name = "close_tab", .description = "Close the file shown; with unsaved changes the window asks first (Save, Discard or Cancel).", .args = schemaOf(struct {}) },
     .{ .name = "problems", .description = "The errors, warnings and infos of the open files, from every source: path, line and column (from 1, columns in code points), severity, message, source.", .args = schemaOf(struct {}) },
     .{ .name = "set_option", .description = "Set an option while swala runs, as config.json would.", .args = std.fmt.comptimePrint(
@@ -208,6 +222,17 @@ const titles = .{
     .toggle_panel = "Toggle Panel",
     .focus_explorer = "Focus Explorer",
     .focus_problems = "Focus Problems",
+    .next_change = "Go to Next Change",
+    .previous_change = "Go to Previous Change",
+    .show_change = "Show Change Against HEAD",
+    .open_diff = "Open Changes",
+    .revert_change = "Revert Change",
+    .review_changes = "Review Changes",
+    .split_editor = "Split Editor",
+    .focus_group_1 = "Focus First Editor Group",
+    .focus_group_2 = "Focus Second Editor Group",
+    .focus_group_3 = "Focus Third Editor Group",
+    .focus_group_4 = "Focus Fourth Editor Group",
     .toggle_tab_moves_focus = "Toggle Tab Key Moves Focus",
     .show_accessibility_help = "Show Accessibility Help",
     .zoom_in = "Zoom In",
@@ -223,6 +248,9 @@ const titles = .{
     .next_tab = "Next Tab",
     .previous_tab = "Previous Tab",
     .close_tab = "Close Tab",
+    .close_other_tabs = "Close Other Tabs",
+    .close_tabs_to_right = "Close Tabs to the Right",
+    .close_all_tabs = "Close All Tabs",
     .switch_tab = "Switch to Last Used Tab",
     .switch_tab_back = "Switch to Least Recently Used Tab",
     .reopen_closed_tab = "Reopen Closed Tab",
@@ -342,7 +370,7 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     // Trust is the person's to give (#152): not an agent's or a remote
     // client's, which could then run the folder's programs unasked.
     if (std.mem.eql(u8, name, "trust_folder") and author != Buffer.local) return error.NotAllowed;
-    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_panel", View.toggleProblems }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
+    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_panel", View.toggleProblems }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "next_change", nextChange }, .{ "previous_change", previousChange }, .{ "show_change", showChange }, .{ "open_diff", openDiff }, .{ "revert_change", revertChange }, .{ "review_changes", reviewChanges }, .{ "split_editor", splitEditor }, .{ "focus_group_1", focusGroup(0) }, .{ "focus_group_2", focusGroup(1) }, .{ "focus_group_3", focusGroup(2) }, .{ "focus_group_4", focusGroup(3) }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "close_other_tabs", View.closeOtherTabs }, .{ "close_tabs_to_right", View.closeTabsToRight }, .{ "close_all_tabs", View.closeAllTabs }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
         if (given.object.count() != 0) return error.BadArguments;
         try c[1](v);
         // An agent's toggle (or focus_*) leaves the keys where they are.
@@ -580,4 +608,40 @@ fn toggleTabMovesFocus(v: *View) error{}!void {
 
 fn showAccessibilityHelp(v: *View) error{}!void {
     @import("view/input.zig").showAccessibilityHelp(v);
+}
+
+fn nextChange(v: *View) !void {
+    try @import("view/input.zig").goToChange(v, false);
+}
+
+fn previousChange(v: *View) !void {
+    try @import("view/input.zig").goToChange(v, true);
+}
+
+fn showChange(v: *View) error{}!void {
+    @import("view/input.zig").showChange(v);
+}
+
+fn openDiff(v: *View) error{}!void {
+    @import("view/input.zig").openDiff(v);
+}
+
+fn revertChange(v: *View) !void {
+    try @import("view/input.zig").revertChange(v);
+}
+
+fn splitEditor(v: *View) !void {
+    if (try @import("view/groups.zig").split(v)) v.group_focus = true;
+}
+
+fn focusGroup(comptime k: usize) fn (*View) error{}!void {
+    return struct {
+        fn run(v: *View) error{}!void {
+            @import("view/groups.zig").focus(v, k);
+        }
+    }.run;
+}
+
+fn reviewChanges(v: *View) error{}!void {
+    @import("view/input.zig").reviewChanges(v);
 }

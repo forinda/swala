@@ -19,7 +19,7 @@ const View = view_mod.View;
 pub fn testView(ui: *zui.Ui, font: *const zui.Font, faces: *[1]zui.text.Face) !View {
     faces.* = .{.{ .font = font, .id = try ui.glyphs.addFont(font.*) }};
     // Only drawLine is used: no editor, no lines.
-    return .{ .faces = faces, .editor = undefined, .lines = undefined, .keymap = undefined, .widest = 0 };
+    return .{ .faces = faces, .editor = undefined, .lines = undefined, .keymap = undefined, .widest = 0, .vim = undefined };
 }
 
 /// x of every glyph drawLine emits.
@@ -150,6 +150,12 @@ pub const Harness = struct {
         var p = h.at(line, 0);
         p.x = h.colX(col);
         return p;
+    }
+
+    /// The first caret's offset.
+    pub fn caret(h: *Harness) usize {
+        const sel = h.view.editor.selectionsOf(Buffer.local) catch unreachable;
+        return sel.caret(&h.view.editor.buffer, 0);
     }
 
     /// Whether the first caret is drawn: the pixel in the middle of its

@@ -642,7 +642,9 @@ test "the window in dark, light and high contrast: drawn in each theme's colors,
     try h.init("{}", "{ \"tab_width\": 2 }");
     defer h.deinit();
     var count: ?usize = null;
-    for ([_]zui.Theme{ .dark, .light, zui.Theme.dark.highContrast(), zui.Theme.light.highContrast() }) |t| {
+    // Screenshots too (#89): `ZUI_UPDATE_GOLDENS=1` writes them anew.
+    const goldens = [_][]const u8{ "settings_dark", "settings_light", "settings_dark_high_contrast", "settings_light_high_contrast" };
+    for ([_]zui.Theme{ .dark, .light, zui.Theme.dark.highContrast(), zui.Theme.light.highContrast() }, goldens) |t, name| {
         h.ui.theme = t;
         h.ui.follow_system = false;
         try h.frame();
@@ -650,5 +652,7 @@ test "the window in dark, light and high contrast: drawn in each theme's colors,
         const bg = t.colors.background; // opaque: premultiplied is itself
         try testing.expectEqual(@as(u32, 0xff) << 24 | @as(u32, bg.r) << 16 | @as(u32, bg.g) << 8 | bg.b, bm.pixels[@as(usize, @intCast(bm.width)) * 700 + 5]);
         if (count) |n| try testing.expectEqual(n, h.ui.semantics.len) else count = h.ui.semantics.len;
+        var path_buf: [96]u8 = undefined;
+        try zui.testing.golden.expectMatchesFile(bm, try std.fmt.bufPrint(&path_buf, "src/testdata/golden/{s}.png", .{name}));
     }
 }

@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: MIT
+
+//! Changes against HEAD in the gutter (#23): added, changed and deleted
+//! lines as change bars, updated after each edit off the frame thread;
+//! Alt+F5 and Shift+Alt+F5 go to the next and previous change; a bar
+//! clicked (or `show_change`) says what the lines were.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const zui = @import("zui");
+const harness = @import("../test_harness.zig");
+const Harness = harness.Harness;
+const nodeOf = harness.nodeOf;
+
+/// Frames until the diff under way is in.
+fn settle(h: *Harness) !void {
+    var n: usize = 0;
+    try h.frame();
+    while (h.view.git_marks.busy() or !h.view.git_marks.current(h.view.editor.buffer.changes)) : (n += 1) {
+        if (n > 5000) return error.TestTimeout;
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+        try h.frame();
+    }
+    try h.frame();
+}
+
+/// The status fixture's repository, its same.txt ("same\n" in HEAD)
+/// shown.
+fn setUp(h: *Harness, p: *harness.ProjectFixture, tmp: *std.testing.TmpDir, path_buf: []u8) !void {
+    try p.init(h);
+    errdefer p.deinit();
+    try p.withFiles(h);
+    try @import("../../git/status.zig").writeWorkTree(tmp.dir);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(path_buf, "{s}/same.txt", .{root})));
+    errdefer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(600, 400, 1);
+    try settle(h);
+}
+
+test "git marks (#23): typed lines show as added, an edited one as changed, a removed one as deleted; HEAD's text unchanged has none" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // the fixture's links
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try std.testing.expectEqual(0, h.view.git_marks.hunks.len);
+    try h.view.run(.{ .select = .{ .tail = 5, .head = 5 } });
+    try h.view.run(.{ .insert = .{ .text = "more\nlines\n" } });
+    try settle(&h);
+    _ = nodeOf(&h.ui, .button, "Added lines 2 to 3") orelse return error.TestNoMark;
+    // Back to HEAD's text: no marks.
+    try h.view.run(.{ .select = .{ .tail = 5, .head = 16 } });
+    try h.view.run(.{ .insert = .{ .text = "" } });
+    try settle(&h);
+    try std.testing.expectEqual(0, h.view.git_marks.hunks.len);
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 4 } });
+    try h.view.run(.{ .insert = .{ .text = "SAME" } });
+    try settle(&h);
+    _ = nodeOf(&h.ui, .button, "Changed line 1") orelse return error.TestNoMark;
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 5 } });
+    try h.view.run(.{ .insert = .{ .text = "" } });
+    try settle(&h);
+    _ = nodeOf(&h.ui, .button, "Deleted line above line 1") orelse return error.TestNoMark;
+}
+
+test "git marks (#23): Alt+F5 goes to the next change, Shift+Alt+F5 the one before; show_change says what the lines were" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    // "a\nsame\nb\n": lines 1 and 3 added.
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    try h.view.run(.{ .insert = .{ .text = "a\n" } });
+    try h.view.run(.{ .select = .{ .tail = 7, .head = 7 } });
+    try h.view.run(.{ .insert = .{ .text = "b\n" } });
+    try settle(&h);
+    // From a change's own line: the next one, not itself.
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    h.key(.f5, .{ .alt = true });
+    try h.frame();
+    try std.testing.expectEqual(7, h.view.editor.buffer.text.lineStartAt(h.caret()));
+    h.key(.f5, .{ .alt = true, .shift = true });
+    try h.frame();
+    try std.testing.expectEqual(0, h.caret());
+    // Line 1 changed: its bar says it was "same".
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 9 } });
+    try h.view.run(.{ .insert = .{ .text = "x\n" } });
+    try settle(&h);
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    @import("../input.zig").showChange(&h.view);
+    try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "was: same") != null);
+}

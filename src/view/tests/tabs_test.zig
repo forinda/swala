@@ -251,8 +251,8 @@ test "tabs: moved in the strip, the files' order follows" {
     h.key(.page_down, .{ .ctrl = true, .shift = true });
     try h.frame();
     try h.frame();
-    try std.testing.expectEqual(t.open[1], t.files().list.items[0]);
-    try std.testing.expectEqual(t.open[0], t.files().list.items[1]);
+    try std.testing.expectEqual(t.open[1], h.view.tabs.items[0]);
+    try std.testing.expectEqual(t.open[0], h.view.tabs.items[1]);
     try std.testing.expectEqualStrings("a.txt", selectedTab(&h).?);
     try std.testing.expectEqualStrings("a.txt", shown(&h));
 }
@@ -419,11 +419,11 @@ test "tabs (#142): a file opened gets its tab right of the one shown" {
     try t.p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "d.txt", .data = "d" });
     var buf: [256]u8 = undefined;
     try std.testing.expect(try h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/d.txt", .{h.view.project.root})));
-    const l = t.files().list.items;
+    const l = h.view.tabs.items;
     for ([_][]const u8{ "a.txt", "d.txt", "b.txt", "c.txt" }, l) |want, o| try std.testing.expectEqualStrings(want, std.fs.path.basename(o.doc.path));
     // One open already keeps its place.
     try std.testing.expect(try h.view.openFile(t.open[2].doc.path));
-    try std.testing.expectEqual(t.open[2], t.files().list.items[3]);
+    try std.testing.expectEqual(t.open[2], h.view.tabs.items[3]);
 }
 
 test "tabs (#142): Ctrl+Shift+T opens again the files closed, the last first" {
@@ -450,4 +450,249 @@ test "tabs (#142): Ctrl+Shift+T opens again the files closed, the last first" {
     try h.frame();
     try std.testing.expectEqualStrings("a.txt", shown(&h));
     try std.testing.expectEqual(@as(usize, 3), t.files().list.items.len);
+}
+
+/// The document nodes ("text"), left to right.
+fn texts(h: *Harness, out: []zui.semantics.Node) []zui.semantics.Node {
+    var n: usize = 0;
+    for (h.ui.semantics) |node| if (node.role == .document and std.mem.eql(u8, node.label, "text") and n < out.len) {
+        out[n] = node;
+        n += 1;
+    };
+    std.mem.sort(zui.semantics.Node, out[0..n], {}, struct {
+        fn less(_: void, a: zui.semantics.Node, b: zui.semantics.Node) bool {
+            return a.bounds.x < b.bounds.x;
+        }
+    }.less);
+    return out[0..n];
+}
+
+fn centre(node: zui.semantics.Node) zui.Event.Point {
+    return .{ .x = node.bounds.x + node.bounds.w / 2, .y = node.bounds.y + node.bounds.h / 2 };
+}
+
+test "groups (#188): Ctrl+Backslash splits right with the file shown; each group its tabs; a tab chosen in the other makes it active" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    h.key(.backslash, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    var buf: [4]zui.semantics.Node = undefined;
+    const two = texts(&h, &buf);
+    try std.testing.expectEqual(2, two.len);
+    try std.testing.expect(two[0].bounds.x + two[0].bounds.w <= two[1].bounds.x);
+    // The new group, right, has the keys and one tab: a.txt.
+    try std.testing.expectEqual(1, h.view.group);
+    try std.testing.expectEqual(1, h.view.tabs.items.len);
+    try std.testing.expect(two[1].state.focused);
+    // b.txt's tab is the first group's: chosen, that group is active.
+    h.clickNode(.tab, "b.txt");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.group);
+    try std.testing.expectEqualStrings("b.txt", shown(&h));
+    // Ctrl+2: the second again, still showing a.txt.
+    h.key(.@"2", .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.group);
+    try std.testing.expectEqualStrings("a.txt", shown(&h));
+    try std.testing.expect(texts(&h, &buf)[1].state.focused);
+    // Its last tab closed: the group goes, a.txt stays open in the first.
+    h.key(.w, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(1, texts(&h, &buf).len);
+    try std.testing.expectEqual(0, h.view.group);
+    try std.testing.expectEqual(3, t.files().list.items.len);
+    try std.testing.expectEqual(3, h.view.tabs.items.len);
+    try std.testing.expect(texts(&h, &buf)[0].state.focused);
+}
+
+test "groups (#188): a click on the other group's text gives it the keys, typing there" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    h.key(.backslash, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    // The second group shows b.txt.
+    h.clickNode(.tab, "a.txt"); // the first group's strip comes first
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.group);
+    try h.view.showOpen(t.open[1]);
+    try h.frame();
+    var buf: [4]zui.semantics.Node = undefined;
+    // A click on the right text: group 1 (a.txt) active, typing in a.
+    h.click(centre(texts(&h, &buf)[1]));
+    try h.frame();
+    h.w.inject(.{ .text = .init("Z") });
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.group);
+    try std.testing.expectEqualStrings("a.txt", shown(&h));
+    const a = try t.open[0].doc.editor.buffer.text.dupe(std.testing.allocator, 0, t.open[0].doc.editor.buffer.len());
+    defer std.testing.allocator.free(a);
+    try std.testing.expect(std.mem.indexOfScalar(u8, a, 'Z') != null);
+    try std.testing.expectEqual("b.txt".len, t.open[1].doc.editor.buffer.len());
+}
+
+fn rightClickNode(h: *Harness, role: zui.semantics.Role, label: []const u8) void {
+    const b = nodeOf(&h.ui, role, label).?.bounds;
+    const p: zui.Event.Point = .{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 };
+    h.w.inject(.{ .pointer_motion = p });
+    h.w.inject(.{ .pointer_button = .{ .button = .right, .pressed = true, .x = p.x, .y = p.y } });
+    h.w.inject(.{ .pointer_button = .{ .button = .right, .pressed = false, .x = p.x, .y = p.y } });
+}
+
+fn tabLabels(h: *Harness, buf: [][]const u8) [][]const u8 {
+    var n: usize = 0;
+    for (h.ui.semantics) |node| if (node.role == .tab and n < buf.len) {
+        buf[n] = node.label;
+        n += 1;
+    };
+    return buf[0..n];
+}
+
+test "tabs: a right click on a tab: Close to the Right, then Close Others; the last tab's Close to the Right disabled" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    rightClickNode(&h, .tab, "c.txt");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Close to the Right").?.state.disabled);
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
+    rightClickNode(&h, .tab, "b.txt");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.menuitem, "Close to the Right");
+    try h.frame();
+    try h.frame();
+    var buf: [8][]const u8 = undefined;
+    var l = tabLabels(&h, &buf);
+    try std.testing.expectEqual(2, l.len);
+    try std.testing.expectEqualStrings("a.txt", l[0]);
+    try std.testing.expectEqualStrings("b.txt", l[1]);
+    try std.testing.expectEqual(2, t.files().list.items.len);
+    // c.txt reopened, then the others closed from b.txt's menu: b shown.
+    h.key(.t, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(3, tabLabels(&h, &buf).len);
+    rightClickNode(&h, .tab, "b.txt");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.menuitem, "Close Others");
+    try h.frame();
+    try h.frame();
+    l = tabLabels(&h, &buf);
+    try std.testing.expectEqual(1, l.len);
+    try std.testing.expectEqualStrings("b.txt", l[0]);
+    try std.testing.expectEqualStrings("b.txt", shown(&h));
+}
+
+test "tabs: Ctrl+K Ctrl+W closes every tab, leaving an untitled one; a changed file asks first" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    h.key(.k, .{ .ctrl = true });
+    h.key(.w, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(1, t.files().list.items.len);
+    try std.testing.expect(t.files().list.items[0].doc.isUntitled());
+    // A changed file: the Save Changes? dialog, the others closed first.
+    var buf: [256]u8 = undefined;
+    for ([_][]const u8{ "a.txt", "b.txt" }) |name| try std.testing.expect(try h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/{s}", .{ h.view.project.root, name })));
+    h.w.inject(.{ .text = .init("x") }); // b.txt changed
+    try h.frame();
+    h.key(.k, .{ .ctrl = true });
+    h.key(.w, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.close_dialog);
+    try std.testing.expectEqualStrings("b.txt", shown(&h));
+}
+
+test "groups (#188): a changed file's tab closed while another group has it: no question, the changes kept there" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    h.key(.backslash, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    h.key(.w, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.close_dialog);
+    try std.testing.expectEqual(0, h.view.group);
+    try std.testing.expect(t.open[0].doc.modified());
+    try std.testing.expectEqual(3, h.view.tabs.items.len);
+}
+
+test "groups (#188): only the active group draws its caret" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    h.key(.backslash, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.key(.@"1", .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.caretShown());
+    // The right group's caret, where its geometry puts it: not drawn.
+    const groups = @import("../groups.zig");
+    groups.activate(&h.view, 1);
+    defer groups.activate(&h.view, 0);
+    try std.testing.expect(!h.caretShown());
+}
+
+test "groups (#188, #112): a toast once, above the status bar, with two groups" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    h.key(.backslash, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.view.status_bar_shown = true;
+    h.key(.equal, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    var n: usize = 0;
+    var toast: zui.semantics.Node = undefined;
+    for (h.ui.semantics) |node| if (node.role == .status and std.mem.eql(u8, node.label, "Text 110%")) {
+        toast = node;
+        n += 1;
+    };
+    try std.testing.expectEqual(1, n);
+    const bar = nodeOf(&h.ui, .group, "Status Bar").?.bounds;
+    try std.testing.expect(toast.bounds.y + toast.bounds.h <= bar.y);
 }
