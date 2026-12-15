@@ -773,8 +773,8 @@ fn ignoreSigpipe() void {
 
 /// Starts `argv` as a process with piped stdin and stdout (stderr is
 /// swala's), its pipes nonblocking.
-pub fn spawn(io: std.Io, argv: []const []const u8) LaunchError!Pipes {
-    const child = std.process.spawn(io, .{ .argv = argv, .stdin = .pipe, .stdout = .pipe, .stderr = .inherit }) catch |e| return switch (e) {
+pub fn spawn(io: std.Io, argv: []const []const u8, env: ?*const std.process.Environ.Map) LaunchError!Pipes {
+    const child = std.process.spawn(io, .{ .argv = argv, .environ_map = env, .stdin = .pipe, .stdout = .pipe, .stderr = .inherit }) catch |e| return switch (e) {
         error.FileNotFound => error.NotFound,
         error.OutOfMemory => error.OutOfMemory,
         else => {
@@ -1306,7 +1306,7 @@ test "a real process: its exit is heard through a Sources watch and it is reaped
         pid: ?linux.pid_t = null,
         fn call(ctx: *anyopaque, argv: []const []const u8) LaunchError!Pipes {
             const sp: *@This() = @ptrCast(@alignCast(ctx));
-            const p = try spawn(sp.io, argv);
+            const p = try spawn(sp.io, argv, null);
             sp.pid = p.pid;
             return p;
         }

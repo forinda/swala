@@ -19,6 +19,7 @@ const configMod = @import("config.zig");
 const watchMod = @import("watch.zig");
 const themeMod = @import("theme.zig");
 const SettingsWindow = @import("settings_window.zig").Window;
+const env_probe = @import("env_probe.zig");
 const layersMod = @import("layers.zig");
 const Watch = watchMod.Watch;
 const Keymap = @import("keymap.zig").Keymap;
@@ -133,7 +134,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer s.deinit();
     const view = &s.view;
     // Language servers for the files open (#46), in the working folder.
-    var io_servers = io;
+    const io_servers = io;
     // The project is the folder named (`swala <folder>`, `swala .`), else
     // none (#122): the working folder isn't taken for one. With no
     // arguments, the Welcome tab.
@@ -152,8 +153,23 @@ pub fn main(init: std.process.Init) !u8 {
     const project = folder orelse last;
     const root = project orelse cwd_root;
     view.project.root = project orelse "";
-    var servers = try Servers.init(gpa, &s.config, &s.files, Servers.processLaunch(&io_servers), root);
+    // The environment programs start with (#150): swala's own, the
+    // login shell's once read (servers wait for it), each trusted
+    // project's.
+    var penv: env_probe.Env = .{ .gpa = gpa, .process = try env.clone(gpa) };
+    defer penv.deinit();
+    var spawner: Servers.Spawner = .{ .io = io_servers, .gpa = gpa, .env = &penv, .config = &s.config };
+    var servers = try Servers.init(gpa, &s.config, &s.files, spawner.launch(), root);
     defer servers.deinit();
+    const probe: ?*env_probe.Probe = if (env_probe.wanted(io, env)) env_probe.Probe.start(gpa, io, env.get("SHELL").?, env.get("HOME") orelse "/", env, env_probe.timeout_ms, nowMs(io), .{ .ctx = &ui, .call = struct {
+        fn call(ctx: *anyopaque) void {
+            @as(*zui.Ui, @ptrCast(@alignCast(ctx))).wake();
+        }
+    }.call }) catch |e| blk: {
+        std.log.info("the login shell's environment not read: {t}", .{e});
+        break :blk null;
+    } else null;
+    servers.hold = probe != null;
     view.servers = &servers;
     // The project's session (#138): its tabs back; with no arguments and
     // none, the Welcome tab.
@@ -229,8 +245,9 @@ pub fn main(init: std.process.Init) !u8 {
         std.log.info("debug server listening on {s}", .{p});
     }
     defer if (build_options.debug_server) debug.deinit();
-    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = if (shown) |o| o.languageName() else null, .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path };
+    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = if (shown) |o| o.languageName() else null, .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path, .penv = &penv, .probe = probe, .spawner = &spawner, .shell = env_probe.projectShell(env) };
     defer app.settings.deinit(gpa);
+    defer app.stopProbe();
     // For timing a start (hyperfine): the run ends once the first frame
     // is shown.
     app.exit_after_first = std.mem.eql(u8, env.get("SWALA_STARTUP_EXIT") orelse "", "1");
@@ -324,6 +341,21 @@ const App = struct {
     logged: bool = false,
     /// The folder open's own settings layer (`.swala/`, #152).
     project: ProjectLayer = .{},
+    /// The environments programs start with (#150); null in tests that
+    /// don't read one.
+    penv: ?*env_probe.Env = null,
+    /// The login shell asked for its environment, running.
+    probe: ?*env_probe.Probe = null,
+    /// The folder `probe` runs in; null: the app's own (`$HOME`).
+    probe_root: ?[]u8 = null,
+    /// A trusted folder waiting for its probe.
+    want_probe: ?[]u8 = null,
+    /// The "reading" note was said.
+    probe_said: bool = false,
+    /// The language servers' launch: where they start.
+    spawner: ?*Servers.Spawner = null,
+    /// The shell asked (`$SHELL`), for the project probes.
+    shell: ?[]const u8 = null,
 
     const ProjectLayer = struct {
         /// The folder last seen open (the view's `project_root`).
@@ -350,6 +382,83 @@ const App = struct {
         return app.project.all[0 .. n + 1];
     }
 
+    /// A trusted folder's probe, when one waits and none runs.
+    fn startProbe(app: *App) void {
+        if (app.probe != null) return;
+        const root = app.want_probe orelse return;
+        const pe = app.penv orelse return;
+        const shell = app.shell orelse return;
+        app.want_probe = null;
+        const base = if (pe.login) |*m| m else &pe.process;
+        app.probe = env_probe.Probe.start(app.gpa, app.io, shell, root, base, env_probe.timeout_ms, nowMs(app.io), if (app.ui) |u| .{ .ctx = u, .call = struct {
+            fn call(ctx: *anyopaque) void {
+                @as(*zui.Ui, @ptrCast(@alignCast(ctx))).wake();
+            }
+        }.call } else null) catch |e| {
+            std.log.info("{s}: its environment not read: {t}", .{ root, e });
+            app.gpa.free(root);
+            return;
+        };
+        app.probe_root = root;
+        if (app.servers) |s| s.hold = true;
+    }
+
+    /// Takes a finished probe's environment, says a slow or failed one,
+    /// starts the next and lets the servers start once none runs. The
+    /// milliseconds until a frame should look again, if it should.
+    fn pollProbe(app: *App, now_ms: i64) !?u32 {
+        const p = app.probe orelse return null;
+        if (!p.finished()) {
+            if (p.slow(now_ms) and !app.probe_said) {
+                app.probe_said = true;
+                app.view.say(.info, "Reading the environment from your login shell ({s})…", .{std.fs.path.basename(p.shell)});
+            }
+            return if (app.probe_said) null else @intCast(@max(1, p.started_ms + env_probe.slow_ms - now_ms));
+        }
+        app.probe = null;
+        const root = app.probe_root;
+        app.probe_root = null;
+        defer if (root) |r| app.gpa.free(r);
+        const said = app.probe_said;
+        app.probe_said = false;
+        const shell = std.fs.path.basename(p.shell);
+        var name_buf: [64]u8 = undefined;
+        const name = std.fmt.bufPrint(&name_buf, "{s}", .{shell}) catch "the shell";
+        if (p.finish()) |map| {
+            if (app.penv) |pe| {
+                if (root) |r| try pe.putProject(r, map) else {
+                    if (pe.login) |*old| old.deinit();
+                    pe.login = map;
+                }
+            } else {
+                var m = map;
+                m.deinit();
+            }
+            if (said) app.view.notice.revealed = false;
+        } else |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Timeout => app.view.say(.warning, "Your login shell ({s}) took over {d} s to give its environment; programs start without what it sets.", .{ name, env_probe.timeout_ms / 1000 }),
+            error.Failed => app.view.say(.warning, "Your login shell's ({s}) environment couldn't be read (swala's log says why); programs start without what it sets.", .{name}),
+        }
+        app.startProbe();
+        if (app.probe == null) if (app.servers) |s| s.release();
+        return null;
+    }
+
+    /// Waits for a probe still running (at most its timeout) and drops
+    /// what's left.
+    fn stopProbe(app: *App) void {
+        if (app.probe) |p| if (p.finish()) |map| {
+            var m = map;
+            m.deinit();
+        } else |_| {};
+        app.probe = null;
+        if (app.probe_root) |r| app.gpa.free(r);
+        if (app.want_probe) |r| app.gpa.free(r);
+        app.probe_root = null;
+        app.want_probe = null;
+    }
+
     /// Another folder open, or its trust changed: its settings read
     /// again, and the question asked when some wait for its trust.
     fn followProject(app: *App) !void {
@@ -370,6 +479,18 @@ const App = struct {
             }
         }
         app.project.trusted = if (now) |r| v.trusts(r) else false;
+        if (app.spawner) |sp| sp.root = app.project.root;
+        // The folder's own environment (#150): read when trusted, gone
+        // when not.
+        if (app.penv) |pe| if (app.project.root) |r| {
+            if (!app.project.trusted) {
+                pe.removeProject(r);
+            } else if (!pe.projects.contains(r)) {
+                if (app.want_probe) |w| app.gpa.free(w);
+                app.want_probe = try app.gpa.dupe(u8, r);
+                app.startProbe();
+            }
+        };
         // Another folder, or its trust changed: its settings whatever the
         // last ones were, so a trust taken back never leaves settings
         // made under it in use; failing that, its servers go.
@@ -468,6 +589,7 @@ const App = struct {
         app.timeStartup(f);
         app.followScheme(f);
         try app.followProject();
+        if (try app.pollProbe(nowMs(app.io))) |ms| f.redraw_in = @min(f.redraw_in orelse ms, ms);
         if (app.servers) |s| try s.poll(f);
         try app.buildView(f);
         // The Settings tab's rows (#123), where the view left room.
@@ -729,6 +851,72 @@ test "a remote client can't trust a folder, whatever author it names (#152)" {
     try std.testing.expect(!view.trusts("/some/folder") and !view.trust_changed);
 }
 
+test "the login shell's environment (#150): taken when read; a slow one said, a failed one said; a trusted folder's read in it" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    defer @import("lines.zig").setTabWidth(4);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try tmp.dir.realPathFile(io, ".", &buf)];
+    // A shell whose rc sets a variable naming the folder it ran in.
+    try tmp.dir.writeFile(io, .{ .sub_path = "sh", .data = "#!/bin/sh\nexport RAN_IN=\"$(basename \"$(pwd)\")\"\nexec /bin/sh -c \"$4\"\n" });
+    try tmp.dir.setFilePermissions(io, "sh", .executable_file, .{});
+    try tmp.dir.writeFile(io, .{ .sub_path = "slow", .data = "#!/bin/sh\nsleep 5\n" });
+    try tmp.dir.setFilePermissions(io, "slow", .executable_file, .{});
+    try tmp.dir.createDirPath(io, "proj");
+    var sh_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const sh = try std.fmt.bufPrint(&sh_buf, "{s}/sh", .{dir});
+    var penv: env_probe.Env = .{ .gpa = gpa, .process = .init(gpa) };
+    defer penv.deinit();
+    try penv.process.put("PATH", "/usr/bin:/bin");
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &view, .config = &config, .layers = &.{}, .language = null, .penv = &penv, .shell = sh };
+    defer app.stopProbe();
+    defer app.project.deinit(io, gpa);
+    app.probe = try env_probe.Probe.start(gpa, io, sh, dir, &penv.process, env_probe.timeout_ms, 0, null);
+    while (!app.probe.?.finished()) try io.sleep(.fromMilliseconds(1), .awake);
+    try std.testing.expectEqual(null, try app.pollProbe(1));
+    try std.testing.expectEqualStrings(std.fs.path.basename(dir), penv.login.?.get("RAN_IN").?);
+    // A hanging shell: said after 3 s, then given up on and said.
+    var slow_buf: [std.fs.max_path_bytes]u8 = undefined;
+    app.probe = try env_probe.Probe.start(gpa, io, try std.fmt.bufPrint(&slow_buf, "{s}/slow", .{dir}), dir, &penv.process, 300, 0, null);
+    try std.testing.expectEqual(3000, (try app.pollProbe(0)).?);
+    _ = try app.pollProbe(3000);
+    try std.testing.expect(std.mem.indexOf(u8, view.notice.text(), "Reading the environment") != null);
+    while (!app.probe.?.finished()) try io.sleep(.fromMilliseconds(1), .awake);
+    _ = try app.pollProbe(3100);
+    try std.testing.expect(std.mem.indexOf(u8, view.notice.text(), "took over") != null);
+    // A trusted folder: its own environment read there.
+    var state = try tmp.dir.createDirPathOpen(io, "state", .{});
+    defer state.close(io);
+    view.trust_store = .{ .io = io, .dir = state };
+    var proj_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const proj = proj_buf[0..try tmp.dir.realPathFile(io, "proj", &proj_buf)];
+    try view.setProject(null, proj);
+    try view.trustFolder();
+    try app.followProject();
+    try std.testing.expect(app.probe != null);
+    while (!app.probe.?.finished()) try io.sleep(.fromMilliseconds(1), .awake);
+    _ = try app.pollProbe(0);
+    try std.testing.expectEqualStrings("proj", penv.projects.get(proj).?.get("RAN_IN").?);
+    // Its trust taken back: its environment goes.
+    try view.restrictFolder();
+    try app.followProject();
+    try std.testing.expect(!penv.projects.contains(proj));
+}
+
+/// Milliseconds on the awake clock: when probes started and how long.
+fn nowMs(io: std.Io) i64 {
+    return @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_ms));
+}
+
 fn serverNamed(c: *const configMod.Config, cmd: []const u8) bool {
     for (c.language_servers) |s| if (s.command) |argv| if (std.mem.eql(u8, argv[0], cmd)) return true;
     return false;
@@ -907,6 +1095,7 @@ test {
     _ = @import("session.zig");
     _ = @import("icons.zig");
     _ = @import("trust.zig");
+    _ = @import("env_probe.zig");
     _ = @import("log.zig");
     _ = @import("startup.zig");
     _ = @import("theme.zig");

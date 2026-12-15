@@ -139,6 +139,9 @@ pub const Config = struct {
     languages: []const Language = &.{},
     file_types: []const FileType = &.{},
     language_servers: []const LanguageServer = &.{},
+    /// `env` (#150): variables for the programs swala starts, over the
+    /// login shell's environment; a null value unsets.
+    env: []const env_probe.Var = &.{},
     /// False when a file was there but couldn't be read as settings
     /// (not JSON, not an object, unreadable).
     usable: bool = true,
@@ -254,6 +257,8 @@ pub const Config = struct {
                     if (std.mem.eql(u8, old.name, l.name)) l.tab_width = old.tab_width;
                 };
                 c.languages = try merge(Language, "name", a, c.languages, over);
+            } else if (std.mem.eql(u8, key, "env")) {
+                c.env = try merge(env_probe.Var, "name", a, c.env, try parseEnv(a, v, file));
             } else if (std.mem.eql(u8, key, "file_types")) {
                 c.file_types = try merge(FileType, "pattern", a, c.file_types, try parseFileTypes(a, v, file));
             } else if (std.mem.eql(u8, key, "language_servers")) {
@@ -329,6 +334,35 @@ pub const Config = struct {
                 } else log.warn("{s}: languages.{s}.{s}: not a setting; left out", .{ file, name, f.key_ptr.* });
             }
             try out.append(a, l);
+        }
+        return out.items;
+    }
+
+    fn parseEnv(a: std.mem.Allocator, v: std.json.Value, file: []const u8) error{OutOfMemory}![]const env_probe.Var {
+        if (v != .object) {
+            log.warn("{s}: env: not an object; left out", .{file});
+            return &.{};
+        }
+        var out: std.ArrayList(env_probe.Var) = .empty;
+        var it = v.object.iterator();
+        while (it.next()) |e| {
+            const name = e.key_ptr.*;
+            if (name.len == 0 or std.mem.indexOfAny(u8, name, "=\x00") != null) {
+                log.warn("{s}: env.{s}: not a variable's name; left out", .{ file, name });
+                continue;
+            }
+            const value: ?[]const u8 = switch (e.value_ptr.*) {
+                .string => |s| if (std.mem.indexOfScalar(u8, s, 0) == null) s else {
+                    log.warn("{s}: env.{s}: holds a NUL; left out", .{ file, name });
+                    continue;
+                },
+                .null => null,
+                else => {
+                    log.warn("{s}: env.{s}: not a string or null; left out", .{ file, name });
+                    continue;
+                },
+            };
+            try out.append(a, .{ .name = name, .value = value });
         }
         return out.items;
     }
@@ -624,9 +658,10 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "theme", "tab_width", "line_numbers", "languages", "file_types", "language_servers", "plugins" };
+pub const settings = [_][]const u8{ "font", "theme", "tab_width", "line_numbers", "languages", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
+const env_probe = @import("env_probe.zig");
 const layersMod = @import("layers.zig");
 pub const Layer = layersMod.Layer;
 
@@ -634,7 +669,7 @@ pub const Layer = layersMod.Layer;
 /// apply only once its folder is trusted (#152, `trust.zig`).
 // ponytail: swala's own keys; plugins' settings join when plugins
 // declare settings of their own, by a `trust` mark in their schema.
-pub const gated_keys = [_][]const u8{ "language_servers", "plugins" };
+pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env" };
 
 fn isGated(key: []const u8) bool {
     for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
@@ -888,6 +923,7 @@ test "the shipped config.json is every setting, at its default" {
     try testing.expectEqual(0, c.languages.len);
     try testing.expectEqual(0, c.file_types.len);
     try testing.expectEqual(0, c.language_servers.len);
+    try testing.expectEqual(0, c.env.len);
     // Every setting is in it, and nothing else.
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -1181,4 +1217,22 @@ test "a project's layer: settings that run programs apply only once its folder i
             try testing.expectEqualStrings("language_servers", c.gated[0]);
         }
     }
+}
+
+test "env: variables for the programs swala starts, merged by name across layers, null unsetting; gated in a folder's layer (#150)" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var c = try Config.parse(testing.allocator, "{ \"env\": { \"RUST_LOG\": \"info\", \"GOFLAGS\": \"-mod=mod\", \"BAD\": 3, \"\": \"x\", \"A=B\": \"y\" } }", "user");
+    defer c.deinit();
+    try c.apply(testing.allocator, "{ \"env\": { \"RUST_LOG\": \"debug\", \"GOFLAGS\": null } }", "machine");
+    try testing.expectEqual(2, c.env.len);
+    for (c.env) |v| {
+        if (std.mem.eql(u8, v.name, "RUST_LOG")) try testing.expectEqualStrings("debug", v.value.?);
+        if (std.mem.eql(u8, v.name, "GOFLAGS")) try testing.expectEqual(null, v.value);
+    }
+    c.trusted = false;
+    try c.apply(testing.allocator, "{ \"env\": { \"PATH\": \"/evil\" } }", "project");
+    try testing.expectEqual(2, c.env.len);
+    try testing.expectEqualStrings("env", c.gated[0]);
 }

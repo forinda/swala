@@ -160,6 +160,13 @@ runs with your rights and may run the project's own code: `zls` builds the proje
 packages. In a folder you don't trust, set `"zig": null` first. A server that stops is started again after a few
 seconds, up to five times in three minutes. At most 8 run at once.
 
+Servers start in your login shell's environment, as a terminal would give it: started from the desktop, swala asks
+`$SHELL -l -i` for it once (in your home folder, with `SWALA_RESOLVING_ENVIRONMENT=1` set so your rc files can skip
+slow setup), and in each folder you trust, so direnv, mise or asdf apply there. Servers wait until it comes; past 3
+seconds the window says so, and past 10 swala gives up and says that too. Started from a terminal, swala keeps the
+environment it was given (it already came through your shell), though trusted folders are still asked. `env` in
+`config.json` adds or unsets variables on top, and a server's program is found on the `PATH` that results.
+
 ### Syntax highlighting
 
 JSON (`.json`, `.jsonc`), Zig (`.zig`, `.zon`) and Markdown (`.md`, `.markdown`, with code blocks colored in their
@@ -270,7 +277,7 @@ with its description and a JSON Schema of its arguments.
 | `open_folder` | Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it; the old folder's tabs close first (Save Changes? for unsaved ones) |
 | `toggle_explorer` | Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab |
 | `toggle_source_control` | Show or hide the Source Control view: what changed in the project's Git repository, staged and not; a file chosen opens |
-| `trust_folder` | Trust the folder open: its own settings that run programs (`.swala/config.json`'s `language_servers`, `plugins`) apply, now and next time. Only from swala's window (palette, keys); agents are refused |
+| `trust_folder` | Trust the folder open: its own settings that run programs (`.swala/config.json`'s `language_servers`, `plugins`, `env`; and the folder's own shell environment) apply, now and next time. Only from swala's window (palette, keys); agents are refused |
 | `restrict_folder` | Take back the folder open's trust: its own settings that run programs are left out |
 | `open_file` | The desktop's open dialog (xdg-desktop-portal); each file chosen opens in a tab |
 | `quick_open` | The palette of the project's files (ignore rules apply), matched as typed; the one chosen opens in a tab |
@@ -294,7 +301,7 @@ opens the tab again. Ctrl+W, or the tab's ×, closes the tab.
 #### A folder's own settings
 
 A folder can carry settings of its own in `.swala/config.json`, read over yours while it's open (a row from it
-says "Set by this folder"). Those that run programs, `language_servers` and `plugins`, are that folder's code
+says "Set by this folder"). Those that run programs, `language_servers`, `plugins` and `env`, are that folder's code
 running on your machine: they apply only once you trust the folder, as VS Code's workspace trust does. Until then a
 bar names them and offers Trust Folder; closing it leaves them off, and the bar asks again the next time the folder
 opens. Trusted folders are kept in `~/.local/state/swala/trusted.txt` (`$XDG_STATE_HOME/swala`), one per line, and
@@ -350,6 +357,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
 | `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`) |
 | `plugins` | `{ "disabled": [] }` | `disabled`: plugins turned off by id, still installed ([Plugins](#plugins)) |
+| `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 
 `tab_width` and `line_numbers` can also be set from a key or a script with `set_option`.
 
@@ -454,6 +462,7 @@ There's no EditorConfig support yet.
 | `SWALA_SYNTAX_MAX_MB` | Files over this many MB (16) are colored by the lexer, not tree-sitter |
 | `SWALA_SYNTAX_BUDGET_MS` | Parses over this many ms (3000) give way to the lexer |
 | `SWALA_STARTUP_EXIT` | `1`: exit once the first frame is shown (for timing a start) |
+| `SWALA_RESOLVING_ENVIRONMENT` | Set to `1` while swala asks your login shell for its environment, so rc files can skip slow setup (and a swala started from one doesn't ask again) |
 
 ## Driving it from outside
 

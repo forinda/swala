@@ -21,6 +21,7 @@
 
 const Servers = @This();
 const std = @import("std");
+const env_probe = @import("../env_probe.zig");
 const builtin = @import("builtin");
 const zui = @import("zui");
 const Client = @import("Client.zig");
@@ -47,6 +48,9 @@ gpa: std.mem.Allocator,
 config: *const Config,
 files: *Files,
 launch: Client.Launch,
+/// Servers wait to start (#150): the environment they'd start with is
+/// still being read from the login shell. `release` starts them.
+hold: bool = false,
 /// The working folder, absolute; owned.
 root: []u8,
 /// It as a `file:` URI; owned.
@@ -113,6 +117,8 @@ const Server = struct {
     timer: ?zui.Sources.Timer = null,
     /// Not restarted again.
     gave_up: bool = false,
+    /// Asked to start while `hold`: `release` starts it.
+    waiting: bool = false,
     /// Its death was taken care of.
     mourned: bool = true,
 };
@@ -220,6 +226,15 @@ fn freeServer(s: *Servers, sv: *Server) void {
     s.gpa.free(sv.language);
     s.gpa.free(sv.source);
     s.gpa.destroy(sv);
+}
+
+/// Starts the servers that waited while `hold`.
+pub fn release(s: *Servers) void {
+    s.hold = false;
+    for (s.servers.items) |sv| if (sv.waiting) {
+        sv.waiting = false;
+        s.start(sv);
+    };
 }
 
 /// Before the view builds: restarts due, what the servers sent.
@@ -391,6 +406,10 @@ fn copyValue(gpa: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!std.j
 
 fn start(s: *Servers, sv: *Server) void {
     if (sv.gave_up or sv.client.state != .dead) return;
+    if (s.hold) {
+        sv.waiting = true;
+        return;
+    }
     // ponytail: Linux only (the client's pipes and processes are Linux
     // syscalls); Windows and macOS want their own spawn and pipes
     // (forinda/z-ui#633).
@@ -686,14 +705,32 @@ pub fn fileUri(gpa: std.mem.Allocator, root: []const u8, path: []const u8) error
     return out.toOwnedSlice(gpa);
 }
 
-/// The real launch: `Client.spawn` with `io`.
-pub fn processLaunch(io: *std.Io) Client.Launch {
-    return .{ .ctx = io, .call = struct {
-        fn call(ctx: *anyopaque, argv: []const []const u8) Client.LaunchError!Client.Pipes {
-            return Client.spawn(@as(*std.Io, @ptrCast(@alignCast(ctx))).*, argv);
-        }
-    }.call };
-}
+/// The real launch: `Client.spawn` with `io`, in the environment
+/// `env` gives for `root` with `config`'s `env` (#150), the program
+/// found on that environment's PATH.
+pub const Spawner = struct {
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    env: ?*const env_probe.Env = null,
+    config: *const Config,
+    root: ?[]const u8 = null,
+
+    pub fn launch(sp: *Spawner) Client.Launch {
+        return .{ .ctx = sp, .call = call };
+    }
+
+    fn call(ctx: *anyopaque, argv: []const []const u8) Client.LaunchError!Client.Pipes {
+        const sp: *Spawner = @ptrCast(@alignCast(ctx));
+        const env = sp.env orelse return Client.spawn(sp.io, argv, null);
+        var map = env.merged(sp.gpa, sp.root, sp.config.env) catch return error.OutOfMemory;
+        defer map.deinit();
+        var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var args = sp.gpa.dupe([]const u8, argv) catch return error.OutOfMemory;
+        defer sp.gpa.free(args);
+        args[0] = env_probe.which(&exe_buf, sp.io, &map, argv[0]);
+        return Client.spawn(sp.io, args, &map);
+    }
+};
 
 const testing = std.testing;
 const fake = @import("test_server.zig");
@@ -1188,4 +1225,56 @@ test "a file closed (its tab): didClose sent, a definition asked about it droppe
     try testing.expectEqualStrings(uri, (try r.last("textDocument/didClose")).object.get("params").?.object.get("textDocument").?.object.get("uri").?.string);
     try testing.expectEqual(1, r.count("textDocument/didOpen"));
     try testing.expectEqual(1, r.count("textDocument/didClose"));
+}
+
+test "held while the environment is read (#150): a server starts only once released, then as usual" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    r.s.hold = true;
+    _ = try r.open("a.zig", "const a = 1;\n");
+    try r.frame(0);
+    try testing.expectEqual(0, r.f.launches);
+    r.s.release();
+    try testing.expectEqual(1, r.f.launches);
+    try r.answerInit(caps);
+    try testing.expectEqual(1, r.count("textDocument/didOpen"));
+}
+
+test "a server starts in the merged environment, found on its PATH (#150)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "bin");
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try tmp.dir.realPathFile(io, ".", &buf)];
+    // A "server" that writes what it was given, then exits.
+    var script_buf: [std.fs.max_path_bytes + 64]u8 = undefined;
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/fake-ls", .data = try std.fmt.bufPrint(&script_buf, "#!/bin/sh\necho \"$FROM_SHELL $FROM_SETTING\" > {s}/out.new && mv {s}/out.new {s}/out\n", .{ dir, dir, dir }) });
+    try tmp.dir.setFilePermissions(io, "bin/fake-ls", .executable_file, .{});
+    var env: env_probe.Env = .{ .gpa = testing.allocator, .process = .init(testing.allocator) };
+    defer env.deinit();
+    try env.process.put("PATH", "/usr/bin:/bin");
+    env.login = .init(testing.allocator);
+    var path_buf: [std.fs.max_path_bytes + 32]u8 = undefined;
+    try env.login.?.put("PATH", try std.fmt.bufPrint(&path_buf, "{s}/bin:/usr/bin:/bin", .{dir}));
+    try env.login.?.put("FROM_SHELL", "shell");
+    var config = try Config.parse(testing.allocator, "{ \"env\": { \"FROM_SETTING\": \"setting\" } }", "test");
+    defer config.deinit();
+    var sp: Spawner = .{ .io = io, .gpa = testing.allocator, .env = &env, .config = &config };
+    const l = sp.launch();
+    const p = try l.call(l.ctx, &.{"fake-ls"});
+    _ = std.os.linux.close(p.to_server);
+    _ = std.os.linux.close(p.from_server);
+    var tries: usize = 0;
+    const out = while (tries < 2000) : (tries += 1) {
+        break tmp.dir.readFileAlloc(io, "out", testing.allocator, .limited(256)) catch {
+            try io.sleep(.fromMilliseconds(1), .awake);
+            continue;
+        };
+    } else return error.TestTimeout;
+    defer testing.allocator.free(out);
+    try testing.expectEqualStrings("shell setting\n", out);
 }
