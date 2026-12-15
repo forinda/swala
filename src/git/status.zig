@@ -237,11 +237,18 @@ fn isLink(mode: u32) bool {
     return mode & 0o170000 == 0o120000;
 }
 
+/// An object HEAD needs isn't in the repository: said by its id, as
+/// the "Malformed" that follows doesn't.
+fn missing(oid: object.Oid) Error {
+    std.log.scoped(.swala).info("source control: object {s} not found", .{object.hex(oid)});
+    return error.Malformed;
+}
+
 /// HEAD's tree flattened into its files, sorted by path as the index is.
 fn headFiles(a: std.mem.Allocator, repo: *Repo) Error![]HeadFile {
     var buf: [512]u8 = undefined;
     const commit_id = (try repo.head(&buf)).oid orelse return &.{};
-    const commit = (try repo.read(a, commit_id)) orelse return error.Malformed;
+    const commit = (try repo.read(a, commit_id)) orelse return missing(commit_id);
     const tree_id = (try object.Commit.parse(commit.data)).tree;
     var files: std.ArrayList(HeadFile) = .empty;
     // Each tree's depth: one naming a folder above it (only a damaged
@@ -254,7 +261,7 @@ fn headFiles(a: std.mem.Allocator, repo: *Repo) Error![]HeadFile {
         above.shrinkRetainingCapacity(t.depth);
         for (above.items) |o| if (std.mem.eql(u8, &o, &t.oid)) return error.Malformed;
         try above.append(a, t.oid);
-        const tree = (try repo.read(a, t.oid)) orelse return error.Malformed;
+        const tree = (try repo.read(a, t.oid)) orelse return missing(t.oid);
         if (tree.kind != .tree) return error.Malformed;
         var it: object.TreeIterator = .init(tree.data);
         while (try it.next()) |e| {
