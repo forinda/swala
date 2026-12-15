@@ -49,8 +49,12 @@ pub const Fake = struct {
         return .{ .ctx = f, .call = call };
     }
 
-    fn call(ctx: *anyopaque, argv: []const []const u8) Client.LaunchError!Client.Pipes {
-        _ = argv;
+    fn call(ctx: *anyopaque, argv: []const []const u8, tool: ?*Client.Tool) Client.LaunchError!Client.Pipes {
+        // What a real launch would run: the program as set.
+        if (tool) |t| if (argv.len > 0 and argv[0].len <= t.ran.len) {
+            @memcpy(t.ran[0..argv[0].len], argv[0]);
+            t.ran_len = argv[0].len;
+        };
         const f: *Fake = @ptrCast(@alignCast(ctx));
         if (f.fail) |e| return e;
         f.closeIn();

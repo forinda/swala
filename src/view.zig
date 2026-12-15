@@ -40,6 +40,7 @@ const input = @import("view/input.zig");
 const saving = @import("view/save.zig");
 const tabs = @import("view/tabs.zig");
 const welcome = @import("view/welcome.zig");
+const trust_bar = @import("view/trust_bar.zig");
 const Recent = @import("recent.zig").Recent;
 const text_pane = @import("view/text_pane.zig");
 const Buffer = Editor.Buffer;
@@ -81,8 +82,16 @@ pub const View = struct {
     find_bar: FindBar = .{},
     /// The command palette (Ctrl+Shift+P): shown, and what's typed in it.
     palette_open: bool = false,
-    /// `open_settings` ran: the app opens the settings window (main.zig).
+    /// `open_settings` ran: the app lists the themes anew and, when the
+    /// settings live in their window, opens it (main.zig).
     settings_asked: bool = false,
+    /// The Settings tab is open (#123): after Welcome in the strip.
+    settings_tab: bool = false,
+    /// It's the tab shown: the app draws its rows in `settings_area`.
+    settings_shown: bool = false,
+    settings_area: ?zui.DrawList.Rect = null,
+    /// The settings were moved into their own window (the app keeps it).
+    settings_window: bool = false,
     palette_query: std.ArrayList(u8) = .empty,
     /// What had the focus when the palette opened.
     palette_return: zui.Id = .none,
@@ -91,6 +100,17 @@ pub const View = struct {
     palette_mode: enum { commands, files } = .commands,
     /// The project's folders and files, a side bar (#120).
     explorer: Explorer = .{},
+    /// The Source Control view (#168), in the explorer's place.
+    scm: @import("scm_panel.zig").SourceControl = .{},
+    /// The window had the focus last frame: getting it back reads the
+    /// repository's status again.
+    was_focused: bool = true,
+    /// The activity bar (#164) and the status bar (#139) are shown.
+    // ponytail: no setting or menu item hides them yet (#149).
+    activity_bar_shown: bool = true,
+    /// The status bar's first control, for F6 (#140).
+    status_id: zui.Id = .none,
+    status_bar_shown: bool = true,
     /// The Welcome tab is open (#122): first in the strip.
     welcome: bool = false,
     /// It's the tab shown: its page in place of the text.
@@ -100,6 +120,24 @@ pub const View = struct {
     /// Where `recent` is kept (swala's state folder); none in tests
     /// that don't say.
     recent_store: ?struct { io: std.Io, dir: std.Io.Dir } = null,
+    /// The folders trusted (#152): their own settings that run programs
+    /// apply.
+    trust: @import("trust.zig").Trust = .{},
+    /// Where `trust` is kept (swala's state folder); none in tests.
+    trust_store: ?struct { io: std.Io, dir: std.Io.Dir } = null,
+    /// Trust changed since the app last read the folder's settings.
+    trust_changed: bool = false,
+    /// The trust question, while asked.
+    trust_ask: trust_bar.Ask = .{},
+    /// The open files shown, the latest first (#142).
+    mru: std.ArrayList(*@import("files.zig").Files.Open) = .empty,
+    /// While Ctrl+Tab is held: how far back in `mru` the file shown is.
+    mru_walk: ?usize = null,
+    /// The paths of files closed, the last at the end (Ctrl+Shift+T).
+    closed: std.ArrayList([]u8) = .empty,
+    /// The preview tab (#142): a file the explorer opened, its tab
+    /// taken by the next it opens until it's edited or opened for good.
+    preview: ?*@import("files.zig").Files.Open = null,
     /// The project's session as last written (session.zig): written
     /// again only when it changes.
     session_hash: ?u64 = null,
@@ -339,6 +377,11 @@ pub const View = struct {
     pub const closeShownTab = tabs.closeShownTab;
     pub const closeTab = tabs.closeTab;
     pub const closeTabNow = tabs.closeTabNow;
+    pub const switchTab = tabs.switchTab;
+    pub const switchTabForward = tabs.switchTabForward;
+    pub const switchTabBack = tabs.switchTabBack;
+    pub const endTabWalk = tabs.endTabWalk;
+    pub const reopenClosedTab = tabs.reopenClosedTab;
     pub const saveAs = saving.saveAs;
     pub const close = saving.close;
     pub const changedDocs = saving.changedDocs;
@@ -385,6 +428,11 @@ pub const View = struct {
     pub const newFile = input.newFile;
     pub const openProjectFile = input.openProjectFile;
     pub const toggleExplorer = input.toggleExplorer;
+    pub const toggleSourceControl = input.toggleSourceControl;
+    pub const trustFolder = trust_bar.trustFolder;
+    pub const restrictFolder = trust_bar.restrictFolder;
+    pub const trusts = trust_bar.trusts;
+    pub const askTrust = trust_bar.askTrust;
     pub const openFile_ = input.openFile_;
     /// Asks for the folder dialog in the next frame (File › Open Folder…).
     pub const openFolder = input.openFolder;
@@ -439,7 +487,9 @@ pub const View = struct {
         try v.show(&o.doc.editor, &o.doc, o.syntax());
         if (v.shown) |h| h.call(h.ctx, o);
         v.welcome_shown = false;
+        v.settings_shown = false;
         if (!o.doc.isUntitled()) v.noteRecent(.file, o.doc.path);
+        try tabs.noteUsed(v, o);
     }
 
     /// Puts `path` first in the recent list, kept at once.
@@ -455,6 +505,25 @@ pub const View = struct {
     pub fn showWelcome(v: *View) Editor.Error!void {
         v.welcome = true;
         v.welcome_shown = true;
+        v.settings_shown = false;
+    }
+
+    /// A page (Welcome, Settings) is the tab shown, not a file.
+    pub fn pageShown(v: *const View) bool {
+        return v.welcome_shown or v.settings_shown;
+    }
+
+    /// The Settings tab, opened and shown (#123).
+    pub fn showSettings(v: *View) void {
+        v.settings_tab = true;
+        v.settings_shown = true;
+        v.welcome_shown = false;
+    }
+
+    /// Closes the Settings tab; the file behind it shows.
+    pub fn closeSettings(v: *View) void {
+        v.settings_tab = false;
+        v.settings_shown = false;
     }
 
     /// Says `fmt` in the window (an info bar above the text, read by
@@ -482,6 +551,7 @@ pub const View = struct {
     /// open) once the frame is built.
     pub fn openSettings(v: *View) Editor.Error!void {
         v.settings_asked = true;
+        if (!v.settings_window) v.showSettings();
     }
 
     pub fn deinit(v: *View) void {
@@ -491,6 +561,11 @@ pub const View = struct {
         v.palette_query.deinit(v.editor.gpa);
         if (v.files_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
+        v.scm.deinit();
+        v.trust.deinit(v.editor.gpa);
+        v.mru.deinit(v.editor.gpa);
+        for (v.closed.items) |p| v.editor.gpa.free(p);
+        v.closed.deinit(v.editor.gpa);
         if (v.project_root) |r| v.editor.gpa.free(r);
         if (v.closing_folder) |p| v.editor.gpa.free(p);
         v.project.deinit(v.editor.gpa);
@@ -526,10 +601,19 @@ pub const View = struct {
         // resize it), the tabs and the text on the right.
         const menu_h = @import("view/title_row.zig").height(f);
         const menu_rect: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y, .w = f.content.w, .h = menu_h };
-        var main: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y + menu_h, .w = f.content.w, .h = @max(0, f.content.h - menu_h) };
+        // The status bar along the bottom (#139), the window's width.
+        const status_h = if (!v.status_bar_shown) 0 else @min(@max(0, f.content.h - menu_h), @import("view/status_bar.zig").height(f));
+        const status_rect: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y + f.content.h - status_h, .w = f.content.w, .h = status_h };
+        var main: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y + menu_h, .w = f.content.w, .h = @max(0, f.content.h - menu_h - status_h) };
+        // The activity bar down the left edge (#164).
+        const bar_w = if (!v.activity_bar_shown) 0 else @min(main.w, @import("view/activity_bar.zig").width(f));
+        const bar_rect: zui.DrawList.Rect = .{ .x = main.x, .y = main.y, .w = bar_w, .h = main.h };
+        main.x += bar_w;
+        main.w -= bar_w;
         var side: ?zui.DrawList.Rect = null;
-        if (v.explorer.shown) {
-            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = "Explorer" });
+        if (v.explorer.shown or v.scm.shown) {
+            // One side bar: its width the explorer's, whichever shows.
+            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.scm.shown) "Source Control" else "Explorer" });
             side = parts[0];
             main = parts[1];
         }
@@ -547,15 +631,46 @@ pub const View = struct {
             notice_h = r.height;
             if (r.closed) f.focus(click_id);
         }
+        notice_h += try trust_bar.build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         var moved = try v.takeEvents(f, click_id);
         if (try v.buildChrome(f, menu_rect, area, notice_h, click_id)) moved = true;
-        if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r)) |rel| {
-            if (try v.openProjectFile(f, rel)) moved = true;
+        // The explorer under the folder's name: what's open (#164).
+        if (side) |sr| {
+            const head = @min(sr.h, zui.widgets.controlHeight(f));
+            const inset = 12 * f.scale;
+            try f.add(.{ .rect = .{ .rect = .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, .color = f.theme.colors.surface } });
+            const heading = if (v.scm.shown) "Source Control" else std.fs.path.basename(v.project.root);
+            if (sr.w > 2 * inset) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
+            side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
+        }
+        // The window's focus back: the repository may have changed.
+        if (f.focused and !v.was_focused) v.scm.stale = true;
+        v.was_focused = f.focused;
+        if (v.scm.shown) {
+            if (v.project.background) |bg| v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
+            if (side) |r| if (try v.scm.build(f, r)) |path| {
+                if (try v.openFile(path)) moved = true;
+            };
+        } else if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r)) |pick| {
+            if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
         };
+        v.settings_area = null;
         if (v.welcome_shown) {
             const page: zui.DrawList.Rect = .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) };
             if (try welcome.build(f, page, &v.keymap, &v.recent)) |c| try v.followWelcome(f, c);
+        } else if (v.settings_shown) {
+            // The app draws the rows there, after the view (main.zig).
+            v.settings_area = .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) };
         } else try v.drawText(f, metrics, area, notice_h, click_id, moved);
+        // After the text: it comes first in the Tab order.
+        if (try @import("view/status_bar.zig").build(v, f, status_rect)) |a| {
+            v.menu_action = a;
+            f.redraw_in = 0;
+        }
+        if (try @import("view/activity_bar.zig").build(v, f, bar_rect)) |a| {
+            v.menu_action = a;
+            f.redraw_in = 0;
+        }
         // A menu shown, or the keys on the menu bar's titles (F10): the
         // menus have them, and the text keeps what it had.
         const nodes = f.semantics.nodes.items;
@@ -655,9 +770,16 @@ pub const View = struct {
     /// kept if it is); false when it couldn't be.
     pub fn openFile(v: *View, path: []const u8) !bool {
         if (v.files) |fs| {
+            const at = tabs.shownIndex(v);
+            const had = fs.list.items.len;
             const o = fs.open(path) catch |e| {
                 log.warn("{f}: not opened: {t}", .{ std.unicode.fmtUtf8(path), e });
                 return false;
+            };
+            // A new tab right of the one shown (#142).
+            if (fs.list.items.len > had) if (at) |i| if (i + 1 < fs.list.items.len - 1) {
+                _ = fs.list.pop();
+                fs.list.insertAssumeCapacity(i + 1, o);
             };
             try v.showOpen(o);
         } else {
@@ -742,6 +864,13 @@ test {
     _ = @import("view/tests/welcome_test.zig");
     _ = @import("view/tests/session_test.zig");
     _ = @import("view/tests/title_row_test.zig");
+    _ = @import("view/tests/activity_bar_test.zig");
+    _ = @import("view/tests/status_bar_test.zig");
+    _ = @import("view/tests/regions_test.zig");
+    _ = @import("view/tests/dividers_test.zig");
+    _ = @import("view/tests/icons_test.zig");
+    _ = @import("view/tests/scm_test.zig");
+    _ = @import("view/tests/trust_test.zig");
     _ = @import("view/tests/quick_open_test.zig");
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");
@@ -828,20 +957,44 @@ test "#17: Enter gives a line the document's line ending; a file marked binary s
     try std.testing.expectEqualStrings("\nx", bin.editor.buffer.text.copy(0, buf[0..bin.editor.buffer.text.len()]));
 }
 
-test "Ctrl+, and the palette's open_settings ask for the settings window" {
+test "Ctrl+, and the palette's open_settings open the Settings tab (#123); Ctrl+W closes it, not the file" {
     var h: Harness = undefined;
     try h.init("cat");
     defer h.deinit();
     h.key(.comma, .{ .ctrl = true });
     try h.frame();
     try std.testing.expect(h.view.settings_asked);
+    try std.testing.expect(h.view.settings_shown);
+    try std.testing.expect(h.view.settings_area != null);
+    // Its tab alone: the untouched Untitled under it isn't shown.
+    for (h.ui.semantics) |n| if (n.role == .tab) try std.testing.expectEqualStrings("Settings", n.label);
     h.view.settings_asked = false;
+    // Typing doesn't reach the file behind it.
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try @import("view/test_harness.zig").expectContents(&h, "cat");
+    h.key(.w, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(!h.view.settings_tab);
+    try @import("view/test_harness.zig").expectContents(&h, "cat");
     h.key(.p, .{ .ctrl = true, .shift = true });
     h.w.inject(.{ .text = .init("open settings") });
     try h.frame();
     h.key(.enter, .{});
     try h.frame();
-    try std.testing.expect(h.view.settings_asked);
+    try std.testing.expect(h.view.settings_asked and h.view.settings_shown);
     var buf: [32]u8 = undefined;
     try std.testing.expectEqualStrings("Ctrl+Comma", h.view.keymap.shortcut(&buf, "open_settings").?);
+}
+
+test "Ctrl+W on the Welcome tab closes it, not the file behind it" {
+    var h: Harness = undefined;
+    try h.init("cat");
+    defer h.deinit();
+    try h.view.showWelcome();
+    try h.frame();
+    h.key(.w, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(!h.view.welcome);
+    try @import("view/test_harness.zig").expectContents(&h, "cat");
 }

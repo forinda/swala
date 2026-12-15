@@ -38,5 +38,10 @@
 
   // Plugins (folders in ~/.local/share/swala/plugins/): those turned off
   // by id, still installed. { "disabled": ["rust"] }
-  "plugins": { "disabled": [] }
+  "plugins": { "disabled": [] },
+
+  // Variables for the programs swala starts (language servers), over
+  // your login shell's environment; null unsets one. In a folder's own
+  // settings, only once you trust it. { "RUST_LOG": "info" }
+  "env": {}
 }

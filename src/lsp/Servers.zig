@@ -21,6 +21,8 @@
 
 const Servers = @This();
 const std = @import("std");
+const env_probe = @import("../env_probe.zig");
+const tool_path = @import("../tool_path.zig");
 const builtin = @import("builtin");
 const zui = @import("zui");
 const Client = @import("Client.zig");
@@ -47,6 +49,9 @@ gpa: std.mem.Allocator,
 config: *const Config,
 files: *Files,
 launch: Client.Launch,
+/// Servers wait to start (#150): the environment they'd start with is
+/// still being read from the login shell. `release` starts them.
+hold: bool = false,
 /// The working folder, absolute; owned.
 root: []u8,
 /// It as a `file:` URI; owned.
@@ -58,6 +63,8 @@ hover: Hover = .{},
 /// A message for the window (`View.say`), set by `poll`, taken by the
 /// view: no server, no definition found.
 notice: ?Notice = null,
+/// Room for a notice's text made here.
+notice_buf: [512]u8 = undefined,
 /// Where a definition reply goes: the view opens `path` and selects.
 jump: ?Jump = null,
 /// The built-in zls was looked for and isn't there: said once.
@@ -96,6 +103,8 @@ const Server = struct {
     argv: [][]u8,
     /// `zig → zls` with no setting: a missing zls is no error.
     builtin: bool,
+    /// How its program is chosen and run (#151); `env` owned.
+    tool: Client.Tool = .{},
     /// Its settings, copied (the config holding them goes on a reload),
     /// sent as `initializationOptions`; owned.
     init_options: ?std.json.Parsed(std.json.Value) = null,
@@ -113,6 +122,8 @@ const Server = struct {
     timer: ?zui.Sources.Timer = null,
     /// Not restarted again.
     gave_up: bool = false,
+    /// Asked to start while `hold`: `release` starts it.
+    waiting: bool = false,
     /// Its death was taken care of.
     mourned: bool = true,
 };
@@ -214,12 +225,22 @@ fn freeServer(s: *Servers, sv: *Server) void {
     for (sv.docs.items) |*e| e.lsp.deinit(s.gpa);
     sv.docs.deinit(s.gpa);
     sv.client.deinit();
+    freeVars(s.gpa, sv.tool.env);
     for (sv.argv) |a| s.gpa.free(a);
     s.gpa.free(sv.argv);
     if (sv.init_options) |*o| o.deinit();
     s.gpa.free(sv.language);
     s.gpa.free(sv.source);
     s.gpa.destroy(sv);
+}
+
+/// Starts the servers that waited while `hold`.
+pub fn release(s: *Servers) void {
+    s.hold = false;
+    for (s.servers.items) |sv| if (sv.waiting) {
+        sv.waiting = false;
+        s.start(sv);
+    };
 }
 
 /// Before the view builds: restarts due, what the servers sent.
@@ -360,19 +381,28 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     errdefer s.gpa.free(language);
     const source = try std.fmt.allocPrint(s.gpa, "lsp:{s}", .{set.language});
     errdefer s.gpa.free(source);
-    const argv = try s.gpa.alloc([]u8, set.command.len);
+    const argv = try s.gpa.alloc([]u8, set.argvLen());
     var n: usize = 0;
     errdefer {
         for (argv[0..n]) |a| s.gpa.free(a);
         s.gpa.free(argv);
     }
-    for (set.command) |a| {
-        argv[n] = try s.gpa.dupe(u8, a);
+    for (argv, 0..) |*a, i| {
+        a.* = try s.gpa.dupe(u8, set.arg(i));
         n += 1;
     }
+    const b = set.binary orelse Binary{};
+    const vars = try copyVars(s.gpa, b.env);
+    errdefer freeVars(s.gpa, vars);
     var init_options = if (set.settings) |v| try copyValue(s.gpa, v) else null;
     errdefer if (init_options) |*o| o.deinit();
-    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .init_options = init_options, .source = source, .client = .init(s.gpa) };
+    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .init_options = init_options, .source = source, .client = .init(s.gpa), .tool = .{
+        .env = vars,
+        .explicit = b.path != null,
+        .ignore_system_path = b.ignore_system_path,
+        .bundled = set.bundled,
+        .from = fromText(set.binary),
+    } };
     s.servers.appendAssumeCapacity(sv);
     return sv;
 }
@@ -391,6 +421,10 @@ fn copyValue(gpa: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!std.j
 
 fn start(s: *Servers, sv: *Server) void {
     if (sv.gave_up or sv.client.state != .dead) return;
+    if (s.hold) {
+        sv.waiting = true;
+        return;
+    }
     // ponytail: Linux only (the client's pipes and processes are Linux
     // syscalls); Windows and macOS want their own spawn and pipes
     // (forinda/z-ui#633).
@@ -399,7 +433,16 @@ fn start(s: *Servers, sv: *Server) void {
         sv.gave_up = true;
         return;
     }
-    sv.client.start(s.launch, @ptrCast(sv.argv), s.root_uri, if (sv.init_options) |o| o.value else null) catch |e| switch (e) {
+    var launch = s.launch;
+    launch.tool = &sv.tool;
+    sv.client.start(launch, @ptrCast(sv.argv), s.root_uri, if (sv.init_options) |o| o.value else null) catch |e| switch (e) {
+        // A path given that isn't a program: said, not fallen back from.
+        error.NotThere => {
+            s.notice = .{ .severity = .warning, .text = std.fmt.bufPrint(&s.notice_buf, "The {s} language server's binary.path, {s} (set in {s}), isn't a program; it isn't started.", .{ sv.language, sv.argv[0], sv.tool.from }) catch "A language server's binary.path isn't a program; it isn't started." };
+            log.warn("{s}: binary.path {s} isn't a program; not started", .{ sv.language, sv.argv[0] });
+            sv.gave_up = true;
+            return;
+        },
         error.NotFound => if (sv.builtin) {
             // Not installed: nothing to say but once, at info.
             if (!s.zls_missing) log.info("{s}: not found on PATH; no language server for {s} files", .{ sv.argv[0], sv.language });
@@ -414,6 +457,35 @@ fn start(s: *Servers, sv: *Server) void {
     // Mourned when dead, gone at once (EPIPE on `initialize`) too.
     sv.mourned = false;
     if (sv.client.state != .dead) log.info("{s}: started for {s} files", .{ sv.argv[0], sv.language });
+}
+
+/// The server for a file, as the status bar shows it (#151).
+pub const Shown = struct {
+    /// The program's name.
+    name: []const u8,
+    /// Its path, state, where `binary` was set and its variables.
+    details: []const u8,
+};
+
+pub fn shownFor(s: *Servers, arena: std.mem.Allocator, doc: *const Document) error{OutOfMemory}!?Shown {
+    const o = for (s.files.list.items) |o| {
+        if (&o.doc == doc) break o;
+    } else return null;
+    const set = setFor(s.config, o) orelse return null;
+    const sv = for (s.servers.items) |sv| {
+        if (std.mem.eql(u8, sv.language, set.language)) break sv;
+    } else return null;
+    const program = if (sv.tool.ran_len > 0) sv.tool.program() else sv.argv[0];
+    const state = if (sv.gave_up) "not running" else switch (sv.client.state) {
+        .ready => "running",
+        .starting => "starting",
+        .dead => if (s.hold) "waiting for your shell's environment" else "stopped",
+    };
+    var w: std.Io.Writer.Allocating = .init(arena);
+    w.writer.print("{s} language server: {s}, {s}", .{ sv.language, program, state }) catch return error.OutOfMemory;
+    if (sv.tool.from.len > 0) w.writer.print(", set in {s}", .{sv.tool.from}) catch return error.OutOfMemory;
+    for (sv.tool.env, 0..) |v, i| w.writer.print("{s}{s}{s}", .{ if (i == 0) "; its variables: " else ", ", v.name, if (v.value == null) " (unset)" else "" }) catch return error.OutOfMemory;
+    return .{ .name = std.fs.path.basename(program), .details = w.written() };
 }
 
 /// Takes care of a server that died: its fds unwatched, its
@@ -641,7 +713,65 @@ fn diagnose(sv: *Server, arena: std.mem.Allocator, uri: []const u8, version: ?i6
 // --- config
 
 /// A server set for a language.
-pub const Set = struct { language: []const u8, command: []const []const u8, builtin: bool = false, settings: ?std.json.Value = null };
+pub const Set = struct {
+    language: []const u8,
+    /// The command as set; empty when `binary.path` names the program.
+    command: []const []const u8,
+    builtin: bool = false,
+    settings: ?std.json.Value = null,
+    binary: ?Binary = null,
+    /// `command[0]` is a plugin's own copy.
+    bundled: bool = false,
+
+    /// The program and its arguments: `binary.path` in the command's
+    /// first place, `binary.args` in the rest's.
+    pub fn argvLen(set: Set) usize {
+        const b = set.binary orelse Binary{};
+        return 1 + (if (b.args) |a| a.len else set.command.len -| 1);
+    }
+
+    pub fn arg(set: Set, i: usize) []const u8 {
+        const b = set.binary orelse Binary{};
+        if (i == 0) return b.path orelse set.command[0];
+        return if (b.args) |a| a[i - 1] else set.command[i];
+    }
+};
+
+const Binary = @import("../config.zig").Binary;
+
+/// Where a `binary` came from, as the status bar says it.
+fn fromText(b: ?Binary) []const u8 {
+    const bin = b orelse return "";
+    return switch (bin.from) {
+        .shipped => "swala's settings",
+        .machine => "the machine's settings",
+        .user => "your settings",
+        .project => "this folder's settings",
+    };
+}
+
+fn freeVars(gpa: std.mem.Allocator, vars: []const env_probe.Var) void {
+    for (vars) |v| {
+        gpa.free(v.name);
+        if (v.value) |x| gpa.free(x);
+    }
+    gpa.free(vars);
+}
+
+fn copyVars(gpa: std.mem.Allocator, vars: []const env_probe.Var) error{OutOfMemory}![]const env_probe.Var {
+    const out = try gpa.alloc(env_probe.Var, vars.len);
+    var n: usize = 0;
+    errdefer freeVars(gpa, out[0..n]);
+    for (vars) |v| {
+        const name = try gpa.dupe(u8, v.name);
+        out[n] = .{ .name = name, .value = if (v.value) |x| gpa.dupe(u8, x) catch |e| {
+            gpa.free(name);
+            return e;
+        } else null };
+        n += 1;
+    }
+    return out;
+}
 
 const zls: []const []const u8 = &.{"zls"};
 
@@ -657,7 +787,11 @@ pub fn setFor(config: *const Config, o: *const Files.Open) ?Set {
             if (std.mem.eql(u8, n, ls.language)) break true;
         } else false else false;
         if (!hit) continue;
-        return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings };
+        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]) };
+        // A binary alone: Zig's built-in zls run its way, else its path.
+        const zig_builtin = ls.command == null and b.path == null and std.mem.eql(u8, ls.language, "zig");
+        const command = ls.command orelse if (zig_builtin) zls else if (b.path != null) &.{} else return null;
+        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]) };
     }
     for (config.language_servers) |ls| if (std.mem.eql(u8, ls.language, "zig")) return null;
     const l = o.language orelse return null;
@@ -686,14 +820,35 @@ pub fn fileUri(gpa: std.mem.Allocator, root: []const u8, path: []const u8) error
     return out.toOwnedSlice(gpa);
 }
 
-/// The real launch: `Client.spawn` with `io`.
-pub fn processLaunch(io: *std.Io) Client.Launch {
-    return .{ .ctx = io, .call = struct {
-        fn call(ctx: *anyopaque, argv: []const []const u8) Client.LaunchError!Client.Pipes {
-            return Client.spawn(@as(*std.Io, @ptrCast(@alignCast(ctx))).*, argv);
-        }
-    }.call };
-}
+/// The real launch: `Client.spawn` with `io`, in the environment
+/// `env` gives for `root` with `config`'s `env` (#150), the program
+/// found on that environment's PATH.
+pub const Spawner = struct {
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    env: ?*const env_probe.Env = null,
+    config: *const Config,
+    root: ?[]const u8 = null,
+
+    pub fn launch(sp: *Spawner) Client.Launch {
+        return .{ .ctx = sp, .call = call };
+    }
+
+    fn call(ctx: *anyopaque, argv: []const []const u8, tool: ?*Client.Tool) Client.LaunchError!Client.Pipes {
+        const sp: *Spawner = @ptrCast(@alignCast(ctx));
+        var arena: std.heap.ArenaAllocator = .init(sp.gpa);
+        defer arena.deinit();
+        var map = if (sp.env) |env| try env.merged(sp.gpa, sp.root, sp.config.env) else std.process.Environ.Map.init(sp.gpa);
+        defer map.deinit();
+        var plain: Client.Tool = .{};
+        const args = tool_path.resolve(arena.allocator(), sp.io, &map, argv, tool orelse &plain, sp.root) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.NotThere => error.NotThere,
+            error.NotFound => error.NotFound,
+        };
+        return Client.spawn(sp.io, args, if (sp.env != null) &map else null);
+    }
+};
 
 const testing = std.testing;
 const fake = @import("test_server.zig");
@@ -1188,4 +1343,133 @@ test "a file closed (its tab): didClose sent, a definition asked about it droppe
     try testing.expectEqualStrings(uri, (try r.last("textDocument/didClose")).object.get("params").?.object.get("textDocument").?.object.get("uri").?.string);
     try testing.expectEqual(1, r.count("textDocument/didOpen"));
     try testing.expectEqual(1, r.count("textDocument/didClose"));
+}
+
+test "held while the environment is read (#150): a server starts only once released, then as usual" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    r.s.hold = true;
+    _ = try r.open("a.zig", "const a = 1;\n");
+    try r.frame(0);
+    try testing.expectEqual(0, r.f.launches);
+    r.s.release();
+    try testing.expectEqual(1, r.f.launches);
+    try r.answerInit(caps);
+    try testing.expectEqual(1, r.count("textDocument/didOpen"));
+}
+
+test "a server starts in the merged environment, found on its PATH (#150)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "bin");
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try tmp.dir.realPathFile(io, ".", &buf)];
+    // A "server" that writes what it was given, then exits.
+    var script_buf: [std.fs.max_path_bytes + 64]u8 = undefined;
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/fake-ls", .data = try std.fmt.bufPrint(&script_buf, "#!/bin/sh\necho \"$FROM_SHELL $FROM_SETTING\" > {s}/out.new && mv {s}/out.new {s}/out\n", .{ dir, dir, dir }) });
+    try tmp.dir.setFilePermissions(io, "bin/fake-ls", .executable_file, .{});
+    var env: env_probe.Env = .{ .gpa = testing.allocator, .process = .init(testing.allocator) };
+    defer env.deinit();
+    try env.process.put("PATH", "/usr/bin:/bin");
+    env.login = .init(testing.allocator);
+    var path_buf: [std.fs.max_path_bytes + 32]u8 = undefined;
+    try env.login.?.put("PATH", try std.fmt.bufPrint(&path_buf, "{s}/bin:/usr/bin:/bin", .{dir}));
+    try env.login.?.put("FROM_SHELL", "shell");
+    var config = try Config.parse(testing.allocator, "{ \"env\": { \"FROM_SETTING\": \"setting\" } }", "test");
+    defer config.deinit();
+    var sp: Spawner = .{ .io = io, .gpa = testing.allocator, .env = &env, .config = &config };
+    const l = sp.launch();
+    const p = try l.call(l.ctx, &.{"fake-ls"}, null);
+    _ = std.os.linux.close(p.to_server);
+    _ = std.os.linux.close(p.from_server);
+    var tries: usize = 0;
+    const out = while (tries < 2000) : (tries += 1) {
+        break tmp.dir.readFileAlloc(io, "out", testing.allocator, .limited(256)) catch {
+            try io.sleep(.fromMilliseconds(1), .awake);
+            continue;
+        };
+    } else return error.TestTimeout;
+    defer testing.allocator.free(out);
+    try testing.expectEqualStrings("shell setting\n", out);
+}
+
+test "binary (#151): a folder's laid over your server: its path and arguments run; a path that isn't a program said, not fallen back from" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(
+        \\{ "language_servers": { "rust": { "command": ["rust-analyzer", "--stdio"], "file_types": [".rs"] } } }
+    );
+    defer r.deinit();
+    r.config.kind = .project;
+    try r.config.apply(testing.allocator,
+        \\{ "language_servers": { "rust": { "binary": { "path": "/opt/ra", "env": { "RA_LOG": "info" } } } } }
+    , "folder");
+    _ = try r.open("a.rs", "fn main() {}\n");
+    try r.frame(0);
+    try testing.expectEqual(1, r.f.launches);
+    const sv = r.s.servers.items[0];
+    try testing.expectEqual(2, sv.argv.len);
+    try testing.expectEqualStrings("/opt/ra", sv.argv[0]);
+    try testing.expectEqualStrings("--stdio", sv.argv[1]);
+    try testing.expect(sv.tool.explicit);
+    try testing.expectEqualStrings("RA_LOG", sv.tool.env[0].name);
+    try testing.expectEqualStrings("this folder's settings", sv.tool.from);
+    try testing.expectEqualStrings("/opt/ra", sv.tool.program());
+}
+
+test "binary (#151): a path that isn't a program is said in the window and not started again" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init(
+        \\{ "language_servers": { "rust": { "command": ["ra"], "file_types": [".rs"], "binary": { "path": "/nope/ra" } } } }
+    );
+    defer r.deinit();
+    r.f.fail = error.NotThere;
+    _ = try r.open("a.rs", "fn main() {}\n");
+    try r.frame(0);
+    const n = r.s.notice.?;
+    try testing.expectEqual(.warning, n.severity);
+    try testing.expect(std.mem.indexOf(u8, n.text, "/nope/ra") != null);
+    try testing.expect(std.mem.indexOf(u8, n.text, "your settings") != null);
+    try testing.expect(r.s.servers.items[0].gave_up);
+}
+
+test "binary (#151): one for Zig alone runs the built-in zls its way" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(
+        \\{ "language_servers": { "zig": { "binary": { "args": ["--enable-debug-log"] } } } }
+    );
+    defer r.deinit();
+    _ = try r.open("a.zig", "const a = 1;\n");
+    try r.frame(0);
+    const sv = r.s.servers.items[0];
+    try testing.expectEqualStrings("zls", sv.argv[0]);
+    try testing.expectEqualStrings("--enable-debug-log", sv.argv[1]);
+    try testing.expect(sv.builtin);
+}
+
+test "binary (#151): the status bar's item: the program run, its state, the layer that set it and its variables" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(
+        \\{ "language_servers": { "rust": { "command": ["ra"], "file_types": [".rs"], "binary": { "path": "/opt/sdk/ra", "env": { "RA_LOG": "info", "OLD": null } } } } }
+    );
+    defer r.deinit();
+    const o = try r.open("a.rs", "fn main() {}\n");
+    const plain = try r.open("b.txt", "x\n");
+    try r.frame(0);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const shown = (try r.s.shownFor(arena.allocator(), &o.doc)).?;
+    try testing.expectEqualStrings("ra", shown.name);
+    try testing.expectEqualStrings("rust language server: /opt/sdk/ra, starting, set in your settings; its variables: RA_LOG, OLD (unset)", shown.details);
+    try testing.expectEqual(null, try r.s.shownFor(arena.allocator(), &plain.doc));
 }

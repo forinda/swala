@@ -63,12 +63,18 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "go_to_definition", .description = "Ask the file's language server where what is at the caret is defined, and open it there once it answers.", .args = schemaOf(struct {}) },
     .{ .name = "show_hover", .description = "Ask the file's language server about what is at the caret, and show its answer in a popup at the caret.", .args = schemaOf(struct {}) },
     .{ .name = "open_folder", .description = "Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it. Open tabs stay.", .args = schemaOf(struct {}) },
+    .{ .name = "toggle_source_control", .description = "Show or hide the Source Control view: what changed in the project's Git repository, staged and not; a file chosen opens.", .args = schemaOf(struct {}) },
+    .{ .name = "trust_folder", .description = "Trust the folder open: its own settings that run programs (.swala/config.json's language_servers, plugins) apply, now and next time. Only from swala's own window (the palette, a key): refused for agents.", .args = schemaOf(struct {}) },
+    .{ .name = "restrict_folder", .description = "Take back the folder open's trust: its own settings that run programs are left out.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_explorer", .description = "Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_problems", .description = "Show or hide the problems panel: the errors, warnings and infos of the open files.", .args = schemaOf(struct {}) },
     .{ .name = "show_welcome", .description = "Show the Welcome tab: ways to start and the folders and files opened lately.", .args = schemaOf(struct {}) },
     .{ .name = "open_settings", .description = "Open the settings window: the settings most people change, written to your config.json.", .args = schemaOf(struct {}) },
     .{ .name = "next_tab", .description = "Show the next open file's tab, wrapping round.", .args = schemaOf(struct {}) },
     .{ .name = "previous_tab", .description = "Show the previous open file's tab, wrapping round.", .args = schemaOf(struct {}) },
+    .{ .name = "switch_tab", .description = "Show the file used before the one shown; pressed again while Ctrl is held, one further back.", .args = schemaOf(struct {}) },
+    .{ .name = "switch_tab_back", .description = "Show the open file used longest ago; pressed again while Ctrl is held, the next newer.", .args = schemaOf(struct {}) },
+    .{ .name = "reopen_closed_tab", .description = "Open again the file whose tab was closed last.", .args = schemaOf(struct {}) },
     .{ .name = "quick_open", .description = "Open the palette of the project's files (ignore rules apply), matched as typed: the one chosen opens in a tab.", .args = schemaOf(struct {}) },
     .{ .name = "new_file", .description = "Open an untitled file in a new tab; saving it asks where.", .args = schemaOf(struct {}) },
     .{ .name = "open_file", .description = "Ask the desktop's open dialog for files; each one chosen opens in a tab. Needs xdg-desktop-portal.", .args = schemaOf(struct {}) },
@@ -192,12 +198,18 @@ const titles = .{
     .show_hover = "Show Hover",
     .toggle_problems = "Toggle Problems",
     .toggle_explorer = "Toggle Explorer",
+    .toggle_source_control = "Toggle Source Control",
+    .trust_folder = "Trust Folder",
+    .restrict_folder = "Restrict Folder",
     .open_folder = "Open Folder…",
     .open_settings = "Open Settings",
     .show_welcome = "Welcome",
     .next_tab = "Next Tab",
     .previous_tab = "Previous Tab",
     .close_tab = "Close Tab",
+    .switch_tab = "Switch to Last Used Tab",
+    .switch_tab_back = "Switch to Least Recently Used Tab",
+    .reopen_closed_tab = "Reopen Closed Tab",
     .new_file = "New File",
     .open_file = "Open File…",
     .quick_open = "Go to File",
@@ -222,6 +234,9 @@ pub const Described = struct { name: []const u8, description: []const u8 };
 pub const Error = Editor.Error || error{
     /// No command has that name.
     UnknownCommand,
+    /// Only the person at the keyboard may run it (`trust_folder`: an
+    /// agent trusting a folder would let it run programs unasked).
+    NotAllowed,
     /// The arguments don't fit the command's schema.
     BadArguments,
     /// The file couldn't be saved (`save`): logged with the reason.
@@ -308,7 +323,10 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
         if (given.object.count() != 0) return error.BadArguments;
         return v.project.json(v.editor.gpa, arena) catch return error.OutOfMemory; // writing to memory
     }
-    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_explorer", View.toggleExplorer }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
+    // Trust is the person's to give (#152): not an agent's or a remote
+    // client's, which could then run the folder's programs unasked.
+    if (std.mem.eql(u8, name, "trust_folder") and author != Buffer.local) return error.NotAllowed;
+    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
         if (given.object.count() != 0) return error.BadArguments;
         try c[1](v);
         // An agent's toggle leaves the keys where they are.

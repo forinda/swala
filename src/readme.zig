@@ -34,7 +34,7 @@ test "the README names every config.json setting" {
 
 test "the README names every environment variable swala reads" {
     // swala's own; a new one (grep `SWALA_`) belongs here and there.
-    for ([_][]const u8{ "SWALA_FONT", "SWALA_FONT_DISCOVERY", "SWALA_LOG", "SWALA_LOG_FILE", "SWALA_SOCKET", "SWALA_STARTUP_EXIT", "SWALA_SYNTAX_BUDGET_MS", "SWALA_SYNTAX_MAX_MB" }) |name|
+    for ([_][]const u8{ "SWALA_FONT", "SWALA_FONT_DISCOVERY", "SWALA_RESOLVING_ENVIRONMENT", "SWALA_LOG", "SWALA_LOG_FILE", "SWALA_SOCKET", "SWALA_STARTUP_EXIT", "SWALA_SYNTAX_BUDGET_MS", "SWALA_SYNTAX_MAX_MB" }) |name|
         try expectNamed(name, "environment variable");
 }
 

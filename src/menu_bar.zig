@@ -88,6 +88,7 @@ pub const menus = [_]Menu{
     .{ .title = "&View", .items = &.{
         act("Command Palette", .open_palette),
         act("Explorer", .toggle_explorer),
+        act("Source Control", .toggle_source_control),
         act("Problems", .toggle_problems),
     } },
     .{ .title = "&Go", .items = &.{
@@ -97,6 +98,7 @@ pub const menus = [_]Menu{
         sep,
         act("Next Tab", .next_tab),
         act("Previous Tab", .previous_tab),
+        act("Reopen Closed Tab", .reopen_closed_tab),
         sep,
         cmd("Next Problem", .{ .next_problem = .{} }),
         cmd("Previous Problem", .{ .previous_problem = .{} }),
@@ -151,14 +153,47 @@ fn title(arena: std.mem.Allocator, t: []const u8, km: *const keymap.Keymap) erro
     return std.mem.concat(arena, u8, &.{ t[0..amp], t[amp + 1 ..] });
 }
 
-/// The bar in `rect`; the entry chosen this frame, if any.
+/// The "…" menu's title, holding the menus that don't fit (#171).
+const more_title = "…";
+
+/// A title's width in the bar, as zui's `menuBar` lays them out.
+fn titleWidth(f: *const zui.Ui.Frame, t: []const u8) f32 {
+    var buf: [32]u8 = undefined;
+    var n: usize = 0;
+    for (t) |c| if (c != '&' and n < buf.len) {
+        buf[n] = c;
+        n += 1;
+    };
+    return @ceil(zui.text.width(f.faces, buf[0..n], f.theme.text.body * f.scale)) + 2 * @round(f.theme.spacing.md * f.scale);
+}
+
+/// How many menus fit in `w` (the rest under "…") and the bar's width.
+pub fn fit(f: *const zui.Ui.Frame, w: f32) struct { shown: usize, width: f32 } {
+    var all: f32 = 0;
+    for (menus) |m| all += titleWidth(f, m.title);
+    if (all <= w) return .{ .shown = menus.len, .width = all };
+    var used = titleWidth(f, more_title);
+    var shown: usize = 0;
+    for (menus) |m| {
+        const tw = titleWidth(f, m.title);
+        if (used + tw > w) break;
+        used += tw;
+        shown += 1;
+    }
+    return .{ .shown = shown, .width = used };
+}
+
+/// The bar in `rect`; the entry chosen this frame, if any. Menus that
+/// don't fit go under a last "…" menu, each a submenu (#171).
+// ponytail: zui's menuBar has no folding of its own yet; one level of
+// submenus is enough while swala's menus have none.
 pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap, state: State) !?Entry {
     if (rect.h == 0) return null;
     // zui's bar paints only a title lit (hovered, open): the row behind
     // them is the app's, else it shows through.
     try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
-    var built: [menus.len]zui.widgets.Menu = undefined;
-    for (menus, &built) |m, *b| {
+    var built: [menus.len + 1]zui.widgets.Menu = undefined;
+    for (menus, built[0..menus.len]) |m, *b| {
         const items = try f.arena.alloc(zui.widgets.MenuItem, m.items.len);
         for (m.items, items) |it, *out| {
             out.* = .{ .label = it.label, .separator = it.separator };
@@ -177,8 +212,32 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
         }
         b.* = .{ .label = try title(f.arena, m.title, km), .items = items };
     }
-    const choice = try zui.widgets.menuBar(f, @src(), rect, &built, .{ .label = "Main Menu" }) orelse return null;
-    return menus[choice.menu].items[choice.item].entry;
+    const shown = fit(f, rect.w).shown;
+    var count = menus.len;
+    if (shown < menus.len) {
+        const folded = try f.arena.alloc(zui.widgets.MenuItem, menus.len - shown);
+        for (folded, built[shown..menus.len], menus[shown..]) |*out, b, m| {
+            var buf: [32]u8 = undefined;
+            var n: usize = 0;
+            for (m.title) |c| if (c != '&' and n < buf.len) {
+                buf[n] = c;
+                n += 1;
+            };
+            out.* = .{ .label = try f.arena.dupe(u8, buf[0..n]), .items = b.items };
+        }
+        built[shown] = .{ .label = more_title, .items = folded };
+        count = shown + 1;
+    }
+    const first_node = f.semantics.nodes.items.len;
+    const choice = try zui.widgets.menuBar(f, @src(), rect, built[0..count], .{ .label = "Main Menu" });
+    // Its title is read as "More", not as the ellipsis.
+    for (f.semantics.nodes.items[first_node..]) |*n| if (n.role == .menuitem and std.mem.eql(u8, n.label, more_title)) {
+        n.label = "More";
+    };
+    const c = choice orelse return null;
+    if (c.menu < shown) return menus[c.menu].items[c.item].entry;
+    const sub = c.sub orelse return null;
+    return menus[shown + c.item].items[sub].entry;
 }
 
 test "every item is a separator or does something, with a label" {

@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: MIT
+
+//! Regions (#140): F6 and Shift+F6 move the focus between the window's
+//! parts (side bar, editor, panel, status bar), as VS Code's
+//! focusNextPart; Escape in the side bar gives it back to the text.
+
+const std = @import("std");
+const zui = @import("zui");
+const harness = @import("../test_harness.zig");
+const Harness = harness.Harness;
+const ProjectFixture = harness.ProjectFixture;
+const nodeOf = harness.nodeOf;
+const docNode = harness.docNode;
+
+fn focused(h: *Harness, role: zui.semantics.Role, label: []const u8) bool {
+    return (nodeOf(&h.ui, role, label) orelse return false).state.focused;
+}
+
+test "regions: F6 goes editor, panel, status bar, side bar and round; Shift+F6 back" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    h.view.status_bar_shown = true;
+    try h.w.resize(800, 400, 1);
+    try harness.runJsonForTest(&h.view, "{\"toggle_explorer\": {}}");
+    try harness.runJsonForTest(&h.view, "{\"toggle_problems\": {}}");
+    try h.frame();
+    h.click(h.at(0, 0));
+    try h.frame();
+    try std.testing.expect(docNode(&h.ui).state.focused);
+    h.key(.f6, .{});
+    try h.frame();
+    try std.testing.expect(harness.problemsList(&h.ui).?.state.focused);
+    h.key(.f6, .{});
+    try h.frame();
+    try std.testing.expect(focused(&h, .button, "No problems"));
+    h.key(.f6, .{});
+    try h.frame();
+    try std.testing.expect(focused(&h, .tree, "Explorer"));
+    h.key(.f6, .{});
+    try h.frame();
+    try std.testing.expect(docNode(&h.ui).state.focused);
+    h.key(.f6, .{ .shift = true });
+    try h.frame();
+    try std.testing.expect(focused(&h, .tree, "Explorer"));
+    // Escape in the side bar: back to the text, the bar left open.
+    h.key(.escape, .{});
+    try h.frame();
+    try std.testing.expect(docNode(&h.ui).state.focused);
+    try std.testing.expect(h.view.explorer.shown);
+}
+
+test "regions: F6 with only the editor keeps it" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    h.click(h.at(0, 0));
+    try h.frame();
+    h.key(.f6, .{});
+    try h.frame();
+    try std.testing.expect(docNode(&h.ui).state.focused);
+    try harness.expectContents(&h, "x");
+}

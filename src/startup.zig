@@ -330,6 +330,9 @@ pub const Startup = struct {
         if (s.state_dir) |dir| {
             s.view.recent = .load(io, dir);
             s.view.recent_store = .{ .io = io, .dir = dir };
+            // The folders trusted (#152).
+            s.view.trust = try .load(gpa, io, dir);
+            s.view.trust_store = .{ .io = io, .dir = dir };
         }
         s.phases.mark(io, .view);
 

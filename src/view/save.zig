@@ -31,6 +31,8 @@ pub fn saveNow(v: *View) bool {
         }
         return false;
     };
+    // The repository's status read again (#168).
+    v.scm.stale = true;
     // A save that works closes what an earlier one said.
     if (v.notice.about_save) v.notice.revealed = false;
     return true;
