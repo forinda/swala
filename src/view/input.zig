@@ -15,6 +15,7 @@ const menu_bar = @import("../menu_bar.zig");
 const problems_panel = @import("../problems_panel.zig");
 const prompt = @import("../prompt.zig");
 const view_mod = @import("../view.zig");
+const groups = @import("groups.zig");
 const Buffer = Editor.Buffer;
 const ProjectPanel = @import("../project_panel.zig").ProjectPanel;
 const Prompt = prompt.Prompt;
@@ -66,6 +67,13 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
         if (e == .key and e.key.pressed and e.key.key == .escape and v.diff_view.shown and f.targets[ei] == v.diff_view.list_id and !f.escape_taken) {
             f.escape_taken = true;
             v.diff_view.shown = false;
+            f.focusAfter(click_id, ei);
+            continue;
+        }
+        // Escape in Review Changes (#156): closed, the keys on the text.
+        if (e == .key and e.key.pressed and e.key.key == .escape and v.review.shown and f.targets[ei] == v.review.list_id and !f.escape_taken) {
+            f.escape_taken = true;
+            v.review.shown = false;
             f.focusAfter(click_id, ei);
             continue;
         }
@@ -330,6 +338,26 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .previous_change => try goToChange(v, true),
         .show_change => if (!k.repeat) showChange(v),
         .open_diff => if (!k.repeat) openDiff(v),
+        .revert_change => if (!k.repeat) {
+            try revertChange(v);
+            return true;
+        },
+        .review_changes => if (!k.repeat) reviewChanges(v),
+        .split_editor => if (!k.repeat) {
+            if (try groups.split(v)) v.group_focus = true;
+            f.redraw_in = 0;
+            return true;
+        },
+        .focus_group_1, .focus_group_2, .focus_group_3, .focus_group_4 => if (!k.repeat) {
+            groups.focus(v, switch (a) {
+                .focus_group_1 => 0,
+                .focus_group_2 => 1,
+                .focus_group_3 => 2,
+                else => 3,
+            });
+            f.redraw_in = 0;
+            return true;
+        },
         .toggle_tab_moves_focus => if (!k.repeat) toggleTabMovesFocus(v),
         .show_accessibility_help => if (!k.repeat) showAccessibilityHelp(v),
         .zoom_in => zoomIn(v),
@@ -344,6 +372,9 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .next_tab => try v.nextTab(),
         .previous_tab => try v.previousTab(),
         .close_tab => if (!k.repeat) try v.closeShownTab(),
+        .close_other_tabs => if (!k.repeat) try v.closeOtherTabs(),
+        .close_tabs_to_right => if (!k.repeat) try v.closeTabsToRight(),
+        .close_all_tabs => if (!k.repeat) try v.closeAllTabs(),
         .switch_tab => try v.switchTab(false),
         .switch_tab_back => try v.switchTab(true),
         .reopen_closed_tab => if (!k.repeat) try v.reopenClosedTab(),
@@ -456,6 +487,57 @@ pub fn openDiff(v: *View) void {
     const b = &v.editor.buffer;
     const caret = (v.editor.selectionsOf(Buffer.local) catch return).caret(b, 0);
     v.diff_view.open(@intCast(b.text.lineOf(caret) orelse 0));
+}
+
+/// Review Changes (#156): every changed file against HEAD.
+pub fn reviewChanges(v: *View) void {
+    v.review.open();
+    v.scm.stale = true; // its files from a fresh status
+}
+
+/// Revert Change (#156): in Review Changes the selected row's change,
+/// in the diff view its selected row's, else the one at the caret's
+/// line: back to HEAD's lines, one undo step, unsaved.
+pub fn revertChange(v: *View) !void {
+    if (v.review.shown) return @import("review.zig").revertSelected(v);
+    const m = &v.git_marks;
+    if (!m.current(v.editor.buffer.changes)) {
+        v.say(.info, "Still comparing with HEAD; try again in a moment.", .{});
+        return;
+    }
+    const k = (if (v.diff_view.shown) v.diff_view.selected_hunk else hunkAtCaret(v)) orelse m.hunks.len;
+    if (k >= m.hunks.len) {
+        v.say(.info, "No change against HEAD here.", .{});
+        return;
+    }
+    const h = m.hunks[k];
+    try revertHunk(v, m.baseLines(h.a, h.a_len), h);
+}
+
+/// The change against HEAD on the caret's line.
+fn hunkAtCaret(v: *View) ?u32 {
+    const b = &v.editor.buffer;
+    const caret = (v.editor.selectionsOf(Buffer.local) catch return null).caret(b, 0);
+    const line = b.text.lineOf(caret) orelse return null;
+    const count = v.lines.count();
+    for (v.git_marks.hunks, 0..) |h, k| {
+        const first = if (h.b_len == 0) @min(h.b, count -| 1) else h.b;
+        const last = if (h.b_len == 0) first + 1 else h.b + h.b_len;
+        if (line >= first and line < last) return @intCast(k);
+    }
+    return null;
+}
+
+/// Lines `h.b .. h.b + h.b_len` of the text shown made `was` (HEAD's
+/// lines `h.a ..`): one edit, the caret at its start.
+pub fn revertHunk(v: *View, was: []const u8, h: @import("../git/diff.zig").Hunk) !void {
+    const count = v.lines.count();
+    const len = v.editor.buffer.len();
+    const from = if (h.b < count) v.lines.start(h.b) else len;
+    const to = if (h.b + h.b_len < count) v.lines.start(h.b + h.b_len) else len;
+    try v.run(.{ .select = .{ .tail = from, .head = to } });
+    try v.run(.{ .insert = .{ .text = was } });
+    try v.run(.{ .select = .{ .tail = from, .head = from } });
 }
 
 /// What the change at the caret's line was (#23): `showChangeAt`.
@@ -747,10 +829,27 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         },
     };
     // The tabs: one chosen is shown before the text is drawn.
+    // Each editor group's strip over its column (#188); a choice in
+    // another's makes it the active one.
     const tabs_top = menu_rect.y + menu_rect.h;
-    if (try v.buildTabs(f, .{ .x = area.x, .y = tabs_top, .w = area.w, .h = area.y - tabs_top })) {
-        f.focus(click_id);
-        moved = true;
+    const strips = try groups.columns(f, groups.count(v), .{ .x = area.x, .y = tabs_top, .w = area.w, .h = area.y - tabs_top });
+    for (strips, 0..) |strip, k| {
+        const was = v.group;
+        groups.activate(v, k);
+        try f.pushId(groups.scopeOf(v, k));
+        const changed = try v.buildTabs(f, strip);
+        f.popId();
+        // A press on another group's strip (its tab already shown too).
+        const pressed = for (f.events) |e| {
+            if (e == .pointer_button and e.pointer_button.pressed and e.pointer_button.x >= strip.x and e.pointer_button.x < strip.x + strip.w and e.pointer_button.y >= strip.y and e.pointer_button.y < strip.y + strip.h) break true;
+        } else false;
+        if (changed or (pressed and k != was)) {
+            // That group stays active (or its neighbour, the group closed).
+            f.focus(groups.idOf(v, v.group));
+            moved = true;
+            break;
+        }
+        groups.activate(v, was);
     }
     // The find bar, before the text is measured: what it runs (replace
     // all) shows in this frame.
