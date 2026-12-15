@@ -252,6 +252,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+N` | An untitled file in a new tab (`new_file`) |
 | `Ctrl+K Ctrl+O` | Open a folder as the project (`open_folder`) |
 | `Ctrl+B` | Show or hide the explorer, the project's folders and files (`toggle_explorer`) |
+| `Ctrl+Equal`, `Ctrl+Minus`, `Ctrl+0` (and the keypad's `Ctrl+KpAdd`, `Ctrl+KpSubtract`, `Ctrl+Kp0`) | The text bigger, smaller, back to `font_size`: 10% steps from 50% to 300%, for this run; also Ctrl+wheel over the text (`zoom_in`, `zoom_out`, `zoom_reset`) |
 | `Ctrl+Shift+E` | Show the explorer and focus it (`focus_explorer`) |
 | `Ctrl+Shift+G` | Show or hide Source Control, what changed in the project's Git repository (`toggle_source_control`) |
 | `Ctrl+O` | Open files through the desktop's file dialog, each in a tab (`open_file`) |
@@ -294,6 +295,7 @@ with its description and a JSON Schema of its arguments.
 | `search_project`, `project_results`, `replace_project` | Search the project, read the results, replace them all |
 | `go_to_definition`, `show_hover` | Ask the language server |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
+| `zoom_in`, `zoom_out`, `zoom_reset` | The text a 10% step bigger or smaller (50% to 300%), or back to `font_size`; for this run, config.json unchanged |
 | `toggle_panel`, `focus_problems`, `focus_explorer` | The bottom panel shown or hidden; the problems or the explorer shown and focused |
 | `open_settings` | The Settings tab, or its window when it was moved into one |
 | `show_welcome` | The Welcome tab: ways to start, the folders and files opened lately |
@@ -363,6 +365,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 {
   "font": "JetBrains Mono, monospace", // fonts in order, the bundled JetBrains Mono always last
   "theme": "dark",                     // dark, light, or a theme file's name
+  "font_size": 14,                     // logical pixels, 6 to 72
   "tab_width": 4,                      // 1 to 16
   "line_numbers": true,
   "hot_exit": true,
@@ -380,6 +383,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 |---|---|---|
 | `font` | `"monospace"` | Font families in order, comma-separated (`SWALA_FONT` wins over it) |
 | `theme` | `"default"` | a theme, drawn light or dark as your desktop's color scheme says: `default` (swala's pair), `dark` or `light` (always that one), or a theme's `<name>`; `{ "light": "<name>", "dark": "<name>" }` picks one for each |
+| `font_size` | `14` | The text's size in logical pixels, 6 to 72; Ctrl+= and Ctrl+- zoom it for the run |
 | `tab_width` | `4` | Columns between tab stops, 1 to 16 |
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
 | `hot_exit` | `true` | Quitting asks nothing: unsaved changes and untitled files are kept (in swala's state folder, `backups/`) and come back with the folder's tabs next time; a file changed on disk since is flagged and not overwritten. `false` asks to save them instead |
@@ -389,7 +393,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `plugins` | `{ "disabled": [] }` | `disabled`: plugins turned off by id, still installed ([Plugins](#plugins)) |
 | `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 
-`tab_width`, `line_numbers` and `hot_exit` can also be set from a key or a script with `set_option`.
+`font_size`, `tab_width`, `line_numbers` and `hot_exit` can also be set from a key or a script with `set_option`.
 
 ### Plugins
 
@@ -464,7 +468,7 @@ window's own colors are; switching back gives the theme's colors again.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `focus_problems`, `focus_explorer`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
 
 ```jsonc
 {

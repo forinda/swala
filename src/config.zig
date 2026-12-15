@@ -10,6 +10,7 @@
 //! {
 //!   "font": "JetBrains Mono, monospace", // as $SWALA_FONT
 //!   "theme": "light",                   // dark, light, or a theme file
+//!   "font_size": 14,                     // logical pixels, 6 to 72 (#88)
 //!   "tab_width": 4,                      // 1 to 16
 //!   "line_numbers": true,
 //!   "hot_exit": true,                    // quit keeps unsaved work (#141)
@@ -48,6 +49,8 @@ pub const Options = struct {
     /// Quitting keeps unsaved changes and untitled files for the next
     /// run instead of asking (#141).
     hot_exit: bool = true,
+    /// The text's size in logical pixels, 6 to 72 (#88).
+    font_size: f32 = 14,
 
     pub const SetError = error{ UnknownOption, BadValue };
 
@@ -55,6 +58,8 @@ pub const Options = struct {
     pub fn set(o: *Options, name: []const u8, value: std.json.Value) SetError!void {
         if (std.mem.eql(u8, name, "tab_width")) {
             o.tab_width = tabWidth(value) orelse return error.BadValue;
+        } else if (std.mem.eql(u8, name, "font_size")) {
+            o.font_size = fontSize(value) orelse return error.BadValue;
         } else if (std.mem.eql(u8, name, "line_numbers") or std.mem.eql(u8, name, "hot_exit")) {
             if (value != .bool) return error.BadValue;
             if (name[0] == 'l') o.line_numbers = value.bool else o.hot_exit = value.bool;
@@ -68,6 +73,20 @@ pub const Options = struct {
     }
 
     pub const max_tab_width = 16;
+
+    /// `value` as a font size, if it is one.
+    fn fontSize(value: std.json.Value) ?f32 {
+        const x: f64 = switch (value) {
+            .integer => |i| @floatFromInt(i),
+            .float => |f| f,
+            else => return null,
+        };
+        if (!(x >= min_font_size and x <= max_font_size)) return null;
+        return @floatCast(x);
+    }
+
+    pub const min_font_size = 6;
+    pub const max_font_size = 72;
 };
 
 /// One language's own settings.
@@ -77,6 +96,7 @@ pub const From = struct {
     theme: ?layersMod.Kind = null,
     tab_width: ?layersMod.Kind = null,
     line_numbers: ?layersMod.Kind = null,
+    font_size: ?layersMod.Kind = null,
 };
 
 /// The theme drawn in the desktop's light and dark color schemes: a
@@ -270,10 +290,14 @@ pub const Config = struct {
                     c.theme = .{ .light = v.string, .dark = v.string };
                     c.from.theme = c.kind;
                 }
-            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit")) {
+            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "font_size")) {
                 if (c.options.set(key, v)) {
-                    if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind;
-                } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, if (key[0] == 't') "not a whole number from 1 to 16" else "not true or false" });
+                    if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind;
+                } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, switch (key[0]) {
+                    't' => "not a whole number from 1 to 16",
+                    'f' => "not a number from 6 to 72",
+                    else => "not true or false",
+                } });
             } else if (std.mem.eql(u8, key, "languages")) {
                 const over = try parseLanguages(a, v, file);
                 // A setting left out or refused keeps the one below.
@@ -753,7 +777,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "theme", "tab_width", "line_numbers", "hot_exit", "languages", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "theme", "tab_width", "line_numbers", "hot_exit", "languages", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1363,5 +1387,16 @@ test "binary: a server's program, arguments and variables; a layer's binary alon
     for (c.language_servers) |ls| {
         try testing.expect(!std.mem.eql(u8, ls.language, "bad"));
         if (std.mem.eql(u8, ls.language, "zig")) try testing.expectEqualStrings("ZLS", ls.binary.?.env[0].name);
+    }
+}
+
+test "font_size (#88): logical pixels from 6 to 72, whole or not; others left out" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    for ([_]struct { []const u8, f32 }{ .{ "{ \"font_size\": 16 }", 16 }, .{ "{ \"font_size\": 12.5 }", 12.5 }, .{ "{ \"font_size\": 5 }", 14 }, .{ "{ \"font_size\": 73 }", 14 }, .{ "{ \"font_size\": \"big\" }", 14 } }) |case| {
+        var c = try Config.parse(testing.allocator, case[0], "config.json");
+        defer c.deinit();
+        try testing.expectEqual(case[1], c.options.font_size);
     }
 }

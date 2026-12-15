@@ -86,7 +86,7 @@ pub fn offsetAt(v: *View, f: *zui.Ui.Frame, p: zui.Event.Point) !zui.text.hit.Pl
     const line: usize = @intFromFloat(std.math.clamp(@floor((@as(f64, p.y) - g.line0_y) / g.line_h), 0, count - 1));
     const col: usize = @intFromFloat(std.math.clamp(@round((@as(f64, p.x) - g.text_x) / g.column_w), 0, 1 << 24));
     const start = v.shownLineStart(line);
-    if (try v.laidLine(f, start, view_mod.font_size * g.scale, g.column_w)) |laid| {
+    if (try v.laidLine(f, start, v.textSize() * g.scale, g.column_w)) |laid| {
         const place = zui.text.hit.hit(&laid.run, laid.text, @floatCast(@as(f64, p.x) - g.text_x));
         return .{ .at = start + place.at, .trailing = place.trailing };
     }
@@ -225,7 +225,7 @@ pub fn reveal(v: *View, f: *zui.Ui.Frame, scroll: *zui.Scroll, bounds: *zui.Scro
     // where it is drawn.
     var col = try v.columnOf(f.arena, caret);
     const start = b.text.lineStartAt(caret);
-    if (try v.laidLine(f, start, view_mod.font_size * g.scale, g.column_w)) |laid| {
+    if (try v.laidLine(f, start, v.textSize() * g.scale, g.column_w)) |laid| {
         const x = zui.text.hit.caretAt(&laid.run, laid.text, v.placeOf(caret, start, laid.text.len));
         col = @intFromFloat(std.math.clamp(@floor(x / g.column_w), 0, 1 << 24));
         v.widest = @max(v.widest, draw.columnsOf(laid.run.width, g.column_w));
@@ -468,7 +468,31 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         .step = 3 * line_h,
         .bar = bar,
     };
+    // Ctrl+wheel over the text zooms it instead (#88); the scroll it
+    // would have made is undone.
+    const before_wheel = scroll.*;
+    var wheel_zoom = false;
+    if (v.mods.ctrl) for (f.events, 0..) |e, i| {
+        if (e != .scroll or f.targets[i] != text_id) continue;
+        const dy = if (e.scroll.steps_y != 0) e.scroll.steps_y else e.scroll.y;
+        if (dy < 0) v.zoomIn() else if (dy > 0) v.zoomOut();
+        wheel_zoom = true;
+    };
     try scroll.update(f, text_id, bounds);
+    if (wheel_zoom) scroll.* = before_wheel;
+    // The zoom changed since the last frame: the first line shown stays
+    // first, then the caret is kept in view.
+    const old = v.geometry;
+    if (old.line_h > 0 and old.line_h != line_h) {
+        // In view before the zoom, the caret is kept in view after it.
+        const b = &v.editor.buffer;
+        if (b.text.lineOf((try v.editor.selectionsOf(Buffer.local)).caret(b, 0))) |line| {
+            const top = pad + @as(f64, @floatFromInt(line)) * old.line_h;
+            if (top >= scroll.y and top + old.line_h <= scroll.y + text_view.h) moved = true;
+        }
+        scroll.y = std.math.clamp((scroll.y - pad) * line_h / old.line_h + pad, 0, @max(0, bounds.content_h - text_view.h));
+        if (old.column_w > 0) scroll.x = std.math.clamp(scroll.x * digit / old.column_w, 0, @max(0, bounds.content_w - text_view.w));
+    }
     v.geometry = .{
         .text_x = @floatCast(text_view.x + digit - scroll.x),
         .line0_y = text_view.y + pad - scroll.y,

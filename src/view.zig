@@ -57,8 +57,6 @@ fn paletteSrc() std.builtin.SourceLocation {
 }
 
 /// Text size in logical pixels.
-pub const font_size = 14;
-
 /// How long the carets blink after the last input before they hold
 /// still (ms), as GTK's `gtk-cursor-blink-timeout`.
 pub const blink_timeout_ms = 10_000;
@@ -207,6 +205,8 @@ pub const View = struct {
     /// Modifiers held, followed through key events: clicks need them
     /// (Alt adds a cursor, Shift extends).
     mods: zui.Mods = .{},
+    /// The text's zoom in percent (#88): 50 to 300, this run only.
+    zoom: u16 = 100,
     /// What an input method is composing, shown at the first caret.
     preedit: zui.Event.Preedit = .{},
     /// A paste is waiting for another app's text (read in the background):
@@ -433,6 +433,14 @@ pub const View = struct {
     pub const toggleExplorer = input.toggleExplorer;
     pub const toggleSourceControl = input.toggleSourceControl;
     pub const focusExplorer = input.focusExplorer;
+    pub const zoomIn = input.zoomIn;
+    pub const zoomOut = input.zoomOut;
+    pub const zoomReset = input.zoomReset;
+
+    /// The text's size in logical pixels: `font_size` at the zoom.
+    pub fn textSize(v: *const View) f32 {
+        return v.options.font_size * @as(f32, @floatFromInt(v.zoom)) / 100;
+    }
     pub const focusProblems = input.focusProblems;
     pub const trustFolder = trust_bar.trustFolder;
     pub const restrictFolder = trust_bar.restrictFolder;
@@ -579,7 +587,7 @@ pub const View = struct {
 
     pub fn build(v: *View, f: *zui.Ui.Frame) !void {
         const s = f.scale;
-        const size = font_size * s;
+        const size = v.textSize() * s;
         // One line height from the primary font (not lineMetricsFor): line
         // positions stay arithmetic; a taller fallback glyph (emoji, CJK)
         // may reach into the next line, as in other code editors.
@@ -879,6 +887,7 @@ test {
     _ = @import("view/tests/welcome_test.zig");
     _ = @import("view/tests/session_test.zig");
     _ = @import("view/tests/hot_exit_test.zig");
+    _ = @import("view/tests/zoom_test.zig");
     _ = @import("view/tests/title_row_test.zig");
     _ = @import("view/tests/activity_bar_test.zig");
     _ = @import("view/tests/status_bar_test.zig");

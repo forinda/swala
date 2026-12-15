@@ -64,6 +64,10 @@ pub const Action = union(enum) {
     focus_explorer,
     /// Show the problems panel and give it the keys (#145).
     focus_problems,
+    /// The text bigger, smaller, or back to `font_size` (#88).
+    zoom_in,
+    zoom_out,
+    zoom_reset,
     /// Show or hide the explorer side bar (#120).
     toggle_explorer,
     toggle_source_control,
@@ -311,7 +315,7 @@ pub const Keymap = struct {
                 log.warn("{s}: \"{s}\": {s}; left out", .{ file, keys, switch (err) {
                     error.UnknownCommand => "not a command swala knows",
                     error.BadArguments => "wrong arguments for its command",
-                    error.UnknownOption => "set_option: not an option (tab_width, line_numbers, hot_exit) or not a value it takes",
+                    error.UnknownOption => "set_option: not an option (font_size, tab_width, line_numbers, hot_exit) or not a value it takes",
                 } });
                 problems += 1;
                 continue;
@@ -352,7 +356,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_panel", "focus_explorer", "focus_problems", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_panel", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -532,6 +536,12 @@ pub const Keymap = struct {
             .{ "ctrl+shift+m", .focus_problems },
             .{ "ctrl+j", .toggle_panel },
             .{ "ctrl+shift+e", .focus_explorer },
+            .{ "ctrl+equal", .zoom_in },
+            .{ "ctrl+kp_add", .zoom_in },
+            .{ "ctrl+minus", .zoom_out },
+            .{ "ctrl+kp_subtract", .zoom_out },
+            .{ "ctrl+0", .zoom_reset },
+            .{ "ctrl+kp_0", .zoom_reset },
             .{ "ctrl+b", .toggle_explorer },
             .{ "ctrl+shift+g", .toggle_source_control },
             .{ "ctrl+k ctrl+o", .open_folder },

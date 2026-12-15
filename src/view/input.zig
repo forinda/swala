@@ -245,6 +245,9 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .go_to_definition => if (!k.repeat) try v.goToDefinition(),
         .show_hover => if (!k.repeat) try v.showHover(),
         .toggle_problems, .toggle_panel => if (!k.repeat) try v.toggleProblems(),
+        .zoom_in => zoomIn(v),
+        .zoom_out => zoomOut(v),
+        .zoom_reset => if (!k.repeat) zoomReset(v),
         .focus_explorer => if (!k.repeat) try v.focusExplorer(),
         .focus_problems => if (!k.repeat) try v.focusProblems(),
         .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
@@ -338,6 +341,33 @@ pub fn focusExplorer(v: *View) Editor.Error!void {
 }
 
 /// Ctrl+Shift+M (#145): the problems panel open and given the keys.
+/// The text's zoom levels (#88), as VS Code's and GNOME's: 10% steps.
+const zoom_min = 50;
+const zoom_max = 300;
+const zoom_step = 10;
+
+/// The text one step bigger (Ctrl+=, Ctrl+wheel up).
+pub fn zoomIn(v: *View) void {
+    setZoom(v, @min(zoom_max, v.zoom + zoom_step));
+}
+
+/// The text one step smaller (Ctrl+-, Ctrl+wheel down).
+pub fn zoomOut(v: *View) void {
+    setZoom(v, @max(zoom_min, v.zoom -| zoom_step));
+}
+
+/// The text back to `font_size` (Ctrl+0).
+pub fn zoomReset(v: *View) void {
+    setZoom(v, 100);
+}
+
+/// The zoom at `percent`, said in a toast (a status for screen readers).
+fn setZoom(v: *View, percent: u16) void {
+    v.zoom = percent;
+    var buf: [16]u8 = undefined;
+    _ = v.toasts.show(std.fmt.bufPrint(&buf, "Text {d}%", .{percent}) catch unreachable, .{});
+}
+
 pub fn focusProblems(v: *View) Editor.Error!void {
     v.problems.open = true;
     v.problems.focus_list = true;

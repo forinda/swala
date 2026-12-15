@@ -267,12 +267,17 @@ pub const Window = struct {
 
         // Editor.
         var ed = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Editor", "", .{});
+        var size: f64 = c.options.font_size;
+        if (try ed.spinRow(@src(), "Font size", &size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = sourceText(c.from.font_size), .disabled = locked }))
+            out.wrote = w.write(ctx, "font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
         var tab: f64 = @floatFromInt(c.options.tab_width);
         if (try ed.spinRow(@src(), "Tab width", &tab, .{ .min = 1, .max = 16 }, .{ .subtitle = sourceText(c.from.tab_width), .disabled = locked }))
             out.wrote = w.write(ctx, "tab_width", try std.fmt.allocPrint(a, "{d}", .{@as(u8, @intFromFloat(std.math.clamp(@round(tab), 1, 16)))})) or out.wrote;
         var lines = c.options.line_numbers;
         if (try ed.switchRow(@src(), "Line numbers", &lines, .{ .subtitle = sourceText(c.from.line_numbers), .disabled = locked }))
             out.wrote = w.write(ctx, "line_numbers", if (lines) "true" else "false") or out.wrote;
+        if (c.from.font_size == .user and !locked and try ed.buttonRow(@src(), "Reset font size", .{}))
+            out.wrote = w.write(ctx, "font_size", null) or out.wrote;
         if (c.from.tab_width == .user and !locked and try ed.buttonRow(@src(), "Reset tab width", .{}))
             out.wrote = w.write(ctx, "tab_width", null) or out.wrote;
         if (c.from.line_numbers == .user and !locked and try ed.buttonRow(@src(), "Reset line numbers", .{}))
