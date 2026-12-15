@@ -28,7 +28,7 @@ test "activity bar: a button per view; a click opens its view and presses its bu
         const b = nodeOf(&h.ui, .toggle_button, l) orelse return error.TestNoButton;
         try std.testing.expect(!b.state.pressed);
     }
-    try std.testing.expect(nodeOf(&h.ui, .button, "Settings") != null);
+    try std.testing.expect(!nodeOf(&h.ui, .toggle_button, "Settings").?.state.pressed);
     h.clickNode(.toggle_button, "Explorer");
     try h.frame();
     try h.frame(); // run as the menus' actions are: the next frame

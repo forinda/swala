@@ -128,7 +128,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     .action => |a| {
                         took = true;
                         // The Welcome page shows: no text to edit.
-                        if (v.welcome_shown and editsText(a)) continue;
+                        if (v.pageShown() and editsText(a)) continue;
                         // Escape did something here (collapsed the
                         // carets): a toast over it stays.
                         if (k.key == .escape) f.escape_taken = true;
@@ -139,7 +139,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 };
             },
             .text => |t| {
-                if (drop_text or v.welcome_shown) continue;
+                if (drop_text or v.pageShown()) continue;
                 try v.run(.{ .insert = .{ .text = t.slice() } });
                 moved = true;
             },

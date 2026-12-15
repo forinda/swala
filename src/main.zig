@@ -401,24 +401,44 @@ const App = struct {
         app.lock.lockUncancelable(app.io);
         defer app.lock.unlock(app.io);
         if (f.window_id != .main) {
-            if (app.settings.id == f.window_id) try app.buildSettings(f);
+            if (app.settings.id == f.window_id) try app.buildSettings(f, null);
             return;
         }
         app.timeStartup(f);
         app.followScheme(f);
         if (app.servers) |s| try s.poll(f);
         try app.buildView(f);
+        // The Settings tab's rows (#123), where the view left room.
+        if (app.view.settings_area) |r| try app.buildSettings(f, r);
+        // The settings window closed (its close button, the desktop's).
+        if (app.view.settings_window) if (app.settings.id) |id| if (!f.windowOpen(id)) {
+            app.view.settings_window = false;
+        };
         try app.openSettings(f);
         if (app.servers) |s| try s.flush(f);
     }
 
-    /// A frame of the settings window: a change written reads
-    /// config.json again; "Open config.json" opens it in the main
-    /// window.
-    fn buildSettings(app: *App, f: *zui.Ui.Frame) !void {
+    /// The settings' rows: in the tab's `area`, else a frame of their
+    /// window. A change written reads config.json again; "Open
+    /// config.json" opens it in the main window; the move button moves
+    /// them into their window or back into a tab.
+    fn buildSettings(app: *App, f: *zui.Ui.Frame, area: ?zui.DrawList.Rect) !void {
         const n = app.layers.len;
         const user_broken = n > 0 and app.layers[n - 1].kind == .user and app.config.broken & (@as(u16, 1) << @intCast(@min(n - 1, 15))) != 0;
-        const out = try app.settings.build(f, .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken });
+        const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken };
+        const out = if (area) |r| try app.settings.build(f, r, ctx, .tab) else try app.settings.buildWindow(f, ctx);
+        if (out.move) {
+            if (area != null) {
+                // Into a window of its own: the tab closes.
+                app.view.closeSettings();
+                app.view.settings_window = true;
+                app.view.settings_asked = true;
+            } else {
+                // Back into the main window, as a tab (the window closed).
+                app.view.settings_window = false;
+                app.view.showSettings();
+            }
+        }
         if (out.wrote) try app.reload();
         if (out.open_file) if (app.user_path) |p| {
             var buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -427,15 +447,21 @@ const App = struct {
         };
     }
 
-    /// Opens the settings window when the view asked (Ctrl+,, the
-    /// palette): its themes listed from each layer's `themes/`.
+    /// When the view asked for the settings (Ctrl+,, the palette): the
+    /// themes listed anew from each layer's `themes/`, and their window
+    /// opened where they live in one (else the view shows the tab).
     fn openSettings(app: *App, f: *zui.Ui.Frame) !void {
         if (!app.view.settings_asked) return;
         app.view.settings_asked = false;
         var buf: [layersMod.max_layers]std.Io.Dir = undefined;
         const dirs = layersMod.openSub(app.layers, app.io, "themes", &buf);
         defer for (dirs) |*d| d.close(app.io);
-        try app.settings.open(f, app.gpa, app.io, dirs);
+        if (app.view.settings_window) {
+            try app.settings.open(f, app.gpa, app.io, dirs);
+        } else {
+            try app.settings.listThemes(app.gpa, app.io, dirs);
+            f.redraw_in = 0; // the tab's rows with them
+        }
     }
 
     /// The theme's variant for the desktop's color scheme (dark when it
@@ -962,7 +988,7 @@ test "the theme follows the desktop's color scheme while swala runs, dark when i
     try std.testing.expectEqual(zui.Theme.light.colors.background, s.theme.ui.colors.background); // what highlighters read
 }
 
-test "Ctrl+, opens the settings window, once; a change there reaches the editor" {
+test "Ctrl+, opens the Settings tab; moved into its window and closed there, Ctrl+, opens the tab again" {
     const gpa = std.testing.allocator;
     defer @import("lines.zig").setTabWidth(4);
     const io = std.testing.io;
@@ -994,7 +1020,22 @@ test "Ctrl+, opens the settings window, once; a change there reaches the editor"
         w.advance(50);
         try ui.run(io, &w, &app, App.build);
     }
-    try std.testing.expectEqual(1, w.others.items.len); // asked twice, opened once
+    // A tab, no window; its rows drawn in the main window.
+    try std.testing.expectEqual(0, w.others.items.len);
+    try std.testing.expect(s.view.settings_shown);
+    const move = for (ui.semantics) |n| {
+        if (n.role == .button and std.mem.eql(u8, n.label, "Move into New Window")) break n.bounds;
+    } else return error.TestNoMoveButton;
+    const at: zui.Event.Point = .{ .x = move.x + move.w / 2, .y = move.y + move.h / 2 };
+    w.inject(.{ .pointer_motion = at });
+    w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = at.x, .y = at.y } });
+    w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = at.x, .y = at.y } });
+    w.advance(50);
+    try ui.run(io, &w, &app, App.build);
+    w.advance(50);
+    try ui.run(io, &w, &app, App.build);
+    try std.testing.expectEqual(1, w.others.items.len); // moved into its window
+    try std.testing.expect(!s.view.settings_tab);
     const sw = w.others.items[0];
     sw.advance(50);
     w.advance(50);
@@ -1015,6 +1056,15 @@ test "Ctrl+, opens the settings window, once; a change there reaches the editor"
     sw.inject(.close);
     try ui.run(io, &w, &app, App.build);
     try std.testing.expectEqual(0, w.others.items.len);
+    w.advance(50);
+    try ui.run(io, &w, &app, App.build);
+    try std.testing.expect(!s.view.settings_window);
+    // Ctrl+, now: the tab again.
+    w.inject(.{ .key = .{ .key = .comma, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    w.advance(50);
+    try ui.run(io, &w, &app, App.build);
+    try std.testing.expectEqual(0, w.others.items.len);
+    try std.testing.expect(s.view.settings_shown);
 }
 
 test "a plugin in the data folder gives a server; turning it off in config.json takes it away on reload" {

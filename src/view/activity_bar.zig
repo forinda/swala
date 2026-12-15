@@ -36,6 +36,7 @@ fn isOpen(v: *const View, a: keymap.Action) ?bool {
         .toggle_explorer => v.explorer.shown,
         .open_project_search => v.project.open,
         .toggle_problems => v.problems.open,
+        .open_settings => v.settings_shown,
         else => null,
     };
 }

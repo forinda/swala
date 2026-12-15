@@ -213,7 +213,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `F12` | Go to definition (`go_to_definition`) |
 | `Ctrl+K Ctrl+I` | What's at the caret (`show_hover`) |
 | `Ctrl+Shift+M` | The problems panel (`toggle_problems`) |
-| `Ctrl+Comma` | The settings window (`open_settings`) |
+| `Ctrl+Comma` | The Settings tab (`open_settings`) |
 | `Ctrl+Tab`, `Ctrl+PageDown` | The next open file's tab (`next_tab`) |
 | `Ctrl+Shift+Tab`, `Ctrl+PageUp` | The previous open file's tab (`previous_tab`) |
 | `Ctrl+W` | Close the file shown, asking first when it has changes (`close_tab`) |
@@ -261,7 +261,7 @@ with its description and a JSON Schema of its arguments.
 | `search_project`, `project_results`, `replace_project` | Search the project, read the results, replace them all |
 | `go_to_definition`, `show_hover` | Ask the language server |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
-| `open_settings` | The settings window |
+| `open_settings` | The Settings tab, or its window when it was moved into one |
 | `show_welcome` | The Welcome tab: ways to start, the folders and files opened lately |
 | `next_tab`, `previous_tab` | The next or previous open file's tab, wrapping |
 | `close_tab` | Close the file shown (with changes, the window asks first) |
@@ -274,13 +274,18 @@ with its description and a JSON Schema of its arguments.
 
 ## Configuring
 
-### The settings window
+### Settings
 
-Ctrl+Comma (or Open Settings in the palette) opens a window with the settings most people change: tab width,
+Ctrl+Comma (or Open Settings in the palette, or the gear in the activity bar) opens a Settings tab with the
+settings most people change: tab width,
 line numbers, the theme and whether it follows the desktop's light or dark style or stays one, and the font. Each
 row says where its value comes from (built in, shipped with swala, set for this machine, or set by you); a value
 of yours has a Reset row, which takes it out of your file so the one below shows again. The theme and font apply
 the next time swala starts.
+
+"Move into New Window" at the top moves the settings into a window of their own, and "Move into Main Window" there
+brings them back as a tab. Closing that window (its close button, or the desktop's) closes the settings; Ctrl+Comma
+opens the tab again. Ctrl+W, or the tab's ×, closes the tab.
 
 A change is saved at once into your `config.json`: only that key, set where it is or added after the last one, so
 your other settings and comments stay. A `config.json` of yours that can't be read is never written over: the

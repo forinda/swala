@@ -37,7 +37,7 @@ fn problemsText(arena: std.mem.Allocator, rows: []const problems_panel.Problem) 
 
 /// The file's items, left to right.
 fn fileItems(v: *View, f: *zui.Ui.Frame) ![]const []const u8 {
-    if (v.welcome_shown) return &.{};
+    if (v.pageShown()) return &.{};
     const a = f.arena;
     var items: std.ArrayList([]const u8) = .empty;
     const sels = try v.editor.selectionsOf(@import("../Buffer.zig").local);

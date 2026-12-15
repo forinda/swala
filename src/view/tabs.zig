@@ -19,6 +19,9 @@ const View = @import("../view.zig").View;
 const log = std.log.scoped(.swala);
 
 /// The strip's height: none without open files to show, or fonts.
+/// The tabs that aren't files, before them in the strip.
+const Page = enum { welcome, settings };
+
 pub fn height(v: *const View, f: *const zui.Ui.Frame) f32 {
     if (v.files == null or f.faces.len == 0) return 0;
     return zui.widgets.controlHeight(f);
@@ -40,14 +43,24 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     // the app's, else it shows through.
     try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
     const list = if (placeholder(v, fs)) fs.list.items[0..0] else fs.list.items;
-    const off: usize = @intFromBool(v.welcome);
+    // The pages first: Welcome, Settings (#123), then the files.
+    var pages: [2]Page = undefined;
+    var off: usize = 0;
+    if (v.welcome) {
+        pages[off] = .welcome;
+        off += 1;
+    }
+    if (v.settings_tab) {
+        pages[off] = .settings;
+        off += 1;
+    }
     const labels = try f.arena.alloc([]const u8, list.len + off);
-    if (v.welcome) labels[0] = "Welcome";
+    for (pages[0..off], labels[0..off]) |p, *l| l.* = if (p == .welcome) "Welcome" else "Settings";
     for (list, labels[off..]) |o, *l| {
         const name = if (o.doc.isUntitled()) "Untitled" else std.fs.path.basename(o.doc.path);
         l.* = if (o.doc.modified()) try std.fmt.allocPrint(f.arena, "● {s}", .{name}) else name;
     }
-    const before: ?usize = if (v.welcome_shown) 0 else if (shownIndex(v)) |i| i + off else null;
+    const before: ?usize = if (v.welcome_shown) 0 else if (v.settings_shown) off - 1 else if (shownIndex(v)) |i| i + off else null;
     var sel = before orelse 0;
     const first_node = f.semantics.nodes.items.len;
     const r = try zui.widgets.tabBar(f, @src(), rect, labels, &sel, .{ .label = "Open Files", .closable = true, .reorder = true });
@@ -57,7 +70,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         try divider.vertical(f, @round(n.bounds.x + n.bounds.w), rect.y, rect.h);
     };
     if (r.moved) |m| {
-        if (m.from < off or m.to < off) return false; // Welcome stays first
+        if (m.from < off or m.to < off) return false; // the pages stay first
         const o = fs.list.orderedRemove(m.from - off);
         fs.list.insertAssumeCapacity(m.to - off, o);
         return false;
@@ -67,9 +80,12 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         // indexes.
         var asked: std.ArrayList(*Files.Open) = .empty;
         for (r.closed) |i| {
-            if (i < off) {
-                v.welcome = false;
-                v.welcome_shown = false;
+            if (i < off) switch (pages[i]) {
+                .welcome => {
+                    v.welcome = false;
+                    v.welcome_shown = false;
+                },
+                .settings => v.closeSettings(),
             } else try asked.append(f.arena, list[i - off]);
         }
         for (asked.items) |o| if (!try v.closeTab(o)) break; // asking: the rest wait
@@ -77,7 +93,10 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     }
     if (r.changed and sel != before) {
         if (sel < off) {
-            v.welcome_shown = true;
+            switch (pages[sel]) {
+                .welcome => try v.showWelcome(),
+                .settings => v.showSettings(),
+            }
             return true;
         }
         try v.showOpen(list[sel - off]);
@@ -87,10 +106,10 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
 }
 
 /// The only file is an untitled one nobody typed in, under the Welcome
-/// tab: there only because the view always has a document, so the strip
+/// or Settings tab: there only because the view always has a document, so the strip
 /// leaves it out.
 fn placeholder(v: *const View, fs: *const Files) bool {
-    if (!v.welcome or fs.list.items.len != 1) return false;
+    if (!(v.welcome or v.settings_tab) or fs.list.items.len != 1) return false;
     const d = &fs.list.items[0].doc;
     return d.isUntitled() and !d.modified();
 }
@@ -115,6 +134,13 @@ pub fn previousTab(v: *View) !void {
 
 /// Closes the file shown (Ctrl+W).
 pub fn closeShownTab(v: *View) !void {
+    // A page shown: it closes, not the file behind it.
+    if (v.settings_shown) return v.closeSettings();
+    if (v.welcome_shown) {
+        v.welcome = false;
+        v.welcome_shown = false;
+        return;
+    }
     const fs = v.files orelse return;
     const i = shownIndex(v) orelse return;
     _ = try v.closeTab(fs.list.items[i]);

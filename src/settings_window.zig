@@ -117,7 +117,13 @@ pub const Outcome = struct {
     wrote: bool = false,
     /// "Open config.json" was pressed: the user's file is to be opened.
     open_file: bool = false,
+    /// "Move into New Window" (in the tab) or "Move into Main Window"
+    /// (in the window) was pressed (#123).
+    move: bool = false,
 };
+
+/// Where the settings are shown: a tab (the default) or a window.
+pub const Place = enum { tab, window };
 
 /// Where a value comes from, as a row's subtitle says it.
 pub fn sourceText(from: ?layers.Kind) []const u8 {
@@ -199,25 +205,51 @@ pub const Window = struct {
     }
 
     /// A frame of the window.
-    pub fn build(w: *Window, f: *zui.Ui.Frame, ctx: Context) !Outcome {
+    /// A frame of the settings window: a title bar with its close button
+    /// where swala draws the window's frame (#123), the rows under it.
+    pub fn buildWindow(w: *Window, f: *zui.Ui.Frame, ctx: Context) !Outcome {
         // A close (its button, the desktop's) closes it at once, though
         // swala asks for the main window (unsaved changes): there's
         // nothing to save here. After the rows, so a value confirmed in
         // the same frame (Enter in the font field) is written first.
         defer if (f.close_requested) f.closeWindow();
+        f.title = "Settings";
+        var area = f.content;
+        if (f.window.decorations == .client and !f.window.state.fullscreen) {
+            const h = @min(area.h, zui.widgets.titleBarHeight(f));
+            try zui.widgets.titleBar(f, @src(), .{ .x = area.x, .y = area.y, .w = area.w, .h = h }, "Settings", .{});
+            area.y += h;
+            area.h -= h;
+        }
+        const out = try w.build(f, area, ctx, .window);
+        if (out.move) f.closeWindow();
+        return out;
+    }
+
+    /// The rows in `area`, as a tab or in the window; a button at the
+    /// top moves them to the other place.
+    pub fn build(w: *Window, f: *zui.Ui.Frame, area: zui.DrawList.Rect, ctx: Context, place: Place) !Outcome {
         const ws = zui.widgets;
         const c = ctx.config;
         const a = f.arena;
-        f.title = "Settings";
         var out: Outcome = .{};
         const s = f.scale;
         const pad = @round(f.theme.spacing.xl * s);
         const gap = @round(f.theme.spacing.lg * s);
-        const width = @min(f.content.w - 2 * pad, @round(600 * s));
-        const x = f.content.x + @round((f.content.w - width) / 2);
-        var y = f.content.y + pad;
+        const width = @min(area.w - 2 * pad, @round(600 * s));
+        const x = area.x + @round((area.w - width) / 2);
+        var y = area.y + pad;
         const locked = ctx.user_broken or ctx.user_path == null;
-        try f.add(.{ .rect = .{ .rect = f.content, .color = f.theme.colors.background } });
+        try f.add(.{ .rect = .{ .rect = area, .color = f.theme.colors.background } });
+        try f.add(.{ .push_clip = area });
+        defer f.add(.pop_clip) catch {};
+        {
+            const move = if (place == .tab) "Move into New Window" else "Move into Main Window";
+            const bw = @min(width, @ceil(zui.text.width(f.faces, move, f.theme.text.body * s)) + 2 * @round(f.theme.spacing.lg * s));
+            const bh = ws.controlHeight(f);
+            if (try ws.button(f, @src(), .{ .x = x + width - bw, .y = y, .w = bw, .h = bh }, move, .{})) out.move = true;
+            y += bh + gap;
+        }
 
         if (ctx.user_broken) {
             var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Your config.json can't be read", "swala won't write over it: fix it, then change settings here.", .{});
@@ -436,8 +468,9 @@ const Harness = struct {
     }
 
     fn build(h: *Harness, f: *zui.Ui.Frame) !void {
-        const out = try h.win.build(f, .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .user_broken = h.config.broken & 4 != 0 });
+        const out = try h.win.buildWindow(f, .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .user_broken = h.config.broken & 4 != 0 });
         if (out.open_file) h.out.open_file = true;
+        if (out.move) h.out.move = true;
         if (f.close_window) h.closed = true;
         if (out.wrote) {
             h.out.wrote = true;
@@ -565,6 +598,30 @@ test "the window: a font typed, Enter and a close in one frame: saved, then clos
     try h.frame();
     try testing.expectEqualStrings("monospace, Noto", h.config.font);
     try testing.expect(h.closed);
+}
+
+test "the window: where swala draws the frame, a title bar with a Close button; Move into Main Window closes it, asking for the tab" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    h.ui.title_bar = .app;
+    h.w.offers_decorations = false;
+    h.w.decorations = .client;
+    try h.frame();
+    try testing.expect(h.node(.button, "Close") != null);
+    const bar = h.node(.button, "Close").?.bounds;
+    try testing.expect(h.node(.button, "Move into Main Window").?.bounds.y > bar.y + bar.h); // under the bar
+    try h.click(.button, "Move into Main Window");
+    try testing.expect(h.out.move);
+    try testing.expect(h.closed);
+}
+
+test "the window: the desktop's frame, no title bar of its own" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    try testing.expect(h.node(.button, "Close") == null);
+    try testing.expect(h.node(.button, "Move into Main Window") != null);
 }
 
 test "the window in dark, light and high contrast: drawn in each theme's colors, the same rows" {

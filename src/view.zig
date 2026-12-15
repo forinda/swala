@@ -81,8 +81,16 @@ pub const View = struct {
     find_bar: FindBar = .{},
     /// The command palette (Ctrl+Shift+P): shown, and what's typed in it.
     palette_open: bool = false,
-    /// `open_settings` ran: the app opens the settings window (main.zig).
+    /// `open_settings` ran: the app lists the themes anew and, when the
+    /// settings live in their window, opens it (main.zig).
     settings_asked: bool = false,
+    /// The Settings tab is open (#123): after Welcome in the strip.
+    settings_tab: bool = false,
+    /// It's the tab shown: the app draws its rows in `settings_area`.
+    settings_shown: bool = false,
+    settings_area: ?zui.DrawList.Rect = null,
+    /// The settings were moved into their own window (the app keeps it).
+    settings_window: bool = false,
     palette_query: std.ArrayList(u8) = .empty,
     /// What had the focus when the palette opened.
     palette_return: zui.Id = .none,
@@ -445,6 +453,7 @@ pub const View = struct {
         try v.show(&o.doc.editor, &o.doc, o.syntax());
         if (v.shown) |h| h.call(h.ctx, o);
         v.welcome_shown = false;
+        v.settings_shown = false;
         if (!o.doc.isUntitled()) v.noteRecent(.file, o.doc.path);
     }
 
@@ -461,6 +470,25 @@ pub const View = struct {
     pub fn showWelcome(v: *View) Editor.Error!void {
         v.welcome = true;
         v.welcome_shown = true;
+        v.settings_shown = false;
+    }
+
+    /// A page (Welcome, Settings) is the tab shown, not a file.
+    pub fn pageShown(v: *const View) bool {
+        return v.welcome_shown or v.settings_shown;
+    }
+
+    /// The Settings tab, opened and shown (#123).
+    pub fn showSettings(v: *View) void {
+        v.settings_tab = true;
+        v.settings_shown = true;
+        v.welcome_shown = false;
+    }
+
+    /// Closes the Settings tab; the file behind it shows.
+    pub fn closeSettings(v: *View) void {
+        v.settings_tab = false;
+        v.settings_shown = false;
     }
 
     /// Says `fmt` in the window (an info bar above the text, read by
@@ -488,6 +516,7 @@ pub const View = struct {
     /// open) once the frame is built.
     pub fn openSettings(v: *View) Editor.Error!void {
         v.settings_asked = true;
+        if (!v.settings_window) v.showSettings();
     }
 
     pub fn deinit(v: *View) void {
@@ -574,9 +603,13 @@ pub const View = struct {
         if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r)) |rel| {
             if (try v.openProjectFile(f, rel)) moved = true;
         };
+        v.settings_area = null;
         if (v.welcome_shown) {
             const page: zui.DrawList.Rect = .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) };
             if (try welcome.build(f, page, &v.keymap, &v.recent)) |c| try v.followWelcome(f, c);
+        } else if (v.settings_shown) {
+            // The app draws the rows there, after the view (main.zig).
+            v.settings_area = .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) };
         } else try v.drawText(f, metrics, area, notice_h, click_id, moved);
         // After the text: it comes first in the Tab order.
         if (try @import("view/status_bar.zig").build(v, f, status_rect)) |a| {
@@ -863,20 +896,44 @@ test "#17: Enter gives a line the document's line ending; a file marked binary s
     try std.testing.expectEqualStrings("\nx", bin.editor.buffer.text.copy(0, buf[0..bin.editor.buffer.text.len()]));
 }
 
-test "Ctrl+, and the palette's open_settings ask for the settings window" {
+test "Ctrl+, and the palette's open_settings open the Settings tab (#123); Ctrl+W closes it, not the file" {
     var h: Harness = undefined;
     try h.init("cat");
     defer h.deinit();
     h.key(.comma, .{ .ctrl = true });
     try h.frame();
     try std.testing.expect(h.view.settings_asked);
+    try std.testing.expect(h.view.settings_shown);
+    try std.testing.expect(h.view.settings_area != null);
+    // Its tab alone: the untouched Untitled under it isn't shown.
+    for (h.ui.semantics) |n| if (n.role == .tab) try std.testing.expectEqualStrings("Settings", n.label);
     h.view.settings_asked = false;
+    // Typing doesn't reach the file behind it.
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try @import("view/test_harness.zig").expectContents(&h, "cat");
+    h.key(.w, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(!h.view.settings_tab);
+    try @import("view/test_harness.zig").expectContents(&h, "cat");
     h.key(.p, .{ .ctrl = true, .shift = true });
     h.w.inject(.{ .text = .init("open settings") });
     try h.frame();
     h.key(.enter, .{});
     try h.frame();
-    try std.testing.expect(h.view.settings_asked);
+    try std.testing.expect(h.view.settings_asked and h.view.settings_shown);
     var buf: [32]u8 = undefined;
     try std.testing.expectEqualStrings("Ctrl+Comma", h.view.keymap.shortcut(&buf, "open_settings").?);
+}
+
+test "Ctrl+W on the Welcome tab closes it, not the file behind it" {
+    var h: Harness = undefined;
+    try h.init("cat");
+    defer h.deinit();
+    try h.view.showWelcome();
+    try h.frame();
+    h.key(.w, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(!h.view.welcome);
+    try @import("view/test_harness.zig").expectContents(&h, "cat");
 }
