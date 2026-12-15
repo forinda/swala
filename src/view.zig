@@ -238,6 +238,15 @@ pub const View = struct {
     group_focus: bool = false,
     /// Drawing an editor group not active.
     drawing_other: bool = false,
+    /// The Markdown preview in this group's text's place (#211).
+    md_preview_shown: bool = false,
+    /// What the Markdown preview parsed and measured (#211).
+    md_preview: @import("view/markdown_preview.zig").Preview = .{},
+    /// The first line of text in view, as last drawn (the preview follows it).
+    top_line: u32 = 0,
+    /// Reveal the caret of this editor's text when next drawn (a click in
+    /// the preview moved it).
+    reveal_editor: ?*Editor = null,
     /// The file against HEAD in the text's place (#24).
     diff_view: @import("view/diff_view.zig").DiffView = .{},
     /// Tab moves the focus between regions, as F6 does (#148).
@@ -579,7 +588,63 @@ pub const View = struct {
             _ = try welcome.build(f, page, &v.keymap, &v.recent);
             return;
         }
+        if (v.md_preview_shown) {
+            const page: zui.DrawList.Rect = .{ .x = col.x, .y = col.y + notice_h, .w = col.w, .h = @max(0, col.h - notice_h) };
+            if (try @import("view/markdown_preview.zig").build(v, f, page)) |a| try v.followPreview(f, a);
+            return;
+        }
         try v.drawText(f, metrics, col, notice_h, groups.idOf(v, k), false);
+    }
+
+    /// What a click in the Markdown preview asked (#211): the caret on a
+    /// line of the text, or a file beside the document opened.
+    fn followPreview(v: *View, f: *zui.Ui.Frame, a: @import("view/markdown_preview.zig").Asked) !void {
+        f.redraw_in = 0;
+        switch (a) {
+            .line => |line| {
+                const at = v.lines.start(@min(line, v.lines.count() -| 1));
+                try v.run(.{ .select = .{ .tail = at, .head = at } });
+                v.reveal_editor = v.editor;
+            },
+            .open => |rel| {
+                const d = v.document orelse return;
+                const clean = rel[0 .. std.mem.indexOfAny(u8, rel, "?#") orelse rel.len];
+                if (d.isUntitled() or clean.len == 0 or std.fs.path.isAbsolute(clean)) return;
+                const path = try std.fs.path.resolve(f.arena, &.{ std.fs.path.dirname(d.path) orelse ".", clean });
+                if (!(v.openFile(path) catch false)) v.say(.warning, "{s} didn't open.", .{clean});
+            },
+        }
+    }
+
+    /// A Markdown file is shown: its extension says so.
+    pub fn markdownShown(v: *const View) bool {
+        const d = v.document orelse return false;
+        if (v.pageShown()) return false;
+        const ext = std.fs.path.extension(d.path);
+        for ([_][]const u8{ ".md", ".markdown", ".mdx" }) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return true;
+        return false;
+    }
+
+    /// `markdown_preview` (#211): the shown Markdown file's preview in a
+    /// new group right of this one; the keys stay with the text.
+    pub fn markdownPreview(v: *View) !void {
+        if (!v.markdownShown()) return v.say(.info, "Show a Markdown file to preview it.", .{});
+        const was = v.group;
+        if (!try @import("view/groups.zig").split(v)) return;
+        v.md_preview_shown = true;
+        @import("view/groups.zig").focus(v, was);
+    }
+
+    /// `markdown_preview_toggle` (#211): the preview in the text's place,
+    /// or the text again.
+    pub fn toggleMarkdownPreview(v: *View) Editor.Error!void {
+        if (v.md_preview_shown) {
+            v.md_preview_shown = false;
+            v.group_focus = true;
+            return;
+        }
+        if (!v.markdownShown()) return v.say(.info, "Show a Markdown file to preview it.", .{});
+        v.md_preview_shown = true;
     }
 
     /// Puts `path` first in the recent list, kept at once.
@@ -654,6 +719,7 @@ pub const View = struct {
         v.git_marks.deinit();
         v.vim.deinit();
         v.diff_view.deinit(v.editor.gpa);
+        v.md_preview.deinit();
         v.review.deinit();
         @import("view/groups.zig").deinit(v);
         v.tabs.deinit(v.editor.gpa);
@@ -813,6 +879,9 @@ pub const View = struct {
                 f.focus(here_id);
                 f.redraw_in = 0;
             } else if (!v.review.shown) f.focus(here_id);
+        } else if (v.md_preview_shown and !v.diff_view.shown) {
+            const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            if (try @import("view/markdown_preview.zig").build(v, f, page)) |a| try v.followPreview(f, a);
         } else if (v.diff_view.shown) {
             const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
             try f.add(.{ .rect = .{ .rect = page, .color = f.theme.colors.background } });
@@ -1049,6 +1118,8 @@ test {
     _ = @import("view/tests/review_test.zig");
     _ = @import("view/review.zig");
     _ = @import("view/tests/diff_view_test.zig");
+    _ = @import("view/tests/markdown_preview_test.zig");
+    _ = @import("view/markdown_preview.zig");
     _ = @import("view/tests/golden_test.zig");
     _ = @import("view/diff_view.zig");
     _ = @import("view/tests/title_row_test.zig");

@@ -345,6 +345,16 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             return true;
         },
         .review_changes => if (!k.repeat) reviewChanges(v),
+        .markdown_preview => if (!k.repeat) {
+            try v.markdownPreview();
+            f.redraw_in = 0;
+            return true;
+        },
+        .markdown_preview_toggle => if (!k.repeat) {
+            try v.toggleMarkdownPreview();
+            f.redraw_in = 0;
+            return true;
+        },
         .split_editor => if (!k.repeat) {
             if (try groups.split(v)) v.group_focus = true;
             f.redraw_in = 0;

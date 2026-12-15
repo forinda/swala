@@ -450,6 +450,11 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     const digit = metrics.digit;
     const pad = metrics.pad;
     var moved = moved_before;
+    // A click in the Markdown preview put the caret here (#211).
+    if (v.reveal_editor == v.editor) {
+        moved = true;
+        v.reveal_editor = null;
+    }
     // Until a big file's lines are counted, the count and line starts
     // are estimates; the counting thread wakes the loop when done
     // (Document.openCounted), and the next frame shows the numbers.
@@ -555,6 +560,10 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
 
     // Only the visible lines: line i spans pad + i * line_h, scrolled.
     const range = lines.visible(scroll.y, text_view.h, pad, line_h, count);
+    // The preview beside it follows its top line (#211): a frame to show it.
+    const top_line: u32 = @intCast(@min(range.first, std.math.maxInt(u32)));
+    if (top_line != v.top_line and previewOpen(v)) f.redraw_in = 0;
+    v.top_line = top_line;
     const sel = try v.editor.selectionsOf(Buffer.local);
     const b = &v.editor.buffer;
     // An editor group not active shows no caret (#188).
@@ -869,4 +878,11 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     }
     f.endNode(); // document
     f.endNode(); // window
+}
+
+/// A group shows the Markdown preview (#211).
+fn previewOpen(v: *const View) bool {
+    if (v.md_preview_shown) return true;
+    for (v.groups.items) |g| if (g.saved) |s| if (s.md_preview_shown) return true;
+    return false;
 }
