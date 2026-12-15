@@ -246,7 +246,9 @@ pub const Startup = struct {
         errdefer languages.plugins = &.{};
         s.config = try configMod.Config.loadWith(gpa, io, s.layers.all(), &s.plugins);
         errdefer s.config.deinit();
-        // The enabled plugins' grammars (#215), loaded when a file needs one.
+        // The enabled plugins' grammars (#215), loaded when a file needs one;
+        // cleared first, or each would find itself there already.
+        languages.plugins = &.{};
         languages.plugins = try plugin.languagesOf(s.plugins.arena.allocator(), s.config.enabled);
         errdefer languages.plugins = &.{};
         s.phases.mark(io, .config);
@@ -687,8 +689,12 @@ test "config.json's file_types name a plugin's language (review of #221)" {
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
     var s: Startup = undefined;
+    const problems = plugin.problems;
     try s.init(gpa, io, &env, &ui, null, .begin(io), false);
     defer s.deinit();
     try testing.expectEqual(1, s.config.file_types.len);
     try testing.expectEqualStrings("ron", s.config.file_types[0].language);
+    // Registered once: no "the language ron is there already".
+    try testing.expectEqual(problems, plugin.problems);
+    try testing.expectEqual(1, languages.plugins.len);
 }

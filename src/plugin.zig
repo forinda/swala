@@ -45,7 +45,7 @@ const log = std.log.scoped(.swala);
 /// problems. Plugins are read on one thread at a time.
 // ponytail: a global count; a problems list passed down if `check`
 // ever needs them as data, not log lines.
-var problems: usize = 0;
+pub var problems: usize = 0;
 
 fn warn(comptime format: []const u8, args: anytype) void {
     problems += 1;
