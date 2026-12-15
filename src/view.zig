@@ -396,8 +396,16 @@ pub const View = struct {
         line0_y: f64 = 0,
         column_w: f32 = 0,
         line_h: f32 = 0,
-        /// The scale these pixels are in.
+        /// The scale these pixels are in: the output's times the
+        /// window's zoom.
         scale: f32 = 1,
+        /// The window's zoom in that scale (#191).
+        zoom: f32 = 1,
+
+        /// The output's scale alone, as a resize event gives it.
+        pub fn outputScale(g: Geometry) f32 {
+            return if (g.zoom > 0) g.scale / g.zoom else g.scale;
+        }
     };
 
     /// Texts up to this size are measured whole for `widest`.
@@ -474,8 +482,11 @@ pub const View = struct {
     pub const zoomIn = input.zoomIn;
     pub const zoomOut = input.zoomOut;
     pub const zoomReset = input.zoomReset;
+    /// The whole window a step bigger (#191).
     pub const windowZoomIn = input.windowZoomIn;
+    /// The whole window a step smaller (#191).
     pub const windowZoomOut = input.windowZoomOut;
+    /// The whole window back to `window_zoom` (#191).
     pub const windowZoomReset = input.windowZoomReset;
 
     /// The text's size in logical pixels: `font_size` at the zoom.

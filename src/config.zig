@@ -99,7 +99,9 @@ pub const Options = struct {
         return @floatCast(x);
     }
 
+    /// The least `window_zoom`, in percent, included.
     pub const min_window_zoom = 50;
+    /// The most `window_zoom`, in percent, included.
     pub const max_window_zoom = 300;
     pub const min_font_size = 6;
     pub const max_font_size = 72;

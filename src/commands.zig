@@ -400,6 +400,9 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
         var opts = v.options;
         opts.set(n.string, to) catch return error.BadArguments;
         try v.setOptions(opts);
+        // Asked for by name: the window goes there even when config.json
+        // already says so (a reload of other settings leaves it be).
+        if (std.mem.eql(u8, n.string, "window_zoom")) v.window_zoom = opts.window_zoom;
         return null;
     }
     const known = for (std.meta.fieldNames(Editor.Command)) |f| {
@@ -542,6 +545,11 @@ test "run: set_option and save" {
     try testing.expect(!view.options.line_numbers);
     try testing.expectError(error.BadArguments, run(&view, a, Buffer.local, "set_option", try parse(a, "{\"name\": \"tab_width\", \"value\": 99}")));
     try testing.expectError(error.BadArguments, run(&view, a, Buffer.local, "set_option", try parse(a, "{\"name\": \"colour\", \"value\": 1}")));
+    // Set to what config.json already says: the window goes there, from
+    // wherever the keys took it (#206 review).
+    view.window_zoom = 130;
+    _ = try run(&view, a, Buffer.local, "set_option", try parse(a, "{\"name\": \"window_zoom\", \"value\": 100}"));
+    try testing.expectEqual(100, view.window_zoom);
     _ = try run(&view, a, Buffer.local, "insert", try parse(a, "{\"text\": \"y\"}"));
     _ = try run(&view, a, Buffer.local, "save", null);
     const saved = try tmp.dir.readFileAlloc(testing.io, "f.txt", gpa, .limited(64));

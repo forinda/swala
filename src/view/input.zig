@@ -37,7 +37,8 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
     var took = false;
     // The scale event coordinates are in: last frame's, until a
     // resize in this frame changes it.
-    var pointer_scale = v.geometry.scale;
+    // The output's scale (a resize event's), not the zoomed one.
+    var pointer_scale = v.geometry.outputScale();
     // The "Save Changes?" dialog, open since last frame, is modal: its
     // keys are its own (zui's widgets and its Escape), none for the
     // text, the bar or the panels behind it.
@@ -209,7 +210,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 press_mods = v.mods;
                 if (ei < f.targets.len and f.targets[ei] == click_id) {
                     // Into last frame's pixels, where the text was drawn.
-                    const k = if (pointer_scale > 0) v.geometry.scale / pointer_scale else 1;
+                    const k = if (pointer_scale > 0) v.geometry.outputScale() / pointer_scale else 1;
                     try v.press(f, .{ .x = p.x * k, .y = p.y * k }, press_mods);
                     moved = true;
                 }

@@ -65,3 +65,21 @@ test "window zoom (#191): window_zoom read from config.json, 50 to 300" {
     try std.testing.expectError(error.BadValue, o.set("window_zoom", .{ .integer = 400 }));
     try std.testing.expectError(error.BadValue, o.set("window_zoom", .{ .float = 1.5 }));
 }
+
+test "window zoom (#191): a click after a resize at the same scale lands where it's drawn, zoomed or not" {
+    var h: Harness = undefined;
+    try h.init("one\ntwo\nthree\n");
+    defer h.deinit();
+    var o = h.view.options;
+    o.window_zoom = 200;
+    try h.view.setOptions(o);
+    try h.frame();
+    try h.frame();
+    // In a 300 × 120 window at 200%, the first line is what shows.
+    const p = h.at(0, 2);
+    // The window resized at the same scale, clicked in the same turn.
+    h.w.inject(.{ .resize = .{ .width = h.w.width, .height = h.w.height, .scale = 1 } });
+    h.click(p);
+    try h.frame();
+    try std.testing.expectEqual(2, h.caret());
+}

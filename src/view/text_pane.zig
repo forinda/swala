@@ -523,6 +523,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         .column_w = digit,
         .line_h = line_h,
         .scale = s,
+        .zoom = f.zoom,
     };
 
     // Clicks on the text, registered before the scrollbars (which stay
