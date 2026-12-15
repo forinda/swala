@@ -5,3 +5,7 @@ zig-pkg/
 docs/superpowers/
 .superpowers/
 .claude/settings.local.json
+
+# Screenshot tests: what a failing golden test drew, and the difference (#89).
+src/testdata/golden/*.actual.png
+src/testdata/golden/*.diff.png

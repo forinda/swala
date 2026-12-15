@@ -915,6 +915,7 @@ test {
     _ = @import("view/tests/zoom_test.zig");
     _ = @import("view/tests/git_marks_test.zig");
     _ = @import("view/tests/diff_view_test.zig");
+    _ = @import("view/tests/golden_test.zig");
     _ = @import("view/diff_view.zig");
     _ = @import("view/tests/title_row_test.zig");
     _ = @import("view/tests/activity_bar_test.zig");
