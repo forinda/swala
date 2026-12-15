@@ -102,6 +102,26 @@ pub const LanguageServer = struct {
     /// A plugin's server named in config.json (`"rust": "b-rust:ra"`, or
     /// its short name while unique); `load` replaces it with that server.
     pick: ?[]const u8 = null,
+    /// Where its program is and how it runs (#151); set alone in a
+    /// layer, it's laid over the server a lower layer sets.
+    binary: ?Binary = null,
+};
+
+/// A tool's program (#151, Zed's `lsp.<server>.binary`): `${env:X}`,
+/// `${workspaceFolder}` and `${userHome}` in `path`, `args` and `env`'s
+/// values are filled in when it starts (`tool_path.zig`).
+pub const Binary = struct {
+    /// The program; given, it's used as it is: a wrong one is said, not
+    /// fallen back from.
+    path: ?[]const u8 = null,
+    /// Its arguments, in the command's place.
+    args: ?[]const []const u8 = null,
+    /// Variables over `env`; null unsets.
+    env: []const env_probe.Var = &.{},
+    /// Not looked for on `PATH`: `path`, else a plugin's own copy.
+    ignore_system_path: bool = false,
+    /// The layer that set it.
+    from: layersMod.Kind = .user,
 };
 
 /// Limits on `language_servers` (untrusted, as all of config.json).
@@ -262,14 +282,14 @@ pub const Config = struct {
             } else if (std.mem.eql(u8, key, "file_types")) {
                 c.file_types = try merge(FileType, "pattern", a, c.file_types, try parseFileTypes(a, v, file));
             } else if (std.mem.eql(u8, key, "language_servers")) {
-                const over = try parseLanguageServers(a, v, file);
+                const over = try parseLanguageServers(a, v, file, c.kind);
                 var shadowed: std.ArrayList(LanguageServer) = .fromOwnedSlice(@constCast(c.shadowed));
                 for (over) |o| if (o.pick != null) for (c.language_servers) |old| if (std.mem.eql(u8, old.language, o.language)) {
                     try shadowed.append(a, old);
                     break;
                 };
                 c.shadowed = shadowed.items;
-                const all = try merge(LanguageServer, "language", a, c.language_servers, over);
+                const all = try mergeServers(a, c.language_servers, over, file);
                 c.language_servers = all[0..@min(all.len, max_language_servers)];
             } else if (std.mem.eql(u8, key, "plugins")) {
                 if (v != .object) {
@@ -386,7 +406,69 @@ pub const Config = struct {
         return out.items;
     }
 
-    fn parseLanguageServers(a: std.mem.Allocator, v: std.json.Value, file: []const u8) error{OutOfMemory}![]const LanguageServer {
+    /// `merge` by language, a server set with only a `binary` laid over
+    /// the one below it (#151); one naming no program left out (but
+    /// Zig's: the built-in zls).
+    fn mergeServers(a: std.mem.Allocator, below: []const LanguageServer, over: []const LanguageServer, file: []const u8) error{OutOfMemory}![]const LanguageServer {
+        const laid = try a.dupe(LanguageServer, over);
+        for (laid) |*o| if (o.command == null and o.pick == null) if (o.binary) |b| for (below) |old| {
+            if (!std.mem.eql(u8, old.language, o.language)) continue;
+            if (old.command != null or old.pick != null or old.binary != null) {
+                o.* = old;
+                o.binary = b;
+            }
+            break;
+        };
+        const all = try merge(LanguageServer, "language", a, below, laid);
+        var out: std.ArrayList(LanguageServer) = try .initCapacity(a, all.len);
+        for (all) |ls| {
+            if (ls.command == null and ls.pick == null) if (ls.binary) |b| if (b.path == null and !std.mem.eql(u8, ls.language, "zig")) {
+                log.warn("{s}: language_servers.{s}.binary: no path, and no server set below to run; left out", .{ file, ls.language });
+                continue;
+            };
+            out.appendAssumeCapacity(ls);
+        }
+        return out.items;
+    }
+
+    fn parseBinary(a: std.mem.Allocator, v: std.json.Value, file: []const u8, name: []const u8, from: layersMod.Kind) error{ OutOfMemory, Bad }!Binary {
+        if (v != .object) {
+            log.warn("{s}: language_servers.{s}.binary: not an object; left out", .{ file, name });
+            return error.Bad;
+        }
+        var b: Binary = .{ .from = from };
+        var it = v.object.iterator();
+        while (it.next()) |f| {
+            const k = f.key_ptr.*;
+            const x = f.value_ptr.*;
+            if (std.mem.eql(u8, k, "path")) {
+                if (x != .string or x.string.len == 0 or x.string.len > max_arg_len or std.mem.indexOfScalar(u8, x.string, 0) != null) {
+                    log.warn("{s}: language_servers.{s}.binary.path: not a path of up to {d} bytes, without NULs; left out", .{ file, name, max_arg_len });
+                    return error.Bad;
+                }
+                b.path = x.string;
+            } else if (std.mem.eql(u8, k, "args")) {
+                b.args = strings(a, x) catch |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.Bad => {
+                        log.warn("{s}: language_servers.{s}.binary.args: not a list of up to {d} strings of up to {d} bytes, without NULs; left out", .{ file, name, max_args, max_arg_len });
+                        return error.Bad;
+                    },
+                };
+            } else if (std.mem.eql(u8, k, "env")) {
+                b.env = try parseEnv(a, x, file);
+            } else if (std.mem.eql(u8, k, "ignore_system_path")) {
+                if (x != .bool) {
+                    log.warn("{s}: language_servers.{s}.binary.ignore_system_path: not true or false; left out", .{ file, name });
+                    return error.Bad;
+                }
+                b.ignore_system_path = x.bool;
+            } else log.warn("{s}: language_servers.{s}.binary.{s}: not a setting; left out", .{ file, name, k });
+        }
+        return b;
+    }
+
+    fn parseLanguageServers(a: std.mem.Allocator, v: std.json.Value, file: []const u8, from: layersMod.Kind) error{OutOfMemory}![]const LanguageServer {
         if (v != .object) {
             log.warn("{s}: language_servers: not an object; left out", .{file});
             return &.{};
@@ -438,6 +520,14 @@ pub const Config = struct {
                         },
                     };
                     if (k[0] == 'c') ls.command = list else ls.file_types = list;
+                } else if (std.mem.eql(u8, k, "binary")) {
+                    ls.binary = parseBinary(a, f.value_ptr.*, file, name, from) catch |err| switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        error.Bad => {
+                            bad = true;
+                            continue;
+                        },
+                    };
                 } else if (std.mem.eql(u8, k, "settings")) {
                     if (deeperThan(f.value_ptr.*, max_settings_depth)) {
                         log.warn("{s}: language_servers.{s}.settings: nested over {d} deep; left out", .{ file, name, max_settings_depth });
@@ -445,10 +535,11 @@ pub const Config = struct {
                 } else log.warn("{s}: language_servers.{s}.{s}: not a setting; left out", .{ file, name, k });
             }
             const cmd = ls.command orelse &.{};
-            if (bad or cmd.len == 0 or cmd[0].len == 0) {
+            if (bad or (cmd.len == 0 or cmd[0].len == 0) and ls.binary == null) {
                 if (!bad) log.warn("{s}: language_servers.{s}: no command; left out", .{ file, name });
                 continue;
             }
+            if (cmd.len == 0) ls.command = null;
             try out.append(a, ls);
         }
         return out.items;
@@ -1235,4 +1326,38 @@ test "env: variables for the programs swala starts, merged by name across layers
     try c.apply(testing.allocator, "{ \"env\": { \"PATH\": \"/evil\" } }", "project");
     try testing.expectEqual(2, c.env.len);
     try testing.expectEqualStrings("env", c.gated[0]);
+}
+
+test "binary: a server's program, arguments and variables; a layer's binary alone laid over the server below it (#151)" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var c = try Config.parse(testing.allocator,
+        \\{ "language_servers": { "rust": { "command": ["rust-analyzer"], "file_types": [".rs"] } } }
+    , "user");
+    defer c.deinit();
+    c.kind = .project;
+    try c.apply(testing.allocator,
+        \\{ "language_servers": { "rust": { "binary": { "path": "${workspaceFolder}/bin/ra", "args": ["--log"], "env": { "RA_LOG": "info", "X": null }, "ignore_system_path": true } },
+        \\  "go": { "binary": { "args": ["serve"] } },
+        \\  "zig": { "binary": { "env": { "ZLS": "1" } } },
+        \\  "bad": { "binary": { "path": 3 } } } }
+    , "project");
+    const rust = c.language_servers[0];
+    try testing.expectEqualStrings("rust", rust.language);
+    try testing.expectEqualStrings("rust-analyzer", rust.command.?[0]);
+    try testing.expectEqualStrings(".rs", rust.file_types[0]);
+    const b = rust.binary.?;
+    try testing.expectEqualStrings("${workspaceFolder}/bin/ra", b.path.?);
+    try testing.expectEqualStrings("--log", b.args.?[0]);
+    try testing.expectEqual(2, b.env.len);
+    try testing.expect(b.ignore_system_path);
+    try testing.expectEqual(.project, b.from);
+    // A binary without a path names no program: kept for a server it
+    // can lay over (zig's built in zls), else left out.
+    try testing.expectEqual(2, c.language_servers.len);
+    for (c.language_servers) |ls| {
+        try testing.expect(!std.mem.eql(u8, ls.language, "bad"));
+        if (std.mem.eql(u8, ls.language, "zig")) try testing.expectEqualStrings("ZLS", ls.binary.?.env[0].name);
+    }
 }

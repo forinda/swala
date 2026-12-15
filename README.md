@@ -167,6 +167,23 @@ seconds the window says so, and past 10 swala gives up and says that too. Starte
 environment it was given (it already came through your shell), though trusted folders are still asked. `env` in
 `config.json` adds or unsets variables on top, and a server's program is found on the `PATH` that results.
 
+A server's `binary` says where its program is and how it runs, over what its `command` says:
+
+```jsonc
+"language_servers": {
+  "rust": { "binary": { "path": "${userHome}/sdk/bin/rust-analyzer", "args": [], "env": { "RA_LOG": "info" } } },
+  "zig": { "binary": { "path": "${workspaceFolder}/tools/zls" } }  // this folder's own zls
+}
+```
+
+Set alone in a layer, `binary` is laid over the server a lower layer (or a plugin, or Zig's built-in zls) sets. The
+program is, first to last: `binary.path` (a folder's own, once you trust it, then yours), the program found on the
+`PATH` above, then a plugin's own copy; `ignore_system_path` skips the `PATH`. A `binary.path` that isn't a program is
+said in the window and the server isn't started: no other program is tried in its place. `${env:NAME}`,
+`${workspaceFolder}` and `${userHome}` are filled in in `path`, `args` and `env`'s values; a `null` in `env` unsets a
+variable. The status bar names the open file's server: press it to see its program, whether it runs, where `binary`
+was set and its variables.
+
 ### Syntax highlighting
 
 JSON (`.json`, `.jsonc`), Zig (`.zig`, `.zon`) and Markdown (`.md`, `.markdown`, with code blocks colored in their
@@ -355,7 +372,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
 | `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
-| `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`) |
+| `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](#language-servers)); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`) |
 | `plugins` | `{ "disabled": [] }` | `disabled`: plugins turned off by id, still installed ([Plugins](#plugins)) |
 | `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 

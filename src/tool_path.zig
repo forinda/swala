@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: MIT
+
+//! Which program a tool runs, and with what (#151; Zed's
+//! `lsp.<server>.binary`, VS Code's `${…}` variables). One precedence:
+//!
+//! 1. `binary.path` in a trusted folder's settings, then the user's
+//!    (config.zig's layers: the higher layer's `binary` wins);
+//! 2. the program found on the merged environment's `PATH`
+//!    (`env_probe.which`), unless `ignore_system_path`;
+//! 3. a plugin's own copy (its `bin/`).
+//!
+//! A path given and wrong is said and not fallen back from
+//! (`error.NotThere`); one found on `PATH` is taken.
+// ponytail: "found" means an executable file, not a run of it (`--version`
+// and its answer); a found program that fails to start is the server's
+// restart and give-up path, not a fallback to the plugin's copy.
+
+const std = @import("std");
+const env_probe = @import("env_probe.zig");
+const Map = std.process.Environ.Map;
+
+/// How a server's program is chosen and run: config.zig's `Binary`, as
+/// the server keeps it.
+pub const Tool = struct {
+    /// Variables over the merged environment; null unsets.
+    env: []const env_probe.Var = &.{},
+    /// argv[0] is `binary.path`: used as it is.
+    explicit: bool = false,
+    /// `PATH` isn't looked in.
+    ignore_system_path: bool = false,
+    /// argv[0] is a plugin's own copy: `PATH`'s wins over it.
+    bundled: bool = false,
+    /// The layer `binary` came from ("user", "folder"), or empty.
+    from: []const u8 = "",
+    /// Set when it starts: the program run, for the status bar.
+    ran: [std.fs.max_path_bytes]u8 = undefined,
+    ran_len: usize = 0,
+
+    pub fn program(t: *const Tool) []const u8 {
+        return t.ran[0..t.ran_len];
+    }
+};
+
+/// `text` with `${env:NAME}` (from `map`, empty when unset),
+/// `${workspaceFolder}` (`root`, empty without one) and `${userHome}`
+/// (`HOME`) filled in; anything else kept as written.
+pub fn fill(gpa: std.mem.Allocator, text: []const u8, map: *const Map, root: ?[]const u8) error{OutOfMemory}![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var i: usize = 0;
+    while (i < text.len) {
+        if (std.mem.startsWith(u8, text[i..], "${")) if (std.mem.indexOfScalarPos(u8, text, i, '}')) |end| {
+            const name = text[i + 2 .. end];
+            const value: ?[]const u8 = if (std.mem.startsWith(u8, name, "env:"))
+                map.get(name[4..]) orelse ""
+            else if (std.mem.eql(u8, name, "workspaceFolder"))
+                root orelse ""
+            else if (std.mem.eql(u8, name, "userHome"))
+                map.get("HOME") orelse ""
+            else
+                null;
+            if (value) |v| {
+                try out.appendSlice(gpa, v);
+                i = end + 1;
+                continue;
+            }
+        };
+        try out.append(gpa, text[i]);
+        i += 1;
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+pub const Error = error{
+    /// `binary.path` isn't an executable file: said, no fallback.
+    NotThere,
+    /// Nothing to run: `PATH` not looked in and no path or copy.
+    NotFound,
+    OutOfMemory,
+};
+
+/// The environment and arguments to start `argv` (as set: `${…}` not
+/// yet filled) with, `tool` saying how: `env` merged into `map`, the
+/// program chosen by the precedence above. The arguments are in `a`.
+pub fn resolve(a: std.mem.Allocator, io: std.Io, map: *Map, argv: []const []const u8, tool: *Tool, root: ?[]const u8) Error![]const []const u8 {
+    for (tool.env) |v| if (v.value) |val| {
+        const filled = try fill(a, val, map, root);
+        try map.put(v.name, filled);
+    } else {
+        _ = map.orderedRemove(v.name);
+    };
+    const out = try a.alloc([]const u8, argv.len);
+    for (argv, out) |arg, *o| o.* = try fill(a, arg, map, root);
+    if (out.len == 0) return error.NotFound;
+    const executable = struct {
+        fn is(i: std.Io, path: []const u8) bool {
+            const st = std.Io.Dir.cwd().statFile(i, path, .{}) catch return false;
+            return st.kind == .file and st.permissions.toMode() & 0o111 != 0;
+        }
+    }.is;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (tool.explicit) {
+        if (!executable(io, out[0])) return error.NotThere;
+    } else if (tool.bundled) {
+        if (!tool.ignore_system_path) {
+            const found = env_probe.which(&buf, io, map, std.fs.path.basename(out[0]));
+            if (std.fs.path.isAbsolute(found)) out[0] = try a.dupe(u8, found);
+        }
+    } else if (tool.ignore_system_path) {
+        if (std.mem.indexOfScalar(u8, out[0], '/') == null) return error.NotFound;
+    } else {
+        const found = env_probe.which(&buf, io, map, out[0]);
+        if (found.ptr != out[0].ptr) out[0] = try a.dupe(u8, found);
+    }
+    const n = @min(out[0].len, tool.ran.len);
+    @memcpy(tool.ran[0..n], out[0][0..n]);
+    tool.ran_len = n;
+    return out;
+}
+
+const testing = std.testing;
+const builtin = @import("builtin");
+
+test "tool paths: ${env:X}, ${workspaceFolder} and ${userHome} filled in; others kept" {
+    var m: Map = .init(testing.allocator);
+    defer m.deinit();
+    try m.put("HOME", "/home/u");
+    try m.put("SDK", "/opt/sdk");
+    const got = try fill(testing.allocator, "${env:SDK}/bin:${workspaceFolder}/x:${userHome}/y:${env:NONE}|${other}|${", &m, "/p");
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings("/opt/sdk/bin:/p/x:/home/u/y:|${other}|${", got);
+    const none = try fill(testing.allocator, "${workspaceFolder}/a", &m, null);
+    defer testing.allocator.free(none);
+    try testing.expectEqualStrings("/a", none);
+}
+
+const Rig = struct {
+    tmp: testing.TmpDir,
+    dir_buf: [std.fs.max_path_bytes]u8 = undefined,
+    dir: []const u8 = "",
+    path_buf: [std.fs.max_path_bytes * 2]u8 = undefined,
+    map: Map,
+    arena: std.heap.ArenaAllocator,
+
+    fn init(r: *Rig) !void {
+        r.* = .{ .tmp = testing.tmpDir(.{}), .map = .init(testing.allocator), .arena = .init(testing.allocator) };
+        for ([_][]const u8{ "sys", "plugin", "sdk" }) |d| {
+            try r.tmp.dir.createDirPath(testing.io, d);
+            var b: [32]u8 = undefined;
+            const p = try std.fmt.bufPrint(&b, "{s}/ls", .{d});
+            try r.tmp.dir.writeFile(testing.io, .{ .sub_path = p, .data = "#!/bin/sh\n" });
+            try r.tmp.dir.setFilePermissions(testing.io, p, .executable_file, .{});
+        }
+        r.dir = r.dir_buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &r.dir_buf)];
+        try r.map.put("PATH", try std.fmt.bufPrint(&r.path_buf, "/nope:{s}/sys", .{r.dir}));
+        try r.map.put("SDK", r.dir);
+    }
+
+    fn deinit(r: *Rig) void {
+        r.arena.deinit();
+        r.map.deinit();
+        r.tmp.cleanup();
+    }
+
+    fn run(r: *Rig, argv: []const []const u8, tool: *Tool) Error![]const u8 {
+        return (try resolve(r.arena.allocator(), testing.io, &r.map, argv, tool, r.dir))[0];
+    }
+};
+
+test "tool paths: each wins over the next: a path given, PATH, a plugin's own copy" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    // A path given: used as given, filled in.
+    var given: Tool = .{ .explicit = true };
+    try testing.expect(std.mem.endsWith(u8, try r.run(&.{"${env:SDK}/sdk/ls"}, &given), "/sdk/ls"));
+    try testing.expectEqualStrings(given.program(), try r.run(&.{"${workspaceFolder}/sdk/ls"}, &given));
+    // Wrong: said, not fallen back from to PATH's.
+    try testing.expectError(error.NotThere, r.run(&.{"${env:SDK}/sdk/missing"}, &given));
+    // A name: PATH's.
+    var plain: Tool = .{};
+    try testing.expect(std.mem.endsWith(u8, try r.run(&.{ "ls", "--stdio" }, &plain), "/sys/ls"));
+    // A plugin's copy: PATH's wins; without it, or PATH not looked in,
+    // the copy.
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const copy = try std.fmt.bufPrint(&buf, "{s}/plugin/ls", .{r.dir});
+    var bundled: Tool = .{ .bundled = true };
+    try testing.expect(std.mem.endsWith(u8, try r.run(&.{copy}, &bundled), "/sys/ls"));
+    var own: Tool = .{ .bundled = true, .ignore_system_path = true };
+    try testing.expectEqualStrings(copy, try r.run(&.{copy}, &own));
+    try r.map.put("PATH", "/nope");
+    try testing.expectEqualStrings(copy, try r.run(&.{copy}, &bundled));
+    // PATH not looked in, no path, no copy: nothing to run.
+    var nothing: Tool = .{ .ignore_system_path = true };
+    try testing.expectError(error.NotFound, r.run(&.{"ls"}, &nothing));
+}
+
+test "tool paths: its variables over the merged environment, filled in; null unsets" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.map.put("GONE", "x");
+    var t: Tool = .{ .env = &.{ .{ .name = "RA_LOG", .value = "${workspaceFolder}/log" }, .{ .name = "GONE", .value = null } } };
+    const args = try resolve(r.arena.allocator(), testing.io, &r.map, &.{ "ls", "--dir=${workspaceFolder}" }, &t, "/p");
+    try testing.expectEqualStrings("/p/log", r.map.get("RA_LOG").?);
+    try testing.expectEqual(null, r.map.get("GONE"));
+    try testing.expectEqualStrings("--dir=/p", args[1]);
+}

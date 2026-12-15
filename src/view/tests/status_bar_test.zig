@@ -49,3 +49,23 @@ test "status bar: the problems, a button opening their panel; a group, not a liv
     try std.testing.expect(h.view.problems.open);
     _ = b;
 }
+
+test "status bar: the file's language server, a button saying which program runs and how (#151)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: harness.LspRig = undefined;
+    try r.init("const a = 1;\n");
+    defer r.deinit();
+    r.view.status_bar_shown = true;
+    try r.w.resize(800, 300, 1);
+    try r.frame();
+    const b = nodeOf(&r.ui, .button, "zls") orelse return error.TestNoServerItem;
+    try std.testing.expectEqualStrings("zig language server: zls, running", b.description);
+    // Pressed: said in the window.
+    const p: zui.Event.Point = .{ .x = b.bounds.x + b.bounds.w / 2, .y = b.bounds.y + b.bounds.h / 2 };
+    r.w.inject(.{ .pointer_motion = p });
+    r.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = p.x, .y = p.y } });
+    r.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = p.x, .y = p.y } });
+    try r.frame();
+    try r.frame();
+    try std.testing.expectEqualStrings("zig language server: zls, running", r.view.notice.text());
+}

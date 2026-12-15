@@ -3,10 +3,13 @@
 //! The status bar (#139) along the window's bottom, in the order every
 //! editor has: the workspace's state on the left (the problems; later the
 //! branch), the file's on the right: the caret's line and column (or how
-//! many carets), the tab size, the line ending, the language. What has a
+//! many carets), the tab size, the line ending, the language, its
+//! language server's program (#151). What has a
 //! command is a flat button running it (the problems toggle their
 //! panel); the rest are labels. The bar is a group, not a live region:
 //! a caret moving isn't announced on every key.
+// ponytail: the server's item says where its program is and how it
+// runs; it opens no log of its own yet (servers' stderr is swala's).
 // ponytail: Ln:Col, tab size, line ending and language open no picker
 // yet (go to line and those pickers are stories of their own); no count
 // of selected characters.
@@ -83,9 +86,20 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
     })) chosen = .toggle_problems;
     v.status_id = f.semantics.nodes.items[f.semantics.nodes.items.len - 1].id;
 
-    // Right: the file's, from the right edge.
+    // Right: the file's, from the right edge: its language server's
+    // program last (#151), a button saying where it is and how it runs.
     const items = try fileItems(v, f);
     var x = rect.x + rect.w - pad;
+    const server: ?@import("../lsp/Servers.zig").Shown = if (v.pageShown()) null else if (v.servers) |sv| if (v.document) |d| try sv.shownFor(f.arena, d) else null else null;
+    if (server) |sh| {
+        const w = @ceil(zui.text.width(f.faces, sh.name, size)) + 2 * pad;
+        x -= w - pad;
+        if (try zui.widgets.button(f, @src(), .{ .x = x, .y = rect.y + 2 * s, .w = w, .h = rect.h - 4 * s }, sh.name, .{
+            .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text.small },
+        })) v.say(.info, "{s}", .{sh.details});
+        f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = sh.details;
+        x -= 2 * pad;
+    }
     var k = items.len;
     while (k > 0) {
         k -= 1;
