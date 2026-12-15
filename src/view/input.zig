@@ -244,7 +244,9 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         },
         .go_to_definition => if (!k.repeat) try v.goToDefinition(),
         .show_hover => if (!k.repeat) try v.showHover(),
-        .toggle_problems => if (!k.repeat) try v.toggleProblems(),
+        .toggle_problems, .toggle_panel => if (!k.repeat) try v.toggleProblems(),
+        .focus_explorer => if (!k.repeat) try v.focusExplorer(),
+        .focus_problems => if (!k.repeat) try v.focusProblems(),
         .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
         .toggle_source_control => if (!k.repeat) try v.toggleSourceControl(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
@@ -324,6 +326,22 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
     }
     const io = if (v.project.background) |bg| bg.io else null;
     v.explorer.toggle(v.editor.gpa, io, v.project.root) catch return error.OutOfMemory;
+}
+
+/// Ctrl+Shift+E (#145): the explorer shown (in Source Control's place)
+/// and given the keys; shown already, only the keys.
+pub fn focusExplorer(v: *View) Editor.Error!void {
+    if (!v.hasProject()) return;
+    v.scm.shown = false;
+    if (!v.explorer.shown) try toggleExplorer(v);
+    v.explorer.focus_list = true;
+}
+
+/// Ctrl+Shift+M (#145): the problems panel open and given the keys.
+pub fn focusProblems(v: *View) Editor.Error!void {
+    v.problems.open = true;
+    v.problems.focus_list = true;
+    v.problems.give_back = false;
 }
 
 /// View › Source Control (the `toggle_source_control` command, #168):

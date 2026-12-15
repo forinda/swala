@@ -44,6 +44,8 @@ pub const Explorer = struct {
 
     /// The tree's list, for F6 (#140); `.none` until built.
     list_id: zui.Id = .none,
+    /// Give the list the keys in its next build (Ctrl+Shift+E, #145).
+    focus_list: bool = false,
     /// The file pressed last and when (frame clock): a second press on
     /// it soon after is a double click (#142).
     last_press: ?struct { node: usize, ms: i64 } = null,
@@ -175,6 +177,10 @@ pub const Explorer = struct {
         try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
         var l = try zui.widgets.beginList(f, @src(), rect, e.rows.items.len, &e.selected, .{ .label = "Explorer", .tree = true });
         e.list_id = l.id;
+        if (e.focus_list) {
+            f.focus(l.id);
+            e.focus_list = false;
+        }
         while (l.next() catch |err| {
             _ = try l.end();
             return err;

@@ -58,6 +58,12 @@ pub const Action = union(enum) {
     show_hover,
     /// Show or hide the problems panel.
     toggle_problems,
+    /// Show or hide the bottom panel (#145; Problems, later the terminal).
+    toggle_panel,
+    /// Show the explorer and give it the keys (#145).
+    focus_explorer,
+    /// Show the problems panel and give it the keys (#145).
+    focus_problems,
     /// Show or hide the explorer side bar (#120).
     toggle_explorer,
     toggle_source_control,
@@ -346,7 +352,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_panel", "focus_explorer", "focus_problems", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -523,7 +529,9 @@ pub const Keymap = struct {
             .{ "shift+f8", .{ .command = .{ .previous_problem = .{} } } },
             .{ "f12", .go_to_definition },
             .{ "ctrl+k ctrl+i", .show_hover },
-            .{ "ctrl+shift+m", .toggle_problems },
+            .{ "ctrl+shift+m", .focus_problems },
+            .{ "ctrl+j", .toggle_panel },
+            .{ "ctrl+shift+e", .focus_explorer },
             .{ "ctrl+b", .toggle_explorer },
             .{ "ctrl+shift+g", .toggle_source_control },
             .{ "ctrl+k ctrl+o", .open_folder },
@@ -843,7 +851,7 @@ test "language server actions: bound by default, named in keymap.json, shown in 
     var buf: [64]u8 = undefined;
     try testing.expectEqualStrings("F12", km.shortcut(&buf, "go_to_definition").?);
     try testing.expectEqualStrings("Ctrl+K Ctrl+I", km.shortcut(&buf, "show_hover").?);
-    try testing.expectEqualStrings("Ctrl+Shift+M", km.shortcut(&buf, "toggle_problems").?);
+    try testing.expectEqualStrings("Ctrl+Shift+M", km.shortcut(&buf, "focus_problems").?);
     try testing.expectEqual(Action.go_to_definition, try Keymap.actionOf(testing.allocator, .{ .string = "go_to_definition" }));
 }
 

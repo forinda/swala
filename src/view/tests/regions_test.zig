@@ -64,3 +64,46 @@ test "regions: F6 with only the editor keeps it" {
     try std.testing.expect(docNode(&h.ui).state.focused);
     try harness.expectContents(&h, "x");
 }
+
+test "panel and views (#145): Ctrl+J shows and hides the bottom panel; Ctrl+Shift+E and Ctrl+Shift+M show and focus the explorer and problems" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try h.w.resize(800, 400, 1);
+    try h.frame();
+    h.click(h.at(0, 0));
+    try h.frame();
+    h.key(.j, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(h.view.problems.open);
+    h.key(.j, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(!h.view.problems.open);
+    try std.testing.expect(docNode(&h.ui).state.focused);
+    h.key(.e, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.explorer.shown);
+    try std.testing.expect(focused(&h, .tree, "Explorer"));
+    // Shown already: focused again from the text, not hidden.
+    h.key(.escape, .{});
+    try h.frame();
+    h.key(.e, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.explorer.shown);
+    try std.testing.expect(focused(&h, .tree, "Explorer"));
+    h.key(.m, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.problems.open);
+    try std.testing.expect(harness.problemsList(&h.ui).?.state.focused);
+    // Again: still open, still focused.
+    h.key(.m, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.problems.open);
+}
