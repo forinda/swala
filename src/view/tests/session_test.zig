@@ -101,8 +101,9 @@ test "session (#182): one that can't be read is left alone, not replaced by the 
     var name_buf: [64]u8 = undefined;
     const name = session.nameOf(&name_buf, h.view.project.root);
     try p.tmp.dir.createDirPath(std.testing.io, "sessions");
-    // Past what's read: restore can't read it.
-    const big = try std.testing.allocator.alloc(u8, 1 << 20);
+    // Past what's read (more on Windows, whose paths are longer):
+    // restore can't read it.
+    const big = try std.testing.allocator.alloc(u8, session.max_file + 1);
     defer std.testing.allocator.free(big);
     @memset(big, '#');
     try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = name, .data = big });
@@ -112,5 +113,5 @@ test "session (#182): one that can't be read is left alone, not replaced by the 
     try h.frame();
     defer h.view.show(&h.editor, null, null) catch {};
     const st = try p.tmp.dir.statFile(std.testing.io, name, .{});
-    try std.testing.expectEqual(@as(u64, 1 << 20), st.size);
+    try std.testing.expectEqual(@as(u64, session.max_file + 1), st.size);
 }

@@ -18,7 +18,7 @@ const log = std.log.scoped(.swala);
 /// Most files kept.
 pub const max_files = 64;
 /// Most bytes read.
-const max_file = max_files * (std.fs.max_path_bytes + 8) + 256;
+pub const max_file = max_files * (std.fs.max_path_bytes + 8) + 256;
 
 pub const Session = struct {
     files: [max_files][]const u8 = undefined,
