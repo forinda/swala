@@ -451,7 +451,10 @@ runs, but for grammars: those at the next start). A plugin brings language serve
         "highlights": "queries/highlights.scm", // in the plugin's folder
         "injections": "queries/injections.scm", // optional
         "later_wins": true,                     // nvim-treesitter's queries: the last pattern wins
-        "lexer": { "line_comments": ["//"], "quotes": ["\"", "'"], "numbers": true } }
+        "lexer": { "line_comments": ["//"], "quotes": ["\"", "'"], "numbers": true } },
+      { "name": "dotenv", "file_types": [".env"], "files": [".env", ".env.*"],  // a name and a *: a prefix
+        "lexer": { "line_comments": ["#"], "quotes": ["\"", "'"], "interpolate": ["\""], // $VAR in "…"
+                   "keywords": ["export"], "key_value": "=", "variables": "$" } }  // lexer rules alone
     ]
   }
 }
@@ -465,7 +468,8 @@ opens, and Markdown fences and other languages' injections find it by name. One 
 a missing symbol, an ABI the runtime doesn't take), or whose highlights query doesn't compile, is colored by its
 `lexer` rules instead, and the log says why; so is one that crashed swala last time. A grammar with a language's
 name swala or an earlier plugin has already is left out. Grammars are native code running inside swala: only
-plugins in the folders above are loaded, never a project's own.
+plugins in the folders above are loaded, never a project's own. A grammar with `lexer` rules and no `highlights`
+(`.env`'s) has no library: its files are colored by those rules alone.
 
 `swala --plugin check <folder>...` checks plugins as swala reads them and as the
 [plugins repo](https://github.com/forinda/swala-plugins) takes them: every problem is printed with its place and the

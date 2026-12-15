@@ -22,7 +22,8 @@ pub const Language = struct {
     names: []const []const u8,
     /// File name extensions, with the dot.
     extensions: []const []const u8,
-    /// Whole file names (`.bashrc`, `PKGBUILD`), as written.
+    /// Whole file names (`.bashrc`, `PKGBUILD`), as written, or a prefix
+    /// and a `*` (`.env.*`).
     files: []const []const u8 = &.{},
     /// A built-in grammar.
     grammar: ?*const fn () ts.Language = null,
@@ -144,7 +145,12 @@ pub fn byName(name: []const u8) ?*const Language {
 pub fn detect(path: []const u8, first: []const u8) ?*const Language {
     const base = std.fs.path.basename(path);
     for (lists()) |list| for (list) |l| for (l.files) |f| {
-        if (std.mem.eql(u8, base, f)) return l;
+        // `.env.*`: the prefix and something after it.
+        const matched = if (std.mem.endsWith(u8, f, "*"))
+            base.len > f.len - 1 and std.mem.startsWith(u8, base, f[0 .. f.len - 1])
+        else
+            std.mem.eql(u8, base, f);
+        if (matched) return l;
     };
     for (lists()) |list| for (list) |l| for (l.extensions) |ext| {
         if (base.len > ext.len and std.ascii.endsWithIgnoreCase(base, ext)) return l;
@@ -215,6 +221,17 @@ test "names, as injections and info strings write them" {
     try testing.expectEqual(&json, byName("JSON").?);
     try testing.expectEqual(&markdown_inline, byName("markdown_inline").?);
     try testing.expectEqual(@as(?*const Language, null), byName("html"));
+}
+
+test "file name patterns (#210): `.env.*` names a prefix" {
+    var l: Language = .{ .names = &.{"dotenv"}, .extensions = &.{".env"}, .files = &.{ ".env", ".env.*" }, .highlights = "", .injections = "" };
+    const saved = plugins;
+    defer plugins = saved;
+    plugins = &.{&l};
+    for ([_][]const u8{ "a/.env", "a/.env.local", ".env.production", "prod.env" }) |p| try std.testing.expectEqual(&l, detect(p, "").?);
+    // The prefix alone isn't a name it matches; nor is a longer word.
+    try std.testing.expect(detect("a/.env.", "") != &l);
+    try std.testing.expect(detect("a/.envrc", "") != &l);
 }
 
 test "plugin languages (#215): after the built-ins, by name, extension, file name and first line" {
