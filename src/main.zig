@@ -165,8 +165,13 @@ pub fn main(init: std.process.Init) !u8 {
         if (failed.len > 0) sayNotOpened(view, failed);
     }
 
+    // The file shown now: the session (#138) may have closed the one
+    // opened first (`s.opened`), so it isn't read past here.
+    const shown: ?*Files.Open = for (s.files.list.items) |o| {
+        if (view.document == &o.doc) break o;
+    } else null;
     var title_buf: [256]u8 = undefined;
-    const title = s.opened.doc.title(&title_buf) catch "swala";
+    const title = if (view.welcome_shown or shown == null) "swala" else shown.?.doc.title(&title_buf) catch "swala";
     var diag: zui.Window.Diagnostics = .{};
     var window = zui.Window.openFromEnv(gpa, env, title, &diag) catch |e| {
         var err_buf: [512]u8 = undefined;
@@ -224,7 +229,7 @@ pub fn main(init: std.process.Init) !u8 {
         std.log.info("debug server listening on {s}", .{p});
     }
     defer if (build_options.debug_server) debug.deinit();
-    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = s.opened.languageName(), .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path };
+    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = if (shown) |o| o.languageName() else null, .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path };
     defer app.settings.deinit(gpa);
     // For timing a start (hyperfine): the run ends once the first frame
     // is shown.
