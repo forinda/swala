@@ -1426,13 +1426,13 @@ test "the theme follows the desktop's color scheme while swala runs, dark when i
     defer w.close();
     w.advance(100);
     try ui.run(io, &w, &app, App.build); // no preference: dark
-    try std.testing.expectEqual(zui.Theme.dark.colors.background, ui.theme.colors.background);
-    try std.testing.expectEqual(zui.Theme.dark.colors.background, s.theme.ui.colors.background);
+    try std.testing.expectEqual(@import("theme.zig").Theme.vscode_dark.ui.colors.background, ui.theme.colors.background);
+    try std.testing.expectEqual(@import("theme.zig").Theme.vscode_dark.ui.colors.background, s.theme.ui.colors.background);
     ui.system.color_scheme = .light;
     w.advance(100);
     try ui.run(io, &w, &app, App.build);
-    try std.testing.expectEqual(zui.Theme.light.colors.background, ui.theme.colors.background);
-    try std.testing.expectEqual(zui.Theme.light.colors.background, s.theme.ui.colors.background); // what highlighters read
+    try std.testing.expectEqual(@import("theme.zig").Theme.vscode_light.ui.colors.background, ui.theme.colors.background);
+    try std.testing.expectEqual(@import("theme.zig").Theme.vscode_light.ui.colors.background, s.theme.ui.colors.background); // what highlighters read
 }
 
 test "Ctrl+, opens the Settings tab; moved into its window and closed there, Ctrl+, opens the tab again" {
@@ -1567,7 +1567,7 @@ test "a new theme in config.json applies while swala runs: colors and syntax, st
         try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
     try env.put("SWALA_FONT_DISCOVERY", "off");
     try tmp.dir.createDirPath(io, "config/swala/themes");
-    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/sea-dark.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"surface\": \"#181818\" }, \"syntax\": { \"string.special.key\": \"#40a0ff\" } }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/sea-dark.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"surface\": \"#101820\" }, \"syntax\": { \"string.special.key\": \"#40a0ff\" } }" });
     try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/sea-light.json", .data = "{ \"inherits\": \"light\", \"ui\": { \"surface\": \"#f0f0f0\" } }" });
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
@@ -1580,15 +1580,15 @@ test "a new theme in config.json applies while swala runs: colors and syntax, st
     defer w.close();
     w.advance(50);
     try ui.run(io, &w, &app, App.build);
-    try std.testing.expectEqual(zui.Theme.dark.colors.surface, ui.theme.colors.surface);
+    try std.testing.expectEqual(@import("theme.zig").Theme.vscode_dark.ui.colors.surface, ui.theme.colors.surface);
     const before = s.set.generation;
     // A high contrast color kept for the old theme: dropped by the
     // reload (the theme's address and background may stay the same).
     try s.view.contrast_cache.put(gpa, 0, zui.Color.hex(0x123456));
     try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "theme", "\"sea\"");
     try app.reload();
-    try std.testing.expectEqual(zui.Color.hex(0x181818), ui.theme.colors.surface);
-    try std.testing.expectEqual(zui.Color.hex(0x181818), s.theme.ui.colors.surface); // what highlighters read
+    try std.testing.expectEqual(zui.Color.hex(0x101820), ui.theme.colors.surface);
+    try std.testing.expectEqual(zui.Color.hex(0x101820), s.theme.ui.colors.surface); // what highlighters read
     try std.testing.expect(s.set.generation != before); // their styles resolved again
     try std.testing.expectEqual(0, s.view.contrast_cache.count());
     try std.testing.expect(s.theme.resolve("string.special.key") != null);

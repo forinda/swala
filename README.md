@@ -404,7 +404,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | Setting | Default | What |
 |---|---|---|
 | `font` | `"monospace"` | Font families in order, comma-separated (`SWALA_FONT` wins over it) |
-| `theme` | `"default"` | a theme, drawn light or dark as your desktop's color scheme says: `default` (swala's pair), `dark` or `light` (always that one), or a theme's `<name>`; `{ "light": "<name>", "dark": "<name>" }` picks one for each |
+| `theme` | `"default"` | a theme, drawn light or dark as your desktop's color scheme says: `default` (swala's pair: `vscode`, VS Code's Dark Modern and Light Modern colors, raised where they don't read at 4.5:1; swala isn't VS Code), `zui` (the toolkit's own pair, the default before 0.3.0), `dark` or `light` (always that one of `zui`), or a theme's `<name>` (one may inherit `vscode-dark` or `vscode-light`); `{ "light": "<name>", "dark": "<name>" }` picks one for each |
 | `font_size` | `14` | The text's size in logical pixels, 6 to 72; Ctrl+= and Ctrl+- zoom it for the run |
 | `window_zoom` | `100` | The whole window's zoom in percent, 50 to 300; Ctrl+Shift+= and Ctrl+Shift+- zoom it for the run |
 | `keymap_preset` | `"vscode"` | Which editor's keys swala starts from: `vscode`, `jetbrains` or `sublime` ([Keymap presets](#keymap-presets)); keymap.json goes over them |

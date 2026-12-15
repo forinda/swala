@@ -23,7 +23,9 @@
 //! the machine's and the shipped ones: a file the user has replaces the
 //! shipped one. Picked with `"theme": "<name>"` in config.json
 //! (`config.zig`), or `{ "light": "<name>", "dark": "<name>" }`; `default`
-//! is zui's two presets, `dark` and `light` one of them always:
+//! is `vscode` (#213: VS Code's Dark Modern and Light Modern, built in,
+//! `theme_vscode.zig`; `vscode-dark` and `vscode-light` to inherit), `zui`
+//! zui's two presets, `dark` and `light` one of them always:
 //!
 //! ```json
 //! {
@@ -65,6 +67,7 @@ const zui = @import("zui");
 const log = std.log.scoped(.swala);
 
 const TokenStyle = zui.Theme.TokenStyle;
+const vscode = @import("theme_vscode.zig");
 const Role = zui.Theme.Syntax;
 
 /// What a capture is drawn as: an index into the theme's styles.
@@ -92,6 +95,8 @@ const aliases = [_]struct { []const u8, Role }{
     .{ "module", .namespace },
     .{ "string.escape", .escape },
     .{ "string.special.key", .property },
+    .{ "tag.attribute", .attribute },
+    .{ "tag.delimiter", .punctuation },
     .{ "text.emphasis", .emphasis },
     .{ "text.literal", .literal },
     .{ "text.reference", .link },
@@ -114,6 +119,9 @@ pub const Theme = struct {
 
     pub const dark: Theme = .{ .ui = .dark };
     pub const light: Theme = .{ .ui = .light };
+    /// The default pair (#213): VS Code's Dark Modern and Light Modern.
+    pub const vscode_dark: Theme = .{ .ui = vscode.dark };
+    pub const vscode_light: Theme = .{ .ui = vscode.light };
 
     pub fn deinit(t: *Theme) void {
         if (t.arena) |a| {
@@ -229,7 +237,7 @@ pub const Pair = struct {
     /// The light variant of theme `light_name` and the dark one of
     /// `dark_name`, from the first of `dirs` holding each file (the
     /// user's folder first). A name: `dark` or `light` (that preset for
-    /// both), `default` (the two presets), or a theme: `<name>-light.json`
+    /// both), `default` or `vscode` (#213), `zui` (the presets), or a theme: `<name>-light.json`
     /// and `<name>-dark.json`, else `<name>.json` whatever its variant
     /// (said once when one name has a single variant). What can't be
     /// used is the default's variant, with a warning; colors that don't
@@ -291,8 +299,10 @@ pub const Pair = struct {
 
     fn variant(gpa: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, name: []const u8, want: zui.Theme.Scheme, one: *bool) Theme {
         if (preset(name)) |t| return t;
-        const fallback: Theme = if (want == .light) .light else .dark;
-        if (std.mem.eql(u8, name, "default")) return fallback;
+        const fallback: Theme = if (want == .light) .vscode_light else .vscode_dark;
+        if (std.mem.eql(u8, name, "default") or std.mem.eql(u8, name, "vscode")) return fallback;
+        // zui's presets, the default before #213.
+        if (std.mem.eql(u8, name, "zui")) return if (want == .light) .light else .dark;
         var buf: [256]u8 = undefined;
         const own = std.fmt.bufPrint(&buf, "{s}-{t}", .{ name, want }) catch name;
         const file = if (own.len < buf.len - 5 and exists(io, dirs, own)) own else name;
@@ -377,6 +387,8 @@ const max_size = 1 << 20;
 fn preset(name: []const u8) ?Theme {
     if (std.mem.eql(u8, name, "dark")) return .dark;
     if (std.mem.eql(u8, name, "light")) return .light;
+    if (std.mem.eql(u8, name, "vscode-dark")) return .vscode_dark;
+    if (std.mem.eql(u8, name, "vscode-light")) return .vscode_light;
     return null;
 }
 
@@ -890,8 +902,8 @@ test "a pair: presets, default, a two-name pick, and a theme with one variant us
     });
     var d = pairOf(&.{tmp.dir}, "default", "default");
     defer d.deinit();
-    try testing.expectEqual(zui.Theme.light.colors.background, d.light.ui.colors.background);
-    try testing.expectEqual(zui.Theme.dark.colors.background, d.dark.ui.colors.background);
+    try testing.expectEqual(Theme.vscode_light.ui.colors.background, d.light.ui.colors.background);
+    try testing.expectEqual(Theme.vscode_dark.ui.colors.background, d.dark.ui.colors.background);
     var always = pairOf(&.{tmp.dir}, "dark", "dark");
     defer always.deinit();
     try testing.expectEqual(zui.Theme.dark.colors.background, always.light.ui.colors.background);
@@ -905,8 +917,41 @@ test "a pair: presets, default, a two-name pick, and a theme with one variant us
     try testing.expectEqual(zui.Color.hex(0x000000), one.dark.ui.colors.background);
     var gone = pairOf(&.{tmp.dir}, "nope", "nope");
     defer gone.deinit();
-    try testing.expectEqual(zui.Theme.light.colors.background, gone.light.ui.colors.background); // the default pair
-    try testing.expectEqual(zui.Theme.dark.colors.background, gone.dark.ui.colors.background);
+    try testing.expectEqual(Theme.vscode_light.ui.colors.background, gone.light.ui.colors.background); // the default pair
+    try testing.expectEqual(Theme.vscode_dark.ui.colors.background, gone.dark.ui.colors.background);
+}
+
+test "VS Code's colors (#213): the default pair; zui's presets by name; every pair reads" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFiles(tmp.dir, &.{.{ "mine.json", "{ \"inherits\": \"vscode-dark\", \"ui\": { \"accent\": \"#ff8800\" } }" }});
+    var v = pairOf(&.{tmp.dir}, "vscode", "vscode");
+    defer v.deinit();
+    // Dark Modern's editor and Light Modern's.
+    try testing.expectEqual(zui.Color.hex(0x1f1f1f), v.dark.ui.colors.background);
+    try testing.expectEqual(zui.Color.hex(0xffffff), v.light.ui.colors.background);
+    try testing.expectEqual(.light, v.light.ui.scheme);
+    // Dark+ and Light+ token colors.
+    try testing.expectEqual(zui.Color.hex(0xce9178), v.dark.ui.syntax.get(.string).color);
+    try testing.expectEqual(zui.Color.hex(0xa31515), v.light.ui.syntax.get(.string).color);
+    // The old default, by name.
+    var old = pairOf(&.{tmp.dir}, "zui", "zui");
+    defer old.deinit();
+    try testing.expectEqual(zui.Theme.dark.colors.background, old.dark.ui.colors.background);
+    try testing.expectEqual(zui.Theme.light.colors.background, old.light.ui.colors.background);
+    // A file inherits it.
+    var mine = pairOf(&.{tmp.dir}, "mine", "mine");
+    defer mine.deinit();
+    try testing.expectEqual(zui.Color.hex(0x1f1f1f), mine.dark.ui.colors.background);
+    try testing.expectEqual(zui.Color.hex(0xff8800), mine.dark.ui.colors.accent);
+    // Contrast: swala's check and zui's audit, plain and high contrast.
+    for ([_]Theme{ Theme.vscode_dark, Theme.vscode_light }) |t| {
+        var bufs: [16][128]u8 = undefined;
+        var found: [16][]const u8 = undefined;
+        try testing.expectEqual(0, unreadable(&t, &bufs, &found).len);
+        try t.ui.expectReadable();
+        try t.ui.highContrast().expectReadable();
+    }
 }
 
 test "a pair: the user's folder first, then the shipped ones; a file inherits across them" {

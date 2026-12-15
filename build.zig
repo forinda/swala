@@ -58,6 +58,7 @@ pub fn build(b: *std.Build) void {
         .{ "vendor/nvim-treesitter/LICENSE", "nvim-treesitter.txt" },
         .{ "licenses/unicode.txt", "unicode.txt" },
         .{ "licenses/x11-keysyms.txt", "x11-keysyms.txt" },
+        .{ "licenses/vscode-themes.txt", "vscode-themes.txt" },
     }) |l| b.installFile(l[0], b.fmt("share/licenses/swala/{s}", .{l[1]}));
     for ([_][]const u8{ "Inter-OFL.txt", "JetBrainsMono-OFL.txt" }) |f| {
         b.getInstallStep().dependOn(&b.addInstallFile(zui_dep.path(b.fmt("src/ui/font/bundled/{s}", .{f})), b.fmt("share/licenses/swala/{s}", .{f})).step);
