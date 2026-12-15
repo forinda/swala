@@ -556,7 +556,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     const range = lines.visible(scroll.y, text_view.h, pad, line_h, count);
     const sel = try v.editor.selectionsOf(Buffer.local);
     const b = &v.editor.buffer;
-    const carets_on = v.caretsOn(f, sel, b);
+    // An editor group not active shows no caret (#188).
+    const carets_on = !v.drawing_other and v.caretsOn(f, sel, b);
     // This frame's edits to the parser; its newest tree, if one is in.
     if (v.syntax) |sy| if (sy.background) |bg| sy.highlights.follow(bg, b);
     const caret = sel.caret(b, 0);
@@ -867,6 +868,4 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     }
     f.endNode(); // document
     f.endNode(); // window
-    // What selection commands said, over everything, last.
-    _ = try zui.widgets.toasts(f, @src(), &v.toasts);
 }
