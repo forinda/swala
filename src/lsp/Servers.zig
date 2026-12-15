@@ -1177,6 +1177,36 @@ test "restart (#182): servers started under settings no longer in force stop, an
     try testing.expectEqual(0, r.s.servers.items.len);
 }
 
+/// A folder switch (#182) with the servers held or not: the files' servers
+/// start from the settings in force after the switch, not before.
+fn switchWith(held: bool) !void {
+    var r: Rig = undefined;
+    try r.init("{ \"language_servers\": { \"zig\": { \"command\": [\"old-zls\"] } } }");
+    defer r.deinit();
+    r.s.hold = held;
+    _ = try r.open("a.zig", "const a = 1;\n");
+    try r.frame(0);
+    try testing.expectEqual(@as(usize, if (held) 0 else 1), r.f.launches);
+    // The new folder's settings, then the switch, then its files flushed.
+    r.config.deinit();
+    r.config = try Config.parse(testing.allocator, "{ \"language_servers\": { \"zig\": { \"command\": [\"new-zls\"] } } }", "config.json");
+    try r.s.setRoot(&r.ui.sources, r.s.root);
+    try r.frame(0);
+    if (held) {
+        try testing.expectEqual(0, r.f.launches);
+        r.s.release();
+    }
+    try testing.expectEqual(@as(usize, if (held) 1 else 2), r.f.launches);
+    try testing.expectEqual(1, r.s.servers.items.len);
+    try testing.expectEqualStrings("new-zls", r.s.servers.items[0].argv[0]);
+}
+
+test "a folder switch (#182): a server held, or not, starts with the new folder's settings" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    try switchWith(true);
+    try switchWith(false);
+}
+
 test "a file over the size limit isn't sent" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
