@@ -207,6 +207,8 @@ pub const View = struct {
     mods: zui.Mods = .{},
     /// The text's zoom in percent (#88): 50 to 300, this run only.
     zoom: u16 = 100,
+    /// Tab moves the focus between regions, as F6 does (#148).
+    tab_moves_focus: bool = false,
     /// What an input method is composing, shown at the first caret.
     preedit: zui.Event.Preedit = .{},
     /// A paste is waiting for another app's text (read in the background):

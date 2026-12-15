@@ -130,3 +130,48 @@ test "panel and views (#145): an agent's focus_explorer and focus_problems show 
     }
     try std.testing.expect(h.view.explorer.shown and h.view.problems.open);
 }
+
+test "accessibility (#148): Ctrl+M makes Tab move the focus, shown in the status bar; again, Tab types a tab" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    h.view.status_bar_shown = true;
+    try h.w.resize(800, 400, 1);
+    try h.frame();
+    h.click(h.at(0, 0));
+    try h.frame();
+    h.key(.m, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .button, "Tab Moves Focus") orelse return error.TestExpectedItem;
+    h.key(.tab, .{});
+    try h.frame();
+    try std.testing.expect(!docNode(&h.ui).state.focused);
+    {
+        const t = try h.contents();
+        defer std.testing.allocator.free(t);
+        try std.testing.expectEqualStrings("x", t);
+    }
+    h.key(.tab, .{ .shift = true });
+    try h.frame();
+    try std.testing.expect(docNode(&h.ui).state.focused);
+    h.key(.m, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .button, "Tab Moves Focus"));
+    h.key(.tab, .{});
+    try h.frame();
+    const t = try h.contents();
+    defer std.testing.allocator.free(t);
+    try std.testing.expect(std.mem.indexOfScalar(u8, t, '\t') != null);
+}
+
+test "accessibility (#148): Shift+Alt+F1 says the keys for regions, the palette and Tab's mode" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    try h.frame();
+    h.key(.f1, .{ .shift = true, .alt = true });
+    try h.frame();
+    const said = h.view.notice.text();
+    for ([_][]const u8{ "F6", "Ctrl+Shift+P", "Ctrl+M" }) |k| try std.testing.expect(std.mem.indexOf(u8, said, k) != null);
+}

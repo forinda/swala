@@ -50,6 +50,12 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
         took = false;
         // Ctrl let go, or a key without it, ends a Ctrl+Tab walk (#142).
         if (v.mru_walk != null and e == .key and ((!e.key.pressed and (e.key.key == .control_left or e.key.key == .control_right)) or (e.key.pressed and !e.key.mods.ctrl))) v.endTabWalk();
+        // Tab, while it moves the focus (#148): from the text, as F6.
+        if (v.tab_moves_focus and e == .key and e.key.pressed and e.key.key == .tab and !e.key.mods.ctrl and !e.key.mods.alt and !e.key.mods.super and f.targets[ei] == click_id) {
+            if (nextRegion(v, f, click_id, f.targets[ei], e.key.mods.shift)) |id| f.focusAfter(id, ei);
+            took = true;
+            continue;
+        }
         // F6 and Shift+F6 (#140): the next or previous region.
         if (e == .key and e.key.pressed and e.key.key == .f6 and !e.key.mods.ctrl and !e.key.mods.alt) {
             if (nextRegion(v, f, click_id, f.targets[ei], e.key.mods.shift)) |id| f.focusAfter(id, ei);
@@ -245,6 +251,8 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .go_to_definition => if (!k.repeat) try v.goToDefinition(),
         .show_hover => if (!k.repeat) try v.showHover(),
         .toggle_problems, .toggle_panel => if (!k.repeat) try v.toggleProblems(),
+        .toggle_tab_moves_focus => if (!k.repeat) toggleTabMovesFocus(v),
+        .show_accessibility_help => if (!k.repeat) showAccessibilityHelp(v),
         .zoom_in => zoomIn(v),
         .zoom_out => zoomOut(v),
         .zoom_reset => if (!k.repeat) zoomReset(v),
@@ -341,6 +349,25 @@ pub fn focusExplorer(v: *View) Editor.Error!void {
 }
 
 /// Ctrl+Shift+M (#145): the problems panel open and given the keys.
+/// Tab moves the focus between regions, or types a tab again (#148),
+/// said in a toast.
+pub fn toggleTabMovesFocus(v: *View) void {
+    v.tab_moves_focus = !v.tab_moves_focus;
+    _ = v.toasts.show(if (v.tab_moves_focus) "Tab moves the focus" else "Tab types a tab", .{});
+}
+
+/// The keys a keyboard or screen reader user needs (#148), in a notice
+/// (read out as it appears), with the keys bound now.
+pub fn showAccessibilityHelp(v: *View) void {
+    var b: [2][32]u8 = undefined;
+    const km = &v.keymap;
+    v.say(.info, "Accessibility help: F6 and Shift+F6 move between the text, the panels, the status bar and the side bar. {s} opens the command palette. {s}: Tab {s}. Escape closes this.", .{
+        km.shortcut(&b[0], "open_palette") orelse "The View menu",
+        km.shortcut(&b[1], "toggle_tab_moves_focus") orelse "Toggle Tab Key Moves Focus",
+        if (v.tab_moves_focus) "now moves the focus; again, it types a tab" else "now types a tab; pressed, it moves the focus instead",
+    });
+}
+
 /// The text's zoom levels (#88), as VS Code's and GNOME's: 10% steps.
 const zoom_min = 50;
 const zoom_max = 300;
