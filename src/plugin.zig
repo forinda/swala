@@ -1188,6 +1188,8 @@ fn grammarManifest(a: std.mem.Allocator, id: []const u8, extra: []const u8, gram
 }
 
 test "plugin check (#97): a plugin the repo takes has no problems" {
+    // This build loads no grammar libraries (Windows, Linux without libc).
+    if (!languages.Library.loads_grammars) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
