@@ -15,6 +15,7 @@ const menu_bar = @import("../menu_bar.zig");
 const problems_panel = @import("../problems_panel.zig");
 const prompt = @import("../prompt.zig");
 const view_mod = @import("../view.zig");
+const groups = @import("groups.zig");
 const Buffer = Editor.Buffer;
 const ProjectPanel = @import("../project_panel.zig").ProjectPanel;
 const Prompt = prompt.Prompt;
@@ -342,6 +343,21 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             return true;
         },
         .review_changes => if (!k.repeat) reviewChanges(v),
+        .split_editor => if (!k.repeat) {
+            if (try groups.split(v)) v.group_focus = true;
+            f.redraw_in = 0;
+            return true;
+        },
+        .focus_group_1, .focus_group_2, .focus_group_3, .focus_group_4 => if (!k.repeat) {
+            groups.focus(v, switch (a) {
+                .focus_group_1 => 0,
+                .focus_group_2 => 1,
+                .focus_group_3 => 2,
+                else => 3,
+            });
+            f.redraw_in = 0;
+            return true;
+        },
         .toggle_tab_moves_focus => if (!k.repeat) toggleTabMovesFocus(v),
         .show_accessibility_help => if (!k.repeat) showAccessibilityHelp(v),
         .zoom_in => zoomIn(v),
@@ -356,6 +372,9 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .next_tab => try v.nextTab(),
         .previous_tab => try v.previousTab(),
         .close_tab => if (!k.repeat) try v.closeShownTab(),
+        .close_other_tabs => if (!k.repeat) try v.closeOtherTabs(),
+        .close_tabs_to_right => if (!k.repeat) try v.closeTabsToRight(),
+        .close_all_tabs => if (!k.repeat) try v.closeAllTabs(),
         .switch_tab => try v.switchTab(false),
         .switch_tab_back => try v.switchTab(true),
         .reopen_closed_tab => if (!k.repeat) try v.reopenClosedTab(),
@@ -810,10 +829,27 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         },
     };
     // The tabs: one chosen is shown before the text is drawn.
+    // Each editor group's strip over its column (#188); a choice in
+    // another's makes it the active one.
     const tabs_top = menu_rect.y + menu_rect.h;
-    if (try v.buildTabs(f, .{ .x = area.x, .y = tabs_top, .w = area.w, .h = area.y - tabs_top })) {
-        f.focus(click_id);
-        moved = true;
+    const strips = try groups.columns(f, groups.count(v), .{ .x = area.x, .y = tabs_top, .w = area.w, .h = area.y - tabs_top });
+    for (strips, 0..) |strip, k| {
+        const was = v.group;
+        groups.activate(v, k);
+        try f.pushId(groups.scopeOf(v, k));
+        const changed = try v.buildTabs(f, strip);
+        f.popId();
+        // A press on another group's strip (its tab already shown too).
+        const pressed = for (f.events) |e| {
+            if (e == .pointer_button and e.pointer_button.pressed and e.pointer_button.x >= strip.x and e.pointer_button.x < strip.x + strip.w and e.pointer_button.y >= strip.y and e.pointer_button.y < strip.y + strip.h) break true;
+        } else false;
+        if (changed or (pressed and k != was)) {
+            // That group stays active (or its neighbour, the group closed).
+            f.focus(groups.idOf(v, v.group));
+            moved = true;
+            break;
+        }
+        groups.activate(v, was);
     }
     // The find bar, before the text is measured: what it runs (replace
     // all) shows in this frame.

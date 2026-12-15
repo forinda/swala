@@ -19,7 +19,7 @@ const View = view_mod.View;
 pub fn testView(ui: *zui.Ui, font: *const zui.Font, faces: *[1]zui.text.Face) !View {
     faces.* = .{.{ .font = font, .id = try ui.glyphs.addFont(font.*) }};
     // Only drawLine is used: no editor, no lines.
-    return .{ .faces = faces, .editor = undefined, .lines = undefined, .keymap = undefined, .widest = 0 };
+    return .{ .faces = faces, .editor = undefined, .lines = undefined, .keymap = undefined, .widest = 0, .vim = undefined };
 }
 
 /// x of every glyph drawLine emits.

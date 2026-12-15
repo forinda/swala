@@ -6,7 +6,15 @@
 //! close (the Save Changes? dialog first, for that file alone, when it
 //! has changes), a drag or Ctrl+Shift+PageUp/PageDown move. Closing the
 //! last leaves an untitled file. The Welcome tab (#122), when open,
-//! comes first; it can be closed, not moved.
+//! comes first; it can be closed, not moved. Each editor group has
+//! its own (#188): `View.tabs`, the active group's; a file opened
+//! anywhere and in no group's joins the active one's (`adopt`). A
+//! right click on a file's tab opens its menu: Close, Close Others,
+//! Close to the Right, Close All, as VS Code's, Kate's and GNOME Text
+//! Editor's; each a command too, for the tab shown.
+// ponytail: the Menu key on the strip opens no menu (the strip is one
+// focus stop, not a widget per tab); the commands do the same from
+// the keyboard.
 // ponytail: zui's tabBar takes labels only, so a modified file's tab
 // says so with "● " in its label (read as "black circle"); two files of
 // one name aren't told apart by their folders. Both with a richer tab.
@@ -16,6 +24,7 @@ const std = @import("std");
 const zui = @import("zui");
 const Files = @import("../files.zig").Files;
 const View = @import("../view.zig").View;
+const groups = @import("groups.zig");
 const log = std.log.scoped(.swala);
 
 /// The strip's height: none without open files to show, or fonts.
@@ -27,22 +36,33 @@ pub fn height(v: *const View, f: *const zui.Ui.Frame) f32 {
     return zui.widgets.controlHeight(f);
 }
 
-/// The index of the file shown, if it's one of the open files.
+/// The index of the file shown in the active group's tabs.
 pub fn shownIndex(v: *const View) ?usize {
-    const fs = v.files orelse return null;
+    if (v.files == null) return null;
     const d = v.document orelse return null;
-    for (fs.list.items, 0..) |o, i| if (&o.doc == d) return i;
+    for (v.tabs.items, 0..) |o, i| if (&o.doc == d) return i;
     return null;
+}
+
+/// Open files in no group's tabs (opened and not shown: a session's)
+/// join the active group's, in their order.
+pub fn adopt(v: *View) error{OutOfMemory}!void {
+    const fs = v.files orelse return;
+    for (fs.list.items) |o| {
+        if (std.mem.indexOfScalar(*Files.Open, v.tabs.items, o) != null or groups.elsewhere(v, o)) continue;
+        try v.tabs.append(v.editor.gpa, o);
+    }
 }
 
 /// The strip across `rect`; true when the text shown changed.
 pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     if (rect.h == 0) return false;
-    const fs = v.files orelse return false;
+    if (v.files == null) return false;
+    try adopt(v);
     // zui's strip paints only tabs lit (hovered, chosen): the row is
     // the app's, else it shows through.
     try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
-    const list = if (placeholder(v, fs)) fs.list.items[0..0] else fs.list.items;
+    const list = if (placeholder(v)) v.tabs.items[0..0] else v.tabs.items;
     // The pages first: Welcome, Settings (#123), then the files.
     var pages: [2]Page = undefined;
     var off: usize = 0;
@@ -78,6 +98,35 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
             k += 1;
         };
     };
+    // Each file's tab's menu (a right click on it).
+    {
+        var key_buf: [64]u8 = undefined;
+        const close_keys = v.keymap.shortcut(&key_buf, "close_tab") orelse "";
+        var all_buf: [64]u8 = undefined;
+        const all_keys = v.keymap.shortcut(&all_buf, "close_all_tabs") orelse "";
+        var k: usize = 0;
+        for (f.semantics.nodes.items[first_node..]) |n| if (n.role == .tab) {
+            defer k += 1;
+            if (k < off or k - off >= list.len) continue;
+            const i = k - off;
+            const items = [_]zui.widgets.MenuItem{
+                .{ .label = "Close", .shortcut = close_keys },
+                .{ .label = "Close Others", .disabled = list.len == 1 },
+                .{ .label = "Close to the Right", .disabled = i + 1 == list.len },
+                .{ .separator = true },
+                .{ .label = "Close All", .shortcut = all_keys },
+            };
+            const pick = try zui.widgets.contextMenu(f, @src(), n.bounds, &items, .{ .key = i, .keys = false }) orelse continue;
+            const o = list[i];
+            switch (pick.item) {
+                0 => _ = try v.closeTab(o),
+                1 => try closeOthers(v, o),
+                2 => try closeToRight(v, o),
+                else => try closeAll(v),
+            }
+            return true;
+        };
+    }
     // Region lines (#169): under the strip, after each tab.
     try divider.horizontal(f, rect.x, rect.y + rect.h - @max(1, @round(f.scale)), rect.w);
     for (f.semantics.nodes.items[first_node..]) |n| if (n.role == .tab and n.bounds.x + n.bounds.w < rect.x + rect.w) {
@@ -85,8 +134,8 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     };
     if (r.moved) |m| {
         if (m.from < off or m.to < off) return false; // the pages stay first
-        const o = fs.list.orderedRemove(m.from - off);
-        fs.list.insertAssumeCapacity(m.to - off, o);
+        const o = v.tabs.orderedRemove(m.from - off);
+        v.tabs.insertAssumeCapacity(m.to - off, o);
         return false;
     }
     if (r.closed.len > 0) {
@@ -122,20 +171,20 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
 /// The only file is an untitled one nobody typed in, under the Welcome
 /// or Settings tab: there only because the view always has a document, so the strip
 /// leaves it out.
-fn placeholder(v: *const View, fs: *const Files) bool {
-    if (!(v.welcome or v.settings_tab) or fs.list.items.len != 1) return false;
-    const d = &fs.list.items[0].doc;
+fn placeholder(v: *const View) bool {
+    if (!(v.welcome or v.settings_tab) or v.tabs.items.len != 1) return false;
+    const d = &v.tabs.items[0].doc;
     return d.isUntitled() and !d.modified();
 }
 
 /// Shows the next file (`by` 1) or the previous (-1), wrapping.
 pub fn stepTab(v: *View, by: isize) !void {
-    const fs = v.files orelse return;
-    const n = fs.list.items.len;
+    if (v.files == null) return;
+    const n = v.tabs.items.len;
     if (n == 0) return;
     const at: isize = @intCast(shownIndex(v) orelse 0);
     const to: usize = @intCast(@mod(at + by, @as(isize, @intCast(n))));
-    try v.showOpen(fs.list.items[to]);
+    try v.showOpen(v.tabs.items[to]);
 }
 
 pub fn nextTab(v: *View) !void {
@@ -155,9 +204,9 @@ pub fn closeShownTab(v: *View) !void {
         v.welcome_shown = false;
         return;
     }
-    const fs = v.files orelse return;
+    if (v.files == null) return;
     const i = shownIndex(v) orelse return;
-    _ = try v.closeTab(fs.list.items[i]);
+    _ = try v.closeTab(v.tabs.items[i]);
 }
 
 /// Closes `o`'s tab; with changes it's shown and the Save Changes?
@@ -173,17 +222,23 @@ pub fn closeTab(v: *View, o: *Files.Open) !bool {
     return false;
 }
 
-/// Closes `o`'s tab whatever its changes: the file shown next is the
-/// one after it (the one before when it was the last), and closing the
-/// last leaves an untitled one.
+/// Closes `o`'s tab in the active group whatever its changes: the
+/// file shown next is the one after it (the one before when it was the
+/// last); closing a group's last closes the group (#188), and the last
+/// group's leaves an untitled one. The file stays open while another
+/// group has a tab of it.
 pub fn closeTabNow(v: *View, o: *Files.Open) !void {
     const fs = v.files orelse return;
-    const i = std.mem.indexOfScalar(*Files.Open, fs.list.items, o) orelse return;
+    try adopt(v);
+    const i = std.mem.indexOfScalar(*Files.Open, v.tabs.items, o) orelse return;
     if (v.closing_tab == o) v.closing_tab = null;
-    if (v.preview == o) v.preview = null;
     v.endTabWalk();
+    const kept = groups.elsewhere(v, o);
+    if (!kept) if (v.preview == o) {
+        v.preview = null;
+    };
     // Kept for Ctrl+Shift+T: files only, at most `max_closed`.
-    if (!o.doc.isUntitled()) {
+    if (!kept and !o.doc.isUntitled()) {
         const gpa = v.editor.gpa;
         if (v.closed.items.len >= max_closed) gpa.free(v.closed.orderedRemove(0));
         const p = try gpa.dupe(u8, o.doc.path);
@@ -192,13 +247,21 @@ pub fn closeTabNow(v: *View, o: *Files.Open) !void {
             return e;
         };
     }
-    if (v.save_as) |a| if (a.doc == &o.doc) {
-        v.save_as = null;
-    };
-    if (v.servers) |sv| sv.forget(&o.doc);
+    if (!kept) {
+        if (v.save_as) |a| if (a.doc == &o.doc) {
+            v.save_as = null;
+        };
+        if (v.servers) |sv| sv.forget(&o.doc);
+    }
     const was_shown = v.document == &o.doc;
-    const n = fs.list.items.len;
-    if (n == 1) {
+    const n = v.tabs.items.len;
+    const group_gone = n == 1 and v.groups.items.len > 1;
+    if (group_gone) {
+        // The group's last: the group goes, its neighbour has the keys.
+        v.tabs.clearRetainingCapacity();
+        groups.closeActive(v);
+        v.group_focus = true;
+    } else if (n == 1) {
         // Never none behind the view: an untitled one in its place,
         // kept out of the strip under the Welcome tab (`placeholder`).
         const u = try fs.untitled();
@@ -207,12 +270,65 @@ pub fn closeTabNow(v: *View, o: *Files.Open) !void {
     } else if (was_shown) {
         // The one used last, else its neighbour (#142).
         const next = for (v.mru.items) |m| {
-            if (m != o) break m;
-        } else fs.list.items[if (i + 1 < n) i + 1 else i - 1];
+            if (m != o and std.mem.indexOfScalar(*Files.Open, v.tabs.items, m) != null) break m;
+        } else v.tabs.items[if (i + 1 < n) i + 1 else i - 1];
         try v.showOpen(next);
     }
+    if (!group_gone) if (std.mem.indexOfScalar(*Files.Open, v.tabs.items, o)) |k| {
+        _ = v.tabs.orderedRemove(k);
+    };
+    if (kept) return;
     if (std.mem.indexOfScalar(*Files.Open, v.mru.items, o)) |k| _ = v.mru.orderedRemove(k);
     fs.close(o);
+}
+
+/// Closes the active group's tabs in `which` but those of unsaved
+/// files, asked about one at a time (the dialog asks about the first;
+/// the rest wait for the command again).
+fn closeEach(v: *View, which: []const *Files.Open) !void {
+    const gpa = v.editor.gpa;
+    const copy = try gpa.dupe(*Files.Open, which);
+    defer gpa.free(copy);
+    for (copy) |o| if (!try v.closeTab(o)) break;
+}
+
+/// Every tab of the active group but `keep`'s, which is shown.
+pub fn closeOthers(v: *View, keep: *Files.Open) !void {
+    try v.showOpen(keep);
+    var others: std.ArrayList(*Files.Open) = .empty;
+    defer others.deinit(v.editor.gpa);
+    for (v.tabs.items) |o| if (o != keep) try others.append(v.editor.gpa, o);
+    try closeEach(v, others.items);
+}
+
+/// The tabs right of `from`'s in the active group; `from` shown when
+/// the one shown was among them.
+pub fn closeToRight(v: *View, from: *Files.Open) !void {
+    const i = std.mem.indexOfScalar(*Files.Open, v.tabs.items, from) orelse return;
+    if (shownIndex(v)) |s| if (s > i) try v.showOpen(from);
+    try closeEach(v, v.tabs.items[i + 1 ..]);
+}
+
+/// Every tab of the active group (the last group's leaves an untitled
+/// one, as closing its last does).
+pub fn closeAll(v: *View) !void {
+    try closeEach(v, v.tabs.items);
+}
+
+/// The commands: on the tab shown.
+pub fn closeOtherTabs(v: *View) !void {
+    const i = shownIndex(v) orelse return;
+    try closeOthers(v, v.tabs.items[i]);
+}
+
+pub fn closeTabsToRight(v: *View) !void {
+    const i = shownIndex(v) orelse return;
+    try closeToRight(v, v.tabs.items[i]);
+}
+
+pub fn closeAllTabs(v: *View) !void {
+    if (v.files == null) return;
+    try closeAll(v);
 }
 
 /// How many closed files Ctrl+Shift+T remembers.
@@ -276,7 +392,7 @@ pub fn openPreview(v: *View, f: *zui.Ui.Frame, rel: []const u8, pin: bool) !bool
     const path = if (std.mem.eql(u8, root, ".")) rel else try std.fmt.allocPrint(f.arena, "{s}/{s}", .{ root, rel });
     const was_open = fs.find(path) != null;
     if (!try v.openFile(path)) return false;
-    const o = fs.list.items[shownIndex(v) orelse return true];
+    const o = v.tabs.items[shownIndex(v) orelse return true];
     if (pin) {
         if (v.preview == o) v.preview = null;
         return true;

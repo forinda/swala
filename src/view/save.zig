@@ -191,6 +191,9 @@ fn switchFolderNow(v: *View, f: *zui.Ui.Frame, path: []const u8) !void {
     // from Untitled on the way out included (#182).
     @import("../session.zig").sync(v);
     if (v.files) |fs| {
+        // One editor group again, holding every file (#188).
+        try @import("groups.zig").joinAll(v);
+        try @import("tabs.zig").adopt(v);
         const old = try f.arena.dupe(*@import("../files.zig").Files.Open, fs.list.items);
         for (old) |o| try v.closeTabNow(o);
     }
