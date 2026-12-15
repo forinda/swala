@@ -64,35 +64,14 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, state: menu_ba
         try doc.draw(.{ .x = lx, .y = rect.y + (rect.h - logo) / 2, .w = logo, .h = logo }, f);
     } else |_| {}
     const menus_x = lx + logo + 4 * s;
-    const menus_w = menusWidth(f);
-    const entry = try menu_bar.build(f, .{ .x = menus_x, .y = rect.y, .w = @min(menus_w, @max(0, rect.x + rect.w - menus_x)), .h = rect.h }, &v.keymap, state);
+    // The buttons first: the menus get the room they leave (#171).
     const used = try zui.widgets.windowControls(f, @src(), rect, .{});
+    const menus_w = menu_bar.fit(f, @max(0, rect.x + rect.w - used - menus_x)).width;
+    const entry = try menu_bar.build(f, .{ .x = menus_x, .y = rect.y, .w = menus_w, .h = rect.h }, &v.keymap, state);
     // Centred in the row, clear of the menus on the left and the buttons
     // on the right.
     const side = @max(menus_x + menus_w - rect.x, used);
     const room: zui.DrawList.Rect = .{ .x = rect.x + side, .y = rect.y, .w = rect.w - 2 * side, .h = rect.h };
     if (room.w > 0) try zui.widgets.label(f, room, try title(v, f.arena), .{ .@"align" = .center, .color = if (f.focused) f.theme.colors.text else f.theme.colors.text_muted });
     return entry;
-}
-
-/// The menu bar's titles' width, as zui's `menuBar` lays them out.
-fn menusWidth(f: *const zui.Ui.Frame) f32 {
-    const pad = @round(f.theme.spacing.md * f.scale);
-    const size = f.theme.text.body * f.scale;
-    var w: f32 = 0;
-    for (menu_bar.menus) |m| {
-        var buf: [32]u8 = undefined;
-        w += @ceil(zui.text.width(f.faces, without(&buf, m.title), size)) + 2 * pad;
-    }
-    return w;
-}
-
-/// `t` without its `&`.
-fn without(buf: []u8, t: []const u8) []const u8 {
-    var n: usize = 0;
-    for (t) |c| if (c != '&') {
-        buf[n] = c;
-        n += 1;
-    };
-    return buf[0..n];
 }
