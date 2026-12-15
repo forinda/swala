@@ -264,7 +264,9 @@ fn openPacks(r: *Repo) Error!void {
     }
     var it = dir.iterate();
     while (it.next(r.io) catch return error.Unreadable) |e| {
-        if (e.kind != .file or !std.mem.startsWith(u8, e.name, "pack-") or !std.mem.endsWith(u8, e.name, ".idx")) continue;
+        // Any name, as git reads them: `pack-*` from fetches and gc,
+        // `loose-*` from `git maintenance`'s loose-objects task.
+        if (e.kind != .file or e.name.len <= 4 or !std.mem.endsWith(u8, e.name, ".idx")) continue;
         try names.append(r.gpa, try r.gpa.dupe(u8, e.name[0 .. e.name.len - 4]));
     }
     // Newest first would be git's order; by name is stable.
@@ -728,6 +730,37 @@ test "hostile refs and repositories are refused, never followed out" {
 
     for ([_][]const u8{ "HEAD", "FETCH_HEAD", "refs/heads/main", "refs/heads/feature/x" }) |ok| try testing.expect(validRefName(ok));
     for ([_][]const u8{ "", "head", "refs/heads/../x", "refs/heads/a..b", "refs/heads/.x", "refs/heads/x.lock", "refs/heads/x/", "refs//x", "refs/heads/a b", "refs/heads/a:b", "refs/heads/a@{1}" }) |bad| try testing.expect(!validRefName(bad));
+}
+
+test "packs by any name are read, as git reads them: git maintenance's loose-*.pack" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "g/objects/pack");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "g/HEAD", .data = "ref: refs/heads/main\n" });
+    const src = fixture ++ "/objects/pack/pack-aca5e0125c32d9d8eef99f48d9d0619ec8c2add4";
+    const idx_bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, src ++ ".idx", testing.allocator, .limited(1 << 20));
+    defer testing.allocator.free(idx_bytes);
+    const pack_bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, src ++ ".pack", testing.allocator, .limited(1 << 20));
+    defer testing.allocator.free(pack_bytes);
+    // As `git maintenance run --task=loose-objects` names them.
+    const name = "g/objects/pack/loose-aca5e0125c32d9d8eef99f48d9d0619ec8c2add4";
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = name ++ ".idx", .data = idx_bytes });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = name ++ ".pack", .data = pack_bytes });
+    // Not packs: the multi-pack index, an index whose pack isn't there.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "g/objects/pack/multi-pack-index", .data = "MIDX" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "g/objects/pack/stray.idx", .data = idx_bytes });
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const g = path_buf[0..try tmp.dir.realPathFile(testing.io, "g", &path_buf)];
+    var r = try open(testing.allocator, testing.io, g, null, .{});
+    defer r.deinit();
+    try testing.expectEqual(1, r.packs.len);
+    const x = try pack.Idx.parse(idx_bytes);
+    for (0..x.count) |k| {
+        const oid = x.oidAt(@intCast(k));
+        const o = (try r.read(testing.allocator, oid)).?;
+        defer o.deinit(testing.allocator);
+        try testing.expectEqual(oid, object.hash(o.kind, o.data));
+    }
 }
 
 test "a damaged pack's objects are errors, not crashes or wrong bytes" {
