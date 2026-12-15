@@ -447,6 +447,7 @@ runs, but for grammars: those at the next start). A plugin brings language serve
     "language_servers": [
       { "name": "rust-analyzer", "language": "rust", "file_types": [".rs"],
         "command": ["rust-analyzer"],  // on PATH, or "bin/<name>" in the plugin's folder
+        "install_hint": "rustup component add rust-analyzer", // said once when it isn't there
         "settings": { "checkOnSave": true } }
     ],
     "grammars": [
