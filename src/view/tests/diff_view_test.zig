@@ -206,3 +206,29 @@ test "revert_change (#156): in the diff view, the selected row's change; the vie
     try settle(&h);
     _ = nodeOf(&h.ui, .label, "No changes since HEAD.") orelse return error.TestStillChanged;
 }
+
+test "diff view (#24): its page is filled, so the text drawn there before doesn't show through" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.diff_view.shown);
+    // Below the rows, where the text's lines were: the background only.
+    const bmp = h.w.bitmap();
+    const back = zui.Bitmap.pack(zui.Theme.dark.colors.background);
+    var y: i32 = 400;
+    while (y < 470) : (y += 1) {
+        var x: i32 = @intFromFloat(h.view.geometry.text_x);
+        while (x < 650) : (x += 1) try std.testing.expectEqual(back, bmp.get(x, y));
+    }
+}

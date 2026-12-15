@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const zui = @import("zui");
 const harness = @import("../test_harness.zig");
 const Harness = harness.Harness;
 const nodeOf = harness.nodeOf;
@@ -95,4 +96,37 @@ test "review (#156): Enter on a line opens its file there; Ctrl+Alt+Z on a chang
     // Read again: the file no longer listed.
     try settle(&h);
     try std.testing.expectEqual(null, harness.nodeWith(&h.ui, .list_item, "modified.txt"));
+}
+
+test "review (#156): its page is filled, so the text drawn there before doesn't show through" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    try h.w.resize(700, 600, 1);
+    var k: usize = 0;
+    while (k < 40) : (k += 1) try h.view.run(.{ .insert = .{ .text = "\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" } });
+    try h.frame();
+    try h.frame();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try open(&h, &p, &tmp);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try std.testing.expect(h.view.review.shown);
+    const bmp = h.w.bitmap();
+    const back = zui.Bitmap.pack(zui.Theme.dark.colors.background);
+    // Below the rows, where the text's lines were: the background only.
+    const list = nodeOf(&h.ui, .list, "Changes since HEAD in the repository").?.bounds;
+    var end: f32 = list.y;
+    for (h.ui.semantics) |n| if (n.role == .list_item) {
+        end = @max(end, n.bounds.y + n.bounds.h);
+    };
+    try std.testing.expect(end + 40 < list.y + list.h);
+    var y: i32 = @intFromFloat(end + 4);
+    while (y < @as(i32, @intFromFloat(list.y + list.h - 4))) : (y += 1) {
+        var x: i32 = @intFromFloat(list.x);
+        while (x < 650) : (x += 1) try std.testing.expectEqual(back, bmp.get(x, y));
+    }
 }

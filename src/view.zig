@@ -780,6 +780,8 @@ pub const View = struct {
             v.settings_area = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
         } else if (v.review.shown) {
             const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            // Filled, as the text is: only what changed is drawn again.
+            try f.add(.{ .rect = .{ .rect = page, .color = f.theme.colors.background } });
             if (try @import("view/review.zig").build(v, f, metrics, page)) |go| {
                 // Enter on a row: its file at that line, the keys there.
                 if (try v.openFile(go.path)) {
@@ -792,6 +794,7 @@ pub const View = struct {
             } else if (!v.review.shown) f.focus(here_id);
         } else if (v.diff_view.shown) {
             const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            try f.add(.{ .rect = .{ .rect = page, .color = f.theme.colors.background } });
             if (try @import("view/diff_view.zig").build(v, f, metrics, page)) |line| {
                 // Enter on a row: that line in the text, the keys there.
                 const at = v.lines.start(line);
