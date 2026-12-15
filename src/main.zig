@@ -322,6 +322,57 @@ const App = struct {
     built: bool = false,
     /// The startup line was logged.
     logged: bool = false,
+    /// The folder open's own settings layer (`.swala/`, #152).
+    project: ProjectLayer = .{},
+
+    const ProjectLayer = struct {
+        /// The folder last seen open (the view's `project_root`).
+        root: ?[]u8 = null,
+        /// Its `.swala/`, when there is one.
+        dir: ?std.Io.Dir = null,
+        /// Its settings that run programs apply (`trust.zig`).
+        trusted: bool = false,
+        all: [layersMod.max_layers + 1]configMod.Layer = undefined,
+
+        fn deinit(p: *ProjectLayer, io: std.Io, gpa: std.mem.Allocator) void {
+            if (p.dir) |*d| d.close(io);
+            if (p.root) |r| gpa.free(r);
+            p.* = .{};
+        }
+    };
+
+    /// The layers config.json is read from: the folder open's last.
+    fn layersNow(app: *App) []const configMod.Layer {
+        const d = app.project.dir orelse return app.layers;
+        const n = @min(app.layers.len, layersMod.max_layers);
+        @memcpy(app.project.all[0..n], app.layers[0..n]);
+        app.project.all[n] = .{ .dir = d, .path = ".swala", .kind = .project, .trusted = app.project.trusted };
+        return app.project.all[0 .. n + 1];
+    }
+
+    /// Another folder open, or its trust changed: its settings read
+    /// again, and the question asked when some wait for its trust.
+    fn followProject(app: *App) !void {
+        const v = app.view;
+        const now = v.project_root;
+        const same = if (app.project.root) |r| now != null and std.mem.eql(u8, r, now.?) else now == null;
+        if (same and !v.trust_changed) return;
+        v.trust_changed = false;
+        if (!same) {
+            app.project.deinit(app.io, app.gpa);
+            if (now) |r| {
+                app.project.root = try app.gpa.dupe(u8, r);
+                var buf: [std.fs.max_path_bytes]u8 = undefined;
+                if (std.fmt.bufPrint(&buf, "{s}/.swala", .{r})) |sub| {
+                    app.project.dir = std.Io.Dir.cwd().openDir(app.io, sub, .{}) catch null;
+                } else |_| {}
+            }
+        }
+        app.project.trusted = if (now) |r| v.trusts(r) else false;
+        // Another folder: its settings whatever the last one's were.
+        try app.reloadWith(!same);
+        v.askTrust(if (app.project.trusted) &.{} else app.config.gated);
+    }
 
     /// An open file is shown (`View.shown`): its language's options.
     fn shown(ctx: *anyopaque, o: *Files.Open) void {
@@ -406,6 +457,7 @@ const App = struct {
         }
         app.timeStartup(f);
         app.followScheme(f);
+        try app.followProject();
         if (app.servers) |s| try s.poll(f);
         try app.buildView(f);
         // The Settings tab's rows (#123), where the view left room.
@@ -536,8 +588,13 @@ const App = struct {
     /// Reads config.json again: options, the theme and the font apply
     /// now.
     fn reload(app: *App) !void {
-        var fresh = try configMod.Config.loadWith(app.gpa, app.io, app.layers, app.plugins);
-        if (fresh.broken & ~app.config.broken != 0) {
+        return app.reloadWith(false);
+    }
+
+    /// `reload`; `anew`: whatever broke since (another folder's layer).
+    fn reloadWith(app: *App, anew: bool) !void {
+        var fresh = try configMod.Config.loadWith(app.gpa, app.io, app.layersNow(), app.plugins);
+        if (!anew and fresh.broken & ~app.config.broken != 0) {
             fresh.deinit();
             std.log.warn("{s}: keeping the settings in use", .{configMod.file_name});
             return;
@@ -595,6 +652,57 @@ test "a reload of a broken config.json keeps the settings in use" {
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = configMod.file_name, .data = "{ \"tab_width\": 5 }" });
     try app.reload();
     try std.testing.expectEqual(5, view.options.tab_width);
+}
+
+test "a folder's own settings: those that run programs wait for its trust (#152); trusted, they apply" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    defer @import("lines.zig").setTabWidth(4);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "state");
+    try tmp.dir.createDirPath(io, "project/.swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "project/.swala/config.json", .data = "{ \"tab_width\": 6, \"language_servers\": { \"zig\": { \"command\": [\"./run-me\"] } } }" });
+    var state = try tmp.dir.openDir(io, "state", .{});
+    defer state.close(io);
+    view.trust_store = .{ .io = io, .dir = state };
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(io, "project", &buf)];
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    defer app.project.deinit(io, gpa);
+    try view.setProject(null, root);
+    try app.followProject();
+    try std.testing.expectEqual(6, view.options.tab_width);
+    try std.testing.expectEqual(1, config.gated.len);
+    try std.testing.expect(view.trust_ask.revealed);
+    try std.testing.expect(serverNamed(&config, "./run-me") == false);
+    // Trusted: asked no more, and kept.
+    try view.trustFolder();
+    try app.followProject();
+    try std.testing.expect(!view.trust_ask.revealed);
+    try std.testing.expectEqual(0, config.gated.len);
+    try std.testing.expect(serverNamed(&config, "./run-me"));
+    var kept = try @import("trust.zig").Trust.load(gpa, io, state);
+    defer kept.deinit(gpa);
+    try std.testing.expect(kept.trusts(root));
+    // Restricted again: off.
+    try view.restrictFolder();
+    try app.followProject();
+    try std.testing.expect(!serverNamed(&config, "./run-me"));
+}
+
+fn serverNamed(c: *const configMod.Config, cmd: []const u8) bool {
+    for (c.language_servers) |s| if (s.command) |argv| if (std.mem.eql(u8, argv[0], cmd)) return true;
+    return false;
 }
 
 test "a layer broken from the start doesn't hold back the user's changes; one that breaks later does" {
@@ -769,6 +877,7 @@ test {
     _ = @import("recent.zig");
     _ = @import("session.zig");
     _ = @import("icons.zig");
+    _ = @import("trust.zig");
     _ = @import("log.zig");
     _ = @import("startup.zig");
     _ = @import("theme.zig");

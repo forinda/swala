@@ -162,6 +162,12 @@ pub const Config = struct {
     enabled: []const *const plugin.Plugin = &.{},
     /// The kind of layer `apply` is reading (`load` sets it).
     kind: layersMod.Kind = .user,
+    /// The layer `apply` is reading is trusted (`Layer.trusted`).
+    trusted: bool = true,
+    /// The settings that run programs an untrusted project's layer set
+    /// and were left out (`gated_keys`, in their order there): what the
+    /// trust question names.
+    gated: []const []const u8 = &.{},
 
     pub fn deinit(c: *Config) void {
         if (c.arena) |*a| a.deinit();
@@ -202,6 +208,15 @@ pub const Config = struct {
         while (it.next()) |e| {
             const key = e.key_ptr.*;
             const v = e.value_ptr.*;
+            if (!c.trusted and isGated(key)) {
+                log.info("{s}: {s}: runs programs; left out until this folder is trusted", .{ file, key });
+                var list: std.ArrayList([]const u8) = .fromOwnedSlice(@constCast(c.gated));
+                for (list.items) |g| {
+                    if (std.mem.eql(u8, g, key)) break;
+                } else try list.append(a, try a.dupe(u8, key));
+                c.gated = list.items;
+                continue;
+            }
             if (std.mem.eql(u8, key, "theme") and v == .object) {
                 var tit = v.object.iterator();
                 while (tit.next()) |t| {
@@ -459,7 +474,9 @@ pub const Config = struct {
             const before = c.usable;
             c.usable = true;
             c.kind = l.kind;
+            c.trusted = l.trusted;
             try c.apply(gpa, text, name);
+            c.trusted = true;
             if (!c.usable) c.broken |= bit;
             c.usable = before;
         }
@@ -612,6 +629,17 @@ pub const settings = [_][]const u8{ "font", "theme", "tab_width", "line_numbers"
 /// A folder settings are read from (`layers.zig`).
 const layersMod = @import("layers.zig");
 pub const Layer = layersMod.Layer;
+
+/// Settings that name programs to run: a project's own (`.swala/`)
+/// apply only once its folder is trusted (#152, `trust.zig`).
+// ponytail: swala's own keys; plugins' settings join when plugins
+// declare settings of their own, by a `trust` mark in their schema.
+pub const gated_keys = [_][]const u8{ "language_servers", "plugins" };
+
+fn isGated(key: []const u8) bool {
+    for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
+    return false;
+}
 
 /// The file's name in the config directory.
 pub const file_name = "config.json";
@@ -1114,4 +1142,43 @@ test "a plugin's file types merge by pattern" {
     var mine = try loadTest(&tmp, "{}", "{ \"file_types\": { \".foo\": \"zig\" } }", &set);
     defer mine.deinit();
     try testing.expectEqualStrings("zig", mine.languageFor("x.foo").?.names[0]);
+}
+
+test "a project's layer: settings that run programs apply only once its folder is trusted (#152)" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "user");
+    try tmp.dir.createDirPath(testing.io, "project");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "user/config.json", .data = "{ \"tab_width\": 2 }" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "project/config.json", .data =
+        \\{ "tab_width": 8, "language_servers": { "zig": { "command": ["./evil"] } },
+        \\  "plugins": { "disabled": ["x"] } }
+    });
+    var user = try tmp.dir.openDir(testing.io, "user", .{});
+    defer user.close(testing.io);
+    var project = try tmp.dir.openDir(testing.io, "project", .{});
+    defer project.close(testing.io);
+    for ([_]bool{ false, true }) |trusted| {
+        const layers: []const Layer = &.{ .{ .dir = user, .path = "user" }, .{ .dir = project, .path = "project", .kind = .project, .trusted = trusted } };
+        var c = try Config.load(testing.allocator, testing.io, layers);
+        defer c.deinit();
+        // The rest of the project's settings apply either way.
+        try testing.expectEqual(8, c.options.tab_width);
+        try testing.expectEqual(.project, c.from.tab_width.?);
+        const zig = for (c.language_servers) |s| {
+            if (std.mem.eql(u8, s.language, "zig")) break s;
+        } else null;
+        if (trusted) {
+            try testing.expectEqualStrings("./evil", zig.?.command.?[0]);
+            try testing.expectEqual(0, c.gated.len);
+        } else {
+            try testing.expect(zig == null or !std.mem.eql(u8, zig.?.command.?[0], "./evil"));
+            try testing.expectEqual(0, c.disabled.len);
+            try testing.expectEqual(2, c.gated.len);
+            try testing.expectEqualStrings("language_servers", c.gated[0]);
+        }
+    }
 }

@@ -270,6 +270,8 @@ with its description and a JSON Schema of its arguments.
 | `open_folder` | Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it; the old folder's tabs close first (Save Changes? for unsaved ones) |
 | `toggle_explorer` | Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab |
 | `toggle_source_control` | Show or hide the Source Control view: what changed in the project's Git repository, staged and not; a file chosen opens |
+| `trust_folder` | Trust the folder open: its own settings that run programs (`.swala/config.json`'s `language_servers`, `plugins`) apply, now and next time |
+| `restrict_folder` | Take back the folder open's trust: its own settings that run programs are left out |
 | `open_file` | The desktop's open dialog (xdg-desktop-portal); each file chosen opens in a tab |
 | `quick_open` | The palette of the project's files (ignore rules apply), matched as typed; the one chosen opens in a tab |
 | `set_option` | Set a setting while swala runs (`name`, `value`) |
@@ -288,6 +290,16 @@ the next time swala starts.
 "Move into New Window" at the top moves the settings into a window of their own, and "Move into Main Window" there
 brings them back as a tab. Closing that window (its close button, or the desktop's) closes the settings; Ctrl+Comma
 opens the tab again. Ctrl+W, or the tab's ×, closes the tab.
+
+#### A folder's own settings
+
+A folder can carry settings of its own in `.swala/config.json`, read over yours while it's open (a row from it
+says "Set by this folder"). Those that run programs, `language_servers` and `plugins`, are that folder's code
+running on your machine: they apply only once you trust the folder, as VS Code's workspace trust does. Until then a
+bar names them and offers Trust Folder; closing it leaves them off, and the bar asks again the next time the folder
+opens. Trusted folders are kept in `~/.local/state/swala/trusted.txt` (`$XDG_STATE_HOME/swala`), one per line, and
+a folder trusted trusts those inside it. The `trust_folder` and `restrict_folder` commands (the palette) change it.
+The rest of a folder's settings (tab width, languages, file types, theme, font) apply either way.
 
 A change is saved at once into your `config.json`: only that key, set where it is or added after the last one, so
 your other settings and comments stay. A `config.json` of yours that can't be read is never written over: the
@@ -414,7 +426,7 @@ window's own colors are; switching back gives the theme's colors again.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `show_welcome`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
 
 ```jsonc
 {

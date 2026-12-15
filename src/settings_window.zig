@@ -131,6 +131,7 @@ pub fn sourceText(from: ?layers.Kind) []const u8 {
         .shipped => "Shipped with swala",
         .machine => "Set for this machine",
         .user => "Set by you",
+        .project => "Set by this folder",
     };
 }
 

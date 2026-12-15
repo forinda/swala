@@ -244,6 +244,8 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .toggle_problems => if (!k.repeat) try v.toggleProblems(),
         .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
         .toggle_source_control => if (!k.repeat) try v.toggleSourceControl(),
+        .trust_folder => if (!k.repeat) try v.trustFolder(),
+        .restrict_folder => if (!k.repeat) try v.restrictFolder(),
         .next_tab => try v.nextTab(),
         .previous_tab => try v.previousTab(),
         .close_tab => if (!k.repeat) try v.closeShownTab(),

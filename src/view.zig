@@ -40,6 +40,7 @@ const input = @import("view/input.zig");
 const saving = @import("view/save.zig");
 const tabs = @import("view/tabs.zig");
 const welcome = @import("view/welcome.zig");
+const trust_bar = @import("view/trust_bar.zig");
 const Recent = @import("recent.zig").Recent;
 const text_pane = @import("view/text_pane.zig");
 const Buffer = Editor.Buffer;
@@ -119,6 +120,15 @@ pub const View = struct {
     /// Where `recent` is kept (swala's state folder); none in tests
     /// that don't say.
     recent_store: ?struct { io: std.Io, dir: std.Io.Dir } = null,
+    /// The folders trusted (#152): their own settings that run programs
+    /// apply.
+    trust: @import("trust.zig").Trust = .{},
+    /// Where `trust` is kept (swala's state folder); none in tests.
+    trust_store: ?struct { io: std.Io, dir: std.Io.Dir } = null,
+    /// Trust changed since the app last read the folder's settings.
+    trust_changed: bool = false,
+    /// The trust question, while asked.
+    trust_ask: trust_bar.Ask = .{},
     /// The project's session as last written (session.zig): written
     /// again only when it changes.
     session_hash: ?u64 = null,
@@ -405,6 +415,10 @@ pub const View = struct {
     pub const openProjectFile = input.openProjectFile;
     pub const toggleExplorer = input.toggleExplorer;
     pub const toggleSourceControl = input.toggleSourceControl;
+    pub const trustFolder = trust_bar.trustFolder;
+    pub const restrictFolder = trust_bar.restrictFolder;
+    pub const trusts = trust_bar.trusts;
+    pub const askTrust = trust_bar.askTrust;
     pub const openFile_ = input.openFile_;
     /// Asks for the folder dialog in the next frame (File › Open Folder…).
     pub const openFolder = input.openFolder;
@@ -533,6 +547,7 @@ pub const View = struct {
         if (v.files_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
         v.scm.deinit();
+        v.trust.deinit(v.editor.gpa);
         if (v.project_root) |r| v.editor.gpa.free(r);
         if (v.closing_folder) |p| v.editor.gpa.free(p);
         v.project.deinit(v.editor.gpa);
@@ -598,6 +613,7 @@ pub const View = struct {
             notice_h = r.height;
             if (r.closed) f.focus(click_id);
         }
+        notice_h += try trust_bar.build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         var moved = try v.takeEvents(f, click_id);
         if (try v.buildChrome(f, menu_rect, area, notice_h, click_id)) moved = true;
         // The explorer under the folder's name: what's open (#164).
@@ -829,6 +845,7 @@ test {
     _ = @import("view/tests/dividers_test.zig");
     _ = @import("view/tests/icons_test.zig");
     _ = @import("view/tests/scm_test.zig");
+    _ = @import("view/tests/trust_test.zig");
     _ = @import("view/tests/quick_open_test.zig");
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");

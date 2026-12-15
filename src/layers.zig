@@ -20,7 +20,14 @@ const std = @import("std");
 const Io = std.Io;
 
 /// One folder settings are read from: `path` names it in messages.
-pub const Layer = struct { dir: Io.Dir, path: []const u8, kind: Kind = .user };
+pub const Layer = struct {
+    dir: Io.Dir,
+    path: []const u8,
+    kind: Kind = .user,
+    /// A project's layer: its folder is trusted (`trust.zig`), so its
+    /// settings that run programs (`config.gated_keys`) apply.
+    trusted: bool = true,
+};
 
 /// Whose a layer is, as the settings window says where a value comes
 /// from.
@@ -31,6 +38,8 @@ pub const Kind = enum {
     machine,
     /// The user's own (`$XDG_CONFIG_HOME`).
     user,
+    /// The project's: `.swala/` in the folder open (#152), read last.
+    project,
 };
 
 /// At most this many layers; the rest of a long list are left out.
