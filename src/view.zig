@@ -891,6 +891,16 @@ pub const View = struct {
     /// clicked, or the change against HEAD it tells of (#23).
     pub const Markers = struct { markers: []const zui.widgets.GutterMarker = &.{}, ranges: []const [2]usize = &.{}, hunks: []const ?u32 = &.{} };
 
+    /// One option set by name, as `set_option` does from a command or a
+    /// key: `window_zoom` moves the window there even when it is already
+    /// the option's value (a reload through `setOptions` leaves it be).
+    pub fn setOption(v: *View, name: []const u8, value: std.json.Value) (config.Options.SetError || error{OutOfMemory})!void {
+        var opts = v.options;
+        try opts.set(name, value);
+        try v.setOptions(opts);
+        if (std.mem.eql(u8, name, "window_zoom")) v.window_zoom = opts.window_zoom;
+    }
+
     /// Uses `o` from the next frame.
     pub fn setOptions(v: *View, o: config.Options) error{OutOfMemory}!void {
         const tab_changed = o.tab_width != lines.tabWidth();

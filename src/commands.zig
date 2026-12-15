@@ -397,12 +397,10 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
         const n = o.get("name") orelse return error.BadArguments;
         const to = o.get("value") orelse return error.BadArguments;
         if (o.count() != 2 or n != .string) return error.BadArguments;
-        var opts = v.options;
-        opts.set(n.string, to) catch return error.BadArguments;
-        try v.setOptions(opts);
-        // Asked for by name: the window goes there even when config.json
-        // already says so (a reload of other settings leaves it be).
-        if (std.mem.eql(u8, n.string, "window_zoom")) v.window_zoom = opts.window_zoom;
+        v.setOption(n.string, to) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.BadArguments,
+        };
         return null;
     }
     const known = for (std.meta.fieldNames(Editor.Command)) |f| {

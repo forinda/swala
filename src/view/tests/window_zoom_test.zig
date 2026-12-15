@@ -83,3 +83,14 @@ test "window zoom (#191): a click after a resize at the same scale lands where i
     try h.frame();
     try std.testing.expectEqual(2, h.caret());
 }
+
+test "window zoom (#191): a key bound to set_option window_zoom moves the window, even to config.json's value" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    try std.testing.expectEqual(0, try h.view.keymap.apply("{ \"ctrl+l\": { \"set_option\": { \"name\": \"window_zoom\", \"value\": 100 } } }", "keymap.json"));
+    h.view.window_zoom = 130;
+    h.key(.l, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqual(100, h.view.window_zoom);
+}

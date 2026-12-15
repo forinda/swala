@@ -307,10 +307,11 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             return true;
         },
         .option => |o| {
-            var opts = v.options;
             // Checked when bound (keymap.json).
-            opts.set(o.name, o.value) catch {};
-            try v.setOptions(opts);
+            v.setOption(o.name, o.value) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => {},
+            };
         },
         .paste => if (try f.paste()) |text| {
             try v.run(.{ .insert = .{ .text = text } });
