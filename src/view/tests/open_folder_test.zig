@@ -391,3 +391,38 @@ test "Open Folder (#182): a file saved from Untitled on the way out is in the ol
     const text = try state.readFile(std.testing.io, @import("../../session.zig").nameOf(&name_buf, root), &buf);
     try std.testing.expect(std.mem.indexOf(u8, text, "new.txt") != null);
 }
+
+test "Closing an untitled tab (#182), Save: that tab is saved, not another untitled one" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var portal: FakePortal = try .init(&h.ui);
+    defer portal.deinit();
+    try untitledWith(&h, "one");
+    try untitledWith(&h, "two");
+    const fs = h.view.files.?;
+    const second = fs.list.items[fs.list.items.len - 1];
+    try std.testing.expect(!try h.view.closeTab(second));
+    try h.frame();
+    var here_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const here = here_buf[0..try p.tmp.dir.realPathFile(std.testing.io, ".", &here_buf)];
+    var uri_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    const uris = [_][]const u8{try std.fmt.bufPrint(&uri_buf, "file://{s}/saved.txt", .{here})};
+    var app: SaveEach = .{ .view = &h.view, .portal = &portal, .folder = &.{}, .uris = &uris, .opened = true };
+    h.clickNode(.button, "Save");
+    try h.frame();
+    for (0..4) |_| {
+        try h.ui.run(std.testing.io, &h.w, &app, SaveEach.build);
+        try h.frame();
+    }
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("two", try p.tmp.dir.readFile(std.testing.io, "saved.txt", &buf));
+    for (fs.list.items) |o| if (o.doc.isUntitled()) return;
+    return error.TestFirstUntitledGone;
+}
