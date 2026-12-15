@@ -35,6 +35,9 @@
   // brings them back; false asks to save them instead.
   "hot_exit": true,
 
+  // Vim's modal editing (normal, insert, visual) over the keymap preset.
+  "vim_mode": false,
+
   // Settings per language, by name: { "markdown": { "tab_width": 2 } }.
   "languages": {},
 

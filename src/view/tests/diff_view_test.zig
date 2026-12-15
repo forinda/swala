@@ -132,3 +132,77 @@ test "diff view (#24): a change bar opens it at that change; Enter on a line goe
     try std.testing.expect(!h.view.diff_view.shown);
     try std.testing.expectEqual(15, h.view.editor.buffer.text.lineOf(h.caret()).?);
 }
+
+fn expectText(h: *Harness, want: []const u8) !void {
+    const got = try h.contents();
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualStrings(want, got);
+}
+
+fn baseText(out: *std.ArrayList(u8)) !void {
+    for (0..30) |i| try out.print(std.testing.allocator, "l{d}\n", .{i});
+}
+
+test "revert_change (#156): the change at the caret back to HEAD's lines, one undo step; on a line not changed nothing" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var base: std.ArrayList(u8) = .empty;
+    defer base.deinit(std.testing.allocator);
+    try baseText(&base);
+    const changed = try h.contents();
+    defer std.testing.allocator.free(changed);
+    // On line 1: not in a change, nothing.
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    try harness.runJsonForTest(&h.view, "{\"revert_change\": {}}");
+    try expectText(&h, changed);
+    // On line 16 (the change).
+    try h.view.run(.{ .select = .{ .tail = 52, .head = 52 } });
+    h.key(.z, .{ .ctrl = true, .alt = true });
+    try h.frame();
+    try expectText(&h, base.items);
+    h.key(.z, .{ .ctrl = true });
+    try h.frame();
+    try expectText(&h, changed);
+}
+
+test "revert_change (#156): in the diff view, the selected row's change; the view stays, its rows the text's again" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var base: std.ArrayList(u8) = .empty;
+    defer base.deinit(std.testing.allocator);
+    try baseText(&base);
+    try h.view.run(.{ .select = .{ .tail = 60, .head = 60 } });
+    try h.frame();
+    h.clickNode(.button, "Changed line 16");
+    try h.frame();
+    try h.frame();
+    // A change's first row says which change it is and how to revert it.
+    const row = nodeOf(&h.ui, .list_item, "Line 16 removed: l15") orelse return error.TestNoRow;
+    try std.testing.expectEqualStrings("Change 1 of 1, Ctrl+Alt+Z reverts it", row.description);
+    h.key(.down, .{});
+    try h.frame(); // the row chosen before the key acts on it
+    h.key(.z, .{ .ctrl = true, .alt = true });
+    try h.frame();
+    try expectText(&h, base.items);
+    try std.testing.expect(h.view.diff_view.shown);
+    try settle(&h);
+    _ = nodeOf(&h.ui, .label, "No changes since HEAD.") orelse return error.TestStillChanged;
+}

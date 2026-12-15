@@ -26,6 +26,7 @@ never breaks swala; swala moves to a new zui release when it chooses to.
 zig build test                        # swala's tests
 zig build check -Dtarget=aarch64-macos # the tests compiled for macOS, not run (CI does this)
 zig build test --fork=../z-ui         # the same, against a local zui checkout
+ZUI_UPDATE_GOLDENS=1 zig build test   # screenshot goldens written anew (src/testdata/golden/)
 zig build run -- <file>               # run swala
 zig build run -Ddebug-server -- <file> # with zui's debug server (a Unix socket for tests and agents)
 zig build bench                       # benchmarks (release build): JSON lines on stdout, a table on stderr
@@ -37,6 +38,13 @@ Run `zig fmt --check src tools build.zig` and `zig build test` before calling wo
 nothing (CI checks): Zig prints "failed command" above any test output, which reads as a failure (#62). A test
 that logs on purpose lowers `std.testing.log_level` to `.err` and puts it back with `defer` (under `zig build`
 the test runner doesn't reset it between tests).
+
+**Screenshot goldens** (#89): `src/testdata/golden/*.png`, the main window (`view/tests/golden_test.zig`) and the
+settings window in dark, light and both high contrasts (`settings_window.zig`), drawn headless with the bundled fonts
+only and compared through zui's `testing.golden`. A test that draws differently fails and writes
+`<name>.actual.png` and `<name>.diff.png` beside its golden (gitignored): look at both, and when the change is meant,
+run `ZUI_UPDATE_GOLDENS=1 zig build test` and commit the new PNGs with it. A new golden is written the first time
+and that test fails once.
 
 **On real Windows:** README.md's "Testing on Windows" (a Windows VM over SSH, the branch fetched with git; else the
 Windows cross-build and CI). Pass the ssh command as one string, not through a shell variable (zsh doesn't split

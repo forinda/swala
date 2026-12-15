@@ -248,11 +248,15 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+PageDown`, `Ctrl+PageUp` | The next or previous tab in the strip (`next_tab`, `previous_tab`) |
 | `Ctrl+Shift+T` | Open again the file closed last (`reopen_closed_tab`) |
 | `Ctrl+W` | Close the file shown, asking first when it has changes (`close_tab`) |
+| `Ctrl+K Ctrl+W` | Close every tab of the editor group (`close_all_tabs`); a right click on a tab also offers Close Others and Close to the Right |
 | `Ctrl+P` | Go to a file of the project by fuzzy name (`quick_open`) |
 | `Ctrl+N` | An untitled file in a new tab (`new_file`) |
 | `Ctrl+K Ctrl+O` | Open a folder as the project (`open_folder`) |
 | `Ctrl+B` | Show or hide the explorer, the project's folders and files (`toggle_explorer`) |
 | `Alt+F5`, `Shift+Alt+F5` | The next, previous change against HEAD: the gutter's bars (`next_change`, `previous_change`) |
+| `Ctrl+Backslash` | The shown file in a new editor group right of the active one, with its own tabs (`split_editor`) |
+| `Ctrl+1`, `Ctrl+2`, `Ctrl+3`, `Ctrl+4` | The keys to the first to fourth editor group (`focus_group_1` to `focus_group_4`) |
+| `Ctrl+Alt+Z` | The change against HEAD at the caret, or the diff view's or Review Changes' selected row, back to HEAD's lines, unsaved (`revert_change`) |
 | `Ctrl+M` | Tab moves the focus between regions (as F6), shown in the status bar; again, it types a tab (`toggle_tab_moves_focus`) |
 | `Shift+Alt+F1` | Accessibility help: the keys for regions, the palette and Tab's mode (`show_accessibility_help`) |
 | `Ctrl+Equal`, `Ctrl+Minus`, `Ctrl+0` (and the keypad's `Ctrl+KpAdd`, `Ctrl+KpSubtract`, `Ctrl+Kp0`) | The text bigger, smaller, back to `font_size`: 10% steps from 50% to 300%, for this run; also Ctrl+wheel over the text (`zoom_in`, `zoom_out`, `zoom_reset`) |
@@ -299,6 +303,10 @@ with its description and a JSON Schema of its arguments.
 | `go_to_definition`, `show_hover` | Ask the language server |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
 | `open_diff` | The file's changes since HEAD in the text's place, inline or side by side (a change bar clicked, a file chosen in Source Control, too); Escape closes them, Enter on a line goes there |
+| `revert_change` | The change against HEAD at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back |
+| `split_editor` | The shown file in a new editor group right of the active one, which gets the keys; closing a group's last tab closes it; at most 4 groups |
+| `focus_group_1` … `focus_group_4` | The keys to that editor group, if there is one |
+| `review_changes` | Every changed file's changes since HEAD in one list, a header per file: Enter on a line opens its file there, `revert_change` reverts a change in its file; Escape closes it |
 | `next_change`, `previous_change`, `show_change` | The caret to the next or previous change against HEAD (wrapping); what the lines of the change at the caret were |
 | `toggle_tab_moves_focus`, `show_accessibility_help` | Tab moves the focus between regions, or types a tab again; the keys a keyboard or screen reader user needs, said |
 | `zoom_in`, `zoom_out`, `zoom_reset` | The text a 10% step bigger or smaller (50% to 300%), or back to `font_size`; for this run, config.json unchanged |
@@ -307,6 +315,9 @@ with its description and a JSON Schema of its arguments.
 | `show_welcome` | The Welcome tab: ways to start, the folders and files opened lately |
 | `next_tab`, `previous_tab` | The next or previous open file's tab, wrapping |
 | `close_tab` | Close the file shown (with changes, the window asks first) |
+| `close_other_tabs` | Close every tab of the editor group but the one shown |
+| `close_tabs_to_right` | Close the tabs right of the one shown |
+| `close_all_tabs` | Close every tab of the editor group |
 | `switch_tab`, `switch_tab_back` | The file used before the one shown, or the one used longest ago |
 | `reopen_closed_tab` | Open again the file whose tab was closed last |
 | `new_file` | An untitled file in a new tab; saving it asks where |
@@ -376,6 +387,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "tab_width": 4,                      // 1 to 16
   "line_numbers": true,
   "hot_exit": true,
+  "vim_mode": false,
   "languages": { "markdown": { "tab_width": 2 } },
   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
   "language_servers": {                // by LSP language id
@@ -395,13 +407,14 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `tab_width` | `4` | Columns between tab stops, 1 to 16 |
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
 | `hot_exit` | `true` | Quitting asks nothing: unsaved changes and untitled files are kept (in swala's state folder, `backups/`) and come back with the folder's tabs next time; a file changed on disk since is flagged and not overwritten. `false` asks to save them instead |
+| `vim_mode` | `false` | Vim's modal editing over the keymap preset ([Vim mode](#vim-mode)) |
 | `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
 | `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](#language-servers)); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`) |
 | `plugins` | `{ "disabled": [] }` | `disabled`: plugins turned off by id, still installed ([Plugins](#plugins)) |
 | `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 
-`font_size`, `tab_width`, `line_numbers` and `hot_exit` can also be set from a key or a script with `set_option`.
+`font_size`, `tab_width`, `line_numbers`, `hot_exit` and `vim_mode` can also be set from a key or a script with `set_option`.
 
 ### Plugins
 
@@ -492,6 +505,36 @@ The others change only keys of actions swala has, from each editor's Linux keyma
 | Split into lines | | `Ctrl+Shift+L` (not `Shift+Alt+I`) |
 | Add a cursor above, below | | `Alt+Shift+Up`, `Alt+Shift+Down` (not `Ctrl+Alt+Up`, `Ctrl+Alt+Down`) |
 
+### Vim mode
+
+`"vim_mode": true` in config.json (or `set_option`) puts Vim's modes over the keymap preset. The status bar shows the
+mode (NORMAL, INSERT, VISUAL, VISUAL LINE), or the `:` line or search as you type it; normal mode draws a block caret.
+Keys with Ctrl, Alt or Super stay the preset's (Ctrl+S saves, Ctrl+Shift+P opens the palette), but `Ctrl+R`, which
+redoes in normal mode.
+
+| Keys | What |
+|---|---|
+| `h` `j` `k` `l`, arrows | Left, down, up, right |
+| `w` `b` `e`, `W` `B` `E` | Next word, back a word, word's end (capitals: words split only by spaces) |
+| `0` `^` `$` | Line start, first non-blank, line end |
+| `gg` `G` | First line, last line; `5G` line 5 |
+| `f` `t` `F` `T` + a character, `;` `,` | To (or just before) it on the line, either way; again, the other way |
+| `%` | The bracket matching the one at or after the caret |
+| `d` `c` `y` `>` `<` + a motion | Delete, change, yank, indent, outdent over it; doubled (`dd`, `yy`, `>>`) whole lines |
+| `x` `X` `D` `C` `s` `S` `Y` | `dl`, `dh`, `d$`, `c$`, `cl`, `cc`, `yy` |
+| `p` `P` | Put after, before; lines go below or above |
+| `"+` | Before a yank or put: the system clipboard |
+| `i` `a` `I` `A` `o` `O` | Insert before, after, at the first non-blank, at the end, on a new line below, above; `Escape` back |
+| `v` `V` | Visual, visual line; motions extend, operators act on it |
+| `u`, `Ctrl+R` | Undo, redo |
+| `.` | The last change again, typed text and all |
+| `/` `?` + text, `n` `N` | Search forward, back; again, the other way |
+| `:w` `:q` `:wq` `:x` `:<n>` | Save, quit, both, line n |
+
+A count goes before a motion or an operator (`3w`, `d2w`, `2dd`). Every caret does the same: a motion moves each, and a
+change at all of them is one undo step. Not yet: `r`, `J`, `~`, text objects (`iw`, `a(`), marks, macros, named
+registers other than `+`, visual block.
+
 ### keymap.json
 
 `~/.config/swala/keymap.json` binds keys over the preset's, and is watched as `config.json` is. It layers as
@@ -499,7 +542,7 @@ The others change only keys of actions swala has, from each editor's Linux keyma
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `toggle_tab_moves_focus`, `show_accessibility_help`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `review_changes`, `split_editor`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `show_accessibility_help`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
 
 ```jsonc
 {

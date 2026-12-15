@@ -39,6 +39,7 @@ const hover = @import("view/hover.zig");
 const input = @import("view/input.zig");
 const saving = @import("view/save.zig");
 const tabs = @import("view/tabs.zig");
+const groups = @import("view/groups.zig");
 const welcome = @import("view/welcome.zig");
 const trust_bar = @import("view/trust_bar.zig");
 const Recent = @import("recent.zig").Recent;
@@ -51,6 +52,14 @@ const log = std.log.scoped(.swala);
 
 /// The palette's place in the source, for its ID.
 pub const palette_src = paletteSrc();
+
+/// The text's click region's place in the source, for its ID (in each
+/// editor group's scope, #188).
+pub const click_src = clickSrc();
+
+fn clickSrc() std.builtin.SourceLocation {
+    return @src();
+}
 
 fn paletteSrc() std.builtin.SourceLocation {
     return @src();
@@ -209,6 +218,23 @@ pub const View = struct {
     zoom: u16 = 100,
     /// The file shown against HEAD, for the gutter's change bars (#23).
     git_marks: @import("git_marks.zig").Marks = .{},
+    /// Vim's modes, while `options.vim_mode` (#144).
+    vim: @import("vim.zig").Vim,
+    /// Every changed file against HEAD in the text's place (#156).
+    review: @import("view/review.zig").Review = .{},
+    /// The active editor group's tabs, in order (#188); every open
+    /// file is in at least one group's.
+    tabs: std.ArrayList(*@import("files.zig").Files.Open) = .empty,
+    /// The editor groups, left to right; none until the first split.
+    groups: std.ArrayList(@import("view/groups.zig").Group) = .empty,
+    /// The active group's index in `groups`.
+    group: usize = 0,
+    /// The next new group's key.
+    group_key: u32 = 1,
+    /// The active group's text to take the keys in the next frame.
+    group_focus: bool = false,
+    /// Drawing an editor group not active.
+    drawing_other: bool = false,
     /// The file against HEAD in the text's place (#24).
     diff_view: @import("view/diff_view.zig").DiffView = .{},
     /// Tab moves the focus between regions, as F6 does (#148).
@@ -384,6 +410,9 @@ pub const View = struct {
     pub const nextTab = tabs.nextTab;
     pub const previousTab = tabs.previousTab;
     pub const closeShownTab = tabs.closeShownTab;
+    pub const closeOtherTabs = tabs.closeOtherTabs;
+    pub const closeTabsToRight = tabs.closeTabsToRight;
+    pub const closeAllTabs = tabs.closeAllTabs;
     pub const closeTab = tabs.closeTab;
     pub const closeTabNow = tabs.closeTabNow;
     pub const switchTab = tabs.switchTab;
@@ -470,7 +499,7 @@ pub const View = struct {
     pub fn init(gpa: std.mem.Allocator, faces: []const zui.text.Face, editor: *Editor) !View {
         const text = &editor.buffer.text;
         const widest = if (text.len() <= measured) try lines.widest(gpa, text) else 0;
-        return .{ .faces = faces, .editor = editor, .lines = .init(text), .keymap = try .default(gpa), .widest = widest };
+        return .{ .faces = faces, .editor = editor, .lines = .init(text), .keymap = try .default(gpa), .widest = widest, .vim = .init(gpa) };
     }
 
     /// Shows `editor` (`document` its file, `syntax` its colors) in
@@ -502,6 +531,13 @@ pub const View = struct {
 
     /// Shows the open file `o`: its parse started, `shown` told.
     pub fn showOpen(v: *View, o: *@import("files.zig").Files.Open) !void {
+        // In the active group's tabs: a new one right of the one shown
+        // (#142); then any other file opened and in no group's.
+        if (std.mem.indexOfScalar(*@import("files.zig").Files.Open, v.tabs.items, o) == null) {
+            const at = if (tabs.shownIndex(v)) |i| i + 1 else v.tabs.items.len;
+            try v.tabs.insert(v.editor.gpa, at, o);
+        }
+        try tabs.adopt(v);
         if (v.files) |fs| fs.parse(o) catch |e| log.warn("{s}: not parsed: {t}", .{ o.doc.path, e });
         try v.show(&o.doc.editor, &o.doc, o.syntax());
         if (v.shown) |h| h.call(h.ctx, o);
@@ -509,6 +545,24 @@ pub const View = struct {
         v.settings_shown = false;
         if (!o.doc.isUntitled()) v.noteRecent(.file, o.doc.path);
         try tabs.noteUsed(v, o);
+    }
+
+    /// A group not active, in its column: its text (or Welcome), as it
+    /// was; its pages' other contents aren't drawn there.
+    // ponytail: Settings shows only in the active group (the app draws
+    // its rows in one place, `settings_area`).
+    fn drawOther(v: *View, f: *zui.Ui.Frame, metrics: Metrics, col: zui.DrawList.Rect, notice_h: f32, k: usize) !void {
+        try f.pushId(groups.scopeOf(v, k));
+        defer f.popId();
+        v.drawing_other = true;
+        defer v.drawing_other = false;
+        if (v.settings_shown) return;
+        if (v.welcome_shown) {
+            const page: zui.DrawList.Rect = .{ .x = col.x, .y = col.y + notice_h, .w = col.w, .h = @max(0, col.h - notice_h) };
+            _ = try welcome.build(f, page, &v.keymap, &v.recent);
+            return;
+        }
+        try v.drawText(f, metrics, col, notice_h, groups.idOf(v, k), false);
     }
 
     /// Puts `path` first in the recent list, kept at once.
@@ -581,7 +635,11 @@ pub const View = struct {
         if (v.files_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
         v.git_marks.deinit();
+        v.vim.deinit();
         v.diff_view.deinit(v.editor.gpa);
+        v.review.deinit();
+        @import("view/groups.zig").deinit(v);
+        v.tabs.deinit(v.editor.gpa);
         v.scm.deinit();
         v.trust.deinit(v.editor.gpa);
         v.mru.deinit(v.editor.gpa);
@@ -611,7 +669,14 @@ pub const View = struct {
         // with keys and text (a click then typing types at the click), and
         // placed with last frame's geometry: what was drawn under the
         // pointer, even if a wheel in this frame scrolled since.
-        const click_id = f.id(@src(), 0);
+        // In the active editor group's scope (#188): a group the frame's
+        // events go to is made active first.
+        groups.follow(v, f);
+        const click_id = groups.idOf(v, v.group);
+        if (v.group_focus) {
+            v.group_focus = false;
+            f.focus(click_id);
+        }
         // A notice (`say`) across the top, before the events: Escape or a
         // click on its close button is its, not the text's.
         var notice_h: f32 = 0;
@@ -692,22 +757,50 @@ pub const View = struct {
             if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
         };
         v.settings_area = null;
+        // The editor groups side by side (#188): the others first, as
+        // they were; then the active one, its id taken now (a key may
+        // have changed which it is).
+        const cols = try groups.columns(f, groups.count(v), area);
+        for (cols, 0..) |col, k| {
+            if (k > 0) try @import("divider.zig").vertical(f, col.x - @max(1, @round(f.scale)), area.y, area.h);
+            if (k == v.group) continue;
+            const was = v.group;
+            groups.activate(v, k);
+            defer groups.activate(v, was);
+            try v.drawOther(f, metrics, col, notice_h, k);
+        }
+        const here = cols[v.group];
+        const here_id = groups.idOf(v, v.group);
+        try f.pushId(groups.scopeOf(v, v.group));
         if (v.welcome_shown) {
-            const page: zui.DrawList.Rect = .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) };
+            const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
             if (try welcome.build(f, page, &v.keymap, &v.recent)) |c| try v.followWelcome(f, c);
         } else if (v.settings_shown) {
             // The app draws the rows there, after the view (main.zig).
-            v.settings_area = .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) };
+            v.settings_area = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+        } else if (v.review.shown) {
+            const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            if (try @import("view/review.zig").build(v, f, metrics, page)) |go| {
+                // Enter on a row: its file at that line, the keys there.
+                if (try v.openFile(go.path)) {
+                    const at = v.lines.start(@min(go.line, v.lines.count() -| 1));
+                    try v.run(.{ .select = .{ .tail = at, .head = at } });
+                    moved = true;
+                }
+                f.focus(here_id);
+                f.redraw_in = 0;
+            } else if (!v.review.shown) f.focus(here_id);
         } else if (v.diff_view.shown) {
-            const page: zui.DrawList.Rect = .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) };
+            const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
             if (try @import("view/diff_view.zig").build(v, f, metrics, page)) |line| {
                 // Enter on a row: that line in the text, the keys there.
                 const at = v.lines.start(line);
                 try v.run(.{ .select = .{ .tail = at, .head = at } });
-                f.focus(click_id);
+                f.focus(here_id);
                 f.redraw_in = 0;
-            } else if (!v.diff_view.shown) f.focus(click_id);
-        } else try v.drawText(f, metrics, area, notice_h, click_id, moved);
+            } else if (!v.diff_view.shown) f.focus(here_id);
+        } else try v.drawText(f, metrics, here, notice_h, here_id, moved);
+        f.popId();
         // After the text: it comes first in the Tab order.
         if (try @import("view/status_bar.zig").build(v, f, status_rect)) |a| {
             v.menu_action = a;
@@ -716,6 +809,15 @@ pub const View = struct {
         if (try @import("view/activity_bar.zig").build(v, f, bar_rect)) |a| {
             v.menu_action = a;
             f.redraw_in = 0;
+        }
+        // What commands said (zoom, selections), over everything, once,
+        // above the status bar (#112): zui puts them in `content`'s
+        // bottom right corner.
+        {
+            const whole = f.content;
+            defer f.content = whole;
+            f.content.h = @max(0, f.content.h - status_h);
+            _ = try zui.widgets.toasts(f, @src(), &v.toasts);
         }
         // A menu shown, or the keys on the menu bar's titles (F10): the
         // menus have them, and the text keeps what it had.
@@ -818,16 +920,9 @@ pub const View = struct {
     /// kept if it is); false when it couldn't be.
     pub fn openFile(v: *View, path: []const u8) !bool {
         if (v.files) |fs| {
-            const at = tabs.shownIndex(v);
-            const had = fs.list.items.len;
             const o = fs.open(path) catch |e| {
                 log.warn("{f}: not opened: {t}", .{ std.unicode.fmtUtf8(path), e });
                 return false;
-            };
-            // A new tab right of the one shown (#142).
-            if (fs.list.items.len > had) if (at) |i| if (i + 1 < fs.list.items.len - 1) {
-                _ = fs.list.pop();
-                fs.list.insertAssumeCapacity(i + 1, o);
             };
             try v.showOpen(o);
         } else {
@@ -914,7 +1009,11 @@ test {
     _ = @import("view/tests/hot_exit_test.zig");
     _ = @import("view/tests/zoom_test.zig");
     _ = @import("view/tests/git_marks_test.zig");
+    _ = @import("view/tests/vim_test.zig");
+    _ = @import("view/tests/review_test.zig");
+    _ = @import("view/review.zig");
     _ = @import("view/tests/diff_view_test.zig");
+    _ = @import("view/tests/golden_test.zig");
     _ = @import("view/diff_view.zig");
     _ = @import("view/tests/title_row_test.zig");
     _ = @import("view/tests/activity_bar_test.zig");
