@@ -89,17 +89,32 @@ Started from the launcher with no file, swala opens an untitled document; Ctrl+S
 desktop's save dialog, through xdg-desktop-portal). Opening several files from a file manager opens the first: swala
 edits one file at a time for now, and says in the window which files it didn't open.
 
+## The window
+
+On GNOME, where apps draw their own window frame, swala's logo, menus, the window's title and the minimize,
+maximize and close buttons share one row; drag its blank space to move the window, double-click it to maximize,
+right-click it for the window menu. Where the desktop draws the frame (KDE), the menus are a row of their own under it.
+Down the left edge, the activity bar's buttons open the Explorer, project Search and the Problems panel (the open ones
+marked), and Settings at the bottom; hover one for its shortcut. Opening a folder shows the explorer, its name at
+the top. Source Control (Ctrl+Shift+G, or its button in the activity bar, which counts the changed files) takes the explorer's place: the repository's changes under "Staged Changes" and "Changes", each with its letter (M modified, A added, D deleted, U untracked, C conflict) and folder; a file chosen opens. It's read again when it opens, after a save and when the window gets the focus back, never holding up a frame. Each file in the explorer has an icon for its kind (code, text, config, image, script, archive…), folders open or closed. F6 and Shift+F6 move between the explorer, the text, the open panels and the status bar; Escape in the
+explorer goes back to the text. Along the bottom, the status bar shows the problems' count (click it for the panel) and, on the right, the
+caret's line and column, the tab size, the line ending and the language. The title reads `● file — folder — swala` (the dot while the file has unsaved changes).
+
 ## Starting it
 
 ```sh
-swala                 # an untitled document
+swala                 # the Welcome tab, no folder open
 swala notes.md        # a file (several: the first, the rest named in the window)
 swala ~/code/app      # a folder: the project (File › Open Folder… changes it while swala runs)
+swala .               # the folder you're in, as the project
 swala --version
 ```
 
-The folder you start swala in is its project: project search, the problems panel and the language servers work on
-it. swala needs a Wayland desktop session; without one it says what's missing and exits (see
+Only a folder you name (or open with File › Open Folder…) is the project: project search, quick open and the explorer
+work on it, and say so when there's none. The folder you start swala in isn't taken for one. With no arguments swala
+shows the Welcome tab (Help › Welcome brings it back): New File, Open File…, Open Folder…, Go to File and the Command
+Palette, then the folders and files you opened lately (the last 10, kept in `$XDG_STATE_HOME/swala/recent.txt`; one
+that's gone is dropped). Tab moves through them and Enter opens one; a folder opens as the project. swala needs a Wayland desktop session; without one it says what's missing and exits (see
 [Troubleshooting](#troubleshooting)).
 
 ## Using it
@@ -145,6 +160,30 @@ runs with your rights and may run the project's own code: `zls` builds the proje
 packages. In a folder you don't trust, set `"zig": null` first. A server that stops is started again after a few
 seconds, up to five times in three minutes. At most 8 run at once.
 
+Servers start in your login shell's environment, as a terminal would give it: started from the desktop, swala asks
+`$SHELL -l -i` for it once (in your home folder, with `SWALA_RESOLVING_ENVIRONMENT=1` set so your rc files can skip
+slow setup), and in each folder you trust, so direnv, mise or asdf apply there. Servers wait until it comes; past 3
+seconds the window says so, and past 10 swala gives up and says that too. Started from a terminal, swala keeps the
+environment it was given (it already came through your shell), though trusted folders are still asked. `env` in
+`config.json` adds or unsets variables on top, and a server's program is found on the `PATH` that results.
+
+A server's `binary` says where its program is and how it runs, over what its `command` says:
+
+```jsonc
+"language_servers": {
+  "rust": { "binary": { "path": "${userHome}/sdk/bin/rust-analyzer", "args": [], "env": { "RA_LOG": "info" } } },
+  "zig": { "binary": { "path": "${workspaceFolder}/tools/zls" } }  // this folder's own zls
+}
+```
+
+Set alone in a layer, `binary` is laid over the server a lower layer (or a plugin, or Zig's built-in zls) sets. The
+program is, first to last: `binary.path` (a folder's own, once you trust it, then yours), the program found on the
+`PATH` above, then a plugin's own copy; `ignore_system_path` skips the `PATH`. A `binary.path` that isn't a program is
+said in the window and the server isn't started: no other program is tried in its place. `${env:NAME}`,
+`${workspaceFolder}` and `${userHome}` are filled in in `path`, `args` and `env`'s values; a `null` in `env` unsets a
+variable. The status bar names the open file's server: press it to see its program, whether it runs, where `binary`
+was set and its variables.
+
 ### Syntax highlighting
 
 JSON (`.json`, `.jsonc`), Zig (`.zig`, `.zon`) and Markdown (`.md`, `.markdown`, with code blocks colored in their
@@ -163,7 +202,11 @@ instead. A grammar that crashed swala isn't run again until you delete its flag 
   background (until then the line numbers are hidden and scrolling is by estimate).
 - **Closing with unsaved changes** asks "Save Changes?": Cancel keeps the window, Discard closes it, Save saves every
   changed file and then closes.
-- One file is shown at a time for now; project search can open others, and nothing closes them yet.
+- **Tabs:** a file opened gets its tab right of the one shown. A file clicked in the explorer opens in the preview
+  tab (its description says "Preview"), which the next file clicked there takes over, until you edit it, click it
+  twice or open it with Enter. Closing the file shown shows the one you used before it. Ctrl+Tab goes back to the
+  file used last; hold Ctrl and press Tab again to go further back, and let go to stay. Ctrl+Shift+T opens again the
+  files you closed, the last first.
 
 ### Key bindings
 
@@ -198,14 +241,17 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `F12` | Go to definition (`go_to_definition`) |
 | `Ctrl+K Ctrl+I` | What's at the caret (`show_hover`) |
 | `Ctrl+Shift+M` | The problems panel (`toggle_problems`) |
-| `Ctrl+Comma` | The settings window (`open_settings`) |
-| `Ctrl+Tab`, `Ctrl+PageDown` | The next open file's tab (`next_tab`) |
-| `Ctrl+Shift+Tab`, `Ctrl+PageUp` | The previous open file's tab (`previous_tab`) |
+| `Ctrl+Comma` | The Settings tab (`open_settings`) |
+| `Ctrl+Tab` | The file used before the one shown; held, each Tab one further back (`switch_tab`) |
+| `Ctrl+Shift+Tab` | The same from the other end: the file used longest ago (`switch_tab_back`) |
+| `Ctrl+PageDown`, `Ctrl+PageUp` | The next or previous tab in the strip (`next_tab`, `previous_tab`) |
+| `Ctrl+Shift+T` | Open again the file closed last (`reopen_closed_tab`) |
 | `Ctrl+W` | Close the file shown, asking first when it has changes (`close_tab`) |
 | `Ctrl+P` | Go to a file of the project by fuzzy name (`quick_open`) |
 | `Ctrl+N` | An untitled file in a new tab (`new_file`) |
 | `Ctrl+K Ctrl+O` | Open a folder as the project (`open_folder`) |
 | `Ctrl+B` | Show or hide the explorer, the project's folders and files (`toggle_explorer`) |
+| `Ctrl+Shift+G` | Show or hide Source Control, what changed in the project's Git repository (`toggle_source_control`) |
 | `Ctrl+O` | Open files through the desktop's file dialog, each in a tab (`open_file`) |
 | `Ctrl+K S`, `Ctrl+K Shift+S` | Select matches, split at them (`select_matches`, `split_selections`) |
 | `Shift+Alt+I` | One selection per line (`split_lines`) |
@@ -246,25 +292,46 @@ with its description and a JSON Schema of its arguments.
 | `search_project`, `project_results`, `replace_project` | Search the project, read the results, replace them all |
 | `go_to_definition`, `show_hover` | Ask the language server |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
-| `open_settings` | The settings window |
+| `open_settings` | The Settings tab, or its window when it was moved into one |
+| `show_welcome` | The Welcome tab: ways to start, the folders and files opened lately |
 | `next_tab`, `previous_tab` | The next or previous open file's tab, wrapping |
 | `close_tab` | Close the file shown (with changes, the window asks first) |
+| `switch_tab`, `switch_tab_back` | The file used before the one shown, or the one used longest ago |
+| `reopen_closed_tab` | Open again the file whose tab was closed last |
 | `new_file` | An untitled file in a new tab; saving it asks where |
-| `open_folder` | Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it; open tabs stay |
+| `open_folder` | Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it; the old folder's tabs close first (Save Changes? for unsaved ones) |
 | `toggle_explorer` | Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab |
+| `toggle_source_control` | Show or hide the Source Control view: what changed in the project's Git repository, staged and not; a file chosen opens |
+| `trust_folder` | Trust the folder open: its own settings that run programs (`.swala/config.json`'s `language_servers`, `plugins`, `env`; and the folder's own shell environment) apply, now and next time. Only from swala's window (palette, keys); agents are refused |
+| `restrict_folder` | Take back the folder open's trust: its own settings that run programs are left out |
 | `open_file` | The desktop's open dialog (xdg-desktop-portal); each file chosen opens in a tab |
 | `quick_open` | The palette of the project's files (ignore rules apply), matched as typed; the one chosen opens in a tab |
 | `set_option` | Set a setting while swala runs (`name`, `value`) |
 
 ## Configuring
 
-### The settings window
+### Settings
 
-Ctrl+Comma (or Open Settings in the palette) opens a window with the settings most people change: tab width,
+Ctrl+Comma (or Open Settings in the palette, or the gear in the activity bar) opens a Settings tab with the
+settings most people change: tab width,
 line numbers, the theme and whether it follows the desktop's light or dark style or stays one, and the font. Each
 row says where its value comes from (built in, shipped with swala, set for this machine, or set by you); a value
 of yours has a Reset row, which takes it out of your file so the one below shows again. The theme and font apply
 the next time swala starts.
+
+"Move into New Window" at the top moves the settings into a window of their own, and "Move into Main Window" there
+brings them back as a tab. Closing that window (its close button, or the desktop's) closes the settings; Ctrl+Comma
+opens the tab again. Ctrl+W, or the tab's ×, closes the tab.
+
+#### A folder's own settings
+
+A folder can carry settings of its own in `.swala/config.json`, read over yours while it's open (a row from it
+says "Set by this folder"). Those that run programs, `language_servers`, `plugins` and `env`, are that folder's code
+running on your machine: they apply only once you trust the folder, as VS Code's workspace trust does. Until then a
+bar names them and offers Trust Folder; closing it leaves them off, and the bar asks again the next time the folder
+opens. Trusted folders are kept in `~/.local/state/swala/trusted.txt` (`$XDG_STATE_HOME/swala`), one per line, and
+a folder trusted trusts those inside it. The `trust_folder` and `restrict_folder` commands (the palette) change it.
+The rest of a folder's settings (tab width, languages, file types, theme, font) apply either way.
 
 A change is saved at once into your `config.json`: only that key, set where it is or added after the last one, so
 your other settings and comments stay. A `config.json` of yours that can't be read is never written over: the
@@ -313,8 +380,9 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
 | `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
-| `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`) |
+| `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](#language-servers)); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`) |
 | `plugins` | `{ "disabled": [] }` | `disabled`: plugins turned off by id, still installed ([Plugins](#plugins)) |
+| `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 
 `tab_width` and `line_numbers` can also be set from a key or a script with `set_option`.
 
@@ -391,7 +459,7 @@ window's own colors are; switching back gives the theme's colors again.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
 
 ```jsonc
 {
@@ -419,6 +487,7 @@ There's no EditorConfig support yet.
 | `SWALA_SYNTAX_MAX_MB` | Files over this many MB (16) are colored by the lexer, not tree-sitter |
 | `SWALA_SYNTAX_BUDGET_MS` | Parses over this many ms (3000) give way to the lexer |
 | `SWALA_STARTUP_EXIT` | `1`: exit once the first frame is shown (for timing a start) |
+| `SWALA_RESOLVING_ENVIRONMENT` | Set to `1` while swala asks your login shell for its environment, so rc files can skip slow setup (and a swala started from one doesn't ask again) |
 
 ## Driving it from outside
 

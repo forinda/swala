@@ -73,7 +73,7 @@ test "#57: Ctrl+S on an untitled document asks where (the save dialog) and saves
     defer portal.deinit();
     h.w.inject(.{ .text = .init("notes") });
     try h.frame();
-    try std.testing.expectEqualStrings("● Untitled - swala", h.w.title());
+    try std.testing.expectEqualStrings("● Untitled — swala", h.w.title());
 
     var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
     const dir = abs_buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &abs_buf)];
@@ -86,7 +86,7 @@ test "#57: Ctrl+S on an untitled document asks where (the save dialog) and saves
     try h.frame(); // the window as it is now
     var buf: [16]u8 = undefined;
     try std.testing.expectEqualStrings("notes", try tmp.dir.readFile(std.testing.io, "notes.txt", &buf));
-    try std.testing.expectEqualStrings("notes.txt - swala", h.w.title());
+    try std.testing.expectEqualStrings("notes.txt — swala", h.w.title());
     try std.testing.expectEqual(null, h.view.save_as);
 }
 
@@ -111,7 +111,7 @@ test "#57: a save dialog cancelled leaves the text untitled; one that failed say
     try h.ui.run(std.testing.io, &h.w, &app, SaveApp.build);
     try std.testing.expect(app.answered);
     try h.frame(); // the window as it is now
-    try std.testing.expectEqualStrings("● Untitled - swala", h.w.title());
+    try std.testing.expectEqualStrings("● Untitled — swala", h.w.title());
     try std.testing.expectEqual(null, nodeWith(&h.ui, .alert, "Untitled"));
     try std.testing.expectEqual(null, h.view.save_as);
 
@@ -121,7 +121,7 @@ test "#57: a save dialog cancelled leaves the text untitled; one that failed say
     try h.ui.run(std.testing.io, &h.w, &app, SaveApp.build);
     try std.testing.expect(app.answered);
     try h.frame(); // the window as it is now
-    try std.testing.expectEqualStrings("● Untitled - swala", h.w.title());
+    try std.testing.expectEqualStrings("● Untitled — swala", h.w.title());
     _ = nodeWith(&h.ui, .alert, "Untitled isn't saved") orelse return error.TestExpectedNotice;
 }
 
@@ -141,7 +141,7 @@ test "#57: Ctrl+S on an untitled document with no file dialog says so in the win
     h.w.inject(.{ .text = .init("notes") });
     h.key(.s, .{ .ctrl = true });
     try h.frame();
-    try std.testing.expectEqualStrings("● Untitled - swala", h.w.title());
+    try std.testing.expectEqualStrings("● Untitled — swala", h.w.title());
     const n = nodeWith(&h.ui, .alert, "Untitled isn't saved") orelse return error.TestExpectedNotice;
     try std.testing.expect(std.mem.indexOf(u8, n.label, "file dialog") != null);
     const t = try h.contents();

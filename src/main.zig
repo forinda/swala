@@ -19,6 +19,7 @@ const configMod = @import("config.zig");
 const watchMod = @import("watch.zig");
 const themeMod = @import("theme.zig");
 const SettingsWindow = @import("settings_window.zig").Window;
+const env_probe = @import("env_probe.zig");
 const layersMod = @import("layers.zig");
 const Watch = watchMod.Watch;
 const Keymap = @import("keymap.zig").Keymap;
@@ -133,21 +134,67 @@ pub fn main(init: std.process.Init) !u8 {
     defer s.deinit();
     const view = &s.view;
     // Language servers for the files open (#46), in the working folder.
-    var io_servers = io;
+    const io_servers = io;
+    // The project is the folder named (`swala <folder>`, `swala .`), else
+    // none (#122): the working folder isn't taken for one. With no
+    // arguments, the Welcome tab.
     var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root = folder orelse if (std.Io.Dir.cwd().realPathFile(io, ".", &root_buf)) |n| root_buf[0..n] else |_| "/";
-    if (folder) |dir| view.project.root = dir;
-    var servers = try Servers.init(gpa, &s.config, &s.files, Servers.processLaunch(&io_servers), root);
+    // ponytail: with no project the language servers start in the file's
+    // folder (the working one with none); per-file roots (the nearest
+    // build file) would be better.
+    const cwd_root = if (std.Io.Dir.cwd().realPathFile(io, if (path) |p| std.fs.path.dirname(p) orelse "." else ".", &root_buf)) |n| root_buf[0..n] else |_| "/";
+    // No arguments: the last folder opened, if it's still there (#138).
+    const last: ?[]const u8 = if (args.len < 2) for (view.recent.items()) |*e| {
+        if (e.kind != .folder) continue;
+        std.Io.Dir.cwd().access(io, e.path(), .{}) catch continue;
+        break try gpa.dupe(u8, e.path());
+    } else null else null;
+    defer if (last) |l| gpa.free(l);
+    const project = folder orelse last;
+    const root = project orelse cwd_root;
+    try startProject(view, project);
+    // The environment programs start with (#150): swala's own, the
+    // login shell's once read (servers wait for it), each trusted
+    // project's.
+    var penv: env_probe.Env = .{ .gpa = gpa, .process = try env.clone(gpa) };
+    defer penv.deinit();
+    var spawner: Servers.Spawner = .{ .io = io_servers, .gpa = gpa, .env = &penv, .config = &s.config };
+    var servers = try Servers.init(gpa, &s.config, &s.files, spawner.launch(), root);
     defer servers.deinit();
+    const probe: ?*env_probe.Probe = if (env_probe.wanted(io, env)) env_probe.Probe.start(gpa, io, env.get("SHELL").?, env.get("HOME") orelse "/", env, env_probe.timeout_ms, nowMs(io), .{ .ctx = &ui, .call = struct {
+        fn call(ctx: *anyopaque) void {
+            @as(*zui.Ui, @ptrCast(@alignCast(ctx))).wake();
+        }
+    }.call }) catch |e| blk: {
+        std.log.info("the login shell's environment not read: {t}", .{e});
+        break :blk null;
+    } else null;
+    servers.hold = probe != null;
+    // Ended here if the start fails before `App` takes it (its thread
+    // wakes `ui`, which goes after it).
+    var probe_owned = probe;
+    defer if (probe_owned) |p| if (p.finish()) |map| {
+        var m = map;
+        m.deinit();
+    } else |_| {};
     view.servers = &servers;
+    // The project's session (#138): its tabs back; with no arguments and
+    // none, the Welcome tab.
+    const restored = try @import("session.zig").restore(view);
+    if (args.len < 2 and !restored) try view.showWelcome();
     if (args.len > 2) {
         const failed = try s.files.openAll(gpa, args[2..]);
         defer gpa.free(failed);
         if (failed.len > 0) sayNotOpened(view, failed);
     }
 
+    // The file shown now: the session (#138) may have closed the one
+    // opened first (`s.opened`), so it isn't read past here.
+    const shown: ?*Files.Open = for (s.files.list.items) |o| {
+        if (view.document == &o.doc) break o;
+    } else null;
     var title_buf: [256]u8 = undefined;
-    const title = s.opened.doc.title(&title_buf) catch "swala";
+    const title = if (view.welcome_shown or shown == null) "swala" else shown.?.doc.title(&title_buf) catch "swala";
     var diag: zui.Window.Diagnostics = .{};
     var window = zui.Window.openFromEnv(gpa, env, title, &diag) catch |e| {
         var err_buf: [512]u8 = undefined;
@@ -190,6 +237,9 @@ pub fn main(init: std.process.Init) !u8 {
     // resolved once from the theme (highlight.Set); a "theme": "system"
     // would rebuild them when the desktop changes.
     ui.follow_system = false;
+    // One row for the logo, menus, title and window buttons where swala
+    // draws the frame (#135).
+    ui.title_bar = .app;
     try ui.connectDesktop(env);
     // Built with -Ddebug-server: tests and agents drive swala over a socket.
     var debug: zui.DebugServer = undefined;
@@ -202,8 +252,10 @@ pub fn main(init: std.process.Init) !u8 {
         std.log.info("debug server listening on {s}", .{p});
     }
     defer if (build_options.debug_server) debug.deinit();
-    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = s.opened.languageName(), .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path };
+    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = if (shown) |o| o.languageName() else null, .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path, .penv = &penv, .probe = probe, .spawner = &spawner, .shell = env_probe.projectShell(env) };
     defer app.settings.deinit(gpa);
+    probe_owned = null; // the app's now
+    defer app.stopProbe();
     // For timing a start (hyperfine): the run ends once the first frame
     // is shown.
     app.exit_after_first = std.mem.eql(u8, env.get("SWALA_STARTUP_EXIT") orelse "", "1");
@@ -295,6 +347,182 @@ const App = struct {
     built: bool = false,
     /// The startup line was logged.
     logged: bool = false,
+    /// The folder open's own settings layer (`.swala/`, #152).
+    project: ProjectLayer = .{},
+    /// The environments programs start with (#150); null in tests that
+    /// don't read one.
+    penv: ?*env_probe.Env = null,
+    /// The login shell asked for its environment, running.
+    probe: ?*env_probe.Probe = null,
+    /// The folder `probe` runs in; null: the app's own (`$HOME`).
+    probe_root: ?[]u8 = null,
+    /// A trusted folder waiting for its probe.
+    want_probe: ?[]u8 = null,
+    /// The "reading" note was said.
+    probe_said: bool = false,
+    /// The language servers' launch: where they start.
+    spawner: ?*Servers.Spawner = null,
+    /// The shell asked (`$SHELL`), for the project probes.
+    shell: ?[]const u8 = null,
+
+    const ProjectLayer = struct {
+        /// The folder last seen open (the view's `project_root`).
+        root: ?[]u8 = null,
+        /// Its `.swala/`, when there is one.
+        dir: ?std.Io.Dir = null,
+        /// Its settings that run programs apply (`trust.zig`).
+        trusted: bool = false,
+        all: [layersMod.max_layers + 1]configMod.Layer = undefined,
+
+        fn deinit(p: *ProjectLayer, io: std.Io, gpa: std.mem.Allocator) void {
+            if (p.dir) |*d| d.close(io);
+            if (p.root) |r| gpa.free(r);
+            p.* = .{};
+        }
+    };
+
+    /// The layers config.json is read from: the folder open's last.
+    fn layersNow(app: *App) []const configMod.Layer {
+        const d = app.project.dir orelse return app.layers;
+        const n = @min(app.layers.len, layersMod.max_layers);
+        @memcpy(app.project.all[0..n], app.layers[0..n]);
+        app.project.all[n] = .{ .dir = d, .path = ".swala", .kind = .project, .trusted = app.project.trusted };
+        return app.project.all[0 .. n + 1];
+    }
+
+    /// A trusted folder's probe, when one waits and none runs.
+    fn startProbe(app: *App) void {
+        if (app.probe != null) return;
+        const root = app.want_probe orelse return;
+        const pe = app.penv orelse return;
+        const shell = app.shell orelse return;
+        app.want_probe = null;
+        const base = if (pe.login) |*m| m else &pe.process;
+        app.probe = env_probe.Probe.start(app.gpa, app.io, shell, root, base, env_probe.timeout_ms, nowMs(app.io), if (app.ui) |u| .{ .ctx = u, .call = struct {
+            fn call(ctx: *anyopaque) void {
+                @as(*zui.Ui, @ptrCast(@alignCast(ctx))).wake();
+            }
+        }.call } else null) catch |e| {
+            std.log.info("{s}: its environment not read: {t}", .{ root, e });
+            app.gpa.free(root);
+            return;
+        };
+        app.probe_root = root;
+        if (app.servers) |s| s.hold = true;
+    }
+
+    /// Takes a finished probe's environment, says a slow or failed one,
+    /// starts the next and lets the servers start once none runs. The
+    /// milliseconds until a frame should look again, if it should.
+    fn pollProbe(app: *App, now_ms: i64) !?u32 {
+        const p = app.probe orelse return null;
+        if (!p.finished()) {
+            if (p.slow(now_ms) and !app.probe_said) {
+                app.probe_said = true;
+                app.view.say(.info, "Reading the environment from your login shell ({s})…", .{std.fs.path.basename(p.shell)});
+            }
+            return if (app.probe_said) null else @intCast(@max(1, p.started_ms + env_probe.slow_ms - now_ms));
+        }
+        app.probe = null;
+        const root = app.probe_root;
+        app.probe_root = null;
+        defer if (root) |r| app.gpa.free(r);
+        const said = app.probe_said;
+        app.probe_said = false;
+        const shell = std.fs.path.basename(p.shell);
+        var name_buf: [64]u8 = undefined;
+        const name = std.fmt.bufPrint(&name_buf, "{s}", .{shell}) catch "the shell";
+        if (p.finish()) |map| {
+            if (app.penv) |pe| {
+                if (root) |r| {
+                    // Trust may have been taken back while it ran: a
+                    // folder no longer trusted keeps none.
+                    if (app.view.trusts(r)) try pe.putProject(r, map) else {
+                        var m = map;
+                        m.deinit();
+                    }
+                } else {
+                    if (pe.login) |*old| old.deinit();
+                    pe.login = map;
+                }
+            } else {
+                var m = map;
+                m.deinit();
+            }
+            if (said) app.view.notice.revealed = false;
+        } else |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Timeout => app.view.say(.warning, "Your login shell ({s}) took over {d} s to give its environment; programs start without what it sets.", .{ name, env_probe.timeout_ms / 1000 }),
+            error.Failed => app.view.say(.warning, "Your login shell's ({s}) environment couldn't be read (swala's log says why); programs start without what it sets.", .{name}),
+        }
+        app.startProbe();
+        if (app.probe == null) if (app.servers) |s| s.release();
+        return null;
+    }
+
+    /// Waits for a probe still running (at most its timeout) and drops
+    /// what's left.
+    fn stopProbe(app: *App) void {
+        if (app.probe) |p| if (p.finish()) |map| {
+            var m = map;
+            m.deinit();
+        } else |_| {};
+        app.probe = null;
+        if (app.probe_root) |r| app.gpa.free(r);
+        if (app.want_probe) |r| app.gpa.free(r);
+        app.probe_root = null;
+        app.want_probe = null;
+    }
+
+    /// Another folder open, or its trust changed: its settings read
+    /// again, and the question asked when some wait for its trust.
+    fn followProject(app: *App) !void {
+        const v = app.view;
+        const now = v.project_root;
+        const same = if (app.project.root) |r| now != null and std.mem.eql(u8, r, now.?) else now == null;
+        if (same and !v.trust_changed) return;
+        const trust_changed = v.trust_changed;
+        v.trust_changed = false;
+        if (!same) {
+            app.project.deinit(app.io, app.gpa);
+            if (now) |r| {
+                app.project.root = try app.gpa.dupe(u8, r);
+                var buf: [std.fs.max_path_bytes]u8 = undefined;
+                if (std.fmt.bufPrint(&buf, "{s}/.swala", .{r})) |sub| {
+                    app.project.dir = std.Io.Dir.cwd().openDir(app.io, sub, .{}) catch null;
+                } else |_| {}
+            }
+        }
+        app.project.trusted = if (now) |r| v.trusts(r) else false;
+        if (app.spawner) |sp| sp.root = app.project.root;
+        // The folder's own environment (#150): read when trusted, gone
+        // when not.
+        if (app.penv) |pe| if (app.project.root) |r| {
+            if (!app.project.trusted) {
+                pe.removeProject(r);
+                // One waiting to start is dropped; one running is
+                // checked again when it ends (`pollProbe`).
+                if (app.want_probe) |w| if (std.mem.eql(u8, w, r)) {
+                    app.gpa.free(w);
+                    app.want_probe = null;
+                };
+            } else if (!pe.projects.contains(r)) {
+                if (app.want_probe) |w| app.gpa.free(w);
+                app.want_probe = try app.gpa.dupe(u8, r);
+                app.startProbe();
+            }
+        };
+        // Another folder, or its trust changed: its settings whatever the
+        // last ones were, so a trust taken back never leaves settings
+        // made under it in use; failing that, its servers go.
+        const reloaded = app.reloadWith(!same or trust_changed);
+        if (std.meta.isError(reloaded) and !app.project.trusted) app.config.language_servers = &.{};
+        // Servers started under the last trust stop, and start again from
+        // the settings now in force (#182).
+        if (trust_changed) if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
+        try reloaded;
+        v.askTrust(if (app.project.trusted) &.{} else app.config.gated);
+    }
 
     /// An open file is shown (`View.shown`): its language's options.
     fn shown(ctx: *anyopaque, o: *Files.Open) void {
@@ -313,8 +541,12 @@ const App = struct {
         app.lock.lockUncancelable(app.io);
         defer app.lock.unlock(app.io);
         defer if (app.ui) |u| u.wake();
+        // Trust is given at swala's window only (#152): a remote client
+        // names whatever author it likes, the local one too.
+        if (std.mem.eql(u8, name, "trust_folder")) return .{ .failure = "only the person at swala's window may do that" };
         const result = commands.run(app.view, arena, author, name, args) catch |e| return .{ .failure = switch (e) {
             error.UnknownCommand => "no such command (list_commands lists them)",
+            error.NotAllowed => "only the person at swala's window may do that",
             error.BadArguments => "arguments that don't fit the command (list_commands has their schema)",
             error.NotSaved => "not saved (see swala's log)",
             error.Untitled => "untitled: not saved; swala's window asks where to save it",
@@ -374,24 +606,49 @@ const App = struct {
         app.lock.lockUncancelable(app.io);
         defer app.lock.unlock(app.io);
         if (f.window_id != .main) {
-            if (app.settings.id == f.window_id) try app.buildSettings(f);
+            if (app.settings.id == f.window_id) try app.buildSettings(f, null);
             return;
         }
         app.timeStartup(f);
         app.followScheme(f);
+        try app.followProject();
+        if (try app.pollProbe(nowMs(app.io))) |ms| f.redraw_in = @min(f.redraw_in orelse ms, ms);
         if (app.servers) |s| try s.poll(f);
         try app.buildView(f);
+        // The Settings tab's rows (#123), where the view left room.
+        if (app.view.settings_area) |r| try app.buildSettings(f, r);
+        // The settings window closed (its close button, the desktop's).
+        if (app.view.settings_window) if (app.settings.id) |id| if (!f.windowOpen(id)) {
+            app.view.settings_window = false;
+        };
         try app.openSettings(f);
+        // A folder opened or its trust changed in this frame: its
+        // settings before any server starts for its files (#182).
+        try app.followProject();
         if (app.servers) |s| try s.flush(f);
     }
 
-    /// A frame of the settings window: a change written reads
-    /// config.json again; "Open config.json" opens it in the main
-    /// window.
-    fn buildSettings(app: *App, f: *zui.Ui.Frame) !void {
+    /// The settings' rows: in the tab's `area`, else a frame of their
+    /// window. A change written reads config.json again; "Open
+    /// config.json" opens it in the main window; the move button moves
+    /// them into their window or back into a tab.
+    fn buildSettings(app: *App, f: *zui.Ui.Frame, area: ?zui.DrawList.Rect) !void {
         const n = app.layers.len;
         const user_broken = n > 0 and app.layers[n - 1].kind == .user and app.config.broken & (@as(u16, 1) << @intCast(@min(n - 1, 15))) != 0;
-        const out = try app.settings.build(f, .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken });
+        const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken };
+        const out = if (area) |r| try app.settings.build(f, r, ctx, .tab) else try app.settings.buildWindow(f, ctx);
+        if (out.move) {
+            if (area != null) {
+                // Into a window of its own: the tab closes.
+                app.view.closeSettings();
+                app.view.settings_window = true;
+                app.view.settings_asked = true;
+            } else {
+                // Back into the main window, as a tab (the window closed).
+                app.view.settings_window = false;
+                app.view.showSettings();
+            }
+        }
         if (out.wrote) try app.reload();
         if (out.open_file) if (app.user_path) |p| {
             var buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -400,15 +657,21 @@ const App = struct {
         };
     }
 
-    /// Opens the settings window when the view asked (Ctrl+,, the
-    /// palette): its themes listed from each layer's `themes/`.
+    /// When the view asked for the settings (Ctrl+,, the palette): the
+    /// themes listed anew from each layer's `themes/`, and their window
+    /// opened where they live in one (else the view shows the tab).
     fn openSettings(app: *App, f: *zui.Ui.Frame) !void {
         if (!app.view.settings_asked) return;
         app.view.settings_asked = false;
         var buf: [layersMod.max_layers]std.Io.Dir = undefined;
         const dirs = layersMod.openSub(app.layers, app.io, "themes", &buf);
         defer for (dirs) |*d| d.close(app.io);
-        try app.settings.open(f, app.gpa, app.io, dirs);
+        if (app.view.settings_window) {
+            try app.settings.open(f, app.gpa, app.io, dirs);
+        } else {
+            try app.settings.listThemes(app.gpa, app.io, dirs);
+            f.redraw_in = 0; // the tab's rows with them
+        }
     }
 
     /// The theme's variant for the desktop's color scheme (dark when it
@@ -483,8 +746,13 @@ const App = struct {
     /// Reads config.json again: options, the theme and the font apply
     /// now.
     fn reload(app: *App) !void {
-        var fresh = try configMod.Config.loadWith(app.gpa, app.io, app.layers, app.plugins);
-        if (fresh.broken & ~app.config.broken != 0) {
+        return app.reloadWith(false);
+    }
+
+    /// `reload`; `anew`: whatever broke since (another folder's layer).
+    fn reloadWith(app: *App, anew: bool) !void {
+        var fresh = try configMod.Config.loadWith(app.gpa, app.io, app.layersNow(), app.plugins);
+        if (!anew and fresh.broken & ~app.config.broken != 0) {
             fresh.deinit();
             std.log.warn("{s}: keeping the settings in use", .{configMod.file_name});
             return;
@@ -542,6 +810,193 @@ test "a reload of a broken config.json keeps the settings in use" {
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = configMod.file_name, .data = "{ \"tab_width\": 5 }" });
     try app.reload();
     try std.testing.expectEqual(5, view.options.tab_width);
+}
+
+test "a folder's own settings: those that run programs wait for its trust (#152); trusted, they apply" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    defer @import("lines.zig").setTabWidth(4);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "state");
+    try tmp.dir.createDirPath(io, "project/.swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "project/.swala/config.json", .data = "{ \"tab_width\": 6, \"language_servers\": { \"zig\": { \"command\": [\"./run-me\"] } } }" });
+    var state = try tmp.dir.openDir(io, "state", .{});
+    defer state.close(io);
+    view.trust_store = .{ .io = io, .dir = state };
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(io, "project", &buf)];
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    defer app.project.deinit(io, gpa);
+    try view.setProject(null, root);
+    try app.followProject();
+    try std.testing.expectEqual(6, view.options.tab_width);
+    try std.testing.expectEqual(1, config.gated.len);
+    try std.testing.expect(view.trust_ask.revealed);
+    try std.testing.expect(serverNamed(&config, "./run-me") == false);
+    // Trusted: asked no more, and kept.
+    try view.trustFolder();
+    try app.followProject();
+    try std.testing.expect(!view.trust_ask.revealed);
+    try std.testing.expectEqual(0, config.gated.len);
+    try std.testing.expect(serverNamed(&config, "./run-me"));
+    var kept = try @import("trust.zig").Trust.load(gpa, io, state);
+    defer kept.deinit(gpa);
+    try std.testing.expect(kept.trusts(root));
+    // Restricted again: off, even with the folder's file broken since
+    // (a reload would otherwise keep the settings in use).
+    try tmp.dir.writeFile(io, .{ .sub_path = "project/.swala/config.json", .data = "{ \"tab_width\": " });
+    try view.restrictFolder();
+    try app.followProject();
+    try std.testing.expect(!serverNamed(&config, "./run-me"));
+}
+
+test "a folder swala starts in is the project its settings and trust follow, as one opened later (#182)" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    defer @import("lines.zig").setTabWidth(4);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "state");
+    try tmp.dir.createDirPath(io, "project/.swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "project/.swala/config.json", .data = "{ \"tab_width\": 6, \"language_servers\": { \"zig\": { \"command\": [\"./run-me\"] } } }" });
+    var state = try tmp.dir.openDir(io, "state", .{});
+    defer state.close(io);
+    view.trust_store = .{ .io = io, .dir = state };
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(io, "project", &buf)];
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    defer app.project.deinit(io, gpa);
+    try startProject(&view, root);
+    buf[0] = 0; // the view keeps a copy of its own
+    try app.followProject();
+    try std.testing.expectEqual(6, view.options.tab_width);
+    try std.testing.expect(view.trust_ask.revealed);
+    try view.trustFolder();
+    try app.followProject();
+    try std.testing.expect(serverNamed(&config, "./run-me"));
+    // A file alone, or nothing: no project.
+    var other = try View.init(gpa, &.{}, &editor);
+    defer other.deinit();
+    try startProject(&other, null);
+    try std.testing.expectEqual(null, other.project_root);
+    try std.testing.expectEqualStrings("", other.project.root);
+}
+
+test "a remote client can't trust a folder, whatever author it names (#152)" {
+    const gpa = std.testing.allocator;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    try view.setProject(null, "/some/folder");
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const reply = App.runRemote(&app, arena.allocator(), Buffer.local, "trust_folder", null);
+    try std.testing.expect(reply == .failure);
+    try std.testing.expect(!view.trusts("/some/folder") and !view.trust_changed);
+}
+
+test "the login shell's environment (#150): taken when read; a slow one said, a failed one said; a trusted folder's read in it" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    defer @import("lines.zig").setTabWidth(4);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try tmp.dir.realPathFile(io, ".", &buf)];
+    // A shell whose rc sets a variable naming the folder it ran in.
+    try tmp.dir.writeFile(io, .{ .sub_path = "sh", .data = "#!/bin/sh\nexport RAN_IN=\"$(basename \"$(pwd)\")\"\nexec /bin/sh -c \"$4\"\n" });
+    try tmp.dir.setFilePermissions(io, "sh", .executable_file, .{});
+    try tmp.dir.writeFile(io, .{ .sub_path = "slow", .data = "#!/bin/sh\nsleep 5\n" });
+    try tmp.dir.setFilePermissions(io, "slow", .executable_file, .{});
+    try tmp.dir.createDirPath(io, "proj");
+    var sh_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const sh = try std.fmt.bufPrint(&sh_buf, "{s}/sh", .{dir});
+    var penv: env_probe.Env = .{ .gpa = gpa, .process = .init(gpa) };
+    defer penv.deinit();
+    try penv.process.put("PATH", "/usr/bin:/bin");
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &view, .config = &config, .layers = &.{}, .language = null, .penv = &penv, .shell = sh };
+    defer app.stopProbe();
+    defer app.project.deinit(io, gpa);
+    app.probe = try env_probe.Probe.start(gpa, io, sh, dir, &penv.process, env_probe.timeout_ms, 0, null);
+    while (!app.probe.?.finished()) try io.sleep(.fromMilliseconds(1), .awake);
+    try std.testing.expectEqual(null, try app.pollProbe(1));
+    try std.testing.expectEqualStrings(std.fs.path.basename(dir), penv.login.?.get("RAN_IN").?);
+    // A hanging shell: said after 3 s, then given up on and said.
+    var slow_buf: [std.fs.max_path_bytes]u8 = undefined;
+    app.probe = try env_probe.Probe.start(gpa, io, try std.fmt.bufPrint(&slow_buf, "{s}/slow", .{dir}), dir, &penv.process, 300, 0, null);
+    try std.testing.expectEqual(3000, (try app.pollProbe(0)).?);
+    _ = try app.pollProbe(3000);
+    try std.testing.expect(std.mem.indexOf(u8, view.notice.text(), "Reading the environment") != null);
+    while (!app.probe.?.finished()) try io.sleep(.fromMilliseconds(1), .awake);
+    _ = try app.pollProbe(3100);
+    try std.testing.expect(std.mem.indexOf(u8, view.notice.text(), "took over") != null);
+    // A trusted folder: its own environment read there.
+    var state = try tmp.dir.createDirPathOpen(io, "state", .{});
+    defer state.close(io);
+    view.trust_store = .{ .io = io, .dir = state };
+    var proj_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const proj = proj_buf[0..try tmp.dir.realPathFile(io, "proj", &proj_buf)];
+    try view.setProject(null, proj);
+    try view.trustFolder();
+    try app.followProject();
+    try std.testing.expect(app.probe != null);
+    while (!app.probe.?.finished()) try io.sleep(.fromMilliseconds(1), .awake);
+    _ = try app.pollProbe(0);
+    try std.testing.expectEqualStrings("proj", penv.projects.get(proj).?.get("RAN_IN").?);
+    // Its trust taken back: its environment goes.
+    try view.restrictFolder();
+    try app.followProject();
+    try std.testing.expect(!penv.projects.contains(proj));
+    // Taken back while its probe still runs: what the probe brings is
+    // dropped, not kept for a folder no longer trusted.
+    try view.trustFolder();
+    try app.followProject();
+    try std.testing.expect(app.probe != null);
+    try view.restrictFolder();
+    try app.followProject();
+    while (!app.probe.?.finished()) try io.sleep(.fromMilliseconds(1), .awake);
+    _ = try app.pollProbe(0);
+    try std.testing.expect(!penv.projects.contains(proj));
+}
+
+/// Milliseconds on the awake clock: when probes started and how long.
+fn nowMs(io: std.Io) i64 {
+    return @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_ms));
+}
+
+fn serverNamed(c: *const configMod.Config, cmd: []const u8) bool {
+    for (c.language_servers) |s| if (s.command) |argv| if (std.mem.eql(u8, argv[0], cmd)) return true;
+    return false;
 }
 
 test "a layer broken from the start doesn't hold back the user's changes; one that breaks later does" {
@@ -669,6 +1124,21 @@ fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.proces
 /// opened (as many as fit, the others counted).
 /// `arg`, when it names a folder (`swala <folder>`): its absolute path
 /// in `buf`, the project to open; null for a file or nothing there.
+/// The folder swala starts in, as Open Folder makes one the project
+/// (the view's own copy, `project_root`, which the folder's settings,
+/// its trust and its environment follow), short of what needs the
+/// window; none: no project (#182).
+fn startProject(view: *View, project: ?[]const u8) error{OutOfMemory}!void {
+    const p = project orelse {
+        view.project.root = "";
+        return;
+    };
+    const owned = try view.editor.gpa.dupe(u8, p);
+    if (view.project_root) |r| view.editor.gpa.free(r);
+    view.project_root = owned;
+    view.project.root = owned;
+}
+
 fn folderArg(io: std.Io, arg: []const u8, buf: []u8) ?[]const u8 {
     var dir = std.Io.Dir.cwd().openDir(io, arg, .{}) catch return null;
     defer dir.close(io);
@@ -713,6 +1183,12 @@ fn sayNotOpened(view: *View, rest: []const [*:0]const u8) void {
 }
 
 test {
+    _ = @import("recent.zig");
+    _ = @import("session.zig");
+    _ = @import("icons.zig");
+    _ = @import("trust.zig");
+    _ = @import("env_probe.zig");
+    _ = @import("tool_path.zig");
     _ = @import("log.zig");
     _ = @import("startup.zig");
     _ = @import("theme.zig");
@@ -933,7 +1409,7 @@ test "the theme follows the desktop's color scheme while swala runs, dark when i
     try std.testing.expectEqual(zui.Theme.light.colors.background, s.theme.ui.colors.background); // what highlighters read
 }
 
-test "Ctrl+, opens the settings window, once; a change there reaches the editor" {
+test "Ctrl+, opens the Settings tab; moved into its window and closed there, Ctrl+, opens the tab again" {
     const gpa = std.testing.allocator;
     defer @import("lines.zig").setTabWidth(4);
     const io = std.testing.io;
@@ -965,7 +1441,22 @@ test "Ctrl+, opens the settings window, once; a change there reaches the editor"
         w.advance(50);
         try ui.run(io, &w, &app, App.build);
     }
-    try std.testing.expectEqual(1, w.others.items.len); // asked twice, opened once
+    // A tab, no window; its rows drawn in the main window.
+    try std.testing.expectEqual(0, w.others.items.len);
+    try std.testing.expect(s.view.settings_shown);
+    const move = for (ui.semantics) |n| {
+        if (n.role == .button and std.mem.eql(u8, n.label, "Move into New Window")) break n.bounds;
+    } else return error.TestNoMoveButton;
+    const at: zui.Event.Point = .{ .x = move.x + move.w / 2, .y = move.y + move.h / 2 };
+    w.inject(.{ .pointer_motion = at });
+    w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = at.x, .y = at.y } });
+    w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = at.x, .y = at.y } });
+    w.advance(50);
+    try ui.run(io, &w, &app, App.build);
+    w.advance(50);
+    try ui.run(io, &w, &app, App.build);
+    try std.testing.expectEqual(1, w.others.items.len); // moved into its window
+    try std.testing.expect(!s.view.settings_tab);
     const sw = w.others.items[0];
     sw.advance(50);
     w.advance(50);
@@ -986,6 +1477,15 @@ test "Ctrl+, opens the settings window, once; a change there reaches the editor"
     sw.inject(.close);
     try ui.run(io, &w, &app, App.build);
     try std.testing.expectEqual(0, w.others.items.len);
+    w.advance(50);
+    try ui.run(io, &w, &app, App.build);
+    try std.testing.expect(!s.view.settings_window);
+    // Ctrl+, now: the tab again.
+    w.inject(.{ .key = .{ .key = .comma, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    w.advance(50);
+    try ui.run(io, &w, &app, App.build);
+    try std.testing.expectEqual(0, w.others.items.len);
+    try std.testing.expect(s.view.settings_shown);
 }
 
 test "a plugin in the data folder gives a server; turning it off in config.json takes it away on reload" {

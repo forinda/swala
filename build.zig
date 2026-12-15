@@ -35,6 +35,8 @@ pub fn build(b: *std.Build) void {
     // setting and key binding.
     swala.root_module.addAnonymousImport("readme", .{ .root_source_file = b.path("README.md") });
     addTreeSitter(b, swala.root_module, target, optimize);
+    // swala's logo, drawn on the Welcome tab.
+    swala.root_module.addAnonymousImport("logo", .{ .root_source_file = b.path("assets/logo.svg") });
     b.installArtifact(swala);
     // The licenses of what's in the binary besides swala's own, beside it
     // in share/licenses/swala/ (the release archives carry the prefix):
@@ -80,13 +82,16 @@ pub fn build(b: *std.Build) void {
     });
     bench.root_module.addOptions("build_options", options);
     addTreeSitter(b, bench.root_module, target, .ReleaseFast);
+    bench.root_module.addAnonymousImport("logo", .{ .root_source_file = b.path("assets/logo.svg") });
     const run_bench = b.addRunArtifact(bench);
     run_bench.setCwd(b.path("."));
     run_bench.addPassthruArgs();
     b.step("bench", "Run swala's benchmarks (release build); JSON lines on stdout").dependOn(&run_bench.step);
 
     const test_step = b.step("test", "Run tests");
-    const tests = b.addTest(.{ .root_module = swala.root_module });
+    // `-Dtest-filter=<text>`: only the tests whose names hold it.
+    const test_filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names hold this text") orelse &.{};
+    const tests = b.addTest(.{ .root_module = swala.root_module, .filters = test_filters });
     // The tests compiled, not run: for a target this machine can't run
     // (CI checks macOS this way, as its runners are scarce).
     b.step("check", "Compile the tests without running them").dependOn(&tests.step);

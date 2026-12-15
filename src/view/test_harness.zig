@@ -71,6 +71,10 @@ pub const Harness = struct {
         h.ui.confirm_close = true; // as main sets it (#60)
         h.editor = try Editor.init(gpa, text);
         h.view = try View.init(gpa, &h.faces, &h.editor);
+        // The text's tests place clicks by the text alone in a small
+        // window; the bars' own tests show them.
+        h.view.activity_bar_shown = false;
+        h.view.status_bar_shown = false;
         h.w = try .open(gpa, 300, 120, 1);
         try h.frame();
     }
@@ -361,7 +365,7 @@ pub const FakePortal = struct {
 
     /// Answers the save dialog swala asked for: `response` 0 with `uri`
     /// chosen, 1 cancelled, 2 failed.
-    fn answerSave(p: *FakePortal, response: u32, uri: []const u8) !void {
+    pub fn answerSave(p: *FakePortal, response: u32, uri: []const u8) !void {
         return p.answer("SaveFile", response, &.{uri});
     }
 
