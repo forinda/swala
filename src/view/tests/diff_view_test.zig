@@ -80,6 +80,19 @@ test "diff view (#24): open_diff shows the change inline, unchanged runs folded;
     try h.frame();
     _ = nodeOf(&h.ui, .list_item, "Line 16 removed: l15; Line 16 added: changed 15") orelse return error.TestNoPair;
     _ = nodeOf(&h.ui, .list_item, "Line 1: l0; Line 1: l0") orelse return error.TestNoPair;
+    // An edit: its hunks a frame or more away, none laid out meanwhile
+    // (the last ones were for the text before).
+    // (No diff started here, so the frame sees them stale.)
+    const background = h.view.project.background;
+    h.view.project.background = null;
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    try h.view.run(.{ .insert = .{ .text = "new\n" } });
+    try h.frame();
+    _ = nodeOf(&h.ui, .label, "Comparing…") orelse return error.TestNotWaiting;
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .list, "Changes since HEAD"));
+    h.view.project.background = background;
+    try settle(&h);
+    _ = nodeOf(&h.ui, .list_item, "Line 1 added: new") orelse return error.TestNoRow;
     // Escape: closed, the keys back on the text.
     h.view.diff_view.focus_list = true;
     try h.frame();

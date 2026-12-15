@@ -34,6 +34,9 @@ pub const Marks = struct {
     base: ?[]u8 = null,
     /// `base` read for `path` since the last `stale`.
     base_read: bool = false,
+    /// Counts each new `base`: what a copy of it is kept by (an address
+    /// may be used again by the next).
+    generation: u32 = 0,
     /// What changed, for the text when its buffer had made `changes`
     /// changes.
     hunks: []diff.Hunk = &.{},
@@ -110,6 +113,7 @@ pub const Marks = struct {
                     if (m.base) |b| gpa.free(b);
                     m.base = j.base;
                     m.base_read = true;
+                    m.generation +%= 1;
                 } else if (j.base) |b| gpa.free(b);
             }
             if (j.hunks) |h| {
@@ -127,6 +131,7 @@ pub const Marks = struct {
             if (m.base) |b| gpa.free(b);
             m.base = null;
             m.base_read = false;
+            m.generation +%= 1;
             gpa.free(m.hunks);
             m.hunks = &.{};
             m.changes = null;

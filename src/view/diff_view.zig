@@ -110,9 +110,8 @@ pub const DiffView = struct {
     old: ?*Old = null,
 
     const Old = struct {
-        /// `Marks.base` it was made from (its identity: a new read is
-        /// another slice).
-        from: [*]const u8,
+        /// `Marks.generation` of the base it was made from.
+        generation: u32,
         buffer: Buffer,
         highlights: ?highlight.Highlights = null,
         background: ?*Background = null,
@@ -148,7 +147,7 @@ pub const DiffView = struct {
 /// language (else no colors).
 fn oldOf(v: *View, base: []const u8) !*DiffView.Old {
     const d = &v.diff_view;
-    if (d.old) |o| if (o.from == base.ptr) return o;
+    if (d.old) |o| if (o.generation == v.git_marks.generation) return o;
     const gpa = v.editor.gpa;
     d.dropOld(gpa);
     var starts: std.ArrayList(u32) = .empty;
@@ -158,7 +157,7 @@ fn oldOf(v: *View, base: []const u8) !*DiffView.Old {
     if (starts.items[starts.items.len - 1] != base.len) try starts.append(gpa, @intCast(base.len));
     const o = try gpa.create(DiffView.Old);
     errdefer gpa.destroy(o);
-    o.* = .{ .from = base.ptr, .buffer = try .init(gpa, 0, base), .starts = try starts.toOwnedSlice(gpa) };
+    o.* = .{ .generation = v.git_marks.generation, .buffer = try .init(gpa, 0, base), .starts = try starts.toOwnedSlice(gpa) };
     d.old = o;
     if (v.syntax) |sy| {
         o.highlights = .init(gpa, sy.highlights.set, sy.highlights.language);
@@ -223,6 +222,11 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     };
     const old = try oldOf(v, base);
     if (old.highlights) |*h| if (old.background) |bg| h.follow(bg, &old.buffer);
+    // Hunks for the text as it is: an edit's are a frame or two away.
+    if (!marks.current(v.editor.buffer.changes)) {
+        try zui.widgets.label(f, .{ .x = body.x + pad, .y = body.y, .w = @max(0, body.w - 2 * pad), .h = ch }, "Comparing…", .{ .color = c.text_muted });
+        return null;
+    }
     if (marks.hunks.len == 0) {
         try zui.widgets.label(f, .{ .x = body.x + pad, .y = body.y, .w = @max(0, body.w - 2 * pad), .h = ch }, "No changes since HEAD.", .{ .color = c.text_muted });
         return null;
@@ -296,7 +300,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
                 if (row.changed) try f.add(.{ .rect = .{ .rect = half, .color = c.surface } });
                 continue;
             };
-            const text = if (side.old) base[old.starts[side.line]..old.starts[side.line + 1]] else try lineOf(v, f.arena, side.line);
+            const text = if (side.old) oldLine(base, old, side.line) else try lineOf(v, f.arena, side.line);
             const line = std.mem.trimEnd(u8, text, "\r\n");
             if (row.changed) try f.add(.{ .rect = .{ .rect = half, .color = if (side.old) removed_bg else added_bg } });
             // Numbers: inline both columns (old, new), side by side its own.
@@ -319,7 +323,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
                 .side_by_side => if (side.old) row.b else row.a,
             };
             if (other) |o| {
-                const other_text = std.mem.trimEnd(u8, if (side.old) try lineOf(v, f.arena, o) else base[old.starts[o]..old.starts[o + 1]], "\r\n");
+                const other_text = std.mem.trimEnd(u8, if (side.old) try lineOf(v, f.arena, o) else oldLine(base, old, o), "\r\n");
                 var w = if (side.old) try diff.words(f.arena, line, other_text) else try diff.words(f.arena, other_text, line);
                 for (if (side.old) w.a else w.b) |span| {
                     const sx = x + @as(f32, @floatFromInt(@import("../lines.zig").columns(line[0..span.start]))) * digit;
@@ -331,7 +335,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
                 _ = &w;
             }
             const colored = if (side.old)
-                (if (old.highlights) |*h| try colorsFrom(v, f, h, &old.buffer, old.starts[side.line], line.len) else &.{})
+                (if (old.highlights) |*h| if (side.line < old.starts.len) try colorsFrom(v, f, h, &old.buffer, old.starts[side.line], line.len) else &.{} else &.{})
             else
                 try v.colorsOf(f, v.lines.start(side.line), line.len);
             try f.add(.{ .push_clip = half });
@@ -369,9 +373,16 @@ fn number(f: *zui.Ui.Frame, metrics: view_mod.Metrics, x: f32, baseline: f32, w:
     try zui.text.run.draw(&f.list, f.arena, run, x + w - run.width - metrics.digit, baseline, color);
 }
 
-/// New line `i`'s bytes, its newline left off.
+/// HEAD's line `i` (empty past its end).
+fn oldLine(base: []const u8, old: *const DiffView.Old, i: u32) []const u8 {
+    if (i + 1 >= old.starts.len) return "";
+    return base[@min(old.starts[i], base.len)..@min(old.starts[i + 1], base.len)];
+}
+
+/// New line `i`'s bytes, its newline left off (empty past its end).
 fn lineOf(v: *View, arena: std.mem.Allocator, i: u32) ![]const u8 {
     const b = &v.editor.buffer;
+    if (i >= v.lines.count()) return "";
     const s = v.lines.start(i);
     const e = if (i + 1 < v.lines.count()) v.lines.start(i + 1) else b.len();
     return b.text.dupe(arena, s, e);
