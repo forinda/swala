@@ -154,7 +154,7 @@ what it did, and each is one undo step.
 
 swala runs a language server for the files you open and shows what it says: errors and warnings underlined and in
 the gutter (F8 and Shift+F8 go to the next and previous), go to definition (F12), what a name is when the pointer rests
-on it (Ctrl+K Ctrl+I shows all of it at the caret), and the problems of every open file in a panel (Ctrl+Shift+M).
+on it (Ctrl+K Ctrl+I shows all of it at the caret), and the problems of every open file in a panel (Ctrl+Shift+M focuses it, Ctrl+J shows or hides the bottom panel).
 Zig files get `zls` when it is on your `PATH`; others are set in `config.json` (`language_servers`, below). A server
 runs with your rights and may run the project's own code: `zls` builds the project's `build.zig` to find its
 packages. In a folder you don't trust, set `"zig": null` first. A server that stops is started again after a few
@@ -240,7 +240,8 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `F8`, `Shift+F8` | Next, previous problem (`next_problem`, `previous_problem`) |
 | `F12` | Go to definition (`go_to_definition`) |
 | `Ctrl+K Ctrl+I` | What's at the caret (`show_hover`) |
-| `Ctrl+Shift+M` | The problems panel (`toggle_problems`) |
+| `Ctrl+Shift+M` | Show the problems panel and focus it (`focus_problems`) |
+| `Ctrl+J` | Show or hide the bottom panel: the problems (`toggle_panel`) |
 | `Ctrl+Comma` | The Settings tab (`open_settings`) |
 | `Ctrl+Tab` | The file used before the one shown; held, each Tab one further back (`switch_tab`) |
 | `Ctrl+Shift+Tab` | The same from the other end: the file used longest ago (`switch_tab_back`) |
@@ -251,6 +252,10 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+N` | An untitled file in a new tab (`new_file`) |
 | `Ctrl+K Ctrl+O` | Open a folder as the project (`open_folder`) |
 | `Ctrl+B` | Show or hide the explorer, the project's folders and files (`toggle_explorer`) |
+| `Ctrl+M` | Tab moves the focus between regions (as F6), shown in the status bar; again, it types a tab (`toggle_tab_moves_focus`) |
+| `Shift+Alt+F1` | Accessibility help: the keys for regions, the palette and Tab's mode (`show_accessibility_help`) |
+| `Ctrl+Equal`, `Ctrl+Minus`, `Ctrl+0` (and the keypad's `Ctrl+KpAdd`, `Ctrl+KpSubtract`, `Ctrl+Kp0`) | The text bigger, smaller, back to `font_size`: 10% steps from 50% to 300%, for this run; also Ctrl+wheel over the text (`zoom_in`, `zoom_out`, `zoom_reset`) |
+| `Ctrl+Shift+E` | Show the explorer and focus it (`focus_explorer`) |
 | `Ctrl+Shift+G` | Show or hide Source Control, what changed in the project's Git repository (`toggle_source_control`) |
 | `Ctrl+O` | Open files through the desktop's file dialog, each in a tab (`open_file`) |
 | `Ctrl+K S`, `Ctrl+K Shift+S` | Select matches, split at them (`select_matches`, `split_selections`) |
@@ -292,6 +297,9 @@ with its description and a JSON Schema of its arguments.
 | `search_project`, `project_results`, `replace_project` | Search the project, read the results, replace them all |
 | `go_to_definition`, `show_hover` | Ask the language server |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
+| `toggle_tab_moves_focus`, `show_accessibility_help` | Tab moves the focus between regions, or types a tab again; the keys a keyboard or screen reader user needs, said |
+| `zoom_in`, `zoom_out`, `zoom_reset` | The text a 10% step bigger or smaller (50% to 300%), or back to `font_size`; for this run, config.json unchanged |
+| `toggle_panel`, `focus_problems`, `focus_explorer` | The bottom panel shown or hidden; the problems or the explorer shown and focused |
 | `open_settings` | The Settings tab, or its window when it was moved into one |
 | `show_welcome` | The Welcome tab: ways to start, the folders and files opened lately |
 | `next_tab`, `previous_tab` | The next or previous open file's tab, wrapping |
@@ -360,8 +368,11 @@ isn't JSON is left out whole, and the layers below it still apply.
 {
   "font": "JetBrains Mono, monospace", // fonts in order, the bundled JetBrains Mono always last
   "theme": "dark",                     // dark, light, or a theme file's name
+  "font_size": 14,                     // logical pixels, 6 to 72
+  "keymap_preset": "vscode",           // vscode, jetbrains or sublime
   "tab_width": 4,                      // 1 to 16
   "line_numbers": true,
+  "hot_exit": true,
   "languages": { "markdown": { "tab_width": 2 } },
   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
   "language_servers": {                // by LSP language id
@@ -376,15 +387,18 @@ isn't JSON is left out whole, and the layers below it still apply.
 |---|---|---|
 | `font` | `"monospace"` | Font families in order, comma-separated (`SWALA_FONT` wins over it) |
 | `theme` | `"default"` | a theme, drawn light or dark as your desktop's color scheme says: `default` (swala's pair), `dark` or `light` (always that one), or a theme's `<name>`; `{ "light": "<name>", "dark": "<name>" }` picks one for each |
+| `font_size` | `14` | The text's size in logical pixels, 6 to 72; Ctrl+= and Ctrl+- zoom it for the run |
+| `keymap_preset` | `"vscode"` | Which editor's keys swala starts from: `vscode`, `jetbrains` or `sublime` ([Keymap presets](#keymap-presets)); keymap.json goes over them |
 | `tab_width` | `4` | Columns between tab stops, 1 to 16 |
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
+| `hot_exit` | `true` | Quitting asks nothing: unsaved changes and untitled files are kept (in swala's state folder, `backups/`) and come back with the folder's tabs next time; a file changed on disk since is flagged and not overwritten. `false` asks to save them instead |
 | `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
 | `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](#language-servers)); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`) |
 | `plugins` | `{ "disabled": [] }` | `disabled`: plugins turned off by id, still installed ([Plugins](#plugins)) |
 | `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 
-`tab_width` and `line_numbers` can also be set from a key or a script with `set_option`.
+`font_size`, `tab_width`, `line_numbers` and `hot_exit` can also be set from a key or a script with `set_option`.
 
 ### Plugins
 
@@ -452,14 +466,37 @@ A syntax color that reads at less than 4.5:1 on the theme's background is logged
 name and ratio. With the desktop's high contrast on, every syntax color is raised to 7:1, keeping its hue, as the
 window's own colors are; switching back gives the theme's colors again.
 
+### Keymap presets
+
+`keymap_preset` in config.json (or Keymap in the settings window) picks which editor's keys swala starts from, as Zed's
+base keymaps do; it applies at once, and keymap.json goes over it. `vscode` is the [Key bindings](#key-bindings) above.
+The others change only keys of actions swala has, from each editor's Linux keymap; every other key stays VS Code's:
+
+| Action | `jetbrains` | `sublime` |
+|---|---|---|
+| Command palette | `Ctrl+Shift+A` (not `Ctrl+Shift+P`) | |
+| Quick open | `Ctrl+Shift+N` (not `Ctrl+P`); `Ctrl+E` the file used before | |
+| Go to definition | `Ctrl+B` (not `F12`) | |
+| Explorer | `Alt+1` (not `Ctrl+B`) | `Ctrl+K Ctrl+B` (not `Ctrl+B`) |
+| Problems | `Alt+6`; next, previous `F2`, `Shift+F2` (not `F8`) | next, previous `F4`, `Shift+F4` (not `F8`) |
+| Settings | `Ctrl+Alt+S` (not `Ctrl+Comma`) | |
+| What's at the caret | `Ctrl+Q` (not `Ctrl+K Ctrl+I`) | |
+| Replace | `Ctrl+R` (not `Ctrl+H`) | |
+| Close tab | `Ctrl+F4` (not `Ctrl+W`) | |
+| Next, previous tab | `Alt+Right`, `Alt+Left` (not `Ctrl+PageDown`, `Ctrl+PageUp`) | |
+| Redo | `Ctrl+Shift+Z` only (not `Ctrl+Y`) | |
+| Select all matches | | `Alt+F3` (not `Ctrl+Shift+L`) |
+| Split into lines | | `Ctrl+Shift+L` (not `Shift+Alt+I`) |
+| Add a cursor above, below | | `Alt+Shift+Up`, `Alt+Shift+Down` (not `Ctrl+Alt+Up`, `Ctrl+Alt+Down`) |
+
 ### keymap.json
 
-`~/.config/swala/keymap.json` binds keys over the defaults, and is watched as `config.json` is. It layers as
+`~/.config/swala/keymap.json` binds keys over the preset's, and is watched as `config.json` is. It layers as
 `config.json` does (`keymap.json` in the same folders), each binding from the most specific file, `null` unbinding
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `toggle_tab_moves_focus`, `show_accessibility_help`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
 
 ```jsonc
 {

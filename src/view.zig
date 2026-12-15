@@ -57,8 +57,6 @@ fn paletteSrc() std.builtin.SourceLocation {
 }
 
 /// Text size in logical pixels.
-pub const font_size = 14;
-
 /// How long the carets blink after the last input before they hold
 /// still (ms), as GTK's `gtk-cursor-blink-timeout`.
 pub const blink_timeout_ms = 10_000;
@@ -207,6 +205,10 @@ pub const View = struct {
     /// Modifiers held, followed through key events: clicks need them
     /// (Alt adds a cursor, Shift extends).
     mods: zui.Mods = .{},
+    /// The text's zoom in percent (#88): 50 to 300, this run only.
+    zoom: u16 = 100,
+    /// Tab moves the focus between regions, as F6 does (#148).
+    tab_moves_focus: bool = false,
     /// What an input method is composing, shown at the first caret.
     preedit: zui.Event.Preedit = .{},
     /// A paste is waiting for another app's text (read in the background):
@@ -432,6 +434,16 @@ pub const View = struct {
     pub const openProjectFile = input.openProjectFile;
     pub const toggleExplorer = input.toggleExplorer;
     pub const toggleSourceControl = input.toggleSourceControl;
+    pub const focusExplorer = input.focusExplorer;
+    pub const zoomIn = input.zoomIn;
+    pub const zoomOut = input.zoomOut;
+    pub const zoomReset = input.zoomReset;
+
+    /// The text's size in logical pixels: `font_size` at the zoom.
+    pub fn textSize(v: *const View) f32 {
+        return v.options.font_size * @as(f32, @floatFromInt(v.zoom)) / 100;
+    }
+    pub const focusProblems = input.focusProblems;
     pub const trustFolder = trust_bar.trustFolder;
     pub const restrictFolder = trust_bar.restrictFolder;
     pub const trusts = trust_bar.trusts;
@@ -577,7 +589,7 @@ pub const View = struct {
 
     pub fn build(v: *View, f: *zui.Ui.Frame) !void {
         const s = f.scale;
-        const size = font_size * s;
+        const size = v.textSize() * s;
         // One line height from the primary font (not lineMetricsFor): line
         // positions stay arithmetic; a taller fallback glyph (emoji, CJK)
         // may reach into the next line, as in other code editors.
@@ -646,9 +658,19 @@ pub const View = struct {
             if (sr.w > 2 * inset) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
             side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
         }
-        // The window's focus back: the repository may have changed.
-        if (f.focused and !v.was_focused) v.scm.stale = true;
+        // The window's focus back: the repository and the files may have
+        // changed.
+        if (f.focused and !v.was_focused) {
+            v.scm.stale = true;
+            try v.explorer.refresh(v.editor.gpa, if (v.project.background) |bg| bg.io else null, v.project.root);
+        }
         v.was_focused = f.focused;
+        // The file shown, revealed in the explorer when it changes (#147).
+        if (v.explorer.shown and !v.scm.shown) if (v.document) |d| if (!d.isUntitled() and !std.mem.eql(u8, d.path, v.explorer.revealed.items)) {
+            v.explorer.revealed.clearRetainingCapacity();
+            try v.explorer.revealed.appendSlice(v.editor.gpa, d.path);
+            try v.explorer.reveal(v.editor.gpa, d.path);
+        };
         if (v.scm.shown) {
             if (v.project.background) |bg| v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
             if (side) |r| if (try v.scm.build(f, r)) |path| {
@@ -866,6 +888,8 @@ test {
     _ = @import("view/tests/tabs_test.zig");
     _ = @import("view/tests/welcome_test.zig");
     _ = @import("view/tests/session_test.zig");
+    _ = @import("view/tests/hot_exit_test.zig");
+    _ = @import("view/tests/zoom_test.zig");
     _ = @import("view/tests/title_row_test.zig");
     _ = @import("view/tests/activity_bar_test.zig");
     _ = @import("view/tests/status_bar_test.zig");

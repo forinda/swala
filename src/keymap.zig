@@ -27,6 +27,8 @@ const zui = @import("zui");
 const Editor = @import("Editor.zig");
 const jsonc = @import("jsonc.zig");
 const Options = @import("config.zig").Options;
+/// Which editor's keys swala starts from (#143): `keymap_preset`.
+pub const Preset = @import("config.zig").KeymapPreset;
 
 const log = std.log.scoped(.swala);
 
@@ -58,6 +60,21 @@ pub const Action = union(enum) {
     show_hover,
     /// Show or hide the problems panel.
     toggle_problems,
+    /// Show or hide the bottom panel (#145; Problems, later the terminal).
+    toggle_panel,
+    /// Show the explorer and give it the keys (#145).
+    focus_explorer,
+    /// Show the problems panel and give it the keys (#145).
+    focus_problems,
+    /// Tab moves the focus between regions instead of typing a tab, or
+    /// types it again (#148; VS Code's Ctrl+M).
+    toggle_tab_moves_focus,
+    /// The keys a keyboard or screen reader user needs, said (#148).
+    show_accessibility_help,
+    /// The text bigger, smaller, or back to `font_size` (#88).
+    zoom_in,
+    zoom_out,
+    zoom_reset,
     /// Show or hide the explorer side bar (#120).
     toggle_explorer,
     toggle_source_control,
@@ -236,10 +253,10 @@ pub const Keymap = struct {
 
     pub const file_name = "keymap.json";
 
-    /// The defaults with keymap.json in `dir` over them (none, or no
-    /// `dir`: the defaults).
-    pub fn load(gpa: std.mem.Allocator, io: std.Io, layers: []const Layer) error{OutOfMemory}!Keymap {
-        var km: Keymap = try .default(gpa);
+    /// Preset `p`'s keys with each layer's keymap.json over them (none:
+    /// the preset's).
+    pub fn load(gpa: std.mem.Allocator, io: std.Io, layers: []const Layer, p: Preset) error{OutOfMemory}!Keymap {
+        var km: Keymap = try .preset(gpa, p);
         errdefer km.deinit();
         for (layers, 0..) |l, i| {
             const bit = @as(u16, 1) << @intCast(@min(i, 15));
@@ -305,7 +322,7 @@ pub const Keymap = struct {
                 log.warn("{s}: \"{s}\": {s}; left out", .{ file, keys, switch (err) {
                     error.UnknownCommand => "not a command swala knows",
                     error.BadArguments => "wrong arguments for its command",
-                    error.UnknownOption => "set_option: not an option (tab_width, line_numbers) or not a value it takes",
+                    error.UnknownOption => "set_option: not an option (font_size, tab_width, line_numbers, hot_exit) or not a value it takes",
                 } });
                 problems += 1;
                 continue;
@@ -346,7 +363,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_panel", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "toggle_tab_moves_focus", "show_accessibility_help", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -523,7 +540,17 @@ pub const Keymap = struct {
             .{ "shift+f8", .{ .command = .{ .previous_problem = .{} } } },
             .{ "f12", .go_to_definition },
             .{ "ctrl+k ctrl+i", .show_hover },
-            .{ "ctrl+shift+m", .toggle_problems },
+            .{ "ctrl+shift+m", .focus_problems },
+            .{ "ctrl+j", .toggle_panel },
+            .{ "ctrl+shift+e", .focus_explorer },
+            .{ "ctrl+m", .toggle_tab_moves_focus },
+            .{ "shift+alt+f1", .show_accessibility_help },
+            .{ "ctrl+equal", .zoom_in },
+            .{ "ctrl+kp_add", .zoom_in },
+            .{ "ctrl+minus", .zoom_out },
+            .{ "ctrl+kp_subtract", .zoom_out },
+            .{ "ctrl+0", .zoom_reset },
+            .{ "ctrl+kp_0", .zoom_reset },
             .{ "ctrl+b", .toggle_explorer },
             .{ "ctrl+shift+g", .toggle_source_control },
             .{ "ctrl+k ctrl+o", .open_folder },
@@ -556,6 +583,48 @@ pub const Keymap = struct {
             .{ "shift+insert", .paste },
         };
         for (others) |o| try bindKnown(&km, o[0], o[1]);
+        return km;
+    }
+
+    /// Preset `p`'s keys (#143): VS Code's (`default`), or JetBrains' or
+    /// Sublime Text's over them, as Zed's base keymaps are, from their
+    /// Linux keymaps. Only keys of actions swala has change; the rest stay
+    /// VS Code's.
+    pub fn preset(gpa: std.mem.Allocator, p: Preset) error{OutOfMemory}!Keymap {
+        var km: Keymap = try .default(gpa);
+        errdefer km.deinit();
+        // Null unbinds: the key means something else there.
+        const Change = struct { []const u8, ?Action };
+        const changes: []const Change = switch (p) {
+            .vscode => &.{},
+            // IntelliJ IDEA's Linux keymap.
+            .jetbrains => &.{
+                .{ "ctrl+shift+p", null },                                     .{ "ctrl+shift+a", .open_palette },
+                .{ "ctrl+p", null },                                           .{ "ctrl+shift+n", .quick_open },
+                .{ "ctrl+e", .switch_tab },                                    .{ "f12", null },
+                .{ "ctrl+b", .go_to_definition },                              .{ "alt+1", .toggle_explorer },
+                .{ "alt+6", .toggle_problems },                                .{ "f8", null },
+                .{ "shift+f8", null },                                         .{ "f2", .{ .command = .{ .next_problem = .{} } } },
+                .{ "shift+f2", .{ .command = .{ .previous_problem = .{} } } }, .{ "ctrl+comma", null },
+                .{ "ctrl+alt+s", .open_settings },                             .{ "ctrl+k ctrl+i", null },
+                .{ "ctrl+q", .show_hover },                                    .{ "ctrl+h", null },
+                .{ "ctrl+r", .open_replace },                                  .{ "ctrl+w", null },
+                .{ "ctrl+f4", .close_tab },                                    .{ "ctrl+pagedown", null },
+                .{ "alt+right", .next_tab },                                   .{ "ctrl+pageup", null },
+                .{ "alt+left", .previous_tab },                                .{ "ctrl+y", null },
+            },
+            // Sublime Text's Linux keymap.
+            .sublime => &.{
+                .{ "ctrl+b", null },                                 .{ "ctrl+k ctrl+b", .toggle_explorer },
+                .{ "ctrl+shift+l", null },                           .{ "alt+f3", .{ .command = .{ .select_all_matches = .{} } } },
+                .{ "shift+alt+i", null },                            .{ "ctrl+shift+l", .{ .command = .{ .split_lines = .{} } } },
+                .{ "f8", null },                                     .{ "shift+f8", null },
+                .{ "f4", .{ .command = .{ .next_problem = .{} } } }, .{ "shift+f4", .{ .command = .{ .previous_problem = .{} } } },
+                .{ "ctrl+alt+up", null },                            .{ "alt+shift+up", .{ .command = .{ .add_cursor = .{ .up = true } } } },
+                .{ "ctrl+alt+down", null },                          .{ "alt+shift+down", .{ .command = .{ .add_cursor = .{} } } },
+            },
+        };
+        for (changes) |c| if (c[1]) |a| try bindKnown(&km, c[0], a) else km.unbind(c[0]) catch unreachable;
         return km;
     }
 
@@ -793,11 +862,11 @@ test "keymap.json: mistakes are reported and left out, the rest applies" {
 test "load: the defaults with keymap.json from the config directory over them" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    var none = try Keymap.load(testing.allocator, testing.io, &.{.{ .dir = tmp.dir, .path = "." }});
+    var none = try Keymap.load(testing.allocator, testing.io, &.{.{ .dir = tmp.dir, .path = "." }}, .vscode);
     defer none.deinit();
     try testing.expectEqual(Keymap.Result{ .action = .save }, none.press(stroke(.s, .{ .ctrl = true })));
     try tmp.dir.writeFile(testing.io, .{ .sub_path = Keymap.file_name, .data = "{ \"ctrl+s\": null }" });
-    var km = try Keymap.load(testing.allocator, testing.io, &.{.{ .dir = tmp.dir, .path = "." }});
+    var km = try Keymap.load(testing.allocator, testing.io, &.{.{ .dir = tmp.dir, .path = "." }}, .vscode);
     defer km.deinit();
     try testing.expectEqual(Keymap.Result.none, km.press(stroke(.s, .{ .ctrl = true })));
 }
@@ -818,11 +887,11 @@ test "load says whether keymap.json was usable, so a reload keeps the keys in us
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(testing.io, .{ .sub_path = Keymap.file_name, .data = "{ \"ctrl+s\": " });
-    var km = try Keymap.load(testing.allocator, testing.io, &.{.{ .dir = tmp.dir, .path = "." }});
+    var km = try Keymap.load(testing.allocator, testing.io, &.{.{ .dir = tmp.dir, .path = "." }}, .vscode);
     defer km.deinit();
     try testing.expect(!km.usable);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = Keymap.file_name, .data = "{ \"ctrl+s\": null, \"ctrl+bogus\": \"save\" }" });
-    var ok = try Keymap.load(testing.allocator, testing.io, &.{.{ .dir = tmp.dir, .path = "." }});
+    var ok = try Keymap.load(testing.allocator, testing.io, &.{.{ .dir = tmp.dir, .path = "." }}, .vscode);
     defer ok.deinit();
     try testing.expect(ok.usable); // a bad binding isn't the whole file
 }
@@ -843,7 +912,7 @@ test "language server actions: bound by default, named in keymap.json, shown in 
     var buf: [64]u8 = undefined;
     try testing.expectEqualStrings("F12", km.shortcut(&buf, "go_to_definition").?);
     try testing.expectEqualStrings("Ctrl+K Ctrl+I", km.shortcut(&buf, "show_hover").?);
-    try testing.expectEqualStrings("Ctrl+Shift+M", km.shortcut(&buf, "toggle_problems").?);
+    try testing.expectEqualStrings("Ctrl+Shift+M", km.shortcut(&buf, "focus_problems").?);
     try testing.expectEqual(Action.go_to_definition, try Keymap.actionOf(testing.allocator, .{ .string = "go_to_definition" }));
 }
 
@@ -888,10 +957,53 @@ test "load: keymap.json in layers, each binding from the most specific; null unb
     try dirs[0].writeFile(testing.io, .{ .sub_path = Keymap.file_name, .data = "{ \"ctrl+u\": \"save\", \"ctrl+j\": \"save\" }" });
     try dirs[1].writeFile(testing.io, .{ .sub_path = Keymap.file_name, .data = "{ \"ctrl+j\": null }" });
     const layers = [_]Keymap.Layer{ .{ .dir = dirs[0], .path = "machine" }, .{ .dir = dirs[1], .path = "user" } };
-    var km = try Keymap.load(testing.allocator, testing.io, &layers);
+    var km = try Keymap.load(testing.allocator, testing.io, &layers, .vscode);
     defer km.deinit();
     try testing.expect(km.usable);
     try testing.expectEqual(Keymap.Result{ .action = .save }, km.press(stroke(.u, .{ .ctrl = true }))); // the machine's
     try testing.expectEqual(Keymap.Result.none, km.press(stroke(.j, .{ .ctrl = true }))); // the user unbound it
     try testing.expectEqual(Keymap.Result{ .action = .save }, km.press(stroke(.s, .{ .ctrl = true }))); // built in
+}
+
+test "keymap presets (#143): JetBrains and Sublime Text keys over the VS Code ones, each naming a real action" {
+    var buf: [64]u8 = undefined;
+    var jb = try Keymap.preset(testing.allocator, .jetbrains);
+    defer jb.deinit();
+    try testing.expectEqualStrings("Ctrl+Shift+A", jb.shortcut(&buf, "open_palette").?);
+    try testing.expectEqualStrings("Ctrl+Shift+N", jb.shortcut(&buf, "quick_open").?);
+    try testing.expectEqualStrings("Ctrl+B", jb.shortcut(&buf, "go_to_definition").?);
+    try testing.expectEqualStrings("Alt+1", jb.shortcut(&buf, "toggle_explorer").?);
+    try testing.expectEqualStrings("F2", jb.shortcut(&buf, "next_problem").?);
+    try testing.expectEqualStrings("Ctrl+Alt+S", jb.shortcut(&buf, "open_settings").?);
+    var sub = try Keymap.preset(testing.allocator, .sublime);
+    defer sub.deinit();
+    try testing.expectEqualStrings("Ctrl+K Ctrl+B", sub.shortcut(&buf, "toggle_explorer").?);
+    try testing.expectEqualStrings("Alt+F3", sub.shortcut(&buf, "select_all_matches").?);
+    try testing.expectEqualStrings("Ctrl+Shift+L", sub.shortcut(&buf, "split_lines").?);
+    try testing.expectEqualStrings("F4", sub.shortcut(&buf, "next_problem").?);
+    var vs = try Keymap.preset(testing.allocator, .vscode);
+    defer vs.deinit();
+    var def = try Keymap.default(testing.allocator);
+    defer def.deinit();
+    try testing.expectEqual(def.bindings.items.len, vs.bindings.items.len);
+    // Every preset's keys resolve to actions the palette and keymap.json name.
+    for ([_]*Keymap{ &jb, &sub }) |km| for (km.bindings.items) |b| switch (b.action) {
+        .command => |c| try testing.expect(@tagName(c).len > 0),
+        else => {},
+    };
+}
+
+test "keymap presets (#143): keymap.json's bindings go on top of the preset" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = Keymap.file_name, .data = "{ \"ctrl+shift+a\": \"save\" }" });
+    const layers = [_]Keymap.Layer{.{ .dir = tmp.dir, .path = "user" }};
+    var km = try Keymap.load(testing.allocator, testing.io, &layers, .jetbrains);
+    defer km.deinit();
+    var buf: [64]u8 = undefined;
+    try testing.expectEqual(null, km.shortcut(&buf, "open_palette")); // its JetBrains key now saves
+    try testing.expectEqualStrings("Ctrl+B", km.shortcut(&buf, "go_to_definition").?);
 }

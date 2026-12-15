@@ -554,7 +554,9 @@ pub const Rope = struct {
     /// file beside `sub_path`, for the caller to check the file once more
     /// before `Pending.replace`. `sub_path` must outlive the result.
     pub fn write(r: *const Rope, io: std.Io, dir: std.Io.Dir, sub_path: []const u8, options: SaveOptions) SaveError!Pending {
-        var file = try dir.createFileAtomic(io, sub_path, .{ .replace = true });
+        // Made with them, not set after the text is in (a backup's 0600,
+        // #141); set again after, past the umask.
+        var file = try dir.createFileAtomic(io, sub_path, .{ .replace = true, .permissions = options.permissions orelse .default_file });
         errdefer file.deinit(io);
         // Through a buffer, not straight from the mapping: a page another
         // program truncated away faults in our own read (mapped.zig turns

@@ -6,6 +6,7 @@
 //! text with what is chosen in them (`buildChrome`).
 
 const std = @import("std");
+const hot_exit = @import("../hot_exit.zig");
 const zui = @import("zui");
 const Editor = @import("../Editor.zig");
 const commands = @import("../commands.zig");
@@ -49,6 +50,12 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
         took = false;
         // Ctrl let go, or a key without it, ends a Ctrl+Tab walk (#142).
         if (v.mru_walk != null and e == .key and ((!e.key.pressed and (e.key.key == .control_left or e.key.key == .control_right)) or (e.key.pressed and !e.key.mods.ctrl))) v.endTabWalk();
+        // Tab, while it moves the focus (#148): from the text, as F6.
+        if (v.tab_moves_focus and e == .key and e.key.pressed and e.key.key == .tab and !e.key.mods.ctrl and !e.key.mods.alt and !e.key.mods.super and f.targets[ei] == click_id) {
+            if (nextRegion(v, f, click_id, f.targets[ei], e.key.mods.shift)) |id| f.focusAfter(id, ei);
+            took = true;
+            continue;
+        }
         // F6 and Shift+F6 (#140): the next or previous region.
         if (e == .key and e.key.pressed and e.key.key == .f6 and !e.key.mods.ctrl and !e.key.mods.alt) {
             if (nextRegion(v, f, click_id, f.targets[ei], e.key.mods.shift)) |id| f.focusAfter(id, ei);
@@ -243,7 +250,14 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         },
         .go_to_definition => if (!k.repeat) try v.goToDefinition(),
         .show_hover => if (!k.repeat) try v.showHover(),
-        .toggle_problems => if (!k.repeat) try v.toggleProblems(),
+        .toggle_problems, .toggle_panel => if (!k.repeat) try v.toggleProblems(),
+        .toggle_tab_moves_focus => if (!k.repeat) toggleTabMovesFocus(v),
+        .show_accessibility_help => if (!k.repeat) showAccessibilityHelp(v),
+        .zoom_in => zoomIn(v),
+        .zoom_out => zoomOut(v),
+        .zoom_reset => if (!k.repeat) zoomReset(v),
+        .focus_explorer => if (!k.repeat) try v.focusExplorer(),
+        .focus_problems => if (!k.repeat) try v.focusProblems(),
         .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
         .toggle_source_control => if (!k.repeat) try v.toggleSourceControl(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
@@ -323,6 +337,68 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
     }
     const io = if (v.project.background) |bg| bg.io else null;
     v.explorer.toggle(v.editor.gpa, io, v.project.root) catch return error.OutOfMemory;
+}
+
+/// Ctrl+Shift+E (#145): the explorer shown (in Source Control's place)
+/// and given the keys; shown already, only the keys.
+pub fn focusExplorer(v: *View) Editor.Error!void {
+    if (!v.hasProject()) return;
+    v.scm.shown = false;
+    if (!v.explorer.shown) try toggleExplorer(v);
+    v.explorer.focus_list = true;
+}
+
+/// Ctrl+Shift+M (#145): the problems panel open and given the keys.
+/// Tab moves the focus between regions, or types a tab again (#148),
+/// said in a toast.
+pub fn toggleTabMovesFocus(v: *View) void {
+    v.tab_moves_focus = !v.tab_moves_focus;
+    _ = v.toasts.show(if (v.tab_moves_focus) "Tab moves the focus" else "Tab types a tab", .{});
+}
+
+/// The keys a keyboard or screen reader user needs (#148), in a notice
+/// (read out as it appears), with the keys bound now.
+pub fn showAccessibilityHelp(v: *View) void {
+    var b: [2][32]u8 = undefined;
+    const km = &v.keymap;
+    v.say(.info, "Accessibility help: F6 and Shift+F6 move between the text, the panels, the status bar and the side bar. {s} opens the command palette. {s}: Tab {s}. Escape closes this.", .{
+        km.shortcut(&b[0], "open_palette") orelse "The View menu",
+        km.shortcut(&b[1], "toggle_tab_moves_focus") orelse "Toggle Tab Key Moves Focus",
+        if (v.tab_moves_focus) "now moves the focus; again, it types a tab" else "now types a tab; pressed, it moves the focus instead",
+    });
+}
+
+/// The text's zoom levels (#88), as VS Code's and GNOME's: 10% steps.
+const zoom_min = 50;
+const zoom_max = 300;
+const zoom_step = 10;
+
+/// The text one step bigger (Ctrl+=, Ctrl+wheel up).
+pub fn zoomIn(v: *View) void {
+    setZoom(v, @min(zoom_max, v.zoom + zoom_step));
+}
+
+/// The text one step smaller (Ctrl+-, Ctrl+wheel down).
+pub fn zoomOut(v: *View) void {
+    setZoom(v, @max(zoom_min, v.zoom -| zoom_step));
+}
+
+/// The text back to `font_size` (Ctrl+0).
+pub fn zoomReset(v: *View) void {
+    setZoom(v, 100);
+}
+
+/// The zoom at `percent`, said in a toast (a status for screen readers).
+fn setZoom(v: *View, percent: u16) void {
+    v.zoom = percent;
+    var buf: [16]u8 = undefined;
+    _ = v.toasts.show(std.fmt.bufPrint(&buf, "Text {d}%", .{percent}) catch unreachable, .{});
+}
+
+pub fn focusProblems(v: *View) Editor.Error!void {
+    v.problems.open = true;
+    v.problems.focus_list = true;
+    v.problems.give_back = false;
 }
 
 /// View › Source Control (the `toggle_source_control` command, #168):
@@ -507,7 +583,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
             v.menu_action = a;
             f.redraw_in = 0;
         },
-        .quit => if ((try v.changedDocs(f.arena)).len == 0) v.close(f) else {
+        .quit => if ((try v.changedDocs(f.arena)).len == 0 or try hot_exit.keep(v, f.arena)) v.close(f) else {
             v.callOff();
             v.close_dialog = true;
         },
@@ -567,10 +643,11 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         moved = true;
     }
     // A close asked for (the window's close button, Alt+F4): at
-    // once with nothing unsaved, else after the "Save Changes?"
-    // dialog (main sets `Ui.confirm_close`).
+    // once with nothing unsaved or unsaved work kept (hot exit, #141),
+    // else after the "Save Changes?" dialog (main sets
+    // `Ui.confirm_close`).
     if (f.close_requested) {
-        if ((try v.changedDocs(f.arena)).len == 0) v.close(f) else v.close_dialog = true;
+        if ((try v.changedDocs(f.arena)).len == 0 or try hot_exit.keep(v, f.arena)) v.close(f) else v.close_dialog = true;
     }
     try v.saveChangesDialog(f);
     // Where to save an untitled document: asked, then answered.

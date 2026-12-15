@@ -337,7 +337,7 @@ pub const Startup = struct {
         s.phases.mark(io, .view);
 
         // keymap.json over the default keys (keymap.zig).
-        const keys = try Keymap.load(gpa, io, s.layers.all());
+        const keys = try Keymap.load(gpa, io, s.layers.all(), s.config.keymap_preset);
         s.view.keymap.deinit();
         s.view.keymap = keys;
         s.phases.mark(io, .keymap);
@@ -491,7 +491,7 @@ test "Startup.init reads the settings, opens the file and shows it in a headless
     defer s.deinit();
     try testing.expectEqual(3, s.config.options.tab_width);
     try testing.expectEqual(zui.Theme.light.colors.surface, ui.theme.colors.surface); // "light": always light
-    var defaults = try Keymap.load(gpa, io, &.{});
+    var defaults = try Keymap.load(gpa, io, &.{}, .vscode);
     defer defaults.deinit();
     try testing.expectEqual(defaults.bindings.items.len - 1, s.view.keymap.bindings.items.len);
     try testing.expect(s.opened.language != null); // Zig, by its extension

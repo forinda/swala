@@ -68,6 +68,14 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "restrict_folder", .description = "Take back the folder open's trust: its own settings that run programs are left out.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_explorer", .description = "Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_problems", .description = "Show or hide the problems panel: the errors, warnings and infos of the open files.", .args = schemaOf(struct {}) },
+    .{ .name = "toggle_panel", .description = "Show or hide the bottom panel (the problems).", .args = schemaOf(struct {}) },
+    .{ .name = "focus_explorer", .description = "Show the explorer and give it the keys.", .args = schemaOf(struct {}) },
+    .{ .name = "focus_problems", .description = "Show the problems panel and give it the keys.", .args = schemaOf(struct {}) },
+    .{ .name = "toggle_tab_moves_focus", .description = "Make Tab move the focus between regions instead of typing a tab, or type it again.", .args = schemaOf(struct {}) },
+    .{ .name = "show_accessibility_help", .description = "Say the keys for moving between regions, the command palette and Tab's mode.", .args = schemaOf(struct {}) },
+    .{ .name = "zoom_in", .description = "Make the text bigger, a step of 10%, for this run (to 300%).", .args = schemaOf(struct {}) },
+    .{ .name = "zoom_out", .description = "Make the text smaller, a step of 10%, for this run (to 50%).", .args = schemaOf(struct {}) },
+    .{ .name = "zoom_reset", .description = "Put the text back to its size in config.json (font_size).", .args = schemaOf(struct {}) },
     .{ .name = "show_welcome", .description = "Show the Welcome tab: ways to start and the folders and files opened lately.", .args = schemaOf(struct {}) },
     .{ .name = "open_settings", .description = "Open the settings window: the settings most people change, written to your config.json.", .args = schemaOf(struct {}) },
     .{ .name = "next_tab", .description = "Show the next open file's tab, wrapping round.", .args = schemaOf(struct {}) },
@@ -197,6 +205,14 @@ const titles = .{
     .go_to_definition = "Go to Definition",
     .show_hover = "Show Hover",
     .toggle_problems = "Toggle Problems",
+    .toggle_panel = "Toggle Panel",
+    .focus_explorer = "Focus Explorer",
+    .focus_problems = "Focus Problems",
+    .toggle_tab_moves_focus = "Toggle Tab Key Moves Focus",
+    .show_accessibility_help = "Show Accessibility Help",
+    .zoom_in = "Zoom In",
+    .zoom_out = "Zoom Out",
+    .zoom_reset = "Reset Zoom",
     .toggle_explorer = "Toggle Explorer",
     .toggle_source_control = "Toggle Source Control",
     .trust_folder = "Trust Folder",
@@ -326,13 +342,14 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     // Trust is the person's to give (#152): not an agent's or a remote
     // client's, which could then run the folder's programs unasked.
     if (std.mem.eql(u8, name, "trust_folder") and author != Buffer.local) return error.NotAllowed;
-    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
+    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_panel", View.toggleProblems }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
         if (given.object.count() != 0) return error.BadArguments;
         try c[1](v);
-        // An agent's toggle leaves the keys where they are.
+        // An agent's toggle (or focus_*) leaves the keys where they are.
         if (author != Buffer.local) {
             v.problems.focus_list = false;
             v.problems.give_back = false;
+            v.explorer.focus_list = false;
         }
         return null;
     };
@@ -543,4 +560,24 @@ test "#57 review: save on an untitled document says it isn't saved: the window a
     view.document = &doc;
     try testing.expectError(error.Untitled, run(&view, arena.allocator(), Buffer.local, "save", null));
     try testing.expect(view.save_wanted);
+}
+
+fn zoomIn(v: *View) error{}!void {
+    v.zoomIn();
+}
+
+fn zoomOut(v: *View) error{}!void {
+    v.zoomOut();
+}
+
+fn zoomReset(v: *View) error{}!void {
+    v.zoomReset();
+}
+
+fn toggleTabMovesFocus(v: *View) error{}!void {
+    @import("view/input.zig").toggleTabMovesFocus(v);
+}
+
+fn showAccessibilityHelp(v: *View) error{}!void {
+    @import("view/input.zig").showAccessibilityHelp(v);
 }

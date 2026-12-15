@@ -288,3 +288,29 @@ test "explorer (#142): Enter opens a file for good, not in the preview tab" {
     try std.testing.expectEqualStrings("b.zig", shown(&h));
     try std.testing.expectEqual(null, h.view.preview);
 }
+
+fn selectedRow(h: *Harness) ?[]const u8 {
+    for (h.ui.semantics) |n| if (n.role == .treeitem and n.state.selected) return n.label;
+    return null;
+}
+
+test "explorer (#147): the file shown is revealed, its folders opened; letters typed in the tree select the row they start" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var c_buf: [192]u8 = undefined;
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&c_buf, "{s}/src/deep/c.txt", .{h.view.project.root})));
+    h.key(.e, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("c.txt", selectedRow(&h).?);
+    h.w.inject(.{ .text = .init("a") });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("a.txt", selectedRow(&h).?);
+}

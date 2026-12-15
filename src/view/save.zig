@@ -323,4 +323,7 @@ pub fn saveTo(v: *View, doc: *Document, path: []const u8) void {
         return;
     };
     if (v.notice.about_save) v.notice.revealed = false;
+    // A new file: in the explorer (#147). Out of memory, it shows at the
+    // next refresh.
+    v.explorer.refresh(v.editor.gpa, if (v.project.background) |bg| bg.io else null, v.project.root) catch {};
 }
