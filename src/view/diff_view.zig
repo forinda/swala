@@ -165,7 +165,9 @@ fn oldOf(v: *View, base: []const u8) !*DiffView.Old {
         o.highlights = .init(gpa, sy.highlights.set, sy.highlights.language);
         const parsing = if (v.files) |fs| fs.parsing else null;
         if (parsing) |opts| {
-            if (v.project.background) |bg| o.background = Background.startOptions(gpa, bg.io, sy.highlights.language.grammar(), &o.buffer, .{ .ctx = bg.wake.ctx, .call = bg.wake.call }, opts) catch null;
+            if (v.project.background) |bg| if (sy.highlights.language.tsLanguage()) |g| {
+                o.background = Background.startOptions(gpa, bg.io, g, &o.buffer, .{ .ctx = bg.wake.ctx, .call = bg.wake.call }, opts) catch null;
+            };
         }
         if (o.background == null) o.highlights.?.useLexer();
     }
