@@ -648,9 +648,19 @@ pub const View = struct {
             if (sr.w > 2 * inset) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
             side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
         }
-        // The window's focus back: the repository may have changed.
-        if (f.focused and !v.was_focused) v.scm.stale = true;
+        // The window's focus back: the repository and the files may have
+        // changed.
+        if (f.focused and !v.was_focused) {
+            v.scm.stale = true;
+            try v.explorer.refresh(v.editor.gpa, if (v.project.background) |bg| bg.io else null, v.project.root);
+        }
         v.was_focused = f.focused;
+        // The file shown, revealed in the explorer when it changes (#147).
+        if (v.explorer.shown and !v.scm.shown) if (v.document) |d| if (!d.isUntitled() and !std.mem.eql(u8, d.path, v.explorer.revealed.items)) {
+            v.explorer.revealed.clearRetainingCapacity();
+            try v.explorer.revealed.appendSlice(v.editor.gpa, d.path);
+            try v.explorer.reveal(v.editor.gpa, d.path);
+        };
         if (v.scm.shown) {
             if (v.project.background) |bg| v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
             if (side) |r| if (try v.scm.build(f, r)) |path| {
