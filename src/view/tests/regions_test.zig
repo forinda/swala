@@ -107,3 +107,26 @@ test "panel and views (#145): Ctrl+J shows and hides the bottom panel; Ctrl+Shif
     try h.frame();
     try std.testing.expect(h.view.problems.open);
 }
+
+test "panel and views (#145): an agent's focus_explorer and focus_problems show them but leave the keys where they are" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try h.w.resize(800, 400, 1);
+    try h.frame();
+    h.click(h.at(0, 0));
+    try h.frame();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const agent: @import("../../Editor.zig").Buffer.Author = 7;
+    for ([_][]const u8{ "focus_explorer", "focus_problems" }) |name| {
+        _ = try @import("../../commands.zig").run(&h.view, arena.allocator(), agent, name, .{ .object = .empty });
+        try h.frame();
+        try h.frame();
+        try std.testing.expect(docNode(&h.ui).state.focused);
+    }
+    try std.testing.expect(h.view.explorer.shown and h.view.problems.open);
+}
