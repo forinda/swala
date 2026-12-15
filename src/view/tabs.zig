@@ -212,7 +212,8 @@ pub fn closeShownTab(v: *View) !void {
 /// Closes `o`'s tab; with changes it's shown and the Save Changes?
 /// dialog asks about it first (false: asking).
 pub fn closeTab(v: *View, o: *Files.Open) !bool {
-    if (!o.doc.modified()) {
+    // Another group's tab keeps the file, changes and all (#188).
+    if (!o.doc.modified() or groups.elsewhere(v, o)) {
         try v.closeTabNow(o);
         return true;
     }

@@ -629,3 +629,70 @@ test "tabs: Ctrl+K Ctrl+W closes every tab, leaving an untitled one; a changed f
     try std.testing.expect(h.view.close_dialog);
     try std.testing.expectEqualStrings("b.txt", shown(&h));
 }
+
+test "groups (#188): a changed file's tab closed while another group has it: no question, the changes kept there" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    h.key(.backslash, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    h.key(.w, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.close_dialog);
+    try std.testing.expectEqual(0, h.view.group);
+    try std.testing.expect(t.open[0].doc.modified());
+    try std.testing.expectEqual(3, h.view.tabs.items.len);
+}
+
+test "groups (#188): only the active group draws its caret" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    h.key(.backslash, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.key(.@"1", .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.caretShown());
+    // The right group's caret, where its geometry puts it: not drawn.
+    const groups = @import("../groups.zig");
+    groups.activate(&h.view, 1);
+    defer groups.activate(&h.view, 0);
+    try std.testing.expect(!h.caretShown());
+}
+
+test "groups (#188, #112): a toast once, above the status bar, with two groups" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    h.key(.backslash, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.view.status_bar_shown = true;
+    h.key(.equal, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    var n: usize = 0;
+    var toast: zui.semantics.Node = undefined;
+    for (h.ui.semantics) |node| if (node.role == .status and std.mem.eql(u8, node.label, "Text 110%")) {
+        toast = node;
+        n += 1;
+    };
+    try std.testing.expectEqual(1, n);
+    const bar = nodeOf(&h.ui, .group, "Status Bar").?.bounds;
+    try std.testing.expect(toast.bounds.y + toast.bounds.h <= bar.y);
+}

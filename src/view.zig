@@ -233,6 +233,8 @@ pub const View = struct {
     group_key: u32 = 1,
     /// The active group's text to take the keys in the next frame.
     group_focus: bool = false,
+    /// Drawing an editor group not active.
+    drawing_other: bool = false,
     /// The file against HEAD in the text's place (#24).
     diff_view: @import("view/diff_view.zig").DiffView = .{},
     /// Tab moves the focus between regions, as F6 does (#148).
@@ -552,6 +554,8 @@ pub const View = struct {
     fn drawOther(v: *View, f: *zui.Ui.Frame, metrics: Metrics, col: zui.DrawList.Rect, notice_h: f32, k: usize) !void {
         try f.pushId(groups.scopeOf(v, k));
         defer f.popId();
+        v.drawing_other = true;
+        defer v.drawing_other = false;
         if (v.settings_shown) return;
         if (v.welcome_shown) {
             const page: zui.DrawList.Rect = .{ .x = col.x, .y = col.y + notice_h, .w = col.w, .h = @max(0, col.h - notice_h) };
@@ -805,6 +809,15 @@ pub const View = struct {
         if (try @import("view/activity_bar.zig").build(v, f, bar_rect)) |a| {
             v.menu_action = a;
             f.redraw_in = 0;
+        }
+        // What commands said (zoom, selections), over everything, once,
+        // above the status bar (#112): zui puts them in `content`'s
+        // bottom right corner.
+        {
+            const whole = f.content;
+            defer f.content = whole;
+            f.content.h = @max(0, f.content.h - status_h);
+            _ = try zui.widgets.toasts(f, @src(), &v.toasts);
         }
         // A menu shown, or the keys on the menu bar's titles (F10): the
         // menus have them, and the text keeps what it had.
