@@ -614,9 +614,9 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             .clip = text_view,
         }, opts);
         for (g.clicks) |c| {
-            // A change bar says what the lines were (#23).
+            // A change bar opens the diff view at its change (#24).
             if (c.on == .marker) if (marks.hunks[c.on.marker]) |k| {
-                @import("input.zig").showChangeAt(v, k);
+                if (k < v.git_marks.hunks.len) v.diff_view.open(v.git_marks.hunks[k].b);
                 continue;
             };
             // A marker selects its decoration (where it is now); a

@@ -298,6 +298,7 @@ with its description and a JSON Schema of its arguments.
 | `search_project`, `project_results`, `replace_project` | Search the project, read the results, replace them all |
 | `go_to_definition`, `show_hover` | Ask the language server |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
+| `open_diff` | The file's changes since HEAD in the text's place, inline or side by side (a change bar clicked, a file chosen in Source Control, too); Escape closes them, Enter on a line goes there |
 | `next_change`, `previous_change`, `show_change` | The caret to the next or previous change against HEAD (wrapping); what the lines of the change at the caret were |
 | `toggle_tab_moves_focus`, `show_accessibility_help` | Tab moves the focus between regions, or types a tab again; the keys a keyboard or screen reader user needs, said |
 | `zoom_in`, `zoom_out`, `zoom_reset` | The text a 10% step bigger or smaller (50% to 300%), or back to `font_size`; for this run, config.json unchanged |
@@ -498,7 +499,7 @@ The others change only keys of actions swala has, from each editor's Linux keyma
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `next_change`, `previous_change`, `show_change`, `toggle_tab_moves_focus`, `show_accessibility_help`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `toggle_tab_moves_focus`, `show_accessibility_help`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
 
 ```jsonc
 {

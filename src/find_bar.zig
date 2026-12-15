@@ -73,7 +73,7 @@ pub const FindBar = struct {
     pub fn passes(bar: *const FindBar, a: Action, k: zui.Event.Key, to: zui.Id) bool {
         if (bar.owns(to) and takes(k)) return false;
         return switch (a) {
-            .save, .option, .open_find, .open_replace, .open_palette, .open_project_search, .toggle_problems, .toggle_panel, .focus_explorer, .focus_problems, .zoom_in, .zoom_out, .zoom_reset, .next_change, .previous_change, .show_change, .toggle_tab_moves_focus, .show_accessibility_help, .toggle_explorer, .toggle_source_control, .trust_folder, .restrict_folder, .open_settings, .next_tab, .previous_tab, .close_tab, .switch_tab, .switch_tab_back, .reopen_closed_tab, .quick_open, .new_file, .open_file, .open_folder, .show_welcome => true,
+            .save, .option, .open_find, .open_replace, .open_palette, .open_project_search, .toggle_problems, .toggle_panel, .focus_explorer, .focus_problems, .zoom_in, .zoom_out, .zoom_reset, .next_change, .previous_change, .show_change, .open_diff, .toggle_tab_moves_focus, .show_accessibility_help, .toggle_explorer, .toggle_source_control, .trust_folder, .restrict_folder, .open_settings, .next_tab, .previous_tab, .close_tab, .switch_tab, .switch_tab_back, .reopen_closed_tab, .quick_open, .new_file, .open_file, .open_folder, .show_welcome => true,
             .copy, .cut, .paste, .go_to_definition, .show_hover => false,
             .command => |c| switch (c) {
                 .find, .find_next, .find_previous, .select_all_matches, .replace, .replace_all => true,

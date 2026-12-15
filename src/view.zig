@@ -209,6 +209,8 @@ pub const View = struct {
     zoom: u16 = 100,
     /// The file shown against HEAD, for the gutter's change bars (#23).
     git_marks: @import("git_marks.zig").Marks = .{},
+    /// The file against HEAD in the text's place (#24).
+    diff_view: @import("view/diff_view.zig").DiffView = .{},
     /// Tab moves the focus between regions, as F6 does (#148).
     tab_moves_focus: bool = false,
     /// What an input method is composing, shown at the first caret.
@@ -579,6 +581,7 @@ pub const View = struct {
         if (v.files_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
         v.git_marks.deinit();
+        v.diff_view.deinit(v.editor.gpa);
         v.scm.deinit();
         v.trust.deinit(v.editor.gpa);
         v.mru.deinit(v.editor.gpa);
@@ -681,7 +684,9 @@ pub const View = struct {
         if (v.scm.shown) {
             if (v.project.background) |bg| v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
             if (side) |r| if (try v.scm.build(f, r)) |path| {
+                // A changed file opens with its changes shown (#24).
                 if (try v.openFile(path)) moved = true;
+                v.diff_view.open(null);
             };
         } else if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r)) |pick| {
             if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
@@ -693,6 +698,15 @@ pub const View = struct {
         } else if (v.settings_shown) {
             // The app draws the rows there, after the view (main.zig).
             v.settings_area = .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) };
+        } else if (v.diff_view.shown) {
+            const page: zui.DrawList.Rect = .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) };
+            if (try @import("view/diff_view.zig").build(v, f, metrics, page)) |line| {
+                // Enter on a row: that line in the text, the keys there.
+                const at = v.lines.start(line);
+                try v.run(.{ .select = .{ .tail = at, .head = at } });
+                f.focus(click_id);
+                f.redraw_in = 0;
+            } else if (!v.diff_view.shown) f.focus(click_id);
         } else try v.drawText(f, metrics, area, notice_h, click_id, moved);
         // After the text: it comes first in the Tab order.
         if (try @import("view/status_bar.zig").build(v, f, status_rect)) |a| {
@@ -900,6 +914,8 @@ test {
     _ = @import("view/tests/hot_exit_test.zig");
     _ = @import("view/tests/zoom_test.zig");
     _ = @import("view/tests/git_marks_test.zig");
+    _ = @import("view/tests/diff_view_test.zig");
+    _ = @import("view/diff_view.zig");
     _ = @import("view/tests/title_row_test.zig");
     _ = @import("view/tests/activity_bar_test.zig");
     _ = @import("view/tests/status_bar_test.zig");

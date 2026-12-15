@@ -62,6 +62,13 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             took = true;
             continue;
         }
+        // Escape in the diff view (#24): closed, the keys back on the text.
+        if (e == .key and e.key.pressed and e.key.key == .escape and v.diff_view.shown and f.targets[ei] == v.diff_view.list_id and !f.escape_taken) {
+            f.escape_taken = true;
+            v.diff_view.shown = false;
+            f.focusAfter(click_id, ei);
+            continue;
+        }
         // Escape in the side bar: back to the text, the bar kept.
         if (e == .key and e.key.pressed and e.key.key == .escape and v.explorer.shown and f.targets[ei] == v.explorer.list_id and !f.escape_taken) {
             f.escape_taken = true;
@@ -254,6 +261,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .next_change => try goToChange(v, false),
         .previous_change => try goToChange(v, true),
         .show_change => if (!k.repeat) showChange(v),
+        .open_diff => if (!k.repeat) openDiff(v),
         .toggle_tab_moves_focus => if (!k.repeat) toggleTabMovesFocus(v),
         .show_accessibility_help => if (!k.repeat) showAccessibilityHelp(v),
         .zoom_in => zoomIn(v),
@@ -373,6 +381,13 @@ pub fn goToChange(v: *View, back: bool) !void {
     const k = pick orelse if (back) hunks.len - 1 else 0;
     const start = v.lines.start(@min(hunks[k].b, count -| 1));
     try v.run(.{ .select = .{ .tail = start, .head = start } });
+}
+
+/// The diff view (#24), at the change on the caret's line or after it.
+pub fn openDiff(v: *View) void {
+    const b = &v.editor.buffer;
+    const caret = (v.editor.selectionsOf(Buffer.local) catch return).caret(b, 0);
+    v.diff_view.open(@intCast(b.text.lineOf(caret) orelse 0));
 }
 
 /// What the change at the caret's line was (#23): `showChangeAt`.

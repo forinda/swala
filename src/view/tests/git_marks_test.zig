@@ -71,7 +71,7 @@ test "git marks (#23): typed lines show as added, an edited one as changed, a re
     _ = nodeOf(&h.ui, .button, "Deleted line above line 1") orelse return error.TestNoMark;
 }
 
-test "git marks (#23): Alt+F5 goes to the next change, Shift+Alt+F5 the one before; a bar clicked says what the lines were" {
+test "git marks (#23): Alt+F5 goes to the next change, Shift+Alt+F5 the one before; show_change says what the lines were" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     var h: Harness = undefined;
     try h.init("");
@@ -101,8 +101,7 @@ test "git marks (#23): Alt+F5 goes to the next change, Shift+Alt+F5 the one befo
     try h.view.run(.{ .select = .{ .tail = 0, .head = 9 } });
     try h.view.run(.{ .insert = .{ .text = "x\n" } });
     try settle(&h);
-    h.clickNode(.button, "Changed line 1");
-    try h.frame();
-    try h.frame();
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    @import("../input.zig").showChange(&h.view);
     try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "was: same") != null);
 }
