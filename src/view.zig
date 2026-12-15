@@ -211,6 +211,8 @@ pub const View = struct {
     git_marks: @import("git_marks.zig").Marks = .{},
     /// Vim's modes, while `options.vim_mode` (#144).
     vim: @import("vim.zig").Vim,
+    /// Every changed file against HEAD in the text's place (#156).
+    review: @import("view/review.zig").Review = .{},
     /// The file against HEAD in the text's place (#24).
     diff_view: @import("view/diff_view.zig").DiffView = .{},
     /// Tab moves the focus between regions, as F6 does (#148).
@@ -585,6 +587,7 @@ pub const View = struct {
         v.git_marks.deinit();
         v.vim.deinit();
         v.diff_view.deinit(v.editor.gpa);
+        v.review.deinit();
         v.scm.deinit();
         v.trust.deinit(v.editor.gpa);
         v.mru.deinit(v.editor.gpa);
@@ -701,6 +704,18 @@ pub const View = struct {
         } else if (v.settings_shown) {
             // The app draws the rows there, after the view (main.zig).
             v.settings_area = .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) };
+        } else if (v.review.shown) {
+            const page: zui.DrawList.Rect = .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) };
+            if (try @import("view/review.zig").build(v, f, metrics, page)) |go| {
+                // Enter on a row: its file at that line, the keys there.
+                if (try v.openFile(go.path)) {
+                    const at = v.lines.start(@min(go.line, v.lines.count() -| 1));
+                    try v.run(.{ .select = .{ .tail = at, .head = at } });
+                    moved = true;
+                }
+                f.focus(click_id);
+                f.redraw_in = 0;
+            } else if (!v.review.shown) f.focus(click_id);
         } else if (v.diff_view.shown) {
             const page: zui.DrawList.Rect = .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) };
             if (try @import("view/diff_view.zig").build(v, f, metrics, page)) |line| {
@@ -918,6 +933,8 @@ test {
     _ = @import("view/tests/zoom_test.zig");
     _ = @import("view/tests/git_marks_test.zig");
     _ = @import("view/tests/vim_test.zig");
+    _ = @import("view/tests/review_test.zig");
+    _ = @import("view/review.zig");
     _ = @import("view/tests/diff_view_test.zig");
     _ = @import("view/tests/golden_test.zig");
     _ = @import("view/diff_view.zig");

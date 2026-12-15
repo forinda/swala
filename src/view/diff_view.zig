@@ -18,8 +18,8 @@
 //!
 //! Opened by `open_diff` (the palette), a click on a change bar in the
 //! gutter (at that change) and a file chosen in Source Control.
-// ponytail: against HEAD only (#23's text): the index and other
-// revisions wait for a revision picker (#156). Long lines aren't scrolled
+// ponytail: against HEAD only (#23's text): the index waits for writing
+// it (#202), other revisions for a revision picker. Long lines aren't scrolled
 // sideways: they're cut at the view's edge.
 
 const std = @import("std");
@@ -106,6 +106,8 @@ pub const DiffView = struct {
     /// Scroll to the change at this new line, then forget it.
     reveal: ?u32 = null,
     list_id: zui.Id = .none,
+    /// The change the selected row is in (#156: `revert_change`).
+    selected_hunk: ?u32 = null,
     /// HEAD's text as a buffer of its own, for its colors.
     old: ?*Old = null,
 
@@ -186,6 +188,7 @@ fn colorsFrom(v: *View, f: *zui.Ui.Frame, hl: *highlight.Highlights, buffer: *co
 /// the view is left by Enter on a row.
 pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) !?u32 {
     const d = &v.diff_view;
+    d.selected_hunk = null; // set again once the rows are laid out
     const c = f.theme.colors;
     const ch = zui.widgets.controlHeight(f);
     const pad = @round(8 * f.scale);
@@ -249,6 +252,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         };
     }
     var sel = @min(d.selected, rows.len -| 1);
+    // Each change's first row: which it is, and how to revert it.
+    var keys_buf: [64]u8 = undefined;
+    const revert_keys = v.keymap.shortcut(&keys_buf, "revert_change");
     var l = try zui.widgets.beginList(f, @src(), body, rows.len, &sel, .{ .label = "Changes since HEAD", .row_h = metrics.line_h / f.scale });
     d.list_id = l.id;
     if (d.focus_list) {
@@ -346,9 +352,16 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
             try spoken.print(f.arena, "Line {d}{s}: {s}", .{ side.line + 1, what, line });
         }
         node.label = spoken.items;
+        if (row.changed and (r.index == 0 or !rows[r.index - 1].changed or hunkOf(marks.hunks, rows[r.index - 1]) != hunkOf(marks.hunks, row))) if (hunkOf(marks.hunks, row)) |k| {
+            node.description = if (revert_keys) |keys|
+                try std.fmt.allocPrint(f.arena, "Change {d} of {d}, {s} reverts it", .{ k + 1, marks.hunks.len, keys })
+            else
+                try std.fmt.allocPrint(f.arena, "Change {d} of {d}", .{ k + 1, marks.hunks.len });
+        };
     }
     const res = try l.end();
     d.selected = sel;
+    d.selected_hunk = if (sel < rows.len and rows[sel].changed) hunkOf(marks.hunks, rows[sel]) else null;
     // A fold clicked or Enter on it opens it; Enter on a line goes there.
     const k = res.activated orelse res.pressed orelse return null;
     if (k >= rows.len) return null;
@@ -365,6 +378,15 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         for (marks.hunks) |h| if (row.a.? >= h.a and row.a.? < h.a + h.a_len) break :blk @min(h.b, b_count -| 1);
         break :blk 0;
     };
+}
+
+/// The change a changed row is in.
+pub fn hunkOf(hunks: []const diff.Hunk, row: Line) ?u32 {
+    for (hunks, 0..) |h, k| {
+        if (row.b) |n| if (n >= h.b and n < h.b + h.b_len) return @intCast(k);
+        if (row.a) |n| if (n >= h.a and n < h.a + h.a_len) return @intCast(k);
+    }
+    return null;
 }
 
 fn number(f: *zui.Ui.Frame, metrics: view_mod.Metrics, x: f32, baseline: f32, w: f32, n: u32, color: zui.Color) !void {

@@ -69,6 +69,13 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             f.focusAfter(click_id, ei);
             continue;
         }
+        // Escape in Review Changes (#156): closed, the keys on the text.
+        if (e == .key and e.key.pressed and e.key.key == .escape and v.review.shown and f.targets[ei] == v.review.list_id and !f.escape_taken) {
+            f.escape_taken = true;
+            v.review.shown = false;
+            f.focusAfter(click_id, ei);
+            continue;
+        }
         // Escape in the side bar: back to the text, the bar kept.
         if (e == .key and e.key.pressed and e.key.key == .escape and v.explorer.shown and f.targets[ei] == v.explorer.list_id and !f.escape_taken) {
             f.escape_taken = true;
@@ -330,6 +337,11 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .previous_change => try goToChange(v, true),
         .show_change => if (!k.repeat) showChange(v),
         .open_diff => if (!k.repeat) openDiff(v),
+        .revert_change => if (!k.repeat) {
+            try revertChange(v);
+            return true;
+        },
+        .review_changes => if (!k.repeat) reviewChanges(v),
         .toggle_tab_moves_focus => if (!k.repeat) toggleTabMovesFocus(v),
         .show_accessibility_help => if (!k.repeat) showAccessibilityHelp(v),
         .zoom_in => zoomIn(v),
@@ -456,6 +468,57 @@ pub fn openDiff(v: *View) void {
     const b = &v.editor.buffer;
     const caret = (v.editor.selectionsOf(Buffer.local) catch return).caret(b, 0);
     v.diff_view.open(@intCast(b.text.lineOf(caret) orelse 0));
+}
+
+/// Review Changes (#156): every changed file against HEAD.
+pub fn reviewChanges(v: *View) void {
+    v.review.open();
+    v.scm.stale = true; // its files from a fresh status
+}
+
+/// Revert Change (#156): in Review Changes the selected row's change,
+/// in the diff view its selected row's, else the one at the caret's
+/// line: back to HEAD's lines, one undo step, unsaved.
+pub fn revertChange(v: *View) !void {
+    if (v.review.shown) return @import("review.zig").revertSelected(v);
+    const m = &v.git_marks;
+    if (!m.current(v.editor.buffer.changes)) {
+        v.say(.info, "Still comparing with HEAD; try again in a moment.", .{});
+        return;
+    }
+    const k = (if (v.diff_view.shown) v.diff_view.selected_hunk else hunkAtCaret(v)) orelse m.hunks.len;
+    if (k >= m.hunks.len) {
+        v.say(.info, "No change against HEAD here.", .{});
+        return;
+    }
+    const h = m.hunks[k];
+    try revertHunk(v, m.baseLines(h.a, h.a_len), h);
+}
+
+/// The change against HEAD on the caret's line.
+fn hunkAtCaret(v: *View) ?u32 {
+    const b = &v.editor.buffer;
+    const caret = (v.editor.selectionsOf(Buffer.local) catch return null).caret(b, 0);
+    const line = b.text.lineOf(caret) orelse return null;
+    const count = v.lines.count();
+    for (v.git_marks.hunks, 0..) |h, k| {
+        const first = if (h.b_len == 0) @min(h.b, count -| 1) else h.b;
+        const last = if (h.b_len == 0) first + 1 else h.b + h.b_len;
+        if (line >= first and line < last) return @intCast(k);
+    }
+    return null;
+}
+
+/// Lines `h.b .. h.b + h.b_len` of the text shown made `was` (HEAD's
+/// lines `h.a ..`): one edit, the caret at its start.
+pub fn revertHunk(v: *View, was: []const u8, h: @import("../git/diff.zig").Hunk) !void {
+    const count = v.lines.count();
+    const len = v.editor.buffer.len();
+    const from = if (h.b < count) v.lines.start(h.b) else len;
+    const to = if (h.b + h.b_len < count) v.lines.start(h.b + h.b_len) else len;
+    try v.run(.{ .select = .{ .tail = from, .head = to } });
+    try v.run(.{ .insert = .{ .text = was } });
+    try v.run(.{ .select = .{ .tail = from, .head = from } });
 }
 
 /// What the change at the caret's line was (#23): `showChangeAt`.
