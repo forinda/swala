@@ -20,7 +20,8 @@
 - **Built for agents and collaboration:** every action is a named command with JSON arguments, edits are operations
   with an author, the core runs headless, and `swala --remote` drives a running editor over a socket.
 - Project search and replace across files, a command palette, multiple cursors, find with our own regex engine,
-  syntax highlighting for JSON, Zig and Markdown, themes and keymaps as JSON files.
+  syntax highlighting for JSON, Zig, Markdown, HTML, CSS, JavaScript, TypeScript, Python and shell, themes and
+  keymaps as JSON files.
 
 ## Platforms
 
@@ -186,8 +187,18 @@ was set and its variables.
 
 ### Syntax highlighting
 
-JSON (`.json`, `.jsonc`), Zig (`.zig`, `.zon`) and Markdown (`.md`, `.markdown`, with code blocks colored in their
-own language), through tree-sitter. A file's language comes from its extension, else its first line (`#!`, an
+Through tree-sitter:
+
+- JSON (`.json`, `.jsonc`), Zig (`.zig`, `.zon`), Markdown (`.md`, `.markdown`, with code blocks colored in their own
+  language);
+- HTML (`.html`, `.htm`, `.xhtml`, with `<script>` and `<style>` colored as JavaScript and CSS), CSS (`.css`),
+  JavaScript with JSX (`.js`, `.mjs`, `.cjs`, `.jsx`; `#!` lines naming `node`), TypeScript (`.ts`, `.mts`, `.cts`;
+  `deno`, `bun`), TSX (`.tsx`);
+- Python (`.py`, `.pyi`, `.pyw`; `python`, `python3`);
+- shell scripts, as Bash (`.sh`, `.bash`, `.zsh`, `.ksh`, `.bashrc`, `.profile`, `.zshrc`, `.envrc`, `PKGBUILD` and
+  the like; `sh`, `bash`, `zsh`, `dash`).
+
+ A file's language comes from its extension, else its first line (`#!`, an
 Emacs `-*- mode: x -*-` or a Vim `vim: ft=x` modeline), or from `file_types` in `config.json`. Files over 16 MB
 (`SWALA_SYNTAX_MAX_MB`) and parses that take over 3 seconds (`SWALA_SYNTAX_BUDGET_MS`) are colored by a small lexer
 instead. A grammar that crashed swala isn't run again until you delete its flag in `~/.local/state/swala`.

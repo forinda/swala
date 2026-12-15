@@ -28,6 +28,13 @@ extern fn tree_sitter_json() *const c.TSLanguage;
 extern fn tree_sitter_zig() *const c.TSLanguage;
 extern fn tree_sitter_markdown() *const c.TSLanguage;
 extern fn tree_sitter_markdown_inline() *const c.TSLanguage;
+extern fn tree_sitter_html() *const c.TSLanguage;
+extern fn tree_sitter_css() *const c.TSLanguage;
+extern fn tree_sitter_javascript() *const c.TSLanguage;
+extern fn tree_sitter_typescript() *const c.TSLanguage;
+extern fn tree_sitter_tsx() *const c.TSLanguage;
+extern fn tree_sitter_python() *const c.TSLanguage;
+extern fn tree_sitter_bash() *const c.TSLanguage;
 
 /// The grammars' queries (vendor/*/queries): what to highlight, and
 /// where other languages are embedded (injections).
@@ -38,6 +45,20 @@ pub const highlights_markdown = @embedFile("markdown_highlights");
 pub const injections_markdown = @embedFile("markdown_injections");
 pub const highlights_markdown_inline = @embedFile("markdown_inline_highlights");
 pub const injections_markdown_inline = @embedFile("markdown_inline_injections");
+pub const highlights_html = @embedFile("html_highlights");
+pub const injections_html = @embedFile("html_injections");
+pub const highlights_css = @embedFile("css_highlights");
+/// JavaScript's, its JSX and parameter patterns after it. Written
+/// general first (`(identifier) @variable`, then what's more
+/// particular), so read with the last written winning (`later_wins`).
+pub const highlights_javascript = @embedFile("javascript_highlights") ++ "\n" ++ @embedFile("javascript_highlights_jsx") ++ "\n" ++ @embedFile("javascript_highlights_params");
+pub const injections_javascript = @embedFile("javascript_injections");
+/// JavaScript's, then TypeScript's own over it (the last written wins).
+pub const highlights_typescript = @embedFile("javascript_highlights") ++ "\n" ++ @embedFile("typescript_highlights");
+pub const highlights_python = @embedFile("python_highlights");
+pub const highlights_bash = @embedFile("bash_highlights");
+/// TSX: JavaScript's, JSX's, then TypeScript's.
+pub const highlights_tsx = @embedFile("javascript_highlights") ++ "\n" ++ @embedFile("javascript_highlights_jsx") ++ "\n" ++ @embedFile("typescript_highlights");
 
 /// A grammar compiled into swala.
 pub const Language = struct {
@@ -62,6 +83,41 @@ pub const Language = struct {
     /// Markdown's inline syntax: emphasis, code spans, links.
     pub fn markdownInline() Language {
         return .{ .raw = tree_sitter_markdown_inline() };
+    }
+
+    /// HTML (vendor/tree-sitter-html).
+    pub fn html() Language {
+        return .{ .raw = tree_sitter_html() };
+    }
+
+    /// CSS (vendor/tree-sitter-css).
+    pub fn css() Language {
+        return .{ .raw = tree_sitter_css() };
+    }
+
+    /// JavaScript with JSX (vendor/tree-sitter-javascript).
+    pub fn javascript() Language {
+        return .{ .raw = tree_sitter_javascript() };
+    }
+
+    /// TypeScript (vendor/tree-sitter-typescript).
+    pub fn typescript() Language {
+        return .{ .raw = tree_sitter_typescript() };
+    }
+
+    /// TypeScript with JSX (vendor/tree-sitter-typescript).
+    pub fn tsx() Language {
+        return .{ .raw = tree_sitter_tsx() };
+    }
+
+    /// Python (vendor/tree-sitter-python).
+    pub fn python() Language {
+        return .{ .raw = tree_sitter_python() };
+    }
+
+    /// Bash, for shell scripts (vendor/tree-sitter-bash).
+    pub fn bash() Language {
+        return .{ .raw = tree_sitter_bash() };
     }
 };
 

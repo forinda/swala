@@ -11,6 +11,12 @@ decision made in an issue first ([#251](https://github.com/forinda/z-ui/issues/2
 | `tree-sitter-zig/` | Zig grammar: `src/parser.c` and its headers, `queries/highlights.scm` and `injections.scm` | [tree-sitter-grammars/tree-sitter-zig](https://github.com/tree-sitter-grammars/tree-sitter-zig) | `6479aa1` on master: v1.1.2 and ABI 15, queries synced with nvim-treesitter, corpus for Zig 0.15 | MIT |
 | `nvim-treesitter/` | only its `LICENSE`: the Zig and Markdown queries above come from nvim-treesitter (below) | [nvim-treesitter/nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter) | as synced into the grammars above | Apache-2.0 |
 | `tree-sitter-markdown/` | Markdown, two grammars: `tree-sitter-markdown` (blocks) and `tree-sitter-markdown-inline` (inline text), each `src/parser.c`, `src/scanner.c`, headers and `queries/` | [tree-sitter-grammars/tree-sitter-markdown](https://github.com/tree-sitter-grammars/tree-sitter-markdown) | v0.5.4 (`41ff24a`) | MIT |
+| `tree-sitter-html/` | HTML grammar: `src/parser.c`, `src/scanner.c`, `src/tag.h`, headers, `queries/highlights.scm` and `injections.scm` | [tree-sitter/tree-sitter-html](https://github.com/tree-sitter/tree-sitter-html) | v0.23.2 | MIT |
+| `tree-sitter-css/` | CSS grammar: `src/parser.c`, `src/scanner.c`, headers, `queries/highlights.scm` | [tree-sitter/tree-sitter-css](https://github.com/tree-sitter/tree-sitter-css) | v0.25.0 | MIT |
+| `tree-sitter-javascript/` | JavaScript (JSX) grammar: `src/parser.c`, `src/scanner.c`, headers, `queries/highlights.scm`, `highlights-jsx.scm`, `highlights-params.scm`, `injections.scm` | [tree-sitter/tree-sitter-javascript](https://github.com/tree-sitter/tree-sitter-javascript) | v0.25.0 | MIT |
+| `tree-sitter-typescript/` | TypeScript and TSX, two grammars: `typescript/src` and `tsx/src` (`parser.c`, `scanner.c`, headers), the shared `common/scanner.h`, `queries/highlights.scm` | [tree-sitter/tree-sitter-typescript](https://github.com/tree-sitter/tree-sitter-typescript) | v0.23.2 | MIT |
+| `tree-sitter-python/` | Python grammar: `src/parser.c`, `src/scanner.c`, headers, `queries/highlights.scm` | [tree-sitter/tree-sitter-python](https://github.com/tree-sitter/tree-sitter-python) | v0.25.0 | MIT |
+| `tree-sitter-bash/` | Bash grammar (shell scripts): `src/parser.c`, `src/scanner.c`, headers, `queries/highlights.scm` | [tree-sitter/tree-sitter-bash](https://github.com/tree-sitter/tree-sitter-bash) | v0.25.1 | MIT |
 
 Building it links libc into swala: on Linux swala uses the system's glibc, dynamically, where it was a static binary
 before, and its release builds allocate with malloc. The release archives are built for musl instead, statically,
@@ -21,6 +27,11 @@ Every directory's license is installed with swala, into `share/licenses/swala/` 
 Changes from upstream: `tree-sitter/lib/src/wasm-stdlib/` and the `.def` files (Windows DLL exports) are left out;
 swala builds neither wasm support nor a shared library. Of the grammars, only the generated sources, their headers,
 the queries swala uses and the license are copied. Nothing else is changed.
+
+The web, Python and Bash grammars (#209) are each upstream's latest release, their queries upstream's own. JavaScript's
+and Python's are written general first (`(identifier) @variable`, then what's more particular), so swala reads them with
+the last written winning too; TypeScript's and TSX's are JavaScript's (and JSX's) with TypeScript's own after them.
+Together they add about 35 MB of generated C (TypeScript and TSX 8.7 MB each, Bash 9.5 MB).
 
 The Zig and Markdown queries come from nvim-treesitter: where several patterns capture one node, the last written
 wins, and they use `#lua-match?` (Lua patterns, translated to swala's regex). swala reads them that way

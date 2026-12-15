@@ -17,6 +17,8 @@ pub const Language = struct {
     names: []const []const u8,
     /// File name extensions, with the dot.
     extensions: []const []const u8,
+    /// Whole file names (`.bashrc`, `PKGBUILD`), as written.
+    files: []const []const u8 = &.{},
     grammar: *const fn () ts.Language,
     highlights: []const u8,
     /// Empty when nothing is embedded in it.
@@ -44,7 +46,37 @@ pub const markdown: Language = .{ .names = &.{ "markdown", "md" }, .extensions =
 pub const markdown_inline: Language = .{ .names = &.{"markdown_inline"}, .extensions = &.{}, .grammar = ts.Language.markdownInline, .highlights = ts.highlights_markdown_inline, .injections = ts.injections_markdown_inline, .later_wins = true, .lexer = markdown_lexer };
 const markdown_lexer: lexer.Rules = .{ .quotes = &.{.{ .char = '`', .name = "markup.raw" }}, .heading = '#' };
 
-pub const all = [_]*const Language{ &json, &zig, &markdown, &markdown_inline };
+// Web languages and Python (#209), upstream's queries. HTML's and CSS's
+// never capture a node twice; JavaScript's and Python's are written
+// general first, so the last written wins.
+pub const html: Language = .{ .names = &.{ "html", "htm", "xhtml" }, .extensions = &.{ ".html", ".htm", ".xhtml" }, .grammar = ts.Language.html, .highlights = ts.highlights_html, .injections = ts.injections_html, .lexer = .{
+    .quotes = &.{ .{ .char = '"' }, .{ .char = '\'' } },
+} };
+pub const css: Language = .{ .names = &.{"css"}, .extensions = &.{".css"}, .grammar = ts.Language.css, .highlights = ts.highlights_css, .injections = "", .lexer = .{
+    .quotes = &.{ .{ .char = '"' }, .{ .char = '\'' } },
+    .numbers = true,
+} };
+const js_lexer: lexer.Rules = .{
+    .line_comments = &.{"//"},
+    .quotes = &.{ .{ .char = '"' }, .{ .char = '\'' }, .{ .char = '`' } },
+    .numbers = true,
+};
+pub const javascript: Language = .{ .names = &.{ "javascript", "js", "jsx", "javascriptreact", "node", "mjs", "cjs" }, .extensions = &.{ ".js", ".mjs", ".cjs", ".jsx" }, .grammar = ts.Language.javascript, .highlights = ts.highlights_javascript, .injections = ts.injections_javascript, .later_wins = true, .lexer = js_lexer };
+pub const typescript: Language = .{ .names = &.{ "typescript", "ts", "mts", "cts", "deno", "bun" }, .extensions = &.{ ".ts", ".mts", ".cts" }, .grammar = ts.Language.typescript, .highlights = ts.highlights_typescript, .injections = ts.injections_javascript, .later_wins = true, .lexer = js_lexer };
+pub const python: Language = .{ .names = &.{ "python", "py", "python3", "python2", "pypy", "pypy3" }, .extensions = &.{ ".py", ".pyi", ".pyw" }, .grammar = ts.Language.python, .highlights = ts.highlights_python, .injections = "", .later_wins = true, .lexer = .{
+    .line_comments = &.{"#"},
+    .quotes = &.{ .{ .char = '"' }, .{ .char = '\'' } },
+    .numbers = true,
+} };
+/// sh, bash, zsh and dash scripts all read as Bash: their common part.
+pub const bash: Language = .{ .names = &.{ "bash", "sh", "shell", "zsh", "dash", "ksh", "shellscript" }, .extensions = &.{ ".sh", ".bash", ".zsh", ".ksh" }, .files = &.{ ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout", ".envrc", "PKGBUILD", "APKBUILD" }, .grammar = ts.Language.bash, .highlights = ts.highlights_bash, .injections = "", .lexer = .{
+    .line_comments = &.{"#"},
+    .quotes = &.{ .{ .char = '"' }, .{ .char = '\'' } },
+    .numbers = true,
+} };
+pub const tsx: Language = .{ .names = &.{ "tsx", "typescriptreact" }, .extensions = &.{".tsx"}, .grammar = ts.Language.tsx, .highlights = ts.highlights_tsx, .injections = ts.injections_javascript, .later_wins = true, .lexer = js_lexer };
+
+pub const all = [_]*const Language{ &json, &zig, &markdown, &markdown_inline, &html, &css, &javascript, &typescript, &tsx, &python, &bash };
 
 /// The language called `name` (any case), if swala has it.
 pub fn byName(name: []const u8) ?*const Language {
@@ -58,6 +90,9 @@ pub fn byName(name: []const u8) ?*const Language {
 /// (its first line, or more).
 pub fn detect(path: []const u8, first: []const u8) ?*const Language {
     const base = std.fs.path.basename(path);
+    for (all) |l| for (l.files) |f| {
+        if (std.mem.eql(u8, base, f)) return l;
+    };
     for (all) |l| for (l.extensions) |ext| {
         if (base.len > ext.len and std.ascii.endsWithIgnoreCase(base, ext)) return l;
     };
@@ -126,5 +161,38 @@ test "names, as injections and info strings write them" {
     try testing.expectEqual(&markdown, byName("md").?);
     try testing.expectEqual(&json, byName("JSON").?);
     try testing.expectEqual(&markdown_inline, byName("markdown_inline").?);
-    try testing.expectEqual(@as(?*const Language, null), byName("html"));
+    try testing.expectEqual(&html, byName("html").?);
+    try testing.expectEqual(&javascript, byName("js").?);
+    try testing.expectEqual(&typescript, byName("TS").?);
+    try testing.expectEqual(&tsx, byName("tsx").?);
+    try testing.expectEqual(&css, byName("css").?);
+    try testing.expectEqual(@as(?*const Language, null), byName("cobol"));
+}
+
+test "shell scripts (#209): by extension, name, #! line and modeline" {
+    for ([_][]const u8{ "a.sh", "a.bash", ".bashrc", ".bash_profile", ".profile", "PKGBUILD", ".envrc" }) |p| try testing.expectEqual(&bash, detect(p, "").?);
+    for ([_][]const u8{ "#!/bin/sh", "#!/bin/bash", "#!/usr/bin/env bash", "#!/usr/bin/env -S zsh -f", "#!/bin/dash" }) |l| try testing.expectEqual(&bash, detect("run", l).?);
+    try testing.expectEqual(&bash, detect("x", "# vim: ft=sh").?);
+    try testing.expectEqual(&bash, byName("shell").?);
+}
+
+test "Python files (#209): by extension, #! line and modeline" {
+    for ([_][]const u8{ "a.py", "a.pyi", "a.pyw" }) |p| try testing.expectEqual(&python, detect(p, "").?);
+    try testing.expectEqual(&python, detect("tool", "#!/usr/bin/env python3").?);
+    try testing.expectEqual(&python, detect("tool", "#!/usr/bin/python").?);
+    try testing.expectEqual(&python, detect("x", "# -*- mode: python -*-").?);
+    try testing.expectEqual(&python, byName("py").?);
+}
+
+test "web files (#209): by extension, modeline and #! line" {
+    for ([_][]const u8{ "index.html", "a.HTM" }) |p| try testing.expectEqual(&html, detect(p, "").?);
+    try testing.expectEqual(&css, detect("site.css", "").?);
+    for ([_][]const u8{ "a.js", "a.mjs", "a.cjs", "App.jsx" }) |p| try testing.expectEqual(&javascript, detect(p, "").?);
+    for ([_][]const u8{ "a.ts", "a.mts", "a.cts", "a.d.ts" }) |p| try testing.expectEqual(&typescript, detect(p, "").?);
+    try testing.expectEqual(&tsx, detect("App.tsx", "").?);
+    try testing.expectEqual(&javascript, detect("serve", "#!/usr/bin/env node").?);
+    try testing.expectEqual(&typescript, detect("task", "#!/usr/bin/env -S deno run").?);
+    try testing.expectEqual(&typescript, detect("task", "#!/usr/bin/env bun").?);
+    try testing.expectEqual(&html, detect("page", "<!-- vim: ft=html -->").?);
+    try testing.expectEqual(&javascript, detect("x", "// -*- mode: javascript -*-").?);
 }

@@ -48,6 +48,12 @@ pub fn build(b: *std.Build) void {
         .{ "vendor/tree-sitter-json/LICENSE", "tree-sitter-json.txt" },
         .{ "vendor/tree-sitter-zig/LICENSE", "tree-sitter-zig.txt" },
         .{ "vendor/tree-sitter-markdown/LICENSE", "tree-sitter-markdown.txt" },
+        .{ "vendor/tree-sitter-html/LICENSE", "tree-sitter-html.txt" },
+        .{ "vendor/tree-sitter-css/LICENSE", "tree-sitter-css.txt" },
+        .{ "vendor/tree-sitter-javascript/LICENSE", "tree-sitter-javascript.txt" },
+        .{ "vendor/tree-sitter-typescript/LICENSE", "tree-sitter-typescript.txt" },
+        .{ "vendor/tree-sitter-python/LICENSE", "tree-sitter-python.txt" },
+        .{ "vendor/tree-sitter-bash/LICENSE", "tree-sitter-bash.txt" },
         .{ "vendor/nvim-treesitter/LICENSE", "nvim-treesitter.txt" },
         .{ "licenses/unicode.txt", "unicode.txt" },
         .{ "licenses/x11-keysyms.txt", "x11-keysyms.txt" },
@@ -145,6 +151,10 @@ fn addTreeSitter(b: *std.Build, m: *std.Build.Module, target: std.Build.Resolved
     const flags: []const []const u8 = &.{ "-std=c11", "-fvisibility=hidden" };
     m.addIncludePath(b.path("vendor/tree-sitter/lib/include"));
     m.addIncludePath(b.path("vendor/tree-sitter/lib/src"));
+    // TypeScript's and TSX's scanners share `common/scanner.h`, which
+    // finds `tree_sitter/parser.h` on the include path (the two grammars'
+    // copies are the same file). Other grammars find their own first.
+    m.addIncludePath(b.path("vendor/tree-sitter-typescript/typescript/src"));
     // As upstream's build.zig: the POSIX and BSD declarations it uses
     // (le16toh, fdopen).
     m.addCMacro("_POSIX_C_SOURCE", "200112L");
@@ -159,6 +169,20 @@ fn addTreeSitter(b: *std.Build, m: *std.Build.Module, target: std.Build.Resolved
         "vendor/tree-sitter-markdown/tree-sitter-markdown/src/scanner.c",
         "vendor/tree-sitter-markdown/tree-sitter-markdown-inline/src/parser.c",
         "vendor/tree-sitter-markdown/tree-sitter-markdown-inline/src/scanner.c",
+        "vendor/tree-sitter-html/src/parser.c",
+        "vendor/tree-sitter-html/src/scanner.c",
+        "vendor/tree-sitter-css/src/parser.c",
+        "vendor/tree-sitter-css/src/scanner.c",
+        "vendor/tree-sitter-javascript/src/parser.c",
+        "vendor/tree-sitter-javascript/src/scanner.c",
+        "vendor/tree-sitter-typescript/typescript/src/parser.c",
+        "vendor/tree-sitter-typescript/typescript/src/scanner.c",
+        "vendor/tree-sitter-typescript/tsx/src/parser.c",
+        "vendor/tree-sitter-typescript/tsx/src/scanner.c",
+        "vendor/tree-sitter-python/src/parser.c",
+        "vendor/tree-sitter-python/src/scanner.c",
+        "vendor/tree-sitter-bash/src/parser.c",
+        "vendor/tree-sitter-bash/src/scanner.c",
     }) |grammar|
         m.addCSourceFile(.{ .file = b.path(grammar), .flags = flags });
     const api = b.addTranslateC(.{
@@ -176,5 +200,15 @@ fn addTreeSitter(b: *std.Build, m: *std.Build.Module, target: std.Build.Resolved
         .{ "markdown_injections", "vendor/tree-sitter-markdown/tree-sitter-markdown/queries/injections.scm" },
         .{ "markdown_inline_highlights", "vendor/tree-sitter-markdown/tree-sitter-markdown-inline/queries/highlights.scm" },
         .{ "markdown_inline_injections", "vendor/tree-sitter-markdown/tree-sitter-markdown-inline/queries/injections.scm" },
+        .{ "html_highlights", "vendor/tree-sitter-html/queries/highlights.scm" },
+        .{ "html_injections", "vendor/tree-sitter-html/queries/injections.scm" },
+        .{ "css_highlights", "vendor/tree-sitter-css/queries/highlights.scm" },
+        .{ "javascript_highlights", "vendor/tree-sitter-javascript/queries/highlights.scm" },
+        .{ "javascript_highlights_jsx", "vendor/tree-sitter-javascript/queries/highlights-jsx.scm" },
+        .{ "javascript_highlights_params", "vendor/tree-sitter-javascript/queries/highlights-params.scm" },
+        .{ "javascript_injections", "vendor/tree-sitter-javascript/queries/injections.scm" },
+        .{ "typescript_highlights", "vendor/tree-sitter-typescript/queries/highlights.scm" },
+        .{ "python_highlights", "vendor/tree-sitter-python/queries/highlights.scm" },
+        .{ "bash_highlights", "vendor/tree-sitter-bash/queries/highlights.scm" },
     }) |q| m.addAnonymousImport(q[0], .{ .root_source_file = b.path(q[1]) });
 }

@@ -46,6 +46,7 @@
     .{ .name = "font_catalog_warm", .best = 40, .allocs = 7, .kb = 384 },
     .{ .name = "project_search_5000_files", .best = 9400, .allocs = 6683, .kb = 68672 },
     .{ .name = "highlight_edit_1MB", .best = 330, .allocs = 40, .kb = 2624 },
+    .{ .name = "highlight_edit_ts_1MB", .best = 510, .allocs = 43, .kb = 2624 },
     // #2, #46, #3 (one desktop run, all threads, when the stacks met):
     .{ .name = "type_1MB_decorated", .best = 8.8, .allocs = 80, .kb = 26816 },
     .{ .name = "type_1MB_lsp", .best = 6.9, .allocs = 63, .kb = 22848 },

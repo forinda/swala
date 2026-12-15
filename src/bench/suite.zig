@@ -35,7 +35,8 @@
 //! - `find_literal_<size>`, `find_regex_<size>`: find's search over the
 //!   text (MB/s).
 //! - `project_search`: a search over a generated tree (ms to done).
-//! - `highlight_edit_1MB`: a 1 MB Zig file reparsed after an edit (ms).
+//! - `highlight_edit_1MB`, `highlight_edit_ts_1MB`: a 1 MB Zig or
+//!   TypeScript file reparsed after an edit (ms).
 //! - `quick_open_walk`, `quick_open_rank` (#118): quick open's list, the
 //!   files of `git_repo` (else the working folder) walked with ignore
 //!   rules (ms), and every path fuzzy-ranked against a query as typed,
@@ -57,6 +58,7 @@ const Regex = @import("../regex/Regex.zig");
 const find = @import("../find.zig");
 const search = @import("../project/search.zig");
 const Background = @import("../syntax/Background.zig");
+const ts = @import("../syntax/tree_sitter.zig");
 const Client = @import("../lsp/Client.zig");
 const startup = @import("../startup.zig");
 const git = struct {
@@ -131,7 +133,8 @@ pub const Bench = struct {
         try b.carets();
         try b.startups();
         try b.projectSearch();
-        try b.highlightEdit();
+        try b.highlightEdit("", .zig(), fillZig);
+        try b.highlightEdit("ts_", .typescript(), fillTs);
         try b.gitRead();
         try b.gitStatus();
         try b.diffs();
@@ -649,17 +652,19 @@ pub const Bench = struct {
         try b.record(ranking, "keystroke", "ms", samples);
     }
 
-    fn highlightEdit(b: *Bench) !void {
+    /// `highlight_edit_<lang><size>`: a file of `fill`'s code in
+    /// `language`, reparsed after an edit.
+    fn highlightEdit(b: *Bench, lang: []const u8, language: ts.Language, fill: *const fn ([]u8) void) !void {
         const size: usize = if (b.scale == .tiny) 64 << 10 else 1 << 20;
         var name_buf: [64]u8 = undefined;
-        const name = try std.fmt.bufPrint(&name_buf, "highlight_edit_{f}", .{Size{ .bytes = size }});
+        const name = try std.fmt.bufPrint(&name_buf, "highlight_edit_{s}{f}", .{ lang, Size{ .bytes = size } });
         if (!b.wants(name)) return;
         const code = try b.gpa.alloc(u8, size);
         defer b.gpa.free(code);
-        fillZig(code);
+        fill(code);
         var buf = try Buffer.init(b.gpa, 1, code);
         defer buf.deinit();
-        const bg = try Background.startOptions(b.gpa, b.io, .zig(), &buf, null, .{ .budget_ms = null, .max_bytes = 1 << 30 });
+        const bg = try Background.startOptions(b.gpa, b.io, language, &buf, null, .{ .budget_ms = null, .max_bytes = 1 << 30 });
         defer bg.stop();
         try bg.waitIdle();
         var first = bg.take() orelse return error.NotParsed;
@@ -852,6 +857,18 @@ fn fillZig(out: []u8) void {
     var one: [160]u8 = undefined;
     while (at < out.len) : (n += 1) {
         const l = std.fmt.bufPrint(&one, "fn f{d}(x: u32) u32 {{\n    const y = x * {d} + 1;\n    return y >> 2;\n}}\n\n", .{ n, n % 97 }) catch unreachable;
+        const k = @min(l.len, out.len - at);
+        @memcpy(out[at..][0..k], l[0..k]);
+        at += k;
+    }
+}
+
+fn fillTs(out: []u8) void {
+    var at: usize = 0;
+    var n: usize = 0;
+    var one: [200]u8 = undefined;
+    while (at < out.len) : (n += 1) {
+        const l = std.fmt.bufPrint(&one, "export function f{d}(x: number): number {{\n    const y = x * {d} + 1;\n    return y >> 2;\n}}\n\n", .{ n, n % 97 }) catch unreachable;
         const k = @min(l.len, out.len - at);
         @memcpy(out[at..][0..k], l[0..k]);
         at += k;
@@ -1116,7 +1133,7 @@ test "every benchmark runs, tiny: one JSON line each, numbers above zero" {
         try names.append(testing.allocator, r.name);
     }
     try testing.expectEqual(b.count, names.items.len);
-    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_cold_64KB", "startup_warm_64KB", "startup_warm_64KB/fonts", "font_catalog_cold", "font_catalog_warm", "project_search_20_files", "highlight_edit_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line", "type_1k_carets" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
+    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_cold_64KB", "startup_warm_64KB", "startup_warm_64KB/fonts", "font_catalog_cold", "font_catalog_warm", "project_search_20_files", "highlight_edit_64KB", "highlight_edit_ts_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line", "type_1k_carets" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
         for (names.items) |n| {
             if (std.mem.eql(u8, n, want)) break;
         } else {

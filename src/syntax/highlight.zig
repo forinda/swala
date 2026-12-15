@@ -1006,6 +1006,54 @@ test "Markdown: an embedded language doesn't paint the host's bytes it skips (a 
     try expectSpansIn(&set, &languages.markdown, "> some *emph\n> asis* text\n", "> :punctuation *:punctuation emph\n:emphasis > :punctuation asis:emphasis *:punctuation");
 }
 
+test "web languages (#209): each highlights a sample with every capture known to the theme or left plain on purpose" {
+    var set = Set.init(testing.allocator, &Theme.dark);
+    defer set.deinit();
+    try expectSpansIn(&set, &languages.css, "a.b { color: #fff; }", "a:tag .:punctuation b:property {:punctuation color:property ::punctuation #:punctuation fff:string ;:punctuation }:punctuation");
+    try expectSpansIn(&set, &languages.javascript, "function g(a) { return a.b(); }", "function:keyword g:function (:punctuation a:variable ):punctuation {:punctuation return:keyword a:variable .:punctuation b:function ();:punctuation }:punctuation");
+    try expectSpansIn(&set, &languages.typescript, "function g(a: T): void {}", "function:keyword g:function (:punctuation a:variable T:type ):punctuation void:type {}:punctuation");
+    try expectSpansIn(&set, &languages.javascript, "const n = 1; // x", "const:keyword n:variable =:operator 1:number ;:punctuation // x:comment");
+    try expectSpansIn(&set, &languages.typescript, "let s: string = 'a';", "let:keyword s:variable string:type =:operator 'a':string ;:punctuation");
+    try expectSpansIn(&set, &languages.python, "def f(x): return 'a' # c", "def:keyword f:function x:variable return:keyword 'a':string # c:comment");
+    try expectSpansIn(&set, &languages.bash, "if [ -n \"$x\" ]; then echo hi; fi # c", "if:keyword \":string $:operator x:property \":string then:keyword echo:function fi:keyword # c:comment");
+    try expectSpansIn(&set, &languages.tsx, "const e = <div id=\"a\" />;", "const:keyword e:variable =:operator <:punctuation div:tag id:attribute =:operator \"a\":string />;:punctuation");
+}
+
+test "web languages (#209): every capture their queries use is drawn by the theme, but those left plain on purpose" {
+    // `embedded`: a template literal's `${...}`, drawn as the code in it.
+    const plain_on_purpose = [_][]const u8{"embedded"};
+    for ([_]*const languages.Language{ &languages.html, &languages.css, &languages.javascript, &languages.typescript, &languages.tsx, &languages.python, &languages.bash }) |l| {
+        var q = try ts.Query.init(l.grammar(), l.highlights, null);
+        defer q.deinit();
+        for (0..q.captureCount()) |i| {
+            const name = q.captureName(@intCast(i));
+            if (name[0] == '_') continue;
+            const known = for (plain_on_purpose) |p| {
+                if (std.mem.eql(u8, p, name)) break true;
+            } else Theme.dark.resolve(name) != null;
+            if (!known) std.debug.print("{s}: @{s} isn't drawn\n", .{ l.names[0], name });
+            try testing.expect(known);
+        }
+    }
+}
+
+test "HTML (#209): scripts and styles highlighted in their own languages" {
+    var set = Set.init(testing.allocator, &Theme.dark);
+    defer set.deinit();
+    try expectSpansIn(&set, &languages.html, "<p a=\"b\">x</p><script>let y = 2;</script><style>i { top: 0 }</style>", "<:punctuation p:tag a:attribute b:string >:punctuation </:punctuation p:tag ><:punctuation script:tag >:punctuation let:keyword y:variable =:operator 2:number ;</:punctuation script:tag ><:punctuation style:tag >:punctuation i:tag {:punctuation top:property ::punctuation 0:number }</:punctuation style:tag >:punctuation");
+}
+
+test "Markdown (#209): fences in web languages are highlighted in them" {
+    var set = Set.init(testing.allocator, &Theme.dark);
+    defer set.deinit();
+    try expectSpansIn(&set, &languages.markdown,
+        \\```ts
+        \\let a: number;
+        \\```
+        \\
+    , "```:punctuation ts\n:literal let:keyword a:variable number:type ;:punctuation ```:punctuation \n:literal");
+}
+
 test "Markdown: inline text and fenced code are highlighted in their own languages (injections)" {
     var set = Set.init(testing.allocator, &Theme.dark);
     defer set.deinit();
@@ -1208,6 +1256,26 @@ test "without a parser, lines are colored by the language's lexer" {
     const got = try describe(gpa, set.theme, "const s = \"hi\"; // 42\n", spans);
     defer gpa.free(got);
     try testing.expectEqualStrings("\"hi\":string // 42:comment", got);
+}
+
+test "without a parser (#209): web languages fall back to their lexer, template strings and all" {
+    const gpa = testing.allocator;
+    var set = Set.init(gpa, &Theme.dark);
+    defer set.deinit();
+    const text = "let t = `a${b}`, n = 0x1f; // c\n";
+    var b = try Buffer.init(gpa, 1, text);
+    defer b.deinit();
+    for ([_]*const languages.Language{ &languages.javascript, &languages.typescript, &languages.tsx }) |l| {
+        var hl = Highlights.init(gpa, &set, l);
+        defer hl.deinit();
+        hl.useLexer();
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const spans = try hl.line(arena.allocator(), &b, 0, b.text.len());
+        const got = try describe(gpa, set.theme, text, spans);
+        defer gpa.free(got);
+        try testing.expectEqualStrings("`a${b}`:string 0x1f:number // c:comment", got);
+    }
 }
 
 test "when the worker gives up (a text over the cap), follow switches to the lexer" {
