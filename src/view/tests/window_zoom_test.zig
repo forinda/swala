@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MIT
+
+//! Window zoom (#191): Ctrl+Shift+= and Ctrl+Shift+- scale the whole
+//! window in 10% steps (50% to 300%) through zui's `Ui.zoom`,
+//! Ctrl+Shift+0 back to `window_zoom` in config.json; the level said in
+//! a toast.
+
+const std = @import("std");
+const zui = @import("zui");
+const harness = @import("../test_harness.zig");
+const Harness = harness.Harness;
+const nodeOf = harness.nodeOf;
+
+test "window zoom (#191): Ctrl+Shift+= and Ctrl+Shift+- scale the window by 10%, Ctrl+Shift+0 puts it back; each level said in a toast; the text's zoom apart" {
+    var h: Harness = undefined;
+    try h.init("const x = 1;\n");
+    defer h.deinit();
+    try h.frame();
+    try std.testing.expectEqual(1, h.ui.zoom);
+    h.key(.equal, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectApproxEqAbs(1.1, h.ui.zoom, 0.001);
+    try std.testing.expectEqual(100, h.view.zoom); // the text's own stays
+    try std.testing.expect(nodeOf(&h.ui, .status, "Window 110%") != null);
+    h.key(.@"0", .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try std.testing.expectEqual(1, h.ui.zoom);
+    for (0..10) |_| h.key(.minus, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectApproxEqAbs(0.5, h.ui.zoom, 0.001);
+    try std.testing.expect(nodeOf(&h.ui, .status, "Window 50%") != null);
+    for (0..30) |_| h.key(.equal, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectApproxEqAbs(3, h.ui.zoom, 0.001);
+}
+
+test "window zoom (#191): window_zoom in config.json is where it starts and where Ctrl+Shift+0 goes back to" {
+    var h: Harness = undefined;
+    try h.init("const x = 1;\n");
+    defer h.deinit();
+    var o = h.view.options;
+    o.window_zoom = 150;
+    try h.view.setOptions(o);
+    try h.frame();
+    try h.frame();
+    try std.testing.expectApproxEqAbs(1.5, h.ui.zoom, 0.001);
+    h.key(.equal, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try std.testing.expectApproxEqAbs(1.6, h.ui.zoom, 0.001);
+    h.key(.@"0", .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectApproxEqAbs(1.5, h.ui.zoom, 0.001);
+}
+
+test "window zoom (#191): window_zoom read from config.json, 50 to 300" {
+    const config = @import("../../config.zig");
+    var o: config.Options = .{};
+    try o.set("window_zoom", .{ .integer = 125 });
+    try std.testing.expectEqual(125, o.window_zoom);
+    try std.testing.expectError(error.BadValue, o.set("window_zoom", .{ .integer = 20 }));
+    try std.testing.expectError(error.BadValue, o.set("window_zoom", .{ .integer = 400 }));
+    try std.testing.expectError(error.BadValue, o.set("window_zoom", .{ .float = 1.5 }));
+}

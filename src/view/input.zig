@@ -363,6 +363,9 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .zoom_in => zoomIn(v),
         .zoom_out => zoomOut(v),
         .zoom_reset => if (!k.repeat) zoomReset(v),
+        .window_zoom_in => windowZoomIn(v),
+        .window_zoom_out => windowZoomOut(v),
+        .window_zoom_reset => if (!k.repeat) windowZoomReset(v),
         .focus_explorer => if (!k.repeat) try v.focusExplorer(),
         .focus_problems => if (!k.repeat) try v.focusProblems(),
         .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
@@ -626,6 +629,29 @@ pub fn zoomOut(v: *View) void {
 /// The text back to `font_size` (Ctrl+0).
 pub fn zoomReset(v: *View) void {
     setZoom(v, 100);
+}
+
+/// The whole window one step bigger (Ctrl+Shift+=, #191): zui builds
+/// every frame at it (`Ui.zoom`), panels, popups and the settings
+/// window too.
+pub fn windowZoomIn(v: *View) void {
+    setWindowZoom(v, @min(zoom_max, v.window_zoom + zoom_step));
+}
+
+/// The whole window one step smaller (Ctrl+Shift+-).
+pub fn windowZoomOut(v: *View) void {
+    setWindowZoom(v, @max(zoom_min, v.window_zoom -| zoom_step));
+}
+
+/// The whole window back to `window_zoom` (Ctrl+Shift+0).
+pub fn windowZoomReset(v: *View) void {
+    setWindowZoom(v, v.options.window_zoom);
+}
+
+fn setWindowZoom(v: *View, percent: u16) void {
+    v.window_zoom = percent;
+    var buf: [16]u8 = undefined;
+    _ = v.toasts.show(std.fmt.bufPrint(&buf, "Window {d}%", .{percent}) catch unreachable, .{});
 }
 
 /// The zoom at `percent`, said in a toast (a status for screen readers).
