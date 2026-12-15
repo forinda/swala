@@ -76,6 +76,10 @@ test "hot exit (#141): quit asks nothing; the next run has the unsaved text and 
         const name = try std.fmt.bufPrint(&nbuf, "{s}/0", .{hot_exit.dirOf(&dbuf, h.view.project.root)});
         const st = try p.tmp.dir.statFile(std.testing.io, name, .{});
         try std.testing.expectEqual(0o600, st.permissions.toMode() & 0o777);
+        const dst = try p.tmp.dir.statFile(std.testing.io, hot_exit.dirOf(&dbuf, h.view.project.root), .{});
+        try std.testing.expectEqual(0o700, dst.permissions.toMode() & 0o777);
+        const top = try p.tmp.dir.statFile(std.testing.io, "backups", .{});
+        try std.testing.expectEqual(0o700, top.permissions.toMode() & 0o777);
     }
     h.view.show(&h.editor, null, null) catch {};
 

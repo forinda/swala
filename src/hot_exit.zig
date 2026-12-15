@@ -72,7 +72,7 @@ pub fn keep(v: *View, arena: std.mem.Allocator) !bool {
         }
         var t: session.Tab = .{ .path = d.path };
         if (changed) {
-            if (n == 0) store.dir.createDirPath(store.io, dir) catch |e| {
+            if (n == 0) _ = store.dir.createDirPathStatus(store.io, dir, private_dir) catch |e| {
                 log.warn("{s}: {t}; unsaved changes not kept, asking instead", .{ dir, e });
                 return false;
             };
@@ -110,6 +110,7 @@ pub fn keep(v: *View, arena: std.mem.Allocator) !bool {
 }
 
 const private: ?std.Io.File.Permissions = if (builtin.os.tag == .windows) null else .fromMode(0o600);
+const private_dir: std.Io.File.Permissions = if (builtin.os.tag == .windows) .default_dir else .fromMode(0o700);
 
 /// A tab kept with its unsaved text: the file opened (an untitled file
 /// made, or for a file gone since) with that text in it. Null when the
