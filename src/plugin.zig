@@ -319,6 +319,8 @@ fn grammar(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) 
     try names.append(a, name);
     var g: Grammar = .{ .language = l, .highlights = "" };
     var symbol: []const u8 = "";
+    // What only a tree-sitter grammar uses: none of it without highlights.
+    const needs_grammar = o.get("symbol") != null or o.get("injections") != null or o.get("source") != null;
     var it = o.iterator();
     while (it.next()) |e| {
         const k = e.key_ptr.*;
@@ -354,11 +356,13 @@ fn grammar(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) 
             return null;
         }
     }
+    l.names = names.items;
     if (g.highlights.len == 0) {
-        warn("{s}/plugin.json: grammars.{s}: no highlights query; grammar left out", .{ path, name });
+        // Lexer rules alone (#210): no library, no queries.
+        if (o.get("lexer") != null and !needs_grammar) return g;
+        warn("{s}/plugin.json: grammars.{s}: no highlights query (or lexer rules alone); grammar left out", .{ path, name });
         return null;
     }
-    l.names = names.items;
     const lib = try a.create(languages.Library);
     const sym = if (symbol.len > 0) try a.dupeSentinel(u8, symbol, 0) else blk: {
         const z = try std.fmt.allocPrintSentinel(a, "tree_sitter_{s}", .{name}, 0);
@@ -404,6 +408,7 @@ fn sourceOk(a: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!bool {
 fn lexerRules(a: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!?lexer.Rules {
     if (v != .object) return null;
     var r: lexer.Rules = .{};
+    var interpolate: []const std.json.Value = &.{};
     var it = v.object.iterator();
     while (it.next()) |e| {
         const k = e.key_ptr.*;
@@ -420,7 +425,27 @@ fn lexerRules(a: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!?lexer
             const out = try a.alloc(lexer.Rules.Quote, val.array.items.len);
             for (out, val.array.items) |*o, item| o.* = if (item == .string and item.string.len == 1 and printable(item.string)) .{ .char = item.string[0] } else return null;
             r.quotes = out;
+        } else if (std.mem.eql(u8, k, "interpolate")) {
+            if (val != .array or val.array.items.len > 4) return null;
+            interpolate = val.array.items;
+        } else if (std.mem.eql(u8, k, "keywords")) {
+            if (val != .array or val.array.items.len > 64) return null;
+            const out = try a.alloc([]const u8, val.array.items.len);
+            for (out, val.array.items) |*o, item| o.* = if (item == .string and item.string.len > 0 and item.string.len <= 32 and printable(item.string)) item.string else return null;
+            r.keywords = out;
+        } else if (std.mem.eql(u8, k, "key_value")) {
+            r.key_value = if (val == .string and val.string.len == 1 and printable(val.string)) val.string[0] else return null;
+        } else if (std.mem.eql(u8, k, "variables")) {
+            r.variables = if (val == .string and val.string.len == 1 and printable(val.string)) val.string[0] else return null;
         } else return null;
+    }
+    // Each a quote the rules have.
+    for (interpolate) |item| {
+        if (item != .string or item.string.len != 1) return null;
+        const q = for (r.quotes) |*q| {
+            if (q.char == item.string[0]) break @constCast(q);
+        } else return null;
+        q.interpolate = true;
     }
     return r;
 }
@@ -434,7 +459,10 @@ fn extensionOk(s: []const u8) bool {
     return s.len >= 2 and s.len <= 32 and s[0] == '.' and printable(s) and std.mem.indexOfAny(u8, s, "/\\") == null;
 }
 
+/// A file name, or a prefix and a `*` (`.env.*`).
 fn fileNameOk(s: []const u8) bool {
+    const star = std.mem.indexOfScalar(u8, s, '*');
+    if (star) |i| if (i == 0 or i != s.len - 1) return false;
     return s.len > 0 and s.len <= 64 and printable(s) and std.mem.indexOfAny(u8, s, "/\\") == null and !std.mem.eql(u8, s, ".") and !std.mem.eql(u8, s, "..");
 }
 
@@ -472,6 +500,7 @@ pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []
     for (p.grammars) |g| {
         const l = g.language;
         const name = l.names[0];
+        if (l.library == null) continue; // lexer rules alone (#210)
         for (need) |t| {
             const os = std.meta.stringToEnum(std.Target.Os.Tag, t[(std.mem.indexOfScalar(u8, t, '-') orelse 0) + 1 ..]) orelse .linux;
             const lib = try std.fmt.allocPrint(a, "{s}/grammars/{s}/{s}{s}", .{ path, name, t, os.dynamicLibSuffix() });
@@ -687,7 +716,8 @@ pub fn scan(gpa: std.mem.Allocator, io: Io, places: layers.Places, swala_version
 fn readQueries(a: std.mem.Allocator, io: Io, grammars: []const Grammar) error{OutOfMemory}![]const Grammar {
     var out: std.ArrayList(Grammar) = .empty;
     for (grammars) |g| {
-        g.language.highlights = try readQuery(a, io, g.highlights) orelse continue;
+        // Lexer rules alone have none.
+        if (g.highlights.len > 0) g.language.highlights = try readQuery(a, io, g.highlights) orelse continue;
         if (g.injections) |i| g.language.injections = try readQuery(a, io, i) orelse "";
         try out.append(a, g);
     }
@@ -1074,6 +1104,26 @@ test "grammars (#215): each one's language, its library for this system, and def
     try testing.expectEqualStrings("tree_sitter_ron_lang", q.grammars[0].language.library.?.symbol);
 }
 
+test "grammars (#210): one with lexer rules alone: no library, no queries" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = (try parseTest(a, try withGrammars(a,
+        \\{ "name": "dotenv", "names": ["env"], "file_types": [".env"], "files": [".env", ".env.*"],
+        \\  "lexer": { "line_comments": ["#"], "quotes": ["\"", "'"], "interpolate": ["\""],
+        \\             "keywords": ["export"], "key_value": "=", "variables": "$" } }
+    ), "rust")).?;
+    try testing.expectEqual(1, p.grammars.len);
+    const l = p.grammars[0].language;
+    try testing.expectEqual(null, l.library);
+    try testing.expectEqualStrings("", p.grammars[0].highlights);
+    try testing.expectEqualStrings(".env.*", l.files[1]);
+    try testing.expect(l.lexer.quotes[0].interpolate and !l.lexer.quotes[1].interpolate);
+    try testing.expectEqualStrings("export", l.lexer.keywords[0]);
+    try testing.expectEqual('=', l.lexer.key_value.?);
+    try testing.expectEqual('$', l.lexer.variables.?);
+}
+
 test "grammars (#215): one that's wrong is left out alone" {
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
@@ -1099,6 +1149,16 @@ test "grammars (#215): one that's wrong is left out alone" {
         "{ \"name\": \"x\", \"highlights\": \"h.scm\", \"files\": [\"a/b\"] }",
         "{ \"name\": \"x\", \"highlights\": \"h.scm\", \"lexer\": { \"quotes\": [\"ab\"] } }",
         "{ \"name\": \"x\", \"highlights\": \"h.scm\", \"later_wins\": 1 }",
+        // Lexer rules alone (#210): nothing that needs a grammar, and rules that are ones.
+        "{ \"name\": \"x\", \"lexer\": {}, \"symbol\": \"y\" }",
+        "{ \"name\": \"x\", \"lexer\": {}, \"injections\": \"i.scm\" }",
+        "{ \"name\": \"x\", \"lexer\": {}, \"source\": { \"repository\": \"https://e.org/g\", \"rev\": \"0123456789abcdef0123456789abcdef01234567\" } }",
+        "{ \"name\": \"x\", \"lexer\": { \"key_value\": \"ab\" } }",
+        "{ \"name\": \"x\", \"lexer\": { \"variables\": \" \" } }",
+        "{ \"name\": \"x\", \"lexer\": { \"keywords\": [\"a b\"] } }",
+        "{ \"name\": \"x\", \"lexer\": { \"quotes\": [\"'\"], \"interpolate\": [\"\\\"\"] } }",
+        "{ \"name\": \"x\", \"lexer\": {}, \"files\": [\"*\"] }",
+        "{ \"name\": \"x\", \"lexer\": {}, \"files\": [\"a*b\"] }",
     }) |bad| {
         const p = (try parseTest(a, try withGrammars(a, try std.fmt.allocPrint(a, "{s}, {s}", .{ bad, ok })), "rust")).?;
         testing.expectEqual(1, p.grammars.len) catch |e| {
@@ -1237,6 +1297,14 @@ test "plugin check (#97): every problem counted" {
             return e;
         };
     }
+    // Lexer rules alone (#210): no library to want, no queries to compile.
+    const lexed = try std.fmt.allocPrint(a, "{s}/lexed", .{std.fs.path.dirname(sym).?});
+    try Io.Dir.cwd().createDirPath(testing.io, lexed);
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/plugin.json", .{lexed}), .data =
+        \\{ "schema": 1, "id": "lexed", "name": "L", "version": "1.0.0", "swala": ">=0.1.0", "authors": ["A"], "tags": ["l"],
+        \\  "contributes": { "grammars": [ { "name": "l", "file_types": [".l"], "lexer": { "line_comments": ["#"] } } ] } }
+    });
+    try testing.expectEqual(0, try check(testing.allocator, testing.io, lexed, "1.0.0", &.{ host, "riscv64-plan9" }));
     // No folder, no manifest.
     try testing.expectEqual(1, try check(testing.allocator, testing.io, try std.fmt.allocPrint(a, "{s}/none", .{sym}), "1.0.0", &.{host}));
 }
