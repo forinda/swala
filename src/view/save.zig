@@ -274,7 +274,9 @@ pub fn saveChangesDialog(v: *View, f: *zui.Ui.Frame) !void {
             };
         }
         if (untitled) {
-            _ = try askNextUntitled(v); // `saveAs`, this frame
+            // A tab's close asks about that tab alone (shown by
+            // `closeTab`); a folder's or the window's, each in turn.
+            if (v.closing_tab != null) v.save_wanted = true else _ = try askNextUntitled(v); // `saveAs`, this frame
             v.close_after_save = true;
         } else try v.finishClose(f);
     }
