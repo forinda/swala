@@ -43,6 +43,11 @@ fn fileItems(v: *View, f: *zui.Ui.Frame) ![]const []const u8 {
     if (v.pageShown()) return &.{};
     const a = f.arena;
     var items: std.ArrayList([]const u8) = .empty;
+    // Vim's mode first, or the ex line or search being typed (#144).
+    if (v.options.vim_mode) {
+        var buf: [300]u8 = undefined;
+        try items.append(a, try a.dupe(u8, v.vim.status(&buf)));
+    }
     const sels = try v.editor.selectionsOf(@import("../Buffer.zig").local);
     if (sels.list.items.len > 1) {
         try items.append(a, try std.fmt.allocPrint(a, "{d} selections", .{sels.list.items.len}));

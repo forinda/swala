@@ -61,6 +61,9 @@ pub fn keep(v: *View, arena: std.mem.Allocator) !bool {
     };
     var s: session.Session = .{ .explorer = v.explorer.shown };
     var n: u16 = 0;
+    // ponytail: the files kept in one editor group, the active one's
+    // file shown; groups are kept by the session alone (#188), so a quit
+    // with unsaved changes comes back as one group.
     for (fs.list.items) |o| {
         const d = &o.doc;
         const changed = d.modified();
@@ -90,7 +93,7 @@ pub fn keep(v: *View, arena: std.mem.Allocator) !bool {
             t.backup = .{ .n = n, .disk = if (untitled) null else d.disk };
             n += 1;
         }
-        if (v.document == d) s.shown = s.len;
+        if (v.document == d) s.shown[0] = s.len;
         s.tabs[s.len] = t;
         s.len += 1;
     }

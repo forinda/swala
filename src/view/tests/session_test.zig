@@ -115,3 +115,43 @@ test "session (#182): one that can't be read is left alone, not replaced by the 
     const st = try p.tmp.dir.statFile(std.testing.io, name, .{});
     try std.testing.expectEqual(@as(u64, session.max_file + 1), st.size);
 }
+
+test "session (#188): editor groups come back, each its tabs and file, the active one with the keys" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try withStore(&h, &p);
+    defer p.deinit();
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "c.txt", .data = "c" });
+    var b1: [512]u8 = undefined;
+    var b2: [512]u8 = undefined;
+    try std.testing.expect(try h.view.openFile(try abs(&b1, &h, "a.txt")));
+    try std.testing.expect(try h.view.openFile(try abs(&b2, &h, "c.txt")));
+    h.key(.backslash, .{ .ctrl = true }); // c.txt split right
+    try h.frame();
+    try h.frame();
+    h.key(.@"1", .{ .ctrl = true });
+    try h.frame();
+    try h.frame(); // written: the first group active
+    h.view.show(&h.editor, null, null) catch {};
+
+    var h2: Harness = undefined;
+    try h2.init("");
+    defer h2.deinit();
+    var p2: ProjectFixture = undefined;
+    try withStore(&h2, &p2);
+    defer p2.deinit();
+    h2.view.project.root = h.view.project.root;
+    h2.view.recent_store = h.view.recent_store;
+    try std.testing.expect(try session.restore(&h2.view));
+    defer h2.view.show(&h2.editor, null, null) catch {};
+    try std.testing.expectEqual(2, h2.view.groups.items.len);
+    try std.testing.expectEqual(0, h2.view.group);
+    try std.testing.expectEqual(2, h2.view.tabs.items.len);
+    try std.testing.expectEqualStrings("c.txt", std.fs.path.basename(h2.view.document.?.path));
+    const other = h2.view.groups.items[1].saved.?;
+    try std.testing.expectEqual(1, other.tabs.items.len);
+    try std.testing.expectEqualStrings("c.txt", std.fs.path.basename(other.document.?.path));
+    try std.testing.expectEqual(2, h2.view.files.?.list.items.len);
+}

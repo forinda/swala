@@ -15,6 +15,7 @@
 //!   "tab_width": 4,                      // 1 to 16
 //!   "line_numbers": true,
 //!   "hot_exit": true,                    // quit keeps unsaved work (#141)
+//!   "vim_mode": false,                   // modal editing (#144)
 //!   "languages": { "markdown": { "tab_width": 2 } },
 //!   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
 //!   "language_servers": {                // by LSP language id (#46)
@@ -50,6 +51,8 @@ pub const Options = struct {
     /// Quitting keeps unsaved changes and untitled files for the next
     /// run instead of asking (#141).
     hot_exit: bool = true,
+    /// Vim's modal editing over the keymap preset (#144).
+    vim_mode: bool = false,
     /// The text's size in logical pixels, 6 to 72 (#88).
     font_size: f32 = 14,
 
@@ -61,9 +64,13 @@ pub const Options = struct {
             o.tab_width = tabWidth(value) orelse return error.BadValue;
         } else if (std.mem.eql(u8, name, "font_size")) {
             o.font_size = fontSize(value) orelse return error.BadValue;
-        } else if (std.mem.eql(u8, name, "line_numbers") or std.mem.eql(u8, name, "hot_exit")) {
+        } else if (std.mem.eql(u8, name, "line_numbers") or std.mem.eql(u8, name, "hot_exit") or std.mem.eql(u8, name, "vim_mode")) {
             if (value != .bool) return error.BadValue;
-            if (name[0] == 'l') o.line_numbers = value.bool else o.hot_exit = value.bool;
+            switch (name[0]) {
+                'l' => o.line_numbers = value.bool,
+                'h' => o.hot_exit = value.bool,
+                else => o.vim_mode = value.bool,
+            }
         } else return error.UnknownOption;
     }
 
@@ -304,7 +311,7 @@ pub const Config = struct {
                     c.keymap_preset = got;
                     c.from.keymap_preset = c.kind;
                 } else log.warn("{s}: keymap_preset: not vscode, jetbrains or sublime; left out", .{file});
-            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "font_size")) {
+            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "font_size")) {
                 if (c.options.set(key, v)) {
                     if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind;
                 } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, switch (key[0]) {
@@ -791,7 +798,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "theme", "keymap_preset", "tab_width", "line_numbers", "hot_exit", "languages", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "theme", "keymap_preset", "tab_width", "line_numbers", "hot_exit", "vim_mode", "languages", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
