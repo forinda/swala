@@ -922,6 +922,9 @@ test "a pair: presets, default, a two-name pick, and a theme with one variant us
 }
 
 test "VS Code's colors (#213): the default pair; zui's presets by name; every pair reads" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // mine.json has no light variant: said, as expected
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try writeFiles(tmp.dir, &.{.{ "mine.json", "{ \"inherits\": \"vscode-dark\", \"ui\": { \"accent\": \"#ff8800\" } }" }});
