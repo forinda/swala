@@ -807,6 +807,14 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
                     continue;
                 }
             }
+            // Vim's normal mode: a block over the character, see-through
+            // so the character shows (#144).
+            if (v.options.vim_mode and v.vim.mode == .normal and v.vim.line_kind == 0) {
+                var block = at_caret;
+                block.w = @max(caret_w, @round(digit));
+                try f.add(.{ .rect = .{ .rect = block, .color = f.theme.colors.caret.fade(0.5) } });
+                continue;
+            }
             // Blinked off: not drawn (input methods still use its place).
             if (carets_on) try f.add(.{ .rect = .{ .rect = at_caret, .color = f.theme.colors.caret } });
         };

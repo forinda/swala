@@ -140,9 +140,22 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     took = true;
                     continue;
                 }
+                // Vim's keys before the keymap's (#144).
+                if (k.pressed and v.options.vim_mode and !v.pageShown()) if (vimKey(v, k)) |in| if (v.vim.takes(in)) {
+                    const effect = try v.vim.feed(v.editor, Buffer.local, in);
+                    if (effect != .pass) {
+                        took = true;
+                        moved = true;
+                        if (k.key == .escape) f.escape_taken = true;
+                        try vimEffect(v, f, effect);
+                        continue;
+                    }
+                };
                 if (k.pressed) switch (v.keymap.press(k)) {
                     .action => |a| {
                         took = true;
+                        // Insert mode's Enter and Backspace, kept for `.`.
+                        if (v.options.vim_mode and (k.key == .enter or k.key == .backspace) and @as(u8, @bitCast(k.mods)) == 0) try v.vim.typedKey(if (k.key == .enter) .enter else .backspace);
                         // The Welcome page shows: no text to edit.
                         if (v.pageShown() and editsText(a)) continue;
                         // Escape did something here (collapsed the
@@ -156,6 +169,14 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             },
             .text => |t| {
                 if (drop_text or v.pageShown()) continue;
+                // Vim's normal and visual modes: characters are commands.
+                if (v.options.vim_mode and (v.vim.mode != .insert or v.vim.line_kind != 0)) {
+                    var it = (std.unicode.Utf8View.init(t.slice()) catch continue).iterator();
+                    while (it.nextCodepoint()) |c| try vimEffect(v, f, try v.vim.feed(v.editor, Buffer.local, .{ .char = c }));
+                    moved = true;
+                    continue;
+                }
+                if (v.options.vim_mode) try v.vim.typed(t.slice());
                 try v.run(.{ .insert = .{ .text = t.slice() } });
                 moved = true;
             },
@@ -189,6 +210,53 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
         }
     }
     return moved;
+}
+
+/// A key as vim reads it (#144): named keys and Ctrl+R; characters come
+/// as text. Null: the keymap's (with Ctrl, Alt or Super).
+fn vimKey(v: *const View, k: zui.Event.Key) ?@import("../vim.zig").Input {
+    if (k.mods.ctrl and !k.mods.alt and !k.mods.super and !k.mods.shift and k.key == .r and v.vim.mode != .insert) return .redo;
+    if (k.mods.ctrl or k.mods.alt or k.mods.super) return null;
+    return switch (k.key) {
+        .escape => .escape,
+        .enter => .enter,
+        .backspace => .backspace,
+        .left => .left,
+        .right => .right,
+        .up => .up,
+        .down => .down,
+        .home => .home,
+        .end => .end,
+        else => null,
+    };
+}
+
+/// What vim left for the view: save, quit, the clipboard, a message.
+fn vimEffect(v: *View, f: *zui.Ui.Frame, effect: @import("../vim.zig").Effect) !void {
+    switch (effect) {
+        .none, .pass => {},
+        .save => v.save(),
+        .quit => try vimQuit(v, f),
+        .save_quit => {
+            v.save();
+            try vimQuit(v, f);
+        },
+        .copy => |text| _ = try f.copy(text),
+        .paste => if (try f.paste()) |text| {
+            try v.run(.{ .insert = .{ .text = text } });
+        } else {
+            v.paste_wanted = true;
+        },
+        .message => |m| v.say(.info, "{s}", .{m}),
+    }
+}
+
+/// `:q`: as the menu's Quit (unsaved work kept or asked about).
+fn vimQuit(v: *View, f: *zui.Ui.Frame) !void {
+    if ((try v.changedDocs(f.arena)).len == 0 or try hot_exit.keep(v, f.arena)) v.close(f) else {
+        v.callOff();
+        v.close_dialog = true;
+    }
 }
 
 /// Does what a key bound to `a` asks (key `k`); true when the

@@ -209,6 +209,8 @@ pub const View = struct {
     zoom: u16 = 100,
     /// The file shown against HEAD, for the gutter's change bars (#23).
     git_marks: @import("git_marks.zig").Marks = .{},
+    /// Vim's modes, while `options.vim_mode` (#144).
+    vim: @import("vim.zig").Vim,
     /// The file against HEAD in the text's place (#24).
     diff_view: @import("view/diff_view.zig").DiffView = .{},
     /// Tab moves the focus between regions, as F6 does (#148).
@@ -470,7 +472,7 @@ pub const View = struct {
     pub fn init(gpa: std.mem.Allocator, faces: []const zui.text.Face, editor: *Editor) !View {
         const text = &editor.buffer.text;
         const widest = if (text.len() <= measured) try lines.widest(gpa, text) else 0;
-        return .{ .faces = faces, .editor = editor, .lines = .init(text), .keymap = try .default(gpa), .widest = widest };
+        return .{ .faces = faces, .editor = editor, .lines = .init(text), .keymap = try .default(gpa), .widest = widest, .vim = .init(gpa) };
     }
 
     /// Shows `editor` (`document` its file, `syntax` its colors) in
@@ -581,6 +583,7 @@ pub const View = struct {
         if (v.files_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
         v.git_marks.deinit();
+        v.vim.deinit();
         v.diff_view.deinit(v.editor.gpa);
         v.scm.deinit();
         v.trust.deinit(v.editor.gpa);
@@ -914,6 +917,7 @@ test {
     _ = @import("view/tests/hot_exit_test.zig");
     _ = @import("view/tests/zoom_test.zig");
     _ = @import("view/tests/git_marks_test.zig");
+    _ = @import("view/tests/vim_test.zig");
     _ = @import("view/tests/diff_view_test.zig");
     _ = @import("view/tests/golden_test.zig");
     _ = @import("view/diff_view.zig");

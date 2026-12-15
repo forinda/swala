@@ -376,6 +376,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "tab_width": 4,                      // 1 to 16
   "line_numbers": true,
   "hot_exit": true,
+  "vim_mode": false,
   "languages": { "markdown": { "tab_width": 2 } },
   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
   "language_servers": {                // by LSP language id
@@ -395,13 +396,14 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `tab_width` | `4` | Columns between tab stops, 1 to 16 |
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
 | `hot_exit` | `true` | Quitting asks nothing: unsaved changes and untitled files are kept (in swala's state folder, `backups/`) and come back with the folder's tabs next time; a file changed on disk since is flagged and not overwritten. `false` asks to save them instead |
+| `vim_mode` | `false` | Vim's modal editing over the keymap preset ([Vim mode](#vim-mode)) |
 | `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
 | `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](#language-servers)); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`) |
 | `plugins` | `{ "disabled": [] }` | `disabled`: plugins turned off by id, still installed ([Plugins](#plugins)) |
 | `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 
-`font_size`, `tab_width`, `line_numbers` and `hot_exit` can also be set from a key or a script with `set_option`.
+`font_size`, `tab_width`, `line_numbers`, `hot_exit` and `vim_mode` can also be set from a key or a script with `set_option`.
 
 ### Plugins
 
@@ -491,6 +493,36 @@ The others change only keys of actions swala has, from each editor's Linux keyma
 | Select all matches | | `Alt+F3` (not `Ctrl+Shift+L`) |
 | Split into lines | | `Ctrl+Shift+L` (not `Shift+Alt+I`) |
 | Add a cursor above, below | | `Alt+Shift+Up`, `Alt+Shift+Down` (not `Ctrl+Alt+Up`, `Ctrl+Alt+Down`) |
+
+### Vim mode
+
+`"vim_mode": true` in config.json (or `set_option`) puts Vim's modes over the keymap preset. The status bar shows the
+mode (NORMAL, INSERT, VISUAL, VISUAL LINE), or the `:` line or search as you type it; normal mode draws a block caret.
+Keys with Ctrl, Alt or Super stay the preset's (Ctrl+S saves, Ctrl+Shift+P opens the palette), but `Ctrl+R`, which
+redoes in normal mode.
+
+| Keys | What |
+|---|---|
+| `h` `j` `k` `l`, arrows | Left, down, up, right |
+| `w` `b` `e`, `W` `B` `E` | Next word, back a word, word's end (capitals: words split only by spaces) |
+| `0` `^` `$` | Line start, first non-blank, line end |
+| `gg` `G` | First line, last line; `5G` line 5 |
+| `f` `t` `F` `T` + a character, `;` `,` | To (or just before) it on the line, either way; again, the other way |
+| `%` | The bracket matching the one at or after the caret |
+| `d` `c` `y` `>` `<` + a motion | Delete, change, yank, indent, outdent over it; doubled (`dd`, `yy`, `>>`) whole lines |
+| `x` `X` `D` `C` `s` `S` `Y` | `dl`, `dh`, `d$`, `c$`, `cl`, `cc`, `yy` |
+| `p` `P` | Put after, before; lines go below or above |
+| `"+` | Before a yank or put: the system clipboard |
+| `i` `a` `I` `A` `o` `O` | Insert before, after, at the first non-blank, at the end, on a new line below, above; `Escape` back |
+| `v` `V` | Visual, visual line; motions extend, operators act on it |
+| `u`, `Ctrl+R` | Undo, redo |
+| `.` | The last change again, typed text and all |
+| `/` `?` + text, `n` `N` | Search forward, back; again, the other way |
+| `:w` `:q` `:wq` `:x` `:<n>` | Save, quit, both, line n |
+
+A count goes before a motion or an operator (`3w`, `d2w`, `2dd`). Every caret does the same: a motion moves each, and a
+change at all of them is one undo step. Not yet: `r`, `J`, `~`, text objects (`iw`, `a(`), marks, macros, named
+registers other than `+`, visual block.
 
 ### keymap.json
 
