@@ -170,6 +170,13 @@ pub fn main(init: std.process.Init) !u8 {
         break :blk null;
     } else null;
     servers.hold = probe != null;
+    // Ended here if the start fails before `App` takes it (its thread
+    // wakes `ui`, which goes after it).
+    var probe_owned = probe;
+    defer if (probe_owned) |p| if (p.finish()) |map| {
+        var m = map;
+        m.deinit();
+    } else |_| {};
     view.servers = &servers;
     // The project's session (#138): its tabs back; with no arguments and
     // none, the Welcome tab.
@@ -247,6 +254,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer if (build_options.debug_server) debug.deinit();
     var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = if (shown) |o| o.languageName() else null, .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path, .penv = &penv, .probe = probe, .spawner = &spawner, .shell = env_probe.projectShell(env) };
     defer app.settings.deinit(gpa);
+    probe_owned = null; // the app's now
     defer app.stopProbe();
     // For timing a start (hyperfine): the run ends once the first frame
     // is shown.
