@@ -61,8 +61,8 @@
     // Line diffs (#22): a 100,000-line file, a line in a hundred edited;
     // 1,000 files of 50 lines. Set loosely before the batch's bench run;
     // tightened to what it measures.
-    .{ .name = "diff_lines", .best = 200, .allocs = 200, .kb = 65536 },
-    .{ .name = "diff_small_files", .best = 200, .allocs = 60000, .kb = 4096 },
+    .{ .name = "diff_lines", .best = 200, .allocs = 20, .kb = 24576 },
+    .{ .name = "diff_small_files", .best = 50, .allocs = 6000, .kb = 4096 },
     // swala's own tree in CI; angular's 11,729 files: 48 ms and 19.5 ms
     // a keystroke (#118, forinda/z-ui#649).
     .{ .name = "quick_open_walk", .best = 15, .allocs = 20, .kb = 1024 },
