@@ -6,6 +6,7 @@
 //! text with what is chosen in them (`buildChrome`).
 
 const std = @import("std");
+const hot_exit = @import("../hot_exit.zig");
 const zui = @import("zui");
 const Editor = @import("../Editor.zig");
 const commands = @import("../commands.zig");
@@ -507,7 +508,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
             v.menu_action = a;
             f.redraw_in = 0;
         },
-        .quit => if ((try v.changedDocs(f.arena)).len == 0) v.close(f) else {
+        .quit => if ((try v.changedDocs(f.arena)).len == 0 or try hot_exit.keep(v, f.arena)) v.close(f) else {
             v.callOff();
             v.close_dialog = true;
         },
@@ -567,10 +568,11 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         moved = true;
     }
     // A close asked for (the window's close button, Alt+F4): at
-    // once with nothing unsaved, else after the "Save Changes?"
-    // dialog (main sets `Ui.confirm_close`).
+    // once with nothing unsaved or unsaved work kept (hot exit, #141),
+    // else after the "Save Changes?" dialog (main sets
+    // `Ui.confirm_close`).
     if (f.close_requested) {
-        if ((try v.changedDocs(f.arena)).len == 0) v.close(f) else v.close_dialog = true;
+        if ((try v.changedDocs(f.arena)).len == 0 or try hot_exit.keep(v, f.arena)) v.close(f) else v.close_dialog = true;
     }
     try v.saveChangesDialog(f);
     // Where to save an untitled document: asked, then answered.

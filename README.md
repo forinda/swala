@@ -362,6 +362,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "theme": "dark",                     // dark, light, or a theme file's name
   "tab_width": 4,                      // 1 to 16
   "line_numbers": true,
+  "hot_exit": true,
   "languages": { "markdown": { "tab_width": 2 } },
   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
   "language_servers": {                // by LSP language id
@@ -378,13 +379,14 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `theme` | `"default"` | a theme, drawn light or dark as your desktop's color scheme says: `default` (swala's pair), `dark` or `light` (always that one), or a theme's `<name>`; `{ "light": "<name>", "dark": "<name>" }` picks one for each |
 | `tab_width` | `4` | Columns between tab stops, 1 to 16 |
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
+| `hot_exit` | `true` | Quitting asks nothing: unsaved changes and untitled files are kept (in swala's state folder, `backups/`) and come back with the folder's tabs next time; a file changed on disk since is flagged and not overwritten. `false` asks to save them instead |
 | `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
 | `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](#language-servers)); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`) |
 | `plugins` | `{ "disabled": [] }` | `disabled`: plugins turned off by id, still installed ([Plugins](#plugins)) |
 | `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 
-`tab_width` and `line_numbers` can also be set from a key or a script with `set_option`.
+`tab_width`, `line_numbers` and `hot_exit` can also be set from a key or a script with `set_option`.
 
 ### Plugins
 

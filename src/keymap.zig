@@ -305,7 +305,7 @@ pub const Keymap = struct {
                 log.warn("{s}: \"{s}\": {s}; left out", .{ file, keys, switch (err) {
                     error.UnknownCommand => "not a command swala knows",
                     error.BadArguments => "wrong arguments for its command",
-                    error.UnknownOption => "set_option: not an option (tab_width, line_numbers) or not a value it takes",
+                    error.UnknownOption => "set_option: not an option (tab_width, line_numbers, hot_exit) or not a value it takes",
                 } });
                 problems += 1;
                 continue;

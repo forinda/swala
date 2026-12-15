@@ -12,6 +12,7 @@
 //!   "theme": "light",                   // dark, light, or a theme file
 //!   "tab_width": 4,                      // 1 to 16
 //!   "line_numbers": true,
+//!   "hot_exit": true,                    // quit keeps unsaved work (#141)
 //!   "languages": { "markdown": { "tab_width": 2 } },
 //!   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
 //!   "language_servers": {                // by LSP language id (#46)
@@ -44,6 +45,9 @@ pub const Options = struct {
     tab_width: u8 = 4,
     /// Line numbers in a gutter left of the text.
     line_numbers: bool = true,
+    /// Quitting keeps unsaved changes and untitled files for the next
+    /// run instead of asking (#141).
+    hot_exit: bool = true,
 
     pub const SetError = error{ UnknownOption, BadValue };
 
@@ -51,9 +55,9 @@ pub const Options = struct {
     pub fn set(o: *Options, name: []const u8, value: std.json.Value) SetError!void {
         if (std.mem.eql(u8, name, "tab_width")) {
             o.tab_width = tabWidth(value) orelse return error.BadValue;
-        } else if (std.mem.eql(u8, name, "line_numbers")) {
+        } else if (std.mem.eql(u8, name, "line_numbers") or std.mem.eql(u8, name, "hot_exit")) {
             if (value != .bool) return error.BadValue;
-            o.line_numbers = value.bool;
+            if (name[0] == 'l') o.line_numbers = value.bool else o.hot_exit = value.bool;
         } else return error.UnknownOption;
     }
 
@@ -266,9 +270,9 @@ pub const Config = struct {
                     c.theme = .{ .light = v.string, .dark = v.string };
                     c.from.theme = c.kind;
                 }
-            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers")) {
+            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit")) {
                 if (c.options.set(key, v)) {
-                    if (key[0] == 't') c.from.tab_width = c.kind else c.from.line_numbers = c.kind;
+                    if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind;
                 } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, if (key[0] == 't') "not a whole number from 1 to 16" else "not true or false" });
             } else if (std.mem.eql(u8, key, "languages")) {
                 const over = try parseLanguages(a, v, file);
@@ -749,7 +753,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "theme", "tab_width", "line_numbers", "languages", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "theme", "tab_width", "line_numbers", "hot_exit", "languages", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");

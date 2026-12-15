@@ -23,6 +23,10 @@
   // Line numbers beside the text.
   "line_numbers": true,
 
+  // Quitting keeps unsaved changes and untitled files, and the next run
+  // brings them back; false asks to save them instead.
+  "hot_exit": true,
+
   // Settings per language, by name: { "markdown": { "tab_width": 2 } }.
   "languages": {},
 
