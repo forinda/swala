@@ -467,6 +467,13 @@ a missing symbol, an ABI the runtime doesn't take), or whose highlights query do
 name swala or an earlier plugin has already is left out. Grammars are native code running inside swala: only
 plugins in the folders above are loaded, never a project's own.
 
+`swala --plugin check <folder>...` checks plugins as swala reads them and as the
+[plugins repo](https://github.com/forinda/swala-plugins) takes them: every problem is printed with its place and the
+exit status is 1 on any. Beyond the manifest, it wants `authors` and `tags`, a grammar library for each target the
+repo builds (`x86_64-linux`, `aarch64-linux`), the one for this system loading, and the queries compiling. A
+grammar's `source` (`{ "repository": "https://…", "rev": "<40 hex>", "path": "src" }`) is what the repo builds it
+from.
+
 Plugins sit between the machine's settings and yours: a plugin's server replaces the shipped or machine one for its
 language, and yours replaces the plugin's. Two plugins with a server for one language: the first by id is used, and
 the log says how to pick the other by its full name, `<plugin>:<server>`:

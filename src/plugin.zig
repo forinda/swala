@@ -36,8 +36,21 @@ const config = @import("config.zig");
 const layers = @import("layers.zig");
 const languages = @import("syntax/languages.zig");
 const lexer = @import("syntax/lexer.zig");
+const highlight = @import("syntax/highlight.zig");
+const Theme = @import("theme.zig").Theme;
 
 const log = std.log.scoped(.swala);
+
+/// Warnings given while reading plugins: what `check` counts as
+/// problems. Plugins are read on one thread at a time.
+// ponytail: a global count; a problems list passed down if `check`
+// ever needs them as data, not log lines.
+var problems: usize = 0;
+
+fn warn(comptime format: []const u8, args: anytype) void {
+    problems += 1;
+    log.warn(format, args);
+}
 
 /// Where a plugin was found.
 pub const Source = enum { distribution, user };
@@ -90,7 +103,7 @@ pub fn languagesOf(a: std.mem.Allocator, enabled: []const *const Plugin) error{O
     var out: std.ArrayList(*const languages.Language) = .empty;
     for (enabled) |p| for (p.grammars) |g| {
         if (out.items.len == languages.max_plugins) {
-            log.warn("{s}: over {d} plugin grammars; the rest left out", .{ p.path, languages.max_plugins });
+            warn("{s}: over {d} plugin grammars; the rest left out", .{ p.path, languages.max_plugins });
             return out.items;
         }
         const taken = taken: for (g.language.names) |n| {
@@ -98,7 +111,7 @@ pub fn languagesOf(a: std.mem.Allocator, enabled: []const *const Plugin) error{O
             for (out.items) |l| for (l.names) |m| if (std.ascii.eqlIgnoreCase(n, m)) break :taken n;
         } else null;
         if (taken) |n| {
-            log.warn("{s}: grammar {s}: the language {s} is there already; left out", .{ p.path, g.language.names[0], n });
+            warn("{s}: grammar {s}: the language {s} is there already; left out", .{ p.path, g.language.names[0], n });
             continue;
         }
         try out.append(a, g.language);
@@ -138,7 +151,7 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, id: []const u8, path: []con
     const root = jsonc.parse(a, text, &place) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.SyntaxError => {
-            log.warn("{s}/plugin.json:{d}:{d}: not JSON; plugin left out", .{ path, place.line, place.column });
+            warn("{s}/plugin.json:{d}:{d}: not JSON; plugin left out", .{ path, place.line, place.column });
             return null;
         },
     };
@@ -154,7 +167,7 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, id: []const u8, path: []con
     const range = str(o, "swala") orelse return refuse(path, "swala: not a string");
     const ok = fits(range, swala_version) orelse return refuse(path, "swala: not a version range (>=0.3.0 <0.5.0)");
     if (!ok) {
-        log.warn("{s}/plugin.json: for swala {s}, not {s}; plugin left out", .{ path, range, swala_version });
+        warn("{s}/plugin.json: for swala {s}, not {s}; plugin left out", .{ path, range, swala_version });
         return null;
     }
     var p: Plugin = .{ .id = own_id, .name = name, .version = version, .path = path, .source = source };
@@ -163,7 +176,7 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, id: []const u8, path: []con
         const k = e.key_ptr.*;
         if (std.mem.eql(u8, k, "contributes")) {
             if (e.value_ptr.* != .object) {
-                log.warn("{s}/plugin.json: contributes: not an object; left out", .{path});
+                warn("{s}/plugin.json: contributes: not an object; left out", .{path});
                 continue;
             }
             try contributions(a, &p, e.value_ptr.object);
@@ -172,7 +185,7 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, id: []const u8, path: []con
         } else if (std.mem.eql(u8, k, "tags")) {
             p.tags = try stringsOf(a, path, k, e.value_ptr.*, max_tags, tagOk);
         } else if (!known(k, &.{ "schema", "id", "name", "version", "swala", "description", "publisher", "license", "homepage" }))
-            log.warn("{s}/plugin.json: {s}: not a setting; left out", .{ path, k });
+            warn("{s}/plugin.json: {s}: not a setting; left out", .{ path, k });
     }
     return p;
 }
@@ -184,7 +197,7 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
         const v = e.value_ptr.*;
         if (std.mem.eql(u8, k, "file_types")) {
             if (v != .object) {
-                log.warn("{s}/plugin.json: contributes.file_types: not an object; left out", .{p.path});
+                warn("{s}/plugin.json: contributes.file_types: not an object; left out", .{p.path});
                 continue;
             }
             var out: std.ArrayList(config.FileType) = .empty;
@@ -193,7 +206,7 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
                 if (out.items.len == max_file_types) break;
                 const pattern = f.key_ptr.*;
                 if (pattern.len == 0 or f.value_ptr.* != .string) {
-                    log.warn("{s}/plugin.json: contributes.file_types.{s}: not a language's name; left out", .{ p.path, pattern });
+                    warn("{s}/plugin.json: contributes.file_types.{s}: not a language's name; left out", .{ p.path, pattern });
                     continue;
                 }
                 // A language swala has no grammar for: its server's file
@@ -204,13 +217,13 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
             p.file_types = out.items;
         } else if (std.mem.eql(u8, k, "language_servers")) {
             if (v != .array) {
-                log.warn("{s}/plugin.json: contributes.language_servers: not a list; left out", .{p.path});
+                warn("{s}/plugin.json: contributes.language_servers: not a list; left out", .{p.path});
                 continue;
             }
             var out: std.ArrayList(Server) = .empty;
             for (v.array.items, 0..) |item, i| {
                 if (out.items.len == max_servers) {
-                    log.warn("{s}/plugin.json: contributes.language_servers: over {d}; the rest left out", .{ p.path, max_servers });
+                    warn("{s}/plugin.json: contributes.language_servers: over {d}; the rest left out", .{ p.path, max_servers });
                     break;
                 }
                 if (try server(a, p.path, i, item)) |s| try out.append(a, s);
@@ -218,13 +231,13 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
             p.language_servers = out.items;
         } else if (std.mem.eql(u8, k, "grammars")) {
             if (v != .array) {
-                log.warn("{s}/plugin.json: contributes.grammars: not a list; left out", .{p.path});
+                warn("{s}/plugin.json: contributes.grammars: not a list; left out", .{p.path});
                 continue;
             }
             var out: std.ArrayList(Grammar) = .empty;
             for (v.array.items, 0..) |item, i| {
                 if (out.items.len == max_grammars) {
-                    log.warn("{s}/plugin.json: contributes.grammars: over {d}; the rest left out", .{ p.path, max_grammars });
+                    warn("{s}/plugin.json: contributes.grammars: over {d}; the rest left out", .{ p.path, max_grammars });
                     break;
                 }
                 if (try grammar(a, p.path, i, item)) |g| try out.append(a, g);
@@ -232,20 +245,20 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
             p.grammars = out.items;
         } else if (known(k, &.{ "formatters", "linters", "themes", "icon_sets" })) {
             log.debug("{s}/plugin.json: contributes.{s}: not used yet", .{ p.path, k });
-        } else log.warn("{s}/plugin.json: contributes.{s}: not a kind of contribution; left out", .{ p.path, k });
+        } else warn("{s}/plugin.json: contributes.{s}: not a kind of contribution; left out", .{ p.path, k });
     }
 }
 
 fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?Server {
     if (v != .object) {
-        log.warn("{s}/plugin.json: language_servers[{d}]: not an object; left out", .{ path, i });
+        warn("{s}/plugin.json: language_servers[{d}]: not an object; left out", .{ path, i });
         return null;
     }
     const o = v.object;
     const name = str(o, "name") orelse "";
     const language = str(o, "language") orelse "";
     if (!validId(name) or !languageId(language)) {
-        log.warn("{s}/plugin.json: language_servers[{d}]: no name (a-z, 0-9 and -) or language id; left out", .{ path, i });
+        warn("{s}/plugin.json: language_servers[{d}]: no name (a-z, 0-9 and -) or language id; left out", .{ path, i });
         return null;
     }
     var s: Server = .{ .name = name, .language = language, .command = &.{} };
@@ -256,34 +269,34 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
             const list = config.Config.strings(a, e.value_ptr.*) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.Bad => {
-                    log.warn("{s}/plugin.json: language_servers.{s}.{s}: not a list of strings within limits; server left out", .{ path, name, k });
+                    warn("{s}/plugin.json: language_servers.{s}.{s}: not a list of strings within limits; server left out", .{ path, name, k });
                     return null;
                 },
             };
             if (k[0] == 'c') s.command = list else s.file_types = list;
         } else if (std.mem.eql(u8, k, "settings")) {
             if (config.deeperThan(e.value_ptr.*, config.max_settings_depth)) {
-                log.warn("{s}/plugin.json: language_servers.{s}.settings: nested over {d} deep; left out", .{ path, name, config.max_settings_depth });
+                warn("{s}/plugin.json: language_servers.{s}.settings: nested over {d} deep; left out", .{ path, name, config.max_settings_depth });
             } else s.settings = e.value_ptr.*;
         } else if (!known(k, &.{ "name", "language", "download", "install_hint" }))
-            log.warn("{s}/plugin.json: language_servers.{s}.{s}: not a setting; left out", .{ path, name, k });
+            warn("{s}/plugin.json: language_servers.{s}.{s}: not a setting; left out", .{ path, name, k });
     }
     if (s.command.len == 0) {
-        log.warn("{s}/plugin.json: language_servers.{s}: no command; server left out", .{ path, name });
+        warn("{s}/plugin.json: language_servers.{s}: no command; server left out", .{ path, name });
         return null;
     }
     const program = s.command[0];
     if (std.mem.startsWith(u8, program, "bin/")) {
         const base = program["bin/".len..];
         if (base.len == 0 or std.mem.indexOfScalar(u8, base, '/') != null or std.mem.eql(u8, base, ".") or std.mem.eql(u8, base, "..")) {
-            log.warn("{s}/plugin.json: language_servers.{s}.command: not a program in bin/; server left out", .{ path, name });
+            warn("{s}/plugin.json: language_servers.{s}.command: not a program in bin/; server left out", .{ path, name });
             return null;
         }
         const cmd = try a.dupe([]const u8, s.command);
         cmd[0] = try std.fmt.allocPrint(a, "{s}/{s}", .{ path, program });
         s.command = cmd;
     } else if (program.len == 0 or std.mem.indexOfScalar(u8, program, '/') != null) {
-        log.warn("{s}/plugin.json: language_servers.{s}.command: neither a program's name nor bin/<name>; server left out", .{ path, name });
+        warn("{s}/plugin.json: language_servers.{s}.command: neither a program's name nor bin/<name>; server left out", .{ path, name });
         return null;
     }
     return s;
@@ -291,13 +304,13 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
 
 fn grammar(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?Grammar {
     if (v != .object) {
-        log.warn("{s}/plugin.json: grammars[{d}]: not an object; left out", .{ path, i });
+        warn("{s}/plugin.json: grammars[{d}]: not an object; left out", .{ path, i });
         return null;
     }
     const o = v.object;
     const name = str(o, "name") orelse "";
     if (!validId(name)) {
-        log.warn("{s}/plugin.json: grammars[{d}]: no name (a-z, 0-9 and -); left out", .{ path, i });
+        warn("{s}/plugin.json: grammars[{d}]: no name (a-z, 0-9 and -); left out", .{ path, i });
         return null;
     }
     const l = try a.create(languages.Language);
@@ -327,18 +340,22 @@ fn grammar(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) 
                 g.injections = try inside(a, path, val) orelse break :blk true;
             } else if (std.mem.eql(u8, k, "later_wins")) {
                 l.later_wins = if (val == .bool) val.bool else break :blk true;
+            } else if (std.mem.eql(u8, k, "source")) {
+                // Where the plugins repo builds it from (#97): swala
+                // itself doesn't use it.
+                if (!try sourceOk(a, val)) break :blk true;
             } else if (std.mem.eql(u8, k, "lexer")) {
                 l.lexer = try lexerRules(a, val) orelse break :blk true;
-            } else if (!std.mem.eql(u8, k, "name")) log.warn("{s}/plugin.json: grammars.{s}.{s}: not a setting; left out", .{ path, name, k });
+            } else if (!std.mem.eql(u8, k, "name")) warn("{s}/plugin.json: grammars.{s}.{s}: not a setting; left out", .{ path, name, k });
             break :blk false;
         };
         if (bad) {
-            log.warn("{s}/plugin.json: grammars.{s}.{s}: not what it should be; grammar left out", .{ path, name, k });
+            warn("{s}/plugin.json: grammars.{s}.{s}: not what it should be; grammar left out", .{ path, name, k });
             return null;
         }
     }
     if (g.highlights.len == 0) {
-        log.warn("{s}/plugin.json: grammars.{s}: no highlights query; grammar left out", .{ path, name });
+        warn("{s}/plugin.json: grammars.{s}: no highlights query; grammar left out", .{ path, name });
         return null;
     }
     l.names = names.items;
@@ -362,6 +379,26 @@ fn inside(a: std.mem.Allocator, root: []const u8, v: std.json.Value) error{OutOf
     var parts = std.mem.splitScalar(u8, rel, '/');
     while (parts.next()) |part| if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return null;
     return try std.fmt.allocPrint(a, "{s}/{s}", .{ root, rel });
+}
+
+/// `{ "repository": "https://…", "rev": "<40 hex>", "path": "src" }`.
+fn sourceOk(a: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!bool {
+    if (v != .object) return false;
+    var it = v.object.iterator();
+    while (it.next()) |e| {
+        const val = e.value_ptr.*;
+        if (val != .string) return false;
+        const k = e.key_ptr.*;
+        if (std.mem.eql(u8, k, "repository")) {
+            if (!std.mem.startsWith(u8, val.string, "https://") or val.string.len > 256 or !printable(val.string)) return false;
+        } else if (std.mem.eql(u8, k, "rev")) {
+            if (val.string.len != 40) return false;
+            for (val.string) |ch| if (!std.ascii.isHex(ch) or std.ascii.isUpper(ch)) return false;
+        } else if (std.mem.eql(u8, k, "path")) {
+            if (try inside(a, "", val) == null) return false;
+        } else return false;
+    }
+    return v.object.get("repository") != null and v.object.get("rev") != null;
 }
 
 fn lexerRules(a: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!?lexer.Rules {
@@ -407,6 +444,58 @@ fn symbolOk(s: []const u8) bool {
     return true;
 }
 
+/// The targets the plugins repo builds grammars for (#97): a grammar
+/// plugin ships a library for each.
+pub const targets = [_][]const u8{ "x86_64-linux", "aarch64-linux" };
+
+/// Checks the plugin in folder `path` as swala reads it, and as the
+/// plugins repo takes it (#97): every problem warned of with its place,
+/// and counted. Beyond what reading it warns of: no authors or tags; a
+/// grammar without its library for one of `need` (`<arch>-<os>`), or
+/// whose library for this system won't load or whose queries don't
+/// compile.
+pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []const u8, need: []const []const u8) error{OutOfMemory}!usize {
+    const before = problems;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const manifest = try std.fmt.allocPrint(a, "{s}/plugin.json", .{path});
+    const text = try readQuery(a, io, manifest) orelse return problems - before;
+    var p = try parse(a, text, std.fs.path.basename(path), path, .user, swala_version) orelse return problems - before;
+    p.grammars = try readQueries(a, io, p.grammars);
+    if (p.authors.len == 0) warn("{s}: authors: none; the plugins repo needs one at least", .{manifest});
+    if (p.tags.len == 0) warn("{s}: tags: none; the plugins repo needs one at least", .{manifest});
+    for (p.grammars) |g| {
+        const l = g.language;
+        const name = l.names[0];
+        for (need) |t| {
+            const os = std.meta.stringToEnum(std.Target.Os.Tag, t[(std.mem.indexOfScalar(u8, t, '-') orelse 0) + 1 ..]) orelse .linux;
+            const lib = try std.fmt.allocPrint(a, "{s}/grammars/{s}/{s}{s}", .{ path, name, t, os.dynamicLibSuffix() });
+            Io.Dir.cwd().access(io, lib, .{}) catch warn("{s}: grammar {s}: no library for {s}", .{ lib, name, t });
+        }
+        const host = try std.fmt.allocPrint(a, "{t}-{t}", .{ builtin.cpu.arch, builtin.os.tag });
+        if (!contains(need, host)) continue;
+        if (l.tsLanguage() == null) {
+            warn("{s}: grammar {s}: its library for {s} won't load", .{ manifest, name, host });
+            continue;
+        }
+        var h = highlight.Highlighter.of(gpa, l, &Theme.dark) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                warn("{s}: grammar {s}: its queries: {t}", .{ manifest, name, e });
+                continue;
+            },
+        };
+        h.deinit();
+    }
+    return problems - before;
+}
+
+fn contains(list: []const []const u8, s: []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, x, s)) return true;
+    return false;
+}
+
 /// Whether `version` is in `range`: comparators (`>=`, `>`, `<=`, `<`,
 /// `=`, each with a whole version) one space apart, all to hold. Null:
 /// `range` isn't one (`^1.2`, empty).
@@ -448,16 +537,16 @@ fn languageId(s: []const u8) bool {
 /// The strings of `v` that `ok` takes, up to `max`; the rest warned of.
 fn stringsOf(a: std.mem.Allocator, path: []const u8, key: []const u8, v: std.json.Value, max: usize, ok: fn ([]const u8) bool) error{OutOfMemory}![]const []const u8 {
     if (v != .array) {
-        log.warn("{s}/plugin.json: {s}: not a list; left out", .{ path, key });
+        warn("{s}/plugin.json: {s}: not a list; left out", .{ path, key });
         return &.{};
     }
     var out: std.ArrayList([]const u8) = .empty;
     for (v.array.items) |item| {
         if (out.items.len == max) {
-            log.warn("{s}/plugin.json: {s}: over {d}; the rest left out", .{ path, key, max });
+            warn("{s}/plugin.json: {s}: over {d}; the rest left out", .{ path, key, max });
             break;
         }
-        if (item == .string and ok(item.string)) try out.append(a, item.string) else log.warn("{s}/plugin.json: {s}: an entry that isn't one; left out", .{ path, key });
+        if (item == .string and ok(item.string)) try out.append(a, item.string) else warn("{s}/plugin.json: {s}: an entry that isn't one; left out", .{ path, key });
     }
     return out.items;
 }
@@ -483,7 +572,7 @@ fn known(k: []const u8, comptime list: []const []const u8) bool {
 }
 
 fn refuse(path: []const u8, why: []const u8) ?Plugin {
-    log.warn("{s}/plugin.json: {s}; plugin left out", .{ path, why });
+    warn("{s}/plugin.json: {s}; plugin left out", .{ path, why });
     return null;
 }
 
@@ -542,7 +631,7 @@ pub fn scan(gpa: std.mem.Allocator, io: Io, places: layers.Places, swala_version
         }) |e| {
             if (e.name.len == 0 or e.name[0] == '.') continue;
             if (e.kind == .sym_link) {
-                log.warn("{s}/{s}: a link; plugins must be folders of their own, left out", .{ root, e.name });
+                warn("{s}/{s}: a link; plugins must be folders of their own, left out", .{ root, e.name });
                 continue;
             }
             if (e.kind != .directory) continue;
@@ -551,7 +640,7 @@ pub fn scan(gpa: std.mem.Allocator, io: Io, places: layers.Places, swala_version
                 continue;
             }
             if (found.items.len == max_plugins) {
-                log.warn("{s}: over {d} plugins; the rest left out", .{ root, max_plugins });
+                warn("{s}: over {d} plugins; the rest left out", .{ root, max_plugins });
                 break;
             }
             const id = try a.dupe(u8, e.name);
@@ -560,17 +649,17 @@ pub fn scan(gpa: std.mem.Allocator, io: Io, places: layers.Places, swala_version
             const manifest = std.fmt.bufPrint(&name_buf, "{s}/plugin.json", .{id}) catch continue;
             // A regular file only: opening a FIFO would wait for a writer.
             const st = dir.statFile(io, manifest, .{}) catch |err| {
-                log.warn("{s}/plugin.json: {t}; plugin left out", .{ path, err });
+                warn("{s}/plugin.json: {t}; plugin left out", .{ path, err });
                 continue;
             };
             if (st.kind != .file) {
-                log.warn("{s}/plugin.json: not a regular file; plugin left out", .{path});
+                warn("{s}/plugin.json: not a regular file; plugin left out", .{path});
                 continue;
             }
             const text = dir.readFileAlloc(io, manifest, a, .limited(max_manifest)) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => {
-                    log.warn("{s}/plugin.json: {t}; plugin left out", .{ path, err });
+                    warn("{s}/plugin.json: {t}; plugin left out", .{ path, err });
                     continue;
                 },
             };
@@ -604,17 +693,17 @@ fn readQueries(a: std.mem.Allocator, io: Io, grammars: []const Grammar) error{Ou
 fn readQuery(a: std.mem.Allocator, io: Io, path: []const u8) error{OutOfMemory}!?[]const u8 {
     // A regular file only: opening a FIFO would wait for a writer.
     const st = Io.Dir.cwd().statFile(io, path, .{}) catch |e| {
-        log.warn("{s}: {t}; left out", .{ path, e });
+        warn("{s}: {t}; left out", .{ path, e });
         return null;
     };
     if (st.kind != .file) {
-        log.warn("{s}: not a regular file; left out", .{path});
+        warn("{s}: not a regular file; left out", .{path});
         return null;
     }
     return Io.Dir.cwd().readFileAlloc(io, path, a, .limited(max_query)) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
-            log.warn("{s}: {t}; left out", .{ path, e });
+            warn("{s}: {t}; left out", .{ path, e });
             return null;
         },
     };
@@ -1066,4 +1155,82 @@ test "grammars (#215): the enabled plugins' languages; a name taken already is l
     try testing.expectEqual(2, got.len);
     try testing.expectEqualStrings("rust", got[0].names[0]);
     try testing.expectEqualStrings("go", got[1].names[0]);
+}
+
+fn copyFile(io: Io, from: []const u8, to_dir: Io.Dir, to: []const u8) !void {
+    const bytes = try Io.Dir.cwd().readFileAlloc(io, from, testing.allocator, .unlimited);
+    defer testing.allocator.free(bytes);
+    try to_dir.writeFile(io, .{ .sub_path = to, .data = bytes });
+}
+
+/// A grammar plugin in `tmp/p/<id>`, its library the test grammar for
+/// this system; its path.
+fn putGrammarPlugin(a: std.mem.Allocator, tmp: *testing.TmpDir, id: []const u8, manifest: []const u8, highlights: []const u8) ![]const u8 {
+    const host = try std.fmt.allocPrint(a, "{t}-{t}", .{ builtin.cpu.arch, builtin.os.tag });
+    const lib_dir = try std.fmt.allocPrint(a, "p/{s}/grammars/g", .{id});
+    try tmp.dir.createDirPath(testing.io, lib_dir);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "p/{s}/plugin.json", .{id}), .data = manifest });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "p/{s}/h.scm", .{id}), .data = highlights });
+    try copyFile(testing.io, @import("build_options").test_grammar, tmp.dir, try std.fmt.allocPrint(a, "{s}/{s}{s}", .{ lib_dir, host, builtin.os.tag.dynamicLibSuffix() }));
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    return std.fmt.allocPrint(a, "{s}/p/{s}", .{ try tmpRoot(tmp, &root_buf), id });
+}
+
+fn grammarManifest(a: std.mem.Allocator, id: []const u8, extra: []const u8, grammar_extra: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a,
+        \\{{ "schema": 1, "id": "{s}", "name": "G", "version": "1.0.0", "swala": ">=0.1.0"{s},
+        \\  "contributes": {{ "grammars": [ {{ "name": "g", "symbol": "tree_sitter_testgrammar", "highlights": "h.scm"{s} }} ] }} }}
+    , .{ id, extra, grammar_extra });
+}
+
+test "plugin check (#97): a plugin the repo takes has no problems" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const host = try std.fmt.allocPrint(a, "{t}-{t}", .{ builtin.cpu.arch, builtin.os.tag });
+    const path = try putGrammarPlugin(a, &tmp, "good", try grammarManifest(a, "good", ", \"authors\": [\"A <a@example.org>\"], \"tags\": [\"g\"]",
+        \\, "source": { "repository": "https://github.com/example/tree-sitter-g", "rev": "0123456789abcdef0123456789abcdef01234567", "path": "src" }
+    ), "(string) @string");
+    try testing.expectEqual(0, try check(testing.allocator, testing.io, path, "1.0.0", &.{host}));
+}
+
+test "plugin check (#97): every problem counted" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // each problem is warned of
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const host = try std.fmt.allocPrint(a, "{t}-{t}", .{ builtin.cpu.arch, builtin.os.tag });
+    // No authors, no tags, an unknown key, another target's library
+    // missing, a query that doesn't compile: five.
+    const path = try putGrammarPlugin(a, &tmp, "bad", try grammarManifest(a, "bad", ", \"colour\": 1", ""), "((((");
+    try testing.expectEqual(5, try check(testing.allocator, testing.io, path, "1.0.0", &.{ host, "riscv64-plan9" }));
+    // A symbol the library doesn't have; a source that isn't pinned.
+    const sym = try putGrammarPlugin(a, &tmp, "sym", try grammarManifest(a, "sym", ", \"authors\": [\"A\"], \"tags\": [\"g\"]", ""), "(string) @string");
+    var m = try std.fmt.allocPrint(a, "{s}/plugin.json", .{sym});
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = m, .data = try std.mem.replaceOwned(u8, a, try grammarManifest(a, "sym", ", \"authors\": [\"A\"], \"tags\": [\"g\"]", ""), "tree_sitter_testgrammar", "tree_sitter_nope") });
+    try testing.expectEqual(1, try check(testing.allocator, testing.io, sym, "1.0.0", &.{host}));
+    for ([_][]const u8{
+        \\, "source": { "repository": "http://example.org/g", "rev": "0123456789abcdef0123456789abcdef01234567" }
+        ,
+        \\, "source": { "repository": "https://example.org/g", "rev": "main" }
+        ,
+        \\, "source": { "repository": "https://example.org/g", "rev": "0123456789abcdef0123456789abcdef01234567", "path": "../x" }
+        ,
+        \\, "source": "https://example.org/g"
+    }) |src| {
+        m = try std.fmt.allocPrint(a, "{s}/plugin.json", .{sym});
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = m, .data = try grammarManifest(a, "sym", ", \"authors\": [\"A\"], \"tags\": [\"g\"]", src) });
+        testing.expect(try check(testing.allocator, testing.io, sym, "1.0.0", &.{host}) > 0) catch |e| {
+            std.debug.print("taken: {s}\n", .{src});
+            return e;
+        };
+    }
+    // No folder, no manifest.
+    try testing.expectEqual(1, try check(testing.allocator, testing.io, try std.fmt.allocPrint(a, "{s}/none", .{sym}), "1.0.0", &.{host}));
 }
