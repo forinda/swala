@@ -195,6 +195,14 @@ pub fn setRoot(s: *Servers, sources: ?*zui.Sources, root: []const u8) error{OutO
     s.root_uri = uri;
 }
 
+/// The settings servers were started with may no longer hold (a
+/// folder's trust changed, #182): every server stops, its restart timer
+/// gone, and starts again from the settings now in force when its files
+/// next flush.
+pub fn restart(s: *Servers, sources: ?*zui.Sources) error{OutOfMemory}!void {
+    return s.setRoot(sources, s.root);
+}
+
 /// `doc` is closing (its tab closed): `didClose` sent, and nothing
 /// asked about it waited for.
 pub fn forget(s: *Servers, doc: *Document) void {
@@ -1148,6 +1156,25 @@ test "config: a server for other files by file_types, \"zig\": null turns zls of
     try z.frame(0);
     try z.frame(60_000);
     try testing.expect(z.s.zls_missing and z.s.servers.items[0].gave_up);
+}
+
+test "restart (#182): servers started under settings no longer in force stop, and start again only as the settings now say" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{ \"language_servers\": { \"zig\": { \"command\": [\"folder-zls\"] } } }");
+    defer r.deinit();
+    _ = try r.open("a.zig", "const a = 1;\n");
+    try r.frame(0);
+    try testing.expectEqual(1, r.f.launches);
+    // The folder's trust taken back: its server off.
+    r.config.deinit();
+    r.config = try Config.parse(testing.allocator, "{ \"language_servers\": { \"zig\": null } }", "config.json");
+    try r.s.restart(&r.ui.sources);
+    try testing.expectEqual(0, r.s.servers.items.len);
+    try r.frame(60_000);
+    try r.frame(60_000);
+    try testing.expectEqual(1, r.f.launches);
+    try testing.expectEqual(0, r.s.servers.items.len);
 }
 
 test "a file over the size limit isn't sent" {

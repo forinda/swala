@@ -515,10 +515,12 @@ const App = struct {
         // Another folder, or its trust changed: its settings whatever the
         // last ones were, so a trust taken back never leaves settings
         // made under it in use; failing that, its servers go.
-        app.reloadWith(!same or trust_changed) catch |e| {
-            if (!app.project.trusted) app.config.language_servers = &.{};
-            return e;
-        };
+        const reloaded = app.reloadWith(!same or trust_changed);
+        if (std.meta.isError(reloaded) and !app.project.trusted) app.config.language_servers = &.{};
+        // Servers started under the last trust stop, and start again from
+        // the settings now in force (#182).
+        if (trust_changed) if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
+        try reloaded;
         v.askTrust(if (app.project.trusted) &.{} else app.config.gated);
     }
 
@@ -620,6 +622,9 @@ const App = struct {
             app.view.settings_window = false;
         };
         try app.openSettings(f);
+        // A folder opened or its trust changed in this frame: its
+        // settings before any server starts for its files (#182).
+        try app.followProject();
         if (app.servers) |s| try s.flush(f);
     }
 
