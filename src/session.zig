@@ -3,16 +3,21 @@
 //! A folder's session (#138): the files open in its tabs, the one shown
 //! and whether the explorer showed, kept in swala's state folder (never
 //! in the project) as `sessions/<hash of the folder's path>.txt`, one
-//! line each: `file /abs/path`, `shown <index>`, `explorer`. Written when
+//! line each: `file /abs/path` (then `backup <n> <size> <mtime> <inode>`
+//! when a quit kept its unsaved text, #141), `untitled <n>`,
+//! `shown <index>`, `explorer`; editor groups (#188): `group` starts
+//! the next group's tabs, `shown` is within its group, `active <n>`
+//! the group with the keys. Written when
 //! it changes (`sync`, after every frame: so before Open Folder closes
 //! the old folder's tabs, and before quitting), read when the folder
 //! becomes the project (`restore`: at start, on Open Folder); files gone
 //! since are left out. With no arguments swala opens the last folder
 //! (the first in the recent list) and its session.
-// ponytail: carets, scroll and folds aren't kept; nor splits (none yet).
+// ponytail: carets, scroll and folds aren't kept.
 
 const std = @import("std");
 const View = @import("view.zig").View;
+const hot_exit = @import("hot_exit.zig");
 const log = std.log.scoped(.swala);
 
 /// Most files kept.
@@ -20,42 +25,115 @@ pub const max_files = 64;
 /// Most bytes read.
 pub const max_file = max_files * (std.fs.max_path_bytes + 8) + 256;
 
+/// One tab: its file, and its unsaved text kept at a quit (#141).
+pub const Tab = struct {
+    /// Absolute; empty for an untitled file (which has a backup).
+    path: []const u8,
+    backup: ?Backup = null,
+    /// Its editor group, from 0.
+    group: u8 = 0,
+};
+
+/// Most editor groups kept.
+pub const max_groups = @import("view/groups.zig").max;
+
+/// A tab's unsaved text, `backups/<folder hash>/<n>` in the state
+/// folder (`hot_exit.zig`); for a file, the file as it was on disk then.
+pub const Backup = struct {
+    n: u16,
+    disk: ?Disk = null,
+};
+
+pub const Disk = @import("Document.zig").Disk;
+
 pub const Session = struct {
-    files: [max_files][]const u8 = undefined,
+    tabs: [max_files]Tab = undefined,
     len: usize = 0,
-    shown: ?usize = null,
+    /// Each group's shown tab, by its index among the group's.
+    shown: [max_groups]?usize = @splat(null),
+    /// Groups there are (each has a tab).
+    groups: u8 = 1,
+    /// The group with the keys.
+    active: u8 = 0,
     explorer: bool = false,
 
-    pub fn items(s: *const Session) []const []const u8 {
-        return s.files[0..s.len];
+    pub fn items(s: *const Session) []const Tab {
+        return s.tabs[0..s.len];
     }
 
-    /// What `text` holds; unknown lines and files past `max_files` left
-    /// out, as is a `shown` past the files. Slices point into `text`.
+    /// What `text` holds; unknown lines and tabs past `max_files` left
+    /// out, as is a `shown` past the tabs. Slices point into `text`.
     pub fn parse(text: []const u8) Session {
         var s: Session = .{};
-        var shown: ?usize = null;
+        var shown: [max_groups]?usize = @splat(null);
+        var group: u8 = 0;
+        var active: u8 = 0;
         var it = std.mem.splitScalar(u8, text, '\n');
         while (it.next()) |line| {
             if (std.mem.startsWith(u8, line, "file ")) {
                 const p = line[5..];
                 if (s.len < max_files and std.fs.path.isAbsolute(p)) {
-                    s.files[s.len] = p;
+                    s.tabs[s.len] = .{ .path = p, .group = group };
                     s.len += 1;
                 }
+            } else if (std.mem.startsWith(u8, line, "untitled ")) {
+                const n = std.fmt.parseInt(u16, line[9..], 10) catch continue;
+                if (s.len < max_files) {
+                    s.tabs[s.len] = .{ .path = "", .backup = .{ .n = n }, .group = group };
+                    s.len += 1;
+                }
+            } else if (std.mem.startsWith(u8, line, "backup ")) {
+                // The file just before: its backup, and its file then.
+                if (s.len == 0) continue;
+                const t = &s.tabs[s.len - 1];
+                if (t.path.len == 0 or t.backup != null) continue;
+                var f = std.mem.splitScalar(u8, line[7..], ' ');
+                const n = std.fmt.parseInt(u16, f.next() orelse continue, 10) catch continue;
+                const size = std.fmt.parseInt(u64, f.next() orelse continue, 10) catch continue;
+                const mtime = std.fmt.parseInt(i96, f.next() orelse continue, 10) catch continue;
+                const inode = std.fmt.parseInt(std.Io.File.INode, f.next() orelse continue, 10) catch continue;
+                t.backup = .{ .n = n, .disk = .{ .size = size, .mtime = .{ .nanoseconds = mtime }, .inode = inode } };
             } else if (std.mem.startsWith(u8, line, "shown ")) {
-                shown = std.fmt.parseInt(usize, line[6..], 10) catch null;
+                shown[group] = std.fmt.parseInt(usize, line[6..], 10) catch null;
+            } else if (std.mem.eql(u8, line, "group")) {
+                // Only after a tab of the one before: no empty groups.
+                if (group + 1 < max_groups and s.len > 0 and s.tabs[s.len - 1].group == group) group += 1;
+            } else if (std.mem.startsWith(u8, line, "active ")) {
+                active = std.fmt.parseInt(u8, line[7..], 10) catch 0;
             } else if (std.mem.eql(u8, line, "explorer")) s.explorer = true;
         }
-        if (shown) |i| if (i < s.len) {
-            s.shown = i;
+        s.groups = if (s.len == 0) 1 else s.tabs[s.len - 1].group + 1;
+        for (0..s.groups) |g| if (shown[g]) |i| if (i < s.count(@intCast(g))) {
+            s.shown[g] = i;
         };
+        if (active < s.groups) s.active = active;
         return s;
     }
 
+    /// Tabs in group `g`.
+    pub fn count(s: *const Session, g: u8) usize {
+        var n: usize = 0;
+        for (s.items()) |t| n += @intFromBool(t.group == g);
+        return n;
+    }
+
     pub fn write(s: *const Session, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        for (s.items()) |p| try w.print("file {s}\n", .{p});
-        if (s.shown) |i| try w.print("shown {d}\n", .{i});
+        var group: u8 = 0;
+        for (s.items()) |t| {
+            if (t.group != group) {
+                if (s.shown[group]) |i| try w.print("shown {d}\n", .{i});
+                group = t.group;
+                try w.writeAll("group\n");
+            }
+            if (t.path.len == 0) {
+                if (t.backup) |b| try w.print("untitled {d}\n", .{b.n});
+                continue;
+            }
+            try w.print("file {s}\n", .{t.path});
+            if (t.backup) |b| if (b.disk) |d| try w.print("backup {d} {d} {d} {d}\n", .{ b.n, d.size, d.mtime.nanoseconds, d.inode });
+        }
+        if (s.shown[group]) |i| try w.print("shown {d}\n", .{i});
+        if (s.active > 0) try w.print("active {d}\n", .{s.active});
         if (s.explorer) try w.writeAll("explorer\n");
     }
 };
@@ -68,14 +146,28 @@ pub fn nameOf(buf: []u8, root: []const u8) []const u8 {
 /// The view's session now, its paths in `arena`; null without a
 /// project or tabs.
 fn current(v: *View, buf: *Session) bool {
-    const fs = v.files orelse return false;
-    buf.* = .{ .explorer = v.explorer.shown };
-    for (fs.list.items) |o| {
-        if (o.doc.isUntitled() or !std.fs.path.isAbsolute(o.doc.path) or buf.len == max_files) continue;
-        if (v.document == &o.doc) buf.shown = buf.len;
-        buf.files[buf.len] = o.doc.path;
-        buf.len += 1;
+    if (v.files == null) return false;
+    buf.* = .{ .explorer = v.explorer.shown, .groups = 0 };
+    for (0..@import("view/groups.zig").count(v)) |k| {
+        const active = k == v.group;
+        const saved = if (active) null else v.groups.items[k].saved;
+        const list = if (saved) |s| s.tabs.items else v.tabs.items;
+        const shown = if (saved) |s| s.document else v.document;
+        const g = buf.groups;
+        var n: usize = 0;
+        for (list) |o| {
+            if (o.doc.isUntitled() or !std.fs.path.isAbsolute(o.doc.path) or buf.len == max_files) continue;
+            if (shown == &o.doc) buf.shown[g] = n;
+            buf.tabs[buf.len] = .{ .path = o.doc.path, .group = g };
+            buf.len += 1;
+            n += 1;
+        }
+        // A group of untitled files alone isn't kept.
+        if (n == 0) continue;
+        if (active) buf.active = g;
+        buf.groups += 1;
     }
+    buf.groups = @max(1, buf.groups);
     return true;
 }
 
@@ -106,7 +198,7 @@ pub fn sync(v: *View) void {
     v.session_hash = hash;
 }
 
-fn write(dir: std.Io.Dir, io: std.Io, name: []const u8, text: []const u8) !void {
+pub fn write(dir: std.Io.Dir, io: std.Io, name: []const u8, text: []const u8) !void {
     var file = try dir.createFileAtomic(io, name, .{ .replace = true });
     defer file.deinit(io);
     try file.file.writeStreamingAll(io, text);
@@ -138,19 +230,46 @@ pub fn restore(v: *View) !bool {
         return false;
     }
     const s = Session.parse(text);
+    const Open = @import("files.zig").Files.Open;
+    const groups = @import("view/groups.zig");
     // The untitled tab left in their place, untouched, goes.
     const blank = if (fs.list.items.len == 1 and fs.list.items[0].doc.isUntitled() and !fs.list.items[0].doc.modified()) fs.list.items[0] else null;
-    var shown: ?*@import("files.zig").Files.Open = null;
-    var any: ?*@import("files.zig").Files.Open = null;
-    for (s.items(), 0..) |p, i| {
-        const o = fs.open(p) catch continue; // gone since: left out
-        if (any == null) any = o;
-        if (s.shown == i) shown = o;
-    }
+    var opened: [max_files]?*Open = @splat(null);
+    for (s.items(), opened[0..s.len]) |t, *o| o.* = if (t.backup) |b|
+        try hot_exit.restore(v, t.path, b)
+    else
+        fs.open(t.path) catch null; // gone since: left out
     if (s.explorer and !v.explorer.shown) try v.toggleExplorer();
-    const first = shown orelse any orelse return false;
-    try v.showOpen(first);
-    if (blank) |b| try v.closeTabNow(b);
+    // Each group's tabs; one whose files are all gone isn't made.
+    var made: usize = 0;
+    var active: ?usize = null;
+    for (0..s.groups) |gi| {
+        const g: u8 = @intCast(gi);
+        var shown: ?*Open = null;
+        var any: ?*Open = null;
+        var n: usize = 0;
+        for (s.items(), opened[0..s.len]) |t, o| if (t.group == g) {
+            defer n += 1;
+            const it = o orelse continue;
+            if (any == null) any = it;
+            if (s.shown[g] == n) shown = it;
+        };
+        const first = shown orelse any orelse continue;
+        if (made > 0) try groups.addRight(v);
+        for (s.items(), opened[0..s.len]) |t, o| if (t.group == g) if (o) |it| {
+            if (std.mem.indexOfScalar(*Open, v.tabs.items, it) == null) try v.tabs.append(v.editor.gpa, it);
+        };
+        try v.showOpen(first);
+        if (s.active == g) active = made;
+        made += 1;
+    }
+    if (made == 0) return false;
+    if (blank) |b| {
+        groups.activate(v, 0);
+        try v.closeTabNow(b);
+    }
+    groups.activate(v, active orelse 0);
+    v.group_focus = true;
     return true;
 }
 
@@ -159,14 +278,14 @@ const testing = std.testing;
 test "session: written and read back; unknown lines, relative paths and a shown past the files left out" {
     const s = Session.parse("file /a/x.zig\nfile rel.zig\nwhat\nfile /a/y.zig\nshown 1\nexplorer\n");
     try testing.expectEqual(2, s.len);
-    try testing.expectEqualStrings("/a/y.zig", s.items()[1]);
-    try testing.expectEqual(1, s.shown.?);
+    try testing.expectEqualStrings("/a/y.zig", s.items()[1].path);
+    try testing.expectEqual(1, s.shown[0].?);
     try testing.expect(s.explorer);
     var buf: [256]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     try s.write(&w);
     try testing.expectEqualStrings("file /a/x.zig\nfile /a/y.zig\nshown 1\nexplorer\n", w.buffered());
-    try testing.expectEqual(null, Session.parse("file /a\nshown 3\n").shown);
+    try testing.expectEqual(null, Session.parse("file /a\nshown 3\n").shown[0]);
 }
 
 test "session: a folder's file name is its path's hash, never the path" {
@@ -176,4 +295,41 @@ test "session: a folder's file name is its path's hash, never the path" {
     try testing.expect(std.mem.indexOf(u8, n, "code") == null);
     var buf2: [64]u8 = undefined;
     try testing.expect(!std.mem.eql(u8, n, nameOf(&buf2, "/home/me/code/other")));
+}
+
+test "session (#141): backups round trip; a backup line without its file, or malformed, left out" {
+    const text = "file /a/x.zig\nbackup 0 12 1700000000123456789 42\nuntitled 1\nbackup 9 1 1 1\nfile /a/y.zig\nbackup x 1 1 1\nshown 1\n";
+    const s = Session.parse(text);
+    try testing.expectEqual(3, s.len);
+    const b = s.items()[0].backup.?;
+    try testing.expectEqual(0, b.n);
+    try testing.expectEqual(12, b.disk.?.size);
+    try testing.expectEqual(1700000000123456789, b.disk.?.mtime.nanoseconds);
+    try testing.expectEqual(42, b.disk.?.inode);
+    try testing.expectEqualStrings("", s.items()[1].path);
+    try testing.expectEqual(1, s.items()[1].backup.?.n);
+    try testing.expectEqual(null, s.items()[2].backup);
+    var buf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try s.write(&w);
+    try testing.expectEqualStrings("file /a/x.zig\nbackup 0 12 1700000000123456789 42\nuntitled 1\nfile /a/y.zig\nshown 1\n", w.buffered());
+}
+
+test "session (#188): editor groups round trip; an empty group, a shown past its group and an active past the groups left out" {
+    const text = "file /a/x.zig\nshown 0\ngroup\nfile /a/y.zig\nfile /a/z.zig\nshown 1\nactive 1\n";
+    const s = Session.parse(text);
+    try testing.expectEqual(3, s.len);
+    try testing.expectEqual(2, s.groups);
+    try testing.expectEqual(1, s.items()[2].group);
+    try testing.expectEqual(1, s.shown[1].?);
+    try testing.expectEqual(1, s.active);
+    var buf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try s.write(&w);
+    try testing.expectEqualStrings(text, w.buffered());
+    const odd = Session.parse("group\nfile /a\ngroup\ngroup\nfile /b\nshown 5\nactive 7\n");
+    try testing.expectEqual(2, odd.groups);
+    try testing.expectEqual(0, odd.items()[0].group);
+    try testing.expectEqual(null, odd.shown[1]);
+    try testing.expectEqual(0, odd.active);
 }

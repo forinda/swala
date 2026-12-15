@@ -7,11 +7,15 @@
 //! What it lists is what project search reads (`project/walk.zig`): ignore
 //! rules applied, `.git` left out, hidden files listed. Each folder's
 //! children are folders first, then files, by name, case aside (as VS
-//! Code and Nautilus sort). Only open folders' children are rows.
+//! Code and Nautilus sort). Only open folders' children are rows. As
+//! VS Code and Zed (#147): a chain of single folders is one row (`a/b/c`),
+//! the file shown is revealed (its folders opened, its row selected), and
+//! letters typed in the tree select the next row starting with them.
 // ponytail: the whole tree is walked when the bar is shown (48 ms on
 // angular's 11,729 files), not each folder as it opens; nothing watches
-// the disk, so hiding and showing it again is how it catches up. Empty
-// folders aren't listed (the walk lists files).
+// the disk: the tree is read again when the window gets the focus back
+// and after Save As (`refresh`). Empty folders aren't listed (the walk
+// lists files).
 
 const std = @import("std");
 const zui = @import("zui");
@@ -31,6 +35,12 @@ const Node = struct {
     children: []const u32 = &.{},
 };
 
+/// A row's indent, and where its label starts in its node's path.
+const RowInfo = struct { depth: u16, from: u32 };
+
+/// How long apart typed letters still add up (GTK's type-ahead).
+const type_ms = 1000;
+
 pub const Explorer = struct {
     shown: bool = false,
     /// The bar's share of the window's width (zui's `split`).
@@ -42,8 +52,21 @@ pub const Explorer = struct {
     rows: std.ArrayList(u32) = .empty,
     selected: usize = 0,
 
+    /// Per row: its indent and where its label starts in its path (a
+    /// compact chain's row shows the chain, #147).
+    row_info: std.ArrayList(RowInfo) = .empty,
+    /// Type to find (#147): the letters typed lately, and when.
+    typed: [64]u8 = undefined,
+    typed_len: usize = 0,
+    typed_at: i64 = std.math.minInt(i64) / 2,
+    /// The file last revealed (from the project's root), kept to reveal
+    /// only when the file shown changes.
+    revealed: std.ArrayList(u8) = .empty,
+
     /// The tree's list, for F6 (#140); `.none` until built.
     list_id: zui.Id = .none,
+    /// Give the list the keys in its next build (Ctrl+Shift+E, #145).
+    focus_list: bool = false,
     /// The file pressed last and when (frame clock): a second press on
     /// it soon after is a double click (#142).
     last_press: ?struct { node: usize, ms: i64 } = null,
@@ -51,6 +74,8 @@ pub const Explorer = struct {
     pub fn deinit(e: *Explorer, gpa: std.mem.Allocator) void {
         e.nodes.deinit(gpa);
         e.rows.deinit(gpa);
+        e.row_info.deinit(gpa);
+        e.revealed.deinit(gpa);
         if (e.arena) |*a| a.deinit();
         e.* = .{};
     }
@@ -58,6 +83,7 @@ pub const Explorer = struct {
     /// Shows or hides the bar; shown, the tree is read again from `root`.
     pub fn toggle(e: *Explorer, gpa: std.mem.Allocator, io: ?std.Io, root: []const u8) error{OutOfMemory}!void {
         e.shown = !e.shown;
+        e.revealed.clearRetainingCapacity(); // shown again: the file shown revealed
         if (!e.shown) return;
         errdefer e.shown = false;
         try e.load(gpa, io, root);
@@ -127,14 +153,33 @@ pub const Explorer = struct {
     /// The rows: the root's children, and every open folder's below it.
     fn flatten(e: *Explorer, gpa: std.mem.Allocator) error{OutOfMemory}!void {
         e.rows.clearRetainingCapacity();
-        try e.addRows(gpa, 0);
+        e.row_info.clearRetainingCapacity();
+        e.addRows(gpa, 0, 0) catch |err| {
+            e.rows.clearRetainingCapacity();
+            e.row_info.clearRetainingCapacity();
+            return err;
+        };
         if (e.selected >= e.rows.items.len) e.selected = e.rows.items.len -| 1;
     }
 
-    fn addRows(e: *Explorer, gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!void {
-        for (e.nodes.items[n].children) |k| {
-            try e.rows.append(gpa, k);
-            if (e.nodes.items[k].open) try e.addRows(gpa, k);
+    /// Folder `n`'s children as rows at `depth`, a chain of single
+    /// folders as one row (VS Code's compact folders, #147), the
+    /// deepest's children below it.
+    fn addRows(e: *Explorer, gpa: std.mem.Allocator, n: u32, depth: u16) error{OutOfMemory}!void {
+        const parent = e.nodes.items[n].path;
+        const from: u32 = if (parent.len == 0) 0 else @intCast(parent.len + 1);
+        for (e.nodes.items[n].children) |child| {
+            var k = child;
+            while (true) {
+                const node = e.nodes.items[k];
+                if (!node.folder or node.children.len != 1 or !e.nodes.items[node.children[0]].folder) break;
+                k = node.children[0];
+            }
+            try e.rows.ensureUnusedCapacity(gpa, 1);
+            try e.row_info.ensureUnusedCapacity(gpa, 1);
+            e.rows.appendAssumeCapacity(k);
+            e.row_info.appendAssumeCapacity(.{ .depth = depth, .from = from });
+            if (e.nodes.items[k].open) try e.addRows(gpa, k, depth + 1);
         }
     }
 
@@ -173,15 +218,24 @@ pub const Explorer = struct {
 
     pub fn build(e: *Explorer, f: *zui.Ui.Frame, gpa: std.mem.Allocator, rect: zui.DrawList.Rect) !?Pick {
         try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
+        // Letters typed in the tree: type to find (#147).
+        if (e.list_id != .none) for (f.events, 0..) |ev, i| {
+            if (ev == .text and f.targets[i] == e.list_id) e.typeAhead(ev.text.slice(), f.time_ms);
+        };
         var l = try zui.widgets.beginList(f, @src(), rect, e.rows.items.len, &e.selected, .{ .label = "Explorer", .tree = true });
         e.list_id = l.id;
+        if (e.focus_list) {
+            f.focus(l.id);
+            e.focus_list = false;
+        }
         while (l.next() catch |err| {
             _ = try l.end();
             return err;
         }) |row| {
             const n = e.nodes.items[e.rows.items[row.index]];
-            f.semantics.nodes.items[row.node].label = n.name;
-            const depth = n.depth -| 1;
+            const name = e.labelOf(row.index);
+            f.semantics.nodes.items[row.node].label = name;
+            const depth = e.depthOf(row.index);
             const content = try row.disclosure(depth, if (!n.folder) .leaf else if (n.open) .open else .closed);
             const pad = @round(4 * f.scale);
             // Its icon (#153), muted, then its name.
@@ -191,7 +245,7 @@ pub const Explorer = struct {
                 try zui.widgets.icon(f, .{ .x = x, .y = content.y + @round((content.h - size) / 2), .w = size, .h = size }, @import("icons.zig").file(n.name, n.folder, n.open), .{ .color = f.theme.colors.text_muted });
                 x += size + pad;
             }
-            try zui.widgets.label(f, .{ .x = x, .y = content.y, .w = @max(0, content.x + content.w - x), .h = content.h }, n.name, .{});
+            try zui.widgets.label(f, .{ .x = x, .y = content.y, .w = @max(0, content.x + content.w - x), .h = content.h }, name, .{});
         }
         const r = try l.end();
         // The result names rows as built; each becomes its node before
@@ -221,12 +275,87 @@ pub const Explorer = struct {
         return chosen;
     }
 
+    /// Row `r`'s label: its name, or a compact chain's names (`a/b/c`).
+    pub fn labelOf(e: *const Explorer, r: usize) []const u8 {
+        return e.nodes.items[e.rows.items[r]].path[e.row_info.items[r].from..];
+    }
+
+    /// Row `r`'s indent: how many rows above hold it.
+    pub fn depthOf(e: *const Explorer, r: usize) u16 {
+        return e.row_info.items[r].depth;
+    }
+
+    /// The file `file` shown (from the project's root, or absolute: the
+    /// tree's file it ends with, the longest): its folders opened and its
+    /// row selected. Not in the tree: nothing changes.
+    pub fn reveal(e: *Explorer, gpa: std.mem.Allocator, file: []const u8) error{OutOfMemory}!void {
+        var found: ?usize = null;
+        for (e.nodes.items, 0..) |n, i| {
+            if (n.folder or n.path.len == 0) continue;
+            const same = std.mem.eql(u8, n.path, file) or (std.mem.endsWith(u8, file, n.path) and file.len > n.path.len and file[file.len - n.path.len - 1] == '/');
+            if (same and (found == null or n.path.len > e.nodes.items[found.?].path.len)) found = i;
+        }
+        const k = found orelse return;
+        const path = e.nodes.items[k].path;
+        for (e.nodes.items) |*n| {
+            if (n.folder and n.path.len > 0 and n.path.len < path.len and path[n.path.len] == '/' and std.mem.startsWith(u8, path, n.path)) n.open = true;
+        }
+        try e.flatten(gpa);
+        if (e.rowOf(@intCast(k))) |row| e.selected = row;
+    }
+
+    /// Text typed while the tree has the keys: GTK's and VS Code's type
+    /// to find. Letters typed within `type_ms` of each other add up; the
+    /// next row (this one, while a search goes on) starting with them,
+    /// case aside, is selected, wrapping round.
+    pub fn typeAhead(e: *Explorer, text: []const u8, now_ms: i64) void {
+        if (now_ms - e.typed_at > type_ms) e.typed_len = 0;
+        e.typed_at = now_ms;
+        const fresh = e.typed_len == 0;
+        for (text) |c| if (e.typed_len < e.typed.len) {
+            e.typed[e.typed_len] = std.ascii.toLower(c);
+            e.typed_len += 1;
+        };
+        const want = e.typed[0..e.typed_len];
+        const count = e.rows.items.len;
+        if (count == 0 or want.len == 0) return;
+        const start = if (fresh) e.selected + 1 else e.selected;
+        for (0..count) |i| {
+            const row = (start + i) % count;
+            if (std.ascii.startsWithIgnoreCase(e.labelOf(row), want)) {
+                e.selected = row;
+                return;
+            }
+        }
+    }
+
+    /// Reads the tree again from `root` (#147: files made or removed
+    /// since), its open folders and selected row kept where they still
+    /// are.
+    pub fn refresh(e: *Explorer, gpa: std.mem.Allocator, io: ?std.Io, root: []const u8) error{OutOfMemory}!void {
+        if (!e.shown) return;
+        var keep: std.heap.ArenaAllocator = .init(gpa);
+        defer keep.deinit();
+        const a = keep.allocator();
+        var open: std.ArrayList([]const u8) = .empty;
+        for (e.nodes.items) |n| if (n.folder and n.open and n.path.len > 0) try open.append(a, try a.dupe(u8, n.path));
+        const selected: ?[]const u8 = if (e.nodeAt(e.selected)) |k| try a.dupe(u8, e.nodes.items[k].path) else null;
+        try e.load(gpa, io, root);
+        for (e.nodes.items) |*n| for (open.items) |p| {
+            if (n.folder and std.mem.eql(u8, n.path, p)) n.open = true;
+        };
+        try e.flatten(gpa);
+        if (selected) |p| for (e.rows.items, 0..) |k, row| {
+            if (std.mem.eql(u8, e.nodes.items[k].path, p)) e.selected = row;
+        };
+    }
+
     fn selectParent(e: *Explorer, r: usize) void {
-        const depth = e.nodes.items[e.rows.items[r]].depth;
+        const depth = e.depthOf(r);
         var k = r;
         while (k > 0) {
             k -= 1;
-            if (e.nodes.items[e.rows.items[k]].depth < depth) {
+            if (e.depthOf(k) < depth) {
                 e.selected = k;
                 return;
             }
@@ -259,4 +388,89 @@ test "a reload that runs out of memory leaves no rows naming nodes that are gone
     try std.testing.expectError(error.OutOfMemory, e.toggle(fa.allocator(), std.testing.io, root));
     try std.testing.expect(!e.shown);
     for (e.rows.items) |k| try std.testing.expect(k < e.nodes.items.len);
+}
+
+/// A tree in a temporary folder, the explorer shown on it.
+const Fixture = struct {
+    tmp: std.testing.TmpDir,
+    root_buf: [128]u8 = undefined,
+    root: []const u8 = "",
+    e: Explorer = .{},
+
+    fn init(fx: *Fixture, files: []const []const u8) !void {
+        fx.* = .{ .tmp = std.testing.tmpDir(.{ .iterate = true }) };
+        for (files) |name| {
+            if (std.fs.path.dirname(name)) |d| try fx.tmp.dir.createDirPath(std.testing.io, d);
+            try fx.tmp.dir.writeFile(std.testing.io, .{ .sub_path = name, .data = "" });
+        }
+        fx.root = try std.fmt.bufPrint(&fx.root_buf, ".zig-cache/tmp/{s}", .{fx.tmp.sub_path});
+        try fx.e.toggle(std.testing.allocator, std.testing.io, fx.root);
+    }
+
+    fn deinit(fx: *Fixture) void {
+        fx.e.deinit(std.testing.allocator);
+        fx.tmp.cleanup();
+    }
+
+    /// Row `r` as shown: its label, depth.
+    fn row(fx: *const Fixture, r: usize) struct { []const u8, u16 } {
+        return .{ fx.e.labelOf(r), fx.e.depthOf(r) };
+    }
+};
+
+test "compact folders (#147): a chain of single folders is one row, its names joined; open, its children one level in" {
+    var fx: Fixture = undefined;
+    try fx.init(&.{ "a/b/c/x.txt", "a/b/c/y.txt", "d/e.txt", "z.txt" });
+    defer fx.deinit();
+    try std.testing.expectEqual(3, fx.e.rows.items.len);
+    try std.testing.expectEqualStrings("a/b/c", fx.row(0)[0]);
+    try std.testing.expectEqualStrings("d", fx.row(1)[0]);
+    try fx.e.setOpen(std.testing.allocator, 0, true);
+    try std.testing.expectEqualStrings("x.txt", fx.row(1)[0]);
+    try std.testing.expectEqual(1, fx.row(1)[1]);
+    try std.testing.expectEqual(0, fx.row(0)[1]);
+}
+
+test "reveal (#147): the file's folders open and its row selected" {
+    var fx: Fixture = undefined;
+    try fx.init(&.{ "a/b/c/x.txt", "d/e.txt", "d/f/g.txt", "z.txt" });
+    defer fx.deinit();
+    try fx.e.reveal(std.testing.allocator, "d/f/g.txt");
+    try std.testing.expectEqualStrings("g.txt", fx.e.labelOf(fx.e.selected));
+    try std.testing.expectEqual(2, fx.e.depthOf(fx.e.selected));
+    // A path not in the tree changes nothing.
+    const before = fx.e.selected;
+    try fx.e.reveal(std.testing.allocator, "nope/q.txt");
+    try std.testing.expectEqual(before, fx.e.selected);
+}
+
+test "type to find (#147): letters typed soon after each other jump to the next row starting with them, case aside" {
+    var fx: Fixture = undefined;
+    try fx.init(&.{ "alpha.txt", "beta.txt", "Bravo.txt", "charlie.txt" });
+    defer fx.deinit();
+    fx.e.typeAhead("b", 0);
+    try std.testing.expectEqualStrings("beta.txt", fx.e.labelOf(fx.e.selected));
+    fx.e.typeAhead("r", 100);
+    try std.testing.expectEqualStrings("Bravo.txt", fx.e.labelOf(fx.e.selected));
+    // Later, a new search: the next row from here starting with "b" wraps round.
+    fx.e.typeAhead("b", 5000);
+    try std.testing.expectEqualStrings("beta.txt", fx.e.labelOf(fx.e.selected));
+    fx.e.typeAhead("q", 9000);
+    try std.testing.expectEqualStrings("beta.txt", fx.e.labelOf(fx.e.selected));
+}
+
+test "refresh (#147): files added since show; open folders and the selection kept" {
+    var fx: Fixture = undefined;
+    try fx.init(&.{ "d/e.txt", "d/k/m.txt", "z.txt" });
+    defer fx.deinit();
+    try fx.e.setOpen(std.testing.allocator, 0, true);
+    try fx.e.reveal(std.testing.allocator, "z.txt");
+    try fx.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "d/new.txt", .data = "" });
+    try fx.e.refresh(std.testing.allocator, std.testing.io, fx.root);
+    var found = false;
+    for (0..fx.e.rows.items.len) |r| {
+        if (std.mem.eql(u8, fx.e.labelOf(r), "new.txt")) found = true;
+    }
+    try std.testing.expect(found);
+    try std.testing.expectEqualStrings("z.txt", fx.e.labelOf(fx.e.selected));
 }

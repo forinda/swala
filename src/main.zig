@@ -691,17 +691,7 @@ const App = struct {
 
     fn buildView(app: *App, f: *zui.Ui.Frame) !void {
         if (app.watch) |w| if (w.take()) try app.reload();
-        if (app.watch_keys) |w| if (w.take()) {
-            var keys = try Keymap.load(app.gpa, app.io, app.layers);
-            if (keys.broken & ~app.view.keymap.broken != 0) {
-                keys.deinit();
-                std.log.warn("{s}: keeping the keys in use", .{Keymap.file_name});
-                return app.view.build(f);
-            }
-            app.view.keymap.deinit();
-            app.view.keymap = keys;
-            std.log.info("{s}: reloaded", .{Keymap.file_name});
-        };
+        if (app.watch_keys) |w| if (w.take()) try app.reloadKeys();
         try app.view.build(f);
     }
 
@@ -743,6 +733,20 @@ const App = struct {
         std.log.info("{s}: font {s}", .{ configMod.file_name, app.config.font });
     }
 
+    /// Reads keymap.json again, over the preset config.json names; a
+    /// file broken since keeps the keys in use.
+    fn reloadKeys(app: *App) !void {
+        var keys = try Keymap.load(app.gpa, app.io, app.layers, app.config.keymap_preset);
+        if (keys.broken & ~app.view.keymap.broken != 0) {
+            keys.deinit();
+            std.log.warn("{s}: keeping the keys in use", .{Keymap.file_name});
+            return;
+        }
+        app.view.keymap.deinit();
+        app.view.keymap = keys;
+        std.log.info("{s}: reloaded", .{Keymap.file_name});
+    }
+
     /// Reads config.json again: options, the theme and the font apply
     /// now.
     fn reload(app: *App) !void {
@@ -759,10 +763,12 @@ const App = struct {
         }
         const new_font = !std.mem.eql(u8, fresh.font, app.config.font);
         const new_theme = !std.mem.eql(u8, fresh.theme.light, app.config.theme.light) or !std.mem.eql(u8, fresh.theme.dark, app.config.theme.dark);
+        const new_keys = fresh.keymap_preset != app.config.keymap_preset;
         app.config.deinit();
         app.config.* = fresh;
         if (new_theme) app.reloadTheme();
         if (new_font) app.reloadFont();
+        if (new_keys) try app.reloadKeys();
         try app.apply();
         std.log.info("{s}: reloaded", .{configMod.file_name});
     }
@@ -1185,6 +1191,7 @@ fn sayNotOpened(view: *View, rest: []const [*:0]const u8) void {
 test {
     _ = @import("recent.zig");
     _ = @import("session.zig");
+    _ = @import("explorer.zig");
     _ = @import("icons.zig");
     _ = @import("trust.zig");
     _ = @import("env_probe.zig");
@@ -1213,6 +1220,9 @@ test {
     _ = @import("git/index.zig");
     _ = @import("git/Repo.zig");
     _ = @import("git/status.zig");
+    _ = @import("git/diff.zig");
+    _ = @import("git_marks.zig");
+    _ = @import("vim.zig");
     _ = @import("decorations.zig");
     _ = @import("lsp/framing.zig");
     _ = @import("lsp/position.zig");

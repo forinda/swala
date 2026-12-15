@@ -250,8 +250,9 @@ test "lsp: the problems panel lists every source's problems; Enter goes to one; 
     try r.frame();
     try std.testing.expectEqual([2]usize{ 20, 21 }, r.range());
     _ = problemsList(&r.ui) orelse return error.TestExpectedPanel; // stays open
-    // Closed and opened again: the keys on the list, Escape closes it.
-    r.key(.m, .{ .ctrl = true, .shift = true });
+    // Closed (Ctrl+J, #145) and opened again: the keys on the list,
+    // Escape closes it.
+    r.key(.j, .{ .ctrl = true });
     try r.frame();
     try std.testing.expectEqual(null, problemsList(&r.ui));
     r.key(.m, .{ .ctrl = true, .shift = true });

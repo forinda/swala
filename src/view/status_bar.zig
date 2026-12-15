@@ -43,6 +43,11 @@ fn fileItems(v: *View, f: *zui.Ui.Frame) ![]const []const u8 {
     if (v.pageShown()) return &.{};
     const a = f.arena;
     var items: std.ArrayList([]const u8) = .empty;
+    // Vim's mode first, or the ex line or search being typed (#144).
+    if (v.options.vim_mode) {
+        var buf: [300]u8 = undefined;
+        try items.append(a, try a.dupe(u8, v.vim.status(&buf)));
+    }
     const sels = try v.editor.selectionsOf(@import("../Buffer.zig").local);
     if (sels.list.items.len > 1) {
         try items.append(a, try std.fmt.allocPrint(a, "{d} selections", .{sels.list.items.len}));
@@ -85,6 +90,16 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
         .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text.small },
     })) chosen = .toggle_problems;
     v.status_id = f.semantics.nodes.items[f.semantics.nodes.items.len - 1].id;
+    // Tab moving the focus (#148), as VS Code shows it; a click ends it.
+    var left = rect.x + pw + pad;
+    if (v.tab_moves_focus) {
+        const label = "Tab Moves Focus";
+        const tw = @ceil(zui.text.width(f.faces, label, size)) + 2 * pad;
+        if (try zui.widgets.button(f, @src(), .{ .x = left, .y = rect.y + 2 * s, .w = tw, .h = rect.h - 4 * s }, label, .{
+            .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text.small },
+        })) chosen = .toggle_tab_moves_focus;
+        left += tw + pad;
+    }
 
     // Right: the file's, from the right edge: its language server's
     // program last (#151), a button saying where it is and how it runs.
@@ -105,7 +120,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
         k -= 1;
         const w = @ceil(zui.text.width(f.faces, items[k], size));
         x -= w;
-        if (x < rect.x + pw + pad) break; // no room
+        if (x < left) break; // no room
         try zui.widgets.label(f, .{ .x = x, .y = rect.y, .w = w, .h = rect.h }, items[k], muted);
         x -= 2 * pad;
     }

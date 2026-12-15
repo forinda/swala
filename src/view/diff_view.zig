@@ -1,0 +1,446 @@
+// SPDX-License-Identifier: MIT
+
+//! The diff view (#24): the file shown against HEAD, in the text's place,
+//! inline (old lines over new, as `git diff`) or side by side (old on the
+//! left, new on the right), as VS Code's and JetBrains' diff editors.
+//! Each side is syntax colored: the new from the document's highlights,
+//! the old from a parse of HEAD's text of its own (on a worker thread,
+//! as a document's; the lexer without one). Within a changed line, the
+//! words that changed are marked (`git/diff.zig`'s `words`); runs of
+//! unchanged lines longer than twice the context fold into one row, opened
+//! by a click or Enter.
+//!
+//! The rows are a virtualized list (zui's `beginList`): only those in view
+//! are built, so a file of any length costs the same a frame. Each row is
+//! a list item named for screen readers ("Line 3 added: …", "Line 2
+//! removed: …", "12 unchanged lines, folded"). Enter on a line goes to it
+//! in the text; Escape closes the view.
+//!
+//! Opened by `open_diff` (the palette), a click on a change bar in the
+//! gutter (at that change) and a file chosen in Source Control.
+// ponytail: against HEAD only (#23's text): the index waits for writing
+// it (#202), other revisions for a revision picker. Long lines aren't scrolled
+// sideways: they're cut at the view's edge.
+
+const std = @import("std");
+const zui = @import("zui");
+const diff = @import("../git/diff.zig");
+const Buffer = @import("../Buffer.zig");
+const highlight = @import("../syntax/highlight.zig");
+const Background = @import("../syntax/Background.zig");
+const view_mod = @import("../view.zig");
+const View = view_mod.View;
+const Rect = zui.DrawList.Rect;
+
+pub const Mode = enum { @"inline", side_by_side };
+
+/// Unchanged lines kept around a change, as `git diff`'s default.
+pub const context = 3;
+
+/// A row: a line of the old text (`a`), of the new (`b`), both (an
+/// unchanged line, or a changed pair side by side), or a fold.
+pub const Line = struct {
+    a: ?u32 = null,
+    b: ?u32 = null,
+    /// A fold of this many unchanged lines, from `a` and `b`.
+    fold: u32 = 0,
+    /// In a change.
+    changed: bool = false,
+    /// Inline: the line on the other side whose words this one's are
+    /// compared with (a removed line with the added one in its place).
+    pair: ?u32 = null,
+};
+
+/// The rows of `hunks` (old text `a_count` lines, new `b_count`), unchanged
+/// runs folded unless `opened` holds their first new line.
+pub fn layout(arena: std.mem.Allocator, hunks: []const diff.Hunk, a_count: u32, b_count: u32, mode: Mode, opened: *const std.AutoHashMapUnmanaged(u32, void)) error{OutOfMemory}![]Line {
+    var out: std.ArrayList(Line) = .empty;
+    var a: u32 = 0;
+    var b: u32 = 0;
+    for (0..hunks.len + 1) |k| {
+        const last = k == hunks.len;
+        const h: diff.Hunk = if (last) .{ .a = a_count, .a_len = 0, .b = b_count, .b_len = 0 } else hunks[k];
+        // The unchanged run before this change: context kept each side
+        // (none before the first line or after the last).
+        const run = h.b -| b;
+        const lead: u32 = if (k == 0) 0 else @min(run, context);
+        const trail: u32 = if (last) 0 else @min(run - lead, context);
+        const folded = run > lead + trail + 1 and !opened.contains(b + lead);
+        var i: u32 = 0;
+        while (i < run) : (i += 1) {
+            if (folded and i == lead) {
+                const n = run - lead - trail;
+                try out.append(arena, .{ .a = a + i, .b = b + i, .fold = n });
+                i += n - 1;
+                continue;
+            }
+            try out.append(arena, .{ .a = a + i, .b = b + i });
+        }
+        if (last) break;
+        switch (mode) {
+            .@"inline" => {
+                const pairs = @min(h.a_len, h.b_len);
+                for (0..h.a_len) |j| try out.append(arena, .{ .a = h.a + @as(u32, @intCast(j)), .changed = true, .pair = if (j < pairs) h.b + @as(u32, @intCast(j)) else null });
+                for (0..h.b_len) |j| try out.append(arena, .{ .b = h.b + @as(u32, @intCast(j)), .changed = true, .pair = if (j < pairs) h.a + @as(u32, @intCast(j)) else null });
+            },
+            .side_by_side => for (0..@max(h.a_len, h.b_len)) |j| try out.append(arena, .{
+                .a = if (j < h.a_len) h.a + @as(u32, @intCast(j)) else null,
+                .b = if (j < h.b_len) h.b + @as(u32, @intCast(j)) else null,
+                .changed = true,
+            }),
+        }
+        a = h.a + h.a_len;
+        b = h.b + h.b_len;
+    }
+    return out.items;
+}
+
+pub const DiffView = struct {
+    shown: bool = false,
+    mode: Mode = .@"inline",
+    selected: usize = 0,
+    /// Folds opened, by their first new line.
+    opened: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    /// Give the rows the keys next frame.
+    focus_list: bool = false,
+    /// Scroll to the change at this new line, then forget it.
+    reveal: ?u32 = null,
+    list_id: zui.Id = .none,
+    /// The change the selected row is in (#156: `revert_change`).
+    selected_hunk: ?u32 = null,
+    /// HEAD's text as a buffer of its own, for its colors.
+    old: ?*Old = null,
+
+    const Old = struct {
+        /// `Marks.generation` of the base it was made from.
+        generation: u32,
+        buffer: Buffer,
+        highlights: ?highlight.Highlights = null,
+        background: ?*Background = null,
+        /// Where each of its lines starts, and the end.
+        starts: []u32,
+    };
+
+    pub fn deinit(d: *DiffView, gpa: std.mem.Allocator) void {
+        d.opened.deinit(gpa);
+        d.dropOld(gpa);
+    }
+
+    fn dropOld(d: *DiffView, gpa: std.mem.Allocator) void {
+        const o = d.old orelse return;
+        if (o.background) |bg| bg.stop();
+        if (o.highlights) |*h| h.deinit();
+        o.buffer.deinit();
+        gpa.free(o.starts);
+        gpa.destroy(o);
+        d.old = null;
+    }
+
+    /// Shows the view, the keys on its rows; at the change on new line
+    /// `line` when given.
+    pub fn open(d: *DiffView, line: ?u32) void {
+        d.shown = true;
+        d.focus_list = true;
+        d.reveal = line;
+    }
+};
+
+/// HEAD's text as a buffer, parsed like a document's when the file has a
+/// language (else no colors).
+fn oldOf(v: *View, base: []const u8) !*DiffView.Old {
+    const d = &v.diff_view;
+    if (d.old) |o| if (o.generation == v.git_marks.generation) return o;
+    const gpa = v.editor.gpa;
+    d.dropOld(gpa);
+    var starts: std.ArrayList(u32) = .empty;
+    errdefer starts.deinit(gpa);
+    try starts.append(gpa, 0);
+    for (base, 0..) |c, i| if (c == '\n') try starts.append(gpa, @intCast(i + 1));
+    if (starts.items[starts.items.len - 1] != base.len) try starts.append(gpa, @intCast(base.len));
+    const o = try gpa.create(DiffView.Old);
+    errdefer gpa.destroy(o);
+    o.* = .{ .generation = v.git_marks.generation, .buffer = try .init(gpa, 0, base), .starts = try starts.toOwnedSlice(gpa) };
+    d.old = o;
+    if (v.syntax) |sy| {
+        o.highlights = .init(gpa, sy.highlights.set, sy.highlights.language);
+        const parsing = if (v.files) |fs| fs.parsing else null;
+        if (parsing) |opts| {
+            if (v.project.background) |bg| o.background = Background.startOptions(gpa, bg.io, sy.highlights.language.grammar(), &o.buffer, .{ .ctx = bg.wake.ctx, .call = bg.wake.call }, opts) catch null;
+        }
+        if (o.background == null) o.highlights.?.useLexer();
+    }
+    return o;
+}
+
+/// Colors of `buffer`'s bytes `at..at+len` from `hl`, as the text's.
+fn colorsFrom(v: *View, f: *zui.Ui.Frame, hl: *highlight.Highlights, buffer: *const Buffer, at: usize, len: usize) ![]const zui.text.run.Colored {
+    const spans = try hl.line(f.arena, buffer, at, at + len);
+    var out: std.ArrayList(zui.text.run.Colored) = .empty;
+    for (spans) |span| {
+        const own = (hl.set.theme.style(span.style) orelse continue).color;
+        const c = if (f.theme.level == .aaa) try v.contrasted(f.theme, hl.set.theme, span.style, own) else own;
+        try out.append(f.arena, .{ .start = @intCast(span.start - at), .end = @intCast(span.end - at), .color = c });
+    }
+    return out.items;
+}
+
+/// The view in `rect`. Returns the new line to go to in the text, once
+/// the view is left by Enter on a row.
+pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) !?u32 {
+    const d = &v.diff_view;
+    d.selected_hunk = null; // set again once the rows are laid out
+    const c = f.theme.colors;
+    const ch = zui.widgets.controlHeight(f);
+    const pad = @round(8 * f.scale);
+    const name = if (v.document) |doc| std.fs.path.basename(doc.path) else "Untitled";
+    const marks = &v.git_marks;
+    try f.beginNode(.{ .role = .group, .label = "Changes", .bounds = rect });
+    defer f.endNode();
+    // The header: what's compared, inline or side by side, close.
+    const close_w = ch;
+    const seg_w = @min(@round(220 * f.scale), @max(0, rect.w - close_w - 2 * pad));
+    const title_w = @max(0, rect.w - seg_w - close_w - 3 * pad);
+    var hunk_added: u32 = 0;
+    var hunk_removed: u32 = 0;
+    for (marks.hunks) |h| {
+        hunk_added += h.b_len;
+        hunk_removed += h.a_len;
+    }
+    const title = try std.fmt.allocPrint(f.arena, "{s}: changes since HEAD, {d} added, {d} removed", .{ name, hunk_added, hunk_removed });
+    try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = title_w, .h = ch }, title, .{});
+    var mode: usize = @backingInt(d.mode);
+    if (try zui.widgets.segmented(f, @src(), .{ .x = rect.x + rect.w - close_w - pad - seg_w, .y = rect.y, .w = seg_w, .h = ch }, &.{ "Inline", "Side by Side" }, &mode, .{ .label = "Layout" })) d.mode = @fromBackingInt(@intCast(mode));
+    if (try zui.widgets.iconButton(f, @src(), .{ .x = rect.x + rect.w - close_w, .y = rect.y, .w = close_w, .h = ch }, zui.icons.lucide.x, "Close Changes", .{})) {
+        d.shown = false;
+        return null;
+    }
+    const body: Rect = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, rect.h - ch) };
+    if (!marks.base_read) {
+        try zui.widgets.label(f, .{ .x = body.x + pad, .y = body.y, .w = @max(0, body.w - 2 * pad), .h = ch }, "Reading HEAD…", .{ .color = c.text_muted });
+        return null;
+    }
+    const base = marks.base orelse {
+        try zui.widgets.label(f, .{ .x = body.x + pad, .y = body.y, .w = @max(0, body.w - 2 * pad), .h = ch }, "Not in the repository's HEAD: nothing to compare.", .{ .color = c.text_muted });
+        return null;
+    };
+    const old = try oldOf(v, base);
+    if (old.highlights) |*h| if (old.background) |bg| h.follow(bg, &old.buffer);
+    // Hunks for the text as it is: an edit's are a frame or two away.
+    if (!marks.current(v.editor.buffer.changes)) {
+        try zui.widgets.label(f, .{ .x = body.x + pad, .y = body.y, .w = @max(0, body.w - 2 * pad), .h = ch }, "Comparing…", .{ .color = c.text_muted });
+        return null;
+    }
+    if (marks.hunks.len == 0) {
+        try zui.widgets.label(f, .{ .x = body.x + pad, .y = body.y, .w = @max(0, body.w - 2 * pad), .h = ch }, "No changes since HEAD.", .{ .color = c.text_muted });
+        return null;
+    }
+    const a_count: u32 = @intCast(old.starts.len - 1);
+    // Lines as the diff counts them: none after a last newline.
+    const b_len = v.editor.buffer.len();
+    const ends_nl = b_len > 0 and v.editor.buffer.text.byteAt(b_len - 1) == '\n';
+    const b_count: u32 = @intCast(v.lines.count() - @intFromBool(ends_nl));
+    const rows = try layout(f.arena, marks.hunks, a_count, b_count, d.mode, &d.opened);
+    // A change to show (a gutter click): its first row selected, and
+    // scrolled to below.
+    var scroll_to: ?usize = null;
+    if (d.reveal) |line| {
+        d.reveal = null;
+        for (rows, 0..) |r, i| if (r.changed and (r.b orelse r.a orelse 0) >= line) {
+            d.selected = i;
+            scroll_to = i;
+            break;
+        };
+    }
+    var sel = @min(d.selected, rows.len -| 1);
+    // Each change's first row: which it is, and how to revert it.
+    var keys_buf: [64]u8 = undefined;
+    const revert_keys = v.keymap.shortcut(&keys_buf, "revert_change");
+    var l = try zui.widgets.beginList(f, @src(), body, rows.len, &sel, .{ .label = "Changes since HEAD", .row_h = metrics.line_h / f.scale });
+    d.list_id = l.id;
+    if (d.focus_list) {
+        f.focus(l.id);
+        d.focus_list = false;
+    }
+    if (scroll_to) |i| {
+        // Seen from the next frame: the rows in view are fixed by now.
+        l.scroll.y = @max(0, @as(f64, @floatFromInt(i)) * metrics.line_h - body.h / 3);
+        f.redraw_in = 0;
+    }
+    const digit = metrics.digit;
+    const digits: f32 = @floatFromInt(std.fmt.count("{d}", .{@max(a_count, b_count)}));
+    const num_w = @round((digits + 1) * digit);
+    const sign_w = @round(2 * digit);
+    const added_bg = c.accent.fade(0.18);
+    const removed_bg = c.invalid.fade(0.18);
+    const added_word = c.accent.fade(0.45);
+    const removed_word = c.invalid.fade(0.45);
+    while (try l.next()) |r| {
+        const row = rows[r.index];
+        const node = &f.semantics.nodes.items[r.node];
+        const area = r.inner();
+        const baseline = area.y + @round((area.h - (metrics.m.ascent + metrics.m.descent)) / 2) + metrics.m.ascent;
+        if (row.fold > 0) {
+            node.label = try std.fmt.allocPrint(f.arena, "{d} unchanged lines, folded", .{row.fold});
+            try zui.widgets.label(f, .{ .x = area.x + num_w * 2 + sign_w, .y = area.y, .w = @max(0, area.w - num_w * 2 - sign_w), .h = area.h }, try std.fmt.allocPrint(f.arena, "⋯ {d} unchanged lines", .{row.fold}), .{ .color = c.text_muted });
+            continue;
+        }
+        const Side = struct { line: u32, old: bool };
+        var sides: [2]?Side = .{ null, null };
+        var halves: [2]Rect = undefined;
+        switch (d.mode) {
+            .@"inline" => {
+                sides[0] = if (row.b) |n| .{ .line = n, .old = false } else .{ .line = row.a.?, .old = true };
+                halves[0] = area;
+            },
+            .side_by_side => {
+                const half = @round(area.w / 2);
+                halves = .{ .{ .x = area.x, .y = area.y, .w = half, .h = area.h }, .{ .x = area.x + half, .y = area.y, .w = area.w - half, .h = area.h } };
+                if (row.a) |n| sides[0] = .{ .line = n, .old = true };
+                if (row.b) |n| sides[1] = .{ .line = n, .old = false };
+            },
+        }
+        var spoken: std.ArrayList(u8) = .empty;
+        for (sides, halves, 0..) |side_opt, half, si| {
+            if (d.mode == .@"inline" and si == 1) break;
+            const side = side_opt orelse {
+                if (row.changed) try f.add(.{ .rect = .{ .rect = half, .color = c.surface } });
+                continue;
+            };
+            const text = if (side.old) oldLine(base, old, side.line) else try lineOf(v, f.arena, side.line);
+            const line = std.mem.trimEnd(u8, text, "\r\n");
+            if (row.changed) try f.add(.{ .rect = .{ .rect = half, .color = if (side.old) removed_bg else added_bg } });
+            // Numbers: inline both columns (old, new), side by side its own.
+            var x = half.x;
+            const muted = c.text_muted;
+            if (d.mode == .@"inline") {
+                if (row.a) |n| try number(f, metrics, x, baseline, num_w, n + 1, muted);
+                x += num_w;
+                if (row.b) |n| try number(f, metrics, x, baseline, num_w, n + 1, muted);
+                x += num_w;
+            } else {
+                try number(f, metrics, x, baseline, num_w, side.line + 1, muted);
+                x += num_w;
+            }
+            if (row.changed) try zui.text.run.draw(&f.list, f.arena, try f.textRun(v.faces, if (side.old) "-" else "+", metrics.size, .ltr), x + digit / 2, baseline, c.text);
+            x += sign_w;
+            // The words that changed, under the text.
+            const other: ?u32 = if (!row.changed) null else switch (d.mode) {
+                .@"inline" => row.pair,
+                .side_by_side => if (side.old) row.b else row.a,
+            };
+            if (other) |o| {
+                const other_text = std.mem.trimEnd(u8, if (side.old) try lineOf(v, f.arena, o) else oldLine(base, old, o), "\r\n");
+                var w = if (side.old) try diff.words(f.arena, line, other_text) else try diff.words(f.arena, other_text, line);
+                for (if (side.old) w.a else w.b) |span| {
+                    const sx = x + @as(f32, @floatFromInt(@import("../lines.zig").columns(line[0..span.start]))) * digit;
+                    const sw = @as(f32, @floatFromInt(@import("../lines.zig").columns(line[span.start..][0..span.len]))) * digit;
+                    const left = @max(sx, half.x);
+                    const right = @min(sx + sw, half.x + half.w);
+                    if (right > left) try f.add(.{ .rect = .{ .rect = .{ .x = left, .y = half.y, .w = right - left, .h = half.h }, .color = if (side.old) removed_word else added_word } });
+                }
+                _ = &w;
+            }
+            const colored = if (side.old)
+                (if (old.highlights) |*h| if (side.line < old.starts.len) try colorsFrom(v, f, h, &old.buffer, old.starts[side.line], line.len) else &.{} else &.{})
+            else
+                try v.colorsOf(f, v.lines.start(side.line), line.len);
+            try f.add(.{ .push_clip = half });
+            try v.drawLine(f, line, 0, x, baseline, metrics.size, digit, x, half.x + half.w, colored);
+            try f.add(.pop_clip);
+            if (spoken.items.len > 0) try spoken.appendSlice(f.arena, "; ");
+            const what = if (!row.changed) "" else if (side.old) " removed" else " added";
+            try spoken.print(f.arena, "Line {d}{s}: {s}", .{ side.line + 1, what, line });
+        }
+        node.label = spoken.items;
+        if (row.changed and (r.index == 0 or !rows[r.index - 1].changed or hunkOf(marks.hunks, rows[r.index - 1]) != hunkOf(marks.hunks, row))) if (hunkOf(marks.hunks, row)) |k| {
+            node.description = if (revert_keys) |keys|
+                try std.fmt.allocPrint(f.arena, "Change {d} of {d}, {s} reverts it", .{ k + 1, marks.hunks.len, keys })
+            else
+                try std.fmt.allocPrint(f.arena, "Change {d} of {d}", .{ k + 1, marks.hunks.len });
+        };
+    }
+    const res = try l.end();
+    d.selected = sel;
+    d.selected_hunk = if (sel < rows.len and rows[sel].changed) hunkOf(marks.hunks, rows[sel]) else null;
+    // A fold clicked or Enter on it opens it; Enter on a line goes there.
+    const k = res.activated orelse res.pressed orelse return null;
+    if (k >= rows.len) return null;
+    const row = rows[k];
+    if (row.fold > 0) {
+        try d.opened.put(v.editor.gpa, row.b.?, {});
+        f.redraw_in = 0;
+        return null;
+    }
+    if (res.activated == null) return null;
+    d.shown = false;
+    return row.b orelse blk: {
+        // A removed line: the new line where it was.
+        for (marks.hunks) |h| if (row.a.? >= h.a and row.a.? < h.a + h.a_len) break :blk @min(h.b, b_count -| 1);
+        break :blk 0;
+    };
+}
+
+/// The change a changed row is in.
+pub fn hunkOf(hunks: []const diff.Hunk, row: Line) ?u32 {
+    for (hunks, 0..) |h, k| {
+        if (row.b) |n| if (n >= h.b and n < h.b + h.b_len) return @intCast(k);
+        if (row.a) |n| if (n >= h.a and n < h.a + h.a_len) return @intCast(k);
+    }
+    return null;
+}
+
+fn number(f: *zui.Ui.Frame, metrics: view_mod.Metrics, x: f32, baseline: f32, w: f32, n: u32, color: zui.Color) !void {
+    const text = try std.fmt.allocPrint(f.arena, "{d}", .{n});
+    const run = try f.textRun(f.faces, text, metrics.size, .ltr);
+    try zui.text.run.draw(&f.list, f.arena, run, x + w - run.width - metrics.digit, baseline, color);
+}
+
+/// HEAD's line `i` (empty past its end).
+fn oldLine(base: []const u8, old: *const DiffView.Old, i: u32) []const u8 {
+    if (i + 1 >= old.starts.len) return "";
+    return base[@min(old.starts[i], base.len)..@min(old.starts[i + 1], base.len)];
+}
+
+/// New line `i`'s bytes, its newline left off (empty past its end).
+fn lineOf(v: *View, arena: std.mem.Allocator, i: u32) ![]const u8 {
+    const b = &v.editor.buffer;
+    if (i >= v.lines.count()) return "";
+    const s = v.lines.start(i);
+    const e = if (i + 1 < v.lines.count()) v.lines.start(i + 1) else b.len();
+    return b.text.dupe(arena, s, e);
+}
+
+test "layout (#24): unchanged runs fold past the context, a change's lines inline and side by side" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var opened: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer opened.deinit(std.testing.allocator);
+    // 20 lines; line 10 changed into two.
+    const hunks = [_]diff.Hunk{.{ .a = 10, .a_len = 1, .b = 10, .b_len = 2 }};
+    const in = try layout(arena, &hunks, 20, 21, .@"inline", &opened);
+    // A fold of lines 0..6, 3 lines of context, -10, +10, +11, 3 lines,
+    // a fold of the last 6.
+    try std.testing.expectEqual(11, in.len);
+    try std.testing.expectEqual(7, in[0].fold);
+    try std.testing.expectEqual(7, in[1].a.?);
+    try std.testing.expectEqualDeep(Line{ .a = 10, .changed = true, .pair = 10 }, in[4]);
+    try std.testing.expectEqualDeep(Line{ .b = 10, .changed = true, .pair = 10 }, in[5]);
+    try std.testing.expectEqualDeep(Line{ .b = 11, .changed = true }, in[6]);
+    try std.testing.expectEqualDeep(Line{ .a = 11, .b = 12 }, in[7]);
+    try std.testing.expectEqual(6, in[10].fold);
+    const side = try layout(arena, &hunks, 20, 21, .side_by_side, &opened);
+    try std.testing.expectEqual(10, side.len);
+    try std.testing.expectEqualDeep(Line{ .a = 10, .b = 10, .changed = true }, side[4]);
+    try std.testing.expectEqualDeep(Line{ .b = 11, .changed = true }, side[5]);
+    // The first fold opened: its lines all shown.
+    try opened.put(std.testing.allocator, 0, {});
+    const open = try layout(arena, &hunks, 20, 21, .@"inline", &opened);
+    try std.testing.expectEqual(17, open.len);
+    try std.testing.expectEqualDeep(Line{ .a = 0, .b = 0 }, open[0]);
+    // A run one longer than the context each side isn't folded: a fold
+    // of one line hides nothing.
+    const near = [_]diff.Hunk{ .{ .a = 0, .a_len = 1, .b = 0, .b_len = 1 }, .{ .a = 8, .a_len = 1, .b = 8, .b_len = 1 } };
+    const n = try layout(arena, &near, 9, 9, .@"inline", &opened);
+    for (n) |r| try std.testing.expectEqual(0, r.fold);
+}

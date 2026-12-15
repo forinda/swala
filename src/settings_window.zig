@@ -267,12 +267,24 @@ pub const Window = struct {
 
         // Editor.
         var ed = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Editor", "", .{});
+        var size: f64 = c.options.font_size;
+        if (try ed.spinRow(@src(), "Font size", &size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = sourceText(c.from.font_size), .disabled = locked }))
+            out.wrote = w.write(ctx, "font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
         var tab: f64 = @floatFromInt(c.options.tab_width);
         if (try ed.spinRow(@src(), "Tab width", &tab, .{ .min = 1, .max = 16 }, .{ .subtitle = sourceText(c.from.tab_width), .disabled = locked }))
             out.wrote = w.write(ctx, "tab_width", try std.fmt.allocPrint(a, "{d}", .{@as(u8, @intFromFloat(std.math.clamp(@round(tab), 1, 16)))})) or out.wrote;
         var lines = c.options.line_numbers;
         if (try ed.switchRow(@src(), "Line numbers", &lines, .{ .subtitle = sourceText(c.from.line_numbers), .disabled = locked }))
             out.wrote = w.write(ctx, "line_numbers", if (lines) "true" else "false") or out.wrote;
+        // Keys (#143): which editor's keys swala starts from.
+        const presets = [_][]const u8{ "VS Code", "JetBrains", "Sublime Text" };
+        var preset: usize = @backingInt(c.keymap_preset);
+        if (try ed.comboRow(@src(), "Keymap", &presets, &preset, .{ .subtitle = sourceText(c.from.keymap_preset), .disabled = locked }))
+            out.wrote = w.write(ctx, "keymap_preset", try std.fmt.allocPrint(a, "\"{t}\"", .{@as(config.KeymapPreset, @fromBackingInt(@intCast(preset)))})) or out.wrote;
+        if (c.from.keymap_preset == .user and !locked and try ed.buttonRow(@src(), "Reset keymap", .{}))
+            out.wrote = w.write(ctx, "keymap_preset", null) or out.wrote;
+        if (c.from.font_size == .user and !locked and try ed.buttonRow(@src(), "Reset font size", .{}))
+            out.wrote = w.write(ctx, "font_size", null) or out.wrote;
         if (c.from.tab_width == .user and !locked and try ed.buttonRow(@src(), "Reset tab width", .{}))
             out.wrote = w.write(ctx, "tab_width", null) or out.wrote;
         if (c.from.line_numbers == .user and !locked and try ed.buttonRow(@src(), "Reset line numbers", .{}))
@@ -630,7 +642,9 @@ test "the window in dark, light and high contrast: drawn in each theme's colors,
     try h.init("{}", "{ \"tab_width\": 2 }");
     defer h.deinit();
     var count: ?usize = null;
-    for ([_]zui.Theme{ .dark, .light, zui.Theme.dark.highContrast(), zui.Theme.light.highContrast() }) |t| {
+    // Screenshots too (#89): `ZUI_UPDATE_GOLDENS=1` writes them anew.
+    const goldens = [_][]const u8{ "settings_dark", "settings_light", "settings_dark_high_contrast", "settings_light_high_contrast" };
+    for ([_]zui.Theme{ .dark, .light, zui.Theme.dark.highContrast(), zui.Theme.light.highContrast() }, goldens) |t, name| {
         h.ui.theme = t;
         h.ui.follow_system = false;
         try h.frame();
@@ -638,5 +652,7 @@ test "the window in dark, light and high contrast: drawn in each theme's colors,
         const bg = t.colors.background; // opaque: premultiplied is itself
         try testing.expectEqual(@as(u32, 0xff) << 24 | @as(u32, bg.r) << 16 | @as(u32, bg.g) << 8 | bg.b, bm.pixels[@as(usize, @intCast(bm.width)) * 700 + 5]);
         if (count) |n| try testing.expectEqual(n, h.ui.semantics.len) else count = h.ui.semantics.len;
+        var path_buf: [96]u8 = undefined;
+        try zui.testing.golden.expectMatchesFile(bm, try std.fmt.bufPrint(&path_buf, "src/testdata/golden/{s}.png", .{name}));
     }
 }

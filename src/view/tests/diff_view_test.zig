@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: MIT
+
+//! The diff view (#24): opened by `open_diff` and a change bar, rows read
+//! by screen readers, inline and side by side, folds opened by Enter,
+//! Enter on a line going there, Escape closing it.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const zui = @import("zui");
+const harness = @import("../test_harness.zig");
+const Harness = harness.Harness;
+const nodeOf = harness.nodeOf;
+
+fn settle(h: *Harness) !void {
+    var n: usize = 0;
+    try h.frame();
+    while (h.view.git_marks.busy() or !h.view.git_marks.current(h.view.editor.buffer.changes)) : (n += 1) {
+        if (n > 5000) return error.TestTimeout;
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+        try h.frame();
+    }
+    try h.frame();
+}
+
+/// The fixture's same.txt shown, compared with a HEAD of 30 lines
+/// ("l0" to "l29") set here, its line 16 changed in the text.
+fn setUp(h: *Harness, p: *harness.ProjectFixture, tmp: *std.testing.TmpDir, path_buf: []u8) !void {
+    try p.init(h);
+    errdefer p.deinit();
+    try p.withFiles(h);
+    try @import("../../git/status.zig").writeWorkTree(tmp.dir);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(path_buf, "{s}/same.txt", .{root})));
+    errdefer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(700, 500, 1);
+    try settle(h);
+    var base: std.ArrayList(u8) = .empty;
+    defer base.deinit(std.testing.allocator);
+    for (0..30) |i| try base.print(std.testing.allocator, "l{d}\n", .{i});
+    const m = &h.view.git_marks;
+    std.testing.allocator.free(m.base.?);
+    m.base = try std.testing.allocator.dupe(u8, base.items);
+    const text = try std.mem.replaceOwned(u8, std.testing.allocator, base.items, "l15\n", "changed 15\n");
+    defer std.testing.allocator.free(text);
+    try h.view.run(.{ .select = .{ .tail = 0, .head = h.view.editor.buffer.len() } });
+    try h.view.run(.{ .insert = .{ .text = text } });
+    try settle(h);
+}
+
+test "diff view (#24): open_diff shows the change inline, unchanged runs folded; side by side pairs the lines; Escape closes it" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .list, "Changes since HEAD") orelse return error.TestNoList;
+    _ = nodeOf(&h.ui, .list_item, "12 unchanged lines, folded") orelse return error.TestNoFold;
+    _ = nodeOf(&h.ui, .list_item, "Line 16 removed: l15") orelse return error.TestNoRow;
+    _ = nodeOf(&h.ui, .list_item, "Line 16 added: changed 15") orelse return error.TestNoRow;
+    _ = nodeOf(&h.ui, .list_item, "Line 15: l14") orelse return error.TestNoRow;
+    // The keys on the rows: Home to the fold, Enter opens it.
+    h.key(.home, .{});
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .list_item, "Line 1: l0") orelse return error.TestFoldNotOpened;
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .list_item, "12 unchanged lines, folded"));
+    h.clickNode(.radio, "Side by Side");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .list_item, "Line 16 removed: l15; Line 16 added: changed 15") orelse return error.TestNoPair;
+    _ = nodeOf(&h.ui, .list_item, "Line 1: l0; Line 1: l0") orelse return error.TestNoPair;
+    // An edit: its hunks a frame or more away, none laid out meanwhile
+    // (the last ones were for the text before).
+    // (No diff started here, so the frame sees them stale.)
+    const background = h.view.project.background;
+    h.view.project.background = null;
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    try h.view.run(.{ .insert = .{ .text = "new\n" } });
+    try h.frame();
+    _ = nodeOf(&h.ui, .label, "Comparing…") orelse return error.TestNotWaiting;
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .list, "Changes since HEAD"));
+    h.view.project.background = background;
+    try settle(&h);
+    _ = nodeOf(&h.ui, .list_item, "Line 1 added: new") orelse return error.TestNoRow;
+    // Escape: closed, the keys back on the text.
+    h.view.diff_view.focus_list = true;
+    try h.frame();
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.diff_view.shown);
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .list, "Changes since HEAD"));
+}
+
+test "diff view (#24): a change bar opens it at that change; Enter on a line goes there in the text" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    // The change in view, its bar clicked.
+    try h.view.run(.{ .select = .{ .tail = 60, .head = 60 } });
+    try h.frame();
+    h.clickNode(.button, "Changed line 16");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.diff_view.shown);
+    const row = nodeOf(&h.ui, .list_item, "Line 16 removed: l15") orelse return error.TestNoRow;
+    try std.testing.expect(row.state.selected);
+    // Down to the added line, Enter: the caret on line 16 of the text.
+    h.key(.down, .{});
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.diff_view.shown);
+    try std.testing.expectEqual(15, h.view.editor.buffer.text.lineOf(h.caret()).?);
+}
+
+fn expectText(h: *Harness, want: []const u8) !void {
+    const got = try h.contents();
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualStrings(want, got);
+}
+
+fn baseText(out: *std.ArrayList(u8)) !void {
+    for (0..30) |i| try out.print(std.testing.allocator, "l{d}\n", .{i});
+}
+
+test "revert_change (#156): the change at the caret back to HEAD's lines, one undo step; on a line not changed nothing" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var base: std.ArrayList(u8) = .empty;
+    defer base.deinit(std.testing.allocator);
+    try baseText(&base);
+    const changed = try h.contents();
+    defer std.testing.allocator.free(changed);
+    // On line 1: not in a change, nothing.
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    try harness.runJsonForTest(&h.view, "{\"revert_change\": {}}");
+    try expectText(&h, changed);
+    // On line 16 (the change).
+    try h.view.run(.{ .select = .{ .tail = 52, .head = 52 } });
+    h.key(.z, .{ .ctrl = true, .alt = true });
+    try h.frame();
+    try expectText(&h, base.items);
+    h.key(.z, .{ .ctrl = true });
+    try h.frame();
+    try expectText(&h, changed);
+}
+
+test "revert_change (#156): in the diff view, the selected row's change; the view stays, its rows the text's again" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var base: std.ArrayList(u8) = .empty;
+    defer base.deinit(std.testing.allocator);
+    try baseText(&base);
+    try h.view.run(.{ .select = .{ .tail = 60, .head = 60 } });
+    try h.frame();
+    h.clickNode(.button, "Changed line 16");
+    try h.frame();
+    try h.frame();
+    // A change's first row says which change it is and how to revert it.
+    const row = nodeOf(&h.ui, .list_item, "Line 16 removed: l15") orelse return error.TestNoRow;
+    try std.testing.expectEqualStrings("Change 1 of 1, Ctrl+Alt+Z reverts it", row.description);
+    h.key(.down, .{});
+    try h.frame(); // the row chosen before the key acts on it
+    h.key(.z, .{ .ctrl = true, .alt = true });
+    try h.frame();
+    try expectText(&h, base.items);
+    try std.testing.expect(h.view.diff_view.shown);
+    try settle(&h);
+    _ = nodeOf(&h.ui, .label, "No changes since HEAD.") orelse return error.TestStillChanged;
+}
+
+test "diff view (#24): its page is filled, so the text drawn there before doesn't show through" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.diff_view.shown);
+    // Below the rows, where the text's lines were: the background only.
+    const bmp = h.w.bitmap();
+    const back = zui.Bitmap.pack(zui.Theme.dark.colors.background);
+    var y: i32 = 400;
+    while (y < 470) : (y += 1) {
+        var x: i32 = @intFromFloat(h.view.geometry.text_x);
+        while (x < 650) : (x += 1) try std.testing.expectEqual(back, bmp.get(x, y));
+    }
+}

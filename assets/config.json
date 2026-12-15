@@ -17,11 +17,26 @@
   // { "light": "<name>", "dark": "<name>" } picks one for each.
   "theme": "default",
 
+  // The text's size in logical pixels, 6 to 72. Ctrl+= and Ctrl+-
+  // zoom it for the run.
+  "font_size": 14,
+
+  // Which editor's keys to start from: vscode, jetbrains or sublime.
+  // keymap.json goes over them.
+  "keymap_preset": "vscode",
+
   // Columns per tab, 1 to 16.
   "tab_width": 4,
 
   // Line numbers beside the text.
   "line_numbers": true,
+
+  // Quitting keeps unsaved changes and untitled files, and the next run
+  // brings them back; false asks to save them instead.
+  "hot_exit": true,
+
+  // Vim's modal editing (normal, insert, visual) over the keymap preset.
+  "vim_mode": false,
 
   // Settings per language, by name: { "markdown": { "tab_width": 2 } }.
   "languages": {},

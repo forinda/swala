@@ -86,7 +86,7 @@ pub fn offsetAt(v: *View, f: *zui.Ui.Frame, p: zui.Event.Point) !zui.text.hit.Pl
     const line: usize = @intFromFloat(std.math.clamp(@floor((@as(f64, p.y) - g.line0_y) / g.line_h), 0, count - 1));
     const col: usize = @intFromFloat(std.math.clamp(@round((@as(f64, p.x) - g.text_x) / g.column_w), 0, 1 << 24));
     const start = v.shownLineStart(line);
-    if (try v.laidLine(f, start, view_mod.font_size * g.scale, g.column_w)) |laid| {
+    if (try v.laidLine(f, start, v.textSize() * g.scale, g.column_w)) |laid| {
         const place = zui.text.hit.hit(&laid.run, laid.text, @floatCast(@as(f64, p.x) - g.text_x));
         return .{ .at = start + place.at, .trailing = place.trailing };
     }
@@ -225,7 +225,7 @@ pub fn reveal(v: *View, f: *zui.Ui.Frame, scroll: *zui.Scroll, bounds: *zui.Scro
     // where it is drawn.
     var col = try v.columnOf(f.arena, caret);
     const start = b.text.lineStartAt(caret);
-    if (try v.laidLine(f, start, view_mod.font_size * g.scale, g.column_w)) |laid| {
+    if (try v.laidLine(f, start, v.textSize() * g.scale, g.column_w)) |laid| {
         const x = zui.text.hit.caretAt(&laid.run, laid.text, v.placeOf(caret, start, laid.text.len));
         col = @intFromFloat(std.math.clamp(@floor(x / g.column_w), 0, 1 << 24));
         v.widest = @max(v.widest, draw.columnsOf(laid.run.width, g.column_w));
@@ -381,9 +381,31 @@ pub fn drawPreedit(v: *const View, f: *zui.Ui.Frame, caret: zui.DrawList.Rect, b
 /// those on the line), and the range each selects when clicked.
 /// None while lines are being counted (line numbers aren't shown).
 pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: lines.Range, known: bool) error{OutOfMemory}!View.Markers {
-    if (!known or !v.editor.decorations.any() or range.end <= range.first) return .{};
+    if (!known or range.end <= range.first) return .{};
     var list: std.ArrayList(zui.widgets.GutterMarker) = .empty;
     var ranges: std.ArrayList([2]usize) = .empty;
+    var hunks: std.ArrayList(?u32) = .empty;
+    // Changes against HEAD (#23): a bar on each line; the first line's a
+    // button saying what changed, the rest decoration.
+    const count = v.lines.count();
+    for (v.git_marks.hunks, 0..) |hk, k| {
+        const deleted = hk.b_len == 0;
+        const first: usize = if (deleted) @min(hk.b, count -| 1) else hk.b;
+        const last: usize = if (deleted) first + 1 else hk.b + hk.b_len;
+        if (last <= range.first or first >= range.end) continue;
+        for (@max(first, range.first)..@min(last, range.end)) |i| {
+            const label = if (i != first) "" else if (deleted)
+                try std.fmt.allocPrint(arena, "Deleted {s} {s} line {d}", .{ if (hk.a_len == 1) "line" else "lines", if (hk.b < count) "above" else "below", first + 1 })
+            else if (hk.b_len == 1)
+                try std.fmt.allocPrint(arena, "{s} line {d}", .{ if (hk.a_len == 0) "Added" else "Changed", first + 1 })
+            else
+                try std.fmt.allocPrint(arena, "{s} lines {d} to {d}", .{ if (hk.a_len == 0) "Added" else "Changed", first + 1, last });
+            try list.append(arena, .{ .line = i, .mark = .{ .bar = if (deleted) .deleted else if (hk.a_len == 0) .added else .changed }, .label = label });
+            try ranges.append(arena, .{ 0, 0 });
+            try hunks.append(arena, @intCast(k));
+        }
+    }
+    if (!v.editor.decorations.any()) return .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items };
     var at: ?usize = v.lines.start(range.first);
     for (range.first..range.end) |i| {
         const start = at orelse break;
@@ -411,10 +433,11 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
                     try std.fmt.allocPrint(arena, "{s} on line {d}: {s}", .{ word, i + 1, hover.cutText(d.message, 80) }),
             });
             try ranges.append(arena, .{ d.start, d.end });
+            try hunks.append(arena, null);
         }
         at = next;
     }
-    return .{ .markers = list.items, .ranges = ranges.items };
+    return .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items };
 }
 
 /// The text, its gutter and scrollbars, carets, selections, matches
@@ -434,7 +457,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     const count = v.lines.count();
     // The icon column holds decorations' markers; always there, so the
     // text doesn't move when they come and go.
-    const gutter_opts: zui.widgets.GutterOptions = .{ .faces = v.faces, .bars = false };
+    // The bar column only for a file in a repository (#23).
+    const gutter_opts: zui.widgets.GutterOptions = .{ .faces = v.faces, .bars = v.git_marks.base != null };
     const gutter_w = if (v.options.line_numbers) zui.widgets.gutterWidth(f, count, gutter_opts) else 0;
 
     // A row: the gutter, then the text in the rest. The text scrolls
@@ -468,7 +492,31 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         .step = 3 * line_h,
         .bar = bar,
     };
+    // Ctrl+wheel over the text zooms it instead (#88); the scroll it
+    // would have made is undone.
+    const before_wheel = scroll.*;
+    var wheel_zoom = false;
+    if (v.mods.ctrl) for (f.events, 0..) |e, i| {
+        if (e != .scroll or f.targets[i] != text_id) continue;
+        const dy = if (e.scroll.steps_y != 0) e.scroll.steps_y else e.scroll.y;
+        if (dy < 0) v.zoomIn() else if (dy > 0) v.zoomOut();
+        wheel_zoom = true;
+    };
     try scroll.update(f, text_id, bounds);
+    if (wheel_zoom) scroll.* = before_wheel;
+    // The zoom changed since the last frame: the first line shown stays
+    // first, then the caret is kept in view.
+    const old = v.geometry;
+    if (old.line_h > 0 and old.line_h != line_h) {
+        // In view before the zoom, the caret is kept in view after it.
+        const b = &v.editor.buffer;
+        if (b.text.lineOf((try v.editor.selectionsOf(Buffer.local)).caret(b, 0))) |line| {
+            const top = pad + @as(f64, @floatFromInt(line)) * old.line_h;
+            if (top >= scroll.y and top + old.line_h <= scroll.y + text_view.h) moved = true;
+        }
+        scroll.y = std.math.clamp((scroll.y - pad) * line_h / old.line_h + pad, 0, @max(0, bounds.content_h - text_view.h));
+        if (old.column_w > 0) scroll.x = std.math.clamp(scroll.x * digit / old.column_w, 0, @max(0, bounds.content_w - text_view.w));
+    }
     v.geometry = .{
         .text_x = @floatCast(text_view.x + digit - scroll.x),
         .line0_y = text_view.y + pad - scroll.y,
@@ -508,7 +556,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     const range = lines.visible(scroll.y, text_view.h, pad, line_h, count);
     const sel = try v.editor.selectionsOf(Buffer.local);
     const b = &v.editor.buffer;
-    const carets_on = v.caretsOn(f, sel, b);
+    // An editor group not active shows no caret (#188).
+    const carets_on = !v.drawing_other and v.caretsOn(f, sel, b);
     // This frame's edits to the parser; its newest tree, if one is in.
     if (v.syntax) |sy| if (sy.background) |bg| sy.highlights.follow(bg, b);
     const caret = sel.caret(b, 0);
@@ -566,6 +615,11 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             .clip = text_view,
         }, opts);
         for (g.clicks) |c| {
+            // A change bar opens the diff view at its change (#24).
+            if (c.on == .marker) if (marks.hunks[c.on.marker]) |k| {
+                if (k < v.git_marks.hunks.len) v.diff_view.open(v.git_marks.hunks[k].b);
+                continue;
+            };
             // A marker selects its decoration (where it is now); a
             // number its line as drawn last frame (what was clicked),
             // moved through edits made since, as a click on the text is.
@@ -754,6 +808,14 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
                     continue;
                 }
             }
+            // Vim's normal mode: a block over the character, see-through
+            // so the character shows (#144).
+            if (v.options.vim_mode and v.vim.mode == .normal and v.vim.line_kind == 0) {
+                var block = at_caret;
+                block.w = @max(caret_w, @round(digit));
+                try f.add(.{ .rect = .{ .rect = block, .color = f.theme.colors.caret.fade(0.5) } });
+                continue;
+            }
             // Blinked off: not drawn (input methods still use its place).
             if (carets_on) try f.add(.{ .rect = .{ .rect = at_caret, .color = f.theme.colors.caret } });
         };
@@ -806,6 +868,4 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     }
     f.endNode(); // document
     f.endNode(); // window
-    // What selection commands said, over everything, last.
-    _ = try zui.widgets.toasts(f, @src(), &v.toasts);
 }
