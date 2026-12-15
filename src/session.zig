@@ -61,7 +61,7 @@ pub const Session = struct {
 };
 
 /// The session file's path in the state folder for the folder `root`.
-fn nameOf(buf: []u8, root: []const u8) []const u8 {
+pub fn nameOf(buf: []u8, root: []const u8) []const u8 {
     return std.fmt.bufPrint(buf, "sessions/{x:0>16}.txt", .{std.hash.Wyhash.hash(0, root)}) catch unreachable;
 }
 
@@ -82,7 +82,7 @@ fn current(v: *View, buf: *Session) bool {
 /// Writes the project's session when it changed since last written.
 pub fn sync(v: *View) void {
     const store = v.recent_store orelse return;
-    if (v.project.root.len == 0) return;
+    if (v.project.root.len == 0 or v.session_held) return;
     var s: Session = undefined;
     if (!current(v, &s)) return;
     var text_buf: [max_file]u8 = undefined;
@@ -97,16 +97,20 @@ pub fn sync(v: *View) void {
         log.warn("sessions: {t}; session not kept", .{e});
         return;
     };
-    const tmp = "sessions/.new";
-    store.dir.writeFile(store.io, .{ .sub_path = tmp, .data = text }) catch |e| {
-        log.warn("{s}: {t}; session not kept", .{ name, e });
-        return;
-    };
-    store.dir.rename(tmp, store.dir, name, store.io) catch |e| {
+    // A temporary file of its own (another swala may be saving its
+    // folder's session meanwhile), renamed over the session.
+    write(store.dir, store.io, name, text) catch |e| {
         log.warn("{s}: {t}; session not kept", .{ name, e });
         return;
     };
     v.session_hash = hash;
+}
+
+fn write(dir: std.Io.Dir, io: std.Io, name: []const u8, text: []const u8) !void {
+    var file = try dir.createFileAtomic(io, name, .{ .replace = true });
+    defer file.deinit(io);
+    try file.file.writeStreamingAll(io, text);
+    try file.replace(io);
 }
 
 /// Opens the project's session: its files in tabs (those gone left
@@ -117,11 +121,22 @@ pub fn restore(v: *View) !bool {
     if (v.project.root.len == 0) return false;
     var name_buf: [64]u8 = undefined;
     const name = nameOf(&name_buf, v.project.root);
-    var buf: [max_file]u8 = undefined;
+    var buf: [max_file + 1]u8 = undefined; // a byte past: too big shows
+    // One that's there but can't be read is kept from being replaced
+    // by this run's tabs (`session_held`), until a folder's reads.
+    v.session_held = false;
     const text = store.dir.readFile(store.io, name, &buf) catch |e| {
-        if (e != error.FileNotFound) log.info("{s}: {t}; no session", .{ name, e });
+        if (e != error.FileNotFound) {
+            log.warn("{s}: {t}; its session is left as it is, and this run's not kept", .{ name, e });
+            v.session_held = true;
+        }
         return false;
     };
+    if (text.len > max_file) {
+        log.warn("{s}: past {d} bytes; its session is left as it is, and this run's not kept", .{ name, max_file });
+        v.session_held = true;
+        return false;
+    }
     const s = Session.parse(text);
     // The untitled tab left in their place, untouched, goes.
     const blank = if (fs.list.items.len == 1 and fs.list.items[0].doc.isUntitled() and !fs.list.items[0].doc.modified()) fs.list.items[0] else null;

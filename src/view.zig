@@ -141,6 +141,9 @@ pub const View = struct {
     /// The project's session as last written (session.zig): written
     /// again only when it changes.
     session_hash: ?u64 = null,
+    /// The project's session is there but couldn't be read: not
+    /// replaced (`session.sync`) while the project is open (#182).
+    session_held: bool = false,
     /// A menu bar item chosen, run in the next frame (`buildChrome`).
     menu_action: ?keymap.Action = null,
     /// A menu showed in the last frame (the menu bar's, a context
