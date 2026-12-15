@@ -366,6 +366,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "font": "JetBrains Mono, monospace", // fonts in order, the bundled JetBrains Mono always last
   "theme": "dark",                     // dark, light, or a theme file's name
   "font_size": 14,                     // logical pixels, 6 to 72
+  "keymap_preset": "vscode",           // vscode, jetbrains or sublime
   "tab_width": 4,                      // 1 to 16
   "line_numbers": true,
   "hot_exit": true,
@@ -384,6 +385,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `font` | `"monospace"` | Font families in order, comma-separated (`SWALA_FONT` wins over it) |
 | `theme` | `"default"` | a theme, drawn light or dark as your desktop's color scheme says: `default` (swala's pair), `dark` or `light` (always that one), or a theme's `<name>`; `{ "light": "<name>", "dark": "<name>" }` picks one for each |
 | `font_size` | `14` | The text's size in logical pixels, 6 to 72; Ctrl+= and Ctrl+- zoom it for the run |
+| `keymap_preset` | `"vscode"` | Which editor's keys swala starts from: `vscode`, `jetbrains` or `sublime` ([Keymap presets](#keymap-presets)); keymap.json goes over them |
 | `tab_width` | `4` | Columns between tab stops, 1 to 16 |
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
 | `hot_exit` | `true` | Quitting asks nothing: unsaved changes and untitled files are kept (in swala's state folder, `backups/`) and come back with the folder's tabs next time; a file changed on disk since is flagged and not overwritten. `false` asks to save them instead |
@@ -461,9 +463,32 @@ A syntax color that reads at less than 4.5:1 on the theme's background is logged
 name and ratio. With the desktop's high contrast on, every syntax color is raised to 7:1, keeping its hue, as the
 window's own colors are; switching back gives the theme's colors again.
 
+### Keymap presets
+
+`keymap_preset` in config.json (or Keymap in the settings window) picks which editor's keys swala starts from, as Zed's
+base keymaps do; it applies at once, and keymap.json goes over it. `vscode` is the [Key bindings](#key-bindings) above.
+The others change only keys of actions swala has, from each editor's Linux keymap; every other key stays VS Code's:
+
+| Action | `jetbrains` | `sublime` |
+|---|---|---|
+| Command palette | `Ctrl+Shift+A` (not `Ctrl+Shift+P`) | |
+| Quick open | `Ctrl+Shift+N` (not `Ctrl+P`); `Ctrl+E` the file used before | |
+| Go to definition | `Ctrl+B` (not `F12`) | |
+| Explorer | `Alt+1` (not `Ctrl+B`) | `Ctrl+K Ctrl+B` (not `Ctrl+B`) |
+| Problems | `Alt+6`; next, previous `F2`, `Shift+F2` (not `F8`) | next, previous `F4`, `Shift+F4` (not `F8`) |
+| Settings | `Ctrl+Alt+S` (not `Ctrl+Comma`) | |
+| What's at the caret | `Ctrl+Q` (not `Ctrl+K Ctrl+I`) | |
+| Replace | `Ctrl+R` (not `Ctrl+H`) | |
+| Close tab | `Ctrl+F4` (not `Ctrl+W`) | |
+| Next, previous tab | `Alt+Right`, `Alt+Left` (not `Ctrl+PageDown`, `Ctrl+PageUp`) | |
+| Redo | `Ctrl+Shift+Z` only (not `Ctrl+Y`) | |
+| Select all matches | | `Alt+F3` (not `Ctrl+Shift+L`) |
+| Split into lines | | `Ctrl+Shift+L` (not `Shift+Alt+I`) |
+| Add a cursor above, below | | `Alt+Shift+Up`, `Alt+Shift+Down` (not `Ctrl+Alt+Up`, `Ctrl+Alt+Down`) |
+
 ### keymap.json
 
-`~/.config/swala/keymap.json` binds keys over the defaults, and is watched as `config.json` is. It layers as
+`~/.config/swala/keymap.json` binds keys over the preset's, and is watched as `config.json` is. It layers as
 `config.json` does (`keymap.json` in the same folders), each binding from the most specific file, `null` unbinding
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with

@@ -21,6 +21,10 @@
   // zoom it for the run.
   "font_size": 14,
 
+  // Which editor's keys to start from: vscode, jetbrains or sublime.
+  // keymap.json goes over them.
+  "keymap_preset": "vscode",
+
   // Columns per tab, 1 to 16.
   "tab_width": 4,
 

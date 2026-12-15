@@ -11,6 +11,7 @@
 //!   "font": "JetBrains Mono, monospace", // as $SWALA_FONT
 //!   "theme": "light",                   // dark, light, or a theme file
 //!   "font_size": 14,                     // logical pixels, 6 to 72 (#88)
+//!   "keymap_preset": "vscode",           // vscode, jetbrains or sublime (#143)
 //!   "tab_width": 4,                      // 1 to 16
 //!   "line_numbers": true,
 //!   "hot_exit": true,                    // quit keeps unsaved work (#141)
@@ -90,6 +91,10 @@ pub const Options = struct {
 };
 
 /// One language's own settings.
+/// Which editor's keys swala starts from (#143); keymap.json goes over
+/// them.
+pub const KeymapPreset = enum { vscode, jetbrains, sublime };
+
 /// Where the settings the settings window shows come from.
 pub const From = struct {
     font: ?layersMod.Kind = null,
@@ -97,6 +102,7 @@ pub const From = struct {
     tab_width: ?layersMod.Kind = null,
     line_numbers: ?layersMod.Kind = null,
     font_size: ?layersMod.Kind = null,
+    keymap_preset: ?layersMod.Kind = null,
 };
 
 /// The theme drawn in the desktop's light and dark color schemes: a
@@ -179,6 +185,8 @@ pub const Config = struct {
     font: []const u8 = "monospace",
     /// The theme for each of the desktop's color schemes (#81).
     theme: Themes = .{},
+    /// Which editor's keys swala starts from (#143).
+    keymap_preset: KeymapPreset = .vscode,
     options: Options = .{},
     languages: []const Language = &.{},
     file_types: []const FileType = &.{},
@@ -290,6 +298,12 @@ pub const Config = struct {
                     c.theme = .{ .light = v.string, .dark = v.string };
                     c.from.theme = c.kind;
                 }
+            } else if (std.mem.eql(u8, key, "keymap_preset")) {
+                const p = if (v == .string) std.meta.stringToEnum(KeymapPreset, v.string) else null;
+                if (p) |got| {
+                    c.keymap_preset = got;
+                    c.from.keymap_preset = c.kind;
+                } else log.warn("{s}: keymap_preset: not vscode, jetbrains or sublime; left out", .{file});
             } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "font_size")) {
                 if (c.options.set(key, v)) {
                     if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind;
@@ -777,7 +791,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "theme", "tab_width", "line_numbers", "hot_exit", "languages", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "theme", "keymap_preset", "tab_width", "line_numbers", "hot_exit", "languages", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1398,5 +1412,16 @@ test "font_size (#88): logical pixels from 6 to 72, whole or not; others left ou
         var c = try Config.parse(testing.allocator, case[0], "config.json");
         defer c.deinit();
         try testing.expectEqual(case[1], c.options.font_size);
+    }
+}
+
+test "keymap_preset (#143): vscode, jetbrains or sublime; another left out" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    for ([_]struct { []const u8, KeymapPreset }{ .{ "{ \"keymap_preset\": \"jetbrains\" }", .jetbrains }, .{ "{ \"keymap_preset\": \"sublime\" }", .sublime }, .{ "{ \"keymap_preset\": \"emacs\" }", .vscode }, .{ "{ \"keymap_preset\": 1 }", .vscode } }) |case| {
+        var c = try Config.parse(testing.allocator, case[0], "config.json");
+        defer c.deinit();
+        try testing.expectEqual(case[1], c.keymap_preset);
     }
 }

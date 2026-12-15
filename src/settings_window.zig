@@ -276,6 +276,13 @@ pub const Window = struct {
         var lines = c.options.line_numbers;
         if (try ed.switchRow(@src(), "Line numbers", &lines, .{ .subtitle = sourceText(c.from.line_numbers), .disabled = locked }))
             out.wrote = w.write(ctx, "line_numbers", if (lines) "true" else "false") or out.wrote;
+        // Keys (#143): which editor's keys swala starts from.
+        const presets = [_][]const u8{ "VS Code", "JetBrains", "Sublime Text" };
+        var preset: usize = @backingInt(c.keymap_preset);
+        if (try ed.comboRow(@src(), "Keymap", &presets, &preset, .{ .subtitle = sourceText(c.from.keymap_preset), .disabled = locked }))
+            out.wrote = w.write(ctx, "keymap_preset", try std.fmt.allocPrint(a, "\"{t}\"", .{@as(config.KeymapPreset, @fromBackingInt(@intCast(preset)))})) or out.wrote;
+        if (c.from.keymap_preset == .user and !locked and try ed.buttonRow(@src(), "Reset keymap", .{}))
+            out.wrote = w.write(ctx, "keymap_preset", null) or out.wrote;
         if (c.from.font_size == .user and !locked and try ed.buttonRow(@src(), "Reset font size", .{}))
             out.wrote = w.write(ctx, "font_size", null) or out.wrote;
         if (c.from.tab_width == .user and !locked and try ed.buttonRow(@src(), "Reset tab width", .{}))
