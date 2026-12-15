@@ -260,6 +260,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+M` | Tab moves the focus between regions (as F6), shown in the status bar; again, it types a tab (`toggle_tab_moves_focus`) |
 | `Shift+Alt+F1` | Accessibility help: the keys for regions, the palette and Tab's mode (`show_accessibility_help`) |
 | `Ctrl+Equal`, `Ctrl+Minus`, `Ctrl+0` (and the keypad's `Ctrl+KpAdd`, `Ctrl+KpSubtract`, `Ctrl+Kp0`) | The text bigger, smaller, back to `font_size`: 10% steps from 50% to 300%, for this run; also Ctrl+wheel over the text (`zoom_in`, `zoom_out`, `zoom_reset`) |
+| `Ctrl+Shift+Equal`, `Ctrl+Shift+Minus`, `Ctrl+Shift+0` | The whole window bigger, smaller, back to `window_zoom`: panels, popups and the settings window too, 10% steps from 50% to 300%, for this run (`window_zoom_in`, `window_zoom_out`, `window_zoom_reset`) |
 | `Ctrl+Shift+E` | Show the explorer and focus it (`focus_explorer`) |
 | `Ctrl+Shift+G` | Show or hide Source Control, what changed in the project's Git repository (`toggle_source_control`) |
 | `Ctrl+O` | Open files through the desktop's file dialog, each in a tab (`open_file`) |
@@ -310,6 +311,7 @@ with its description and a JSON Schema of its arguments.
 | `next_change`, `previous_change`, `show_change` | The caret to the next or previous change against HEAD (wrapping); what the lines of the change at the caret were |
 | `toggle_tab_moves_focus`, `show_accessibility_help` | Tab moves the focus between regions, or types a tab again; the keys a keyboard or screen reader user needs, said |
 | `zoom_in`, `zoom_out`, `zoom_reset` | The text a 10% step bigger or smaller (50% to 300%), or back to `font_size`; for this run, config.json unchanged |
+| `window_zoom_in`, `window_zoom_out`, `window_zoom_reset` | The whole window a 10% step bigger or smaller (50% to 300%), or back to `window_zoom`; for this run, config.json unchanged |
 | `toggle_panel`, `focus_problems`, `focus_explorer` | The bottom panel shown or hidden; the problems or the explorer shown and focused |
 | `open_settings` | The Settings tab, or its window when it was moved into one |
 | `show_welcome` | The Welcome tab: ways to start, the folders and files opened lately |
@@ -383,6 +385,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "font": "JetBrains Mono, monospace", // fonts in order, the bundled JetBrains Mono always last
   "theme": "dark",                     // dark, light, or a theme file's name
   "font_size": 14,                     // logical pixels, 6 to 72
+  "window_zoom": 100,                  // the whole window, 50 to 300%
   "keymap_preset": "vscode",           // vscode, jetbrains or sublime
   "tab_width": 4,                      // 1 to 16
   "line_numbers": true,
@@ -403,6 +406,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `font` | `"monospace"` | Font families in order, comma-separated (`SWALA_FONT` wins over it) |
 | `theme` | `"default"` | a theme, drawn light or dark as your desktop's color scheme says: `default` (swala's pair), `dark` or `light` (always that one), or a theme's `<name>`; `{ "light": "<name>", "dark": "<name>" }` picks one for each |
 | `font_size` | `14` | The text's size in logical pixels, 6 to 72; Ctrl+= and Ctrl+- zoom it for the run |
+| `window_zoom` | `100` | The whole window's zoom in percent, 50 to 300; Ctrl+Shift+= and Ctrl+Shift+- zoom it for the run |
 | `keymap_preset` | `"vscode"` | Which editor's keys swala starts from: `vscode`, `jetbrains` or `sublime` ([Keymap presets](#keymap-presets)); keymap.json goes over them |
 | `tab_width` | `4` | Columns between tab stops, 1 to 16 |
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
@@ -542,7 +546,7 @@ registers other than `+`, visual block.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `review_changes`, `split_editor`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `show_accessibility_help`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `review_changes`, `split_editor`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `show_accessibility_help`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
 
 ```jsonc
 {
