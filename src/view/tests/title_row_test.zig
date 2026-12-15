@@ -94,3 +94,28 @@ test "title row: a wide window: every menu, no \"…\"" {
     try std.testing.expect(nodeOf(&h.ui, .menuitem, "Help") != null);
     try std.testing.expect(nodeOf(&h.ui, .menuitem, "More") == null);
 }
+
+test "title row: swala's frame: the line under the row runs under the menus too, not covered by them" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    h.ui.title_bar = .app;
+    h.w.offers_decorations = false;
+    h.w.decorations = .client;
+    h.ui.theme = zui.Theme.light;
+    try h.w.resize(800, 300, 1);
+    try h.frame();
+    const bar = menuBar(&h.ui) orelse return error.TestNoMenuBar;
+    const b = h.w.bitmap();
+    const at = struct {
+        fn at(bm: anytype, x: usize, yy: usize) u32 {
+            return bm.pixels[yy * bm.stride + x];
+        }
+    }.at;
+    // The line: at the right edge, the first change down from the top.
+    var y: usize = 1;
+    while (y < 100 and at(b, 799, y) == at(b, 799, 0)) y += 1;
+    try std.testing.expect(y < 100);
+    // Under "File", as at the window's right edge.
+    try std.testing.expectEqual(at(b, 799, y), at(b, @intFromFloat(bar.bounds.x + 10), y));
+}

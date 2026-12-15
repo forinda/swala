@@ -54,8 +54,6 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, state: menu_ba
     }
     const s = f.scale;
     try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
-    // The region line under the row (#169).
-    try divider.horizontal(f, rect.x, rect.y + rect.h - line, rect.w);
     // Built first, so the menus and buttons over it take their clicks.
     try zui.widgets.dragArea(f, @src(), rect, .{});
     const logo = @round(rect.h - 12 * s);
@@ -73,5 +71,8 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, state: menu_ba
     const side = @max(menus_x + menus_w - rect.x, used);
     const room: zui.DrawList.Rect = .{ .x = rect.x + side, .y = rect.y, .w = rect.w - 2 * side, .h = rect.h };
     if (room.w > 0) try zui.widgets.label(f, room, try title(v, f.arena), .{ .@"align" = .center, .color = if (f.focused) f.theme.colors.text else f.theme.colors.text_muted });
+    // The region line under the row (#169), last: the menus' own
+    // background would cover it.
+    try divider.horizontal(f, rect.x, rect.y + rect.h - line, rect.w);
     return entry;
 }
