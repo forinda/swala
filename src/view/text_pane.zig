@@ -556,7 +556,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     const range = lines.visible(scroll.y, text_view.h, pad, line_h, count);
     const sel = try v.editor.selectionsOf(Buffer.local);
     const b = &v.editor.buffer;
-    const carets_on = v.caretsOn(f, sel, b);
+    // An editor group not active shows no caret (#188).
+    const carets_on = !v.drawing_other and v.caretsOn(f, sel, b);
     // This frame's edits to the parser; its newest tree, if one is in.
     if (v.syntax) |sy| if (sy.background) |bg| sy.highlights.follow(bg, b);
     const caret = sel.caret(b, 0);
@@ -614,9 +615,9 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             .clip = text_view,
         }, opts);
         for (g.clicks) |c| {
-            // A change bar says what the lines were (#23).
+            // A change bar opens the diff view at its change (#24).
             if (c.on == .marker) if (marks.hunks[c.on.marker]) |k| {
-                @import("input.zig").showChangeAt(v, k);
+                if (k < v.git_marks.hunks.len) v.diff_view.open(v.git_marks.hunks[k].b);
                 continue;
             };
             // A marker selects its decoration (where it is now); a
@@ -807,6 +808,14 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
                     continue;
                 }
             }
+            // Vim's normal mode: a block over the character, see-through
+            // so the character shows (#144).
+            if (v.options.vim_mode and v.vim.mode == .normal and v.vim.line_kind == 0) {
+                var block = at_caret;
+                block.w = @max(caret_w, @round(digit));
+                try f.add(.{ .rect = .{ .rect = block, .color = f.theme.colors.caret.fade(0.5) } });
+                continue;
+            }
             // Blinked off: not drawn (input methods still use its place).
             if (carets_on) try f.add(.{ .rect = .{ .rect = at_caret, .color = f.theme.colors.caret } });
         };
@@ -859,6 +868,4 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     }
     f.endNode(); // document
     f.endNode(); // window
-    // What selection commands said, over everything, last.
-    _ = try zui.widgets.toasts(f, @src(), &v.toasts);
 }

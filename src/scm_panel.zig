@@ -10,8 +10,8 @@
 //! Read again when the view opens, after a save, and when the window
 //! gets the focus back (`stale`), on a thread of its own (`poll`): a
 //! frame never waits for it.
-// ponytail: no staging, committing or diffs yet: stories of their own
-// (#156). A read asked for while one runs waits for it to end, not
+// ponytail: no staging or committing yet (#202); diffs are the diff view
+// and Review Changes (#24, #156). A read asked for while one runs waits for it to end, not
 // cancelled.
 
 const std = @import("std");

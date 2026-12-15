@@ -81,12 +81,17 @@ test "source control: a file chosen opens; a save reads the status again" {
     try h.frame();
     try h.frame();
     try std.testing.expect(std.mem.endsWith(u8, h.view.document.?.path, "modified.txt"));
+    // Its changes shown (#24).
+    try std.testing.expect(h.view.diff_view.shown);
+    h.view.diff_view.shown = false;
     // Saved unchanged: still modified against the index, read again.
     h.view.scm.stale = false;
     _ = h.view.saveNow();
     try std.testing.expect(h.view.scm.stale);
     try h.frame();
-    try std.testing.expect(!h.view.scm.stale and h.view.scm.busy());
+    // The read started (a fast one may be in already: a frame can be
+    // built twice).
+    try std.testing.expect(!h.view.scm.stale);
     try settle(&h);
 }
 
