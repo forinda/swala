@@ -247,3 +247,147 @@ test "Open Folder with unsaved changes, Save: saved, then the switch" {
     try std.testing.expect(std.mem.startsWith(u8, saved, "kept "));
     try std.testing.expect(!h.view.closing);
 }
+
+/// The view, and the portal answering each save dialog with the next of
+/// `uris`; an Open Folder dialog with `folder`.
+const SaveEach = struct {
+    view: *View,
+    portal: *FakePortal,
+    folder: []const []const u8,
+    uris: []const []const u8,
+    saved: usize = 0,
+    opened: bool = false,
+
+    fn build(app: *SaveEach, f: *zui.Ui.Frame) !void {
+        try app.view.build(f);
+        if (!app.opened and app.view.open_dialog != null) {
+            app.opened = true;
+            try app.portal.answerOpen(0, app.folder);
+        } else if (app.view.save_as != null and app.saved < app.uris.len) {
+            try app.portal.answerSave(0, app.uris[app.saved]);
+            app.saved += 1;
+        }
+    }
+};
+
+fn untitledWith(h: *Harness, text: []const u8) !void {
+    try h.view.newFile();
+    try h.frame();
+    h.w.inject(.{ .text = .init(text) });
+    try h.frame();
+}
+
+test "Open Folder (#182): Save with two untitled tabs asks where for each, then switches" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var portal: FakePortal = try .init(&h.ui);
+    defer portal.deinit();
+    try untitledWith(&h, "one");
+    try untitledWith(&h, "two");
+    // A named tab shown when Save is pressed.
+    try h.view.showOpen(h.view.files.?.list.items[0]);
+    try h.frame();
+    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = abs_buf[0..try p.tmp.dir.realPathFile(std.testing.io, "other", &abs_buf)];
+    var uri_buf: [3][std.fs.max_path_bytes + 16]u8 = undefined;
+    const folder = [_][]const u8{try std.fmt.bufPrint(&uri_buf[0], "file://{s}", .{dir})};
+    var here_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const here = here_buf[0..try p.tmp.dir.realPathFile(std.testing.io, ".", &here_buf)];
+    const uris = [_][]const u8{
+        try std.fmt.bufPrint(&uri_buf[1], "file://{s}/one.txt", .{here}),
+        try std.fmt.bufPrint(&uri_buf[2], "file://{s}/two.txt", .{here}),
+    };
+    chord(&h);
+    try h.frame();
+    var app: SaveEach = .{ .view = &h.view, .portal = &portal, .folder = &folder, .uris = &uris };
+    try h.ui.run(std.testing.io, &h.w, &app, SaveEach.build);
+    try h.frame();
+    h.clickNode(.button, "Save");
+    try h.frame();
+    var n: usize = 0;
+    while (app.saved < 2 or !std.mem.eql(u8, h.view.project.root, dir)) : (n += 1) {
+        if (n > 20) return error.TestNotSwitched;
+        try h.ui.run(std.testing.io, &h.w, &app, SaveEach.build);
+        try h.frame();
+    }
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("one", try p.tmp.dir.readFile(std.testing.io, "one.txt", &buf));
+    try std.testing.expectEqualStrings("two", try p.tmp.dir.readFile(std.testing.io, "two.txt", &buf));
+}
+
+test "Open Folder (#182): a file chosen as the folder changes nothing, and says so" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var portal: FakePortal = try .init(&h.ui);
+    defer portal.deinit();
+    const root = h.view.project.root;
+    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const file = abs_buf[0..try p.tmp.dir.realPathFile(std.testing.io, "other/x.txt", &abs_buf)];
+    var uri_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    const uris = [_][]const u8{try std.fmt.bufPrint(&uri_buf, "file://{s}", .{file})};
+    chord(&h);
+    try h.frame();
+    var app: OpenApp = .{ .view = &h.view, .portal = &portal, .response = 0, .uris = &uris };
+    try h.ui.run(std.testing.io, &h.w, &app, OpenApp.build);
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings(root, h.view.project.root);
+    _ = nodeOf(&h.ui, .tab, "a.txt") orelse return error.TestExpectedTab;
+    try std.testing.expect(h.view.notice.revealed);
+}
+
+test "Open Folder (#182): a file saved from Untitled on the way out is in the old folder's session" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try p.tmp.dir.createDirPath(std.testing.io, "state");
+    var state = try p.tmp.dir.openDir(std.testing.io, "state", .{});
+    defer state.close(std.testing.io);
+    h.view.recent_store = .{ .io = std.testing.io, .dir = state };
+    var portal: FakePortal = try .init(&h.ui);
+    defer portal.deinit();
+    const root = try std.testing.allocator.dupe(u8, h.view.project.root);
+    defer std.testing.allocator.free(root);
+    try untitledWith(&h, "new");
+    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = abs_buf[0..try p.tmp.dir.realPathFile(std.testing.io, "other", &abs_buf)];
+    var uri_buf: [2][std.fs.max_path_bytes + 16]u8 = undefined;
+    const folder = [_][]const u8{try std.fmt.bufPrint(&uri_buf[0], "file://{s}", .{dir})};
+    var here_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const here = here_buf[0..try p.tmp.dir.realPathFile(std.testing.io, ".", &here_buf)];
+    const uris = [_][]const u8{try std.fmt.bufPrint(&uri_buf[1], "file://{s}/new.txt", .{here})};
+    chord(&h);
+    try h.frame();
+    var app: SaveEach = .{ .view = &h.view, .portal = &portal, .folder = &folder, .uris = &uris };
+    try h.ui.run(std.testing.io, &h.w, &app, SaveEach.build);
+    try h.frame();
+    h.clickNode(.button, "Save");
+    try h.frame();
+    try h.ui.run(std.testing.io, &h.w, &app, SaveEach.build);
+    try h.frame();
+    try std.testing.expectEqualStrings(dir, h.view.project.root);
+    var name_buf: [64]u8 = undefined;
+    var buf: [4096]u8 = undefined;
+    const text = try state.readFile(std.testing.io, @import("../../session.zig").nameOf(&name_buf, root), &buf);
+    try std.testing.expect(std.mem.indexOf(u8, text, "new.txt") != null);
+}

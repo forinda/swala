@@ -152,7 +152,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer if (last) |l| gpa.free(l);
     const project = folder orelse last;
     const root = project orelse cwd_root;
-    view.project.root = project orelse "";
+    try startProject(view, project);
     // The environment programs start with (#150): swala's own, the
     // login shell's once read (servers wait for it), each trusted
     // project's.
@@ -170,6 +170,13 @@ pub fn main(init: std.process.Init) !u8 {
         break :blk null;
     } else null;
     servers.hold = probe != null;
+    // Ended here if the start fails before `App` takes it (its thread
+    // wakes `ui`, which goes after it).
+    var probe_owned = probe;
+    defer if (probe_owned) |p| if (p.finish()) |map| {
+        var m = map;
+        m.deinit();
+    } else |_| {};
     view.servers = &servers;
     // The project's session (#138): its tabs back; with no arguments and
     // none, the Welcome tab.
@@ -247,6 +254,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer if (build_options.debug_server) debug.deinit();
     var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = if (shown) |o| o.languageName() else null, .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path, .penv = &penv, .probe = probe, .spawner = &spawner, .shell = env_probe.projectShell(env) };
     defer app.settings.deinit(gpa);
+    probe_owned = null; // the app's now
     defer app.stopProbe();
     // For timing a start (hyperfine): the run ends once the first frame
     // is shown.
@@ -507,10 +515,12 @@ const App = struct {
         // Another folder, or its trust changed: its settings whatever the
         // last ones were, so a trust taken back never leaves settings
         // made under it in use; failing that, its servers go.
-        app.reloadWith(!same or trust_changed) catch |e| {
-            if (!app.project.trusted) app.config.language_servers = &.{};
-            return e;
-        };
+        const reloaded = app.reloadWith(!same or trust_changed);
+        if (std.meta.isError(reloaded) and !app.project.trusted) app.config.language_servers = &.{};
+        // Servers started under the last trust stop, and start again from
+        // the settings now in force (#182).
+        if (trust_changed) if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
+        try reloaded;
         v.askTrust(if (app.project.trusted) &.{} else app.config.gated);
     }
 
@@ -612,6 +622,9 @@ const App = struct {
             app.view.settings_window = false;
         };
         try app.openSettings(f);
+        // A folder opened or its trust changed in this frame: its
+        // settings before any server starts for its files (#182).
+        try app.followProject();
         if (app.servers) |s| try s.flush(f);
     }
 
@@ -847,6 +860,47 @@ test "a folder's own settings: those that run programs wait for its trust (#152)
     try std.testing.expect(!serverNamed(&config, "./run-me"));
 }
 
+test "a folder swala starts in is the project its settings and trust follow, as one opened later (#182)" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    defer @import("lines.zig").setTabWidth(4);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "state");
+    try tmp.dir.createDirPath(io, "project/.swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "project/.swala/config.json", .data = "{ \"tab_width\": 6, \"language_servers\": { \"zig\": { \"command\": [\"./run-me\"] } } }" });
+    var state = try tmp.dir.openDir(io, "state", .{});
+    defer state.close(io);
+    view.trust_store = .{ .io = io, .dir = state };
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(io, "project", &buf)];
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    defer app.project.deinit(io, gpa);
+    try startProject(&view, root);
+    buf[0] = 0; // the view keeps a copy of its own
+    try app.followProject();
+    try std.testing.expectEqual(6, view.options.tab_width);
+    try std.testing.expect(view.trust_ask.revealed);
+    try view.trustFolder();
+    try app.followProject();
+    try std.testing.expect(serverNamed(&config, "./run-me"));
+    // A file alone, or nothing: no project.
+    var other = try View.init(gpa, &.{}, &editor);
+    defer other.deinit();
+    try startProject(&other, null);
+    try std.testing.expectEqual(null, other.project_root);
+    try std.testing.expectEqualStrings("", other.project.root);
+}
+
 test "a remote client can't trust a folder, whatever author it names (#152)" {
     const gpa = std.testing.allocator;
     var editor = try @import("Editor.zig").init(gpa, "x");
@@ -1070,6 +1124,21 @@ fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.proces
 /// opened (as many as fit, the others counted).
 /// `arg`, when it names a folder (`swala <folder>`): its absolute path
 /// in `buf`, the project to open; null for a file or nothing there.
+/// The folder swala starts in, as Open Folder makes one the project
+/// (the view's own copy, `project_root`, which the folder's settings,
+/// its trust and its environment follow), short of what needs the
+/// window; none: no project (#182).
+fn startProject(view: *View, project: ?[]const u8) error{OutOfMemory}!void {
+    const p = project orelse {
+        view.project.root = "";
+        return;
+    };
+    const owned = try view.editor.gpa.dupe(u8, p);
+    if (view.project_root) |r| view.editor.gpa.free(r);
+    view.project_root = owned;
+    view.project.root = owned;
+}
+
 fn folderArg(io: std.Io, arg: []const u8, buf: []u8) ?[]const u8 {
     var dir = std.Io.Dir.cwd().openDir(io, arg, .{}) catch return null;
     defer dir.close(io);

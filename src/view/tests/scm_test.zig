@@ -155,3 +155,28 @@ test "source control: the window's focus back reads the status again" {
     try std.testing.expect(h.view.scm.busy());
     try settle(&h);
 }
+
+fn noWake(_: *anyopaque) void {}
+
+test "source control (#182): closing with a read under way frees it, never touching the job after it's gone" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // the fixture's links
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try @import("../../git/status.zig").writeWorkTree(tmp.dir);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    var s: @import("../../scm_panel.zig").SourceControl = .{};
+    s.walk_options.global = .{};
+    s.stale = true;
+    var ctx: u8 = 0;
+    s.poll(std.testing.allocator, std.testing.io, root, .{ .ctx = &ctx, .call = noWake });
+    // The read ends with no poll taking it: its result is the job's when
+    // the window closes.
+    const j = s.job orelse return error.TestNoRead;
+    var n: usize = 0;
+    while (!j.done.load(.acquire)) : (n += 1) {
+        if (n > 5000) return error.TestTimeout;
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    s.deinit();
+}

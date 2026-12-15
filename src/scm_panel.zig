@@ -74,20 +74,24 @@ pub const SourceControl = struct {
             j.wake.call(j.wake.ctx);
         }
 
-        fn finish(j: *Job) void {
+        /// Waits for the thread and frees the job; the read's result,
+        /// taken now that the thread is done.
+        fn finish(j: *Job) error{OutOfMemory}!Read {
             j.thread.join();
+            const result = j.result;
             j.gpa.free(j.root);
             j.gpa.destroy(j);
+            return result;
         }
     };
 
     pub const Done = @import("rope.zig").Rope.Done;
 
     pub fn deinit(s: *SourceControl) void {
-        if (s.job) |j| {
-            j.finish();
-            if (j.result) |*r| r.arena.deinit() else |_| {}
-        }
+        if (s.job) |j| if (j.finish()) |r| {
+            var arena = r.arena;
+            arena.deinit();
+        } else |_| {};
         if (s.status) |*r| r.arena.deinit();
         s.* = undefined;
     }
@@ -112,9 +116,7 @@ pub const SourceControl = struct {
         if (s.job) |j| {
             if (!j.done.load(.acquire)) return;
             s.job = null;
-            const result = j.result;
-            j.finish();
-            if (result) |r| {
+            if (j.finish()) |r| {
                 if (s.status) |*old| old.arena.deinit();
                 s.status = r;
                 if (s.selected >= r.rows.len) s.selected = 0;

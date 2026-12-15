@@ -365,7 +365,7 @@ pub const FakePortal = struct {
 
     /// Answers the save dialog swala asked for: `response` 0 with `uri`
     /// chosen, 1 cancelled, 2 failed.
-    fn answerSave(p: *FakePortal, response: u32, uri: []const u8) !void {
+    pub fn answerSave(p: *FakePortal, response: u32, uri: []const u8) !void {
         return p.answer("SaveFile", response, &.{uri});
     }
 

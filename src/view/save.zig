@@ -52,9 +52,13 @@ pub fn saveAs(v: *View, f: *zui.Ui.Frame) !void {
         switch (c.result) {
             .chosen => {
                 v.saveTo(asked.doc, c.paths[0]);
-                // Saved for a close (#60): the window goes once
-                // nothing else is left unsaved.
-                if (v.close_after_save and !asked.doc.isUntitled() and (v.closing_tab != null or (try v.changedDocs(f.arena)).len == 0)) try v.finishClose(f);
+                // Saved for a close (#60): the next untitled file asked
+                // about (#182); the window goes once nothing else is
+                // left unsaved.
+                if (v.close_after_save and !asked.doc.isUntitled()) {
+                    if (v.closing_tab == null and try askNextUntitled(v)) continue;
+                    if (v.closing_tab != null or (try v.changedDocs(f.arena)).len == 0) try v.finishClose(f);
+                }
                 v.close_after_save = false;
                 callOff(v);
             },
@@ -90,6 +94,23 @@ pub fn saveAs(v: *View, f: *zui.Ui.Frame) !void {
         },
     };
     v.save_as = .{ .id = id, .doc = d };
+}
+
+/// Shows the next untitled file with changes and asks where to save it
+/// (`save_wanted`); false when there's none.
+fn askNextUntitled(v: *View) !bool {
+    const fs = v.files orelse {
+        const d = v.document orelse return false;
+        if (!d.isUntitled() or !d.modified()) return false;
+        v.save_wanted = true;
+        return true;
+    };
+    for (fs.list.items) |o| if (o.doc.isUntitled() and o.doc.modified()) {
+        try v.showOpen(o);
+        v.save_wanted = true;
+        return true;
+    };
+    return false;
 }
 
 /// Closes the window: this frame is its last.
@@ -157,6 +178,18 @@ pub fn switchFolder(v: *View, f: *zui.Ui.Frame, path: []const u8) !void {
 /// Closes every tab, whatever its changes (an untitled file left), and
 /// makes `path` the project.
 fn switchFolderNow(v: *View, f: *zui.Ui.Frame, path: []const u8) !void {
+    // Still a folder (a recent one may be a file now): else nothing
+    // changes (#182).
+    if (v.files) |fs| {
+        var dir = std.Io.Dir.cwd().openDir(fs.io, path, .{}) catch |e| {
+            v.say(.warning, "{f} can't be opened as a folder ({t}); this folder stays open.", .{ std.unicode.fmtUtf8(std.fs.path.basename(path)), e });
+            return;
+        };
+        dir.close(fs.io);
+    }
+    // The departing folder's session as it is now: a file just saved
+    // from Untitled on the way out included (#182).
+    @import("../session.zig").sync(v);
     if (v.files) |fs| {
         const old = try f.arena.dupe(*@import("../files.zig").Files.Open, fs.list.items);
         for (old) |o| try v.closeTabNow(o);
@@ -241,7 +274,7 @@ pub fn saveChangesDialog(v: *View, f: *zui.Ui.Frame) !void {
             };
         }
         if (untitled) {
-            v.save_wanted = true; // `saveAs`, this frame
+            _ = try askNextUntitled(v); // `saveAs`, this frame
             v.close_after_save = true;
         } else try v.finishClose(f);
     }

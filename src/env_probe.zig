@@ -104,25 +104,45 @@ pub const Probe = struct {
     }
 
     fn read(p: *Probe) Error!Map {
-        const out = std.process.run(p.gpa, p.io, .{
+        // One deadline for the whole run: output that keeps coming
+        // doesn't put it off, and once the output ends the shell is
+        // killed, not waited for (an rc file that closes its output and
+        // hangs).
+        const deadline: std.Io.Timeout = .{ .deadline = .fromNow(p.io, .{ .raw = .fromMilliseconds(@intCast(p.timeout_ms)), .clock = .awake }) };
+        var child = std.process.spawn(p.io, .{
             .argv = &p.argv,
             .cwd = .{ .path = p.cwd },
             .environ_map = &p.base,
-            .stdout_limit = .limited(max_output),
-            .stderr_limit = .limited(max_output),
-            .timeout = .{ .duration = .{ .raw = .fromMilliseconds(@intCast(p.timeout_ms)), .clock = .awake } },
-        }) catch |e| switch (e) {
-            error.OutOfMemory => return error.OutOfMemory,
+            .stdin = .ignore,
+            .stdout = .pipe,
+            .stderr = .pipe,
+        }) catch |e| {
+            log.info("{s}: the environment not read: {t}", .{ p.shell, e });
+            return error.Failed;
+        };
+        defer child.kill(p.io);
+        var streams_buf: std.Io.File.MultiReader.Buffer(2) = undefined;
+        var multi: std.Io.File.MultiReader = undefined;
+        multi.init(p.gpa, p.io, streams_buf.toStreams(), &.{ child.stdout.?, child.stderr.? });
+        defer multi.deinit();
+        while (multi.fill(1024, deadline)) |_| {
+            if (multi.reader(0).buffered().len > max_output or multi.reader(1).buffered().len > max_output) {
+                log.info("{s}: past {d} bytes of output", .{ p.shell, max_output });
+                return error.Failed;
+            }
+        } else |e| switch (e) {
+            error.EndOfStream => {},
             error.Timeout => return error.Timeout,
             else => {
                 log.info("{s}: the environment not read: {t}", .{ p.shell, e });
                 return error.Failed;
             },
+        }
+        multi.checkAnyError() catch |e| {
+            log.info("{s}: its output not read: {t}", .{ p.shell, e });
+            return error.Failed;
         };
-        defer p.gpa.free(out.stdout);
-        defer p.gpa.free(out.stderr);
-        if (!out.term.success()) log.info("{s}: ended {any}; reading what it wrote", .{ p.shell, out.term });
-        return try parse(p.gpa, out.stdout) orelse {
+        return try parse(p.gpa, multi.reader(0).buffered()) orelse {
             log.info("{s}: no environment in its output", .{p.shell});
             return error.Failed;
         };
@@ -324,6 +344,20 @@ test "env: a shell that hangs is given up on; one that fails or writes no enviro
     try tmp.dir.setFilePermissions(testing.io, "sh-fail", .executable_file, .{});
     try testing.expectError(error.Failed, probeWith(&tmp, "sh-fail", timeout_ms));
     try testing.expectError(error.Failed, probeWith(&tmp, "no-such-shell", timeout_ms));
+}
+
+test "env (#182): the timeout is the whole run's: a shell that closes its output and hangs, or keeps writing, is given up on" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const t0 = std.Io.Clock.awake.now(testing.io).nanoseconds;
+    try fakeShell(tmp.dir, "sh-closed", "exec >&- 2>&-\nsleep 4");
+    try testing.expectError(error.Failed, probeWith(&tmp, "sh-closed", 300));
+    try fakeShell(tmp.dir, "sh-chatty", "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do echo x; sleep 0.1; done");
+    try testing.expectError(error.Timeout, probeWith(&tmp, "sh-chatty", 300));
+    // Both given up on at their timeout, not when they'd have ended.
+    const elapsed_ms = @divTrunc(std.Io.Clock.awake.now(testing.io).nanoseconds - t0, std.time.ns_per_ms);
+    try testing.expect(elapsed_ms < 2000);
 }
 
 test "env: which finds a program on the merged PATH" {
