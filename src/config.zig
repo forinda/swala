@@ -11,6 +11,7 @@
 //!   "font": "JetBrains Mono, monospace", // as $SWALA_FONT
 //!   "theme": "light",                   // dark, light, or a theme file
 //!   "font_size": 14,                     // logical pixels, 6 to 72 (#88)
+//!   "window_zoom": 100,                  // the whole window, 50 to 300% (#191)
 //!   "keymap_preset": "vscode",           // vscode, jetbrains or sublime (#143)
 //!   "tab_width": 4,                      // 1 to 16
 //!   "line_numbers": true,
@@ -55,6 +56,8 @@ pub const Options = struct {
     vim_mode: bool = false,
     /// The text's size in logical pixels, 6 to 72 (#88).
     font_size: f32 = 14,
+    /// The whole window's zoom in percent, 50 to 300 (#191).
+    window_zoom: u16 = 100,
 
     pub const SetError = error{ UnknownOption, BadValue };
 
@@ -64,6 +67,9 @@ pub const Options = struct {
             o.tab_width = tabWidth(value) orelse return error.BadValue;
         } else if (std.mem.eql(u8, name, "font_size")) {
             o.font_size = fontSize(value) orelse return error.BadValue;
+        } else if (std.mem.eql(u8, name, "window_zoom")) {
+            if (value != .integer or value.integer < min_window_zoom or value.integer > max_window_zoom) return error.BadValue;
+            o.window_zoom = @intCast(value.integer);
         } else if (std.mem.eql(u8, name, "line_numbers") or std.mem.eql(u8, name, "hot_exit") or std.mem.eql(u8, name, "vim_mode")) {
             if (value != .bool) return error.BadValue;
             switch (name[0]) {
@@ -93,6 +99,10 @@ pub const Options = struct {
         return @floatCast(x);
     }
 
+    /// The least `window_zoom`, in percent, included.
+    pub const min_window_zoom = 50;
+    /// The most `window_zoom`, in percent, included.
+    pub const max_window_zoom = 300;
     pub const min_font_size = 6;
     pub const max_font_size = 72;
 };
@@ -311,12 +321,13 @@ pub const Config = struct {
                     c.keymap_preset = got;
                     c.from.keymap_preset = c.kind;
                 } else log.warn("{s}: keymap_preset: not vscode, jetbrains or sublime; left out", .{file});
-            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "font_size")) {
+            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
                 if (c.options.set(key, v)) {
                     if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind;
                 } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, switch (key[0]) {
                     't' => "not a whole number from 1 to 16",
                     'f' => "not a number from 6 to 72",
+                    'w' => "not a whole number from 50 to 300",
                     else => "not true or false",
                 } });
             } else if (std.mem.eql(u8, key, "languages")) {
@@ -798,7 +809,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "theme", "keymap_preset", "tab_width", "line_numbers", "hot_exit", "vim_mode", "languages", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "window_zoom", "theme", "keymap_preset", "tab_width", "line_numbers", "hot_exit", "vim_mode", "languages", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");

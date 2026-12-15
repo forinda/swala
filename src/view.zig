@@ -216,6 +216,9 @@ pub const View = struct {
     mods: zui.Mods = .{},
     /// The text's zoom in percent (#88): 50 to 300, this run only.
     zoom: u16 = 100,
+    /// The whole window's zoom in percent (#191), 50 to 300: zui's
+    /// `Ui.zoom`; starts at `window_zoom`.
+    window_zoom: u16 = 100,
     /// The file shown against HEAD, for the gutter's change bars (#23).
     git_marks: @import("git_marks.zig").Marks = .{},
     /// Vim's modes, while `options.vim_mode` (#144).
@@ -393,8 +396,16 @@ pub const View = struct {
         line0_y: f64 = 0,
         column_w: f32 = 0,
         line_h: f32 = 0,
-        /// The scale these pixels are in.
+        /// The scale these pixels are in: the output's times the
+        /// window's zoom.
         scale: f32 = 1,
+        /// The window's zoom in that scale (#191).
+        zoom: f32 = 1,
+
+        /// The output's scale alone, as a resize event gives it.
+        pub fn outputScale(g: Geometry) f32 {
+            return if (g.zoom > 0) g.scale / g.zoom else g.scale;
+        }
     };
 
     /// Texts up to this size are measured whole for `widest`.
@@ -471,6 +482,12 @@ pub const View = struct {
     pub const zoomIn = input.zoomIn;
     pub const zoomOut = input.zoomOut;
     pub const zoomReset = input.zoomReset;
+    /// The whole window a step bigger (#191).
+    pub const windowZoomIn = input.windowZoomIn;
+    /// The whole window a step smaller (#191).
+    pub const windowZoomOut = input.windowZoomOut;
+    /// The whole window back to `window_zoom` (#191).
+    pub const windowZoomReset = input.windowZoomReset;
 
     /// The text's size in logical pixels: `font_size` at the zoom.
     pub fn textSize(v: *const View) f32 {
@@ -652,6 +669,10 @@ pub const View = struct {
     }
 
     pub fn build(v: *View, f: *zui.Ui.Frame) !void {
+        // The window's zoom (#191): this frame at the last one's, the
+        // next at a new one.
+        const want = @as(f32, @floatFromInt(v.window_zoom)) / 100;
+        if (f.zoom != want) f.setZoom(want);
         const s = f.scale;
         const size = v.textSize() * s;
         // One line height from the primary font (not lineMetricsFor): line
@@ -870,9 +891,20 @@ pub const View = struct {
     /// clicked, or the change against HEAD it tells of (#23).
     pub const Markers = struct { markers: []const zui.widgets.GutterMarker = &.{}, ranges: []const [2]usize = &.{}, hunks: []const ?u32 = &.{} };
 
+    /// One option set by name, as `set_option` does from a command or a
+    /// key: `window_zoom` moves the window there even when it is already
+    /// the option's value (a reload through `setOptions` leaves it be).
+    pub fn setOption(v: *View, name: []const u8, value: std.json.Value) (config.Options.SetError || error{OutOfMemory})!void {
+        var opts = v.options;
+        try opts.set(name, value);
+        try v.setOptions(opts);
+        if (std.mem.eql(u8, name, "window_zoom")) v.window_zoom = opts.window_zoom;
+    }
+
     /// Uses `o` from the next frame.
     pub fn setOptions(v: *View, o: config.Options) error{OutOfMemory}!void {
         const tab_changed = o.tab_width != lines.tabWidth();
+        if (o.window_zoom != v.options.window_zoom) v.window_zoom = o.window_zoom;
         v.options = o;
         lines.setTabWidth(o.tab_width);
         // Columns of tabbed lines moved: measure again (as `init`).
@@ -1011,6 +1043,7 @@ test {
     _ = @import("view/tests/session_test.zig");
     _ = @import("view/tests/hot_exit_test.zig");
     _ = @import("view/tests/zoom_test.zig");
+    _ = @import("view/tests/window_zoom_test.zig");
     _ = @import("view/tests/git_marks_test.zig");
     _ = @import("view/tests/vim_test.zig");
     _ = @import("view/tests/review_test.zig");

@@ -87,6 +87,9 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "zoom_in", .description = "Make the text bigger, a step of 10%, for this run (to 300%).", .args = schemaOf(struct {}) },
     .{ .name = "zoom_out", .description = "Make the text smaller, a step of 10%, for this run (to 50%).", .args = schemaOf(struct {}) },
     .{ .name = "zoom_reset", .description = "Put the text back to its size in config.json (font_size).", .args = schemaOf(struct {}) },
+    .{ .name = "window_zoom_in", .description = "Make the whole window bigger, a step of 10%, for this run (to 300%).", .args = schemaOf(struct {}) },
+    .{ .name = "window_zoom_out", .description = "Make the whole window smaller, a step of 10%, for this run (to 50%).", .args = schemaOf(struct {}) },
+    .{ .name = "window_zoom_reset", .description = "Put the whole window back to its zoom in config.json (window_zoom).", .args = schemaOf(struct {}) },
     .{ .name = "show_welcome", .description = "Show the Welcome tab: ways to start and the folders and files opened lately.", .args = schemaOf(struct {}) },
     .{ .name = "open_settings", .description = "Open the settings window: the settings most people change, written to your config.json.", .args = schemaOf(struct {}) },
     .{ .name = "next_tab", .description = "Show the next open file's tab, wrapping round.", .args = schemaOf(struct {}) },
@@ -238,6 +241,9 @@ const titles = .{
     .zoom_in = "Zoom In",
     .zoom_out = "Zoom Out",
     .zoom_reset = "Reset Zoom",
+    .window_zoom_in = "Zoom Window In",
+    .window_zoom_out = "Zoom Window Out",
+    .window_zoom_reset = "Reset Window Zoom",
     .toggle_explorer = "Toggle Explorer",
     .toggle_source_control = "Toggle Source Control",
     .trust_folder = "Trust Folder",
@@ -370,7 +376,7 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     // Trust is the person's to give (#152): not an agent's or a remote
     // client's, which could then run the folder's programs unasked.
     if (std.mem.eql(u8, name, "trust_folder") and author != Buffer.local) return error.NotAllowed;
-    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_panel", View.toggleProblems }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "next_change", nextChange }, .{ "previous_change", previousChange }, .{ "show_change", showChange }, .{ "open_diff", openDiff }, .{ "revert_change", revertChange }, .{ "review_changes", reviewChanges }, .{ "split_editor", splitEditor }, .{ "focus_group_1", focusGroup(0) }, .{ "focus_group_2", focusGroup(1) }, .{ "focus_group_3", focusGroup(2) }, .{ "focus_group_4", focusGroup(3) }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "close_other_tabs", View.closeOtherTabs }, .{ "close_tabs_to_right", View.closeTabsToRight }, .{ "close_all_tabs", View.closeAllTabs }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
+    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_panel", View.toggleProblems }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "next_change", nextChange }, .{ "previous_change", previousChange }, .{ "show_change", showChange }, .{ "open_diff", openDiff }, .{ "revert_change", revertChange }, .{ "review_changes", reviewChanges }, .{ "split_editor", splitEditor }, .{ "focus_group_1", focusGroup(0) }, .{ "focus_group_2", focusGroup(1) }, .{ "focus_group_3", focusGroup(2) }, .{ "focus_group_4", focusGroup(3) }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "window_zoom_in", windowZoomIn }, .{ "window_zoom_out", windowZoomOut }, .{ "window_zoom_reset", windowZoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "close_other_tabs", View.closeOtherTabs }, .{ "close_tabs_to_right", View.closeTabsToRight }, .{ "close_all_tabs", View.closeAllTabs }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
         if (given.object.count() != 0) return error.BadArguments;
         try c[1](v);
         // An agent's toggle (or focus_*) leaves the keys where they are.
@@ -391,9 +397,10 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
         const n = o.get("name") orelse return error.BadArguments;
         const to = o.get("value") orelse return error.BadArguments;
         if (o.count() != 2 or n != .string) return error.BadArguments;
-        var opts = v.options;
-        opts.set(n.string, to) catch return error.BadArguments;
-        try v.setOptions(opts);
+        v.setOption(n.string, to) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.BadArguments,
+        };
         return null;
     }
     const known = for (std.meta.fieldNames(Editor.Command)) |f| {
@@ -536,6 +543,11 @@ test "run: set_option and save" {
     try testing.expect(!view.options.line_numbers);
     try testing.expectError(error.BadArguments, run(&view, a, Buffer.local, "set_option", try parse(a, "{\"name\": \"tab_width\", \"value\": 99}")));
     try testing.expectError(error.BadArguments, run(&view, a, Buffer.local, "set_option", try parse(a, "{\"name\": \"colour\", \"value\": 1}")));
+    // Set to what config.json already says: the window goes there, from
+    // wherever the keys took it (#206 review).
+    view.window_zoom = 130;
+    _ = try run(&view, a, Buffer.local, "set_option", try parse(a, "{\"name\": \"window_zoom\", \"value\": 100}"));
+    try testing.expectEqual(100, view.window_zoom);
     _ = try run(&view, a, Buffer.local, "insert", try parse(a, "{\"text\": \"y\"}"));
     _ = try run(&view, a, Buffer.local, "save", null);
     const saved = try tmp.dir.readFileAlloc(testing.io, "f.txt", gpa, .limited(64));
@@ -600,6 +612,18 @@ fn zoomOut(v: *View) error{}!void {
 
 fn zoomReset(v: *View) error{}!void {
     v.zoomReset();
+}
+
+fn windowZoomIn(v: *View) error{}!void {
+    v.windowZoomIn();
+}
+
+fn windowZoomOut(v: *View) error{}!void {
+    v.windowZoomOut();
+}
+
+fn windowZoomReset(v: *View) error{}!void {
+    v.windowZoomReset();
 }
 
 fn toggleTabMovesFocus(v: *View) error{}!void {

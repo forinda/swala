@@ -21,6 +21,10 @@
   // zoom it for the run.
   "font_size": 14,
 
+  // The whole window's zoom in percent, 50 to 300. Ctrl+Shift+= and
+  // Ctrl+Shift+- zoom it for the run.
+  "window_zoom": 100,
+
   // Which editor's keys to start from: vscode, jetbrains or sublime.
   // keymap.json goes over them.
   "keymap_preset": "vscode",

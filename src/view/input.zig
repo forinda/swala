@@ -37,7 +37,8 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
     var took = false;
     // The scale event coordinates are in: last frame's, until a
     // resize in this frame changes it.
-    var pointer_scale = v.geometry.scale;
+    // The output's scale (a resize event's), not the zoomed one.
+    var pointer_scale = v.geometry.outputScale();
     // The "Save Changes?" dialog, open since last frame, is modal: its
     // keys are its own (zui's widgets and its Escape), none for the
     // text, the bar or the panels behind it.
@@ -209,7 +210,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 press_mods = v.mods;
                 if (ei < f.targets.len and f.targets[ei] == click_id) {
                     // Into last frame's pixels, where the text was drawn.
-                    const k = if (pointer_scale > 0) v.geometry.scale / pointer_scale else 1;
+                    const k = if (pointer_scale > 0) v.geometry.outputScale() / pointer_scale else 1;
                     try v.press(f, .{ .x = p.x * k, .y = p.y * k }, press_mods);
                     moved = true;
                 }
@@ -306,10 +307,11 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             return true;
         },
         .option => |o| {
-            var opts = v.options;
             // Checked when bound (keymap.json).
-            opts.set(o.name, o.value) catch {};
-            try v.setOptions(opts);
+            v.setOption(o.name, o.value) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => {},
+            };
         },
         .paste => if (try f.paste()) |text| {
             try v.run(.{ .insert = .{ .text = text } });
@@ -363,6 +365,9 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .zoom_in => zoomIn(v),
         .zoom_out => zoomOut(v),
         .zoom_reset => if (!k.repeat) zoomReset(v),
+        .window_zoom_in => windowZoomIn(v),
+        .window_zoom_out => windowZoomOut(v),
+        .window_zoom_reset => if (!k.repeat) windowZoomReset(v),
         .focus_explorer => if (!k.repeat) try v.focusExplorer(),
         .focus_problems => if (!k.repeat) try v.focusProblems(),
         .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
@@ -626,6 +631,29 @@ pub fn zoomOut(v: *View) void {
 /// The text back to `font_size` (Ctrl+0).
 pub fn zoomReset(v: *View) void {
     setZoom(v, 100);
+}
+
+/// The whole window one step bigger (Ctrl+Shift+=, #191): zui builds
+/// every frame at it (`Ui.zoom`), panels, popups and the settings
+/// window too.
+pub fn windowZoomIn(v: *View) void {
+    setWindowZoom(v, @min(zoom_max, v.window_zoom + zoom_step));
+}
+
+/// The whole window one step smaller (Ctrl+Shift+-).
+pub fn windowZoomOut(v: *View) void {
+    setWindowZoom(v, @max(zoom_min, v.window_zoom -| zoom_step));
+}
+
+/// The whole window back to `window_zoom` (Ctrl+Shift+0).
+pub fn windowZoomReset(v: *View) void {
+    setWindowZoom(v, v.options.window_zoom);
+}
+
+fn setWindowZoom(v: *View, percent: u16) void {
+    v.window_zoom = percent;
+    var buf: [16]u8 = undefined;
+    _ = v.toasts.show(std.fmt.bufPrint(&buf, "Window {d}%", .{percent}) catch unreachable, .{});
 }
 
 /// The zoom at `percent`, said in a toast (a status for screen readers).
