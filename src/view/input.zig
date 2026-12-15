@@ -47,6 +47,8 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
         }
         const drop_text = took;
         took = false;
+        // Ctrl let go, or a key without it, ends a Ctrl+Tab walk (#142).
+        if (v.mru_walk != null and e == .key and ((!e.key.pressed and (e.key.key == .control_left or e.key.key == .control_right)) or (e.key.pressed and !e.key.mods.ctrl))) v.endTabWalk();
         // F6 and Shift+F6 (#140): the next or previous region.
         if (e == .key and e.key.pressed and e.key.key == .f6 and !e.key.mods.ctrl and !e.key.mods.alt) {
             if (nextRegion(v, f, click_id, f.targets[ei], e.key.mods.shift)) |id| f.focusAfter(id, ei);
@@ -249,6 +251,9 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .next_tab => try v.nextTab(),
         .previous_tab => try v.previousTab(),
         .close_tab => if (!k.repeat) try v.closeShownTab(),
+        .switch_tab => try v.switchTab(false),
+        .switch_tab_back => try v.switchTab(true),
+        .reopen_closed_tab => if (!k.repeat) try v.reopenClosedTab(),
         .new_file => if (!k.repeat) try v.newFile(),
         .open_file => if (!k.repeat) try v.openFile_(),
         .open_folder => if (!k.repeat) try v.openFolder(),

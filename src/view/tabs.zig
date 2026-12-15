@@ -60,10 +60,24 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         const name = if (o.doc.isUntitled()) "Untitled" else std.fs.path.basename(o.doc.path);
         l.* = if (o.doc.modified()) try std.fmt.allocPrint(f.arena, "● {s}", .{name}) else name;
     }
+    // Edited, the preview's file has a tab of its own (#142).
+    if (v.preview) |p| if (p.doc.modified()) {
+        v.preview = null;
+    };
     const before: ?usize = if (v.welcome_shown) 0 else if (v.settings_shown) off - 1 else if (shownIndex(v)) |i| i + off else null;
     var sel = before orelse 0;
     const first_node = f.semantics.nodes.items.len;
     const r = try zui.widgets.tabBar(f, @src(), rect, labels, &sel, .{ .label = "Open Files", .closable = true, .reorder = true });
+    // The preview tab says so.
+    // ponytail: zui 0.5's tabs draw no italic label; the description
+    // tells it apart until a richer tab (forinda/z-ui#670).
+    if (v.preview) |p| if (std.mem.indexOfScalar(*Files.Open, list, p)) |i| {
+        var k: usize = 0;
+        for (f.semantics.nodes.items[first_node..]) |*n| if (n.role == .tab) {
+            if (k == i + off) n.description = "Preview";
+            k += 1;
+        };
+    };
     // Region lines (#169): under the strip, after each tab.
     try divider.horizontal(f, rect.x, rect.y + rect.h - @max(1, @round(f.scale)), rect.w);
     for (f.semantics.nodes.items[first_node..]) |n| if (n.role == .tab and n.bounds.x + n.bounds.w < rect.x + rect.w) {
@@ -166,6 +180,18 @@ pub fn closeTabNow(v: *View, o: *Files.Open) !void {
     const fs = v.files orelse return;
     const i = std.mem.indexOfScalar(*Files.Open, fs.list.items, o) orelse return;
     if (v.closing_tab == o) v.closing_tab = null;
+    if (v.preview == o) v.preview = null;
+    v.endTabWalk();
+    // Kept for Ctrl+Shift+T: files only, at most `max_closed`.
+    if (!o.doc.isUntitled()) {
+        const gpa = v.editor.gpa;
+        if (v.closed.items.len >= max_closed) gpa.free(v.closed.orderedRemove(0));
+        const p = try gpa.dupe(u8, o.doc.path);
+        v.closed.append(gpa, p) catch |e| {
+            gpa.free(p);
+            return e;
+        };
+    }
     if (v.save_as) |a| if (a.doc == &o.doc) {
         v.save_as = null;
     };
@@ -179,7 +205,84 @@ pub fn closeTabNow(v: *View, o: *Files.Open) !void {
         try v.showOpen(u);
         try v.showWelcome();
     } else if (was_shown) {
-        try v.showOpen(fs.list.items[if (i + 1 < n) i + 1 else i - 1]);
+        // The one used last, else its neighbour (#142).
+        const next = for (v.mru.items) |m| {
+            if (m != o) break m;
+        } else fs.list.items[if (i + 1 < n) i + 1 else i - 1];
+        try v.showOpen(next);
     }
+    if (std.mem.indexOfScalar(*Files.Open, v.mru.items, o)) |k| _ = v.mru.orderedRemove(k);
     fs.close(o);
+}
+
+/// How many closed files Ctrl+Shift+T remembers.
+pub const max_closed = 32;
+
+/// `o` shown: first in the latest-first list, unless Ctrl+Tab is
+/// walking it (`endTabWalk` puts the one it stops on first).
+pub fn noteUsed(v: *View, o: *Files.Open) error{OutOfMemory}!void {
+    if (v.mru_walk != null) return;
+    if (std.mem.indexOfScalar(*Files.Open, v.mru.items, o)) |i| _ = v.mru.orderedRemove(i);
+    try v.mru.insert(v.editor.gpa, 0, o);
+}
+
+/// Ctrl+Tab (`back` false) or Ctrl+Shift+Tab: one step through the
+/// files by when they were last used, wrapping.
+pub fn switchTab(v: *View, back: bool) !void {
+    const n = v.mru.items.len;
+    if (n < 2) return;
+    const at = v.mru_walk orelse 0;
+    const to = if (back) (at + n - 1) % n else (at + 1) % n;
+    v.mru_walk = to;
+    try v.showOpen(v.mru.items[to]);
+}
+
+pub fn switchTabForward(v: *View) !void {
+    try v.switchTab(false);
+    v.endTabWalk(); // from a command, no Ctrl to let go
+}
+
+pub fn switchTabBack(v: *View) !void {
+    try v.switchTab(true);
+    v.endTabWalk();
+}
+
+/// The walk over: the file it stopped on is the latest.
+pub fn endTabWalk(v: *View) void {
+    const at = v.mru_walk orelse return;
+    v.mru_walk = null;
+    if (at >= v.mru.items.len) return;
+    const o = v.mru.orderedRemove(at);
+    v.mru.insertAssumeCapacity(0, o);
+}
+
+/// Ctrl+Shift+T: the file closed last opened again (one gone since
+/// passed over, said in the log).
+pub fn reopenClosedTab(v: *View) !void {
+    const gpa = v.editor.gpa;
+    while (v.closed.pop()) |p| {
+        defer gpa.free(p);
+        if (try v.openFile(p)) return;
+    }
+}
+
+/// Opens `rel` (a path in the project) from the explorer: in the
+/// preview tab, whose file the next one opened there replaces, unless
+/// `pin`, or it's open in a tab already (#142).
+pub fn openPreview(v: *View, f: *zui.Ui.Frame, rel: []const u8, pin: bool) !bool {
+    const fs = v.files orelse return v.openProjectFile(f, rel);
+    const old = v.preview;
+    const root = v.project.root;
+    const path = if (std.mem.eql(u8, root, ".")) rel else try std.fmt.allocPrint(f.arena, "{s}/{s}", .{ root, rel });
+    const was_open = fs.find(path) != null;
+    if (!try v.openFile(path)) return false;
+    const o = fs.list.items[shownIndex(v) orelse return true];
+    if (pin) {
+        if (v.preview == o) v.preview = null;
+        return true;
+    }
+    if (was_open) return true;
+    v.preview = o;
+    if (old) |p| if (p != o and !p.doc.modified()) try v.closeTabNow(p);
+    return true;
 }

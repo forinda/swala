@@ -72,6 +72,9 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "open_settings", .description = "Open the settings window: the settings most people change, written to your config.json.", .args = schemaOf(struct {}) },
     .{ .name = "next_tab", .description = "Show the next open file's tab, wrapping round.", .args = schemaOf(struct {}) },
     .{ .name = "previous_tab", .description = "Show the previous open file's tab, wrapping round.", .args = schemaOf(struct {}) },
+    .{ .name = "switch_tab", .description = "Show the file used before the one shown; pressed again while Ctrl is held, one further back.", .args = schemaOf(struct {}) },
+    .{ .name = "switch_tab_back", .description = "Show the open file used longest ago; pressed again while Ctrl is held, the next newer.", .args = schemaOf(struct {}) },
+    .{ .name = "reopen_closed_tab", .description = "Open again the file whose tab was closed last.", .args = schemaOf(struct {}) },
     .{ .name = "quick_open", .description = "Open the palette of the project's files (ignore rules apply), matched as typed: the one chosen opens in a tab.", .args = schemaOf(struct {}) },
     .{ .name = "new_file", .description = "Open an untitled file in a new tab; saving it asks where.", .args = schemaOf(struct {}) },
     .{ .name = "open_file", .description = "Ask the desktop's open dialog for files; each one chosen opens in a tab. Needs xdg-desktop-portal.", .args = schemaOf(struct {}) },
@@ -204,6 +207,9 @@ const titles = .{
     .next_tab = "Next Tab",
     .previous_tab = "Previous Tab",
     .close_tab = "Close Tab",
+    .switch_tab = "Switch to Last Used Tab",
+    .switch_tab_back = "Switch to Least Recently Used Tab",
+    .reopen_closed_tab = "Reopen Closed Tab",
     .new_file = "New File",
     .open_file = "Open File…",
     .quick_open = "Go to File",
@@ -320,7 +326,7 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     // Trust is the person's to give (#152): not an agent's or a remote
     // client's, which could then run the folder's programs unasked.
     if (std.mem.eql(u8, name, "trust_folder") and author != Buffer.local) return error.NotAllowed;
-    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
+    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
         if (given.object.count() != 0) return error.BadArguments;
         try c[1](v);
         // An agent's toggle leaves the keys where they are.

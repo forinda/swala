@@ -98,6 +98,7 @@ pub const menus = [_]Menu{
         sep,
         act("Next Tab", .next_tab),
         act("Previous Tab", .previous_tab),
+        act("Reopen Closed Tab", .reopen_closed_tab),
         sep,
         cmd("Next Problem", .{ .next_problem = .{} }),
         cmd("Previous Problem", .{ .previous_problem = .{} }),

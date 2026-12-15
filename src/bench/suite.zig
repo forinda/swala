@@ -876,7 +876,7 @@ const LspSink = struct {
         try l.client.didOpen(&l.doc, &s.doc.editor.buffer);
     }
 
-    fn launch(ctx: *anyopaque, _: []const []const u8) Client.LaunchError!Client.Pipes {
+    fn launch(ctx: *anyopaque, _: []const []const u8, _: ?*Client.Tool) Client.LaunchError!Client.Pipes {
         const l: *LspSink = @ptrCast(@alignCast(ctx));
         const linux = std.os.linux;
         var to: [2]i32 = undefined;

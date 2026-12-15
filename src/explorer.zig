@@ -44,6 +44,9 @@ pub const Explorer = struct {
 
     /// The tree's list, for F6 (#140); `.none` until built.
     list_id: zui.Id = .none,
+    /// The file pressed last and when (frame clock): a second press on
+    /// it soon after is a double click (#142).
+    last_press: ?struct { node: usize, ms: i64 } = null,
 
     pub fn deinit(e: *Explorer, gpa: std.mem.Allocator) void {
         e.nodes.deinit(gpa);
@@ -164,7 +167,11 @@ pub const Explorer = struct {
 
     /// The bar in `rect`; the path (from the project's root) of a file
     /// chosen to open, if any, in `f.arena`.
-    pub fn build(e: *Explorer, f: *zui.Ui.Frame, gpa: std.mem.Allocator, rect: zui.DrawList.Rect) !?[]const u8 {
+    /// A file chosen: `pin` when for good (Enter, a double click), else
+    /// for the preview tab (#142).
+    pub const Pick = struct { path: []const u8, pin: bool };
+
+    pub fn build(e: *Explorer, f: *zui.Ui.Frame, gpa: std.mem.Allocator, rect: zui.DrawList.Rect) !?Pick {
         try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
         var l = try zui.widgets.beginList(f, @src(), rect, e.rows.items.len, &e.selected, .{ .label = "Explorer", .tree = true });
         e.list_id = l.id;
@@ -196,7 +203,7 @@ pub const Explorer = struct {
         // A press on a row (not its arrow): a folder opens or closes, a
         // file opens; Enter the same.
         const picked = if (r.toggle != null) null else e.nodeAt(r.pressed orelse r.activated);
-        var chosen: ?[]const u8 = null;
+        var chosen: ?Pick = null;
         if (toggled) |k| try e.setOpenNode(gpa, k, !e.nodes.items[k].open);
         if (expand) |k| try e.setOpenNode(gpa, k, true);
         if (collapse) |k| {
@@ -205,7 +212,11 @@ pub const Explorer = struct {
         }
         if (picked) |k| {
             const n = e.nodes.items[k];
-            if (n.folder) try e.setOpenNode(gpa, k, !n.open) else chosen = try f.arena.dupe(u8, n.path);
+            if (n.folder) try e.setOpenNode(gpa, k, !n.open) else {
+                const double = r.pressed != null and if (e.last_press) |lp| lp.node == k and f.time_ms - lp.ms <= f.system.double_click_ms orelse 400 else false;
+                e.last_press = if (r.pressed != null and !double) .{ .node = k, .ms = f.time_ms } else null;
+                chosen = .{ .path = try f.arena.dupe(u8, n.path), .pin = r.pressed == null or double };
+            }
         }
         return chosen;
     }

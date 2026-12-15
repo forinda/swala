@@ -129,6 +129,15 @@ pub const View = struct {
     trust_changed: bool = false,
     /// The trust question, while asked.
     trust_ask: trust_bar.Ask = .{},
+    /// The open files shown, the latest first (#142).
+    mru: std.ArrayList(*@import("files.zig").Files.Open) = .empty,
+    /// While Ctrl+Tab is held: how far back in `mru` the file shown is.
+    mru_walk: ?usize = null,
+    /// The paths of files closed, the last at the end (Ctrl+Shift+T).
+    closed: std.ArrayList([]u8) = .empty,
+    /// The preview tab (#142): a file the explorer opened, its tab
+    /// taken by the next it opens until it's edited or opened for good.
+    preview: ?*@import("files.zig").Files.Open = null,
     /// The project's session as last written (session.zig): written
     /// again only when it changes.
     session_hash: ?u64 = null,
@@ -368,6 +377,11 @@ pub const View = struct {
     pub const closeShownTab = tabs.closeShownTab;
     pub const closeTab = tabs.closeTab;
     pub const closeTabNow = tabs.closeTabNow;
+    pub const switchTab = tabs.switchTab;
+    pub const switchTabForward = tabs.switchTabForward;
+    pub const switchTabBack = tabs.switchTabBack;
+    pub const endTabWalk = tabs.endTabWalk;
+    pub const reopenClosedTab = tabs.reopenClosedTab;
     pub const saveAs = saving.saveAs;
     pub const close = saving.close;
     pub const changedDocs = saving.changedDocs;
@@ -475,6 +489,7 @@ pub const View = struct {
         v.welcome_shown = false;
         v.settings_shown = false;
         if (!o.doc.isUntitled()) v.noteRecent(.file, o.doc.path);
+        try tabs.noteUsed(v, o);
     }
 
     /// Puts `path` first in the recent list, kept at once.
@@ -548,6 +563,9 @@ pub const View = struct {
         v.explorer.deinit(v.editor.gpa);
         v.scm.deinit();
         v.trust.deinit(v.editor.gpa);
+        v.mru.deinit(v.editor.gpa);
+        for (v.closed.items) |p| v.editor.gpa.free(p);
+        v.closed.deinit(v.editor.gpa);
         if (v.project_root) |r| v.editor.gpa.free(r);
         if (v.closing_folder) |p| v.editor.gpa.free(p);
         v.project.deinit(v.editor.gpa);
@@ -633,8 +651,8 @@ pub const View = struct {
             if (side) |r| if (try v.scm.build(f, r)) |path| {
                 if (try v.openFile(path)) moved = true;
             };
-        } else if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r)) |rel| {
-            if (try v.openProjectFile(f, rel)) moved = true;
+        } else if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r)) |pick| {
+            if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
         };
         v.settings_area = null;
         if (v.welcome_shown) {
@@ -752,9 +770,16 @@ pub const View = struct {
     /// kept if it is); false when it couldn't be.
     pub fn openFile(v: *View, path: []const u8) !bool {
         if (v.files) |fs| {
+            const at = tabs.shownIndex(v);
+            const had = fs.list.items.len;
             const o = fs.open(path) catch |e| {
                 log.warn("{f}: not opened: {t}", .{ std.unicode.fmtUtf8(path), e });
                 return false;
+            };
+            // A new tab right of the one shown (#142).
+            if (fs.list.items.len > had) if (at) |i| if (i + 1 < fs.list.items.len - 1) {
+                _ = fs.list.pop();
+                fs.list.insertAssumeCapacity(i + 1, o);
             };
             try v.showOpen(o);
         } else {
