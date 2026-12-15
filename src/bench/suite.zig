@@ -134,7 +134,77 @@ pub const Bench = struct {
         try b.highlightEdit();
         try b.gitRead();
         try b.gitStatus();
+        try b.diffs();
         try b.quickOpen();
+    }
+
+    /// Line diffs (#22), histogram: a file of 100,000 lines (tiny: 1,000)
+    /// with one line in a hundred changed, inserted or deleted
+    /// (`diff_lines`), and 1,000 files of 50 lines (tiny: 10) with two
+    /// edits each (`diff_small_files`), as `git diff` over a commit.
+    fn diffs(b: *Bench) !void {
+        const diff = @import("../git/diff.zig");
+        const big: usize, const files: usize = if (b.scale == .tiny) .{ 1000, 10 } else .{ 100_000, 1000 };
+        var prng: std.Random.DefaultPrng = .init(22);
+        const r = prng.random();
+        const Pair = struct { a: []u8, b: []u8 };
+        const make = struct {
+            fn make(gpa: std.mem.Allocator, rand: std.Random, n: usize, every: usize) !Pair {
+                var a: std.ArrayList(u8) = .empty;
+                errdefer a.deinit(gpa);
+                var c: std.ArrayList(u8) = .empty;
+                errdefer c.deinit(gpa);
+                for (0..n) |i| {
+                    var line_buf: [64]u8 = undefined;
+                    const line = try std.fmt.bufPrint(&line_buf, "    const v{d} = compute({d}, {d});\n", .{ i, i % 7, i % 13 });
+                    try a.appendSlice(gpa, line);
+                    if (rand.uintLessThan(usize, every) != 0) {
+                        try c.appendSlice(gpa, line);
+                    } else switch (rand.uintLessThan(u8, 3)) {
+                        0 => {}, // deleted
+                        1 => try c.print(gpa, "    const w{d} = changed();\n", .{i}),
+                        else => {
+                            try c.appendSlice(gpa, line);
+                            try c.appendSlice(gpa, "    // inserted\n");
+                        },
+                    }
+                }
+                return .{ .a = try a.toOwnedSlice(gpa), .b = try c.toOwnedSlice(gpa) };
+            }
+        }.make;
+        if (b.wants("diff_lines")) {
+            const p = try make(b.gpa, r, big, 100);
+            defer b.gpa.free(p.a);
+            defer b.gpa.free(p.b);
+            const samples = try b.gpa.alloc(f64, b.samples);
+            defer b.gpa.free(samples);
+            b.begin(b.warmup + b.samples);
+            for (0..b.warmup + b.samples) |i| {
+                const t = b.now();
+                const hunks = try diff.lines(b.gpa, p.a, p.b, .{});
+                b.gpa.free(hunks);
+                if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+            }
+            try b.record("diff_lines", "time", "ms", samples);
+        }
+        if (b.wants("diff_small_files")) {
+            const pairs = try b.gpa.alloc(Pair, files);
+            defer b.gpa.free(pairs);
+            for (pairs) |*p| p.* = try make(b.gpa, r, 50, 25);
+            defer for (pairs) |p| {
+                b.gpa.free(p.a);
+                b.gpa.free(p.b);
+            };
+            const samples = try b.gpa.alloc(f64, b.samples);
+            defer b.gpa.free(samples);
+            b.begin(b.warmup + b.samples);
+            for (0..b.warmup + b.samples) |i| {
+                const t = b.now();
+                for (pairs) |p| b.gpa.free(try diff.lines(b.gpa, p.a, p.b, .{}));
+                if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+            }
+            try b.record("diff_small_files", "time", "ms", samples);
+        }
     }
 
     fn wants(b: *Bench, name: []const u8) bool {
