@@ -251,6 +251,9 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .go_to_definition => if (!k.repeat) try v.goToDefinition(),
         .show_hover => if (!k.repeat) try v.showHover(),
         .toggle_problems, .toggle_panel => if (!k.repeat) try v.toggleProblems(),
+        .next_change => try goToChange(v, false),
+        .previous_change => try goToChange(v, true),
+        .show_change => if (!k.repeat) showChange(v),
         .toggle_tab_moves_focus => if (!k.repeat) toggleTabMovesFocus(v),
         .show_accessibility_help => if (!k.repeat) showAccessibilityHelp(v),
         .zoom_in => zoomIn(v),
@@ -349,6 +352,78 @@ pub fn focusExplorer(v: *View) Editor.Error!void {
 }
 
 /// Ctrl+Shift+M (#145): the problems panel open and given the keys.
+/// The caret to the first line of the next change against HEAD (#23),
+/// or the one before (`back`), wrapping round, as VS Code's Alt+F5.
+pub fn goToChange(v: *View, back: bool) !void {
+    const hunks = v.git_marks.hunks;
+    if (hunks.len == 0) return;
+    const b = &v.editor.buffer;
+    const line = b.text.lineOf((try v.editor.selectionsOf(Buffer.local)).caret(b, 0)) orelse return;
+    const count = v.lines.count();
+    var pick: ?usize = null;
+    for (hunks, 0..) |h, k| {
+        const at = @min(h.b, count -| 1);
+        if (back) {
+            if (at < line) pick = k;
+        } else if (at > line) {
+            pick = k;
+            break;
+        }
+    }
+    const k = pick orelse if (back) hunks.len - 1 else 0;
+    const start = v.lines.start(@min(hunks[k].b, count -| 1));
+    try v.run(.{ .select = .{ .tail = start, .head = start } });
+}
+
+/// What the change at the caret's line was (#23): `showChangeAt`.
+pub fn showChange(v: *View) void {
+    const b = &v.editor.buffer;
+    const caret = (v.editor.selectionsOf(Buffer.local) catch return).caret(b, 0);
+    const line = b.text.lineOf(caret) orelse return;
+    const count = v.lines.count();
+    for (v.git_marks.hunks, 0..) |h, k| {
+        const first = if (h.b_len == 0) @min(h.b, count -| 1) else h.b;
+        const last = if (h.b_len == 0) first + 1 else h.b + h.b_len;
+        if (line >= first and line < last) return showChangeAt(v, @intCast(k));
+    }
+    v.say(.info, "No change against HEAD on line {d}.", .{line + 1});
+}
+
+/// Change `k` against HEAD in words, with HEAD's text of its lines, in a
+/// notice (read out as it appears).
+pub fn showChangeAt(v: *View, k: u32) void {
+    const m = &v.git_marks;
+    if (k >= m.hunks.len) return;
+    const h = m.hunks[k];
+    var buf: [240]u8 = undefined;
+    const was = oneLine(&buf, m.baseLines(h.a, h.a_len));
+    if (h.a_len == 0) {
+        v.say(.info, "Lines {d} to {d} added since HEAD.", .{ h.b + 1, h.b + h.b_len });
+    } else if (h.b_len == 0) {
+        v.say(.info, "{s} deleted since HEAD at line {d}, was: {s}", .{ if (h.a_len == 1) "A line" else "Lines", @min(h.b + 1, v.lines.count()), was });
+    } else v.say(.info, "Line {d}{s} changed since HEAD, was: {s}", .{ h.b + 1, if (h.b_len > 1) " on" else "", was });
+}
+
+/// `text`'s lines joined by " / ", cut to fit `buf` (with "…").
+fn oneLine(buf: []u8, text: []const u8) []const u8 {
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
+    var first = true;
+    while (it.next()) |l| {
+        const sep: []const u8 = if (first) "" else " / ";
+        first = false;
+        for ([_][]const u8{ sep, l }) |part| for (part) |c| {
+            if (n + 3 >= buf.len) {
+                @memcpy(buf[n..][0..3], "…");
+                return buf[0 .. n + 3];
+            }
+            buf[n] = c;
+            n += 1;
+        };
+    }
+    return buf[0..n];
+}
+
 /// Tab moves the focus between regions, or types a tab again (#148),
 /// said in a toast.
 pub fn toggleTabMovesFocus(v: *View) void {

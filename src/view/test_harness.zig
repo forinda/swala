@@ -152,6 +152,12 @@ pub const Harness = struct {
         return p;
     }
 
+    /// The first caret's offset.
+    pub fn caret(h: *Harness) usize {
+        const sel = h.view.editor.selectionsOf(Buffer.local) catch unreachable;
+        return sel.caret(&h.view.editor.buffer, 0);
+    }
+
     /// Whether the first caret is drawn: the pixel in the middle of its
     /// place has the caret's color (drawn over the text).
     pub fn caretShown(h: *Harness) bool {

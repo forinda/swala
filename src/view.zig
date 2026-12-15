@@ -207,6 +207,8 @@ pub const View = struct {
     mods: zui.Mods = .{},
     /// The text's zoom in percent (#88): 50 to 300, this run only.
     zoom: u16 = 100,
+    /// The file shown against HEAD, for the gutter's change bars (#23).
+    git_marks: @import("git_marks.zig").Marks = .{},
     /// Tab moves the focus between regions, as F6 does (#148).
     tab_moves_focus: bool = false,
     /// What an input method is composing, shown at the first caret.
@@ -576,6 +578,7 @@ pub const View = struct {
         v.palette_query.deinit(v.editor.gpa);
         if (v.files_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
+        v.git_marks.deinit();
         v.scm.deinit();
         v.trust.deinit(v.editor.gpa);
         v.mru.deinit(v.editor.gpa);
@@ -662,9 +665,13 @@ pub const View = struct {
         // changed.
         if (f.focused and !v.was_focused) {
             v.scm.stale = true;
+            v.git_marks.stale();
             try v.explorer.refresh(v.editor.gpa, if (v.project.background) |bg| bg.io else null, v.project.root);
         }
         v.was_focused = f.focused;
+        // The file shown against HEAD (#23), off the frame thread.
+        if (v.project.background) |bg| if (v.document) |d| if (!d.isUntitled())
+            v.git_marks.poll(v.editor.gpa, bg.io, d.path, d.eol == .crlf, &v.editor.buffer.text, v.editor.buffer.changes, bg.wake);
         // The file shown, revealed in the explorer when it changes (#147).
         if (v.explorer.shown and !v.scm.shown) if (v.document) |d| if (!d.isUntitled() and !std.mem.eql(u8, d.path, v.explorer.revealed.items)) {
             v.explorer.revealed.clearRetainingCapacity();
@@ -740,7 +747,9 @@ pub const View = struct {
         v.say(.warning, "{s} isn't there any more.", .{std.fs.path.basename(path)});
     }
 
-    pub const Markers = struct { markers: []const zui.widgets.GutterMarker = &.{}, ranges: []const [2]usize = &.{} };
+    /// The gutter's markers; per marker, the range it selects when
+    /// clicked, or the change against HEAD it tells of (#23).
+    pub const Markers = struct { markers: []const zui.widgets.GutterMarker = &.{}, ranges: []const [2]usize = &.{}, hunks: []const ?u32 = &.{} };
 
     /// Uses `o` from the next frame.
     pub fn setOptions(v: *View, o: config.Options) error{OutOfMemory}!void {
@@ -890,6 +899,7 @@ test {
     _ = @import("view/tests/session_test.zig");
     _ = @import("view/tests/hot_exit_test.zig");
     _ = @import("view/tests/zoom_test.zig");
+    _ = @import("view/tests/git_marks_test.zig");
     _ = @import("view/tests/title_row_test.zig");
     _ = @import("view/tests/activity_bar_test.zig");
     _ = @import("view/tests/status_bar_test.zig");

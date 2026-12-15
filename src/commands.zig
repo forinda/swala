@@ -71,6 +71,9 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "toggle_panel", .description = "Show or hide the bottom panel (the problems).", .args = schemaOf(struct {}) },
     .{ .name = "focus_explorer", .description = "Show the explorer and give it the keys.", .args = schemaOf(struct {}) },
     .{ .name = "focus_problems", .description = "Show the problems panel and give it the keys.", .args = schemaOf(struct {}) },
+    .{ .name = "next_change", .description = "Go to the next change against HEAD (the gutter's bars), wrapping round.", .args = schemaOf(struct {}) },
+    .{ .name = "previous_change", .description = "Go to the change against HEAD before the caret, wrapping round.", .args = schemaOf(struct {}) },
+    .{ .name = "show_change", .description = "Say what the lines of the change against HEAD at the caret were.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_tab_moves_focus", .description = "Make Tab move the focus between regions instead of typing a tab, or type it again.", .args = schemaOf(struct {}) },
     .{ .name = "show_accessibility_help", .description = "Say the keys for moving between regions, the command palette and Tab's mode.", .args = schemaOf(struct {}) },
     .{ .name = "zoom_in", .description = "Make the text bigger, a step of 10%, for this run (to 300%).", .args = schemaOf(struct {}) },
@@ -208,6 +211,9 @@ const titles = .{
     .toggle_panel = "Toggle Panel",
     .focus_explorer = "Focus Explorer",
     .focus_problems = "Focus Problems",
+    .next_change = "Go to Next Change",
+    .previous_change = "Go to Previous Change",
+    .show_change = "Show Change Against HEAD",
     .toggle_tab_moves_focus = "Toggle Tab Key Moves Focus",
     .show_accessibility_help = "Show Accessibility Help",
     .zoom_in = "Zoom In",
@@ -342,7 +348,7 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     // Trust is the person's to give (#152): not an agent's or a remote
     // client's, which could then run the folder's programs unasked.
     if (std.mem.eql(u8, name, "trust_folder") and author != Buffer.local) return error.NotAllowed;
-    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_panel", View.toggleProblems }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
+    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_panel", View.toggleProblems }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "next_change", nextChange }, .{ "previous_change", previousChange }, .{ "show_change", showChange }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
         if (given.object.count() != 0) return error.BadArguments;
         try c[1](v);
         // An agent's toggle (or focus_*) leaves the keys where they are.
@@ -580,4 +586,16 @@ fn toggleTabMovesFocus(v: *View) error{}!void {
 
 fn showAccessibilityHelp(v: *View) error{}!void {
     @import("view/input.zig").showAccessibilityHelp(v);
+}
+
+fn nextChange(v: *View) !void {
+    try @import("view/input.zig").goToChange(v, false);
+}
+
+fn previousChange(v: *View) !void {
+    try @import("view/input.zig").goToChange(v, true);
+}
+
+fn showChange(v: *View) error{}!void {
+    @import("view/input.zig").showChange(v);
 }

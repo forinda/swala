@@ -66,6 +66,11 @@ pub const Action = union(enum) {
     focus_explorer,
     /// Show the problems panel and give it the keys (#145).
     focus_problems,
+    /// The next, previous change against HEAD; what the one at the caret
+    /// was (#23).
+    next_change,
+    previous_change,
+    show_change,
     /// Tab moves the focus between regions instead of typing a tab, or
     /// types it again (#148; VS Code's Ctrl+M).
     toggle_tab_moves_focus,
@@ -363,7 +368,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_panel", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "toggle_tab_moves_focus", "show_accessibility_help", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_panel", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "next_change", "previous_change", "show_change", "toggle_tab_moves_focus", "show_accessibility_help", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -543,6 +548,8 @@ pub const Keymap = struct {
             .{ "ctrl+shift+m", .focus_problems },
             .{ "ctrl+j", .toggle_panel },
             .{ "ctrl+shift+e", .focus_explorer },
+            .{ "alt+f5", .next_change },
+            .{ "shift+alt+f5", .previous_change },
             .{ "ctrl+m", .toggle_tab_moves_focus },
             .{ "shift+alt+f1", .show_accessibility_help },
             .{ "ctrl+equal", .zoom_in },

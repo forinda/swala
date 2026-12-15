@@ -381,9 +381,31 @@ pub fn drawPreedit(v: *const View, f: *zui.Ui.Frame, caret: zui.DrawList.Rect, b
 /// those on the line), and the range each selects when clicked.
 /// None while lines are being counted (line numbers aren't shown).
 pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: lines.Range, known: bool) error{OutOfMemory}!View.Markers {
-    if (!known or !v.editor.decorations.any() or range.end <= range.first) return .{};
+    if (!known or range.end <= range.first) return .{};
     var list: std.ArrayList(zui.widgets.GutterMarker) = .empty;
     var ranges: std.ArrayList([2]usize) = .empty;
+    var hunks: std.ArrayList(?u32) = .empty;
+    // Changes against HEAD (#23): a bar on each line; the first line's a
+    // button saying what changed, the rest decoration.
+    const count = v.lines.count();
+    for (v.git_marks.hunks, 0..) |hk, k| {
+        const deleted = hk.b_len == 0;
+        const first: usize = if (deleted) @min(hk.b, count -| 1) else hk.b;
+        const last: usize = if (deleted) first + 1 else hk.b + hk.b_len;
+        if (last <= range.first or first >= range.end) continue;
+        for (@max(first, range.first)..@min(last, range.end)) |i| {
+            const label = if (i != first) "" else if (deleted)
+                try std.fmt.allocPrint(arena, "Deleted {s} {s} line {d}", .{ if (hk.a_len == 1) "line" else "lines", if (hk.b < count) "above" else "below", first + 1 })
+            else if (hk.b_len == 1)
+                try std.fmt.allocPrint(arena, "{s} line {d}", .{ if (hk.a_len == 0) "Added" else "Changed", first + 1 })
+            else
+                try std.fmt.allocPrint(arena, "{s} lines {d} to {d}", .{ if (hk.a_len == 0) "Added" else "Changed", first + 1, last });
+            try list.append(arena, .{ .line = i, .mark = .{ .bar = if (deleted) .deleted else if (hk.a_len == 0) .added else .changed }, .label = label });
+            try ranges.append(arena, .{ 0, 0 });
+            try hunks.append(arena, @intCast(k));
+        }
+    }
+    if (!v.editor.decorations.any()) return .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items };
     var at: ?usize = v.lines.start(range.first);
     for (range.first..range.end) |i| {
         const start = at orelse break;
@@ -411,10 +433,11 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
                     try std.fmt.allocPrint(arena, "{s} on line {d}: {s}", .{ word, i + 1, hover.cutText(d.message, 80) }),
             });
             try ranges.append(arena, .{ d.start, d.end });
+            try hunks.append(arena, null);
         }
         at = next;
     }
-    return .{ .markers = list.items, .ranges = ranges.items };
+    return .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items };
 }
 
 /// The text, its gutter and scrollbars, carets, selections, matches
@@ -434,7 +457,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     const count = v.lines.count();
     // The icon column holds decorations' markers; always there, so the
     // text doesn't move when they come and go.
-    const gutter_opts: zui.widgets.GutterOptions = .{ .faces = v.faces, .bars = false };
+    // The bar column only for a file in a repository (#23).
+    const gutter_opts: zui.widgets.GutterOptions = .{ .faces = v.faces, .bars = v.git_marks.base != null };
     const gutter_w = if (v.options.line_numbers) zui.widgets.gutterWidth(f, count, gutter_opts) else 0;
 
     // A row: the gutter, then the text in the rest. The text scrolls
@@ -590,6 +614,11 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             .clip = text_view,
         }, opts);
         for (g.clicks) |c| {
+            // A change bar says what the lines were (#23).
+            if (c.on == .marker) if (marks.hunks[c.on.marker]) |k| {
+                @import("input.zig").showChangeAt(v, k);
+                continue;
+            };
             // A marker selects its decoration (where it is now); a
             // number its line as drawn last frame (what was clicked),
             // moved through edits made since, as a click on the text is.

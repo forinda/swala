@@ -1221,6 +1221,7 @@ test {
     _ = @import("git/Repo.zig");
     _ = @import("git/status.zig");
     _ = @import("git/diff.zig");
+    _ = @import("git_marks.zig");
     _ = @import("decorations.zig");
     _ = @import("lsp/framing.zig");
     _ = @import("lsp/position.zig");
