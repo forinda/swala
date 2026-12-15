@@ -238,6 +238,9 @@ pub const Startup = struct {
         }
         s.config = try configMod.Config.loadWith(gpa, io, s.layers.all(), &s.plugins);
         errdefer s.config.deinit();
+        // The enabled plugins' grammars (#215), loaded when a file needs one.
+        languages.plugins = try plugin.languagesOf(s.plugins.arena.allocator(), s.config.enabled);
+        errdefer languages.plugins = &.{};
         s.phases.mark(io, .config);
 
         // Fonts: `font` in config.json, or $SWALA_FONT for one run: tried
@@ -293,9 +296,13 @@ pub const Startup = struct {
         errdefer if (s.state_dir) |*dir| dir.close(io);
         s.flags = .init(io, s.state_dir);
         if (s.state_dir) |dir| {
-            var names: [languages.all.len][]const u8 = undefined;
-            for (&names, languages.all) |*n, l| n.* = l.names[0];
-            s.flag_names.init(dir, s.flags.pid, &names);
+            var names: [languages.max][]const u8 = undefined;
+            var n: usize = 0;
+            for ([_][]const *const languages.Language{ &languages.all, languages.plugins }) |list| for (list) |l| {
+                names[n] = l.names[0];
+                n += 1;
+            };
+            s.flag_names.init(dir, s.flags.pid, names[0..n]);
             // Ctrl-C mid-parse isn't a crash: the handler removes our flags.
             if (signals) s.flag_names.install();
             s.flags.path = crash.stateDir(&s.state_buf, env.get("XDG_STATE_HOME"), env.get("HOME")).?;
@@ -402,6 +409,7 @@ pub const Startup = struct {
         s.retired.deinit(s.gpa);
         if (s.catalog) |*c| c.deinit();
         s.config.deinit();
+        languages.plugins = &.{};
         s.plugins.deinit();
         s.layers.close(io);
     }

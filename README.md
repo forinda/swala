@@ -426,8 +426,8 @@ A plugin is a folder holding a `plugin.json`, named for its id: `~/.local/share/
 (`$XDG_DATA_HOME/swala/plugins/` when that's set), or a distribution's in `swala/plugins/` in each of
 `$XDG_DATA_DIRS`; the same id in both, yours is used. Add the folder to add a plugin, delete it to remove it, then
 start swala again: plugin folders are read when it starts (turning one off with `plugins.disabled` works while it
-runs). A
-plugin brings language servers and file types for now (themes, icon sets, formatters and linters come later):
+runs, but for grammars: those at the next start). A plugin brings language servers, grammars and file types for now
+(themes, icon sets, formatters and linters come later):
 
 ```jsonc
 {
@@ -444,10 +444,28 @@ plugin brings language servers and file types for now (themes, icon sets, format
       { "name": "rust-analyzer", "language": "rust", "file_types": [".rs"],
         "command": ["rust-analyzer"],  // on PATH, or "bin/<name>" in the plugin's folder
         "settings": { "checkOnSave": true } }
+    ],
+    "grammars": [
+      { "name": "rust", "names": ["rs"], "file_types": [".rs"], "files": [],
+        "symbol": "tree_sitter_rust",           // the default: tree_sitter_<name>, - as _
+        "highlights": "queries/highlights.scm", // in the plugin's folder
+        "injections": "queries/injections.scm", // optional
+        "later_wins": true,                     // nvim-treesitter's queries: the last pattern wins
+        "lexer": { "line_comments": ["//"], "quotes": ["\"", "'"], "numbers": true } }
     ]
   }
 }
 ```
+
+A grammar is a [tree-sitter](https://tree-sitter.github.io/) parser compiled as a shared library, at
+`grammars/<name>/<arch>-<os>.so` in the plugin's folder (`x86_64-linux.so`, `aarch64-linux.so`; `.dylib` and `.dll`
+elsewhere), with its queries. swala comes with JSON, Zig and Markdown; other languages are grammar plugins, so swala
+stays small and only the languages you use are loaded: a grammar is loaded the first time a file in its language
+opens, and Markdown fences and other languages' injections find it by name. One that won't load (a missing library,
+a missing symbol, an ABI the runtime doesn't take), or whose highlights query doesn't compile, is colored by its
+`lexer` rules instead, and the log says why; so is one that crashed swala last time. A grammar with a language's
+name swala or an earlier plugin has already is left out. Grammars are native code running inside swala: only
+plugins in the folders above are loaded, never a project's own.
 
 Plugins sit between the machine's settings and yours: a plugin's server replaces the shipped or machine one for its
 language, and yours replaces the plugin's. Two plugins with a server for one language: the first by id is used, and

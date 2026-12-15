@@ -392,8 +392,9 @@ pub const Highlighter = struct {
     }
 
     /// A known language's queries, its captures styled by `theme`.
-    pub fn of(gpa: std.mem.Allocator, l: *const languages.Language, theme: *const Theme) error{ OutOfMemory, InvalidQuery, TooBig }!Highlighter {
-        return initWith(gpa, l.grammar(), l.highlights, .{ .injections = l.injections, .later_wins = l.later_wins, .theme = theme });
+    /// `error.NoGrammar`: a plugin's that won't load (#215).
+    pub fn of(gpa: std.mem.Allocator, l: *const languages.Language, theme: *const Theme) error{ OutOfMemory, InvalidQuery, TooBig, NoGrammar }!Highlighter {
+        return initWith(gpa, l.tsLanguage() orelse return error.NoGrammar, l.highlights, .{ .injections = l.injections, .later_wins = l.later_wins, .theme = theme });
     }
 
     pub fn initWith(gpa: std.mem.Allocator, language: ts.Language, source: []const u8, options: Options) error{ OutOfMemory, InvalidQuery, TooBig }!Highlighter {
@@ -523,11 +524,11 @@ pub const Set = struct {
     /// and not at all if it was left up; null: none kept.
     flags: ?*crash.Flags = null,
     /// Per language: its flag was up when the set first asked.
-    crashed: [languages.all.len]?bool = @splat(null),
-    highlighters: [languages.all.len]?Highlighter = @splat(null),
+    crashed: [languages.max]?bool = @splat(null),
+    highlighters: [languages.max]?Highlighter = @splat(null),
     /// Counts `restyle`s: spans cached before the last are in old styles.
     generation: u32 = 0,
-    parsers: [languages.all.len]?ts.Parser = @splat(null),
+    parsers: [languages.max]?ts.Parser = @splat(null),
 
     pub fn init(gpa: std.mem.Allocator, theme: *const Theme) Set {
         return .{ .gpa = gpa, .theme = theme };
@@ -538,10 +539,7 @@ pub const Set = struct {
         for (&set.parsers) |*p| if (p.*) |*x| x.deinit();
     }
 
-    fn index(l: *const languages.Language) usize {
-        for (languages.all, 0..) |x, i| if (x == l) return i;
-        unreachable; // only languages.all's
-    }
+    const index = languages.indexOf;
 
     /// After `theme` changed in place (another theme loaded): every
     /// highlighter's captures resolved in it again, and the spans that
@@ -553,7 +551,7 @@ pub const Set = struct {
         set.generation +%= 1;
     }
 
-    pub fn highlighter(set: *Set, l: *const languages.Language) error{ OutOfMemory, InvalidQuery, TooBig }!*Highlighter {
+    pub fn highlighter(set: *Set, l: *const languages.Language) error{ OutOfMemory, InvalidQuery, TooBig, NoGrammar }!*Highlighter {
         const slot = &set.highlighters[index(l)];
         if (slot.* == null) slot.* = try Highlighter.of(set.gpa, l, set.theme);
         return &slot.*.?;
@@ -571,7 +569,7 @@ pub const Set = struct {
 
     fn parser(set: *Set, l: *const languages.Language) error{IncompatibleLanguage}!*ts.Parser {
         const slot = &set.parsers[index(l)];
-        if (slot.* == null) slot.* = try ts.Parser.init(l.grammar());
+        if (slot.* == null) slot.* = try ts.Parser.init(l.tsLanguage() orelse return error.IncompatibleLanguage);
         return &slot.*.?;
     }
 };
@@ -695,7 +693,13 @@ pub const Highlights = struct {
         const text = &hl.text.?;
         const host = hl.set.highlighter(hl.language) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => return &.{}, // a vendored query that doesn't compile: tests catch it
+            // A plugin's query that doesn't compile (a built-in's: tests
+            // catch it), or its grammar that won't load.
+            else => {
+                log.warn("{s}: its highlights query: {t}; colored by the lexer", .{ hl.language.names[0], e });
+                hl.useLexer();
+                return hl.lexed(arena, buffer, from, to);
+            },
         };
         const now = buffer.log.items.len;
         if (now != hl.cache_ops or hl.set.generation != hl.cache_generation or hl.cache.count() >= max_lines) {
@@ -973,7 +977,7 @@ fn expectSpansIn(set: *Set, lang: *const languages.Language, text: []const u8, w
     const gpa = testing.allocator;
     var b = try Buffer.init(gpa, 1, text);
     defer b.deinit();
-    var p = try ts.Parser.init(lang.grammar());
+    var p = try ts.Parser.init(lang.tsLanguage().?);
     defer p.deinit();
     var rope = b.snapshot();
     const tree = try p.parse(&rope, null);
@@ -1041,7 +1045,7 @@ test "a new theme in the set's place: restyle resolves its highlighters and drop
     const text = "{\"a\": 1}";
     var b = try Buffer.init(gpa, 1, text);
     defer b.deinit();
-    var p = try ts.Parser.init(languages.json.grammar());
+    var p = try ts.Parser.init(languages.json.tsLanguage().?);
     defer p.deinit();
     var rope = b.snapshot();
     const tree = try p.parse(&rope, null);
@@ -1275,4 +1279,24 @@ test "lexing part of a line (scrolled right) starts from the line's start" {
     const got = try describe(gpa, set.theme, text, spans);
     defer gpa.free(got);
     try testing.expectEqualStrings("world\":string // x:comment", got);
+}
+
+test "a plugin's grammar (#215): colors a file, and embedded by name; a query that won't compile: the lexer" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // the broken query is warned of
+    const options = @import("build_options");
+    var lib: languages.Library = .{ .path = options.test_grammar, .symbol = "tree_sitter_testgrammar" };
+    const plugged: languages.Language = .{ .names = &.{"plugged"}, .extensions = &.{".plug"}, .library = &lib, .highlights = ts.highlights_json, .injections = "", .lexer = .{ .numbers = true } };
+    var broken_lib: languages.Library = .{ .path = options.test_grammar, .symbol = "tree_sitter_testgrammar" };
+    const broken: languages.Language = .{ .names = &.{"broken"}, .extensions = &.{}, .library = &broken_lib, .highlights = "((((", .injections = "", .lexer = .{ .numbers = true } };
+    const list = [_]*const languages.Language{ &plugged, &broken };
+    languages.plugins = &list;
+    defer languages.plugins = &.{};
+    var set = Set.init(testing.allocator, &Theme.dark);
+    defer set.deinit();
+    try expectSpansIn(&set, &plugged, "{\"a\": 1}", "\"a\":property 1:number");
+    // A Markdown fence names it.
+    try expectSpansIn(&set, &languages.markdown, "```plugged\n[2]\n```\n", "```:punctuation plugged\n:literal 2:number ```:punctuation \n:literal");
+    try expectSpansIn(&set, &broken, "{\"a\": 1}", "1:number");
 }

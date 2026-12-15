@@ -27,6 +27,13 @@ pub fn build(b: *std.Build) void {
         }),
     });
     swala.root_module.addOptions("build_options", options);
+    // A grammar as a plugin ships it (#215): JSON's, renamed, as a shared
+    // library, for the test that loads one.
+    const test_grammar = b.addLibrary(.{ .name = "test-grammar", .linkage = .dynamic, .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }) });
+    test_grammar.root_module.addCSourceFile(.{ .file = b.path("vendor/tree-sitter-json/src/parser.c"), .flags = &.{"-std=c11"} });
+    test_grammar.root_module.addIncludePath(b.path("vendor/tree-sitter-json/src"));
+    test_grammar.root_module.addCMacro("tree_sitter_json", "tree_sitter_testgrammar");
+    options.addOptionPath("test_grammar", test_grammar.getEmittedBin());
     // The desktop entry, for main.zig's test of it.
     swala.root_module.addAnonymousImport("desktop_entry", .{ .root_source_file = b.path("assets/io.github.forinda.swala.desktop") });
     // The shipped settings, for config.zig's test that they're the defaults.

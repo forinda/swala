@@ -6,8 +6,13 @@
 //!
 //! Modelines: https://www.gnu.org/software/emacs/manual/html_node/emacs/Specifying-File-Variables.html
 //! and https://vimhelp.org/options.txt.html#modeline
+//!
+//! Besides the built-in ones, plugins bring languages (#215): their
+//! grammar a shared library loaded (`dlopen`) the first time it's asked
+//! for, looked up after the built-ins.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const ts = @import("tree_sitter.zig");
 const lexer = @import("lexer.zig");
 
@@ -17,7 +22,12 @@ pub const Language = struct {
     names: []const []const u8,
     /// File name extensions, with the dot.
     extensions: []const []const u8,
-    grammar: *const fn () ts.Language,
+    /// Whole file names (`.bashrc`, `PKGBUILD`), as written.
+    files: []const []const u8 = &.{},
+    /// A built-in grammar.
+    grammar: ?*const fn () ts.Language = null,
+    /// A plugin's grammar, loaded when first asked for.
+    library: ?*Library = null,
     highlights: []const u8,
     /// Empty when nothing is embedded in it.
     injections: []const u8,
@@ -27,7 +37,58 @@ pub const Language = struct {
     later_wins: bool = false,
     /// What colors it without a parser (`lexer.zig`).
     lexer: lexer.Rules = .{},
+
+    /// Its grammar, for a parser and queries; null when a plugin's
+    /// library can't be loaded (logged once): the lexer colors it.
+    pub fn tsLanguage(l: *const Language) ?ts.Language {
+        if (l.grammar) |g| return g();
+        return (l.library orelse return null).get(l.names[0]);
+    }
 };
+
+/// A plugin's grammar library (#215): `symbol` in the shared library at
+/// `path`. Loaded once, on the UI thread; never unloaded (its trees and
+/// queries point into it).
+pub const Library = struct {
+    path: []const u8,
+    symbol: [:0]const u8,
+    state: union(enum) { unloaded, loaded: ts.Language, failed } = .unloaded,
+
+    const Fn = *const fn () callconv(.c) @FieldType(ts.Language, "raw");
+
+    fn get(lib: *Library, name: []const u8) ?ts.Language {
+        switch (lib.state) {
+            .loaded => |l| return l,
+            .failed => return null,
+            .unloaded => {},
+        }
+        lib.state = .failed;
+        // ponytail: std has no Windows loader yet; LoadLibraryW when
+        // swala runs there. Without libc, std's loader can't run a
+        // library's relocations.
+        if (comptime builtin.os.tag == .windows or (builtin.os.tag == .linux and !builtin.link_libc)) {
+            log.info("{s}: no grammar plugins in this build; colored by the lexer", .{name});
+            return null;
+        }
+        var dl = std.DynLib.open(lib.path) catch |e| {
+            log.warn("{s}: {s}: {t}; colored by the lexer", .{ name, lib.path, e });
+            return null;
+        };
+        const f = dl.lookup(Fn, lib.symbol) orelse {
+            log.warn("{s}: {s}: no {s}; colored by the lexer", .{ name, lib.path, lib.symbol });
+            return null;
+        };
+        const l: ts.Language = .{ .raw = f() };
+        if (!l.compatible()) {
+            log.warn("{s}: {s}: grammar ABI {d}, swala takes {d} to {d}; colored by the lexer", .{ name, lib.path, l.abi(), ts.min_abi, ts.max_abi });
+            return null;
+        }
+        lib.state = .{ .loaded = l };
+        return l;
+    }
+};
+
+const log = std.log.scoped(.swala);
 
 pub const json: Language = .{ .names = &.{ "json", "jsonc" }, .extensions = &.{ ".json", ".jsonc" }, .grammar = ts.Language.json, .highlights = ts.highlights_json, .injections = "", .lexer = .{
     .quotes = &.{.{ .char = '"' }},
@@ -46,9 +107,30 @@ const markdown_lexer: lexer.Rules = .{ .quotes = &.{.{ .char = '`', .name = "mar
 
 pub const all = [_]*const Language{ &json, &zig, &markdown, &markdown_inline };
 
+/// The enabled plugins' languages (#215), after the built-ins in every
+/// look-up. Set once at startup, before a file is opened.
+// ponytail: a global set once; plugins turned on or off take effect at
+// the next start, not at a config reload.
+pub var plugins: []const *const Language = &.{};
+/// At most this many plugin languages.
+pub const max_plugins = 64;
+/// Built-in and plugin languages together, at most.
+pub const max = all.len + max_plugins;
+
+/// `l`'s place among the built-in languages then the plugins', below `max`.
+pub fn indexOf(l: *const Language) usize {
+    for (all, 0..) |x, i| if (x == l) return i;
+    for (plugins, all.len..) |x, i| if (x == l) return i;
+    unreachable; // only languages from here
+}
+
+fn lists() [2][]const *const Language {
+    return .{ &all, plugins };
+}
+
 /// The language called `name` (any case), if swala has it.
 pub fn byName(name: []const u8) ?*const Language {
-    for (all) |l| for (l.names) |n| {
+    for (lists()) |list| for (list) |l| for (l.names) |n| {
         if (std.ascii.eqlIgnoreCase(n, name)) return l;
     };
     return null;
@@ -58,7 +140,10 @@ pub fn byName(name: []const u8) ?*const Language {
 /// (its first line, or more).
 pub fn detect(path: []const u8, first: []const u8) ?*const Language {
     const base = std.fs.path.basename(path);
-    for (all) |l| for (l.extensions) |ext| {
+    for (lists()) |list| for (list) |l| for (l.files) |f| {
+        if (std.mem.eql(u8, base, f)) return l;
+    };
+    for (lists()) |list| for (list) |l| for (l.extensions) |ext| {
         if (base.len > ext.len and std.ascii.endsWithIgnoreCase(base, ext)) return l;
     };
     const line = first[0 .. std.mem.indexOfScalar(u8, first, '\n') orelse first.len];
@@ -127,4 +212,40 @@ test "names, as injections and info strings write them" {
     try testing.expectEqual(&json, byName("JSON").?);
     try testing.expectEqual(&markdown_inline, byName("markdown_inline").?);
     try testing.expectEqual(@as(?*const Language, null), byName("html"));
+}
+
+test "plugin languages (#215): after the built-ins, by name, extension, file name and first line" {
+    var lib: Library = .{ .path = "/nonexistent/grammar.so", .symbol = "tree_sitter_x" };
+    const toml: Language = .{ .names = &.{ "toml", "json" }, .extensions = &.{ ".toml", ".json" }, .files = &.{"Pipfile"}, .library = &lib, .highlights = "", .injections = "" };
+    const list = [_]*const Language{&toml};
+    plugins = &list;
+    defer plugins = &.{};
+    try testing.expectEqual(&toml, byName("TOML").?);
+    try testing.expectEqual(&json, byName("json").?); // a built-in wins
+    try testing.expectEqual(&toml, detect("a/Cargo.toml", "").?);
+    try testing.expectEqual(&json, detect("a.json", "").?);
+    try testing.expectEqual(&toml, detect("x/Pipfile", "").?);
+    try testing.expectEqual(@as(?*const Language, null), detect("x/Pipfile.lock", ""));
+    try testing.expectEqual(&toml, detect("x", "# vim: ft=toml").?);
+    try testing.expectEqual(all.len, indexOf(&toml));
+    try testing.expectEqual(2, indexOf(&markdown));
+}
+
+test "a plugin's grammar (#215): loaded from its library once; one that won't load is null, once" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // failures are warned of
+    const options = @import("build_options");
+    var good: Library = .{ .path = options.test_grammar, .symbol = "tree_sitter_testgrammar" };
+    const l: Language = .{ .names = &.{"testgrammar"}, .extensions = &.{}, .library = &good, .highlights = ts.highlights_json, .injections = "" };
+    const got = l.tsLanguage().?;
+    try testing.expectEqual(got.raw, l.tsLanguage().?.raw);
+    var p = try ts.Parser.init(got);
+    p.deinit();
+
+    var missing: Library = .{ .path = "/nonexistent/grammar.so", .symbol = "tree_sitter_testgrammar" };
+    try testing.expectEqual(null, (Language{ .names = &.{"m"}, .extensions = &.{}, .library = &missing, .highlights = "", .injections = "" }).tsLanguage());
+    try testing.expect(missing.state == .failed);
+    var no_symbol: Library = .{ .path = options.test_grammar, .symbol = "tree_sitter_nope" };
+    try testing.expectEqual(null, (Language{ .names = &.{"n"}, .extensions = &.{}, .library = &no_symbol, .highlights = "", .injections = "" }).tsLanguage());
 }
