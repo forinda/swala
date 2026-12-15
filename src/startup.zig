@@ -236,6 +236,14 @@ pub const Startup = struct {
             for (s.plugins.plugins, 0..) |p, i| line.writer.print("{s}{s} {s}", .{ if (i > 0) ", " else "", p.id, p.version }) catch {};
             std.log.info("plugins: {s}", .{line.written()});
         }
+        // Every plugin's languages while config.json is read, so its
+        // `file_types` can name them; then only the enabled ones'.
+        {
+            const all = try s.plugins.arena.allocator().alloc(*const plugin.Plugin, s.plugins.plugins.len);
+            for (all, s.plugins.plugins) |*x, *p| x.* = p;
+            languages.plugins = try plugin.languagesOf(s.plugins.arena.allocator(), all);
+        }
+        errdefer languages.plugins = &.{};
         s.config = try configMod.Config.loadWith(gpa, io, s.layers.all(), &s.plugins);
         errdefer s.config.deinit();
         // The enabled plugins' grammars (#215), loaded when a file needs one.
@@ -658,4 +666,29 @@ test "themes: the user's folder first, then the shipped one; a variant the user 
     defer s.deinit();
     try testing.expectEqual(zui.Color.hex(0x2a2a2a), s.themes.dark.ui.colors.surface); // the user's
     try testing.expectEqual(zui.Color.hex(0xf0f0f0), s.themes.light.ui.colors.surface); // shipped
+}
+
+test "config.json's file_types name a plugin's language (review of #221)" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try testEnv(&env, &tmp);
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.createDirPath(io, "data/swala/plugins/ron");
+    try tmp.dir.createDirPath(io, "config/swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/ron/plugin.json", .data =
+        \\{ "schema": 1, "id": "ron", "name": "RON", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "grammars": [ { "name": "ron", "file_types": [".ron"], "lexer": { "line_comments": ["//"] } } ] } }
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"file_types\": { \".foo\": \"ron\" } }" });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    try testing.expectEqual(1, s.config.file_types.len);
+    try testing.expectEqualStrings("ron", s.config.file_types[0].language);
 }

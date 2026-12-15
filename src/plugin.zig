@@ -491,9 +491,17 @@ pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const manifest = try std.fmt.allocPrint(a, "{s}/plugin.json", .{path});
-    const text = try readQuery(a, io, manifest) orelse return problems - before;
-    var p = try parse(a, text, std.fs.path.basename(path), path, .user, swala_version) orelse return problems - before;
+    // The folder's own name, however it's spelled (`.`, `rust/.`).
+    const dir = Io.Dir.cwd().realPathFileAlloc(io, path, a) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            warn("{s}: {t}", .{ path, e });
+            return problems - before;
+        },
+    };
+    const manifest = try std.fmt.allocPrint(a, "{s}/plugin.json", .{dir});
+    const text = try readFile(a, io, manifest, max_manifest) orelse return problems - before;
+    var p = try parse(a, text, std.fs.path.basename(dir), dir, .user, swala_version) orelse return problems - before;
     p.grammars = try readQueries(a, io, p.grammars);
     if (p.authors.len == 0) warn("{s}: authors: none; the plugins repo needs one at least", .{manifest});
     if (p.tags.len == 0) warn("{s}: tags: none; the plugins repo needs one at least", .{manifest});
@@ -503,11 +511,16 @@ pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []
         if (l.library == null) continue; // lexer rules alone (#210)
         for (need) |t| {
             const os = std.meta.stringToEnum(std.Target.Os.Tag, t[(std.mem.indexOfScalar(u8, t, '-') orelse 0) + 1 ..]) orelse .linux;
-            const lib = try std.fmt.allocPrint(a, "{s}/grammars/{s}/{s}{s}", .{ path, name, t, os.dynamicLibSuffix() });
+            const lib = try std.fmt.allocPrint(a, "{s}/grammars/{s}/{s}{s}", .{ dir, name, t, os.dynamicLibSuffix() });
             Io.Dir.cwd().access(io, lib, .{}) catch warn("{s}: grammar {s}: no library for {s}", .{ lib, name, t });
         }
+        // This system's library, whatever the repo builds; a build that
+        // loads none (Windows) can't check it.
         const host = try std.fmt.allocPrint(a, "{t}-{t}", .{ builtin.cpu.arch, builtin.os.tag });
-        if (!contains(need, host)) continue;
+        if (!languages.Library.loads_grammars) {
+            std.log.info("{s}: grammar {s}: this build loads no grammars; its library and queries not checked", .{ manifest, name });
+            continue;
+        }
         if (l.tsLanguage() == null) {
             warn("{s}: grammar {s}: its library for {s} won't load", .{ manifest, name, host });
             continue;
@@ -519,7 +532,8 @@ pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []
                 continue;
             },
         };
-        h.deinit();
+        defer h.deinit();
+        if (h.disabled > 0) warn("{s}: grammar {s}: {d} query pattern(s) left out (above)", .{ manifest, name, h.disabled });
     }
     return problems - before;
 }
@@ -725,6 +739,10 @@ fn readQueries(a: std.mem.Allocator, io: Io, grammars: []const Grammar) error{Ou
 }
 
 fn readQuery(a: std.mem.Allocator, io: Io, path: []const u8) error{OutOfMemory}!?[]const u8 {
+    return readFile(a, io, path, max_query);
+}
+
+fn readFile(a: std.mem.Allocator, io: Io, path: []const u8, max: usize) error{OutOfMemory}!?[]const u8 {
     // A regular file only: opening a FIFO would wait for a writer.
     const st = Io.Dir.cwd().statFile(io, path, .{}) catch |e| {
         warn("{s}: {t}; left out", .{ path, e });
@@ -734,7 +752,7 @@ fn readQuery(a: std.mem.Allocator, io: Io, path: []const u8) error{OutOfMemory}!
         warn("{s}: not a regular file; left out", .{path});
         return null;
     }
-    return Io.Dir.cwd().readFileAlloc(io, path, a, .limited(max_query)) catch |e| switch (e) {
+    return Io.Dir.cwd().readFileAlloc(io, path, a, .limited(max)) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
             warn("{s}: {t}; left out", .{ path, e });
@@ -1305,6 +1323,23 @@ test "plugin check (#97): every problem counted" {
         \\  "contributes": { "grammars": [ { "name": "l", "file_types": [".l"], "lexer": { "line_comments": ["#"] } } ] } }
     });
     try testing.expectEqual(0, try check(testing.allocator, testing.io, lexed, "1.0.0", &.{ host, "riscv64-plan9" }));
+    // A folder named by a path ending in `.` is the folder (review of #221).
+    try testing.expectEqual(0, try check(testing.allocator, testing.io, try std.fmt.allocPrint(a, "{s}/.", .{lexed}), "1.0.0", &.{host}));
+    // A manifest over max_manifest, which swala wouldn't read.
+    const big = try std.fmt.allocPrint(a, "{s}/big", .{std.fs.path.dirname(sym).?});
+    try Io.Dir.cwd().createDirPath(testing.io, big);
+    const padded = try std.mem.concat(a, u8, &.{ "{ \"schema\": 1, \"id\": \"big\", \"name\": \"B\", \"version\": \"1.0.0\", \"swala\": \">=0.1.0\", \"authors\": [\"A\"], \"tags\": [\"b\"]", try a.alloc(u8, 0), "}" });
+    const spaces = try a.alloc(u8, max_manifest);
+    @memset(spaces, ' ');
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/plugin.json", .{big}), .data = try std.mem.concat(a, u8, &.{ padded[0 .. padded.len - 1], spaces, "}" }) });
+    try testing.expect(try check(testing.allocator, testing.io, big, "1.0.0", &.{host}) > 0);
+    // A query pattern the highlighter leaves out is a problem; and this
+    // system's library is checked even when the repo builds none for it.
+    if (languages.Library.loads_grammars) {
+        const off = try putGrammarPlugin(a, &tmp, "off", try grammarManifest(a, "off", ", \"authors\": [\"A\"], \"tags\": [\"g\"]", ""), "((string) @string (#unknown-match? @string \"x\"))");
+        try testing.expectEqual(1, try check(testing.allocator, testing.io, off, "1.0.0", &.{host}));
+        try testing.expectEqual(1, try check(testing.allocator, testing.io, off, "1.0.0", &.{"riscv64-plan9"}) - 1); // its library missing, and the pattern
+    }
     // No folder, no manifest.
     try testing.expectEqual(1, try check(testing.allocator, testing.io, try std.fmt.allocPrint(a, "{s}/none", .{sym}), "1.0.0", &.{host}));
 }

@@ -68,9 +68,13 @@ pub fn lex(gpa: std.mem.Allocator, rules: *const Rules, line: []const u8, out: *
         if (rules.keywords.len > 0 and isWord(line[i]) and (i == 0 or !isWord(line[i - 1]))) {
             var j = i;
             while (j < line.len and isWord(line[j])) j += 1;
-            for (rules.keywords) |k| if (std.mem.eql(u8, line[i..j], k)) try add(gpa, out, i, j, "keyword");
-            i = j;
-            continue;
+            // One token, however often it's listed; a word that isn't
+            // one goes on to the number rule.
+            for (rules.keywords) |k| if (std.mem.eql(u8, line[i..j], k)) {
+                try add(gpa, out, i, j, "keyword");
+                i = j;
+                continue :scan;
+            };
         }
         if (rules.numbers and std.ascii.isDigit(line[i]) and (i == 0 or !isWord(line[i - 1]))) {
             var j = i + 1;
@@ -250,6 +254,12 @@ test "key = value lines (.env, #210): keywords, the key, its value's references"
     // An open quote ends at the line's end; a `$` alone is nothing.
     try expectTokens(&dotenv, "K=\"open $ end", "K:property =:operator \"open $ end:string");
     try expectTokens(&dotenv, "K=${", "K:property =:operator ${:variable");
+}
+
+test "keywords (review of #221): a keyword listed twice is one token; a word that isn't one keeps its number" {
+    const r: Rules = .{ .keywords = &.{ "export", "export", "if" }, .numbers = true };
+    try expectTokens(&r, "export", "export:keyword");
+    try expectTokens(&r, "if 42 x7", "if:keyword 42:number");
 }
 
 test "anything goes in with every rule: never out of bounds, sorted" {
