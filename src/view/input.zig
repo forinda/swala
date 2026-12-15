@@ -47,6 +47,20 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
         }
         const drop_text = took;
         took = false;
+        // Ctrl let go, or a key without it, ends a Ctrl+Tab walk (#142).
+        if (v.mru_walk != null and e == .key and ((!e.key.pressed and (e.key.key == .control_left or e.key.key == .control_right)) or (e.key.pressed and !e.key.mods.ctrl))) v.endTabWalk();
+        // F6 and Shift+F6 (#140): the next or previous region.
+        if (e == .key and e.key.pressed and e.key.key == .f6 and !e.key.mods.ctrl and !e.key.mods.alt) {
+            if (nextRegion(v, f, click_id, f.targets[ei], e.key.mods.shift)) |id| f.focusAfter(id, ei);
+            took = true;
+            continue;
+        }
+        // Escape in the side bar: back to the text, the bar kept.
+        if (e == .key and e.key.pressed and e.key.key == .escape and v.explorer.shown and f.targets[ei] == v.explorer.list_id and !f.escape_taken) {
+            f.escape_taken = true;
+            f.focusAfter(click_id, ei);
+            continue;
+        }
         // Keys and text for the find bar's fields are theirs, but for
         // bindings that aren't about editing text (save, find next,
         // ...): those still run.
@@ -115,6 +129,8 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 if (k.pressed) switch (v.keymap.press(k)) {
                     .action => |a| {
                         took = true;
+                        // The Welcome page shows: no text to edit.
+                        if (v.pageShown() and editsText(a)) continue;
                         // Escape did something here (collapsed the
                         // carets): a toast over it stays.
                         if (k.key == .escape) f.escape_taken = true;
@@ -125,7 +141,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 };
             },
             .text => |t| {
-                if (drop_text) continue;
+                if (drop_text or v.pageShown()) continue;
                 try v.run(.{ .insert = .{ .text = t.slice() } });
                 moved = true;
             },
@@ -219,7 +235,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             // hidden too).
             if (v.find_bar.field != .none) f.focusAfter(v.find_bar.field, ei);
         },
-        .open_project_search => {
+        .open_project_search => if (v.hasProject()) {
             v.palette_open = false;
             try v.project.show(v.editor.gpa, v.editor);
             // What's typed after the shortcut goes to the query.
@@ -229,12 +245,19 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .show_hover => if (!k.repeat) try v.showHover(),
         .toggle_problems => if (!k.repeat) try v.toggleProblems(),
         .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
+        .toggle_source_control => if (!k.repeat) try v.toggleSourceControl(),
+        .trust_folder => if (!k.repeat) try v.trustFolder(),
+        .restrict_folder => if (!k.repeat) try v.restrictFolder(),
         .next_tab => try v.nextTab(),
         .previous_tab => try v.previousTab(),
         .close_tab => if (!k.repeat) try v.closeShownTab(),
+        .switch_tab => try v.switchTab(false),
+        .switch_tab_back => try v.switchTab(true),
+        .reopen_closed_tab => if (!k.repeat) try v.reopenClosedTab(),
         .new_file => if (!k.repeat) try v.newFile(),
         .open_file => if (!k.repeat) try v.openFile_(),
         .open_folder => if (!k.repeat) try v.openFolder(),
+        .show_welcome => if (!k.repeat) try v.showWelcome(),
         .open_settings => if (!k.repeat) try v.openSettings(),
         .open_palette, .quick_open => {
             if (!v.palette_open) v.palette_return = f.input.?.focused;
@@ -278,6 +301,7 @@ pub fn openPalette(v: *View, mode: @TypeOf(@as(View, undefined).palette_mode)) !
 /// Quick open (the `quick_open` command): the palette of the project's
 /// files.
 pub fn quickOpen(v: *View) Editor.Error!void {
+    if (!v.hasProject()) return;
     v.openPalette(.files) catch return error.OutOfMemory;
 }
 
@@ -291,8 +315,28 @@ pub fn openProjectFile(v: *View, f: *zui.Ui.Frame, rel: []const u8) !bool {
 /// View › Explorer (the `toggle_explorer` command): the side bar shown,
 /// the tree read again, or hidden.
 pub fn toggleExplorer(v: *View) Editor.Error!void {
+    if (!v.explorer.shown and !v.hasProject()) return;
+    // The Source Control view in its place: the explorer instead.
+    if (v.scm.shown) {
+        v.scm.shown = false;
+        if (v.explorer.shown) return;
+    }
     const io = if (v.project.background) |bg| bg.io else null;
     v.explorer.toggle(v.editor.gpa, io, v.project.root) catch return error.OutOfMemory;
+}
+
+/// View › Source Control (the `toggle_source_control` command, #168):
+/// the repository's changes in the side bar, in the explorer's place,
+/// or hidden.
+pub fn toggleSourceControl(v: *View) Editor.Error!void {
+    if (v.scm.shown) {
+        v.scm.shown = false;
+        return;
+    }
+    if (!v.hasProject()) return;
+    v.explorer.shown = false;
+    v.scm.shown = true;
+    v.scm.stale = true;
 }
 
 /// Whether the desktop has a file dialog to open files with (the
@@ -314,6 +358,26 @@ pub fn openFile_(v: *View) Editor.Error!void {
     v.open_wanted = .files;
 }
 
+/// Whether a folder is open as the project (#122: none until one is
+/// named or opened); without one, says how to open one.
+pub fn hasProject(v: *View) bool {
+    if (v.project.root.len > 0) return true;
+    var buf: [64]u8 = undefined;
+    const key = v.keymap.shortcut(&buf, "open_folder") orelse "File › Open Folder…";
+    v.say(.info, "No folder is open: open one ({s}) to search it, list its files or see its tree.", .{key});
+    return false;
+}
+
+/// Whether `a` acts on the text shown (typing, selections, the
+/// clipboard), not the window.
+fn editsText(a: keymap.Action) bool {
+    return switch (a) {
+        .command => |c| c != .find and c != .next_problem and c != .previous_problem,
+        .cut, .copy, .paste, .go_to_definition, .show_hover => true,
+        else => false,
+    };
+}
+
 /// File › Open Folder… (the `open_folder` command): the folder dialog,
 /// asked for in the frame (`openChosen`); the folder chosen is the
 /// project (`setProject`).
@@ -323,7 +387,7 @@ pub fn openFolder(v: *View) Editor.Error!void {
 
 /// Makes the folder `path` (absolute) the project: project search
 /// stops, quick open lists it next time, the explorer (shown) reads it,
-/// the language servers start again in it. Open tabs stay open.
+/// the language servers start again in it. Its caller closes the tabs first (`switchFolder`).
 pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutOfMemory}!void {
     const gpa = v.editor.gpa;
     const owned = try gpa.dupe(u8, path);
@@ -336,11 +400,11 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     if (v.project_root) |r| gpa.free(r);
     v.project_root = owned;
     v.project.root = owned;
-    if (v.explorer.shown) {
-        v.explorer.shown = false;
-        const io = if (v.project.background) |bg| bg.io else null;
-        try v.explorer.toggle(gpa, io, owned);
-    }
+    v.noteRecent(.folder, owned);
+    // Its tree shown, read again (#164: a folder opened is plain to see).
+    v.explorer.shown = false;
+    const io = if (v.project.background) |bg| bg.io else null;
+    try v.explorer.toggle(gpa, io, owned);
 }
 
 /// Asks the desktop's open dialog (`open_wanted`), and opens each file
@@ -352,7 +416,7 @@ pub fn openChosen(v: *View, f: *zui.Ui.Frame) !void {
         const folder = v.open_kind == .folder;
         switch (c.result) {
             .chosen => if (folder) {
-                if (c.paths.len > 0) try v.setProject(f.sources, c.paths[0]);
+                if (c.paths.len > 0) try v.switchFolder(f, c.paths[0]);
             } else for (c.paths) |path| {
                 _ = try v.openFile(path);
             },
@@ -438,13 +502,13 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         v.menu_action = null;
         if (try v.act(f, a, .{ .code = 0, .pressed = true }, f.events.len)) moved = true;
     }
-    if (try menu_bar.build(f, menu_rect, &v.keymap, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .can_open = canOpen(f), .text_keys = v.text_keys })) |entry| switch (entry) {
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .can_open = canOpen(f), .text_keys = v.text_keys })) |entry| switch (entry) {
         .action => |a| {
             v.menu_action = a;
             f.redraw_in = 0;
         },
         .quit => if ((try v.changedDocs(f.arena)).len == 0) v.close(f) else {
-            v.closing_tab = null;
+            v.callOff();
             v.close_dialog = true;
         },
     };
@@ -517,7 +581,36 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     // palette's too), before they're drawn.
     _ = v.editor.decorations.sync(&v.editor.buffer);
 
-    if (v.document) |d| f.title = try d.title(try f.arena.alloc(u8, d.path.len + 32));
+    f.title = try @import("title_row.zig").title(v, f.arena);
 
     return moved;
+}
+
+/// The region after (or before) the one holding `at`, in VS Code's
+/// order: side bar, editor, panel, status bar; null with only one.
+// ponytail: a region gets its main control, not the one focused last in it.
+fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
+    var ids: [5]zui.Id = undefined;
+    var n: usize = 0;
+    if (v.explorer.shown and v.explorer.list_id != .none) {
+        ids[n] = v.explorer.list_id;
+        n += 1;
+    }
+    ids[n] = text_id;
+    n += 1;
+    if (v.project.open) {
+        ids[n] = @import("../project_panel.zig").ProjectPanel.queryId(f);
+        n += 1;
+    }
+    if (v.problems.open and v.problems.list_id != .none) {
+        ids[n] = v.problems.list_id;
+        n += 1;
+    }
+    if (v.status_bar_shown and v.status_id != .none) {
+        ids[n] = v.status_id;
+        n += 1;
+    }
+    if (n == 1) return null;
+    const here = std.mem.indexOfScalar(zui.Id, ids[0..n], at) orelse std.mem.indexOfScalar(zui.Id, ids[0..n], text_id).?; // elsewhere: as from the text
+    return ids[if (back) (here + n - 1) % n else (here + 1) % n];
 }

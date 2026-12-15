@@ -203,3 +203,88 @@ test "explorer: an arrow click and keys in one frame: each acts on the row it wa
     try h.frame();
     try std.testing.expectEqualStrings("src/ .gitignore a.txt ", try rows(&h, &buf));
 }
+
+fn description(h: *Harness, role: zui.semantics.Role, label: []const u8) []const u8 {
+    return (nodeOf(&h.ui, role, label) orelse return "(none)").description;
+}
+
+test "explorer (#142): a file clicked opens in the preview tab, which the next replaces until edited or opened twice" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.clickNode(.treeitem, "src");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.treeitem, "deep");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.treeitem, "b.zig");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("b.zig", shown(&h));
+    try std.testing.expectEqualStrings("Preview", description(&h, .tab, "b.zig"));
+    try std.testing.expectEqualStrings("", description(&h, .tab, "a.txt"));
+    // The next replaces it: b.zig's tab gone, a.txt's kept.
+    h.clickNode(.treeitem, "c.txt");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("c.txt", shown(&h));
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .tab, "b.zig"));
+    try std.testing.expectEqual(@as(usize, 2), p.files.?.list.items.len);
+    // Edited: a tab of its own; the next opens a preview beside it.
+    h.key(.escape, .{}); // the keys to the text
+    try h.frame();
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("", description(&h, .tab, "● c.txt"));
+    h.clickNode(.treeitem, "b.zig");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(@as(usize, 3), p.files.?.list.items.len);
+    // Clicked twice: a tab of its own too.
+    h.clickNode(.treeitem, "b.zig");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("", description(&h, .tab, "b.zig"));
+    h.clickNode(.treeitem, "a.txt");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(@as(usize, 3), p.files.?.list.items.len);
+    try std.testing.expect(nodeOf(&h.ui, .tab, "b.zig") != null);
+}
+
+test "explorer (#142): Enter opens a file for good, not in the preview tab" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.clickNode(.treeitem, "src");
+    try h.frame();
+    try h.frame();
+    h.key(.down, .{});
+    try h.frame();
+    try h.frame();
+    h.key(.down, .{});
+    try h.frame();
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("b.zig", shown(&h));
+    try std.testing.expectEqual(null, h.view.preview);
+}

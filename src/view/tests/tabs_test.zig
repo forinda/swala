@@ -70,14 +70,14 @@ test "tabs: one per open file, the shown one selected; a click on another shows 
     try std.testing.expectEqual(&t.open[1].doc.editor, h.view.editor);
 }
 
-test "tabs: Ctrl+Tab and Ctrl+PageDown show the next, Ctrl+Shift+Tab and Ctrl+PageUp the previous, wrapping" {
+test "tabs: Ctrl+PageDown shows the next, Ctrl+PageUp the previous, wrapping" {
     var h: Harness = undefined;
     try h.init("");
     defer h.deinit();
     var t: Tabs = undefined;
     try t.init(&h);
     defer t.deinit(&h);
-    h.key(.tab, .{ .ctrl = true });
+    h.key(.page_down, .{ .ctrl = true });
     try h.frame();
     try std.testing.expectEqualStrings("b.txt", shown(&h));
     h.key(.page_down, .{ .ctrl = true });
@@ -86,7 +86,7 @@ test "tabs: Ctrl+Tab and Ctrl+PageDown show the next, Ctrl+Shift+Tab and Ctrl+Pa
     h.key(.page_down, .{ .ctrl = true });
     try h.frame();
     try std.testing.expectEqualStrings("a.txt", shown(&h));
-    h.key(.tab, .{ .ctrl = true, .shift = true });
+    h.key(.page_up, .{ .ctrl = true });
     try h.frame();
     try std.testing.expectEqualStrings("c.txt", shown(&h));
     h.key(.page_up, .{ .ctrl = true });
@@ -113,7 +113,7 @@ test "tabs: a modified file's tab says so" {
     _ = nodeOf(&h.ui, .tab, "b.txt") orelse return error.TestExpectedTab;
 }
 
-test "tabs: Ctrl+W closes the shown file, the next one shown; the last closed leaves an untitled one" {
+test "tabs: Ctrl+W closes the shown file, the next one shown; the last closed brings the Welcome tab" {
     var h: Harness = undefined;
     try h.init("");
     defer h.deinit();
@@ -138,7 +138,9 @@ test "tabs: Ctrl+W closes the shown file, the next one shown; the last closed le
     try h.frame();
     try std.testing.expectEqual(@as(usize, 1), t.files().list.items.len);
     try std.testing.expect(h.view.document.?.isUntitled());
-    _ = nodeOf(&h.ui, .tab, "Untitled") orelse return error.TestExpectedUntitled;
+    // #122: the Welcome tab in its place, the untitled one behind it.
+    try std.testing.expect(h.view.welcome_shown);
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .tab, "Untitled"));
 }
 
 test "tabs: a tab's close button closes that file, the one shown stays" {
@@ -349,4 +351,103 @@ test "tabs: Save on a closing Untitled tab saves it through the save dialog, the
     try std.testing.expect(!h.view.closing);
     try std.testing.expectEqual(@as(usize, 3), t.files().list.items.len);
     try std.testing.expectEqual(null, nodeOf(&h.ui, .tab, "new.txt"));
+}
+
+/// Ctrl let go, after Tabs pressed with it held.
+fn ctrlUp(h: *Harness) void {
+    h.w.inject(.{ .key = .{ .key = .control_left, .code = 0, .mods = .{}, .pressed = false } });
+}
+
+test "tabs (#142): Ctrl+Tab goes to the file used last; held, each Tab one further back; let go, that file is the latest" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    // Used in the order a, b, c: the latest first is c, b, a.
+    h.key(.page_down, .{ .ctrl = true });
+    try h.frame();
+    h.key(.page_down, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("c.txt", shown(&h));
+    h.key(.tab, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("b.txt", shown(&h));
+    h.key(.tab, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("a.txt", shown(&h));
+    ctrlUp(&h);
+    try h.frame();
+    // a is the latest now: c, then b, behind it.
+    h.key(.tab, .{ .ctrl = true });
+    ctrlUp(&h);
+    try h.frame();
+    try std.testing.expectEqualStrings("c.txt", shown(&h));
+    // Ctrl+Shift+Tab walks from the other end: the one used longest ago.
+    h.key(.tab, .{ .ctrl = true, .shift = true });
+    ctrlUp(&h);
+    try h.frame();
+    try std.testing.expectEqualStrings("b.txt", shown(&h));
+}
+
+test "tabs (#142): closing the file shown shows the one used last, not its neighbour" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    // Used: a, c, then a again; b, a's neighbour, not since the start.
+    h.key(.page_up, .{ .ctrl = true });
+    try h.frame();
+    h.key(.page_down, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("a.txt", shown(&h));
+    h.key(.w, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("c.txt", shown(&h));
+}
+
+test "tabs (#142): a file opened gets its tab right of the one shown" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try t.p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "d.txt", .data = "d" });
+    var buf: [256]u8 = undefined;
+    try std.testing.expect(try h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/d.txt", .{h.view.project.root})));
+    const l = t.files().list.items;
+    for ([_][]const u8{ "a.txt", "d.txt", "b.txt", "c.txt" }, l) |want, o| try std.testing.expectEqualStrings(want, std.fs.path.basename(o.doc.path));
+    // One open already keeps its place.
+    try std.testing.expect(try h.view.openFile(t.open[2].doc.path));
+    try std.testing.expectEqual(t.open[2], t.files().list.items[3]);
+}
+
+test "tabs (#142): Ctrl+Shift+T opens again the files closed, the last first" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    // Nothing closed: nothing happens.
+    h.key(.t, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try std.testing.expectEqual(@as(usize, 3), t.files().list.items.len);
+    h.key(.w, .{ .ctrl = true });
+    try h.frame();
+    h.key(.w, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqual(@as(usize, 1), t.files().list.items.len);
+    h.key(.t, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try std.testing.expectEqual(@as(usize, 2), t.files().list.items.len);
+    try std.testing.expectEqualStrings("b.txt", shown(&h));
+    h.key(.t, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("a.txt", shown(&h));
+    try std.testing.expectEqual(@as(usize, 3), t.files().list.items.len);
 }

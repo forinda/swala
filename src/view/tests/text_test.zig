@@ -562,15 +562,15 @@ test "Ctrl+S saves the document; the title shows when it is modified" {
     var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
     defer w.close();
     try ui.run(std.testing.io, &w, &view, View.build);
-    try std.testing.expectEqualStrings("a.txt - swala", w.title());
+    try std.testing.expectEqualStrings("a.txt — swala", w.title());
 
     w.inject(.{ .text = .init("!") });
     try ui.run(std.testing.io, &w, &view, View.build);
-    try std.testing.expectEqualStrings("● a.txt - swala", w.title());
+    try std.testing.expectEqualStrings("● a.txt — swala", w.title());
 
     w.inject(.{ .key = .{ .key = .s, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
     try ui.run(std.testing.io, &w, &view, View.build);
-    try std.testing.expectEqualStrings("a.txt - swala", w.title());
+    try std.testing.expectEqualStrings("a.txt — swala", w.title());
     var buf: [16]u8 = undefined;
     try std.testing.expectEqualStrings("!hi", try tmp.dir.readFile(std.testing.io, "a.txt", &buf));
 }

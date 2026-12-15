@@ -31,6 +31,8 @@ pub fn saveNow(v: *View) bool {
         }
         return false;
     };
+    // The repository's status read again (#168).
+    v.scm.stale = true;
     // A save that works closes what an earlier one said.
     if (v.notice.about_save) v.notice.revealed = false;
     return true;
@@ -54,17 +56,17 @@ pub fn saveAs(v: *View, f: *zui.Ui.Frame) !void {
                 // nothing else is left unsaved.
                 if (v.close_after_save and !asked.doc.isUntitled() and (v.closing_tab != null or (try v.changedDocs(f.arena)).len == 0)) try v.finishClose(f);
                 v.close_after_save = false;
-                v.closing_tab = null;
+                callOff(v);
             },
             .cancelled => {
                 v.close_after_save = false;
-                v.closing_tab = null;
+                callOff(v);
             },
             // zui says failed for an answer it can't take too: a
             // place that isn't a local folder.
             .failed => {
                 v.close_after_save = false;
-                v.closing_tab = null;
+                callOff(v);
                 v.sayAboutSave(.warning, "Untitled isn't saved: the file dialog failed, or chose a place that isn't a local folder. The text is still here; {s}.", .{again});
             },
         }
@@ -120,12 +122,47 @@ pub fn changedSentence(arena: std.mem.Allocator, docs: []const *Document) error{
 }
 
 /// What the Save Changes? dialog's close closes: the tab it asks about,
-/// else the window.
+/// else the folder Open Folder leaves (its tabs, then the new one), else
+/// the window.
 pub fn finishClose(v: *View, f: *zui.Ui.Frame) !void {
     if (v.closing_tab) |o| {
         v.closing_tab = null;
         try v.closeTabNow(o);
+    } else if (v.closing_folder) |path| {
+        v.closing_folder = null;
+        defer v.editor.gpa.free(path);
+        try switchFolderNow(v, f, path);
     } else v.close(f);
+}
+
+/// What a close waits on (a tab, a folder), called off: the window
+/// stays as it is.
+pub fn callOff(v: *View) void {
+    v.closing_tab = null;
+    if (v.closing_folder) |p| v.editor.gpa.free(p);
+    v.closing_folder = null;
+}
+
+/// Makes the folder `path` the project (Open Folder, #136): the old
+/// folder's tabs close first, the Save Changes? dialog asking about
+/// unsaved ones (Cancel keeps all as it was).
+pub fn switchFolder(v: *View, f: *zui.Ui.Frame, path: []const u8) !void {
+    if ((try v.changedDocs(f.arena)).len == 0) return switchFolderNow(v, f, path);
+    const owned = try v.editor.gpa.dupe(u8, path);
+    callOff(v);
+    v.closing_folder = owned;
+    v.close_dialog = true;
+}
+
+/// Closes every tab, whatever its changes (an untitled file left), and
+/// makes `path` the project.
+fn switchFolderNow(v: *View, f: *zui.Ui.Frame, path: []const u8) !void {
+    if (v.files) |fs| {
+        const old = try f.arena.dupe(*@import("../files.zig").Files.Open, fs.list.items);
+        for (old) |o| try v.closeTabNow(o);
+    }
+    try v.setProject(f.sources, path);
+    if (!try @import("../session.zig").restore(v)) try v.showWelcome();
 }
 
 /// The "Save Changes?" dialog (GNOME Text Editor's, Kate's): Cancel
@@ -138,7 +175,7 @@ pub fn saveChangesDialog(v: *View, f: *zui.Ui.Frame) !void {
     if (!v.close_dialog) {
         // Save chose the save dialog for an untitled tab: its close
         // waits for the answer (`saveAs`), which ends it either way.
-        if (!v.close_after_save) v.closing_tab = null;
+        if (!v.close_after_save) callOff(v);
         return;
     }
     const docs = if (v.closing_tab) |o|
@@ -147,7 +184,7 @@ pub fn saveChangesDialog(v: *View, f: *zui.Ui.Frame) !void {
         try v.changedDocs(f.arena);
     if (docs.len == 0) { // saved meanwhile (Ctrl+S under it)
         v.close_dialog = false;
-        v.closing_tab = null;
+        callOff(v);
         return;
     }
     const s = f.scale;
@@ -183,7 +220,7 @@ pub fn saveChangesDialog(v: *View, f: *zui.Ui.Frame) !void {
     // earlier Save's save dialog is called off too.
     if (!v.close_dialog and !save_all and !discard) {
         v.close_after_save = false;
-        v.closing_tab = null;
+        callOff(v);
     }
     if (discard) try v.finishClose(f);
     if (save_all) {

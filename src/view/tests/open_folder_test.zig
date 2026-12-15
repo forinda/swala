@@ -3,7 +3,8 @@
 //! File › Open Folder… (#121): the desktop's folder dialog (Ctrl+K
 //! Ctrl+O, the FileChooser portal in folder mode, faked here); the
 //! folder chosen becomes the project, and what's rooted in it follows:
-//! quick open, the explorer, project search. The tabs open stay open.
+//! quick open, the explorer, project search. The old folder's tabs close
+//! first (#136), unsaved changes asked about.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -51,7 +52,7 @@ fn chord(h: *Harness) void {
     h.key(.o, .{ .ctrl = true });
 }
 
-test "Open Folder: Ctrl+K Ctrl+O asks for a folder; chosen, it is the project: quick open and the explorer list it, the tabs stay" {
+test "Open Folder: Ctrl+K Ctrl+O asks for a folder; chosen, it is the project: quick open and the explorer list it, the old tabs close" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var h: Harness = undefined;
     try h.init("");
@@ -85,8 +86,10 @@ test "Open Folder: Ctrl+K Ctrl+O asks for a folder; chosen, it is the project: q
     _ = nodeOf(&h.ui, .treeitem, "x.txt") orelse return error.TestExpectedRow;
     _ = nodeOf(&h.ui, .treeitem, "y") orelse return error.TestExpectedRow;
     try std.testing.expectEqual(null, nodeOf(&h.ui, .treeitem, "a.txt"));
-    // a.txt's tab is still there.
-    _ = nodeOf(&h.ui, .tab, "a.txt") orelse return error.TestExpectedTab;
+    // a.txt's tab is gone: an untitled file in its place.
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .tab, "a.txt"));
+    try std.testing.expectEqual(1, h.view.files.?.list.items.len);
+    try std.testing.expect(h.view.document.?.isUntitled());
     // Quick open lists the new folder's files.
     h.key(.p, .{ .ctrl = true });
     try h.frame();
@@ -165,4 +168,82 @@ test "Open Folder asked while the open dialog is up waits for it, then asks; qui
     try h.view.setProject(null, dir);
     try h.frame();
     try std.testing.expect(!h.view.palette_open);
+}
+
+/// Chooses `other/` as the folder (Ctrl+K Ctrl+O, the portal's answer).
+fn chooseOther(h: *Harness, p: *ProjectFixture, portal: *FakePortal, abs_buf: []u8, uri_buf: []u8) ![]const u8 {
+    chord(h);
+    try h.frame();
+    const dir = abs_buf[0..try p.tmp.dir.realPathFile(std.testing.io, "other", abs_buf)];
+    const uris = [_][]const u8{try std.fmt.bufPrint(uri_buf, "file://{s}", .{dir})};
+    var app: OpenApp = .{ .view = &h.view, .portal = portal, .response = 0, .uris = &uris };
+    try h.ui.run(std.testing.io, &h.w, &app, OpenApp.build);
+    try h.frame();
+    try h.frame();
+    return dir;
+}
+
+test "Open Folder with unsaved changes asks first: Cancel keeps the old folder and its tabs, Discard switches" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var portal: FakePortal = try .init(&h.ui);
+    defer portal.deinit();
+    const root = h.view.project.root;
+    h.w.inject(.{ .text = .init("changed ") });
+    try h.frame();
+    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var uri_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    _ = try chooseOther(&h, &p, &portal, &abs_buf, &uri_buf);
+    _ = nodeOf(&h.ui, .dialog, "Save Changes?") orelse return error.TestExpectedDialog;
+    try std.testing.expectEqualStrings(root, h.view.project.root); // not yet
+    h.clickNode(.button, "Cancel");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings(root, h.view.project.root);
+    _ = nodeOf(&h.ui, .tab, "● a.txt") orelse return error.TestExpectedTab;
+    // Again, Discard: the new folder, the changes gone with the tab.
+    const dir = try chooseOther(&h, &p, &portal, &abs_buf, &uri_buf);
+    h.clickNode(.button, "Discard");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings(dir, h.view.project.root);
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .tab, "● a.txt"));
+    try std.testing.expect(h.view.document.?.isUntitled());
+    try std.testing.expect(!h.view.document.?.modified());
+    // The window stays.
+    try std.testing.expect(!h.view.closing);
+}
+
+test "Open Folder with unsaved changes, Save: saved, then the switch" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var portal: FakePortal = try .init(&h.ui);
+    defer portal.deinit();
+    h.w.inject(.{ .text = .init("kept ") });
+    try h.frame();
+    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var uri_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    const dir = try chooseOther(&h, &p, &portal, &abs_buf, &uri_buf);
+    h.clickNode(.button, "Save");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings(dir, h.view.project.root);
+    var buf: [64]u8 = undefined;
+    const saved = try p.tmp.dir.readFile(std.testing.io, "a.txt", &buf);
+    try std.testing.expect(std.mem.startsWith(u8, saved, "kept "));
+    try std.testing.expect(!h.view.closing);
 }
