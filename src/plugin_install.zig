@@ -208,11 +208,22 @@ pub fn cleanup(io: Io, root: []const u8) void {
         var to_buf: [2 * plugin.max_id + 16]u8 = undefined;
         const from = std.fmt.bufPrint(&bin_buf, ".{s}.new/bin", .{id}) catch continue;
         const to = std.fmt.bufPrint(&to_buf, "{s}/bin", .{name}) catch continue;
-        if (dir.statFile(io, to, .{ .follow_symlinks = false }) == error.FileNotFound) Io.Dir.rename(dir, from, dir, to, io) catch {};
-        if (Io.Dir.rename(dir, name, dir, id, io)) {
+        // Either step failing: the backup and the staging both stay, for
+        // the next start to try again.
+        const put_back = blk: {
+            if (dir.statFile(io, to, .{ .follow_symlinks = false }) == error.FileNotFound) Io.Dir.rename(dir, from, dir, to, io) catch |e| if (e != error.FileNotFound) break :blk e;
+            Io.Dir.rename(dir, name, dir, id, io) catch |e| break :blk e;
+            break :blk {};
+        };
+        if (put_back) |_| {
             log.info("{s}/{s}: an update cut short; the old one put back", .{ root, id });
-            x.len = 0;
-        } else |e| log.info("{s}/{s}: {t}", .{ root, name, e });
+        } else |e| {
+            log.info("{s}/{s}: {t}; kept to try again", .{ root, name, e });
+            for (names[0..n]) |*y| if (y.len == x.len and std.mem.eql(u8, y.buf[1 .. y.len - 4], id) and std.mem.endsWith(u8, y.buf[0..y.len], ".new")) {
+                y.len = 0;
+            };
+        }
+        x.len = 0;
     }
     for (names[0..n]) |x| {
         if (x.len == 0) continue;
@@ -494,4 +505,29 @@ test "plugin install (review of #256): one change at a time across processes: cl
     cleanup(testing.io, root);
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "plugins/.cats.new", .{}));
     try remove(testing.io, root, "pets");
+}
+
+test "plugin install (review of #256): a put-back that fails keeps the backup and the staging for the next start" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (std.os.linux.geteuid() == 0) return error.SkipZigTest; // root writes anywhere
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
+    const root = try rootOf(&tmp, &buf);
+    try tmp.dir.createDirPath(testing.io, "plugins/.pets.old");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/.pets.old/plugin.json", .data = manifest("1.0.0", "aa") });
+    try tmp.dir.createDirPath(testing.io, "plugins/.pets.new/bin");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/.pets.new/bin/s", .data = "server" });
+    // bin/ can't go back into the backup.
+    var old = try tmp.dir.openDir(testing.io, "plugins/.pets.old", .{ .iterate = true });
+    defer old.close(testing.io);
+    try old.setPermissions(testing.io, @fromBackingInt(@intCast(0o500)));
+    defer old.setPermissions(testing.io, .default_dir) catch {};
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    cleanup(testing.io, root);
+    _ = try tmp.dir.statFile(testing.io, "plugins/.pets.old/plugin.json", .{});
+    _ = try tmp.dir.statFile(testing.io, "plugins/.pets.new/bin/s", .{});
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "plugins/pets", .{}));
 }
