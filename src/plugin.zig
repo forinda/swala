@@ -1186,6 +1186,9 @@ test "a manifest's themes (#86): both variants, inside its folder, else left out
 }
 
 test "a manifest's icon sets (#103): an Iconify file inside its folder, and a map; wrong entries left out" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // the warnings are what's tested
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const before = problems;

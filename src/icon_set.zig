@@ -151,6 +151,9 @@ fn testSet(tmp: *testing.TmpDir, json: []const u8, def: *plugin.IconSet, p: *plu
 }
 
 test "an icon set's icons: loaded the first time, kept; one that won't load (hostile, missing) tried once, then none" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // the warnings are what's tested
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var def: plugin.IconSet = undefined;
@@ -172,6 +175,9 @@ test "an icon set's icons: loaded the first time, kept; one that won't load (hos
 }
 
 test "an icon set that isn't one: no icons, never a panic; too big: not read" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // the warnings are what's tested
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var def: plugin.IconSet = undefined;
