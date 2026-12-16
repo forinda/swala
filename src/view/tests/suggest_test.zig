@@ -71,3 +71,183 @@ test "suggestions (#217): a bar for an unknown file; once a run; Don't Suggest k
     try bar.consider(&h.view, want, .{}, "0.3.0");
     try std.testing.expect(!s.revealed);
 }
+
+const archive = @import("../../plugin_archive.zig");
+const plugin_index = @import("../../plugin_index.zig");
+
+fn installIndex(gpa: std.mem.Allocator, url: []const u8, gz: []const u8) ![]u8 {
+    var d: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(gz, &d, .{});
+    return std.fmt.allocPrint(gpa,
+        \\{{ "schema": 1, "plugins": [ {{ "id": "python", "version": "0.1.0", "name": "Python", "swala": ">=0.0.1",
+        \\  "kinds": ["grammars"], "languages": ["python"], "file_types": [".py"], "files": [],
+        \\  "url": "{s}", "sha256": "{s}" }} ] }}
+    , .{ url, &std.fmt.bytesToHex(d, .lower) });
+}
+
+/// Shows the bar again and presses Install.
+fn pressInstall(h: *Harness) !void {
+    const s = &h.view.suggestion;
+    for (s.shown.items) |x| std.testing.allocator.free(x);
+    s.shown.clearRetainingCapacity();
+    try bar.consider(&h.view, want, .{}, "0.3.0");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "Download it into") == null);
+    h.clickNode(.button, "Install");
+    try h.frame();
+    try std.testing.expect(!s.revealed);
+}
+
+/// An archive's answer for the python entry, as Install would get it.
+fn answer(h: *Harness, body: []const u8) !void {
+    return answerStatus(h, 200, body);
+}
+
+fn answerStatus(h: *Harness, status: u16, body: []const u8) !void {
+    const s = &h.view.suggestion;
+    s.installing = try .of(std.testing.allocator, 41, &s.index.?.entries[0]);
+    bar.take(&h.view, &.{ .{ .id = 40, .result = error.Network }, .{ .id = 41, .result = .{ .status = status, .headers = &.{}, .body = body, .url = "" } } });
+    try std.testing.expect(s.installing == null);
+    try h.frame();
+}
+
+test "suggestions (#98): Install downloads the plugin into the plugins folder and says to restart" {
+    const gpa = std.testing.allocator;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(std.testing.io, &root_buf)];
+    const gz = try archive.testArchive(gpa, &.{.{ .name = "python/plugin.json", .data = "{ \"schema\": 1, \"id\": \"python\", \"name\": \"Python\", \"version\": \"0.1.0\", \"swala\": \">=0.0.1\" }" }});
+    defer gpa.free(gz);
+    const other = try archive.testArchive(gpa, &.{.{ .name = "python/plugin.json", .data = "{ \"schema\": 1, \"id\": \"python\", \"name\": \"Python\", \"version\": \"6.6.6\", \"swala\": \">=0.0.1\" }" }});
+    defer gpa.free(other);
+    // Nothing listens there: the real download fails, offline.
+    const text = try installIndex(gpa, "https://127.0.0.1:1/python.tar.gz", gz);
+    defer gpa.free(text);
+    const s = &h.view.suggestion;
+    s.index = try suggest.parse(gpa, text);
+    s.plugins = .{ .io = std.testing.io, .root = root, .version = "0.3.0" };
+    try h.w.resize(900, 300, 1);
+
+    // Unreachable: said so (answered in that frame or a later one).
+    try pressInstall(&h);
+    var tries: usize = 0;
+    while (s.installing != null and tries < 500) : (tries += 1) {
+        try std.testing.io.sleep(.fromMilliseconds(10), .awake);
+        try h.frame();
+    }
+    try h.frame();
+    try std.testing.expect(harness.nodeWith(&h.ui, .alert, "Python couldn't be downloaded") != null);
+
+    // Not found: nothing installed.
+    try answerStatus(&h, 404, gz);
+    try std.testing.expect(harness.nodeWith(&h.ui, .alert, "couldn't be downloaded: HTTP 404") != null);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(std.testing.io, "python", .{}));
+
+    // Another archive than the index names: nothing installed.
+    try answer(&h, other);
+    try std.testing.expect(harness.nodeWith(&h.ui, .alert, "isn't the one the index names") != null);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(std.testing.io, "python", .{}));
+
+    // The archive: installed, and said.
+    try answer(&h, gz);
+    _ = try tmp.dir.statFile(std.testing.io, "python/plugin.json", .{});
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "Installed Python 0.1.0") != null);
+}
+
+test "suggestions (#98): a stale index fetched from plugins.sources, cached, used once no bar shows" {
+    const gpa = std.testing.allocator;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    var index_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const index_path = try std.fmt.bufPrint(&index_buf, "{s}/cache/index.json", .{dir});
+    const s = &h.view.suggestion;
+    s.index = try suggest.parse(gpa, index); // python 0.1.0
+    s.refresh = .{ .io = std.testing.io, .path = index_path, .sources = &.{ "https://127.0.0.1:1/a.json", "https://127.0.0.1:1/b.json" } };
+    try h.w.resize(900, 300, 1);
+    // Asked once a run (nothing listens: they fail, nothing changes).
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(2, s.asked);
+    var tries: usize = 0;
+    while (s.fetching.items.len > 0 and tries < 500) : (tries += 1) {
+        try std.testing.io.sleep(.fromMilliseconds(10), .awake);
+        try h.frame();
+    }
+    try std.testing.expectEqual(2, s.asked);
+    try std.testing.expectEqualStrings("0.1.0", s.index.?.entries[0].version);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(std.testing.io, "cache/index.json", .{}));
+
+    // Answers: merged and cached; a bar shown borrows the index, so the
+    // new one waits for it to close.
+    try bar.consider(&h.view, want, .{}, "0.3.0");
+    const newer =
+        \\{ "schema": 1, "plugins": [ { "id": "python", "version": "0.2.0", "name": "Python", "swala": ">=0.0.1",
+        \\  "kinds": ["grammars"], "languages": ["python"], "file_types": [".py"], "files": [], "url": "https://x/p.tar.gz" } ] }
+    ;
+    const broken =
+        \\{ "schema": 1, "plugins": [ { "id": "python", "version": "6.6.6", "name": "Python", "swala": ">=0.0.1",
+        \\  "kinds": ["grammars"], "languages": ["python"], "file_types": [".py"], "files": [], "url": "https://x/p.tar.gz" } ] }
+    ;
+    try s.fetching.appendSlice(gpa, &.{ 6, 7, 8 });
+    // A server error's body isn't an index, whatever it holds.
+    bar.take(&h.view, &.{.{ .id = 6, .result = .{ .status = 500, .headers = &.{}, .body = broken, .url = "" } }});
+    bar.take(&h.view, &.{.{ .id = 7, .result = .{ .status = 200, .headers = &.{}, .body = newer, .url = "" } }});
+    // Merged only once every source answered.
+    try std.testing.expectEqual(1, s.fetching.items.len);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(std.testing.io, "cache/index.json", .{}));
+    bar.take(&h.view, &.{.{ .id = 8, .result = error.Network }});
+    try std.testing.expectEqual(0, s.fetching.items.len);
+    try std.testing.expectEqualStrings("0.1.0", s.index.?.entries[0].version);
+    const kept = try tmp.dir.readFileAlloc(std.testing.io, "cache/index.json", gpa, .limited(1 << 20));
+    defer gpa.free(kept);
+    try std.testing.expect(std.mem.indexOf(u8, kept, "0.2.0") != null);
+    try h.frame();
+    h.clickNode(.button, "Close");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("0.2.0", s.index.?.entries[0].version);
+}
+
+test "suggestions (#98): an entry without a checksum isn't installed, only opened" {
+    const gpa = std.testing.allocator;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    const s = &h.view.suggestion;
+    s.index = try suggest.parse(gpa, index); // no sha256
+    s.plugins = .{ .io = std.testing.io, .root = "/nowhere", .version = "0.3.0" };
+    try h.w.resize(900, 300, 1);
+    try bar.consider(&h.view, want, .{}, "0.3.0");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeWith(&h.ui, .button, "Install") == null);
+    try std.testing.expect(harness.nodeWith(&h.ui, .button, "Download") != null);
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "Download it into") != null);
+}
+
+test "suggestions (#98): a fresh cache is not fetched again" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "index.json", .data = index });
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    var index_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const s = &h.view.suggestion;
+    s.refresh = .{ .io = std.testing.io, .path = try std.fmt.bufPrint(&index_buf, "{s}/index.json", .{dir}), .sources = &.{"https://127.0.0.1:1/a.json"} };
+    try h.frame();
+    try std.testing.expect(s.refreshed);
+    try std.testing.expectEqual(0, s.asked);
+}
