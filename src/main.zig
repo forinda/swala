@@ -14,6 +14,7 @@ const std = @import("std");
 const zui = @import("zui");
 const build_options = @import("build_options");
 const log = @import("log.zig");
+const plugin = @import("plugin.zig");
 const View = @import("view.zig").View;
 const configMod = @import("config.zig");
 const watchMod = @import("watch.zig");
@@ -101,6 +102,21 @@ pub fn main(init: std.process.Init) !u8 {
     if (args.len == 2 and std.mem.eql(u8, std.mem.span(args[1]), "--version")) {
         try std.Io.File.stdout().writeStreamingAll(io, "swala " ++ build_options.version ++ "\n");
         return 0;
+    }
+    // `swala --plugin check <folder>...` (#97): each plugin checked as
+    // swala reads it and as the plugins repo takes it; 1 on any problem.
+    if (args.len >= 3 and std.mem.eql(u8, std.mem.span(args[1]), "--plugin") and std.mem.eql(u8, std.mem.span(args[2]), "check")) {
+        log.init(io, env, null);
+        defer log.deinit();
+        var bad: usize = 0;
+        for (args[3..]) |arg| {
+            const folder = std.mem.trimEnd(u8, std.mem.span(arg), "/");
+            const n = try plugin.check(gpa, io, folder, build_options.version, &plugin.targets);
+            std.debug.print("{s}: {s}\n", .{ folder, if (n == 0) "ok" else "problems above" });
+            bad += n;
+        }
+        if (args.len == 3) std.debug.print("usage: swala --plugin check <folder>...\n", .{});
+        return if (bad == 0 and args.len > 3) 0 else 1;
     }
     // Each part of the start timed from here (startup.zig).
     const phases: startup.Phases = .begin(io);

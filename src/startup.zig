@@ -236,8 +236,21 @@ pub const Startup = struct {
             for (s.plugins.plugins, 0..) |p, i| line.writer.print("{s}{s} {s}", .{ if (i > 0) ", " else "", p.id, p.version }) catch {};
             std.log.info("plugins: {s}", .{line.written()});
         }
+        // Every plugin's languages while config.json is read, so its
+        // `file_types` can name them; then only the enabled ones'.
+        {
+            const all = try s.plugins.arena.allocator().alloc(*const plugin.Plugin, s.plugins.plugins.len);
+            for (all, s.plugins.plugins) |*x, *p| x.* = p;
+            languages.plugins = try plugin.languagesOf(s.plugins.arena.allocator(), all);
+        }
+        errdefer languages.plugins = &.{};
         s.config = try configMod.Config.loadWith(gpa, io, s.layers.all(), &s.plugins);
         errdefer s.config.deinit();
+        // The enabled plugins' grammars (#215), loaded when a file needs one;
+        // cleared first, or each would find itself there already.
+        languages.plugins = &.{};
+        languages.plugins = try plugin.languagesOf(s.plugins.arena.allocator(), s.config.enabled);
+        errdefer languages.plugins = &.{};
         s.phases.mark(io, .config);
 
         // Fonts: `font` in config.json, or $SWALA_FONT for one run: tried
@@ -293,9 +306,13 @@ pub const Startup = struct {
         errdefer if (s.state_dir) |*dir| dir.close(io);
         s.flags = .init(io, s.state_dir);
         if (s.state_dir) |dir| {
-            var names: [languages.all.len][]const u8 = undefined;
-            for (&names, languages.all) |*n, l| n.* = l.names[0];
-            s.flag_names.init(dir, s.flags.pid, &names);
+            var names: [languages.max][]const u8 = undefined;
+            var n: usize = 0;
+            for ([_][]const *const languages.Language{ &languages.all, languages.plugins }) |list| for (list) |l| {
+                names[n] = l.names[0];
+                n += 1;
+            };
+            s.flag_names.init(dir, s.flags.pid, names[0..n]);
             // Ctrl-C mid-parse isn't a crash: the handler removes our flags.
             if (signals) s.flag_names.install();
             s.flags.path = crash.stateDir(&s.state_buf, env.get("XDG_STATE_HOME"), env.get("HOME")).?;
@@ -402,6 +419,7 @@ pub const Startup = struct {
         s.retired.deinit(s.gpa);
         if (s.catalog) |*c| c.deinit();
         s.config.deinit();
+        languages.plugins = &.{};
         s.plugins.deinit();
         s.layers.close(io);
     }
@@ -650,4 +668,36 @@ test "themes: the user's folder first, then the shipped one; a variant the user 
     defer s.deinit();
     try testing.expectEqual(zui.Color.hex(0x2a2a2a), s.themes.dark.ui.colors.surface); // the user's
     try testing.expectEqual(zui.Color.hex(0xf0f0f0), s.themes.light.ui.colors.surface); // shipped
+}
+
+test "config.json's file_types name a plugin's language (review of #221)" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try testEnv(&env, &tmp);
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.createDirPath(io, "data/swala/plugins/ron");
+    try tmp.dir.createDirPath(io, "config/swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/ron/plugin.json", .data =
+        \\{ "schema": 1, "id": "ron", "name": "RON", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "file_types": { ".rn": "ron" },
+        \\    "grammars": [ { "name": "ron", "file_types": [".ron"], "lexer": { "line_comments": ["//"] } } ] } }
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"file_types\": { \".foo\": \"ron\" } }" });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    const problems = plugin.problems;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    // config.json's, and the plugin's own (resolved once its grammar is in).
+    try testing.expectEqual(languages.byName("ron"), s.config.languageFor("a.foo"));
+    try testing.expectEqual(languages.byName("ron"), s.config.languageFor("a.rn"));
+    try testing.expect(languages.byName("ron") != null);
+    // Registered once: no "the language ron is there already".
+    try testing.expectEqual(problems, plugin.problems);
+    try testing.expectEqual(1, languages.plugins.len);
 }

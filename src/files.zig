@@ -173,9 +173,10 @@ pub const Files = struct {
         const l = o.language orelse return;
         const h = &(o.highlights orelse return);
         if (fs.parsing == null or fs.set.isCrashed(l)) return;
+        const grammar = l.tsLanguage() orelse return h.useLexer();
         var opts = fs.parsing.?;
         opts.name = l.names[0];
-        o.background = Background.startOptions(fs.gpa, fs.io, l.grammar(), &o.doc.editor.buffer, .{ .ctx = fs.wake.ctx, .call = fs.wake.call }, opts) catch |e| switch (e) {
+        o.background = Background.startOptions(fs.gpa, fs.io, grammar, &o.doc.editor.buffer, .{ .ctx = fs.wake.ctx, .call = fs.wake.call }, opts) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
                 std.log.scoped(.swala).warn("{s}: not parsed ({t}): colored by the lexer", .{ o.doc.path, e });

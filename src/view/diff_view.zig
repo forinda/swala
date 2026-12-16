@@ -164,9 +164,16 @@ fn oldOf(v: *View, base: []const u8) !*DiffView.Old {
     if (v.syntax) |sy| {
         o.highlights = .init(gpa, sy.highlights.set, sy.highlights.language);
         const parsing = if (v.files) |fs| fs.parsing else null;
-        if (parsing) |opts| {
-            if (v.project.background) |bg| o.background = Background.startOptions(gpa, bg.io, sy.highlights.language.grammar(), &o.buffer, .{ .ctx = bg.wake.ctx, .call = bg.wake.call }, opts) catch null;
-        }
+        // As `Files.parse`: not a grammar that crashed swala, and named so
+        // a crash now is put down to it.
+        const l = sy.highlights.language;
+        if (parsing) |shared| if (!sy.highlights.set.isCrashed(l)) {
+            var opts = shared;
+            opts.name = l.names[0];
+            if (v.project.background) |bg| if (l.tsLanguage()) |g| {
+                o.background = Background.startOptions(gpa, bg.io, g, &o.buffer, .{ .ctx = bg.wake.ctx, .call = bg.wake.call }, opts) catch null;
+            };
+        };
         if (o.background == null) o.highlights.?.useLexer();
     }
     return o;

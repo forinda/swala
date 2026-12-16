@@ -39,9 +39,24 @@ pub const injections_markdown = @embedFile("markdown_injections");
 pub const highlights_markdown_inline = @embedFile("markdown_inline_highlights");
 pub const injections_markdown_inline = @embedFile("markdown_inline_injections");
 
-/// A grammar compiled into swala.
+/// The oldest grammar ABI the runtime takes.
+pub const min_abi = c.TREE_SITTER_MIN_COMPATIBLE_LANGUAGE_VERSION;
+/// The newest grammar ABI the runtime takes.
+pub const max_abi = c.TREE_SITTER_LANGUAGE_VERSION;
+
+/// A grammar: compiled into swala, or loaded from a plugin's library.
 pub const Language = struct {
     raw: *const c.TSLanguage,
+
+    /// The ABI it was generated for.
+    pub fn abi(l: Language) u32 {
+        return c.ts_language_abi_version(l.raw);
+    }
+
+    /// Whether the runtime takes it (a plugin's, #215).
+    pub fn compatible(l: Language) bool {
+        return l.abi() >= min_abi and l.abi() <= max_abi;
+    }
 
     /// JSON (vendor/tree-sitter-json).
     pub fn json() Language {

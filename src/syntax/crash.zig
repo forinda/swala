@@ -43,7 +43,7 @@ pub const Flags = struct {
     /// Parses running, per language.
     running: [max_languages]Entry = @splat(.{}),
 
-    const max_languages = 16;
+    const max_languages = @import("languages.zig").max;
     const Entry = struct { name: []const u8 = "", count: u32 = 0 };
 
     /// Whether flags are kept on this system.
@@ -148,7 +148,7 @@ pub const Names = struct {
     names: [max_languages][max_name:0]u8,
     len: usize,
 
-    const max_languages = 16;
+    const max_languages = @import("languages.zig").max;
 
     pub fn init(n: *Names, dir: Io.Dir, pid: u32, languages: []const []const u8) void {
         n.fd = dir.handle;

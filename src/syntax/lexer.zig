@@ -26,8 +26,16 @@ pub const Rules = struct {
     numbers: bool = false,
     /// A line starting with this (after spaces) is a heading: `#`.
     heading: ?u8 = null,
+    /// Words drawn as keywords (`export`), whole words only.
+    keywords: []const []const u8 = &.{},
+    /// A line starting (after spaces and keywords) with a key and this
+    /// (`KEY=value`, `.env`'s): the key a property, this an operator.
+    key_value: ?u8 = null,
+    /// References that start with this (`$NAME`, `${NAME}`), outside
+    /// quotes and in `interpolate` ones: variables.
+    variables: ?u8 = null,
 
-    pub const Quote = struct { char: u8, name: []const u8 = "string" };
+    pub const Quote = struct { char: u8, name: []const u8 = "string", interpolate: bool = false };
 };
 
 /// A span of a line and the capture name it's drawn as.
@@ -39,7 +47,7 @@ pub fn lex(gpa: std.mem.Allocator, rules: *const Rules, line: []const u8, out: *
         const first = std.mem.indexOfNone(u8, line, " \t") orelse return;
         if (line[first] == h) return out.append(gpa, .{ .start = first, .end = trimEnd(line), .name = "markup.heading" });
     }
-    var i: usize = 0;
+    var i: usize = if (rules.key_value) |kv| try keyValue(gpa, rules, line, kv, out) else 0;
     scan: while (i < line.len) {
         const rest = line[i..];
         for (rules.line_strings) |prefix| if (std.mem.startsWith(u8, rest, prefix)) {
@@ -49,9 +57,25 @@ pub fn lex(gpa: std.mem.Allocator, rules: *const Rules, line: []const u8, out: *
             return add(gpa, out, i, trimEnd(line), "comment");
         };
         for (rules.quotes) |q| if (line[i] == q.char) {
-            i = try quoted(gpa, line, i, q, out);
+            i = try quoted(gpa, rules, line, i, q, out);
             continue :scan;
         };
+        if (rules.variables) |v| if (line[i] == v) if (reference(line, i)) |end| {
+            try add(gpa, out, i, end, "variable");
+            i = end;
+            continue;
+        };
+        if (rules.keywords.len > 0 and isWord(line[i]) and (i == 0 or !isWord(line[i - 1]))) {
+            var j = i;
+            while (j < line.len and isWord(line[j])) j += 1;
+            // One token, however often it's listed; a word that isn't
+            // one goes on to the number rule.
+            for (rules.keywords) |k| if (std.mem.eql(u8, line[i..j], k)) {
+                try add(gpa, out, i, j, "keyword");
+                i = j;
+                continue :scan;
+            };
+        }
         if (rules.numbers and std.ascii.isDigit(line[i]) and (i == 0 or !isWord(line[i - 1]))) {
             var j = i + 1;
             while (j < line.len) : (j += 1) {
@@ -71,10 +95,17 @@ pub fn lex(gpa: std.mem.Allocator, rules: *const Rules, line: []const u8, out: *
 
 /// The text quoted from `line[at]` (the opening quote) to its closing
 /// one, or the line's end; escapes (`\"`) apart. Returns where it ends.
-fn quoted(gpa: std.mem.Allocator, line: []const u8, at: usize, q: Rules.Quote, out: *std.ArrayList(Token)) error{OutOfMemory}!usize {
+fn quoted(gpa: std.mem.Allocator, rules: *const Rules, line: []const u8, at: usize, q: Rules.Quote, out: *std.ArrayList(Token)) error{OutOfMemory}!usize {
     var piece = at;
     var j = at + 1;
     while (j < line.len) {
+        if (q.interpolate and rules.variables != null and line[j] == rules.variables.?) if (reference(line, j)) |end| {
+            try add(gpa, out, piece, j, q.name);
+            try add(gpa, out, j, end, "variable");
+            j = end;
+            piece = j;
+            continue;
+        };
         if (line[j] == '\\' and j + 1 < line.len) {
             try add(gpa, out, piece, j, q.name);
             try add(gpa, out, j, j + 2, "string.escape");
@@ -88,6 +119,38 @@ fn quoted(gpa: std.mem.Allocator, line: []const u8, at: usize, q: Rules.Quote, o
     const end = @max(piece, trimEnd(line));
     try add(gpa, out, piece, end, q.name);
     return line.len;
+}
+
+/// `KEY=` at the line's start (after spaces and keywords): the key and
+/// the `=` added; returns where the value starts, else 0 (none added).
+fn keyValue(gpa: std.mem.Allocator, rules: *const Rules, line: []const u8, kv: u8, out: *std.ArrayList(Token)) error{OutOfMemory}!usize {
+    var j = std.mem.indexOfNone(u8, line, " \t") orelse return 0;
+    var keyword: ?[2]usize = null;
+    for (rules.keywords) |k| if (std.mem.startsWith(u8, line[j..], k) and j + k.len < line.len and (line[j + k.len] == ' ' or line[j + k.len] == '\t')) {
+        keyword = .{ j, j + k.len };
+        j = std.mem.indexOfNonePos(u8, line, j + k.len, " \t") orelse return 0;
+        break;
+    };
+    const start = j;
+    while (j < line.len and (isWord(line[j]) or line[j] == '.' or line[j] == '-')) j += 1;
+    if (j == start) return 0;
+    const end = j;
+    while (j < line.len and (line[j] == ' ' or line[j] == '\t')) j += 1;
+    if (j == line.len or line[j] != kv) return 0;
+    if (keyword) |k| try add(gpa, out, k[0], k[1], "keyword");
+    try add(gpa, out, start, end, "property");
+    try add(gpa, out, j, j + 1, "operator");
+    return j + 1;
+}
+
+/// The end of a reference at `line[at]` (its sign): `$NAME`, or `${…}` to
+/// its `}` or the line's end; null for a sign alone.
+fn reference(line: []const u8, at: usize) ?usize {
+    if (at + 1 >= line.len) return null;
+    if (line[at + 1] == '{') return if (std.mem.indexOfScalarPos(u8, line, at + 2, '}')) |c| c + 1 else trimEnd(line);
+    var j = at + 1;
+    while (j < line.len and isWord(line[j])) j += 1;
+    return if (j > at + 1) j else null;
 }
 
 fn add(gpa: std.mem.Allocator, out: *std.ArrayList(Token), start: usize, end: usize, name: []const u8) error{OutOfMemory}!void {
@@ -163,6 +226,54 @@ test "anything goes in: never out of bounds, tokens sorted and inside the line" 
         for (buf[0..n]) |*c| c.* = if (r.boolean()) alphabet[r.uintLessThan(usize, alphabet.len)] else r.int(u8);
         toks.clearRetainingCapacity();
         try lex(testing.allocator, &zig_like, buf[0..n], &toks);
+        var at: usize = 0;
+        for (toks.items) |t| {
+            try testing.expect(t.start >= at and t.start < t.end and t.end <= n);
+            at = t.end;
+        }
+    }
+}
+
+const dotenv: Rules = .{
+    .line_comments = &.{"#"},
+    .quotes = &.{ .{ .char = '"', .interpolate = true }, .{ .char = '\'' } },
+    .keywords = &.{"export"},
+    .key_value = '=',
+    .variables = '$',
+};
+
+test "key = value lines (.env, #210): keywords, the key, its value's references" {
+    try expectTokens(&dotenv, "export API_KEY=abc # note", "export:keyword API_KEY:property =:operator # note:comment");
+    try expectTokens(&dotenv, "  DB.url = \"pg://${HOST}:$PORT\\n\"", "DB.url:property =:operator \"pg://:string ${HOST}:variable ::string $PORT:variable \\n:string.escape \":string");
+    try expectTokens(&dotenv, "PATH=$HOME/bin:'$literal'", "PATH:property =:operator $HOME:variable '$literal':string");
+    // Not a key: no `=` after it, or something else before it.
+    try expectTokens(&dotenv, "just text", "");
+    try expectTokens(&dotenv, "a b=c", "");
+    // `export` only as a word.
+    try expectTokens(&dotenv, "exported=1", "exported:property =:operator");
+    // An open quote ends at the line's end; a `$` alone is nothing.
+    try expectTokens(&dotenv, "K=\"open $ end", "K:property =:operator \"open $ end:string");
+    try expectTokens(&dotenv, "K=${", "K:property =:operator ${:variable");
+}
+
+test "keywords (review of #221): a keyword listed twice is one token; a word that isn't one keeps its number" {
+    const r: Rules = .{ .keywords = &.{ "export", "export", "if" }, .numbers = true };
+    try expectTokens(&r, "export", "export:keyword");
+    try expectTokens(&r, "if 42 x7", "if:keyword 42:number");
+}
+
+test "anything goes in with every rule: never out of bounds, sorted" {
+    var prng: std.Random.DefaultPrng = .init(210);
+    const r = prng.random();
+    const alphabet = "\"'\\#=$_{} export\n\tAZ.";
+    var buf: [64]u8 = undefined;
+    var toks: std.ArrayList(Token) = .empty;
+    defer toks.deinit(testing.allocator);
+    for (0..4000) |_| {
+        const n = r.uintLessThan(usize, buf.len);
+        for (buf[0..n]) |*c| c.* = if (r.boolean()) alphabet[r.uintLessThan(usize, alphabet.len)] else r.int(u8);
+        toks.clearRetainingCapacity();
+        try lex(testing.allocator, &dotenv, buf[0..n], &toks);
         var at: usize = 0;
         for (toks.items) |t| {
             try testing.expect(t.start >= at and t.start < t.end and t.end <= n);
