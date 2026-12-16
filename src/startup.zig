@@ -286,9 +286,11 @@ pub const Startup = struct {
         // until it says, `App.followScheme`).
         if (env.get("SWALA_THEME") != null) std.log.warn("SWALA_THEME is no longer read: set \"theme\" in config.json", .{});
         var theme_buf: [layersMod.max_layers]std.Io.Dir = undefined;
-        const theme_dirs = layersMod.openSub(s.layers.all(), io, "themes", &theme_buf);
+        var own_themes: usize = 0;
+        const theme_dirs = layersMod.openSubOwn(s.layers.all(), io, "themes", &theme_buf, &own_themes);
         defer for (theme_dirs) |*dir| dir.close(io);
-        s.themes = themeMod.Pair.load(gpa, io, theme_dirs, s.config.theme.light, s.config.theme.dark);
+        // The user's, then the enabled plugins' (#86), then the rest.
+        s.themes = themeMod.Pair.loadWith(gpa, io, theme_dirs, own_themes, s.config.enabled, s.config.theme.light, s.config.theme.dark);
         errdefer s.themes.deinit();
         s.theme = s.themes.dark;
         ui.theme = s.theme.ui;

@@ -39,7 +39,7 @@ const layers = @import("layers.zig");
 const languages = @import("syntax/languages.zig");
 const lexer = @import("syntax/lexer.zig");
 const highlight = @import("syntax/highlight.zig");
-const Theme = @import("theme.zig").Theme;
+const ColorTheme = @import("theme.zig").Theme;
 const code_plugin = @import("code_plugin.zig");
 
 const log = std.log.scoped(.swala);
@@ -94,6 +94,7 @@ pub const Plugin = struct {
     file_types: []const config.FileType = &.{},
     language_servers: []const Server = &.{},
     grammars: []const Grammar = &.{},
+    themes: []const Theme = &.{},
     /// Its WebAssembly code (#234), run by `code_plugin.zig`.
     code: ?Code = null,
 };
@@ -120,6 +121,19 @@ pub const max_panels = 4;
 pub const max_panel_title = 48;
 /// A module's size limit, in bytes.
 pub const max_module = 4 * 1024 * 1024;
+
+/// A theme a plugin contributes (#86): `name` (`validId`'s form; in
+/// config.json `<plugin>:<name>`), its title as shown, and its two
+/// variants' files, absolute, inside the plugin's folder.
+pub const Theme = struct {
+    name: []const u8,
+    title: []const u8,
+    light: []const u8,
+    dark: []const u8,
+};
+
+/// Themes read from one manifest; the rest are left out.
+pub const max_themes = 32;
 
 /// A tree-sitter grammar a plugin contributes (#215): its language, whose
 /// queries `scan` reads from these files.
@@ -297,10 +311,54 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
             p.grammars = out.items;
         } else if (std.mem.eql(u8, k, "wasm")) {
             p.code = try codeOf(a, p.path, v);
-        } else if (known(k, &.{ "formatters", "linters", "themes", "icon_sets" })) {
+        } else if (std.mem.eql(u8, k, "themes")) {
+            if (v != .array) {
+                warn("{s}/plugin.json: contributes.themes: not a list; left out", .{p.path});
+                continue;
+            }
+            var out: std.ArrayList(Theme) = .empty;
+            for (v.array.items, 0..) |item, i| {
+                if (out.items.len == max_themes) {
+                    warn("{s}/plugin.json: contributes.themes: over {d}; the rest left out", .{ p.path, max_themes });
+                    break;
+                }
+                if (try themeOf(a, p.path, i, item)) |t| try out.append(a, t);
+            }
+            p.themes = out.items;
+        } else if (known(k, &.{ "formatters", "linters", "icon_sets" })) {
             log.debug("{s}/plugin.json: contributes.{s}: not used yet", .{ p.path, k });
         } else warn("{s}/plugin.json: contributes.{s}: not a kind of contribution; left out", .{ p.path, k });
     }
+}
+
+/// `{ "name", "title", "light", "dark" }`: both variants, `.json` files
+/// inside the plugin's folder; null, warned, otherwise.
+fn themeOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?Theme {
+    if (v != .object) {
+        warn("{s}/plugin.json: themes[{d}]: not an object; left out", .{ path, i });
+        return null;
+    }
+    const o = v.object;
+    const name = str(o, "name") orelse "";
+    if (!validId(name)) {
+        warn("{s}/plugin.json: themes[{d}]: no name (a-z, 0-9 and -); left out", .{ path, i });
+        return null;
+    }
+    const title = str(o, "title") orelse name;
+    if (title.len == 0 or title.len > 128 or !shown(title)) {
+        warn("{s}/plugin.json: theme {s}: title: not a line of text; left out", .{ path, name });
+        return null;
+    }
+    var files: [2][]const u8 = undefined;
+    for ([_][]const u8{ "light", "dark" }, &files) |k, *f| {
+        const file = (if (o.get(k)) |x| try inside(a, path, x) else null) orelse "";
+        if (!std.mem.endsWith(u8, file, ".json")) {
+            warn("{s}/plugin.json: theme {s}: {s}: not a .json file inside the plugin's folder; left out (a theme needs both variants)", .{ path, name, k });
+            return null;
+        }
+        f.* = file;
+    }
+    return .{ .name = name, .title = title, .light = files[0], .dark = files[1] };
 }
 
 /// `{ "module": "pets.wasm", "api": 1, "panels": [ { "id", "title" } ] }`;
@@ -639,7 +697,7 @@ pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []
             warn("{s}: grammar {s}: its library for {s} won't load", .{ manifest, name, host });
             continue;
         }
-        var h = highlight.Highlighter.of(gpa, l, &Theme.dark) catch |e| switch (e) {
+        var h = highlight.Highlighter.of(gpa, l, &ColorTheme.dark) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
                 warn("{s}: grammar {s}: its queries: {t}", .{ manifest, name, e });
@@ -985,6 +1043,30 @@ const rust_manifest =
 
 fn parseTest(a: std.mem.Allocator, text: []const u8, id: []const u8) !?Plugin {
     return parse(a, text, id, "/p/rust", .user, "0.3.0");
+}
+
+test "a manifest's themes (#86): both variants, inside its folder, else left out naming it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const before = problems;
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "rust", "name": "Rust", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "themes": [
+        \\    { "name": "ocean", "title": "Ocean Deep", "light": "themes/ocean-light.json", "dark": "themes/ocean-dark.json" },
+        \\    { "name": "half", "light": "themes/half-light.json" },
+        \\    { "name": "out", "light": "../x.json", "dark": "themes/out-dark.json" },
+        \\    { "name": "plain", "light": "p.json", "dark": "p.json" },
+        \\    { "name": "Bad Name", "light": "a.json", "dark": "b.json" },
+        \\    { "name": "notjson", "light": "a.txt", "dark": "b.json" } ] } }
+    , "rust")).?;
+    try testing.expectEqual(2, p.themes.len);
+    try testing.expectEqualStrings("ocean", p.themes[0].name);
+    try testing.expectEqualStrings("Ocean Deep", p.themes[0].title);
+    try testing.expectEqualStrings("/p/rust/themes/ocean-light.json", p.themes[0].light);
+    try testing.expectEqualStrings("/p/rust/themes/ocean-dark.json", p.themes[0].dark);
+    // No title: its name.
+    try testing.expectEqualStrings("plain", p.themes[1].title);
+    try testing.expectEqual(before + 4, problems);
 }
 
 test "a manifest gives its servers and file types" {

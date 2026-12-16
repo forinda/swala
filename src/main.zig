@@ -774,9 +774,10 @@ const App = struct {
         const pair = app.themes orelse return;
         const theme = app.theme orelse return;
         var buf: [layersMod.max_layers]std.Io.Dir = undefined;
-        const dirs = layersMod.openSub(app.layers, app.io, "themes", &buf);
+        var own: usize = 0;
+        const dirs = layersMod.openSubOwn(app.layers, app.io, "themes", &buf, &own);
         defer for (dirs) |*dir| dir.close(app.io);
-        const fresh = themeMod.Pair.load(app.gpa, app.io, dirs, app.config.theme.light, app.config.theme.dark);
+        const fresh = themeMod.Pair.loadWith(app.gpa, app.io, dirs, own, app.config.enabled, app.config.theme.light, app.config.theme.dark);
         // `theme` and the highlighters point into the old pair: replaced
         // before it goes.
         theme.* = fresh.get(app.scheme orelse .dark).*;
@@ -846,6 +847,12 @@ const App = struct {
         try app.reloadPlugins();
     }
 
+    fn samePlugins(a: []const *const plugin.Plugin, b: []const *const plugin.Plugin) bool {
+        if (a.len != b.len) return false;
+        for (a, b) |x, y| if (!std.mem.eql(u8, x.id, y.id)) return false;
+        return true;
+    }
+
     /// `reload`; `anew`: whatever broke since (another folder's layer).
     fn reloadWith(app: *App, anew: bool) !void {
         // Every plugin's languages while it's read; then the enabled ones'
@@ -865,7 +872,10 @@ const App = struct {
             return;
         }
         const new_font = !std.mem.eql(u8, fresh.font, app.config.font);
-        const new_theme = !std.mem.eql(u8, fresh.theme.light, app.config.theme.light) or !std.mem.eql(u8, fresh.theme.dark, app.config.theme.dark);
+        // Plugins turned on or off, or scanned again, may bring or take
+        // the theme (#86).
+        const new_theme = anew or !std.mem.eql(u8, fresh.theme.light, app.config.theme.light) or !std.mem.eql(u8, fresh.theme.dark, app.config.theme.dark) or
+            !samePlugins(fresh.enabled, app.config.enabled);
         const new_keys = fresh.keymap_preset != app.config.keymap_preset;
         app.config.deinit();
         app.config.* = fresh;
@@ -1750,6 +1760,48 @@ test "plugins installed or removed while swala runs (#100): scanned again, with 
     try std.testing.expect(!has.server(&s.config));
     try std.testing.expect(!has.language());
     try std.testing.expectEqual(0, s.view.suggestion.installed.len);
+}
+
+test "plugin themes (#86): named in config.json, followed as the plugin is turned off and on" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // the fallback's warning is expected
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.createDirPath(io, "data/swala/plugins/sea/themes");
+    try tmp.dir.createDirPath(io, "config/swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/sea/plugin.json", .data =
+        \\{ "schema": 1, "id": "sea", "name": "Sea", "version": "1.0.0", "swala": ">=0.0.1",
+        \\  "contributes": { "themes": [ { "name": "ocean", "title": "Ocean", "light": "themes/l.json", "dark": "themes/d.json" } ] } }
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/sea/themes/l.json", .data = "{ \"inherits\": \"light\" }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/sea/themes/d.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"background\": \"#000011\" } }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"theme\": \"sea:ocean\" }" });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path, .startup = &s, .themes = &s.themes, .theme = &s.theme };
+    try std.testing.expectEqual(zui.Color.hex(0x000011), s.themes.dark.ui.colors.background);
+    // Turned off: the default pair.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"theme\": \"sea:ocean\", \"plugins\": { \"disabled\": [\"sea\"] } }" });
+    try app.reload();
+    try std.testing.expectEqual(themeMod.Theme.vscode_dark.ui.colors.background, s.themes.dark.ui.colors.background);
+    // On again: its theme.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"theme\": \"sea:ocean\" }" });
+    try app.reload();
+    try std.testing.expectEqual(zui.Color.hex(0x000011), s.themes.dark.ui.colors.background);
 }
 
 test "plugin panels (#235): a code plugin's panels follow plugins.disabled" {

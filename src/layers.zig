@@ -159,12 +159,21 @@ pub const Layers = struct {
 /// first (the user's first: what's looked up there wins), in `out`; the
 /// caller closes them.
 pub fn openSub(layers: []const Layer, io: Io, name: []const u8, out: *[max_layers]Io.Dir) []Io.Dir {
+    var own: usize = 0;
+    return openSubOwn(layers, io, name, out, &own);
+}
+
+/// `openSub`; `own`: how many come from the user's and the project's
+/// layers (first), before the machine's and the shipped ones.
+pub fn openSubOwn(layers: []const Layer, io: Io, name: []const u8, out: *[max_layers]Io.Dir, own: *usize) []Io.Dir {
     var n: usize = 0;
+    own.* = 0;
     var i = layers.len;
     while (i > 0) {
         i -= 1;
         out[n] = layers[i].dir.openDir(io, name, .{ .iterate = true }) catch continue;
         n += 1;
+        if (layers[i].kind != .shipped and layers[i].kind != .machine) own.* = n;
     }
     return out[0..n];
 }
