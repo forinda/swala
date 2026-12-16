@@ -10,6 +10,43 @@ at the top of the next one.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
+### Added
+
+- **view:** file icons on tabs, on zui 0.8.0 ([#253](https://github.com/forinda/swala/pull/253))
+- **plugins:** file icons from plugins' icon sets ([#250](https://github.com/forinda/swala/pull/250))
+- **plugins:** themes from plugins ([#249](https://github.com/forinda/swala/pull/249))
+- **plugins:** a Plugins page in the settings ([#248](https://github.com/forinda/swala/pull/248))
+- **plugins:** plugins from other sources, marked not reviewed ([#247](https://github.com/forinda/swala/pull/247))
+- **plugins:** install, update and remove plugins ([#246](https://github.com/forinda/swala/pull/246))
+- **plugins:** run a plugin's WebAssembly code with API v1 ([#240](https://github.com/forinda/swala/pull/240))
+- **plugins:** show a code plugin's panels in the window ([#241](https://github.com/forinda/swala/pull/241))
+- **wasm:** read WebAssembly modules, Lime 1, defensively ([#237](https://github.com/forinda/swala/pull/237))
+- **wasm:** validate modules and compile bodies for the interpreter ([#238](https://github.com/forinda/swala/pull/238))
+- **wasm:** run WebAssembly functions in a bounded interpreter ([#239](https://github.com/forinda/swala/pull/239))
+
+### Changed
+
+- **wasm:** benchmark memory work and a module's start ([#242](https://github.com/forinda/swala/pull/242))
+- **wasm:** a 2-3x faster interpreter ([#243](https://github.com/forinda/swala/pull/243))
+
+### Fixed
+
+- **plugins:** review of #256: a put-back gives back only the old copy's bin/, never the archive's
+- **plugins:** review of #256: an update's staging waits for its backup, whatever cleanup's batch holds
+- **plugins:** review of #256: the index cache written through a temporary file of its own
+- **plugins:** review of #256: a failed put-back keeps the backup and the staging for the next start
+- **plugins:** review of #256: unreviewed installs confirmed in the bar, one change at a time, interrupted updates put back, the index cached per sources
+- **wasm:** review of #244: memory.grow pays for the copy when the memory moves
+- **plugins:** review of #244: a plugin panel's input, focus, start and room
+- **plugins:** review of #244: no links out of a plugin's folder, segments checked
+- **wasm:** review of #244: fuel for memory work, depth, encodings, validation cost
+
+### Other
+
+- **Concealed values**: a `.env` file's values are drawn as bullets except on the lines with a caret; the eye in the status bar or Toggle Concealed Values shows them, and `"conceal": false` turns it off (#254, with the `.env` plugin 0.2.0).
+
 ## [0.3.0] - 2026-12-16
 
 ### Added
@@ -101,7 +138,8 @@ at the top of the next one.
 - **build:** read-only agents held to commands that read ([#42](https://github.com/forinda/swala/pull/42))
 - **build:** stacked pull requests each get a changelog line ([#40](https://github.com/forinda/swala/pull/40))
 
-[Unreleased]: https://github.com/forinda/swala/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/forinda/swala/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/forinda/swala/releases/tag/v0.4.0
 [0.3.0]: https://github.com/forinda/swala/releases/tag/v0.3.0
 [0.2.0]: https://github.com/forinda/swala/releases/tag/v0.2.0
 [0.1.0]: https://github.com/forinda/swala/releases/tag/v0.1.0
