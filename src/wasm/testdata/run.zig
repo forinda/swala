@@ -79,3 +79,17 @@ export fn mix(n: u32) u32 {
     while (i < n) : (i += 1) h = (h ^ (i & 0xff)) *% 16777619;
     return h;
 }
+
+var block: [1 << 16]u8 = undefined;
+
+/// Memory work: `n` passes filling 64 KiB byte by byte, then a checksum.
+export fn fill(n: u32) u32 {
+    var pass: u32 = 0;
+    while (pass < n) : (pass += 1) {
+        for (&block, 0..) |*b, i| b.* = @truncate(i +% pass);
+        @import("std").mem.doNotOptimizeAway(block[pass & 0xffff]);
+    }
+    var s: u32 = 0;
+    for (block) |b| s +%= b;
+    return s;
+}
