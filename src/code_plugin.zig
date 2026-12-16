@@ -157,6 +157,8 @@ pub fn load(gpa: std.mem.Allocator, bytes: []const u8, why: *[]const u8) !reader
 pub const Runner = struct {
     gpa: std.mem.Allocator,
     id: []const u8,
+    /// The module's bytes, its own copy: `m` borrows from them.
+    bytes: []const u8,
     m: reader.Module,
     inst: Instance,
     grids: []Grid,
@@ -180,8 +182,10 @@ pub const Runner = struct {
     pub fn start(gpa: std.mem.Allocator, id: []const u8, bytes: []const u8, panels: usize, now_ms: i64, dark: bool, why: *[]const u8) !*Runner {
         const r = try gpa.create(Runner);
         errdefer gpa.destroy(r);
-        r.* = .{ .gpa = gpa, .id = id, .m = undefined, .inst = undefined, .grids = &.{}, .now_ms = now_ms, .dark = dark, .log_window_ms = now_ms };
-        r.m = try load(gpa, bytes, why);
+        r.* = .{ .gpa = gpa, .id = id, .bytes = &.{}, .m = undefined, .inst = undefined, .grids = &.{}, .now_ms = now_ms, .dark = dark, .log_window_ms = now_ms };
+        r.bytes = try gpa.dupe(u8, bytes);
+        errdefer gpa.free(r.bytes);
+        r.m = try load(gpa, r.bytes, why);
         errdefer r.m.deinit();
         r.grids = try gpa.alloc(Grid, panels);
         @memset(r.grids, .{});
@@ -217,6 +221,7 @@ pub const Runner = struct {
         gpa.free(r.grids);
         r.inst.deinit();
         r.m.deinit();
+        gpa.free(r.bytes);
         gpa.destroy(r);
     }
 
@@ -423,6 +428,21 @@ test "code plugin: a plugin draws into its panel when it ticks" {
     r.dark = false;
     r.tick(200);
     try testing.expectEqualStrings("tick 0002 cols 030 dark 0", r.grids[0].row(0, &buf));
+}
+
+test "code plugin: the runner keeps its own copy of the module" {
+    const gpa = testing.allocator;
+    const bytes = try gpa.dupe(u8, @embedFile("testdata/plugins/draw.wasm"));
+    var why: []const u8 = "";
+    const r = try Runner.start(gpa, "test", bytes, 1, 0, true, &why);
+    defer r.deinit();
+    @memset(bytes, 0xaa);
+    gpa.free(bytes);
+    try r.resize(0, 30, 3);
+    r.tick(100);
+    try testing.expect(r.stopped == null);
+    var buf: [64]u8 = undefined;
+    try testing.expect(std.mem.startsWith(u8, r.grids[0].row(0, &buf), "tick 0001"));
 }
 
 test "code plugin: keys and clicks" {
