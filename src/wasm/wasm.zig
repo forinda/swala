@@ -15,4 +15,5 @@ test {
     _ = validate;
     _ = Instance;
     _ = @import("interp.zig");
+    _ = @import("spec_test.zig");
 }
