@@ -62,8 +62,8 @@
   // Plugins (folders in ~/.local/share/swala/plugins/): those turned off
   // by id, still installed. { "disabled": ["rust"] }; "suggest": the
   // plugin for a file swala can't color or has no server for, suggested;
-  // "sources": the indexes plugins are installed from (https), the first
-  // naming a plugin wins.
+  // "sources": the indexes plugins are installed from (https); a plugin
+  // the plugins repo's names is its, others' are marked not reviewed.
   "plugins": {
     "disabled": [],
     "suggest": true,

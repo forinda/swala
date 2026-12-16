@@ -56,12 +56,21 @@ pub const Entry = struct {
     sha256: []const u8 = "",
     /// The archive's size in bytes, as the index says.
     size: u64 = 0,
+    /// The index it came from (#104), set by `plugin_index.merge`.
+    source: []const u8 = "",
 };
+
+/// The same id in another source than the one used (#104).
+pub const Clash = struct { id: []const u8, source: []const u8 };
 
 pub const Index = struct {
     arena: std.heap.ArenaAllocator,
     /// By id.
     entries: []const Entry = &.{},
+    /// Ids other sources name too, not used.
+    clashes: []const Clash = &.{},
+    /// Sources whose answer wasn't an index.
+    broken: []const []const u8 = &.{},
 
     pub fn deinit(i: *Index) void {
         i.arena.deinit();
@@ -72,7 +81,10 @@ pub const Index = struct {
 pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}!Index {
     var index: Index = .{ .arena = .init(gpa) };
     errdefer index.deinit();
-    const out = try parseInto(index.arena.allocator(), bytes);
+    const out = parseInto(index.arena.allocator(), bytes) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NotAnIndex => @as([]Entry, &.{}),
+    };
     std.mem.sortUnstable(Entry, out, {}, struct {
         fn lt(_: void, x: Entry, y: Entry) bool {
             return std.mem.order(u8, x.id, y.id) == .lt;
@@ -82,26 +94,25 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}!Index
     return index;
 }
 
-/// The entries of the index in `bytes`, in its order, in `a`; none when it
-/// isn't one.
-pub fn parseInto(a: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}![]Entry {
+/// The entries of the index in `bytes`, in its order, in `a`.
+pub fn parseInto(a: std.mem.Allocator, bytes: []const u8) error{ OutOfMemory, NotAnIndex }![]Entry {
     if (bytes.len > max_index) {
         log.info("plugins index: over {d} bytes; left out", .{max_index});
-        return &.{};
+        return error.NotAnIndex;
     }
     const root = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
             log.info("plugins index: not JSON; left out", .{});
-            return &.{};
+            return error.NotAnIndex;
         },
     };
-    if (root != .object) return &.{};
-    const schema = root.object.get("schema") orelse return &.{};
-    const list = root.object.get("plugins") orelse return &.{};
+    if (root != .object) return error.NotAnIndex;
+    const schema = root.object.get("schema") orelse return error.NotAnIndex;
+    const list = root.object.get("plugins") orelse return error.NotAnIndex;
     if (schema != .integer or schema.integer != 1 or list != .array) {
         log.info("plugins index: not schema 1; left out", .{});
-        return &.{};
+        return error.NotAnIndex;
     }
     var out: std.ArrayList(Entry) = .empty;
     for (list.array.items) |item| {
@@ -122,6 +133,9 @@ fn entryOf(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }!En
     // Only https archives are fetched (#98).
     const url = text(o, "url") catch "";
     if (httpsUrl(url)) e.url = url;
+    // Kept in swala's cache; `plugin_index.merge` sets it for a fetched one.
+    const source = text(o, "source") catch "";
+    if (httpsUrl(source)) e.source = source;
     const sum = text(o, "sha256") catch "";
     if (sum.len == 64 and for (sum) |c| {
         if (!std.ascii.isDigit(c) and (c < 'a' or c > 'f')) break false;

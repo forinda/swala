@@ -1216,6 +1216,9 @@ fn pluginCommand(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Env
     defer net.deinit();
     var out_buf: [4096]u8 = undefined;
     var out = std.Io.File.stdout().writer(io, &out_buf);
+    // Plugins from other sources are asked about (#104).
+    var in_buf: [256]u8 = undefined;
+    var in = std.Io.File.stdin().reader(io, &in_buf);
     defer out.interface.flush() catch {};
     return plugin_cli.run(.{
         .gpa = gpa,
@@ -1228,6 +1231,7 @@ fn pluginCommand(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Env
         .now = std.Io.Clock.real.now(io),
         .get = net.getter(),
         .out = &out.interface,
+        .confirm = &in.interface,
     }, cmd, id);
 }
 

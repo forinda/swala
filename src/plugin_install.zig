@@ -19,6 +19,7 @@ const std = @import("std");
 const Io = std.Io;
 const archive = @import("plugin_archive.zig");
 const plugin = @import("plugin.zig");
+const suggest = @import("suggest.zig");
 const jsonc = @import("jsonc.zig");
 
 const log = std.log.scoped(.swala);
@@ -37,10 +38,15 @@ pub const Error = archive.Error || error{
 
 pub const Done = enum { installed, updated };
 
+/// In a plugin's folder: the index it was installed from (#104).
+const source_file = ".source";
+
 /// Installs `gz`, plugin `id`'s archive, into `root` (the user's plugins
 /// folder, made if missing), or updates the copy there. `sha256` is the
 /// index's, in hex; `swala_version` the running swala's.
-pub fn install(gpa: std.mem.Allocator, io: Io, root: []const u8, id: []const u8, gz: []const u8, sha256: []const u8, swala_version: []const u8) Error!Done {
+/// `source` is the index it came from (#104), kept in its folder's
+/// `.source` (`sourceOf`); "" for none.
+pub fn install(gpa: std.mem.Allocator, io: Io, root: []const u8, id: []const u8, gz: []const u8, sha256: []const u8, swala_version: []const u8, source: []const u8) Error!Done {
     if (!plugin.validId(id)) return error.NotThePlugin;
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(gz, &digest, .{});
@@ -66,6 +72,9 @@ pub fn install(gpa: std.mem.Allocator, io: Io, root: []const u8, id: []const u8,
         var into = dir.openDir(io, new, .{}) catch return error.Files;
         defer into.close(io);
         archive.unpack(&a, io, into) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.Files;
+        // Ours, never the archive's.
+        into.deleteFile(io, source_file) catch |e| if (e != error.FileNotFound) return error.Files;
+        if (source.len > 0) into.writeFile(io, .{ .sub_path = source_file, .data = source }) catch return error.Files;
     }
 
     // Read as swala will: refused here, nothing changes.
@@ -96,6 +105,19 @@ pub fn install(gpa: std.mem.Allocator, io: Io, root: []const u8, id: []const u8,
     };
     if (had) dir.deleteTree(io, old) catch |e| log.info("{s}/{s}: {t}; removed at the next start", .{ root, old, e });
     return if (had) .updated else .installed;
+}
+
+/// The index plugin `id` in `root` was installed from (#104), into `buf`;
+/// null when not known.
+pub fn sourceOf(io: Io, root: []const u8, id: []const u8, buf: []u8) ?[]const u8 {
+    if (!plugin.validId(id)) return null;
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "{s}/{s}/{s}", .{ root, id, source_file }) catch return null;
+    // A regular file, not a link or a FIFO that would block the read.
+    const st = Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch return null;
+    if (st.kind != .file) return null;
+    const text = Io.Dir.cwd().readFile(io, path, buf) catch return null;
+    return if (text.len < buf.len and suggest.httpsUrl(text)) text else null;
 }
 
 /// Removes plugin `id` from `root`. Its servers must be stopped first.
@@ -217,14 +239,14 @@ test "plugin install (#98): installed, updated, removed; nothing left aside" {
 
     const v1, const sum1 = try packed_(&.{ .{ .name = "pets/", .kind = '5' }, .{ .name = "pets/plugin.json", .data = manifest("1.0.0", "") }, .{ .name = "pets/a.txt", .data = "one" } });
     defer testing.allocator.free(v1);
-    try testing.expectEqual(Done.installed, try install(testing.allocator, testing.io, root, "pets", v1, &sum1, "0.4.0"));
+    try testing.expectEqual(Done.installed, try install(testing.allocator, testing.io, root, "pets", v1, &sum1, "0.4.0", ""));
     const a1 = try readIn(&tmp, "plugins/pets/a.txt");
     defer testing.allocator.free(a1);
     try testing.expectEqualStrings("one", a1);
 
     const v2, const sum2 = try packed_(&.{ .{ .name = "pets/plugin.json", .data = manifest("2.0.0", "") }, .{ .name = "pets/b.txt", .data = "two" } });
     defer testing.allocator.free(v2);
-    try testing.expectEqual(Done.updated, try install(testing.allocator, testing.io, root, "pets", v2, &sum2, "0.4.0"));
+    try testing.expectEqual(Done.updated, try install(testing.allocator, testing.io, root, "pets", v2, &sum2, "0.4.0", ""));
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "plugins/pets/a.txt", .{}));
     _ = try tmp.dir.statFile(testing.io, "plugins/pets/b.txt", .{});
 
@@ -237,6 +259,30 @@ test "plugin install (#98): installed, updated, removed; nothing left aside" {
     try testing.expectEqual(null, try it.next(testing.io));
 }
 
+test "plugin install (#104): the source it came from is kept, whatever the archive says" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
+    const root = try rootOf(&tmp, &buf);
+    const gz, const sum = try packed_(&.{ .{ .name = "pets/plugin.json", .data = manifest("1.0.0", "") }, .{ .name = "pets/.source", .data = "https://github.com/forinda/swala-plugins/releases/download/index/index.json" } });
+    defer testing.allocator.free(gz);
+    _ = try install(testing.allocator, testing.io, root, "pets", gz, &sum, "0.4.0", "https://other.example/i.json");
+    var src_buf: [suggest.max_url]u8 = undefined;
+    try testing.expectEqualStrings("https://other.example/i.json", sourceOf(testing.io, root, "pets", &src_buf).?);
+    // None known: none kept, not the archive's.
+    _ = try install(testing.allocator, testing.io, root, "pets", gz, &sum, "0.4.0", "");
+    try testing.expectEqual(null, sourceOf(testing.io, root, "pets", &src_buf));
+    try testing.expectEqual(null, sourceOf(testing.io, root, "cats", &src_buf));
+    try testing.expectEqual(null, sourceOf(testing.io, root, "../x", &src_buf));
+    // Too long for the buffer, or not a file: not known.
+    _ = try install(testing.allocator, testing.io, root, "pets", gz, &sum, "0.4.0", "https://other.example/i.json");
+    var small: [10]u8 = undefined;
+    try testing.expectEqual(null, sourceOf(testing.io, root, "pets", &small));
+    try tmp.dir.deleteFile(testing.io, "plugins/pets/.source");
+    try tmp.dir.createDir(testing.io, "plugins/pets/.source", .default_dir);
+    try testing.expectEqual(null, sourceOf(testing.io, root, "pets", &src_buf));
+}
+
 test "plugin install (#98): a checksum mismatch, another plugin, a refused manifest: nothing installed" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
@@ -246,20 +292,20 @@ test "plugin install (#98): a checksum mismatch, another plugin, a refused manif
     defer testing.allocator.free(gz);
     var bad = sum;
     bad[0] = if (bad[0] == '0') '1' else '0';
-    try testing.expectError(error.Checksum, install(testing.allocator, testing.io, root, "pets", gz, &bad, "0.4.0"));
-    try testing.expectError(error.Checksum, install(testing.allocator, testing.io, root, "pets", gz, "zz", "0.4.0"));
-    try testing.expectError(error.NotThePlugin, install(testing.allocator, testing.io, root, "cats", gz, &sum, "0.4.0"));
+    try testing.expectError(error.Checksum, install(testing.allocator, testing.io, root, "pets", gz, &bad, "0.4.0", ""));
+    try testing.expectError(error.Checksum, install(testing.allocator, testing.io, root, "pets", gz, "zz", "0.4.0", ""));
+    try testing.expectError(error.NotThePlugin, install(testing.allocator, testing.io, root, "cats", gz, &sum, "0.4.0", ""));
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err; // a refused manifest warns
-    try testing.expectError(error.NotThePlugin, install(testing.allocator, testing.io, root, "pets", gz, &sum, "0.0.1"));
+    try testing.expectError(error.NotThePlugin, install(testing.allocator, testing.io, root, "pets", gz, &sum, "0.0.1", ""));
     // The archive's folder another's, its manifest this plugin's.
     const moved, const moved_sum = try packed_(&.{.{ .name = "cats/plugin.json", .data = manifest("1.0.0", "") }});
     defer testing.allocator.free(moved);
-    try testing.expectError(error.NotThePlugin, install(testing.allocator, testing.io, root, "pets", moved, &moved_sum, "0.4.0"));
+    try testing.expectError(error.NotThePlugin, install(testing.allocator, testing.io, root, "pets", moved, &moved_sum, "0.4.0", ""));
     const other, const other_sum = try packed_(&.{.{ .name = "pets/plugin.json", .data = "{ \"schema\": 1, \"id\": \"cats\" }" }});
     defer testing.allocator.free(other);
-    try testing.expectError(error.NotThePlugin, install(testing.allocator, testing.io, root, "pets", other, &other_sum, "0.4.0"));
+    try testing.expectError(error.NotThePlugin, install(testing.allocator, testing.io, root, "pets", other, &other_sum, "0.4.0", ""));
     var plugins = try tmp.dir.openDir(testing.io, "plugins", .{ .iterate = true });
     defer plugins.close(testing.io);
     var it = plugins.iterate();
@@ -273,28 +319,28 @@ test "plugin install (#98): an update pinning the same downloads keeps bin/, oth
     const root = try rootOf(&tmp, &buf);
     const v1, const s1 = try packed_(&.{.{ .name = "pets/plugin.json", .data = manifest("1.0.0", "aa") }});
     defer testing.allocator.free(v1);
-    _ = try install(testing.allocator, testing.io, root, "pets", v1, &s1, "0.4.0");
+    _ = try install(testing.allocator, testing.io, root, "pets", v1, &s1, "0.4.0", "");
     try tmp.dir.createDirPath(testing.io, "plugins/pets/bin");
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/pets/bin/s", .data = "server" });
     const v2, const s2 = try packed_(&.{.{ .name = "pets/plugin.json", .data = manifest("1.1.0", "aa") }});
     defer testing.allocator.free(v2);
-    _ = try install(testing.allocator, testing.io, root, "pets", v2, &s2, "0.4.0");
+    _ = try install(testing.allocator, testing.io, root, "pets", v2, &s2, "0.4.0", "");
     const kept = try readIn(&tmp, "plugins/pets/bin/s");
     defer testing.allocator.free(kept);
     try testing.expectEqualStrings("server", kept);
     const v3, const s3 = try packed_(&.{.{ .name = "pets/plugin.json", .data = manifest("1.2.0", "bb") }});
     defer testing.allocator.free(v3);
-    _ = try install(testing.allocator, testing.io, root, "pets", v3, &s3, "0.4.0");
+    _ = try install(testing.allocator, testing.io, root, "pets", v3, &s3, "0.4.0", "");
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "plugins/pets/bin/s", .{}));
     // Neither pinning anything: nothing to keep it for.
     try tmp.dir.createDirPath(testing.io, "plugins/pets/bin");
     const v4, const s4 = try packed_(&.{.{ .name = "pets/plugin.json", .data = manifest("1.3.0", "") }});
     defer testing.allocator.free(v4);
-    _ = try install(testing.allocator, testing.io, root, "pets", v4, &s4, "0.4.0");
+    _ = try install(testing.allocator, testing.io, root, "pets", v4, &s4, "0.4.0", "");
     try tmp.dir.createDirPath(testing.io, "plugins/pets/bin");
     const v5, const s5 = try packed_(&.{.{ .name = "pets/plugin.json", .data = manifest("1.4.0", "") }});
     defer testing.allocator.free(v5);
-    _ = try install(testing.allocator, testing.io, root, "pets", v5, &s5, "0.4.0");
+    _ = try install(testing.allocator, testing.io, root, "pets", v5, &s5, "0.4.0", "");
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "plugins/pets/bin", .{}));
 }
 
