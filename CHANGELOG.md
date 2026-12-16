@@ -10,6 +10,38 @@ at the top of the next one.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-16
+
+### Added
+
+- E42 batch 2: VS Code theme, Markdown preview, install hints, plugin suggestions, completion ([#228](https://github.com/forinda/swala/pull/228))
+- **lsp:** completion at the caret, from the language server or the open files' words ([#227](https://github.com/forinda/swala/pull/227))
+- **plugins:** suggest the plugin for a file swala can't color or has no server for ([#225](https://github.com/forinda/swala/pull/225))
+- **plugins:** a plugin's language server says how to install its program when it's missing ([#224](https://github.com/forinda/swala/pull/224))
+- **markdown:** a preview of Markdown files, beside the text or in its place ([#223](https://github.com/forinda/swala/pull/223))
+- **theme:** VS Code's Dark Modern and Light Modern colors as the default ([#222](https://github.com/forinda/swala/pull/222))
+- **plugins:** grammar plugins, plugin check, lexer-only languages ([#221](https://github.com/forinda/swala/pull/221))
+- **plugins:** tree-sitter grammars as plugins, loaded on demand ([#216](https://github.com/forinda/swala/pull/216))
+- **plugins:** swala --plugin check ([#218](https://github.com/forinda/swala/pull/218))
+- **plugins:** languages colored by lexer rules alone, and file name prefixes ([#219](https://github.com/forinda/swala/pull/219))
+- window zoom: Ctrl+Shift+=/-/0 scale the whole window ([#206](https://github.com/forinda/swala/pull/206))
+- swala v0.3.0 batch: hot exit, diffs and change bars, vim mode, keymap presets, editor groups, review changes ([#205](https://github.com/forinda/swala/pull/205))
+- **view:** change bars in the gutter against HEAD, updated as you type off the frame thread; Alt+F5 and Shift+Alt+F5 go between changes ([#198](https://github.com/forinda/swala/pull/198))
+- **view:** the file's changes since HEAD, inline or side by side, syntax colored, changed words marked, unchanged runs folded ([#199](https://github.com/forinda/swala/pull/199))
+- **editor:** vim mode over any keymap preset ([#201](https://github.com/forinda/swala/pull/201))
+- **view:** Review Changes and per-change revert ([#203](https://github.com/forinda/swala/pull/203))
+- **view:** editor groups, and a tab menu to close others and those to the right ([#204](https://github.com/forinda/swala/pull/204))
+- **git:** line diffs, Myers in linear space and histogram, with a cost cap, and word diffs within lines ([#196](https://github.com/forinda/swala/pull/196))
+- **view:** the swala UI batch: welcome, sessions, title row, activity and status bars, settings tab, icons, source control, trust, environment, tabs ([#182](https://github.com/forinda/swala/pull/182))
+- **view:** logo, menus, title and window buttons share one row where swala draws the frame ([#163](https://github.com/forinda/swala/pull/163))
+- **view:** preview tab, tabs by recent use, reopen closed tabs ([#180](https://github.com/forinda/swala/pull/180))
+
+### Fixed
+
+- **git:** read packs by any name, as git does: git maintenance's loose-*.pack ([#207](https://github.com/forinda/swala/pull/207))
+- **view:** Save while closing an untitled tab saves that tab, not the first untitled one ([#184](https://github.com/forinda/swala/pull/184))
+- **view:** CodeRabbit's review of the swala UI batch ([#183](https://github.com/forinda/swala/pull/183))
+
 ## [0.2.0] - 2026-12-12
 
 ### Added
@@ -69,6 +101,7 @@ at the top of the next one.
 - **build:** read-only agents held to commands that read ([#42](https://github.com/forinda/swala/pull/42))
 - **build:** stacked pull requests each get a changelog line ([#40](https://github.com/forinda/swala/pull/40))
 
-[Unreleased]: https://github.com/forinda/swala/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/forinda/swala/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/forinda/swala/releases/tag/v0.3.0
 [0.2.0]: https://github.com/forinda/swala/releases/tag/v0.2.0
 [0.1.0]: https://github.com/forinda/swala/releases/tag/v0.1.0
