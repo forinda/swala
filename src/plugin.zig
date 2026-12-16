@@ -1158,6 +1158,9 @@ fn parseTest(a: std.mem.Allocator, text: []const u8, id: []const u8) !?Plugin {
 }
 
 test "a manifest's themes (#86): both variants, inside its folder, else left out naming it" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // the warnings are what's tested
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const before = problems;
