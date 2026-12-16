@@ -1,0 +1,20 @@
+The WebAssembly core spec tests, as data for src/wasm/spec_test.zig.
+
+Source:  https://github.com/WebAssembly/spec, test/core at tag wg-2.0
+         (commit fffc6e12fa454e475455a7b58d3b5dc343980c10)
+License: Apache-2.0, LICENSE beside this file (the spec repo's test/LICENSE)
+Tool:    wabt 1.0.37 (wast2json), its ubuntu-20.04 release archive,
+         checked against its .sha256; not a build dependency
+
+Made with, from test/core (simd/ left out):
+
+  for f in *.wast; do
+    n=${f%.wast}; mkdir -p out/$n
+    wast2json $f -o out/$n/$n.json
+  done
+  find out -name '*.wat' -delete     # text-format modules: not read
+  tar --sort=name --owner=0 --group=0 --mtime=2026-01-01 -C out -cf - . \
+    | gzip -9n > spec.tar.gz
+
+Each <name>/<name>.json lists the script's commands; the .wasm files beside
+it are its modules.
