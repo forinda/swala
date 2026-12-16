@@ -37,6 +37,7 @@ const syntax = @import("syntax/tree_sitter.zig");
 const draw = @import("view/draw.zig");
 const hover = @import("view/hover.zig");
 const input = @import("view/input.zig");
+const theme_pick = @import("view/theme_pick.zig");
 const saving = @import("view/save.zig");
 const tabs = @import("view/tabs.zig");
 const groups = @import("view/groups.zig");
@@ -104,7 +105,9 @@ pub const View = struct {
     palette_return: zui.Id = .none,
     /// What the palette lists: commands (Ctrl+Shift+P), or the project's
     /// files to open (Ctrl+P, quick open, #118).
-    palette_mode: enum { commands, files } = .commands,
+    palette_mode: enum { commands, files, themes } = .commands,
+    /// The color theme picker (#264): its themes and what happened.
+    theme_pick: theme_pick.ThemePick = .{},
     /// The project's folders and files, a side bar (#120).
     explorer: Explorer = .{},
     /// The Source Control view (#168), in the explorer's place.
@@ -500,6 +503,8 @@ pub const View = struct {
     pub const listProjectFiles = input.listProjectFiles;
     pub const openPalette = input.openPalette;
     pub const quickOpen = input.quickOpen;
+    pub const selectTheme = theme_pick.selectTheme;
+    pub const openThemePick = theme_pick.openThemePick;
     pub const newFile = input.newFile;
     pub const openProjectFile = input.openProjectFile;
     pub const toggleExplorer = input.toggleExplorer;
@@ -821,6 +826,7 @@ pub const View = struct {
         v.keymap.deinit();
         v.find_bar.deinit(v.editor.gpa);
         v.palette_query.deinit(v.editor.gpa);
+        v.theme_pick.deinit();
         if (v.files_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
         v.git_marks.deinit();
@@ -1223,6 +1229,7 @@ test {
     _ = @import("view/tests/tabs_test.zig");
     _ = @import("view/tests/welcome_test.zig");
     _ = @import("view/tests/panels_test.zig");
+    _ = @import("view/tests/theme_pick_test.zig");
     _ = @import("view/tests/session_test.zig");
     _ = @import("view/tests/hot_exit_test.zig");
     _ = @import("view/tests/zoom_test.zig");

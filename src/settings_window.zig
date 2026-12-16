@@ -215,6 +215,25 @@ pub fn themeValue(arena: std.mem.Allocator, name: []const u8, style: Style) erro
     };
 }
 
+/// The themes `Window.themeList` lists.
+pub const ThemeList = struct { values: []const []const u8, names: []const []const u8, current: ?usize };
+
+/// The pair config.json's `theme` names when written as `themeValue(name,
+/// style)` writes it (#264: a theme previewed before it's written). In
+/// `arena`.
+pub fn themesOf(arena: std.mem.Allocator, name: []const u8, style: Style) error{OutOfMemory}!config.Themes {
+    if (std.mem.eql(u8, name, "default")) return switch (style) {
+        .follow => .{},
+        .light => .{ .light = "light", .dark = "light" },
+        .dark => .{ .light = "dark", .dark = "dark" },
+    };
+    return switch (style) {
+        .follow => .{ .light = name, .dark = name },
+        .light => .{ .light = name, .dark = try std.fmt.allocPrint(arena, "{s}-light", .{name}) },
+        .dark => .{ .light = try std.fmt.allocPrint(arena, "{s}-dark", .{name}), .dark = name },
+    };
+}
+
 /// What the window needs from the app each frame.
 pub const Context = struct {
     gpa: std.mem.Allocator,
@@ -356,6 +375,31 @@ pub const Window = struct {
         for (w.themes.items) |name| w.labels.appendAssumeCapacity(try labelOf(gpa, io, dirs, name));
     }
 
+    /// The themes to pick from, as config.json's `theme` names them and as
+    /// shown: Default, the layers' by title and author (`listThemes`),
+    /// the enabled plugins' (#86) with their plugin; `current` the one
+    /// `c.theme` names, if listed. In `a`.
+    pub fn themeList(w: *const Window, a: std.mem.Allocator, c: *const config.Config) !ThemeList {
+        var values: std.ArrayList([]const u8) = .empty;
+        var names: std.ArrayList([]const u8) = .empty;
+        try values.append(a, "default");
+        try names.append(a, "Default");
+        try values.appendSlice(a, w.themes.items);
+        try names.appendSlice(a, if (w.labels.items.len == w.themes.items.len) w.labels.items else w.themes.items);
+        for (c.enabled) |p| for (p.themes) |t| {
+            try values.append(a, try std.fmt.allocPrint(a, "{s}:{s}", .{ p.id, t.name }));
+            try names.append(a, if (p.authors.len > 0)
+                try std.fmt.allocPrint(a, "{s} ({s}, by {s})", .{ t.title, p.name, p.authors[0] })
+            else
+                try std.fmt.allocPrint(a, "{s} ({s})", .{ t.title, p.name }));
+        };
+        var current: ?usize = null;
+        if (themeChoice(c.theme).name) |n| for (values.items, 0..) |v, i| {
+            if (std.mem.eql(u8, v, n)) current = i;
+        };
+        return .{ .values = values.items, .names = names.items, .current = current };
+    }
+
     /// A theme's label: the `title` and `author` its light file gives
     /// (lines of text that draw as they read), else its name.
     fn labelOf(gpa: std.mem.Allocator, io: Io, dirs: []const Io.Dir, name: []const u8) ![]const u8 {
@@ -482,26 +526,11 @@ pub const Window = struct {
         // Appearance: the theme, and which of its variants shows.
         var look = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Appearance", "", .{});
         const choice = themeChoice(c.theme);
-        // The themes' names as written, and as shown: the layers' by
-        // title and author, the enabled plugins' (#86) with their plugin.
-        var values: std.ArrayList([]const u8) = .empty;
-        var names: std.ArrayList([]const u8) = .empty;
-        try values.append(a, "default");
-        try names.append(a, "Default");
-        try values.appendSlice(a, w.themes.items);
-        try names.appendSlice(a, if (w.labels.items.len == w.themes.items.len) w.labels.items else w.themes.items);
-        for (c.enabled) |p| for (p.themes) |t| {
-            try values.append(a, try std.fmt.allocPrint(a, "{s}:{s}", .{ p.id, t.name }));
-            try names.append(a, if (p.authors.len > 0)
-                try std.fmt.allocPrint(a, "{s} ({s}, by {s})", .{ t.title, p.name, p.authors[0] })
-            else
-                try std.fmt.allocPrint(a, "{s} ({s})", .{ t.title, p.name }));
-        };
-        const listed = values.items.len;
-        var picked: usize = listed;
-        if (choice.name) |n| for (values.items, 0..) |v, i| {
-            if (std.mem.eql(u8, v, n)) picked = i;
-        };
+        const listed_themes = try w.themeList(a, c);
+        const values = listed_themes.values;
+        var names: std.ArrayList([]const u8) = .fromOwnedSlice(@constCast(listed_themes.names));
+        const listed = values.len;
+        const picked = listed_themes.current orelse listed;
         // A theme the window doesn't list (a pair picked by hand, one
         // file for both) shows as it's written; a plugin's no plugin
         // gives, as missing.
@@ -512,7 +541,7 @@ pub const Window = struct {
         const theme_sub = sourceText(c.from.theme);
         var now = picked;
         if (try look.comboRow(@src(), "Theme", names.items, &now, .{ .subtitle = theme_sub, .disabled = locked }) and now < listed) {
-            const name = values.items[now];
+            const name = values[now];
             out.wrote = w.write(ctx, "theme", try themeValue(a, name, if (choice.name != null) choice.style else .follow)) or out.wrote;
         }
         var style: usize = @backingInt(choice.style);
@@ -764,6 +793,16 @@ test "writeSetting: a file that isn't a JSON object is left as it is" {
         defer testing.allocator.free(kept);
         try testing.expectEqualStrings(bad, kept);
     }
+}
+
+test "themesOf (#264): the pair themeChoice reads as that name and style" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "default", "paper", "sea:ocean" }) |name| for ([_]Style{ .follow, .light, .dark }) |style| {
+        const got = themeChoice(try themesOf(arena.allocator(), name, style));
+        try testing.expectEqualStrings(name, got.name.?);
+        try testing.expectEqual(style, got.style);
+    };
 }
 
 test "themeChoice reads back what themeValue writes; a hand-picked pair is neither" {

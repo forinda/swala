@@ -388,6 +388,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .show_hover => if (!k.repeat) try v.showHover(),
         .toggle_problems, .toggle_panel => if (!k.repeat) try v.toggleProblems(),
         .toggle_maximized_panel => if (!k.repeat) try v.toggleMaximizedPanel(),
+        .select_theme => if (!k.repeat) try v.selectTheme(),
         .next_change => try goToChange(v, false),
         .previous_change => try goToChange(v, true),
         .show_change => if (!k.repeat) showChange(v),
@@ -874,6 +875,15 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         // Built closed too: it gives the focus back when it closes.
         _ = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &.{}, .{});
         return false;
+    }
+    if (v.palette_mode == .themes) {
+        try @import("theme_pick.zig").buildThemePalette(v, f);
+        return false;
+    }
+    if (v.theme_pick.active) {
+        // Another list opened over it: the theme before back.
+        v.theme_pick.active = false;
+        v.theme_pick.event = .cancel;
     }
     if (v.palette_mode == .files) {
         const items = try f.arena.alloc(zui.widgets.PaletteItem, v.project_files.len);
