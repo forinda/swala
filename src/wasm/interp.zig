@@ -141,6 +141,25 @@ pub fn run(inst: *Instance, index: u32, nargs: usize) Trap!usize {
             sp += 1;
             continue :sw try next(&fuel, &pc, &i, code);
         },
+        // Fused pairs (validate.fuse): the second unit of fuel paid here,
+        // the pair's second instruction stepped past.
+        .@"local.get2" => {
+            if (fuel == 0) return error.OutOfFuel;
+            fuel -= 1;
+            stack[sp] = stack[base + i.a];
+            stack[sp + 1] = stack[base + i.b];
+            sp += 2;
+            pc += 1;
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        inline .@"i32.eq_imm", .@"i32.ne_imm", .@"i32.lt_s_imm", .@"i32.lt_u_imm", .@"i32.gt_s_imm", .@"i32.gt_u_imm", .@"i32.le_s_imm", .@"i32.le_u_imm", .@"i32.ge_s_imm", .@"i32.ge_u_imm", .@"i64.eq_imm", .@"i64.ne_imm", .@"i64.lt_s_imm", .@"i64.lt_u_imm", .@"i64.gt_s_imm", .@"i64.gt_u_imm", .@"i64.le_s_imm", .@"i64.le_u_imm", .@"i64.ge_s_imm", .@"i64.ge_u_imm", .@"i32.add_imm", .@"i32.sub_imm", .@"i32.mul_imm", .@"i32.div_s_imm", .@"i32.div_u_imm", .@"i32.rem_s_imm", .@"i32.rem_u_imm", .@"i32.and_imm", .@"i32.or_imm", .@"i32.xor_imm", .@"i32.shl_imm", .@"i32.shr_s_imm", .@"i32.shr_u_imm", .@"i32.rotl_imm", .@"i32.rotr_imm", .@"i64.add_imm", .@"i64.sub_imm", .@"i64.mul_imm", .@"i64.div_s_imm", .@"i64.div_u_imm", .@"i64.rem_s_imm", .@"i64.rem_u_imm", .@"i64.and_imm", .@"i64.or_imm", .@"i64.xor_imm", .@"i64.shl_imm", .@"i64.shr_s_imm", .@"i64.shr_u_imm", .@"i64.rotl_imm", .@"i64.rotr_imm" => |op| {
+            if (fuel == 0) return error.OutOfFuel;
+            fuel -= 1;
+            stack[sp] = i.imm;
+            sp = try numeric(comptime @fromBackingInt(@intCast(@backingInt(op) - 0x300)), stack, sp + 1);
+            pc += 1;
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
         .@"local.set" => {
             sp -= 1;
             stack[base + i.a] = stack[sp];
@@ -826,4 +845,46 @@ test "wasm interp: out of memory at each allocation" {
             try inst.call("fib", &.{10}, &out);
         }
     }.run, .{&m});
+}
+
+test "wasm interp: fused pairs run as their two instructions, fuel and branches alike" {
+    // (func (export "d") (param i32 i32) (result i32) local.get 0 local.get 1 i32.sub)
+    // (func (export "k") (param i32) (result i32) local.get 0 i32.const 5 i32.sub)
+    // (func (export "j") (param i32) (result i32)
+    //   local.get 0 block (result i32) i32.const 1 local.get 0 br_if 0 drop i32.const 2 end i32.add):
+    //   br_if lands on the add a fused `i32.const 2` steps past.
+    const d = "\x00\x20\x00\x20\x01\x6b\x0b";
+    const k = "\x00\x20\x00\x41\x05\x6b\x0b";
+    const j = "\x00\x20\x00\x02\x7f\x41\x01\x20\x00\x0d\x00\x1a\x41\x02\x0b\x6a\x0b";
+    const bytes = "\x00asm\x01\x00\x00\x00" ++
+        "\x01\x0c\x02\x60\x02\x7f\x7f\x01\x7f\x60\x01\x7f\x01\x7f" ++ "\x03\x04\x03\x00\x01\x01" ++
+        "\x07\x0d\x03\x01d\x00\x00\x01k\x00\x01\x01j\x00\x02" ++
+        "\x0a" ++ [_]u8{ 4 + d.len + k.len + j.len, 3, d.len } ++ d ++ [_]u8{k.len} ++ k ++ [_]u8{j.len} ++ j;
+    var m = try reader.parse(testing.allocator, bytes, .{}, null);
+    defer m.deinit();
+    try validate.validate(testing.allocator, &m, .{}, null);
+    try testing.expectEqual(validate.Op.@"local.get2", m.compiled[0].code[0].op);
+    try testing.expectEqual(validate.Op.@"i32.sub_imm", m.compiled[1].code[1].op);
+    try testing.expectEqual(validate.Op.@"i32.add_imm", m.compiled[2].code[5].op);
+    var inst = try Instance.init(testing.allocator, &m, &.{}, .{}, null);
+    defer inst.deinit();
+    var out: [1]u64 = undefined;
+    try inst.call("d", &.{ 7, 5 }, &out);
+    try testing.expectEqual(2, out[0]);
+    try inst.call("k", &.{7}, &out);
+    try testing.expectEqual(2, out[0]);
+    try inst.call("j", &.{10}, &out);
+    try testing.expectEqual(11, out[0]);
+    try inst.call("j", &.{0}, &out);
+    try testing.expectEqual(2, out[0]);
+    // d is four instructions (its return too), fused or not.
+    var exact = try Instance.init(testing.allocator, &m, &.{}, .{ .fuel = 4 }, null);
+    defer exact.deinit();
+    try exact.call("d", &.{ 7, 5 }, &out);
+    var short = try Instance.init(testing.allocator, &m, &.{}, .{ .fuel = 3 }, null);
+    defer short.deinit();
+    try testing.expectError(error.OutOfFuel, short.call("d", &.{ 7, 5 }, &out));
+    var one = try Instance.init(testing.allocator, &m, &.{}, .{ .fuel = 1 }, null);
+    defer one.deinit();
+    try testing.expectError(error.OutOfFuel, one.call("d", &.{ 7, 5 }, &out));
 }
