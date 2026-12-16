@@ -160,6 +160,15 @@ runs with your rights and may run the project's own code: `zls` builds the proje
 packages. In a folder you don't trust, set `"zig": null` first. A server that stops is started again after a few
 seconds, up to five times in three minutes. At most 8 run at once.
 
+#### Completion
+
+Suggestions open under the caret as you type a word (from its second letter), after a character the server says asks
+for them (`.` in most languages), or on Ctrl+Space. They come from the file's language server, or, with none, from
+the words of the open files. Typing narrows them, Up and Down choose, Enter or Tab put one in (with any import the
+server adds along with it: one undo takes both back), and Escape closes them; the chosen one's documentation shows
+beside them. A snippet goes in with its placeholders' defaults and the caret where it says. `"completion": false`
+in config.json turns the typing trigger off; Ctrl+Space still asks.
+
 Servers start in your login shell's environment, as a terminal would give it: started from the desktop, swala asks
 `$SHELL -l -i` for it once (in your home folder, with `SWALA_RESOLVING_ENVIRONMENT=1` set so your rc files can skip
 slow setup), and in each folder you trust, so direnv, mise or asdf apply there. Servers wait until it comes; past 3
@@ -240,6 +249,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `F8`, `Shift+F8` | Next, previous problem (`next_problem`, `previous_problem`) |
 | `F12` | Go to definition (`go_to_definition`) |
 | `Ctrl+K Ctrl+I` | What's at the caret (`show_hover`) |
+| `Ctrl+Space` | Suggestions at the caret (`trigger_completion`) |
 | `Ctrl+Shift+M` | Show the problems panel and focus it (`focus_problems`) |
 | `Ctrl+J` | Show or hide the bottom panel: the problems (`toggle_panel`) |
 | `Ctrl+Comma` | The Settings tab (`open_settings`) |
@@ -305,6 +315,7 @@ with its description and a JSON Schema of its arguments.
 | `search_project`, `project_results`, `replace_project` | Search the project, read the results, replace them all |
 | `list_plugins` | The plugins installed (and whether they're on) and those suggested this run |
 | `go_to_definition`, `show_hover` | Ask the language server |
+| `trigger_completion`, `complete`, `accept_completion` | Open suggestions at the caret, read the rows shown, put row `index` in |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
 | `open_diff` | The file's changes since HEAD in the text's place, inline or side by side (a change bar clicked, a file chosen in Source Control, too); Escape closes them, Enter on a line goes there |
 | `revert_change` | The change against HEAD at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back |
@@ -396,6 +407,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "line_numbers": true,
   "hot_exit": true,
   "vim_mode": false,
+  "completion": true,                  // suggestions as you type
   "languages": { "markdown": { "tab_width": 2 } },
   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
   "language_servers": {                // by LSP language id
@@ -417,13 +429,14 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
 | `hot_exit` | `true` | Quitting asks nothing: unsaved changes and untitled files are kept (in swala's state folder, `backups/`) and come back with the folder's tabs next time; a file changed on disk since is flagged and not overwritten. `false` asks to save them instead |
 | `vim_mode` | `false` | Vim's modal editing over the keymap preset ([Vim mode](#vim-mode)) |
+| `completion` | `true` | Suggestions at the caret as you type ([Completion](#completion)) |
 | `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
 | `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](#language-servers)); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`) |
 | `plugins` | `{ "disabled": [] }` | `disabled`: plugins turned off by id, still installed ([Plugins](#plugins)) |
 | `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 
-`font_size`, `tab_width`, `line_numbers`, `hot_exit` and `vim_mode` can also be set from a key or a script with `set_option`.
+`font_size`, `tab_width`, `line_numbers`, `hot_exit`, `vim_mode` and `completion` can also be set from a key or a script with `set_option`.
 
 ### Plugins
 
@@ -592,7 +605,7 @@ registers other than `+`, visual block.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `review_changes`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `show_accessibility_help`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `review_changes`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `show_accessibility_help`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
 
 ```jsonc
 {

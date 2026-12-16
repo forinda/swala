@@ -238,6 +238,8 @@ pub const View = struct {
     group_focus: bool = false,
     /// Drawing an editor group not active.
     drawing_other: bool = false,
+    /// Completion at the caret (#226).
+    completion: @import("view/completion.zig").State = .{},
     /// A plugin suggested for the file shown (#217).
     suggestion: @import("view/suggest_bar.zig").State = .{},
     /// The Markdown preview in this group's text's place (#211).
@@ -721,6 +723,7 @@ pub const View = struct {
         v.diff_view.deinit(v.editor.gpa);
         v.md_preview.deinit();
         v.suggestion.deinit(v.editor.gpa);
+        v.completion.deinit(v.editor.gpa);
         v.review.deinit();
         @import("view/groups.zig").deinit(v);
         v.tabs.deinit(v.editor.gpa);
@@ -1133,6 +1136,8 @@ test {
     _ = @import("view/tests/scm_test.zig");
     _ = @import("view/tests/trust_test.zig");
     _ = @import("view/tests/suggest_test.zig");
+    _ = @import("view/tests/completion_test.zig");
+    _ = @import("view/completion.zig");
     _ = @import("view/tests/quick_open_test.zig");
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");

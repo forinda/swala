@@ -858,6 +858,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         // `show_hover`'s answer, whole, at the caret.
         try hoverPopup(v, f, sv, doc, caret, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h }, click_id);
     };
+    // Completion at the caret (#226), with or without a server.
+    try @import("completion.zig").popup(v, f, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h });
     try scroll.bars(f, text_id, bounds, f.theme.scrollbar());
     // Where the matches are in the whole text: ticks on the right edge.
     // ponytail: placed by byte, not by line (lines may still be being
