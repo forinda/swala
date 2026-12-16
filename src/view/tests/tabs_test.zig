@@ -70,6 +70,28 @@ test "tabs: one per open file, the shown one selected; a click on another shows 
     try std.testing.expectEqual(&t.open[1].doc.editor, h.view.editor);
 }
 
+test "tabs: each file's tab has its file's icon before its name" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    const f = try h.built();
+    // In each file's tab, left of its middle, an icon drawn (paths): not
+    // the close button, which sits at a tab's right end.
+    var tabs: usize = 0;
+    for (f.semantics.nodes.items) |n| if (n.role == .tab) {
+        tabs += 1;
+        var icon = false;
+        for (f.list.commands.items) |c| if (c == .path) if (zui.path.bounds(c.path)) |b| {
+            if (b.x >= n.bounds.x and b.x + b.w <= n.bounds.x + n.bounds.w / 2 and b.y >= n.bounds.y and b.y + b.h <= n.bounds.y + n.bounds.h) icon = true;
+        };
+        try std.testing.expect(icon);
+    };
+    try std.testing.expectEqual(3, tabs);
+}
+
 test "tabs: Ctrl+PageDown shows the next, Ctrl+PageUp the previous, wrapping" {
     var h: Harness = undefined;
     try h.init("");

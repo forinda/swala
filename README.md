@@ -543,8 +543,8 @@ folder, and one without both variants is left out. If its plugin is removed or t
 drawn, said once, until it's back; the settings window shows it as missing, with Reset. The window lists themes by
 their `"title"` and `"author"` (optional in any theme file) and plugins' with the plugin that brings them.
 
-An icon set gives files their icons in the explorer, source control, project search and the problems panel (tabs
-wait on zui): a file's whole name
+An icon set gives files their icons in the tabs, the explorer, source control, project search and the problems
+panel: a file's whole name
 first, then its type (the longest, `.d.ts` before `.ts`), then the set's default; a folder's name, then its
 default. Icons take the theme's text color unless the set gives them colors of their own, and screen readers read
 the file's name. The set is untrusted: read once (at most 8 MiB), each icon loaded the first time a file needs it
