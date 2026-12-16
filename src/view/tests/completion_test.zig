@@ -153,6 +153,29 @@ test "completion (#226): no server: the open file's words, once two letters are 
     _ = nodeOf(&r.ui, .list_item, "alphabet") orelse return error.TestExpectedItem;
 }
 
+test "completion (#226): a word the server had nothing for isn't asked about again at each key" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("std");
+    defer r.deinit();
+    try r.view.runLocal(.{ .select = .{ .tail = 3, .head = 3 } });
+    r.w.inject(.{ .text = .init(" zq") });
+    try r.frame();
+    try std.testing.expectEqual(1, r.count("textDocument/completion"));
+    try r.answer("textDocument/completion", "[]");
+    try r.frame();
+    try std.testing.expect(!r.view.completion.open);
+    for (0..3) |_| {
+        r.w.inject(.{ .text = .init("z") });
+        try r.frame();
+    }
+    try std.testing.expectEqual(1, r.count("textDocument/completion"));
+    // A new word asks again.
+    r.w.inject(.{ .text = .init(" ab") });
+    try r.frame();
+    try std.testing.expectEqual(2, r.count("textDocument/completion"));
+}
+
 test "completion (#226): accepted after another file is shown: nothing changes in either" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;

@@ -49,6 +49,9 @@ pub const State = struct {
     words: []const []const u8 = &.{},
     /// The query the rows were ranked for: a new one selects the first.
     query_hash: u64 = 0,
+    /// A word that came up empty (or grew past `max_word`): typing on in
+    /// it doesn't open it again, so a keystroke there asks nothing.
+    spent: ?struct { doc: *Document, start: usize } = null,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.shown.deinit(gpa);
@@ -77,6 +80,7 @@ pub fn open(v: *View, by: ?u8) error{OutOfMemory}!void {
     const doc = v.document orelse return;
     const caret = caretOf(v);
     s.open = true;
+    s.spent = null;
     s.doc = doc;
     s.start = if (by != null) caret else wordStart(&v.editor.buffer, caret);
     s.selected = 0;
@@ -112,7 +116,19 @@ pub fn typed(v: *View, text: []const u8) error{OutOfMemory}!void {
         };
         return;
     }
-    if (caret - wordStart(&v.editor.buffer, caret) >= min_chars) try open(v, null);
+    const start = wordStart(&v.editor.buffer, caret);
+    if (s.spent) |w| if (w.doc == v.document and w.start == start) return;
+    if (caret - start >= min_chars) try open(v, null);
+}
+
+fn spend(v: *View) void {
+    const s = &v.completion;
+    if (s.doc) |d| s.spent = .{ .doc = d, .start = s.start };
+    close(v);
+    // Gathered again when it next opens.
+    if (s.words_arena) |*a| a.deinit();
+    s.words_arena = null;
+    s.words = &.{};
 }
 
 /// A key while it's open: whether it took it.
@@ -230,7 +246,8 @@ pub fn popup(v: *View, f: *zui.Ui.Frame, anchor: zui.DrawList.Rect) !void {
     if (doc != s.doc) return close(v);
     const b = &v.editor.buffer;
     const caret = caretOf(v);
-    if (caret < s.start or caret - s.start > max_word) return close(v);
+    if (caret < s.start) return close(v);
+    if (caret - s.start > max_word) return spend(v);
     const query = b.text.copy(s.start, try f.arena.alloc(u8, caret - s.start));
     for (query) |c| if (!wordChar(c)) return close(v);
     const cands = candidates(v, query) orelse return close(v);
@@ -245,7 +262,7 @@ pub fn popup(v: *View, f: *zui.Ui.Frame, anchor: zui.DrawList.Rect) !void {
     if (hash != s.query_hash) s.selected = 0;
     s.query_hash = hash;
     if (n == 0) {
-        if (!waiting) close(v);
+        if (!waiting) spend(v);
         return;
     }
     s.selected = @min(s.selected, n - 1);
