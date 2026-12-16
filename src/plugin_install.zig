@@ -182,18 +182,31 @@ pub fn remove(io: Io, root: []const u8, id: []const u8) Error!void {
 /// removal's `.<id>.gone` are removed. Nothing while another swala holds
 /// the lock: its change is under way.
 pub fn cleanup(io: Io, root: []const u8) void {
+    cleanupUpTo(io, root, 64);
+}
+
+/// `cleanup`, at most `max` leftovers a run (the rest the next start's).
+fn cleanupUpTo(io: Io, root: []const u8, comptime max: usize) void {
     var held = lock(io, root) catch return;
     defer held.release(io);
     var dir = Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return;
     defer dir.close(io);
     const Name = struct { buf: [plugin.max_id + 8]u8, len: usize };
-    var names: [64]Name = undefined;
+    var names: [max]Name = undefined;
     var n: usize = 0;
     var it = dir.iterate();
     while (it.next(io) catch null) |e| {
         if (n == names.len) break;
         if (e.kind != .directory or e.name.len > names[0].buf.len or e.name.len < 6 or e.name[0] != '.') continue;
         if (!std.mem.endsWith(u8, e.name, ".new") and !std.mem.endsWith(u8, e.name, ".old") and !std.mem.endsWith(u8, e.name, ".gone")) continue;
+        // An update's staging waits for its backup to be dealt with first
+        // (its bin/ may go back into it), in this run or a later one.
+        if (std.mem.endsWith(u8, e.name, ".new")) {
+            var old_buf: [plugin.max_id + 8]u8 = undefined;
+            @memcpy(old_buf[0..e.name.len], e.name);
+            @memcpy(old_buf[e.name.len - 4 .. e.name.len], ".old");
+            if (dir.statFile(io, old_buf[0..e.name.len], .{ .follow_symlinks = false })) |_| continue else |_| {}
+        }
         @memcpy(names[n].buf[0..e.name.len], e.name);
         names[n].len = e.name.len;
         n += 1;
@@ -217,12 +230,9 @@ pub fn cleanup(io: Io, root: []const u8) void {
         };
         if (put_back) |_| {
             log.info("{s}/{s}: an update cut short; the old one put back", .{ root, id });
-        } else |e| {
-            log.info("{s}/{s}: {t}; kept to try again", .{ root, name, e });
-            for (names[0..n]) |*y| if (y.len == x.len and std.mem.eql(u8, y.buf[1 .. y.len - 4], id) and std.mem.endsWith(u8, y.buf[0..y.len], ".new")) {
-                y.len = 0;
-            };
-        }
+            // Its staging, left out of the batch for it.
+            dir.deleteTree(io, from[0 .. from.len - "/bin".len]) catch |e| log.info("{s}/.{s}.new: {t}", .{ root, id, e });
+        } else |e| log.info("{s}/{s}: {t}; kept to try again", .{ root, name, e });
         x.len = 0;
     }
     for (names[0..n]) |x| {
@@ -530,4 +540,23 @@ test "plugin install (review of #256): a put-back that fails keeps the backup an
     _ = try tmp.dir.statFile(testing.io, "plugins/.pets.old/plugin.json", .{});
     _ = try tmp.dir.statFile(testing.io, "plugins/.pets.new/bin/s", .{});
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "plugins/pets", .{}));
+}
+
+test "plugin install (review of #256): an update's staging kept for its backup past cleanup's batch" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
+    const root = try rootOf(&tmp, &buf);
+    try tmp.dir.createDirPath(testing.io, "plugins/.pets.old");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/.pets.old/plugin.json", .data = manifest("1.0.0", "aa") });
+    try tmp.dir.createDirPath(testing.io, "plugins/.pets.new/bin");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/.pets.new/bin/s", .data = "server" });
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    // One leftover a run: the staging may come before its backup.
+    for (0..3) |_| cleanupUpTo(testing.io, root, 1);
+    const kept = try readIn(&tmp, "plugins/pets/bin/s");
+    defer testing.allocator.free(kept);
+    try testing.expectEqualStrings("server", kept);
 }
