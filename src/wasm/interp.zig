@@ -3,8 +3,9 @@
 //! The interpreter (https://webassembly.github.io/spec/core/exec/): runs a
 //! function compiled by `validate.zig` on its instance's stack.
 //!
-//! One loop, no recursion: a call pushes a `Frame` and carries on in the
-//! callee, a return pops it. Values are `u64` slots; a frame's parameters
+//! One labeled switch, no recursion: each instruction fetches the next
+//! and jumps from its own case (threaded dispatch). A call pushes a
+//! `Frame` and carries on in the callee, a return pops it. Values are `u64` slots; a frame's parameters
 //! and locals are its first slots, its operands above them. Branches were
 //! resolved by the validator, so a branch moves its kept values down to
 //! where they land and jumps.
@@ -40,145 +41,238 @@ pub fn run(inst: *Instance, index: u32, nargs: usize) Trap!usize {
     // and around a host call (hosts charge it too).
     var fuel = inst.fuel;
     defer inst.fuel = fuel;
-    while (true) {
-        if (fuel == 0) return error.OutOfFuel;
-        fuel -= 1;
-        const i = f.code[pc];
-        pc += 1;
-        switch (i.op) {
-            .@"unreachable" => return error.Unreachable,
-            .nop => {},
-            .@"if" => {
-                sp -= 1;
-                if (@as(u32, @truncate(stack[sp])) == 0) pc = i.a;
-            },
-            .@"else" => pc = i.a,
-            .br => {
+    var code = f.code;
+    var i: Instr = undefined;
+    // Each instruction fetches the next and jumps from its own place
+    // (a labeled switch: threaded dispatch).
+    sw: switch (try next(&fuel, &pc, &i, code)) {
+        .@"unreachable" => return error.Unreachable,
+        .nop => continue :sw try next(&fuel, &pc, &i, code),
+        .@"if" => {
+            sp -= 1;
+            if (@as(u32, @truncate(stack[sp])) == 0) pc = i.a;
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"else" => {
+            pc = i.a;
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .br => {
+            sp = land(stack, sp, base + @as(usize, @intCast(i.imm)), i.b);
+            pc = i.a;
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .br_if => {
+            sp -= 1;
+            if (@as(u32, @truncate(stack[sp])) != 0) {
                 sp = land(stack, sp, base + @as(usize, @intCast(i.imm)), i.b);
                 pc = i.a;
-            },
-            .br_if => {
+            }
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .br_table => {
+            sp -= 1;
+            const n: u32 = @truncate(stack[sp]);
+            const t = f.targets[i.a + @min(n, i.b - 1)];
+            sp = land(stack, sp, base + t.height, t.arity);
+            pc = t.pc;
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"return" => {
+            const results = m.types[f.type_index].results.len;
+            sp = land(stack, sp, base, @intCast(results));
+            if (depth == 0) return sp;
+            depth -= 1;
+            const back = inst.frames[depth];
+            func = back.func;
+            f = &m.compiled[func - imports];
+            code = f.code;
+            pc = back.pc;
+            base = back.base;
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .call, .call_indirect => {
+            var callee = i.a;
+            if (i.op == .call_indirect) {
                 sp -= 1;
-                if (@as(u32, @truncate(stack[sp])) != 0) {
-                    sp = land(stack, sp, base + @as(usize, @intCast(i.imm)), i.b);
-                    pc = i.a;
-                }
-            },
-            .br_table => {
-                sp -= 1;
-                const n: u32 = @truncate(stack[sp]);
-                const t = f.targets[i.a + @min(n, i.b - 1)];
-                sp = land(stack, sp, base + t.height, t.arity);
-                pc = t.pc;
-            },
-            .@"return" => {
-                const results = m.types[f.type_index].results.len;
-                sp = land(stack, sp, base, @intCast(results));
-                if (depth == 0) return sp;
-                depth -= 1;
-                const back = inst.frames[depth];
-                func = back.func;
-                f = &m.compiled[func - imports];
-                pc = back.pc;
-                base = back.base;
-            },
-            .call, .call_indirect => {
-                var callee = i.a;
-                if (i.op == .call_indirect) {
-                    sp -= 1;
-                    const at: u32 = @truncate(stack[sp]);
-                    if (at >= inst.table.len) return error.UndefinedElement;
-                    callee = inst.table[at] orelse return error.UninitializedElement;
-                    if (!inst.funcType(callee).eql(m.types[i.a])) return error.IndirectCallMismatch;
-                }
-                const t = inst.funcType(callee);
-                if (callee < imports) {
-                    const args = sp - t.params.len;
-                    if (sp + t.results.len > stack.len) return error.StackExhausted;
-                    const results = stack[sp..][0..t.results.len];
-                    const h = inst.hosts[callee];
-                    inst.fuel = fuel;
-                    h.call(h.ctx, inst, stack[args..sp], results) catch |e| {
-                        fuel = inst.fuel;
-                        return e;
-                    };
+                const at: u32 = @truncate(stack[sp]);
+                if (at >= inst.table.len) return error.UndefinedElement;
+                callee = inst.table[at] orelse return error.UninitializedElement;
+                if (!inst.funcType(callee).eql(m.types[i.a])) return error.IndirectCallMismatch;
+            }
+            const t = inst.funcType(callee);
+            if (callee < imports) {
+                const args = sp - t.params.len;
+                if (sp + t.results.len > stack.len) return error.StackExhausted;
+                const results = stack[sp..][0..t.results.len];
+                const h = inst.hosts[callee];
+                inst.fuel = fuel;
+                h.call(h.ctx, inst, stack[args..sp], results) catch |e| {
                     fuel = inst.fuel;
-                    std.mem.copyForwards(u64, stack[args..][0..results.len], results);
-                    sp = args + results.len;
-                    continue;
-                }
-                if (depth + 1 >= inst.frames.len) return error.StackExhausted;
-                inst.frames[depth] = .{ .func = func, .pc = @intCast(pc), .base = @intCast(base) };
-                depth += 1;
-                func = callee;
-                f = &m.compiled[callee - imports];
-                base = sp - t.params.len;
-                sp = try enter(inst, f, base, t.params.len);
-                pc = 0;
-            },
-            .drop => sp -= 1,
-            .select => {
-                sp -= 2;
-                if (@as(u32, @truncate(stack[sp + 1])) == 0) stack[sp - 1] = stack[sp];
-            },
-            .@"local.get" => {
-                stack[sp] = stack[base + i.a];
-                sp += 1;
-            },
-            .@"local.set" => {
-                sp -= 1;
-                stack[base + i.a] = stack[sp];
-            },
-            .@"local.tee" => stack[base + i.a] = stack[sp - 1],
-            .@"global.get" => {
-                stack[sp] = inst.globals[i.a];
-                sp += 1;
-            },
-            .@"global.set" => {
-                sp -= 1;
-                inst.globals[i.a] = stack[sp];
-            },
-            .@"i32.load" => stack[sp - 1] = try load(inst, u32, u32, stack[sp - 1], i.a),
-            .@"i64.load" => stack[sp - 1] = try load(inst, u64, u64, stack[sp - 1], i.a),
-            .@"f32.load" => stack[sp - 1] = try load(inst, u32, u32, stack[sp - 1], i.a),
-            .@"f64.load" => stack[sp - 1] = try load(inst, u64, u64, stack[sp - 1], i.a),
-            .@"i32.load8_s" => stack[sp - 1] = try load(inst, i8, u32, stack[sp - 1], i.a),
-            .@"i32.load8_u" => stack[sp - 1] = try load(inst, u8, u32, stack[sp - 1], i.a),
-            .@"i32.load16_s" => stack[sp - 1] = try load(inst, i16, u32, stack[sp - 1], i.a),
-            .@"i32.load16_u" => stack[sp - 1] = try load(inst, u16, u32, stack[sp - 1], i.a),
-            .@"i64.load8_s" => stack[sp - 1] = try load(inst, i8, u64, stack[sp - 1], i.a),
-            .@"i64.load8_u" => stack[sp - 1] = try load(inst, u8, u64, stack[sp - 1], i.a),
-            .@"i64.load16_s" => stack[sp - 1] = try load(inst, i16, u64, stack[sp - 1], i.a),
-            .@"i64.load16_u" => stack[sp - 1] = try load(inst, u16, u64, stack[sp - 1], i.a),
-            .@"i64.load32_s" => stack[sp - 1] = try load(inst, i32, u64, stack[sp - 1], i.a),
-            .@"i64.load32_u" => stack[sp - 1] = try load(inst, u32, u64, stack[sp - 1], i.a),
-            .@"i32.store", .@"f32.store", .@"i64.store32" => sp = try store(inst, u32, stack, sp, i.a),
-            .@"i64.store", .@"f64.store" => sp = try store(inst, u64, stack, sp, i.a),
-            .@"i32.store8", .@"i64.store8" => sp = try store(inst, u8, stack, sp, i.a),
-            .@"i32.store16", .@"i64.store16" => sp = try store(inst, u16, stack, sp, i.a),
-            .@"memory.size" => {
-                stack[sp] = inst.memory.len / 65536;
-                sp += 1;
-            },
-            .@"memory.grow" => stack[sp - 1] = grow(inst, @truncate(stack[sp - 1])),
-            .@"memory.copy" => {
-                sp -= 3;
-                const d = try span(inst, stack[sp], stack[sp + 2]);
-                const s = try span(inst, stack[sp + 1], stack[sp + 2]);
-                @memmove(inst.memory[d.start..d.end], inst.memory[s.start..s.end]);
-            },
-            .@"memory.fill" => {
-                sp -= 3;
-                const d = try span(inst, stack[sp], stack[sp + 2]);
-                @memset(inst.memory[d.start..d.end], @truncate(stack[sp + 1]));
-            },
-            .@"i32.const", .@"i64.const", .@"f32.const", .@"f64.const" => {
-                stack[sp] = i.imm;
-                sp += 1;
-            },
-            else => sp = try numeric(i.op, stack, sp),
-        }
+                    return e;
+                };
+                fuel = inst.fuel;
+                std.mem.copyForwards(u64, stack[args..][0..results.len], results);
+                sp = args + results.len;
+                continue :sw try next(&fuel, &pc, &i, code);
+            }
+            if (depth + 1 >= inst.frames.len) return error.StackExhausted;
+            inst.frames[depth] = .{ .func = func, .pc = @intCast(pc), .base = @intCast(base) };
+            depth += 1;
+            func = callee;
+            f = &m.compiled[callee - imports];
+            code = f.code;
+            base = sp - t.params.len;
+            sp = try enter(inst, f, base, t.params.len);
+            pc = 0;
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .drop => {
+            sp -= 1;
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .select => {
+            sp -= 2;
+            if (@as(u32, @truncate(stack[sp + 1])) == 0) stack[sp - 1] = stack[sp];
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"local.get" => {
+            stack[sp] = stack[base + i.a];
+            sp += 1;
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"local.set" => {
+            sp -= 1;
+            stack[base + i.a] = stack[sp];
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"local.tee" => {
+            stack[base + i.a] = stack[sp - 1];
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"global.get" => {
+            stack[sp] = inst.globals[i.a];
+            sp += 1;
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"global.set" => {
+            sp -= 1;
+            inst.globals[i.a] = stack[sp];
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i32.load" => {
+            stack[sp - 1] = try load(inst, u32, u32, stack[sp - 1], i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i64.load" => {
+            stack[sp - 1] = try load(inst, u64, u64, stack[sp - 1], i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"f32.load" => {
+            stack[sp - 1] = try load(inst, u32, u32, stack[sp - 1], i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"f64.load" => {
+            stack[sp - 1] = try load(inst, u64, u64, stack[sp - 1], i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i32.load8_s" => {
+            stack[sp - 1] = try load(inst, i8, u32, stack[sp - 1], i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i32.load8_u" => {
+            stack[sp - 1] = try load(inst, u8, u32, stack[sp - 1], i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i32.load16_s" => {
+            stack[sp - 1] = try load(inst, i16, u32, stack[sp - 1], i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i32.load16_u" => {
+            stack[sp - 1] = try load(inst, u16, u32, stack[sp - 1], i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i64.load8_s" => {
+            stack[sp - 1] = try load(inst, i8, u64, stack[sp - 1], i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i64.load8_u" => {
+            stack[sp - 1] = try load(inst, u8, u64, stack[sp - 1], i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i64.load16_s" => {
+            stack[sp - 1] = try load(inst, i16, u64, stack[sp - 1], i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i64.load16_u" => {
+            stack[sp - 1] = try load(inst, u16, u64, stack[sp - 1], i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i64.load32_s" => {
+            stack[sp - 1] = try load(inst, i32, u64, stack[sp - 1], i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i64.load32_u" => {
+            stack[sp - 1] = try load(inst, u32, u64, stack[sp - 1], i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i32.store", .@"f32.store", .@"i64.store32" => {
+            sp = try store(inst, u32, stack, sp, i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i64.store", .@"f64.store" => {
+            sp = try store(inst, u64, stack, sp, i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i32.store8", .@"i64.store8" => {
+            sp = try store(inst, u8, stack, sp, i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i32.store16", .@"i64.store16" => {
+            sp = try store(inst, u16, stack, sp, i.a);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"memory.size" => {
+            stack[sp] = inst.memory.len / 65536;
+            sp += 1;
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"memory.grow" => {
+            stack[sp - 1] = grow(inst, @truncate(stack[sp - 1]));
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"memory.copy" => {
+            sp -= 3;
+            const d = try span(inst, stack[sp], stack[sp + 2]);
+            const s = try span(inst, stack[sp + 1], stack[sp + 2]);
+            @memmove(inst.memory[d.start..d.end], inst.memory[s.start..s.end]);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"memory.fill" => {
+            sp -= 3;
+            const d = try span(inst, stack[sp], stack[sp + 2]);
+            @memset(inst.memory[d.start..d.end], @truncate(stack[sp + 1]));
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        .@"i32.const", .@"i64.const", .@"f32.const", .@"f64.const" => {
+            stack[sp] = i.imm;
+            sp += 1;
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
+        else => {
+            sp = try numeric(i.op, stack, sp);
+            continue :sw try next(&fuel, &pc, &i, code);
+        },
     }
+}
+
+/// The next instruction, a unit of fuel paid for it.
+inline fn next(fuel: *u64, pc: *usize, i: *Instr, code: []const Instr) Trap!validate.Op {
+    if (fuel.* == 0) return error.OutOfFuel;
+    fuel.* -= 1;
+    i.* = code[pc.*];
+    pc.* += 1;
+    return i.op;
 }
 
 /// Enters a function whose `nargs` arguments start at `base`: its other
