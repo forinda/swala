@@ -481,13 +481,14 @@ const Logged = struct {
 };
 
 const Run = struct {
-    m: reader.Module,
+    /// On the heap: the instance keeps a pointer to it, and a `Run` moves.
+    m: *reader.Module,
     inst: Instance,
     logged: *Logged,
 
     fn start(r: *Run, opts: Instance.Options) !void {
         const i32_ = reader.ValType.i32;
-        r.inst = try Instance.init(testing.allocator, &r.m, &.{.{ .func = .{
+        r.inst = try Instance.init(testing.allocator, r.m, &.{.{ .func = .{
             .type = .{ .params = &.{ i32_, i32_ }, .results = &.{} },
             .ctx = r.logged,
             .call = Logged.call,
@@ -497,6 +498,7 @@ const Run = struct {
     fn deinit(r: *Run) void {
         r.inst.deinit();
         r.m.deinit();
+        testing.allocator.destroy(r.m);
         testing.allocator.destroy(r.logged);
     }
 
@@ -511,9 +513,11 @@ fn started(opts: Instance.Options) !Run {
     var r: Run = .{ .m = undefined, .inst = undefined, .logged = try testing.allocator.create(Logged) };
     r.logged.* = .{};
     errdefer testing.allocator.destroy(r.logged);
-    r.m = try reader.parse(testing.allocator, @embedFile("testdata/run.wasm"), .{}, null);
+    r.m = try testing.allocator.create(reader.Module);
+    errdefer testing.allocator.destroy(r.m);
+    r.m.* = try reader.parse(testing.allocator, @embedFile("testdata/run.wasm"), .{}, null);
     errdefer r.m.deinit();
-    try validate.validate(testing.allocator, &r.m, .{}, null);
+    try validate.validate(testing.allocator, r.m, .{}, null);
     try r.start(opts);
     return r;
 }
