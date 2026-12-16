@@ -715,7 +715,8 @@ test "config.json's file_types name a plugin's language (review of #221)" {
     try tmp.dir.createDirPath(io, "config/swala");
     try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/ron/plugin.json", .data =
         \\{ "schema": 1, "id": "ron", "name": "RON", "version": "1.0.0", "swala": ">=0.1.0",
-        \\  "contributes": { "grammars": [ { "name": "ron", "file_types": [".ron"], "lexer": { "line_comments": ["//"] } } ] } }
+        \\  "contributes": { "file_types": { ".rn": "ron" },
+        \\    "grammars": [ { "name": "ron", "file_types": [".ron"], "lexer": { "line_comments": ["//"] } } ] } }
     });
     try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"file_types\": { \".foo\": \"ron\" } }" });
     var ui = zui.Ui.init(gpa);
@@ -724,8 +725,10 @@ test "config.json's file_types name a plugin's language (review of #221)" {
     const problems = plugin.problems;
     try s.init(gpa, io, &env, &ui, null, .begin(io), false);
     defer s.deinit();
-    try testing.expectEqual(1, s.config.file_types.len);
-    try testing.expectEqualStrings("ron", s.config.file_types[0].language);
+    // config.json's, and the plugin's own (resolved once its grammar is in).
+    try testing.expectEqual(languages.byName("ron"), s.config.languageFor("a.foo"));
+    try testing.expectEqual(languages.byName("ron"), s.config.languageFor("a.rn"));
+    try testing.expect(languages.byName("ron") != null);
     // Registered once: no "the language ron is there already".
     try testing.expectEqual(problems, plugin.problems);
     try testing.expectEqual(1, languages.plugins.len);

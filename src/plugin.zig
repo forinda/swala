@@ -220,10 +220,11 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
                     warn("{s}/plugin.json: contributes.file_types.{s}: not a language's name; left out", .{ p.path, pattern });
                     continue;
                 }
-                // A language swala has no grammar for: its server's file
-                // types still take these files.
-                const lang = languages.byName(f.value_ptr.string) orelse continue;
-                try out.append(a, .{ .pattern = pattern, .language = lang.names[0] });
+                // Kept by name: a plugin's grammar isn't registered while
+                // plugins are scanned, so it's looked up when a file is
+                // opened (`Config.languageFor`); a name with no grammar
+                // finds none there, and the server's file types decide.
+                try out.append(a, .{ .pattern = pattern, .language = f.value_ptr.string });
             }
             p.file_types = out.items;
         } else if (std.mem.eql(u8, k, "language_servers")) {
@@ -825,10 +826,12 @@ test "a manifest gives its servers and file types" {
     try testing.expectEqualStrings(".rs", s.file_types[0]);
     try testing.expectEqualStrings("rust-analyzer", s.command[0]);
     try testing.expect(s.settings.?.object.get("checkOnSave").?.bool);
-    // `.rs` is for a language swala has no grammar for: only its server uses it.
-    try testing.expectEqual(1, p.file_types.len);
-    try testing.expectEqualStrings(".ron", p.file_types[0].pattern);
-    try testing.expectEqualStrings("json", p.file_types[0].language);
+    // Kept by name, looked up when a file opens: `.rs` names a language
+    // swala has no grammar for, so only its server uses it.
+    try testing.expectEqual(2, p.file_types.len);
+    for (p.file_types) |t| {
+        if (std.mem.eql(u8, t.pattern, ".ron")) try testing.expectEqualStrings("json", t.language);
+    }
 }
 
 fn withCommand(a: std.mem.Allocator, cmd: []const u8) ![]const u8 {
