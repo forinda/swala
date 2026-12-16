@@ -1249,6 +1249,8 @@ test {
     _ = @import("layers.zig");
     _ = @import("settings_window.zig");
     _ = @import("plugin.zig");
+    _ = @import("plugin_archive.zig");
+    _ = @import("plugin_install.zig");
     _ = @import("markdown.zig");
     _ = @import("suggest.zig");
     _ = @import("watch.zig");
