@@ -28,11 +28,20 @@ const source =
 ;
 
 test "golden (#89): the main window over a small Zig file, colored, its gutter, an error, the find bar" {
+    // The default theme (#213), both variants.
+    const Theme = @import("../../theme.zig").Theme;
+    try mainWindow(&Theme.vscode_dark, "src/testdata/golden/main_window_dark.png");
+    try mainWindow(&Theme.vscode_light, "src/testdata/golden/main_window_light.png");
+}
+
+fn mainWindow(theme: *const @import("../../theme.zig").Theme, golden: []const u8) !void {
     const gpa = std.testing.allocator;
     var h: Harness = undefined;
     try h.init(source);
     defer h.deinit();
-    var set = highlight.Set.init(gpa, &@import("../../theme.zig").Theme.dark);
+    h.ui.theme = theme.ui;
+    h.ui.follow_system = false;
+    var set = highlight.Set.init(gpa, theme);
     defer set.deinit();
     var highlights = highlight.Highlights.init(gpa, &set, &@import("../../syntax/languages.zig").zig);
     defer highlights.deinit();
@@ -50,5 +59,5 @@ test "golden (#89): the main window over a small Zig file, colored, its gutter, 
     h.w.inject(.{ .text = .init("answer") });
     try h.frame();
     try h.frame();
-    try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/main_window_dark.png");
+    try zui.testing.golden.expectMatchesFile(h.w.bitmap(), golden);
 }
