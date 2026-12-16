@@ -69,6 +69,58 @@ pub const Done = enum { installed, updated };
 /// In a plugin's folder: the index it was installed from (#104).
 const source_file = ".source";
 
+/// Every file change install, remove and cleanup make, through one place
+/// so a test can make the k-th fail, or stop all from the k-th on as a
+/// crash would (`fault`); outside tests, the calls themselves.
+const fs = struct {
+    fn gate() error{Faulted}!void {
+        if (!@import("builtin").is_test) return;
+        const f = &fault;
+        defer f.n += 1;
+        if (f.dead) return error.Faulted;
+        if (f.n == f.at) {
+            f.dead = f.crash;
+            return error.Faulted;
+        }
+    }
+
+    fn rename(dir: Io.Dir, from: []const u8, _: Io.Dir, to: []const u8, io: Io) !void {
+        gate() catch return error.AccessDenied;
+        return Io.Dir.rename(dir, from, dir, to, io);
+    }
+
+    fn deleteTree(dir: Io.Dir, io: Io, path: []const u8) !void {
+        gate() catch return error.AccessDenied;
+        return dir.deleteTree(io, path);
+    }
+
+    fn deleteFile(dir: Io.Dir, io: Io, path: []const u8) !void {
+        gate() catch return error.AccessDenied;
+        return dir.deleteFile(io, path);
+    }
+
+    fn writeFile(dir: Io.Dir, io: Io, opts: Io.Dir.WriteFileOptions) !void {
+        gate() catch return error.AccessDenied;
+        return dir.writeFile(io, opts);
+    }
+
+    fn createDir(dir: Io.Dir, io: Io, path: []const u8) !void {
+        gate() catch return error.AccessDenied;
+        return dir.createDir(io, path, .default_dir);
+    }
+
+    // ponytail: an unpack is one step; a crash midway through it isn't
+    // modelled (the staging is removed whole either way).
+    fn unpack(a: *const archive.Archive, io: Io, into: Io.Dir) !void {
+        gate() catch return error.AccessDenied;
+        return archive.unpack(a, io, into);
+    }
+};
+
+/// Test-only: which file change faults (`at`, counted in `n`), and
+/// whether it is a crash (`dead`: nothing changes from then on).
+var fault: struct { at: usize = std.math.maxInt(usize), crash: bool = false, n: usize = 0, dead: bool = false } = .{};
+
 /// In an update's staging: its `bin/` is the old copy's, moved over, so
 /// `cleanup` gives it back if the update is cut short.
 const kept_bin_file = ".kept-bin";
@@ -98,17 +150,17 @@ pub fn install(gpa: std.mem.Allocator, io: Io, root: []const u8, id: []const u8,
     var old_buf: [plugin.max_id + 8]u8 = undefined;
     const new = std.fmt.bufPrint(&new_buf, ".{s}.new", .{id}) catch unreachable;
     const old = std.fmt.bufPrint(&old_buf, ".{s}.old", .{id}) catch unreachable;
-    dir.deleteTree(io, new) catch return error.Files;
-    errdefer dir.deleteTree(io, new) catch {};
-    dir.createDir(io, new, .default_dir) catch return error.Files;
+    fs.deleteTree(dir, io, new) catch return error.Files;
+    errdefer fs.deleteTree(dir, io, new) catch {};
+    fs.createDir(dir, io, new) catch return error.Files;
     {
         var into = dir.openDir(io, new, .{}) catch return error.Files;
         defer into.close(io);
-        archive.unpack(&a, io, into) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.Files;
+        fs.unpack(&a, io, into) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.Files;
         // Ours, never the archive's.
-        into.deleteFile(io, source_file) catch |e| if (e != error.FileNotFound) return error.Files;
-        into.deleteFile(io, kept_bin_file) catch |e| if (e != error.FileNotFound) return error.Files;
-        if (source.len > 0) into.writeFile(io, .{ .sub_path = source_file, .data = source }) catch return error.Files;
+        fs.deleteFile(into, io, source_file) catch |e| if (e != error.FileNotFound) return error.Files;
+        fs.deleteFile(into, io, kept_bin_file) catch |e| if (e != error.FileNotFound) return error.Files;
+        if (source.len > 0) fs.writeFile(into, io, .{ .sub_path = source_file, .data = source }) catch return error.Files;
     }
 
     // Read as swala will: refused here, nothing changes.
@@ -129,34 +181,34 @@ pub fn install(gpa: std.mem.Allocator, io: Io, root: []const u8, id: []const u8,
     const new_bin = try std.fmt.allocPrint(ar, "{s}/bin", .{new});
     var bin_moved = false;
     if (had) {
-        dir.deleteTree(io, old) catch return error.Files;
-        Io.Dir.rename(dir, id, dir, old, io) catch return error.Files;
+        fs.deleteTree(dir, io, old) catch return error.Files;
+        fs.rename(dir, id, dir, old, io) catch return error.Files;
         if (keep_bin) {
             // Said before it moves, so a put-back knows whose bin/ it is.
             const mark = try std.fmt.allocPrint(ar, "{s}/{s}", .{ new, kept_bin_file });
-            dir.writeFile(io, .{ .sub_path = mark, .data = "" }) catch {
-                Io.Dir.rename(dir, old, dir, id, io) catch {};
+            fs.writeFile(dir, io, .{ .sub_path = mark, .data = "" }) catch {
+                fs.rename(dir, old, dir, id, io) catch {};
                 return error.Files;
             };
-            if (Io.Dir.rename(dir, old_bin, dir, new_bin, io)) {
+            if (fs.rename(dir, old_bin, dir, new_bin, io)) {
                 bin_moved = true;
             } else |e| if (e != error.FileNotFound) {
-                Io.Dir.rename(dir, old, dir, id, io) catch {};
+                fs.rename(dir, old, dir, id, io) catch {};
                 return error.Files;
             }
         }
     }
     // Cut short from here on, `cleanup` puts the old one back.
-    Io.Dir.rename(dir, new, dir, id, io) catch {
-        if (bin_moved) Io.Dir.rename(dir, new_bin, dir, old_bin, io) catch {};
-        if (had) Io.Dir.rename(dir, old, dir, id, io) catch {};
+    fs.rename(dir, new, dir, id, io) catch {
+        if (bin_moved) fs.rename(dir, new_bin, dir, old_bin, io) catch {};
+        if (had) fs.rename(dir, old, dir, id, io) catch {};
         return error.Files;
     };
     if (bin_moved) {
         const mark = try std.fmt.allocPrint(ar, "{s}/{s}", .{ id, kept_bin_file });
-        dir.deleteFile(io, mark) catch {};
+        fs.deleteFile(dir, io, mark) catch {};
     }
-    if (had) dir.deleteTree(io, old) catch |e| log.info("{s}/{s}: {t}; removed at the next start", .{ root, old, e });
+    if (had) fs.deleteTree(dir, io, old) catch |e| log.info("{s}/{s}: {t}; removed at the next start", .{ root, old, e });
     return if (had) .updated else .installed;
 }
 
@@ -186,9 +238,9 @@ pub fn remove(io: Io, root: []const u8, id: []const u8) Error!void {
     // `.old`, an update's backup, which `cleanup` would put back.
     var old_buf: [plugin.max_id + 8]u8 = undefined;
     const old = std.fmt.bufPrint(&old_buf, ".{s}.gone", .{id}) catch unreachable;
-    dir.deleteTree(io, old) catch return error.Files;
-    Io.Dir.rename(dir, id, dir, old, io) catch return error.Files;
-    dir.deleteTree(io, old) catch |e| log.info("{s}/{s}: {t}; removed at the next start", .{ root, old, e });
+    fs.deleteTree(dir, io, old) catch return error.Files;
+    fs.rename(dir, id, dir, old, io) catch return error.Files;
+    fs.deleteTree(dir, io, old) catch |e| log.info("{s}/{s}: {t}; removed at the next start", .{ root, old, e });
 }
 
 /// Puts right what interrupted changes left in `root`: an update's backup
@@ -243,14 +295,14 @@ fn cleanupUpTo(io: Io, root: []const u8, comptime max: usize) void {
         // Either step failing: the backup and the staging both stay, for
         // the next start to try again.
         const put_back = blk: {
-            if (ours and dir.statFile(io, to, .{ .follow_symlinks = false }) == error.FileNotFound) Io.Dir.rename(dir, from, dir, to, io) catch |e| if (e != error.FileNotFound) break :blk e;
-            Io.Dir.rename(dir, name, dir, id, io) catch |e| break :blk e;
+            if (ours and dir.statFile(io, to, .{ .follow_symlinks = false }) == error.FileNotFound) fs.rename(dir, from, dir, to, io) catch |e| if (e != error.FileNotFound) break :blk e;
+            fs.rename(dir, name, dir, id, io) catch |e| break :blk e;
             break :blk {};
         };
         if (put_back) |_| {
             log.info("{s}/{s}: an update cut short; the old one put back", .{ root, id });
             // Its staging, left out of the batch for it.
-            dir.deleteTree(io, from[0 .. from.len - "/bin".len]) catch |e| log.info("{s}/.{s}.new: {t}", .{ root, id, e });
+            fs.deleteTree(dir, io, from[0 .. from.len - "/bin".len]) catch |e| log.info("{s}/.{s}.new: {t}", .{ root, id, e });
         } else |e| log.info("{s}/{s}: {t}; kept to try again", .{ root, name, e });
         x.len = 0;
     }
@@ -258,7 +310,7 @@ fn cleanupUpTo(io: Io, root: []const u8, comptime max: usize) void {
         if (x.len == 0) continue;
         const name = x.buf[0..x.len];
         log.info("{s}/{s}: left by a change cut short; removed", .{ root, name });
-        dir.deleteTree(io, name) catch |e| log.info("{s}/{s}: {t}", .{ root, name, e });
+        fs.deleteTree(dir, io, name) catch |e| log.info("{s}/{s}: {t}", .{ root, name, e });
     }
 }
 
@@ -601,4 +653,141 @@ test "plugin install (review of #256): a put-back takes no bin/ the new archive 
     cleanup(testing.io, root);
     _ = try tmp.dir.statFile(testing.io, "plugins/pets/plugin.json", .{});
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "plugins/pets/bin", .{}));
+}
+
+/// What the plugins folder holds of `pets`: its version, its `bin/s`,
+/// and how many of its leftovers (`.pets.*`).
+const Seen = struct {
+    version: ?[]const u8,
+    bin: ?[]const u8,
+    leftovers: usize,
+
+    fn of(tmp: *testing.TmpDir) !Seen {
+        var s: Seen = .{ .version = null, .bin = null, .leftovers = 0 };
+        if (readIn(tmp, "plugins/pets/plugin.json")) |m| {
+            defer testing.allocator.free(m);
+            s.version = if (std.mem.indexOf(u8, m, "2.0.0") != null) "2.0.0" else if (std.mem.indexOf(u8, m, "1.0.0") != null) "1.0.0" else "?";
+        } else |_| {}
+        if (readIn(tmp, "plugins/pets/bin/s")) |b| {
+            defer testing.allocator.free(b);
+            s.bin = if (std.mem.eql(u8, b, "old")) "old" else if (std.mem.eql(u8, b, "new")) "new" else "?";
+        } else |_| {}
+        var plugins = try tmp.dir.openDir(testing.io, "plugins", .{ .iterate = true });
+        defer plugins.close(testing.io);
+        var it = plugins.iterate();
+        while (try it.next(testing.io)) |e| if (std.mem.startsWith(u8, e.name, ".pets.")) {
+            s.leftovers += 1;
+        };
+        return s;
+    }
+
+    fn eql(a: Seen, b: Seen) bool {
+        return std.meta.eql(a.leftovers, b.leftovers) and optEql(a.version, b.version) and optEql(a.bin, b.bin);
+    }
+
+    fn optEql(a: ?[]const u8, b: ?[]const u8) bool {
+        if (a == null or b == null) return a == null and b == null;
+        return std.mem.eql(u8, a.?, b.?);
+    }
+};
+
+test "plugin install (#257): every file change of an update failing or crashing, and of the cleanup after it: the old plugin or the new, whole" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // cleanup says what it puts right
+    defer fault = .{};
+    var runs: usize = 0;
+    // Every starting state: a copy there or not, with a bin/ or not,
+    // the same downloads pinned or not, the archive bringing a bin/ or not.
+    for ([_]bool{ false, true }) |had| for ([_]bool{ false, true }) |old_bin| for ([_]bool{ false, true }) |same_pins| for ([_]bool{ false, true }) |archive_bin| {
+        if (!had and old_bin) continue;
+        const old_m = manifest("1.0.0", "aa");
+        const new_m = if (same_pins) manifest("2.0.0", "aa") else manifest("2.0.0", "bb");
+        const gz, const sum = try packed_(if (archive_bin)
+            &.{ .{ .name = "pets/plugin.json", .data = new_m }, .{ .name = "pets/bin/s", .data = "new" } }
+        else
+            &.{.{ .name = "pets/plugin.json", .data = new_m }});
+        defer testing.allocator.free(gz);
+        const before: Seen = .{ .version = if (had) "1.0.0" else null, .bin = if (old_bin) "old" else null, .leftovers = 0 };
+        const after: Seen = .{ .version = "2.0.0", .bin = if (archive_bin) "new" else if (old_bin and same_pins) "old" else null, .leftovers = 0 };
+        for ([_]bool{ false, true }) |crash| for ([_]bool{ false, true }) |cleanup_crash| {
+            var k: usize = 0;
+            while (true) : (k += 1) {
+                var j: usize = 0;
+                // The cleanup at the next start failing (or crashing) at each
+                // of its changes too, then one that runs through.
+                const install_done = while (true) : (j += 1) {
+                    var tmp = testing.tmpDir(.{ .iterate = true });
+                    defer tmp.cleanup();
+                    var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
+                    const root = try rootOf(&tmp, &buf);
+                    try tmp.dir.createDirPath(testing.io, "plugins");
+                    if (had) {
+                        try tmp.dir.createDirPath(testing.io, "plugins/pets");
+                        try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/pets/plugin.json", .data = old_m });
+                    }
+                    if (old_bin) {
+                        try tmp.dir.createDirPath(testing.io, "plugins/pets/bin");
+                        try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/pets/bin/s", .data = "old" });
+                    }
+                    fault = .{ .at = k, .crash = crash };
+                    const ok = if (install(testing.allocator, testing.io, root, "pets", gz, &sum, "2.0.0", "0.4.0", "")) |_| true else |_| false;
+                    const hit = fault.n > k;
+                    // Failed, not crashed: put back at once, no cleanup needed.
+                    if (!crash and hit and !ok) try testing.expect((try Seen.of(&tmp)).eql(before));
+                    // One leftover a run: the order cleanup meets them in
+                    // can't matter.
+                    fault = .{ .at = j, .crash = cleanup_crash };
+                    for (0..4) |_| cleanupUpTo(testing.io, root, 1);
+                    const cleanup_hit = fault.n > j;
+                    fault = .{};
+                    for (0..4) |_| cleanupUpTo(testing.io, root, 1);
+                    const seen = try Seen.of(&tmp);
+                    runs += 1;
+                    errdefer std.debug.print("had={} old_bin={} same_pins={} archive_bin={} crash={} cleanup_crash={} k={d} j={d} ok={}: version {?s} bin {?s} leftovers {d}\n", .{ had, old_bin, same_pins, archive_bin, crash, cleanup_crash, k, j, ok, seen.version, seen.bin, seen.leftovers });
+                    // Whole, old or new; done, new; and cleanup again changes nothing.
+                    try testing.expect(seen.eql(before) or seen.eql(after));
+                    if (ok) try testing.expect(seen.eql(after));
+                    cleanupUpTo(testing.io, root, 1);
+                    try testing.expect(seen.eql(try Seen.of(&tmp)));
+                    if (!cleanup_hit) break !hit;
+                };
+                if (install_done) break;
+            }
+        };
+    };
+    // Every step of each was reached.
+    try testing.expect(runs > 600);
+}
+
+test "plugin install (#257): every file change of a removal failing or crashing: the plugin whole, or gone once it was set aside" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    defer fault = .{};
+    const gone: Seen = .{ .version = null, .bin = null, .leftovers = 0 };
+    for ([_]bool{ false, true }) |crash| {
+        var k: usize = 0;
+        while (true) : (k += 1) {
+            var tmp = testing.tmpDir(.{ .iterate = true });
+            defer tmp.cleanup();
+            var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
+            const root = try rootOf(&tmp, &buf);
+            try tmp.dir.createDirPath(testing.io, "plugins/pets/bin");
+            try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/pets/plugin.json", .data = manifest("1.0.0", "aa") });
+            try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/pets/bin/s", .data = "old" });
+            const before = try Seen.of(&tmp);
+            fault = .{ .at = k, .crash = crash };
+            const ok = if (remove(testing.io, root, "pets")) |_| true else |_| false;
+            const hit = fault.n > k;
+            // Set aside (its rename, the second change, done): gone.
+            const aside = k > 1 or !hit;
+            fault = .{};
+            for (0..3) |_| cleanupUpTo(testing.io, root, 1);
+            const seen = try Seen.of(&tmp);
+            errdefer std.debug.print("remove crash={} k={d} ok={}: version {?s} leftovers {d}\n", .{ crash, k, ok, seen.version, seen.leftovers });
+            try testing.expect(seen.eql(if (aside) gone else before));
+            if (!hit) break;
+        }
+    }
 }
