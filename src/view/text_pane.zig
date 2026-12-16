@@ -520,7 +520,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     const body = try l.node(window, .{ .width = .grow, .height = .grow });
     const gutter = try l.node(body, .{ .width = .fixed(gutter_w), .height = .grow });
     const text = try l.node(body, .{ .width = .grow, .height = .grow });
-    for (v.bottomPanes(f, area.h)) |h| _ = try l.node(window, .{ .width = .grow, .height = .fixed(h) });
+    for (v.bottomPanes()) |h| _ = try l.node(window, .{ .width = .grow, .height = .fixed(h) });
     l.solve(area);
     const gutter_view = l.rect(gutter);
     const text_view = l.rect(text);

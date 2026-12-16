@@ -222,7 +222,6 @@ pub const ProjectPanel = struct {
         const ch = w.controlHeight(f);
         const c = f.theme.colors;
         try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
-        try @import("divider.zig").horizontal(f, rect.x, rect.y, rect.w);
         try f.beginNode(.{ .role = .group, .label = "Project Search", .bounds = rect });
         defer f.endNode();
         const query_id = queryId(f);

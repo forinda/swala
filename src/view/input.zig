@@ -387,6 +387,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .go_to_definition => if (!k.repeat) try v.goToDefinition(),
         .show_hover => if (!k.repeat) try v.showHover(),
         .toggle_problems, .toggle_panel => if (!k.repeat) try v.toggleProblems(),
+        .toggle_maximized_panel => if (!k.repeat) try v.toggleMaximizedPanel(),
         .next_change => try goToChange(v, false),
         .previous_change => try goToChange(v, true),
         .show_change => if (!k.repeat) showChange(v),
@@ -968,9 +969,12 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // A plugin's panel (#235), above the problems; under a page (Settings)
     // not built, its plugin kept for when the text shows again.
-    const panes = v.bottomPanes(f, area.h);
+    // The text and the panes below it, each resizable (#266).
+    const top_h = notice_h + v.find_bar.shown;
+    try v.layoutBottom(f, .{ .x = area.x, .y = area.y + top_h, .w = area.w, .h = @max(0, area.h - top_h) }, area.h);
+    const panes = v.bottom_rects;
     if (v.pageShown()) v.plugin_panels.cover() else {
-        try v.plugin_panels.build(f, .{ .x = area.x, .y = area.y + area.h - panes[0] - panes[1] - panes[2], .w = area.w, .h = panes[0] }, v.faces, v.textSize() * f.scale);
+        try v.plugin_panels.build(f, panes[0], v.faces, v.textSize() * f.scale);
         if (v.plugin_panels.give_back) {
             v.plugin_panels.give_back = false;
             f.focus(click_id);
@@ -979,7 +983,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     // The problems, below the text; one chosen opens.
     if (v.problems.open) {
         const rows = try problems_panel.collect(f.arena, try problems_panel.docsOf(f.arena, v.files, v.document));
-        if (try v.problems.build(f, .{ .x = area.x, .y = area.y + area.h - panes[1] - panes[2], .w = area.w, .h = panes[1] }, rows)) |c| {
+        if (try v.problems.build(f, panes[1], rows)) |c| {
             const here = if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false;
             if (try v.openAt(c.path, here, c.start, c.end)) {
                 f.focus(click_id);
@@ -993,7 +997,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // Project search, below the text; a match chosen opens.
     if (v.project.open) {
-        if (try v.project.build(f, .{ .x = area.x, .y = area.y + area.h - panes[2], .w = area.w, .h = panes[2] }, v)) |c| {
+        if (try v.project.build(f, panes[2], v)) |c| {
             if (try v.openMatch(c)) {
                 f.focus(click_id);
                 moved = true;

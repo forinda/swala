@@ -358,3 +358,22 @@ test "plugin panels (review of #244): the panes along the bottom fit the editor 
     const gutter = harness.nodeOf(&h.ui, .group, "line numbers").?.bounds;
     try std.testing.expect(gutter.h >= area.h / 4);
 }
+
+test "plugin panels (#266): the divider above a panel moved, the plugin's grid follows" {
+    var h: Harness = undefined;
+    try open(&h, &.{&pets});
+    defer h.deinit();
+    h.view.plugin_panels.show(0);
+    try h.frame();
+    try h.frame();
+    const rows0 = h.view.plugin_panels.grid_rows;
+    try std.testing.expect(rows0 > 0);
+    h.clickNode(.separator, "Panel");
+    try h.frame();
+    h.key(.up, .{});
+    try h.frame();
+    h.key(.up, .{});
+    try h.frame();
+    try std.testing.expect(h.view.plugin_panels.grid_rows > rows0);
+    try std.testing.expectEqual(h.view.plugin_panels.grid_rows, runnerOf(&h, "pets").?.grids[0].rows);
+}
