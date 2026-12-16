@@ -11,7 +11,8 @@
   "font": "monospace",
 
   // The theme, following the desktop's light or dark color scheme:
-  // "default" (swala's own pair), "dark" or "light" (that one always), or
+  // "default" (VS Code's Dark Modern and Light Modern colors), "zui" (the
+  // toolkit's pair), "dark" or "light" (that one always), or
   // a theme's name: <name>-light.json and <name>-dark.json (or one
   // <name>.json) in ~/.config/swala/themes/, then swala's shipped themes.
   // { "light": "<name>", "dark": "<name>" } picks one for each.
@@ -42,6 +43,9 @@
   // Vim's modal editing (normal, insert, visual) over the keymap preset.
   "vim_mode": false,
 
+  // Completion at the caret as you type (Ctrl+Space asks any time).
+  "completion": true,
+
   // Settings per language, by name: { "markdown": { "tab_width": 2 } }.
   "languages": {},
 
@@ -56,8 +60,9 @@
   "language_servers": {},
 
   // Plugins (folders in ~/.local/share/swala/plugins/): those turned off
-  // by id, still installed. { "disabled": ["rust"] }
-  "plugins": { "disabled": [] },
+  // by id, still installed. { "disabled": ["rust"] }; "suggest": the
+  // plugin for a file swala can't color or has no server for, suggested.
+  "plugins": { "disabled": [], "suggest": true },
 
   // Variables for the programs swala starts (language servers), over
   // your login shell's environment; null unsets one. In a folder's own

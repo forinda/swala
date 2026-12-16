@@ -44,7 +44,16 @@ pub const Capabilities = struct {
     save: bool = false,
     definition: bool = false,
     hover: bool = false,
+    completion: bool = false,
     encoding: position.Encoding = .utf16,
+    trigger_buf: [16]u8 = undefined,
+    trigger_len: u8 = 0,
+
+    /// The characters that ask for completion, one byte each: ASCII
+    /// punctuation only (a longer trigger, "::", by its last character).
+    pub fn triggers(c: *const Capabilities) []const u8 {
+        return c.trigger_buf[0..c.trigger_len];
+    }
 };
 
 /// The client's ends of the server's stdin and stdout, and its process.
@@ -83,7 +92,105 @@ pub const Heard = union(enum) {
     /// A hover request's reply as plain text ("" for none), and the
     /// range it's about, if it says.
     hover: struct { id: u64, text: []const u8, range: ?Range = null },
+    /// A completion request's reply (none for an error).
+    completion: struct { id: u64, incomplete: bool = false, items: []const CompletionItem = &.{} },
 };
+
+/// A text edit a reply names.
+pub const TextEdit = struct { range: Range, text: []const u8 };
+
+/// A completion a server offers, as swala uses it.
+pub const CompletionItem = struct {
+    label: []const u8,
+    /// LSP's CompletionItemKind (1 text … 25 type parameter); 0 none.
+    kind: u8 = 0,
+    detail: []const u8 = "",
+    /// Its documentation as text.
+    doc: []const u8 = "",
+    /// What typing is matched against (`filterText`, else the label).
+    filter: []const u8,
+    /// Its place among the others (`sortText`, else the label).
+    sort: []const u8,
+    /// What goes in: `textEdit`'s text, else `insertText`, else the label.
+    text: []const u8,
+    /// `text` is a snippet (`$1`, `${1:x}`).
+    snippet: bool = false,
+    /// What it replaces (`textEdit`'s range, or an insert-replace edit's
+    /// insert range); null: the word typed.
+    range: ?Range = null,
+    /// Edits made with it elsewhere (an import).
+    extra: []const TextEdit = &.{},
+};
+
+/// Most completion items read from one reply.
+pub const max_completion_items = 5000;
+/// Most extra edits read from one item.
+pub const max_extra_edits = 64;
+
+/// Asks for completion at `at` (synced first: `didChange`); `trigger`, the
+/// character typed that asked, else asked for (Ctrl+Space or typing).
+pub fn askCompletion(c: *Client, doc: *const Doc, at: usize, trigger: ?u8) error{OutOfMemory}!?u64 {
+    if (c.state != .ready or !c.caps.completion or c.pending.count() >= max_pending) return null;
+    const mirror = &(doc.mirror orelse return null);
+    const id = c.next_id;
+    const where = .{ .uri = doc.uri };
+    const pos = position.of(mirror, at, c.caps.encoding);
+    if (trigger) |t|
+        try c.request(.completion, .{ .textDocument = where, .position = pos, .context = .{ .triggerKind = 2, .triggerCharacter = &[_]u8{t} } })
+    else
+        try c.request(.completion, .{ .textDocument = where, .position = pos, .context = .{ .triggerKind = 1 } });
+    return id;
+}
+
+fn completionOf(arena: std.mem.Allocator, id: u64, result: std.json.Value) error{OutOfMemory}!@FieldType(Heard, "completion") {
+    const list, const incomplete = switch (result) {
+        .array => |a| .{ a.items, false },
+        .object => .{
+            if (get(result, "items")) |i| (if (i == .array) i.array.items else &.{}) else &.{},
+            if (get(result, "isIncomplete")) |x| x == .bool and x.bool else false,
+        },
+        else => .{ &[_]std.json.Value{}, false },
+    };
+    var items: std.ArrayList(CompletionItem) = .empty;
+    for (list[0..@min(list.len, max_completion_items)]) |v| if (try itemOf(arena, v)) |it| try items.append(arena, it);
+    return .{ .id = id, .incomplete = incomplete, .items = items.items };
+}
+
+/// A string field cut to `max` bytes at a character; null when it isn't one.
+fn stringOf(v: std.json.Value, key: []const u8, max: usize) ?[]const u8 {
+    const x = get(v, key) orelse return null;
+    if (x != .string) return null;
+    var n = @min(x.string.len, max);
+    while (n > 0 and n < x.string.len and x.string[n] & 0xC0 == 0x80) n -= 1;
+    return x.string[0..n];
+}
+
+fn itemOf(arena: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!?CompletionItem {
+    const label = stringOf(v, "label", 256) orelse return null;
+    if (label.len == 0) return null;
+    var it: CompletionItem = .{ .label = label, .filter = stringOf(v, "filterText", 256) orelse label, .sort = stringOf(v, "sortText", 256) orelse label, .text = stringOf(v, "insertText", 4096) orelse label };
+    if (get(v, "kind")) |k| if (k == .integer and k.integer >= 1 and k.integer <= 25) {
+        it.kind = @intCast(k.integer);
+    };
+    it.detail = stringOf(v, "detail", 256) orelse "";
+    if (get(v, "documentation")) |d| it.doc = try hoverText(arena, d);
+    if (get(v, "insertTextFormat")) |f| it.snippet = f == .integer and f.integer == 2;
+    if (get(v, "textEdit")) |te| {
+        // A TextEdit, or an InsertReplaceEdit (its insert range).
+        const range = get(te, "range") orelse get(te, "insert") orelse return null;
+        it.range = rangeOf(range) orelse return null;
+        it.text = stringOf(te, "newText", 4096) orelse return null;
+    }
+    if (get(v, "additionalTextEdits")) |list| if (list == .array) {
+        var extra: std.ArrayList(TextEdit) = .empty;
+        for (list.array.items[0..@min(list.array.items.len, max_extra_edits)]) |e| {
+            const r = rangeOf(get(e, "range") orelse return null) orelse return null;
+            try extra.append(arena, .{ .range = r, .text = stringOf(e, "newText", 4096) orelse return null });
+        }
+        it.extra = extra.items;
+    };
+    return it;
+}
 
 /// Where a definition is: the first place a reply names.
 pub const Definition = struct {
@@ -112,7 +219,7 @@ pub const Doc = struct {
 };
 
 pub const Method = enum { definition, hover };
-const Kind = enum { initialize, definition, hover, shutdown };
+const Kind = enum { initialize, definition, hover, completion, shutdown };
 
 /// Output waiting past this: the server stopped reading, it's hung.
 pub const max_out = 64 << 20;
@@ -174,6 +281,7 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
         .textDocument = .{
             .synchronization = .{ .didSave = true },
             .hover = .{ .contentFormat = &[_][]const u8{ "plaintext", "markdown" } },
+            .completion = .{ .contextSupport = true, .completionItem = .{ .snippetSupport = true, .documentationFormat = &[_][]const u8{ "plaintext", "markdown" } } },
             .definition = .{ .linkSupport = true },
             .publishDiagnostics = .{ .versionSupport = true },
         },
@@ -483,6 +591,7 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
         switch (kind.value) {
             .definition => try out.append(arena, .{ .definition = .{ .id = kind.key } }),
             .hover => try out.append(arena, .{ .hover = .{ .id = kind.key, .text = "" } }),
+            .completion => try out.append(arena, .{ .completion = .{ .id = kind.key } }),
             else => {},
         }
         return;
@@ -502,6 +611,7 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
             .text = try hoverText(arena, get(result, "contents") orelse .null),
             .range = if (get(result, "range")) |r| rangeOf(r) else null,
         } }),
+        .completion => try out.append(arena, .{ .completion = try completionOf(arena, kind.key, result) }),
         .shutdown => {},
     }
 }
@@ -589,6 +699,17 @@ fn capabilities(caps: std.json.Value, encoding: std.json.Value) Capabilities {
     };
     out.definition = provided(get(caps, "definitionProvider"));
     out.hover = provided(get(caps, "hoverProvider"));
+    if (get(caps, "completionProvider")) |cp| if (cp == .object) {
+        out.completion = true;
+        if (get(cp, "triggerCharacters")) |ts| if (ts == .array) for (ts.array.items) |t| {
+            if (t != .string or t.string.len == 0 or out.trigger_len == out.trigger_buf.len) continue;
+            const ch = t.string[t.string.len - 1];
+            if (!std.ascii.isPrint(ch) or std.ascii.isAlphanumeric(ch) or ch == ' ' or ch == '_') continue;
+            if (std.mem.indexOfScalar(u8, out.triggers(), ch) != null) continue;
+            out.trigger_buf[out.trigger_len] = ch;
+            out.trigger_len += 1;
+        };
+    };
     if (encoding == .string and std.mem.eql(u8, encoding.string, "utf-8")) out.encoding = .utf8;
     return out;
 }
@@ -677,6 +798,7 @@ fn request(c: *Client, kind: Kind, params: anytype) error{OutOfMemory}!void {
         .initialize => "initialize",
         .definition => "textDocument/definition",
         .hover => "textDocument/hover",
+        .completion => "textDocument/completion",
         .shutdown => "shutdown",
     };
     if (@TypeOf(params) == @TypeOf(null))
@@ -1041,6 +1163,62 @@ test "a server syncing whole documents gets the whole text; so does one past 256
         defer gpa.free(now);
         try testing.expectEqualStrings(now, ch[0].object.get("text").?.string);
     }
+}
+
+test "completion (#226): asked with its trigger; a list or a CompletionList read; hostile items left out" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    const gpa = testing.allocator;
+    try r.ready("{\"capabilities\":{\"textDocumentSync\":2,\"completionProvider\":{\"triggerCharacters\":[\".\",\"::\"]}}}");
+    try testing.expect(r.c.caps.completion);
+    try testing.expectEqualStrings(".:", r.c.caps.triggers());
+    var e = try @import("../Editor.zig").init(gpa, "std.");
+    defer e.deinit();
+    var doc: Doc = .{ .uri = try gpa.dupe(u8, "file:///p/a.zig"), .language = "zig" };
+    defer doc.deinit(gpa);
+    try r.c.didOpen(&doc, &e.buffer);
+    const id = (try r.c.askCompletion(&doc, 4, '.')).?;
+    try r.pump();
+    const asked = (try r.f.named(try r.f.received(), "textDocument/completion"))[0].object.get("params").?.object;
+    try testing.expectEqual(2, asked.get("context").?.object.get("triggerKind").?.integer);
+    try testing.expectEqualStrings(".", asked.get("context").?.object.get("triggerCharacter").?.string);
+    r.heard.clearRetainingCapacity();
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"isIncomplete\":true,\"items\":[" ++
+        "{{\"label\":\"debug\",\"kind\":3,\"detail\":\"fn\",\"sortText\":\"b\",\"insertTextFormat\":2," ++
+        "\"textEdit\":{{\"range\":{{\"start\":{{\"line\":0,\"character\":4}},\"end\":{{\"line\":0,\"character\":4}}}},\"newText\":\"debug($1)\"}}," ++
+        "\"additionalTextEdits\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":0}}}},\"newText\":\"x\"}}]," ++
+        "\"documentation\":{{\"kind\":\"markdown\",\"value\":\"Prints.\"}}}}," ++
+        "{{\"label\":\"mem\",\"insertText\":\"mem\"}}," ++
+        "{{\"kind\":3}},{{\"label\":7}},3,{{\"label\":\"bad\",\"textEdit\":{{\"range\":1,\"newText\":\"b\"}}}}" ++
+        "]}}}}", .{id});
+    try testing.expectEqual(1, r.heard.items.len);
+    const got = r.heard.items[0].completion;
+    try testing.expectEqual(id, got.id);
+    try testing.expect(got.incomplete);
+    try testing.expectEqual(2, got.items.len);
+    const d = got.items[0];
+    try testing.expectEqualStrings("debug", d.label);
+    try testing.expectEqual(3, d.kind);
+    try testing.expectEqualStrings("fn", d.detail);
+    try testing.expectEqualStrings("Prints.", d.doc);
+    try testing.expectEqualStrings("b", d.sort);
+    try testing.expectEqualStrings("debug($1)", d.text);
+    try testing.expect(d.snippet);
+    try testing.expectEqual(4, d.range.?.start.character);
+    try testing.expectEqual(1, d.extra.len);
+    try testing.expectEqualStrings("mem", got.items[1].text);
+    try testing.expectEqualStrings("mem", got.items[1].filter);
+    try testing.expectEqual(null, got.items[1].range);
+    // A bare list; an error is an empty answer.
+    const id2 = (try r.c.askCompletion(&doc, 4, null)).?;
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"label\":\"a\"}}]}}", .{id2});
+    try testing.expectEqual(1, r.heard.items[1].completion.items.len);
+    try testing.expect(!r.heard.items[1].completion.incomplete);
+    const id3 = (try r.c.askCompletion(&doc, 4, null)).?;
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-1,\"message\":\"no\"}}}}", .{id3});
+    try testing.expectEqual(0, r.heard.items[2].completion.items.len);
 }
 
 test "replies out of order are each matched; unknown ids and string ids are ignored" {

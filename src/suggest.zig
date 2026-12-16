@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: MIT
+
+//! Plugin suggestions (#217): when a file is shown that swala can't color
+//! or has no language server for, the plugin that would, from the plugins
+//! index (forinda/swala-plugins' `index.json`, its `tools/package.sh`): as
+//! Zed suggests an extension, but from the index's own `languages`,
+//! `file_types` and `files`, not a table kept in step by hand.
+//!
+//! The index is read from swala's cache (`$XDG_CACHE_HOME/swala/plugins/
+//! index.json`, else `~/.cache/...`), never fetched for this: installing
+//! plugins (#98) keeps it. Untrusted: bounded (`max_index`, `max_entries`,
+//! `max_strings`), anything malformed left out. Plugins the person said
+//! not to suggest are kept in the state folder (`plugin-suggestions`, one
+//! id a line).
+
+const std = @import("std");
+const plugin = @import("plugin.zig");
+
+const log = std.log.scoped(.swala);
+
+/// The index's size, at most.
+pub const max_index = 1 << 20;
+/// Plugins read from the index, at most.
+pub const max_entries = 2000;
+/// A list's strings read per entry, at most.
+pub const max_strings = 256;
+
+/// A plugin in the index.
+pub const Entry = struct {
+    id: []const u8,
+    name: []const u8,
+    version: []const u8,
+    /// The swala versions it works with (`>=0.3.0`).
+    swala: []const u8,
+    /// What it contributes (`grammars`, `language_servers`).
+    kinds: []const []const u8 = &.{},
+    languages: []const []const u8 = &.{},
+    /// Extensions with their dot, or whole names, and prefixes with `*`.
+    file_types: []const []const u8 = &.{},
+    files: []const []const u8 = &.{},
+    /// Its archive.
+    url: []const u8 = "",
+};
+
+pub const Index = struct {
+    arena: std.heap.ArenaAllocator,
+    /// By id.
+    entries: []const Entry = &.{},
+
+    pub fn deinit(i: *Index) void {
+        i.arena.deinit();
+    }
+};
+
+/// The index in `bytes`; empty when it isn't one.
+pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}!Index {
+    var index: Index = .{ .arena = .init(gpa) };
+    errdefer index.deinit();
+    const a = index.arena.allocator();
+    if (bytes.len > max_index) {
+        log.info("plugins index: over {d} bytes; no suggestions", .{max_index});
+        return index;
+    }
+    const root = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            log.info("plugins index: not JSON; no suggestions", .{});
+            return index;
+        },
+    };
+    if (root != .object) return index;
+    const schema = root.object.get("schema") orelse return index;
+    const list = root.object.get("plugins") orelse return index;
+    if (schema != .integer or schema.integer != 1 or list != .array) {
+        log.info("plugins index: not schema 1; no suggestions", .{});
+        return index;
+    }
+    var out: std.ArrayList(Entry) = .empty;
+    for (list.array.items) |item| {
+        if (out.items.len == max_entries) break;
+        if (entryOf(a, item)) |e| try out.append(a, e) else |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Bad => {},
+        }
+    }
+    std.mem.sortUnstable(Entry, out.items, {}, struct {
+        fn lt(_: void, x: Entry, y: Entry) bool {
+            return std.mem.order(u8, x.id, y.id) == .lt;
+        }
+    }.lt);
+    index.entries = out.items;
+    return index;
+}
+
+fn entryOf(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }!Entry {
+    if (v != .object) return error.Bad;
+    const o = v.object;
+    var e: Entry = .{ .id = try text(o, "id"), .name = try text(o, "name"), .version = try text(o, "version"), .swala = try text(o, "swala") };
+    if (!plugin.validId(e.id)) return error.Bad;
+    e.url = text(o, "url") catch "";
+    e.kinds = try strings(a, o, "kinds");
+    e.languages = try strings(a, o, "languages");
+    e.file_types = try strings(a, o, "file_types");
+    e.files = try strings(a, o, "files");
+    return e;
+}
+
+/// A string field of one printable line, at most 256 bytes.
+fn text(o: std.json.ObjectMap, key: []const u8) error{Bad}![]const u8 {
+    const v = o.get(key) orelse return error.Bad;
+    if (v != .string or v.string.len == 0 or v.string.len > 256) return error.Bad;
+    for (v.string) |c| if (c < 0x20 or c == 0x7f) return error.Bad;
+    return v.string;
+}
+
+fn strings(a: std.mem.Allocator, o: std.json.ObjectMap, key: []const u8) error{ OutOfMemory, Bad }![]const []const u8 {
+    const v = o.get(key) orelse return &.{};
+    if (v != .array) return error.Bad;
+    var out: std.ArrayList([]const u8) = .empty;
+    for (v.array.items) |x| {
+        if (out.items.len == max_strings) break;
+        if (x != .string or x.string.len == 0 or x.string.len > 256) return error.Bad;
+        try out.append(a, x.string);
+    }
+    return out.items;
+}
+
+/// The file shown, as a suggestion needs it.
+pub const Want = struct {
+    /// Its name, without its folder.
+    name: []const u8,
+    /// Its language, when swala knows one.
+    language: ?[]const u8,
+    /// A language server is set for it.
+    has_server: bool,
+};
+
+/// What is never suggested.
+pub const Skip = struct {
+    /// Plugins installed (enabled or not) and turned off.
+    installed: []const []const u8 = &.{},
+    disabled: []const []const u8 = &.{},
+    /// Said not to suggest, and suggested this run already.
+    declined: []const []const u8 = &.{},
+    shown: []const []const u8 = &.{},
+};
+
+/// The plugin to suggest for `want`, if any: by the file's extension or
+/// whole name when its language isn't known, by its language when it has
+/// no server; the first by id that fits `version` and isn't skipped.
+pub fn pick(index: []const Entry, want: Want, skip: Skip, version: []const u8) ?*const Entry {
+    if (want.language != null and want.has_server) return null;
+    for (index) |*e| {
+        if (among(skip.installed, e.id) or among(skip.disabled, e.id) or among(skip.declined, e.id) or among(skip.shown, e.id)) continue;
+        if (!(plugin.fits(e.swala, version) orelse false)) continue;
+        const hit = if (want.language) |l| among(e.languages, l) else anyHits(e.file_types, want.name) or anyHits(e.files, want.name);
+        if (hit) return e;
+    }
+    return null;
+}
+
+fn anyHits(patterns: []const []const u8, name: []const u8) bool {
+    for (patterns) |p| if (hits(p, name)) return true;
+    return false;
+}
+
+fn among(list: []const []const u8, s: []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, x, s)) return true;
+    return false;
+}
+
+/// `.py` an extension (case aside), `.env.*` a prefix, else a whole name.
+fn hits(pattern: []const u8, name: []const u8) bool {
+    if (pattern.len == 0) return false;
+    if (pattern[pattern.len - 1] == '*') return std.mem.startsWith(u8, name, pattern[0 .. pattern.len - 1]);
+    if (pattern[0] == '.' and !std.mem.eql(u8, pattern, name)) return name.len > pattern.len and std.ascii.endsWithIgnoreCase(name, pattern);
+    return std.mem.eql(u8, pattern, name);
+}
+
+/// Ids said not to suggest, from the state folder's file; empty without one.
+pub fn loadDeclined(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) error{OutOfMemory}![][]u8 {
+    const bytes = dir.readFileAlloc(io, file_name, gpa, .limited(64 << 10)) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return &.{},
+    };
+    defer gpa.free(bytes);
+    var out: std.ArrayList([]u8) = .empty;
+    errdefer {
+        for (out.items) |x| gpa.free(x);
+        out.deinit(gpa);
+    }
+    var it = std.mem.tokenizeAny(u8, bytes, "\r\n");
+    while (it.next()) |id| if (plugin.validId(id)) try out.append(gpa, try gpa.dupe(u8, id));
+    return out.toOwnedSlice(gpa);
+}
+
+/// `ids` written as the state folder's file (0600), replacing it.
+pub fn saveDeclined(io: std.Io, dir: std.Io.Dir, ids: []const []const u8) void {
+    var buf: [64 << 10]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    for (ids) |id| w.print("{s}\n", .{id}) catch break;
+    dir.writeFile(io, .{ .sub_path = file_name, .data = w.buffered(), .flags = .{ .permissions = private } }) catch |e|
+        log.warn("{s}: not saved: {t}", .{ file_name, e });
+}
+
+pub const file_name = "plugin-suggestions";
+const private: std.Io.File.Permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600);
+
+/// Where the index is kept: `$XDG_CACHE_HOME/swala/plugins/index.json`,
+/// else under `$HOME/.cache`; null without either.
+pub fn indexPath(buf: []u8, xdg_cache_home: ?[]const u8, home: ?[]const u8) ?[]const u8 {
+    if (xdg_cache_home) |x| if (std.fs.path.isAbsolute(x))
+        return std.fmt.bufPrint(buf, "{s}/swala/plugins/index.json", .{x}) catch null;
+    const h = home orelse return null;
+    return std.fmt.bufPrint(buf, "{s}/.cache/swala/plugins/index.json", .{h}) catch null;
+}
+
+const testing = std.testing;
+
+const sample =
+    \\{ "schema": 1, "plugins": [
+    \\  { "id": "python", "version": "0.1.0", "name": "Python", "swala": ">=0.3.0",
+    \\    "kinds": ["grammars", "language_servers"], "languages": ["python"],
+    \\    "file_types": [".py", ".pyi"], "files": [], "url": "https://example.org/python.tar.gz", "sha256": "ab", "size": 1 },
+    \\  { "id": "dotenv", "version": "0.1.0", "name": "dotenv", "swala": ">=0.3.0",
+    \\    "kinds": ["grammars"], "languages": ["dotenv"], "file_types": [".env"], "files": [".env", ".env.*"], "url": "u" },
+    \\  { "id": "aaa-python-lsp", "version": "0.1.0", "name": "Other", "swala": ">=9.0.0",
+    \\    "kinds": ["language_servers"], "languages": ["python"], "file_types": [".py"], "files": [], "url": "u" },
+    \\  { "id": "makefile", "version": "0.1.0", "name": "Make", "swala": ">=0.3.0",
+    \\    "kinds": ["grammars"], "languages": ["make"], "file_types": [], "files": ["Makefile"], "url": "u" },
+    \\  { "id": "bad id!", "version": "0.1.0", "name": "X", "swala": ">=0.3.0", "url": "u" },
+    \\  { "id": "noname", "version": "0.1.0", "swala": ">=0.3.0", "url": "u" }
+    \\] }
+;
+
+test "the index (#217): entries by id; malformed ones and malformed indexes left out" {
+    var i = try parse(testing.allocator, sample);
+    defer i.deinit();
+    try testing.expectEqual(4, i.entries.len);
+    try testing.expectEqualStrings("aaa-python-lsp", i.entries[0].id);
+    try testing.expectEqualStrings("python", i.entries[3].id);
+    try testing.expectEqualStrings(".pyi", i.entries[3].file_types[1]);
+    try testing.expectEqualStrings("https://example.org/python.tar.gz", i.entries[3].url);
+    for ([_][]const u8{ "", "{", "[]", "{\"schema\": 2, \"plugins\": []}", "{\"schema\": 1, \"plugins\": 3}" }) |bad| {
+        var e = try parse(testing.allocator, bad);
+        defer e.deinit();
+        try testing.expectEqual(0, e.entries.len);
+    }
+    // Every prefix and byte flip: never out of bounds.
+    for (0..sample.len) |n| {
+        var e = try parse(testing.allocator, sample[0..n]);
+        e.deinit();
+    }
+    var buf: [sample.len]u8 = undefined;
+    for (0..sample.len) |k| {
+        @memcpy(&buf, sample);
+        buf[k] ^= 0x20;
+        var e = try parse(testing.allocator, &buf);
+        e.deinit();
+    }
+}
+
+test "pick (#217): an unknown file by extension (case aside) or whole name; a known one without a server by language" {
+    var i = try parse(testing.allocator, sample);
+    defer i.deinit();
+    const e = i.entries;
+    try testing.expectEqualStrings("python", pick(e, .{ .name = "x.PY", .language = null, .has_server = false }, .{}, "0.3.0").?.id);
+    try testing.expectEqualStrings("dotenv", pick(e, .{ .name = ".env.local", .language = null, .has_server = false }, .{}, "0.3.0").?.id);
+    try testing.expectEqualStrings("makefile", pick(e, .{ .name = "Makefile", .language = null, .has_server = false }, .{}, "0.3.0").?.id);
+    // Known (colored by a plugin or built in) but no server: by language.
+    try testing.expectEqualStrings("python", pick(e, .{ .name = "x.py", .language = "python", .has_server = false }, .{}, "0.3.0").?.id);
+    // Known with a server: nothing; nothing matching: nothing.
+    try testing.expectEqual(null, pick(e, .{ .name = "x.py", .language = "python", .has_server = true }, .{}, "0.3.0"));
+    try testing.expectEqual(null, pick(e, .{ .name = "x.zz", .language = null, .has_server = false }, .{}, "0.3.0"));
+    // aaa-python-lsp is first by id but for swala 9: python is suggested.
+    // Out of range for this swala: never.
+    try testing.expectEqual(null, pick(e, .{ .name = "x.py", .language = null, .has_server = false }, .{}, "0.2.0"));
+}
+
+test "pick (#217): installed, disabled, declined and already shown plugins never suggested" {
+    var i = try parse(testing.allocator, sample);
+    defer i.deinit();
+    const want: Want = .{ .name = "x.py", .language = null, .has_server = false };
+    inline for (.{ "installed", "disabled", "declined", "shown" }) |field| {
+        var skip: Skip = .{};
+        @field(skip, field) = &.{"python"};
+        try testing.expectEqual(null, pick(i.entries, want, skip, "0.3.0"));
+    }
+}
+
+test "declined (#217): kept across a restart; a missing file is none" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const none = try loadDeclined(testing.allocator, testing.io, tmp.dir);
+    try testing.expectEqual(0, none.len);
+    saveDeclined(testing.io, tmp.dir, &.{ "python", "dotenv" });
+    const got = try loadDeclined(testing.allocator, testing.io, tmp.dir);
+    defer {
+        for (got) |g| testing.allocator.free(g);
+        testing.allocator.free(got);
+    }
+    try testing.expectEqual(2, got.len);
+    try testing.expectEqualStrings("dotenv", got[1]);
+}
+
+test "an empty or missing index suggests nothing (#217)" {
+    var i = try parse(testing.allocator, "");
+    defer i.deinit();
+    try testing.expectEqual(null, pick(i.entries, .{ .name = "x.py", .language = null, .has_server = false }, .{}, "0.3.0"));
+}

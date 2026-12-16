@@ -81,6 +81,9 @@ pub const Action = union(enum) {
     /// The shown file in a new editor group right of the active one
     /// (#188; VS Code's Ctrl+\\).
     split_editor,
+    markdown_preview,
+    markdown_preview_toggle,
+    trigger_completion,
     /// The keys to the first to fourth editor group (#188).
     focus_group_1,
     focus_group_2,
@@ -392,7 +395,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_panel", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "window_zoom_in", "window_zoom_out", "window_zoom_reset", "next_change", "previous_change", "show_change", "open_diff", "revert_change", "review_changes", "split_editor", "focus_group_1", "focus_group_2", "focus_group_3", "focus_group_4", "toggle_tab_moves_focus", "show_accessibility_help", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "close_other_tabs", "close_tabs_to_right", "close_all_tabs", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_panel", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "window_zoom_in", "window_zoom_out", "window_zoom_reset", "next_change", "previous_change", "show_change", "open_diff", "revert_change", "review_changes", "split_editor", "markdown_preview", "markdown_preview_toggle", "trigger_completion", "focus_group_1", "focus_group_2", "focus_group_3", "focus_group_4", "toggle_tab_moves_focus", "show_accessibility_help", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "close_other_tabs", "close_tabs_to_right", "close_all_tabs", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -576,6 +579,9 @@ pub const Keymap = struct {
             .{ "shift+alt+f5", .previous_change },
             .{ "ctrl+alt+z", .revert_change },
             .{ "ctrl+backslash", .split_editor },
+            .{ "ctrl+k v", .markdown_preview },
+            .{ "ctrl+shift+v", .markdown_preview_toggle },
+            .{ "ctrl+space", .trigger_completion },
             .{ "ctrl+1", .focus_group_1 },
             .{ "ctrl+2", .focus_group_2 },
             .{ "ctrl+3", .focus_group_3 },
@@ -963,7 +969,7 @@ test "a plain Ctrl+K binding works again once the default Ctrl+K chords are unbo
     const json =
         \\{ "ctrl+k ctrl+i": null, "ctrl+k s": null, "ctrl+k shift+s": null, "ctrl+k k": null,
         \\  "ctrl+k shift+k": null, "ctrl+k r": null, "ctrl+k u": null, "ctrl+k l": null,
-        \\  "ctrl+k t": null, "ctrl+k ctrl+o": null, "ctrl+k ctrl+w": null, "ctrl+k": "save" }
+        \\  "ctrl+k t": null, "ctrl+k ctrl+o": null, "ctrl+k ctrl+w": null, "ctrl+k v": null, "ctrl+k": "save" }
     ;
     try testing.expectEqual(0, try km.apply(json, "keymap.json"));
     try testing.expectEqual(Keymap.Result{ .action = .save }, km.press(stroke(.k, .{ .ctrl = true })));

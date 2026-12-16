@@ -644,7 +644,9 @@ test "the window in dark, light and high contrast: drawn in each theme's colors,
     var count: ?usize = null;
     // Screenshots too (#89): `ZUI_UPDATE_GOLDENS=1` writes them anew.
     const goldens = [_][]const u8{ "settings_dark", "settings_light", "settings_dark_high_contrast", "settings_light_high_contrast" };
-    for ([_]zui.Theme{ .dark, .light, zui.Theme.dark.highContrast(), zui.Theme.light.highContrast() }, goldens) |t, name| {
+    // The default theme (#213).
+    const vs = @import("theme.zig").Theme;
+    for ([_]zui.Theme{ vs.vscode_dark.ui, vs.vscode_light.ui, vs.vscode_dark.ui.highContrast(), vs.vscode_light.ui.highContrast() }, goldens) |t, name| {
         h.ui.theme = t;
         h.ui.follow_system = false;
         try h.frame();

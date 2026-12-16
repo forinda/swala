@@ -511,7 +511,7 @@ pub const LspRig = struct {
     w: zui.headless.Window,
     arena: std.heap.ArenaAllocator,
 
-    const caps = "{\"capabilities\":{\"textDocumentSync\":2,\"definitionProvider\":true,\"hoverProvider\":true}}";
+    const caps = "{\"capabilities\":{\"textDocumentSync\":2,\"definitionProvider\":true,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}}}";
 
     pub fn init(r: *LspRig, text: []const u8) !void {
         const gpa = std.testing.allocator;

@@ -160,6 +160,15 @@ runs with your rights and may run the project's own code: `zls` builds the proje
 packages. In a folder you don't trust, set `"zig": null` first. A server that stops is started again after a few
 seconds, up to five times in three minutes. At most 8 run at once.
 
+#### Completion
+
+Suggestions open under the caret as you type a word (from its second letter), after a character the server says asks
+for them (`.` in most languages), or on Ctrl+Space. They come from the file's language server, or, with none, from
+the words of the open files. Typing narrows them, Up and Down choose, Enter or Tab put one in (with any import the
+server adds along with it: one undo takes both back), and Escape closes them; the chosen one's documentation shows
+beside them. A snippet goes in with its placeholders' defaults and the caret where it says. `"completion": false`
+in config.json turns the typing trigger off; Ctrl+Space still asks.
+
 Servers start in your login shell's environment, as a terminal would give it: started from the desktop, swala asks
 `$SHELL -l -i` for it once (in your home folder, with `SWALA_RESOLVING_ENVIRONMENT=1` set so your rc files can skip
 slow setup), and in each folder you trust, so direnv, mise or asdf apply there. Servers wait until it comes; past 3
@@ -240,6 +249,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `F8`, `Shift+F8` | Next, previous problem (`next_problem`, `previous_problem`) |
 | `F12` | Go to definition (`go_to_definition`) |
 | `Ctrl+K Ctrl+I` | What's at the caret (`show_hover`) |
+| `Ctrl+Space` | Suggestions at the caret (`trigger_completion`) |
 | `Ctrl+Shift+M` | Show the problems panel and focus it (`focus_problems`) |
 | `Ctrl+J` | Show or hide the bottom panel: the problems (`toggle_panel`) |
 | `Ctrl+Comma` | The Settings tab (`open_settings`) |
@@ -255,6 +265,8 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+B` | Show or hide the explorer, the project's folders and files (`toggle_explorer`) |
 | `Alt+F5`, `Shift+Alt+F5` | The next, previous change against HEAD: the gutter's bars (`next_change`, `previous_change`) |
 | `Ctrl+Backslash` | The shown file in a new editor group right of the active one, with its own tabs (`split_editor`) |
+| `Ctrl+K V` | The shown Markdown file's preview beside it, following its scroll (`markdown_preview`) |
+| `Ctrl+Shift+V` | The shown Markdown file's preview in its place, or the text again (`markdown_preview_toggle`) |
 | `Ctrl+1`, `Ctrl+2`, `Ctrl+3`, `Ctrl+4` | The keys to the first to fourth editor group (`focus_group_1` to `focus_group_4`) |
 | `Ctrl+Alt+Z` | The change against HEAD at the caret, or the diff view's or Review Changes' selected row, back to HEAD's lines, unsaved (`revert_change`) |
 | `Ctrl+M` | Tab moves the focus between regions (as F6), shown in the status bar; again, it types a tab (`toggle_tab_moves_focus`) |
@@ -301,10 +313,14 @@ with its description and a JSON Schema of its arguments.
 | `next_problem`, `previous_problem` | Select the next or previous error, warning or info |
 | `save` | Save the file |
 | `search_project`, `project_results`, `replace_project` | Search the project, read the results, replace them all |
+| `list_plugins` | The plugins installed (and whether they're on) and those suggested this run |
 | `go_to_definition`, `show_hover` | Ask the language server |
+| `trigger_completion`, `complete`, `accept_completion` | Open suggestions at the caret, read the rows shown, put row `index` in |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
 | `open_diff` | The file's changes since HEAD in the text's place, inline or side by side (a change bar clicked, a file chosen in Source Control, too); Escape closes them, Enter on a line goes there |
 | `revert_change` | The change against HEAD at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back |
+| `markdown_preview` | The shown Markdown file's preview in a new editor group right of the text: it follows the text's edits and scroll; a click on a block puts the caret on its line; links open (web and mail through the desktop, `#heading` scrolls, other paths open beside the document in swala); images only from local files beside the document, so nothing is fetched; HTML shown as text. In the palette as "Open Markdown Preview to the Side" |
+| `markdown_preview_toggle` | The shown Markdown file's preview in the text's place, its tab named "Preview <file>", or the text again |
 | `split_editor` | The shown file in a new editor group right of the active one, which gets the keys; closing a group's last tab closes it; at most 4 groups |
 | `focus_group_1` … `focus_group_4` | The keys to that editor group, if there is one |
 | `review_changes` | Every changed file's changes since HEAD in one list, a header per file: Enter on a line opens its file there, `revert_change` reverts a change in its file; Escape closes it |
@@ -391,6 +407,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "line_numbers": true,
   "hot_exit": true,
   "vim_mode": false,
+  "completion": true,                  // suggestions as you type
   "languages": { "markdown": { "tab_width": 2 } },
   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
   "language_servers": {                // by LSP language id
@@ -404,7 +421,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | Setting | Default | What |
 |---|---|---|
 | `font` | `"monospace"` | Font families in order, comma-separated (`SWALA_FONT` wins over it) |
-| `theme` | `"default"` | a theme, drawn light or dark as your desktop's color scheme says: `default` (swala's pair), `dark` or `light` (always that one), or a theme's `<name>`; `{ "light": "<name>", "dark": "<name>" }` picks one for each |
+| `theme` | `"default"` | a theme, drawn light or dark as your desktop's color scheme says: `default` (swala's pair: `vscode`, VS Code's Dark Modern and Light Modern colors, raised where they don't read at 4.5:1; swala isn't VS Code), `zui` (the toolkit's own pair, the default before 0.3.0), `dark` or `light` (always that one of `zui`), or a theme's `<name>` (one may inherit `vscode-dark` or `vscode-light`); `{ "light": "<name>", "dark": "<name>" }` picks one for each |
 | `font_size` | `14` | The text's size in logical pixels, 6 to 72; Ctrl+= and Ctrl+- zoom it for the run |
 | `window_zoom` | `100` | The whole window's zoom in percent, 50 to 300; Ctrl+Shift+= and Ctrl+Shift+- zoom it for the run |
 | `keymap_preset` | `"vscode"` | Which editor's keys swala starts from: `vscode`, `jetbrains` or `sublime` ([Keymap presets](#keymap-presets)); keymap.json goes over them |
@@ -412,13 +429,14 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
 | `hot_exit` | `true` | Quitting asks nothing: unsaved changes and untitled files are kept (in swala's state folder, `backups/`) and come back with the folder's tabs next time; a file changed on disk since is flagged and not overwritten. `false` asks to save them instead |
 | `vim_mode` | `false` | Vim's modal editing over the keymap preset ([Vim mode](#vim-mode)) |
+| `completion` | `true` | Suggestions at the caret as you type ([Completion](#completion)) |
 | `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
 | `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](#language-servers)); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`) |
 | `plugins` | `{ "disabled": [] }` | `disabled`: plugins turned off by id, still installed ([Plugins](#plugins)) |
 | `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 
-`font_size`, `tab_width`, `line_numbers`, `hot_exit` and `vim_mode` can also be set from a key or a script with `set_option`.
+`font_size`, `tab_width`, `line_numbers`, `hot_exit`, `vim_mode` and `completion` can also be set from a key or a script with `set_option`.
 
 ### Plugins
 
@@ -443,6 +461,7 @@ runs, but for grammars: those at the next start). A plugin brings language serve
     "language_servers": [
       { "name": "rust-analyzer", "language": "rust", "file_types": [".rs"],
         "command": ["rust-analyzer"],  // on PATH, or "bin/<name>" in the plugin's folder
+        "install_hint": "rustup component add rust-analyzer", // said once when it isn't there
         "settings": { "checkOnSave": true } }
     ],
     "grammars": [
@@ -484,6 +503,17 @@ the log says how to pick the other by its full name, `<plugin>:<server>`:
 `"language_servers": { "rust": "other-rust:ra" }`. `"plugins": { "disabled": ["rust"] }` turns a plugin off
 without removing it. A plugin whose manifest is wrong, or whose `swala` range leaves this version out, is left out
 and the log says why; the plugins in use are logged at the start.
+
+#### Suggestions
+
+When a file is shown that swala can't color, or whose language has no server, swala suggests the plugin that would,
+from the plugins index (`index.json` of the [plugins repo](https://github.com/forinda/swala-plugins)'s releases),
+read from `~/.cache/swala/plugins/index.json` (`$XDG_CACHE_HOME/swala/...`) and never fetched for this. The first
+plugin by id whose `file_types` or `files` match the file (or whose `languages` name its language), that fits this
+swala and isn't installed or turned off, shows in a bar over the editor: Download opens its archive, to unpack into
+the plugins folder; Don't Suggest keeps it from being suggested again (`~/.local/state/swala/plugin-suggestions`);
+closing it is "not now". A plugin is suggested at most once a run, one at a time. `"plugins": { "suggest": false }`
+turns suggestions off. `list_plugins` tells agents what's installed and suggested; they can't install plugins.
 
 ### Themes
 
@@ -575,7 +605,7 @@ registers other than `+`, visual block.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `review_changes`, `split_editor`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `show_accessibility_help`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `review_changes`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `show_accessibility_help`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
 
 ```jsonc
 {

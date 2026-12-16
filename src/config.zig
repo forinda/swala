@@ -54,6 +54,8 @@ pub const Options = struct {
     hot_exit: bool = true,
     /// Vim's modal editing over the keymap preset (#144).
     vim_mode: bool = false,
+    /// Completion at the caret as you type (#226).
+    completion: bool = true,
     /// The text's size in logical pixels, 6 to 72 (#88).
     font_size: f32 = 14,
     /// The whole window's zoom in percent, 50 to 300 (#191).
@@ -70,11 +72,12 @@ pub const Options = struct {
         } else if (std.mem.eql(u8, name, "window_zoom")) {
             if (value != .integer or value.integer < min_window_zoom or value.integer > max_window_zoom) return error.BadValue;
             o.window_zoom = @intCast(value.integer);
-        } else if (std.mem.eql(u8, name, "line_numbers") or std.mem.eql(u8, name, "hot_exit") or std.mem.eql(u8, name, "vim_mode")) {
+        } else if (std.mem.eql(u8, name, "line_numbers") or std.mem.eql(u8, name, "hot_exit") or std.mem.eql(u8, name, "vim_mode") or std.mem.eql(u8, name, "completion")) {
             if (value != .bool) return error.BadValue;
             switch (name[0]) {
                 'l' => o.line_numbers = value.bool,
                 'h' => o.hot_exit = value.bool,
+                'c' => o.completion = value.bool,
                 else => o.vim_mode = value.bool,
             }
         } else return error.UnknownOption;
@@ -146,6 +149,8 @@ pub const LanguageServer = struct {
     settings: ?std.json.Value = null,
     /// The plugin it came from (#96); null: config.json's.
     plugin: ?[]const u8 = null,
+    /// How to install its program (a plugin's, #212), said when it's missing.
+    install_hint: []const u8 = "",
     /// A plugin's server named in config.json (`"rust": "b-rust:ra"`, or
     /// its short name while unique); `load` replaces it with that server.
     pick: ?[]const u8 = null,
@@ -225,6 +230,9 @@ pub const Config = struct {
     /// The plugins turned off (`plugins.disabled`; a higher layer's list
     /// replaces a lower one's).
     disabled: []const []const u8 = &.{},
+    /// Plugins suggested for files swala can't color or has no server
+    /// for (`plugins.suggest`, #217).
+    suggest: bool = true,
     /// The plugins whose contributions apply, by id.
     plugins_used: []const []const u8 = &.{},
     /// What each pick replaced, by language (the last per language
@@ -321,7 +329,7 @@ pub const Config = struct {
                     c.keymap_preset = got;
                     c.from.keymap_preset = c.kind;
                 } else log.warn("{s}: keymap_preset: not vscode, jetbrains or sublime; left out", .{file});
-            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
+            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
                 if (c.options.set(key, v)) {
                     if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind;
                 } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, switch (key[0]) {
@@ -358,6 +366,10 @@ pub const Config = struct {
                 }
                 var pit = v.object.iterator();
                 while (pit.next()) |pe| {
+                    if (std.mem.eql(u8, pe.key_ptr.*, "suggest")) {
+                        if (pe.value_ptr.* == .bool) c.suggest = pe.value_ptr.bool else log.warn("{s}: plugins.suggest: not true or false; left out", .{file});
+                        continue;
+                    }
                     if (!std.mem.eql(u8, pe.key_ptr.*, "disabled")) {
                         log.warn("{s}: plugins.{s}: not a setting; left out", .{ file, pe.key_ptr.* });
                         continue;
@@ -733,7 +745,7 @@ pub const Config = struct {
     }
 
     fn fromPlugin(id: []const u8, s: plugin.Server, language: []const u8) LanguageServer {
-        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id };
+        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id, .install_hint = s.install_hint };
     }
 
     /// Each `pick` replaced by the plugin's server it names; one naming
@@ -809,7 +821,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "window_zoom", "theme", "keymap_preset", "tab_width", "line_numbers", "hot_exit", "vim_mode", "languages", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "window_zoom", "theme", "keymap_preset", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "languages", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1239,6 +1251,19 @@ test "plugins.disabled turns a plugin off" {
     var unknown = try loadTest(&tmp, "{}", "{ \"plugins\": { \"disabled\": [\"nope\"] } }", &set);
     defer unknown.deinit();
     try testing.expect(serverFor(&unknown, "rust") != null and serverFor(&unknown, "go") != null);
+}
+
+test "plugins.suggest turns suggestions off; on by default (#217)" {
+    var set = try testPlugins(&.{rust_plugin});
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var on = try loadTest(&tmp, "{}", "{}", &set);
+    defer on.deinit();
+    try testing.expect(on.suggest);
+    var off = try loadTest(&tmp, "{}", "{ \"plugins\": { \"suggest\": false } }", &set);
+    defer off.deinit();
+    try testing.expect(!off.suggest);
 }
 
 test "two plugins with one language: the first by id" {

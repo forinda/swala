@@ -60,6 +60,8 @@ servers: std.ArrayList(*Server) = .empty,
 /// A definition asked for, until its reply.
 definition: ?Asked = null,
 hover: Hover = .{},
+/// The last completion asked for and its items, once in (#226).
+completion: Completion = .{},
 /// A message for the window (`View.say`), set by `poll`, taken by the
 /// view: no server, no definition found.
 notice: ?Notice = null,
@@ -96,6 +98,43 @@ pub const Hover = struct {
     popup: bool = false,
 };
 
+/// A completion answer: its items with their edits placed in the text
+/// as it is now.
+pub const Completion = struct {
+    server: ?*Server = null,
+    /// The request waiting; null once answered.
+    id: ?u64 = null,
+    doc: ?*Document = null,
+    /// Where it was asked.
+    at: usize = 0,
+    /// Owns `items`.
+    arena: ?std.heap.ArenaAllocator = null,
+    items: []const Item = &.{},
+    incomplete: bool = false,
+    /// Counts the answers, so the view sees a new one.
+    serial: u64 = 0,
+
+    pub const Edit = Buffer.Edit;
+    pub const Item = struct {
+        label: []const u8,
+        kind: u8,
+        detail: []const u8,
+        doc: []const u8,
+        filter: []const u8,
+        sort: []const u8,
+        text: []const u8,
+        snippet: bool,
+        /// What it replaces, in the text now; null: the word typed.
+        range: ?struct { from: usize, to: usize },
+        extra: []const Edit,
+    };
+
+    fn free(c: *Completion) void {
+        if (c.arena) |*a| a.deinit();
+        c.* = .{ .serial = c.serial };
+    }
+};
+
 const Server = struct {
     /// The LSP language id; owned.
     language: []u8,
@@ -103,6 +142,8 @@ const Server = struct {
     argv: [][]u8,
     /// `zig → zls` with no setting: a missing zls is no error.
     builtin: bool,
+    /// How to install its program (#212); owned, empty for none.
+    install_hint: []u8 = &.{},
     /// How its program is chosen and run (#151); `env` owned.
     tool: Client.Tool = .{},
     /// Its settings, copied (the config holding them goes on a reload),
@@ -158,6 +199,7 @@ pub fn deinit(s: *Servers) void {
     }
     s.servers.deinit(s.gpa);
     if (s.hover.text) |t| s.gpa.free(t);
+    s.completion.free();
     s.gpa.free(s.root_uri);
     s.gpa.free(s.root);
     s.* = undefined;
@@ -188,6 +230,7 @@ pub fn setRoot(s: *Servers, sources: ?*zui.Sources, root: []const u8) error{OutO
     s.definition = null;
     if (s.hover.text) |t| s.gpa.free(t);
     s.hover = .{};
+    s.completion.free();
     s.zls_missing = false;
     s.gpa.free(s.root_uri);
     s.gpa.free(s.root);
@@ -227,6 +270,7 @@ pub fn forget(s: *Servers, doc: *Document) void {
         if (s.hover.text) |t| s.gpa.free(t);
         s.hover = .{};
     }
+    if (s.completion.doc == doc) s.completion.free();
 }
 
 fn freeServer(s: *Servers, sv: *Server) void {
@@ -239,6 +283,7 @@ fn freeServer(s: *Servers, sv: *Server) void {
     if (sv.init_options) |*o| o.deinit();
     s.gpa.free(sv.language);
     s.gpa.free(sv.source);
+    s.gpa.free(sv.install_hint);
     s.gpa.destroy(sv);
 }
 
@@ -318,6 +363,26 @@ pub fn askHover(s: *Servers, doc: *Document, at: usize, keyboard: bool) error{Ou
     if (h.text) |t| s.gpa.free(t);
     h.* = .{ .server = sv, .id = id, .doc = doc, .at = at, .ops = ops, .keyboard = keyboard, .start = at, .end = at };
     return true;
+}
+
+/// Asks `doc`'s server for completion at `at` (`trigger`: the character
+/// typed that asked); false when no server can. A newer question makes
+/// the older answer unused.
+pub fn askCompletion(s: *Servers, doc: *Document, at: usize, trigger: ?u8) error{OutOfMemory}!bool {
+    const sv, const e = s.entryOf(doc) orelse return false;
+    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+    const id = try sv.client.askCompletion(&e.lsp, at, trigger) orelse return false;
+    const c = &s.completion;
+    if (c.id) |old| if (c.server) |o| try o.client.cancel(old);
+    c.free();
+    c.* = .{ .server = sv, .id = id, .doc = doc, .at = at, .serial = c.serial };
+    return true;
+}
+
+/// The characters that ask `doc`'s server for completion; none without one.
+pub fn triggersOf(s: *Servers, doc: *Document) []const u8 {
+    const sv, _ = s.entryOf(doc) orelse return "";
+    return sv.client.caps.triggers();
 }
 
 /// The hover text for `at` in `doc`, while the text is as it was asked.
@@ -404,7 +469,8 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     errdefer freeVars(s.gpa, vars);
     var init_options = if (set.settings) |v| try copyValue(s.gpa, v) else null;
     errdefer if (init_options) |*o| o.deinit();
-    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .init_options = init_options, .source = source, .client = .init(s.gpa), .tool = .{
+    const hint = try s.gpa.dupe(u8, set.install_hint);
+    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .install_hint = hint, .init_options = init_options, .source = source, .client = .init(s.gpa), .tool = .{
         .env = vars,
         .explicit = b.path != null,
         .ignore_system_path = b.ignore_system_path,
@@ -455,6 +521,12 @@ fn start(s: *Servers, sv: *Server) void {
             // Not installed: nothing to say but once, at info.
             if (!s.zls_missing) log.info("{s}: not found on PATH; no language server for {s} files", .{ sv.argv[0], sv.language });
             s.zls_missing = true;
+            sv.gave_up = true;
+            return;
+        } else if (sv.install_hint.len > 0) {
+            // A plugin's server not installed (#212): how to, said once.
+            s.notice = .{ .severity = .info, .text = std.fmt.bufPrint(&s.notice_buf, "{s} isn't installed, so {s} files have no language server. To install it: {s}", .{ std.fs.path.basename(sv.argv[0]), sv.language, sv.install_hint }) catch "A language server isn't installed; its plugin says how to install it." };
+            log.info("{s}: not found; to install it: {s}", .{ sv.argv[0], sv.install_hint });
             sv.gave_up = true;
             return;
         } else {
@@ -515,6 +587,7 @@ fn mourn(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
         if (s.hover.text) |t| s.gpa.free(t);
         s.hover = .{};
     }
+    if (s.completion.server == sv) s.completion.free();
     const now = f.time_ms;
     var kept: usize = 0;
     for (sv.deaths[0..sv.deaths_len]) |t| if (now - t < death_window_ms) {
@@ -645,6 +718,59 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             s.jump = j;
             s.jump.?.path = s.jump.?.buf[0..path.len];
         },
+        .completion => |cv| {
+            const c = &s.completion;
+            if (c.server != sv or c.id != cv.id) return;
+            const doc = c.doc.?;
+            const found = s.entryOf(doc) orelse return c.free();
+            if (found[0] != sv) return c.free();
+            const m = &(found[1].lsp.mirror orelse return c.free());
+            const b = &doc.editor.buffer;
+            const since = found[1].lsp.sent;
+            const enc = sv.client.caps.encoding;
+            var arena: std.heap.ArenaAllocator = .init(s.gpa);
+            errdefer arena.deinit();
+            const a = arena.allocator();
+            const items = try a.alloc(Completion.Item, cv.items.len);
+            for (cv.items, items) |it, *out| {
+                const extra = try a.alloc(Completion.Edit, it.extra.len);
+                for (it.extra, extra) |x, *o| o.* = .{
+                    .from = b.follow(position.offset(m, x.range.start, enc), .left, since),
+                    .to = b.follow(position.offset(m, x.range.end, enc), .right, since),
+                    .text = try a.dupe(u8, x.text),
+                };
+                out.* = .{
+                    .label = try a.dupe(u8, it.label),
+                    .kind = it.kind,
+                    .detail = try a.dupe(u8, it.detail),
+                    .doc = try a.dupe(u8, it.doc),
+                    .filter = try a.dupe(u8, it.filter),
+                    .sort = try a.dupe(u8, it.sort),
+                    .text = try a.dupe(u8, it.text),
+                    .snippet = it.snippet,
+                    .range = if (it.range) |r| .{
+                        .from = b.follow(position.offset(m, r.start, enc), .left, since),
+                        .to = b.follow(position.offset(m, r.end, enc), .right, since),
+                    } else null,
+                    .extra = extra,
+                };
+            }
+            // By the server's order (sortText), then the label.
+            std.mem.sort(Completion.Item, items, {}, struct {
+                fn lt(_: void, x: Completion.Item, y: Completion.Item) bool {
+                    return switch (std.mem.order(u8, x.sort, y.sort)) {
+                        .lt => true,
+                        .gt => false,
+                        .eq => std.mem.order(u8, x.label, y.label) == .lt,
+                    };
+                }
+            }.lt);
+            c.id = null;
+            c.arena = arena;
+            c.items = items;
+            c.incomplete = cv.incomplete;
+            c.serial +%= 1;
+        },
         .hover => |hv| {
             const hs = &s.hover;
             if (hs.server != sv or hs.id != hv.id) return;
@@ -730,6 +856,8 @@ pub const Set = struct {
     binary: ?Binary = null,
     /// `command[0]` is a plugin's own copy.
     bundled: bool = false,
+    /// How to install its program (#212); empty: none given.
+    install_hint: []const u8 = "",
 
     /// The program and its arguments: `binary.path` in the command's
     /// first place, `binary.args` in the rest's.
@@ -795,11 +923,11 @@ pub fn setFor(config: *const Config, o: *const Files.Open) ?Set {
             if (std.mem.eql(u8, n, ls.language)) break true;
         } else false else false;
         if (!hit) continue;
-        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]) };
+        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint };
         // A binary alone: Zig's built-in zls run its way, else its path.
         const zig_builtin = ls.command == null and b.path == null and std.mem.eql(u8, ls.language, "zig");
         const command = ls.command orelse if (zig_builtin) zls else if (b.path != null) &.{} else return null;
-        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]) };
+        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint };
     }
     for (config.language_servers) |ls| if (std.mem.eql(u8, ls.language, "zig")) return null;
     const l = o.language orelse return null;
@@ -1158,6 +1286,28 @@ test "config: a server for other files by file_types, \"zig\": null turns zls of
     try testing.expect(z.s.zls_missing and z.s.servers.items[0].gave_up);
 }
 
+test "a plugin's server not installed (#212): its install hint said once, not tried again" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var m: Rig = undefined;
+    try m.init("{\"language_servers\":{\"python\":{\"command\":[\"pyright-langserver\"],\"file_types\":[\".py\"]}}}");
+    defer m.deinit();
+    const ls = @constCast(m.config.language_servers);
+    ls[0].plugin = "python";
+    ls[0].install_hint = "npm i -g pyright";
+    m.f.fail = error.NotFound;
+    _ = try m.open("m.py", "x");
+    try m.frame(0);
+    const n = m.s.notice orelse return error.TestNoNotice;
+    try testing.expect(std.mem.indexOf(u8, n.text, "npm i -g pyright") != null);
+    try testing.expect(std.mem.indexOf(u8, n.text, "pyright-langserver") != null);
+    try testing.expect(m.s.servers.items[0].gave_up);
+    m.s.notice = null;
+    try m.frame(1000);
+    try m.frame(60_000);
+    try testing.expectEqual(null, m.s.notice);
+    try testing.expectEqual(0, m.s.servers.items[0].deaths_len);
+}
+
 test "restart (#182): servers started under settings no longer in force stop, and start again only as the settings now say" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
@@ -1325,6 +1475,39 @@ test "hover: replies out of order, a newer question makes the older reply unused
     try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"contents\":{{\"kind\":\"markdown\",\"value\":\"```zig\\nconst abc\\n```\"}},\"range\":{{\"start\":{{\"line\":0,\"character\":7}},\"end\":{{\"line\":0,\"character\":10}}}}}}}}", .{kb});
     try testing.expect(r.s.hover.popup);
     try testing.expectEqualStrings("```zig\nconst abc\n```", r.s.hoverAt(&o.doc, 9).?.text.?);
+}
+
+test "completion (#226): an older answer unused; ranges follow typing since; triggers" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("a.zig", "std.");
+    try r.frame(0);
+    try r.answerInit("{\"capabilities\":{\"textDocumentSync\":2,\"completionProvider\":{\"triggerCharacters\":[\".\"]}}}");
+    try testing.expectEqualStrings(".", r.s.triggersOf(&o.doc));
+    try testing.expect(try r.s.askCompletion(&o.doc, 4, '.'));
+    try r.frame(0);
+    const first = (try r.last("textDocument/completion")).object.get("id").?.integer;
+    try testing.expect(try r.s.askCompletion(&o.doc, 4, null));
+    try r.frame(0);
+    const second = (try r.last("textDocument/completion")).object.get("id").?.integer;
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"label\":\"old\"}}]}}", .{first});
+    try testing.expectEqual(0, r.s.completion.items.len);
+    // Typed on before the answer: its ranges follow.
+    try o.doc.editor.buffer.edit(0, &.{.{ .from = 4, .to = 4, .text = "de" }});
+    const serial = r.s.completion.serial;
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"label\":\"zeta\",\"sortText\":\"2\"}},{{\"label\":\"debug\",\"sortText\":\"1\",\"textEdit\":{{\"range\":{{\"start\":{{\"line\":0,\"character\":4}},\"end\":{{\"line\":0,\"character\":4}}}},\"newText\":\"debug\"}},\"additionalTextEdits\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":0}}}},\"newText\":\"x\"}}]}}]}}", .{second});
+    const c = &r.s.completion;
+    try testing.expect(c.serial != serial);
+    try testing.expectEqual(2, c.items.len);
+    try testing.expectEqualStrings("debug", c.items[0].label); // by sortText
+    try testing.expectEqual(4, c.items[0].range.?.from);
+    try testing.expectEqual(6, c.items[0].range.?.to); // "de" typed since
+    try testing.expectEqual(0, c.items[0].extra[0].from);
+    // The file closed: the answer goes.
+    r.s.forget(&o.doc);
+    try testing.expectEqual(0, r.s.completion.items.len);
 }
 
 fn diagnoseOnce(gpa: std.mem.Allocator, b: *Buffer, d: *decoration.Decorations) !void {

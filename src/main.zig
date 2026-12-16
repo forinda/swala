@@ -277,6 +277,7 @@ pub fn main(init: std.process.Init) !u8 {
     app.exit_after_first = std.mem.eql(u8, env.get("SWALA_STARTUP_EXIT") orelse "", "1");
     view.shown = .{ .ctx = &app, .call = App.shown };
     try app.apply();
+    if (shown) |o| try app.suggestFor(o);
     const wake_ui: @import("watch.zig").Done = .{ .ctx = &ui, .call = struct {
         fn call(ctx: *anyopaque) void {
             const u: *zui.Ui = @ptrCast(@alignCast(ctx));
@@ -545,6 +546,24 @@ const App = struct {
         const app: *App = @ptrCast(@alignCast(ctx));
         app.language = o.languageName();
         app.apply() catch |e| std.log.warn("{s}: options not applied: {t}", .{ o.doc.path, e });
+        app.suggestFor(o) catch |e| std.log.warn("{s}: no plugin suggested: {t}", .{ o.doc.path, e });
+    }
+
+    /// The plugin for a file swala can't color or has no server for (#217).
+    fn suggestFor(app: *App, o: *const Files.Open) error{OutOfMemory}!void {
+        if (o.doc.isUntitled()) return;
+        var ids: [64][]const u8 = undefined;
+        var n: usize = 0;
+        if (app.plugins) |set| for (set.plugins) |p| {
+            if (n == ids.len) break;
+            ids[n] = p.id;
+            n += 1;
+        };
+        try @import("view/suggest_bar.zig").consider(app.view, .{
+            .name = std.fs.path.basename(o.doc.path),
+            .language = o.languageName(),
+            .has_server = Servers.setFor(app.config, o) != null,
+        }, .{ .installed = ids[0..n], .disabled = app.config.disabled }, build_options.version);
     }
 
     fn handler(app: *App, ui: *zui.Ui) remote.Handler {
@@ -1220,6 +1239,8 @@ test {
     _ = @import("layers.zig");
     _ = @import("settings_window.zig");
     _ = @import("plugin.zig");
+    _ = @import("markdown.zig");
+    _ = @import("suggest.zig");
     _ = @import("watch.zig");
     _ = @import("commands.zig");
     _ = @import("readme.zig");
@@ -1426,13 +1447,13 @@ test "the theme follows the desktop's color scheme while swala runs, dark when i
     defer w.close();
     w.advance(100);
     try ui.run(io, &w, &app, App.build); // no preference: dark
-    try std.testing.expectEqual(zui.Theme.dark.colors.background, ui.theme.colors.background);
-    try std.testing.expectEqual(zui.Theme.dark.colors.background, s.theme.ui.colors.background);
+    try std.testing.expectEqual(@import("theme.zig").Theme.vscode_dark.ui.colors.background, ui.theme.colors.background);
+    try std.testing.expectEqual(@import("theme.zig").Theme.vscode_dark.ui.colors.background, s.theme.ui.colors.background);
     ui.system.color_scheme = .light;
     w.advance(100);
     try ui.run(io, &w, &app, App.build);
-    try std.testing.expectEqual(zui.Theme.light.colors.background, ui.theme.colors.background);
-    try std.testing.expectEqual(zui.Theme.light.colors.background, s.theme.ui.colors.background); // what highlighters read
+    try std.testing.expectEqual(@import("theme.zig").Theme.vscode_light.ui.colors.background, ui.theme.colors.background);
+    try std.testing.expectEqual(@import("theme.zig").Theme.vscode_light.ui.colors.background, s.theme.ui.colors.background); // what highlighters read
 }
 
 test "Ctrl+, opens the Settings tab; moved into its window and closed there, Ctrl+, opens the tab again" {
@@ -1567,7 +1588,7 @@ test "a new theme in config.json applies while swala runs: colors and syntax, st
         try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
     try env.put("SWALA_FONT_DISCOVERY", "off");
     try tmp.dir.createDirPath(io, "config/swala/themes");
-    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/sea-dark.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"surface\": \"#181818\" }, \"syntax\": { \"string.special.key\": \"#40a0ff\" } }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/sea-dark.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"surface\": \"#101820\" }, \"syntax\": { \"string.special.key\": \"#40a0ff\" } }" });
     try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/sea-light.json", .data = "{ \"inherits\": \"light\", \"ui\": { \"surface\": \"#f0f0f0\" } }" });
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
@@ -1580,15 +1601,15 @@ test "a new theme in config.json applies while swala runs: colors and syntax, st
     defer w.close();
     w.advance(50);
     try ui.run(io, &w, &app, App.build);
-    try std.testing.expectEqual(zui.Theme.dark.colors.surface, ui.theme.colors.surface);
+    try std.testing.expectEqual(@import("theme.zig").Theme.vscode_dark.ui.colors.surface, ui.theme.colors.surface);
     const before = s.set.generation;
     // A high contrast color kept for the old theme: dropped by the
     // reload (the theme's address and background may stay the same).
     try s.view.contrast_cache.put(gpa, 0, zui.Color.hex(0x123456));
     try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "theme", "\"sea\"");
     try app.reload();
-    try std.testing.expectEqual(zui.Color.hex(0x181818), ui.theme.colors.surface);
-    try std.testing.expectEqual(zui.Color.hex(0x181818), s.theme.ui.colors.surface); // what highlighters read
+    try std.testing.expectEqual(zui.Color.hex(0x101820), ui.theme.colors.surface);
+    try std.testing.expectEqual(zui.Color.hex(0x101820), s.theme.ui.colors.surface); // what highlighters read
     try std.testing.expect(s.set.generation != before); // their styles resolved again
     try std.testing.expectEqual(0, s.view.contrast_cache.count());
     try std.testing.expect(s.theme.resolve("string.special.key") != null);
