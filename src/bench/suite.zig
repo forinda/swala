@@ -41,9 +41,12 @@
 //!   rules (ms), and every path fuzzy-ranked against a query as typed,
 //!   "c" to "component", as zui's palette ranks its items each frame
 //!   (ms per keystroke, the slowest of them per sample).
-//! - `wasm_loop`, `wasm_calls` (#232): the WebAssembly interpreter on a
-//!   module built by Zig (`wasm/testdata/run.wasm`): a hash loop of
-//!   1,000,000 steps and `fib(25)`'s 240,000 calls (ms).
+//! - `wasm_loop`, `wasm_calls`, `wasm_memory` (#232): the WebAssembly
+//!   interpreter on a module built by Zig (`wasm/testdata/run.wasm`): a
+//!   hash loop of 1,000,000 steps, `fib(25)`'s 240,000 calls, and 2 MiB
+//!   written a byte at a time (ms).
+//! - `wasm_start`: that module read, validated, instantiated and freed,
+//!   as a plugin starts (ms).
 // ponytail: frames are timed in the window's 1920×1080 at scale 1; the
 // 4K budget is #310's.
 
@@ -216,25 +219,44 @@ pub const Bench = struct {
         const W = @import("../wasm/wasm.zig");
         const loop_wanted = b.wants("wasm_loop");
         const calls_wanted = b.wants("wasm_calls");
-        if (!loop_wanted and !calls_wanted) return;
-        var m = try W.parse(b.gpa, @embedFile("../wasm/testdata/run.wasm"), .{}, null);
-        defer m.deinit();
-        try W.validate.validate(b.gpa, &m, .{}, null);
+        const memory_wanted = b.wants("wasm_memory");
+        const start_wanted = b.wants("wasm_start");
+        if (!loop_wanted and !calls_wanted and !memory_wanted and !start_wanted) return;
+        const bytes = @embedFile("../wasm/testdata/run.wasm");
         const Host = struct {
             fn log(_: ?*anyopaque, _: *W.Instance, _: []const u64, _: []u64) W.Instance.Trap!void {}
         };
-        var inst = try W.Instance.init(b.gpa, &m, &.{.{ .func = .{
+        const externs: []const W.Instance.Extern = &.{.{ .func = .{
             .type = .{ .params = &.{ .i32, .i32 }, .results = &.{} },
             .call = Host.log,
-        } }}, .{ .fuel = std.math.maxInt(u64) }, null);
+        } }};
+        const samples = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(samples);
+        if (start_wanted) {
+            b.begin(b.warmup + b.samples);
+            for (0..b.warmup + b.samples) |i| {
+                const t = b.now();
+                var sm = try W.parse(b.gpa, bytes, .{}, null);
+                defer sm.deinit();
+                try W.validate.validate(b.gpa, &sm, .{}, null);
+                var si = try W.Instance.init(b.gpa, &sm, externs, .{ .fuel = std.math.maxInt(u64) }, null);
+                si.deinit();
+                if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+            }
+            try b.record("wasm_start", "time", "ms", samples);
+        }
+        var m = try W.parse(b.gpa, bytes, .{}, null);
+        defer m.deinit();
+        try W.validate.validate(b.gpa, &m, .{}, null);
+        var inst = try W.Instance.init(b.gpa, &m, externs, .{ .fuel = std.math.maxInt(u64) }, null);
         defer inst.deinit();
         const n: u64 = if (b.scale == .tiny) 1000 else 1_000_000;
         const fib: u64 = if (b.scale == .tiny) 10 else 25;
-        const samples = try b.gpa.alloc(f64, b.samples);
-        defer b.gpa.free(samples);
+        const passes: u64 = if (b.scale == .tiny) 1 else 32;
         for ([_]struct { name: []const u8, wanted: bool, func: []const u8, arg: u64, want: u64 }{
             .{ .name = "wasm_loop", .wanted = loop_wanted, .func = "mix", .arg = n, .want = mixed(n) },
             .{ .name = "wasm_calls", .wanted = calls_wanted, .func = "fib", .arg = fib, .want = if (fib == 25) 75025 else 55 },
+            .{ .name = "wasm_memory", .wanted = memory_wanted, .func = "fill", .arg = passes, .want = filled(passes) },
         }) |c| {
             if (!c.wanted) continue;
             b.begin(b.warmup + b.samples);
@@ -254,6 +276,13 @@ pub const Bench = struct {
         var h: u32 = 2166136261;
         for (0..n) |i| h = (h ^ @as(u32, @intCast(i & 0xff))) *% 16777619;
         return h;
+    }
+
+    /// `run.zig`'s `fill`: the checksum of its last pass.
+    fn filled(passes: u64) u64 {
+        var s: u32 = 0;
+        for (0..1 << 16) |i| s +%= @as(u8, @truncate(i +% (passes - 1)));
+        return s;
     }
 
     fn wants(b: *Bench, name: []const u8) bool {
