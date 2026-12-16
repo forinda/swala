@@ -30,6 +30,10 @@
   // keymap.json goes over them.
   "keymap_preset": "vscode",
 
+  // File icons from a plugin's icon set: "<plugin>:<set>", or the
+  // set's name alone while one plugin has it; "" for swala's own.
+  "icon_set": "",
+
   // Columns per tab, 1 to 16.
   "tab_width": 4,
 
@@ -46,6 +50,10 @@
   // Completion at the caret as you type (Ctrl+Space asks any time).
   "completion": true,
 
+  // Values a language conceals (.env's) drawn as bullets until shown:
+  // the eye in the status bar, or Toggle Concealed Values.
+  "conceal": true,
+
   // Settings per language, by name: { "markdown": { "tab_width": 2 } }.
   "languages": {},
 
@@ -61,8 +69,14 @@
 
   // Plugins (folders in ~/.local/share/swala/plugins/): those turned off
   // by id, still installed. { "disabled": ["rust"] }; "suggest": the
-  // plugin for a file swala can't color or has no server for, suggested.
-  "plugins": { "disabled": [], "suggest": true },
+  // plugin for a file swala can't color or has no server for, suggested;
+  // "sources": the indexes plugins are installed from (https); a plugin
+  // the plugins repo's names is its, others' are marked not reviewed.
+  "plugins": {
+    "disabled": [],
+    "suggest": true,
+    "sources": ["https://github.com/forinda/swala-plugins/releases/download/index/index.json"]
+  },
 
   // Variables for the programs swala starts (language servers), over
   // your login shell's environment; null unsets one. In a folder's own

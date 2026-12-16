@@ -25,6 +25,7 @@ const zui = @import("zui");
 const Files = @import("../files.zig").Files;
 const View = @import("../view.zig").View;
 const groups = @import("groups.zig");
+const icons = @import("../icons.zig");
 const log = std.log.scoped(.swala);
 
 /// The strip's height: none without open files to show, or fonts.
@@ -75,6 +76,10 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         off += 1;
     }
     const labels = try f.arena.alloc([]const u8, list.len + off);
+    // Each file's icon (the icon set's, else swala's), none for the pages.
+    const tab_icons = try f.arena.alloc(?zui.icons.Icon, list.len + off);
+    @memset(tab_icons[0..off], null);
+    for (list, tab_icons[off..]) |o, *ic| ic.* = icons.file(if (o.doc.isUntitled()) "" else std.fs.path.basename(o.doc.path), false, false);
     for (pages[0..off], labels[0..off]) |p, *l| l.* = if (p == .welcome) "Welcome" else "Settings";
     for (list, labels[off..]) |o, *l| {
         const name = if (o.doc.isUntitled()) "Untitled" else std.fs.path.basename(o.doc.path);
@@ -88,7 +93,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     const before: ?usize = if (v.welcome_shown) 0 else if (v.settings_shown) off - 1 else if (shownIndex(v)) |i| i + off else null;
     var sel = before orelse 0;
     const first_node = f.semantics.nodes.items.len;
-    const r = try zui.widgets.tabBar(f, @src(), rect, labels, &sel, .{ .label = "Open Files", .closable = true, .reorder = true });
+    const r = try zui.widgets.tabBar(f, @src(), rect, labels, &sel, .{ .label = "Open Files", .closable = true, .reorder = true, .icons = tab_icons });
     // The preview tab says so.
     // ponytail: zui 0.5's tabs draw no italic label; the description
     // tells it apart until a richer tab (forinda/z-ui#670).

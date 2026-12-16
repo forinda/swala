@@ -1,0 +1,1 @@
+**Concealed values**: a `.env` file's values are drawn as bullets except on the lines with a caret; the eye in the status bar or Toggle Concealed Values shows them, and `"conceal": false` turns it off (#254, with the `.env` plugin 0.2.0).

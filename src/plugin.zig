@@ -31,6 +31,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const zui = @import("zui");
 const Io = std.Io;
 const jsonc = @import("jsonc.zig");
 const config = @import("config.zig");
@@ -38,7 +39,7 @@ const layers = @import("layers.zig");
 const languages = @import("syntax/languages.zig");
 const lexer = @import("syntax/lexer.zig");
 const highlight = @import("syntax/highlight.zig");
-const Theme = @import("theme.zig").Theme;
+const ColorTheme = @import("theme.zig").Theme;
 const code_plugin = @import("code_plugin.zig");
 
 const log = std.log.scoped(.swala);
@@ -83,12 +84,18 @@ pub const Plugin = struct {
     source: Source,
     /// Who made it, as written ("Ada Lovelace <ada@example.org>").
     authors: []const []const u8 = &.{},
+    /// Who publishes it, and what it is in a line (#100); "" when the
+    /// manifest gives none or one that isn't a line of text.
+    publisher: []const u8 = "",
+    description: []const u8 = "",
     /// Words to find it by (`rust`, `language-server`): `validId`'s form.
     tags: []const []const u8 = &.{},
     /// Its file types for languages swala knows (others it leaves out).
     file_types: []const config.FileType = &.{},
     language_servers: []const Server = &.{},
     grammars: []const Grammar = &.{},
+    themes: []const Theme = &.{},
+    icon_sets: []const IconSet = &.{},
     /// Its WebAssembly code (#234), run by `code_plugin.zig`.
     code: ?Code = null,
 };
@@ -115,6 +122,45 @@ pub const max_panels = 4;
 pub const max_panel_title = 48;
 /// A module's size limit, in bytes.
 pub const max_module = 4 * 1024 * 1024;
+
+/// A theme a plugin contributes (#86): `name` (`validId`'s form; in
+/// config.json `<plugin>:<name>`), its title as shown, and its two
+/// variants' files, absolute, inside the plugin's folder.
+pub const Theme = struct {
+    name: []const u8,
+    title: []const u8,
+    light: []const u8,
+    dark: []const u8,
+};
+
+/// An icon set a plugin contributes (#103): an Iconify JSON set in its
+/// folder (`set`, absolute) and which of its icons files get.
+pub const IconSet = struct {
+    name: []const u8,
+    title: []const u8,
+    set: []const u8,
+    files: FileIcons,
+};
+
+/// Icon names by file type (`.zig`, without case), whole file name and
+/// folder name, with a default for files and one for folders ("": none).
+pub const FileIcons = struct {
+    types: []const NamedIcon = &.{},
+    names: []const NamedIcon = &.{},
+    folders: []const NamedIcon = &.{},
+    file: []const u8 = "",
+    folder: []const u8 = "",
+};
+
+pub const NamedIcon = struct { key: []const u8, icon: []const u8 };
+
+/// Icon sets read from one manifest, and entries per map; the rest are
+/// left out.
+pub const max_icon_sets = 8;
+pub const max_icon_entries = 1024;
+
+/// Themes read from one manifest; the rest are left out.
+pub const max_themes = 32;
 
 /// A tree-sitter grammar a plugin contributes (#215): its language, whose
 /// queries `scan` reads from these files.
@@ -200,6 +246,7 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, id: []const u8, path: []con
     const own_id = str(o, "id") orelse return refuse(path, "id: not a string");
     if (!validId(own_id) or !std.mem.eql(u8, own_id, id)) return refuse(path, "id: not the folder's name (a-z, 0-9 and -, up to 64)");
     const name = str(o, "name") orelse return refuse(path, "name: not a string");
+    if (name.len == 0 or name.len > 256 or !shown(name)) return refuse(path, "name: not a line of text");
     const version = str(o, "version") orelse return refuse(path, "version: not a string");
     _ = std.SemanticVersion.parse(version) catch return refuse(path, "version: not a version (1.2.0)");
     const range = str(o, "swala") orelse return refuse(path, "swala: not a string");
@@ -222,7 +269,14 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, id: []const u8, path: []con
             p.authors = try stringsOf(a, path, k, e.value_ptr.*, max_authors, authorOk);
         } else if (std.mem.eql(u8, k, "tags")) {
             p.tags = try stringsOf(a, path, k, e.value_ptr.*, max_tags, tagOk);
-        } else if (!known(k, &.{ "schema", "id", "name", "version", "swala", "description", "publisher", "license", "homepage" }))
+        } else if (std.mem.eql(u8, k, "publisher") or std.mem.eql(u8, k, "description")) {
+            // A line of text (an author's rules), else left out.
+            const line = if (e.value_ptr.* == .string and lineOk(e.value_ptr.string)) e.value_ptr.string else {
+                warn("{s}/plugin.json: {s}: not a line of text; left out", .{ path, k });
+                continue;
+            };
+            if (k[0] == 'p') p.publisher = line else p.description = line;
+        } else if (!known(k, &.{ "schema", "id", "name", "version", "swala", "license", "homepage" }))
             warn("{s}/plugin.json: {s}: not a setting; left out", .{ path, k });
     }
     return p;
@@ -284,10 +338,139 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
             p.grammars = out.items;
         } else if (std.mem.eql(u8, k, "wasm")) {
             p.code = try codeOf(a, p.path, v);
-        } else if (known(k, &.{ "formatters", "linters", "themes", "icon_sets" })) {
+        } else if (std.mem.eql(u8, k, "themes")) {
+            if (v != .array) {
+                warn("{s}/plugin.json: contributes.themes: not a list; left out", .{p.path});
+                continue;
+            }
+            var out: std.ArrayList(Theme) = .empty;
+            for (v.array.items, 0..) |item, i| {
+                if (out.items.len == max_themes) {
+                    warn("{s}/plugin.json: contributes.themes: over {d}; the rest left out", .{ p.path, max_themes });
+                    break;
+                }
+                if (try themeOf(a, p.path, i, item)) |t| try out.append(a, t);
+            }
+            p.themes = out.items;
+        } else if (std.mem.eql(u8, k, "icon_sets")) {
+            if (v != .array) {
+                warn("{s}/plugin.json: contributes.icon_sets: not a list; left out", .{p.path});
+                continue;
+            }
+            var out: std.ArrayList(IconSet) = .empty;
+            for (v.array.items, 0..) |item, i| {
+                if (out.items.len == max_icon_sets) {
+                    warn("{s}/plugin.json: contributes.icon_sets: over {d}; the rest left out", .{ p.path, max_icon_sets });
+                    break;
+                }
+                if (try iconSetOf(a, p.path, i, item)) |t| try out.append(a, t);
+            }
+            p.icon_sets = out.items;
+        } else if (known(k, &.{ "formatters", "linters" })) {
             log.debug("{s}/plugin.json: contributes.{s}: not used yet", .{ p.path, k });
         } else warn("{s}/plugin.json: contributes.{s}: not a kind of contribution; left out", .{ p.path, k });
     }
+}
+
+/// `{ "name", "title", "set": "<file>.json", "files": { "types",
+/// "names", "folders", "file", "folder" } }`; null, warned, when its set
+/// isn't a `.json` file inside the plugin's folder. A wrong entry of its
+/// map is left out alone.
+fn iconSetOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?IconSet {
+    if (v != .object) {
+        warn("{s}/plugin.json: icon_sets[{d}]: not an object; left out", .{ path, i });
+        return null;
+    }
+    const o = v.object;
+    const name = str(o, "name") orelse "";
+    if (!validId(name)) {
+        warn("{s}/plugin.json: icon_sets[{d}]: no name (a-z, 0-9 and -); left out", .{ path, i });
+        return null;
+    }
+    const title = str(o, "title") orelse name;
+    if (title.len == 0 or title.len > 128 or !shown(title)) {
+        warn("{s}/plugin.json: icon set {s}: title: not a line of text; left out", .{ path, name });
+        return null;
+    }
+    const set = (if (o.get("set")) |x| try inside(a, path, x) else null) orelse "";
+    if (!std.mem.endsWith(u8, set, ".json")) {
+        warn("{s}/plugin.json: icon set {s}: set: not a .json file inside the plugin's folder; left out", .{ path, name });
+        return null;
+    }
+    var files: FileIcons = .{};
+    if (o.get("files")) |fv| if (fv == .object) {
+        const m = fv.object;
+        files.types = try iconMap(a, path, name, m, "types", true);
+        files.names = try iconMap(a, path, name, m, "names", false);
+        files.folders = try iconMap(a, path, name, m, "folders", false);
+        files.file = iconName(path, name, m, "file");
+        files.folder = iconName(path, name, m, "folder");
+    } else warn("{s}/plugin.json: icon set {s}: files: not an object; left out", .{ path, name });
+    return .{ .name = name, .title = title, .set = set, .files = files };
+}
+
+/// `files.<key>`: keys (types: `.ext`, lowercased; else names) to icon
+/// names (`validId`'s form), at most `max_icon_entries`.
+fn iconMap(a: std.mem.Allocator, path: []const u8, set: []const u8, m: std.json.ObjectMap, key: []const u8, types: bool) error{OutOfMemory}![]const NamedIcon {
+    const v = m.get(key) orelse return &.{};
+    if (v != .object) {
+        warn("{s}/plugin.json: icon set {s}: files.{s}: not an object; left out", .{ path, set, key });
+        return &.{};
+    }
+    var out: std.ArrayList(NamedIcon) = .empty;
+    var it = v.object.iterator();
+    while (it.next()) |e| {
+        if (out.items.len == max_icon_entries) {
+            warn("{s}/plugin.json: icon set {s}: files.{s}: over {d}; the rest left out", .{ path, set, key, max_icon_entries });
+            break;
+        }
+        const k = e.key_ptr.*;
+        const ok = if (types) extensionOk(k) else fileNameOk(k) and std.mem.indexOfScalar(u8, k, '*') == null;
+        const icon = if (e.value_ptr.* == .string and validId(e.value_ptr.string)) e.value_ptr.string else "";
+        if (!ok or icon.len == 0) {
+            warn("{s}/plugin.json: icon set {s}: files.{s}.{s}: not a name and an icon's; left out", .{ path, set, key, k });
+            continue;
+        }
+        try out.append(a, .{ .key = if (types) try std.ascii.allocLowerString(a, k) else k, .icon = icon });
+    }
+    return out.items;
+}
+
+fn iconName(path: []const u8, set: []const u8, m: std.json.ObjectMap, key: []const u8) []const u8 {
+    const v = m.get(key) orelse return "";
+    if (v == .string and validId(v.string)) return v.string;
+    warn("{s}/plugin.json: icon set {s}: files.{s}: not an icon's name; left out", .{ path, set, key });
+    return "";
+}
+
+/// `{ "name", "title", "light", "dark" }`: both variants, `.json` files
+/// inside the plugin's folder; null, warned, otherwise.
+fn themeOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?Theme {
+    if (v != .object) {
+        warn("{s}/plugin.json: themes[{d}]: not an object; left out", .{ path, i });
+        return null;
+    }
+    const o = v.object;
+    const name = str(o, "name") orelse "";
+    if (!validId(name)) {
+        warn("{s}/plugin.json: themes[{d}]: no name (a-z, 0-9 and -); left out", .{ path, i });
+        return null;
+    }
+    const title = str(o, "title") orelse name;
+    if (title.len == 0 or title.len > 128 or !shown(title)) {
+        warn("{s}/plugin.json: theme {s}: title: not a line of text; left out", .{ path, name });
+        return null;
+    }
+    var files: [2][]const u8 = undefined;
+    for ([_][]const u8{ "light", "dark" }, &files) |k, *f| {
+        const file = (if (o.get(k)) |x| try inside(a, path, x) else null) orelse "";
+        if (!std.mem.endsWith(u8, file, ".json")) {
+            warn("{s}/plugin.json: theme {s}: {s}: not a .json file inside the plugin's folder; left out (a theme needs both variants)", .{ path, name, k });
+            return null;
+        }
+        f.* = file;
+    }
+    return .{ .name = name, .title = title, .light = files[0], .dark = files[1] };
 }
 
 /// `{ "module": "pets.wasm", "api": 1, "panels": [ { "id", "title" } ] }`;
@@ -526,10 +709,14 @@ fn lexerRules(a: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!?lexer
             r.keywords = out;
         } else if (std.mem.eql(u8, k, "key_value")) {
             r.key_value = if (val == .string and val.string.len == 1 and printable(val.string)) val.string[0] else return null;
+        } else if (std.mem.eql(u8, k, "conceal")) {
+            // What to hide until shown (#220): a key's value.
+            r.conceal = if (val == .string and std.mem.eql(u8, val.string, "values")) true else return null;
         } else if (std.mem.eql(u8, k, "variables")) {
             r.variables = if (val == .string and val.string.len == 1 and printable(val.string)) val.string[0] else return null;
         } else return null;
     }
+    if (r.conceal and r.key_value == null) return null;
     // Each a quote the rules have.
     for (interpolate) |item| {
         if (item != .string or item.string.len != 1) return null;
@@ -626,7 +813,7 @@ pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []
             warn("{s}: grammar {s}: its library for {s} won't load", .{ manifest, name, host });
             continue;
         }
-        var h = highlight.Highlighter.of(gpa, l, &Theme.dark) catch |e| switch (e) {
+        var h = highlight.Highlighter.of(gpa, l, &ColorTheme.dark) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
                 warn("{s}: grammar {s}: its queries: {t}", .{ manifest, name, e });
@@ -700,9 +887,32 @@ fn stringsOf(a: std.mem.Allocator, path: []const u8, key: []const u8, v: std.jso
 }
 
 fn authorOk(s: []const u8) bool {
-    if (s.len == 0 or s.len > max_author or !std.unicode.utf8ValidateSlice(s)) return false;
-    for (s) |ch| if (ch < ' ' or ch == 0x7f) return false;
+    return s.len > 0 and s.len <= max_author and shown(s);
+}
+
+/// A description's length limit, in bytes.
+pub const max_description = 512;
+
+fn lineOk(s: []const u8) bool {
+    return s.len <= max_description and shown(s);
+}
+
+/// `s` is text that draws as it reads: UTF-8 without controls (C0, DEL,
+/// C1), format characters (bidi controls, zero-width ones) or line and
+/// paragraph separators, so a name or line can't pass for another.
+pub fn shown(s: []const u8) bool {
+    var it = (std.unicode.Utf8View.init(s) catch return false).iterator();
+    while (it.nextCodepoint()) |cp| switch (zui.text.category.of(cp)) {
+        .cc, .cf, .zl, .zp, .cs, .cn => return false,
+        else => {},
+    };
     return true;
+}
+
+test "text a plugin shows: no controls, bidi or invisible characters" {
+    try testing.expect(shown("Rust: rust-analyzer, ünïcode ✓"));
+    for ([_][]const u8{ "a\x07b", "a\x7fb", "a\u{85}b", "a\u{202e}b", "a\u{200b}b", "a\u{2066}b", "a\u{feff}b", "a\u{2028}b", "a\xffb" }) |bad|
+        try testing.expect(!shown(bad));
 }
 
 fn tagOk(s: []const u8) bool {
@@ -757,9 +967,8 @@ pub fn scan(gpa: std.mem.Allocator, io: Io, places: layers.Places, swala_version
     var seen: std.StringHashMapUnmanaged(void) = .empty;
 
     var roots: std.ArrayList(struct { []const u8, Source }) = .empty;
-    if (absolute(places.xdg_data_home)) |h| {
-        try roots.append(a, .{ try std.fmt.allocPrint(a, "{s}/swala/plugins", .{std.mem.trimEnd(u8, h, "/")}), .user });
-    } else if (absolute(places.home)) |h| try roots.append(a, .{ try std.fmt.allocPrint(a, "{s}/.local/share/swala/plugins", .{std.mem.trimEnd(u8, h, "/")}), .user });
+    var user_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (userRoot(&user_buf, places)) |r| try roots.append(a, .{ try a.dupe(u8, r), .user });
     const dirs = if (places.xdg_data_dirs) |d| (if (d.len == 0) "/usr/local/share:/usr/share" else d) else "/usr/local/share:/usr/share";
     var it = std.mem.splitScalar(u8, dirs, ':');
     while (it.next()) |d| if (absolute(d)) |dir|
@@ -908,6 +1117,14 @@ fn readFile(a: std.mem.Allocator, io: Io, path: []const u8, max: usize) error{Ou
     };
 }
 
+/// The user's plugins folder: `$XDG_DATA_HOME/swala/plugins`, else
+/// `~/.local/share/swala/plugins`; null without either (or too long).
+pub fn userRoot(buf: []u8, places: layers.Places) ?[]const u8 {
+    if (absolute(places.xdg_data_home)) |h| return std.fmt.bufPrint(buf, "{s}/swala/plugins", .{std.mem.trimEnd(u8, h, "/")}) catch null;
+    if (absolute(places.home)) |h| return std.fmt.bufPrint(buf, "{s}/.local/share/swala/plugins", .{std.mem.trimEnd(u8, h, "/")}) catch null;
+    return null;
+}
+
 fn absolute(p: ?[]const u8) ?[]const u8 {
     const s = p orelse return null;
     return if (s.len > 0 and std.fs.path.isAbsolute(s)) s else null;
@@ -944,6 +1161,69 @@ fn parseTest(a: std.mem.Allocator, text: []const u8, id: []const u8) !?Plugin {
     return parse(a, text, id, "/p/rust", .user, "0.3.0");
 }
 
+test "a manifest's themes (#86): both variants, inside its folder, else left out naming it" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // the warnings are what's tested
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const before = problems;
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "rust", "name": "Rust", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "themes": [
+        \\    { "name": "ocean", "title": "Ocean Deep", "light": "themes/ocean-light.json", "dark": "themes/ocean-dark.json" },
+        \\    { "name": "half", "light": "themes/half-light.json" },
+        \\    { "name": "out", "light": "../x.json", "dark": "themes/out-dark.json" },
+        \\    { "name": "plain", "light": "p.json", "dark": "p.json" },
+        \\    { "name": "Bad Name", "light": "a.json", "dark": "b.json" },
+        \\    { "name": "notjson", "light": "a.txt", "dark": "b.json" },
+        \\    { "name": "spoof", "title": "Oce\u202ean", "light": "a.json", "dark": "b.json" } ] } }
+    , "rust")).?;
+    try testing.expectEqual(2, p.themes.len);
+    try testing.expectEqualStrings("ocean", p.themes[0].name);
+    try testing.expectEqualStrings("Ocean Deep", p.themes[0].title);
+    try testing.expectEqualStrings("/p/rust/themes/ocean-light.json", p.themes[0].light);
+    try testing.expectEqualStrings("/p/rust/themes/ocean-dark.json", p.themes[0].dark);
+    // No title: its name.
+    try testing.expectEqualStrings("plain", p.themes[1].title);
+    try testing.expectEqual(before + 5, problems);
+}
+
+test "a manifest's icon sets (#103): an Iconify file inside its folder, and a map; wrong entries left out" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // the warnings are what's tested
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const before = problems;
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "rust", "name": "Rust", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "icon_sets": [
+        \\    { "name": "seti", "title": "Seti", "set": "icons/seti.json",
+        \\      "files": { "types": { ".zig": "zig", ".RS": "rust", "zig": "bad", ".x": 5 },
+        \\                 "names": { "build.zig": "zig-build", "a/b": "bad", "x": "Not An Id" }, "folders": { "src": "folder-src" },
+        \\                 "file": "file", "folder": "folder" } },
+        \\    { "name": "out", "set": "../x.json", "files": {} },
+        \\    { "name": "png", "set": "i.png", "files": {} },
+        \\    { "name": "spoof", "title": "Se\u202eti", "set": "i.json", "files": {} },
+        \\    { "name": "nomap", "set": "i.json" } ] } }
+    , "rust")).?;
+    try testing.expectEqual(2, p.icon_sets.len);
+    const s = p.icon_sets[0];
+    try testing.expectEqualStrings("Seti", s.title);
+    try testing.expectEqualStrings("/p/rust/icons/seti.json", s.set);
+    try testing.expectEqual(2, s.files.types.len);
+    try testing.expectEqualStrings(".rs", s.files.types[1].key); // lowercased
+    try testing.expectEqualStrings("rust", s.files.types[1].icon);
+    try testing.expectEqual(1, s.files.names.len);
+    try testing.expectEqualStrings("folder-src", s.files.folders[0].icon);
+    try testing.expectEqualStrings("folder", s.files.folder);
+    // No map: plain defaults (none), and its title its name.
+    try testing.expectEqualStrings("nomap", p.icon_sets[1].title);
+    try testing.expectEqualStrings("", p.icon_sets[1].files.file);
+    try testing.expectEqual(before + 7, problems);
+}
+
 test "a manifest gives its servers and file types" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -951,6 +1231,9 @@ test "a manifest gives its servers and file types" {
     try testing.expectEqualStrings("Rust", p.name);
     try testing.expectEqualStrings("1.2.0", p.version);
     try testing.expectEqualStrings("/p/rust", p.path);
+    // For the Plugins page (#100).
+    try testing.expectEqualStrings("swala-plugins", p.publisher);
+    try testing.expectEqualStrings("rust-analyzer and file types for Rust.", p.description);
     try testing.expectEqual(1, p.language_servers.len);
     const s = p.language_servers[0];
     try testing.expectEqualStrings("rust-analyzer", s.name);
@@ -1364,7 +1647,7 @@ test "grammars (#210): one with lexer rules alone: no library, no queries" {
     const p = (try parseTest(a, try withGrammars(a,
         \\{ "name": "dotenv", "names": ["env"], "file_types": [".env"], "files": [".env", ".env.*"],
         \\  "lexer": { "line_comments": ["#"], "quotes": ["\"", "'"], "interpolate": ["\""],
-        \\             "keywords": ["export"], "key_value": "=", "variables": "$" } }
+        \\             "keywords": ["export"], "key_value": "=", "variables": "$", "conceal": "values" } }
     ), "rust")).?;
     try testing.expectEqual(1, p.grammars.len);
     const l = p.grammars[0].language;
@@ -1375,6 +1658,7 @@ test "grammars (#210): one with lexer rules alone: no library, no queries" {
     try testing.expectEqualStrings("export", l.lexer.keywords[0]);
     try testing.expectEqual('=', l.lexer.key_value.?);
     try testing.expectEqual('$', l.lexer.variables.?);
+    try testing.expect(l.lexer.conceal); // #220
 }
 
 test "grammars (#215): one that's wrong is left out alone" {
@@ -1407,6 +1691,10 @@ test "grammars (#215): one that's wrong is left out alone" {
         "{ \"name\": \"x\", \"lexer\": {}, \"injections\": \"i.scm\" }",
         "{ \"name\": \"x\", \"lexer\": {}, \"source\": { \"repository\": \"https://e.org/g\", \"rev\": \"0123456789abcdef0123456789abcdef01234567\" } }",
         "{ \"name\": \"x\", \"lexer\": { \"key_value\": \"ab\" } }",
+        // Concealing (#220): "values" only, and only with a key sign.
+        "{ \"name\": \"x\", \"lexer\": { \"key_value\": \"=\", \"conceal\": \"all\" } }",
+        "{ \"name\": \"x\", \"lexer\": { \"key_value\": \"=\", \"conceal\": true } }",
+        "{ \"name\": \"x\", \"lexer\": { \"conceal\": \"values\" } }",
         "{ \"name\": \"x\", \"lexer\": { \"variables\": \" \" } }",
         "{ \"name\": \"x\", \"lexer\": { \"keywords\": [\"a b\"] } }",
         "{ \"name\": \"x\", \"lexer\": { \"quotes\": [\"'\"], \"interpolate\": [\"\\\"\"] } }",

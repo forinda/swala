@@ -19,7 +19,18 @@ const plugin = @import("plugin.zig");
 const log = std.log.scoped(.swala);
 
 /// The index's size, at most.
-pub const max_index = 1 << 20;
+pub const max_index = 4 << 20;
+
+/// The longest URL taken from an index or `plugins.sources`.
+pub const max_url = 2048;
+
+/// An `https` URL with something after the scheme, printable ASCII, at
+/// most `max_url` bytes: what swala fetches plugins and indexes from.
+pub fn httpsUrl(url: []const u8) bool {
+    if (url.len > max_url or !std.ascii.startsWithIgnoreCase(url, "https://") or url.len == "https://".len) return false;
+    for (url) |c| if (c <= 0x20 or c >= 0x7f) return false;
+    return true;
+}
 /// Plugins read from the index, at most.
 pub const max_entries = 2000;
 /// A list's strings read per entry, at most.
@@ -40,12 +51,30 @@ pub const Entry = struct {
     files: []const []const u8 = &.{},
     /// Its archive.
     url: []const u8 = "",
+    /// The archive's SHA-256, 64 lowercase hex digits; "" when the index
+    /// gives none (it can't be installed then).
+    sha256: []const u8 = "",
+    /// The archive's size in bytes, as the index says.
+    size: u64 = 0,
+    /// The index it came from (#104), set by `plugin_index.merge`.
+    source: []const u8 = "",
+    /// For the Plugins page (#100): a line each, and words to find it by.
+    description: []const u8 = "",
+    publisher: []const u8 = "",
+    tags: []const []const u8 = &.{},
 };
+
+/// The same id in another source than the one used (#104).
+pub const Clash = struct { id: []const u8, source: []const u8 };
 
 pub const Index = struct {
     arena: std.heap.ArenaAllocator,
     /// By id.
     entries: []const Entry = &.{},
+    /// Ids other sources name too, not used.
+    clashes: []const Clash = &.{},
+    /// Sources whose answer wasn't an index.
+    broken: []const []const u8 = &.{},
 
     pub fn deinit(i: *Index) void {
         i.arena.deinit();
@@ -56,24 +85,38 @@ pub const Index = struct {
 pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}!Index {
     var index: Index = .{ .arena = .init(gpa) };
     errdefer index.deinit();
-    const a = index.arena.allocator();
+    const out = parseInto(index.arena.allocator(), bytes) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NotAnIndex => @as([]Entry, &.{}),
+    };
+    std.mem.sortUnstable(Entry, out, {}, struct {
+        fn lt(_: void, x: Entry, y: Entry) bool {
+            return std.mem.order(u8, x.id, y.id) == .lt;
+        }
+    }.lt);
+    index.entries = out;
+    return index;
+}
+
+/// The entries of the index in `bytes`, in its order, in `a`.
+pub fn parseInto(a: std.mem.Allocator, bytes: []const u8) error{ OutOfMemory, NotAnIndex }![]Entry {
     if (bytes.len > max_index) {
-        log.info("plugins index: over {d} bytes; no suggestions", .{max_index});
-        return index;
+        log.info("plugins index: over {d} bytes; left out", .{max_index});
+        return error.NotAnIndex;
     }
     const root = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
-            log.info("plugins index: not JSON; no suggestions", .{});
-            return index;
+            log.info("plugins index: not JSON; left out", .{});
+            return error.NotAnIndex;
         },
     };
-    if (root != .object) return index;
-    const schema = root.object.get("schema") orelse return index;
-    const list = root.object.get("plugins") orelse return index;
+    if (root != .object) return error.NotAnIndex;
+    const schema = root.object.get("schema") orelse return error.NotAnIndex;
+    const list = root.object.get("plugins") orelse return error.NotAnIndex;
     if (schema != .integer or schema.integer != 1 or list != .array) {
-        log.info("plugins index: not schema 1; no suggestions", .{});
-        return index;
+        log.info("plugins index: not schema 1; left out", .{});
+        return error.NotAnIndex;
     }
     var out: std.ArrayList(Entry) = .empty;
     for (list.array.items) |item| {
@@ -83,13 +126,13 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}!Index
             error.Bad => {},
         }
     }
-    std.mem.sortUnstable(Entry, out.items, {}, struct {
-        fn lt(_: void, x: Entry, y: Entry) bool {
-            return std.mem.order(u8, x.id, y.id) == .lt;
-        }
-    }.lt);
-    index.entries = out.items;
-    return index;
+    return out.items;
+}
+
+/// `key`'s string when it's a line of text under 512 bytes, else "".
+fn line(o: std.json.ObjectMap, key: []const u8) []const u8 {
+    const t = text(o, key) catch return "";
+    return if (plugin.shown(t)) t else "";
 }
 
 fn entryOf(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }!Entry {
@@ -97,8 +140,23 @@ fn entryOf(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }!En
     const o = v.object;
     var e: Entry = .{ .id = try text(o, "id"), .name = try text(o, "name"), .version = try text(o, "version"), .swala = try text(o, "swala") };
     if (!plugin.validId(e.id)) return error.Bad;
-    e.url = text(o, "url") catch "";
+    // Only https archives are fetched (#98).
+    const url = text(o, "url") catch "";
+    if (httpsUrl(url)) e.url = url;
+    // Kept in swala's cache; `plugin_index.merge` sets it for a fetched one.
+    const source = text(o, "source") catch "";
+    if (httpsUrl(source)) e.source = source;
+    const sum = text(o, "sha256") catch "";
+    if (sum.len == 64 and for (sum) |c| {
+        if (!std.ascii.isDigit(c) and (c < 'a' or c > 'f')) break false;
+    } else true) e.sha256 = sum;
+    if (o.get("size")) |n| if (n == .integer and n.integer >= 0) {
+        e.size = @intCast(n.integer);
+    };
     e.kinds = try strings(a, o, "kinds");
+    e.tags = try strings(a, o, "tags");
+    e.description = line(o, "description");
+    e.publisher = line(o, "publisher");
     e.languages = try strings(a, o, "languages");
     e.file_types = try strings(a, o, "file_types");
     e.files = try strings(a, o, "files");
@@ -108,8 +166,7 @@ fn entryOf(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }!En
 /// A string field of one printable line, at most 256 bytes.
 fn text(o: std.json.ObjectMap, key: []const u8) error{Bad}![]const u8 {
     const v = o.get(key) orelse return error.Bad;
-    if (v != .string or v.string.len == 0 or v.string.len > 256) return error.Bad;
-    for (v.string) |c| if (c < 0x20 or c == 0x7f) return error.Bad;
+    if (v != .string or v.string.len == 0 or v.string.len > 256 or !plugin.shown(v.string)) return error.Bad;
     return v.string;
 }
 
@@ -221,7 +278,8 @@ const sample =
     \\{ "schema": 1, "plugins": [
     \\  { "id": "python", "version": "0.1.0", "name": "Python", "swala": ">=0.3.0",
     \\    "kinds": ["grammars", "language_servers"], "languages": ["python"],
-    \\    "file_types": [".py", ".pyi"], "files": [], "url": "https://example.org/python.tar.gz", "sha256": "ab", "size": 1 },
+    \\    "file_types": [".py", ".pyi"], "files": [], "url": "https://example.org/python.tar.gz", "sha256": "ab", "size": 1,
+    \\    "description": "Python.", "publisher": "swala-plugins", "tags": ["python"] },
     \\  { "id": "dotenv", "version": "0.1.0", "name": "dotenv", "swala": ">=0.3.0",
     \\    "kinds": ["grammars"], "languages": ["dotenv"], "file_types": [".env"], "files": [".env", ".env.*"], "url": "u" },
     \\  { "id": "aaa-python-lsp", "version": "0.1.0", "name": "Other", "swala": ">=9.0.0",
@@ -241,6 +299,11 @@ test "the index (#217): entries by id; malformed ones and malformed indexes left
     try testing.expectEqualStrings("python", i.entries[3].id);
     try testing.expectEqualStrings(".pyi", i.entries[3].file_types[1]);
     try testing.expectEqualStrings("https://example.org/python.tar.gz", i.entries[3].url);
+    try testing.expectEqualStrings("Python.", i.entries[3].description);
+    try testing.expectEqualStrings("swala-plugins", i.entries[3].publisher);
+    try testing.expectEqualStrings("python", i.entries[3].tags[0]);
+    // An archive only from https (#98): "u" is no URL.
+    try testing.expectEqualStrings("", i.entries[0].url);
     for ([_][]const u8{ "", "{", "[]", "{\"schema\": 2, \"plugins\": []}", "{\"schema\": 1, \"plugins\": 3}" }) |bad| {
         var e = try parse(testing.allocator, bad);
         defer e.deinit();
@@ -307,4 +370,16 @@ test "an empty or missing index suggests nothing (#217)" {
     var i = try parse(testing.allocator, "");
     defer i.deinit();
     try testing.expectEqual(null, pick(i.entries, .{ .name = "x.py", .language = null, .has_server = false }, .{}, "0.3.0"));
+}
+
+test "index text that could pass for other text is left out" {
+    var i = try parse(testing.allocator,
+        \\{ "schema": 1, "plugins": [
+        \\  { "id": "evil", "version": "1.0.0", "name": "Py‮thon", "swala": ">=0.1.0" },
+        \\  { "id": "ok", "version": "1.0.0", "name": "OK", "swala": ">=0.1.0", "description": "Fine​." } ] }
+    );
+    defer i.deinit();
+    try testing.expectEqual(1, i.entries.len);
+    try testing.expectEqualStrings("ok", i.entries[0].id);
+    try testing.expectEqualStrings("", i.entries[0].description);
 }

@@ -62,6 +62,7 @@
 //! https://docs.helix-editor.com/themes.html#scopes
 
 const std = @import("std");
+const plugin = @import("plugin.zig");
 const zui = @import("zui");
 
 const log = std.log.scoped(.swala);
@@ -242,6 +243,106 @@ pub const Pair = struct {
     /// (said once when one name has a single variant). What can't be
     /// used is the default's variant, with a warning; colors that don't
     /// read are warned of per variant.
+    /// `load`, with the enabled plugins' themes (#86): `<plugin>:<name>`
+    /// names one in full; a bare name is the first of `dirs[0..own]`'s
+    /// (the user's), else the one plugin with it, else the rest of
+    /// `dirs`'. A plugin's theme reads only its own folder.
+    pub fn loadWith(gpa: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, own: usize, plugins: []const *const plugin.Plugin, light_name: []const u8, dark_name: []const u8) Pair {
+        const light = find(io, dirs[0..@min(own, dirs.len)], plugins, light_name);
+        const dark = if (std.mem.eql(u8, light_name, dark_name)) light else find(io, dirs[0..@min(own, dirs.len)], plugins, dark_name);
+        if (light == .files and dark == .files) return load(gpa, io, dirs, light_name, dark_name);
+        var p: Pair = .{
+            .light = fromFound(gpa, io, dirs, light, light_name, .light),
+            .dark = fromFound(gpa, io, dirs, dark, dark_name, .dark),
+        };
+        // Warnings name a plugin's theme in full.
+        var bufs: [2][300]u8 = undefined;
+        p.finish(gpa, labelOf(&bufs[0], light, light_name), labelOf(&bufs[1], dark, dark_name));
+        return p;
+    }
+
+    fn labelOf(buf: []u8, found: Found, name: []const u8) []const u8 {
+        return switch (found) {
+            .plugin => |pt| std.fmt.bufPrint(buf, "{s}:{s}", .{ pt.plugin.id, pt.theme.name }) catch name,
+            else => name,
+        };
+    }
+
+    /// Where a theme's name leads.
+    const Found = union(enum) {
+        /// `dirs`, as `load` reads them.
+        files,
+        /// A plugin's theme.
+        plugin: struct { plugin: *const plugin.Plugin, theme: *const plugin.Theme, variant: ?zui.Theme.Scheme = null },
+        /// Not there (warned once): the default.
+        missing,
+    };
+
+    /// `<name>-light`/`<name>-dark`: one variant for both slots, as the
+    /// settings window writes "always light" or "always dark".
+    fn split(name: []const u8) struct { []const u8, ?zui.Theme.Scheme } {
+        if (std.mem.cutSuffix(u8, name, "-light")) |b| return .{ b, .light };
+        if (std.mem.cutSuffix(u8, name, "-dark")) |b| return .{ b, .dark };
+        return .{ name, null };
+    }
+
+    /// `p`'s theme `name`, else, named with a variant, that variant.
+    fn themeIn(p: *const plugin.Plugin, name: []const u8) ?Found {
+        for (p.themes) |*t| if (std.mem.eql(u8, t.name, name)) return .{ .plugin = .{ .plugin = p, .theme = t } };
+        const base, const v = split(name);
+        if (v == null) return null;
+        for (p.themes) |*t| if (std.mem.eql(u8, t.name, base)) return .{ .plugin = .{ .plugin = p, .theme = t, .variant = v } };
+        return null;
+    }
+
+    fn find(io: std.Io, own: []const std.Io.Dir, plugins: []const *const plugin.Plugin, name: []const u8) Found {
+        if (std.mem.indexOfScalar(u8, name, ':')) |colon| {
+            const id = name[0..colon];
+            const theme = name[colon + 1 ..];
+            for (plugins) |p| if (std.mem.eql(u8, p.id, id)) if (themeIn(p, theme)) |f| return f;
+            log.warn("theme {s}: no plugin {s} with it turned on; using the default theme", .{ name, id });
+            return .missing;
+        }
+        var buf: [256]u8 = undefined;
+        if (exists(io, own, std.fmt.bufPrint(&buf, "{s}-light", .{name}) catch name) or exists(io, own, name)) return .files;
+        var found: Found = .files;
+        for (plugins) |p| if (themeIn(p, name)) |f| {
+            if (found == .plugin) {
+                log.warn("theme {s}: in plugins {s} and {s}; name the one meant (\"{s}:{s}\"); using the default theme", .{ name, found.plugin.plugin.id, p.id, p.id, name });
+                return .missing;
+            }
+            found = f;
+        };
+        return found;
+    }
+
+    fn fromFound(gpa: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, found: Found, name: []const u8, want: zui.Theme.Scheme) Theme {
+        const fallback: Theme = if (want == .light) .vscode_light else .vscode_dark;
+        switch (found) {
+            .missing => return fallback,
+            .files => {
+                var one = false;
+                return variant(gpa, io, dirs, name, want, &one);
+            },
+            .plugin => |pt| {
+                const path = if ((pt.variant orelse want) == .light) pt.theme.light else pt.theme.dark;
+                // Only its own folder: `inherits` names a preset or a
+                // file beside it.
+                const folder = std.fs.path.dirname(path) orelse path;
+                const base = std.fs.path.basename(path);
+                var dir = std.Io.Dir.cwd().openDir(io, folder, .{}) catch |e| {
+                    log.warn("theme {s}:{s} ({t}): {t}; using the default {t} theme", .{ pt.plugin.id, pt.theme.name, want, e, want });
+                    return fallback;
+                };
+                defer dir.close(io);
+                return Theme.loadFrom(gpa, io, &.{dir}, base[0 .. base.len - ".json".len]) catch |e| {
+                    log.warn("theme {s}:{s} ({t}): {t}; using the default {t} theme", .{ pt.plugin.id, pt.theme.name, want, e, want });
+                    return fallback;
+                };
+            },
+        }
+    }
+
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, light_name: []const u8, dark_name: []const u8) Pair {
         var light_one = false;
         var dark_one = false;
@@ -251,6 +352,12 @@ pub const Pair = struct {
         };
         if (std.mem.eql(u8, light_name, dark_name) and (light_one or dark_one))
             log.warn("theme {s}: no {t} variant; its {t} one is used for both", .{ light_name, @as(zui.Theme.Scheme, if (light_one) .light else .dark), @as(zui.Theme.Scheme, if (light_one) .dark else .light) });
+        p.finish(gpa, light_name, dark_name);
+        return p;
+    }
+
+    /// Unreadable colors warned of per variant, then the names aligned.
+    fn finish(p: *Pair, gpa: std.mem.Allocator, light_name: []const u8, dark_name: []const u8) void {
         for ([_]struct { *const Theme, []const u8 }{ .{ &p.light, light_name }, .{ &p.dark, dark_name } }) |v| {
             var bufs: [16][128]u8 = undefined;
             var found: [16][]const u8 = undefined;
@@ -260,9 +367,8 @@ pub const Pair = struct {
             // Out of memory: the presets, whose names agree.
             p.light.deinit();
             p.dark.deinit();
-            return .{ .light = .light, .dark = .dark };
+            p.* = .{ .light = .light, .dark = .dark };
         };
-        return p;
     }
 
     /// Gives both variants every name either styles, in one order, each
@@ -449,7 +555,7 @@ fn loadFile(a: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, name: []
     while (it.next()) |kv| {
         const key = kv.key_ptr.*;
         const v = kv.value_ptr.*;
-        if (std.mem.eql(u8, key, "inherits") or std.mem.eql(u8, key, "variant")) continue;
+        if (std.mem.eql(u8, key, "inherits") or std.mem.eql(u8, key, "variant") or std.mem.eql(u8, key, "title") or std.mem.eql(u8, key, "author")) continue;
         if (std.mem.eql(u8, key, "palette")) {
             const p = place.at("palette");
             const entries = p.object(v) orelse continue;
@@ -978,4 +1084,84 @@ test "a pair: the user's folder first, then the shipped ones; a file inherits ac
     try testing.expectEqual(zui.Color.hex(0x111111), p.dark.ui.colors.background); // the user's
     try testing.expectEqual(zui.Color.hex(0x000080), p.dark.ui.colors.accent); // inherited from the shipped light
     try testing.expectEqual(.dark, p.dark.ui.scheme);
+}
+
+test "plugin themes (#86): named in full or alone while one source has it; the user's first, then plugins, then the rest" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "user", "shipped", "sea/themes", "reef/themes" }) |d| try tmp.dir.createDirPath(testing.io, d);
+    const bg = "{ \"inherits\": \"dark\", \"ui\": { \"background\": \"#";
+    try writeFiles(tmp.dir, &.{
+        .{ "sea/themes/base.json", "{ \"inherits\": \"light\", \"ui\": { \"background\": \"#eeeeee\" } }" },
+        .{ "sea/themes/ocean-light.json", "{ \"inherits\": \"base\", \"title\": \"Ocean\", \"author\": \"Ada\" }" },
+        .{ "sea/themes/ocean-dark.json", bg ++ "000011\" } }" },
+        .{ "sea/themes/tide-light.json", "{ \"inherits\": \"userbase\" }" },
+        .{ "sea/themes/tide-dark.json", bg ++ "000022\" } }" },
+        .{ "reef/themes/coral-light.json", "{ \"inherits\": \"light\" }" },
+        .{ "reef/themes/coral-dark.json", bg ++ "000033\" } }" },
+        .{ "reef/themes/tide-light.json", "{ \"inherits\": \"light\" }" },
+        .{ "reef/themes/tide-dark.json", bg ++ "000044\" } }" },
+        .{ "user/userbase.json", "{ \"inherits\": \"light\" }" },
+        .{ "user/coral-light.json", "{ \"inherits\": \"light\" }" },
+        .{ "user/coral-dark.json", bg ++ "000055\" } }" },
+        .{ "shipped/ocean-light.json", "{ \"inherits\": \"light\" }" },
+        .{ "shipped/ocean-dark.json", bg ++ "000066\" } }" },
+    });
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(testing.io, &root_buf)];
+    const a = testing.allocator;
+    const at = struct {
+        fn path(gpa: std.mem.Allocator, r: []const u8, rel: []const u8) ![]u8 {
+            return std.fmt.allocPrint(gpa, "{s}/{s}", .{ r, rel });
+        }
+    };
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    const sea: plugin.Plugin = .{ .id = "sea", .name = "Sea", .version = "1.0.0", .path = try at.path(aa, root, "sea"), .source = .user, .themes = &.{
+        .{ .name = "ocean", .title = "Ocean", .light = try at.path(aa, root, "sea/themes/ocean-light.json"), .dark = try at.path(aa, root, "sea/themes/ocean-dark.json") },
+        .{ .name = "tide", .title = "Tide", .light = try at.path(aa, root, "sea/themes/tide-light.json"), .dark = try at.path(aa, root, "sea/themes/tide-dark.json") },
+    } };
+    const reef: plugin.Plugin = .{ .id = "reef", .name = "Reef", .version = "1.0.0", .path = try at.path(aa, root, "reef"), .source = .user, .themes = &.{
+        .{ .name = "coral", .title = "Coral", .light = try at.path(aa, root, "reef/themes/coral-light.json"), .dark = try at.path(aa, root, "reef/themes/coral-dark.json") },
+        .{ .name = "tide", .title = "Tide", .light = try at.path(aa, root, "reef/themes/tide-light.json"), .dark = try at.path(aa, root, "reef/themes/tide-dark.json") },
+    } };
+    const plugins = [_]*const plugin.Plugin{ &sea, &reef };
+    var dirs = [_]std.Io.Dir{ try tmp.dir.openDir(testing.io, "user", .{}), try tmp.dir.openDir(testing.io, "shipped", .{}) };
+    defer for (&dirs) |*d| d.close(testing.io);
+    const Case = struct { []const u8, ?u24 };
+    for ([_]Case{
+        .{ "sea:ocean", 0x000011 }, // in full
+        .{ "ocean", 0x000011 }, // a plugin's before the shipped one
+        .{ "coral", 0x000055 }, // the user's before a plugin's
+        .{ "reef:coral", 0x000033 },
+        .{ "reef:tide", 0x000044 },
+        .{ "tide", null }, // two plugins have it: the default
+        .{ "gone:ocean", null }, // its plugin gone or off: the default
+        .{ "sea:nope", null },
+    }) |c| {
+        var p = Pair.loadWith(a, testing.io, &dirs, 1, &plugins, c[0], c[0]);
+        defer p.deinit();
+        try testing.expectEqual(if (c[1]) |x| zui.Color.hex(x) else Theme.vscode_dark.ui.colors.background, p.dark.ui.colors.background);
+    }
+    // Always one variant, as the settings window writes it.
+    for ([_][2][]const u8{ .{ "sea:ocean", "sea:ocean-light" }, .{ "ocean", "ocean-light" } }) |names| {
+        var one = Pair.loadWith(a, testing.io, &dirs, 1, &plugins, names[0], names[1]);
+        defer one.deinit();
+        try testing.expectEqual(zui.Color.hex(0xeeeeee), one.dark.ui.colors.background);
+        try testing.expectEqual(zui.Color.hex(0xeeeeee), one.light.ui.colors.background);
+    }
+    var dk = Pair.loadWith(a, testing.io, &dirs, 1, &plugins, "sea:ocean-dark", "sea:ocean");
+    defer dk.deinit();
+    try testing.expectEqual(zui.Color.hex(0x000011), dk.light.ui.colors.background);
+    // Inherits from its own folder; not from the user's.
+    var p = Pair.loadWith(a, testing.io, &dirs, 1, &plugins, "sea:ocean", "sea:ocean");
+    defer p.deinit();
+    try testing.expectEqual(zui.Color.hex(0xeeeeee), p.light.ui.colors.background);
+    var q = Pair.loadWith(a, testing.io, &dirs, 1, &plugins, "sea:tide", "sea:tide");
+    defer q.deinit();
+    try testing.expectEqual(Theme.vscode_light.ui.colors.background, q.light.ui.colors.background);
 }

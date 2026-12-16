@@ -34,9 +34,37 @@ pub const Rules = struct {
     /// References that start with this (`$NAME`, `${NAME}`), outside
     /// quotes and in `interpolate` ones: variables.
     variables: ?u8 = null,
+    /// With `key_value`: a key's value is hidden on screen until shown
+    /// (`.env`'s secrets, #220); `concealed` says where.
+    conceal: bool = false,
 
     pub const Quote = struct { char: u8, name: []const u8 = "string", interpolate: bool = false };
 };
+
+/// The bytes of `line` to hide: a `key_value` line's value, from after
+/// the sign to a comment or the line's end, its spaces at either end
+/// left out; null when the rules don't conceal or nothing is there.
+pub fn concealed(gpa: std.mem.Allocator, rules: *const Rules, line: []const u8) error{OutOfMemory}!?[2]usize {
+    if (!rules.conceal or rules.key_value == null) return null;
+    var tokens: std.ArrayList(Token) = .empty;
+    defer tokens.deinit(gpa);
+    try lex(gpa, rules, line, &tokens);
+    // The key's sign: an operator right after the property.
+    var start: ?usize = null;
+    var end = trimEnd(line);
+    for (tokens.items, 0..) |t, k| {
+        if (start == null) {
+            if (k > 0 and std.mem.eql(u8, t.name, "operator") and std.mem.eql(u8, tokens.items[k - 1].name, "property")) start = t.end;
+        } else if (std.mem.eql(u8, t.name, "comment")) {
+            end = t.start;
+            break;
+        }
+    }
+    var from = start orelse return null;
+    while (from < end and (line[from] == ' ' or line[from] == '\t')) from += 1;
+    while (end > from and (line[end - 1] == ' ' or line[end - 1] == '\t')) end -= 1;
+    return if (from < end) .{ from, end } else null;
+}
 
 /// A span of a line and the capture name it's drawn as.
 pub const Token = struct { start: usize, end: usize, name: []const u8 };
@@ -254,6 +282,26 @@ test "key = value lines (.env, #210): keywords, the key, its value's references"
     // An open quote ends at the line's end; a `$` alone is nothing.
     try expectTokens(&dotenv, "K=\"open $ end", "K:property =:operator \"open $ end:string");
     try expectTokens(&dotenv, "K=${", "K:property =:operator ${:variable");
+}
+
+test "concealed values (#220): a key's value to a comment, spaces left out; nothing without the rule" {
+    var hiding = dotenv;
+    hiding.conceal = true;
+    const Case = struct { []const u8, ?[2]usize };
+    for ([_]Case{
+        .{ "API_KEY=abc", .{ 8, 11 } },
+        .{ "export API_KEY = abc  # note", .{ 17, 20 } },
+        .{ "K=\"a # not a comment\" # one", .{ 2, 21 } },
+        .{ "K=", null },
+        .{ "K=   # empty", null },
+        .{ "# K=v", null },
+        .{ "just text", null },
+        .{ "K=v\r\n", .{ 2, 3 } },
+    }) |c| {
+        const got = try concealed(std.testing.allocator, &hiding, c[0]);
+        if (c[1]) |want| try std.testing.expectEqual(want, got.?) else try std.testing.expectEqual(null, got);
+    }
+    try std.testing.expectEqual(null, try concealed(std.testing.allocator, &dotenv, "API_KEY=abc"));
 }
 
 test "keywords (review of #221): a keyword listed twice is one token; a word that isn't one keeps its number" {

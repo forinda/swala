@@ -31,6 +31,7 @@ const watchMod = @import("watch.zig");
 const layersMod = @import("layers.zig");
 const plugin = @import("plugin.zig");
 const suggest = @import("suggest.zig");
+const plugin_index = @import("plugin_index.zig");
 const build_options = @import("build_options");
 const Keymap = @import("keymap.zig").Keymap;
 const Files = @import("files.zig").Files;
@@ -150,8 +151,15 @@ pub const Startup = struct {
     /// edit made before the watches start is seen.
     config_seen: u64 = 0,
     keys_seen: u64 = 0,
-    /// The plugins found at startup (plugin.zig); the config points into them.
+    /// The plugins found (plugin.zig); the config points into them.
     plugins: plugin.Set,
+    /// Sets replaced while swala ran (`rescanPlugins`), kept until
+    /// `deinit`: open files' languages may point into them.
+    // ponytail: a set per install or removal kept for the run (a few
+    // KiB each).
+    old_plugins: std.ArrayList(plugin.Set),
+    /// Where plugins are looked for.
+    places: layersMod.Places,
     config: configMod.Config,
 
     catalog: ?d.Catalog = null,
@@ -229,6 +237,12 @@ pub const Startup = struct {
         s.keys_seen = watchMod.stamp(io, s.layers.dirs(), Keymap.file_name);
         // Plugins: folders in the data folders (#96), between the
         // machine's layer and the user's.
+        // An install or removal cut short (#98) left its folder behind.
+        var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const plugins_root = plugin.userRoot(&root_buf, places);
+        if (plugins_root) |r| @import("plugin_install.zig").cleanup(io, r);
+        s.places = places;
+        s.old_plugins = .empty;
         s.plugins = try plugin.scan(gpa, io, places, build_options.version);
         errdefer s.plugins.deinit();
         if (s.plugins.plugins.len > 0) {
@@ -239,19 +253,11 @@ pub const Startup = struct {
         }
         // Every plugin's languages while config.json is read, so its
         // `file_types` can name them; then only the enabled ones'.
-        {
-            const all = try s.plugins.arena.allocator().alloc(*const plugin.Plugin, s.plugins.plugins.len);
-            for (all, s.plugins.plugins) |*x, *p| x.* = p;
-            languages.plugins = try plugin.languagesOf(s.plugins.arena.allocator(), all);
-        }
+        try s.allPluginLanguages();
         errdefer languages.plugins = &.{};
         s.config = try configMod.Config.loadWith(gpa, io, s.layers.all(), &s.plugins);
         errdefer s.config.deinit();
-        // The enabled plugins' grammars (#215), loaded when a file needs one;
-        // cleared first, or each would find itself there already.
-        languages.plugins = &.{};
-        languages.plugins = try plugin.languagesOf(s.plugins.arena.allocator(), s.config.enabled);
-        errdefer languages.plugins = &.{};
+        try s.enabledPluginLanguages(s.config.enabled);
         s.phases.mark(io, .config);
 
         // Fonts: `font` in config.json, or $SWALA_FONT for one run: tried
@@ -281,9 +287,11 @@ pub const Startup = struct {
         // until it says, `App.followScheme`).
         if (env.get("SWALA_THEME") != null) std.log.warn("SWALA_THEME is no longer read: set \"theme\" in config.json", .{});
         var theme_buf: [layersMod.max_layers]std.Io.Dir = undefined;
-        const theme_dirs = layersMod.openSub(s.layers.all(), io, "themes", &theme_buf);
+        var own_themes: usize = 0;
+        const theme_dirs = layersMod.openSubOwn(s.layers.all(), io, "themes", &theme_buf, &own_themes);
         defer for (theme_dirs) |*dir| dir.close(io);
-        s.themes = themeMod.Pair.load(gpa, io, theme_dirs, s.config.theme.light, s.config.theme.dark);
+        // The user's, then the enabled plugins' (#86), then the rest.
+        s.themes = themeMod.Pair.loadWith(gpa, io, theme_dirs, own_themes, s.config.enabled, s.config.theme.light, s.config.theme.dark);
         errdefer s.themes.deinit();
         s.theme = s.themes.dark;
         ui.theme = s.theme.ui;
@@ -361,26 +369,26 @@ pub const Startup = struct {
             s.view.suggestion.declined.appendSliceAssumeCapacity(declined);
             s.view.suggestion.store = .{ .io = io, .dir = dir };
         }
-        // The plugins index swala keeps (#98), for suggestions (#217):
-        // read, never fetched for them.
+        // The plugins index swala keeps (#98), for suggestions (#217).
         s.view.suggestion.on = s.config.suggest;
         {
             const pa = s.plugins.arena.allocator();
-            const list = try pa.alloc(@import("view/suggest_bar.zig").Installed, s.plugins.plugins.len);
-            for (list, s.plugins.plugins) |*x, p| x.* = .{ .id = p.id, .enabled = for (s.config.enabled) |e| {
-                if (std.mem.eql(u8, e.id, p.id)) break true;
-            } else false };
-            s.view.suggestion.installed = list;
+            try s.listInstalled(&s.config);
+            // Install puts plugins in the user's folder (#98).
+            if (plugins_root) |r| s.view.suggestion.plugins = .{ .io = io, .root = try pa.dupe(u8, r), .version = build_options.version };
         }
         var index_buf: [std.fs.max_path_bytes]u8 = undefined;
         if (suggest.indexPath(&index_buf, env.get("XDG_CACHE_HOME"), env.get("HOME"))) |index_path| {
-            if (std.Io.Dir.cwd().readFileAlloc(io, index_path, gpa, .limited(suggest.max_index))) |bytes| {
+            // Fetched from plugins.sources once a day (#98); copied, as a
+            // reload frees the config's.
+            const pa = s.plugins.arena.allocator();
+            const sources = try pa.alloc([]const u8, s.config.sources.len);
+            for (sources, s.config.sources) |*to, x| to.* = try pa.dupe(u8, x);
+            s.view.suggestion.refresh = .{ .io = io, .path = try pa.dupe(u8, index_path), .sources = sources };
+            // Only when fetched from these sources (review of #256).
+            if (try plugin_index.cachedFor(gpa, io, index_path, sources)) |bytes| {
                 defer gpa.free(bytes);
                 s.view.suggestion.index = try suggest.parse(gpa, bytes);
-            } else |e| switch (e) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.FileNotFound => {},
-                else => std.log.info("{s}: {t}; no plugin suggestions", .{ index_path, e }),
             }
         }
         s.phases.mark(io, .view);
@@ -453,7 +461,44 @@ pub const Startup = struct {
         s.config.deinit();
         languages.plugins = &.{};
         s.plugins.deinit();
+        for (s.old_plugins.items) |*o| o.deinit();
+        s.old_plugins.deinit(s.gpa);
         s.layers.close(io);
+    }
+
+    /// `languages.plugins`: every plugin's, while config.json is read (its
+    /// `file_types` may name them).
+    pub fn allPluginLanguages(s: *Startup) error{OutOfMemory}!void {
+        const a = s.plugins.arena.allocator();
+        const all = try a.alloc(*const plugin.Plugin, s.plugins.plugins.len);
+        for (all, s.plugins.plugins) |*x, *p| x.* = p;
+        // Cleared first, or each would find itself there already.
+        languages.plugins = &.{};
+        languages.plugins = try plugin.languagesOf(a, all);
+    }
+
+    /// `languages.plugins`: the enabled plugins' (#215), their grammars
+    /// loaded when a file needs one.
+    pub fn enabledPluginLanguages(s: *Startup, enabled: []const *const plugin.Plugin) error{OutOfMemory}!void {
+        languages.plugins = &.{};
+        languages.plugins = try plugin.languagesOf(s.plugins.arena.allocator(), enabled);
+    }
+
+    /// The plugins the suggestion bar and agents see as installed.
+    pub fn listInstalled(s: *Startup, c: *const configMod.Config) error{OutOfMemory}!void {
+        const list = try s.plugins.arena.allocator().alloc(@import("view/suggest_bar.zig").Installed, s.plugins.plugins.len);
+        for (list, s.plugins.plugins) |*x, p| x.* = .{ .id = p.id, .enabled = for (c.enabled) |e| {
+            if (std.mem.eql(u8, e.id, p.id)) break true;
+        } else false };
+        s.view.suggestion.installed = list;
+    }
+
+    /// Plugins scanned again (#100), the set before kept aside.
+    pub fn rescanPlugins(s: *Startup, gpa: std.mem.Allocator, io: std.Io) error{OutOfMemory}!void {
+        try s.old_plugins.ensureUnusedCapacity(gpa, 1);
+        const fresh = try plugin.scan(gpa, io, s.places, build_options.version);
+        s.old_plugins.appendAssumeCapacity(s.plugins);
+        s.plugins = fresh;
     }
 };
 

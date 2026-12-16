@@ -13,8 +13,15 @@
 const std = @import("std");
 const zui = @import("zui");
 const build_options = @import("build_options");
+const suggest_bar = @import("view/suggest_bar.zig");
+const plugin_install = @import("plugin_install.zig");
 const log = @import("log.zig");
 const plugin = @import("plugin.zig");
+const plugin_cli = @import("plugin_cli.zig");
+const icons = @import("icons.zig");
+const iconSet = @import("icon_set.zig");
+const languages = @import("syntax/languages.zig");
+const suggest = @import("suggest.zig");
 const View = @import("view.zig").View;
 const configMod = @import("config.zig");
 const watchMod = @import("watch.zig");
@@ -117,6 +124,12 @@ pub fn main(init: std.process.Init) !u8 {
         }
         if (args.len == 3) std.debug.print("usage: swala --plugin check <folder>...\n", .{});
         return if (bad == 0 and args.len > 3) 0 else 1;
+    }
+    // `swala --plugin install|update|remove <id>`, `--plugin list` (#98).
+    if (args.len >= 3 and args.len <= 4 and std.mem.eql(u8, std.mem.span(args[1]), "--plugin")) {
+        log.init(io, env, null);
+        defer log.deinit();
+        return if (try pluginCommand(gpa, io, env, std.mem.span(args[2]), if (args.len == 4) std.mem.span(args[3]) else null)) 0 else 1;
     }
     // Each part of the start timed from here (startup.zig).
     const phases: startup.Phases = .begin(io);
@@ -278,6 +291,8 @@ pub fn main(init: std.process.Init) !u8 {
     view.shown = .{ .ctx = &app, .call = App.shown };
     try app.setPanels();
     try app.apply();
+    app.useIcons();
+    defer app.dropIcons();
     if (shown) |o| try app.suggestFor(o);
     const wake_ui: @import("watch.zig").Done = .{ .ctx = &ui, .call = struct {
         fn call(ctx: *anyopaque) void {
@@ -657,6 +672,11 @@ const App = struct {
         if (try app.pollProbe(nowMs(app.io))) |ms| f.redraw_in = @min(f.redraw_in orelse ms, ms);
         if (app.servers) |s| try s.poll(f);
         try app.buildView(f);
+        // A plugin installed from the suggestion bar: used at once (#100).
+        if (app.view.suggestion.changed) {
+            app.view.suggestion.changed = false;
+            try app.reloadPlugins();
+        }
         // The Settings tab's rows (#123), where the view left room.
         if (app.view.settings_area) |r| try app.buildSettings(f, r);
         // The settings window closed (its close button, the desktop's).
@@ -677,7 +697,18 @@ const App = struct {
     fn buildSettings(app: *App, f: *zui.Ui.Frame, area: ?zui.DrawList.Rect) !void {
         const n = app.layers.len;
         const user_broken = n > 0 and app.layers[n - 1].kind == .user and app.config.broken & (@as(u16, 1) << @intCast(@min(n - 1, 15))) != 0;
-        const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken };
+        const sg = &app.view.suggestion;
+        // The Plugins page (#100), with the plugins found at startup or since.
+        const page: ?@import("settings_window.zig").PluginsPage = if (app.startup) |s| .{
+            .installed = s.plugins.plugins,
+            .index = if (sg.index) |*i| i else null,
+            .root = if (sg.plugins) |p| p.root else null,
+            .io = app.io,
+            .version = build_options.version,
+            .installing = if (sg.installing) |i| i.plugin else null,
+            .status = sg.status(),
+        } else null;
+        const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken, .plugins = page };
         const out = if (area) |r| try app.settings.build(f, r, ctx, .tab) else try app.settings.buildWindow(f, ctx);
         if (out.move) {
             if (area != null) {
@@ -692,6 +723,8 @@ const App = struct {
             }
         }
         if (out.wrote) try app.reload();
+        if (out.install) |id| try suggest_bar.installById(app.view, f, id);
+        if (out.remove) |id| try app.removePlugin(id);
         if (out.open_file) if (app.user_path) |p| {
             var buf: [std.fs.max_path_bytes]u8 = undefined;
             const path = std.fmt.bufPrint(&buf, "{s}/{s}", .{ p, configMod.file_name }) catch return;
@@ -741,13 +774,37 @@ const App = struct {
     /// `themes/` (as at startup: what can't be used is the default's,
     /// warned of), drawn from the next frame in the variant the desktop
     /// asks for; highlighters resolve their captures in it again.
+    /// The icon set config.json's `icon_set` names, opened anew (#103);
+    /// none: swala's own icons.
+    fn useIcons(app: *App) void {
+        app.dropIcons();
+        const name = app.config.icon_set;
+        if (name.len == 0) return;
+        const found = iconSet.find(app.config.enabled, name) orelse return;
+        const set = app.gpa.create(iconSet.Set) catch return;
+        set.* = iconSet.Set.open(app.gpa, app.io, found[0], found[1]) catch |e| {
+            std.log.warn("icon set {s}: {s}: {t}; swala's own icons are drawn", .{ name, found[1].set, e });
+            app.gpa.destroy(set);
+            return;
+        };
+        icons.set = set;
+    }
+
+    fn dropIcons(app: *App) void {
+        const set = icons.set orelse return;
+        icons.set = null;
+        set.deinit();
+        app.gpa.destroy(set);
+    }
+
     fn reloadTheme(app: *App) void {
         const pair = app.themes orelse return;
         const theme = app.theme orelse return;
         var buf: [layersMod.max_layers]std.Io.Dir = undefined;
-        const dirs = layersMod.openSub(app.layers, app.io, "themes", &buf);
+        var own: usize = 0;
+        const dirs = layersMod.openSubOwn(app.layers, app.io, "themes", &buf, &own);
         defer for (dirs) |*dir| dir.close(app.io);
-        const fresh = themeMod.Pair.load(app.gpa, app.io, dirs, app.config.theme.light, app.config.theme.dark);
+        const fresh = themeMod.Pair.loadWith(app.gpa, app.io, dirs, own, app.config.enabled, app.config.theme.light, app.config.theme.dark);
         // `theme` and the highlighters point into the old pair: replaced
         // before it goes.
         theme.* = fresh.get(app.scheme orelse .dark).*;
@@ -795,8 +852,52 @@ const App = struct {
         return app.reloadWith(false);
     }
 
+    /// Plugins scanned again (#100: one installed, updated or removed):
+    /// settings read with them, servers started again from those.
+    fn reloadPlugins(app: *App) !void {
+        const s = app.startup orelse return;
+        try s.rescanPlugins(app.gpa, app.io);
+        try app.reloadWith(true);
+        if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
+    }
+
+    /// Removes the user's plugin `id` (#100: the Plugins page): its
+    /// servers stopped first, then the plugins scanned again.
+    fn removePlugin(app: *App, id: []const u8) !void {
+        const p = app.view.suggestion.plugins orelse return;
+        if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
+        plugin_install.remove(p.io, p.root, id) catch |e| {
+            suggest_bar.report(app.view, .warning, "{s} wasn't removed: {t}.", .{ id, e });
+            return;
+        };
+        suggest_bar.report(app.view, .info, "Removed {s}.", .{id});
+        try app.reloadPlugins();
+    }
+
+    fn sameSources(a: []const []const u8, b: []const []const u8) bool {
+        if (a.len != b.len) return false;
+        for (a, b) |x, y| if (!std.mem.eql(u8, x, y)) return false;
+        return true;
+    }
+
+    fn samePlugins(a: []const *const plugin.Plugin, b: []const *const plugin.Plugin) bool {
+        if (a.len != b.len) return false;
+        for (a, b) |x, y| if (!std.mem.eql(u8, x.id, y.id)) return false;
+        return true;
+    }
+
     /// `reload`; `anew`: whatever broke since (another folder's layer).
     fn reloadWith(app: *App, anew: bool) !void {
+        // Every plugin's languages while it's read; then the enabled ones'
+        // (#100: turned on or off), and the list of what's installed.
+        if (app.startup) |s| try s.allPluginLanguages();
+        defer if (app.startup) |s| {
+            s.enabledPluginLanguages(app.config.enabled) catch |e| {
+                languages.plugins = &.{};
+                std.log.warn("plugins' languages left out: {t}", .{e});
+            };
+            s.listInstalled(app.config) catch |e| std.log.warn("plugins not listed: {t}", .{e});
+        };
         var fresh = try configMod.Config.loadWith(app.gpa, app.io, app.layersNow(), app.plugins);
         if (!anew and fresh.broken & ~app.config.broken != 0) {
             fresh.deinit();
@@ -804,11 +905,23 @@ const App = struct {
             return;
         }
         const new_font = !std.mem.eql(u8, fresh.font, app.config.font);
-        const new_theme = !std.mem.eql(u8, fresh.theme.light, app.config.theme.light) or !std.mem.eql(u8, fresh.theme.dark, app.config.theme.dark);
+        // Plugins turned on or off, or scanned again, may bring or take
+        // the theme (#86).
+        const new_theme = anew or !std.mem.eql(u8, fresh.theme.light, app.config.theme.light) or !std.mem.eql(u8, fresh.theme.dark, app.config.theme.dark) or
+            !samePlugins(fresh.enabled, app.config.enabled);
         const new_keys = fresh.keymap_preset != app.config.keymap_preset;
+        const new_icons = anew or !std.mem.eql(u8, fresh.icon_set, app.config.icon_set) or !samePlugins(fresh.enabled, app.config.enabled);
+        // Other plugin sources: the index asked of them (review of #256).
+        if (!sameSources(fresh.sources, app.config.sources)) if (app.startup) |s| {
+            const pa = s.plugins.arena.allocator();
+            const sources = try pa.alloc([]const u8, fresh.sources.len);
+            for (sources, fresh.sources) |*to, x| to.* = try pa.dupe(u8, x);
+            try suggest_bar.retarget(app.view, sources);
+        };
         app.config.deinit();
         app.config.* = fresh;
         if (new_theme) app.reloadTheme();
+        if (new_icons) app.useIcons();
         if (new_font) app.reloadFont();
         if (new_keys) try app.reloadKeys();
         try app.setPanels();
@@ -1188,6 +1301,45 @@ fn startProject(view: *View, project: ?[]const u8) error{OutOfMemory}!void {
     view.project.root = owned;
 }
 
+/// `swala --plugin <cmd> [<id>]` (plugin_cli.zig), with the user's
+/// settings for `plugins.sources` and `plugins.disabled`.
+fn pluginCommand(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, cmd: []const u8, id: ?[]const u8) !bool {
+    const places: layersMod.Places = .{
+        .home = env.get("HOME"),
+        .xdg_config_home = env.get("XDG_CONFIG_HOME"),
+        .xdg_config_dirs = env.get("XDG_CONFIG_DIRS"),
+        .xdg_data_dirs = env.get("XDG_DATA_DIRS"),
+        .xdg_data_home = env.get("XDG_DATA_HOME"),
+    };
+    var lays: layersMod.Layers = .{};
+    lays.open(io, places);
+    defer lays.close(io);
+    var config = try configMod.Config.load(gpa, io, lays.all());
+    defer config.deinit();
+    var index_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var net: plugin_cli.NetGet = .init(gpa, io, "swala/" ++ build_options.version);
+    defer net.deinit();
+    var out_buf: [4096]u8 = undefined;
+    var out = std.Io.File.stdout().writer(io, &out_buf);
+    // Plugins from other sources are asked about (#104).
+    var in_buf: [256]u8 = undefined;
+    var in = std.Io.File.stdin().reader(io, &in_buf);
+    defer out.interface.flush() catch {};
+    return plugin_cli.run(.{
+        .gpa = gpa,
+        .io = io,
+        .places = places,
+        .sources = config.sources,
+        .disabled = config.disabled,
+        .index_path = suggest.indexPath(&index_buf, env.get("XDG_CACHE_HOME"), env.get("HOME")),
+        .version = build_options.version,
+        .now = std.Io.Clock.real.now(io),
+        .get = net.getter(),
+        .out = &out.interface,
+        .confirm = &in.interface,
+    }, cmd, id);
+}
+
 fn folderArg(io: std.Io, arg: []const u8, buf: []u8) ?[]const u8 {
     var dir = std.Io.Dir.cwd().openDir(io, arg, .{}) catch return null;
     defer dir.close(io);
@@ -1249,6 +1401,12 @@ test {
     _ = @import("layers.zig");
     _ = @import("settings_window.zig");
     _ = @import("plugin.zig");
+    _ = @import("plugin_archive.zig");
+    _ = @import("plugin_install.zig");
+    _ = @import("plugin_index.zig");
+    _ = @import("plugin_cli.zig");
+    _ = @import("icon_set.zig");
+    _ = @import("problems_panel.zig");
     _ = @import("markdown.zig");
     _ = @import("suggest.zig");
     _ = @import("watch.zig");
@@ -1581,6 +1739,168 @@ test "a plugin in the data folder gives a server; turning it off in config.json 
     try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"plugins\": { \"disabled\": [\"rust\"] } }" });
     try app.reload();
     try std.testing.expectEqual(null, rust(&s.config));
+}
+
+test "plugins installed or removed while swala runs (#100): scanned again, with their servers and languages" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("HOME", root);
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path, .startup = &s };
+    const has = struct {
+        fn server(c: *const configMod.Config) bool {
+            for (c.language_servers) |ls| if (std.mem.eql(u8, ls.language, "fancy")) return true;
+            return false;
+        }
+        fn language() bool {
+            for (languages.plugins) |l| if (std.mem.eql(u8, l.names[0], "fancy")) return true;
+            return false;
+        }
+    };
+    try std.testing.expect(!has.server(&s.config));
+    // Installed: there at once.
+    try tmp.dir.createDirPath(io, "data/swala/plugins/fancy");
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/fancy/plugin.json", .data =
+        \\{ "schema": 1, "id": "fancy", "name": "Fancy", "version": "1.0.0", "swala": ">=0.0.1",
+        \\  "contributes": { "grammars": [ { "name": "fancy", "file_types": [".fy"], "lexer": { "line_comments": ["//"] } } ],
+        \\    "language_servers": [ { "name": "fy", "language": "fancy", "file_types": [".fy"], "command": ["bin/fy"] } ] } }
+    });
+    try tmp.dir.createDirPath(io, "config/swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"file_types\": { \".fancy2\": \"fancy\" } }" });
+    try app.reloadPlugins();
+    try std.testing.expect(has.server(&s.config));
+    // config.json may name its language (read with every plugin's).
+    try std.testing.expectEqual(languages.byName("fancy"), s.config.languageFor("a.fancy2"));
+    try std.testing.expect(has.language());
+    try std.testing.expectEqualStrings("fancy", s.view.suggestion.installed[0].id);
+    // Turned off by a setting: its language goes too.
+    try tmp.dir.createDirPath(io, "config/swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"plugins\": { \"disabled\": [\"fancy\"] } }" });
+    try app.reload();
+    try std.testing.expect(!has.server(&s.config));
+    try std.testing.expect(!has.language());
+    try std.testing.expect(!s.view.suggestion.installed[0].enabled);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{}" });
+    try app.reload();
+    try std.testing.expect(has.language());
+    // Removed from the Plugins page: gone, folder and all; one that
+    // isn't there said so.
+    try app.removePlugin("fancy");
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "data/swala/plugins/fancy", .{}));
+    try std.testing.expect(!has.server(&s.config));
+    try std.testing.expect(!has.language());
+    try std.testing.expectEqual(0, s.view.suggestion.installed.len);
+}
+
+test "plugin themes (#86): named in config.json, followed as the plugin is turned off and on" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // the fallback's warning is expected
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.createDirPath(io, "data/swala/plugins/sea/themes");
+    try tmp.dir.createDirPath(io, "config/swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/sea/plugin.json", .data =
+        \\{ "schema": 1, "id": "sea", "name": "Sea", "version": "1.0.0", "swala": ">=0.0.1",
+        \\  "contributes": { "themes": [ { "name": "ocean", "title": "Ocean", "light": "themes/l.json", "dark": "themes/d.json" } ] } }
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/sea/themes/l.json", .data = "{ \"inherits\": \"light\" }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/sea/themes/d.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"background\": \"#000011\" } }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"theme\": \"sea:ocean\" }" });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path, .startup = &s, .themes = &s.themes, .theme = &s.theme };
+    try std.testing.expectEqual(zui.Color.hex(0x000011), s.themes.dark.ui.colors.background);
+    // Turned off: the default pair.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"theme\": \"sea:ocean\", \"plugins\": { \"disabled\": [\"sea\"] } }" });
+    try app.reload();
+    try std.testing.expectEqual(themeMod.Theme.vscode_dark.ui.colors.background, s.themes.dark.ui.colors.background);
+    // On again: its theme.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"theme\": \"sea:ocean\" }" });
+    try app.reload();
+    try std.testing.expectEqual(zui.Color.hex(0x000011), s.themes.dark.ui.colors.background);
+    // Updated: its new colors.
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/sea/themes/d.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"background\": \"#000022\" } }" });
+    try app.reloadPlugins();
+    try std.testing.expectEqual(zui.Color.hex(0x000022), s.themes.dark.ui.colors.background);
+}
+
+test "plugin icon sets (#103): named in config.json, followed as it changes and as the plugin is turned off and on" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // the missing set's warning is expected
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.createDirPath(io, "data/swala/plugins/seti");
+    try tmp.dir.createDirPath(io, "config/swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/seti/plugin.json", .data =
+        \\{ "schema": 1, "id": "seti", "name": "Seti", "version": "1.0.0", "swala": ">=0.0.1",
+        \\  "contributes": { "icon_sets": [ { "name": "seti", "set": "seti.json", "files": { "types": { ".zig": "zig" } } } ] } }
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/seti/seti.json", .data =
+        \\{ "prefix": "s", "icons": { "zig": { "body": "<path d=\"M0 0h16v16H0z\" fill=\"currentColor\"/>" } } }
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"icon_set\": \"seti\" }" });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path, .startup = &s };
+    defer app.dropIcons();
+    const own = icons.file("x.rs", false, false); // none in the set
+    app.useIcons();
+    try std.testing.expect(icons.file("main.zig", false, false).shapes.ptr != zui.icons.lucide.file_code.shapes.ptr);
+    try std.testing.expectEqual(own.shapes.ptr, icons.file("x.rs", false, false).shapes.ptr);
+    // Turned off: swala's own.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"icon_set\": \"seti\", \"plugins\": { \"disabled\": [\"seti\"] } }" });
+    try app.reload();
+    try std.testing.expectEqual(zui.icons.lucide.file_code.shapes.ptr, icons.file("main.zig", false, false).shapes.ptr);
+    // On again: its icons.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"icon_set\": \"seti\" }" });
+    try app.reload();
+    try std.testing.expect(icons.file("main.zig", false, false).shapes.ptr != zui.icons.lucide.file_code.shapes.ptr);
+    // None named: swala's own.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{}" });
+    try app.reload();
+    try std.testing.expectEqual(zui.icons.lucide.file_code.shapes.ptr, icons.file("main.zig", false, false).shapes.ptr);
 }
 
 test "plugin panels (#235): a code plugin's panels follow plugins.disabled" {
