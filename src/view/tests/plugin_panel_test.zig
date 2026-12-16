@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: MIT
+
+//! Plugin panels (#235): a code plugin's panels in the window, drawn from
+//! the test plugins in `src/testdata/plugins/` on headless frames.
+
+const std = @import("std");
+const zui = @import("zui");
+const harness = @import("../test_harness.zig");
+const Harness = harness.Harness;
+const plugin = @import("../../plugin.zig");
+const code_plugin = @import("../../code_plugin.zig");
+
+fn pluginOf(id: []const u8, module: []const u8, title: []const u8) plugin.Plugin {
+    return .{
+        .id = id,
+        .name = title,
+        .version = "1.0.0",
+        .path = "src/testdata/plugins",
+        .source = .user,
+        .code = .{ .module = module, .panels = &.{.{ .id = "pets", .title = title }} },
+    };
+}
+
+const pets = pluginOf("pets", "src/testdata/plugins/draw.wasm", "Pets");
+const spin = pluginOf("spin", "src/testdata/plugins/spin.wasm", "Spin");
+
+/// A harness with `plugins` enabled, a window big enough for a panel.
+fn open(h: *Harness, plugins: []const *const plugin.Plugin) !void {
+    try h.init("hello\n");
+    try h.w.resize(480, 320, 1);
+    try h.view.plugin_panels.set(std.testing.allocator, std.testing.io, plugins);
+    try h.frame();
+}
+
+/// Row `r` of the shown panel's grid.
+fn row(h: *Harness, r: usize, buf: []u8) []const u8 {
+    const p = &h.view.plugin_panels;
+    const slot = p.slotOf(p.list[p.shown.?].plugin).?;
+    return slot.runner.?.grids[0].row(r, buf);
+}
+
+fn runnerOf(h: *Harness, id: []const u8) ?*code_plugin.Runner {
+    const slot = h.view.plugin_panels.slotOf(id) orelse return null;
+    return slot.runner;
+}
+
+test "plugin panels (#235): shown from the palette, a plugin's panel ticks and draws" {
+    var h: Harness = undefined;
+    try open(&h, &.{&pets});
+    defer h.deinit();
+    // Not started before it's shown.
+    try std.testing.expectEqual(null, runnerOf(&h, "pets"));
+    h.key(.p, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    h.w.inject(.{ .text = .init("Show Pets") });
+    try h.frame();
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.plugin_panels.shown);
+    try std.testing.expect(runnerOf(&h, "pets") != null);
+    h.w.advance(150);
+    try h.frame();
+    var buf: [256]u8 = undefined;
+    try std.testing.expect(std.mem.startsWith(u8, row(&h, 0, &buf), "tick 0001 cols "));
+    // Described: the panel by its title, its grid's text read-only.
+    const panel = harness.nodeOf(&h.ui, .tab_panel, "Pets").?;
+    try std.testing.expect(panel.bounds.h > 0);
+    const grid = harness.nodeOf(&h.ui, .document, "Pets").?;
+    try std.testing.expect(grid.state.read_only);
+    try std.testing.expect(std.mem.indexOf(u8, grid.value, "tick 0001") != null);
+}
+
+test "plugin panels (#235): hidden panels don't tick; reduced motion ticks once a second" {
+    var h: Harness = undefined;
+    try open(&h, &.{&pets});
+    defer h.deinit();
+    h.view.plugin_panels.show(0);
+    try h.frame();
+    // Due 100 ms after it started: not a millisecond before.
+    h.w.advance(99);
+    try h.frame();
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("", row(&h, 0, &buf));
+    h.w.advance(1);
+    try h.frame();
+    try std.testing.expect(std.mem.startsWith(u8, row(&h, 0, &buf), "tick 0001"));
+    // Hidden: no tick however long.
+    h.view.plugin_panels.hide();
+    h.w.advance(2000);
+    try h.frame();
+    h.view.plugin_panels.show(0);
+    h.ui.reduced_motion = true;
+    try h.frame();
+    try std.testing.expect(std.mem.startsWith(u8, row(&h, 0, &buf), "tick 0002"));
+    // The plugin asks every 100 ms; reduced motion: once a second.
+    // Nor a frame asked for meanwhile.
+    const before = h.ui.frames_begun;
+    h.w.advance(500);
+    try h.frame();
+    try std.testing.expect(h.ui.frames_begun - before <= 3);
+    try std.testing.expect(std.mem.startsWith(u8, row(&h, 0, &buf), "tick 0002"));
+    h.w.advance(600);
+    try h.frame();
+    try std.testing.expect(std.mem.startsWith(u8, row(&h, 0, &buf), "tick 0003"));
+}
+
+test "plugin panels (#235): clicks and keys go to the plugin, Escape and shortcuts stay swala's" {
+    var h: Harness = undefined;
+    try open(&h, &.{&pets});
+    defer h.deinit();
+    h.view.plugin_panels.show(0);
+    try h.frame();
+    h.w.advance(150);
+    try h.frame();
+    // A click on the grid's cell (3, 1): the plugin puts a star there.
+    const grid = harness.nodeOf(&h.ui, .document, "Pets").?;
+    const cell = h.view.plugin_panels.cell;
+    h.click(.{ .x = grid.bounds.x + 3.5 * cell.w, .y = grid.bounds.y + 1.5 * cell.h });
+    try h.frame();
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("   *", row(&h, 1, &buf));
+    // Typed with the grid focused: the plugin's ('q' clears it), not
+    // the text's.
+    h.w.inject(.{ .text = .init("q") });
+    try h.frame();
+    try std.testing.expectEqualStrings("", row(&h, 1, &buf));
+    const text = try h.contents();
+    defer std.testing.allocator.free(text);
+    try std.testing.expectEqualStrings("hello\n", text);
+    // A shortcut still swala's: the palette opens.
+    h.key(.p, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try std.testing.expect(h.view.palette_open);
+    h.key(.escape, .{});
+    try h.frame();
+    // Escape on the grid: the text has the keys again, the panel stays.
+    h.click(.{ .x = grid.bounds.x + 2, .y = grid.bounds.y + 2 });
+    try h.frame();
+    h.key(.escape, .{});
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.plugin_panels.shown);
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    const after = try h.contents();
+    defer std.testing.allocator.free(after);
+    try std.testing.expectEqualStrings("xhello\n", after);
+}
+
+test "plugin panels (#235): a plugin that runs too long says so in its panel; turned off and on it starts fresh" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // stopping warns
+    var h: Harness = undefined;
+    try open(&h, &.{&spin});
+    defer h.deinit();
+    h.view.plugin_panels.show(0);
+    try h.frame();
+    h.w.advance(100);
+    try h.frame();
+    try std.testing.expectEqualStrings("Stopped: ran too long", runnerOf(&h, "spin").?.stopped.?);
+    try std.testing.expect(harness.nodeNamed(&h.ui, "Stopped: ran too long") != null);
+    // Turned off (plugins.disabled): gone; on again: a fresh start.
+    try h.view.plugin_panels.set(std.testing.allocator, std.testing.io, &.{});
+    try std.testing.expectEqual(null, h.view.plugin_panels.shown);
+    try std.testing.expectEqual(null, runnerOf(&h, "spin"));
+    try h.view.plugin_panels.set(std.testing.allocator, std.testing.io, &.{&spin});
+    h.view.plugin_panels.show(0);
+    try h.frame();
+    try std.testing.expect(runnerOf(&h, "spin").?.stopped == null);
+}
+
+test "plugin panels (#235): a module that won't load says why" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    const broken = comptime pluginOf("broken", "src/testdata/plugins/draw.zig", "Broken");
+    var h: Harness = undefined;
+    try open(&h, &.{&broken});
+    defer h.deinit();
+    h.view.plugin_panels.show(0);
+    try h.frame();
+    try std.testing.expect(harness.nodeNamed(&h.ui, "Not started: magic header not detected") != null);
+}
+
+test "plugin panels (#235): a button in the activity bar" {
+    var h: Harness = undefined;
+    try open(&h, &.{&pets});
+    defer h.deinit();
+    h.view.activity_bar_shown = true;
+    try h.frame();
+    h.clickNode(.toggle_button, "Pets");
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.plugin_panels.shown);
+    try std.testing.expect(harness.nodeOf(&h.ui, .toggle_button, "Pets").?.state.pressed);
+    h.clickNode(.toggle_button, "Pets");
+    try h.frame();
+    try std.testing.expectEqual(null, h.view.plugin_panels.shown);
+    // Hidden: the text has the keys again.
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    const text = try h.contents();
+    defer std.testing.allocator.free(text);
+    try std.testing.expectEqualStrings("xhello\n", text);
+}
+
+test "golden (#235): a plugin's panel, dark and light" {
+    const Theme = @import("../../theme.zig").Theme;
+    for ([_]struct { *const Theme, []const u8 }{
+        .{ &Theme.vscode_dark, "src/testdata/golden/plugin_panel_dark.png" },
+        .{ &Theme.vscode_light, "src/testdata/golden/plugin_panel_light.png" },
+    }) |c| {
+        var h: Harness = undefined;
+        try open(&h, &.{&pets});
+        defer h.deinit();
+        h.ui.theme = c[0].ui;
+        h.ui.follow_system = false;
+        h.view.plugin_panels.show(0);
+        try h.frame();
+        h.w.advance(150);
+        try h.frame();
+        try zui.testing.golden.expectMatchesFile(h.w.bitmap(), c[1]);
+    }
+}

@@ -333,6 +333,8 @@ pub const View = struct {
     servers: ?*Servers = null,
     /// The problems panel (Ctrl+Shift+M), below the text.
     problems: problems_panel.ProblemsPanel = .{},
+    /// Code plugins' panels (#235).
+    plugin_panels: @import("view/plugin_panel.zig").PluginPanels = .{},
     /// Where the pointer last moved to, since when (frame clock), and
     /// whether it still rests there (a key or text ends the rest until
     /// it moves again): past `hover_rest_ms` a language server is asked
@@ -724,6 +726,7 @@ pub const View = struct {
         v.md_preview.deinit();
         v.suggestion.deinit(v.editor.gpa);
         v.completion.deinit(v.editor.gpa);
+        v.plugin_panels.deinit();
         v.review.deinit();
         @import("view/groups.zig").deinit(v);
         v.tabs.deinit(v.editor.gpa);
@@ -1105,6 +1108,8 @@ pub const View = struct {
 
 test {
     _ = @import("view/tests/text_test.zig");
+    _ = @import("view/tests/plugin_panel_test.zig");
+    _ = @import("view/plugin_panel.zig");
     _ = @import("view/tests/bidi_test.zig");
     _ = @import("view/tests/find_test.zig");
     _ = @import("view/tests/commands_test.zig");

@@ -276,6 +276,7 @@ pub fn main(init: std.process.Init) !u8 {
     // is shown.
     app.exit_after_first = std.mem.eql(u8, env.get("SWALA_STARTUP_EXIT") orelse "", "1");
     view.shown = .{ .ctx = &app, .call = App.shown };
+    try app.setPanels();
     try app.apply();
     if (shown) |o| try app.suggestFor(o);
     const wake_ui: @import("watch.zig").Done = .{ .ctx = &ui, .call = struct {
@@ -599,6 +600,12 @@ const App = struct {
     }
 
     /// Puts the config's options in the view.
+    /// The enabled plugins' panels (#235): a plugin turned off loses its
+    /// runner, one turned on again starts fresh.
+    fn setPanels(app: *App) !void {
+        try app.view.plugin_panels.set(app.gpa, app.io, app.config.enabled);
+    }
+
     fn apply(app: *App) !void {
         var o = app.config.options;
         o.tab_width = app.config.tabWidthFor(app.language);
@@ -804,6 +811,7 @@ const App = struct {
         if (new_theme) app.reloadTheme();
         if (new_font) app.reloadFont();
         if (new_keys) try app.reloadKeys();
+        try app.setPanels();
         try app.apply();
         std.log.info("{s}: reloaded", .{configMod.file_name});
     }
@@ -1573,6 +1581,39 @@ test "a plugin in the data folder gives a server; turning it off in config.json 
     try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"plugins\": { \"disabled\": [\"rust\"] } }" });
     try app.reload();
     try std.testing.expectEqual(null, rust(&s.config));
+}
+
+test "plugin panels (#235): a code plugin's panels follow plugins.disabled" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("HOME", root);
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.createDirPath(io, "data/swala/plugins/pets");
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/pets/plugin.json", .data =
+        \\{ "schema": 1, "id": "pets", "name": "Pets", "version": "1.0.0", "swala": ">=0.0.1",
+        \\  "contributes": { "wasm": { "module": "pets.wasm", "api": 1, "panels": [ { "id": "pets", "title": "Pets" } ] } } }
+    });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path };
+    try app.reload();
+    try std.testing.expectEqual(1, s.view.plugin_panels.list.len);
+    try std.testing.expectEqualStrings("Pets", s.view.plugin_panels.list[0].title);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"plugins\": { \"disabled\": [\"pets\"] } }" });
+    try app.reload();
+    try std.testing.expectEqual(0, s.view.plugin_panels.list.len);
 }
 
 test "a new theme in config.json applies while swala runs: colors and syntax, still following the scheme" {
