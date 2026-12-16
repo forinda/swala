@@ -58,6 +58,10 @@ pub const Entry = struct {
     size: u64 = 0,
     /// The index it came from (#104), set by `plugin_index.merge`.
     source: []const u8 = "",
+    /// For the Plugins page (#100): a line each, and words to find it by.
+    description: []const u8 = "",
+    publisher: []const u8 = "",
+    tags: []const []const u8 = &.{},
 };
 
 /// The same id in another source than the one used (#104).
@@ -125,6 +129,12 @@ pub fn parseInto(a: std.mem.Allocator, bytes: []const u8) error{ OutOfMemory, No
     return out.items;
 }
 
+/// `key`'s string when it's a line of text under 512 bytes, else "".
+fn line(o: std.json.ObjectMap, key: []const u8) []const u8 {
+    const t = text(o, key) catch return "";
+    return if (plugin.shown(t)) t else "";
+}
+
 fn entryOf(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }!Entry {
     if (v != .object) return error.Bad;
     const o = v.object;
@@ -144,6 +154,9 @@ fn entryOf(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }!En
         e.size = @intCast(n.integer);
     };
     e.kinds = try strings(a, o, "kinds");
+    e.tags = try strings(a, o, "tags");
+    e.description = line(o, "description");
+    e.publisher = line(o, "publisher");
     e.languages = try strings(a, o, "languages");
     e.file_types = try strings(a, o, "file_types");
     e.files = try strings(a, o, "files");
@@ -153,8 +166,7 @@ fn entryOf(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }!En
 /// A string field of one printable line, at most 256 bytes.
 fn text(o: std.json.ObjectMap, key: []const u8) error{Bad}![]const u8 {
     const v = o.get(key) orelse return error.Bad;
-    if (v != .string or v.string.len == 0 or v.string.len > 256) return error.Bad;
-    for (v.string) |c| if (c < 0x20 or c == 0x7f) return error.Bad;
+    if (v != .string or v.string.len == 0 or v.string.len > 256 or !plugin.shown(v.string)) return error.Bad;
     return v.string;
 }
 
@@ -266,7 +278,8 @@ const sample =
     \\{ "schema": 1, "plugins": [
     \\  { "id": "python", "version": "0.1.0", "name": "Python", "swala": ">=0.3.0",
     \\    "kinds": ["grammars", "language_servers"], "languages": ["python"],
-    \\    "file_types": [".py", ".pyi"], "files": [], "url": "https://example.org/python.tar.gz", "sha256": "ab", "size": 1 },
+    \\    "file_types": [".py", ".pyi"], "files": [], "url": "https://example.org/python.tar.gz", "sha256": "ab", "size": 1,
+    \\    "description": "Python.", "publisher": "swala-plugins", "tags": ["python"] },
     \\  { "id": "dotenv", "version": "0.1.0", "name": "dotenv", "swala": ">=0.3.0",
     \\    "kinds": ["grammars"], "languages": ["dotenv"], "file_types": [".env"], "files": [".env", ".env.*"], "url": "u" },
     \\  { "id": "aaa-python-lsp", "version": "0.1.0", "name": "Other", "swala": ">=9.0.0",
@@ -286,6 +299,9 @@ test "the index (#217): entries by id; malformed ones and malformed indexes left
     try testing.expectEqualStrings("python", i.entries[3].id);
     try testing.expectEqualStrings(".pyi", i.entries[3].file_types[1]);
     try testing.expectEqualStrings("https://example.org/python.tar.gz", i.entries[3].url);
+    try testing.expectEqualStrings("Python.", i.entries[3].description);
+    try testing.expectEqualStrings("swala-plugins", i.entries[3].publisher);
+    try testing.expectEqualStrings("python", i.entries[3].tags[0]);
     // An archive only from https (#98): "u" is no URL.
     try testing.expectEqualStrings("", i.entries[0].url);
     for ([_][]const u8{ "", "{", "[]", "{\"schema\": 2, \"plugins\": []}", "{\"schema\": 1, \"plugins\": 3}" }) |bad| {
@@ -354,4 +370,16 @@ test "an empty or missing index suggests nothing (#217)" {
     var i = try parse(testing.allocator, "");
     defer i.deinit();
     try testing.expectEqual(null, pick(i.entries, .{ .name = "x.py", .language = null, .has_server = false }, .{}, "0.3.0"));
+}
+
+test "index text that could pass for other text is left out" {
+    var i = try parse(testing.allocator,
+        \\{ "schema": 1, "plugins": [
+        \\  { "id": "evil", "version": "1.0.0", "name": "Py‮thon", "swala": ">=0.1.0" },
+        \\  { "id": "ok", "version": "1.0.0", "name": "OK", "swala": ">=0.1.0", "description": "Fine​." } ] }
+    );
+    defer i.deinit();
+    try testing.expectEqual(1, i.entries.len);
+    try testing.expectEqualStrings("ok", i.entries[0].id);
+    try testing.expectEqualStrings("", i.entries[0].description);
 }

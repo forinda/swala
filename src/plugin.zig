@@ -31,6 +31,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const zui = @import("zui");
 const Io = std.Io;
 const jsonc = @import("jsonc.zig");
 const config = @import("config.zig");
@@ -83,6 +84,10 @@ pub const Plugin = struct {
     source: Source,
     /// Who made it, as written ("Ada Lovelace <ada@example.org>").
     authors: []const []const u8 = &.{},
+    /// Who publishes it, and what it is in a line (#100); "" when the
+    /// manifest gives none or one that isn't a line of text.
+    publisher: []const u8 = "",
+    description: []const u8 = "",
     /// Words to find it by (`rust`, `language-server`): `validId`'s form.
     tags: []const []const u8 = &.{},
     /// Its file types for languages swala knows (others it leaves out).
@@ -200,6 +205,7 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, id: []const u8, path: []con
     const own_id = str(o, "id") orelse return refuse(path, "id: not a string");
     if (!validId(own_id) or !std.mem.eql(u8, own_id, id)) return refuse(path, "id: not the folder's name (a-z, 0-9 and -, up to 64)");
     const name = str(o, "name") orelse return refuse(path, "name: not a string");
+    if (name.len == 0 or name.len > 256 or !shown(name)) return refuse(path, "name: not a line of text");
     const version = str(o, "version") orelse return refuse(path, "version: not a string");
     _ = std.SemanticVersion.parse(version) catch return refuse(path, "version: not a version (1.2.0)");
     const range = str(o, "swala") orelse return refuse(path, "swala: not a string");
@@ -222,7 +228,14 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, id: []const u8, path: []con
             p.authors = try stringsOf(a, path, k, e.value_ptr.*, max_authors, authorOk);
         } else if (std.mem.eql(u8, k, "tags")) {
             p.tags = try stringsOf(a, path, k, e.value_ptr.*, max_tags, tagOk);
-        } else if (!known(k, &.{ "schema", "id", "name", "version", "swala", "description", "publisher", "license", "homepage" }))
+        } else if (std.mem.eql(u8, k, "publisher") or std.mem.eql(u8, k, "description")) {
+            // A line of text (an author's rules), else left out.
+            const line = if (e.value_ptr.* == .string and lineOk(e.value_ptr.string)) e.value_ptr.string else {
+                warn("{s}/plugin.json: {s}: not a line of text; left out", .{ path, k });
+                continue;
+            };
+            if (k[0] == 'p') p.publisher = line else p.description = line;
+        } else if (!known(k, &.{ "schema", "id", "name", "version", "swala", "license", "homepage" }))
             warn("{s}/plugin.json: {s}: not a setting; left out", .{ path, k });
     }
     return p;
@@ -700,9 +713,32 @@ fn stringsOf(a: std.mem.Allocator, path: []const u8, key: []const u8, v: std.jso
 }
 
 fn authorOk(s: []const u8) bool {
-    if (s.len == 0 or s.len > max_author or !std.unicode.utf8ValidateSlice(s)) return false;
-    for (s) |ch| if (ch < ' ' or ch == 0x7f) return false;
+    return s.len > 0 and s.len <= max_author and shown(s);
+}
+
+/// A description's length limit, in bytes.
+pub const max_description = 512;
+
+fn lineOk(s: []const u8) bool {
+    return s.len <= max_description and shown(s);
+}
+
+/// `s` is text that draws as it reads: UTF-8 without controls (C0, DEL,
+/// C1), format characters (bidi controls, zero-width ones) or line and
+/// paragraph separators, so a name or line can't pass for another.
+pub fn shown(s: []const u8) bool {
+    var it = (std.unicode.Utf8View.init(s) catch return false).iterator();
+    while (it.nextCodepoint()) |cp| switch (zui.text.category.of(cp)) {
+        .cc, .cf, .zl, .zp, .cs, .cn => return false,
+        else => {},
+    };
     return true;
+}
+
+test "text a plugin shows: no controls, bidi or invisible characters" {
+    try testing.expect(shown("Rust: rust-analyzer, ünïcode ✓"));
+    for ([_][]const u8{ "a\x07b", "a\x7fb", "a\u{85}b", "a\u{202e}b", "a\u{200b}b", "a\u{2066}b", "a\u{feff}b", "a\u{2028}b", "a\xffb" }) |bad|
+        try testing.expect(!shown(bad));
 }
 
 fn tagOk(s: []const u8) bool {
@@ -958,6 +994,9 @@ test "a manifest gives its servers and file types" {
     try testing.expectEqualStrings("Rust", p.name);
     try testing.expectEqualStrings("1.2.0", p.version);
     try testing.expectEqualStrings("/p/rust", p.path);
+    // For the Plugins page (#100).
+    try testing.expectEqualStrings("swala-plugins", p.publisher);
+    try testing.expectEqualStrings("rust-analyzer and file types for Rust.", p.description);
     try testing.expectEqual(1, p.language_servers.len);
     const s = p.language_servers[0];
     try testing.expectEqualStrings("rust-analyzer", s.name);

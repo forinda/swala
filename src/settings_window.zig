@@ -18,6 +18,10 @@ const std = @import("std");
 const zui = @import("zui");
 const config = @import("config.zig");
 const jsonc = @import("jsonc.zig");
+const plugin = @import("plugin.zig");
+const suggest = @import("suggest.zig");
+const plugin_index = @import("plugin_index.zig");
+const plugin_install = @import("plugin_install.zig");
 const layers = @import("layers.zig");
 
 const Io = std.Io;
@@ -57,6 +61,119 @@ pub fn writeSetting(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, key:
     try file.file.writeStreamingAll(io, new);
     try file.file.sync(io);
     try file.replace(io);
+}
+
+/// Sets `outer.key` to `value` in the user's config.json (#100: the
+/// Plugins page's `plugins.disabled`), the rest of `outer` and of the
+/// file kept as they are; `outer` made an object when it isn't one.
+pub fn writeSettingIn(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, outer: []const u8, key: []const u8, value: []const u8) !void {
+    const path = user_path orelse return error.NoHome;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const file = try std.fmt.bufPrint(&buf, "{s}/{s}", .{ path, config.file_name });
+    const old = Io.Dir.cwd().readFileAlloc(io, file, gpa, .limited(1 << 20)) catch |e| switch (e) {
+        error.FileNotFound => try gpa.dupe(u8, ""),
+        else => |other| return other,
+    };
+    defer gpa.free(old);
+    const span = jsonc.valueSpan(gpa, old, outer) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.SyntaxError => return error.Broken,
+    };
+    const inner = if (span) |sp| (if (old[sp[0]] == '{') old[sp[0]..sp[1]] else "") else "";
+    const new_inner = jsonc.setKey(gpa, inner, key, value) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.SyntaxError => return error.Broken,
+    };
+    defer gpa.free(new_inner);
+    // ponytail: read twice (here and in writeSetting), as small as it is.
+    return writeSetting(gpa, io, user_path, outer, std.mem.trimEnd(u8, new_inner, "\n"));
+}
+
+/// An installed plugin's row opened.
+const Open = struct { on: bool = false };
+
+/// A plugin's name by id: an installed one's, else the index's, else
+/// the id.
+fn nameOf(pp: PluginsPage, id: []const u8) []const u8 {
+    for (pp.installed) |p| if (std.mem.eql(u8, p.id, id)) return p.name;
+    if (pp.index) |ix| if (plugin_index.find(ix, id)) |e| return e.name;
+    return id;
+}
+
+/// `a` is a later version than `b`; neither a version: no.
+fn isNewer(a: []const u8, b: []const u8) bool {
+    const va = std.SemanticVersion.parse(a) catch return false;
+    const vb = std.SemanticVersion.parse(b) catch return false;
+    return va.order(vb) == .gt;
+}
+
+/// An installed plugin's line: who made it, what it brings.
+fn aboutOf(a: std.mem.Allocator, p: *const plugin.Plugin) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(a);
+    const w = &out.writer;
+    const who = if (p.publisher.len > 0) p.publisher else if (p.authors.len > 0) p.authors[0] else "";
+    if (who.len > 0) try w.print("By {s}", .{who});
+    var kinds: [3][]const u8 = undefined;
+    var n: usize = 0;
+    if (p.grammars.len > 0) {
+        kinds[n] = "languages";
+        n += 1;
+    }
+    if (p.language_servers.len > 0) {
+        kinds[n] = "language servers";
+        n += 1;
+    }
+    if (p.code != null) {
+        kinds[n] = "panels";
+        n += 1;
+    }
+    for (kinds[0..n], 0..) |k, i| try w.print("{s}{s}", .{ if (i == 0) (if (who.len > 0) ". Brings " else "Brings ") else ", ", k });
+    if (p.source == .distribution) try w.writeAll(if (out.written().len > 0) ". From your system" else "From your system");
+    return out.written();
+}
+
+/// An index entry's line: what it is, what it brings, where it's from.
+fn offerOf(a: std.mem.Allocator, e: *const suggest.Entry) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(a);
+    const w = &out.writer;
+    if (e.description.len > 0) try w.print("{s} ", .{e.description});
+    try w.print("{s}", .{e.version});
+    for (e.kinds, 0..) |k, i| try w.print("{s}{s}", .{ if (i == 0) ": " else ", ", k });
+    try w.writeAll(".");
+    if (!plugin_index.reviewed(e)) {
+        const host = plugin_index.hostOf(e.source);
+        if (host.len > 0) try w.print(" Not reviewed: from {s}.", .{host}) else try w.writeAll(" Not reviewed.");
+    }
+    return out.written();
+}
+
+/// What a search matches an entry by: its name, id, tags, kinds,
+/// languages and description.
+fn wordsOf(a: std.mem.Allocator, e: *const suggest.Entry) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(a);
+    const w = &out.writer;
+    try w.print("{s} {s}", .{ e.name, e.id });
+    for (e.tags) |t| try w.print(" {s}", .{t});
+    for (e.kinds) |t| try w.print(" {s}", .{t});
+    for (e.languages) |t| try w.print(" {s}", .{t});
+    try w.print(" {s}", .{e.description});
+    return out.written();
+}
+
+/// `plugins.disabled` with `id` in it (`off`) or not, as JSON.
+fn disabledWith(a: std.mem.Allocator, now: []const []const u8, id: []const u8, off: bool) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(a);
+    const w = &out.writer;
+    try w.writeAll("[");
+    var n: usize = 0;
+    for (now) |d| {
+        if (std.mem.eql(u8, d, id)) continue;
+        try w.print("{s}{f}", .{ if (n > 0) ", " else "", std.json.fmt(d, .{}) });
+        n += 1;
+    }
+    if (off) try w.print("{s}{f}", .{ if (n > 0) ", " else "", std.json.fmt(id, .{}) });
+    try w.writeAll("]");
+    return out.written();
 }
 
 /// How the theme is drawn, the window's "Style" row.
@@ -109,6 +226,24 @@ pub const Context = struct {
     user_path: ?[]const u8,
     /// The user's config.json was left out as unreadable.
     user_broken: bool,
+    /// The Plugins page (#100); null: none.
+    plugins: ?PluginsPage = null,
+};
+
+/// What the Plugins page shows (#100).
+pub const PluginsPage = struct {
+    installed: []const plugin.Plugin,
+    /// The plugins index (`plugins.sources`), if one was read.
+    index: ?*const suggest.Index = null,
+    /// The user's plugins folder; null: nothing is installed or removed.
+    root: ?[]const u8 = null,
+    version: []const u8,
+    /// Reads the installed plugins' sources (`plugin_install.sourceOf`).
+    io: ?Io = null,
+    /// The plugin being downloaded, by id.
+    installing: ?[]const u8 = null,
+    /// What the last install, update or removal did.
+    status: []const u8 = "",
 };
 
 /// What a frame of the window asks of the app.
@@ -120,6 +255,11 @@ pub const Outcome = struct {
     /// "Move into New Window" (in the tab) or "Move into Main Window"
     /// (in the window) was pressed (#123).
     move: bool = false,
+    /// Install or Update was pressed on the Plugins page: this plugin of
+    /// the index is to be installed (#100).
+    install: ?[]const u8 = null,
+    /// Remove was pressed: this plugin of the user's folder goes.
+    remove: ?[]const u8 = null,
 };
 
 /// Where the settings are shown: a tab (the default) or a window.
@@ -150,11 +290,21 @@ pub const Window = struct {
     /// Why the last change wasn't saved; empty when it was.
     failed_buf: [160]u8 = undefined,
     failed: []const u8 = "",
+    /// The page shown: 0 General, 1 Plugins (#100).
+    page: usize = 0,
+    /// The Plugins page's search, and how tall it was last frame.
+    query: std.ArrayList(u8) = .empty,
+    plugins_h: f32 = 0,
+    /// A plugin to install once confirmed: not reviewed, or from another
+    /// source than the one installed.
+    confirm_buf: [64]u8 = undefined,
+    confirm_len: usize = 0,
 
     pub fn deinit(w: *Window, gpa: std.mem.Allocator) void {
         for (w.themes.items) |n| gpa.free(n);
         w.themes.deinit(gpa);
         w.font.deinit(gpa);
+        w.query.deinit(gpa);
         w.* = undefined;
     }
 
@@ -249,8 +399,18 @@ pub const Window = struct {
             const bw = @min(width, @ceil(zui.text.width(f.faces, move, f.theme.text.body * s)) + 2 * @round(f.theme.spacing.lg * s));
             const bh = ws.controlHeight(f);
             if (try ws.button(f, @src(), .{ .x = x + width - bw, .y = y, .w = bw, .h = bh }, move, .{})) out.move = true;
+            // General or Plugins (#100), beside it.
+            if (ctx.plugins != null) {
+                const pages = [_][]const u8{ "General", "Plugins" };
+                const sw = @min(width - bw - gap, @round(240 * s));
+                if (sw > 0) _ = try ws.segmented(f, @src(), .{ .x = x, .y = y, .w = sw, .h = bh }, &pages, &w.page, .{});
+            } else w.page = 0;
             y += bh + gap;
         }
+        if (w.page == 1) if (ctx.plugins) |pp| {
+            try w.pluginsPage(f, ctx, pp, .{ .x = area.x, .y = y, .w = area.w, .h = area.y + area.h - y }, x, width, locked, &out);
+            return out;
+        };
 
         if (ctx.user_broken) {
             var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Your config.json can't be read", "swala won't write over it: fix it, then change settings here.", .{});
@@ -340,6 +500,137 @@ pub const Window = struct {
         }
         _ = try fg.end();
         return out;
+    }
+
+    /// The Plugins page (#100): what's installed, each turned on or off,
+    /// updated or removed, over what the index offers, searched.
+    fn pluginsPage(w: *Window, f: *zui.Ui.Frame, ctx: Context, pp: PluginsPage, view: zui.DrawList.Rect, x: f32, width: f32, locked: bool, out: *Outcome) !void {
+        const ws = zui.widgets;
+        const a = f.arena;
+        const s = f.scale;
+        const gap = @round(f.theme.spacing.lg * s);
+        const sid = f.id(@src(), 0);
+        const sc = try f.state(zui.Scroll, sid);
+        const bar = @round(8 * s);
+        const bounds: zui.Scroll.Bounds = .{ .hit = view, .view = view, .content_w = view.w, .content_h = w.plugins_h, .step = @round(48 * s), .bar = bar };
+        try sc.update(f, sid, bounds);
+        try sc.begin(f, view);
+        const top = view.y - @as(f32, @floatCast(sc.y));
+        var y = top;
+        const busy = pp.installing != null;
+
+        // What the last install did, or the one under way.
+        const status: []const u8 = if (pp.installing) |id| try std.fmt.allocPrint(a, "Installing {s}…", .{nameOf(pp, id)}) else pp.status;
+        if (status.len > 0) {
+            const lh = ws.controlHeight(f);
+            try ws.label(f, .{ .x = x, .y = y, .w = width, .h = lh }, status, .{});
+            y += lh + gap;
+        }
+
+        // Asked first: what's not reviewed, or from another source.
+        if (w.confirm_len > 0) if (pp.index) |ix| if (plugin_index.find(ix, w.confirm_buf[0..w.confirm_len])) |e| {
+            const host = plugin_index.hostOf(e.source);
+            const why = if (!plugin_index.reviewed(e))
+                try std.fmt.allocPrint(a, "{s} isn't reviewed: it comes from {s}, not swala's plugins. A plugin runs with your permissions.", .{ e.name, if (host.len > 0) host else "elsewhere" })
+            else
+                try std.fmt.allocPrint(a, "This {s} comes from swala's plugins, not where the one installed came from. A plugin runs with your permissions.", .{e.name});
+            var asking = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, try std.fmt.allocPrint(a, "Install {s}?", .{e.name}), "", .{});
+            _ = try asking.actionRow(@src(), why, .{ .activatable = false });
+            if (try asking.buttonRow(@src(), try std.fmt.allocPrint(a, "Install {s} anyway", .{e.name}), .{ .disabled = busy, .suggested = true })) {
+                out.install = e.id;
+                w.confirm_len = 0;
+            }
+            if (try asking.buttonRow(@src(), "Cancel", .{})) w.confirm_len = 0;
+            y += try asking.end() + gap;
+        };
+
+        // Installed.
+        var inst = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Installed", if (pp.installed.len == 0) "No plugins yet: find some below." else "", .{});
+        for (pp.installed, 0..) |*p, i| {
+            const newer = if (pp.index) |ix| (if (plugin_index.find(ix, p.id)) |e| (if (isNewer(e.version, p.version)) e else null) else null) else null;
+            const mine = p.source == .user and pp.root != null;
+            const rows: usize = 1 + @as(usize, @intFromBool(newer != null)) + 1;
+            const shown = try f.state(Open, f.id(@src(), i));
+            const title = try std.fmt.allocPrint(a, "{s} {s}", .{ p.name, p.version });
+            if (try inst.beginExpanderRow(@src(), title, &shown.on, rows, .{ .key = i, .subtitle = try aboutOf(a, p) })) {
+                var on = for (ctx.config.disabled) |d| {
+                    if (std.mem.eql(u8, d, p.id)) break false;
+                } else true;
+                if (try inst.switchRow(@src(), try std.fmt.allocPrint(a, "Use {s}", .{p.name}), &on, .{ .key = i, .disabled = locked }))
+                    out.wrote = w.writeIn(ctx, "plugins", "disabled", try disabledWith(a, ctx.config.disabled, p.id, !on)) or out.wrote;
+                if (newer) |e| if (try inst.buttonRow(@src(), try std.fmt.allocPrint(a, "Update {s} to {s}", .{ p.name, e.version }), .{ .key = i, .disabled = busy or !mine })) {
+                    var buf: [suggest.max_url]u8 = undefined;
+                    const was = if (pp.io) |io| plugin_install.sourceOf(io, pp.root.?, p.id, &buf) else null;
+                    const same = if (was) |src| std.mem.eql(u8, src, e.source) else false;
+                    w.ask(e, same, out);
+                };
+                if (mine) {
+                    if (try inst.buttonRow(@src(), try std.fmt.allocPrint(a, "Remove {s}", .{p.name}), .{ .key = i, .disabled = busy })) out.remove = p.id;
+                } else _ = try inst.actionRow(@src(), try std.fmt.allocPrint(a, "{s} comes with your system: it can only be turned off", .{p.name}), .{ .key = i, .activatable = false });
+            }
+            try inst.endExpanderRow();
+        }
+        y += try inst.end() + gap;
+
+        // Browse: what the index offers that isn't installed.
+        if (pp.index) |ix| {
+            const fh = ws.controlHeight(f);
+            _ = try ws.searchField(f, @src(), .{ .x = x, .y = y, .w = width, .h = fh }, ctx.gpa, &w.query, .{ .label = "Search plugins", .placeholder = "Search plugins" });
+            y += fh + gap;
+            var offered: std.ArrayList(*const suggest.Entry) = .empty;
+            for (ix.entries) |*e| {
+                if (for (pp.installed) |p| {
+                    if (std.mem.eql(u8, p.id, e.id)) break true;
+                } else false) continue;
+                try offered.append(a, e);
+            }
+            const Words = struct {
+                list: []const *const suggest.Entry,
+                a: std.mem.Allocator,
+                pub fn label(c: @This(), k: usize) ?[]const u8 {
+                    return wordsOf(c.a, c.list[k]) catch null;
+                }
+            };
+            const q = std.mem.trim(u8, w.query.items, " ");
+            const order = try f.rank(sid, q, offered.items.len, Words{ .list = offered.items, .a = a });
+            var browse = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Browse", if (order.len == 0) "Nothing found." else "", .{});
+            for (order) |k| {
+                const e = offered.items[k];
+                if (try browse.actionRow(@src(), e.name, .{ .key = k, .subtitle = try offerOf(a, e), .disabled = busy or pp.root == null or e.sha256.len != 64, .value = "Install" }))
+                    w.ask(e, true, out);
+            }
+            y += try browse.end() + gap;
+        }
+        try sc.end(f);
+        w.plugins_h = y - top + bar;
+        try sc.bars(f, sid, bounds, f.theme.scrollbar());
+    }
+
+    /// Installs `e` at once when it's reviewed and from the source
+    /// already used (`same`); else asks first.
+    fn ask(w: *Window, e: *const suggest.Entry, same: bool, out: *Outcome) void {
+        if (plugin_index.reviewed(e) and same) {
+            out.install = e.id;
+            return;
+        }
+        const n = @min(e.id.len, w.confirm_buf.len);
+        @memcpy(w.confirm_buf[0..n], e.id[0..n]);
+        w.confirm_len = n;
+    }
+
+    /// `writeSettingIn`, as `write`.
+    fn writeIn(w: *Window, ctx: Context, outer: []const u8, key: []const u8, value: []const u8) bool {
+        writeSettingIn(ctx.gpa, ctx.io, ctx.user_path, outer, key, value) catch |e| {
+            w.failed = switch (e) {
+                error.Broken => "Your config.json changed and can't be read: nothing was written.",
+                error.NoHome => "There's no home folder to save settings in.",
+                else => std.fmt.bufPrint(&w.failed_buf, "config.json couldn't be written: {t}.", .{e}) catch "config.json couldn't be written.",
+            };
+            std.log.warn("settings: {s}.{s}: {s}", .{ outer, key, w.failed });
+            return false;
+        };
+        w.failed = "";
+        return true;
     }
 
     /// `writeSetting`, saying why it failed in the window; true when it
@@ -440,6 +731,8 @@ const Harness = struct {
     w: zui.headless.Window,
     win: Window = .{},
     out: Outcome = .{},
+    /// The Plugins page's data, when the test has one.
+    page: ?PluginsPage = null,
     /// A frame closed the window (`Frame.closeWindow`).
     closed: bool = false,
 
@@ -460,6 +753,8 @@ const Harness = struct {
         h.w = try .open(testing.allocator, 560, 760, 1);
         h.win = .{};
         h.closed = false;
+        h.page = null;
+        h.out = .{};
         try h.frame();
     }
 
@@ -481,8 +776,10 @@ const Harness = struct {
     }
 
     fn build(h: *Harness, f: *zui.Ui.Frame) !void {
-        const out = try h.win.buildWindow(f, .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .user_broken = h.config.broken & 4 != 0 });
+        const out = try h.win.buildWindow(f, .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .user_broken = h.config.broken & 4 != 0, .plugins = h.page });
         if (out.open_file) h.out.open_file = true;
+        if (out.install) |x| h.out.install = x;
+        if (out.remove) |x| h.out.remove = x;
         if (out.move) h.out.move = true;
         if (f.close_window) h.closed = true;
         if (out.wrote) {
@@ -516,6 +813,39 @@ const Harness = struct {
         return userFile(&h.tmp);
     }
 };
+
+test "a setting inside another (#100): written there, the rest kept" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const user = try userPath(&buf, &tmp);
+    try tmp.dir.createDirPath(testing.io, "user");
+    // None yet: made.
+    try writeSettingIn(testing.allocator, testing.io, user, "plugins", "disabled", "[\"a\"]");
+    {
+        const t = try userFile(&tmp);
+        defer testing.allocator.free(t);
+        try testing.expect(std.mem.indexOf(u8, t, "\"disabled\": [\"a\"]") != null);
+    }
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "user/config.json", .data = "{\n  \"font_size\": 15,\n  \"plugins\": { \"suggest\": false, // mine\n    \"disabled\": [] }\n}\n" });
+    try writeSettingIn(testing.allocator, testing.io, user, "plugins", "disabled", "[\"b\"]");
+    const t = try userFile(&tmp);
+    defer testing.allocator.free(t);
+    try testing.expect(std.mem.indexOf(u8, t, "// mine") != null);
+    var c = try config.Config.parse(testing.allocator, t, "config.json");
+    defer c.deinit();
+    try testing.expect(!c.suggest);
+    try testing.expectEqual(15, c.options.font_size);
+    try testing.expectEqualStrings("b", c.disabled[0]);
+    // Not an object: made one.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "user/config.json", .data = "{ \"plugins\": 3 }" });
+    try writeSettingIn(testing.allocator, testing.io, user, "plugins", "disabled", "[\"c\"]");
+    const u = try userFile(&tmp);
+    defer testing.allocator.free(u);
+    var d = try config.Config.parse(testing.allocator, u, "config.json");
+    defer d.deinit();
+    try testing.expectEqualStrings("c", d.disabled[0]);
+}
 
 test "the window: each row says where its value comes from; a change is saved to the user's file, Reset takes it out" {
     var h: Harness = undefined;
@@ -657,4 +987,129 @@ test "the window in dark, light and high contrast: drawn in each theme's colors,
         var path_buf: [96]u8 = undefined;
         try zui.testing.golden.expectMatchesFile(bm, try std.fmt.bufPrint(&path_buf, "src/testdata/golden/{s}.png", .{name}));
     }
+}
+
+const page_index =
+    \\{ "schema": 1, "plugins": [
+    \\  { "id": "pets", "name": "Pets", "version": "2.0.0", "swala": ">=0.1.0", "url": "https://x/pets.tar.gz",
+    \\    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "kinds": ["panels"],
+    \\    "source": "https://github.com/forinda/swala-plugins/releases/download/index/index.json" },
+    \\  { "id": "cats", "name": "Cats", "version": "1.0.0", "swala": ">=0.1.0", "url": "https://x/cats.tar.gz",
+    \\    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "kinds": ["grammars"],
+    \\    "description": "Meows.", "tags": ["felines"], "source": "https://o.example/i.json" },
+    \\  { "id": "rust", "name": "Rust", "version": "0.9.0", "swala": ">=0.1.0", "url": "https://x/r.tar.gz",
+    \\    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "kinds": ["grammars"],
+    \\    "source": "https://github.com/forinda/swala-plugins/releases/download/index/index.json" },
+    \\  { "id": "zig-extra", "name": "Zig Extra", "version": "1.0.0", "swala": ">=0.1.0", "url": "https://x/z.tar.gz",
+    \\    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "kinds": ["language_servers"],
+    \\    "source": "https://github.com/forinda/swala-plugins/releases/download/index/index.json" } ] }
+;
+
+const page_installed = [_]plugin.Plugin{
+    .{ .id = "pets", .name = "Pets", .version = "1.0.0", .path = "/u/pets", .source = .user, .publisher = "Ada" },
+    .{ .id = "rust", .name = "Rust", .version = "1.0.0", .path = "/s/rust", .source = .distribution },
+};
+
+/// Opens the Plugins page.
+fn openPlugins(h: *Harness) !void {
+    try h.click(.radio, "Plugins");
+    try h.frame();
+}
+
+test "the Plugins page (#100): installed plugins turned on and off, updated, removed; a distribution's only turned off" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    var index = try suggest.parse(testing.allocator, page_index);
+    defer index.deinit();
+    h.page = .{ .installed = &page_installed, .index = &index, .root = "/u", .version = "0.4.0" };
+    try h.frame();
+    try openPlugins(&h);
+    try testing.expect(h.node(.button, "Pets 1.0.0") != null);
+    try h.click(.button, "Pets 1.0.0");
+    try h.frame();
+    // Turned off: plugins.disabled.
+    try h.click(.@"switch", "Use Pets");
+    try testing.expect(h.out.wrote);
+    try testing.expectEqualStrings("pets", h.config.disabled[0]);
+    try h.frame();
+    try h.click(.@"switch", "Use Pets");
+    try testing.expectEqual(0, h.config.disabled.len);
+    // A newer version in the index, from another source than the one
+    // installed (none said): asked first, nothing started.
+    try h.click(.button, "Update Pets to 2.0.0");
+    try testing.expectEqual(null, h.out.install);
+    try testing.expect(h.node(.button, "Install Pets anyway") != null);
+    try h.click(.button, "Cancel");
+    try testing.expect(h.node(.button, "Install Pets anyway") == null);
+    // From the source it came from: at once.
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try h.tmp.dir.createDirPath(testing.io, "plugins/pets");
+    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/pets/.source", .data = plugin_index.default_source });
+    const root = try std.fmt.bufPrint(&root_buf, "{s}/plugins", .{h.user_path[0 .. h.user_path.len - "/user".len]});
+    h.page.?.root = root;
+    h.page.?.io = testing.io;
+    try h.frame();
+    try h.click(.button, "Update Pets to 2.0.0");
+    try testing.expectEqualStrings("pets", h.out.install.?);
+    try h.click(.button, "Remove Pets");
+    try testing.expectEqualStrings("pets", h.out.remove.?);
+    // A distribution's: no Remove.
+    try h.click(.button, "Rust 1.0.0");
+    try h.frame();
+    try testing.expect(h.node(.button, "Remove Rust") == null);
+    try testing.expect(h.node(.button, "Update Rust to 0.9.0") == null); // older
+    // While a download runs: nothing else starts.
+    h.out.remove = null;
+    h.page.?.installing = "cats";
+    try h.frame();
+    try h.click(.button, "Remove Pets");
+    try testing.expectEqual(null, h.out.remove);
+    try testing.expect(h.node(.label, "Rust comes with your system: it can only be turned off") != null);
+}
+
+test "the Plugins page (#100): the index searched, Install, another source said, an install under way and a failure shown" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    var index = try suggest.parse(testing.allocator, page_index);
+    defer index.deinit();
+    h.page = .{ .installed = &page_installed, .index = &index, .root = "/u", .version = "0.4.0" };
+    try h.frame();
+    try openPlugins(&h);
+    // Not installed ones, with what they bring; another source's said.
+    try testing.expect(h.node(.button, "Cats") != null);
+    try testing.expect(h.node(.button, "Zig Extra") != null);
+    try testing.expect(h.node(.button, "Pets") == null); // installed
+    var found = false;
+    for (h.ui.semantics) |n| if (std.mem.indexOf(u8, n.description, "Not reviewed: from o.example") != null) {
+        found = true;
+    };
+    try testing.expect(found);
+    // Search by tag.
+    try h.click(.search_input, "Search plugins");
+    h.w.inject(.{ .text = .init("felines") });
+    try h.frame();
+    try h.frame();
+    try testing.expect(h.node(.button, "Cats") != null);
+    try testing.expect(h.node(.button, "Zig Extra") == null);
+    // Not reviewed: asked first, saying where it's from.
+    try h.click(.button, "Cats");
+    try testing.expectEqual(null, h.out.install);
+    try testing.expect(h.node(.label, "Cats isn't reviewed: it comes from o.example, not swala's plugins. A plugin runs with your permissions.") != null);
+    try h.click(.button, "Install Cats anyway");
+    try testing.expectEqualStrings("cats", h.out.install.?);
+    try testing.expect(h.node(.button, "Install Cats anyway") == null);
+    // Under way: said, and nothing else starts.
+    h.out.install = null;
+    h.page.?.installing = "cats";
+    try h.frame();
+    try testing.expect(h.node(.label, "Installing Cats…") != null);
+    try h.click(.button, "Cats");
+    try testing.expectEqual(null, h.out.install);
+    // A failure, said on the page.
+    h.page.?.installing = null;
+    h.page.?.status = "Cats couldn't be downloaded: Network.";
+    try h.frame();
+    try testing.expect(h.node(.label, "Cats couldn't be downloaded: Network.") != null);
 }

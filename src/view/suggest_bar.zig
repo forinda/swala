@@ -9,9 +9,7 @@
 //! desktop. "Don't Suggest" keeps it from being suggested again (the
 //! state folder's `plugin-suggestions`); closing it is "not now". One bar
 //! at a time, each plugin at most once a run.
-// ponytail: an installed plugin is used after a restart, and unpacked on
-// the frame thread (at most `archive.max_unpacked`); live reload comes
-// with the Plugins page (#100).
+// ponytail: unpacked on the frame thread (at most `archive.max_unpacked`).
 
 const std = @import("std");
 const zui = @import("zui");
@@ -91,6 +89,8 @@ pub const State = struct {
     plugins: ?Plugins = null,
     /// The archive Install is downloading.
     installing: ?Installing = null,
+    /// A plugin was installed: the app scans the plugins again (#100).
+    changed: bool = false,
     /// Where the index is kept and fetched from (#98); null: read only.
     refresh: ?Refresh = null,
     /// The indexes being fetched: their requests' ids, and sources (as
@@ -106,6 +106,8 @@ pub const State = struct {
     next: ?suggest.Index = null,
     buf: [320]u8 = undefined,
     len: usize = 0,
+    said: [200]u8 = undefined,
+    said_len: usize = 0,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         if (s.index) |*i| i.deinit();
@@ -123,6 +125,11 @@ pub const State = struct {
 
     pub fn text(s: *const State) []const u8 {
         return s.buf[0..s.len];
+    }
+
+    /// What the last install did, for the Plugins page (#100).
+    pub fn status(s: *const State) []const u8 {
+        return s.said[0..s.said_len];
     }
 };
 
@@ -208,6 +215,26 @@ pub fn decline(v: *View, id: []const u8) error{OutOfMemory}!void {
     if (s.store) |st| suggest.saveDeclined(st.io, st.dir, @ptrCast(s.declined.items));
 }
 
+/// The index's entry for `id` when it can be installed now (#100: the
+/// Plugins page's Install and Update).
+pub fn installableById(s: *const State, id: []const u8) ?*const suggest.Entry {
+    const index = &(s.index orelse return null);
+    const e = plugin_index.find(index, id) orelse return null;
+    return if (installable(s, e)) e else null;
+}
+
+/// Starts installing `id` from the index (#100); nothing when it can't.
+pub fn installById(v: *View, f: *zui.Ui.Frame, id: []const u8) error{OutOfMemory}!void {
+    if (installableById(&v.suggestion, id)) |e| try startInstall(v, f, e);
+}
+
+/// `v.say`, and kept for the Plugins page.
+pub fn report(v: *View, level: anytype, comptime fmt: []const u8, args: anytype) void {
+    const s = &v.suggestion;
+    s.said_len = if (std.fmt.bufPrint(&s.said, fmt, args)) |t| t.len else |_| 0;
+    v.say(level, fmt, args);
+}
+
 fn startInstall(v: *View, f: *zui.Ui.Frame, e: *const suggest.Entry) error{OutOfMemory}!void {
     const s = &v.suggestion;
     const gpa = v.editor.gpa;
@@ -217,7 +244,7 @@ fn startInstall(v: *View, f: *zui.Ui.Frame, e: *const suggest.Entry) error{OutOf
         .limits = .{ .body_bytes = archive.max_archive },
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return v.say(.warning, "{s} couldn't be downloaded: {t}.", .{ e.name, err }),
+        else => return report(v, .warning, "{s} couldn't be downloaded: {t}.", .{ e.name, err }),
     };
     errdefer f.cancel(id);
     s.installing = try .of(gpa, id, e);
@@ -301,11 +328,12 @@ pub fn take(v: *View, fetched: []const zui.Ui.Fetched) void {
     s.installing = null;
     defer i.deinit(v.editor.gpa);
     const p = s.plugins orelse return;
-    const r = got.result catch |err| return v.say(.warning, "{s} couldn't be downloaded: {t}.", .{ i.name, err });
-    if (!r.ok()) return v.say(.warning, "{s} couldn't be downloaded: HTTP {d}.", .{ i.name, r.status });
+    const r = got.result catch |err| return report(v, .warning, "{s} couldn't be downloaded: {t}.", .{ i.name, err });
+    if (!r.ok()) return report(v, .warning, "{s} couldn't be downloaded: HTTP {d}.", .{ i.name, r.status });
     _ = plugin_install.install(v.editor.gpa, p.io, p.root, i.plugin, r.body, &i.sha256, p.version, i.source) catch |err| return switch (err) {
-        error.Checksum => v.say(.warning, "{s}: the download isn't the one the index names; nothing installed.", .{i.name}),
-        else => v.say(.warning, "{s} wasn't installed: {t}.", .{ i.name, err }),
+        error.Checksum => report(v, .warning, "{s}: the download isn't the one the index names; nothing installed.", .{i.name}),
+        else => report(v, .warning, "{s} wasn't installed: {t}.", .{ i.name, err }),
     };
-    v.say(.info, "Installed {s} {s}. Restart swala to use it.", .{ i.name, i.version });
+    s.changed = true;
+    report(v, .info, "Installed {s} {s}.", .{ i.name, i.version });
 }

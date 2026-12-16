@@ -13,9 +13,12 @@
 const std = @import("std");
 const zui = @import("zui");
 const build_options = @import("build_options");
+const suggest_bar = @import("view/suggest_bar.zig");
+const plugin_install = @import("plugin_install.zig");
 const log = @import("log.zig");
 const plugin = @import("plugin.zig");
 const plugin_cli = @import("plugin_cli.zig");
+const languages = @import("syntax/languages.zig");
 const suggest = @import("suggest.zig");
 const View = @import("view.zig").View;
 const configMod = @import("config.zig");
@@ -665,6 +668,11 @@ const App = struct {
         if (try app.pollProbe(nowMs(app.io))) |ms| f.redraw_in = @min(f.redraw_in orelse ms, ms);
         if (app.servers) |s| try s.poll(f);
         try app.buildView(f);
+        // A plugin installed from the suggestion bar: used at once (#100).
+        if (app.view.suggestion.changed) {
+            app.view.suggestion.changed = false;
+            try app.reloadPlugins();
+        }
         // The Settings tab's rows (#123), where the view left room.
         if (app.view.settings_area) |r| try app.buildSettings(f, r);
         // The settings window closed (its close button, the desktop's).
@@ -685,7 +693,18 @@ const App = struct {
     fn buildSettings(app: *App, f: *zui.Ui.Frame, area: ?zui.DrawList.Rect) !void {
         const n = app.layers.len;
         const user_broken = n > 0 and app.layers[n - 1].kind == .user and app.config.broken & (@as(u16, 1) << @intCast(@min(n - 1, 15))) != 0;
-        const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken };
+        const sg = &app.view.suggestion;
+        // The Plugins page (#100), with the plugins found at startup or since.
+        const page: ?@import("settings_window.zig").PluginsPage = if (app.startup) |s| .{
+            .installed = s.plugins.plugins,
+            .index = if (sg.index) |*i| i else null,
+            .root = if (sg.plugins) |p| p.root else null,
+            .io = app.io,
+            .version = build_options.version,
+            .installing = if (sg.installing) |i| i.plugin else null,
+            .status = sg.status(),
+        } else null;
+        const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken, .plugins = page };
         const out = if (area) |r| try app.settings.build(f, r, ctx, .tab) else try app.settings.buildWindow(f, ctx);
         if (out.move) {
             if (area != null) {
@@ -700,6 +719,8 @@ const App = struct {
             }
         }
         if (out.wrote) try app.reload();
+        if (out.install) |id| try suggest_bar.installById(app.view, f, id);
+        if (out.remove) |id| try app.removePlugin(id);
         if (out.open_file) if (app.user_path) |p| {
             var buf: [std.fs.max_path_bytes]u8 = undefined;
             const path = std.fmt.bufPrint(&buf, "{s}/{s}", .{ p, configMod.file_name }) catch return;
@@ -803,8 +824,40 @@ const App = struct {
         return app.reloadWith(false);
     }
 
+    /// Plugins scanned again (#100: one installed, updated or removed):
+    /// settings read with them, servers started again from those.
+    fn reloadPlugins(app: *App) !void {
+        const s = app.startup orelse return;
+        try s.rescanPlugins(app.gpa, app.io);
+        try app.reloadWith(true);
+        if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
+    }
+
+    /// Removes the user's plugin `id` (#100: the Plugins page): its
+    /// servers stopped first, then the plugins scanned again.
+    fn removePlugin(app: *App, id: []const u8) !void {
+        const p = app.view.suggestion.plugins orelse return;
+        if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
+        plugin_install.remove(p.io, p.root, id) catch |e| {
+            suggest_bar.report(app.view, .warning, "{s} wasn't removed: {t}.", .{ id, e });
+            return;
+        };
+        suggest_bar.report(app.view, .info, "Removed {s}.", .{id});
+        try app.reloadPlugins();
+    }
+
     /// `reload`; `anew`: whatever broke since (another folder's layer).
     fn reloadWith(app: *App, anew: bool) !void {
+        // Every plugin's languages while it's read; then the enabled ones'
+        // (#100: turned on or off), and the list of what's installed.
+        if (app.startup) |s| try s.allPluginLanguages();
+        defer if (app.startup) |s| {
+            s.enabledPluginLanguages(app.config.enabled) catch |e| {
+                languages.plugins = &.{};
+                std.log.warn("plugins' languages left out: {t}", .{e});
+            };
+            s.listInstalled(app.config) catch |e| std.log.warn("plugins not listed: {t}", .{e});
+        };
         var fresh = try configMod.Config.loadWith(app.gpa, app.io, app.layersNow(), app.plugins);
         if (!anew and fresh.broken & ~app.config.broken != 0) {
             fresh.deinit();
@@ -1632,6 +1685,71 @@ test "a plugin in the data folder gives a server; turning it off in config.json 
     try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"plugins\": { \"disabled\": [\"rust\"] } }" });
     try app.reload();
     try std.testing.expectEqual(null, rust(&s.config));
+}
+
+test "plugins installed or removed while swala runs (#100): scanned again, with their servers and languages" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("HOME", root);
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path, .startup = &s };
+    const has = struct {
+        fn server(c: *const configMod.Config) bool {
+            for (c.language_servers) |ls| if (std.mem.eql(u8, ls.language, "fancy")) return true;
+            return false;
+        }
+        fn language() bool {
+            for (languages.plugins) |l| if (std.mem.eql(u8, l.names[0], "fancy")) return true;
+            return false;
+        }
+    };
+    try std.testing.expect(!has.server(&s.config));
+    // Installed: there at once.
+    try tmp.dir.createDirPath(io, "data/swala/plugins/fancy");
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/fancy/plugin.json", .data =
+        \\{ "schema": 1, "id": "fancy", "name": "Fancy", "version": "1.0.0", "swala": ">=0.0.1",
+        \\  "contributes": { "grammars": [ { "name": "fancy", "file_types": [".fy"], "lexer": { "line_comments": ["//"] } } ],
+        \\    "language_servers": [ { "name": "fy", "language": "fancy", "file_types": [".fy"], "command": ["bin/fy"] } ] } }
+    });
+    try tmp.dir.createDirPath(io, "config/swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"file_types\": { \".fancy2\": \"fancy\" } }" });
+    try app.reloadPlugins();
+    try std.testing.expect(has.server(&s.config));
+    // config.json may name its language (read with every plugin's).
+    try std.testing.expectEqual(languages.byName("fancy"), s.config.languageFor("a.fancy2"));
+    try std.testing.expect(has.language());
+    try std.testing.expectEqualStrings("fancy", s.view.suggestion.installed[0].id);
+    // Turned off by a setting: its language goes too.
+    try tmp.dir.createDirPath(io, "config/swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"plugins\": { \"disabled\": [\"fancy\"] } }" });
+    try app.reload();
+    try std.testing.expect(!has.server(&s.config));
+    try std.testing.expect(!has.language());
+    try std.testing.expect(!s.view.suggestion.installed[0].enabled);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{}" });
+    try app.reload();
+    try std.testing.expect(has.language());
+    // Removed from the Plugins page: gone, folder and all; one that
+    // isn't there said so.
+    try app.removePlugin("fancy");
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "data/swala/plugins/fancy", .{}));
+    try std.testing.expect(!has.server(&s.config));
+    try std.testing.expect(!has.language());
+    try std.testing.expectEqual(0, s.view.suggestion.installed.len);
 }
 
 test "plugin panels (#235): a code plugin's panels follow plugins.disabled" {

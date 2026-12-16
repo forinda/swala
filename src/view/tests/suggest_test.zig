@@ -112,7 +112,7 @@ fn answerStatus(h: *Harness, status: u16, body: []const u8) !void {
     try h.frame();
 }
 
-test "suggestions (#98): Install downloads the plugin into the plugins folder and says to restart" {
+test "suggestions (#98): Install downloads the plugin into the plugins folder" {
     const gpa = std.testing.allocator;
     var h: Harness = undefined;
     try h.init("x");
@@ -146,6 +146,8 @@ test "suggestions (#98): Install downloads the plugin into the plugins folder an
     // Not found: nothing installed.
     try answerStatus(&h, 404, gz);
     try std.testing.expect(harness.nodeWith(&h.ui, .alert, "couldn't be downloaded: HTTP 404") != null);
+    // Kept for the Plugins page (#100).
+    try std.testing.expectEqualStrings("Python couldn't be downloaded: HTTP 404.", s.status());
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(std.testing.io, "python", .{}));
 
     // Another archive than the index names: nothing installed.
@@ -157,6 +159,15 @@ test "suggestions (#98): Install downloads the plugin into the plugins folder an
     try answer(&h, gz);
     _ = try tmp.dir.statFile(std.testing.io, "python/plugin.json", .{});
     try std.testing.expect(harness.nodeWith(&h.ui, .status, "Installed Python 0.1.0") != null);
+    try std.testing.expect(s.changed);
+    try std.testing.expectEqualStrings("Installed Python 0.1.0.", s.status());
+    // The Plugins page installs by id (#100): refused for one the index
+    // doesn't have, or while another downloads.
+    s.changed = false;
+    try std.testing.expect(bar.installableById(s, "python") != null);
+    try std.testing.expect(bar.installableById(s, "nope") == null);
+    s.installing = try .of(gpa, 41, &s.index.?.entries[0]);
+    try std.testing.expect(bar.installableById(s, "python") == null);
 }
 
 test "suggestions (#98): a stale index fetched from plugins.sources, cached, used once no bar shows" {
