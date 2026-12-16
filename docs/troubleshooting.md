@@ -1,0 +1,15 @@
+# Troubleshooting
+
+- **"XDG_RUNTIME_DIR is not set" or "WAYLAND_DISPLAY is not set"**: there's no Wayland session where you ran it (SSH,
+  a TTY, a container, an X11 session). Run it in your desktop session. The second line of each message says what to
+  do.
+- **"there is no Wayland socket at ..." or "nothing answers at the Wayland socket ..."**: `WAYLAND_DISPLAY` names a
+  socket no compositor runs at (one that stopped, another session's). Set it to your session's socket (in
+  `$XDG_RUNTIME_DIR`, `wayland-0` for most), or restart your session.
+- **The launcher doesn't find it** after installing the archive into `~/.local`: `~/.local/bin` has to be on your
+  desktop session's `PATH`. Debian's and Ubuntu's `~/.profile` add it at login once it exists; elsewhere add it there.
+- **Fonts:** swala uses the fonts `font` (or `SWALA_FONT`) names, `monospace` by default (the system's), then its
+  bundled JetBrains Mono. A font it can't read is named in the log.
+- **Logs** go to stderr, or to `SWALA_LOG_FILE`. `SWALA_LOG=debug` shows everything.
+- **No syntax colors for a language:** a grammar that crashed swala is turned off; delete its flag in
+  `~/.local/state/swala` to try it again.

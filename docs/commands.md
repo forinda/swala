@@ -1,0 +1,82 @@
+# Commands
+
+Every action is a named command with JSON arguments: the palette runs those without required arguments, keys run any
+(keymap.json), and other programs run them all (`swala --remote`, below). `swala --remote list_commands` prints each
+with its description and a JSON Schema of its arguments.
+
+| Command | Does |
+|---|---|
+| `move` | Move every caret by `motion` (left, right, word_left, word_right, up, down, line_start, line_end, doc_start, doc_end); `extend` selects |
+| `insert` | Type `text` at every selection |
+| `delete` | Delete the selection, else the character before each caret (`forward`: after) |
+| `add_cursor`, `add_cursor_at` | A cursor below the last caret (`up`: above the first), or at byte offset `at` |
+| `collapse` | Keep only the first selection |
+| `select`, `select_all` | One selection from `tail` to `head`; the whole text |
+| `undo`, `redo` | This author's last change |
+| `find`, `find_next`, `find_previous` | Look for `query` (`regex`, `case_sensitive`, `whole_word`) and select a match |
+| `select_all_matches` | Every match of the find query selected |
+| `replace`, `replace_all` | Replace the selected match, or every match, `with` a text (`$1` groups) |
+| `select_matches`, `split_selections`, `split_lines` | Selections from a `pattern`'s matches, the pieces between them, or lines |
+| `keep_matching`, `drop_matching` | Keep or drop the selections a `pattern` matches |
+| `replace_in_selections` | Replace a `pattern`'s matches inside the selections (`preview` lists the edits only) |
+| `upper_case`, `lower_case`, `title_case` | Change the selections' case |
+| `trim_selections`, `sort_selections`, `unique_selections`, `reverse_selections` | Trim, sort (`numeric`, `reverse`), deduplicate, reverse |
+| `align_selections`, `rotate_selections`, `number_selections` | Align in a column, rotate the texts (`backward`), number (`start`, `step`, `width`) |
+| `decorate`, `clear_decorations` | Underline or highlight byte ranges from a `source` (with a `message` and a `hint`), or drop them |
+| `next_problem`, `previous_problem` | Select the next or previous error, warning or info |
+| `save` | Save the file |
+| `search_project`, `project_results`, `replace_project` | Search the project, read the results, replace them all |
+| `list_plugins` | The plugins installed (and whether they're on) and those suggested this run |
+| `go_to_definition`, `show_hover` | Ask the language server |
+| `trigger_completion`, `complete`, `accept_completion` | Open suggestions at the caret, read the rows shown, put row `index` in |
+| `toggle_problems`, `problems` | The problems panel; the problems as JSON |
+| `open_diff` | The file's changes since HEAD in the text's place, inline or side by side (a change bar clicked, a file chosen in Source Control, too); Escape closes them, Enter on a line goes there |
+| `revert_change` | The change against HEAD at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back |
+| `markdown_preview` | The shown Markdown file's preview in a new editor group right of the text: it follows the text's edits and scroll; a click on a block puts the caret on its line; links open (web and mail through the desktop, `#heading` scrolls, other paths open beside the document in swala); images only from local files beside the document, so nothing is fetched; HTML shown as text. In the palette as "Open Markdown Preview to the Side" |
+| `markdown_preview_toggle` | The shown Markdown file's preview in the text's place, its tab named "Preview <file>", or the text again |
+| `split_editor` | The shown file in a new editor group right of the active one, which gets the keys; closing a group's last tab closes it; at most 4 groups |
+| `focus_group_1` … `focus_group_4` | The keys to that editor group, if there is one |
+| `review_changes` | Every changed file's changes since HEAD in one list, a header per file: Enter on a line opens its file there, `revert_change` reverts a change in its file; Escape closes it |
+| `next_change`, `previous_change`, `show_change` | The caret to the next or previous change against HEAD (wrapping); what the lines of the change at the caret were |
+| `toggle_tab_moves_focus`, `show_accessibility_help` | Tab moves the focus between regions, or types a tab again; the keys a keyboard or screen reader user needs, said |
+| `toggle_conceal` | the shown file's concealed values (a `.env` file's) shown, or hidden again |
+| `zoom_in`, `zoom_out`, `zoom_reset` | The text a 10% step bigger or smaller (50% to 300%), or back to `font_size`; for this run, config.json unchanged |
+| `window_zoom_in`, `window_zoom_out`, `window_zoom_reset` | The whole window a 10% step bigger or smaller (50% to 300%), or back to `window_zoom`; for this run, config.json unchanged |
+| `toggle_panel`, `focus_problems`, `focus_explorer` | The bottom panel shown or hidden; the problems or the explorer shown and focused |
+| `toggle_maximized_panel` | The bottom panes given the text's room, or giving it back (the problems opened when no pane is) |
+| `open_settings` | The Settings tab, or its window when it was moved into one |
+| `select_theme` | The color themes in the palette, the current one highlighted: each previewed as it's highlighted, Enter writes it to the user's config.json, Escape puts the one before back |
+| `show_welcome` | The Welcome tab: ways to start, the folders and files opened lately |
+| `next_tab`, `previous_tab` | The next or previous open file's tab, wrapping |
+| `close_tab` | Close the file shown (with changes, the window asks first) |
+| `close_other_tabs` | Close every tab of the editor group but the one shown |
+| `close_tabs_to_right` | Close the tabs right of the one shown |
+| `close_all_tabs` | Close every tab of the editor group |
+| `switch_tab`, `switch_tab_back` | The file used before the one shown, or the one used longest ago |
+| `reopen_closed_tab` | Open again the file whose tab was closed last |
+| `new_file` | An untitled file in a new tab; saving it asks where |
+| `open_folder` | Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it; the old folder's tabs close first (Save Changes? for unsaved ones) |
+| `toggle_explorer` | Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab |
+| `toggle_source_control` | Show or hide the Source Control view: what changed in the project's Git repository, staged and not; a file chosen opens |
+| `trust_folder` | Trust the folder open: its own settings that run programs (`.swala/config.json`'s `language_servers`, `plugins`, `env`; and the folder's own shell environment) apply, now and next time. Only from swala's window (palette, keys); agents are refused |
+| `restrict_folder` | Take back the folder open's trust: its own settings that run programs are left out |
+| `open_file` | The desktop's open dialog (xdg-desktop-portal); each file chosen opens in a tab |
+| `quick_open` | The palette of the project's files (ignore rules apply), matched as typed; the one chosen opens in a tab |
+| `set_option` | Set a setting while swala runs (`name`, `value`) |
+
+## Driving it from outside
+
+The first swala to start serves its commands on a Unix socket (`$XDG_RUNTIME_DIR/swala.sock`, or `SWALA_SOCKET`),
+only you can connect to. `swala --remote` sends one:
+
+```sh
+swala --remote list_commands                     # every command, its description and arguments
+swala --remote insert '{"text": "hello\n"}'
+swala --remote find '{"query": "fn \\w+", "regex": true}'
+swala --remote search_project '{"query": "TODO"}'
+swala --remote project_results
+```
+
+It prints the reply, and exits with status 1 when the command failed (the message on stderr) and 2 on wrong usage.
+The protocol is JSON-RPC 2.0, one message per line: `list_commands`, and `run_command` with `name`, `args` and
+`author` (a number: an agent's edits are its own, undone separately from yours). Any program can speak it.
