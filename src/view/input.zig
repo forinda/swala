@@ -426,6 +426,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             return true;
         },
         .toggle_tab_moves_focus => if (!k.repeat) toggleTabMovesFocus(v),
+        .toggle_conceal => if (!k.repeat) toggleConceal(v),
         .show_accessibility_help => if (!k.repeat) showAccessibilityHelp(v),
         .zoom_in => zoomIn(v),
         .zoom_out => zoomOut(v),
@@ -657,6 +658,11 @@ fn oneLine(buf: []u8, text: []const u8) []const u8 {
         };
     }
     return buf[0..n];
+}
+
+/// The shown file's concealed values (#220) shown, or hidden again.
+pub fn toggleConceal(v: *View) void {
+    v.editor.values_shown = !v.editor.values_shown;
 }
 
 /// Tab moves the focus between regions, or types a tab again (#148),

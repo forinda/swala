@@ -359,6 +359,49 @@ pub fn drawLine(v: *const View, f: *zui.Ui.Frame, line: []const u8, col0: usize,
     }
 }
 
+/// Whether a caret is on the line `start..end` (its line break too).
+fn caretOn(b: *const Buffer, sel: anytype, start: usize, end: usize) bool {
+    for (0..sel.list.items.len) |k| {
+        const c = sel.caret(b, k);
+        if (c >= start and c <= end) return true;
+    }
+    return false;
+}
+
+/// The bytes of `line` (read from `at` of the line starting at `start`)
+/// its language conceals (#220), within `line`; null for none. The
+/// lexer reads the line from its start, so a part read further along is
+/// read again from there.
+fn concealedIn(v: *const View, f: *zui.Ui.Frame, start: usize, at: anytype, line: []const u8, visible_columns: usize) !?[2]usize {
+    const rules = &v.syntax.?.highlights.language.lexer;
+    const head = if (at.at == 0) line else try v.lines.text(f.arena, start, at.col + visible_columns);
+    const hd = try @import("../syntax/lexer.zig").concealed(f.arena, rules, head) orelse return null;
+    const from = @min(line.len, hd[0] -| at.at);
+    const to = @min(line.len, hd[1] -| at.at);
+    return if (from < to) .{ from, to } else null;
+}
+
+/// `line` (from column `col0`) drawn as `drawLine` draws it, but its
+/// bytes `hide` as one bullet a column (#220), in the muted text color.
+// ponytail: a column a bullet, so a tab in a value is several and a
+// wide character two: carets, clicks and selections stay by column.
+pub fn drawConcealed(v: *const View, f: *zui.Ui.Frame, line: []const u8, hide: [2]usize, col0: usize, x: f32, baseline: f32, size: f32, column_w: f32, left: f32, right: f32, colored: []const zui.text.run.Colored) !void {
+    if (!(column_w > 0)) return;
+    try v.drawLine(f, line[0..hide[0]], col0, x, baseline, size, column_w, left, right, colored);
+    const c0 = lines.columnsFrom(col0, line[0..hide[0]]);
+    const c1 = lines.columnsFrom(c0, line[hide[0]..hide[1]]);
+    const most: f64 = @floatFromInt(c1);
+    const first = @max(c0, @as(usize, @intFromFloat(std.math.clamp(@floor((@as(f64, left) - x) / column_w), 0, most))));
+    const last = @min(c1, @as(usize, @intFromFloat(std.math.clamp(@ceil((@as(f64, right) - x) / column_w), 0, most))));
+    if (first < last) {
+        const bullets = try f.arena.alloc(u8, (last - first) * 3);
+        for (0..last - first) |i| @memcpy(bullets[i * 3 ..][0..3], "\u{2022}");
+        const pen = x + @as(f32, @floatFromInt(first)) * column_w;
+        try zui.text.run.draw(&f.list, f.arena, try f.textRun(v.faces, bullets, size, .ltr), pen, baseline, f.theme.colors.text_muted);
+    }
+    try v.drawLine(f, line[hide[1]..], c1, x, baseline, size, column_w, left, right, try colorsIn(f.arena, colored, hide[1], line.len - hide[1]));
+}
+
 /// Draws the text an input method is composing at `caret`, over the
 /// text after it, underlined, with its own caret.
 // ponytail: drawn over the line, not pushing the rest of it aside.
@@ -664,6 +707,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     var mi: usize = if (at) |a0| firstEndingAfter(matches, a0) else matches.len;
     const match_color = matchColor(f.theme.*);
     const decorated = v.editor.decorations.any();
+    const concealing = v.concealable() and !v.editor.values_shown;
     const under = underlineAt(v.faces[0].font, size);
     // The decoration under the pointer with a message (the worst):
     // its tooltip. Last frame's is kept while its span shows, so the
@@ -744,7 +788,13 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         // ponytail: lines laid out whole (right-to-left text) are drawn
         // plain; their glyphs' bytes are the line's, so drawColored
         // with the line's spans would do.
-        if (laid) |ll|
+        // A concealed value (#220), off the carets' lines: bullets.
+        // ponytail: a right-to-left line with one is drawn in logical
+        // order, not laid out.
+        const hide: ?[2]usize = if (concealing and !caretOn(b, sel, start, end)) try concealedIn(v, f, start, from_mark, line, visible_columns) else null;
+        if (hide) |hd|
+            try v.drawConcealed(f, line, hd, from_mark.col, text_x, baseline, size, digit, text_view.x, right, try v.colorsOf(f, s0, line.len))
+        else if (laid) |ll|
             try zui.text.run.drawSpan(&f.list, f.arena, &ll.shown, text_x, baseline, f.theme.colors.text, text_view.x, right)
         else
             try v.drawLine(f, line, from_mark.col, text_x, baseline, size, digit, text_view.x, right, try v.colorsOf(f, s0, line.len));

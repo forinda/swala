@@ -89,6 +89,7 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "focus_group_4", .description = "The keys to the fourth editor group, if there is one.", .args = schemaOf(struct {}) },
     .{ .name = "review_changes", .description = "Every changed file's changes since HEAD in one list in the text's place: Enter on a line opens its file there, revert_change reverts a change; Escape closes it.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_tab_moves_focus", .description = "Make Tab move the focus between regions instead of typing a tab, or type it again.", .args = schemaOf(struct {}) },
+    .{ .name = "toggle_conceal", .description = "Show the shown file's concealed values (a .env file's), or hide them again.", .args = schemaOf(struct {}) },
     .{ .name = "show_accessibility_help", .description = "Say the keys for moving between regions, the command palette and Tab's mode.", .args = schemaOf(struct {}) },
     .{ .name = "zoom_in", .description = "Make the text bigger, a step of 10%, for this run (to 300%).", .args = schemaOf(struct {}) },
     .{ .name = "zoom_out", .description = "Make the text smaller, a step of 10%, for this run (to 50%).", .args = schemaOf(struct {}) },
@@ -248,6 +249,7 @@ const titles = .{
     .focus_group_3 = "Focus Third Editor Group",
     .focus_group_4 = "Focus Fourth Editor Group",
     .toggle_tab_moves_focus = "Toggle Tab Key Moves Focus",
+    .toggle_conceal = "Toggle Concealed Values",
     .show_accessibility_help = "Show Accessibility Help",
     .zoom_in = "Zoom In",
     .zoom_out = "Zoom Out",
@@ -406,7 +408,7 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     // Trust is the person's to give (#152): not an agent's or a remote
     // client's, which could then run the folder's programs unasked.
     if (std.mem.eql(u8, name, "trust_folder") and author != Buffer.local) return error.NotAllowed;
-    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_panel", View.toggleProblems }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "next_change", nextChange }, .{ "previous_change", previousChange }, .{ "show_change", showChange }, .{ "open_diff", openDiff }, .{ "revert_change", revertChange }, .{ "review_changes", reviewChanges }, .{ "split_editor", splitEditor }, .{ "markdown_preview", View.markdownPreview }, .{ "markdown_preview_toggle", View.toggleMarkdownPreview }, .{ "trigger_completion", @import("view/completion.zig").trigger }, .{ "focus_group_1", focusGroup(0) }, .{ "focus_group_2", focusGroup(1) }, .{ "focus_group_3", focusGroup(2) }, .{ "focus_group_4", focusGroup(3) }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "window_zoom_in", windowZoomIn }, .{ "window_zoom_out", windowZoomOut }, .{ "window_zoom_reset", windowZoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "close_other_tabs", View.closeOtherTabs }, .{ "close_tabs_to_right", View.closeTabsToRight }, .{ "close_all_tabs", View.closeAllTabs }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
+    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_panel", View.toggleProblems }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "next_change", nextChange }, .{ "previous_change", previousChange }, .{ "show_change", showChange }, .{ "open_diff", openDiff }, .{ "revert_change", revertChange }, .{ "review_changes", reviewChanges }, .{ "split_editor", splitEditor }, .{ "markdown_preview", View.markdownPreview }, .{ "markdown_preview_toggle", View.toggleMarkdownPreview }, .{ "trigger_completion", @import("view/completion.zig").trigger }, .{ "focus_group_1", focusGroup(0) }, .{ "focus_group_2", focusGroup(1) }, .{ "focus_group_3", focusGroup(2) }, .{ "focus_group_4", focusGroup(3) }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "toggle_conceal", toggleConceal }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "window_zoom_in", windowZoomIn }, .{ "window_zoom_out", windowZoomOut }, .{ "window_zoom_reset", windowZoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "close_other_tabs", View.closeOtherTabs }, .{ "close_tabs_to_right", View.closeTabsToRight }, .{ "close_all_tabs", View.closeAllTabs }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
         if (given.object.count() != 0) return error.BadArguments;
         try c[1](v);
         // An agent's toggle (or focus_*) leaves the keys where they are.
@@ -654,6 +656,10 @@ fn windowZoomOut(v: *View) error{}!void {
 
 fn windowZoomReset(v: *View) error{}!void {
     v.windowZoomReset();
+}
+
+fn toggleConceal(v: *View) error{}!void {
+    @import("view/input.zig").toggleConceal(v);
 }
 
 fn toggleTabMovesFocus(v: *View) error{}!void {

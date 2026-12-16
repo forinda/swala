@@ -709,10 +709,14 @@ fn lexerRules(a: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!?lexer
             r.keywords = out;
         } else if (std.mem.eql(u8, k, "key_value")) {
             r.key_value = if (val == .string and val.string.len == 1 and printable(val.string)) val.string[0] else return null;
+        } else if (std.mem.eql(u8, k, "conceal")) {
+            // What to hide until shown (#220): a key's value.
+            r.conceal = if (val == .string and std.mem.eql(u8, val.string, "values")) true else return null;
         } else if (std.mem.eql(u8, k, "variables")) {
             r.variables = if (val == .string and val.string.len == 1 and printable(val.string)) val.string[0] else return null;
         } else return null;
     }
+    if (r.conceal and r.key_value == null) return null;
     // Each a quote the rules have.
     for (interpolate) |item| {
         if (item != .string or item.string.len != 1) return null;
@@ -1643,7 +1647,7 @@ test "grammars (#210): one with lexer rules alone: no library, no queries" {
     const p = (try parseTest(a, try withGrammars(a,
         \\{ "name": "dotenv", "names": ["env"], "file_types": [".env"], "files": [".env", ".env.*"],
         \\  "lexer": { "line_comments": ["#"], "quotes": ["\"", "'"], "interpolate": ["\""],
-        \\             "keywords": ["export"], "key_value": "=", "variables": "$" } }
+        \\             "keywords": ["export"], "key_value": "=", "variables": "$", "conceal": "values" } }
     ), "rust")).?;
     try testing.expectEqual(1, p.grammars.len);
     const l = p.grammars[0].language;
@@ -1654,6 +1658,7 @@ test "grammars (#210): one with lexer rules alone: no library, no queries" {
     try testing.expectEqualStrings("export", l.lexer.keywords[0]);
     try testing.expectEqual('=', l.lexer.key_value.?);
     try testing.expectEqual('$', l.lexer.variables.?);
+    try testing.expect(l.lexer.conceal); // #220
 }
 
 test "grammars (#215): one that's wrong is left out alone" {
@@ -1686,6 +1691,10 @@ test "grammars (#215): one that's wrong is left out alone" {
         "{ \"name\": \"x\", \"lexer\": {}, \"injections\": \"i.scm\" }",
         "{ \"name\": \"x\", \"lexer\": {}, \"source\": { \"repository\": \"https://e.org/g\", \"rev\": \"0123456789abcdef0123456789abcdef01234567\" } }",
         "{ \"name\": \"x\", \"lexer\": { \"key_value\": \"ab\" } }",
+        // Concealing (#220): "values" only, and only with a key sign.
+        "{ \"name\": \"x\", \"lexer\": { \"key_value\": \"=\", \"conceal\": \"all\" } }",
+        "{ \"name\": \"x\", \"lexer\": { \"key_value\": \"=\", \"conceal\": true } }",
+        "{ \"name\": \"x\", \"lexer\": { \"conceal\": \"values\" } }",
         "{ \"name\": \"x\", \"lexer\": { \"variables\": \" \" } }",
         "{ \"name\": \"x\", \"lexer\": { \"keywords\": [\"a b\"] } }",
         "{ \"name\": \"x\", \"lexer\": { \"quotes\": [\"'\"], \"interpolate\": [\"\\\"\"] } }",

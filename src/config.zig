@@ -61,6 +61,9 @@ pub const Options = struct {
     font_size: f32 = 14,
     /// The whole window's zoom in percent, 50 to 300 (#191).
     window_zoom: u16 = 100,
+    /// Values a language conceals (.env's) drawn as bullets until shown
+    /// (#220).
+    conceal: bool = true,
 
     pub const SetError = error{ UnknownOption, BadValue };
 
@@ -73,6 +76,8 @@ pub const Options = struct {
         } else if (std.mem.eql(u8, name, "window_zoom")) {
             if (value != .integer or value.integer < min_window_zoom or value.integer > max_window_zoom) return error.BadValue;
             o.window_zoom = @intCast(value.integer);
+        } else if (std.mem.eql(u8, name, "conceal")) {
+            o.conceal = if (value == .bool) value.bool else return error.BadValue;
         } else if (std.mem.eql(u8, name, "line_numbers") or std.mem.eql(u8, name, "hot_exit") or std.mem.eql(u8, name, "vim_mode") or std.mem.eql(u8, name, "completion")) {
             if (value != .bool) return error.BadValue;
             switch (name[0]) {
@@ -342,7 +347,7 @@ pub const Config = struct {
                     c.keymap_preset = got;
                     c.from.keymap_preset = c.kind;
                 } else log.warn("{s}: keymap_preset: not vscode, jetbrains or sublime; left out", .{file});
-            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
+            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
                 if (c.options.set(key, v)) {
                     if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind;
                 } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, switch (key[0]) {
@@ -850,7 +855,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "window_zoom", "theme", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "languages", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "window_zoom", "theme", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "languages", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -953,6 +958,15 @@ test "set_option changes an option while swala runs; bad ones are refused" {
     try testing.expectError(error.BadValue, o.set("tab_width", .{ .bool = true }));
     try testing.expectError(error.BadValue, o.set("line_numbers", .{ .integer = 1 }));
     try testing.expectError(error.UnknownOption, o.set("theme", .{ .string = "light" }));
+    // Concealed values (#220): on by default, a bool.
+    try testing.expect(o.conceal);
+    try o.set("conceal", .{ .bool = false });
+    try testing.expect(!o.conceal);
+    try testing.expectError(error.BadValue, o.set("conceal", .{ .string = "values" }));
+    o.conceal = true;
+    var c = try Config.parse(testing.allocator, "{ \"conceal\": false }", "config.json");
+    defer c.deinit();
+    try testing.expect(!c.options.conceal);
     try testing.expectEqual(Options{ .tab_width = 2, .line_numbers = false }, o);
 }
 

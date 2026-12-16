@@ -480,6 +480,7 @@ pub const View = struct {
     pub const contrasted = text_pane.contrasted;
     const colorsIn = text_pane.colorsIn;
     pub const drawLine = text_pane.drawLine;
+    pub const drawConcealed = text_pane.drawConcealed;
     pub const drawPreedit = text_pane.drawPreedit;
     pub const markers = text_pane.markers;
 
@@ -681,6 +682,13 @@ pub const View = struct {
     }
 
     /// A page (Welcome, Settings) is the tab shown, not a file.
+    /// Whether the shown file's language conceals values (#220) and
+    /// the `conceal` setting is on: Show Values is offered.
+    pub fn concealable(v: *const View) bool {
+        const sy = v.syntax orelse return false;
+        return v.options.conceal and !v.pageShown() and sy.highlights.language.lexer.conceal;
+    }
+
     pub fn pageShown(v: *const View) bool {
         return v.welcome_shown or v.settings_shown;
     }
@@ -1153,6 +1161,7 @@ test {
     _ = @import("view/tests/icons_test.zig");
     _ = @import("view/tests/scm_test.zig");
     _ = @import("view/tests/trust_test.zig");
+    _ = @import("view/tests/conceal_test.zig");
     _ = @import("view/tests/suggest_test.zig");
     _ = @import("view/tests/completion_test.zig");
     _ = @import("view/completion.zig");
