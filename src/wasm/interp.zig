@@ -369,7 +369,9 @@ fn grow(inst: *Instance, delta: u32, fuel: *u64) Trap!u64 {
     const failed: u64 = 0xffff_ffff;
     if (!inst.has_memory or @as(u64, old) + delta > inst.max_pages) return failed;
     if (delta == 0) return old;
-    try charge(fuel, @as(u64, delta) * (65536 / bytes_per_unit));
+    // The new pages zeroed and, if realloc moves the memory, the old ones
+    // copied: charged as the worst case, before anything changes.
+    try charge(fuel, (@as(u64, old) + delta) * (65536 / bytes_per_unit));
     const new_len = (@as(usize, old) + delta) * 65536;
     const mem = inst.gpa.realloc(inst.memory, new_len) catch return failed;
     @memset(mem[inst.memory.len..], 0);
@@ -929,11 +931,16 @@ test "wasm interp: memory work pays fuel by its size, before it changes anything
     try testing.expectEqual(0, (try r.inst.memorySlice(at, 1))[0]);
     try testing.expectError(error.OutOfFuel, r.call1("hello", &.{30_000}));
     try testing.expectEqual(0, (try r.inst.memorySlice(at, 1))[0]);
-    // A page grown is 64 KiB of zeroing: 1024 units.
+    // A page grown is 64 KiB of zeroing, and the memory may move: every
+    // page copied, 1024 units each.
     const pages = r.inst.memory.len;
     try testing.expectError(error.OutOfFuel, r.call1("grow", &.{1}));
     try testing.expectEqual(pages, r.inst.memory.len);
-    var rich = try started(.{ .fuel = 2000 });
+    var poor = try started(.{ .fuel = 5000 });
+    defer poor.deinit();
+    try testing.expectError(error.OutOfFuel, poor.call1("grow", &.{1}));
+    try testing.expectEqual(pages, poor.inst.memory.len);
+    var rich = try started(.{ .fuel = 30_000 });
     defer rich.deinit();
     _ = try rich.call1("grow", &.{1});
     try testing.expectEqual(pages + 65536, rich.inst.memory.len);
