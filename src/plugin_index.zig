@@ -95,6 +95,12 @@ pub fn merge(gpa: std.mem.Allocator, bodies: []const Body) error{OutOfMemory}!su
     return out;
 }
 
+/// Where `url` is in `sources`; past them all when it isn't.
+pub fn position(sources: []const []const u8, url: []const u8) usize {
+    for (sources, 0..) |x, k| if (std.mem.eql(u8, x, url)) return k;
+    return sources.len;
+}
+
 /// Plugin `id` in `index`, if there.
 pub fn find(index: *const suggest.Index, id: []const u8) ?*const suggest.Entry {
     const i = std.sort.binarySearch(suggest.Entry, index.entries, id, struct {
@@ -107,8 +113,8 @@ pub fn find(index: *const suggest.Index, id: []const u8) ?*const suggest.Entry {
 
 /// Writes `index` to `path` as an index (schema 1), through a temporary
 /// file renamed over it; its folder made if missing.
-pub fn write(gpa: std.mem.Allocator, io: Io, path: []const u8, index: *const suggest.Index) !void {
-    const json = try std.json.Stringify.valueAlloc(gpa, .{ .schema = 1, .plugins = index.entries }, .{});
+pub fn write(gpa: std.mem.Allocator, io: Io, path: []const u8, index: *const suggest.Index, sources: []const []const u8) !void {
+    const json = try std.json.Stringify.valueAlloc(gpa, .{ .schema = 1, .sources = sources, .plugins = index.entries }, .{});
     defer gpa.free(json);
     if (std.fs.path.dirname(path)) |d| try Io.Dir.cwd().createDirPath(io, d);
     var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -116,6 +122,25 @@ pub fn write(gpa: std.mem.Allocator, io: Io, path: []const u8, index: *const sug
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp, .data = json });
     errdefer Io.Dir.cwd().deleteFile(io, tmp) catch {};
     try Io.Dir.cwd().rename(tmp, Io.Dir.cwd(), path, io);
+}
+
+/// The cache at `path` when it was fetched from `sources`, in that order
+/// (`write` keeps them in it), else null: `plugins.sources` changed since.
+pub fn cachedFor(gpa: std.mem.Allocator, io: Io, path: []const u8, sources: []const []const u8) error{OutOfMemory}!?[]u8 {
+    const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(suggest.max_index)) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else null;
+    errdefer gpa.free(bytes);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const root = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), bytes, .{}) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else none(gpa, bytes);
+    const list = if (root == .object) root.object.get("sources") orelse return none(gpa, bytes) else return none(gpa, bytes);
+    if (list != .array or list.array.items.len != sources.len) return none(gpa, bytes);
+    for (list.array.items, sources) |x, want| if (x != .string or !std.mem.eql(u8, x.string, want)) return none(gpa, bytes);
+    return bytes;
+}
+
+fn none(gpa: std.mem.Allocator, bytes: []u8) ?[]u8 {
+    gpa.free(bytes);
+    return null;
 }
 
 /// The cache at `path` was written less than a day before `now`.
@@ -155,7 +180,7 @@ test "plugin index (#98): written to the cache and read back as an index" {
     const body = "{ \"schema\": 1, \"plugins\": [ { \"id\": \"pets\", \"name\": \"Pets\", \"version\": \"1.0.0\", \"swala\": \">=0.3.0\", \"url\": \"https://x/p.tar.gz\", \"sha256\": \"" ++ sum ++ "\", \"size\": 12 } ] }";
     var index = try merge(testing.allocator, &.{.{ .url = "https://other.example/i.json", .bytes = body }});
     defer index.deinit();
-    try write(testing.allocator, testing.io, path, &index);
+    try write(testing.allocator, testing.io, path, &index, &.{"https://other.example/i.json"});
     const now = Io.Clock.real.now(testing.io);
     try testing.expect(fresh(testing.io, path, now));
     try testing.expect(!fresh(testing.io, path, .{ .nanoseconds = now.nanoseconds + refresh_ns + 1 }));
@@ -216,4 +241,29 @@ test "plugin index (#98): only https sources" {
     try testing.expect(validSource(default_source));
     for ([_][]const u8{ "http://x/index.json", "file:///etc/passwd", "https://", "https://x/a b", "https://x/\n", "" }) |u|
         try testing.expect(!validSource(u));
+}
+
+test "plugin index (review of #256): the cache is only for the sources it was fetched from, in their order" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const n = try tmp.dir.realPath(testing.io, &buf);
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "{s}/index.json", .{buf[0..n]});
+    var index = try merge(testing.allocator, &.{.{ .url = "https://a/i.json", .bytes = "{ \"schema\": 1, \"plugins\": [" ++ comptime entryJson("pets", "1.0.0") ++ "] }" }});
+    defer index.deinit();
+    const ab: []const []const u8 = &.{ "https://a/i.json", "https://b/i.json" };
+    try write(testing.allocator, testing.io, path, &index, ab);
+    const got = (try cachedFor(testing.allocator, testing.io, path, ab)).?;
+    defer testing.allocator.free(got);
+    var back = try suggest.parse(testing.allocator, got);
+    defer back.deinit();
+    try testing.expect(find(&back, "pets") != null);
+    try testing.expectEqual(null, try cachedFor(testing.allocator, testing.io, path, &.{ "https://b/i.json", "https://a/i.json" }));
+    try testing.expectEqual(null, try cachedFor(testing.allocator, testing.io, path, &.{"https://a/i.json"}));
+    try testing.expectEqual(null, try cachedFor(testing.allocator, testing.io, path, &.{}));
+    // An older cache, naming none: for no sources.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "index.json", .data = "{ \"schema\": 1, \"plugins\": [] }" });
+    try testing.expectEqual(null, try cachedFor(testing.allocator, testing.io, path, ab));
+    try testing.expectEqual(null, try cachedFor(testing.allocator, testing.io, "/nonexistent/index.json", ab));
 }

@@ -84,6 +84,9 @@ pub const State = struct {
     /// The bar: its plugin, while shown.
     current: ?*const suggest.Entry = null,
     revealed: bool = false,
+    /// Install pressed for a plugin from another source: the bar asks
+    /// before it downloads (review of #256).
+    confirming: bool = false,
     serial: u64 = 0,
     /// Where Install puts plugins (#98); null: no Install.
     plugins: ?Plugins = null,
@@ -143,6 +146,7 @@ pub fn consider(v: *View, want: suggest.Want, skip: suggest.Skip, version: []con
     full.shown = @ptrCast(s.shown.items);
     const e = suggest.pick(index.entries, want, full, version) orelse return;
     try s.shown.append(v.editor.gpa, try v.editor.gpa.dupe(u8, e.id));
+    s.confirming = false;
     var w: std.Io.Writer = .fixed(&s.buf);
     w.print("{s} files: the {s} plugin (", .{ e.name, e.name }) catch {};
     var n: usize = 0;
@@ -184,7 +188,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
     const dont = std.fmt.bufPrint(&dont_buf, "Don't Suggest {s}", .{e.name}) catch "Don't Suggest";
     const install = installable(s, e);
     const actions = [_]zui.Action{
-        if (install) .{ .name = "install", .label = "Install" } else .{ .name = "download", .label = "Download", .enabled = e.url.len > 0 },
+        if (install) .{ .name = "install", .label = if (s.confirming) "Install Anyway" else "Install" } else .{ .name = "download", .label = "Download", .enabled = e.url.len > 0 },
         .{ .name = "decline", .label = dont },
     };
     const r = try zui.widgets.infoBar(f, @src(), area, s.text(), &s.revealed, .{
@@ -194,6 +198,15 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
     });
     for (r.pressed) |k| switch (k) {
         0 => {
+            if (install and !plugin_index.reviewed(e) and !s.confirming) {
+                // Not the plugins repo's: asked once more, as the
+                // Plugins page and the command line ask.
+                s.confirming = true;
+                var w: std.Io.Writer = .fixed(&s.buf);
+                w.print("{s} {s} is not reviewed: from {s}. Install it anyway?", .{ e.name, e.version, plugin_index.hostOf(e.source) }) catch {};
+                s.len = w.end;
+                continue;
+            }
             if (install) try startInstall(v, f, e) else _ = f.openUri(e.url) catch |err| v.say(.warning, "The download didn't open: {t}.", .{err});
             s.revealed = false;
         },
@@ -250,6 +263,34 @@ fn startInstall(v: *View, f: *zui.Ui.Frame, e: *const suggest.Entry) error{OutOf
     s.installing = try .of(gpa, id, e);
 }
 
+/// `plugins.sources` changed while running (a reload): fetched from
+/// `sources` (borrowed) when next asked, answers on their way for the old
+/// list dropped, and the index the old list gave replaced by the cache of
+/// the new one (none: empty) once no bar borrows it.
+pub fn retarget(v: *View, sources: []const []const u8) error{OutOfMemory}!void {
+    const s = &v.suggestion;
+    const gpa = v.editor.gpa;
+    if (s.refresh == null) return;
+    const r = &s.refresh.?;
+    r.sources = sources;
+    s.refreshed = false;
+    s.fetching.clearRetainingCapacity();
+    for (s.bodies.items) |x| gpa.free(x.bytes);
+    s.bodies.clearRetainingCapacity();
+    var next: suggest.Index = if (try plugin_index.cachedFor(gpa, r.io, r.path, sources)) |bytes| blk: {
+        defer gpa.free(bytes);
+        break :blk try suggest.parse(gpa, bytes);
+    } else .{ .arena = .init(gpa) };
+    errdefer next.deinit();
+    if (s.next) |*n| n.deinit();
+    s.next = next;
+    if (s.current == null) {
+        if (s.index) |*i| i.deinit();
+        s.index = s.next;
+        s.next = null;
+    }
+}
+
 /// The indexes asked for once a run, when the cache is a day old or
 /// missing.
 fn startRefresh(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
@@ -257,7 +298,11 @@ fn startRefresh(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
     const r = s.refresh orelse return;
     if (s.refreshed) return;
     s.refreshed = true;
-    if (plugin_index.fresh(r.io, r.path, std.Io.Clock.real.now(r.io))) return;
+    // Fresh, and for these sources.
+    if (plugin_index.fresh(r.io, r.path, std.Io.Clock.real.now(r.io))) if (try plugin_index.cachedFor(v.editor.gpa, r.io, r.path, r.sources)) |bytes| {
+        v.editor.gpa.free(bytes);
+        return;
+    };
     try s.fetching.ensureTotalCapacity(v.editor.gpa, r.sources.len);
     for (r.sources) |url| {
         const id = f.fetch(.{
@@ -303,10 +348,22 @@ fn takeIndexes(v: *View, fetched: []const zui.Ui.Fetched) void {
         for (s.bodies.items) |x| gpa.free(x.bytes);
         s.bodies.clearRetainingCapacity();
     }
+    // In plugins.sources' order, not the answers' (review of #256).
+    if (s.refresh) |r| std.sort.insertion(plugin_index.Body, s.bodies.items, r.sources, struct {
+        fn lt(sources: []const []const u8, x: plugin_index.Body, y: plugin_index.Body) bool {
+            return plugin_index.position(sources, x.url) < plugin_index.position(sources, y.url);
+        }
+    }.lt);
     var merged = plugin_index.merge(gpa, s.bodies.items) catch return;
     for (merged.broken) |url| log.warn("{s}: not a plugins index; left out", .{url});
+    // None an index (a web page, a captive portal): the last good one
+    // stays, cached and in use.
+    if (merged.broken.len == s.bodies.items.len) {
+        merged.deinit();
+        return;
+    }
     for (merged.clashes) |c| log.warn("plugin {s} in {s} too: that one isn't used", .{ c.id, c.source });
-    if (s.refresh) |r| plugin_index.write(gpa, r.io, r.path, &merged) catch |err| log.info("{s}: {t}; the plugins index isn't kept", .{ r.path, err });
+    if (s.refresh) |r| plugin_index.write(gpa, r.io, r.path, &merged, r.sources) catch |err| log.info("{s}: {t}; the plugins index isn't kept", .{ r.path, err });
     if (s.next) |*n| n.deinit();
     s.next = merged;
 }
@@ -330,8 +387,10 @@ pub fn take(v: *View, fetched: []const zui.Ui.Fetched) void {
     const p = s.plugins orelse return;
     const r = got.result catch |err| return report(v, .warning, "{s} couldn't be downloaded: {t}.", .{ i.name, err });
     if (!r.ok()) return report(v, .warning, "{s} couldn't be downloaded: HTTP {d}.", .{ i.name, r.status });
-    _ = plugin_install.install(v.editor.gpa, p.io, p.root, i.plugin, r.body, &i.sha256, p.version, i.source) catch |err| return switch (err) {
+    _ = plugin_install.install(v.editor.gpa, p.io, p.root, i.plugin, r.body, &i.sha256, i.version, p.version, i.source) catch |err| return switch (err) {
         error.Checksum => report(v, .warning, "{s}: the download isn't the one the index names; nothing installed.", .{i.name}),
+        error.WrongVersion => report(v, .warning, "{s}: the download is another version than the index's {s}; nothing installed.", .{ i.name, i.version }),
+        error.Busy => report(v, .warning, "{s} wasn't installed: another swala is changing plugins; try again.", .{i.name}),
         else => report(v, .warning, "{s} wasn't installed: {t}.", .{ i.name, err }),
     };
     s.changed = true;

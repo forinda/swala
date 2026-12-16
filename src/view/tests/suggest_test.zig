@@ -81,8 +81,8 @@ fn installIndex(gpa: std.mem.Allocator, url: []const u8, gz: []const u8) ![]u8 {
     return std.fmt.allocPrint(gpa,
         \\{{ "schema": 1, "plugins": [ {{ "id": "python", "version": "0.1.0", "name": "Python", "swala": ">=0.0.1",
         \\  "kinds": ["grammars"], "languages": ["python"], "file_types": [".py"], "files": [],
-        \\  "url": "{s}", "sha256": "{s}" }} ] }}
-    , .{ url, &std.fmt.bytesToHex(d, .lower) });
+        \\  "url": "{s}", "source": "{s}", "sha256": "{s}" }} ] }}
+    , .{ url, @import("../../plugin_index.zig").default_source, &std.fmt.bytesToHex(d, .lower) });
 }
 
 /// Shows the bar again and presses Install.
@@ -252,7 +252,10 @@ test "suggestions (#98): a fresh cache is not fetched again" {
     defer h.deinit();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "index.json", .data = index });
+    // Kept from these sources.
+    const kept = try std.mem.replaceOwned(u8, std.testing.allocator, index, "\"schema\": 1,", "\"schema\": 1, \"sources\": [\"https://127.0.0.1:1/a.json\"],");
+    defer std.testing.allocator.free(kept);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "index.json", .data = kept });
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
     var index_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -261,6 +264,11 @@ test "suggestions (#98): a fresh cache is not fetched again" {
     try h.frame();
     try std.testing.expect(s.refreshed);
     try std.testing.expectEqual(0, s.asked);
+    // From other sources: fetched (nothing listens; they fail).
+    s.refreshed = false;
+    s.refresh.?.sources = &.{"https://127.0.0.1:1/b.json"};
+    try h.frame();
+    try std.testing.expectEqual(1, s.asked);
 }
 
 test "suggestions (#104): a plugin from another source says it isn't reviewed" {
@@ -291,4 +299,108 @@ test "suggestions (#104): a plugin from another source says it isn't reviewed" {
     try h.frame();
     try std.testing.expect(harness.nodeWith(&h.ui, .status, "the Python plugin") != null);
     try std.testing.expect(harness.nodeWith(&h.ui, .status, "Not reviewed") == null);
+}
+
+test "suggestions (review of #256): a plugin from another source installs only once confirmed" {
+    const gpa = std.testing.allocator;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(std.testing.io, &root_buf)];
+    const plain = try installIndex(gpa, "https://127.0.0.1:1/python.tar.gz", "x");
+    defer gpa.free(plain);
+    // The same entry, from another index.
+    const text = try std.mem.replaceOwned(u8, gpa, plain, @import("../../plugin_index.zig").default_source, "https://o.example/i.json");
+    defer gpa.free(text);
+    const s = &h.view.suggestion;
+    s.index = try suggest.parse(gpa, text);
+    s.plugins = .{ .io = std.testing.io, .root = root, .version = "0.3.0" };
+    try h.w.resize(900, 300, 1);
+    try bar.consider(&h.view, want, .{}, "0.3.0");
+    try h.frame();
+    try h.frame();
+    // Install asks first: nothing downloads, the bar stays.
+    h.clickNode(.button, "Install");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(s.installing == null);
+    try std.testing.expect(s.revealed);
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "Install it anyway?") != null);
+    // Confirmed: it downloads.
+    h.clickNode(.button, "Install Anyway");
+    try h.frame();
+    try std.testing.expect(s.installing != null or harness.nodeWith(&h.ui, .alert, "couldn't be downloaded") != null);
+    try std.testing.expect(!s.revealed);
+}
+
+test "suggestions (review of #256): indexes merged in plugins.sources' order; none an index keeps the last good one" {
+    const gpa = std.testing.allocator;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    var index_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const index_path = try std.fmt.bufPrint(&index_buf, "{s}/index.json", .{dir});
+    const s = &h.view.suggestion;
+    s.index = try suggest.parse(gpa, index); // python 0.1.0
+    s.refresh = .{ .io = std.testing.io, .path = index_path, .sources = &.{ "https://a/i", "https://b/i" } };
+    s.refreshed = true;
+    const at =
+        \\{ "schema": 1, "plugins": [ { "id": "python", "version": "VERSION", "name": "Python", "swala": ">=0.0.1",
+        \\  "kinds": ["grammars"], "languages": ["python"], "file_types": [".py"], "files": [], "url": "https://x/p.tar.gz" } ] }
+    ;
+    const a = try std.mem.replaceOwned(u8, gpa, at, "VERSION", "0.2.0");
+    defer gpa.free(a);
+    const b = try std.mem.replaceOwned(u8, gpa, at, "VERSION", "0.3.0");
+    defer gpa.free(b);
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // the clash and the web pages are said
+    // b answers first; a is first in the sources: a's copy is used.
+    try s.fetching.appendSlice(gpa, &.{ .{ .id = 6, .url = "https://a/i" }, .{ .id = 7, .url = "https://b/i" } });
+    bar.take(&h.view, &.{.{ .id = 7, .result = .{ .status = 200, .headers = &.{}, .body = b, .url = "" } }});
+    bar.take(&h.view, &.{.{ .id = 6, .result = .{ .status = 200, .headers = &.{}, .body = a, .url = "" } }});
+    try std.testing.expectEqualStrings("0.2.0", s.index.?.entries[0].version);
+    const kept = try tmp.dir.readFileAlloc(std.testing.io, "index.json", gpa, .limited(1 << 20));
+    defer gpa.free(kept);
+
+    // Every answer a web page, not an index: the index and the cache stay.
+    try s.fetching.appendSlice(gpa, &.{ .{ .id = 8, .url = "https://a/i" }, .{ .id = 9, .url = "https://b/i" } });
+    bar.take(&h.view, &.{ .{ .id = 8, .result = .{ .status = 200, .headers = &.{}, .body = "<html>", .url = "" } }, .{ .id = 9, .result = .{ .status = 200, .headers = &.{}, .body = "<html>", .url = "" } } });
+    try std.testing.expectEqualStrings("0.2.0", s.index.?.entries[0].version);
+    const after = try tmp.dir.readFileAlloc(std.testing.io, "index.json", gpa, .limited(1 << 20));
+    defer gpa.free(after);
+    try std.testing.expectEqualStrings(kept, after);
+}
+
+test "suggestions (review of #256): plugins.sources changed while running: asked anew, the old list's answers dropped" {
+    const gpa = std.testing.allocator;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    var index_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const s = &h.view.suggestion;
+    s.index = try suggest.parse(gpa, index); // python 0.1.0, from a
+    s.refresh = .{ .io = std.testing.io, .path = try std.fmt.bufPrint(&index_buf, "{s}/index.json", .{dir}), .sources = &.{"https://a/i"} };
+    s.refreshed = true;
+    try s.fetching.append(gpa, .{ .id = 6, .url = "https://a/i" });
+    try bar.retarget(&h.view, &.{"https://b/i"});
+    try std.testing.expect(!s.refreshed);
+    try std.testing.expectEqual(0, s.fetching.items.len);
+    try std.testing.expectEqualStrings("https://b/i", s.refresh.?.sources[0]);
+    // a's late answer: not taken.
+    bar.take(&h.view, &.{.{ .id = 6, .result = .{ .status = 200, .headers = &.{}, .body = index, .url = "" } }});
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(std.testing.io, "index.json", .{}));
+    // a's index no longer offered.
+    try std.testing.expectEqual(0, s.index.?.entries.len);
 }

@@ -32,6 +32,14 @@ const Io = std.Io;
 /// file there isn't a JSON object: nothing is written; `error.NoHome`
 /// without a user folder (no `$HOME` nor `$XDG_CONFIG_HOME`).
 pub fn writeSetting(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, key: []const u8, value: ?[]const u8) !void {
+    return writeIn(gpa, io, user_path, null, key, value);
+}
+
+/// `writeSetting`, of `outer.key` when `outer` is given (its value null
+/// then never): the edit made on the same read of the file it replaces.
+// ponytail: an edit saved by another program between that read and the
+// rename is lost; a compare-and-retry on the file's mtime if that bites.
+fn writeIn(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, outer: ?[]const u8, key: []const u8, value: ?[]const u8) !void {
     const path = user_path orelse return error.NoHome;
     var dir = try Io.Dir.cwd().createDirPathOpen(io, path, .{});
     defer dir.close(io);
@@ -51,7 +59,7 @@ pub fn writeSetting(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, key:
         };
         if (root != .object) return error.Broken;
     } else if (value == null) return;
-    const new = (if (value) |v| jsonc.setKey(gpa, old, key, v) else jsonc.removeKey(gpa, old, key)) catch |e| switch (e) {
+    const new = (if (outer) |o| setIn(gpa, old, o, key, value.?) else if (value) |v| jsonc.setKey(gpa, old, key, v) else jsonc.removeKey(gpa, old, key)) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.SyntaxError => return error.Broken,
     };
@@ -67,26 +75,16 @@ pub fn writeSetting(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, key:
 /// Plugins page's `plugins.disabled`), the rest of `outer` and of the
 /// file kept as they are; `outer` made an object when it isn't one.
 pub fn writeSettingIn(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, outer: []const u8, key: []const u8, value: []const u8) !void {
-    const path = user_path orelse return error.NoHome;
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const file = try std.fmt.bufPrint(&buf, "{s}/{s}", .{ path, config.file_name });
-    const old = Io.Dir.cwd().readFileAlloc(io, file, gpa, .limited(1 << 20)) catch |e| switch (e) {
-        error.FileNotFound => try gpa.dupe(u8, ""),
-        else => |other| return other,
-    };
-    defer gpa.free(old);
-    const span = jsonc.valueSpan(gpa, old, outer) catch |e| switch (e) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.SyntaxError => return error.Broken,
-    };
-    const inner = if (span) |sp| (if (old[sp[0]] == '{') old[sp[0]..sp[1]] else "") else "";
-    const new_inner = jsonc.setKey(gpa, inner, key, value) catch |e| switch (e) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.SyntaxError => return error.Broken,
-    };
+    return writeIn(gpa, io, user_path, outer, key, value);
+}
+
+/// `text` with `outer.key` set to `value`.
+fn setIn(gpa: std.mem.Allocator, text: []const u8, outer: []const u8, key: []const u8, value: []const u8) ![]u8 {
+    const span = try jsonc.valueSpan(gpa, text, outer);
+    const inner = if (span) |sp| (if (text[sp[0]] == '{') text[sp[0]..sp[1]] else "") else "";
+    const new_inner = try jsonc.setKey(gpa, inner, key, value);
     defer gpa.free(new_inner);
-    // ponytail: read twice (here and in writeSetting), as small as it is.
-    return writeSetting(gpa, io, user_path, outer, std.mem.trimEnd(u8, new_inner, "\n"));
+    return jsonc.setKey(gpa, text, outer, std.mem.trimEnd(u8, new_inner, "\n"));
 }
 
 /// An installed plugin's row opened.

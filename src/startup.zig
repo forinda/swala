@@ -31,6 +31,7 @@ const watchMod = @import("watch.zig");
 const layersMod = @import("layers.zig");
 const plugin = @import("plugin.zig");
 const suggest = @import("suggest.zig");
+const plugin_index = @import("plugin_index.zig");
 const build_options = @import("build_options");
 const Keymap = @import("keymap.zig").Keymap;
 const Files = @import("files.zig").Files;
@@ -384,13 +385,10 @@ pub const Startup = struct {
             const sources = try pa.alloc([]const u8, s.config.sources.len);
             for (sources, s.config.sources) |*to, x| to.* = try pa.dupe(u8, x);
             s.view.suggestion.refresh = .{ .io = io, .path = try pa.dupe(u8, index_path), .sources = sources };
-            if (std.Io.Dir.cwd().readFileAlloc(io, index_path, gpa, .limited(suggest.max_index))) |bytes| {
+            // Only when fetched from these sources (review of #256).
+            if (try plugin_index.cachedFor(gpa, io, index_path, sources)) |bytes| {
                 defer gpa.free(bytes);
                 s.view.suggestion.index = try suggest.parse(gpa, bytes);
-            } else |e| switch (e) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.FileNotFound => {},
-                else => std.log.info("{s}: {t}; no plugin suggestions", .{ index_path, e }),
             }
         }
         s.phases.mark(io, .view);

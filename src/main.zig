@@ -874,6 +874,12 @@ const App = struct {
         try app.reloadPlugins();
     }
 
+    fn sameSources(a: []const []const u8, b: []const []const u8) bool {
+        if (a.len != b.len) return false;
+        for (a, b) |x, y| if (!std.mem.eql(u8, x, y)) return false;
+        return true;
+    }
+
     fn samePlugins(a: []const *const plugin.Plugin, b: []const *const plugin.Plugin) bool {
         if (a.len != b.len) return false;
         for (a, b) |x, y| if (!std.mem.eql(u8, x.id, y.id)) return false;
@@ -905,6 +911,13 @@ const App = struct {
             !samePlugins(fresh.enabled, app.config.enabled);
         const new_keys = fresh.keymap_preset != app.config.keymap_preset;
         const new_icons = anew or !std.mem.eql(u8, fresh.icon_set, app.config.icon_set) or !samePlugins(fresh.enabled, app.config.enabled);
+        // Other plugin sources: the index asked of them (review of #256).
+        if (!sameSources(fresh.sources, app.config.sources)) if (app.startup) |s| {
+            const pa = s.plugins.arena.allocator();
+            const sources = try pa.alloc([]const u8, fresh.sources.len);
+            for (sources, fresh.sources) |*to, x| to.* = try pa.dupe(u8, x);
+            try suggest_bar.retarget(app.view, sources);
+        };
         app.config.deinit();
         app.config.* = fresh;
         if (new_theme) app.reloadTheme();

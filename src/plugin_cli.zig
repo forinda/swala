@@ -113,14 +113,17 @@ pub fn run(e: Env, cmd: []const u8, id: ?[]const u8) error{ OutOfMemory, WriteFa
         else => return fail(e, "{s}: its archive couldn't be downloaded: {t}", .{ which, err }),
     };
     defer e.gpa.free(gz);
-    const done = plugin_install.install(e.gpa, e.io, root, which, gz, entry.sha256, e.version, entry.source) catch |err| switch (err) {
+    const done = plugin_install.install(e.gpa, e.io, root, which, gz, entry.sha256, entry.version, e.version, entry.source) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Checksum => return fail(e, "{s}: the archive isn't the one the index names (its checksum); nothing installed", .{which}),
+        error.WrongVersion => return fail(e, "{s}: the archive is another version than the index's {s}; nothing installed", .{ which, entry.version }),
+        error.Busy => return fail(e, "{s}: another swala is changing plugins; try again", .{which}),
         else => return fail(e, "{s}: not installed: {t}", .{ which, err }),
     };
     switch (done) {
         .installed => try e.out.print("installed {s} {s}\n", .{ which, entry.version }),
-        .updated => try e.out.print("updated {s} {s} to {s}\n", .{ which, have.?.version, entry.version }),
+        // A copy swala couldn't read has no version to say.
+        .updated => if (have) |h| try e.out.print("updated {s} {s} to {s}\n", .{ which, h.version, entry.version }) else try e.out.print("updated {s} to {s}\n", .{ which, entry.version }),
     }
     return true;
 }
@@ -143,7 +146,7 @@ fn fail(e: Env, comptime fmt: []const u8, args: anytype) error{WriteFailed}!bool
 /// when all fail the cache is used as it is.
 fn loadIndex(e: Env, force: bool) error{ OutOfMemory, WriteFailed }!suggest.Index {
     if (!force) if (e.index_path) |p| if (plugin_index.fresh(e.io, p, e.now)) {
-        if (cached(e, p)) |bytes| {
+        if (try plugin_index.cachedFor(e.gpa, e.io, p, e.sources)) |bytes| {
             defer e.gpa.free(bytes);
             return suggest.parse(e.gpa, bytes);
         }
@@ -164,24 +167,22 @@ fn loadIndex(e: Env, force: bool) error{ OutOfMemory, WriteFailed }!suggest.Inde
             return err;
         };
     }
-    if (bodies.items.len == 0) {
+    var merged = try plugin_index.merge(e.gpa, bodies.items);
+    for (merged.broken) |url| try e.out.print("{s}: not a plugins index; left out\n", .{url});
+    // None answered with an index: the last good one, as it is.
+    if (merged.broken.len == bodies.items.len) {
+        merged.deinit();
         const p = e.index_path orelse return .{ .arena = .init(e.gpa) };
-        const bytes = cached(e, p) orelse return .{ .arena = .init(e.gpa) };
+        const bytes = try plugin_index.cachedFor(e.gpa, e.io, p, e.sources) orelse return .{ .arena = .init(e.gpa) };
         defer e.gpa.free(bytes);
         return suggest.parse(e.gpa, bytes);
     }
-    const merged = try plugin_index.merge(e.gpa, bodies.items);
-    for (merged.broken) |url| try e.out.print("{s}: not a plugins index; left out\n", .{url});
     for (merged.clashes) |c| try e.out.print("{s} in {s} too: that one isn't used\n", .{ c.id, c.source });
-    if (e.index_path) |p| plugin_index.write(e.gpa, e.io, p, &merged) catch |err| {
+    if (e.index_path) |p| plugin_index.write(e.gpa, e.io, p, &merged, e.sources) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         try e.out.print("{s}: {t}; the index isn't kept\n", .{ p, err });
     };
     return merged;
-}
-
-fn cached(e: Env, path: []const u8) ?[]u8 {
-    return Io.Dir.cwd().readFileAlloc(e.io, path, e.gpa, .limited(suggest.max_index)) catch null;
 }
 
 /// `Get` over zui's `Net`, for the command line: each request waited for.
@@ -456,4 +457,27 @@ test "plugin cli (#104): another source's plugins asked for each time and marked
     try testing.expect(std.mem.endsWith(u8, r.said(), "installed cats 1.0.0\n"));
     try testing.expect(try r.runWith(&fake, &sources, null, "list", null));
     try testing.expectEqualStrings("cats 1.0.0 (user, not reviewed: from o.example)\n", r.said());
+}
+
+test "plugin cli (review of #256): an unreadable copy replaced; every index a web page keeps the cached one" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const v1 = try archive.testArchive(testing.allocator, &.{.{ .name = "pets/plugin.json", .data = manifest("1.0.0") }});
+    defer testing.allocator.free(v1);
+    const index1 = try indexOf(testing.allocator, "1.0.0", v1);
+    defer testing.allocator.free(index1);
+    var fake: Fake = .{ .bodies = &.{ .{ plugin_index.default_source, index1 }, .{ "https://p/pets.tar.gz", v1 } } };
+    // A copy there that swala can't read: not listed, so installed over.
+    try r.tmp.dir.createDirPath(testing.io, ".local/share/swala/plugins/pets");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = ".local/share/swala/plugins/pets/plugin.json", .data = "{" });
+    try testing.expect(try r.run(&fake, "install", "pets"));
+    try testing.expectEqualStrings("updated pets to 1.0.0\n", r.said());
+    // Cached; then the source answers with a web page: the cache stays.
+    var page: Fake = .{ .bodies = &.{ .{ plugin_index.default_source, "<html>" }, .{ "https://p/pets.tar.gz", v1 } } };
+    try testing.expect(try r.run(&page, "update", "pets"));
+    try testing.expectEqualStrings(plugin_index.default_source ++ ": not a plugins index; left out\npets 1.0.0 is up to date\n", r.said());
 }
