@@ -266,3 +266,24 @@ test "Layers: kinds by list; the user's path known before its folder is made" {
     try testing.expect(l.user() == null);
     try testing.expect(std.mem.endsWith(u8, l.user_path.?, "home/swala"));
 }
+
+test "openSubOwn: the user's and projects' folders first, counted (#86)" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "shipped/themes", "machine/themes", "user/themes", "project" }) |d| try tmp.dir.createDirPath(testing.io, d);
+    var dirs: [4]Io.Dir = undefined;
+    for (&dirs, [_][]const u8{ "shipped", "machine", "user", "project" }) |*d, n| d.* = try tmp.dir.openDir(testing.io, n, .{});
+    defer for (&dirs) |*d| d.close(testing.io);
+    const all = [_]Layer{
+        .{ .dir = dirs[0], .path = "s", .kind = .shipped },
+        .{ .dir = dirs[1], .path = "m", .kind = .machine },
+        .{ .dir = dirs[2], .path = "u", .kind = .user },
+        .{ .dir = dirs[3], .path = "p", .kind = .user }, // no themes/
+    };
+    var buf: [max_layers]Io.Dir = undefined;
+    var own: usize = 9;
+    const got = openSubOwn(&all, testing.io, "themes", &buf, &own);
+    defer for (got) |*d| d.close(testing.io);
+    try testing.expectEqual(3, got.len);
+    try testing.expectEqual(1, own);
+}

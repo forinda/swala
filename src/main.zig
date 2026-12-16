@@ -1802,6 +1802,10 @@ test "plugin themes (#86): named in config.json, followed as the plugin is turne
     try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"theme\": \"sea:ocean\" }" });
     try app.reload();
     try std.testing.expectEqual(zui.Color.hex(0x000011), s.themes.dark.ui.colors.background);
+    // Updated: its new colors.
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/sea/themes/d.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"background\": \"#000022\" } }" });
+    try app.reloadPlugins();
+    try std.testing.expectEqual(zui.Color.hex(0x000022), s.themes.dark.ui.colors.background);
 }
 
 test "plugin panels (#235): a code plugin's panels follow plugins.disabled" {

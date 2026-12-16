@@ -1057,7 +1057,8 @@ test "a manifest's themes (#86): both variants, inside its folder, else left out
         \\    { "name": "out", "light": "../x.json", "dark": "themes/out-dark.json" },
         \\    { "name": "plain", "light": "p.json", "dark": "p.json" },
         \\    { "name": "Bad Name", "light": "a.json", "dark": "b.json" },
-        \\    { "name": "notjson", "light": "a.txt", "dark": "b.json" } ] } }
+        \\    { "name": "notjson", "light": "a.txt", "dark": "b.json" },
+        \\    { "name": "spoof", "title": "Oce\u202ean", "light": "a.json", "dark": "b.json" } ] } }
     , "rust")).?;
     try testing.expectEqual(2, p.themes.len);
     try testing.expectEqualStrings("ocean", p.themes[0].name);
@@ -1066,7 +1067,7 @@ test "a manifest's themes (#86): both variants, inside its folder, else left out
     try testing.expectEqualStrings("/p/rust/themes/ocean-dark.json", p.themes[0].dark);
     // No title: its name.
     try testing.expectEqualStrings("plain", p.themes[1].title);
-    try testing.expectEqual(before + 4, problems);
+    try testing.expectEqual(before + 5, problems);
 }
 
 test "a manifest gives its servers and file types" {

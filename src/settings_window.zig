@@ -284,6 +284,8 @@ pub const Window = struct {
     id: ?zui.Ui.WindowId = null,
     /// The themes with both variants, by name, sorted; owned.
     themes: std.ArrayList([]const u8) = .empty,
+    /// Each one's label (its title and author, #86), as `themes`; owned.
+    labels: std.ArrayList([]const u8) = .empty,
     /// The font field's text, and the font it was last set from.
     font: std.ArrayList(u8) = .empty,
     font_from: u64 = 0,
@@ -303,6 +305,8 @@ pub const Window = struct {
     pub fn deinit(w: *Window, gpa: std.mem.Allocator) void {
         for (w.themes.items) |n| gpa.free(n);
         w.themes.deinit(gpa);
+        for (w.labels.items) |n| gpa.free(n);
+        w.labels.deinit(gpa);
         w.font.deinit(gpa);
         w.query.deinit(gpa);
         w.* = undefined;
@@ -348,6 +352,32 @@ pub const Window = struct {
                 return std.mem.lessThan(u8, a, b);
             }
         }.lt);
+        for (w.labels.items) |n| gpa.free(n);
+        w.labels.clearRetainingCapacity();
+        try w.labels.ensureTotalCapacity(gpa, w.themes.items.len);
+        for (w.themes.items) |name| w.labels.appendAssumeCapacity(try labelOf(gpa, io, dirs, name));
+    }
+
+    /// A theme's label: the `title` and `author` its light file gives
+    /// (lines of text that draw as they read), else its name.
+    fn labelOf(gpa: std.mem.Allocator, io: Io, dirs: []const Io.Dir, name: []const u8) ![]const u8 {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const file = try std.fmt.allocPrint(a, "{s}-light.json", .{name});
+        const text = for (dirs) |d| {
+            break d.readFileAlloc(io, file, a, .limited(1 << 20)) catch continue;
+        } else return gpa.dupe(u8, name);
+        const root = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch return gpa.dupe(u8, name);
+        if (root != .object) return gpa.dupe(u8, name);
+        const line = struct {
+            fn of(o: std.json.ObjectMap, k: []const u8) ?[]const u8 {
+                const v = o.get(k) orelse return null;
+                return if (v == .string and v.string.len > 0 and v.string.len <= 128 and plugin.shown(v.string)) v.string else null;
+            }
+        };
+        const title = line.of(root.object, "title") orelse name;
+        return if (line.of(root.object, "author")) |by| std.fmt.allocPrint(gpa, "{s} (by {s})", .{ title, by }) else gpa.dupe(u8, title);
     }
 
     fn has(w: *const Window, name: []const u8) bool {
@@ -454,23 +484,37 @@ pub const Window = struct {
         // Appearance: the theme, and which of its variants shows.
         var look = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Appearance", "", .{});
         const choice = themeChoice(c.theme);
+        // The themes' names as written, and as shown: the layers' by
+        // title and author, the enabled plugins' (#86) with their plugin.
+        var values: std.ArrayList([]const u8) = .empty;
         var names: std.ArrayList([]const u8) = .empty;
+        try values.append(a, "default");
         try names.append(a, "Default");
-        try names.appendSlice(a, w.themes.items);
-        var picked: usize = names.items.len;
-        if (choice.name) |n| {
-            if (std.mem.eql(u8, n, "default")) picked = 0;
-            for (w.themes.items, 1..) |t, i| {
-                if (std.mem.eql(u8, t, n)) picked = i;
-            }
-        }
+        try values.appendSlice(a, w.themes.items);
+        try names.appendSlice(a, if (w.labels.items.len == w.themes.items.len) w.labels.items else w.themes.items);
+        for (c.enabled) |p| for (p.themes) |t| {
+            try values.append(a, try std.fmt.allocPrint(a, "{s}:{s}", .{ p.id, t.name }));
+            try names.append(a, if (p.authors.len > 0)
+                try std.fmt.allocPrint(a, "{s} ({s}, by {s})", .{ t.title, p.name, p.authors[0] })
+            else
+                try std.fmt.allocPrint(a, "{s} ({s})", .{ t.title, p.name }));
+        };
+        const listed = values.items.len;
+        var picked: usize = listed;
+        if (choice.name) |n| for (values.items, 0..) |v, i| {
+            if (std.mem.eql(u8, v, n)) picked = i;
+        };
         // A theme the window doesn't list (a pair picked by hand, one
-        // file for both, one missing) shows as it's written.
-        if (picked == names.items.len) try names.append(a, if (choice.name) |n| n else try std.fmt.allocPrint(a, "{s} / {s}", .{ c.theme.light, c.theme.dark }));
+        // file for both) shows as it's written; a plugin's no plugin
+        // gives, as missing.
+        if (picked == listed) try names.append(a, if (choice.name) |n|
+            (if (std.mem.indexOfScalar(u8, n, ':') != null) try std.fmt.allocPrint(a, "{s} (missing)", .{n}) else n)
+        else
+            try std.fmt.allocPrint(a, "{s} / {s}", .{ c.theme.light, c.theme.dark }));
         const theme_sub = sourceText(c.from.theme);
         var now = picked;
-        if (try look.comboRow(@src(), "Theme", names.items, &now, .{ .subtitle = theme_sub, .disabled = locked }) and now < 1 + w.themes.items.len) {
-            const name = if (now == 0) "default" else w.themes.items[now - 1];
+        if (try look.comboRow(@src(), "Theme", names.items, &now, .{ .subtitle = theme_sub, .disabled = locked }) and now < listed) {
+            const name = values.items[now];
             out.wrote = w.write(ctx, "theme", try themeValue(a, name, if (choice.name != null) choice.style else .follow)) or out.wrote;
         }
         var style: usize = @backingInt(choice.style);
@@ -911,6 +955,34 @@ test "the window: themes with both variants listed; a theme and a style written 
     try testing.expectEqualStrings("sea", h.node(.combobox, "Theme").?.value);
     try testing.expectEqualStrings("Always dark", h.node(.combobox, "Style").?.value);
     try testing.expectEqualStrings("Set by you", h.node(.combobox, "Theme").?.description); // applies at once: no restart said
+}
+
+test "the window: themes by title and author, plugins' named with their plugin; a missing one with Reset (#86)" {
+    var h: Harness = undefined;
+    try h.init("{ \"theme\": \"default\" }", null);
+    defer h.deinit();
+    var themes = try h.dirs[0].openDir(testing.io, "themes", .{ .iterate = true });
+    defer themes.close(testing.io);
+    try themes.writeFile(testing.io, .{ .sub_path = "night-light.json", .data = "{ \"title\": \"Night Sky\", \"author\": \"Bo\" }" });
+    try themes.writeFile(testing.io, .{ .sub_path = "night-dark.json", .data = "{}" });
+    try themes.writeFile(testing.io, .{ .sub_path = "odd-light.json", .data = "{ \"title\": \"Ev\u{202e}il\" }" });
+    try themes.writeFile(testing.io, .{ .sub_path = "odd-dark.json", .data = "{}" });
+    try h.win.listThemes(testing.allocator, testing.io, &.{themes});
+    const sea: plugin.Plugin = .{ .id = "sea", .name = "Sea", .version = "1.0.0", .path = "/p/sea", .source = .user, .authors = &.{"Ada"}, .themes = &.{.{ .name = "ocean", .title = "Ocean", .light = "/p/sea/l.json", .dark = "/p/sea/d.json" }} };
+    const enabled = [_]*const plugin.Plugin{&sea};
+    h.config.enabled = &enabled;
+    try h.frame();
+    try h.click(.combobox, "Theme");
+    try testing.expect(h.node(.menuitem, "Night Sky (by Bo)") != null);
+    try testing.expect(h.node(.menuitem, "odd") != null); // a title that could pass for another: its name
+    try h.click(.menuitem, "Ocean (Sea, by Ada)");
+    try testing.expectEqualStrings("sea:ocean", h.config.theme.light);
+    // Its plugin gone: shown missing, with Reset.
+    h.config.enabled = &.{};
+    try h.frame();
+    try testing.expectEqualStrings("sea:ocean (missing)", h.node(.combobox, "Theme").?.value);
+    try h.click(.button, "Reset theme");
+    try testing.expectEqualStrings("default", h.config.theme.light);
 }
 
 test "the window: the font saved on Enter" {

@@ -273,28 +273,45 @@ pub const Pair = struct {
         /// `dirs`, as `load` reads them.
         files,
         /// A plugin's theme.
-        plugin: struct { plugin: *const plugin.Plugin, theme: *const plugin.Theme },
+        plugin: struct { plugin: *const plugin.Plugin, theme: *const plugin.Theme, variant: ?zui.Theme.Scheme = null },
         /// Not there (warned once): the default.
         missing,
     };
+
+    /// `<name>-light`/`<name>-dark`: one variant for both slots, as the
+    /// settings window writes "always light" or "always dark".
+    fn split(name: []const u8) struct { []const u8, ?zui.Theme.Scheme } {
+        if (std.mem.cutSuffix(u8, name, "-light")) |b| return .{ b, .light };
+        if (std.mem.cutSuffix(u8, name, "-dark")) |b| return .{ b, .dark };
+        return .{ name, null };
+    }
+
+    /// `p`'s theme `name`, else, named with a variant, that variant.
+    fn themeIn(p: *const plugin.Plugin, name: []const u8) ?Found {
+        for (p.themes) |*t| if (std.mem.eql(u8, t.name, name)) return .{ .plugin = .{ .plugin = p, .theme = t } };
+        const base, const v = split(name);
+        if (v == null) return null;
+        for (p.themes) |*t| if (std.mem.eql(u8, t.name, base)) return .{ .plugin = .{ .plugin = p, .theme = t, .variant = v } };
+        return null;
+    }
 
     fn find(io: std.Io, own: []const std.Io.Dir, plugins: []const *const plugin.Plugin, name: []const u8) Found {
         if (std.mem.indexOfScalar(u8, name, ':')) |colon| {
             const id = name[0..colon];
             const theme = name[colon + 1 ..];
-            for (plugins) |p| if (std.mem.eql(u8, p.id, id)) for (p.themes) |*t| if (std.mem.eql(u8, t.name, theme)) return .{ .plugin = .{ .plugin = p, .theme = t } };
+            for (plugins) |p| if (std.mem.eql(u8, p.id, id)) if (themeIn(p, theme)) |f| return f;
             log.warn("theme {s}: no plugin {s} with it turned on; using the default theme", .{ name, id });
             return .missing;
         }
         var buf: [256]u8 = undefined;
         if (exists(io, own, std.fmt.bufPrint(&buf, "{s}-light", .{name}) catch name) or exists(io, own, name)) return .files;
         var found: Found = .files;
-        for (plugins) |p| for (p.themes) |*t| if (std.mem.eql(u8, t.name, name)) {
+        for (plugins) |p| if (themeIn(p, name)) |f| {
             if (found == .plugin) {
                 log.warn("theme {s}: in plugins {s} and {s}; name the one meant (\"{s}:{s}\"); using the default theme", .{ name, found.plugin.plugin.id, p.id, p.id, name });
                 return .missing;
             }
-            found = .{ .plugin = .{ .plugin = p, .theme = t } };
+            found = f;
         };
         return found;
     }
@@ -308,7 +325,7 @@ pub const Pair = struct {
                 return variant(gpa, io, dirs, name, want, &one);
             },
             .plugin => |pt| {
-                const path = if (want == .light) pt.theme.light else pt.theme.dark;
+                const path = if ((pt.variant orelse want) == .light) pt.theme.light else pt.theme.dark;
                 // Only its own folder: `inherits` names a preset or a
                 // file beside it.
                 const folder = std.fs.path.dirname(path) orelse path;
@@ -1130,6 +1147,16 @@ test "plugin themes (#86): named in full or alone while one source has it; the u
         defer p.deinit();
         try testing.expectEqual(if (c[1]) |x| zui.Color.hex(x) else Theme.vscode_dark.ui.colors.background, p.dark.ui.colors.background);
     }
+    // Always one variant, as the settings window writes it.
+    for ([_][2][]const u8{ .{ "sea:ocean", "sea:ocean-light" }, .{ "ocean", "ocean-light" } }) |names| {
+        var one = Pair.loadWith(a, testing.io, &dirs, 1, &plugins, names[0], names[1]);
+        defer one.deinit();
+        try testing.expectEqual(zui.Color.hex(0xeeeeee), one.dark.ui.colors.background);
+        try testing.expectEqual(zui.Color.hex(0xeeeeee), one.light.ui.colors.background);
+    }
+    var dk = Pair.loadWith(a, testing.io, &dirs, 1, &plugins, "sea:ocean-dark", "sea:ocean");
+    defer dk.deinit();
+    try testing.expectEqual(zui.Color.hex(0x000011), dk.light.ui.colors.background);
     // Inherits from its own folder; not from the user's.
     var p = Pair.loadWith(a, testing.io, &dirs, 1, &plugins, "sea:ocean", "sea:ocean");
     defer p.deinit();
