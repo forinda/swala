@@ -19,15 +19,13 @@ pub const default_source = "https://github.com/forinda/swala-plugins/releases/do
 /// Sources read, at most.
 pub const max_sources = 8;
 /// A source's URL, at most.
-pub const max_url = 2048;
+pub const max_url = suggest.max_url;
 /// The cached index is fetched again after this long.
 pub const refresh_ns: i96 = 24 * std.time.ns_per_hour;
 
 /// An index's URL swala fetches: `https`, one printable line.
 pub fn validSource(url: []const u8) bool {
-    if (url.len > max_url or !std.ascii.startsWithIgnoreCase(url, "https://") or url.len == "https://".len) return false;
-    for (url) |c| if (c <= 0x20 or c >= 0x7f) return false;
-    return true;
+    return suggest.httpsUrl(url);
 }
 
 /// The indexes in `bodies`, in their sources' order, as one: an id the

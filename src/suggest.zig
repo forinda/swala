@@ -20,6 +20,17 @@ const log = std.log.scoped(.swala);
 
 /// The index's size, at most.
 pub const max_index = 4 << 20;
+
+/// The longest URL taken from an index or `plugins.sources`.
+pub const max_url = 2048;
+
+/// An `https` URL with something after the scheme, printable ASCII, at
+/// most `max_url` bytes: what swala fetches plugins and indexes from.
+pub fn httpsUrl(url: []const u8) bool {
+    if (url.len > max_url or !std.ascii.startsWithIgnoreCase(url, "https://") or url.len == "https://".len) return false;
+    for (url) |c| if (c <= 0x20 or c >= 0x7f) return false;
+    return true;
+}
 /// Plugins read from the index, at most.
 pub const max_entries = 2000;
 /// A list's strings read per entry, at most.
@@ -108,7 +119,9 @@ fn entryOf(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }!En
     const o = v.object;
     var e: Entry = .{ .id = try text(o, "id"), .name = try text(o, "name"), .version = try text(o, "version"), .swala = try text(o, "swala") };
     if (!plugin.validId(e.id)) return error.Bad;
-    e.url = text(o, "url") catch "";
+    // Only https archives are fetched (#98).
+    const url = text(o, "url") catch "";
+    if (httpsUrl(url)) e.url = url;
     const sum = text(o, "sha256") catch "";
     if (sum.len == 64 and for (sum) |c| {
         if (!std.ascii.isDigit(c) and (c < 'a' or c > 'f')) break false;
@@ -259,6 +272,8 @@ test "the index (#217): entries by id; malformed ones and malformed indexes left
     try testing.expectEqualStrings("python", i.entries[3].id);
     try testing.expectEqualStrings(".pyi", i.entries[3].file_types[1]);
     try testing.expectEqualStrings("https://example.org/python.tar.gz", i.entries[3].url);
+    // An archive only from https (#98): "u" is no URL.
+    try testing.expectEqualStrings("", i.entries[0].url);
     for ([_][]const u8{ "", "{", "[]", "{\"schema\": 2, \"plugins\": []}", "{\"schema\": 1, \"plugins\": 3}" }) |bad| {
         var e = try parse(testing.allocator, bad);
         defer e.deinit();
