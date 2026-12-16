@@ -63,9 +63,11 @@ jobs:
       # The amd64 .deb on Debian: installed, run, removed without a
       # trace, and lintian's errors fail the job (its warnings and
       # notes are printed).
+      # Docker's official image from its public ECR mirror: Docker Hub
+      # refuses anonymous pulls from shared runners at times (429).
       - name: Debian package
         run: |
-          docker run --rm -v "$PWD/zig-out/release:/dist:ro" debian:stable-slim sh -euc '
+          docker run --rm -v "$PWD/zig-out/release:/dist:ro" public.ecr.aws/docker/library/debian:stable-slim sh -euc '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             deb=$(ls /dist/swala_*_amd64.deb)
