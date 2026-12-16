@@ -380,12 +380,12 @@ const V = struct {
         }
         for (m.elements) |e| {
             if (v.tables == 0) return v.failAt(e.offset.offset, error.Invalid, "unknown table");
-            try v.constExpr(e.offset, .i32, @intCast(v.globals.items.len));
+            try v.constExpr(e.offset, .i32, v.imported_globals);
             for (e.funcs) |f| if (f >= v.func_types.items.len) return v.failAt(e.offset.offset, error.Invalid, "unknown function");
         }
         for (m.data) |d| {
             if (v.memories == 0) return v.failAt(d.offset.offset, error.Invalid, "unknown memory");
-            try v.constExpr(d.offset, .i32, @intCast(v.globals.items.len));
+            try v.constExpr(d.offset, .i32, v.imported_globals);
         }
     }
 
@@ -520,6 +520,22 @@ const V = struct {
         }
     }
 
+    /// `popAll` without popping: the top of the stack checked against `ts`.
+    fn peekAll(v: *V, at: usize, ts: []const ValType) Error!void {
+        const f = &v.ctrl.items[v.ctrl.items.len - 1];
+        var k = v.vals.items.len;
+        var i = ts.len;
+        while (i > 0) {
+            i -= 1;
+            if (k == f.height) {
+                if (f.dead) continue;
+                return v.fail(at, error.Invalid, "type mismatch");
+            }
+            k -= 1;
+            if (v.vals.items[k]) |got| if (got != ts[i]) return v.fail(at, error.Invalid, "type mismatch");
+        }
+    }
+
     fn pushCtrl(v: *V, at: usize, kind: @FieldType(Frame, "kind"), ft: FuncType) Error!void {
         if (v.ctrl.items.len >= v.limits.nesting) return v.fail(at, error.TooLarge, "blocks nested too deep");
         try v.ctrl.append(v.gpa, .{
@@ -622,8 +638,12 @@ const V = struct {
                 v.setDead();
             },
             0x01 => {},
-            0x02 => try v.pushCtrl(at, .block, try v.blockType()),
-            0x03 => try v.pushCtrl(at, .loop, try v.blockType()),
+            0x02, 0x03 => {
+                const bt = try v.blockType();
+                // The block's parameters move from the stack outside into it.
+                try v.popAll(at, bt.params);
+                try v.pushCtrl(at, if (op == 0x02) .block else .loop, bt);
+            },
             0x04 => {
                 const bt = try v.blockType();
                 _ = try v.popExpect(at, .i32);
@@ -688,9 +708,7 @@ const V = struct {
                     } else arity = labels.len;
                     // Each label's types checked against the stack, as the
                     // spec does, without popping them.
-                    const h = v.vals.items.len;
-                    try v.popAll(at, labels);
-                    v.vals.items.len = h;
+                    try v.peekAll(at, labels);
                     const t = try v.branch(d, .targets, @intCast(v.targets.items.len));
                     try v.targets.append(v.gpa, t);
                 }
@@ -760,6 +778,8 @@ const V = struct {
             0x28...0x3e => {
                 const mo = memOp(op);
                 const al = try v.r.u32_();
+                // 2^32 and beyond, or multi-memory's index bit: not an alignment.
+                if (al >= 32) return v.fail(at, error.Malformed, "malformed memop flags");
                 const offset = try v.r.u32_();
                 try v.needMemory(at);
                 if (al > mo.log2) return v.fail(at, error.Invalid, "alignment must not be larger than natural");
@@ -1001,6 +1021,15 @@ test "wasm validate: branches resolved to their targets" {
     }, f.targets);
 }
 
+test "wasm validate: br_table keeps the values its labels take" {
+    // block (result i32) block (result i32) i32.const 1 end i32.const 2 br_table 0 0 end
+    var m = try check(func(to_i32, "", "\x02\x7f\x02\x7f\x41\x01\x0b\x41\x02\x0e\x01\x00\x00\x0b\x0b"), .{});
+    defer m.deinit();
+    try testing.expectEqual(2, m.compiled[0].targets.len);
+    // Labels of other types than what's on the stack: refused.
+    try expectFail(error.Invalid, func(to_i32, "", "\x02\x7f\x02\x7f\x41\x01\x0b\x42\x02\x0e\x01\x00\x00\x0b\x0b"), "type mismatch");
+}
+
 test "wasm validate: if and else become jumps" {
     // (param i32) (result i32) local.get 0 if (result i32) i32.const 1 else i32.const 2 end
     var m = try check(func("\x60\x01\x7f\x01\x7f", "", "\x20\x00\x04\x7f\x41\x01\x05\x41\x02\x0b\x0b"), .{});
@@ -1074,8 +1103,9 @@ test "wasm validate: outside Lime 1 in a body is refused" {
 test "wasm validate: the module's own rules" {
     try expectFail(error.Invalid, func(none, part(7, "\x02\x01a\x00\x00\x01a\x00\x00"), "\x0b"), "duplicate export name");
     try expectFail(error.Invalid, func(none, part(7, "\x01\x01a\x00\x01"), "\x0b"), "unknown function");
-    try expectFail(error.Invalid, func(none, part(5, "\x01\x01\x00\x81\x80\x04"), "\x0b"), "65536 pages");
-    try expectFail(error.Invalid, func(none, part(5, "\x01\x01\x02\x01"), "\x0b"), "minimum must not be greater");
+    // The reader refuses impossible memories before its budget would.
+    try testing.expectError(error.Invalid, reader.parse(testing.allocator, func(none, part(5, "\x01\x01\x00\x81\x80\x04"), "\x0b"), .{}, null));
+    try testing.expectError(error.Invalid, reader.parse(testing.allocator, func(none, part(5, "\x01\x01\x02\x01"), "\x0b"), .{}, null));
     try expectFail(error.Invalid, func("\x60\x01\x7f\x00", part(8, "\x00"), "\x0b"), "start function");
     try expectFail(error.Invalid, func(none, part(6, "\x01\x7f\x00\x42\x00\x0b"), "\x0b"), "type mismatch");
     // A global's initializer sees only imported globals.
