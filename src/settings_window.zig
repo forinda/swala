@@ -522,6 +522,29 @@ pub const Window = struct {
             out.wrote = w.write(ctx, "theme", try themeValue(a, choice.name.?, @fromBackingInt(@intCast(style)))) or out.wrote;
         if (c.from.theme == .user and !locked and try look.buttonRow(@src(), "Reset theme", .{}))
             out.wrote = w.write(ctx, "theme", null) or out.wrote;
+        // File icons: swala's own, or an enabled plugin's set (#103).
+        var sets: std.ArrayList([]const u8) = .empty;
+        var set_names: std.ArrayList([]const u8) = .empty;
+        try sets.append(a, "");
+        try set_names.append(a, "Swala");
+        for (c.enabled) |p| for (p.icon_sets) |t| {
+            try sets.append(a, try std.fmt.allocPrint(a, "{s}:{s}", .{ p.id, t.name }));
+            try set_names.append(a, if (p.authors.len > 0)
+                try std.fmt.allocPrint(a, "{s} ({s}, by {s})", .{ t.title, p.name, p.authors[0] })
+            else
+                try std.fmt.allocPrint(a, "{s} ({s})", .{ t.title, p.name }));
+        };
+        const sets_listed = sets.items.len;
+        var set_now: usize = sets_listed;
+        for (sets.items, 0..) |v, i| if (std.mem.eql(u8, v, c.icon_set) or (i > 0 and std.mem.endsWith(u8, v, c.icon_set) and v[v.len - c.icon_set.len - 1] == ':')) {
+            set_now = i;
+            break;
+        };
+        if (set_now == sets_listed) try set_names.append(a, try std.fmt.allocPrint(a, "{s} (missing)", .{c.icon_set}));
+        if (try look.comboRow(@src(), "File icons", set_names.items, &set_now, .{ .subtitle = sourceText(c.from.icon_set), .disabled = locked }) and set_now < sets_listed)
+            out.wrote = w.write(ctx, "icon_set", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(sets.items[set_now], .{})})) or out.wrote;
+        if (c.from.icon_set == .user and !locked and try look.buttonRow(@src(), "Reset file icons", .{}))
+            out.wrote = w.write(ctx, "icon_set", null) or out.wrote;
         y += try look.end() + gap;
 
         // Font.
@@ -983,6 +1006,33 @@ test "the window: themes by title and author, plugins' named with their plugin; 
     try testing.expectEqualStrings("sea:ocean (missing)", h.node(.combobox, "Theme").?.value);
     try h.click(.button, "Reset theme");
     try testing.expectEqualStrings("default", h.config.theme.light);
+}
+
+test "the window: file icons from swala or an enabled plugin's set; a missing one with Reset (#103)" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    const seti: plugin.Plugin = .{ .id = "seti", .name = "Seti", .version = "1.0.0", .path = "/p/seti", .source = .user, .authors = &.{"Ada"}, .icon_sets = &.{.{ .name = "seti", .title = "Seti Icons", .set = "/p/seti/s.json", .files = .{} }} };
+    const enabled = [_]*const plugin.Plugin{&seti};
+    h.config.enabled = &enabled;
+    try h.frame();
+    try testing.expectEqualStrings("Swala", h.node(.combobox, "File icons").?.value);
+    try h.click(.combobox, "File icons");
+    try h.click(.menuitem, "Seti Icons (Seti, by Ada)");
+    try testing.expectEqualStrings("seti:seti", h.config.icon_set);
+    h.config.enabled = &enabled; // read again: the test's plugins
+    try h.frame();
+    try testing.expectEqualStrings("Seti Icons (Seti, by Ada)", h.node(.combobox, "File icons").?.value);
+    // Named alone, as config.json may: the same set.
+    h.config.icon_set = "seti";
+    try h.frame();
+    try testing.expectEqualStrings("Seti Icons (Seti, by Ada)", h.node(.combobox, "File icons").?.value);
+    // Its plugin gone: shown missing, with Reset.
+    h.config.enabled = &.{};
+    try h.frame();
+    try testing.expectEqualStrings("seti (missing)", h.node(.combobox, "File icons").?.value);
+    try h.click(.button, "Reset file icons");
+    try testing.expectEqualStrings("", h.config.icon_set);
 }
 
 test "the window: the font saved on Enter" {

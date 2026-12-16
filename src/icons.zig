@@ -8,14 +8,18 @@
 //! file's whole name first, then its suffix, then the default; folders
 //! open or closed. All are Lucide's (ISC), tinted with the theme's
 //! colors: no brand logos, nothing under CC BY-SA.
-// ponytail: no icon theme files yet (Zed's JSON, SVGs loaded at run
-// time): they come with plugins (#103); no per-language lookup until
-// files carry a language id here.
+// A plugin's icon set (#103, `set`) is asked first: where it has none,
+// these are drawn.
+// ponytail: no per-language lookup until files carry a language id here.
 
 const std = @import("std");
 const zui = @import("zui");
 const lucide = zui.icons.lucide;
 const Icon = zui.icons.Icon;
+const icon_set = @import("icon_set.zig");
+
+/// The icon set config.json's `icon_set` names, while one does.
+pub var set: ?*icon_set.Set = null;
 
 /// What an interface icon means.
 pub const Id = enum { explorer, search, problems, settings, source_control, close, more };
@@ -84,6 +88,7 @@ const folder_names = [_]struct { []const u8, Icon }{
 
 /// The icon for a file or folder called `name` (its last path part).
 pub fn file(name: []const u8, folder: bool, open: bool) Icon {
+    if (set) |s| if (s.iconFor(name, folder)) |i| return i;
     if (folder) {
         for (folder_names) |e| if (std.ascii.eqlIgnoreCase(name, e[0])) return e[1];
         return if (open) lucide.folder_open else lucide.folder;
@@ -109,6 +114,28 @@ test "file icons: the whole name first, then the suffix, then the default; case 
     try std.testing.expect(same(file("noext", false, false), lucide.file));
     try std.testing.expect(same(file(".hidden", false, false), lucide.file)); // a dot first isn't a suffix
     try std.testing.expect(same(file("a.unknown", false, false), lucide.file));
+}
+
+test "a plugin's icon set first, swala's where it has none (#103)" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "set.json", .data =
+        \\{ "prefix": "t", "icons": { "zig": { "body": "<path d=\"M0 0h16v16H0z\" fill=\"currentColor\"/>" } } }
+    });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(std.testing.io, &buf)];
+    const path = try std.fmt.allocPrint(std.testing.allocator, "{s}/set.json", .{root});
+    defer std.testing.allocator.free(path);
+    const def: @import("plugin.zig").IconSet = .{ .name = "t", .title = "T", .set = path, .files = .{ .types = &.{.{ .key = ".zig", .icon = "zig" }} } };
+    const p: @import("plugin.zig").Plugin = .{ .id = "p", .name = "P", .version = "1.0.0", .path = root, .source = .user };
+    var s = try icon_set.Set.open(std.testing.allocator, std.testing.io, &p, &def);
+    defer s.deinit();
+    set = &s;
+    defer set = null;
+    try std.testing.expect(!same(file("main.zig", false, false), lucide.file_code));
+    try std.testing.expect(same(file("main.zig", false, false), s.iconFor("main.zig", false).?));
+    try std.testing.expect(same(file("README.md", false, false), lucide.book_open)); // none in the set
+    try std.testing.expect(same(file("src", true, false), lucide.folder));
 }
 
 test "folder icons: open or closed; .git its own" {

@@ -124,6 +124,7 @@ pub const From = struct {
     line_numbers: ?layersMod.Kind = null,
     font_size: ?layersMod.Kind = null,
     keymap_preset: ?layersMod.Kind = null,
+    icon_set: ?layersMod.Kind = null,
 };
 
 /// The theme drawn in the desktop's light and dark color schemes: a
@@ -210,6 +211,9 @@ pub const Config = struct {
     theme: Themes = .{},
     /// Which editor's keys swala starts from (#143).
     keymap_preset: KeymapPreset = .vscode,
+    /// The plugin icon set files are drawn with (#103): `<plugin>:<set>`
+    /// or `<set>`; "" for swala's own.
+    icon_set: []const u8 = "",
     options: Options = .{},
     languages: []const Language = &.{},
     file_types: []const FileType = &.{},
@@ -327,6 +331,11 @@ pub const Config = struct {
                     c.theme = .{ .light = v.string, .dark = v.string };
                     c.from.theme = c.kind;
                 }
+            } else if (std.mem.eql(u8, key, "icon_set")) {
+                if (v == .string) {
+                    c.icon_set = v.string;
+                    c.from.icon_set = c.kind;
+                } else log.warn("{s}: icon_set: not a string; left out", .{file});
             } else if (std.mem.eql(u8, key, "keymap_preset")) {
                 const p = if (v == .string) std.meta.stringToEnum(KeymapPreset, v.string) else null;
                 if (p) |got| {
@@ -841,7 +850,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "window_zoom", "theme", "keymap_preset", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "languages", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "window_zoom", "theme", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "languages", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1102,6 +1111,7 @@ test "the shipped config.json is every setting, at its default" {
     try testing.expectEqual(d.theme.light.len, c.theme.light.len);
     try testing.expectEqualStrings(d.theme.light, c.theme.light);
     try testing.expectEqualStrings(d.theme.dark, c.theme.dark);
+    try testing.expectEqualStrings(d.icon_set, c.icon_set);
     try testing.expectEqual(d.options, c.options);
     try testing.expectEqual(0, c.languages.len);
     try testing.expectEqual(0, c.file_types.len);
@@ -1496,6 +1506,20 @@ test "font_size (#88): logical pixels from 6 to 72, whole or not; others left ou
         defer c.deinit();
         try testing.expectEqual(case[1], c.options.font_size);
     }
+}
+
+test "icon_set (#103): a plugin's icon set by name, \"\" for swala's own; another type left out" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    for ([_]struct { []const u8, []const u8 }{ .{ "{ \"icon_set\": \"seti:seti\" }", "seti:seti" }, .{ "{ \"icon_set\": \"\" }", "" }, .{ "{ \"icon_set\": 1 }", "" } }) |case| {
+        var c = try Config.parse(testing.allocator, case[0], "config.json");
+        defer c.deinit();
+        try testing.expectEqualStrings(case[1], c.icon_set);
+    }
+    var c = try Config.parse(testing.allocator, "{ \"icon_set\": \"a\" }", "config.json");
+    defer c.deinit();
+    try testing.expectEqual(.user, c.from.icon_set.?);
 }
 
 test "keymap_preset (#143): vscode, jetbrains or sublime; another left out" {

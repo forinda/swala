@@ -30,6 +30,10 @@
   // keymap.json goes over them.
   "keymap_preset": "vscode",
 
+  // File icons from a plugin's icon set: "<plugin>:<set>", or the
+  // set's name alone while one plugin has it; "" for swala's own.
+  "icon_set": "",
+
   // Columns per tab, 1 to 16.
   "tab_width": 4,
 

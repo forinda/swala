@@ -403,6 +403,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "font_size": 14,                     // logical pixels, 6 to 72
   "window_zoom": 100,                  // the whole window, 50 to 300%
   "keymap_preset": "vscode",           // vscode, jetbrains or sublime
+  "icon_set": "",                      // file icons: "" swala's, or a plugin's set
   "tab_width": 4,                      // 1 to 16
   "line_numbers": true,
   "hot_exit": true,
@@ -424,6 +425,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `theme` | `"default"` | a theme, drawn light or dark as your desktop's color scheme says: `default` (swala's pair: `vscode`, VS Code's Dark Modern and Light Modern colors, raised where they don't read at 4.5:1; swala isn't VS Code), `zui` (the toolkit's own pair, the default before 0.3.0), `dark` or `light` (always that one of `zui`), or a theme's `<name>` (one may inherit `vscode-dark` or `vscode-light`); `{ "light": "<name>", "dark": "<name>" }` picks one for each |
 | `font_size` | `14` | The text's size in logical pixels, 6 to 72; Ctrl+= and Ctrl+- zoom it for the run |
 | `window_zoom` | `100` | The whole window's zoom in percent, 50 to 300; Ctrl+Shift+= and Ctrl+Shift+- zoom it for the run |
+| `icon_set` | `""` | File icons: `""` for swala's own, or a plugin's icon set, `"<plugin>:<set>"` or the set's name alone while one plugin has it ([Plugins](#plugins)); where the set has no icon for a file, swala's is drawn |
 | `keymap_preset` | `"vscode"` | Which editor's keys swala starts from: `vscode`, `jetbrains` or `sublime` ([Keymap presets](#keymap-presets)); keymap.json goes over them |
 | `tab_width` | `4` | Columns between tab stops, 1 to 16 |
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
@@ -444,8 +446,8 @@ A plugin is a folder holding a `plugin.json`, named for its id: `~/.local/share/
 (`$XDG_DATA_HOME/swala/plugins/` when that's set), or a distribution's in `swala/plugins/` in each of
 `$XDG_DATA_DIRS`; the same id in both, yours is used. Add the folder to add a plugin, delete it to remove it, then
 start swala again: plugin folders are read when it starts (turning one off with `plugins.disabled` works while it
-runs, but for grammars: those at the next start). A plugin brings language servers, grammars, file types and themes for
-now (icon sets, formatters and linters come later):
+runs, but for grammars: those at the next start). A plugin brings language servers, grammars, file types, themes and icon
+sets for now (formatters and linters come later):
 
 ```jsonc
 {
@@ -467,6 +469,12 @@ now (icon sets, formatters and linters come later):
     "themes": [
       { "name": "ocean", "title": "Ocean",      // "theme": "rust:ocean"
         "light": "themes/ocean-light.json", "dark": "themes/ocean-dark.json" } // both, in the plugin's folder
+    ],
+    "icon_sets": [
+      { "name": "seti", "title": "Seti",          // "icon_set": "rust:seti"
+        "set": "icons/seti.json",                 // an Iconify JSON set in the plugin's folder
+        "files": { "types": { ".rs": "rust" }, "names": { "Cargo.toml": "cargo" },
+                   "folders": { "src": "folder-src" }, "file": "file", "folder": "folder" } }
     ],
     "grammars": [
       { "name": "rust", "names": ["rs"], "file_types": [".rs"], "files": [],
@@ -534,6 +542,13 @@ the shipped ones. A plugin's theme inherits only `dark`, `light`, `vscode-dark`,
 folder, and one without both variants is left out. If its plugin is removed or turned off, the default theme is
 drawn, said once, until it's back; the settings window shows it as missing, with Reset. The window lists themes by
 their `"title"` and `"author"` (optional in any theme file) and plugins' with the plugin that brings them.
+
+An icon set gives files their icons in the explorer, source control and project search: a file's whole name
+first, then its type (the longest, `.d.ts` before `.ts`), then the set's default; a folder's name, then its
+default. Icons take the theme's text color unless the set gives them colors of their own, and screen readers read
+the file's name. The set is untrusted: read once (at most 8 MiB), each icon loaded the first time a file needs it
+and kept; one that won't load (text, masks, filters and other things zui doesn't draw) is warned about once and
+swala's icon drawn in its place. Pick a set with `icon_set` or in the settings window (Appearance › File icons).
 
 A theme file starts from `dark` or `light` and changes what it names: the window's colors and a style per capture
 name (the names grammars give code, most general first: `keyword.control.import` falls back to `keyword`).
