@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 //! Plugins (#96, E40 #85): a folder each, `plugin.json` saying what it
-//! contributes. This story reads language servers and file types; the
-//! other kinds (themes, icon sets, formatters, linters) come with their
-//! stories and are passed over quietly until then.
+//! contributes: file types, language servers, grammars and code (`wasm`,
+//! #234: a WebAssembly module run by `code_plugin.zig`); the other kinds
+//! (themes, icon sets, formatters, linters) come with their stories and are
+//! passed over quietly until then.
 //!
 //! ```json
 //! {
@@ -38,6 +39,7 @@ const languages = @import("syntax/languages.zig");
 const lexer = @import("syntax/lexer.zig");
 const highlight = @import("syntax/highlight.zig");
 const Theme = @import("theme.zig").Theme;
+const code_plugin = @import("code_plugin.zig");
 
 const log = std.log.scoped(.swala);
 
@@ -87,7 +89,32 @@ pub const Plugin = struct {
     file_types: []const config.FileType = &.{},
     language_servers: []const Server = &.{},
     grammars: []const Grammar = &.{},
+    /// Its WebAssembly code (#234), run by `code_plugin.zig`.
+    code: ?Code = null,
 };
+
+/// A plugin's code (#234): a WebAssembly module and the panels it draws.
+pub const Code = struct {
+    /// Absolute, inside the plugin's folder.
+    module: []const u8,
+    /// Where in `module` the path inside the plugin's folder starts.
+    module_from: usize = 0,
+    panels: []const Panel,
+
+    pub const Panel = struct {
+        /// `validId`'s form: `<plugin>:<id>` names it.
+        id: []const u8,
+        /// One line, up to `max_panel_title` bytes.
+        title: []const u8,
+    };
+};
+
+/// Panels read from one manifest; the rest are left out.
+pub const max_panels = 4;
+/// A panel's title's bytes, at most.
+pub const max_panel_title = 48;
+/// A module's size limit, in bytes.
+pub const max_module = 4 * 1024 * 1024;
 
 /// A tree-sitter grammar a plugin contributes (#215): its language, whose
 /// queries `scan` reads from these files.
@@ -255,10 +282,59 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
                 if (try grammar(a, p.path, i, item)) |g| try out.append(a, g);
             }
             p.grammars = out.items;
+        } else if (std.mem.eql(u8, k, "wasm")) {
+            p.code = try codeOf(a, p.path, v);
         } else if (known(k, &.{ "formatters", "linters", "themes", "icon_sets" })) {
             log.debug("{s}/plugin.json: contributes.{s}: not used yet", .{ p.path, k });
         } else warn("{s}/plugin.json: contributes.{s}: not a kind of contribution; left out", .{ p.path, k });
     }
+}
+
+/// `{ "module": "pets.wasm", "api": 1, "panels": [ { "id", "title" } ] }`;
+/// null, warned, when any of it is wrong: code half read never runs.
+fn codeOf(a: std.mem.Allocator, path: []const u8, v: std.json.Value) error{OutOfMemory}!?Code {
+    if (v != .object) return codeRefused(path, "not an object");
+    const o = v.object;
+    var c: Code = .{ .module = "", .panels = &.{} };
+    var api = false;
+    var it = o.iterator();
+    while (it.next()) |e| {
+        const k = e.key_ptr.*;
+        const val = e.value_ptr.*;
+        if (std.mem.eql(u8, k, "module")) {
+            c.module = try inside(a, path, val) orelse return codeRefused(path, "module: not a file inside the plugin's folder");
+            c.module_from = path.len + 1;
+        } else if (std.mem.eql(u8, k, "api")) {
+            // Only API 1 exists: a later one is a plugin for a later swala.
+            if (val != .integer or val.integer != 1) return codeRefused(path, "api: not 1");
+            api = true;
+        } else if (std.mem.eql(u8, k, "panels")) {
+            if (val != .array) return codeRefused(path, "panels: not a list");
+            var out: std.ArrayList(Code.Panel) = .empty;
+            for (val.array.items) |item| {
+                if (out.items.len == max_panels) {
+                    warn("{s}/plugin.json: contributes.wasm.panels: over {d}; the rest left out", .{ path, max_panels });
+                    break;
+                }
+                if (item != .object) return codeRefused(path, "panels: an entry not an object");
+                const id = str(item.object, "id") orelse "";
+                const title = str(item.object, "title") orelse "";
+                if (!validId(id)) return codeRefused(path, "panels: an id not a-z, 0-9 and -");
+                if (title.len == 0 or title.len > max_panel_title or !oneLine(title)) return codeRefused(path, "panels: a title not one line of text");
+                for (out.items) |q| if (std.mem.eql(u8, q.id, id)) return codeRefused(path, "panels: an id twice");
+                try out.append(a, .{ .id = id, .title = title });
+            }
+            c.panels = out.items;
+        } else return codeRefused(path, k);
+    }
+    if (c.module.len == 0) return codeRefused(path, "no module");
+    if (!api) return codeRefused(path, "no api");
+    return c;
+}
+
+fn codeRefused(path: []const u8, why: []const u8) ?Code {
+    warn("{s}/plugin.json: contributes.wasm: {s}; code left out", .{ path, why });
+    return null;
 }
 
 fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?Server {
@@ -520,6 +596,16 @@ pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []
     p.grammars = try readQueries(a, io, p.grammars);
     if (p.authors.len == 0) warn("{s}: authors: none; the plugins repo needs one at least", .{manifest});
     if (p.tags.len == 0) warn("{s}: tags: none; the plugins repo needs one at least", .{manifest});
+    if (p.code) |c| if (try moduleOf(a, io, c)) |bytes| {
+        var why: []const u8 = "";
+        if (code_plugin.load(gpa, bytes, &why)) |m| {
+            var mod = m;
+            mod.deinit();
+        } else |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => warn("{s}: not a plugin's code: {s}", .{ c.module, why }),
+        }
+    };
     for (p.grammars) |g| {
         const l = g.language;
         const name = l.names[0];
@@ -751,6 +837,52 @@ fn readQueries(a: std.mem.Allocator, io: Io, grammars: []const Grammar) error{Ou
         try out.append(a, g);
     }
     return out.items;
+}
+
+fn moduleOf(a: std.mem.Allocator, io: Io, c: Code) error{OutOfMemory}!?[]const u8 {
+    var why: []const u8 = "";
+    return readModule(a, io, c.module, c.module_from, &why) catch |e| {
+        if (e == error.OutOfMemory) return error.OutOfMemory;
+        warn("{s}: {s}; left out", .{ c.module, why });
+        return null;
+    };
+}
+
+/// A plugin's module, read whole: a regular file within `max_module`
+/// bytes, at `path`, whose part from `from` on lies inside the plugin's
+/// folder: no link on it, so nothing leads out. Why not, in `why`.
+pub fn readModule(gpa: std.mem.Allocator, io: Io, path: []const u8, from: usize, why: *[]const u8) ![]u8 {
+    // Each folder on the way, then the file, as itself: a link is refused.
+    var end = from;
+    while (true) {
+        const next = std.mem.indexOfScalarPos(u8, path, end, '/');
+        const part = path[0 .. next orelse path.len];
+        const st = Io.Dir.cwd().statFile(io, part, .{ .follow_symlinks = false }) catch |e| {
+            why.* = @errorName(e);
+            return e;
+        };
+        if (st.kind == .sym_link) {
+            why.* = "a link on its path: it may lead out of the plugin's folder";
+            return error.NotInside;
+        }
+        if (next) |n| {
+            if (st.kind != .directory) {
+                why.* = "not a folder on its path";
+                return error.NotAFile;
+            }
+            end = n + 1;
+        } else {
+            if (st.kind != .file) {
+                why.* = "not a regular file";
+                return error.NotAFile;
+            }
+            break;
+        }
+    }
+    return Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_module)) catch |e| {
+        why.* = @errorName(e);
+        return e;
+    };
 }
 
 fn readQuery(a: std.mem.Allocator, io: Io, path: []const u8) error{OutOfMemory}!?[]const u8 {
@@ -1116,6 +1248,67 @@ test "settings nested too deep are left out; the server stays" {
     try testing.expectEqual(null, p.language_servers[0].settings);
 }
 
+fn withCode(a: std.mem.Allocator, code: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a,
+        \\{{ "schema": 1, "id": "pets", "name": "Pets", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": {{ "wasm": {s} }} }}
+    , .{code});
+}
+
+test "wasm (#234): a module inside the folder, API 1, its panels" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = (try parseTest(a, try withCode(a,
+        \\{ "module": "pets.wasm", "api": 1, "panels": [ { "id": "pets", "title": "Pets" }, { "id": "yard", "title": "Yard" } ] }
+    ), "pets")).?;
+    const c = p.code.?;
+    try testing.expectEqualStrings("/p/rust/pets.wasm", c.module);
+    try testing.expectEqual(2, c.panels.len);
+    try testing.expectEqualStrings("yard", c.panels[1].id);
+    try testing.expectEqualStrings("Pets", c.panels[0].title);
+}
+
+test "wasm (#234): what isn't right leaves the code out, warned" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // refusals warn
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{
+        \\{ "module": "../x.wasm", "api": 1, "panels": [] }
+        ,
+        \\{ "module": "/abs.wasm", "api": 1, "panels": [] }
+        ,
+        \\{ "module": "p.wasm", "api": 2, "panels": [] }
+        ,
+        \\{ "module": "p.wasm", "panels": [] }
+        ,
+        \\{ "module": "p.wasm", "api": 1, "panels": [ { "id": "Bad Id", "title": "x" } ] }
+        ,
+        \\{ "module": "p.wasm", "api": 1, "panels": [ { "id": "a", "title": "two\nlines" } ] }
+        ,
+        \\{ "module": "p.wasm", "api": 1, "panels": [ { "id": "a", "title": "a" }, { "id": "a", "title": "b" } ] }
+        ,
+        \\{ "module": "p.wasm", "api": 1, "panels": [], "wasi": true }
+        ,
+        \\[ "p.wasm" ]
+    }) |code| {
+        const before = problems;
+        const p = (try parseTest(a, try withCode(a, code), "pets")).?;
+        try testing.expectEqual(null, p.code);
+        try testing.expect(problems > before);
+    }
+    // Panels past the limit are left out, the rest kept.
+    var list: std.ArrayList(u8) = .empty;
+    try list.appendSlice(a, "{ \"module\": \"p.wasm\", \"api\": 1, \"panels\": [");
+    for (0..max_panels + 2) |i| try list.print(a, "{s}{{ \"id\": \"p{d}\", \"title\": \"P\" }}", .{ if (i == 0) "" else ",", i });
+    try list.appendSlice(a, "] }");
+    const p = (try parseTest(a, try withCode(a, list.items), "pets")).?;
+    try testing.expectEqual(max_panels, p.code.?.panels.len);
+}
+
 fn withGrammars(a: std.mem.Allocator, grammars: []const u8) ![]const u8 {
     return std.fmt.allocPrint(a,
         \\{{ "schema": 1, "id": "rust", "name": "Rust", "version": "1.0.0", "swala": ">=0.1.0",
@@ -1386,4 +1579,82 @@ test "plugin check (#97): every problem counted" {
     }
     // No folder, no manifest.
     try testing.expectEqual(1, try check(testing.allocator, testing.io, try std.fmt.allocPrint(a, "{s}/none", .{sym}), "1.0.0", &.{host}));
+}
+
+test "check (#234): a module reached through a link out of its folder is refused" {
+    // Links need privileges on Windows.
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // refusals warn
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    // Outside every plugin's folder: a good module, in a folder.
+    try Io.Dir.cwd().createDirPath(testing.io, try std.fmt.allocPrint(a, "{s}/elsewhere", .{root}));
+    const outside = try std.fmt.allocPrint(a, "{s}/elsewhere/p.wasm", .{root});
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = outside, .data = @embedFile("testdata/plugins/draw.wasm") });
+    const cases = [_]struct { module: []const u8, link: []const u8, target: []const u8, dir: bool }{
+        // The module a link to a file outside; a folder on its path a link outside.
+        .{ .module = "p.wasm", .link = "p.wasm", .target = outside, .dir = false },
+        .{ .module = "lib/p.wasm", .link = "lib", .target = try std.fmt.allocPrint(a, "{s}/elsewhere", .{root}), .dir = true },
+    };
+    for (cases, 0..) |c, i| {
+        const dir = try std.fmt.allocPrint(a, "{s}/pets{d}", .{ root, i });
+        try Io.Dir.cwd().createDirPath(testing.io, dir);
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/plugin.json", .{dir}), .data = try std.fmt.allocPrint(a,
+            \\{{ "schema": 1, "id": "pets{d}", "name": "P", "version": "1.0.0", "swala": ">=0.1.0", "authors": ["A"], "tags": ["pet"],
+            \\  "contributes": {{ "wasm": {{ "module": "{s}", "api": 1, "panels": [ {{ "id": "pets", "title": "Pets" }} ] }} }} }}
+        , .{ i, c.module }) });
+        try Io.Dir.cwd().symLink(testing.io, c.target, try std.fmt.allocPrint(a, "{s}/{s}", .{ dir, c.link }), .{ .is_directory = c.dir });
+        try testing.expectEqual(1, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
+        // Panels read it the same way.
+        var why: []const u8 = "";
+        try testing.expectError(error.NotInside, readModule(testing.allocator, testing.io, try std.fmt.allocPrint(a, "{s}/{s}", .{ dir, c.module }), dir.len + 1, &why));
+    }
+}
+
+/// A plugin's module with one page of memory and a byte of data at
+/// `offset` (an i32 constant, 3 bytes of LEB128).
+fn data_at(comptime offset: *const [3]u8) []const u8 {
+    return "\x00asm\x01\x00\x00\x00" ++ "\x01\x0a\x02\x60\x01\x7f\x01\x7f\x60\x01\x7e\x00" ++ "\x03\x03\x02\x00\x01" ++
+        "\x05\x03\x01\x00\x01" ++ "\x07\x0f\x02\x04init\x00\x00\x04tick\x00\x01" ++
+        "\x0a\x09\x02\x04\x00\x41\x00\x0b\x02\x00\x0b" ++ "\x0b\x09\x01\x00\x41" ++ offset ++ "\x0b\x01x";
+}
+
+test "check (#234): a plugin's code is read and checked" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // refusals warn
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    const cases = [_]struct { module: ?[]const u8, problems: usize }{
+        .{ .module = @embedFile("testdata/plugins/draw.wasm"), .problems = 0 },
+        // Not WebAssembly; missing.
+        .{ .module = "not wasm", .problems = 1 },
+        .{ .module = null, .problems = 1 },
+        // A module importing what API 1 hasn't: WASI's fd_write.
+        .{ .module = "\x00asm\x01\x00\x00\x00\x01\x04\x01\x60\x00\x00\x02\x23\x01\x16wasi_snapshot_preview1\x08fd_write\x00\x00", .problems = 1 },
+        // One page of memory and a byte of data at its end, then past it:
+        // the second can't start, so it isn't ok.
+        .{ .module = data_at("\xff\xff\x03"), .problems = 0 },
+        .{ .module = data_at("\x80\x80\x04"), .problems = 1 },
+    };
+    for (cases, 0..) |c, i| {
+        const dir = try std.fmt.allocPrint(a, "{s}/pets{d}", .{ root, i });
+        try Io.Dir.cwd().createDirPath(testing.io, dir);
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/plugin.json", .{dir}), .data = try std.fmt.allocPrint(a,
+            \\{{ "schema": 1, "id": "pets{d}", "name": "P", "version": "1.0.0", "swala": ">=0.1.0", "authors": ["A"], "tags": ["pet"],
+            \\  "contributes": {{ "wasm": {{ "module": "p.wasm", "api": 1, "panels": [ {{ "id": "pets", "title": "Pets" }} ] }} }} }}
+        , .{i}) });
+        if (c.module) |m| try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/p.wasm", .{dir}), .data = m });
+        try testing.expectEqual(c.problems, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
+    }
 }

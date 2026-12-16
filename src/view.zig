@@ -333,6 +333,8 @@ pub const View = struct {
     servers: ?*Servers = null,
     /// The problems panel (Ctrl+Shift+M), below the text.
     problems: problems_panel.ProblemsPanel = .{},
+    /// Code plugins' panels (#235).
+    plugin_panels: @import("view/plugin_panel.zig").PluginPanels = .{},
     /// Where the pointer last moved to, since when (frame clock), and
     /// whether it still rests there (a key or text ends the rest until
     /// it moves again): past `hover_rest_ms` a language server is asked
@@ -665,6 +667,19 @@ pub const View = struct {
         v.settings_shown = false;
     }
 
+    /// The panes along the bottom, top first: a plugin's, Problems,
+    /// Project Search. Each its own height, scaled down together to at most
+    /// three quarters of `h`, so the text keeps the rest.
+    pub fn bottomPanes(v: *const View, f: *const zui.Ui.Frame, h: f32) [3]f32 {
+        var hs: [3]f32 = .{ v.plugin_panels.height(f), v.problems.height(f), v.project.height(f) };
+        const sum = hs[0] + hs[1] + hs[2];
+        const room = @max(0, h * 0.75);
+        if (sum > room) for (&hs) |*x| {
+            x.* = @floor(x.* * room / sum);
+        };
+        return hs;
+    }
+
     /// A page (Welcome, Settings) is the tab shown, not a file.
     pub fn pageShown(v: *const View) bool {
         return v.welcome_shown or v.settings_shown;
@@ -724,6 +739,7 @@ pub const View = struct {
         v.md_preview.deinit();
         v.suggestion.deinit(v.editor.gpa);
         v.completion.deinit(v.editor.gpa);
+        v.plugin_panels.deinit();
         v.review.deinit();
         @import("view/groups.zig").deinit(v);
         v.tabs.deinit(v.editor.gpa);
@@ -1105,6 +1121,8 @@ pub const View = struct {
 
 test {
     _ = @import("view/tests/text_test.zig");
+    _ = @import("view/tests/plugin_panel_test.zig");
+    _ = @import("view/plugin_panel.zig");
     _ = @import("view/tests/bidi_test.zig");
     _ = @import("view/tests/find_test.zig");
     _ = @import("view/tests/commands_test.zig");

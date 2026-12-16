@@ -44,7 +44,7 @@ fn isOpen(v: *const View, a: keymap.Action) ?bool {
 }
 
 /// The strip in `rect`; the action of the button clicked, if any.
-pub fn build(v: *const View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Action {
+pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Action {
     if (rect.w == 0) return null;
     const c = f.theme.colors;
     const s = f.scale;
@@ -59,12 +59,36 @@ pub fn build(v: *const View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap
         const r: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + @as(f32, @floatFromInt(i)) * size, .w = size, .h = size };
         if (try button(v, f, r, it, i)) chosen = it.action;
     }
+    // A button per plugin panel (#235), after the views; as many as fit
+    // above the bottom ones.
+    const panels = v.plugin_panels.list;
+    var shown_panels: usize = 0;
+    for (panels, 0..) |panel, i| {
+        const y = rect.y + @as(f32, @floatFromInt(top.len + i)) * size;
+        if (y + size > rect.y + rect.h - @as(f32, @floatFromInt(bottom.len)) * size) break;
+        if (try panelButton(f, .{ .x = rect.x, .y = y, .w = size, .h = size }, panel.title, v.plugin_panels.shown == i, top.len + bottom.len + i)) v.plugin_panels.toggle(i);
+        shown_panels += 1;
+    }
     for (bottom, 0..) |it, i| {
         const r: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + rect.h - @as(f32, @floatFromInt(bottom.len - i)) * size, .w = size, .h = size };
-        if (r.y < rect.y + top.len * size) continue; // no room
+        if (r.y < rect.y + @as(f32, @floatFromInt(top.len + shown_panels)) * size) continue; // no room
         if (try button(v, f, r, it, top.len + i)) chosen = it.action;
     }
     return chosen;
+}
+
+/// A plugin panel's button: a puzzle piece, its title the label and
+/// tooltip, pressed while it shows.
+fn panelButton(f: *zui.Ui.Frame, r: zui.DrawList.Rect, title: []const u8, open: bool, key: usize) !bool {
+    const s = f.scale;
+    const inner = 6 * s;
+    const clicked = try zui.widgets.iconButton(f, @src(), .{ .x = r.x + inner, .y = r.y + inner, .w = r.w - 2 * inner, .h = r.h - 2 * inner }, zui.icons.lucide.puzzle, title, .{ .key = key, .style = .{ .colors = .{ .control = f.theme.colors.surface } } });
+    const node = &f.semantics.nodes.items[f.semantics.nodes.items.len - 1];
+    node.role = .toggle_button;
+    node.state.pressed = open;
+    if (open) try f.add(.{ .rect = .{ .rect = .{ .x = r.x, .y = r.y + inner, .w = @round(2 * s), .h = r.h - 2 * inner }, .color = f.theme.colors.accent } });
+    try zui.widgets.tooltip(f, @src(), r, title, .{ .key = key });
+    return clicked;
 }
 
 fn button(v: *const View, f: *zui.Ui.Frame, r: zui.DrawList.Rect, it: Item, key: usize) !bool {

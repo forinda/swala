@@ -67,4 +67,9 @@
     // a keystroke (#118, forinda/z-ui#649).
     .{ .name = "quick_open_walk", .best = 15, .allocs = 20, .kb = 1024 },
     .{ .name = "quick_open_rank", .best = 2, .allocs = 40, .kb = 1024 },
+    // #232: the WebAssembly interpreter.
+    .{ .name = "wasm_loop", .best = 350, .allocs = 0, .kb = 2048 },
+    .{ .name = "wasm_calls", .best = 66, .allocs = 0, .kb = 2048 },
+    .{ .name = "wasm_memory", .best = 1500, .allocs = 0, .kb = 2048 },
+    .{ .name = "wasm_start", .best = 0.39, .allocs = 22, .kb = 2048 },
 }
