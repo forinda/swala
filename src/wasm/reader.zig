@@ -64,6 +64,10 @@ pub const Limits = struct {
     data: u32 = 10_000,
     /// Locals of one function, parameters aside.
     locals: u32 = 50_000,
+    /// Blocks open at once in a function.
+    nesting: u32 = 1024,
+    /// Values on a function's operand stack at once.
+    stack: u32 = 65_536,
     /// A function type's parameters and results, each.
     params: u32 = 1_000,
     /// 64 KiB pages a memory may start with.
@@ -187,6 +191,9 @@ pub const Module = struct {
     /// Function names from the `name` custom section, by index ascending;
     /// empty when it's missing or doesn't read.
     func_names: []const Name = &.{},
+    /// The defined functions compiled for the interpreter, once
+    /// `validate` has passed.
+    compiled: []const @import("validate.zig").Func = &.{},
 
     pub fn deinit(m: *Module) void {
         m.arena.deinit();
@@ -275,54 +282,56 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, limits: Limits, diag: ?*
     return m;
 }
 
-const Reader = struct {
+/// Reads the binary format's values from a slice of a module; the
+/// validator reads function bodies with it.
+pub const Reader = struct {
     bytes: []const u8,
     pos: usize,
     /// `bytes`' offset in the module.
     base: usize,
     diag: ?*Diagnostics,
 
-    fn fail(r: *const Reader, err: Error, message: []const u8) Error {
+    pub fn fail(r: *const Reader, err: Error, message: []const u8) Error {
         return r.failAt(r.base + r.pos, err, message);
     }
 
-    fn failAt(r: *const Reader, offset: usize, err: Error, message: []const u8) Error {
+    pub fn failAt(r: *const Reader, offset: usize, err: Error, message: []const u8) Error {
         if (r.diag) |d| d.* = .{ .offset = offset, .message = message };
         return err;
     }
 
-    fn atEnd(r: *const Reader) bool {
+    pub fn atEnd(r: *const Reader) bool {
         return r.pos == r.bytes.len;
     }
 
-    fn left(r: *const Reader) usize {
+    pub fn left(r: *const Reader) usize {
         return r.bytes.len - r.pos;
     }
 
-    fn byte(r: *Reader) Error!u8 {
+    pub fn byte(r: *Reader) Error!u8 {
         if (r.atEnd()) return r.fail(error.Malformed, "unexpected end");
         defer r.pos += 1;
         return r.bytes[r.pos];
     }
 
-    fn take(r: *Reader, n: usize) Error![]const u8 {
+    pub fn take(r: *Reader, n: usize) Error![]const u8 {
         if (n > r.left()) return r.fail(error.Malformed, "unexpected end");
         defer r.pos += n;
         return r.bytes[r.pos..][0..n];
     }
 
     /// The next `n` bytes as a reader of their own.
-    fn sub(r: *Reader, n: usize) Error!Reader {
+    pub fn sub(r: *Reader, n: usize) Error!Reader {
         const at = r.base + r.pos;
         return .{ .bytes = try r.take(n), .pos = 0, .base = at, .diag = r.diag };
     }
 
-    fn u32_(r: *Reader) Error!u32 {
+    pub fn u32_(r: *Reader) Error!u32 {
         return r.leb(u32);
     }
 
     /// A LEB128 number of type `T` (signed or unsigned, any width up to 64).
-    fn leb(r: *Reader, comptime T: type) Error!T {
+    pub fn leb(r: *Reader, comptime T: type) Error!T {
         const info = @typeInfo(T).int;
         const bits = info.bits;
         const signed = info.signedness == .signed;
@@ -355,14 +364,14 @@ const Reader = struct {
 
     /// A vector's length, checked against the bytes left (each element
     /// takes at least `min_size`) and `budget`.
-    fn count(r: *Reader, min_size: usize, budget: u32, what: []const u8) Error!u32 {
+    pub fn count(r: *Reader, min_size: usize, budget: u32, what: []const u8) Error!u32 {
         const n = try r.u32_();
         if (n > budget) return r.fail(error.TooLarge, what);
         if (@as(u64, n) * min_size > r.left()) return r.fail(error.Malformed, "unexpected end");
         return n;
     }
 
-    fn name(r: *Reader) Error![]const u8 {
+    pub fn name(r: *Reader) Error![]const u8 {
         const n = try r.u32_();
         const at = r.pos;
         const s = try r.take(n);
@@ -370,7 +379,7 @@ const Reader = struct {
         return s;
     }
 
-    fn valType(r: *Reader) Error!ValType {
+    pub fn valType(r: *Reader) Error!ValType {
         const at = r.pos;
         const b = try r.byte();
         return switch (b) {
@@ -381,7 +390,7 @@ const Reader = struct {
         };
     }
 
-    fn limits32(r: *Reader, what: enum { memory, table }) Error!Limits32 {
+    pub fn limits32(r: *Reader, what: enum { memory, table }) Error!Limits32 {
         const at = r.pos;
         const flags = try r.byte();
         switch (flags) {
@@ -395,7 +404,7 @@ const Reader = struct {
         return .{ .min = min, .max = max };
     }
 
-    fn tableType(r: *Reader) Error!TableType {
+    pub fn tableType(r: *Reader) Error!TableType {
         const at = r.pos;
         switch (try r.byte()) {
             0x70 => {},
@@ -405,7 +414,7 @@ const Reader = struct {
         return .{ .limits = try r.limits32(.table) };
     }
 
-    fn globalType(r: *Reader) Error!GlobalType {
+    pub fn globalType(r: *Reader) Error!GlobalType {
         const t = try r.valType();
         return .{ .type = t, .mutable = switch (try r.byte()) {
             0 => false,
@@ -415,7 +424,7 @@ const Reader = struct {
     }
 
     /// A constant expression: Lime 1's constant instructions, up to `end`.
-    fn constExpr(r: *Reader) Error!ConstExpr {
+    pub fn constExpr(r: *Reader) Error!ConstExpr {
         const start = r.pos;
         while (true) {
             const at = r.pos;

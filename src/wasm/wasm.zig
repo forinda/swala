@@ -7,7 +7,9 @@
 pub const reader = @import("reader.zig");
 pub const Module = reader.Module;
 pub const parse = reader.parse;
+pub const validate = @import("validate.zig");
 
 test {
     _ = reader;
+    _ = validate;
 }
