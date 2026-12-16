@@ -437,7 +437,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
 | `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](#language-servers)); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`) |
-| `plugins` | `{ "disabled": [] }` | `disabled`: plugins turned off by id, still installed ([Plugins](#plugins)) |
+| `plugins` | `{ "disabled": [], "sources": [...] }` | `disabled`: plugins turned off by id, still installed; `sources`: the indexes plugins are installed from; `suggest`: false stops suggestions ([Plugins](#plugins)) |
 | `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 
 `font_size`, `tab_width`, `line_numbers`, `hot_exit`, `vim_mode` and `completion` can also be set from a key or a script with `set_option`.
@@ -446,9 +446,8 @@ isn't JSON is left out whole, and the layers below it still apply.
 
 A plugin is a folder holding a `plugin.json`, named for its id: `~/.local/share/swala/plugins/<id>/`
 (`$XDG_DATA_HOME/swala/plugins/` when that's set), or a distribution's in `swala/plugins/` in each of
-`$XDG_DATA_DIRS`; the same id in both, yours is used. Add the folder to add a plugin, delete it to remove it, then
-start swala again: plugin folders are read when it starts (turning one off with `plugins.disabled` works while it
-runs, but for grammars: those at the next start). A plugin brings language servers, grammars, file types, themes and icon
+`$XDG_DATA_DIRS`; the same id in both, yours is used. Install them from the Plugins page ([Installing
+plugins](#installing-plugins)), or add the folder yourself and start swala again. A plugin brings language servers, grammars, file types, themes and icon
 sets for now (formatters and linters come later):
 
 ```jsonc
@@ -526,6 +525,32 @@ the log says how to pick the other by its full name, `<plugin>:<server>`:
 without removing it. A plugin whose manifest is wrong, or whose `swala` range leaves this version out, is left out
 and the log says why; the plugins in use are logged at the start.
 
+#### Installing plugins
+
+Settings (`Ctrl+,`) › **Plugins** is swala's plugin marketplace:
+
+- **Browse** lists what the indexes offer that isn't installed. The search field matches name, id, tags, kind
+  (what `contributes` has: `grammars`, `language_servers`, `themes`, `icon_sets`, `wasm`) and language, fuzzily. Each row says what the plugin
+  brings; pressing it installs it.
+- **Installed** has a row per plugin: its version, who made it, what it brings. Opened, it has a switch (on or off,
+  `plugins.disabled`), Update when the index has a newer version, and Remove for your own plugins (a distribution's
+  can only be turned off).
+
+An install takes effect at once: no restart. The archive's SHA-256 is checked against the index before anything is
+written, it is unpacked into a hidden folder, its manifest read as swala reads it, and only then moved into
+`~/.local/share/swala/plugins/<id>/`; an interrupted install leaves nothing behind. Paths outside the plugin's folder
+and links in an archive are refused.
+
+From a terminal: `swala --plugin install <id>`, `swala --plugin update <id>`, `swala --plugin remove <id>`,
+`swala --plugin list`.
+
+The index is `plugins.sources` in config.json, the [plugins repo](https://github.com/forinda/swala-plugins)'s by
+default, fetched over HTTPS at most once a day and kept in `~/.cache/swala/plugins/index.json`. Add your own index
+(`https` only) to `sources`; a plugin whose id the plugins repo also has comes from the plugins repo. Plugins from any
+other source are marked "Not reviewed: from <host>" and install only once you confirm. A plugin's grammars and
+code run inside swala: install only plugins you trust. Agents and remote clients can list plugins, never install
+them.
+
 #### Suggestions
 
 When a file is shown that swala can't color, or whose language has no server, swala suggests the plugin that would,
@@ -533,7 +558,7 @@ from the plugins index (`index.json` of the [plugins repo](https://github.com/fo
 read from `~/.cache/swala/plugins/index.json` (`$XDG_CACHE_HOME/swala/...`) and never fetched for this. The first
 plugin by id whose `file_types` or `files` match the file (or whose `languages` name its language), that fits this
 swala and isn't installed or turned off, shows in a bar over the editor: Download opens its archive, to unpack into
-the plugins folder; Don't Suggest keeps it from being suggested again (`~/.local/state/swala/plugin-suggestions`);
+the plugins folder (Install, where the Plugins page can, installs it as above); Don't Suggest keeps it from being suggested again (`~/.local/state/swala/plugin-suggestions`);
 closing it is "not now". A plugin is suggested at most once a run, one at a time. `"plugins": { "suggest": false }`
 turns suggestions off. `list_plugins` tells agents what's installed and suggested; they can't install plugins.
 
