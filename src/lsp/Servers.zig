@@ -103,6 +103,8 @@ const Server = struct {
     argv: [][]u8,
     /// `zig → zls` with no setting: a missing zls is no error.
     builtin: bool,
+    /// How to install its program (#212); owned, empty for none.
+    install_hint: []u8 = &.{},
     /// How its program is chosen and run (#151); `env` owned.
     tool: Client.Tool = .{},
     /// Its settings, copied (the config holding them goes on a reload),
@@ -239,6 +241,7 @@ fn freeServer(s: *Servers, sv: *Server) void {
     if (sv.init_options) |*o| o.deinit();
     s.gpa.free(sv.language);
     s.gpa.free(sv.source);
+    s.gpa.free(sv.install_hint);
     s.gpa.destroy(sv);
 }
 
@@ -404,7 +407,8 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     errdefer freeVars(s.gpa, vars);
     var init_options = if (set.settings) |v| try copyValue(s.gpa, v) else null;
     errdefer if (init_options) |*o| o.deinit();
-    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .init_options = init_options, .source = source, .client = .init(s.gpa), .tool = .{
+    const hint = try s.gpa.dupe(u8, set.install_hint);
+    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .install_hint = hint, .init_options = init_options, .source = source, .client = .init(s.gpa), .tool = .{
         .env = vars,
         .explicit = b.path != null,
         .ignore_system_path = b.ignore_system_path,
@@ -455,6 +459,12 @@ fn start(s: *Servers, sv: *Server) void {
             // Not installed: nothing to say but once, at info.
             if (!s.zls_missing) log.info("{s}: not found on PATH; no language server for {s} files", .{ sv.argv[0], sv.language });
             s.zls_missing = true;
+            sv.gave_up = true;
+            return;
+        } else if (sv.install_hint.len > 0) {
+            // A plugin's server not installed (#212): how to, said once.
+            s.notice = .{ .severity = .info, .text = std.fmt.bufPrint(&s.notice_buf, "{s} isn't installed, so {s} files have no language server. To install it: {s}", .{ std.fs.path.basename(sv.argv[0]), sv.language, sv.install_hint }) catch "A language server isn't installed; its plugin says how to install it." };
+            log.info("{s}: not found; to install it: {s}", .{ sv.argv[0], sv.install_hint });
             sv.gave_up = true;
             return;
         } else {
@@ -730,6 +740,8 @@ pub const Set = struct {
     binary: ?Binary = null,
     /// `command[0]` is a plugin's own copy.
     bundled: bool = false,
+    /// How to install its program (#212); empty: none given.
+    install_hint: []const u8 = "",
 
     /// The program and its arguments: `binary.path` in the command's
     /// first place, `binary.args` in the rest's.
@@ -795,11 +807,11 @@ pub fn setFor(config: *const Config, o: *const Files.Open) ?Set {
             if (std.mem.eql(u8, n, ls.language)) break true;
         } else false else false;
         if (!hit) continue;
-        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]) };
+        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint };
         // A binary alone: Zig's built-in zls run its way, else its path.
         const zig_builtin = ls.command == null and b.path == null and std.mem.eql(u8, ls.language, "zig");
         const command = ls.command orelse if (zig_builtin) zls else if (b.path != null) &.{} else return null;
-        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]) };
+        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint };
     }
     for (config.language_servers) |ls| if (std.mem.eql(u8, ls.language, "zig")) return null;
     const l = o.language orelse return null;
@@ -1156,6 +1168,28 @@ test "config: a server for other files by file_types, \"zig\": null turns zls of
     try z.frame(0);
     try z.frame(60_000);
     try testing.expect(z.s.zls_missing and z.s.servers.items[0].gave_up);
+}
+
+test "a plugin's server not installed (#212): its install hint said once, not tried again" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var m: Rig = undefined;
+    try m.init("{\"language_servers\":{\"python\":{\"command\":[\"pyright-langserver\"],\"file_types\":[\".py\"]}}}");
+    defer m.deinit();
+    const ls = @constCast(m.config.language_servers);
+    ls[0].plugin = "python";
+    ls[0].install_hint = "npm i -g pyright";
+    m.f.fail = error.NotFound;
+    _ = try m.open("m.py", "x");
+    try m.frame(0);
+    const n = m.s.notice orelse return error.TestNoNotice;
+    try testing.expect(std.mem.indexOf(u8, n.text, "npm i -g pyright") != null);
+    try testing.expect(std.mem.indexOf(u8, n.text, "pyright-langserver") != null);
+    try testing.expect(m.s.servers.items[0].gave_up);
+    m.s.notice = null;
+    try m.frame(1000);
+    try m.frame(60_000);
+    try testing.expectEqual(null, m.s.notice);
+    try testing.expectEqual(0, m.s.servers.items[0].deaths_len);
 }
 
 test "restart (#182): servers started under settings no longer in force stop, and start again only as the settings now say" {

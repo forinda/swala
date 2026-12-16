@@ -146,6 +146,8 @@ pub const LanguageServer = struct {
     settings: ?std.json.Value = null,
     /// The plugin it came from (#96); null: config.json's.
     plugin: ?[]const u8 = null,
+    /// How to install its program (a plugin's, #212), said when it's missing.
+    install_hint: []const u8 = "",
     /// A plugin's server named in config.json (`"rust": "b-rust:ra"`, or
     /// its short name while unique); `load` replaces it with that server.
     pick: ?[]const u8 = null,
@@ -733,7 +735,7 @@ pub const Config = struct {
     }
 
     fn fromPlugin(id: []const u8, s: plugin.Server, language: []const u8) LanguageServer {
-        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id };
+        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id, .install_hint = s.install_hint };
     }
 
     /// Each `pick` replaced by the plugin's server it names; one naming

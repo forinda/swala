@@ -67,6 +67,8 @@ pub const Server = struct {
     command: []const []const u8,
     /// Sent as `initializationOptions`.
     settings: ?std.json.Value = null,
+    /// How to install its program, said when it isn't there (#212).
+    install_hint: []const u8 = "",
 };
 
 /// A plugin as its manifest says.
@@ -128,6 +130,15 @@ pub const max_query = 1024 * 1024;
 pub const max_manifest = 256 * 1024;
 /// Language servers read from one manifest; the rest are left out.
 pub const max_servers = 16;
+/// An install hint's bytes, at most (#212).
+pub const max_install_hint = 200;
+
+/// One line of UTF-8 text with no control characters.
+fn oneLine(t: []const u8) bool {
+    if (!std.unicode.utf8ValidateSlice(t)) return false;
+    for (t) |c| if (c < 0x20 or c == 0x7f) return false;
+    return true;
+}
 /// File types read from one manifest; the rest are left out.
 pub const max_file_types = 256;
 /// The longest plugin id or server name, in bytes.
@@ -278,7 +289,10 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
             if (config.deeperThan(e.value_ptr.*, config.max_settings_depth)) {
                 warn("{s}/plugin.json: language_servers.{s}.settings: nested over {d} deep; left out", .{ path, name, config.max_settings_depth });
             } else s.settings = e.value_ptr.*;
-        } else if (!known(k, &.{ "name", "language", "download", "install_hint" }))
+        } else if (std.mem.eql(u8, k, "install_hint")) {
+            const ok = e.value_ptr.* == .string and e.value_ptr.string.len <= max_install_hint and oneLine(e.value_ptr.string);
+            if (ok) s.install_hint = e.value_ptr.string else warn("{s}/plugin.json: language_servers.{s}.install_hint: not one line of text up to {d} bytes; left out", .{ path, name, max_install_hint });
+        } else if (!known(k, &.{ "name", "language", "download" }))
             warn("{s}/plugin.json: language_servers.{s}.{s}: not a setting; left out", .{ path, name, k });
     }
     if (s.command.len == 0) {
@@ -824,6 +838,31 @@ fn withCommand(a: std.mem.Allocator, cmd: []const u8) ![]const u8 {
         \\    {{ "name": "ra", "language": "rust", "command": {s} }},
         \\    {{ "name": "ok", "language": "go", "command": ["gopls"] }} ] }} }}
     , .{cmd});
+}
+
+test "a server's install_hint (#212): kept; one not printable text or too long left out, the server staying" {
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const manifest =
+        \\{ "schema": 1, "id": "py", "name": "Python", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "language_servers": [
+        \\    { "name": "pyright", "language": "python", "command": ["pyright-langserver", "--stdio"], "install_hint": "npm i -g pyright" },
+        \\    { "name": "bad", "language": "go", "command": ["gopls"], "install_hint": "line\nbreak" },
+        \\    { "name": "num", "language": "c", "command": ["clangd"], "install_hint": 3 } ] } }
+    ;
+    const p = (try parseTest(a, manifest, "py")).?;
+    try testing.expectEqual(3, p.language_servers.len);
+    try testing.expectEqualStrings("npm i -g pyright", p.language_servers[0].install_hint);
+    try testing.expectEqualStrings("", p.language_servers[1].install_hint);
+    try testing.expectEqualStrings("", p.language_servers[2].install_hint);
+    const many: [max_install_hint + 1]u8 = @splat('a');
+    const long = try std.fmt.allocPrint(a, "{{ \"schema\": 1, \"id\": \"py\", \"name\": \"P\", \"version\": \"1.0.0\", \"swala\": \">=0.1.0\", \"contributes\": {{ \"language_servers\": [ {{ \"name\": \"x\", \"language\": \"python\", \"command\": [\"x\"], \"install_hint\": \"{s}\" }} ] }} }}", .{&many});
+    const q = (try parseTest(a, long, "py")).?;
+    try testing.expectEqualStrings("", q.language_servers[0].install_hint);
 }
 
 test "bin/ commands are made absolute; others refused" {
