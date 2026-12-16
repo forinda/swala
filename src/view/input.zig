@@ -149,6 +149,13 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     took = true;
                     continue;
                 }
+                // The completion popup's keys (#226), before the text's.
+                if (try @import("completion.zig").key(v, k)) {
+                    took = true;
+                    moved = true;
+                    if (k.key == .escape) f.escape_taken = true;
+                    continue;
+                }
                 // Vim's keys before the keymap's (#144).
                 if (k.pressed and v.options.vim_mode and !v.pageShown()) if (vimKey(v, k)) |in| if (v.vim.takes(in)) {
                     const effect = try v.vim.feed(v.editor, Buffer.local, in);
@@ -187,6 +194,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 }
                 if (v.options.vim_mode) try v.vim.typed(t.slice());
                 try v.run(.{ .insert = .{ .text = t.slice() } });
+                try @import("completion.zig").typed(v, t.slice());
                 moved = true;
             },
             .preedit => |p| if (!std.meta.eql(p, v.preedit)) {
@@ -348,6 +356,10 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .markdown_preview => if (!k.repeat) {
             try v.markdownPreview();
             f.redraw_in = 0;
+            return true;
+        },
+        .trigger_completion => if (!k.repeat) {
+            try @import("completion.zig").trigger(v);
             return true;
         },
         .markdown_preview_toggle => if (!k.repeat) {
@@ -727,7 +739,7 @@ pub fn hasProject(v: *View) bool {
 fn editsText(a: keymap.Action) bool {
     return switch (a) {
         .command => |c| c != .find and c != .next_problem and c != .previous_problem,
-        .cut, .copy, .paste, .go_to_definition, .show_hover => true,
+        .cut, .copy, .paste, .go_to_definition, .show_hover, .trigger_completion => true,
         else => false,
     };
 }

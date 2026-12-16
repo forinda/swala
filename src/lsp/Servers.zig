@@ -60,6 +60,8 @@ servers: std.ArrayList(*Server) = .empty,
 /// A definition asked for, until its reply.
 definition: ?Asked = null,
 hover: Hover = .{},
+/// The last completion asked for and its items, once in (#226).
+completion: Completion = .{},
 /// A message for the window (`View.say`), set by `poll`, taken by the
 /// view: no server, no definition found.
 notice: ?Notice = null,
@@ -94,6 +96,43 @@ pub const Hover = struct {
     end: usize = 0,
     /// The popup is open (`show_hover`'s reply came with text).
     popup: bool = false,
+};
+
+/// A completion answer: its items with their edits placed in the text
+/// as it is now.
+pub const Completion = struct {
+    server: ?*Server = null,
+    /// The request waiting; null once answered.
+    id: ?u64 = null,
+    doc: ?*Document = null,
+    /// Where it was asked.
+    at: usize = 0,
+    /// Owns `items`.
+    arena: ?std.heap.ArenaAllocator = null,
+    items: []const Item = &.{},
+    incomplete: bool = false,
+    /// Counts the answers, so the view sees a new one.
+    serial: u64 = 0,
+
+    pub const Edit = Buffer.Edit;
+    pub const Item = struct {
+        label: []const u8,
+        kind: u8,
+        detail: []const u8,
+        doc: []const u8,
+        filter: []const u8,
+        sort: []const u8,
+        text: []const u8,
+        snippet: bool,
+        /// What it replaces, in the text now; null: the word typed.
+        range: ?struct { from: usize, to: usize },
+        extra: []const Edit,
+    };
+
+    fn free(c: *Completion) void {
+        if (c.arena) |*a| a.deinit();
+        c.* = .{ .serial = c.serial };
+    }
 };
 
 const Server = struct {
@@ -160,6 +199,7 @@ pub fn deinit(s: *Servers) void {
     }
     s.servers.deinit(s.gpa);
     if (s.hover.text) |t| s.gpa.free(t);
+    s.completion.free();
     s.gpa.free(s.root_uri);
     s.gpa.free(s.root);
     s.* = undefined;
@@ -190,6 +230,7 @@ pub fn setRoot(s: *Servers, sources: ?*zui.Sources, root: []const u8) error{OutO
     s.definition = null;
     if (s.hover.text) |t| s.gpa.free(t);
     s.hover = .{};
+    s.completion.free();
     s.zls_missing = false;
     s.gpa.free(s.root_uri);
     s.gpa.free(s.root);
@@ -229,6 +270,7 @@ pub fn forget(s: *Servers, doc: *Document) void {
         if (s.hover.text) |t| s.gpa.free(t);
         s.hover = .{};
     }
+    if (s.completion.doc == doc) s.completion.free();
 }
 
 fn freeServer(s: *Servers, sv: *Server) void {
@@ -321,6 +363,26 @@ pub fn askHover(s: *Servers, doc: *Document, at: usize, keyboard: bool) error{Ou
     if (h.text) |t| s.gpa.free(t);
     h.* = .{ .server = sv, .id = id, .doc = doc, .at = at, .ops = ops, .keyboard = keyboard, .start = at, .end = at };
     return true;
+}
+
+/// Asks `doc`'s server for completion at `at` (`trigger`: the character
+/// typed that asked); false when no server can. A newer question makes
+/// the older answer unused.
+pub fn askCompletion(s: *Servers, doc: *Document, at: usize, trigger: ?u8) error{OutOfMemory}!bool {
+    const sv, const e = s.entryOf(doc) orelse return false;
+    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+    const id = try sv.client.askCompletion(&e.lsp, at, trigger) orelse return false;
+    const c = &s.completion;
+    if (c.id) |old| if (c.server) |o| try o.client.cancel(old);
+    c.free();
+    c.* = .{ .server = sv, .id = id, .doc = doc, .at = at, .serial = c.serial };
+    return true;
+}
+
+/// The characters that ask `doc`'s server for completion; none without one.
+pub fn triggersOf(s: *Servers, doc: *Document) []const u8 {
+    const sv, _ = s.entryOf(doc) orelse return "";
+    return sv.client.caps.triggers();
 }
 
 /// The hover text for `at` in `doc`, while the text is as it was asked.
@@ -525,6 +587,7 @@ fn mourn(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
         if (s.hover.text) |t| s.gpa.free(t);
         s.hover = .{};
     }
+    if (s.completion.server == sv) s.completion.free();
     const now = f.time_ms;
     var kept: usize = 0;
     for (sv.deaths[0..sv.deaths_len]) |t| if (now - t < death_window_ms) {
@@ -654,6 +717,59 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             j.end = @max(j.start, position.offset(text, d.range.end, sv.client.caps.encoding));
             s.jump = j;
             s.jump.?.path = s.jump.?.buf[0..path.len];
+        },
+        .completion => |cv| {
+            const c = &s.completion;
+            if (c.server != sv or c.id != cv.id) return;
+            const doc = c.doc.?;
+            const found = s.entryOf(doc) orelse return c.free();
+            if (found[0] != sv) return c.free();
+            const m = &(found[1].lsp.mirror orelse return c.free());
+            const b = &doc.editor.buffer;
+            const since = found[1].lsp.sent;
+            const enc = sv.client.caps.encoding;
+            var arena: std.heap.ArenaAllocator = .init(s.gpa);
+            errdefer arena.deinit();
+            const a = arena.allocator();
+            const items = try a.alloc(Completion.Item, cv.items.len);
+            for (cv.items, items) |it, *out| {
+                const extra = try a.alloc(Completion.Edit, it.extra.len);
+                for (it.extra, extra) |x, *o| o.* = .{
+                    .from = b.follow(position.offset(m, x.range.start, enc), .left, since),
+                    .to = b.follow(position.offset(m, x.range.end, enc), .right, since),
+                    .text = try a.dupe(u8, x.text),
+                };
+                out.* = .{
+                    .label = try a.dupe(u8, it.label),
+                    .kind = it.kind,
+                    .detail = try a.dupe(u8, it.detail),
+                    .doc = try a.dupe(u8, it.doc),
+                    .filter = try a.dupe(u8, it.filter),
+                    .sort = try a.dupe(u8, it.sort),
+                    .text = try a.dupe(u8, it.text),
+                    .snippet = it.snippet,
+                    .range = if (it.range) |r| .{
+                        .from = b.follow(position.offset(m, r.start, enc), .left, since),
+                        .to = b.follow(position.offset(m, r.end, enc), .right, since),
+                    } else null,
+                    .extra = extra,
+                };
+            }
+            // By the server's order (sortText), then the label.
+            std.mem.sort(Completion.Item, items, {}, struct {
+                fn lt(_: void, x: Completion.Item, y: Completion.Item) bool {
+                    return switch (std.mem.order(u8, x.sort, y.sort)) {
+                        .lt => true,
+                        .gt => false,
+                        .eq => std.mem.order(u8, x.label, y.label) == .lt,
+                    };
+                }
+            }.lt);
+            c.id = null;
+            c.arena = arena;
+            c.items = items;
+            c.incomplete = cv.incomplete;
+            c.serial +%= 1;
         },
         .hover => |hv| {
             const hs = &s.hover;
@@ -1359,6 +1475,39 @@ test "hover: replies out of order, a newer question makes the older reply unused
     try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"contents\":{{\"kind\":\"markdown\",\"value\":\"```zig\\nconst abc\\n```\"}},\"range\":{{\"start\":{{\"line\":0,\"character\":7}},\"end\":{{\"line\":0,\"character\":10}}}}}}}}", .{kb});
     try testing.expect(r.s.hover.popup);
     try testing.expectEqualStrings("```zig\nconst abc\n```", r.s.hoverAt(&o.doc, 9).?.text.?);
+}
+
+test "completion (#226): an older answer unused; ranges follow typing since; triggers" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("a.zig", "std.");
+    try r.frame(0);
+    try r.answerInit("{\"capabilities\":{\"textDocumentSync\":2,\"completionProvider\":{\"triggerCharacters\":[\".\"]}}}");
+    try testing.expectEqualStrings(".", r.s.triggersOf(&o.doc));
+    try testing.expect(try r.s.askCompletion(&o.doc, 4, '.'));
+    try r.frame(0);
+    const first = (try r.last("textDocument/completion")).object.get("id").?.integer;
+    try testing.expect(try r.s.askCompletion(&o.doc, 4, null));
+    try r.frame(0);
+    const second = (try r.last("textDocument/completion")).object.get("id").?.integer;
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"label\":\"old\"}}]}}", .{first});
+    try testing.expectEqual(0, r.s.completion.items.len);
+    // Typed on before the answer: its ranges follow.
+    try o.doc.editor.buffer.edit(0, &.{.{ .from = 4, .to = 4, .text = "de" }});
+    const serial = r.s.completion.serial;
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"label\":\"zeta\",\"sortText\":\"2\"}},{{\"label\":\"debug\",\"sortText\":\"1\",\"textEdit\":{{\"range\":{{\"start\":{{\"line\":0,\"character\":4}},\"end\":{{\"line\":0,\"character\":4}}}},\"newText\":\"debug\"}},\"additionalTextEdits\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":0}}}},\"newText\":\"x\"}}]}}]}}", .{second});
+    const c = &r.s.completion;
+    try testing.expect(c.serial != serial);
+    try testing.expectEqual(2, c.items.len);
+    try testing.expectEqualStrings("debug", c.items[0].label); // by sortText
+    try testing.expectEqual(4, c.items[0].range.?.from);
+    try testing.expectEqual(6, c.items[0].range.?.to); // "de" typed since
+    try testing.expectEqual(0, c.items[0].extra[0].from);
+    // The file closed: the answer goes.
+    r.s.forget(&o.doc);
+    try testing.expectEqual(0, r.s.completion.items.len);
 }
 
 fn diagnoseOnce(gpa: std.mem.Allocator, b: *Buffer, d: *decoration.Decorations) !void {

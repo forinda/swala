@@ -43,6 +43,9 @@
   // Vim's modal editing (normal, insert, visual) over the keymap preset.
   "vim_mode": false,
 
+  // Completion at the caret as you type (Ctrl+Space asks any time).
+  "completion": true,
+
   // Settings per language, by name: { "markdown": { "tab_width": 2 } }.
   "languages": {},
 

@@ -59,6 +59,8 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "save", .description = "Save the file (refused when it changed on disk since); an untitled one asks where, in the window's save dialog.", .args = schemaOf(struct {}) },
     .{ .name = "search_project", .description = "Search every file in the folder (ignore rules apply) for `query`, as the project search panel does; read the results with project_results.", .args = schemaOf(struct { query: []const u8, regex: bool = false, case_sensitive: bool = false, whole_word: bool = false, files: []const u8 = "" }) },
     .{ .name = "replace_project", .description = "Replace every match of the finished project search with `with` ($1, ${name} fill from groups), one undo step per file; files changed since the search are left alone. Returns what changed.", .args = schemaOf(struct { with: []const u8 }) },
+    .{ .name = "complete", .description = "The completion popup's rows as shown (label, kind, detail), best first; trigger_completion opens it.", .args = schemaOf(struct {}) },
+    .{ .name = "accept_completion", .description = "Accept the completion popup's row `index` (from complete): its text in place of the word, with its imports.", .args = schemaOf(struct { index: u32 }) },
     .{ .name = "list_plugins", .description = "The plugins installed (id, enabled) and those suggested this run for files shown (#217); agents can't install them.", .args = schemaOf(struct {}) },
     .{ .name = "project_results", .description = "The project search's results so far: done, files searched, matches (path, line, column, text).", .args = schemaOf(struct {}) },
     .{ .name = "go_to_definition", .description = "Ask the file's language server where what is at the caret is defined, and open it there once it answers.", .args = schemaOf(struct {}) },
@@ -78,6 +80,7 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "open_diff", .description = "Show the file's changes since HEAD in the text's place, inline or side by side; Escape closes them.", .args = schemaOf(struct {}) },
     .{ .name = "revert_change", .description = "Put the change at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back.", .args = schemaOf(struct {}) },
     .{ .name = "markdown_preview", .description = "The shown Markdown file's preview in a new editor group right of the text, following its scroll; the keys stay with the text.", .args = schemaOf(struct {}) },
+    .{ .name = "trigger_completion", .description = "Open completion at the caret: the file's language server's suggestions, else words from the open files.", .args = schemaOf(struct {}) },
     .{ .name = "markdown_preview_toggle", .description = "The shown Markdown file's preview in the text's place, or the text again.", .args = schemaOf(struct {}) },
     .{ .name = "split_editor", .description = "The shown file in a new editor group right of the active one, which gets the keys; each group has its own tabs, and closing its last tab closes it. At most 4 groups.", .args = schemaOf(struct {}) },
     .{ .name = "focus_group_1", .description = "The keys to the first editor group.", .args = schemaOf(struct {}) },
@@ -223,6 +226,7 @@ const titles = .{
     .save = "Save",
     .project_results = null,
     .list_plugins = null,
+    .complete = null,
     .go_to_definition = "Go to Definition",
     .show_hover = "Show Hover",
     .toggle_problems = "Toggle Problems",
@@ -238,6 +242,7 @@ const titles = .{
     .split_editor = "Split Editor",
     .markdown_preview = "Open Markdown Preview to the Side",
     .markdown_preview_toggle = "Toggle Markdown Preview",
+    .trigger_completion = "Trigger Suggest",
     .focus_group_1 = "Focus First Editor Group",
     .focus_group_2 = "Focus Second Editor Group",
     .focus_group_3 = "Focus Third Editor Group",
@@ -375,6 +380,16 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
         const out = ran orelse return error.NotStarted; // no files to edit
         return std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(out, .{})}) catch return error.OutOfMemory;
     }
+    if (std.mem.eql(u8, name, "complete")) {
+        if (given.object.count() != 0) return error.BadArguments;
+        return @import("view/completion.zig").json(v, arena) catch return error.OutOfMemory;
+    }
+    if (std.mem.eql(u8, name, "accept_completion")) {
+        const i = given.object.get("index") orelse return error.BadArguments;
+        if (given.object.count() != 1 or i != .integer or i.integer < 0 or i.integer >= v.completion.shown.items.len) return error.BadArguments;
+        try @import("view/completion.zig").accept(v, @intCast(i.integer));
+        return null;
+    }
     if (std.mem.eql(u8, name, "list_plugins")) {
         if (given.object.count() != 0) return error.BadArguments;
         const s = &v.suggestion;
@@ -391,7 +406,7 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     // Trust is the person's to give (#152): not an agent's or a remote
     // client's, which could then run the folder's programs unasked.
     if (std.mem.eql(u8, name, "trust_folder") and author != Buffer.local) return error.NotAllowed;
-    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_panel", View.toggleProblems }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "next_change", nextChange }, .{ "previous_change", previousChange }, .{ "show_change", showChange }, .{ "open_diff", openDiff }, .{ "revert_change", revertChange }, .{ "review_changes", reviewChanges }, .{ "split_editor", splitEditor }, .{ "markdown_preview", View.markdownPreview }, .{ "markdown_preview_toggle", View.toggleMarkdownPreview }, .{ "focus_group_1", focusGroup(0) }, .{ "focus_group_2", focusGroup(1) }, .{ "focus_group_3", focusGroup(2) }, .{ "focus_group_4", focusGroup(3) }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "window_zoom_in", windowZoomIn }, .{ "window_zoom_out", windowZoomOut }, .{ "window_zoom_reset", windowZoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "close_other_tabs", View.closeOtherTabs }, .{ "close_tabs_to_right", View.closeTabsToRight }, .{ "close_all_tabs", View.closeAllTabs }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
+    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_panel", View.toggleProblems }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "next_change", nextChange }, .{ "previous_change", previousChange }, .{ "show_change", showChange }, .{ "open_diff", openDiff }, .{ "revert_change", revertChange }, .{ "review_changes", reviewChanges }, .{ "split_editor", splitEditor }, .{ "markdown_preview", View.markdownPreview }, .{ "markdown_preview_toggle", View.toggleMarkdownPreview }, .{ "trigger_completion", @import("view/completion.zig").trigger }, .{ "focus_group_1", focusGroup(0) }, .{ "focus_group_2", focusGroup(1) }, .{ "focus_group_3", focusGroup(2) }, .{ "focus_group_4", focusGroup(3) }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "window_zoom_in", windowZoomIn }, .{ "window_zoom_out", windowZoomOut }, .{ "window_zoom_reset", windowZoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "close_other_tabs", View.closeOtherTabs }, .{ "close_tabs_to_right", View.closeTabsToRight }, .{ "close_all_tabs", View.closeAllTabs }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
         if (given.object.count() != 0) return error.BadArguments;
         try c[1](v);
         // An agent's toggle (or focus_*) leaves the keys where they are.
