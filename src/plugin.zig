@@ -1291,14 +1291,16 @@ test "plugin check (#97): every problem counted" {
     const a = arena.allocator();
     const host = try std.fmt.allocPrint(a, "{t}-{t}", .{ builtin.cpu.arch, builtin.os.tag });
     // No authors, no tags, an unknown key, another target's library
-    // missing, a query that doesn't compile: five.
+    // missing, a query that doesn't compile: five (the query unchecked
+    // where no grammar loads: Windows).
+    const loads: usize = @intFromBool(languages.Library.loads_grammars);
     const path = try putGrammarPlugin(a, &tmp, "bad", try grammarManifest(a, "bad", ", \"colour\": 1", ""), "((((");
-    try testing.expectEqual(5, try check(testing.allocator, testing.io, path, "1.0.0", &.{ host, "riscv64-plan9" }));
+    try testing.expectEqual(4 + loads, try check(testing.allocator, testing.io, path, "1.0.0", &.{ host, "riscv64-plan9" }));
     // A symbol the library doesn't have; a source that isn't pinned.
     const sym = try putGrammarPlugin(a, &tmp, "sym", try grammarManifest(a, "sym", ", \"authors\": [\"A\"], \"tags\": [\"g\"]", ""), "(string) @string");
     var m = try std.fmt.allocPrint(a, "{s}/plugin.json", .{sym});
     try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = m, .data = try std.mem.replaceOwned(u8, a, try grammarManifest(a, "sym", ", \"authors\": [\"A\"], \"tags\": [\"g\"]", ""), "tree_sitter_testgrammar", "tree_sitter_nope") });
-    try testing.expectEqual(1, try check(testing.allocator, testing.io, sym, "1.0.0", &.{host}));
+    try testing.expectEqual(loads, try check(testing.allocator, testing.io, sym, "1.0.0", &.{host}));
     for ([_][]const u8{
         \\, "source": { "repository": "http://example.org/g", "rev": "0123456789abcdef0123456789abcdef01234567" }
         ,
