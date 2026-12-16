@@ -358,8 +358,11 @@ const Frame = struct {
     start: u32,
     /// An `if`'s instruction, patched at its `else` or `end`.
     if_at: u32 = 0,
-    /// Where this frame's branches start in `V.fixups`.
-    fixups: u32,
+    /// This frame's latest forward branch in `V.fixups`, the head of
+    /// its list; `no_fixup` for none.
+    fixups: u32 = no_fixup,
+    /// The `br_table` (by `V.tables_seen`) that last checked its labels.
+    table: u32 = 0,
 
     fn labels(f: *const Frame) []const ValType {
         return if (f.kind == .loop) f.params else f.results;
@@ -368,10 +371,13 @@ const Frame = struct {
 
 /// A forward branch, patched when its block ends.
 const Fixup = struct {
-    depth: u32,
     in: enum { code, targets },
     index: u32,
+    /// The same block's branch before it, or `no_fixup`.
+    next: u32,
 };
+
+const no_fixup = std.math.maxInt(u32);
 
 const V = struct {
     gpa: std.mem.Allocator,
@@ -392,6 +398,8 @@ const V = struct {
     targets: std.ArrayList(Target) = .empty,
     local_types: std.ArrayList(ValType) = .empty,
     max: u32 = 0,
+    /// `br_table`s seen, numbering them for `Frame.table`.
+    tables_seen: u32 = 0,
     r: Reader = undefined,
 
     fn deinit(v: *V) void {
@@ -441,7 +449,10 @@ const V = struct {
             try v.constExpr(g.init, g.type.type, v.imported_globals);
             try v.globals.append(v.gpa, g.type);
         }
-        for (m.exports, 0..) |e, i| {
+        var names: std.StringHashMapUnmanaged(void) = .empty;
+        defer names.deinit(v.gpa);
+        try names.ensureTotalCapacity(v.gpa, @intCast(m.exports.len));
+        for (m.exports) |e| {
             const n: usize = switch (e.kind) {
                 .func => v.func_types.items.len,
                 .table => v.tables,
@@ -454,7 +465,7 @@ const V = struct {
                 .memory => "unknown memory",
                 .global => "unknown global",
             });
-            for (m.exports[0..i]) |o| if (std.mem.eql(u8, o.name, e.name)) return v.failAt(0, error.Invalid, "duplicate export name");
+            if ((try names.getOrPut(v.gpa, e.name)).found_existing) return v.failAt(0, error.Invalid, "duplicate export name");
         }
         if (m.start) |s| {
             if (s >= v.func_types.items.len) return v.failAt(0, error.Invalid, "unknown function");
@@ -544,7 +555,7 @@ const V = struct {
         const locals: u32 = @intCast(v.local_types.items.len);
         v.max = 0;
         v.r = .{ .bytes = c.body, .pos = 0, .base = c.offset, .diag = v.diag };
-        try v.ctrl.append(v.gpa, .{ .kind = .func, .params = &.{}, .results = ft.results, .height = 0, .start = 0, .fixups = 0 });
+        try v.ctrl.append(v.gpa, .{ .kind = .func, .params = &.{}, .results = ft.results, .height = 0, .start = 0 });
         while (v.ctrl.items.len > 0) try v.instr();
         if (!v.r.atEnd()) return v.r.fail(error.Malformed, "operators remaining after end of function");
         const a = v.m.arena.allocator();
@@ -631,7 +642,6 @@ const V = struct {
             .height = @intCast(v.vals.items.len),
             .start = v.pc(),
             .if_at = v.pc() -| 1,
-            .fixups = @intCast(v.fixups.items.len),
         });
         try v.pushAll(ft.params);
     }
@@ -642,19 +652,16 @@ const V = struct {
         const f = v.ctrl.items[v.ctrl.items.len - 1];
         try v.popAll(at, f.results);
         if (v.vals.items.len != f.height) return v.fail(at, error.Invalid, "type mismatch");
-        const depth: u32 = @intCast(v.ctrl.items.len - 1);
         const here = v.pc();
-        var keep: usize = f.fixups;
-        for (v.fixups.items[f.fixups..]) |x| {
-            if (x.depth == depth) switch (x.in) {
+        var n = f.fixups;
+        while (n != no_fixup) {
+            const x = v.fixups.items[n];
+            switch (x.in) {
                 .code => v.code.items[x.index].a = here,
                 .targets => v.targets.items[x.index].pc = here,
-            } else {
-                v.fixups.items[keep] = x;
-                keep += 1;
             }
+            n = x.next;
         }
-        v.fixups.shrinkRetainingCapacity(keep);
         _ = v.ctrl.pop();
         return f;
     }
@@ -671,18 +678,34 @@ const V = struct {
         return @intCast(v.ctrl.items.len - 1 - l);
     }
 
+    fn addFixup(v: *V, depth: u32, in: @FieldType(Fixup, "in"), index: u32) Error!void {
+        const f = &v.ctrl.items[depth];
+        try v.fixups.append(v.gpa, .{ .in = in, .index = index, .next = f.fixups });
+        f.fixups = @intCast(v.fixups.items.len - 1);
+    }
+
     /// A branch to block `depth`: where it goes (now, or once the block
     /// ends), the values it keeps and where they land.
     fn branch(v: *V, depth: u32, in: @FieldType(Fixup, "in"), index: u32) Error!Target {
         const f = &v.ctrl.items[depth];
         const locals: u32 = @intCast(v.local_types.items.len);
-        if (f.kind != .loop) try v.fixups.append(v.gpa, .{ .depth = depth, .in = in, .index = index });
+        if (f.kind != .loop) try v.addFixup(depth, in, index);
         return .{ .pc = if (f.kind == .loop) f.start else 0, .arity = @intCast(f.labels().len), .height = locals + f.height };
     }
 
     fn blockType(v: *V) Error!FuncType {
         const at = v.r.base + v.r.pos;
-        const b = try v.r.leb(i33);
+        // The shorthands are single bytes; only a type index is an s33,
+        // which may be padded.
+        const first = v.r.bytes[v.r.pos..];
+        const b: i33 = if (first.len > 0 and first[0] >= 0x40 and first[0] < 0x80) short: {
+            v.r.pos += 1;
+            break :short @as(i33, first[0]) - 0x80;
+        } else index: {
+            const i = try v.r.leb(i33);
+            if (i < 0) return v.fail(at, error.Malformed, "malformed block type");
+            break :index i;
+        };
         return switch (b) {
             -64 => .{ .params = &.{}, .results = &.{} },
             -1 => .{ .params = &.{}, .results = &.{.i32} },
@@ -744,7 +767,7 @@ const V = struct {
                 try v.popAll(at, f.results);
                 if (v.vals.items.len != f.height) return v.fail(at, error.Invalid, "type mismatch");
                 // The then-branch's end: a jump over the else-branch.
-                try v.fixups.append(v.gpa, .{ .depth = depth, .in = .code, .index = v.pc() });
+                try v.addFixup(depth, .code, v.pc());
                 try v.emit(.{ .op = .@"else" });
                 v.code.items[f.if_at].a = v.pc();
                 const top = &v.ctrl.items[depth];
@@ -785,6 +808,7 @@ const V = struct {
                 const n = try v.r.count(1, std.math.maxInt(u32), "");
                 const start: u32 = @intCast(v.targets.items.len);
                 _ = try v.popExpect(at, .i32);
+                v.tables_seen += 1;
                 var arity: ?usize = null;
                 for (0..@as(usize, n) + 1) |_| {
                     const d = try v.label(at, try v.r.u32_());
@@ -793,8 +817,11 @@ const V = struct {
                         if (ar != labels.len) return v.fail(at, error.Invalid, "type mismatch");
                     } else arity = labels.len;
                     // Each label's types checked against the stack, as the
-                    // spec does, without popping them.
-                    try v.peekAll(at, labels);
+                    // spec does, without popping them; once a label.
+                    if (v.ctrl.items[d].table != v.tables_seen) {
+                        v.ctrl.items[d].table = v.tables_seen;
+                        try v.peekAll(at, labels);
+                    }
                     const t = try v.branch(d, .targets, @intCast(v.targets.items.len));
                     try v.targets.append(v.gpa, t);
                 }
@@ -1120,6 +1147,13 @@ test "wasm validate: branches resolved to their targets" {
     }, f.targets);
 }
 
+test "wasm validate: each br_table checks its labels' types, a label shared or not" {
+    // block (result i32) block i32.const 1 i32.const 0 br_table 1 end
+    //   f32.const 0 i32.const 0 br_table 0 end drop: the second table's
+    //   label is the first's, with an f32 where it takes an i32.
+    try expectFail(error.Invalid, func(none, "", "\x02\x7f\x02\x40\x41\x01\x41\x00\x0e\x00\x01\x0b\x43\x00\x00\x00\x00\x41\x00\x0e\x00\x00\x0b\x1a\x0b"), "type mismatch");
+}
+
 test "wasm validate: br_table keeps the values its labels take" {
     // block (result i32) block (result i32) i32.const 1 end i32.const 2 br_table 0 0 end
     var m = try check(func(to_i32, "", "\x02\x7f\x02\x7f\x41\x01\x0b\x41\x02\x0e\x01\x00\x00\x0b\x0b"), .{});
@@ -1201,6 +1235,11 @@ test "wasm validate: outside Lime 1 in a body is refused" {
 
 test "wasm validate: the module's own rules" {
     try expectFail(error.Invalid, func(none, part(7, "\x02\x01a\x00\x00\x01a\x00\x00"), "\x0b"), "duplicate export name");
+    // A block type's shorthand is one byte: -1 (i32) padded to two is malformed;
+    // a type index may be padded.
+    try expectFail(error.Malformed, func(to_i32, "", "\x02\xff\x7f\x41\x01\x0b\x0b"), "malformed block type");
+    var padded = try check(func(none, "", "\x02\x80\x00\x0b\x0b"), .{});
+    padded.deinit();
     try expectFail(error.Invalid, func(none, part(7, "\x01\x01a\x00\x01"), "\x0b"), "unknown function");
     // The reader refuses impossible memories before its budget would.
     try testing.expectError(error.Invalid, reader.parse(testing.allocator, func(none, part(5, "\x01\x01\x00\x81\x80\x04"), "\x0b"), .{}, null));

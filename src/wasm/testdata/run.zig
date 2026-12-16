@@ -45,6 +45,11 @@ export fn hello(n: u32) u32 {
     return msg.len + n;
 }
 
+/// Hands `ptr` and `len` to the host as they are, touching nothing first.
+export fn say(ptr: [*]const u8, len: usize) void {
+    log(ptr, len);
+}
+
 const Op = *const fn (u32, u32) callconv(.c) u32;
 fn add(a: u32, b: u32) callconv(.c) u32 {
     return a +% b;

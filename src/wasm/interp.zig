@@ -35,12 +35,14 @@ pub fn run(inst: *Instance, index: u32, nargs: usize) Trap!usize {
     var f = &m.compiled[index - imports];
     var func = index;
     var base: usize = 0;
-    var sp: usize = try enter(inst, f, 0, nargs);
-    var pc: usize = 0;
     // Kept in a register; the instance's again whenever the run leaves,
     // and around a host call (hosts charge it too).
     var fuel = inst.fuel;
     defer inst.fuel = fuel;
+    // The first frame counts against the call depth too.
+    if (inst.frames.len == 0) return error.StackExhausted;
+    var sp: usize = try enter(inst, f, 0, nargs, &fuel);
+    var pc: usize = 0;
     var code = f.code;
     var i: Instr = undefined;
     // Each instruction fetches the next and jumps from its own place
@@ -123,7 +125,7 @@ pub fn run(inst: *Instance, index: u32, nargs: usize) Trap!usize {
             f = &m.compiled[callee - imports];
             code = f.code;
             base = sp - t.params.len;
-            sp = try enter(inst, f, base, t.params.len);
+            sp = try enter(inst, f, base, t.params.len, &fuel);
             pc = 0;
             continue :sw try next(&fuel, &pc, &i, code);
         },
@@ -257,19 +259,21 @@ pub fn run(inst: *Instance, index: u32, nargs: usize) Trap!usize {
             continue :sw try next(&fuel, &pc, &i, code);
         },
         .@"memory.grow" => {
-            stack[sp - 1] = grow(inst, @truncate(stack[sp - 1]));
+            stack[sp - 1] = try grow(inst, @truncate(stack[sp - 1]), &fuel);
             continue :sw try next(&fuel, &pc, &i, code);
         },
         .@"memory.copy" => {
             sp -= 3;
             const d = try span(inst, stack[sp], stack[sp + 2]);
             const s = try span(inst, stack[sp + 1], stack[sp + 2]);
+            try charge(&fuel, (d.end - d.start) / bytes_per_unit);
             @memmove(inst.memory[d.start..d.end], inst.memory[s.start..s.end]);
             continue :sw try next(&fuel, &pc, &i, code);
         },
         .@"memory.fill" => {
             sp -= 3;
             const d = try span(inst, stack[sp], stack[sp + 2]);
+            try charge(&fuel, (d.end - d.start) / bytes_per_unit);
             @memset(inst.memory[d.start..d.end], @truncate(stack[sp + 1]));
             continue :sw try next(&fuel, &pc, &i, code);
         },
@@ -299,10 +303,23 @@ inline fn next(fuel: *u64, pc: *usize, i: *Instr, code: []const Instr) Trap!vali
     return i.op;
 }
 
+/// Work that scales with its size pays a unit of fuel for every this many
+/// bytes, on top of its instruction's: copying, filling, growing memory,
+/// zeroing a frame's locals.
+const bytes_per_unit = 64;
+
+/// `units` more fuel paid, or out of fuel with nothing paid.
+fn charge(fuel: *u64, units: u64) Trap!void {
+    if (fuel.* < units) return error.OutOfFuel;
+    fuel.* -= units;
+}
+
 /// Enters a function whose `nargs` arguments start at `base`: its other
-/// locals zeroed, its stack checked to fit. Gives the operand stack's start.
-fn enter(inst: *Instance, f: *const validate.Func, base: usize, nargs: usize) Trap!usize {
+/// locals zeroed (paid for), its stack checked to fit. Gives the operand
+/// stack's start.
+fn enter(inst: *Instance, f: *const validate.Func, base: usize, nargs: usize, fuel: *u64) Trap!usize {
     if (base + f.max_stack > inst.stack.len) return error.StackExhausted;
+    try charge(fuel, (f.locals - nargs) * @sizeOf(u64) / bytes_per_unit);
     @memset(inst.stack[base + nargs .. base + f.locals], 0);
     return base + f.locals;
 }
@@ -347,11 +364,12 @@ fn store(inst: *Instance, comptime T: type, stack: []u64, sp: usize, offset: u32
 
 /// `memory.grow`: the old size in pages, or -1 past the limit or out of
 /// memory.
-fn grow(inst: *Instance, delta: u32) u64 {
+fn grow(inst: *Instance, delta: u32, fuel: *u64) Trap!u64 {
     const old: u32 = @intCast(inst.memory.len / 65536);
     const failed: u64 = 0xffff_ffff;
     if (!inst.has_memory or @as(u64, old) + delta > inst.max_pages) return failed;
     if (delta == 0) return old;
+    try charge(fuel, @as(u64, delta) * (65536 / bytes_per_unit));
     const new_len = (@as(usize, old) + delta) * 65536;
     const mem = inst.gpa.realloc(inst.memory, new_len) catch return failed;
     @memset(mem[inst.memory.len..], 0);
@@ -747,8 +765,12 @@ test "wasm interp: traps and limits end the call, not the instance" {
     var small = try started(.{ .stack = 8 });
     defer small.deinit();
     try testing.expectError(error.StackExhausted, small.call1("fib", &.{20}));
-    // A host function refusing an out-of-bounds slice is a trap.
-    try testing.expectError(error.MemoryOutOfBounds, r.call1("hello", &.{1 << 20}));
+    // A host function's trap ends the call: an out-of-bounds slice, and
+    // its own error (the text past its buffer).
+    try testing.expectError(error.MemoryOutOfBounds, r.inst.call("say", &.{ 0, 1 << 30 }, &.{}));
+    try testing.expectError(error.Host, r.inst.call("say", &.{ 0, 200 }, &.{}));
+    try r.inst.call("say", &.{ 0, 4 }, &.{});
+    try testing.expectEqual(4, r.logged.len);
     try testing.expectError(error.BadCall, r.inst.call("nothing", &.{}, &.{}));
     try testing.expectError(error.BadCall, r.inst.call("fib", &.{}, &.{}));
     // Still usable after all that.
@@ -887,4 +909,32 @@ test "wasm interp: fused pairs run as their two instructions, fuel and branches 
     var one = try Instance.init(testing.allocator, &m, &.{}, .{ .fuel = 1 }, null);
     defer one.deinit();
     try testing.expectError(error.OutOfFuel, one.call("d", &.{ 7, 5 }, &out));
+}
+
+test "wasm interp: a call depth of 0 runs nothing, 1 a leaf" {
+    var zero = try started(.{ .call_depth = 0 });
+    defer zero.deinit();
+    try testing.expectError(error.StackExhausted, zero.call1("clz", &.{1}));
+    var one = try started(.{ .call_depth = 1 });
+    defer one.deinit();
+    try testing.expectEqual(63, try one.call1("clz", &.{1}));
+}
+
+test "wasm interp: memory work pays fuel by its size, before it changes anything" {
+    var r = try started(.{ .fuel = 200 });
+    defer r.deinit();
+    // hello(n) fills n bytes: a few cost nothing extra, 30,000 cost 468.
+    _ = try r.call1("hello", &.{3});
+    const at = 1114148 + 3;
+    try testing.expectEqual(0, (try r.inst.memorySlice(at, 1))[0]);
+    try testing.expectError(error.OutOfFuel, r.call1("hello", &.{30_000}));
+    try testing.expectEqual(0, (try r.inst.memorySlice(at, 1))[0]);
+    // A page grown is 64 KiB of zeroing: 1024 units.
+    const pages = r.inst.memory.len;
+    try testing.expectError(error.OutOfFuel, r.call1("grow", &.{1}));
+    try testing.expectEqual(pages, r.inst.memory.len);
+    var rich = try started(.{ .fuel = 2000 });
+    defer rich.deinit();
+    _ = try rich.call1("grow", &.{1});
+    try testing.expectEqual(pages + 65536, rich.inst.memory.len);
 }

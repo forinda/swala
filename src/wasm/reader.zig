@@ -255,6 +255,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8, limits: Limits, diag: ?*
             try p.custom(&s);
             continue;
         }
+        if (id == 13) return r.failAt(id_at, error.Unsupported, "exception-handling (tag section)");
         const sec = std.enums.fromInt(Section, id) orelse return r.failAt(id_at, error.Malformed, "malformed section id");
         if (sec == .data_count) return r.failAt(id_at, error.Unsupported, "bulk-memory (data count section)");
         if (id <= last) return r.failAt(id_at, error.Malformed, "unexpected content after last section");
@@ -439,12 +440,24 @@ pub const Reader = struct {
                 0x6a, 0x6b, 0x6c, 0x7c, 0x7d, 0x7e => {},
                 0xd0, 0xd2 => return r.failAt(r.base + at, error.Unsupported, "reference-types (ref.null, ref.func)"),
                 0xfd => return r.failAt(r.base + at, error.Unsupported, "simd128"),
-                else => return r.failAt(r.base + at, error.Invalid, "constant expression required"),
+                else => |op| return if (unassigned(op))
+                    r.failAt(r.base + at, error.Malformed, "illegal opcode")
+                else
+                    r.failAt(r.base + at, error.Invalid, "constant expression required"),
             }
         }
         return .{ .bytes = r.bytes[start..r.pos], .offset = r.base + start };
     }
 };
+
+/// An opcode byte that neither Lime 1 nor any proposal assigns: a module
+/// using it is malformed, where a known instruction out of place is invalid.
+fn unassigned(op: u8) bool {
+    return switch (op) {
+        0x16, 0x17, 0x1d, 0x1e, 0x27, 0xc5...0xcf, 0xd7...0xfa, 0xff => true,
+        else => false,
+    };
+}
 
 const Parser = struct {
     a: std.mem.Allocator,
@@ -757,7 +770,9 @@ test "wasm reader: the header and the sections' order" {
     var m = try parse(testing.allocator, header, .{}, null);
     m.deinit();
     try expectError(error.Malformed, header ++ part(1, "\x00") ++ part(1, "\x00"), "unexpected content after last section");
-    try expectError(error.Malformed, header ++ part(13, ""), "malformed section id");
+    try expectError(error.Malformed, header ++ part(14, ""), "malformed section id");
+    // A tag section (exception handling), well formed: one tag of type 0.
+    try expectError(error.Unsupported, header ++ part(1, "\x01\x60\x00\x00") ++ part(13, "\x01\x00\x00"), "exception-handling");
     try expectError(error.Unsupported, header ++ part(12, "\x00"), "bulk-memory");
     try expectError(error.Malformed, header ++ part(1, "\x00\x00"), "section size mismatch");
     try expectError(error.Malformed, header ++ "\x01\x05\x00", "unexpected end");
@@ -788,6 +803,9 @@ test "wasm reader: constant expressions" {
     try testing.expectEqualSlices(u8, "\x23\x00\x41\x02\x6a\x0b", m.globals[0].init.bytes);
     try testing.expectEqual(header.len + 5, m.globals[0].init.offset);
     try expectError(error.Invalid, header ++ part(6, "\x01\x7f\x00\x20\x00\x0b"), "constant expression required");
+    // An opcode no proposal assigns is malformed, not a non-constant one.
+    try expectError(error.Malformed, header ++ part(6, "\x01\x7f\x00\x27\x0b"), "illegal opcode");
+    try expectError(error.Malformed, header ++ part(6, "\x01\x7f\x00\xc5\x0b"), "illegal opcode");
     try expectError(error.Malformed, header ++ part(6, "\x01\x7f\x02\x41\x00\x0b"), "malformed mutability");
     try expectError(error.Malformed, header ++ part(6, "\x01\x7f\x00\x41\x00"), "unexpected end");
 }
