@@ -1251,6 +1251,7 @@ test {
     _ = @import("plugin.zig");
     _ = @import("plugin_archive.zig");
     _ = @import("plugin_install.zig");
+    _ = @import("plugin_index.zig");
     _ = @import("markdown.zig");
     _ = @import("suggest.zig");
     _ = @import("watch.zig");

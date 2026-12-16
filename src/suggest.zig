@@ -19,7 +19,7 @@ const plugin = @import("plugin.zig");
 const log = std.log.scoped(.swala);
 
 /// The index's size, at most.
-pub const max_index = 1 << 20;
+pub const max_index = 4 << 20;
 /// Plugins read from the index, at most.
 pub const max_entries = 2000;
 /// A list's strings read per entry, at most.
@@ -40,6 +40,11 @@ pub const Entry = struct {
     files: []const []const u8 = &.{},
     /// Its archive.
     url: []const u8 = "",
+    /// The archive's SHA-256, 64 lowercase hex digits; "" when the index
+    /// gives none (it can't be installed then).
+    sha256: []const u8 = "",
+    /// The archive's size in bytes, as the index says.
+    size: u64 = 0,
 };
 
 pub const Index = struct {
@@ -56,24 +61,36 @@ pub const Index = struct {
 pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}!Index {
     var index: Index = .{ .arena = .init(gpa) };
     errdefer index.deinit();
-    const a = index.arena.allocator();
+    const out = try parseInto(index.arena.allocator(), bytes);
+    std.mem.sortUnstable(Entry, out, {}, struct {
+        fn lt(_: void, x: Entry, y: Entry) bool {
+            return std.mem.order(u8, x.id, y.id) == .lt;
+        }
+    }.lt);
+    index.entries = out;
+    return index;
+}
+
+/// The entries of the index in `bytes`, in its order, in `a`; none when it
+/// isn't one.
+pub fn parseInto(a: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}![]Entry {
     if (bytes.len > max_index) {
-        log.info("plugins index: over {d} bytes; no suggestions", .{max_index});
-        return index;
+        log.info("plugins index: over {d} bytes; left out", .{max_index});
+        return &.{};
     }
     const root = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
-            log.info("plugins index: not JSON; no suggestions", .{});
-            return index;
+            log.info("plugins index: not JSON; left out", .{});
+            return &.{};
         },
     };
-    if (root != .object) return index;
-    const schema = root.object.get("schema") orelse return index;
-    const list = root.object.get("plugins") orelse return index;
+    if (root != .object) return &.{};
+    const schema = root.object.get("schema") orelse return &.{};
+    const list = root.object.get("plugins") orelse return &.{};
     if (schema != .integer or schema.integer != 1 or list != .array) {
-        log.info("plugins index: not schema 1; no suggestions", .{});
-        return index;
+        log.info("plugins index: not schema 1; left out", .{});
+        return &.{};
     }
     var out: std.ArrayList(Entry) = .empty;
     for (list.array.items) |item| {
@@ -83,13 +100,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}!Index
             error.Bad => {},
         }
     }
-    std.mem.sortUnstable(Entry, out.items, {}, struct {
-        fn lt(_: void, x: Entry, y: Entry) bool {
-            return std.mem.order(u8, x.id, y.id) == .lt;
-        }
-    }.lt);
-    index.entries = out.items;
-    return index;
+    return out.items;
 }
 
 fn entryOf(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }!Entry {
@@ -98,6 +109,13 @@ fn entryOf(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }!En
     var e: Entry = .{ .id = try text(o, "id"), .name = try text(o, "name"), .version = try text(o, "version"), .swala = try text(o, "swala") };
     if (!plugin.validId(e.id)) return error.Bad;
     e.url = text(o, "url") catch "";
+    const sum = text(o, "sha256") catch "";
+    if (sum.len == 64 and for (sum) |c| {
+        if (!std.ascii.isDigit(c) and (c < 'a' or c > 'f')) break false;
+    } else true) e.sha256 = sum;
+    if (o.get("size")) |n| if (n == .integer and n.integer >= 0) {
+        e.size = @intCast(n.integer);
+    };
     e.kinds = try strings(a, o, "kinds");
     e.languages = try strings(a, o, "languages");
     e.file_types = try strings(a, o, "file_types");

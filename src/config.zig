@@ -40,6 +40,7 @@ const Io = std.Io;
 const jsonc = @import("jsonc.zig");
 const languages = @import("syntax/languages.zig");
 const plugin = @import("plugin.zig");
+const plugin_index = @import("plugin_index.zig");
 
 const log = std.log.scoped(.swala);
 
@@ -233,6 +234,9 @@ pub const Config = struct {
     /// Plugins suggested for files swala can't color or has no server
     /// for (`plugins.suggest`, #217).
     suggest: bool = true,
+    /// The plugins indexes, `https` URLs (`plugins.sources`, #98): a
+    /// higher layer's list replaces a lower one's.
+    sources: []const []const u8 = &.{},
     /// The plugins whose contributions apply, by id.
     plugins_used: []const []const u8 = &.{},
     /// What each pick replaced, by language (the last per language
@@ -368,6 +372,22 @@ pub const Config = struct {
                 while (pit.next()) |pe| {
                     if (std.mem.eql(u8, pe.key_ptr.*, "suggest")) {
                         if (pe.value_ptr.* == .bool) c.suggest = pe.value_ptr.bool else log.warn("{s}: plugins.suggest: not true or false; left out", .{file});
+                        continue;
+                    }
+                    if (std.mem.eql(u8, pe.key_ptr.*, "sources")) {
+                        const all = strings(a, pe.value_ptr.*) catch |err| switch (err) {
+                            error.OutOfMemory => return error.OutOfMemory,
+                            error.Bad => {
+                                log.warn("{s}: plugins.sources: not a list of URLs; left out", .{file});
+                                continue;
+                            },
+                        };
+                        var ok: std.ArrayList([]const u8) = .empty;
+                        for (all) |u| {
+                            if (ok.items.len == plugin_index.max_sources) break;
+                            if (plugin_index.validSource(u)) try ok.append(a, u) else log.warn("{s}: plugins.sources: \"{s}\": not an https URL; left out", .{ file, u });
+                        }
+                        c.sources = ok.items;
                         continue;
                     }
                     if (!std.mem.eql(u8, pe.key_ptr.*, "disabled")) {
@@ -1087,6 +1107,9 @@ test "the shipped config.json is every setting, at its default" {
     try testing.expectEqual(0, c.file_types.len);
     try testing.expectEqual(0, c.language_servers.len);
     try testing.expectEqual(0, c.env.len);
+    // Plugins come from the plugins repo's index.
+    try testing.expectEqual(1, c.sources.len);
+    try testing.expectEqualStrings(plugin_index.default_source, c.sources[0]);
     // Every setting is in it, and nothing else.
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -1264,6 +1287,23 @@ test "plugins.suggest turns suggestions off; on by default (#217)" {
     var off = try loadTest(&tmp, "{}", "{ \"plugins\": { \"suggest\": false } }", &set);
     defer off.deinit();
     try testing.expect(!off.suggest);
+}
+
+test "plugins.sources: https indexes only, the user's list over the shipped one (#98)" {
+    var set = try testPlugins(&.{rust_plugin});
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // the http one warns
+    var c = try loadTest(&tmp, "{ \"plugins\": { \"sources\": [\"https://a/index.json\"] } }", "{ \"plugins\": { \"sources\": [\"http://b/index.json\", \"https://c/index.json\"] } }", &set);
+    defer c.deinit();
+    try testing.expectEqual(1, c.sources.len);
+    try testing.expectEqualStrings("https://c/index.json", c.sources[0]);
+    var shipped = try loadTest(&tmp, "{ \"plugins\": { \"sources\": [\"https://a/index.json\"] } }", "{}", &set);
+    defer shipped.deinit();
+    try testing.expectEqualStrings("https://a/index.json", shipped.sources[0]);
 }
 
 test "two plugins with one language: the first by id" {
