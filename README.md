@@ -444,8 +444,8 @@ A plugin is a folder holding a `plugin.json`, named for its id: `~/.local/share/
 (`$XDG_DATA_HOME/swala/plugins/` when that's set), or a distribution's in `swala/plugins/` in each of
 `$XDG_DATA_DIRS`; the same id in both, yours is used. Add the folder to add a plugin, delete it to remove it, then
 start swala again: plugin folders are read when it starts (turning one off with `plugins.disabled` works while it
-runs, but for grammars: those at the next start). A plugin brings language servers, grammars and file types for now
-(themes, icon sets, formatters and linters come later):
+runs, but for grammars: those at the next start). A plugin brings language servers, grammars, file types and themes for
+now (icon sets, formatters and linters come later):
 
 ```jsonc
 {
@@ -463,6 +463,10 @@ runs, but for grammars: those at the next start). A plugin brings language serve
         "command": ["rust-analyzer"],  // on PATH, or "bin/<name>" in the plugin's folder
         "install_hint": "rustup component add rust-analyzer", // said once when it isn't there
         "settings": { "checkOnSave": true } }
+    ],
+    "themes": [
+      { "name": "ocean", "title": "Ocean",      // "theme": "rust:ocean"
+        "light": "themes/ocean-light.json", "dark": "themes/ocean-dark.json" } // both, in the plugin's folder
     ],
     "grammars": [
       { "name": "rust", "names": ["rs"], "file_types": [".rs"], "files": [],
@@ -523,6 +527,13 @@ in `~/.config/swala/themes/`, picked with `"theme": "<name>"`; one `<name>.json`
 Themes are also read from `themes/` beside the shipped and the machine's `config.json` (`/usr/share/swala/themes/`,
 `/etc/xdg/swala/themes/`); a file of yours with the same name replaces theirs. Both variants' colors are checked
 for contrast (4.5:1 for code, WCAG 1.4.3), each named in the warning.
+
+Plugins bring themes too (`contributes.themes`). `"theme": "<plugin>:<name>"` names one in full; `"<name>"` alone
+works while only one source has it: your own `themes/` first, then the plugins turned on, then the machine's and
+the shipped ones. A plugin's theme inherits only `dark`, `light`, `vscode-dark`, `vscode-light` or a file in its own
+folder, and one without both variants is left out. If its plugin is removed or turned off, the default theme is
+drawn, said once, until it's back; the settings window shows it as missing, with Reset. The window lists themes by
+their `"title"` and `"author"` (optional in any theme file) and plugins' with the plugin that brings them.
 
 A theme file starts from `dark` or `light` and changes what it names: the window's colors and a style per capture
 name (the names grammars give code, most general first: `keyword.control.import` falls back to `keyword`).
