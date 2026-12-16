@@ -82,6 +82,10 @@ test "welcome: a file opened is listed, kept and read back; one gone is dropped"
     defer done(&h, &p);
     var buf: [256]u8 = undefined;
     const path = try std.fmt.bufPrint(&buf, "{s}/a.txt", .{h.view.project.root});
+    // No folder open: the file is what was opened (#265).
+    const root = h.view.project.root;
+    h.view.project.root = "";
+    defer h.view.project.root = root;
     try std.testing.expect(try h.view.openFile(path));
     try std.testing.expectEqual(1, h.view.recent.len);
     try std.testing.expectEqualStrings("a.txt", std.fs.path.basename(h.view.recent.items()[0].path()));
@@ -174,4 +178,65 @@ test "welcome: the repository is a link under the version" {
     try welcome(&h, &p);
     defer done(&h, &p);
     try std.testing.expect(nodeOf(&h.ui, .link, "github.com/forinda/swala") != null);
+}
+
+test "welcome (#265): files opened inside the open folder aren't listed; the folder is" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try welcome(&h, &p);
+    defer done(&h, &p);
+    h.view.noteRecent(.folder, h.view.project.root); // as opening it does
+    var buf: [256]u8 = undefined;
+    // The fixture's root is relative (.zig-cache/tmp/...): compared on real paths.
+    try std.testing.expect(try h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/a.txt", .{h.view.project.root})));
+    try std.testing.expect(try h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/src/b.zig", .{h.view.project.root})));
+    try std.testing.expectEqual(1, h.view.recent.len);
+    try std.testing.expectEqual(.folder, h.view.recent.items()[0].kind);
+    try std.testing.expectEqual(1, Recent.load(std.testing.io, p.tmp.dir).len);
+}
+
+test "welcome (#265): a file outside the open folder is listed, a sibling sharing its name's start too" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try welcome(&h, &p);
+    defer done(&h, &p);
+    // The open folder is `<tmp>/src`; `<tmp>/a.txt` is outside it, and so
+    // is `<tmp>/src2/c.txt`, whose path starts with the folder's.
+    try p.tmp.dir.createDirPath(std.testing.io, "src2");
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src2/c.txt", .data = "c\n" });
+    var root_buf: [256]u8 = undefined;
+    const tmp_root = h.view.project.root;
+    h.view.project.root = try std.fmt.bufPrint(&root_buf, "{s}/src", .{tmp_root});
+    defer h.view.project.root = tmp_root;
+    var buf: [256]u8 = undefined;
+    try std.testing.expect(try h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/a.txt", .{tmp_root})));
+    try std.testing.expect(try h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/src2/c.txt", .{tmp_root})));
+    try std.testing.expect(try h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/src/b.zig", .{tmp_root})));
+    try std.testing.expectEqual(2, h.view.recent.len);
+    try std.testing.expectEqualStrings("c.txt", std.fs.path.basename(h.view.recent.items()[0].path()));
+    try std.testing.expectEqualStrings("a.txt", std.fs.path.basename(h.view.recent.items()[1].path()));
+}
+
+test "welcome (#265): a root through a symbolic link: files opened by either path aren't listed" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try welcome(&h, &p);
+    defer done(&h, &p);
+    var real_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const real = real_buf[0..try std.Io.Dir.cwd().realPathFile(std.testing.io, h.view.project.root, &real_buf)];
+    try p.tmp.dir.symLink(std.testing.io, real, "link", .{ .is_directory = true });
+    var link_buf: [256]u8 = undefined;
+    const tmp_root = h.view.project.root;
+    h.view.project.root = try std.fmt.bufPrint(&link_buf, "{s}/link", .{tmp_root});
+    defer h.view.project.root = tmp_root;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.testing.expect(try h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/link/a.txt", .{tmp_root})));
+    try std.testing.expect(try h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/src/b.zig", .{real})));
+    try std.testing.expectEqual(0, h.view.recent.len);
 }

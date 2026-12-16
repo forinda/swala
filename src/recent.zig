@@ -7,6 +7,11 @@
 //! Read at start (lines that aren't one of those, and paths gone since,
 //! left out), written whole on each change (a temporary file, then a
 //! rename). Nothing allocated: the list is fixed storage.
+//!
+//! A file inside the folder open isn't listed: the folder stands for it,
+//! as VS Code, Zed and Sublime list a workspace and not its files (#265,
+//! `View.noteRecent`). A file inside a listed folder is left out when the
+//! list is read, so lists written before that clean themselves.
 
 const std = @import("std");
 const log = std.log.scoped(.swala);
@@ -42,6 +47,8 @@ pub const Recent = struct {
 
     /// Puts `path` (absolute, one line) first, moving it up if it's
     /// there already, the oldest dropped past `max`. Others are left out.
+    /// A folder takes out the files listed inside it (#265), as reading
+    /// the list back would.
     pub fn add(r: *Recent, kind: Kind, path: []const u8) void {
         if (!usable(path)) return;
         r.remove(path);
@@ -52,6 +59,7 @@ pub const Recent = struct {
         @memcpy(r.entries[0].buf[0..path.len], path);
         r.len += 1;
         r.changed = true;
+        if (kind == .folder) r.dropInsideFolders();
     }
 
     /// Takes `path` out, if it's there.
@@ -83,7 +91,25 @@ pub const Recent = struct {
             @memcpy(r.entries[r.len].buf[0..rest.len], rest);
             r.len += 1;
         }
+        r.dropInsideFolders();
         return r;
+    }
+
+    /// Takes out the files inside a folder the list holds (#265): the
+    /// folder stands for them, as a list swala wrote before 0.5 may not
+    /// have it.
+    fn dropInsideFolders(r: *Recent) void {
+        var i: usize = 0;
+        while (i < r.len) {
+            const e = &r.entries[i];
+            const covered = e.kind == .file and for (r.items()) |*f| {
+                if (f.kind == .folder and inside(f.path(), e.path())) break true;
+            } else false;
+            if (covered) {
+                std.mem.copyForwards(Entry, r.entries[i .. r.len - 1], r.entries[i + 1 .. r.len]);
+                r.len -= 1;
+            } else i += 1;
+        }
     }
 
     fn find(r: *const Recent, path: []const u8) bool {
@@ -134,7 +160,19 @@ pub const Recent = struct {
     }
 };
 
+/// Whether `path` is inside `folder` (both absolute and real, as kept):
+/// below it by whole names, not `folder` itself, and not a sibling whose
+/// name only starts the same (`/code/app2` isn't in `/code/app`).
+pub fn inside(folder: []const u8, path: []const u8) bool {
+    if (folder.len == 0) return false;
+    if (!std.mem.startsWith(u8, path, folder) or path.len == folder.len) return false;
+    return folder[folder.len - 1] == '/' or path[folder.len] == '/';
+}
+
 /// An absolute path on one line that fits.
+// ponytail: `/` itself isn't usable (len > 1), so with `/` as the project
+// nothing is listed (every file is inside it, the folder refused); accept
+// `/` for folders if anyone opens the whole disk as a project.
 fn usable(path: []const u8) bool {
     return path.len > 1 and path.len <= std.fs.max_path_bytes and std.fs.path.isAbsolute(path) and
         std.mem.indexOfAny(u8, path, "\n\r\x00") == null;
@@ -163,11 +201,11 @@ test "add: most recent first, moved up when opened again, at most max" {
 test "parse: what write wrote; malformed lines, duplicates and those past max left out" {
     var r: Recent = .{};
     r.add(.folder, "/code/app");
-    r.add(.file, "/code/app/main.zig");
+    r.add(.file, "/code/notes.md");
     var buf: [256]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     try r.write(&w);
-    try testing.expectEqualStrings("file /code/app/main.zig\nfolder /code/app\n", w.buffered());
+    try testing.expectEqualStrings("file /code/notes.md\nfolder /code/app\n", w.buffered());
     const back = Recent.parse(w.buffered());
     try testing.expectEqual(2, back.len);
     try testing.expectEqual(.folder, back.items()[1].kind);
@@ -189,19 +227,55 @@ test "save and load: kept across runs, paths gone since left out" {
     var root_buf: [std.fs.max_path_bytes]u8 = undefined;
     const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
     try tmp.dir.writeFile(io, .{ .sub_path = "kept.txt", .data = "" });
-    var p: [2][std.fs.max_path_bytes]u8 = undefined;
+    try tmp.dir.createDirPath(io, "app");
+    var p: [3][std.fs.max_path_bytes]u8 = undefined;
     var r: Recent = .{};
     r.add(.file, try std.fmt.bufPrint(&p[0], "{s}/gone.txt", .{root}));
     r.add(.file, try std.fmt.bufPrint(&p[1], "{s}/kept.txt", .{root}));
-    r.add(.folder, root);
+    const app = try std.fmt.bufPrint(&p[2], "{s}/app", .{root});
+    r.add(.folder, app);
     r.save(io, tmp.dir);
     try testing.expect(!r.changed);
     const back = Recent.load(io, tmp.dir);
     try testing.expectEqual(2, back.len);
-    try testing.expectEqualStrings(root, back.items()[0].path());
+    try testing.expectEqualStrings(app, back.items()[0].path());
     try testing.expectEqualStrings(p[1][0 .. root.len + 9], back.items()[1].path());
     // None kept yet: empty.
     var none = testing.tmpDir(.{});
     defer none.cleanup();
     try testing.expectEqual(0, Recent.load(io, none.dir).len);
+}
+
+test "inside (#265): a folder's own files and folders, not a sibling sharing its name's start" {
+    try testing.expect(inside("/code/app", "/code/app/main.zig"));
+    try testing.expect(inside("/code/app", "/code/app/src/a/b.zig"));
+    try testing.expect(!inside("/code/app", "/code/app2/main.zig"));
+    try testing.expect(!inside("/code/app", "/code/app"));
+    try testing.expect(!inside("/code/app", "/code/ap"));
+    try testing.expect(inside("/", "/etc/hosts"));
+    try testing.expect(inside("/code/app/", "/code/app/main.zig"));
+    try testing.expect(!inside("", "/code/app/main.zig")); // no folder: nothing in it, no index past its end
+}
+
+test "add (#265): a folder opened takes out the files listed inside it, as the next start would" {
+    var r: Recent = .{};
+    r.add(.file, "/code/app/x.zig");
+    r.add(.file, "/code/notes.md");
+    r.add(.folder, "/code/app");
+    try testing.expectEqual(2, r.len);
+    try testing.expectEqualStrings("/code/app", r.items()[0].path());
+    try testing.expectEqualStrings("/code/notes.md", r.items()[1].path());
+    var buf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try r.write(&w);
+    try testing.expectEqual(r.len, Recent.parse(w.buffered()).len);
+}
+
+test "parse (#265): a file inside a listed folder left out, as a list the old swala wrote is read" {
+    const r = Recent.parse("file /code/app/a.zig\nfile /code/app/src/b.zig\nfolder /code/app\nfile /code/app2/c.zig\nfile /notes.md\nfolder /code/other\n");
+    try testing.expectEqual(4, r.len);
+    try testing.expectEqualStrings("/code/app", r.items()[0].path());
+    try testing.expectEqualStrings("/code/app2/c.zig", r.items()[1].path());
+    try testing.expectEqualStrings("/notes.md", r.items()[2].path());
+    try testing.expectEqualStrings("/code/other", r.items()[3].path());
 }
