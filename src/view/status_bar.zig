@@ -115,6 +115,22 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
         f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = sh.details;
         x -= 2 * pad;
     }
+    // A file with concealed values (#220): an eye showing them, a
+    // toggle button "Show Values", pressed while they show.
+    if (v.concealable()) {
+        const w = rect.h - 4 * s;
+        x -= w;
+        const shown_now = v.editor.values_shown;
+        if (try zui.widgets.iconButton(f, @src(), .{ .x = x, .y = rect.y + 2 * s, .w = w, .h = w }, if (shown_now) zui.icons.lucide.eye_off else zui.icons.lucide.eye, "Show Values", .{
+            .variant = .flat,
+            .style = .{ .text_size = f.theme.text.small },
+        })) chosen = .toggle_conceal;
+        const n = &f.semantics.nodes.items[f.semantics.nodes.items.len - 1];
+        n.role = .toggle_button;
+        n.state.pressed = shown_now;
+        try zui.widgets.tooltip(f, @src(), .{ .x = x, .y = rect.y + 2 * s, .w = w, .h = w }, if (shown_now) "Hide Values" else "Show Values", .{});
+        x -= 2 * pad;
+    }
     var k = items.len;
     while (k > 0) {
         k -= 1;

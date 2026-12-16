@@ -326,6 +326,7 @@ with its description and a JSON Schema of its arguments.
 | `review_changes` | Every changed file's changes since HEAD in one list, a header per file: Enter on a line opens its file there, `revert_change` reverts a change in its file; Escape closes it |
 | `next_change`, `previous_change`, `show_change` | The caret to the next or previous change against HEAD (wrapping); what the lines of the change at the caret were |
 | `toggle_tab_moves_focus`, `show_accessibility_help` | Tab moves the focus between regions, or types a tab again; the keys a keyboard or screen reader user needs, said |
+| `toggle_conceal` | the shown file's concealed values (a `.env` file's) shown, or hidden again |
 | `zoom_in`, `zoom_out`, `zoom_reset` | The text a 10% step bigger or smaller (50% to 300%), or back to `font_size`; for this run, config.json unchanged |
 | `window_zoom_in`, `window_zoom_out`, `window_zoom_reset` | The whole window a 10% step bigger or smaller (50% to 300%), or back to `window_zoom`; for this run, config.json unchanged |
 | `toggle_panel`, `focus_problems`, `focus_explorer` | The bottom panel shown or hidden; the problems or the explorer shown and focused |
@@ -409,6 +410,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "hot_exit": true,
   "vim_mode": false,
   "completion": true,                  // suggestions as you type
+  "conceal": true,                     // .env values as bullets until shown
   "languages": { "markdown": { "tab_width": 2 } },
   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
   "language_servers": {                // by LSP language id
@@ -435,7 +437,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
 | `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](#language-servers)); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`) |
-| `plugins` | `{ "disabled": [] }` | `disabled`: plugins turned off by id, still installed ([Plugins](#plugins)) |
+| `plugins` | `{ "disabled": [], "sources": [...] }` | `disabled`: plugins turned off by id, still installed; `sources`: the indexes plugins are installed from; `suggest`: false stops suggestions ([Plugins](#plugins)) |
 | `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 
 `font_size`, `tab_width`, `line_numbers`, `hot_exit`, `vim_mode` and `completion` can also be set from a key or a script with `set_option`.
@@ -444,9 +446,8 @@ isn't JSON is left out whole, and the layers below it still apply.
 
 A plugin is a folder holding a `plugin.json`, named for its id: `~/.local/share/swala/plugins/<id>/`
 (`$XDG_DATA_HOME/swala/plugins/` when that's set), or a distribution's in `swala/plugins/` in each of
-`$XDG_DATA_DIRS`; the same id in both, yours is used. Add the folder to add a plugin, delete it to remove it, then
-start swala again: plugin folders are read when it starts (turning one off with `plugins.disabled` works while it
-runs, but for grammars: those at the next start). A plugin brings language servers, grammars, file types, themes and icon
+`$XDG_DATA_DIRS`; the same id in both, yours is used. Install them from the Plugins page ([Installing
+plugins](#installing-plugins)), or add the folder yourself and start swala again. A plugin brings language servers, grammars, file types, themes and icon
 sets for now (formatters and linters come later):
 
 ```jsonc
@@ -485,7 +486,8 @@ sets for now (formatters and linters come later):
         "lexer": { "line_comments": ["//"], "quotes": ["\"", "'"], "numbers": true } },
       { "name": "dotenv", "file_types": [".env"], "files": [".env", ".env.*"],  // a name and a *: a prefix
         "lexer": { "line_comments": ["#"], "quotes": ["\"", "'"], "interpolate": ["\""], // $VAR in "…"
-                   "keywords": ["export"], "key_value": "=", "variables": "$" } }  // lexer rules alone
+                   "keywords": ["export"], "key_value": "=", "variables": "$",
+                   "conceal": "values" } }  // lexer rules alone; values hidden until shown
     ]
   }
 }
@@ -502,6 +504,13 @@ name swala or an earlier plugin has already is left out. Grammars are native cod
 plugins in the folders above are loaded, never a project's own. A grammar with `lexer` rules and no `highlights`
 (`.env`'s) has no library: its files are colored by those rules alone.
 
+`"conceal": "values"` (with `key_value`) hides each key's value, from after the sign to a comment or the line's end,
+as bullets, a bullet a column; the lines with a caret show theirs, so you can edit them. Copying copies the real text.
+The eye in the status bar ("Show Values", a toggle button for screen readers) or Toggle Concealed Values in the
+palette (`toggle_conceal`) shows a file's values until you hide them again; `conceal` false in config.json shows them everywhere.
+Concealing keeps values off the screen (screen shares, someone looking over your shoulder); the file itself is as it
+was.
+
 `swala --plugin check <folder>...` checks plugins as swala reads them and as the
 [plugins repo](https://github.com/forinda/swala-plugins) takes them: every problem is printed with its place and the
 exit status is 1 on any. Beyond the manifest, it wants `authors` and `tags`, a grammar library for each target the
@@ -516,6 +525,32 @@ the log says how to pick the other by its full name, `<plugin>:<server>`:
 without removing it. A plugin whose manifest is wrong, or whose `swala` range leaves this version out, is left out
 and the log says why; the plugins in use are logged at the start.
 
+#### Installing plugins
+
+Settings (`Ctrl+,`) › **Plugins** is swala's plugin marketplace:
+
+- **Browse** lists what the indexes offer that isn't installed. The search field matches name, id, tags, kind
+  (what `contributes` has: `grammars`, `language_servers`, `themes`, `icon_sets`, `wasm`) and language, fuzzily. Each row says what the plugin
+  brings; pressing it installs it.
+- **Installed** has a row per plugin: its version, who made it, what it brings. Opened, it has a switch (on or off,
+  `plugins.disabled`), Update when the index has a newer version, and Remove for your own plugins (a distribution's
+  can only be turned off).
+
+An install takes effect at once: no restart. The archive's SHA-256 is checked against the index before anything is
+written, it is unpacked into a hidden folder, its manifest read as swala reads it, and only then moved into
+`~/.local/share/swala/plugins/<id>/`; an interrupted install leaves nothing behind. Paths outside the plugin's folder
+and links in an archive are refused.
+
+From a terminal: `swala --plugin install <id>`, `swala --plugin update <id>`, `swala --plugin remove <id>`,
+`swala --plugin list`.
+
+The index is `plugins.sources` in config.json, the [plugins repo](https://github.com/forinda/swala-plugins)'s by
+default, fetched over HTTPS at most once a day and kept in `~/.cache/swala/plugins/index.json`. Add your own index
+(`https` only) to `sources`; a plugin whose id the plugins repo also has comes from the plugins repo. Plugins from any
+other source are marked "Not reviewed: from <host>" and install only once you confirm. A plugin's grammars and
+code run inside swala: install only plugins you trust. Agents and remote clients can list plugins, never install
+them.
+
 #### Suggestions
 
 When a file is shown that swala can't color, or whose language has no server, swala suggests the plugin that would,
@@ -523,7 +558,7 @@ from the plugins index (`index.json` of the [plugins repo](https://github.com/fo
 read from `~/.cache/swala/plugins/index.json` (`$XDG_CACHE_HOME/swala/...`) and never fetched for this. The first
 plugin by id whose `file_types` or `files` match the file (or whose `languages` name its language), that fits this
 swala and isn't installed or turned off, shows in a bar over the editor: Download opens its archive, to unpack into
-the plugins folder; Don't Suggest keeps it from being suggested again (`~/.local/state/swala/plugin-suggestions`);
+the plugins folder (Install, where the Plugins page can, installs it as above); Don't Suggest keeps it from being suggested again (`~/.local/state/swala/plugin-suggestions`);
 closing it is "not now". A plugin is suggested at most once a run, one at a time. `"plugins": { "suggest": false }`
 turns suggestions off. `list_plugins` tells agents what's installed and suggested; they can't install plugins.
 
@@ -632,7 +667,7 @@ registers other than `+`, visual block.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `review_changes`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `show_accessibility_help`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `review_changes`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `toggle_conceal`, `show_accessibility_help`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
 
 ```jsonc
 {

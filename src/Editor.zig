@@ -213,6 +213,8 @@ selected_matches: usize = 0,
 find_pending: ?struct { author: Buffer.Author, forward: bool, step: bool } = null,
 /// Underlines, highlights and hints others put on the text (`decorate`).
 decorations: decoration.Decorations,
+/// The values its language conceals shown (#220): Show Values, per file.
+values_shown: bool = false,
 
 pub fn init(gpa: std.mem.Allocator, initial: []const u8) error{OutOfMemory}!Editor {
     return .{ .gpa = gpa, .buffer = try Buffer.init(gpa, 0, initial), .finder = .init(gpa), .decorations = .init(gpa) };
