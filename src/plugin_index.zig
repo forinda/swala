@@ -117,11 +117,12 @@ pub fn write(gpa: std.mem.Allocator, io: Io, path: []const u8, index: *const sug
     const json = try std.json.Stringify.valueAlloc(gpa, .{ .schema = 1, .sources = sources, .plugins = index.entries }, .{});
     defer gpa.free(json);
     if (std.fs.path.dirname(path)) |d| try Io.Dir.cwd().createDirPath(io, d);
-    var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const tmp = try std.fmt.bufPrint(&tmp_buf, "{s}.new", .{path});
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp, .data = json });
-    errdefer Io.Dir.cwd().deleteFile(io, tmp) catch {};
-    try Io.Dir.cwd().rename(tmp, Io.Dir.cwd(), path, io);
+    // A temporary file of its own (random name), so two swalas writing at
+    // once never share one; renamed over the cache.
+    var file = try Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    defer file.deinit(io);
+    try file.file.writeStreamingAll(io, json);
+    try file.replace(io);
 }
 
 /// The cache at `path` when it was fetched from `sources`, in that order
@@ -266,4 +267,20 @@ test "plugin index (review of #256): the cache is only for the sources it was fe
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "index.json", .data = "{ \"schema\": 1, \"plugins\": [] }" });
     try testing.expectEqual(null, try cachedFor(testing.allocator, testing.io, path, ab));
     try testing.expectEqual(null, try cachedFor(testing.allocator, testing.io, "/nonexistent/index.json", ab));
+}
+
+test "plugin index (review of #256): written through a temporary file of its own, not a shared name" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const n = try tmp.dir.realPath(testing.io, &buf);
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "{s}/index.json", .{buf[0..n]});
+    // Another writer's fixed name in the way: no matter.
+    try tmp.dir.createDirPath(testing.io, "index.json.new");
+    var index = try merge(testing.allocator, &.{.{ .url = "https://a/i.json", .bytes = "{ \"schema\": 1, \"plugins\": [] }" }});
+    defer index.deinit();
+    try write(testing.allocator, testing.io, path, &index, &.{"https://a/i.json"});
+    const got = (try cachedFor(testing.allocator, testing.io, path, &.{"https://a/i.json"})).?;
+    testing.allocator.free(got);
 }
