@@ -198,10 +198,11 @@ fn span(inst: *Instance, addr: u64, len: u64) Trap!Span {
 
 /// A `T` read at `addr + offset`, extended to `To` (signed when `T` is).
 fn load(inst: *Instance, comptime T: type, comptime To: type, addr: u64, offset: u32) Trap!u64 {
-    const s = try span(inst, @as(u64, @as(u32, @truncate(addr))) + offset, 0);
+    // The address and offset added in 64 bits: past 4 GiB is out of bounds, never wrapped.
+    const ea = @as(u64, @as(u32, @truncate(addr))) + offset;
     const n = @sizeOf(T);
-    if (s.start + n > inst.memory.len) return error.MemoryOutOfBounds;
-    const v = std.mem.readInt(T, inst.memory[s.start..][0..n], .little);
+    if (ea + n > inst.memory.len) return error.MemoryOutOfBounds;
+    const v = std.mem.readInt(T, inst.memory[@intCast(ea)..][0..n], .little);
     const wide: To = if (@typeInfo(T).int.signedness == .signed)
         @bitCast(@as(@Int(.signed, @bitSizeOf(To)), v))
     else
@@ -422,6 +423,8 @@ fn remS(comptime T: type, a: T, b: T) Trap!T {
 
 /// Rounded to the nearest integer, ties to even.
 fn nearest(comptime F: type, x: F) F {
+    // A NaN comes back quiet.
+    if (std.math.isNan(x)) return x + x;
     const r = @round(x);
     if (@abs(x - @trunc(x)) != 0.5) return r;
     return 2 * @round(x / 2);
@@ -626,7 +629,7 @@ test "wasm interp: imports must match" {
     defer m.deinit();
     try validate.validate(testing.allocator, &m, .{}, null);
     try testing.expectError(error.Unlinked, Instance.init(testing.allocator, &m, &.{}, .{}, null));
-    try testing.expectError(error.Unlinked, Instance.init(testing.allocator, &m, &.{.{ .global = 0 }}, .{}, null));
+    try testing.expectError(error.Unlinked, Instance.init(testing.allocator, &m, &.{.{ .global = .{ .type = .i32, .value = 0 } }}, .{}, null));
     const wrong: Instance.Extern = .{ .func = .{ .type = .{ .params = &.{}, .results = &.{} }, .call = Logged.call } };
     try testing.expectError(error.Unlinked, Instance.init(testing.allocator, &m, &.{wrong}, .{}, null));
 }

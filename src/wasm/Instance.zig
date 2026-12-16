@@ -28,8 +28,10 @@ const Instance = @This();
 pub const Trap = error{
     Unreachable,
     MemoryOutOfBounds,
-    /// A `call_indirect` past the table's end, or a segment past it.
+    /// A `call_indirect` past the table's end.
     UndefinedElement,
+    /// An element segment past the table's end.
+    TableOutOfBounds,
     UninitializedElement,
     IndirectCallMismatch,
     DivideByZero,
@@ -47,6 +49,7 @@ pub fn trapMessage(t: Trap) []const u8 {
         error.Unreachable => "unreachable",
         error.MemoryOutOfBounds => "out of bounds memory access",
         error.UndefinedElement => "undefined element",
+        error.TableOutOfBounds => "out of bounds table access",
         error.UninitializedElement => "uninitialized element",
         error.IndirectCallMismatch => "indirect call type mismatch",
         error.DivideByZero => "integer divide by zero",
@@ -68,8 +71,9 @@ pub const HostFn = struct {
 /// What an import is linked to, in the module's import order.
 pub const Extern = union(enum) {
     func: HostFn,
-    /// An immutable global's value.
-    global: u64,
+    /// A global's type and value; a mutable one links to no import
+    /// (imports are immutable only).
+    global: struct { type: ValType, value: u64, mutable: bool = false },
 };
 
 pub const Options = struct {
@@ -135,8 +139,8 @@ pub fn init(gpa: std.mem.Allocator, m: *const Module, imports: []const Extern, o
             try func_types.append(gpa, ti);
         },
         .global => |g| {
-            if (ex != .global or g.mutable) return unlinked(diag, im.name);
-            try globals.append(gpa, ex.global);
+            if (ex != .global or g.mutable or ex.global.mutable or ex.global.type != g.type) return unlinked(diag, im.name);
+            try globals.append(gpa, ex.global.value);
         },
         .memory, .table => return unlinked(diag, im.name),
     };
@@ -162,7 +166,7 @@ pub fn init(gpa: std.mem.Allocator, m: *const Module, imports: []const Extern, o
     // Segments in order: one past the end traps, those before it stay.
     for (m.elements) |e| {
         const at: u64 = @as(u32, @truncate(constValue(e.offset, inst.globals)));
-        if (at + e.funcs.len > inst.table.len) return error.UndefinedElement;
+        if (at + e.funcs.len > inst.table.len) return error.TableOutOfBounds;
         for (e.funcs, 0..) |f, i| inst.table[at + i] = f;
     }
     for (m.data) |d| {

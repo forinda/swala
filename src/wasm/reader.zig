@@ -506,6 +506,8 @@ const Parser = struct {
         const out = try p.a.alloc(TableType, n);
         for (out) |*t| {
             t.* = try r.tableType();
+            // The spec's rule before our budget: an impossible table is invalid, not large.
+            if (t.limits.max) |x| if (t.limits.min > x) return r.fail(error.Invalid, "size minimum must not be greater than maximum");
             if (t.limits.min > p.limits.table_size) return r.fail(error.TooLarge, "table too large");
         }
         p.m.tables = out;
@@ -513,6 +515,9 @@ const Parser = struct {
 
     fn memoryLimits(p: *Parser, r: *Reader) Error!Limits32 {
         const l = try r.limits32(.memory);
+        // The spec's rules before our budget: an impossible memory is invalid, not large.
+        if (l.min > 65536 or (l.max orelse 0) > 65536) return r.fail(error.Invalid, "memory size must be at most 65536 pages (4GiB)");
+        if (l.max) |x| if (l.min > x) return r.fail(error.Invalid, "size minimum must not be greater than maximum");
         if (l.min > p.limits.memory_pages) return r.fail(error.TooLarge, "memory too large");
         return l;
     }
@@ -583,9 +588,10 @@ const Parser = struct {
                 l.count = try b.u32_();
                 total += l.count;
                 if (total > std.math.maxInt(u32)) return b.fail(error.Malformed, "too many locals");
-                if (total > p.limits.locals) return b.fail(error.TooLarge, "too many locals");
                 l.type = try b.valType();
             }
+            // After every run: past 2^32 - 1 is malformed whatever our budget.
+            if (total > p.limits.locals) return b.fail(error.TooLarge, "too many locals");
             const body = b.bytes[b.pos..];
             if (body.len == 0 or body[body.len - 1] != 0x0b) return b.fail(error.Malformed, "END opcode expected");
             c.* = .{ .locals = locals, .local_count = @intCast(total), .body = body, .offset = b.base + b.pos };
