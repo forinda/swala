@@ -2,7 +2,8 @@
 
 //! The plugins index (#98): what can be installed, from the indexes named
 //! in `plugins.sources` (config.json; the shipped layer names the plugins
-//! repo's), merged (the first source naming an id wins) and kept in swala's
+//! repo's), merged (the plugins repo's copy of an id wins, else the first
+//! source's; plugins from others aren't reviewed, #104) and kept in swala's
 //! cache as one `index.json` (`suggest.indexPath`), which suggestions
 //! (#217) read too. Fetched at most once a day, or when asked; each
 //! source over HTTPS, at most `suggest.max_index` bytes, read as untrusted
@@ -28,24 +29,63 @@ pub fn validSource(url: []const u8) bool {
     return suggest.httpsUrl(url);
 }
 
-/// The indexes in `bodies`, in their sources' order, as one: an id the
-/// first names is that one's. Bodies that aren't indexes add nothing.
-pub fn merge(gpa: std.mem.Allocator, bodies: []const []const u8) error{OutOfMemory}!suggest.Index {
+/// An index as fetched from `url`.
+pub const Body = struct { url: []const u8, bytes: []const u8 };
+
+/// Whether `e` comes from the plugins repo's index (#104): plugins from
+/// other sources are not reviewed.
+pub fn reviewed(e: *const suggest.Entry) bool {
+    return std.mem.eql(u8, e.source, default_source);
+}
+
+/// The host of `url` (`https://host[:port]/...`), for "from <host>".
+pub fn hostOf(url: []const u8) []const u8 {
+    const scheme = "https://";
+    const rest = if (std.ascii.startsWithIgnoreCase(url, scheme)) url[scheme.len..] else url;
+    const end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
+    const authority = rest[0..end];
+    return if (std.mem.lastIndexOfScalar(u8, authority, '@')) |at| authority[at + 1 ..] else authority;
+}
+
+/// The indexes in `bodies` as one: an id the default source names is
+/// its; else the first source's, in their order. Each entry gets its
+/// source (whatever the index says), another source's copy of an id is a
+/// clash, and a body that isn't an index is listed as broken.
+pub fn merge(gpa: std.mem.Allocator, bodies: []const Body) error{OutOfMemory}!suggest.Index {
     var out: suggest.Index = .{ .arena = .init(gpa) };
     errdefer out.deinit();
     const a = out.arena.allocator();
     var all: std.ArrayList(suggest.Entry) = .empty;
-    var seen: std.StringHashMapUnmanaged(void) = .empty;
-    for (bodies) |body| {
+    var clashes: std.ArrayList(suggest.Clash) = .empty;
+    var broken: std.ArrayList([]const u8) = .empty;
+    // Each id's source.
+    var seen: std.StringHashMapUnmanaged([]const u8) = .empty;
+    for ([_]bool{ true, false }) |default_pass| for (bodies) |body| {
+        if (std.mem.eql(u8, body.url, default_source) != default_pass) continue;
+        const url = try a.dupe(u8, body.url);
         // Parsed into the merged index's arena: its entries stay.
-        const one = try suggest.parseInto(a, body);
+        const one = suggest.parseInto(a, body.bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NotAnIndex => {
+                try broken.append(a, url);
+                continue;
+            },
+        };
         for (one) |e| {
             if (all.items.len == suggest.max_entries) break;
             const got = try seen.getOrPut(a, e.id);
-            if (got.found_existing) continue;
-            try all.append(a, e);
+            if (got.found_existing) {
+                if (!std.mem.eql(u8, got.value_ptr.*, url)) try clashes.append(a, .{ .id = e.id, .source = url });
+                continue;
+            }
+            got.value_ptr.* = url;
+            var kept = e;
+            kept.source = url;
+            try all.append(a, kept);
         }
-    }
+    };
+    out.clashes = clashes.items;
+    out.broken = broken.items;
     std.mem.sortUnstable(suggest.Entry, all.items, {}, struct {
         fn lt(_: void, x: suggest.Entry, y: suggest.Entry) bool {
             return std.mem.order(u8, x.id, y.id) == .lt;
@@ -96,7 +136,7 @@ fn entryJson(comptime id: []const u8, comptime version: []const u8) []const u8 {
 test "plugin index (#98): sources merged, the first naming an id wins; bad ones add nothing" {
     const one = comptime "{ \"schema\": 1, \"plugins\": [" ++ entryJson("pets", "1.0.0") ++ "," ++ entryJson("bash", "1.0.0") ++ "] }";
     const two = comptime "{ \"schema\": 1, \"plugins\": [" ++ entryJson("pets", "9.0.0") ++ "," ++ entryJson("css", "2.0.0") ++ "] }";
-    var index = try merge(testing.allocator, &.{ one, "not json", two, "{ \"schema\": 2, \"plugins\": [] }" });
+    var index = try merge(testing.allocator, &.{ .{ .url = "https://a/i.json", .bytes = one }, .{ .url = "https://b/i.json", .bytes = "not json" }, .{ .url = "https://c/i.json", .bytes = two }, .{ .url = "https://d/i.json", .bytes = "{ \"schema\": 2, \"plugins\": [] }" } });
     defer index.deinit();
     try testing.expectEqual(3, index.entries.len);
     try testing.expectEqualStrings("1.0.0", find(&index, "pets").?.version);
@@ -113,7 +153,7 @@ test "plugin index (#98): written to the cache and read back as an index" {
     const path = try std.fmt.bufPrint(&path_buf, "{s}/cache/swala/plugins/index.json", .{buf[0..n]});
     const sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const body = "{ \"schema\": 1, \"plugins\": [ { \"id\": \"pets\", \"name\": \"Pets\", \"version\": \"1.0.0\", \"swala\": \">=0.3.0\", \"url\": \"https://x/p.tar.gz\", \"sha256\": \"" ++ sum ++ "\", \"size\": 12 } ] }";
-    var index = try merge(testing.allocator, &.{body});
+    var index = try merge(testing.allocator, &.{.{ .url = "https://other.example/i.json", .bytes = body }});
     defer index.deinit();
     try write(testing.allocator, testing.io, path, &index);
     const now = Io.Clock.real.now(testing.io);
@@ -128,6 +168,48 @@ test "plugin index (#98): written to the cache and read back as an index" {
     try testing.expectEqualStrings(sum, e.sha256);
     try testing.expectEqual(12, e.size);
     try testing.expectEqualStrings("https://x/p.tar.gz", e.url);
+    // Where it came from is kept (#104).
+    try testing.expectEqualStrings("https://other.example/i.json", e.source);
+}
+
+test "plugin index (#104): the default source wins a clash; each entry knows its source; broken sources listed" {
+    // An entry naming its own source doesn't get it.
+    const other = comptime "{ \"schema\": 1, \"plugins\": [" ++ entryJson("pets", "9.0.0") ++ "," ++
+        "{ \"id\": \"cats\", \"name\": \"C\", \"version\": \"1.0.0\", \"swala\": \">=0.3.0\", \"source\": \"" ++ default_source ++ "\" }] }";
+    const ours = comptime "{ \"schema\": 1, \"plugins\": [" ++ entryJson("pets", "1.0.0") ++ "] }";
+    var index = try merge(testing.allocator, &.{
+        .{ .url = "https://other.example/i.json", .bytes = other },
+        .{ .url = "https://broken.example/i.json", .bytes = "<html>" },
+        .{ .url = default_source, .bytes = ours },
+    });
+    defer index.deinit();
+    const pets = find(&index, "pets").?;
+    try testing.expectEqualStrings("1.0.0", pets.version);
+    try testing.expect(reviewed(pets));
+    const cats = find(&index, "cats").?;
+    try testing.expectEqualStrings("https://other.example/i.json", cats.source);
+    try testing.expect(!reviewed(cats));
+    try testing.expectEqualStrings("other.example", hostOf(cats.source));
+    try testing.expectEqual(1, index.clashes.len);
+    try testing.expectEqualStrings("pets", index.clashes[0].id);
+    try testing.expectEqualStrings("https://other.example/i.json", index.clashes[0].source);
+    try testing.expectEqual(1, index.broken.len);
+    try testing.expectEqualStrings("https://broken.example/i.json", index.broken[0]);
+    // Two other sources: the first wins, and the second clashes.
+    var two = try merge(testing.allocator, &.{ .{ .url = "https://a.example/i", .bytes = ours }, .{ .url = "https://b.example/i", .bytes = other } });
+    defer two.deinit();
+    try testing.expectEqualStrings("1.0.0", find(&two, "pets").?.version);
+    try testing.expectEqualStrings("https://b.example/i", two.clashes[0].source);
+    // A source naming an id twice: no clash with itself.
+    var self = try merge(testing.allocator, &.{.{ .url = "https://a.example/i", .bytes = comptime "{ \"schema\": 1, \"plugins\": [" ++ entryJson("pets", "1.0.0") ++ "," ++ entryJson("pets", "2.0.0") ++ "] }" }});
+    defer self.deinit();
+    try testing.expectEqual(0, self.clashes.len);
+    // A cache's source is read back only when it's https.
+    var cached = try suggest.parse(testing.allocator, "{ \"schema\": 1, \"plugins\": [ { \"id\": \"pets\", \"name\": \"P\", \"version\": \"1.0.0\", \"swala\": \">=0.3.0\", \"source\": \"http://a.example/i\" } ] }");
+    defer cached.deinit();
+    try testing.expectEqualStrings("", cached.entries[0].source);
+    try testing.expectEqualStrings("a.example", hostOf("https://a.example"));
+    try testing.expectEqualStrings("a.example:8443", hostOf("https://user@a.example:8443/x?y#z"));
 }
 
 test "plugin index (#98): only https sources" {

@@ -30,6 +30,9 @@ pub const Get = struct {
 };
 
 pub const Env = struct {
+    /// Where a yes or no is read, for a plugin from another source than
+    /// the plugins repo's (#104); null: refused.
+    confirm: ?*Io.Reader = null,
     gpa: std.mem.Allocator,
     io: Io,
     places: layers.Places,
@@ -62,7 +65,11 @@ pub fn run(e: Env, cmd: []const u8, id: ?[]const u8) error{ OutOfMemory, WriteFa
             const off = for (e.disabled) |d| {
                 if (std.mem.eql(u8, d, p.id)) break true;
             } else false;
-            try e.out.print("{s} {s} ({t}{s})\n", .{ p.id, p.version, p.source, if (off) ", off" else "" });
+            var src_buf: [suggest.max_url + 1]u8 = undefined;
+            const from = if (p.source == .user) plugin_install.sourceOf(e.io, root, p.id, &src_buf) else null;
+            try e.out.print("{s} {s} ({t}{s}", .{ p.id, p.version, p.source, if (off) ", off" else "" });
+            if (from) |u| if (!std.mem.eql(u8, u, plugin_index.default_source)) try e.out.print(", not reviewed: from {s}", .{plugin_index.hostOf(u)});
+            try e.out.writeAll(")\n");
         }
         return true;
     }
@@ -92,12 +99,21 @@ pub fn run(e: Env, cmd: []const u8, id: ?[]const u8) error{ OutOfMemory, WriteFa
         try e.out.print("{s} {s} is up to date\n", .{ which, entry.version });
         return true;
     }
+    // Not the plugins repo's: asked each time (#104).
+    if (!plugin_index.reviewed(entry)) {
+        try e.out.print("{s} {s} is not reviewed: from {s}. Install it? [y/N] ", .{ which, entry.version, plugin_index.hostOf(entry.source) });
+        try e.out.flush();
+        if (!saysYes(e.confirm)) {
+            try e.out.writeAll("\n");
+            return fail(e, "{s}: not installed", .{which});
+        }
+    }
     const gz = e.get.call(e.gpa, entry.url, archive.max_archive) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return fail(e, "{s}: its archive couldn't be downloaded: {t}", .{ which, err }),
     };
     defer e.gpa.free(gz);
-    const done = plugin_install.install(e.gpa, e.io, root, which, gz, entry.sha256, e.version) catch |err| switch (err) {
+    const done = plugin_install.install(e.gpa, e.io, root, which, gz, entry.sha256, e.version, entry.source) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Checksum => return fail(e, "{s}: the archive isn't the one the index names (its checksum); nothing installed", .{which}),
         else => return fail(e, "{s}: not installed: {t}", .{ which, err }),
@@ -107,6 +123,14 @@ pub fn run(e: Env, cmd: []const u8, id: ?[]const u8) error{ OutOfMemory, WriteFa
         .updated => try e.out.print("updated {s} {s} to {s}\n", .{ which, have.?.version, entry.version }),
     }
     return true;
+}
+
+/// A line saying yes (`y`, `yes`, case aside) from `r`.
+fn saysYes(r: ?*Io.Reader) bool {
+    const in = r orelse return false;
+    const line = in.takeDelimiterInclusive('\n') catch in.buffered();
+    const word = std.mem.trim(u8, line, " \t\r\n");
+    return std.ascii.eqlIgnoreCase(word, "y") or std.ascii.eqlIgnoreCase(word, "yes");
 }
 
 fn fail(e: Env, comptime fmt: []const u8, args: anytype) error{WriteFailed}!bool {
@@ -124,9 +148,9 @@ fn loadIndex(e: Env, force: bool) error{ OutOfMemory, WriteFailed }!suggest.Inde
             return suggest.parse(e.gpa, bytes);
         }
     };
-    var bodies: std.ArrayList([]u8) = .empty;
+    var bodies: std.ArrayList(plugin_index.Body) = .empty;
     defer {
-        for (bodies.items) |b| e.gpa.free(b);
+        for (bodies.items) |b| e.gpa.free(b.bytes);
         bodies.deinit(e.gpa);
     }
     for (e.sources) |url| {
@@ -135,7 +159,7 @@ fn loadIndex(e: Env, force: bool) error{ OutOfMemory, WriteFailed }!suggest.Inde
             try e.out.print("{s}: {t}; left out\n", .{ url, err });
             continue;
         };
-        bodies.append(e.gpa, body) catch |err| {
+        bodies.append(e.gpa, .{ .url = url, .bytes = body }) catch |err| {
             e.gpa.free(body);
             return err;
         };
@@ -146,7 +170,9 @@ fn loadIndex(e: Env, force: bool) error{ OutOfMemory, WriteFailed }!suggest.Inde
         defer e.gpa.free(bytes);
         return suggest.parse(e.gpa, bytes);
     }
-    const merged = try plugin_index.merge(e.gpa, @ptrCast(bodies.items));
+    const merged = try plugin_index.merge(e.gpa, bodies.items);
+    for (merged.broken) |url| try e.out.print("{s}: not a plugins index; left out\n", .{url});
+    for (merged.clashes) |c| try e.out.print("{s} in {s} too: that one isn't used\n", .{ c.id, c.source });
     if (e.index_path) |p| plugin_index.write(e.gpa, e.io, p, &merged) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         try e.out.print("{s}: {t}; the index isn't kept\n", .{ p, err });
@@ -259,13 +285,18 @@ const Rig = struct {
     }
 
     fn run(r: *Rig, fake: *Fake, cmd: []const u8, id: ?[]const u8) !bool {
+        return r.runWith(fake, &.{plugin_index.default_source}, null, cmd, id);
+    }
+
+    fn runWith(r: *Rig, fake: *Fake, sources: []const []const u8, confirm: ?*Io.Reader, cmd: []const u8, id: ?[]const u8) !bool {
         r.out.clearRetainingCapacity();
         return plugin_cli.run(.{
             .gpa = testing.allocator,
             .io = testing.io,
             // No XDG_DATA_DIRS of the machine's: an empty folder list.
             .places = .{ .home = r.home[0..r.home_len], .xdg_data_dirs = r.home[0..r.home_len] },
-            .sources = &.{"https://p/index.json"},
+            .sources = sources,
+            .confirm = confirm,
             .index_path = r.index_path[0..r.index_len],
             .version = "0.4.0",
             .now = Io.Clock.real.now(testing.io),
@@ -292,7 +323,7 @@ test "plugin cli (#98): install, list, update, remove" {
     defer testing.allocator.free(v1);
     const index1 = try indexOf(testing.allocator, "1.0.0", v1);
     defer testing.allocator.free(index1);
-    var fake: Fake = .{ .bodies = &.{ .{ "https://p/index.json", index1 }, .{ "https://p/pets.tar.gz", v1 } } };
+    var fake: Fake = .{ .bodies = &.{ .{ plugin_index.default_source, index1 }, .{ "https://p/pets.tar.gz", v1 } } };
 
     try testing.expect(try r.run(&fake, "install", "pets"));
     try testing.expectEqualStrings("installed pets 1.0.0\n", r.said());
@@ -313,7 +344,7 @@ test "plugin cli (#98): install, list, update, remove" {
     defer testing.allocator.free(v2);
     const index2 = try indexOf(testing.allocator, "2.0.0", v2);
     defer testing.allocator.free(index2);
-    var fake2: Fake = .{ .bodies = &.{ .{ "https://p/index.json", index2 }, .{ "https://p/pets.tar.gz", v2 } } };
+    var fake2: Fake = .{ .bodies = &.{ .{ plugin_index.default_source, index2 }, .{ "https://p/pets.tar.gz", v2 } } };
     try testing.expect(try r.run(&fake2, "update", "pets"));
     try testing.expectEqualStrings("updated pets 1.0.0 to 2.0.0\n", r.said());
 
@@ -336,7 +367,7 @@ test "plugin cli (#98): a checksum mismatch installs nothing; not in the index, 
     defer testing.allocator.free(index1);
     const other = try archive.testArchive(testing.allocator, &.{.{ .name = "pets/plugin.json", .data = manifest("6.6.6") }});
     defer testing.allocator.free(other);
-    var fake: Fake = .{ .bodies = &.{ .{ "https://p/index.json", index1 }, .{ "https://p/pets.tar.gz", other } } };
+    var fake: Fake = .{ .bodies = &.{ .{ plugin_index.default_source, index1 }, .{ "https://p/pets.tar.gz", other } } };
     try testing.expect(!try r.run(&fake, "install", "pets"));
     try testing.expectEqualStrings("pets: the archive isn't the one the index names (its checksum); nothing installed\n", r.said());
     try testing.expect(try r.run(&fake, "list", null));
@@ -367,7 +398,7 @@ test "plugin cli (#98): a distribution's plugin is never removed; another swala'
     const gz = try archive.testArchive(testing.allocator, &.{.{ .name = "cats/plugin.json", .data = "{}" }});
     defer testing.allocator.free(gz);
     const later = "{ \"schema\": 1, \"plugins\": [ { \"id\": \"cats\", \"name\": \"Cats\", \"version\": \"1.0.0\", \"swala\": \">=9.0.0\", \"url\": \"https://p/cats.tar.gz\", \"sha256\": \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\" } ] }";
-    var fake: Fake = .{ .bodies = &.{ .{ "https://p/index.json", later }, .{ "https://p/cats.tar.gz", gz } } };
+    var fake: Fake = .{ .bodies = &.{ .{ plugin_index.default_source, later }, .{ "https://p/cats.tar.gz", gz } } };
     try testing.expect(!try r.run(&fake, "install", "cats"));
     try testing.expectEqualStrings("cats 1.0.0 is for swala >=9.0.0, not 0.4.0\n", r.said());
 }
@@ -383,9 +414,46 @@ test "plugin cli (#98): with the index unreachable, the cache is used" {
     defer testing.allocator.free(v1);
     const index1 = try indexOf(testing.allocator, "1.0.0", v1);
     defer testing.allocator.free(index1);
-    var fake: Fake = .{ .bodies = &.{ .{ "https://p/index.json", index1 }, .{ "https://p/pets.tar.gz", v1 } } };
+    var fake: Fake = .{ .bodies = &.{ .{ plugin_index.default_source, index1 }, .{ "https://p/pets.tar.gz", v1 } } };
     try testing.expect(try r.run(&fake, "install", "pets"));
     var offline: Fake = .{ .bodies = &.{.{ "https://p/pets.tar.gz", v1 }} };
     try testing.expect(try r.run(&offline, "update", "pets"));
-    try testing.expectEqualStrings("https://p/index.json: HttpStatus; left out\npets 1.0.0 is up to date\n", r.said());
+    try testing.expectEqualStrings(plugin_index.default_source ++ ": HttpStatus; left out\npets 1.0.0 is up to date\n", r.said());
+}
+
+test "plugin cli (#104): another source's plugins asked for each time and marked; clashes and broken sources said" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const cats_manifest = "{ \"schema\": 1, \"id\": \"cats\", \"name\": \"Cats\", \"version\": \"1.0.0\", \"swala\": \">=0.1.0\" }";
+    const cats = try archive.testArchive(testing.allocator, &.{.{ .name = "cats/plugin.json", .data = cats_manifest }});
+    defer testing.allocator.free(cats);
+    var d: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(cats, &d, .{});
+    const other = try std.fmt.allocPrint(testing.allocator, "{{ \"schema\": 1, \"plugins\": [ {{ \"id\": \"cats\", \"name\": \"Cats\", \"version\": \"1.0.0\", \"swala\": \">=0.1.0\", \"url\": \"https://o/cats.tar.gz\", \"sha256\": \"{s}\" }}, {{ \"id\": \"pets\", \"name\": \"Pets\", \"version\": \"9.0.0\", \"swala\": \">=0.1.0\" }} ] }}", .{&std.fmt.bytesToHex(d, .lower)});
+    defer testing.allocator.free(other);
+    const ours = "{ \"schema\": 1, \"plugins\": [ { \"id\": \"pets\", \"name\": \"Pets\", \"version\": \"1.0.0\", \"swala\": \">=0.1.0\" } ] }";
+    var fake: Fake = .{ .bodies = &.{ .{ "https://o.example/i.json", other }, .{ plugin_index.default_source, ours }, .{ "https://b.example/i.json", "<html>" }, .{ "https://o/cats.tar.gz", cats } } };
+    const sources = [_][]const u8{ "https://o.example/i.json", "https://b.example/i.json", plugin_index.default_source };
+
+    // No one to ask: refused.
+    try testing.expect(!try r.runWith(&fake, &sources, null, "install", "cats"));
+    try testing.expectEqualStrings(
+        \\https://b.example/i.json: not a plugins index; left out
+        \\pets in https://o.example/i.json too: that one isn't used
+        \\cats 1.0.0 is not reviewed: from o.example. Install it? [y/N] 
+        \\cats: not installed
+        \\
+    , r.said());
+    var no: Io.Reader = .fixed("n\n");
+    try testing.expect(!try r.runWith(&fake, &sources, &no, "install", "cats"));
+    try testing.expect(std.mem.endsWith(u8, r.said(), "cats: not installed\n"));
+    var yes: Io.Reader = .fixed("Y\n");
+    try testing.expect(try r.runWith(&fake, &sources, &yes, "install", "cats"));
+    try testing.expect(std.mem.endsWith(u8, r.said(), "installed cats 1.0.0\n"));
+    try testing.expect(try r.runWith(&fake, &sources, null, "list", null));
+    try testing.expectEqualStrings("cats 1.0.0 (user, not reviewed: from o.example)\n", r.said());
 }

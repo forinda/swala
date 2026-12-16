@@ -198,7 +198,7 @@ test "suggestions (#98): a stale index fetched from plugins.sources, cached, use
         \\{ "schema": 1, "plugins": [ { "id": "python", "version": "6.6.6", "name": "Python", "swala": ">=0.0.1",
         \\  "kinds": ["grammars"], "languages": ["python"], "file_types": [".py"], "files": [], "url": "https://x/p.tar.gz" } ] }
     ;
-    try s.fetching.appendSlice(gpa, &.{ 6, 7, 8 });
+    try s.fetching.appendSlice(gpa, &.{ .{ .id = 6, .url = "https://a/i" }, .{ .id = 7, .url = "https://b/i" }, .{ .id = 8, .url = "https://c/i" } });
     // A server error's body isn't an index, whatever it holds.
     bar.take(&h.view, &.{.{ .id = 6, .result = .{ .status = 500, .headers = &.{}, .body = broken, .url = "" } }});
     bar.take(&h.view, &.{.{ .id = 7, .result = .{ .status = 200, .headers = &.{}, .body = newer, .url = "" } }});
@@ -250,4 +250,34 @@ test "suggestions (#98): a fresh cache is not fetched again" {
     try h.frame();
     try std.testing.expect(s.refreshed);
     try std.testing.expectEqual(0, s.asked);
+}
+
+test "suggestions (#104): a plugin from another source says it isn't reviewed" {
+    const gpa = std.testing.allocator;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    const s = &h.view.suggestion;
+    const entry =
+        \\{ "schema": 1, "plugins": [ { "id": "python", "version": "0.1.0", "name": "Python", "swala": ">=0.0.1",
+        \\  "kinds": ["grammars"], "languages": ["python"], "file_types": [".py"], "files": [], "source": "
+    ;
+    const tail = "\" } ] }";
+    try h.w.resize(900, 300, 1);
+    s.index = try suggest.parse(gpa, entry ++ "https://o.example/i.json" ++ tail);
+    try bar.consider(&h.view, want, .{}, "0.3.0");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "Not reviewed: from o.example.") != null);
+    h.clickNode(.button, "Close");
+    try h.frame();
+    s.index.?.deinit();
+    s.index = try suggest.parse(gpa, entry ++ plugin_index.default_source ++ tail);
+    for (s.shown.items) |x| gpa.free(x);
+    s.shown.clearRetainingCapacity();
+    try bar.consider(&h.view, want, .{}, "0.3.0");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "the Python plugin") != null);
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "Not reviewed") == null);
 }

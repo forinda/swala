@@ -32,6 +32,8 @@ pub const Plugins = struct {
     version: []const u8,
 };
 
+pub const Fetching = struct { id: u32, url: []const u8 };
+
 pub const Refresh = struct {
     io: std.Io,
     /// The cached index (`suggest.indexPath`).
@@ -46,6 +48,8 @@ pub const Installing = struct {
     plugin: []u8 = &.{},
     name: []u8 = &.{},
     version: []u8 = &.{},
+    /// The index it's from.
+    source: []u8 = &.{},
     sha256: [64]u8 = undefined,
 
     /// One for `e`, its strings copied.
@@ -55,6 +59,7 @@ pub const Installing = struct {
         i.plugin = try gpa.dupe(u8, e.id);
         i.name = try gpa.dupe(u8, e.name);
         i.version = try gpa.dupe(u8, e.version);
+        i.source = try gpa.dupe(u8, e.source);
         return i;
     }
 
@@ -62,6 +67,7 @@ pub const Installing = struct {
         gpa.free(i.plugin);
         gpa.free(i.name);
         gpa.free(i.version);
+        gpa.free(i.source);
     }
 };
 
@@ -87,10 +93,11 @@ pub const State = struct {
     installing: ?Installing = null,
     /// Where the index is kept and fetched from (#98); null: read only.
     refresh: ?Refresh = null,
-    /// The indexes being fetched: their requests' ids.
-    fetching: std.ArrayList(u32) = .empty,
-    /// The indexes fetched so far; owned.
-    bodies: std.ArrayList([]u8) = .empty,
+    /// The indexes being fetched: their requests' ids, and sources (as
+    /// `refresh` names them).
+    fetching: std.ArrayList(Fetching) = .empty,
+    /// The indexes fetched so far; their bytes owned.
+    bodies: std.ArrayList(plugin_index.Body) = .empty,
     /// Whether the indexes were asked for this run.
     refreshed: bool = false,
     /// How many index requests were sent this run.
@@ -108,7 +115,7 @@ pub const State = struct {
         s.shown.deinit(gpa);
         if (s.installing) |i| i.deinit(gpa);
         s.fetching.deinit(gpa);
-        for (s.bodies.items) |x| gpa.free(x);
+        for (s.bodies.items) |x| gpa.free(x.bytes);
         s.bodies.deinit(gpa);
         if (s.next) |*i| i.deinit();
         s.* = .{};
@@ -139,6 +146,11 @@ pub fn consider(v: *View, want: suggest.Want, skip: suggest.Skip, version: []con
     }
     if (n == 0) w.writeAll("colors") catch {};
     w.writeAll(if (installable(s, e)) ") would help." else ") would help. Download it into ~/.local/share/swala/plugins/.") catch {};
+    // Not the plugins repo's (#104): said before Install is pressed.
+    if (!plugin_index.reviewed(e)) {
+        const host = plugin_index.hostOf(e.source);
+        if (host.len > 0) w.print(" Not reviewed: from {s}.", .{host}) catch {} else w.writeAll(" Not reviewed.") catch {};
+    }
     s.len = w.end;
     s.current = e;
     s.revealed = true;
@@ -232,7 +244,7 @@ fn startRefresh(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
                 continue;
             },
         };
-        s.fetching.appendAssumeCapacity(id);
+        s.fetching.appendAssumeCapacity(.{ .id = id, .url = url });
         s.asked += 1;
     }
 }
@@ -244,8 +256,10 @@ fn takeIndexes(v: *View, fetched: []const zui.Ui.Fetched) void {
     const gpa = v.editor.gpa;
     if (s.fetching.items.len == 0) return;
     for (fetched) |x| {
-        const at = std.mem.indexOfScalar(u32, s.fetching.items, x.id) orelse continue;
-        _ = s.fetching.swapRemove(at);
+        const at = for (s.fetching.items, 0..) |q, k| {
+            if (q.id == x.id) break k;
+        } else continue;
+        const url = s.fetching.orderedRemove(at).url;
         const r = x.result catch |err| {
             log.info("plugins index: {t}", .{err});
             continue;
@@ -255,14 +269,16 @@ fn takeIndexes(v: *View, fetched: []const zui.Ui.Fetched) void {
             continue;
         }
         const body = gpa.dupe(u8, r.body) catch continue;
-        s.bodies.append(gpa, body) catch gpa.free(body);
+        s.bodies.append(gpa, .{ .url = url, .bytes = body }) catch gpa.free(body);
     }
     if (s.fetching.items.len > 0 or s.bodies.items.len == 0) return;
     defer {
-        for (s.bodies.items) |x| gpa.free(x);
+        for (s.bodies.items) |x| gpa.free(x.bytes);
         s.bodies.clearRetainingCapacity();
     }
-    var merged = plugin_index.merge(gpa, @ptrCast(s.bodies.items)) catch return;
+    var merged = plugin_index.merge(gpa, s.bodies.items) catch return;
+    for (merged.broken) |url| log.warn("{s}: not a plugins index; left out", .{url});
+    for (merged.clashes) |c| log.warn("plugin {s} in {s} too: that one isn't used", .{ c.id, c.source });
     if (s.refresh) |r| plugin_index.write(gpa, r.io, r.path, &merged) catch |err| log.info("{s}: {t}; the plugins index isn't kept", .{ r.path, err });
     if (s.next) |*n| n.deinit();
     s.next = merged;
@@ -287,7 +303,7 @@ pub fn take(v: *View, fetched: []const zui.Ui.Fetched) void {
     const p = s.plugins orelse return;
     const r = got.result catch |err| return v.say(.warning, "{s} couldn't be downloaded: {t}.", .{ i.name, err });
     if (!r.ok()) return v.say(.warning, "{s} couldn't be downloaded: HTTP {d}.", .{ i.name, r.status });
-    _ = plugin_install.install(v.editor.gpa, p.io, p.root, i.plugin, r.body, &i.sha256, p.version) catch |err| return switch (err) {
+    _ = plugin_install.install(v.editor.gpa, p.io, p.root, i.plugin, r.body, &i.sha256, p.version, i.source) catch |err| return switch (err) {
         error.Checksum => v.say(.warning, "{s}: the download isn't the one the index names; nothing installed.", .{i.name}),
         else => v.say(.warning, "{s} wasn't installed: {t}.", .{ i.name, err }),
     };
