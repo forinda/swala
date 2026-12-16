@@ -153,6 +153,27 @@ test "completion (#226): no server: the open file's words, once two letters are 
     _ = nodeOf(&r.ui, .list_item, "alphabet") orelse return error.TestExpectedItem;
 }
 
+test "completion (#226): accepted after another file is shown: nothing changes in either" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("std");
+    defer r.deinit();
+    try r.view.runLocal(.{ .select = .{ .tail = 3, .head = 3 } });
+    r.w.inject(.{ .text = .init(".") });
+    try r.frame();
+    try r.answer("textDocument/completion", items);
+    _ = nodeOf(&r.ui, .list_item, "debug") orelse return error.TestExpectedItem;
+    // Another file shown, the popup's rows still in hand (an agent).
+    try r.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "b.zig", .data = "other" });
+    const other = try r.files.open("b.zig");
+    try r.view.show(&other.doc.editor, &other.doc, null);
+    try @import("../completion.zig").accept(&r.view, 0);
+    const b = try text(&r);
+    defer std.testing.allocator.free(b);
+    try std.testing.expectEqualStrings("other", b);
+    try std.testing.expect(!r.view.completion.open);
+}
+
 fn golden(theme: *const Theme, path: []const u8) !void {
     var r: LspRig = undefined;
     try r.init("const std = @import(\"std\");\nstd");

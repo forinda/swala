@@ -334,6 +334,10 @@ pub fn json(v: *View, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
 pub fn accept(v: *View, row: usize) Editor.Error!void {
     const s = &v.completion;
     if (row >= s.shown.items.len) return;
+    // Only into the document it was opened for, while it's shown: the
+    // rows' offsets are that text's.
+    if (s.doc == null or v.document != s.doc) return close(v);
+    if (s.server) if (v.servers) |sv| if (sv.completion.doc != s.doc) return close(v);
     const k = s.shown.items[row];
     const b = &v.editor.buffer;
     const caret = caretOf(v);
