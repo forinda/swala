@@ -36,9 +36,13 @@ pub fn run(inst: *Instance, index: u32, nargs: usize) Trap!usize {
     var base: usize = 0;
     var sp: usize = try enter(inst, f, 0, nargs);
     var pc: usize = 0;
+    // Kept in a register; the instance's again whenever the run leaves,
+    // and around a host call (hosts charge it too).
+    var fuel = inst.fuel;
+    defer inst.fuel = fuel;
     while (true) {
-        if (inst.fuel == 0) return error.OutOfFuel;
-        inst.fuel -= 1;
+        if (fuel == 0) return error.OutOfFuel;
+        fuel -= 1;
         const i = f.code[pc];
         pc += 1;
         switch (i.op) {
@@ -93,7 +97,12 @@ pub fn run(inst: *Instance, index: u32, nargs: usize) Trap!usize {
                     if (sp + t.results.len > stack.len) return error.StackExhausted;
                     const results = stack[sp..][0..t.results.len];
                     const h = inst.hosts[callee];
-                    try h.call(h.ctx, inst, stack[args..sp], results);
+                    inst.fuel = fuel;
+                    h.call(h.ctx, inst, stack[args..sp], results) catch |e| {
+                        fuel = inst.fuel;
+                        return e;
+                    };
+                    fuel = inst.fuel;
                     std.mem.copyForwards(u64, stack[args..][0..results.len], results);
                     sp = args + results.len;
                     continue;
@@ -481,13 +490,14 @@ const Logged = struct {
 };
 
 const Run = struct {
-    m: reader.Module,
+    /// On the heap: the instance keeps a pointer to it, and a `Run` moves.
+    m: *reader.Module,
     inst: Instance,
     logged: *Logged,
 
     fn start(r: *Run, opts: Instance.Options) !void {
         const i32_ = reader.ValType.i32;
-        r.inst = try Instance.init(testing.allocator, &r.m, &.{.{ .func = .{
+        r.inst = try Instance.init(testing.allocator, r.m, &.{.{ .func = .{
             .type = .{ .params = &.{ i32_, i32_ }, .results = &.{} },
             .ctx = r.logged,
             .call = Logged.call,
@@ -497,6 +507,7 @@ const Run = struct {
     fn deinit(r: *Run) void {
         r.inst.deinit();
         r.m.deinit();
+        testing.allocator.destroy(r.m);
         testing.allocator.destroy(r.logged);
     }
 
@@ -511,9 +522,11 @@ fn started(opts: Instance.Options) !Run {
     var r: Run = .{ .m = undefined, .inst = undefined, .logged = try testing.allocator.create(Logged) };
     r.logged.* = .{};
     errdefer testing.allocator.destroy(r.logged);
-    r.m = try reader.parse(testing.allocator, @embedFile("testdata/run.wasm"), .{}, null);
+    r.m = try testing.allocator.create(reader.Module);
+    errdefer testing.allocator.destroy(r.m);
+    r.m.* = try reader.parse(testing.allocator, @embedFile("testdata/run.wasm"), .{}, null);
     errdefer r.m.deinit();
-    try validate.validate(testing.allocator, &r.m, .{}, null);
+    try validate.validate(testing.allocator, r.m, .{}, null);
     try r.start(opts);
     return r;
 }
