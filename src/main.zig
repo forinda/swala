@@ -1220,6 +1220,7 @@ test {
     _ = @import("layers.zig");
     _ = @import("settings_window.zig");
     _ = @import("plugin.zig");
+    _ = @import("markdown.zig");
     _ = @import("watch.zig");
     _ = @import("commands.zig");
     _ = @import("readme.zig");

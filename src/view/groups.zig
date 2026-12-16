@@ -44,6 +44,8 @@ pub const Saved = struct {
     welcome_shown: bool,
     settings_tab: bool,
     settings_shown: bool,
+    md_preview_shown: bool,
+    top_line: u32,
 };
 
 pub const Group = struct {
@@ -100,6 +102,8 @@ fn save(v: *View) Saved {
         .welcome_shown = v.welcome_shown,
         .settings_tab = v.settings_tab,
         .settings_shown = v.settings_shown,
+        .md_preview_shown = v.md_preview_shown,
+        .top_line = v.top_line,
     };
 }
 
@@ -116,6 +120,8 @@ fn load(v: *View, s: Saved) void {
     v.welcome_shown = s.welcome_shown;
     v.settings_tab = s.settings_tab;
     v.settings_shown = s.settings_shown;
+    v.md_preview_shown = s.md_preview_shown;
+    v.top_line = s.top_line;
     // What was worked out for the text shown before.
     v.preedit = .{};
     v.drag_from = null;
@@ -169,6 +175,7 @@ pub fn split(v: *View) !bool {
     s.git_marks = .{};
     s.welcome = false;
     s.settings_tab = false;
+    s.md_preview_shown = false;
     v.groups.insertAssumeCapacity(at, .{ .key = v.group_key, .saved = s });
     v.group_key += 1;
     activate(v, at);
@@ -188,6 +195,7 @@ pub fn addRight(v: *View) error{OutOfMemory}!void {
     s.welcome_shown = false;
     s.settings_tab = false;
     s.settings_shown = false;
+    s.md_preview_shown = false;
     v.groups.appendAssumeCapacity(.{ .key = v.group_key, .saved = s });
     v.group_key += 1;
     activate(v, v.groups.items.len - 1);
