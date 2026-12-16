@@ -15,6 +15,8 @@ const zui = @import("zui");
 const build_options = @import("build_options");
 const log = @import("log.zig");
 const plugin = @import("plugin.zig");
+const plugin_cli = @import("plugin_cli.zig");
+const suggest = @import("suggest.zig");
 const View = @import("view.zig").View;
 const configMod = @import("config.zig");
 const watchMod = @import("watch.zig");
@@ -117,6 +119,12 @@ pub fn main(init: std.process.Init) !u8 {
         }
         if (args.len == 3) std.debug.print("usage: swala --plugin check <folder>...\n", .{});
         return if (bad == 0 and args.len > 3) 0 else 1;
+    }
+    // `swala --plugin install|update|remove <id>`, `--plugin list` (#98).
+    if (args.len >= 3 and args.len <= 4 and std.mem.eql(u8, std.mem.span(args[1]), "--plugin")) {
+        log.init(io, env, null);
+        defer log.deinit();
+        return if (try pluginCommand(gpa, io, env, std.mem.span(args[2]), if (args.len == 4) std.mem.span(args[3]) else null)) 0 else 1;
     }
     // Each part of the start timed from here (startup.zig).
     const phases: startup.Phases = .begin(io);
@@ -1188,6 +1196,41 @@ fn startProject(view: *View, project: ?[]const u8) error{OutOfMemory}!void {
     view.project.root = owned;
 }
 
+/// `swala --plugin <cmd> [<id>]` (plugin_cli.zig), with the user's
+/// settings for `plugins.sources` and `plugins.disabled`.
+fn pluginCommand(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, cmd: []const u8, id: ?[]const u8) !bool {
+    const places: layersMod.Places = .{
+        .home = env.get("HOME"),
+        .xdg_config_home = env.get("XDG_CONFIG_HOME"),
+        .xdg_config_dirs = env.get("XDG_CONFIG_DIRS"),
+        .xdg_data_dirs = env.get("XDG_DATA_DIRS"),
+        .xdg_data_home = env.get("XDG_DATA_HOME"),
+    };
+    var lays: layersMod.Layers = .{};
+    lays.open(io, places);
+    defer lays.close(io);
+    var config = try configMod.Config.load(gpa, io, lays.all());
+    defer config.deinit();
+    var index_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var net: plugin_cli.NetGet = .init(gpa, io, "swala/" ++ build_options.version);
+    defer net.deinit();
+    var out_buf: [4096]u8 = undefined;
+    var out = std.Io.File.stdout().writer(io, &out_buf);
+    defer out.interface.flush() catch {};
+    return plugin_cli.run(.{
+        .gpa = gpa,
+        .io = io,
+        .places = places,
+        .sources = config.sources,
+        .disabled = config.disabled,
+        .index_path = suggest.indexPath(&index_buf, env.get("XDG_CACHE_HOME"), env.get("HOME")),
+        .version = build_options.version,
+        .now = std.Io.Clock.real.now(io),
+        .get = net.getter(),
+        .out = &out.interface,
+    }, cmd, id);
+}
+
 fn folderArg(io: std.Io, arg: []const u8, buf: []u8) ?[]const u8 {
     var dir = std.Io.Dir.cwd().openDir(io, arg, .{}) catch return null;
     defer dir.close(io);
@@ -1252,6 +1295,7 @@ test {
     _ = @import("plugin_archive.zig");
     _ = @import("plugin_install.zig");
     _ = @import("plugin_index.zig");
+    _ = @import("plugin_cli.zig");
     _ = @import("markdown.zig");
     _ = @import("suggest.zig");
     _ = @import("watch.zig");

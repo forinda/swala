@@ -757,9 +757,8 @@ pub fn scan(gpa: std.mem.Allocator, io: Io, places: layers.Places, swala_version
     var seen: std.StringHashMapUnmanaged(void) = .empty;
 
     var roots: std.ArrayList(struct { []const u8, Source }) = .empty;
-    if (absolute(places.xdg_data_home)) |h| {
-        try roots.append(a, .{ try std.fmt.allocPrint(a, "{s}/swala/plugins", .{std.mem.trimEnd(u8, h, "/")}), .user });
-    } else if (absolute(places.home)) |h| try roots.append(a, .{ try std.fmt.allocPrint(a, "{s}/.local/share/swala/plugins", .{std.mem.trimEnd(u8, h, "/")}), .user });
+    var user_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (userRoot(&user_buf, places)) |r| try roots.append(a, .{ try a.dupe(u8, r), .user });
     const dirs = if (places.xdg_data_dirs) |d| (if (d.len == 0) "/usr/local/share:/usr/share" else d) else "/usr/local/share:/usr/share";
     var it = std.mem.splitScalar(u8, dirs, ':');
     while (it.next()) |d| if (absolute(d)) |dir|
@@ -906,6 +905,14 @@ fn readFile(a: std.mem.Allocator, io: Io, path: []const u8, max: usize) error{Ou
             return null;
         },
     };
+}
+
+/// The user's plugins folder: `$XDG_DATA_HOME/swala/plugins`, else
+/// `~/.local/share/swala/plugins`; null without either (or too long).
+pub fn userRoot(buf: []u8, places: layers.Places) ?[]const u8 {
+    if (absolute(places.xdg_data_home)) |h| return std.fmt.bufPrint(buf, "{s}/swala/plugins", .{std.mem.trimEnd(u8, h, "/")}) catch null;
+    if (absolute(places.home)) |h| return std.fmt.bufPrint(buf, "{s}/.local/share/swala/plugins", .{std.mem.trimEnd(u8, h, "/")}) catch null;
+    return null;
 }
 
 fn absolute(p: ?[]const u8) ?[]const u8 {
