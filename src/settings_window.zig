@@ -21,6 +21,7 @@ const jsonc = @import("jsonc.zig");
 const plugin = @import("plugin.zig");
 const suggest = @import("suggest.zig");
 const plugin_index = @import("plugin_index.zig");
+const plugin_install = @import("plugin_install.zig");
 const layers = @import("layers.zig");
 
 const Io = std.Io;
@@ -237,6 +238,8 @@ pub const PluginsPage = struct {
     /// The user's plugins folder; null: nothing is installed or removed.
     root: ?[]const u8 = null,
     version: []const u8,
+    /// Reads the installed plugins' sources (`plugin_install.sourceOf`).
+    io: ?Io = null,
     /// The plugin being downloaded, by id.
     installing: ?[]const u8 = null,
     /// What the last install, update or removal did.
@@ -292,6 +295,10 @@ pub const Window = struct {
     /// The Plugins page's search, and how tall it was last frame.
     query: std.ArrayList(u8) = .empty,
     plugins_h: f32 = 0,
+    /// A plugin to install once confirmed: not reviewed, or from another
+    /// source than the one installed.
+    confirm_buf: [64]u8 = undefined,
+    confirm_len: usize = 0,
 
     pub fn deinit(w: *Window, gpa: std.mem.Allocator) void {
         for (w.themes.items) |n| gpa.free(n);
@@ -520,6 +527,23 @@ pub const Window = struct {
             y += lh + gap;
         }
 
+        // Asked first: what's not reviewed, or from another source.
+        if (w.confirm_len > 0) if (pp.index) |ix| if (plugin_index.find(ix, w.confirm_buf[0..w.confirm_len])) |e| {
+            const host = plugin_index.hostOf(e.source);
+            const why = if (!plugin_index.reviewed(e))
+                try std.fmt.allocPrint(a, "{s} isn't reviewed: it comes from {s}, not swala's plugins. A plugin runs with your permissions.", .{ e.name, if (host.len > 0) host else "elsewhere" })
+            else
+                try std.fmt.allocPrint(a, "This {s} comes from swala's plugins, not where the one installed came from. A plugin runs with your permissions.", .{e.name});
+            var asking = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, try std.fmt.allocPrint(a, "Install {s}?", .{e.name}), "", .{});
+            _ = try asking.actionRow(@src(), why, .{ .activatable = false });
+            if (try asking.buttonRow(@src(), try std.fmt.allocPrint(a, "Install {s} anyway", .{e.name}), .{ .disabled = busy, .suggested = true })) {
+                out.install = e.id;
+                w.confirm_len = 0;
+            }
+            if (try asking.buttonRow(@src(), "Cancel", .{})) w.confirm_len = 0;
+            y += try asking.end() + gap;
+        };
+
         // Installed.
         var inst = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Installed", if (pp.installed.len == 0) "No plugins yet: find some below." else "", .{});
         for (pp.installed, 0..) |*p, i| {
@@ -535,7 +559,10 @@ pub const Window = struct {
                 if (try inst.switchRow(@src(), try std.fmt.allocPrint(a, "Use {s}", .{p.name}), &on, .{ .key = i, .disabled = locked }))
                     out.wrote = w.writeIn(ctx, "plugins", "disabled", try disabledWith(a, ctx.config.disabled, p.id, !on)) or out.wrote;
                 if (newer) |e| if (try inst.buttonRow(@src(), try std.fmt.allocPrint(a, "Update {s} to {s}", .{ p.name, e.version }), .{ .key = i, .disabled = busy or !mine })) {
-                    out.install = p.id;
+                    var buf: [suggest.max_url]u8 = undefined;
+                    const was = if (pp.io) |io| plugin_install.sourceOf(io, pp.root.?, p.id, &buf) else null;
+                    const same = if (was) |src| std.mem.eql(u8, src, e.source) else false;
+                    w.ask(e, same, out);
                 };
                 if (mine) {
                     if (try inst.buttonRow(@src(), try std.fmt.allocPrint(a, "Remove {s}", .{p.name}), .{ .key = i, .disabled = busy })) out.remove = p.id;
@@ -570,13 +597,25 @@ pub const Window = struct {
             for (order) |k| {
                 const e = offered.items[k];
                 if (try browse.actionRow(@src(), e.name, .{ .key = k, .subtitle = try offerOf(a, e), .disabled = busy or pp.root == null or e.sha256.len != 64, .value = "Install" }))
-                    out.install = e.id;
+                    w.ask(e, true, out);
             }
             y += try browse.end() + gap;
         }
         try sc.end(f);
         w.plugins_h = y - top + bar;
         try sc.bars(f, sid, bounds, f.theme.scrollbar());
+    }
+
+    /// Installs `e` at once when it's reviewed and from the source
+    /// already used (`same`); else asks first.
+    fn ask(w: *Window, e: *const suggest.Entry, same: bool, out: *Outcome) void {
+        if (plugin_index.reviewed(e) and same) {
+            out.install = e.id;
+            return;
+        }
+        const n = @min(e.id.len, w.confirm_buf.len);
+        @memcpy(w.confirm_buf[0..n], e.id[0..n]);
+        w.confirm_len = n;
     }
 
     /// `writeSettingIn`, as `write`.
@@ -715,6 +754,7 @@ const Harness = struct {
         h.win = .{};
         h.closed = false;
         h.page = null;
+        h.out = .{};
         try h.frame();
     }
 
@@ -995,7 +1035,21 @@ test "the Plugins page (#100): installed plugins turned on and off, updated, rem
     try h.frame();
     try h.click(.@"switch", "Use Pets");
     try testing.expectEqual(0, h.config.disabled.len);
-    // A newer version in the index.
+    // A newer version in the index, from another source than the one
+    // installed (none said): asked first, nothing started.
+    try h.click(.button, "Update Pets to 2.0.0");
+    try testing.expectEqual(null, h.out.install);
+    try testing.expect(h.node(.button, "Install Pets anyway") != null);
+    try h.click(.button, "Cancel");
+    try testing.expect(h.node(.button, "Install Pets anyway") == null);
+    // From the source it came from: at once.
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try h.tmp.dir.createDirPath(testing.io, "plugins/pets");
+    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/pets/.source", .data = plugin_index.default_source });
+    const root = try std.fmt.bufPrint(&root_buf, "{s}/plugins", .{h.user_path[0 .. h.user_path.len - "/user".len]});
+    h.page.?.root = root;
+    h.page.?.io = testing.io;
+    try h.frame();
     try h.click(.button, "Update Pets to 2.0.0");
     try testing.expectEqualStrings("pets", h.out.install.?);
     try h.click(.button, "Remove Pets");
@@ -1039,8 +1093,13 @@ test "the Plugins page (#100): the index searched, Install, another source said,
     try h.frame();
     try testing.expect(h.node(.button, "Cats") != null);
     try testing.expect(h.node(.button, "Zig Extra") == null);
+    // Not reviewed: asked first, saying where it's from.
     try h.click(.button, "Cats");
+    try testing.expectEqual(null, h.out.install);
+    try testing.expect(h.node(.label, "Cats isn't reviewed: it comes from o.example, not swala's plugins. A plugin runs with your permissions.") != null);
+    try h.click(.button, "Install Cats anyway");
     try testing.expectEqualStrings("cats", h.out.install.?);
+    try testing.expect(h.node(.button, "Install Cats anyway") == null);
     // Under way: said, and nothing else starts.
     h.out.install = null;
     h.page.?.installing = "cats";

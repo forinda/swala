@@ -699,6 +699,7 @@ const App = struct {
             .installed = s.plugins.plugins,
             .index = if (sg.index) |*i| i else null,
             .root = if (sg.plugins) |p| p.root else null,
+            .io = app.io,
             .version = build_options.version,
             .installing = if (sg.installing) |i| i.plugin else null,
             .status = sg.status(),

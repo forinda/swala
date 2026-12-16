@@ -132,9 +132,7 @@ pub fn parseInto(a: std.mem.Allocator, bytes: []const u8) error{ OutOfMemory, No
 /// `key`'s string when it's a line of text under 512 bytes, else "".
 fn line(o: std.json.ObjectMap, key: []const u8) []const u8 {
     const t = text(o, key) catch return "";
-    if (t.len > 512 or !std.unicode.utf8ValidateSlice(t)) return "";
-    for (t) |ch| if (ch < ' ' or ch == 0x7f) return "";
-    return t;
+    return if (plugin.shown(t)) t else "";
 }
 
 fn entryOf(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }!Entry {
@@ -168,8 +166,7 @@ fn entryOf(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }!En
 /// A string field of one printable line, at most 256 bytes.
 fn text(o: std.json.ObjectMap, key: []const u8) error{Bad}![]const u8 {
     const v = o.get(key) orelse return error.Bad;
-    if (v != .string or v.string.len == 0 or v.string.len > 256) return error.Bad;
-    for (v.string) |c| if (c < 0x20 or c == 0x7f) return error.Bad;
+    if (v != .string or v.string.len == 0 or v.string.len > 256 or !plugin.shown(v.string)) return error.Bad;
     return v.string;
 }
 
@@ -373,4 +370,16 @@ test "an empty or missing index suggests nothing (#217)" {
     var i = try parse(testing.allocator, "");
     defer i.deinit();
     try testing.expectEqual(null, pick(i.entries, .{ .name = "x.py", .language = null, .has_server = false }, .{}, "0.3.0"));
+}
+
+test "index text that could pass for other text is left out" {
+    var i = try parse(testing.allocator,
+        \\{ "schema": 1, "plugins": [
+        \\  { "id": "evil", "version": "1.0.0", "name": "Py‮thon", "swala": ">=0.1.0" },
+        \\  { "id": "ok", "version": "1.0.0", "name": "OK", "swala": ">=0.1.0", "description": "Fine​." } ] }
+    );
+    defer i.deinit();
+    try testing.expectEqual(1, i.entries.len);
+    try testing.expectEqualStrings("ok", i.entries[0].id);
+    try testing.expectEqualStrings("", i.entries[0].description);
 }
