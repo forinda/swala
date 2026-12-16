@@ -238,6 +238,8 @@ pub const View = struct {
     group_focus: bool = false,
     /// Drawing an editor group not active.
     drawing_other: bool = false,
+    /// A plugin suggested for the file shown (#217).
+    suggestion: @import("view/suggest_bar.zig").State = .{},
     /// The Markdown preview in this group's text's place (#211).
     md_preview_shown: bool = false,
     /// What the Markdown preview parsed and measured (#211).
@@ -718,6 +720,7 @@ pub const View = struct {
         v.vim.deinit();
         v.diff_view.deinit(v.editor.gpa);
         v.md_preview.deinit();
+        v.suggestion.deinit(v.editor.gpa);
         v.review.deinit();
         @import("view/groups.zig").deinit(v);
         v.tabs.deinit(v.editor.gpa);
@@ -803,6 +806,7 @@ pub const View = struct {
             if (r.closed) f.focus(click_id);
         }
         notice_h += try trust_bar.build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
+        notice_h += try @import("view/suggest_bar.zig").build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         var moved = try v.takeEvents(f, click_id);
         if (try v.buildChrome(f, menu_rect, area, notice_h, click_id)) moved = true;
         // The explorer under the folder's name: what's open (#164).
@@ -1128,6 +1132,7 @@ test {
     _ = @import("view/tests/icons_test.zig");
     _ = @import("view/tests/scm_test.zig");
     _ = @import("view/tests/trust_test.zig");
+    _ = @import("view/tests/suggest_test.zig");
     _ = @import("view/tests/quick_open_test.zig");
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");

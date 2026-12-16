@@ -30,6 +30,7 @@ const configMod = @import("config.zig");
 const watchMod = @import("watch.zig");
 const layersMod = @import("layers.zig");
 const plugin = @import("plugin.zig");
+const suggest = @import("suggest.zig");
 const build_options = @import("build_options");
 const Keymap = @import("keymap.zig").Keymap;
 const Files = @import("files.zig").Files;
@@ -350,6 +351,37 @@ pub const Startup = struct {
             // The folders trusted (#152).
             s.view.trust = try .load(gpa, io, dir);
             s.view.trust_store = .{ .io = io, .dir = dir };
+            // Plugins said not to suggest (#217).
+            const declined = try suggest.loadDeclined(gpa, io, dir);
+            defer gpa.free(declined);
+            s.view.suggestion.declined.ensureTotalCapacity(gpa, declined.len) catch |e| {
+                for (declined) |id| gpa.free(id);
+                return e;
+            };
+            s.view.suggestion.declined.appendSliceAssumeCapacity(declined);
+            s.view.suggestion.store = .{ .io = io, .dir = dir };
+        }
+        // The plugins index swala keeps (#98), for suggestions (#217):
+        // read, never fetched for them.
+        s.view.suggestion.on = s.config.suggest;
+        {
+            const pa = s.plugins.arena.allocator();
+            const list = try pa.alloc(@import("view/suggest_bar.zig").Installed, s.plugins.plugins.len);
+            for (list, s.plugins.plugins) |*x, p| x.* = .{ .id = p.id, .enabled = for (s.config.enabled) |e| {
+                if (std.mem.eql(u8, e.id, p.id)) break true;
+            } else false };
+            s.view.suggestion.installed = list;
+        }
+        var index_buf: [std.fs.max_path_bytes]u8 = undefined;
+        if (suggest.indexPath(&index_buf, env.get("XDG_CACHE_HOME"), env.get("HOME"))) |index_path| {
+            if (std.Io.Dir.cwd().readFileAlloc(io, index_path, gpa, .limited(suggest.max_index))) |bytes| {
+                defer gpa.free(bytes);
+                s.view.suggestion.index = try suggest.parse(gpa, bytes);
+            } else |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.FileNotFound => {},
+                else => std.log.info("{s}: {t}; no plugin suggestions", .{ index_path, e }),
+            }
         }
         s.phases.mark(io, .view);
 

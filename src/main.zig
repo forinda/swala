@@ -277,6 +277,7 @@ pub fn main(init: std.process.Init) !u8 {
     app.exit_after_first = std.mem.eql(u8, env.get("SWALA_STARTUP_EXIT") orelse "", "1");
     view.shown = .{ .ctx = &app, .call = App.shown };
     try app.apply();
+    if (shown) |o| try app.suggestFor(o);
     const wake_ui: @import("watch.zig").Done = .{ .ctx = &ui, .call = struct {
         fn call(ctx: *anyopaque) void {
             const u: *zui.Ui = @ptrCast(@alignCast(ctx));
@@ -545,6 +546,24 @@ const App = struct {
         const app: *App = @ptrCast(@alignCast(ctx));
         app.language = o.languageName();
         app.apply() catch |e| std.log.warn("{s}: options not applied: {t}", .{ o.doc.path, e });
+        app.suggestFor(o) catch |e| std.log.warn("{s}: no plugin suggested: {t}", .{ o.doc.path, e });
+    }
+
+    /// The plugin for a file swala can't color or has no server for (#217).
+    fn suggestFor(app: *App, o: *const Files.Open) error{OutOfMemory}!void {
+        if (o.doc.isUntitled()) return;
+        var ids: [64][]const u8 = undefined;
+        var n: usize = 0;
+        if (app.plugins) |set| for (set.plugins) |p| {
+            if (n == ids.len) break;
+            ids[n] = p.id;
+            n += 1;
+        };
+        try @import("view/suggest_bar.zig").consider(app.view, .{
+            .name = std.fs.path.basename(o.doc.path),
+            .language = o.languageName(),
+            .has_server = Servers.setFor(app.config, o) != null,
+        }, .{ .installed = ids[0..n], .disabled = app.config.disabled }, build_options.version);
     }
 
     fn handler(app: *App, ui: *zui.Ui) remote.Handler {
@@ -1221,6 +1240,7 @@ test {
     _ = @import("settings_window.zig");
     _ = @import("plugin.zig");
     _ = @import("markdown.zig");
+    _ = @import("suggest.zig");
     _ = @import("watch.zig");
     _ = @import("commands.zig");
     _ = @import("readme.zig");

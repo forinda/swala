@@ -227,6 +227,9 @@ pub const Config = struct {
     /// The plugins turned off (`plugins.disabled`; a higher layer's list
     /// replaces a lower one's).
     disabled: []const []const u8 = &.{},
+    /// Plugins suggested for files swala can't color or has no server
+    /// for (`plugins.suggest`, #217).
+    suggest: bool = true,
     /// The plugins whose contributions apply, by id.
     plugins_used: []const []const u8 = &.{},
     /// What each pick replaced, by language (the last per language
@@ -360,6 +363,10 @@ pub const Config = struct {
                 }
                 var pit = v.object.iterator();
                 while (pit.next()) |pe| {
+                    if (std.mem.eql(u8, pe.key_ptr.*, "suggest")) {
+                        if (pe.value_ptr.* == .bool) c.suggest = pe.value_ptr.bool else log.warn("{s}: plugins.suggest: not true or false; left out", .{file});
+                        continue;
+                    }
                     if (!std.mem.eql(u8, pe.key_ptr.*, "disabled")) {
                         log.warn("{s}: plugins.{s}: not a setting; left out", .{ file, pe.key_ptr.* });
                         continue;
@@ -1241,6 +1248,19 @@ test "plugins.disabled turns a plugin off" {
     var unknown = try loadTest(&tmp, "{}", "{ \"plugins\": { \"disabled\": [\"nope\"] } }", &set);
     defer unknown.deinit();
     try testing.expect(serverFor(&unknown, "rust") != null and serverFor(&unknown, "go") != null);
+}
+
+test "plugins.suggest turns suggestions off; on by default (#217)" {
+    var set = try testPlugins(&.{rust_plugin});
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var on = try loadTest(&tmp, "{}", "{}", &set);
+    defer on.deinit();
+    try testing.expect(on.suggest);
+    var off = try loadTest(&tmp, "{}", "{ \"plugins\": { \"suggest\": false } }", &set);
+    defer off.deinit();
+    try testing.expect(!off.suggest);
 }
 
 test "two plugins with one language: the first by id" {

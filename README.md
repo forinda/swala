@@ -303,6 +303,7 @@ with its description and a JSON Schema of its arguments.
 | `next_problem`, `previous_problem` | Select the next or previous error, warning or info |
 | `save` | Save the file |
 | `search_project`, `project_results`, `replace_project` | Search the project, read the results, replace them all |
+| `list_plugins` | The plugins installed (and whether they're on) and those suggested this run |
 | `go_to_definition`, `show_hover` | Ask the language server |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
 | `open_diff` | The file's changes since HEAD in the text's place, inline or side by side (a change bar clicked, a file chosen in Source Control, too); Escape closes them, Enter on a line goes there |
@@ -489,6 +490,17 @@ the log says how to pick the other by its full name, `<plugin>:<server>`:
 `"language_servers": { "rust": "other-rust:ra" }`. `"plugins": { "disabled": ["rust"] }` turns a plugin off
 without removing it. A plugin whose manifest is wrong, or whose `swala` range leaves this version out, is left out
 and the log says why; the plugins in use are logged at the start.
+
+#### Suggestions
+
+When a file is shown that swala can't color, or whose language has no server, swala suggests the plugin that would,
+from the plugins index (`index.json` of the [plugins repo](https://github.com/forinda/swala-plugins)'s releases),
+read from `~/.cache/swala/plugins/index.json` (`$XDG_CACHE_HOME/swala/...`) and never fetched for this. The first
+plugin by id whose `file_types` or `files` match the file (or whose `languages` name its language), that fits this
+swala and isn't installed or turned off, shows in a bar over the editor: Download opens its archive, to unpack into
+the plugins folder; Don't Suggest keeps it from being suggested again (`~/.local/state/swala/plugin-suggestions`);
+closing it is "not now". A plugin is suggested at most once a run, one at a time. `"plugins": { "suggest": false }`
+turns suggestions off. `list_plugins` tells agents what's installed and suggested; they can't install plugins.
 
 ### Themes
 
