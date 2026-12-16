@@ -95,6 +95,7 @@ pub const Plugin = struct {
     language_servers: []const Server = &.{},
     grammars: []const Grammar = &.{},
     themes: []const Theme = &.{},
+    icon_sets: []const IconSet = &.{},
     /// Its WebAssembly code (#234), run by `code_plugin.zig`.
     code: ?Code = null,
 };
@@ -131,6 +132,32 @@ pub const Theme = struct {
     light: []const u8,
     dark: []const u8,
 };
+
+/// An icon set a plugin contributes (#103): an Iconify JSON set in its
+/// folder (`set`, absolute) and which of its icons files get.
+pub const IconSet = struct {
+    name: []const u8,
+    title: []const u8,
+    set: []const u8,
+    files: FileIcons,
+};
+
+/// Icon names by file type (`.zig`, without case), whole file name and
+/// folder name, with a default for files and one for folders ("": none).
+pub const FileIcons = struct {
+    types: []const NamedIcon = &.{},
+    names: []const NamedIcon = &.{},
+    folders: []const NamedIcon = &.{},
+    file: []const u8 = "",
+    folder: []const u8 = "",
+};
+
+pub const NamedIcon = struct { key: []const u8, icon: []const u8 };
+
+/// Icon sets read from one manifest, and entries per map; the rest are
+/// left out.
+pub const max_icon_sets = 8;
+pub const max_icon_entries = 1024;
 
 /// Themes read from one manifest; the rest are left out.
 pub const max_themes = 32;
@@ -325,10 +352,95 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
                 if (try themeOf(a, p.path, i, item)) |t| try out.append(a, t);
             }
             p.themes = out.items;
-        } else if (known(k, &.{ "formatters", "linters", "icon_sets" })) {
+        } else if (std.mem.eql(u8, k, "icon_sets")) {
+            if (v != .array) {
+                warn("{s}/plugin.json: contributes.icon_sets: not a list; left out", .{p.path});
+                continue;
+            }
+            var out: std.ArrayList(IconSet) = .empty;
+            for (v.array.items, 0..) |item, i| {
+                if (out.items.len == max_icon_sets) {
+                    warn("{s}/plugin.json: contributes.icon_sets: over {d}; the rest left out", .{ p.path, max_icon_sets });
+                    break;
+                }
+                if (try iconSetOf(a, p.path, i, item)) |t| try out.append(a, t);
+            }
+            p.icon_sets = out.items;
+        } else if (known(k, &.{ "formatters", "linters" })) {
             log.debug("{s}/plugin.json: contributes.{s}: not used yet", .{ p.path, k });
         } else warn("{s}/plugin.json: contributes.{s}: not a kind of contribution; left out", .{ p.path, k });
     }
+}
+
+/// `{ "name", "title", "set": "<file>.json", "files": { "types",
+/// "names", "folders", "file", "folder" } }`; null, warned, when its set
+/// isn't a `.json` file inside the plugin's folder. A wrong entry of its
+/// map is left out alone.
+fn iconSetOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?IconSet {
+    if (v != .object) {
+        warn("{s}/plugin.json: icon_sets[{d}]: not an object; left out", .{ path, i });
+        return null;
+    }
+    const o = v.object;
+    const name = str(o, "name") orelse "";
+    if (!validId(name)) {
+        warn("{s}/plugin.json: icon_sets[{d}]: no name (a-z, 0-9 and -); left out", .{ path, i });
+        return null;
+    }
+    const title = str(o, "title") orelse name;
+    if (title.len == 0 or title.len > 128 or !shown(title)) {
+        warn("{s}/plugin.json: icon set {s}: title: not a line of text; left out", .{ path, name });
+        return null;
+    }
+    const set = (if (o.get("set")) |x| try inside(a, path, x) else null) orelse "";
+    if (!std.mem.endsWith(u8, set, ".json")) {
+        warn("{s}/plugin.json: icon set {s}: set: not a .json file inside the plugin's folder; left out", .{ path, name });
+        return null;
+    }
+    var files: FileIcons = .{};
+    if (o.get("files")) |fv| if (fv == .object) {
+        const m = fv.object;
+        files.types = try iconMap(a, path, name, m, "types", true);
+        files.names = try iconMap(a, path, name, m, "names", false);
+        files.folders = try iconMap(a, path, name, m, "folders", false);
+        files.file = iconName(path, name, m, "file");
+        files.folder = iconName(path, name, m, "folder");
+    } else warn("{s}/plugin.json: icon set {s}: files: not an object; left out", .{ path, name });
+    return .{ .name = name, .title = title, .set = set, .files = files };
+}
+
+/// `files.<key>`: keys (types: `.ext`, lowercased; else names) to icon
+/// names (`validId`'s form), at most `max_icon_entries`.
+fn iconMap(a: std.mem.Allocator, path: []const u8, set: []const u8, m: std.json.ObjectMap, key: []const u8, types: bool) error{OutOfMemory}![]const NamedIcon {
+    const v = m.get(key) orelse return &.{};
+    if (v != .object) {
+        warn("{s}/plugin.json: icon set {s}: files.{s}: not an object; left out", .{ path, set, key });
+        return &.{};
+    }
+    var out: std.ArrayList(NamedIcon) = .empty;
+    var it = v.object.iterator();
+    while (it.next()) |e| {
+        if (out.items.len == max_icon_entries) {
+            warn("{s}/plugin.json: icon set {s}: files.{s}: over {d}; the rest left out", .{ path, set, key, max_icon_entries });
+            break;
+        }
+        const k = e.key_ptr.*;
+        const ok = if (types) extensionOk(k) else fileNameOk(k) and std.mem.indexOfScalar(u8, k, '*') == null;
+        const icon = if (e.value_ptr.* == .string and validId(e.value_ptr.string)) e.value_ptr.string else "";
+        if (!ok or icon.len == 0) {
+            warn("{s}/plugin.json: icon set {s}: files.{s}.{s}: not a name and an icon's; left out", .{ path, set, key, k });
+            continue;
+        }
+        try out.append(a, .{ .key = if (types) try std.ascii.allocLowerString(a, k) else k, .icon = icon });
+    }
+    return out.items;
+}
+
+fn iconName(path: []const u8, set: []const u8, m: std.json.ObjectMap, key: []const u8) []const u8 {
+    const v = m.get(key) orelse return "";
+    if (v == .string and validId(v.string)) return v.string;
+    warn("{s}/plugin.json: icon set {s}: files.{s}: not an icon's name; left out", .{ path, set, key });
+    return "";
 }
 
 /// `{ "name", "title", "light", "dark" }`: both variants, `.json` files
@@ -1071,6 +1183,41 @@ test "a manifest's themes (#86): both variants, inside its folder, else left out
     // No title: its name.
     try testing.expectEqualStrings("plain", p.themes[1].title);
     try testing.expectEqual(before + 5, problems);
+}
+
+test "a manifest's icon sets (#103): an Iconify file inside its folder, and a map; wrong entries left out" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // the warnings are what's tested
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const before = problems;
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "rust", "name": "Rust", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "icon_sets": [
+        \\    { "name": "seti", "title": "Seti", "set": "icons/seti.json",
+        \\      "files": { "types": { ".zig": "zig", ".RS": "rust", "zig": "bad", ".x": 5 },
+        \\                 "names": { "build.zig": "zig-build", "a/b": "bad", "x": "Not An Id" }, "folders": { "src": "folder-src" },
+        \\                 "file": "file", "folder": "folder" } },
+        \\    { "name": "out", "set": "../x.json", "files": {} },
+        \\    { "name": "png", "set": "i.png", "files": {} },
+        \\    { "name": "spoof", "title": "Se\u202eti", "set": "i.json", "files": {} },
+        \\    { "name": "nomap", "set": "i.json" } ] } }
+    , "rust")).?;
+    try testing.expectEqual(2, p.icon_sets.len);
+    const s = p.icon_sets[0];
+    try testing.expectEqualStrings("Seti", s.title);
+    try testing.expectEqualStrings("/p/rust/icons/seti.json", s.set);
+    try testing.expectEqual(2, s.files.types.len);
+    try testing.expectEqualStrings(".rs", s.files.types[1].key); // lowercased
+    try testing.expectEqualStrings("rust", s.files.types[1].icon);
+    try testing.expectEqual(1, s.files.names.len);
+    try testing.expectEqualStrings("folder-src", s.files.folders[0].icon);
+    try testing.expectEqualStrings("folder", s.files.folder);
+    // No map: plain defaults (none), and its title its name.
+    try testing.expectEqualStrings("nomap", p.icon_sets[1].title);
+    try testing.expectEqualStrings("", p.icon_sets[1].files.file);
+    try testing.expectEqual(before + 7, problems);
 }
 
 test "a manifest gives its servers and file types" {

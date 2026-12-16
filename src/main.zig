@@ -18,6 +18,8 @@ const plugin_install = @import("plugin_install.zig");
 const log = @import("log.zig");
 const plugin = @import("plugin.zig");
 const plugin_cli = @import("plugin_cli.zig");
+const icons = @import("icons.zig");
+const iconSet = @import("icon_set.zig");
 const languages = @import("syntax/languages.zig");
 const suggest = @import("suggest.zig");
 const View = @import("view.zig").View;
@@ -289,6 +291,8 @@ pub fn main(init: std.process.Init) !u8 {
     view.shown = .{ .ctx = &app, .call = App.shown };
     try app.setPanels();
     try app.apply();
+    app.useIcons();
+    defer app.dropIcons();
     if (shown) |o| try app.suggestFor(o);
     const wake_ui: @import("watch.zig").Done = .{ .ctx = &ui, .call = struct {
         fn call(ctx: *anyopaque) void {
@@ -770,6 +774,29 @@ const App = struct {
     /// `themes/` (as at startup: what can't be used is the default's,
     /// warned of), drawn from the next frame in the variant the desktop
     /// asks for; highlighters resolve their captures in it again.
+    /// The icon set config.json's `icon_set` names, opened anew (#103);
+    /// none: swala's own icons.
+    fn useIcons(app: *App) void {
+        app.dropIcons();
+        const name = app.config.icon_set;
+        if (name.len == 0) return;
+        const found = iconSet.find(app.config.enabled, name) orelse return;
+        const set = app.gpa.create(iconSet.Set) catch return;
+        set.* = iconSet.Set.open(app.gpa, app.io, found[0], found[1]) catch |e| {
+            std.log.warn("icon set {s}: {s}: {t}; swala's own icons are drawn", .{ name, found[1].set, e });
+            app.gpa.destroy(set);
+            return;
+        };
+        icons.set = set;
+    }
+
+    fn dropIcons(app: *App) void {
+        const set = icons.set orelse return;
+        icons.set = null;
+        set.deinit();
+        app.gpa.destroy(set);
+    }
+
     fn reloadTheme(app: *App) void {
         const pair = app.themes orelse return;
         const theme = app.theme orelse return;
@@ -877,9 +904,11 @@ const App = struct {
         const new_theme = anew or !std.mem.eql(u8, fresh.theme.light, app.config.theme.light) or !std.mem.eql(u8, fresh.theme.dark, app.config.theme.dark) or
             !samePlugins(fresh.enabled, app.config.enabled);
         const new_keys = fresh.keymap_preset != app.config.keymap_preset;
+        const new_icons = anew or !std.mem.eql(u8, fresh.icon_set, app.config.icon_set) or !samePlugins(fresh.enabled, app.config.enabled);
         app.config.deinit();
         app.config.* = fresh;
         if (new_theme) app.reloadTheme();
+        if (new_icons) app.useIcons();
         if (new_font) app.reloadFont();
         if (new_keys) try app.reloadKeys();
         try app.setPanels();
@@ -1363,6 +1392,8 @@ test {
     _ = @import("plugin_install.zig");
     _ = @import("plugin_index.zig");
     _ = @import("plugin_cli.zig");
+    _ = @import("icon_set.zig");
+    _ = @import("problems_panel.zig");
     _ = @import("markdown.zig");
     _ = @import("suggest.zig");
     _ = @import("watch.zig");
@@ -1806,6 +1837,57 @@ test "plugin themes (#86): named in config.json, followed as the plugin is turne
     try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/sea/themes/d.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"background\": \"#000022\" } }" });
     try app.reloadPlugins();
     try std.testing.expectEqual(zui.Color.hex(0x000022), s.themes.dark.ui.colors.background);
+}
+
+test "plugin icon sets (#103): named in config.json, followed as it changes and as the plugin is turned off and on" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // the missing set's warning is expected
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.createDirPath(io, "data/swala/plugins/seti");
+    try tmp.dir.createDirPath(io, "config/swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/seti/plugin.json", .data =
+        \\{ "schema": 1, "id": "seti", "name": "Seti", "version": "1.0.0", "swala": ">=0.0.1",
+        \\  "contributes": { "icon_sets": [ { "name": "seti", "set": "seti.json", "files": { "types": { ".zig": "zig" } } } ] } }
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/seti/seti.json", .data =
+        \\{ "prefix": "s", "icons": { "zig": { "body": "<path d=\"M0 0h16v16H0z\" fill=\"currentColor\"/>" } } }
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"icon_set\": \"seti\" }" });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path, .startup = &s };
+    defer app.dropIcons();
+    const own = icons.file("x.rs", false, false); // none in the set
+    app.useIcons();
+    try std.testing.expect(icons.file("main.zig", false, false).shapes.ptr != zui.icons.lucide.file_code.shapes.ptr);
+    try std.testing.expectEqual(own.shapes.ptr, icons.file("x.rs", false, false).shapes.ptr);
+    // Turned off: swala's own.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"icon_set\": \"seti\", \"plugins\": { \"disabled\": [\"seti\"] } }" });
+    try app.reload();
+    try std.testing.expectEqual(zui.icons.lucide.file_code.shapes.ptr, icons.file("main.zig", false, false).shapes.ptr);
+    // On again: its icons.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"icon_set\": \"seti\" }" });
+    try app.reload();
+    try std.testing.expect(icons.file("main.zig", false, false).shapes.ptr != zui.icons.lucide.file_code.shapes.ptr);
+    // None named: swala's own.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{}" });
+    try app.reload();
+    try std.testing.expectEqual(zui.icons.lucide.file_code.shapes.ptr, icons.file("main.zig", false, false).shapes.ptr);
 }
 
 test "plugin panels (#235): a code plugin's panels follow plugins.disabled" {

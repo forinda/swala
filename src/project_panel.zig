@@ -28,6 +28,7 @@ const Search = search.Search;
 const find = @import("find.zig");
 const Rope = @import("rope.zig").Rope;
 const View = @import("view.zig").View;
+const icons = @import("icons.zig");
 const replace = @import("project/replace.zig");
 const Regex = @import("regex/Regex.zig");
 
@@ -339,8 +340,15 @@ pub const ProjectPanel = struct {
                 hl[1] = .{ .start = @intCast(t.new.start), .end = @intCast(t.new.end), .color = c.accent };
                 try w.label(f, .{ .x = inner.x + pad, .y = inner.y, .w = @max(0, inner.w - pad), .h = inner.h }, t.text, .{ .highlight = hl });
             } else {
+                // Its file's icon (#103), muted, then its path and count.
                 const text = try std.fmt.allocPrint(f.arena, "{s}  ({d})", .{ fm.path, fm.matches.len });
-                try w.label(f, inner, text, .{ .color = c.text_muted });
+                const isz = @round(16 * s);
+                var at_x = inner.x;
+                if (inner.w > isz + pad) {
+                    try w.icon(f, .{ .x = at_x, .y = inner.y + @round((inner.h - isz) / 2), .w = isz, .h = isz }, icons.file(std.fs.path.basename(fm.path), false, false), .{ .color = c.text_muted });
+                    at_x += isz + pad / 2;
+                }
+                try w.label(f, .{ .x = at_x, .y = inner.y, .w = @max(0, inner.x + inner.w - at_x), .h = inner.h }, text, .{ .color = c.text_muted });
             }
         }
         const res = try l.end();

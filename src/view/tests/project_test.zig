@@ -3,6 +3,7 @@
 //! Project search and replace, and showing another editor in the view. (#124: out of view.zig)
 
 const std = @import("std");
+const zui = @import("zui");
 const Editor = @import("../../Editor.zig");
 const harness = @import("../test_harness.zig");
 const Buffer = Editor.Buffer;
@@ -67,6 +68,34 @@ test "project search: its options are toggle buttons named in words, pressed whe
     try h.frame();
     try std.testing.expect(h.view.project.case_sensitive);
     try std.testing.expect(nodeOf(&h.ui, .toggle_button, "Match Case").?.state.pressed);
+}
+
+test "project search: a file's row starts with its file's icon, in the muted text color; its name is the row's (#103)" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    h.key(.f, .{ .ctrl = true, .shift = true });
+    h.w.inject(.{ .text = .init("const cat") }); // in src/b.zig only
+    try h.frame();
+    try ProjectFixture.settle(&h);
+    // A window tall enough for the results.
+    var f = try h.ui.begin(800, 600, 1);
+    try h.view.build(&f);
+    try f.end();
+    const row = for (f.semantics.nodes.items) |n| {
+        if (n.role == .label and std.mem.eql(u8, n.label, "src/b.zig  (1)")) break n;
+    } else return error.TestNoFileRow;
+    // Its icon: a path in the muted text color, placed left of the
+    // name in the row (an icon's grid placed by its transform).
+    var icon = false;
+    for (f.list.commands.items) |cmd| if (cmd == .path and cmd.path.paint == .solid and std.meta.eql(cmd.path.paint.solid, f.theme.colors.text_muted)) {
+        const t = cmd.path.transform;
+        if (t.e >= row.bounds.x - 24 and t.e < row.bounds.x and t.f >= row.bounds.y and t.f < row.bounds.y + row.bounds.h) icon = true;
+    };
+    try std.testing.expect(icon);
 }
 
 test "a folder in the files field (src/) searches the files under it" {
