@@ -229,6 +229,10 @@ pub const Startup = struct {
         s.keys_seen = watchMod.stamp(io, s.layers.dirs(), Keymap.file_name);
         // Plugins: folders in the data folders (#96), between the
         // machine's layer and the user's.
+        // An install or removal cut short (#98) left its folder behind.
+        var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const plugins_root = plugin.userRoot(&root_buf, places);
+        if (plugins_root) |r| @import("plugin_install.zig").cleanup(io, r);
         s.plugins = try plugin.scan(gpa, io, places, build_options.version);
         errdefer s.plugins.deinit();
         if (s.plugins.plugins.len > 0) {
@@ -361,8 +365,7 @@ pub const Startup = struct {
             s.view.suggestion.declined.appendSliceAssumeCapacity(declined);
             s.view.suggestion.store = .{ .io = io, .dir = dir };
         }
-        // The plugins index swala keeps (#98), for suggestions (#217):
-        // read, never fetched for them.
+        // The plugins index swala keeps (#98), for suggestions (#217).
         s.view.suggestion.on = s.config.suggest;
         {
             const pa = s.plugins.arena.allocator();
@@ -371,9 +374,17 @@ pub const Startup = struct {
                 if (std.mem.eql(u8, e.id, p.id)) break true;
             } else false };
             s.view.suggestion.installed = list;
+            // Install puts plugins in the user's folder (#98).
+            if (plugins_root) |r| s.view.suggestion.plugins = .{ .io = io, .root = try pa.dupe(u8, r), .version = build_options.version };
         }
         var index_buf: [std.fs.max_path_bytes]u8 = undefined;
         if (suggest.indexPath(&index_buf, env.get("XDG_CACHE_HOME"), env.get("HOME"))) |index_path| {
+            // Fetched from plugins.sources once a day (#98); copied, as a
+            // reload frees the config's.
+            const pa = s.plugins.arena.allocator();
+            const sources = try pa.alloc([]const u8, s.config.sources.len);
+            for (sources, s.config.sources) |*to, x| to.* = try pa.dupe(u8, x);
+            s.view.suggestion.refresh = .{ .io = io, .path = try pa.dupe(u8, index_path), .sources = sources };
             if (std.Io.Dir.cwd().readFileAlloc(io, index_path, gpa, .limited(suggest.max_index))) |bytes| {
                 defer gpa.free(bytes);
                 s.view.suggestion.index = try suggest.parse(gpa, bytes);

@@ -2,20 +2,68 @@
 
 //! A plugin suggested (#217): an info bar over the editor when the file
 //! shown has a plugin in the index that would color it or give it a
-//! language server (`suggest.zig` picks it). "Download" opens the
-//! plugin's archive through the desktop, to unpack into the plugins
-//! folder; "Don't Suggest" keeps it from being suggested again (the state
-//! folder's `plugin-suggestions`); closing it is "not now". One bar at a
-//! time, each plugin at most once a run.
-// ponytail: no Install button until swala installs plugins itself (#98),
-// which then also keeps the index this reads.
+//! language server (`suggest.zig` picks it). "Install" downloads the
+//! plugin's archive and installs it into the user's plugins folder
+//! (#98, `plugin_install.zig`), checked against the index's checksum;
+//! without a plugins folder, "Download" opens the archive through the
+//! desktop. "Don't Suggest" keeps it from being suggested again (the
+//! state folder's `plugin-suggestions`); closing it is "not now". One bar
+//! at a time, each plugin at most once a run.
+// ponytail: an installed plugin is used after a restart, and unpacked on
+// the frame thread (at most `archive.max_unpacked`); live reload comes
+// with the Plugins page (#100).
 
 const std = @import("std");
 const zui = @import("zui");
 const suggest = @import("../suggest.zig");
+const archive = @import("../plugin_archive.zig");
+const plugin_install = @import("../plugin_install.zig");
+const plugin_index = @import("../plugin_index.zig");
+const log = std.log.scoped(.plugins);
 const View = @import("../view.zig").View;
 
 pub const Installed = struct { id: []const u8, enabled: bool };
+
+pub const Plugins = struct {
+    io: std.Io,
+    /// The user's plugins folder (`plugin.userRoot`).
+    root: []const u8,
+    /// swala's version, which the plugin must fit.
+    version: []const u8,
+};
+
+pub const Refresh = struct {
+    io: std.Io,
+    /// The cached index (`suggest.indexPath`).
+    path: []const u8,
+    /// `plugins.sources`.
+    sources: []const []const u8,
+};
+
+/// A plugin being downloaded: what the request was for, owned.
+pub const Installing = struct {
+    id: u32,
+    plugin: []u8 = &.{},
+    name: []u8 = &.{},
+    version: []u8 = &.{},
+    sha256: [64]u8 = undefined,
+
+    /// One for `e`, its strings copied.
+    pub fn of(gpa: std.mem.Allocator, id: u32, e: *const suggest.Entry) error{OutOfMemory}!Installing {
+        var i: Installing = .{ .id = id, .sha256 = e.sha256[0..64].* };
+        errdefer i.deinit(gpa);
+        i.plugin = try gpa.dupe(u8, e.id);
+        i.name = try gpa.dupe(u8, e.name);
+        i.version = try gpa.dupe(u8, e.version);
+        return i;
+    }
+
+    fn deinit(i: Installing, gpa: std.mem.Allocator) void {
+        gpa.free(i.plugin);
+        gpa.free(i.name);
+        gpa.free(i.version);
+    }
+};
 
 pub const State = struct {
     index: ?suggest.Index = null,
@@ -33,6 +81,22 @@ pub const State = struct {
     current: ?*const suggest.Entry = null,
     revealed: bool = false,
     serial: u64 = 0,
+    /// Where Install puts plugins (#98); null: no Install.
+    plugins: ?Plugins = null,
+    /// The archive Install is downloading.
+    installing: ?Installing = null,
+    /// Where the index is kept and fetched from (#98); null: read only.
+    refresh: ?Refresh = null,
+    /// The indexes being fetched: their requests' ids.
+    fetching: std.ArrayList(u32) = .empty,
+    /// The indexes fetched so far; owned.
+    bodies: std.ArrayList([]u8) = .empty,
+    /// Whether the indexes were asked for this run.
+    refreshed: bool = false,
+    /// How many index requests were sent this run.
+    asked: usize = 0,
+    /// The fetched index, waiting for no bar to borrow `index`.
+    next: ?suggest.Index = null,
     buf: [320]u8 = undefined,
     len: usize = 0,
 
@@ -42,6 +106,11 @@ pub const State = struct {
         s.declined.deinit(gpa);
         for (s.shown.items) |x| gpa.free(x);
         s.shown.deinit(gpa);
+        if (s.installing) |i| i.deinit(gpa);
+        s.fetching.deinit(gpa);
+        for (s.bodies.items) |x| gpa.free(x);
+        s.bodies.deinit(gpa);
+        if (s.next) |*i| i.deinit();
         s.* = .{};
     }
 
@@ -69,22 +138,34 @@ pub fn consider(v: *View, want: suggest.Want, skip: suggest.Skip, version: []con
         n += 1;
     }
     if (n == 0) w.writeAll("colors") catch {};
-    w.writeAll(") would help. Download it into ~/.local/share/swala/plugins/.") catch {};
+    w.writeAll(if (installable(s, e)) ") would help." else ") would help. Download it into ~/.local/share/swala/plugins/.") catch {};
     s.len = w.end;
     s.current = e;
     s.revealed = true;
     s.serial +%= 1;
 }
 
+fn installable(s: *const State, e: *const suggest.Entry) bool {
+    return s.plugins != null and s.installing == null and e.sha256.len == 64 and e.url.len > 0;
+}
+
 /// The bar across the top of `area`; its height.
 pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
     const s = &v.suggestion;
+    try startRefresh(v, f);
+    take(v, f.fetched);
+    if (s.current == null) if (s.next) |n| {
+        if (s.index) |*i| i.deinit();
+        s.index = n;
+        s.next = null;
+    };
     const e = s.current orelse return 0;
     if (!s.revealed) return 0;
     var dont_buf: [96]u8 = undefined;
     const dont = std.fmt.bufPrint(&dont_buf, "Don't Suggest {s}", .{e.name}) catch "Don't Suggest";
+    const install = installable(s, e);
     const actions = [_]zui.Action{
-        .{ .name = "download", .label = "Download", .enabled = e.url.len > 0 },
+        if (install) .{ .name = "install", .label = "Install" } else .{ .name = "download", .label = "Download", .enabled = e.url.len > 0 },
         .{ .name = "decline", .label = dont },
     };
     const r = try zui.widgets.infoBar(f, @src(), area, s.text(), &s.revealed, .{
@@ -94,7 +175,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
     });
     for (r.pressed) |k| switch (k) {
         0 => {
-            _ = f.openUri(e.url) catch |err| v.say(.warning, "The download didn't open: {t}.", .{err});
+            if (install) try startInstall(v, f, e) else _ = f.openUri(e.url) catch |err| v.say(.warning, "The download didn't open: {t}.", .{err});
             s.revealed = false;
         },
         else => {
@@ -113,4 +194,102 @@ pub fn decline(v: *View, id: []const u8) error{OutOfMemory}!void {
     for (s.declined.items) |x| if (std.mem.eql(u8, x, id)) return;
     try s.declined.append(gpa, try gpa.dupe(u8, id));
     if (s.store) |st| suggest.saveDeclined(st.io, st.dir, @ptrCast(s.declined.items));
+}
+
+fn startInstall(v: *View, f: *zui.Ui.Frame, e: *const suggest.Entry) error{OutOfMemory}!void {
+    const s = &v.suggestion;
+    const gpa = v.editor.gpa;
+    const id = f.fetch(.{
+        .url = e.url,
+        .headers = &.{.{ .name = "User-Agent", .value = "swala" }},
+        .limits = .{ .body_bytes = archive.max_archive },
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return v.say(.warning, "{s} couldn't be downloaded: {t}.", .{ e.name, err }),
+    };
+    errdefer f.cancel(id);
+    s.installing = try .of(gpa, id, e);
+}
+
+/// The indexes asked for once a run, when the cache is a day old or
+/// missing.
+fn startRefresh(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
+    const s = &v.suggestion;
+    const r = s.refresh orelse return;
+    if (s.refreshed) return;
+    s.refreshed = true;
+    if (plugin_index.fresh(r.io, r.path, std.Io.Clock.real.now(r.io))) return;
+    try s.fetching.ensureTotalCapacity(v.editor.gpa, r.sources.len);
+    for (r.sources) |url| {
+        const id = f.fetch(.{
+            .url = url,
+            .headers = &.{.{ .name = "User-Agent", .value = "swala" }},
+            .limits = .{ .body_bytes = suggest.max_index },
+        }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                log.info("plugins index {s}: {t}", .{ url, err });
+                continue;
+            },
+        };
+        s.fetching.appendAssumeCapacity(id);
+        s.asked += 1;
+    }
+}
+
+/// The indexes asked for among `fetched`: once all came, merged, cached,
+/// and used once no bar borrows the index.
+fn takeIndexes(v: *View, fetched: []const zui.Ui.Fetched) void {
+    const s = &v.suggestion;
+    const gpa = v.editor.gpa;
+    if (s.fetching.items.len == 0) return;
+    for (fetched) |x| {
+        const at = std.mem.indexOfScalar(u32, s.fetching.items, x.id) orelse continue;
+        _ = s.fetching.swapRemove(at);
+        const r = x.result catch |err| {
+            log.info("plugins index: {t}", .{err});
+            continue;
+        };
+        if (!r.ok()) {
+            log.info("plugins index: HTTP {d}", .{r.status});
+            continue;
+        }
+        const body = gpa.dupe(u8, r.body) catch continue;
+        s.bodies.append(gpa, body) catch gpa.free(body);
+    }
+    if (s.fetching.items.len > 0 or s.bodies.items.len == 0) return;
+    defer {
+        for (s.bodies.items) |x| gpa.free(x);
+        s.bodies.clearRetainingCapacity();
+    }
+    var merged = plugin_index.merge(gpa, @ptrCast(s.bodies.items)) catch return;
+    if (s.refresh) |r| plugin_index.write(gpa, r.io, r.path, &merged) catch |err| log.info("{s}: {t}; the plugins index isn't kept", .{ r.path, err });
+    if (s.next) |*n| n.deinit();
+    s.next = merged;
+}
+
+/// What came for the bar among `fetched`: the indexes, and the archive
+/// Install asked for (installed, and what happened said).
+pub fn take(v: *View, fetched: []const zui.Ui.Fetched) void {
+    takeIndexes(v, fetched);
+    const s = &v.suggestion;
+    if (s.current == null) if (s.next) |n| {
+        if (s.index) |*i| i.deinit();
+        s.index = n;
+        s.next = null;
+    };
+    const i = s.installing orelse return;
+    const got = for (fetched) |x| {
+        if (x.id == i.id) break x;
+    } else return;
+    s.installing = null;
+    defer i.deinit(v.editor.gpa);
+    const p = s.plugins orelse return;
+    const r = got.result catch |err| return v.say(.warning, "{s} couldn't be downloaded: {t}.", .{ i.name, err });
+    if (!r.ok()) return v.say(.warning, "{s} couldn't be downloaded: HTTP {d}.", .{ i.name, r.status });
+    _ = plugin_install.install(v.editor.gpa, p.io, p.root, i.plugin, r.body, &i.sha256, p.version) catch |err| return switch (err) {
+        error.Checksum => v.say(.warning, "{s}: the download isn't the one the index names; nothing installed.", .{i.name}),
+        else => v.say(.warning, "{s} wasn't installed: {t}.", .{ i.name, err }),
+    };
+    v.say(.info, "Installed {s} {s}. Restart swala to use it.", .{ i.name, i.version });
 }

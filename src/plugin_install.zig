@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: MIT
+
+//! Installing, updating and removing a plugin (#98) in the user's plugins
+//! folder (`$XDG_DATA_HOME/swala/plugins`), from its archive as the index
+//! names it (`plugin_archive.zig`).
+//!
+//! Nothing half done is ever a plugin: the archive's SHA-256 is checked
+//! first, it is unpacked into `.<id>.new/` (a dot folder, which `plugin.scan`
+//! skips), its manifest read as swala would (its id the folder's), and only
+//! then renamed into place; a copy already there is renamed aside to
+//! `.<id>.old/` first and deleted after. `cleanup` removes what an
+//! interrupted install left. On update, the old `bin/` (language servers
+//! downloaded for it, #99) is kept when the new manifest pins the same
+//! downloads.
+// ponytail: two swala processes installing the same plugin at once race on
+// `.<id>.new`; a lock file in the plugins folder if that ever matters.
+
+const std = @import("std");
+const Io = std.Io;
+const archive = @import("plugin_archive.zig");
+const plugin = @import("plugin.zig");
+const jsonc = @import("jsonc.zig");
+
+const log = std.log.scoped(.swala);
+
+pub const Error = archive.Error || error{
+    /// The archive isn't the one the index names (its SHA-256).
+    Checksum,
+    /// The archive's folder or manifest isn't plugin `id`'s, or swala
+    /// refuses its manifest (the log says why).
+    NotThePlugin,
+    /// No such plugin in the user's folder.
+    NotInstalled,
+    /// The plugins folder couldn't be written.
+    Files,
+};
+
+pub const Done = enum { installed, updated };
+
+/// Installs `gz`, plugin `id`'s archive, into `root` (the user's plugins
+/// folder, made if missing), or updates the copy there. `sha256` is the
+/// index's, in hex; `swala_version` the running swala's.
+pub fn install(gpa: std.mem.Allocator, io: Io, root: []const u8, id: []const u8, gz: []const u8, sha256: []const u8, swala_version: []const u8) Error!Done {
+    if (!plugin.validId(id)) return error.NotThePlugin;
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(gz, &digest, .{});
+    var want: [32]u8 = undefined;
+    const parsed = std.fmt.hexToBytes(&want, sha256) catch return error.Checksum;
+    if (parsed.len != 32 or !std.mem.eql(u8, &digest, &want)) return error.Checksum;
+
+    var a = try archive.read(gpa, gz);
+    defer a.deinit(gpa);
+    if (!std.mem.eql(u8, a.top, id)) return error.NotThePlugin;
+
+    Io.Dir.cwd().createDirPath(io, root) catch return error.Files;
+    var dir = Io.Dir.cwd().openDir(io, root, .{}) catch return error.Files;
+    defer dir.close(io);
+    var new_buf: [plugin.max_id + 8]u8 = undefined;
+    var old_buf: [plugin.max_id + 8]u8 = undefined;
+    const new = std.fmt.bufPrint(&new_buf, ".{s}.new", .{id}) catch unreachable;
+    const old = std.fmt.bufPrint(&old_buf, ".{s}.old", .{id}) catch unreachable;
+    dir.deleteTree(io, new) catch return error.Files;
+    errdefer dir.deleteTree(io, new) catch {};
+    dir.createDir(io, new, .default_dir) catch return error.Files;
+    {
+        var into = dir.openDir(io, new, .{}) catch return error.Files;
+        defer into.close(io);
+        archive.unpack(&a, io, into) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.Files;
+    }
+
+    // Read as swala will: refused here, nothing changes.
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const new_manifest = try manifestOf(ar, io, dir, new);
+    const path = try std.fmt.allocPrint(ar, "{s}/{s}", .{ root, id });
+    if (try plugin.parse(ar, new_manifest orelse return error.NotThePlugin, id, path, .user, swala_version) == null) return error.NotThePlugin;
+
+    const had = if (dir.statFile(io, id, .{ .follow_symlinks = false })) |st| st.kind == .directory else |_| false;
+    if (had) {
+        // Downloads pinned alike: the old bin/ stays (unless the archive
+        // brings its own).
+        const old_manifest = try manifestOf(ar, io, dir, id);
+        if (old_manifest) |om| if (!a.hasBin() and try samePins(ar, om, new_manifest.?)) {
+            const from = try std.fmt.allocPrint(ar, "{s}/bin", .{id});
+            const to = try std.fmt.allocPrint(ar, "{s}/bin", .{new});
+            Io.Dir.rename(dir, from, dir, to, io) catch |e| if (e != error.FileNotFound) return error.Files;
+        };
+        dir.deleteTree(io, old) catch return error.Files;
+        Io.Dir.rename(dir, id, dir, old, io) catch return error.Files;
+    }
+    Io.Dir.rename(dir, new, dir, id, io) catch {
+        // Put the old one back.
+        if (had) Io.Dir.rename(dir, old, dir, id, io) catch {};
+        return error.Files;
+    };
+    if (had) dir.deleteTree(io, old) catch |e| log.info("{s}/{s}: {t}; removed at the next start", .{ root, old, e });
+    return if (had) .updated else .installed;
+}
+
+/// Removes plugin `id` from `root`. Its servers must be stopped first.
+pub fn remove(io: Io, root: []const u8, id: []const u8) Error!void {
+    if (!plugin.validId(id)) return error.NotInstalled;
+    var dir = Io.Dir.cwd().openDir(io, root, .{}) catch return error.NotInstalled;
+    defer dir.close(io);
+    const st = dir.statFile(io, id, .{ .follow_symlinks = false }) catch return error.NotInstalled;
+    if (st.kind != .directory) return error.NotInstalled;
+    // Aside first, so a removal cut short leaves no half plugin.
+    var old_buf: [plugin.max_id + 8]u8 = undefined;
+    const old = std.fmt.bufPrint(&old_buf, ".{s}.old", .{id}) catch unreachable;
+    dir.deleteTree(io, old) catch return error.Files;
+    Io.Dir.rename(dir, id, dir, old, io) catch return error.Files;
+    dir.deleteTree(io, old) catch |e| log.info("{s}/{s}: {t}; removed at the next start", .{ root, old, e });
+}
+
+/// Removes what interrupted installs and removals left in `root`:
+/// `.<id>.new` and `.<id>.old` folders.
+pub fn cleanup(io: Io, root: []const u8) void {
+    var dir = Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+    var names: [64][plugin.max_id + 8]u8 = undefined;
+    var lens: [64]usize = undefined;
+    var n: usize = 0;
+    var it = dir.iterate();
+    while (it.next(io) catch null) |e| {
+        if (n == names.len) break;
+        if (e.kind != .directory or e.name.len > names[0].len or e.name.len < 6 or e.name[0] != '.') continue;
+        if (!std.mem.endsWith(u8, e.name, ".new") and !std.mem.endsWith(u8, e.name, ".old")) continue;
+        @memcpy(names[n][0..e.name.len], e.name);
+        lens[n] = e.name.len;
+        n += 1;
+    }
+    for (names[0..n], lens[0..n]) |*name, len| {
+        log.info("{s}/{s}: left by an install cut short; removed", .{ root, name[0..len] });
+        dir.deleteTree(io, name[0..len]) catch |e| log.info("{s}/{s}: {t}", .{ root, name[0..len], e });
+    }
+}
+
+/// `folder/plugin.json` under `dir`, a regular file within the limit, or
+/// null.
+fn manifestOf(a: std.mem.Allocator, io: Io, dir: Io.Dir, folder: []const u8) error{OutOfMemory}!?[]const u8 {
+    const name = try std.fmt.allocPrint(a, "{s}/plugin.json", .{folder});
+    const st = dir.statFile(io, name, .{ .follow_symlinks = false }) catch return null;
+    if (st.kind != .file) return null;
+    return dir.readFileAlloc(io, name, a, .limited(plugin.max_manifest)) catch |e| switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => null,
+    };
+}
+
+/// Both manifests pin the same downloads: the `sha256` of every target of
+/// every language server's `download`, compared as sets, and at least one.
+fn samePins(a: std.mem.Allocator, old: []const u8, new: []const u8) error{OutOfMemory}!bool {
+    const x = try pins(a, old);
+    const y = try pins(a, new);
+    if (x.len == 0 or x.len != y.len) return false;
+    for (x, y) |p, q| if (!std.mem.eql(u8, p, q)) return false;
+    return true;
+}
+
+fn pins(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const []const u8 {
+    var place: jsonc.Place = undefined;
+    const root = jsonc.parse(a, text, &place) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else &.{};
+    var out: std.ArrayList([]const u8) = .empty;
+    const contributes = if (root == .object) root.object.get("contributes") else null;
+    const servers = if (contributes) |c| (if (c == .object) c.object.get("language_servers") else null) else null;
+    if (servers) |s| if (s == .array) for (s.array.items) |server| {
+        if (server != .object) continue;
+        const dl = server.object.get("download") orelse continue;
+        if (dl != .object) continue;
+        for (dl.object.values()) |target| {
+            if (target != .object) continue;
+            const sum = target.object.get("sha256") orelse continue;
+            if (sum == .string) try out.append(a, sum.string);
+        }
+    };
+    std.mem.sort([]const u8, out.items, {}, struct {
+        fn lt(_: void, p: []const u8, q: []const u8) bool {
+            return std.mem.lessThan(u8, p, q);
+        }
+    }.lt);
+    return out.items;
+}
+
+// Tests.
+
+const testing = std.testing;
+
+fn manifest(comptime version: []const u8, comptime sha: []const u8) []const u8 {
+    return "{ \"schema\": 1, \"id\": \"pets\", \"name\": \"Pets\", \"version\": \"" ++ version ++ "\", \"swala\": \">=0.1.0\"" ++
+        (if (sha.len == 0) "" else ", \"contributes\": { \"language_servers\": [ { \"name\": \"s\", \"language\": \"python\", \"command\": [\"bin/s\"], \"download\": { \"linux-x86_64\": { \"url\": \"https://x\", \"sha256\": \"" ++ sha ++ "\", \"size\": 1, \"format\": \"gz\", \"program\": \"s\" } } } ] }") ++ " }";
+}
+
+/// The archive and its SHA-256 in hex.
+fn packed_(entries: []const archive.TestEntry) !struct { []u8, [64]u8 } {
+    const gz = try archive.testArchive(testing.allocator, entries);
+    var d: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(gz, &d, .{});
+    return .{ gz, std.fmt.bytesToHex(d, .lower) };
+}
+
+fn rootOf(tmp: *testing.TmpDir, buf: []u8) ![]const u8 {
+    const n = try tmp.dir.realPath(testing.io, buf);
+    const r = try std.fmt.bufPrint(buf[n..], "{s}/plugins", .{buf[0..n]});
+    return r;
+}
+
+fn readIn(tmp: *testing.TmpDir, path: []const u8) ![]u8 {
+    return tmp.dir.readFileAlloc(testing.io, path, testing.allocator, .limited(4096));
+}
+
+test "plugin install (#98): installed, updated, removed; nothing left aside" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
+    const root = try rootOf(&tmp, &buf);
+
+    const v1, const sum1 = try packed_(&.{ .{ .name = "pets/", .kind = '5' }, .{ .name = "pets/plugin.json", .data = manifest("1.0.0", "") }, .{ .name = "pets/a.txt", .data = "one" } });
+    defer testing.allocator.free(v1);
+    try testing.expectEqual(Done.installed, try install(testing.allocator, testing.io, root, "pets", v1, &sum1, "0.4.0"));
+    const a1 = try readIn(&tmp, "plugins/pets/a.txt");
+    defer testing.allocator.free(a1);
+    try testing.expectEqualStrings("one", a1);
+
+    const v2, const sum2 = try packed_(&.{ .{ .name = "pets/plugin.json", .data = manifest("2.0.0", "") }, .{ .name = "pets/b.txt", .data = "two" } });
+    defer testing.allocator.free(v2);
+    try testing.expectEqual(Done.updated, try install(testing.allocator, testing.io, root, "pets", v2, &sum2, "0.4.0"));
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "plugins/pets/a.txt", .{}));
+    _ = try tmp.dir.statFile(testing.io, "plugins/pets/b.txt", .{});
+
+    try remove(testing.io, root, "pets");
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "plugins/pets", .{}));
+    try testing.expectError(error.NotInstalled, remove(testing.io, root, "pets"));
+    var plugins = try tmp.dir.openDir(testing.io, "plugins", .{ .iterate = true });
+    defer plugins.close(testing.io);
+    var it = plugins.iterate();
+    try testing.expectEqual(null, try it.next(testing.io));
+}
+
+test "plugin install (#98): a checksum mismatch, another plugin, a refused manifest: nothing installed" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
+    const root = try rootOf(&tmp, &buf);
+    const gz, const sum = try packed_(&.{.{ .name = "pets/plugin.json", .data = manifest("1.0.0", "") }});
+    defer testing.allocator.free(gz);
+    var bad = sum;
+    bad[0] = if (bad[0] == '0') '1' else '0';
+    try testing.expectError(error.Checksum, install(testing.allocator, testing.io, root, "pets", gz, &bad, "0.4.0"));
+    try testing.expectError(error.Checksum, install(testing.allocator, testing.io, root, "pets", gz, "zz", "0.4.0"));
+    try testing.expectError(error.NotThePlugin, install(testing.allocator, testing.io, root, "cats", gz, &sum, "0.4.0"));
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // a refused manifest warns
+    try testing.expectError(error.NotThePlugin, install(testing.allocator, testing.io, root, "pets", gz, &sum, "0.0.1"));
+    // The archive's folder another's, its manifest this plugin's.
+    const moved, const moved_sum = try packed_(&.{.{ .name = "cats/plugin.json", .data = manifest("1.0.0", "") }});
+    defer testing.allocator.free(moved);
+    try testing.expectError(error.NotThePlugin, install(testing.allocator, testing.io, root, "pets", moved, &moved_sum, "0.4.0"));
+    const other, const other_sum = try packed_(&.{.{ .name = "pets/plugin.json", .data = "{ \"schema\": 1, \"id\": \"cats\" }" }});
+    defer testing.allocator.free(other);
+    try testing.expectError(error.NotThePlugin, install(testing.allocator, testing.io, root, "pets", other, &other_sum, "0.4.0"));
+    var plugins = try tmp.dir.openDir(testing.io, "plugins", .{ .iterate = true });
+    defer plugins.close(testing.io);
+    var it = plugins.iterate();
+    try testing.expectEqual(null, try it.next(testing.io));
+}
+
+test "plugin install (#98): an update pinning the same downloads keeps bin/, others don't" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
+    const root = try rootOf(&tmp, &buf);
+    const v1, const s1 = try packed_(&.{.{ .name = "pets/plugin.json", .data = manifest("1.0.0", "aa") }});
+    defer testing.allocator.free(v1);
+    _ = try install(testing.allocator, testing.io, root, "pets", v1, &s1, "0.4.0");
+    try tmp.dir.createDirPath(testing.io, "plugins/pets/bin");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/pets/bin/s", .data = "server" });
+    const v2, const s2 = try packed_(&.{.{ .name = "pets/plugin.json", .data = manifest("1.1.0", "aa") }});
+    defer testing.allocator.free(v2);
+    _ = try install(testing.allocator, testing.io, root, "pets", v2, &s2, "0.4.0");
+    const kept = try readIn(&tmp, "plugins/pets/bin/s");
+    defer testing.allocator.free(kept);
+    try testing.expectEqualStrings("server", kept);
+    const v3, const s3 = try packed_(&.{.{ .name = "pets/plugin.json", .data = manifest("1.2.0", "bb") }});
+    defer testing.allocator.free(v3);
+    _ = try install(testing.allocator, testing.io, root, "pets", v3, &s3, "0.4.0");
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "plugins/pets/bin/s", .{}));
+    // Neither pinning anything: nothing to keep it for.
+    try tmp.dir.createDirPath(testing.io, "plugins/pets/bin");
+    const v4, const s4 = try packed_(&.{.{ .name = "pets/plugin.json", .data = manifest("1.3.0", "") }});
+    defer testing.allocator.free(v4);
+    _ = try install(testing.allocator, testing.io, root, "pets", v4, &s4, "0.4.0");
+    try tmp.dir.createDirPath(testing.io, "plugins/pets/bin");
+    const v5, const s5 = try packed_(&.{.{ .name = "pets/plugin.json", .data = manifest("1.4.0", "") }});
+    defer testing.allocator.free(v5);
+    _ = try install(testing.allocator, testing.io, root, "pets", v5, &s5, "0.4.0");
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "plugins/pets/bin", .{}));
+}
+
+test "plugin install (#98): what an interrupted install left is removed at the next start" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
+    const root = try rootOf(&tmp, &buf);
+    try tmp.dir.createDirPath(testing.io, "plugins/.pets.new/queries");
+    try tmp.dir.createDirPath(testing.io, "plugins/.cats.old");
+    try tmp.dir.createDirPath(testing.io, "plugins/dogs");
+    try tmp.dir.createDirPath(testing.io, "plugins/.keep-me");
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    cleanup(testing.io, root);
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "plugins/.pets.new", .{}));
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "plugins/.cats.old", .{}));
+    _ = try tmp.dir.statFile(testing.io, "plugins/dogs", .{});
+    _ = try tmp.dir.statFile(testing.io, "plugins/.keep-me", .{});
+}
