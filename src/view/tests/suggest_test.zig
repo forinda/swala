@@ -112,7 +112,7 @@ fn answerStatus(h: *Harness, status: u16, body: []const u8) !void {
     try h.frame();
 }
 
-test "suggestions (#98): Install downloads the plugin into the plugins folder and says to restart" {
+test "suggestions (#98): Install downloads the plugin into the plugins folder" {
     const gpa = std.testing.allocator;
     var h: Harness = undefined;
     try h.init("x");
@@ -157,6 +157,7 @@ test "suggestions (#98): Install downloads the plugin into the plugins folder an
     try answer(&h, gz);
     _ = try tmp.dir.statFile(std.testing.io, "python/plugin.json", .{});
     try std.testing.expect(harness.nodeWith(&h.ui, .status, "Installed Python 0.1.0") != null);
+    try std.testing.expect(s.changed);
 }
 
 test "suggestions (#98): a stale index fetched from plugins.sources, cached, used once no bar shows" {

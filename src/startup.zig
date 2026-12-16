@@ -150,8 +150,15 @@ pub const Startup = struct {
     /// edit made before the watches start is seen.
     config_seen: u64 = 0,
     keys_seen: u64 = 0,
-    /// The plugins found at startup (plugin.zig); the config points into them.
+    /// The plugins found (plugin.zig); the config points into them.
     plugins: plugin.Set,
+    /// Sets replaced while swala ran (`rescanPlugins`), kept until
+    /// `deinit`: open files' languages may point into them.
+    // ponytail: a set per install or removal kept for the run (a few
+    // KiB each).
+    old_plugins: std.ArrayList(plugin.Set),
+    /// Where plugins are looked for.
+    places: layersMod.Places,
     config: configMod.Config,
 
     catalog: ?d.Catalog = null,
@@ -233,6 +240,8 @@ pub const Startup = struct {
         var root_buf: [std.fs.max_path_bytes]u8 = undefined;
         const plugins_root = plugin.userRoot(&root_buf, places);
         if (plugins_root) |r| @import("plugin_install.zig").cleanup(io, r);
+        s.places = places;
+        s.old_plugins = .empty;
         s.plugins = try plugin.scan(gpa, io, places, build_options.version);
         errdefer s.plugins.deinit();
         if (s.plugins.plugins.len > 0) {
@@ -243,19 +252,11 @@ pub const Startup = struct {
         }
         // Every plugin's languages while config.json is read, so its
         // `file_types` can name them; then only the enabled ones'.
-        {
-            const all = try s.plugins.arena.allocator().alloc(*const plugin.Plugin, s.plugins.plugins.len);
-            for (all, s.plugins.plugins) |*x, *p| x.* = p;
-            languages.plugins = try plugin.languagesOf(s.plugins.arena.allocator(), all);
-        }
+        try s.allPluginLanguages();
         errdefer languages.plugins = &.{};
         s.config = try configMod.Config.loadWith(gpa, io, s.layers.all(), &s.plugins);
         errdefer s.config.deinit();
-        // The enabled plugins' grammars (#215), loaded when a file needs one;
-        // cleared first, or each would find itself there already.
-        languages.plugins = &.{};
-        languages.plugins = try plugin.languagesOf(s.plugins.arena.allocator(), s.config.enabled);
-        errdefer languages.plugins = &.{};
+        try s.enabledPluginLanguages(s.config.enabled);
         s.phases.mark(io, .config);
 
         // Fonts: `font` in config.json, or $SWALA_FONT for one run: tried
@@ -369,11 +370,7 @@ pub const Startup = struct {
         s.view.suggestion.on = s.config.suggest;
         {
             const pa = s.plugins.arena.allocator();
-            const list = try pa.alloc(@import("view/suggest_bar.zig").Installed, s.plugins.plugins.len);
-            for (list, s.plugins.plugins) |*x, p| x.* = .{ .id = p.id, .enabled = for (s.config.enabled) |e| {
-                if (std.mem.eql(u8, e.id, p.id)) break true;
-            } else false };
-            s.view.suggestion.installed = list;
+            try s.listInstalled(&s.config);
             // Install puts plugins in the user's folder (#98).
             if (plugins_root) |r| s.view.suggestion.plugins = .{ .io = io, .root = try pa.dupe(u8, r), .version = build_options.version };
         }
@@ -464,7 +461,44 @@ pub const Startup = struct {
         s.config.deinit();
         languages.plugins = &.{};
         s.plugins.deinit();
+        for (s.old_plugins.items) |*o| o.deinit();
+        s.old_plugins.deinit(s.gpa);
         s.layers.close(io);
+    }
+
+    /// `languages.plugins`: every plugin's, while config.json is read (its
+    /// `file_types` may name them).
+    pub fn allPluginLanguages(s: *Startup) error{OutOfMemory}!void {
+        const a = s.plugins.arena.allocator();
+        const all = try a.alloc(*const plugin.Plugin, s.plugins.plugins.len);
+        for (all, s.plugins.plugins) |*x, *p| x.* = p;
+        // Cleared first, or each would find itself there already.
+        languages.plugins = &.{};
+        languages.plugins = try plugin.languagesOf(a, all);
+    }
+
+    /// `languages.plugins`: the enabled plugins' (#215), their grammars
+    /// loaded when a file needs one.
+    pub fn enabledPluginLanguages(s: *Startup, enabled: []const *const plugin.Plugin) error{OutOfMemory}!void {
+        languages.plugins = &.{};
+        languages.plugins = try plugin.languagesOf(s.plugins.arena.allocator(), enabled);
+    }
+
+    /// The plugins the suggestion bar and agents see as installed.
+    pub fn listInstalled(s: *Startup, c: *const configMod.Config) error{OutOfMemory}!void {
+        const list = try s.plugins.arena.allocator().alloc(@import("view/suggest_bar.zig").Installed, s.plugins.plugins.len);
+        for (list, s.plugins.plugins) |*x, p| x.* = .{ .id = p.id, .enabled = for (c.enabled) |e| {
+            if (std.mem.eql(u8, e.id, p.id)) break true;
+        } else false };
+        s.view.suggestion.installed = list;
+    }
+
+    /// Plugins scanned again (#100), the set before kept aside.
+    pub fn rescanPlugins(s: *Startup, gpa: std.mem.Allocator, io: std.Io) error{OutOfMemory}!void {
+        try s.old_plugins.ensureUnusedCapacity(gpa, 1);
+        const fresh = try plugin.scan(gpa, io, s.places, build_options.version);
+        s.old_plugins.appendAssumeCapacity(s.plugins);
+        s.plugins = fresh;
     }
 };
 

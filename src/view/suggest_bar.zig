@@ -9,9 +9,7 @@
 //! desktop. "Don't Suggest" keeps it from being suggested again (the
 //! state folder's `plugin-suggestions`); closing it is "not now". One bar
 //! at a time, each plugin at most once a run.
-// ponytail: an installed plugin is used after a restart, and unpacked on
-// the frame thread (at most `archive.max_unpacked`); live reload comes
-// with the Plugins page (#100).
+// ponytail: unpacked on the frame thread (at most `archive.max_unpacked`).
 
 const std = @import("std");
 const zui = @import("zui");
@@ -91,6 +89,8 @@ pub const State = struct {
     plugins: ?Plugins = null,
     /// The archive Install is downloading.
     installing: ?Installing = null,
+    /// A plugin was installed: the app scans the plugins again (#100).
+    changed: bool = false,
     /// Where the index is kept and fetched from (#98); null: read only.
     refresh: ?Refresh = null,
     /// The indexes being fetched: their requests' ids, and sources (as
@@ -307,5 +307,6 @@ pub fn take(v: *View, fetched: []const zui.Ui.Fetched) void {
         error.Checksum => v.say(.warning, "{s}: the download isn't the one the index names; nothing installed.", .{i.name}),
         else => v.say(.warning, "{s} wasn't installed: {t}.", .{ i.name, err }),
     };
-    v.say(.info, "Installed {s} {s}. Restart swala to use it.", .{ i.name, i.version });
+    s.changed = true;
+    v.say(.info, "Installed {s} {s}.", .{ i.name, i.version });
 }
