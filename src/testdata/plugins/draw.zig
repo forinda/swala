@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 //! A code plugin for code_plugin.zig's tests (#234), built into draw.wasm:
 //! zig build-exe draw.zig -target wasm32-freestanding -O ReleaseSmall -fno-entry -rdynamic
 
@@ -17,6 +19,7 @@ fn put(col: u32, row: u32, text: []const u8, style: u32) void {
     swala.panel_put(0, col, row, text.ptr, text.len, style);
 }
 
+/// Logs "started" and asks for a tick in 100 ms; refuses any API but 1.
 export fn init(api: u32) i32 {
     if (api != 1) return 1;
     const msg = "started";
@@ -56,6 +59,7 @@ export fn key(panel: u32, code: u32, mods: u32) i32 {
     return 1;
 }
 
+/// Marks the cell clicked with a `*`.
 export fn click(panel: u32, col: u32, row: u32) void {
     swala.panel_put(panel, col, row, "*", 1, 3);
 }

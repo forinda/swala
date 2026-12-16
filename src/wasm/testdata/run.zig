@@ -1,12 +1,16 @@
+// SPDX-License-Identifier: MIT
+
 //! Built into run.wasm for the interpreter's tests:
 //! zig build-exe run.zig -target wasm32-freestanding -O ReleaseSmall -fno-entry -rdynamic
 
 extern "swala" fn log(ptr: [*]const u8, len: usize) void;
 
+/// Fibonacci by recursion and a loop: calls n deep.
 export fn fib(n: u32) u32 {
     return if (n < 2) n else fib(n - 1) + fib(n - 2);
 }
 
+/// The sum 0..n by a 128-bit multiply (compiler_rt calls).
 export fn sumTo(n: u64) u64 {
     var s: u64 = 0;
     var i: u64 = 1;
@@ -14,18 +18,22 @@ export fn sumTo(n: u64) u64 {
     return s;
 }
 
+/// Floating point: sqrt(a² + b²).
 export fn hypot(a: f64, b: f64) f64 {
     return @sqrt(a * a + b * b);
 }
 
+/// Signed division: traps on zero and on overflow.
 export fn div(a: i32, b: i32) i32 {
     return @divTrunc(a, b);
 }
 
+/// `unreachable`: a trap.
 export fn trap() void {
     unreachable;
 }
 
+/// Loops forever: only fuel stops it.
 export fn spin() void {
     var x: u32 = 0;
     while (true) {
@@ -65,14 +73,17 @@ export fn apply(which: u32, a: u32, b: u32) u32 {
     return f(a, b);
 }
 
+/// Grows memory by `pages`: the old size, or -1.
 export fn grow(pages: u32) i32 {
     return @wasmMemoryGrow(0, pages);
 }
 
+/// A saturating float to int conversion.
 export fn sat(x: f32) i32 {
     return @intFromFloat(@max(-2147483648.0, @min(x, 2147483520.0)));
 }
 
+/// Counts leading zeros of a 64-bit value.
 export fn clz(x: u64) u32 {
     return @clz(x);
 }
