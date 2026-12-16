@@ -91,7 +91,8 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
         // still the text's.
         // A plugin's grid (#235): Escape gives the text the keys back, a
         // key the keymap binds is swala's, the rest the plugin's.
-        if (v.plugin_panels.grid_id != .none and f.targets.len == f.events.len and f.targets[ei] == v.plugin_panels.grid_id) switch (e) {
+        const on_grid = v.plugin_panels.grid_id != .none and f.targets.len == f.events.len and f.targets[ei] == v.plugin_panels.grid_id;
+        if (on_grid and v.plugin_panels.shown != null) switch (e) {
             .key => |k| {
                 v.trackMods(k);
                 if (!k.pressed) continue;
@@ -101,10 +102,11 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     continue;
                 }
                 switch (v.keymap.press(k)) {
-                    .action => |a| if (try v.act(f, a, k, ei)) {
-                        moved = true;
+                    .action => |a| {
+                        took = true;
+                        if (try v.act(f, a, k, ei)) moved = true;
                     },
-                    .pending => {},
+                    .pending => took = true,
                     .none => if (@import("plugin_panel.zig").keyCode(k.key)) |code| {
                         _ = v.plugin_panels.key(code, @import("plugin_panel.zig").modBits(k.mods), f.time_ms);
                     },
@@ -112,15 +114,26 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 continue;
             },
             .text => |t| {
+                // A key the keymap took types nothing, as on the text.
+                if (drop_text) continue;
                 var it = (std.unicode.Utf8View.init(t.slice()) catch continue).iterator();
                 while (it.nextCodepoint()) |cp| _ = v.plugin_panels.key(cp, 0, f.time_ms);
                 continue;
             },
-            .preedit, .paste => continue,
+            // A paste the text asked for before the grid took the keys
+            // is still the text's.
+            .preedit => continue,
+            .paste => if (!v.paste_wanted) continue,
+            // A press on the grid, in order with its keys.
+            .pointer_button => |pb| if (pb.pressed and pb.button == .left) {
+                const k = if (pointer_scale > 0) v.geometry.outputScale() / pointer_scale else 1;
+                v.plugin_panels.click(pb.x * k, pb.y * k, f.time_ms);
+            },
             else => {},
         };
         const bar_event = e == .key or e == .text or e == .preedit or (e == .paste and !v.paste_wanted);
-        if (bar_event) if (@import("../find_bar.zig").FindBar.took(f, ei, click_id)) {
+        // A panel turned off: what was sent to its grid is the text's.
+        if (bar_event and !on_grid) if (@import("../find_bar.zig").FindBar.took(f, ei, click_id)) {
             if (e == .key) {
                 v.trackMods(e.key);
                 // Escape closes the bar here, so what's typed after
@@ -947,10 +960,11 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         f.focus(click_id);
         moved = true;
     }
-    // A plugin's panel (#235), above the problems.
-    {
-        const ph = v.plugin_panels.height(f);
-        try v.plugin_panels.build(f, .{ .x = area.x, .y = area.y + area.h - ph - v.problems.height(f) - v.project.height(f), .w = area.w, .h = ph }, v.faces, v.textSize() * f.scale);
+    // A plugin's panel (#235), above the problems; under a page (Settings)
+    // not built, its plugin kept for when the text shows again.
+    const panes = v.bottomPanes(f, area.h);
+    if (v.pageShown()) v.plugin_panels.cover() else {
+        try v.plugin_panels.build(f, .{ .x = area.x, .y = area.y + area.h - panes[0] - panes[1] - panes[2], .w = area.w, .h = panes[0] }, v.faces, v.textSize() * f.scale);
         if (v.plugin_panels.give_back) {
             v.plugin_panels.give_back = false;
             f.focus(click_id);
@@ -958,9 +972,8 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // The problems, below the text; one chosen opens.
     if (v.problems.open) {
-        const ph = v.problems.height(f);
         const rows = try problems_panel.collect(f.arena, try problems_panel.docsOf(f.arena, v.files, v.document));
-        if (try v.problems.build(f, .{ .x = area.x, .y = area.y + area.h - ph - v.project.height(f), .w = area.w, .h = ph }, rows)) |c| {
+        if (try v.problems.build(f, .{ .x = area.x, .y = area.y + area.h - panes[1] - panes[2], .w = area.w, .h = panes[1] }, rows)) |c| {
             const here = if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false;
             if (try v.openAt(c.path, here, c.start, c.end)) {
                 f.focus(click_id);
@@ -974,8 +987,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // Project search, below the text; a match chosen opens.
     if (v.project.open) {
-        const ph = v.project.height(f);
-        if (try v.project.build(f, .{ .x = area.x, .y = area.y + area.h - ph, .w = area.w, .h = ph }, v)) |c| {
+        if (try v.project.build(f, .{ .x = area.x, .y = area.y + area.h - panes[2], .w = area.w, .h = panes[2] }, v)) |c| {
             if (try v.openMatch(c)) {
                 f.focus(click_id);
                 moved = true;

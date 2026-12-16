@@ -186,10 +186,14 @@ pub const Runner = struct {
     log_dropped: u32 = 0,
     stop_buf: [96]u8 = undefined,
 
+    /// A panel shown as its plugin starts, sized before `init` runs, so
+    /// what `init` draws shows.
+    pub const Shown = struct { panel: usize, cols: u16, rows: u16 };
+
     /// Starts `bytes` as plugin `id`'s code with `panels` panels: checked,
-    /// instantiated, `init` called. A module refused or an `init` that
-    /// fails gives an error, `why` saying what.
-    pub fn start(gpa: std.mem.Allocator, id: []const u8, bytes: []const u8, panels: usize, now_ms: i64, dark: bool, why: *[]const u8) !*Runner {
+    /// instantiated, `init` called (with `shown`'s grid sized). A module
+    /// refused or an `init` that fails gives an error, `why` saying what.
+    pub fn start(gpa: std.mem.Allocator, id: []const u8, bytes: []const u8, panels: usize, shown: ?Shown, now_ms: i64, dark: bool, why: *[]const u8) !*Runner {
         const r = try gpa.create(Runner);
         errdefer gpa.destroy(r);
         r.* = .{ .gpa = gpa, .id = id, .bytes = &.{}, .m = undefined, .inst = undefined, .grids = &.{}, .now_ms = now_ms, .dark = dark, .log_window_ms = now_ms };
@@ -200,6 +204,8 @@ pub const Runner = struct {
         r.grids = try gpa.alloc(Grid, panels);
         @memset(r.grids, .{});
         errdefer gpa.free(r.grids);
+        errdefer for (r.grids) |g| gpa.free(g.cells);
+        if (shown) |sh| if (sh.panel < panels) try r.resize(sh.panel, sh.cols, sh.rows);
         // `check` let through each API 1 function at most once.
         var externs: [imports.len]Instance.Extern = undefined;
         std.debug.assert(r.m.imports.len <= externs.len);
@@ -413,7 +419,7 @@ const testing = std.testing;
 
 fn started(bytes: []const u8) !*Runner {
     var why: []const u8 = "";
-    const r = try Runner.start(testing.allocator, "test", bytes, 1, 0, true, &why);
+    const r = try Runner.start(testing.allocator, "test", bytes, 1, null, 0, true, &why);
     try r.resize(0, 30, 3);
     return r;
 }
@@ -444,7 +450,7 @@ test "code plugin: the runner keeps its own copy of the module" {
     const gpa = testing.allocator;
     const bytes = try gpa.dupe(u8, @embedFile("testdata/plugins/draw.wasm"));
     var why: []const u8 = "";
-    const r = try Runner.start(gpa, "test", bytes, 1, 0, true, &why);
+    const r = try Runner.start(gpa, "test", bytes, 1, null, 0, true, &why);
     defer r.deinit();
     @memset(bytes, 0xaa);
     gpa.free(bytes);
@@ -544,7 +550,7 @@ test "code plugin: an init that fails, refused" {
         "\x07\x0f\x02\x04init\x00\x00\x04tick\x00\x01" ++
         "\x0a\x09\x02\x04\x00\x41\x01\x0b\x02\x00\x0b";
     var why: []const u8 = "";
-    try testing.expectError(error.NotAPlugin, Runner.start(testing.allocator, "t", bytes, 1, 0, true, &why));
+    try testing.expectError(error.NotAPlugin, Runner.start(testing.allocator, "t", bytes, 1, null, 0, true, &why));
     try testing.expectEqualStrings("its init failed", why);
 }
 
@@ -592,7 +598,7 @@ test "code plugin: a module importing a function twice is refused, past 16 too" 
     };
     const bytes = "\x00asm\x01\x00\x00\x00\x01\x05\x01\x60\x01\x7f\x00" ++ [_]u8{ 2, body.len, 1 } ++ body;
     var why: []const u8 = "";
-    try testing.expectError(error.NotAPlugin, Runner.start(testing.allocator, "t", bytes, 1, 0, true, &why));
+    try testing.expectError(error.NotAPlugin, Runner.start(testing.allocator, "t", bytes, 1, null, 0, true, &why));
     try testing.expectEqualStrings("imports a function twice", why);
 }
 
@@ -645,7 +651,7 @@ test "code plugin: out of memory at each allocation" {
     try testing.checkAllAllocationFailures(testing.allocator, struct {
         fn run(a: std.mem.Allocator) !void {
             var why: []const u8 = "";
-            const r = try Runner.start(a, "test", @embedFile("testdata/plugins/draw.wasm"), 1, 0, true, &why);
+            const r = try Runner.start(a, "test", @embedFile("testdata/plugins/draw.wasm"), 1, .{ .panel = 0, .cols = 20, .rows = 4 }, 0, true, &why);
             defer r.deinit();
             try r.resize(0, 10, 2);
             r.tick(100);

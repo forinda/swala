@@ -65,6 +65,11 @@ pub const PluginPanels = struct {
     cell: struct { w: f32 = 1, h: f32 = 1 } = .{},
     /// The grid's region, last built: keys there are the plugin's.
     grid_id: zui.Id = .none,
+    /// Where the grid was drawn last, and its cells: clicks are placed
+    /// on it in event order.
+    grid_rect: zui.DrawList.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
+    grid_cols: u16 = 0,
+    grid_rows: u16 = 0,
     /// Give the grid the keys in its next build (it just showed).
     focus_grid: bool = false,
     /// Give the text the keys back (it just hid): the view's to do.
@@ -87,6 +92,9 @@ pub const PluginPanels = struct {
         if (was) |w| for (fresh, 0..) |q, i| {
             if (std.mem.eql(u8, q.plugin, w.plugin) and q.index == w.index) p.shown = i;
         };
+        // The panel shown is gone: the text has the keys back, its grid's
+        // id kept until the next build so keys sent to it go there too.
+        if (was != null and p.shown == null) p.give_back = true;
         gpa.free(p.list);
         p.list = fresh;
         var i: usize = 0;
@@ -145,7 +153,7 @@ pub const PluginPanels = struct {
     }
 
     /// The shown panel's plugin, started now if it hasn't been.
-    fn slotFor(p: *PluginPanels, panel: Panel, dark: bool, now_ms: i64) !*Slot {
+    fn slotFor(p: *PluginPanels, panel: Panel, dark: bool, now_ms: i64, cols: u16, rows: u16) !*Slot {
         if (p.slotOf(panel.plugin)) |s| return s;
         const gpa = p.gpa.?;
         try p.slots.ensureUnusedCapacity(gpa, 1);
@@ -167,7 +175,7 @@ pub const PluginPanels = struct {
             else => return failed(s, why),
         };
         defer gpa.free(bytes);
-        s.runner = code_plugin.Runner.start(gpa, panel.plugin, bytes, count, now_ms, dark, &why) catch |e| switch (e) {
+        s.runner = code_plugin.Runner.start(gpa, panel.plugin, bytes, count, .{ .panel = panel.index, .cols = cols, .rows = rows }, now_ms, dark, &why) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return failed(s, why),
         };
@@ -209,9 +217,12 @@ pub const PluginPanels = struct {
         const cols: u16 = @intFromFloat(@min(code_plugin.max_cols, @floor(grid_rect.w / p.cell.w)));
         const rows: u16 = @intFromFloat(@min(code_plugin.max_rows, @floor(grid_rect.h / p.cell.h)));
 
-        const slot = try p.slotFor(panel, dark, f.time_ms);
+        const slot = try p.slotFor(panel, dark, f.time_ms, cols, rows);
         p.grid_id = f.id(@src(), i);
-        const hit = try f.interact(p.grid_id, grid_rect, .{ .click = true, .focus = true });
+        p.grid_rect = grid_rect;
+        p.grid_cols = cols;
+        p.grid_rows = rows;
+        _ = try f.interact(p.grid_id, grid_rect, .{ .click = true, .focus = true });
         if (p.focus_grid) {
             p.focus_grid = false;
             f.focus(p.grid_id);
@@ -219,14 +230,9 @@ pub const PluginPanels = struct {
         const runner = slot.runner orelse return message(f, grid_rect, slot.failed.?, size, faces);
         runner.dark = dark;
         try runner.resize(panel.index, cols, rows);
-        if (hit.pressed and runner.stopped == null) {
-            const col: u16 = @intFromFloat(@max(0, (hit.pressed_at.x - grid_rect.x) / p.cell.w));
-            const row: u16 = @intFromFloat(@max(0, (hit.pressed_at.y - grid_rect.y) / p.cell.h));
-            if (col < cols and row < rows) runner.click(panel.index, col, row, f.time_ms);
-        }
         p.tick(f, runner);
         if (runner.stopped) |why| return message(f, grid_rect, why, size, faces);
-        try draw(f, runner.grids[panel.index], grid_rect, panel.title, size, faces);
+        try draw(f, runner.grids[panel.index], grid_rect, panel.title, p.grid_id, size, faces);
     }
 
     /// Ticks the plugin when it's due (reduced motion: a second apart),
@@ -249,6 +255,26 @@ pub const PluginPanels = struct {
         return @max(due, last + reduced_tick_ms);
     }
 
+    /// A press on the grid at `x`, `y` (last frame's pixels, where it was
+    /// drawn), for its plugin, in event order.
+    pub fn click(p: *PluginPanels, x: f32, y: f32, now_ms: i64) void {
+        const i = p.shown orelse return;
+        const panel = p.list[i];
+        const slot = p.slotOf(panel.plugin) orelse return;
+        const runner = slot.runner orelse return;
+        if (runner.stopped != null or x < p.grid_rect.x or y < p.grid_rect.y) return;
+        const col = @floor((x - p.grid_rect.x) / p.cell.w);
+        const row = @floor((y - p.grid_rect.y) / p.cell.h);
+        if (col >= @as(f32, @floatFromInt(p.grid_cols)) or row >= @as(f32, @floatFromInt(p.grid_rows))) return;
+        runner.click(panel.index, @intFromFloat(col), @intFromFloat(row), now_ms);
+    }
+
+    /// Covered (a page shown over the text): not drawn, no keys, no
+    /// ticks; its plugin keeps running for when it shows again.
+    pub fn cover(p: *PluginPanels) void {
+        p.grid_id = .none;
+    }
+
     /// The key typed or pressed on the grid, for its plugin; whether it
     /// took it.
     pub fn key(p: *PluginPanels, code: u32, mods: u32, now_ms: i64) bool {
@@ -260,7 +286,7 @@ pub const PluginPanels = struct {
     }
 };
 
-fn draw(f: *zui.Ui.Frame, g: code_plugin.Grid, rect: zui.DrawList.Rect, title: []const u8, size: f32, faces: []const zui.text.Face) !void {
+fn draw(f: *zui.Ui.Frame, g: code_plugin.Grid, rect: zui.DrawList.Rect, title: []const u8, id: zui.Id, size: f32, faces: []const zui.text.Face) !void {
     const m = zui.text.lineMetrics(faces[0].font, size);
     const cw = zui.text.width(faces, "0", size);
     const lh = @ceil(m.height);
@@ -287,7 +313,7 @@ fn draw(f: *zui.Ui.Frame, g: code_plugin.Grid, rect: zui.DrawList.Rect, title: [
         if (r > 0) try text.append(f.arena, '\n');
         try text.appendSlice(f.arena, g.row(r, &buf));
     }
-    try f.describe(.{ .role = .document, .label = title, .value = text.items, .bounds = rect, .multiline = true, .read_only = true });
+    try f.describe(.{ .id = id, .role = .document, .label = title, .value = text.items, .bounds = rect, .multiline = true, .read_only = true });
 }
 
 fn message(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, text: []const u8, size: f32, faces: []const zui.text.Face) !void {
@@ -363,7 +389,7 @@ test "plugin panels (#235): out of memory at each allocation leaves no half-made
             var p: PluginPanels = .{};
             defer p.deinit();
             try p.set(a, testing.io, &.{pl});
-            _ = p.slotFor(p.list[0], true, 0) catch |e| {
+            _ = p.slotFor(p.list[0], true, 0, 20, 4) catch |e| {
                 if (p.slotOf("pets")) |left| try testing.expect(left.runner != null or left.failed != null);
                 return e;
             };

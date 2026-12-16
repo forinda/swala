@@ -667,6 +667,19 @@ pub const View = struct {
         v.settings_shown = false;
     }
 
+    /// The panes along the bottom, top first: a plugin's, Problems,
+    /// Project Search. Each its own height, scaled down together to at most
+    /// three quarters of `h`, so the text keeps the rest.
+    pub fn bottomPanes(v: *const View, f: *const zui.Ui.Frame, h: f32) [3]f32 {
+        var hs: [3]f32 = .{ v.plugin_panels.height(f), v.problems.height(f), v.project.height(f) };
+        const sum = hs[0] + hs[1] + hs[2];
+        const room = @max(0, h * 0.75);
+        if (sum > room) for (&hs) |*x| {
+            x.* = @floor(x.* * room / sum);
+        };
+        return hs;
+    }
+
     /// A page (Welcome, Settings) is the tab shown, not a file.
     pub fn pageShown(v: *const View) bool {
         return v.welcome_shown or v.settings_shown;

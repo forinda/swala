@@ -221,3 +221,140 @@ test "golden (#235): a plugin's panel, dark and light" {
         try zui.testing.golden.expectMatchesFile(h.w.bitmap(), c[1]);
     }
 }
+
+/// The pets panel shown and ticked once, its grid focused by a click.
+fn focusedGrid(h: *Harness) !zui.semantics.Node {
+    try open(h, &.{&pets});
+    h.view.plugin_panels.show(0);
+    try h.frame();
+    h.w.advance(150);
+    try h.frame();
+    const grid = harness.nodeOf(&h.ui, .document, "Pets").?;
+    h.click(.{ .x = grid.bounds.x + 2, .y = grid.bounds.y + 2 });
+    try h.frame();
+    return grid;
+}
+
+test "plugin panels (review of #244): what init draws shows before any tick" {
+    var h: Harness = undefined;
+    try open(&h, &.{&pets});
+    defer h.deinit();
+    h.view.plugin_panels.show(0);
+    try h.frame();
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("ready", row(&h, 1, &buf));
+}
+
+test "plugin panels (review of #244): the grid's node is the grid, focusable by its id" {
+    var h: Harness = undefined;
+    _ = try focusedGrid(&h);
+    defer h.deinit();
+    const grid = harness.nodeOf(&h.ui, .document, "Pets").?;
+    try std.testing.expectEqual(h.view.plugin_panels.grid_id, grid.id);
+}
+
+test "plugin panels (review of #244): a chord's keys type nothing on the grid" {
+    var h: Harness = undefined;
+    _ = try focusedGrid(&h);
+    defer h.deinit();
+    var buf: [256]u8 = undefined;
+    h.click(.{ .x = harness.nodeOf(&h.ui, .document, "Pets").?.bounds.x + 3.5 * h.view.plugin_panels.cell.w, .y = harness.nodeOf(&h.ui, .document, "Pets").?.bounds.y + 1.5 * h.view.plugin_panels.cell.h });
+    try h.frame();
+    try std.testing.expectEqualStrings("   *", row(&h, 1, &buf));
+    // Ctrl+K starts a chord: its text, a 'q' that would clear the grid, is
+    // dropped.
+    // As a compositor sends them: the text right after the press.
+    h.w.inject(.{ .key = .{ .key = .k, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    h.w.inject(.{ .text = .init("q") });
+    h.w.inject(.{ .key = .{ .key = .k, .code = 0, .mods = .{ .ctrl = true }, .pressed = false } });
+    try h.frame();
+    try std.testing.expectEqualStrings("   *", row(&h, 1, &buf));
+    h.key(.escape, .{});
+    try h.frame();
+}
+
+test "plugin panels (review of #244): a click and a key in one frame reach the plugin in order" {
+    var h: Harness = undefined;
+    const grid = try focusedGrid(&h);
+    defer h.deinit();
+    const cell = h.view.plugin_panels.cell;
+    var buf: [256]u8 = undefined;
+    // 'q' then a click: the star stays.
+    h.w.inject(.{ .text = .init("q") });
+    h.click(.{ .x = grid.bounds.x + 3.5 * cell.w, .y = grid.bounds.y + 1.5 * cell.h });
+    try h.frame();
+    try std.testing.expectEqualStrings("   *", row(&h, 1, &buf));
+    // A click then 'q': cleared.
+    h.click(.{ .x = grid.bounds.x + 5.5 * cell.w, .y = grid.bounds.y + 1.5 * cell.h });
+    h.w.inject(.{ .text = .init("q") });
+    try h.frame();
+    try std.testing.expectEqualStrings("", row(&h, 1, &buf));
+}
+
+test "plugin panels (review of #244): a paste asked for before the grid took the keys still pastes" {
+    var h: Harness = undefined;
+    try open(&h, &.{&pets});
+    defer h.deinit();
+    h.view.plugin_panels.show(0);
+    try h.frame();
+    _ = try h.w.setClipboard("XY");
+    h.w.holdPaste();
+    h.key(.v, .{ .ctrl = true });
+    try h.frame();
+    const grid = harness.nodeOf(&h.ui, .document, "Pets").?;
+    h.click(.{ .x = grid.bounds.x + 2, .y = grid.bounds.y + 2 });
+    try h.frame();
+    h.w.releasePaste();
+    try h.frame();
+    const text = try h.contents();
+    defer std.testing.allocator.free(text);
+    try std.testing.expectEqualStrings("XYhello\n", text);
+}
+
+test "plugin panels (review of #244): turned off with its grid focused, the next key is the text's" {
+    var h: Harness = undefined;
+    _ = try focusedGrid(&h);
+    defer h.deinit();
+    try h.view.plugin_panels.set(std.testing.allocator, std.testing.io, &.{});
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    const text = try h.contents();
+    defer std.testing.allocator.free(text);
+    try std.testing.expectEqualStrings("xhello\n", text);
+}
+
+test "plugin panels (review of #244): behind the Settings page a panel neither draws nor ticks, and keeps running" {
+    var h: Harness = undefined;
+    try open(&h, &.{&pets});
+    defer h.deinit();
+    h.view.plugin_panels.show(0);
+    try h.frame();
+    const runner = runnerOf(&h, "pets").?;
+    h.view.showSettings();
+    h.w.advance(150);
+    try h.frame();
+    try std.testing.expect(harness.nodeOf(&h.ui, .tab_panel, "Pets") == null);
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("", row(&h, 0, &buf));
+    h.view.closeSettings();
+    try h.frame();
+    try std.testing.expectEqual(runner, runnerOf(&h, "pets").?);
+    try std.testing.expect(std.mem.startsWith(u8, row(&h, 0, &buf), "tick 0001"));
+}
+
+test "plugin panels (review of #244): the panes along the bottom fit the editor between them" {
+    var h: Harness = undefined;
+    try open(&h, &.{&pets});
+    defer h.deinit();
+    try h.w.resize(480, 800, 1);
+    h.view.plugin_panels.show(0);
+    h.view.problems.open = true;
+    h.view.project.open = true;
+    try h.frame();
+    // Inside the editor's area, the text keeping a quarter of it at least.
+    const panel = harness.nodeOf(&h.ui, .tab_panel, "Pets").?;
+    const area = harness.nodeOf(&h.ui, .window, "swala").?.bounds;
+    try std.testing.expect(panel.bounds.y >= area.y);
+    const gutter = harness.nodeOf(&h.ui, .group, "line numbers").?.bounds;
+    try std.testing.expect(gutter.h >= area.h / 4);
+}
