@@ -69,6 +69,10 @@ pub const Done = enum { installed, updated };
 /// In a plugin's folder: the index it was installed from (#104).
 const source_file = ".source";
 
+/// In an update's staging: its `bin/` is the old copy's, moved over, so
+/// `cleanup` gives it back if the update is cut short.
+const kept_bin_file = ".kept-bin";
+
 /// Installs `gz`, plugin `id`'s archive, into `root` (the user's plugins
 /// folder, made if missing), or updates the copy there. `sha256` is the
 /// index's, in hex; `swala_version` the running swala's.
@@ -103,6 +107,7 @@ pub fn install(gpa: std.mem.Allocator, io: Io, root: []const u8, id: []const u8,
         archive.unpack(&a, io, into) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.Files;
         // Ours, never the archive's.
         into.deleteFile(io, source_file) catch |e| if (e != error.FileNotFound) return error.Files;
+        into.deleteFile(io, kept_bin_file) catch |e| if (e != error.FileNotFound) return error.Files;
         if (source.len > 0) into.writeFile(io, .{ .sub_path = source_file, .data = source }) catch return error.Files;
     }
 
@@ -127,6 +132,12 @@ pub fn install(gpa: std.mem.Allocator, io: Io, root: []const u8, id: []const u8,
         dir.deleteTree(io, old) catch return error.Files;
         Io.Dir.rename(dir, id, dir, old, io) catch return error.Files;
         if (keep_bin) {
+            // Said before it moves, so a put-back knows whose bin/ it is.
+            const mark = try std.fmt.allocPrint(ar, "{s}/{s}", .{ new, kept_bin_file });
+            dir.writeFile(io, .{ .sub_path = mark, .data = "" }) catch {
+                Io.Dir.rename(dir, old, dir, id, io) catch {};
+                return error.Files;
+            };
             if (Io.Dir.rename(dir, old_bin, dir, new_bin, io)) {
                 bin_moved = true;
             } else |e| if (e != error.FileNotFound) {
@@ -141,6 +152,10 @@ pub fn install(gpa: std.mem.Allocator, io: Io, root: []const u8, id: []const u8,
         if (had) Io.Dir.rename(dir, old, dir, id, io) catch {};
         return error.Files;
     };
+    if (bin_moved) {
+        const mark = try std.fmt.allocPrint(ar, "{s}/{s}", .{ id, kept_bin_file });
+        dir.deleteFile(io, mark) catch {};
+    }
     if (had) dir.deleteTree(io, old) catch |e| log.info("{s}/{s}: {t}; removed at the next start", .{ root, old, e });
     return if (had) .updated else .installed;
 }
@@ -221,10 +236,14 @@ fn cleanupUpTo(io: Io, root: []const u8, comptime max: usize) void {
         var to_buf: [2 * plugin.max_id + 16]u8 = undefined;
         const from = std.fmt.bufPrint(&bin_buf, ".{s}.new/bin", .{id}) catch continue;
         const to = std.fmt.bufPrint(&to_buf, "{s}/bin", .{name}) catch continue;
+        var mark_buf: [2 * plugin.max_id + 16]u8 = undefined;
+        const mark = std.fmt.bufPrint(&mark_buf, ".{s}.new/{s}", .{ id, kept_bin_file }) catch continue;
+        // Only the old copy's bin/ goes back, never one the archive brought.
+        const ours = if (dir.statFile(io, mark, .{ .follow_symlinks = false })) |_| true else |_| false;
         // Either step failing: the backup and the staging both stay, for
         // the next start to try again.
         const put_back = blk: {
-            if (dir.statFile(io, to, .{ .follow_symlinks = false }) == error.FileNotFound) Io.Dir.rename(dir, from, dir, to, io) catch |e| if (e != error.FileNotFound) break :blk e;
+            if (ours and dir.statFile(io, to, .{ .follow_symlinks = false }) == error.FileNotFound) Io.Dir.rename(dir, from, dir, to, io) catch |e| if (e != error.FileNotFound) break :blk e;
             Io.Dir.rename(dir, name, dir, id, io) catch |e| break :blk e;
             break :blk {};
         };
@@ -417,6 +436,8 @@ test "plugin install (#98): an update pinning the same downloads keeps bin/, oth
     const kept = try readIn(&tmp, "plugins/pets/bin/s");
     defer testing.allocator.free(kept);
     try testing.expectEqualStrings("server", kept);
+    // The staging's marker gone with the update done.
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "plugins/pets/" ++ kept_bin_file, .{}));
     const v3, const s3 = try packed_(&.{.{ .name = "pets/plugin.json", .data = manifest("1.2.0", "bb") }});
     defer testing.allocator.free(v3);
     _ = try install(testing.allocator, testing.io, root, "pets", v3, &s3, "1.2.0", "0.4.0", "");
@@ -466,6 +487,7 @@ test "plugin install (review of #256): an update cut short before its swap leave
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/.pets.old/plugin.json", .data = manifest("1.0.0", "aa") });
     try tmp.dir.createDirPath(testing.io, "plugins/.pets.new/bin");
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/.pets.new/bin/s", .data = "server" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/.pets.new/" ++ kept_bin_file, .data = "" });
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/.pets.new/plugin.json", .data = manifest("1.1.0", "aa") });
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
@@ -528,6 +550,7 @@ test "plugin install (review of #256): a put-back that fails keeps the backup an
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/.pets.old/plugin.json", .data = manifest("1.0.0", "aa") });
     try tmp.dir.createDirPath(testing.io, "plugins/.pets.new/bin");
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/.pets.new/bin/s", .data = "server" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/.pets.new/" ++ kept_bin_file, .data = "" });
     // bin/ can't go back into the backup.
     var old = try tmp.dir.openDir(testing.io, "plugins/.pets.old", .{ .iterate = true });
     defer old.close(testing.io);
@@ -551,6 +574,7 @@ test "plugin install (review of #256): an update's staging kept for its backup p
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/.pets.old/plugin.json", .data = manifest("1.0.0", "aa") });
     try tmp.dir.createDirPath(testing.io, "plugins/.pets.new/bin");
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/.pets.new/bin/s", .data = "server" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/.pets.new/" ++ kept_bin_file, .data = "" });
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -559,4 +583,22 @@ test "plugin install (review of #256): an update's staging kept for its backup p
     const kept = try readIn(&tmp, "plugins/pets/bin/s");
     defer testing.allocator.free(kept);
     try testing.expectEqualStrings("server", kept);
+}
+
+test "plugin install (review of #256): a put-back takes no bin/ the new archive brought" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
+    const root = try rootOf(&tmp, &buf);
+    // The old copy had none; the archive's own bin/ in the staging.
+    try tmp.dir.createDirPath(testing.io, "plugins/.pets.old");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/.pets.old/plugin.json", .data = manifest("1.0.0", "") });
+    try tmp.dir.createDirPath(testing.io, "plugins/.pets.new/bin");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/.pets.new/bin/s", .data = "new" });
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    cleanup(testing.io, root);
+    _ = try tmp.dir.statFile(testing.io, "plugins/pets/plugin.json", .{});
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "plugins/pets/bin", .{}));
 }
