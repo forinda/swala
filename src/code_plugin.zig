@@ -105,7 +105,9 @@ fn sigOf(t: reader.FuncType, s: Sig) bool {
 
 /// Why a module can't be a plugin's code; null when it can.
 pub fn check(m: *const reader.Module) ?[]const u8 {
-    for (m.imports) |im| {
+    // Each of API 1's functions at most once: no more imports than it has.
+    for (m.imports, 0..) |im, i| {
+        for (m.imports[0..i]) |before| if (std.mem.eql(u8, before.name, im.name) and std.mem.eql(u8, before.module, im.module)) return "imports a function twice";
         if (!std.mem.eql(u8, im.module, "swala")) return "imports from outside swala (no WASI)";
         if (im.desc != .func) return "imports something not a function";
         const known = for (imports) |s| {
@@ -184,12 +186,10 @@ pub const Runner = struct {
         r.grids = try gpa.alloc(Grid, panels);
         @memset(r.grids, .{});
         errdefer gpa.free(r.grids);
-        var externs: [16]Instance.Extern = undefined;
+        // `check` let through each API 1 function at most once.
+        var externs: [imports.len]Instance.Extern = undefined;
+        std.debug.assert(r.m.imports.len <= externs.len);
         for (r.m.imports, 0..) |im, i| externs[i] = .{ .func = hostFn(r, im.name) };
-        if (r.m.imports.len > externs.len) {
-            why.* = "too many imports";
-            return error.NotAPlugin;
-        }
         r.inst = Instance.init(gpa, &r.m, externs[0..r.m.imports.len], .{ .fuel = fuel }, null) catch |e| {
             why.* = switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
@@ -289,6 +289,16 @@ const host = struct {
         return @ptrCast(@alignCast(ctx.?));
     }
 
+    /// swala's work for a call, paid for from the call's fuel as
+    /// instructions are: `n` units (a byte read or a cell written).
+    fn charge(inst: *Instance, n: usize) Instance.Trap!void {
+        if (inst.fuel < n) {
+            inst.fuel = 0;
+            return error.OutOfFuel;
+        }
+        inst.fuel -= n;
+    }
+
     fn grid(r: *Runner, p: u64) ?*Grid {
         const i: u32 = @truncate(p);
         return if (i < r.grids.len) &r.grids[i] else null;
@@ -297,6 +307,7 @@ const host = struct {
     fn log(ctx: ?*anyopaque, inst: *Instance, args: []const u64, _: []u64) Instance.Trap!void {
         const r = runner(ctx);
         const text = try inst.memorySlice(@truncate(args[0]), @truncate(args[1]));
+        try charge(inst, @min(text.len, max_log_line));
         if (r.now_ms - r.log_window_ms >= 1000) {
             if (r.log_dropped > 0) std.log.scoped(.plugin).info("{s}: {d} lines dropped", .{ r.id, r.log_dropped });
             r.log_window_ms = r.now_ms;
@@ -323,6 +334,7 @@ const host = struct {
     fn panel_put(ctx: ?*anyopaque, inst: *Instance, args: []const u64, _: []u64) Instance.Trap!void {
         const r = runner(ctx);
         const text = try inst.memorySlice(@truncate(args[3]), @truncate(args[4]));
+        try charge(inst, text.len);
         const g = grid(r, args[0]) orelse return;
         const col: u32 = @truncate(args[1]);
         const row: u32 = @truncate(args[2]);
@@ -351,9 +363,10 @@ const host = struct {
         r.changed = true;
     }
 
-    fn panel_clear(ctx: ?*anyopaque, _: *Instance, args: []const u64, _: []u64) Instance.Trap!void {
+    fn panel_clear(ctx: ?*anyopaque, inst: *Instance, args: []const u64, _: []u64) Instance.Trap!void {
         const r = runner(ctx);
         const g = grid(r, args[0]) orelse return;
+        try charge(inst, g.cells.len);
         @memset(g.cells, .{});
         r.changed = true;
     }
@@ -536,6 +549,47 @@ test "code plugin: check refuses what API 1 doesn't give" {
     try testing.expectError(error.Malformed, load(testing.allocator, "not wasm", &why));
     var ok = try load(testing.allocator, @embedFile("testdata/plugins/draw.wasm"), &why);
     ok.deinit();
+}
+
+test "code plugin: a module importing a function twice is refused, past 16 too" {
+    // 17 imports of swala.timer: one type, then the import section.
+    const n = 17;
+    const one = "\x05swala\x05timer\x00\x00";
+    const body = comptime blk: {
+        var b: []const u8 = &.{n};
+        for (0..n) |_| b = b ++ one;
+        break :blk b;
+    };
+    const bytes = "\x00asm\x01\x00\x00\x00\x01\x05\x01\x60\x01\x7f\x00" ++ [_]u8{ 2, body.len, 1 } ++ body;
+    var why: []const u8 = "";
+    try testing.expectError(error.NotAPlugin, Runner.start(testing.allocator, "t", bytes, 1, 0, true, &why));
+    try testing.expectEqualStrings("imports a function twice", why);
+}
+
+test "code plugin: swala's work for a call is paid for in fuel" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    const r = try started(@embedFile("testdata/plugins/draw.wasm"));
+    defer r.deinit();
+    try r.resize(0, max_cols, max_rows);
+    var none: [0]u64 = undefined;
+    r.inst.fuel = 1_000_000;
+    try host.panel_clear(r, &r.inst, &.{0}, &none);
+    try testing.expect(r.inst.fuel < 1_000_000);
+    // A cell a unit: exactly enough clears it, a unit short doesn't.
+    r.inst.fuel = max_cols * max_rows;
+    try host.panel_clear(r, &r.inst, &.{0}, &none);
+    try testing.expectEqual(0, r.inst.fuel);
+    r.inst.fuel = max_cols * max_rows - 1;
+    try testing.expectError(error.OutOfFuel, host.panel_clear(r, &r.inst, &.{0}, &none));
+    r.inst.fuel = 100;
+    try testing.expectError(error.OutOfFuel, host.panel_clear(r, &r.inst, &.{0}, &none));
+    // So does putting a long text, and logging one.
+    r.inst.fuel = 100;
+    try testing.expectError(error.OutOfFuel, host.panel_put(r, &r.inst, &.{ 0, 0, 0, 0, 4096, 0 }, &none));
+    r.inst.fuel = 10;
+    try testing.expectError(error.OutOfFuel, host.log(r, &r.inst, &.{ 0, 200 }, &none));
 }
 
 test "code plugin: log lines cleaned and rate-limited" {
