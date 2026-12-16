@@ -1232,6 +1232,7 @@ test {
     _ = @import("env_probe.zig");
     _ = @import("tool_path.zig");
     _ = @import("log.zig");
+    _ = @import("wasm/wasm.zig");
     _ = @import("startup.zig");
     _ = @import("theme.zig");
     _ = @import("jsonc.zig");
