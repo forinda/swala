@@ -163,15 +163,14 @@ pub fn init(gpa: std.mem.Allocator, m: *const Module, imports: []const Extern, o
     }
     inst.stack = try gpa.alloc(u64, opts.stack);
     inst.frames = try gpa.alloc(interp.Frame, opts.call_depth);
-    // Segments in order: one past the end traps, those before it stay.
+    // Every segment checked before any is written.
+    try segmentsFit(m, inst.globals, inst.table.len, inst.memory.len);
     for (m.elements) |e| {
         const at: u64 = @as(u32, @truncate(constValue(e.offset, inst.globals)));
-        if (at + e.funcs.len > inst.table.len) return error.TableOutOfBounds;
         for (e.funcs, 0..) |f, i| inst.table[at + i] = f;
     }
     for (m.data) |d| {
         const at: u64 = @as(u32, @truncate(constValue(d.offset, inst.globals)));
-        if (at + d.bytes.len > inst.memory.len) return error.MemoryOutOfBounds;
         @memcpy(inst.memory[at..][0..d.bytes.len], d.bytes);
     }
     if (m.start) |s| inst.callIndex(s, &.{}, &.{}) catch |e| return switch (e) {
@@ -179,6 +178,32 @@ pub fn init(gpa: std.mem.Allocator, m: *const Module, imports: []const Extern, o
         else => |t| t,
     };
     return inst;
+}
+
+/// Whether each element and data segment fits its table or memory, at
+/// the offsets `globals` give them.
+fn segmentsFit(m: *const Module, globals: []const u64, table_len: usize, memory_len: usize) error{ TableOutOfBounds, MemoryOutOfBounds }!void {
+    for (m.elements) |e| {
+        const at: u64 = @as(u32, @truncate(constValue(e.offset, globals)));
+        if (at + e.funcs.len > table_len) return error.TableOutOfBounds;
+    }
+    for (m.data) |d| {
+        const at: u64 = @as(u32, @truncate(constValue(d.offset, globals)));
+        if (at + d.bytes.len > memory_len) return error.MemoryOutOfBounds;
+    }
+}
+
+/// What `init` checks of a module importing no globals before it runs
+/// anything: its segments fit its table and memory at their least.
+/// Nothing is allocated past its globals' values, and nothing is run.
+pub fn checkSegments(gpa: std.mem.Allocator, m: *const Module) (error{OutOfMemory} || InitError)!void {
+    for (m.imports) |im| if (im.desc == .global) return error.Unlinked;
+    const globals = try gpa.alloc(u64, m.globals.len);
+    defer gpa.free(globals);
+    for (m.globals, 0..) |g, i| globals[i] = constValue(g.init, globals[0..i]);
+    const table_len: usize = if (m.tables.len == 1) m.tables[0].limits.min else 0;
+    const memory_len: usize = if (m.memories.len == 1) @as(usize, m.memories[0].min) * page else 0;
+    return segmentsFit(m, globals, table_len, memory_len);
 }
 
 fn unlinked(diag: ?*reader.Diagnostics, what: []const u8) InitError {

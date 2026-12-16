@@ -149,6 +149,16 @@ pub fn load(gpa: std.mem.Allocator, bytes: []const u8, why: *[]const u8) !reader
         why.* = w;
         return error.NotAPlugin;
     }
+    // What would stop it starting before its init runs.
+    Instance.checkSegments(gpa, &m) catch |e| {
+        why.* = switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.MemoryOutOfBounds => "a data segment past its memory",
+            error.TableOutOfBounds => "an element segment past its table",
+            else => @errorName(e),
+        };
+        return error.NotAPlugin;
+    };
     return m;
 }
 

@@ -34,6 +34,8 @@ const log = std.log.scoped(.plugin);
 pub const Panel = struct {
     plugin: []const u8,
     module: []const u8,
+    /// Where in `module` the path inside the plugin's folder starts.
+    module_from: usize = 0,
     /// Its index among its plugin's panels: what the plugin calls it.
     index: u32,
     title: []const u8,
@@ -77,7 +79,7 @@ pub const PluginPanels = struct {
         var list: std.ArrayList(Panel) = .empty;
         errdefer list.deinit(gpa);
         for (plugins) |pl| if (pl.code) |c| for (c.panels, 0..) |panel, i| {
-            try list.append(gpa, .{ .plugin = pl.id, .module = c.module, .index = @intCast(i), .title = panel.title });
+            try list.append(gpa, .{ .plugin = pl.id, .module = c.module, .module_from = c.module_from, .index = @intCast(i), .title = panel.title });
         };
         const fresh = try list.toOwnedSlice(gpa);
         const was = if (p.shown) |i| p.list[i] else null;
@@ -160,7 +162,7 @@ pub const PluginPanels = struct {
             count += 1;
         };
         var why: []const u8 = "";
-        const bytes = read(gpa, p.io.?, panel.module, &why) catch |e| switch (e) {
+        const bytes = plugin.readModule(gpa, p.io.?, panel.module, panel.module_from, &why) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return failed(s, why),
         };
@@ -311,23 +313,6 @@ fn colorOf(t: anytype, s: code_plugin.Style) zui.Color {
 fn redrawIn(f: *zui.Ui.Frame, ms: i64) void {
     const left: u32 = @intCast(std.math.clamp(ms, 0, std.math.maxInt(u31)));
     f.redraw_in = @min(f.redraw_in orelse left, left);
-}
-
-/// A plugin's module, read whole: a regular file within
-/// `plugin.max_module` bytes.
-fn read(gpa: std.mem.Allocator, io: std.Io, path: []const u8, why: *[]const u8) ![]u8 {
-    const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch |e| {
-        why.* = @errorName(e);
-        return e;
-    };
-    if (st.kind != .file) {
-        why.* = "not a regular file";
-        return error.NotAFile;
-    }
-    return std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(plugin.max_module)) catch |e| {
-        why.* = @errorName(e);
-        return e;
-    };
 }
 
 /// The code a key is sent to a plugin as: a character's code point, or
