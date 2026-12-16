@@ -18,6 +18,7 @@ const Files = @import("files.zig").Files;
 const decoration = @import("decorations.zig");
 const position = @import("lsp/position.zig");
 const Rope = @import("rope.zig").Rope;
+const icons = @import("icons.zig");
 
 /// At most this many rows.
 pub const max_rows = 10_000;
@@ -92,7 +93,12 @@ pub const ProblemsPanel = struct {
                 .warning => c.warningColor(),
                 else => c.accent,
             } });
-            const after = isz + pad / 2;
+            var after = isz + pad / 2;
+            // Its file's icon (#103), muted, presentational.
+            if (inner.w > 2 * after + isz) {
+                try w.icon(f, .{ .x = inner.x + after, .y = inner.y + @round((inner.h - isz) / 2), .w = isz, .h = isz }, icons.file(std.fs.path.basename(row.path), false, false), .{ .color = c.text_muted });
+                after += isz + pad / 2;
+            }
             try w.label(f, .{ .x = inner.x + after, .y = inner.y, .w = @max(0, inner.w - after), .h = inner.h }, try row.text(f.arena), .{});
         }
         const res = try l.end();
@@ -216,6 +222,30 @@ pub fn json(arena: std.mem.Allocator, rows: []const Problem) error{OutOfMemory}!
 }
 
 const testing = std.testing;
+
+test "problems: a row's file icon after its tone's, in the muted text color; the row read by its text (#103)" {
+    var font = try zui.Font.parse(zui.fonts.mono);
+    var ui = zui.Ui.init(testing.allocator);
+    defer ui.deinit();
+    const faces = [_]zui.text.Face{.{ .font = &font, .id = try ui.glyphs.addFont(font) }};
+    ui.faces = &faces;
+    var text = try Rope.init(testing.allocator, "x;\n");
+    defer text.deinit();
+    const rows = [_]Problem{.{ .path = "src/a.zig", .text_of = &text, .severity = .@"error", .message = "m", .source = "s", .start = 0, .end = 1 }};
+    var p: ProblemsPanel = .{ .open = true };
+    var f = try ui.begin(600, 200, 1);
+    _ = try p.build(&f, .{ .x = 0, .y = 0, .w = 600, .h = 200 }, &rows);
+    try f.end();
+    const row = for (f.semantics.nodes.items) |n| {
+        if (n.role == .label and std.mem.startsWith(u8, n.label, "src/a.zig:1:1")) break n;
+    } else return error.TestNoRow;
+    var icon = false;
+    for (f.list.commands.items) |cmd| if (cmd == .path and cmd.path.paint == .solid and std.meta.eql(cmd.path.paint.solid, f.theme.colors.text_muted)) {
+        const t = cmd.path.transform;
+        if (t.e >= row.bounds.x - 24 and t.e < row.bounds.x and t.f >= row.bounds.y and t.f < row.bounds.y + row.bounds.h) icon = true;
+    };
+    try testing.expect(icon);
+}
 
 test "problems: errors, warnings and infos of every source, by place; columns in code points; hints and highlights left out" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

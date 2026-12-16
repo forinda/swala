@@ -1393,6 +1393,7 @@ test {
     _ = @import("plugin_index.zig");
     _ = @import("plugin_cli.zig");
     _ = @import("icon_set.zig");
+    _ = @import("problems_panel.zig");
     _ = @import("markdown.zig");
     _ = @import("suggest.zig");
     _ = @import("watch.zig");
