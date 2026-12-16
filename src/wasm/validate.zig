@@ -219,6 +219,60 @@ pub const Op = enum(u16) {
     @"i64.trunc_sat_f64_u" = 0x107,
     @"memory.copy" = 0x10a,
     @"memory.fill" = 0x10b,
+    // Fused pairs (`fuse`): never in a module, made by the compiler.
+    /// `local.get a; local.get b`.
+    @"local.get2" = 0x200,
+    /// `<t>.const imm` and the binary op of `t` after it: 0x300 plus the op.
+    @"i32.eq_imm" = 0x346,
+    @"i32.ne_imm" = 0x347,
+    @"i32.lt_s_imm" = 0x348,
+    @"i32.lt_u_imm" = 0x349,
+    @"i32.gt_s_imm" = 0x34a,
+    @"i32.gt_u_imm" = 0x34b,
+    @"i32.le_s_imm" = 0x34c,
+    @"i32.le_u_imm" = 0x34d,
+    @"i32.ge_s_imm" = 0x34e,
+    @"i32.ge_u_imm" = 0x34f,
+    @"i64.eq_imm" = 0x351,
+    @"i64.ne_imm" = 0x352,
+    @"i64.lt_s_imm" = 0x353,
+    @"i64.lt_u_imm" = 0x354,
+    @"i64.gt_s_imm" = 0x355,
+    @"i64.gt_u_imm" = 0x356,
+    @"i64.le_s_imm" = 0x357,
+    @"i64.le_u_imm" = 0x358,
+    @"i64.ge_s_imm" = 0x359,
+    @"i64.ge_u_imm" = 0x35a,
+    @"i32.add_imm" = 0x36a,
+    @"i32.sub_imm" = 0x36b,
+    @"i32.mul_imm" = 0x36c,
+    @"i32.div_s_imm" = 0x36d,
+    @"i32.div_u_imm" = 0x36e,
+    @"i32.rem_s_imm" = 0x36f,
+    @"i32.rem_u_imm" = 0x370,
+    @"i32.and_imm" = 0x371,
+    @"i32.or_imm" = 0x372,
+    @"i32.xor_imm" = 0x373,
+    @"i32.shl_imm" = 0x374,
+    @"i32.shr_s_imm" = 0x375,
+    @"i32.shr_u_imm" = 0x376,
+    @"i32.rotl_imm" = 0x377,
+    @"i32.rotr_imm" = 0x378,
+    @"i64.add_imm" = 0x37c,
+    @"i64.sub_imm" = 0x37d,
+    @"i64.mul_imm" = 0x37e,
+    @"i64.div_s_imm" = 0x37f,
+    @"i64.div_u_imm" = 0x380,
+    @"i64.rem_s_imm" = 0x381,
+    @"i64.rem_u_imm" = 0x382,
+    @"i64.and_imm" = 0x383,
+    @"i64.or_imm" = 0x384,
+    @"i64.xor_imm" = 0x385,
+    @"i64.shl_imm" = 0x386,
+    @"i64.shr_s_imm" = 0x387,
+    @"i64.shr_u_imm" = 0x388,
+    @"i64.rotl_imm" = 0x389,
+    @"i64.rotr_imm" = 0x38a,
     _,
 };
 
@@ -235,6 +289,35 @@ pub const Instr = struct {
     /// the frame's start, locals included) the kept values land at.
     imm: u64 = 0,
 };
+
+/// The op `<t>.const` and the binary op `b` after it fuse into, if any:
+/// the constant becomes `b`'s second operand.
+fn fusedImm(c: Op, b: Op) ?Op {
+    const n = @backingInt(b);
+    const ok = switch (c) {
+        .@"i32.const" => (n >= 0x46 and n <= 0x4f) or (n >= 0x6a and n <= 0x78),
+        .@"i64.const" => (n >= 0x51 and n <= 0x5a) or (n >= 0x7c and n <= 0x8a),
+        else => false,
+    };
+    return if (ok) @fromBackingInt(@intCast(0x300 + n)) else null;
+}
+
+/// Fuses common pairs of instructions into one: fewer dispatches. The
+/// first of a pair becomes the fused op, which does both and pays both
+/// units of fuel; the second stays as it was, so a branch landing on it
+/// runs it alone, and the fused op steps past it. Only pairs whose first
+/// half has no effect are fused, so paying both units first changes
+/// nothing a run can see.
+fn fuse(code: []Instr) void {
+    if (code.len < 2) return;
+    for (code[0 .. code.len - 1], code[1..]) |*x, y| {
+        if (x.op == .@"local.get" and y.op == .@"local.get") {
+            x.* = .{ .op = .@"local.get2", .a = x.a, .b = y.a };
+        } else if (fusedImm(x.op, y.op)) |op| {
+            x.* = .{ .op = op, .imm = x.imm };
+        }
+    }
+}
 
 /// A branch of a `br_table`.
 pub const Target = struct {
@@ -469,7 +552,10 @@ const V = struct {
             .type_index = type_index,
             .locals = locals,
             .max_stack = locals + v.max,
-            .code = try a.dupe(Instr, v.code.items),
+            .code = code: {
+                fuse(v.code.items);
+                break :code try a.dupe(Instr, v.code.items);
+            },
             .targets = try a.dupe(Target, v.targets.items),
         };
     }
@@ -993,8 +1079,21 @@ test "wasm validate: a module built by Zig, compiled" {
     const sum = m.compiled[0];
     try testing.expectEqual(2, sum.locals);
     try testing.expectEqual(4, sum.max_stack);
-    try testing.expectEqualSlices(?Op, &.{ .@"local.get", .@"local.get", .@"f64.convert_i64_s", .@"f64.add", .@"return", null }, ops(sum)[0..6]);
+    // The two local.gets fused (`fuse`); the second kept for a branch to it.
+    try testing.expectEqualSlices(?Op, &.{ .@"local.get2", .@"local.get", .@"f64.convert_i64_s", .@"f64.add", .@"return", null }, ops(sum)[0..6]);
     try testing.expectEqual(1, sum.code[0].a);
+    try testing.expectEqual(0, sum.code[0].b);
+    try testing.expectEqual(0, sum.code[1].a);
+}
+
+test "wasm validate: const and a binary op fused, a branch target kept" {
+    // (result i32) i32.const 7 i32.const 5 i32.sub
+    var m = try check(func(to_i32, "", "\x41\x07\x41\x05\x6b\x0b"), .{});
+    defer m.deinit();
+    const code = m.compiled[0].code;
+    try testing.expectEqual(Op.@"i32.const", code[0].op);
+    try testing.expectEqual(Instr{ .op = .@"i32.sub_imm", .imm = 5 }, code[1]);
+    try testing.expectEqual(Op.@"i32.sub", code[2].op);
 }
 
 test "wasm validate: branches resolved to their targets" {
