@@ -59,6 +59,32 @@ pub fn writeSetting(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, key:
     try file.replace(io);
 }
 
+/// Sets `outer.key` to `value` in the user's config.json (#100: the
+/// Plugins page's `plugins.disabled`), the rest of `outer` and of the
+/// file kept as they are; `outer` made an object when it isn't one.
+pub fn writeSettingIn(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, outer: []const u8, key: []const u8, value: []const u8) !void {
+    const path = user_path orelse return error.NoHome;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const file = try std.fmt.bufPrint(&buf, "{s}/{s}", .{ path, config.file_name });
+    const old = Io.Dir.cwd().readFileAlloc(io, file, gpa, .limited(1 << 20)) catch |e| switch (e) {
+        error.FileNotFound => try gpa.dupe(u8, ""),
+        else => |other| return other,
+    };
+    defer gpa.free(old);
+    const span = jsonc.valueSpan(gpa, old, outer) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.SyntaxError => return error.Broken,
+    };
+    const inner = if (span) |sp| (if (old[sp[0]] == '{') old[sp[0]..sp[1]] else "") else "";
+    const new_inner = jsonc.setKey(gpa, inner, key, value) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.SyntaxError => return error.Broken,
+    };
+    defer gpa.free(new_inner);
+    // ponytail: read twice (here and in writeSetting), as small as it is.
+    return writeSetting(gpa, io, user_path, outer, std.mem.trimEnd(u8, new_inner, "\n"));
+}
+
 /// How the theme is drawn, the window's "Style" row.
 pub const Style = enum { follow, light, dark };
 
@@ -516,6 +542,39 @@ const Harness = struct {
         return userFile(&h.tmp);
     }
 };
+
+test "a setting inside another (#100): written there, the rest kept" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const user = try userPath(&buf, &tmp);
+    try tmp.dir.createDirPath(testing.io, "user");
+    // None yet: made.
+    try writeSettingIn(testing.allocator, testing.io, user, "plugins", "disabled", "[\"a\"]");
+    {
+        const t = try userFile(&tmp);
+        defer testing.allocator.free(t);
+        try testing.expect(std.mem.indexOf(u8, t, "\"disabled\": [\"a\"]") != null);
+    }
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "user/config.json", .data = "{\n  \"font_size\": 15,\n  \"plugins\": { \"suggest\": false, // mine\n    \"disabled\": [] }\n}\n" });
+    try writeSettingIn(testing.allocator, testing.io, user, "plugins", "disabled", "[\"b\"]");
+    const t = try userFile(&tmp);
+    defer testing.allocator.free(t);
+    try testing.expect(std.mem.indexOf(u8, t, "// mine") != null);
+    var c = try config.Config.parse(testing.allocator, t, "config.json");
+    defer c.deinit();
+    try testing.expect(!c.suggest);
+    try testing.expectEqual(15, c.options.font_size);
+    try testing.expectEqualStrings("b", c.disabled[0]);
+    // Not an object: made one.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "user/config.json", .data = "{ \"plugins\": 3 }" });
+    try writeSettingIn(testing.allocator, testing.io, user, "plugins", "disabled", "[\"c\"]");
+    const u = try userFile(&tmp);
+    defer testing.allocator.free(u);
+    var d = try config.Config.parse(testing.allocator, u, "config.json");
+    defer d.deinit();
+    try testing.expectEqualStrings("c", d.disabled[0]);
+}
 
 test "the window: each row says where its value comes from; a change is saved to the user's file, Reset takes it out" {
     var h: Harness = undefined;

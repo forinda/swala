@@ -83,6 +83,10 @@ pub const Plugin = struct {
     source: Source,
     /// Who made it, as written ("Ada Lovelace <ada@example.org>").
     authors: []const []const u8 = &.{},
+    /// Who publishes it, and what it is in a line (#100); "" when the
+    /// manifest gives none or one that isn't a line of text.
+    publisher: []const u8 = "",
+    description: []const u8 = "",
     /// Words to find it by (`rust`, `language-server`): `validId`'s form.
     tags: []const []const u8 = &.{},
     /// Its file types for languages swala knows (others it leaves out).
@@ -222,7 +226,14 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, id: []const u8, path: []con
             p.authors = try stringsOf(a, path, k, e.value_ptr.*, max_authors, authorOk);
         } else if (std.mem.eql(u8, k, "tags")) {
             p.tags = try stringsOf(a, path, k, e.value_ptr.*, max_tags, tagOk);
-        } else if (!known(k, &.{ "schema", "id", "name", "version", "swala", "description", "publisher", "license", "homepage" }))
+        } else if (std.mem.eql(u8, k, "publisher") or std.mem.eql(u8, k, "description")) {
+            // A line of text (an author's rules), else left out.
+            const line = if (e.value_ptr.* == .string and lineOk(e.value_ptr.string)) e.value_ptr.string else {
+                warn("{s}/plugin.json: {s}: not a line of text; left out", .{ path, k });
+                continue;
+            };
+            if (k[0] == 'p') p.publisher = line else p.description = line;
+        } else if (!known(k, &.{ "schema", "id", "name", "version", "swala", "license", "homepage" }))
             warn("{s}/plugin.json: {s}: not a setting; left out", .{ path, k });
     }
     return p;
@@ -705,6 +716,15 @@ fn authorOk(s: []const u8) bool {
     return true;
 }
 
+/// A description's length limit, in bytes.
+pub const max_description = 512;
+
+fn lineOk(s: []const u8) bool {
+    if (s.len > max_description or !std.unicode.utf8ValidateSlice(s)) return false;
+    for (s) |ch| if (ch < ' ' or ch == 0x7f) return false;
+    return true;
+}
+
 fn tagOk(s: []const u8) bool {
     return s.len <= max_tag and validId(s);
 }
@@ -958,6 +978,9 @@ test "a manifest gives its servers and file types" {
     try testing.expectEqualStrings("Rust", p.name);
     try testing.expectEqualStrings("1.2.0", p.version);
     try testing.expectEqualStrings("/p/rust", p.path);
+    // For the Plugins page (#100).
+    try testing.expectEqualStrings("swala-plugins", p.publisher);
+    try testing.expectEqualStrings("rust-analyzer and file types for Rust.", p.description);
     try testing.expectEqual(1, p.language_servers.len);
     const s = p.language_servers[0];
     try testing.expectEqualStrings("rust-analyzer", s.name);

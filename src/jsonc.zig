@@ -230,6 +230,24 @@ pub fn setKey(gpa: std.mem.Allocator, text: []const u8, key: []const u8, value: 
     return std.fmt.allocPrint(gpa, "{s},\n{s}\"{s}\": {s}{s}", .{ text[0..last.value_end], indent, key, value, text[last.value_end..] });
 }
 
+/// Where the value of `text`'s top-level `key` is (the last one given):
+/// its first byte and one past its last; null when it isn't there.
+/// `error.SyntaxError` when `text` isn't an object.
+pub fn valueSpan(gpa: std.mem.Allocator, text: []const u8, key: []const u8) Error!?[2]usize {
+    if (skipSpace(text, 0) == text.len) return null;
+    const plain = try blank(gpa, text);
+    defer gpa.free(plain);
+    const obj = (try members(gpa, plain)) orelse return error.SyntaxError;
+    defer gpa.free(obj.list);
+    var i = obj.list.len;
+    while (i > 0) {
+        i -= 1;
+        const m = obj.list[i];
+        if (std.mem.eql(u8, m.key, key)) return .{ m.value_start, m.value_end };
+    }
+    return null;
+}
+
 /// `text` (JSONC, an object) without its top-level `key` (each time it's
 /// given): a member alone on its line goes with the line and its
 /// trailing comment; the commas left stay valid JSONC. Unchanged when
