@@ -41,6 +41,9 @@
 //!   rules (ms), and every path fuzzy-ranked against a query as typed,
 //!   "c" to "component", as zui's palette ranks its items each frame
 //!   (ms per keystroke, the slowest of them per sample).
+//! - `wasm_loop`, `wasm_calls` (#232): the WebAssembly interpreter on a
+//!   module built by Zig (`wasm/testdata/run.wasm`): a hash loop of
+//!   1,000,000 steps and `fib(25)`'s 240,000 calls (ms).
 // ponytail: frames are timed in the window's 1920×1080 at scale 1; the
 // 4K budget is #310's.
 
@@ -136,6 +139,7 @@ pub const Bench = struct {
         try b.gitStatus();
         try b.diffs();
         try b.quickOpen();
+        try b.wasm();
     }
 
     /// Line diffs (#22), histogram: a file of 100,000 lines (tiny: 1,000)
@@ -205,6 +209,51 @@ pub const Bench = struct {
             }
             try b.record("diff_small_files", "time", "ms", samples);
         }
+    }
+
+    // The WebAssembly interpreter: a loop, and calls.
+    fn wasm(b: *Bench) !void {
+        const W = @import("../wasm/wasm.zig");
+        const loop_wanted = b.wants("wasm_loop");
+        const calls_wanted = b.wants("wasm_calls");
+        if (!loop_wanted and !calls_wanted) return;
+        var m = try W.parse(b.gpa, @embedFile("../wasm/testdata/run.wasm"), .{}, null);
+        defer m.deinit();
+        try W.validate.validate(b.gpa, &m, .{}, null);
+        const Host = struct {
+            fn log(_: ?*anyopaque, _: *W.Instance, _: []const u64, _: []u64) W.Instance.Trap!void {}
+        };
+        var inst = try W.Instance.init(b.gpa, &m, &.{.{ .func = .{
+            .type = .{ .params = &.{ .i32, .i32 }, .results = &.{} },
+            .call = Host.log,
+        } }}, .{ .fuel = std.math.maxInt(u64) }, null);
+        defer inst.deinit();
+        const n: u64 = if (b.scale == .tiny) 1000 else 1_000_000;
+        const fib: u64 = if (b.scale == .tiny) 10 else 25;
+        const samples = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(samples);
+        for ([_]struct { name: []const u8, wanted: bool, func: []const u8, arg: u64, want: u64 }{
+            .{ .name = "wasm_loop", .wanted = loop_wanted, .func = "mix", .arg = n, .want = mixed(n) },
+            .{ .name = "wasm_calls", .wanted = calls_wanted, .func = "fib", .arg = fib, .want = if (fib == 25) 75025 else 55 },
+        }) |c| {
+            if (!c.wanted) continue;
+            b.begin(b.warmup + b.samples);
+            for (0..b.warmup + b.samples) |i| {
+                const t = b.now();
+                var out: [1]u64 = undefined;
+                try inst.call(c.func, &.{c.arg}, &out);
+                if (out[0] != c.want) return error.WrongResult;
+                if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+            }
+            try b.record(c.name, "time", "ms", samples);
+        }
+    }
+
+    /// `run.zig`'s `mix`, for checking the interpreter's answer.
+    fn mixed(n: u64) u64 {
+        var h: u32 = 2166136261;
+        for (0..n) |i| h = (h ^ @as(u32, @intCast(i & 0xff))) *% 16777619;
+        return h;
     }
 
     fn wants(b: *Bench, name: []const u8) bool {
@@ -1116,7 +1165,7 @@ test "every benchmark runs, tiny: one JSON line each, numbers above zero" {
         try names.append(testing.allocator, r.name);
     }
     try testing.expectEqual(b.count, names.items.len);
-    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_cold_64KB", "startup_warm_64KB", "startup_warm_64KB/fonts", "font_catalog_cold", "font_catalog_warm", "project_search_20_files", "highlight_edit_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line", "type_1k_carets" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
+    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_cold_64KB", "startup_warm_64KB", "startup_warm_64KB/fonts", "font_catalog_cold", "font_catalog_warm", "project_search_20_files", "highlight_edit_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line", "type_1k_carets", "wasm_loop", "wasm_calls" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
         for (names.items) |n| {
             if (std.mem.eql(u8, n, want)) break;
         } else {
