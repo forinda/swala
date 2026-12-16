@@ -192,16 +192,27 @@ fn headerName(h: *const [512]u8) Error![]const u8 {
 fn within(name: []const u8, top: *?[]const u8) Error![]const u8 {
     const trimmed = std.mem.trimEnd(u8, name, "/");
     if (trimmed.len == 0) return error.Outside;
-    if (std.mem.indexOfAny(u8, trimmed, "\x00\\") != null) return error.Outside;
     var parts = std.mem.splitScalar(u8, trimmed, '/');
-    while (parts.next()) |p| {
-        if (p.len == 0 or std.mem.eql(u8, p, ".") or std.mem.eql(u8, p, "..")) return error.Outside;
-    }
+    while (parts.next()) |p| if (!safePart(p)) return error.Outside;
     const first = trimmed[0 .. std.mem.indexOfScalar(u8, trimmed, '/') orelse trimmed.len];
     if (top.*) |t| {
         if (!std.mem.eql(u8, t, first)) return error.Outside;
     } else top.* = first;
     return if (first.len == trimmed.len) "" else trimmed[first.len + 1 ..];
+}
+
+/// A path part that means the same file everywhere: letters, digits,
+/// `.`, `_`, `-` and `+` only (no drive, stream, separator or control),
+/// not `.` or `..`, not ending in a dot (Windows drops it), not a Windows
+/// device name (`CON`, `nul.txt`).
+fn safePart(p: []const u8) bool {
+    if (p.len == 0 or p[p.len - 1] == '.') return false;
+    for (p) |c| if (!std.ascii.isAlphanumeric(c) and c != '.' and c != '_' and c != '-' and c != '+') return false;
+    const stem = p[0 .. std.mem.indexOfScalar(u8, p, '.') orelse p.len];
+    const devices = [_][]const u8{ "con", "prn", "aux", "nul", "conin$", "conout$" };
+    for (devices) |d| if (std.ascii.eqlIgnoreCase(stem, d)) return false;
+    if (stem.len == 4 and (std.ascii.startsWithIgnoreCase(stem, "com") or std.ascii.startsWithIgnoreCase(stem, "lpt")) and std.ascii.isDigit(stem[3])) return false;
+    return true;
 }
 
 fn checksumOk(h: *const [512]u8) bool {
@@ -360,6 +371,9 @@ test "plugin archive (#98): hostile archives refused" {
     defer testing.allocator.free(gz);
     var ok = try read(testing.allocator, gz);
     ok.deinit(testing.allocator);
+    // Names Windows reads otherwise: drives, streams, devices, trailing dots.
+    for ([_][]const u8{ "pets/C:x", "pets/a:stream", "pets/CON", "pets/nul.txt", "pets/Com1", "pets/a.", "pets/a ", "pets/a*b", "pets/a\"b", "pets/\x01" }) |n|
+        try expectRead(error.Outside, &.{.{ .name = n, .data = "x" }});
     // Links and the rest.
     for ("1234679") |k| try expectRead(error.Unsupported, &.{.{ .name = "pets/link", .kind = k }});
     // Empty, or only a long name.
