@@ -81,6 +81,38 @@ the log says how to pick the other by its full name, `<plugin>:<server>`:
 without removing it. A plugin whose manifest is wrong, or whose `swala` range leaves this version out, is left out
 and the log says why; the plugins in use are logged at the start.
 
+### A plugin's settings
+
+A plugin can declare settings of its own in `contributes.settings`, a small part of JSON Schema:
+
+```json
+"settings": {
+  "title": "Pets",
+  "properties": {
+    "pets.kind":   { "type": "string", "enum": ["cat", "dog"], "enum_titles": ["Cat", "Dog"], "default": "cat", "description": "Which pet walks in the panel." },
+    "pets.speed":  { "type": "integer", "minimum": 1, "maximum": 10, "default": 3 },
+    "pets.sleepy": { "type": "boolean", "default": true },
+    "python.analysis.typeCheckingMode": { "type": "string", "enum": ["off", "basic", "strict"], "default": "basic", "server": "pyright" }
+  }
+}
+```
+
+Keys start with the plugin's id or a language it contributes, then a dot. Types are `boolean`, `number` and
+`integer` (`minimum`, `maximum`), `string` (`enum` with `enum_titles`, `max_length`) and `array` of strings; every
+setting has a `default`; a `description` is one line of plain text; at most 64 a plugin. One that's wrong is left out
+and the log says why.
+
+Their values go in config.json like any setting (`"pets.kind": "dog"`), so layers, Reset and "Set by you" work as for
+the rest; a value that doesn't fit its setting is warned of and the default used. In the settings window, Plugins ›
+the plugin › "<title> settings" opens a page of them: a switch, a number field within its bounds, a list of the
+choices, or a text field. A folder's own `.swala/config.json` can set them only once the folder is trusted (a server
+may run what they name). A plugin turned off keeps its values in config.json.
+
+Settings with `"server"` are that language server's: it reads them through `workspace/configuration` (each key's
+dots as nested objects) and is told of a change (`workspace/didChangeConfiguration`). A code plugin reads its own with
+the `setting(key_ptr, key_len, out_ptr, out_cap)` import (the value as JSON, its length returned; -1 for a key it
+hasn't), and its optional `settings_changed` export is called when they change.
+
 ## Installing plugins
 
 Settings (`Ctrl+,`) › **Plugins** is swala's plugin marketplace:

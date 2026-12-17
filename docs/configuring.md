@@ -23,7 +23,8 @@ opens the tab again. Ctrl+W, or the tab's ×, closes the tab.
 ### A folder's own settings
 
 A folder can carry settings of its own in `.swala/config.json`, read over yours while it's open (a row from it
-says "Set by this folder"). Those that run programs, `language_servers`, `plugins` and `env`, are that folder's code
+says "Set by this folder"). Those that run programs, `language_servers`, `plugins`, `env` and plugins' own settings
+(dotted keys like `python.pythonPath`, which a server may run), are that folder's code
 running on your machine: they apply only once you trust the folder, as VS Code's workspace trust does. Until then a
 bar names them and offers Trust Folder; closing it leaves them off, and the bar asks again the next time the folder
 opens. Trusted folders are kept in `~/.local/state/swala/trusted.txt` (`$XDG_STATE_HOME/swala`), one per line, and
