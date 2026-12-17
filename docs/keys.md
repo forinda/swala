@@ -1,0 +1,146 @@
+# Keys
+
+## Key bindings
+
+The defaults; `keymap.json` changes them ([below](#keymapjson)).
+
+| Keys | Does |
+|---|---|
+| `Left`, `Right`, `Up`, `Down` | Move the carets (`move`) |
+| `Shift+Left`, `Shift+Right`, `Shift+Up`, `Shift+Down` | Select as they move |
+| `Ctrl+Left`, `Ctrl+Right` (`Ctrl+Shift+Left`, `Ctrl+Shift+Right`) | By word (selecting) |
+| `Home`, `End` (`Shift+Home`, `Shift+End`) | To the line's start or end (selecting) |
+| `Ctrl+Home`, `Ctrl+End` (`Ctrl+Shift+Home`, `Ctrl+Shift+End`) | To the text's start or end (selecting) |
+| `Backspace`, `Shift+Backspace`, `Ctrl+Backspace` | Delete before each caret, or the selection (`delete`; by character for now) |
+| `Delete`, `Ctrl+Delete` | Delete after each caret, or the selection |
+| `Enter`, `Shift+Enter` | A line break (`insert`) |
+| `Tab`, `Shift+Tab` | A tab |
+| `Escape` | One caret again (`collapse`) |
+| `Ctrl+A` | Select all (`select_all`) |
+| `Ctrl+Z` | Undo (`undo`) |
+| `Ctrl+Shift+Z`, `Ctrl+Y` | Redo (`redo`) |
+| `Ctrl+Alt+Up`, `Ctrl+Alt+Down` | A cursor above or below (`add_cursor`) |
+| `Ctrl+C`, `Ctrl+Insert` | Copy |
+| `Ctrl+X`, `Shift+Delete` | Cut |
+| `Ctrl+V`, `Shift+Insert` | Paste |
+| `Ctrl+S` | Save (`save`) |
+| `Ctrl+F`, `Ctrl+H` | The find bar, the replace bar |
+| `F3`, `Shift+F3` | Next, previous match (`find_next`, `find_previous`) |
+| `Ctrl+Shift+L` | Select every match (`select_all_matches`) |
+| `Ctrl+Shift+P` | The command palette |
+| `Ctrl+Shift+F` | Project search |
+| `F8`, `Shift+F8` | Next, previous problem (`next_problem`, `previous_problem`) |
+| `F12` | Go to definition (`go_to_definition`) |
+| `Ctrl+K Ctrl+I` | What's at the caret (`show_hover`) |
+| `Ctrl+Space` | Suggestions at the caret (`trigger_completion`) |
+| `Ctrl+Shift+M` | Show the problems panel and focus it (`focus_problems`) |
+| `Ctrl+J` | Show or hide the bottom panel: the problems (`toggle_panel`) |
+| `Ctrl+Comma` | The Settings tab (`open_settings`) |
+| `Ctrl+Tab` | The file used before the one shown; held, each Tab one further back (`switch_tab`) |
+| `Ctrl+Shift+Tab` | The same from the other end: the file used longest ago (`switch_tab_back`) |
+| `Ctrl+PageDown`, `Ctrl+PageUp` | The next or previous tab in the strip (`next_tab`, `previous_tab`) |
+| `Ctrl+Shift+T` | Open again the file closed last (`reopen_closed_tab`) |
+| `Ctrl+W` | Close the file shown, asking first when it has changes (`close_tab`) |
+| `Ctrl+K Ctrl+W` | Close every tab of the editor group (`close_all_tabs`); a right click on a tab also offers Close Others and Close to the Right |
+| `Ctrl+P` | Go to a file of the project by fuzzy name (`quick_open`) |
+| `Ctrl+N` | An untitled file in a new tab (`new_file`) |
+| `Ctrl+K Ctrl+O` | Open a folder as the project (`open_folder`) |
+| `Ctrl+K Ctrl+T` | Pick a color theme, each previewed as it's highlighted (`select_theme`) |
+| `Ctrl+B` | Show or hide the explorer, the project's folders and files (`toggle_explorer`) |
+| `Alt+F5`, `Shift+Alt+F5` | The next, previous change against HEAD: the gutter's bars (`next_change`, `previous_change`) |
+| `Ctrl+Backslash` | The shown file in a new editor group right of the active one, with its own tabs (`split_editor`) |
+| `Ctrl+K V` | The shown Markdown file's preview beside it, following its scroll (`markdown_preview`) |
+| `Ctrl+Shift+V` | The shown Markdown file's preview in its place, or the text again (`markdown_preview_toggle`) |
+| `Ctrl+1`, `Ctrl+2`, `Ctrl+3`, `Ctrl+4` | The keys to the first to fourth editor group (`focus_group_1` to `focus_group_4`) |
+| `Ctrl+Alt+Z` | The change against HEAD at the caret, or the diff view's or Review Changes' selected row, back to HEAD's lines, unsaved (`revert_change`) |
+| `Ctrl+M` | Tab moves the focus between regions (as F6), shown in the status bar; again, it types a tab (`toggle_tab_moves_focus`) |
+| `Shift+Alt+F1` | Accessibility help: the keys for regions, the palette and Tab's mode (`show_accessibility_help`) |
+| `Ctrl+Equal`, `Ctrl+Minus`, `Ctrl+0` (and the keypad's `Ctrl+KpAdd`, `Ctrl+KpSubtract`, `Ctrl+Kp0`) | The text bigger, smaller, back to `font_size`: 10% steps from 50% to 300%, for this run; also Ctrl+wheel over the text (`zoom_in`, `zoom_out`, `zoom_reset`) |
+| `Ctrl+Shift+Equal`, `Ctrl+Shift+Minus`, `Ctrl+Shift+0` | The whole window bigger, smaller, back to `window_zoom`: panels, popups and the settings window too, 10% steps from 50% to 300%, for this run (`window_zoom_in`, `window_zoom_out`, `window_zoom_reset`) |
+| `Ctrl+Shift+E` | Show the explorer and focus it (`focus_explorer`) |
+| `Ctrl+Shift+G` | Show or hide Source Control, what changed in the project's Git repository (`toggle_source_control`) |
+| `Ctrl+O` | Open files through the desktop's file dialog, each in a tab (`open_file`) |
+| `Ctrl+K S`, `Ctrl+K Shift+S` | Select matches, split at them (`select_matches`, `split_selections`) |
+| `Shift+Alt+I` | One selection per line (`split_lines`) |
+| `Ctrl+K K`, `Ctrl+K Shift+K` | Keep, drop the selections that match (`keep_matching`, `drop_matching`) |
+| `Ctrl+K R` | Replace in the selections (`replace_in_selections`) |
+| `Ctrl+K U`, `Ctrl+K L`, `Ctrl+K T` | Upper, lower, title case (`upper_case`, `lower_case`, `title_case`) |
+
+In the find bar: `Enter`/`Shift+Enter` next and previous, `Alt+Enter` select all matches, `Ctrl+Alt+Enter` replace
+all, `Alt+C`/`Alt+W`/`Alt+R` its options, `Escape` back to the text.
+
+## Keymap presets
+
+`keymap_preset` in config.json (or Keymap in the settings window) picks which editor's keys swala starts from, as Zed's
+base keymaps do; it applies at once, and keymap.json goes over it. `vscode` is the [Key bindings](#key-bindings) above.
+The others change only keys of actions swala has, from each editor's Linux keymap; every other key stays VS Code's:
+
+| Action | `jetbrains` | `sublime` |
+|---|---|---|
+| Command palette | `Ctrl+Shift+A` (not `Ctrl+Shift+P`) | |
+| Quick open | `Ctrl+Shift+N` (not `Ctrl+P`); `Ctrl+E` the file used before | |
+| Go to definition | `Ctrl+B` (not `F12`) | |
+| Explorer | `Alt+1` (not `Ctrl+B`) | `Ctrl+K Ctrl+B` (not `Ctrl+B`) |
+| Problems | `Alt+6`; next, previous `F2`, `Shift+F2` (not `F8`) | next, previous `F4`, `Shift+F4` (not `F8`) |
+| Settings | `Ctrl+Alt+S` (not `Ctrl+Comma`) | |
+| What's at the caret | `Ctrl+Q` (not `Ctrl+K Ctrl+I`) | |
+| Replace | `Ctrl+R` (not `Ctrl+H`) | |
+| Close tab | `Ctrl+F4` (not `Ctrl+W`) | |
+| Next, previous tab | `Alt+Right`, `Alt+Left` (not `Ctrl+PageDown`, `Ctrl+PageUp`) | |
+| Redo | `Ctrl+Shift+Z` only (not `Ctrl+Y`) | |
+| Select all matches | | `Alt+F3` (not `Ctrl+Shift+L`) |
+| Split into lines | | `Ctrl+Shift+L` (not `Shift+Alt+I`) |
+| Add a cursor above, below | | `Alt+Shift+Up`, `Alt+Shift+Down` (not `Ctrl+Alt+Up`, `Ctrl+Alt+Down`) |
+
+## Vim mode
+
+`"vim_mode": true` in config.json (or `set_option`) puts Vim's modes over the keymap preset. The status bar shows the
+mode (NORMAL, INSERT, VISUAL, VISUAL LINE), or the `:` line or search as you type it; normal mode draws a block caret.
+Keys with Ctrl, Alt or Super stay the preset's (Ctrl+S saves, Ctrl+Shift+P opens the palette), but `Ctrl+R`, which
+redoes in normal mode.
+
+| Keys | What |
+|---|---|
+| `h` `j` `k` `l`, arrows | Left, down, up, right |
+| `w` `b` `e`, `W` `B` `E` | Next word, back a word, word's end (capitals: words split only by spaces) |
+| `0` `^` `$` | Line start, first non-blank, line end |
+| `gg` `G` | First line, last line; `5G` line 5 |
+| `f` `t` `F` `T` + a character, `;` `,` | To (or just before) it on the line, either way; again, the other way |
+| `%` | The bracket matching the one at or after the caret |
+| `d` `c` `y` `>` `<` + a motion | Delete, change, yank, indent, outdent over it; doubled (`dd`, `yy`, `>>`) whole lines |
+| `x` `X` `D` `C` `s` `S` `Y` | `dl`, `dh`, `d$`, `c$`, `cl`, `cc`, `yy` |
+| `p` `P` | Put after, before; lines go below or above |
+| `"+` | Before a yank or put: the system clipboard |
+| `i` `a` `I` `A` `o` `O` | Insert before, after, at the first non-blank, at the end, on a new line below, above; `Escape` back |
+| `v` `V` | Visual, visual line; motions extend, operators act on it |
+| `u`, `Ctrl+R` | Undo, redo |
+| `.` | The last change again, typed text and all |
+| `/` `?` + text, `n` `N` | Search forward, back; again, the other way |
+| `:w` `:q` `:wq` `:x` `:<n>` | Save, quit, both, line n |
+
+A count goes before a motion or an operator (`3w`, `d2w`, `2dd`). Every caret does the same: a motion moves each, and a
+change at all of them is one undo step. Not yet: `r`, `J`, `~`, text objects (`iw`, `a(`), marks, macros, named
+registers other than `+`, visual block.
+
+## keymap.json
+
+`~/.config/swala/keymap.json` binds keys over the preset's, and is watched as `config.json` is. It layers as
+`config.json` does (`keymap.json` in the same folders), each binding from the most specific file, `null` unbinding
+one from below. A key is strokes
+joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
+its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `toggle_maximized_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `review_changes`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `toggle_conceal`, `show_accessibility_help`, `open_settings`, `select_theme`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
+
+```jsonc
+{
+  "ctrl+d": { "add_cursor": {} },
+  "ctrl+shift+s": "save",
+  "ctrl+k ctrl+l": { "set_option": { "name": "line_numbers", "value": false } },
+  "ctrl+y": null
+}
+```
+
+Bad keys, unknown commands and wrong arguments are reported in the log and left out; so is a binding that can never
+run (`ctrl+k` alone with `ctrl+k ctrl+c` bound).
+
+There's no EditorConfig support yet.

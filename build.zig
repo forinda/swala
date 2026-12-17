@@ -2,6 +2,10 @@ const std = @import("std");
 /// The package manifest: its version is swala's (`swala --version`).
 const zon = @import("build.zig.zon");
 
+/// The user's docs under `docs/` (#276), checked with the README by
+/// `src/readme.zig`; a new one goes here and there.
+pub const docs = [_][]const u8{ "install", "using", "keys", "commands", "configuring", "plugins", "themes", "building", "troubleshooting" };
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -38,9 +42,10 @@ pub fn build(b: *std.Build) void {
     swala.root_module.addAnonymousImport("desktop_entry", .{ .root_source_file = b.path("assets/io.github.forinda.swala.desktop") });
     // The shipped settings, for config.zig's test that they're the defaults.
     swala.root_module.addAnonymousImport("shipped_config", .{ .root_source_file = b.path("assets/config.json") });
-    // The README, for readme.zig's test that it names every command,
-    // setting and key binding.
+    // The README and the docs, for readme.zig's test that they name
+    // every command, setting and key binding.
     swala.root_module.addAnonymousImport("readme", .{ .root_source_file = b.path("README.md") });
+    inline for (docs) |name| swala.root_module.addAnonymousImport("docs/" ++ name, .{ .root_source_file = b.path("docs/" ++ name ++ ".md") });
     addTreeSitter(b, swala.root_module, target, optimize);
     // swala's logo, drawn on the Welcome tab.
     swala.root_module.addAnonymousImport("logo", .{ .root_source_file = b.path("assets/logo.svg") });
