@@ -394,3 +394,31 @@ test "terminal (#95): keyboard only, Ctrl+PageUp/Down move between terminals and
     try std.testing.expectEqual(1, h.view.terminals.list.items.len);
     try std.testing.expect(std.mem.startsWith(u8, termNode(&h).?.label, "Terminal 2: "));
 }
+
+test "terminal (#93): bold and italic text is drawn bold and italic (synthetic, the editor's one face)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    try h.w.resize(800, 900, 1);
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("clear; printf '\\033[1mQ\\033[0m \\033[3mZ\\033[0m \\033[1;3mW\\033[0m J\\n'") });
+    h.key(.enter, .{});
+    try waitFor(&h, "Q Z W J");
+    var f = try h.ui.begin(800, 900, 1);
+    try h.view.build(&f);
+    try f.end();
+    const grid = h.view.terminals.grid_rect;
+    var seen: [4]?zui.DrawList.FontStyle = .{ null, null, null, null };
+    for (f.list.commands.items) |c| if (c == .glyph and c.glyph.y > grid.y and c.glyph.x >= grid.x) {
+        for ("QZWJ", 0..) |ch, i| if (c.glyph.glyph == h.font.glyphIndex(ch)) {
+            seen[i] = c.glyph.synthetic;
+        };
+    };
+    try std.testing.expectEqual(zui.DrawList.FontStyle{ .bold = true }, seen[0].?);
+    try std.testing.expectEqual(zui.DrawList.FontStyle{ .italic = true }, seen[1].?);
+    try std.testing.expectEqual(zui.DrawList.FontStyle{ .bold = true, .italic = true }, seen[2].?);
+    try std.testing.expectEqual(zui.DrawList.FontStyle{}, seen[3].?);
+}

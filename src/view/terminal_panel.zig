@@ -32,7 +32,7 @@
 //!   any format) is told presses, releases, the wheel and motion, by
 //!   libghostty-vt's encoder; Shift keeps a press or the wheel swala's.
 //!
-//! ponytail: one face for every cell (no bold or italic faces yet).
+//! - Bold and italic cells drawn in synthetic bold and italic.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -646,13 +646,19 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
             const to: f32 = @floatFromInt(@min(sel[1], t.cols));
             if (to > from) try f.add(.{ .rect = .{ .rect = .{ .x = rect.x + from * cw, .y = y, .w = (to - from) * cw, .h = lh }, .color = colors.selection } });
         }
-        // Text: runs of one color, each cell at its column.
+        // Text: runs of one color and style, each cell at its column.
+        // Bold and italic are synthetic, the editor's face drawn heavier
+        // or slanted (zui's `FontStyle`).
+        // ponytail: no bold or italic font files are loaded; a family's
+        // own faces would come with the font settings.
         col = 0;
         while (col < row.len) {
             const fg = row[col].fg;
+            const style: zui.DrawList.FontStyle = .{ .bold = row[col].bold, .italic = row[col].italic };
+            const faint = row[col].faint;
             const start = col;
             run.clearRetainingCapacity();
-            while (col < row.len and std.meta.eql(row[col].fg, fg) and (col == start or !row[col].wide)) : (col += 1) {
+            while (col < row.len and std.meta.eql(row[col].fg, fg) and row[col].bold == style.bold and row[col].italic == style.italic and row[col].faint == faint and (col == start or !row[col].wide)) : (col += 1) {
                 const cell = row[col];
                 if (cell.tail) continue;
                 try appendCp(f.arena, &run, if (cell.cp == 0) ' ' else cell.cp);
@@ -663,8 +669,12 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
                 }
             }
             if (std.mem.trim(u8, run.items, " ").len == 0) continue;
-            const color = if (row[start].faint) fg.mix(colors.background, 0.4) else fg;
+            const color = if (faint) fg.mix(colors.background, 0.4) else fg;
+            const from = f.list.commands.items.len;
             _ = try zui.text.draw(&f.list, f.arena, faces, run.items, rect.x + @as(f32, @floatFromInt(start)) * cw, y + ascent, size, color);
+            if (@as(u2, @bitCast(style)) != 0) for (f.list.commands.items[from..]) |*cmd| if (cmd.* == .glyph) {
+                cmd.glyph.synthetic = style;
+            };
         }
         // Underlines and strikes, a line each per cell.
         for (row, 0..) |cell, i| if (cell.underline or cell.strike) {
