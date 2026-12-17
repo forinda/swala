@@ -56,6 +56,10 @@ pub const Session = struct {
     /// The group with the keys.
     active: u8 = 0,
     explorer: bool = false,
+    /// The side bar's width and the bottom panes' heights (#266), as
+    /// fractions: side bar, plugin panel, Problems, Project Search; null
+    /// when not resized.
+    sizes: [4]?f32 = @splat(null),
 
     pub fn items(s: *const Session) []const Tab {
         return s.tabs[0..s.len];
@@ -100,7 +104,8 @@ pub const Session = struct {
                 if (group + 1 < max_groups and s.len > 0 and s.tabs[s.len - 1].group == group) group += 1;
             } else if (std.mem.startsWith(u8, line, "active ")) {
                 active = std.fmt.parseInt(u8, line[7..], 10) catch 0;
-            } else if (std.mem.eql(u8, line, "explorer")) s.explorer = true;
+            } else if (std.mem.eql(u8, line, "explorer")) s.explorer = true //
+            else if (std.mem.startsWith(u8, line, "sizes ")) s.sizes = sizesOf(line[6..]);
         }
         s.groups = if (s.len == 0) 1 else s.tabs[s.len - 1].group + 1;
         for (0..s.groups) |g| if (shown[g]) |i| if (i < s.count(@intCast(g))) {
@@ -135,8 +140,38 @@ pub const Session = struct {
         if (s.shown[group]) |i| try w.print("shown {d}\n", .{i});
         if (s.active > 0) try w.print("active {d}\n", .{s.active});
         if (s.explorer) try w.writeAll("explorer\n");
+        for (s.sizes) |x| if (x != null) {
+            try w.writeAll("sizes");
+            // Hundredths of a percent: a drag rewrites the file only as
+            // often as that changes.
+            // ponytail: still a write per frame while dragging; written
+            // on the drag's end once zui's splitN says when one ends.
+            for (s.sizes) |y| if (y) |v| try w.print(" {d}", .{@round(v * 1e4) / 1e4}) else try w.writeAll(" -");
+            try w.writeAll("\n");
+            break;
+        };
     }
 };
+
+/// `<side> <plugin> <problems> <project>`, each a fraction strictly
+/// between 0 and 1 or `-`; anything else leaves that one unset, and a
+/// line without four leaves them all unset.
+fn sizesOf(text: []const u8) [4]?f32 {
+    var out: [4]?f32 = @splat(null);
+    var it = std.mem.splitScalar(u8, text, ' ');
+    for (&out) |*o| {
+        const word = it.next() orelse return @splat(null);
+        const v = std.fmt.parseFloat(f32, word) catch continue;
+        if (v > 0 and v < 1) o.* = v;
+    }
+    if (it.next() != null) return @splat(null);
+    return out;
+}
+
+/// `x` when it's a fraction strictly between 0 and 1 (#266), else null.
+fn fraction(x: f32) ?f32 {
+    return if (x > 0 and x < 1) x else null;
+}
 
 /// The session file's path in the state folder for the folder `root`.
 pub fn nameOf(buf: []u8, root: []const u8) []const u8 {
@@ -148,6 +183,8 @@ pub fn nameOf(buf: []u8, root: []const u8) []const u8 {
 fn current(v: *View, buf: *Session) bool {
     if (v.files == null) return false;
     buf.* = .{ .explorer = v.explorer.shown, .groups = 0 };
+    buf.sizes[0] = fraction(v.explorer.fraction);
+    for (v.pane_sizes, buf.sizes[1..]) |x, *o| o.* = fraction(x);
     for (0..@import("view/groups.zig").count(v)) |k| {
         const active = k == v.group;
         const saved = if (active) null else v.groups.items[k].saved;
@@ -240,6 +277,8 @@ pub fn restore(v: *View) !bool {
     else
         fs.open(t.path) catch null; // gone since: left out
     if (s.explorer and !v.explorer.shown) try v.toggleExplorer();
+    if (s.sizes[0]) |x| v.explorer.fraction = x;
+    for (s.sizes[1..], &v.pane_sizes) |x, *o| o.* = x orelse std.math.nan(f32);
     // Each group's tabs; one whose files are all gone isn't made.
     var made: usize = 0;
     var active: ?usize = null;
@@ -286,6 +325,27 @@ test "session: written and read back; unknown lines, relative paths and a shown 
     try s.write(&w);
     try testing.expectEqualStrings("file /a/x.zig\nfile /a/y.zig\nshown 1\nexplorer\n", w.buffered());
     try testing.expectEqual(null, Session.parse("file /a\nshown 3\n").shown[0]);
+}
+
+test "session (#266): the side bar's and bottom panes' sizes kept; a size not a fraction left unset" {
+    const s = Session.parse("file /a/x.zig\nsizes 0.25 - 0.3 0.4\n");
+    try testing.expectEqual(0.25, s.sizes[0].?);
+    try testing.expectEqual(null, s.sizes[1]);
+    try testing.expectEqual(0.3, s.sizes[2].?);
+    try testing.expectEqual(0.4, s.sizes[3].?);
+    var buf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try s.write(&w);
+    try testing.expectEqualStrings("file /a/x.zig\nsizes 0.25 - 0.3 0.4\n", w.buffered());
+    for ([_][]const u8{ "sizes 2 nan -0.1 inf\n", "sizes 0.5\n", "sizes 0.1 0.2 0.3 0.4 0.5\n", "sizes x y z w\n" }) |t| {
+        const bad = Session.parse(t);
+        try testing.expectEqual(@as(?f32, null), bad.sizes[1]);
+        try testing.expectEqual(@as(?f32, null), bad.sizes[2]);
+    }
+    // None set: no line.
+    w = .fixed(&buf);
+    try Session.parse("file /a/x.zig\n").write(&w);
+    try testing.expectEqualStrings("file /a/x.zig\n", w.buffered());
 }
 
 test "session: a folder's file name is its path's hash, never the path" {

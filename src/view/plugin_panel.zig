@@ -25,7 +25,6 @@ const std = @import("std");
 const zui = @import("zui");
 const plugin = @import("../plugin.zig");
 const code_plugin = @import("../code_plugin.zig");
-const divider = @import("../divider.zig");
 
 const log = std.log.scoped(.plugin);
 
@@ -200,7 +199,6 @@ pub const PluginPanels = struct {
         const s = f.scale;
         const c = f.theme.colors;
         try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
-        try divider.horizontal(f, rect.x, rect.y, rect.w);
         try f.beginNode(.{ .role = .tab_panel, .label = panel.title, .bounds = rect });
         defer f.endNode();
 

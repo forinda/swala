@@ -155,7 +155,9 @@ what it did, and each is one undo step.
 
 swala runs a language server for the files you open and shows what it says: errors and warnings underlined and in
 the gutter (F8 and Shift+F8 go to the next and previous), go to definition (F12), what a name is when the pointer rests
-on it (Ctrl+K Ctrl+I shows all of it at the caret), and the problems of every open file in a panel (Ctrl+Shift+M focuses it, Ctrl+J shows or hides the bottom panel).
+on it (Ctrl+K Ctrl+I shows all of it at the caret), and the problems of every open file in a panel (Ctrl+Shift+M focuses it, Ctrl+J shows or hides the bottom panel). The panes along the bottom (a plugin's panel, Problems, Search) each have a
+divider above them: drag it, or Tab to it and move it with the arrow keys (Home and End to the limits); their heights and
+the explorer's width come back with the folder. `toggle_maximized_panel` gives the bottom panes the text's room, and back.
 Zig files get `zls` when it is on your `PATH`; others are set in `config.json` (`language_servers`, below). A server
 runs with your rights and may run the project's own code: `zls` builds the project's `build.zig` to find its
 packages. In a folder you don't trust, set `"zig": null` first. A server that stops is started again after a few
@@ -331,6 +333,7 @@ with its description and a JSON Schema of its arguments.
 | `zoom_in`, `zoom_out`, `zoom_reset` | The text a 10% step bigger or smaller (50% to 300%), or back to `font_size`; for this run, config.json unchanged |
 | `window_zoom_in`, `window_zoom_out`, `window_zoom_reset` | The whole window a 10% step bigger or smaller (50% to 300%), or back to `window_zoom`; for this run, config.json unchanged |
 | `toggle_panel`, `focus_problems`, `focus_explorer` | The bottom panel shown or hidden; the problems or the explorer shown and focused |
+| `toggle_maximized_panel` | The bottom panes given the text's room, or giving it back (the problems opened when no pane is) |
 | `open_settings` | The Settings tab, or its window when it was moved into one |
 | `show_welcome` | The Welcome tab: ways to start, the folders and files opened lately |
 | `next_tab`, `previous_tab` | The next or previous open file's tab, wrapping |
@@ -668,7 +671,7 @@ registers other than `+`, visual block.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `review_changes`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `toggle_conceal`, `show_accessibility_help`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `toggle_problems`, `toggle_panel`, `toggle_maximized_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `review_changes`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `toggle_conceal`, `show_accessibility_help`, `open_settings`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
 
 ```jsonc
 {

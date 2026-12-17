@@ -124,6 +124,16 @@ pub const View = struct {
     welcome_shown: bool = false,
     /// The folders and files opened lately, for the Welcome tab.
     recent: Recent = .{},
+    /// The bottom panes' heights (#266) as fractions of the room under the
+    /// tabs: a plugin's panel, Problems, Project Search; NaN until moved.
+    pane_sizes: [3]f32 = @splat(std.math.nan(f32)),
+    /// The bottom panes take the text's room too (`toggle_maximized_panel`).
+    panel_maximized: bool = false,
+    /// Where the bottom panes are this frame (`layoutBottom`); empty
+    /// when closed.
+    bottom_rects: [3]zui.DrawList.Rect = @splat(.{ .x = 0, .y = 0, .w = 0, .h = 0 }),
+    /// A divider's thickness this frame.
+    bottom_line: f32 = 1,
     /// Where `recent` is kept (swala's state folder); none in tests
     /// that don't say.
     recent_store: ?struct { io: std.Io, dir: std.Io.Dir } = null,
@@ -676,17 +686,82 @@ pub const View = struct {
     }
 
     /// The panes along the bottom, top first: a plugin's, Problems,
-    /// Project Search. Each its own height, scaled down together to at most
-    /// three quarters of `h`, so the text keeps the rest.
-    pub fn bottomPanes(v: *const View, f: *const zui.Ui.Frame, h: f32) [3]f32 {
-        var hs: [3]f32 = .{ v.plugin_panels.height(f), v.problems.height(f), v.project.height(f) };
-        const sum = hs[0] + hs[1] + hs[2];
-        const room = @max(0, h * 0.75);
-        if (sum > room) for (&hs) |*x| {
-            x.* = @floor(x.* * room / sum);
-        };
+    /// Project Search, as `layoutBottom` sized them this frame, each with
+    /// the divider above it (0 for one closed).
+    pub fn bottomPanes(v: *const View) [3]f32 {
+        var hs: [3]f32 = undefined;
+        for (v.bottom_rects, &hs) |r, *h| h.* = r.h + @as(f32, if (r.h > 0) v.bottom_line else 0);
         return hs;
     }
+
+    /// Lays the text and the bottom panes out over `rect` (#266): zui's
+    /// `splitN`, a divider above each open pane, dragged or moved with
+    /// the arrows; the text keeps `min_text`, each pane `min_pane`. A
+    /// pane not resized yet takes its own height (`height`); one resized
+    /// keeps its fraction of the room in `pane_sizes`. Maximised, the
+    /// text folds away; a divider dragged down opens it again.
+    pub fn layoutBottom(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, whole: f32) !void {
+        const wanted: [3]f32 = .{ v.plugin_panels.height(f), v.problems.height(f), v.project.height(f) };
+        v.bottom_rects = @splat(.{ .x = 0, .y = 0, .w = 0, .h = 0 });
+        v.bottom_line = @max(1, @round(f.scale));
+        var panes: [4]zui.widgets.Pane = undefined;
+        var which: [3]usize = undefined;
+        var n: usize = 0;
+        const room = @max(1, rect.h);
+        // Panes at their own heights share at most three quarters of the
+        // room with those resized.
+        var set: f32 = 0;
+        var own: f32 = 0;
+        for (wanted, v.pane_sizes) |w, x| if (w > 0) {
+            if (std.math.isNan(x)) own += w / room else set += x;
+        };
+        // The fractions are of the room less the dividers; the panes at
+        // most three quarters of `whole` (the editor's height, the bars
+        // above the text in it), their dividers and a pixel each of
+        // rounding taken from them.
+        var dividers: f32 = 0;
+        for (wanted) |w| if (w > 0) {
+            dividers += v.bottom_line;
+        };
+        const cap = @min(1, @max(0, 0.75 * whole - 2 * dividers) / @max(1, room - dividers));
+        const scale_own = if (own > 0 and set + own > cap) @max(0, cap - set) / own else 1;
+        var taken: f32 = 0;
+        for (wanted, 0..) |w, i| if (w > 0) {
+            const size = if (std.math.isNan(v.pane_sizes[i])) w / room * scale_own else v.pane_sizes[i];
+            panes[n + 1] = .{ .size = size, .min = min_pane };
+            which[n] = i;
+            taken += size;
+            n += 1;
+        };
+        if (n == 0) {
+            v.panel_maximized = false;
+            return;
+        }
+        panes[0] = .{ .size = @max(0.01, 1 - taken), .min = min_text, .collapsible = true, .collapsed = v.panel_maximized };
+        const before = panes;
+        const rects = try zui.widgets.splitN(f, @src(), rect, .column, panes[0 .. n + 1], .{ .label = "Panel" });
+        v.panel_maximized = panes[0].collapsed;
+        for (0..n) |k| {
+            v.bottom_rects[which[k]] = rects[k + 1];
+            if (panes[k + 1].size != before[k + 1].size) v.pane_sizes[which[k]] = panes[k + 1].size;
+        }
+    }
+
+    /// The bottom panes take the text's room, or give it back; with none
+    /// open, the problems open maximised.
+    pub fn toggleMaximizedPanel(v: *View) Editor.Error!void {
+        if (!v.problems.open and v.plugin_panels.shown == null and !v.project.open) {
+            try v.toggleProblems();
+            v.panel_maximized = true;
+            return;
+        }
+        v.panel_maximized = !v.panel_maximized;
+    }
+
+    /// The least the text keeps beside the bottom panes, logical pixels.
+    pub const min_text = 64;
+    /// The least a bottom pane keeps: its title row and a line or two.
+    pub const min_pane = 56;
 
     /// A page (Welcome, Settings) is the tab shown, not a file.
     /// Whether the shown file's language conceals values (#220) and
@@ -1147,6 +1222,7 @@ test {
     _ = @import("view/tests/lsp_test.zig");
     _ = @import("view/tests/tabs_test.zig");
     _ = @import("view/tests/welcome_test.zig");
+    _ = @import("view/tests/panels_test.zig");
     _ = @import("view/tests/session_test.zig");
     _ = @import("view/tests/hot_exit_test.zig");
     _ = @import("view/tests/zoom_test.zig");
