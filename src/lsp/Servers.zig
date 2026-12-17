@@ -3433,6 +3433,22 @@ fn newServerOnce(gpa: std.mem.Allocator) !void {
     _ = try s.newServer(.{ .language = "zig", .command = &.{"zls"}, .install_hint = "get it", .download = .{ .url = "https://x/zls.tar.gz", .sha256 = @splat(0), .size = 1, .format = .tar_gz, .program = "zls" } });
 }
 
+/// The testing allocator, never growing in place: what Zig 0.17.1's
+/// `checkAllAllocationFailures` does itself. Under 0.17.0 whether a list
+/// grows in place depends on where the allocator put it, so the count of
+/// allocations changes run to run (`NondeterministicMemoryUsage`).
+const NoResize = struct {
+    fn allocator() std.mem.Allocator {
+        return .{ .ptr = undefined, .vtable = &.{ .alloc = alloc, .resize = std.mem.Allocator.noResize, .remap = std.mem.Allocator.noRemap, .free = free } };
+    }
+    fn alloc(_: *anyopaque, n: usize, al: std.mem.Alignment, ra: usize) ?[*]u8 {
+        return testing.allocator.rawAlloc(n, al, ra);
+    }
+    fn free(_: *anyopaque, m: []u8, al: std.mem.Alignment, ra: usize) void {
+        testing.allocator.rawFree(m, al, ra);
+    }
+};
+
 test "out of memory anywhere making a server (#298 review): an error, no half-made server listed, nothing leaked" {
-    try testing.checkAllAllocationFailures(testing.allocator, newServerOnce, .{});
+    try testing.checkAllAllocationFailures(NoResize.allocator(), newServerOnce, .{});
 }
