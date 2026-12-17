@@ -283,6 +283,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer if (build_options.debug_server) debug.deinit();
     var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = if (shown) |o| o.languageName() else null, .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path, .penv = &penv, .probe = probe, .spawner = &spawner, .shell = env_probe.projectShell(env) };
     defer app.settings.deinit(gpa);
+    defer if (app.families) |fs| gpa.free(fs);
     probe_owned = null; // the app's now
     defer app.stopProbe();
     // For timing a start (hyperfine): the run ends once the first frame
@@ -369,6 +370,9 @@ const App = struct {
     user_path: ?[]const u8 = null,
     /// The settings window (#82).
     settings: SettingsWindow = .{},
+    /// The installed font families for the settings' font picker (#267),
+    /// made from the catalog when first shown; owned.
+    families: ?[]const @import("settings_window.zig").Family = null,
     /// The document's language, for its tab width.
     language: ?[]const u8,
     watch: ?*Watch = null,
@@ -728,7 +732,10 @@ const App = struct {
             .installing = if (sg.installing) |i| i.plugin else null,
             .status = sg.status(),
         } else null;
-        const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken, .plugins = page };
+        if (app.families == null) if (app.startup) |s| if (s.catalog) |*cat| {
+            app.families = try @import("settings_window.zig").familiesOf(app.gpa, cat.entries.items);
+        };
+        const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken, .plugins = page, .fonts = app.families orelse &.{}, .preview_faces = app.view.faces, .font_env = if (app.startup) |s| s.env.get("SWALA_FONT") != null else false };
         const out = if (area) |r| try app.settings.build(f, r, ctx, .tab) else try app.settings.buildWindow(f, ctx);
         if (out.move) {
             if (area != null) {
