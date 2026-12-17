@@ -119,6 +119,8 @@ pub const Terminals = struct {
     /// the frame's portal); what went wrong opening one, for the view.
     open_link: ?[]u8 = null,
     link_failed: ?anyerror = null,
+    /// A `file:` link's path, for the view to open in a tab.
+    open_file: ?[]u8 = null,
     /// Why the last terminal couldn't open, said once by the view.
     failed: ?[]const u8 = null,
 
@@ -130,6 +132,7 @@ pub const Terminals = struct {
         }
         p.list.deinit(gpa);
         if (p.open_link) |l| gpa.free(l);
+        if (p.open_file) |l| gpa.free(l);
         p.* = .{};
     }
 
@@ -448,8 +451,7 @@ pub const Terminals = struct {
             const at = p.cellAt(t, pt.x, pt.y);
             if (t.screen.linkAt(at, &buf)) |link| {
                 f.cursor = .pointer;
-                const shown = if (link.len > 200) try std.mem.concat(f.arena, u8, &.{ link[0..200], "…" }) else link;
-                const tip = try std.fmt.allocPrint(f.arena, "{s} (Ctrl+click to open)", .{shown});
+                const tip = try std.fmt.allocPrint(f.arena, "{s} (Ctrl+click to open)", .{try shownLink(f.arena, link)});
                 const cell: zui.DrawList.Rect = .{ .x = grid.x + @as(f32, @floatFromInt(at.col)) * p.cell.w, .y = grid.y + @as(f32, @floatFromInt(at.row)) * p.cell.h, .w = p.cell.w, .h = p.cell.h };
                 try zui.widgets.tooltip(f, @src(), cell, tip, .{ .widget = .none, .key = std.hash.Wyhash.hash(0, link), .delay_ms = 0 });
             }
@@ -457,12 +459,26 @@ pub const Terminals = struct {
         if (p.open_link) |link| {
             p.open_link = null;
             defer p.gpa.?.free(link);
-            if (runsProgram(p.io.?, link))
-                p.link_failed = error.RunsProgram
-            else
-                _ = f.openUri(link) catch |err| {
+            // Checked by the parser the portal's opener uses. A `file:`
+            // link opens as a tab here, never in the desktop's app for
+            // it (which may run it: a script, a .desktop entry, a jar).
+            const kind = zui.portal.open_uri.check(link) catch {
+                p.link_failed = error.UnsafeUri;
+                return;
+            };
+            switch (kind) {
+                .file => {
+                    var buf: [std.fs.max_path_bytes]u8 = undefined;
+                    const path = zui.portal.open_uri.filePath(link, &buf) orelse {
+                        p.link_failed = error.NotLocalFile;
+                        return;
+                    };
+                    p.open_file = p.gpa.?.dupe(u8, path) catch null;
+                },
+                .uri => _ = f.openUri(link) catch |err| {
                     p.link_failed = err;
-                };
+                },
+            }
         }
         if (p.focus_grid) {
             p.focus_grid = false;
@@ -552,61 +568,31 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
     try f.describe(.{ .id = id, .role = .document, .label = label, .value = text.items, .bounds = rect, .multiline = true, .read_only = true });
 }
 
-/// A `file:` link to something that opening could run: an executable
-/// file or a `.desktop` entry. Output a program wrote isn't trusted to
-/// start programs; a folder or a document opens as ever. One that can't
-/// be read (gone, unreadable) counts as runnable.
-fn runsProgram(io: std.Io, uri: []const u8) bool {
-    if (!std.ascii.startsWithIgnoreCase(uri, "file://")) return false;
-    // The terminal is Linux's alone; elsewhere no file link opens.
-    if (comptime @import("builtin").os.tag == .windows) return true;
-    // `file://host/path`: the path from its first slash (`localhost` or
-    // none; another host's path isn't opened by the portal either).
-    const rest = uri["file://".len..];
-    const slash = std.mem.indexOfScalar(u8, rest, '/') orelse return true;
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const raw = rest[slash..];
-    if (raw.len > buf.len) return true;
-    @memcpy(buf[0..raw.len], raw);
-    const path = std.Uri.percentDecodeInPlace(buf[0..raw.len]);
-    if (std.ascii.endsWithIgnoreCase(path, ".desktop")) return true;
-    const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch return true;
-    if (st.kind == .directory) return false;
-    return st.permissions.toMode() & 0o111 != 0;
+/// A link as its tooltip shows it: every byte that isn't printable ASCII
+/// percent-escaped, so no look-alike letter, direction mark or control
+/// character hides where it goes; past 200 bytes cut, with "…".
+fn shownLink(a: std.mem.Allocator, link: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (link) |b| {
+        if (out.items.len >= 200) {
+            try out.appendSlice(a, "…");
+            break;
+        }
+        if (b > ' ' and b < 0x7f) try out.append(a, b) else try out.print(a, "%{X:0>2}", .{b});
+    }
+    return out.items;
 }
 
-test "terminal links (#93): file links to a program or a .desktop entry aren't opened; documents, folders, web links are" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const io = std.testing.io;
-    try tmp.dir.writeFile(io, .{ .sub_path = "doc.txt", .data = "x" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "run.sh", .data = "#!/bin/sh\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "a b.desktop", .data = "[Desktop Entry]\n" });
-    {
-        var f = try tmp.dir.openFile(io, "run.sh", .{});
-        defer f.close(io);
-        try f.setPermissions(io, .fromMode(0o755));
-    }
-    var rb: [std.fs.max_path_bytes]u8 = undefined;
-    const root = rb[0..try tmp.dir.realPathFile(io, ".", &rb)];
-    const a = std.testing.allocator;
-    const doc = try std.fmt.allocPrint(a, "file://{s}/doc.txt", .{root});
-    defer a.free(doc);
-    const run = try std.fmt.allocPrint(a, "file://localhost{s}/run.sh", .{root});
-    defer a.free(run);
-    const desk = try std.fmt.allocPrint(a, "file://{s}/a%20b.desktop", .{root});
-    defer a.free(desk);
-    const dir = try std.fmt.allocPrint(a, "file://{s}", .{root});
-    defer a.free(dir);
-    const gone = try std.fmt.allocPrint(a, "file://{s}/nope", .{root});
-    defer a.free(gone);
-    try std.testing.expect(!runsProgram(io, doc));
-    try std.testing.expect(runsProgram(io, run));
-    try std.testing.expect(runsProgram(io, desk));
-    try std.testing.expect(!runsProgram(io, dir));
-    try std.testing.expect(runsProgram(io, gone));
-    try std.testing.expect(!runsProgram(io, "https://example.com/x.desktop"));
+test "terminal links (#93): a link's tooltip text escapes all but printable ASCII and is cut" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // A Cyrillic "а" and a right-to-left override, escaped.
+    try std.testing.expectEqualStrings("https://p%D0%B0ypal.com/%E2%80%AEtxt", try shownLink(a, "https://p\u{430}ypal.com/\u{202e}txt"));
+    try std.testing.expectEqualStrings("a%20b%09c", try shownLink(a, "a b\tc"));
+    const long: [300]u8 = @splat('x');
+    const cut = try shownLink(a, &long);
+    try std.testing.expect(std.mem.endsWith(u8, cut, "…") and cut.len == 200 + "…".len);
 }
 
 fn appendCp(a: std.mem.Allocator, out: *std.ArrayList(u8), cp: u21) !void {

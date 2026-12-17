@@ -252,3 +252,32 @@ test "terminal (#93): a link's target shows in a tooltip before it's opened, an 
     } else return error.TestNoTooltip;
     try std.testing.expectEqualStrings("https://evil.example/ (Ctrl+click to open)", tip.label);
 }
+
+test "terminal (#93): Ctrl+click on a file link opens the file in a tab here, never in the desktop's app" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const root = rb[0..try p.tmp.dir.realPathFile(std.testing.io, ".", &rb)];
+    // Wide enough for the link on one row (a plain URL is read per row).
+    try h.w.resize(1600, 360, 1);
+    try h.frame();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    var cmd: [512]u8 = undefined;
+    h.w.inject(.{ .text = .init(try std.fmt.bufPrint(&cmd, "clear; printf 'file://{s}/a%%2Etxt\\n'", .{root})) });
+    h.key(.enter, .{});
+    try waitFor(&h, "a%2Etxt\n");
+    press(&h, cellPoint(&h, 0, 3), true, 100, .{ .ctrl = true });
+    press(&h, cellPoint(&h, 0, 3), false, 110, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    var want: [std.fs.max_path_bytes]u8 = undefined;
+    try std.testing.expectEqualStrings(try std.fmt.bufPrint(&want, "{s}/a.txt", .{root}), p.opened.items);
+    try std.testing.expectEqual(0, h.view.notice.len);
+}

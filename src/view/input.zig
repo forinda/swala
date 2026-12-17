@@ -1149,12 +1149,18 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         v.terminals.failed = null;
         v.say(.warning, "{s}", .{why});
     }
+    // A file link opens here as a tab, as quick open's do.
+    if (v.terminals.open_file) |path| {
+        v.terminals.open_file = null;
+        defer v.terminals.gpa.?.free(path);
+        if (!(v.openFile(path) catch false)) v.say(.warning, "Couldn't open {s}", .{path});
+    }
     if (v.terminals.link_failed) |err| {
         v.terminals.link_failed = null;
         switch (err) {
             error.NoPortal => v.say(.warning, "Links can't be opened here: there's no desktop portal to open them with", .{}),
             error.UnsafeUri => v.say(.warning, "Only http, https, mailto and file links open", .{}),
-            error.RunsProgram => v.say(.warning, "Not opened: the link is to a program, or a file swala can't read", .{}),
+            error.NotLocalFile => v.say(.warning, "The link is to a file on another machine; not opened", .{}),
             else => v.say(.warning, "The link didn't open: {t}", .{err}),
         }
     }
