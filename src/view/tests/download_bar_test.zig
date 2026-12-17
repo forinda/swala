@@ -330,7 +330,7 @@ test "#259: a server whose own copy has no Node to run it offers Node.js; the do
     _ = try r.view.openFile("b.ts");
     try r.frame();
     try r.frame();
-    _ = harness.nodeWith(&r.ui, .status, "tsls needs Node.js 20 or later, which isn't installed. Download Node.js 26.15.0") orelse return error.TestNoOffer;
+    _ = harness.nodeWith(&r.ui, .status, "tsls needs Node.js 22.22.2 or later, which isn't installed. Download Node.js 26.15.0") orelse return error.TestNoOffer;
     // The download in: Node put in the runtimes folder, the server started by it.
     const sv = r.servers.offer().?;
     const bin = try std.fmt.allocPrint(a, "runtimes/node-v{s}/bin", .{runtime.node_version});

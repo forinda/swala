@@ -3,7 +3,7 @@
 //! A runtime a plugin's server runs on (#259): `"runtime": "node"` in its
 //! manifest. The server's own program (a plugin's copy, as #99 downloads
 //! typescript-language-server's `cli.mjs`) is then run by Node: the
-//! system's `node` on the merged `PATH` when it's `min_major` or later,
+//! system's `node` on the merged `PATH` when it's `min_version` or later,
 //! else swala's own, a Node.js build pinned here (`node`), downloaded when
 //! wanted into `<data>/swala/runtimes/node-v<version>/bin/node` and
 //! shared by every plugin. Its SHA-256 is pinned here, from the release's
@@ -27,8 +27,11 @@ pub const Kind = enum {
     }
 };
 
-/// The oldest system Node taken (typescript-language-server 6 wants 20).
-pub const min_major = 20;
+/// The oldest system Node taken: typescript-language-server 6.1.0's
+/// `engines` (`>=22.22.2`), compared whole, not by its major alone.
+pub const min_version: std.SemanticVersion = .{ .major = 22, .minor = 22, .patch = 2 };
+/// `min_version` as said to the user.
+pub const min_text = "22.22.2";
 
 /// The Node.js build swala downloads (an LTS release).
 pub const node_version = "26.15.0";
@@ -72,30 +75,40 @@ pub fn nodeBin(buf: []u8, runtimes: []const u8) error{NoSpaceLeft}![]const u8 {
     return std.fmt.bufPrint(buf, "{s}/node-v{s}/bin", .{ runtimes, node_version });
 }
 
-/// The major version `node --version` prints ("v22.1.0": 22), or null
-/// when it can't be run or prints something else.
-pub fn nodeMajor(gpa: std.mem.Allocator, io: std.Io, path: []const u8) ?u32 {
+/// The version `node --version` prints ("v22.1.0"), or null when it
+/// can't be run or prints something else.
+pub fn nodeVersion(gpa: std.mem.Allocator, io: std.Io, path: []const u8) ?std.SemanticVersion {
     const out = @import("../format.zig").probe(gpa, io, &.{ path, "--version" }, probe_ms) orelse return null;
     defer gpa.free(out);
-    return major(std.mem.trim(u8, out, " \t\r\n"));
+    return version(std.mem.trim(u8, out, " \t\r\n"));
+}
+
+/// Whether `v` is `min_version` or later.
+pub fn newEnough(v: ?std.SemanticVersion) bool {
+    return if (v) |x| x.order(min_version) != .lt else false;
 }
 
 /// `node --version`, at most (its exit too): it runs on the frame thread.
 pub const probe_ms = 2000;
 
-fn major(v: []const u8) ?u32 {
+fn version(v: []const u8) ?std.SemanticVersion {
     if (v.len < 2 or v[0] != 'v') return null;
-    const end = std.mem.indexOfScalar(u8, v, '.') orelse return null;
-    return std.fmt.parseInt(u32, v[1..end], 10) catch null;
+    return std.SemanticVersion.parse(v[1..]) catch null;
 }
 
 const testing = std.testing;
 
-test "runtime (#259): Node's major version read from `node --version`; anything else none" {
-    try testing.expectEqual(22, major("v22.11.0"));
-    try testing.expectEqual(null, major("22.11.0"));
-    try testing.expectEqual(null, major("vx.1"));
-    try testing.expectEqual(null, major("v"));
+test "runtime (#259, #298 review): Node's version read from `node --version`, compared whole against 22.22.2" {
+    try testing.expectEqual(22, version("v22.11.0").?.major);
+    try testing.expectEqual(null, version("22.11.0"));
+    try testing.expectEqual(null, version("vx.1"));
+    try testing.expectEqual(null, version("v"));
+    try testing.expect(!newEnough(version("v20.18.0")));
+    try testing.expect(!newEnough(version("v22.22.1")));
+    try testing.expect(!newEnough(version("v22.9.0")));
+    try testing.expect(newEnough(version("v22.22.2")));
+    try testing.expect(newEnough(version("v23.0.0")));
+    try testing.expect(!newEnough(null));
     if (@import("builtin").os.tag != .linux) return;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -103,8 +116,8 @@ test "runtime (#259): Node's major version read from `node --version`; anything 
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
     var p: [std.fs.max_path_bytes]u8 = undefined;
-    try testing.expectEqual(18, nodeMajor(testing.allocator, testing.io, try std.fmt.bufPrint(&p, "{s}/node", .{root})));
-    try testing.expectEqual(null, nodeMajor(testing.allocator, testing.io, try std.fmt.bufPrint(&p, "{s}/none", .{root})));
+    try testing.expectEqual(18, nodeVersion(testing.allocator, testing.io, try std.fmt.bufPrint(&p, "{s}/node", .{root})).?.major);
+    try testing.expectEqual(null, nodeVersion(testing.allocator, testing.io, try std.fmt.bufPrint(&p, "{s}/none", .{root})));
 }
 
 test "runtime (#259): this system's pinned Node build: nodejs.org's https URL, the program inside it" {
@@ -140,6 +153,6 @@ test "runtime (#298 review): a `node` that hangs on --version is given up on, no
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = buf[0..try tmp.dir.realPathFile(testing.io, "node", &buf)];
     const t = std.Io.Timestamp.now(testing.io, .awake);
-    try testing.expectEqual(null, nodeMajor(testing.allocator, testing.io, path));
+    try testing.expectEqual(null, nodeVersion(testing.allocator, testing.io, path));
     try testing.expect(t.untilNow(testing.io, .awake).toMilliseconds() < 5000);
 }

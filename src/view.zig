@@ -1048,6 +1048,8 @@ pub const View = struct {
         // changed.
         if (f.focused and !v.was_focused) {
             v.scm.stale = true;
+            // Review's staged marks are the index's: read again too.
+            v.review.stale = true;
             v.git_marks.stale();
             try v.explorer.refresh(v.editor.gpa, if (v.project.background) |bg| bg.io else null, v.project.root);
             // Files come or gone outside swala, told to the servers (#262).

@@ -102,7 +102,15 @@ pub const Notice = struct { severity: zui.widgets.Severity, text: []const u8 };
 /// and a range in it.
 pub const Jump = struct { path: []const u8, start: usize, end: usize, buf: [std.fs.max_path_bytes]u8 = undefined };
 
-const Asked = struct { server: *Server, id: u64, doc: *Document, ops: usize, at: usize };
+const Asked = struct {
+    server: *Server,
+    id: u64,
+    doc: *Document,
+    ops: usize,
+    at: usize,
+    /// Who asked: a formatting's edits go in that author's undo history.
+    author: Buffer.Author = Buffer.local,
+};
 
 /// A place a references reply names: its file (absolute) and its range
 /// in the text the server has, read in `encoding`.
@@ -771,13 +779,14 @@ pub fn dropInlayHints(s: *Servers) void {
 }
 
 /// Asks `doc`'s server to format it (`range`: the selection only); its
-/// edits applied in one step once in. False when no server can.
-pub fn askFormat(s: *Servers, doc: *Document, range: ?[2]usize, tab_size: u32, spaces: bool) error{OutOfMemory}!bool {
+/// edits applied in one step once in, in `author`'s undo history. False
+/// when no server can.
+pub fn askFormat(s: *Servers, doc: *Document, range: ?[2]usize, tab_size: u32, spaces: bool, author: Buffer.Author) error{OutOfMemory}!bool {
     const sv, const e = s.entryOf(doc) orelse return s.none(s.whyNot(doc));
     try sv.client.didChange(&e.lsp, &doc.editor.buffer);
     const id = try sv.client.askFormatting(&e.lsp, range, tab_size, spaces) orelse
         return s.none(if (range != null) "This file's language server doesn't format a selection." else "This file's language server doesn't format.");
-    s.format = .{ .server = sv, .id = id, .doc = doc, .ops = doc.editor.buffer.log.items.len, .at = 0 };
+    s.format = .{ .server = sv, .id = id, .doc = doc, .ops = doc.editor.buffer.log.items.len, .at = 0, .author = author };
     return true;
 }
 
@@ -812,7 +821,7 @@ pub fn offer(s: *Servers) ?*Server {
 }
 
 /// The Node that runs servers wanting one (#259): `node` on the merged
-/// `PATH` when it's `runtime.min_major` or later, else swala's own when
+/// `PATH` when it's `runtime.min_version` or later, else swala's own when
 /// it's there; asked once per folder.
 fn nodePath(s: *Servers) ?[]const u8 {
     switch (s.node) {
@@ -824,12 +833,12 @@ fn nodePath(s: *Servers) ?[]const u8 {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const root: ?[]const u8 = if (s.root.len > 0) s.root else null;
     if (@import("../format.zig").program(&buf, s.gpa, s.files.io, s.files.env, root, s.config.env, "node")) |sys| {
-        const m = runtime_.nodeMajor(s.gpa, s.files.io, sys);
-        if (m != null and m.? >= runtime_.min_major) {
+        const m = runtime_.nodeVersion(s.gpa, s.files.io, sys);
+        if (runtime_.newEnough(m)) {
             s.node = .{ .found = s.gpa.dupe(u8, sys) catch return null };
             return s.node.found;
         }
-        log.info("{s}: Node.js {?d} is older than {d}; not used", .{ sys, m, runtime_.min_major });
+        log.info("{s}: Node.js {?f} is older than {s}; not used", .{ sys, m, runtime_.min_text });
     }
     const dir = runtime_.nodeBin(&buf, s.runtimes orelse return null) catch return null;
     var full: [std.fs.max_path_bytes]u8 = undefined;
@@ -920,11 +929,11 @@ pub fn offsetsOf(place: Reference, doc: *const Document) [2]usize {
 /// version, a file that can't be opened, edits that overlap. Null when
 /// applied, else why not.
 fn applyEdit(s: *Servers, sv: *Server, arena: std.mem.Allocator, edit: Client.WorkspaceEdit) error{OutOfMemory}!?[]const u8 {
-    return s.applyEditSaving(sv, arena, edit, true);
+    return s.applyEditSaving(sv, arena, edit, true, Buffer.local);
 }
 
 /// `applyEdit`; `save` false leaves every file unsaved (formatting).
-fn applyEditSaving(s: *Servers, sv: *Server, arena: std.mem.Allocator, edit: Client.WorkspaceEdit, save: bool) error{OutOfMemory}!?[]const u8 {
+fn applyEditSaving(s: *Servers, sv: *Server, arena: std.mem.Allocator, edit: Client.WorkspaceEdit, save: bool, author: Buffer.Author) error{OutOfMemory}!?[]const u8 {
     if (edit.unsupported) return "The edit creates, renames or deletes files, or is too big; nothing was changed.";
     const enc = sv.client.caps.encoding;
     const Plan = struct { o: *Files.Open, edits: []Buffer.Edit };
@@ -977,7 +986,7 @@ fn applyEditSaving(s: *Servers, sv: *Server, arena: std.mem.Allocator, edit: Cli
     for (plan) |p| {
         const doc = &p.o.doc;
         const clean = !doc.modified();
-        doc.editor.buffer.edit(Buffer.local, p.edits) catch |err| switch (err) {
+        doc.editor.buffer.edit(author, p.edits) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
                 log.warn("{s}: edit refused: {t}", .{ doc.path, err });
@@ -1192,11 +1201,11 @@ fn start(s: *Servers, sv: *Server) void {
     if (sv.runtime != null and sv.tool.bundled and !sv.tool.explicit and std.fs.path.isAbsolute(sv.argv[0]) and s.regularFile(sv.argv[0]) and !s.onPath(sv)) {
         if (s.nodePath()) |n| sv.tool.node = n else if (s.node_download != null and s.runtimes != null and !runtime_.nodeRunsHere(s.files.io)) {
             // swala's Node is glibc's: on another libc, the system's.
-            s.notice = .{ .severity = .info, .text = s.say("{s} needs Node.js {d} or later. Install it: swala's own build doesn't run on this system.", .{ std.fs.path.basename(sv.argv[0]), runtime_.min_major }) };
+            s.notice = .{ .severity = .info, .text = s.say("{s} needs Node.js {s} or later. Install it: swala's own build doesn't run on this system.", .{ std.fs.path.basename(sv.argv[0]), runtime_.min_text }) };
             sv.gave_up = true;
             return;
         } else if (s.node_download != null and s.runtimes != null) {
-            log.info("{s}: no Node.js {d} or later to run it; swala can download one", .{ sv.argv[0], runtime_.min_major });
+            log.info("{s}: no Node.js {s} or later to run it; swala can download one", .{ sv.argv[0], runtime_.min_text });
             sv.wants_runtime = true;
             sv.gave_up = true;
             return;
@@ -1685,7 +1694,7 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
                 return;
             }
             const one = [_]Client.FileEdit{.{ .uri = (s.entryOf(asked.doc) orelse return)[1].lsp.uri, .edits = edits }};
-            if (try s.applyEditSaving(sv, f.arena, .{ .files = &one }, false)) |why| s.notice = .{ .severity = .warning, .text = why };
+            if (try s.applyEditSaving(sv, f.arena, .{ .files = &one }, false, asked.author)) |why| s.notice = .{ .severity = .warning, .text = why };
         },
         .progress => |pg| {
             const token = sv.progress_token[0..sv.progress_token_len];
@@ -3144,7 +3153,7 @@ test "formatting: the server's edits applied in one step; a selection formats it
     const o = try r.open("b.zig", "const  x=1;\n");
     try r.frame(0);
     try r.answerInit(caps_262);
-    try testing.expect(try r.s.askFormat(&o.doc, null, 4, true));
+    try testing.expect(try r.s.askFormat(&o.doc, null, 4, true, Buffer.local));
     try r.frame(0);
     const opts = (try r.last("textDocument/formatting")).object.get("params").?.object.get("options").?.object;
     try testing.expectEqual(4, opts.get("tabSize").?.integer);
@@ -3159,7 +3168,7 @@ test "formatting: the server's edits applied in one step; a selection formats it
     try o.doc.editor.run(Buffer.local, .{ .undo = .{} });
     try testing.expectEqual(12, b.len());
     // A selection: rangeFormatting.
-    try testing.expect(try r.s.askFormat(&o.doc, .{ 0, 5 }, 2, false));
+    try testing.expect(try r.s.askFormat(&o.doc, .{ 0, 5 }, 2, false, Buffer.local));
     try r.frame(0);
     _ = try r.last("textDocument/rangeFormatting");
     // Typed while it waited: its edits are for older text.
@@ -3167,6 +3176,26 @@ test "formatting: the server's edits applied in one step; a selection formats it
     try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":1}}}},\"newText\":\"C\"}}]}}", .{try idOf(&r, "textDocument/rangeFormatting")});
     try testing.expect(b.text.byteAt(0) != 'C');
     try testing.expectEqualStrings("The text changed while it was being formatted; format again.", r.s.notice.?.text);
+}
+
+test "formatting (#298 review): asked by another author, its edits are that author's to undo, not the person's" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("b.zig", "const  x=1;\n");
+    try r.frame(0);
+    try r.answerInit(caps_262);
+    try testing.expect(try r.s.askFormat(&o.doc, null, 4, true, 7));
+    try r.frame(0);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":5}},\"end\":{{\"line\":0,\"character\":7}}}},\"newText\":\" \"}}]}}", .{try idOf(&r, "textDocument/formatting")});
+    const b = &o.doc.editor.buffer;
+    try testing.expectEqual(11, b.len());
+    // The person's undo has nothing of it; author 7's takes it back.
+    try o.doc.editor.run(Buffer.local, .{ .undo = .{} });
+    try testing.expectEqual(11, b.len());
+    try o.doc.editor.run(7, .{ .undo = .{} });
+    try testing.expectEqual(12, b.len());
 }
 
 test "progress: begin, reports, end in the status bar's words; another token's report ignored" {

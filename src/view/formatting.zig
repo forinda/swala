@@ -29,17 +29,25 @@ pub const Running = struct {
     ops: usize,
     /// Saved once formatted (`format_on_save`).
     save: bool,
+    /// Who asked: the edit goes in that author's undo history.
+    author: Buffer.Author = Buffer.local,
 };
 
 /// `format_document` (Ctrl+Shift+I).
 pub fn formatDocument(v: *View) Editor.Error!void {
-    return start(v, false, false);
+    return start(v, false, false, Buffer.local);
 }
 
 /// `format_selection` (Ctrl+K Ctrl+F): the first selection, through the
 /// server; with nothing selected, or a plugin's formatter, the file.
 pub fn formatSelection(v: *View) Editor.Error!void {
-    return start(v, true, false);
+    return start(v, true, false, Buffer.local);
+}
+
+/// `format_document` or `format_selection` asked by `author` (an agent,
+/// a remote client): its selection, and the edit in its undo history.
+pub fn formatAs(v: *View, author: Buffer.Author, selection: bool) Editor.Error!void {
+    return start(v, selection, false, author);
 }
 
 /// Ctrl+S: formatted first when its language says `format_on_save`,
@@ -49,7 +57,7 @@ pub fn saveFormatted(v: *View) bool {
     const o = openOf(v) orelse return false;
     if (o.doc.isUntitled() or !fs.config.formatOnSave(languageOf(o))) return false;
     if (v.formatting != null) return false;
-    start(v, false, true) catch return false;
+    start(v, false, true, Buffer.local) catch return false;
     return v.formatting != null;
 }
 
@@ -73,7 +81,7 @@ fn openOf(v: *View) ?*Files.Open {
     return null;
 }
 
-fn start(v: *View, selection: bool, save: bool) Editor.Error!void {
+fn start(v: *View, selection: bool, save: bool, author: Buffer.Author) Editor.Error!void {
     if (v.formatting != null) return v.say(.info, "Formatting is under way.", .{});
     const o = openOf(v) orelse return v.say(.info, "No file to format.", .{});
     const fs = v.files.?;
@@ -107,21 +115,21 @@ fn start(v: *View, selection: bool, save: bool) Editor.Error!void {
             v.say(.warning, "{s} didn't start: {t}.", .{ found.formatter.name, e });
             return;
         };
-        v.formatting = .{ .job = job, .serial = o.serial, .ops = ops, .save = save };
+        v.formatting = .{ .job = job, .serial = o.serial, .ops = ops, .save = save, .author = author };
         return;
     };
     // The language server's.
     const sv = v.servers orelse return if (!save) v.say(.info, "No formatter or language server is set for this file.", .{});
-    const sel = try v.editor.selectionsOf(Buffer.local);
+    const sel = try v.editor.selectionsOf(author);
     const r = sel.range(&v.editor.buffer, 0);
     const range: ?[2]usize = if (selection and r[0] != r[1]) .{ r[0], r[1] } else null;
     const tab: u32 = @intCast(@min(v.options.tab_width, 64));
-    if (!try sv.askFormat(&o.doc, range, tab, !indentsWithTabs(&o.doc.editor.buffer))) {
+    if (!try sv.askFormat(&o.doc, range, tab, !indentsWithTabs(&o.doc.editor.buffer), author)) {
         // Saving: the save goes on without it, silently.
         if (save) sv.notice = null else v.sayServers(sv);
         return;
     }
-    v.formatting = .{ .serial = o.serial, .ops = ops, .save = save };
+    v.formatting = .{ .serial = o.serial, .ops = ops, .save = save, .author = author };
 }
 
 /// Each frame: a formatter's result applied (or why not said), the save
@@ -139,7 +147,7 @@ pub fn poll(v: *View) !void {
             .failed => |why| v.say(.warning, "Not formatted: {s}.", .{why}),
             .text => |text| if (doc.editor.buffer.log.items.len != run.ops) {
                 v.say(.info, "The text changed while it was being formatted; format again.", .{});
-            } else try apply(v, doc, text),
+            } else try apply(v, doc, text, run.author),
         }
     } else {
         // The server's: done once its question is answered.
@@ -158,12 +166,12 @@ pub fn poll(v: *View) !void {
 }
 
 /// `text` in place of the document's, as its smallest edit.
-fn apply(v: *View, doc: *@import("../Document.zig"), text: []const u8) !void {
+fn apply(v: *View, doc: *@import("../Document.zig"), text: []const u8, author: Buffer.Author) !void {
     const b = &doc.editor.buffer;
     const old = try b.text.dupe(v.editor.gpa, 0, b.len());
     defer v.editor.gpa.free(old);
     const e = format.smallestEdit(old, text) orelse return;
-    b.edit(Buffer.local, &.{.{ .from = e.from, .to = e.to, .text = e.text }}) catch |err| switch (err) {
+    b.edit(author, &.{.{ .from = e.from, .to = e.to, .text = e.text }}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return v.say(.warning, "Not formatted: {t}.", .{err}),
     };

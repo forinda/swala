@@ -185,7 +185,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
         actions = .{ .{ .name = "download", .label = "Try Again" }, .{ .name = "later", .label = "Not Now" } };
         severity = .@"error";
     } else if (sv.wants_runtime) {
-        w.print("{s} needs Node.js {d} or later, which isn't installed. Download Node.js {s} ({d:.1} MB)?", .{ nameOf(sv), runtime.min_major, runtime.node_version, @as(f64, @floatFromInt(dl.size)) / 1e6 }) catch {};
+        w.print("{s} needs Node.js {s} or later, which isn't installed. Download Node.js {s} ({d:.1} MB)?", .{ nameOf(sv), runtime.min_text, runtime.node_version, @as(f64, @floatFromInt(dl.size)) / 1e6 }) catch {};
         actions = .{ .{ .name = "download", .label = "Download" }, .{ .name = "later", .label = "Not Now" } };
     } else if (dl.catalog != null) {
         w.print("{s} isn't installed, so {s} files have no language server. Download the build that fits your Zig?", .{ name, sv.language }) catch {};

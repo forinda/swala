@@ -396,7 +396,7 @@ test "plugin panels (#268): a plugin reads its settings, and again when config.j
     try h.frame();
     var buf: [128]u8 = undefined;
     try std.testing.expectEqualStrings("\"cat\"", std.mem.trimEnd(u8, row(&h, 0, &buf), " "));
-    var dog: Config = .{ .enabled = &enabled, .plugin_values = &.{.{ .key = "pets.kind", .value = .{ .string = "dog" }, .from = .user, .checked = .{ .string = "dog" } }} };
+    var dog: Config = .{ .enabled = &enabled, .plugin_values = &.{.{ .key = "pets.kind", .value = .{ .string = "dog" }, .from = .user, .checks = &.{.{ .setting = &props[0], .value = .{ .string = "dog" } }} }} };
     try h.view.plugin_panels.useSettings(&dog, 0);
     try std.testing.expectEqualStrings("\"dog\"", std.mem.trimEnd(u8, row(&h, 0, &buf), " "));
 }

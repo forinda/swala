@@ -143,9 +143,16 @@ pub const PluginValue = struct {
     key: []const u8,
     value: std.json.Value,
     from: ?layersMod.Kind,
-    /// Read as its setting's type, when an enabled plugin declares it
-    /// and it fits.
-    checked: ?plugin.Value = null,
+    /// Read by each enabled plugin declaring it, as its own setting's
+    /// type, where it fits (two plugins may give one key two types).
+    checks: []const Check = &.{},
+
+    pub const Check = struct { setting: *const plugin.Setting, value: plugin.Value };
+
+    fn checkOf(pv: *const PluginValue, st: *const plugin.Setting) ?plugin.Value {
+        for (pv.checks) |k| if (k.setting == st) return k.value;
+        return null;
+    }
 };
 
 /// The theme drawn in the desktop's light and dark color schemes: a
@@ -590,7 +597,7 @@ pub const Config = struct {
         var out: std.ArrayList(FormatterPick) = .empty;
         var it = v.object.iterator();
         while (it.next()) |e| {
-            const name = if (e.value_ptr.* == .string and e.value_ptr.string.len > 0 and e.value_ptr.string.len <= 128) e.value_ptr.string else {
+            const name = if (e.value_ptr.* == .string and e.value_ptr.string.len > 0 and e.value_ptr.string.len <= 2 * plugin.max_id + 1) e.value_ptr.string else {
                 log.warn("{s}: formatters.{s}: not a formatter's name; left out", .{ file, e.key_ptr.* });
                 continue;
             };
@@ -856,7 +863,7 @@ pub const Config = struct {
     /// Plugin setting `st`'s value (#268): config.json's when it fits,
     /// else its default.
     pub fn setting(c: *const Config, st: *const plugin.Setting) plugin.Value {
-        for (c.plugin_values) |pv| if (std.mem.eql(u8, pv.key, st.key)) return pv.checked orelse st.default;
+        for (c.plugin_values) |*pv| if (std.mem.eql(u8, pv.key, st.key)) return pv.checkOf(st) orelse st.default;
         return st.default;
     }
 
@@ -904,10 +911,10 @@ pub const Config = struct {
         };
     }
 
-    /// Which layer set `key` (#268); null: the default (unset, or not
-    /// fitting its setting).
-    pub fn settingFrom(c: *const Config, key: []const u8) ?layersMod.Kind {
-        for (c.plugin_values) |pv| if (std.mem.eql(u8, pv.key, key)) return if (pv.checked != null) pv.from else null;
+    /// Which layer set `st` (#268); null: the default (unset, or not
+    /// fitting that setting).
+    pub fn settingFrom(c: *const Config, st: *const plugin.Setting) ?layersMod.Kind {
+        for (c.plugin_values) |*pv| if (std.mem.eql(u8, pv.key, st.key)) return if (pv.checkOf(st) != null) pv.from else null;
         return null;
     }
 
@@ -921,20 +928,25 @@ pub const Config = struct {
         const vals: []PluginValue = @constCast(c.plugin_values);
         for (vals) |pv_| {
             var pv = pv_;
-            const found: ?struct { *const plugin.Plugin, *const plugin.Setting } = find: for (set.plugins) |*p| {
-                for (p.settings.properties) |*st| if (std.mem.eql(u8, st.key, pv.key)) break :find .{ p, st };
-            } else null;
-            const p, const st = found orelse {
+            var declared = false;
+            var checks: std.ArrayList(PluginValue.Check) = .empty;
+            for (set.plugins) |*p| for (p.settings.properties) |*st| {
+                if (!std.mem.eql(u8, st.key, pv.key)) continue;
+                declared = true;
+                // The plugins that run (`enabled`), each by its own
+                // schema; a disabled one's leaves the value untouched.
+                const runs = for (c.enabled) |e| {
+                    if (std.mem.eql(u8, e.id, p.id)) break true;
+                } else false;
+                if (!runs) continue;
+                const v = try plugin.Value.read(a, std.meta.activeTag(st.default), pv.value);
+                if (v != null and st.fits(v.?)) try checks.append(a, .{ .setting = st, .value = v.? }) else log.warn("{s}: not a value {s} takes; its default used", .{ pv.key, p.id });
+            };
+            if (!declared) {
                 log.warn("{s}: not a setting (no plugin declares it); left out", .{pv.key});
                 continue;
-            };
-            if (contains(c.disabled, p.id)) {
-                vals[kept] = pv;
-                kept += 1;
-                continue;
             }
-            const v = try plugin.Value.read(a, std.meta.activeTag(st.default), pv.value);
-            if (v != null and st.fits(v.?)) pv.checked = v else log.warn("{s}: not a value {s} takes; its default used", .{ pv.key, p.id });
+            pv.checks = checks.items;
             vals[kept] = pv;
             kept += 1;
         }
@@ -1599,12 +1611,12 @@ test "plugin settings (#268): a value from the most specific layer, its source; 
     defer c.deinit();
     const props = set.plugins[0].settings.properties;
     try testing.expectEqualStrings("dog", c.setting(&props[0]).string);
-    try testing.expectEqual(.machine, c.settingFrom(props[0].key).?);
+    try testing.expectEqual(.machine, c.settingFrom(&props[0]).?);
     // Out of bounds in the user's layer: warned, the default (not the machine's).
     try testing.expectEqual(3, c.setting(&props[1]).integer);
-    try testing.expectEqual(null, c.settingFrom(props[1].key));
+    try testing.expectEqual(null, c.settingFrom(&props[1]));
     try testing.expectEqualStrings("rope", c.setting(&props[2]).strings[1]);
-    try testing.expectEqual(.user, c.settingFrom(props[2].key).?);
+    try testing.expectEqual(.user, c.settingFrom(&props[2]).?);
 }
 
 test "plugin settings (#268): a disabled plugin's values kept untouched; a dotted key no plugin declares warned" {
@@ -1994,4 +2006,38 @@ test "linters (#102): all of a language's by default; false none; a list only th
     try testing.expectEqual(1, c.lintersFor("zig", &out));
     try testing.expectEqualStrings("b", out[0].plugin);
     try testing.expectEqual(1, c.lintersFor("rust", out[0..1]));
+}
+
+test "formatters (#298 review): the longest qualified name (64-byte id, colon, 64-byte name) taken" {
+    const id: [plugin.max_id]u8 = @splat('p');
+    const name: [plugin.max_id]u8 = @splat('f');
+    const text = "{ \"formatters\": { \"rust\": \"" ++ id ++ ":" ++ name ++ "\" } }";
+    var c = try Config.parse(testing.allocator, text, "config.json");
+    defer c.deinit();
+    try testing.expectEqual(1, c.formatters.len);
+    try testing.expectEqual(2 * plugin.max_id + 1, c.formatters[0].name.len);
+}
+
+test "plugin settings (#298 review): two plugins declaring one key: each reads it by its own schema; one disabled doesn't hide it from the other" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var set = try testPlugins(&.{
+        .{ "pya", "{ \"language_servers\": [ { \"name\": \"a\", \"language\": \"python\", \"file_types\": [\".py\"], \"command\": [\"a\"] } ], \"settings\": { \"properties\": { \"python.mode\": { \"type\": \"string\", \"default\": \"off\" } } } }" },
+        .{ "pyb", "{ \"language_servers\": [ { \"name\": \"b\", \"language\": \"python\", \"file_types\": [\".py\"], \"command\": [\"b\"] } ], \"settings\": { \"properties\": { \"python.mode\": { \"type\": \"boolean\", \"default\": false } } } }" },
+    });
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const a_st = &set.plugins[0].settings.properties[0];
+    const b_st = &set.plugins[1].settings.properties[0];
+    var c = try loadTest(&tmp, "{}", "{ \"python.mode\": true }", &set);
+    defer c.deinit();
+    try testing.expectEqual(true, c.setting(b_st).boolean);
+    try testing.expectEqualStrings("off", c.setting(a_st).string);
+    try testing.expectEqual(.user, c.settingFrom(b_st).?);
+    try testing.expectEqual(null, c.settingFrom(a_st));
+    var d = try loadTest(&tmp, "{}", "{ \"python.mode\": true, \"plugins\": { \"disabled\": [\"pya\"] } }", &set);
+    defer d.deinit();
+    try testing.expectEqual(true, d.setting(b_st).boolean);
 }
