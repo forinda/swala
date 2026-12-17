@@ -652,11 +652,18 @@ pub const View = struct {
         v.md_preview_shown = true;
     }
 
-    /// Puts `path` first in the recent list, kept at once.
+    /// Puts `path` first in the recent list, kept at once; a file inside
+    /// the folder open isn't listed, the folder is (#265).
     pub fn noteRecent(v: *View, kind: @import("recent.zig").Kind, path: []const u8) void {
         const store = v.recent_store orelse return;
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const n = std.Io.Dir.cwd().realPathFile(store.io, path, &buf) catch return;
+        if (kind == .file and v.project.root.len > 0) {
+            var root: [std.fs.max_path_bytes]u8 = undefined;
+            if (std.Io.Dir.cwd().realPathFile(store.io, v.project.root, &root)) |m| {
+                if (@import("recent.zig").inside(root[0..m], buf[0..n])) return;
+            } else |_| {}
+        }
         v.recent.add(kind, buf[0..n]);
         v.recent.save(store.io, store.dir);
     }

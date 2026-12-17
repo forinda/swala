@@ -181,7 +181,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer if (last) |l| gpa.free(l);
     const project = folder orelse last;
     const root = project orelse cwd_root;
-    try startProject(view, project);
+    try startProject(view, project, folder != null);
     // The environment programs start with (#150): swala's own, the
     // login shell's once read (servers wait for it), each trusted
     // project's.
@@ -1047,7 +1047,7 @@ test "a folder swala starts in is the project its settings and trust follow, as 
     defer config.deinit();
     var app: App = .{ .gpa = gpa, .io = io, .view = &view, .config = &config, .layers = &.{}, .language = null };
     defer app.project.deinit(io, gpa);
-    try startProject(&view, root);
+    try startProject(&view, root, false);
     buf[0] = 0; // the view keeps a copy of its own
     try app.followProject();
     try std.testing.expectEqual(6, view.options.tab_width);
@@ -1058,9 +1058,33 @@ test "a folder swala starts in is the project its settings and trust follow, as 
     // A file alone, or nothing: no project.
     var other = try View.init(gpa, &.{}, &editor);
     defer other.deinit();
-    try startProject(&other, null);
+    try startProject(&other, null, false);
     try std.testing.expectEqual(null, other.project_root);
     try std.testing.expectEqualStrings("", other.project.root);
+}
+
+test "swala <folder> lists the folder in the recent ones; the last folder brought back doesn't move it up (#265)" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "app");
+    try tmp.dir.createDirPath(io, "older");
+    view.recent_store = .{ .io = io, .dir = tmp.dir };
+    var buf: [2][std.fs.max_path_bytes]u8 = undefined;
+    const app = buf[0][0..try tmp.dir.realPathFile(io, "app", &buf[0])];
+    const older = buf[1][0..try tmp.dir.realPathFile(io, "older", &buf[1])];
+    view.noteRecent(.folder, app);
+    view.noteRecent(.folder, older);
+    try startProject(&view, app, false); // the last one, brought back
+    try std.testing.expectEqualStrings(older, view.recent.items()[0].path());
+    try startProject(&view, app, true); // named on the command line
+    try std.testing.expectEqualStrings(app, view.recent.items()[0].path());
+    try std.testing.expectEqual(.folder, view.recent.items()[0].kind);
 }
 
 test "a remote client can't trust a folder, whatever author it names (#152)" {
@@ -1289,8 +1313,9 @@ fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.proces
 /// The folder swala starts in, as Open Folder makes one the project
 /// (the view's own copy, `project_root`, which the folder's settings,
 /// its trust and its environment follow), short of what needs the
-/// window; none: no project (#182).
-fn startProject(view: *View, project: ?[]const u8) error{OutOfMemory}!void {
+/// window; none: no project (#182). `named`: on the command line
+/// (`swala <folder>`), so listed in the recent folders.
+fn startProject(view: *View, project: ?[]const u8, named: bool) error{OutOfMemory}!void {
     const p = project orelse {
         view.project.root = "";
         return;
@@ -1299,6 +1324,9 @@ fn startProject(view: *View, project: ?[]const u8) error{OutOfMemory}!void {
     if (view.project_root) |r| view.editor.gpa.free(r);
     view.project_root = owned;
     view.project.root = owned;
+    // Named on the command line: listed, as Open Folder lists one (#265);
+    // the last folder brought back with no arguments isn't moved up by it.
+    if (named) view.noteRecent(.folder, owned);
 }
 
 /// `swala --plugin <cmd> [<id>]` (plugin_cli.zig), with the user's
