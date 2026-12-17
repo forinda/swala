@@ -144,7 +144,8 @@ is open; pressed again, it hides the terminal and the text has the keys back. Ct
 button) opens another, each in a tab named by its number and the shell or the title the program set. A terminal runs
 your `$SHELL` (else `/bin/sh`) in the folder open, or your home folder, in the environment language servers get (your
 login shell's, the folder's, then `env` from config.json), with `TERM=xterm-256color`, `COLORTERM=truecolor` and
-`TERM_PROGRAM=swala`. It's drawn in the editor's font and the theme's terminal colors (see [themes](themes.md)).
+`TERM_PROGRAM=swala`. It's drawn in the editor's font and the theme's terminal colors (see [themes](themes.md)), bold and
+italic text drawn heavier and slanted from that font.
 
 The keys go to the shell, Escape, Ctrl+C, Ctrl+W and Ctrl+K included, except the window's own: the palette
 (Ctrl+Shift+P), quick open (Ctrl+P), Ctrl+\` and Ctrl+Shift+\`, Ctrl+Shift+M, Ctrl+Comma, switching tabs, the theme
