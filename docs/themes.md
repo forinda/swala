@@ -45,6 +45,17 @@ A syntax color that reads at less than 4.5:1 on the theme's background is logged
 name and ratio. With the desktop's high contrast on, every syntax color is raised to 7:1, keeping its hue, as the
 window's own colors are; switching back gives the theme's colors again.
 
+A `terminal` section sets the integrated terminal's colors: the 16 ANSI colors by name (`black`, `red`, `green`,
+`yellow`, `blue`, `magenta`, `cyan`, `white`, and `bright_black` through `bright_white`), `foreground`, `background`,
+`cursor` and `selection`, each a color or a palette name. What a file leaves out comes from what it inherits, and
+otherwise from swala's palette for its variant, chosen so each normal color reads at 4.5:1 on the background. Exceptions:
+the color that matches the background (black on a dark one, white and bright white on a light one) and bright black,
+which is used for dim text. A file's own terminal color under 4.5:1 is logged when the theme loads.
+
+```jsonc
+"terminal": { "background": "#11111b", "red": "#f38ba8", "bright_black": "#585b70" }
+```
+
 ## High contrast
 
 When the desktop asks for high contrast, swala raises the theme's colors to 7:1, keeping their hues. A theme made for

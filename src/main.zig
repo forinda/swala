@@ -1668,6 +1668,7 @@ test {
     _ = @import("lsp/catalog.zig");
     _ = @import("lsp/runtime.zig");
     _ = @import("terminal/pty.zig");
+    _ = @import("terminal/colors.zig");
     // Language servers run on Linux only (pipes and processes by syscall).
     if (@import("builtin").os.tag == .linux) {
         _ = @import("lsp/Client.zig");
