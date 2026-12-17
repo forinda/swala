@@ -22,7 +22,7 @@ Tests and benchmark numbers are the builder's; ask for them in a finding when th
 - Editor conventions: [VS Code's default keybindings](https://code.visualstudio.com/docs/reference/default-keybindings)
   where swala follows them, the [GNOME HIG keyboard](https://developer.gnome.org/hig/guidelines/keyboard.html) rules
   for standard shortcuts (Ctrl+Z / Shift+Ctrl+Z, Ctrl+F, Ctrl+S), and the
-  [checklist](https://forinda.github.io/z-ui-website/design/ui-checklist)'s Keyboard section.
+  [checklist](https://zui.forinda.org/design/ui-checklist)'s Keyboard section.
 - [Unicode UAX #29](https://www.unicode.org/reports/tr29/) for caret moves by grapheme.
 
 ## Check

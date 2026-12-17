@@ -30,7 +30,7 @@ In this order:
 1. **Decisions for the maintainer.** What the plan can't settle alone: a renamed or removed command, config key,
    keymap key or keybinding (breaking: a `!` title and a `.changes/` file), a new dependency, something swala needs
    from zui (a zui issue for a general piece, never editor code in zui), a platform conflict from the
-   [checklist](https://forinda.github.io/z-ui-website/design/ui-checklist). Each with options and your pick. Empty
+   [checklist](https://zui.forinda.org/design/ui-checklist). Each with options and your pick. Empty
    if none; say so.
 2. **API and commands.** New `Command`s (name, arguments' JSON Schema, result), config and keymap keys, public
    declarations as Zig signatures.

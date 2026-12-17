@@ -6,9 +6,9 @@ Guidance for AI agents (and humans) working in this repo.
 
 swala is a code editor written in Zig on [zui](https://github.com/forinda/z-ui), the UI kit built from scratch
 alongside it (window system protocols, renderer, fonts, text layout and widgets, all our own). swala grew up inside
-the z-ui repository and moved here (forinda/z-ui#322); its history came with it. Docs live on the website,
-https://forinda.github.io/z-ui-website/ (editor pages: Editor core, Regex, Performance). Status: pre-alpha, nothing
-stable.
+the z-ui repository and moved here (forinda/z-ui#322); its history came with it. Docs live on swala's website,
+https://swala.forinda.org/ (repo forinda/swala-website), made from `docs/`; zui's are at https://zui.forinda.org/.
+Status: pre-alpha, nothing stable.
 
 ## Commands
 
@@ -123,7 +123,7 @@ Claude Code setup in `.claude/`:
   `git commit` and `gh` text naming projects outside this work; for the planner and reviewers (in their frontmatter),
   `read-only-bash.sh`: Bash commands that only read. `.claude/settings.local.json` is yours, gitignored.
 
-The UI reviewers read the [Desktop UI review checklist](https://forinda.github.io/z-ui-website/design/ui-checklist).
+The UI reviewers read the [Desktop UI review checklist](https://zui.forinda.org/design/ui-checklist).
 
 ## Commits and PRs
 
