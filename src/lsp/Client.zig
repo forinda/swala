@@ -45,6 +45,15 @@ pub const Capabilities = struct {
     definition: bool = false,
     hover: bool = false,
     completion: bool = false,
+    /// `textDocument/references` (#261).
+    references: bool = false,
+    /// `textDocument/rename`, and `prepareRename` before it.
+    rename: bool = false,
+    prepare_rename: bool = false,
+    /// `textDocument/codeAction`, and `codeAction/resolve` for actions
+    /// it sends without their edits.
+    code_action: bool = false,
+    code_action_resolve: bool = false,
     encoding: position.Encoding = .utf16,
     trigger_buf: [16]u8 = undefined,
     trigger_len: u8 = 0,
@@ -94,7 +103,61 @@ pub const Heard = union(enum) {
     hover: struct { id: u64, text: []const u8, range: ?Range = null },
     /// A completion request's reply (none for an error).
     completion: struct { id: u64, incomplete: bool = false, items: []const CompletionItem = &.{} },
+    /// A references request's reply: none for an error (`refused`).
+    references: struct { id: u64, places: []const Location = &.{}, refused: ?[]const u8 = null },
+    /// `prepareRename`'s reply: the range to rename and its text, or
+    /// neither (the server leaves it to the client: the word there);
+    /// `refused` when it can't be renamed (the server's words, or "").
+    prepare_rename: struct { id: u64, range: ?Range = null, placeholder: ?[]const u8 = null, refused: ?[]const u8 = null },
+    /// A rename's reply: its edit, or why not.
+    rename: struct { id: u64, edit: ?WorkspaceEdit = null, refused: ?[]const u8 = null },
+    /// A code action request's reply.
+    code_actions: struct { id: u64, actions: []const Action = &.{}, refused: ?[]const u8 = null },
+    /// `codeAction/resolve`'s reply: the action filled in.
+    resolved: struct { id: u64, action: ?Action = null, refused: ?[]const u8 = null },
+    /// `workspace/executeCommand` failed.
+    executed: struct { id: u64, refused: ?[]const u8 = null },
+    /// The server asks for an edit (`workspace/applyEdit`): answer it
+    /// with `answerApplyEdit` and its `id`, in this `poll`.
+    apply_edit: struct { id: std.json.Value, edit: WorkspaceEdit },
 };
+
+/// A place in a file a reply names.
+pub const Location = struct { uri: []const u8, range: Range };
+
+/// Edits to one file, as a `WorkspaceEdit` names them; `version` the
+/// document's as the server had it (null: whatever it is).
+pub const FileEdit = struct { uri: []const u8, version: ?i64 = null, edits: []const TextEdit };
+
+/// A `WorkspaceEdit`: `changes` or `documentChanges`, read alike.
+pub const WorkspaceEdit = struct {
+    files: []const FileEdit = &.{},
+    /// It creates, renames or deletes files (not done), or names more
+    /// than swala reads: not applied at all.
+    unsupported: bool = false,
+};
+
+/// A code action, or a bare command, as offered.
+pub const Action = struct {
+    title: []const u8,
+    edit: ?WorkspaceEdit = null,
+    /// The `Command` to run after the edit (`{command, arguments}`).
+    command: ?std.json.Value = null,
+    /// Why it can't be chosen now (`disabled.reason`), or null.
+    disabled: ?[]const u8 = null,
+    preferred: bool = false,
+    /// What came in, sent back to `codeAction/resolve`.
+    raw: std.json.Value,
+};
+
+/// Most places read from a references reply.
+pub const max_locations = 10_000;
+/// Most files one workspace edit changes.
+pub const max_edit_files = 1000;
+/// Most text edits one workspace edit makes, over all its files.
+pub const max_text_edits = 100_000;
+/// Most code actions read from one reply.
+pub const max_actions = 256;
 
 /// A text edit a reply names.
 pub const TextEdit = struct { range: Range, text: []const u8 };
@@ -219,7 +282,7 @@ pub const Doc = struct {
 };
 
 pub const Method = enum { definition, hover };
-const Kind = enum { initialize, definition, hover, completion, shutdown };
+const Kind = enum { initialize, definition, hover, completion, references, prepare_rename, rename, code_action, resolve, execute, shutdown };
 
 /// Output waiting past this: the server stopped reading, it's hung.
 pub const max_out = 64 << 20;
@@ -287,8 +350,17 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
             .completion = .{ .contextSupport = true, .completionItem = .{ .snippetSupport = true, .documentationFormat = &[_][]const u8{ "plaintext", "markdown" } } },
             .definition = .{ .linkSupport = true },
             .publishDiagnostics = .{ .versionSupport = true },
+            .references = .{},
+            .rename = .{ .prepareSupport = true },
+            .codeAction = .{
+                .codeActionLiteralSupport = .{ .codeActionKind = .{ .valueSet = &[_][]const u8{ "", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll" } } },
+                .isPreferredSupport = true,
+                .disabledSupport = true,
+                .dataSupport = true,
+                .resolveSupport = .{ .properties = &[_][]const u8{"edit"} },
+            },
         },
-        .workspace = .{ .configuration = true, .workspaceFolders = true },
+        .workspace = .{ .configuration = true, .workspaceFolders = true, .applyEdit = true, .workspaceEdit = .{ .documentChanges = true }, .executeCommand = .{} },
     };
     // Two literals: `initializationOptions` left out, not null, without any.
     const sent = if (init_options) |o| c.request(.initialize, .{
@@ -544,6 +616,87 @@ pub fn ask(c: *Client, method: Method, doc: *const Doc, at: usize) error{OutOfMe
     return id;
 }
 
+/// Asks where what is at `at` is used, its declaration included
+/// (#261); null when the server can't.
+pub fn askReferences(c: *Client, doc: *const Doc, at: usize) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.references)) return null;
+    const mirror = &(doc.mirror orelse return null);
+    const id = c.next_id;
+    try c.request(.references, .{ .textDocument = .{ .uri = doc.uri }, .position = position.of(mirror, at, c.caps.encoding), .context = .{ .includeDeclaration = true } });
+    return id;
+}
+
+/// Asks whether what is at `at` can be renamed, and its range; null
+/// when the server doesn't say before (`rename` alone: the word there).
+pub fn askPrepareRename(c: *Client, doc: *const Doc, at: usize) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.rename and c.caps.prepare_rename)) return null;
+    const mirror = &(doc.mirror orelse return null);
+    const id = c.next_id;
+    try c.request(.prepare_rename, .{ .textDocument = .{ .uri = doc.uri }, .position = position.of(mirror, at, c.caps.encoding) });
+    return id;
+}
+
+/// Asks for the edit renaming what is at `at` to `name`.
+pub fn askRename(c: *Client, doc: *const Doc, at: usize, name: []const u8) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.rename)) return null;
+    const mirror = &(doc.mirror orelse return null);
+    const id = c.next_id;
+    try c.request(.rename, .{ .textDocument = .{ .uri = doc.uri }, .position = position.of(mirror, at, c.caps.encoding), .newName = name });
+    return id;
+}
+
+/// Asks for the code actions over `from`..`to`, with the server's own
+/// diagnostics there as context.
+pub fn askCodeActions(c: *Client, doc: *const Doc, from: usize, to: usize, diagnostics: []const Diagnostic) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.code_action)) return null;
+    const mirror = &(doc.mirror orelse return null);
+    const id = c.next_id;
+    const Out = struct { range: Range, severity: u3, message: []const u8, source: ?[]const u8 };
+    var list: std.ArrayList(Out) = .empty;
+    defer list.deinit(c.gpa);
+    for (diagnostics) |d| try list.append(c.gpa, .{ .range = d.range, .severity = d.severity, .message = d.message, .source = if (d.source.len > 0) d.source else null });
+    try c.request(.code_action, .{
+        .textDocument = .{ .uri = doc.uri },
+        .range = Range{ .start = position.of(mirror, from, c.caps.encoding), .end = position.of(mirror, to, c.caps.encoding) },
+        .context = .{ .diagnostics = list.items, .triggerKind = 1 },
+    });
+    return id;
+}
+
+/// Asks the server to fill in `action`'s edit (`codeAction/resolve`);
+/// null when it doesn't resolve.
+pub fn resolveAction(c: *Client, action: *const Action) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.code_action_resolve)) return null;
+    const id = c.next_id;
+    try c.request(.resolve, action.raw);
+    return id;
+}
+
+/// Runs `command` (`{command, arguments}`) on the server
+/// (`workspace/executeCommand`); its edits come as `apply_edit`.
+pub fn executeCommand(c: *Client, command: std.json.Value) error{OutOfMemory}!?u64 {
+    if (!c.can(true)) return null;
+    const name = get(command, "command") orelse return null;
+    if (name != .string) return null;
+    const id = c.next_id;
+    if (get(command, "arguments")) |args|
+        try c.request(.execute, .{ .command = name.string, .arguments = args })
+    else
+        try c.request(.execute, .{ .command = name.string });
+    return id;
+}
+
+/// Answers the server's `workspace/applyEdit` `id`: whether it was
+/// applied, and why not.
+pub fn answerApplyEdit(c: *Client, id: std.json.Value, applied: bool, reason: ?[]const u8) error{OutOfMemory}!void {
+    if (reason) |r| try c.reply(id, .{ .applied = applied, .failureReason = r }) else try c.reply(id, .{ .applied = applied });
+}
+
+/// Ready, offering it, and room for another request.
+fn can(c: *const Client, offered: bool) bool {
+    return c.state == .ready and offered and c.pending.count() < max_pending;
+}
+
 /// Gives up on request `id`: its reply is dropped, and the server told.
 pub fn cancel(c: *Client, id: u64) error{OutOfMemory}!void {
     if (!c.pending.remove(id) or c.state == .dead) return;
@@ -615,7 +768,11 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
     const id = get(msg, "id");
     if (method) |m| {
         if (m != .string) return; // nothing to answer to
-        if (id) |i| return c.answer(m.string, i, get(msg, "params"));
+        if (id) |i| if (std.mem.eql(u8, m.string, "workspace/applyEdit")) {
+            if (i != .integer and i != .string) return;
+            const edit = get(get(msg, "params") orelse .null, "edit") orelse .null;
+            return out.append(arena, .{ .apply_edit = .{ .id = i, .edit = try workspaceEditOf(arena, edit) } });
+        } else return c.answer(m.string, i, get(msg, "params"));
         return c.notified(arena, m.string, get(msg, "params"), out);
     }
     // A reply: to one of ours (an integer id we sent), else ignored.
@@ -626,12 +783,21 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
         const text = get(err, "message");
         log.info("server: {t} failed: {s}", .{ kind.value, if (text != null and text.? == .string) text.?.string else "" });
         if (kind.value == .initialize) return c.kill();
-        // An answer all the same: the request is over.
+        // An answer all the same: the request is over. The server's
+        // words, for the ones said in the window.
+        const why = try sanitize(arena, if (text != null and text.? == .string) text.?.string[0..@min(text.?.string.len, 512)] else "");
+        const k = kind.key;
         switch (kind.value) {
-            .definition => try out.append(arena, .{ .definition = .{ .id = kind.key } }),
-            .hover => try out.append(arena, .{ .hover = .{ .id = kind.key, .text = "" } }),
-            .completion => try out.append(arena, .{ .completion = .{ .id = kind.key } }),
-            else => {},
+            .definition => try out.append(arena, .{ .definition = .{ .id = k } }),
+            .hover => try out.append(arena, .{ .hover = .{ .id = k, .text = "" } }),
+            .completion => try out.append(arena, .{ .completion = .{ .id = k } }),
+            .references => try out.append(arena, .{ .references = .{ .id = k, .refused = why } }),
+            .prepare_rename => try out.append(arena, .{ .prepare_rename = .{ .id = k, .refused = why } }),
+            .rename => try out.append(arena, .{ .rename = .{ .id = k, .refused = why } }),
+            .code_action => try out.append(arena, .{ .code_actions = .{ .id = k, .refused = why } }),
+            .resolve => try out.append(arena, .{ .resolved = .{ .id = k, .refused = why } }),
+            .execute => try out.append(arena, .{ .executed = .{ .id = k, .refused = why } }),
+            .initialize, .shutdown => {},
         }
         return;
     }
@@ -651,7 +817,15 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
             .range = if (get(result, "range")) |r| rangeOf(r) else null,
         } }),
         .completion => try out.append(arena, .{ .completion = try completionOf(arena, kind.key, result) }),
-        .shutdown => {},
+        .references => try out.append(arena, .{ .references = .{ .id = kind.key, .places = try locationsOf(arena, result) } }),
+        .prepare_rename => try out.append(arena, .{ .prepare_rename = prepareOf(kind.key, result) }),
+        .rename => try out.append(arena, .{ .rename = if (result == .null)
+            .{ .id = kind.key, .refused = "" }
+        else
+            .{ .id = kind.key, .edit = try workspaceEditOf(arena, result) } }),
+        .code_action => try out.append(arena, .{ .code_actions = .{ .id = kind.key, .actions = try actionsOf(arena, result) } }),
+        .resolve => try out.append(arena, .{ .resolved = .{ .id = kind.key, .action = try actionOf(arena, result) } }),
+        .execute, .shutdown => {},
     }
 }
 
@@ -742,6 +916,15 @@ fn capabilities(caps: std.json.Value, encoding: std.json.Value) Capabilities {
     };
     out.definition = provided(get(caps, "definitionProvider"));
     out.hover = provided(get(caps, "hoverProvider"));
+    out.references = provided(get(caps, "referencesProvider"));
+    if (get(caps, "renameProvider")) |r| {
+        out.rename = provided(r);
+        if (get(r, "prepareProvider")) |pp| out.prepare_rename = pp == .bool and pp.bool;
+    }
+    if (get(caps, "codeActionProvider")) |a| {
+        out.code_action = provided(a);
+        if (get(a, "resolveProvider")) |rp| out.code_action_resolve = rp == .bool and rp.bool;
+    }
     if (get(caps, "completionProvider")) |cp| if (cp == .object) {
         out.completion = true;
         if (get(cp, "triggerCharacters")) |ts| if (ts == .array) for (ts.array.items) |t| {
@@ -813,6 +996,98 @@ fn hoverText(arena: std.mem.Allocator, contents: std.json.Value) error{OutOfMemo
     return sanitize(arena, out.items[0..n]);
 }
 
+/// A references reply's places: a list of `Location`s (null: none).
+fn locationsOf(arena: std.mem.Allocator, result: std.json.Value) error{OutOfMemory}![]const Location {
+    if (result != .array) return &.{};
+    var out: std.ArrayList(Location) = .empty;
+    for (result.array.items[0..@min(result.array.items.len, max_locations)]) |v| {
+        const u = get(v, "uri") orelse continue;
+        if (u != .string) continue;
+        try out.append(arena, .{ .uri = u.string, .range = rangeOf(get(v, "range") orelse continue) orelse continue });
+    }
+    return out.items;
+}
+
+/// `prepareRename`'s reply: a `Range`, `{range, placeholder}`,
+/// `{defaultBehavior}`, or null (can't be renamed).
+fn prepareOf(id: u64, result: std.json.Value) @FieldType(Heard, "prepare_rename") {
+    if (result != .object) return .{ .id = id, .refused = "" };
+    if (get(result, "defaultBehavior")) |d| return if (d == .bool and d.bool) .{ .id = id } else .{ .id = id, .refused = "" };
+    if (get(result, "range")) |r| return .{ .id = id, .range = rangeOf(r) orelse return .{ .id = id, .refused = "" }, .placeholder = stringOf(result, "placeholder", 1024) };
+    return .{ .id = id, .range = rangeOf(result) orelse return .{ .id = id, .refused = "" } };
+}
+
+/// A `WorkspaceEdit`'s text edits by file: `documentChanges` (each a
+/// `TextDocumentEdit`) when it has them, else `changes`. One that also
+/// creates, renames or deletes files, or past the limits, is
+/// `unsupported`: applied in part, it would leave the files half done.
+fn workspaceEditOf(arena: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!WorkspaceEdit {
+    const no: WorkspaceEdit = .{ .unsupported = true };
+    if (v != .object) return no;
+    var files: std.ArrayList(FileEdit) = .empty;
+    var total: usize = 0;
+    if (get(v, "documentChanges")) |dc| {
+        if (dc != .array or dc.array.items.len > max_edit_files) return no;
+        for (dc.array.items) |d| {
+            if (get(d, "kind") != null) return no; // create, rename, delete
+            const td = get(d, "textDocument") orelse return no;
+            const u = get(td, "uri") orelse return no;
+            if (u != .string) return no;
+            const ver = get(td, "version");
+            const edits = try textEditsOf(arena, get(d, "edits") orelse return no, &total) orelse return no;
+            try files.append(arena, .{ .uri = u.string, .version = if (ver != null and ver.? == .integer) ver.?.integer else null, .edits = edits });
+        }
+    } else if (get(v, "changes")) |ch| {
+        if (ch != .object or ch.object.count() > max_edit_files) return no;
+        var it = ch.object.iterator();
+        while (it.next()) |kv| {
+            const edits = try textEditsOf(arena, kv.value_ptr.*, &total) orelse return no;
+            try files.append(arena, .{ .uri = kv.key_ptr.*, .edits = edits });
+        }
+    }
+    return .{ .files = files.items };
+}
+
+/// A list of `TextEdit`s (an annotated one read alike); null when one
+/// isn't, or past `max_text_edits` with `total`.
+fn textEditsOf(arena: std.mem.Allocator, v: std.json.Value, total: *usize) error{OutOfMemory}!?[]const TextEdit {
+    if (v != .array) return null;
+    total.* += v.array.items.len;
+    if (total.* > max_text_edits) return null;
+    const out = try arena.alloc(TextEdit, v.array.items.len);
+    for (v.array.items, out) |e, *o| {
+        const t = get(e, "newText") orelse return null;
+        if (t != .string) return null;
+        o.* = .{ .range = rangeOf(get(e, "range") orelse return null) orelse return null, .text = t.string };
+    }
+    return out;
+}
+
+/// A code action reply's actions and commands, in order.
+fn actionsOf(arena: std.mem.Allocator, result: std.json.Value) error{OutOfMemory}![]const Action {
+    if (result != .array) return &.{};
+    var out: std.ArrayList(Action) = .empty;
+    for (result.array.items[0..@min(result.array.items.len, max_actions)]) |v| if (try actionOf(arena, v)) |a| try out.append(arena, a);
+    return out.items;
+}
+
+/// A `CodeAction`, or a `Command` (its `command` a string).
+pub fn actionOf(arena: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!?Action {
+    const title = stringOf(v, "title", 256) orelse return null;
+    var a: Action = .{ .title = try sanitize(arena, title), .raw = v };
+    if (get(v, "command")) |cmd| {
+        if (cmd == .string) {
+            a.command = v; // a bare Command
+            return a;
+        }
+        if (cmd == .object) a.command = cmd;
+    }
+    if (get(v, "edit")) |e| a.edit = try workspaceEditOf(arena, e);
+    if (get(v, "disabled")) |d| a.disabled = stringOf(d, "reason", 256) orelse "";
+    if (get(v, "isPreferred")) |p| a.preferred = p == .bool and p.bool;
+    return a;
+}
+
 fn get(v: std.json.Value, key: []const u8) ?std.json.Value {
     return if (v == .object) v.object.get(key) else null;
 }
@@ -842,6 +1117,12 @@ fn request(c: *Client, kind: Kind, params: anytype) error{OutOfMemory}!void {
         .definition => "textDocument/definition",
         .hover => "textDocument/hover",
         .completion => "textDocument/completion",
+        .references => "textDocument/references",
+        .prepare_rename => "textDocument/prepareRename",
+        .rename => "textDocument/rename",
+        .code_action => "textDocument/codeAction",
+        .resolve => "codeAction/resolve",
+        .execute => "workspace/executeCommand",
         .shutdown => "shutdown",
     };
     if (@TypeOf(params) == @TypeOf(null))
@@ -1587,4 +1868,33 @@ test "a real process: its exit is heard through a Sources watch and it is reaped
     try testing.expectEqual(.CHILD, linux.errno(linux.wait4(pid, &status, linux.W.NOHANG, null))); // reaped: no zombie
     try testing.expectError(error.NotFound, c.start(launch, &.{"/nonexistent/swala-no-such-server"}, "file:///p", null));
     try testing.expectEqual(.dead, c.state);
+}
+
+test "workspace edits read defensively: file operations, bad edits and too many are unsupported, never half read" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_]struct { json: []const u8, files: ?usize }{
+        .{ .json = "{\"changes\":{\"file:///a\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":\"x\"}]}}", .files = 1 },
+        .{ .json = "{\"documentChanges\":[{\"kind\":\"create\",\"uri\":\"file:///b\"}]}", .files = null },
+        .{ .json = "{\"documentChanges\":[{\"textDocument\":{\"uri\":\"file:///a\",\"version\":3},\"edits\":{}}]}", .files = null },
+        .{ .json = "{\"changes\":{\"file:///a\":[{\"range\":{\"start\":{\"line\":-1,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":\"x\"}]}}", .files = null },
+        .{ .json = "{\"changes\":{\"file:///a\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":3}]}}", .files = null },
+        .{ .json = "[]", .files = null },
+        .{ .json = "{}", .files = 0 },
+    };
+    for (cases) |c| {
+        const v = try std.json.parseFromSliceLeaky(std.json.Value, a, c.json, .{});
+        const e = try workspaceEditOf(a, v);
+        if (c.files) |n| {
+            try testing.expect(!e.unsupported);
+            try testing.expectEqual(n, e.files.len);
+        } else try testing.expect(e.unsupported);
+    }
+    // Past `max_text_edits`, over all files.
+    var big: std.ArrayList(u8) = .empty;
+    try big.appendSlice(a, "{\"changes\":{\"file:///a\":[");
+    for (0..max_text_edits + 1) |i| try big.appendSlice(a, if (i == 0) "{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"newText\":\"\"}" else ",{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"newText\":\"\"}");
+    try big.appendSlice(a, "]}}");
+    try testing.expect((try workspaceEditOf(a, try std.json.parseFromSliceLeaky(std.json.Value, a, big.items, .{}))).unsupported);
 }
