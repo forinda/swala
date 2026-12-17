@@ -379,7 +379,9 @@ test "plugin panels (#266): the divider above a panel moved, the plugin's grid f
 }
 
 test "plugin panels (#268): a plugin reads its settings, and again when config.json changes them" {
-    var p = pluginOf("pets", "src/testdata/plugins/settings.wasm", "Pets");
+    // comptime: called at run time, its panels would be a temporary on
+    // pluginOf's stack, gone once it returns.
+    var p = comptime pluginOf("pets", "src/testdata/plugins/settings.wasm", "Pets");
     const props = [_]plugin.Setting{.{ .key = "pets.kind", .default = .{ .string = "cat" }, .choices = &.{ "cat", "dog" } }};
     p.settings = .{ .title = "Pets", .properties = &props };
     var h: Harness = undefined;
