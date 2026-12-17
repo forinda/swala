@@ -77,6 +77,8 @@ pub const State = struct {
     /// job freed once it ends).
     pub fn cancelProbe(s: *State) void {
         if (s.step == .version) s.step = .file;
+        // Its Zig may be another by the next ask: not reused.
+        if (s.probe != null) s.probe_stale = true;
     }
 
     /// The catalog's answer and signature dropped: the next Download
@@ -299,6 +301,9 @@ pub fn probed(v: *View, f: anytype) !void {
         // Asked for since: its own probe now.
         const servers = v.servers orelse return;
         const sv = live(s, servers, null) orelse return;
+        // `ask` sets `.version` again when it starts one; else its
+        // failure shows.
+        s.step = .file;
         return ask(v, sv);
     }
     s.step = .file;

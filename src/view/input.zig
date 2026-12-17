@@ -647,6 +647,9 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
 // files); a walk on a worker thread, the list filling in, past that.
 pub fn listProjectFiles(v: *View) !void {
     const gpa = v.editor.gpa;
+    // Nothing points into the arena while it's reset and walked into
+    // (a walk that fails leaves no list).
+    v.project_files = &.{};
     if (v.files_arena) |*a| _ = a.reset(.retain_capacity) else v.files_arena = .init(gpa);
     v.project_files = try walkProject(v, v.files_arena.?.allocator()) orelse &.{};
 }

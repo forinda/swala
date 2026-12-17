@@ -285,10 +285,10 @@ pub const Pair = struct {
         };
     }
 
-    /// Whether `name` leads to a theme (#269): a preset (as `variant`
-    /// takes them), a plugin's, or a file in `dirs` (`<name>-light.json`
-    /// or `<name>.json`); nothing warned.
-    pub fn there(io: std.Io, dirs: []const std.Io.Dir, plugins: []const *const plugin.Plugin, name: []const u8) bool {
+    /// Whether `name` leads to a theme for `slot` (#269): a preset (as
+    /// `variant` takes them), a plugin's, or a file in `dirs`
+    /// (`<name>-<slot>.json` or `<name>.json`); nothing warned.
+    pub fn there(io: std.Io, dirs: []const std.Io.Dir, plugins: []const *const plugin.Plugin, name: []const u8, slot: zui.Theme.Scheme) bool {
         if (preset(name) != null) return true;
         for ([_][]const u8{ "default", "vscode", "zui" }) |n| if (std.mem.eql(u8, name, n)) return true;
         if (std.mem.indexOfScalar(u8, name, ':')) |colon| {
@@ -298,7 +298,7 @@ pub const Pair = struct {
         var buf: [256]u8 = undefined;
         // As `find` and `variant` read them: a variant's own file, not
         // its base's (`sea.json` doesn't load as "sea-dark").
-        if (exists(io, dirs, std.fmt.bufPrint(&buf, "{s}-light", .{name}) catch name) or exists(io, dirs, name)) return true;
+        if (exists(io, dirs, std.fmt.bufPrint(&buf, "{s}-{t}", .{ name, slot }) catch name) or exists(io, dirs, name)) return true;
         for (plugins) |p| if (themeIn(p, name) != null) return true;
         return false;
     }
@@ -1297,7 +1297,23 @@ test "theme (#332 review): a variant's name is there only when loading finds it:
         .{ "lake-dark.json", "{\"inherits\": \"dark\"}" },
     });
     const dirs = [_]std.Io.Dir{tmp.dir};
-    try testing.expect(Pair.there(testing.io, &dirs, &.{}, "sea"));
-    try testing.expect(!Pair.there(testing.io, &dirs, &.{}, "sea-dark"));
-    try testing.expect(Pair.there(testing.io, &dirs, &.{}, "lake-dark"));
+    try testing.expect(Pair.there(testing.io, &dirs, &.{}, "sea", .dark));
+    try testing.expect(!Pair.there(testing.io, &dirs, &.{}, "sea-dark", .dark));
+    try testing.expect(Pair.there(testing.io, &dirs, &.{}, "lake-dark", .dark));
+}
+
+test "theme (#332 review): whether a name is there follows its slot: the dark slot's own file counts for it" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFiles(tmp.dir, &.{
+        .{ "sea.json", "{\"inherits\": \"dark\"}" },
+        .{ "sea-dark-dark.json", "{\"inherits\": \"dark\"}" },
+        .{ "lake-dark.json", "{\"inherits\": \"dark\"}" },
+    });
+    const dirs = [_]std.Io.Dir{tmp.dir};
+    try testing.expect(Pair.there(testing.io, &dirs, &.{}, "sea-dark", .dark));
+    try testing.expect(!Pair.there(testing.io, &dirs, &.{}, "sea-dark", .light));
+    try testing.expect(Pair.there(testing.io, &dirs, &.{}, "lake", .dark));
+    try testing.expect(!Pair.there(testing.io, &dirs, &.{}, "lake", .light));
+    try testing.expect(Pair.there(testing.io, &dirs, &.{}, "sea", .light));
 }

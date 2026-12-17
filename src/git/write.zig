@@ -39,8 +39,14 @@ pub const Error = error{
 } || std.mem.Allocator.Error;
 
 /// What a path's index entry must be for a write to go ahead: anything,
-/// or the stage-0 entry the change was worked out against (null: none).
-pub const Base = union(enum) { any, entry: ?object.Oid };
+/// or the stage-0 entry the change was worked out against, its blob and
+/// mode (null: none).
+pub const Base = union(enum) {
+    any,
+    entry: ?Seen,
+
+    pub const Seen = struct { oid: object.Oid, mode: u32 };
+};
 
 /// `data` as a zlib stream of stored deflate blocks (RFC 1950, 1951 §3.2.4).
 pub fn zlibStored(gpa: std.mem.Allocator, data: []const u8) error{OutOfMemory}![]u8 {
@@ -277,11 +283,11 @@ fn replace(r: *Repo, path: []const u8, entry: ?index.Entry, base: Base) Error!vo
     switch (base) {
         .any => {},
         .entry => |want| {
-            var have: ?object.Oid = null;
+            var have: ?Base.Seen = null;
             for (x.entries) |e| if (e.stage == 0 and std.mem.eql(u8, e.path, path)) {
-                have = e.oid;
+                have = .{ .oid = e.oid, .mode = e.mode };
             };
-            const same = if (have) |h| (if (want) |w| std.mem.eql(u8, &h, &w) else false) else want == null;
+            const same = if (have) |h| (if (want) |w| std.mem.eql(u8, &h.oid, &w.oid) and h.mode == w.mode else false) else want == null;
             if (!same) return error.Changed;
         },
     }
@@ -454,7 +460,7 @@ test "a stage made against an index that changed since (another git add) is refu
     // Someone else stages a.txt after swala read the index.
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "theirs\n" });
     testing.allocator.free((try git(root, &.{ "add", "a.txt" })).?);
-    try testing.expectError(error.Changed, stageOver(&r, "a.txt", "mine\n", false, .{ .entry = seen }));
+    try testing.expectError(error.Changed, stageOver(&r, "a.txt", "mine\n", false, .{ .entry = .{ .oid = seen, .mode = 0o100644 } }));
     const cached = (try git(root, &.{ "diff", "--cached", "--no-color" })).?;
     defer testing.allocator.free(cached);
     try testing.expect(std.mem.indexOf(u8, cached, "+theirs") != null);

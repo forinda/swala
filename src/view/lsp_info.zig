@@ -245,7 +245,8 @@ pub fn inlayHints(v: *View, from: usize, to: usize) !void {
 /// The window was left: the project's files as they are, when there's no
 /// list yet, for the focus back to compare against.
 pub fn focusLost(v: *View) !void {
-    if (v.watch_arena != null) return;
+    // One of this folder's kept; another folder's taken anew.
+    if (v.watch_arena != null and std.mem.eql(u8, v.watch_root, v.project.root)) return;
     const sv = v.servers orelse return;
     if (sv.servers.items.len == 0 or v.project.root.len == 0) return;
     var arena: std.heap.ArenaAllocator = .init(v.editor.gpa);
@@ -255,6 +256,7 @@ pub fn focusLost(v: *View) !void {
         return;
     };
     v.watch_root = try arena.allocator().dupe(u8, v.project.root);
+    if (v.watch_arena) |*old| old.deinit();
     v.watch_arena = arena;
     v.watch_files = files;
 }

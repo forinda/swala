@@ -211,7 +211,8 @@ Settings (`Ctrl+,`) › **Plugins** is swala's plugin marketplace:
 
 An install takes effect at once: no restart. So does one from the command line (`swala --plugin install`, `update`,
 `remove`) while swala runs: it watches the plugins folders and says what changed ("Plugins: installed gruvbox-theme
-1.0.0."). A plugin's files edited by hand are used after `reload_plugins` ("Developer: Reload Plugins" in the palette). The archive's SHA-256 is checked against the index before anything is
+1.0.0."). A plugin's files edited by hand are used after `reload_plugins` ("Developer: Reload Plugins" in the palette). A panel's `.wasm` rebuilt at the same path is the exception
+while its panel runs: that code keeps running until swala starts again (a module at another path starts afresh). The archive's SHA-256 is checked against the index before anything is
 written, it is unpacked into a hidden folder, its manifest read as swala reads it, and only then moved into
 `~/.local/share/swala/plugins/<id>/`; an interrupted install leaves nothing behind. Paths outside the plugin's folder
 and links in an archive are refused.
