@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MIT
+
+//! A runtime a plugin's server runs on (#259): `"runtime": "node"` in its
+//! manifest. The server's own program (a plugin's copy, as #99 downloads
+//! typescript-language-server's `cli.mjs`) is then run by Node: the
+//! system's `node` on the merged `PATH` when it's `min_major` or later,
+//! else swala's own, a Node.js build pinned here (`node`), downloaded when
+//! wanted into `<data>/swala/runtimes/node-v<version>/bin/node` and
+//! shared by every plugin. Its SHA-256 is pinned here, from the release's
+//! `SHASUMS256.txt` (https://nodejs.org/dist/v26.15.0/SHASUMS256.txt),
+//! never fetched beside it. Only the `node` program is taken out of the
+//! build: no npm, no packages installed.
+// ponytail: Node alone, no npm: servers that need their own packages
+// installed (emmet-language-server, pyright) still want Node and npm on
+// PATH; `npm install --ignore-scripts` with the pinned Node is the
+// upgrade. `node --version` runs on the frame thread, once per folder.
+
+const std = @import("std");
+const download = @import("download.zig");
+
+pub const Kind = enum {
+    node,
+
+    pub fn parse(name: []const u8) ?Kind {
+        return std.meta.stringToEnum(Kind, name);
+    }
+};
+
+/// The oldest system Node taken (typescript-language-server 6 wants 20).
+pub const min_major = 20;
+
+/// The Node.js build swala downloads (an LTS release).
+pub const node_version = "26.15.0";
+
+/// This system's pinned build, or null where swala downloads none.
+pub const node: ?download.Download = if (download.system) |sys|
+    if (std.mem.eql(u8, sys, "linux-x86_64")) build("x64", "8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6", 33372680) else if (std.mem.eql(u8, sys, "linux-aarch64")) build("arm64", "9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af", 34798980) else null
+else
+    null;
+
+fn build(comptime arch: []const u8, comptime hex: *const [64]u8, size: u64) download.Download {
+    const name = "node-v" ++ node_version ++ "-linux-" ++ arch;
+    var sha: [32]u8 = undefined;
+    _ = std.fmt.hexToBytes(&sha, hex) catch unreachable;
+    return .{ .url = "https://nodejs.org/dist/v" ++ node_version ++ "/" ++ name ++ ".tar.xz", .sha256 = sha, .size = size, .format = .tar_xz, .program = name ++ "/bin/node" };
+}
+
+/// Where swala's own Node goes: `<runtimes>/node-v<version>/bin`.
+pub fn nodeBin(buf: []u8, runtimes: []const u8) error{NoSpaceLeft}![]const u8 {
+    return std.fmt.bufPrint(buf, "{s}/node-v{s}/bin", .{ runtimes, node_version });
+}
+
+/// The major version `node --version` prints ("v22.1.0": 22), or null
+/// when it can't be run or prints something else.
+pub fn nodeMajor(gpa: std.mem.Allocator, io: std.Io, path: []const u8) ?u32 {
+    const res = std.process.run(gpa, io, .{ .argv = &.{ path, "--version" }, .stdout_limit = .limited(256), .stderr_limit = .limited(4096) }) catch return null;
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+    if (res.term != .exited or res.term.exited != 0) return null;
+    return major(std.mem.trim(u8, res.stdout, " \t\r\n"));
+}
+
+fn major(v: []const u8) ?u32 {
+    if (v.len < 2 or v[0] != 'v') return null;
+    const end = std.mem.indexOfScalar(u8, v, '.') orelse return null;
+    return std.fmt.parseInt(u32, v[1..end], 10) catch null;
+}
+
+const testing = std.testing;
+
+test "runtime (#259): Node's major version read from `node --version`; anything else none" {
+    try testing.expectEqual(22, major("v22.11.0"));
+    try testing.expectEqual(null, major("22.11.0"));
+    try testing.expectEqual(null, major("vx.1"));
+    try testing.expectEqual(null, major("v"));
+    if (@import("builtin").os.tag != .linux) return;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "node", .data = "#!/bin/sh\necho v18.20.4\n", .flags = .{ .permissions = .executable_file } });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    try testing.expectEqual(18, nodeMajor(testing.allocator, testing.io, try std.fmt.bufPrint(&p, "{s}/node", .{root})));
+    try testing.expectEqual(null, nodeMajor(testing.allocator, testing.io, try std.fmt.bufPrint(&p, "{s}/none", .{root})));
+}
+
+test "runtime (#259): this system's pinned Node build: nodejs.org's https URL, the program inside it" {
+    const n = node orelse return error.SkipZigTest;
+    try testing.expect(std.mem.startsWith(u8, n.url, "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-"));
+    try testing.expect(std.mem.endsWith(u8, n.program, "/bin/node"));
+    try testing.expectEqual(.tar_xz, n.format);
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("/d/runtimes/node-v26.15.0/bin", try nodeBin(&buf, "/d/runtimes"));
+}

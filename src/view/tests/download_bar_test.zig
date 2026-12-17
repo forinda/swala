@@ -269,3 +269,43 @@ test "#263: the catalog's \"no build\" said; no Zig on PATH said before asking" 
     try r.frame();
     _ = harness.nodeWith(&r.ui, .alert, "Zig isn't installed, and zls needs it; install Zig first") orelse return error.TestNotSaid;
 }
+
+test "#259: a server whose own copy has no Node to run it offers Node.js; the download put in swala's runtimes, the server started" {
+    const runtime = @import("../../lsp/runtime.zig");
+    if (runtime.node == null) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    try r.tmp.dir.createDirPath(testing.io, "ts/bin");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "ts/bin/tsls", .data = "#!/usr/bin/env node\n", .flags = .{ .permissions = .executable_file } });
+    const cmd = try a.alloc([]const u8, 1);
+    cmd[0] = try std.fmt.allocPrint(a, "{s}/ts/bin/tsls", .{root});
+    var servers: [1]LanguageServer = .{.{ .language = "typescript", .command = cmd, .file_types = &.{".ts"}, .plugin = "typescript", .runtime = .node }};
+    r.config.language_servers = &servers;
+    r.servers.runtimes = try std.fmt.allocPrint(a, "{s}/runtimes", .{root});
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.ts", .data = "let x = 1;\n" });
+    _ = try r.view.openFile("b.ts");
+    try r.frame();
+    try r.frame();
+    _ = harness.nodeWith(&r.ui, .status, "tsls needs Node.js 20 or later, which isn't installed. Download Node.js 26.15.0") orelse return error.TestNoOffer;
+    // The download in: Node put in the runtimes folder, the server started by it.
+    const sv = r.servers.offer().?;
+    const bin = try std.fmt.allocPrint(a, "runtimes/node-v{s}/bin", .{runtime.node_version});
+    try r.tmp.dir.createDirPath(testing.io, bin);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/.node.download", .{bin}), .data = @embedFile("../../testdata/download/node.tar.xz") });
+    r.view.server_download.server = sv;
+    r.view.server_download.id = 9;
+    const launches = r.fake.launches;
+    try bar.take(&r.view, &.{.{ .id = 9, .result = .{ .status = 200, .size = 1, .sha256 = @splat(0), .resumed = 0, .url = "" } }});
+    const st = try r.tmp.dir.statFile(testing.io, try std.fmt.allocPrint(a, "{s}/node", .{bin}), .{});
+    try testing.expect(st.permissions.toMode() & 0o100 != 0);
+    try testing.expect(!sv.wants_runtime);
+    try testing.expectEqual(launches + 1, r.fake.launches);
+    try testing.expect(std.mem.endsWith(u8, sv.tool.node.?, "/bin/node"));
+}

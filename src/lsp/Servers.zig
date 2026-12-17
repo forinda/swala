@@ -71,6 +71,11 @@ notice_buf: [512]u8 = undefined,
 jump: ?Jump = null,
 /// The built-in zls was looked for and isn't there: said once.
 zls_missing: bool = false,
+/// Where swala's own runtimes go (#259): `<data>/swala/runtimes`; none
+/// in tests that don't say.
+runtimes: ?[]const u8 = null,
+/// The Node found for servers that want one, once per folder (#259).
+node: union(enum) { unknown, none, found: []u8 } = .unknown,
 /// Find references (#261): the request waiting, and the places once in.
 refs: Refs = .{},
 /// Rename (#261): the range to rename once known, then the edit.
@@ -272,6 +277,10 @@ pub const Server = struct {
     /// `declined`: "Not now", for the run.
     wants_download: bool = false,
     declined: bool = false,
+    /// Its own copy is there but no Node runs it (#259): the window
+    /// offers swala's own (`runtime.node`).
+    runtime: ?runtime_.Kind = null,
+    wants_runtime: bool = false,
     /// How its program is chosen and run (#151); `env` owned.
     tool: Client.Tool = .{},
     /// Its settings, copied (the config holding them goes on a reload),
@@ -331,6 +340,7 @@ pub fn init(gpa: std.mem.Allocator, config: *const Config, files: *Files, launch
 
 /// Asks each server to go (at most 500 ms in all), then frees all.
 pub fn deinit(s: *Servers) void {
+    s.forgetNode();
     const each: u32 = @intCast(500 / @max(1, s.servers.items.len));
     for (s.servers.items) |sv| {
         for (sv.docs.items) |*e| sv.client.didClose(&e.lsp) catch {};
@@ -385,6 +395,7 @@ pub fn setRoot(s: *Servers, sources: ?*zui.Sources, root: []const u8) error{OutO
     s.inlay_for = null;
     s.format = null;
     s.zls_missing = false;
+    s.forgetNode();
     s.gpa.free(s.root_uri);
     s.gpa.free(s.root);
     s.root = owned;
@@ -772,8 +783,51 @@ pub fn filesChanged(s: *Servers, created: []const []const u8, changed: []const [
 /// A server whose program its plugin can download, not declined (#99):
 /// the window offers it.
 pub fn offer(s: *Servers) ?*Server {
-    for (s.servers.items) |sv| if (sv.wants_download and !sv.declined) return sv;
+    for (s.servers.items) |sv| if ((sv.wants_download or sv.wants_runtime) and !sv.declined) return sv;
     return null;
+}
+
+/// The Node that runs servers wanting one (#259): `node` on the merged
+/// `PATH` when it's `runtime.min_major` or later, else swala's own when
+/// it's there; asked once per folder.
+fn nodePath(s: *Servers) ?[]const u8 {
+    switch (s.node) {
+        .found => |p| return p,
+        .none => return null,
+        .unknown => {},
+    }
+    s.node = .none;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root: ?[]const u8 = if (s.root.len > 0) s.root else null;
+    if (@import("../format.zig").program(&buf, s.gpa, s.files.io, s.files.env, root, s.config.env, "node")) |sys| {
+        const m = runtime_.nodeMajor(s.gpa, s.files.io, sys);
+        if (m != null and m.? >= runtime_.min_major) {
+            s.node = .{ .found = s.gpa.dupe(u8, sys) catch return null };
+            return s.node.found;
+        }
+        log.info("{s}: Node.js {?d} is older than {d}; not used", .{ sys, m, runtime_.min_major });
+    }
+    const dir = runtime_.nodeBin(&buf, s.runtimes orelse return null) catch return null;
+    var full: [std.fs.max_path_bytes]u8 = undefined;
+    const own = std.fmt.bufPrint(&full, "{s}/node", .{dir}) catch return null;
+    if (!s.regularFile(own)) return null;
+    s.node = .{ .found = s.gpa.dupe(u8, own) catch return null };
+    return s.node.found;
+}
+
+fn forgetNode(s: *Servers) void {
+    if (s.node == .found) s.gpa.free(s.node.found);
+    s.node = .unknown;
+}
+
+/// swala's own Node in place (#259): every server waiting for one starts.
+pub fn runtimeInstalled(s: *Servers) void {
+    s.forgetNode();
+    for (s.servers.items) |x| if (x.wants_runtime) {
+        x.wants_runtime = false;
+        x.gave_up = false;
+        s.start(x);
+    };
 }
 
 /// "Not now": not offered again this run.
@@ -1018,7 +1072,7 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
         errdefer s.gpa.free(url);
         break :blk .{ .url = url, .sha256 = d.sha256, .size = d.size, .format = d.format, .program = try s.gpa.dupe(u8, d.program), .catalog = d.catalog };
     } else null;
-    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .install_hint = hint, .download = dl, .init_options = init_options, .source = source, .inlay_source = inlay_source, .client = .init(s.gpa), .tool = .{
+    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .install_hint = hint, .download = dl, .runtime = set.runtime, .init_options = init_options, .source = source, .inlay_source = inlay_source, .client = .init(s.gpa), .tool = .{
         .env = vars,
         .explicit = b.path != null,
         .ignore_system_path = b.ignore_system_path,
@@ -1076,6 +1130,17 @@ fn start(s: *Servers, sv: *Server) void {
         log.info("{s}: language servers run on Linux only for now", .{sv.language});
         sv.gave_up = true;
         return;
+    }
+    // #259: its own copy there, a Node to run it: the system's or
+    // swala's own; none: the window offers swala's.
+    sv.tool.node = null;
+    if (sv.runtime != null and sv.tool.bundled and std.fs.path.isAbsolute(sv.argv[0]) and s.regularFile(sv.argv[0])) {
+        if (s.nodePath()) |n| sv.tool.node = n else if (runtime_.node != null and s.runtimes != null) {
+            log.info("{s}: no Node.js {d} or later to run it; swala can download one", .{ sv.argv[0], runtime_.min_major });
+            sv.wants_runtime = true;
+            sv.gave_up = true;
+            return;
+        }
     }
     var launch = s.launch;
     launch.tool = &sv.tool;
@@ -1668,6 +1733,8 @@ pub const Set = struct {
     install_hint: []const u8 = "",
     /// Its plugin's download (#99).
     download: ?Download = null,
+    /// What runs its plugin's own copy (#259).
+    runtime: ?runtime_.Kind = null,
 
     /// The program and its arguments: `binary.path` in the command's
     /// first place, `binary.args` in the rest's.
@@ -1684,6 +1751,7 @@ pub const Set = struct {
 };
 
 const Binary = @import("../config.zig").Binary;
+const runtime_ = @import("runtime.zig");
 pub const Download = @import("download.zig").Download;
 
 /// Where a `binary` came from, as the status bar says it.
@@ -1734,11 +1802,11 @@ pub fn setFor(config: *const Config, o: *const Files.Open) ?Set {
             if (std.mem.eql(u8, n, ls.language)) break true;
         } else false else false;
         if (!hit) continue;
-        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint, .download = ls.download };
+        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime };
         // A binary alone: Zig's built-in zls run its way, else its path.
         const zig_builtin = ls.command == null and b.path == null and std.mem.eql(u8, ls.language, "zig");
         const command = ls.command orelse if (zig_builtin) zls else if (b.path != null) &.{} else return null;
-        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download };
+        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime };
     }
     for (config.language_servers) |ls| if (std.mem.eql(u8, ls.language, "zig")) return null;
     const l = o.language orelse return null;
@@ -2992,4 +3060,40 @@ test "built-in plugins (#105): one program for several languages, downloaded onc
     try r.frame(0);
     try testing.expectEqual(2, r.f.launches);
     try testing.expect(r.s.offer() == null);
+}
+
+test "node runtime (#259): a plugin's own copy with no Node to run it is offered swala's; once in place it runs the server" {
+    if (builtin.os.tag != .linux or runtime_.node == null) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    // The plugin's copy is there; no Node on PATH (no environment).
+    try r.tmp.dir.createDirPath(testing.io, "ts/bin");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "ts/bin/tsls", .data = "#!/usr/bin/env node\n", .flags = .{ .permissions = .executable_file } });
+    const cmd = try a.alloc([]const u8, 2);
+    cmd[0] = try std.fmt.allocPrint(a, "{s}/ts/bin/tsls", .{root});
+    cmd[1] = "--stdio";
+    const servers = [_]@import("../config.zig").LanguageServer{.{ .language = "typescript", .command = cmd, .file_types = &.{".ts"}, .plugin = "typescript", .runtime = .node }};
+    r.config.language_servers = &servers;
+    r.s.runtimes = try std.fmt.allocPrint(a, "{s}/runtimes", .{root});
+    _ = try r.open("a.ts", "let x = 1;\n");
+    try r.frame(0);
+    const sv = r.s.offer().?;
+    try testing.expect(sv.wants_runtime);
+    try testing.expectEqual(0, r.f.launches);
+    // swala's own Node in place: the server starts, run by it.
+    const own = try std.fmt.allocPrint(a, "runtimes/node-v{s}/bin", .{runtime_.node_version});
+    try r.tmp.dir.createDirPath(testing.io, own);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/node", .{own}), .data = "#!/bin/sh\n", .flags = .{ .permissions = .executable_file } });
+    r.s.runtimeInstalled();
+    try r.frame(0);
+    try testing.expectEqual(1, r.f.launches);
+    try testing.expect(r.s.offer() == null);
+    try testing.expect(std.mem.endsWith(u8, sv.tool.node.?, "/bin/node"));
 }
