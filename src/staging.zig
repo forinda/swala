@@ -271,7 +271,7 @@ fn diskText(c: *Ctx) Error!?[]const u8 {
 pub fn stageChange(c: *Ctx, line: u32, len: u32) Error!void {
     const a = c.arena.allocator();
     const entry = try c.indexEntry();
-    const base: write.Base = .{ .entry = if (entry) |e| e.oid else null };
+    const base: write.Base = .{ .entry = if (entry) |e| .{ .oid = e.oid, .mode = e.mode } else null };
     const now = try diskText(c) orelse {
         if (entry == null) return error.NoChange;
         return write.unstageOver(&c.repo, c.rel, null, base);
@@ -301,7 +301,7 @@ pub fn unstageChange(c: *Ctx, line: u32) Error!void {
 /// change worked out from it, and written only over it.
 fn unstageAt(c: *Ctx, line: u32, entry: ?Entry) Error!void {
     const a = c.arena.allocator();
-    const base: write.Base = .{ .entry = if (entry) |e| e.oid else null };
+    const base: write.Base = .{ .entry = if (entry) |e| .{ .oid = e.oid, .mode = e.mode } else null };
     const head_entry = try c.headEntry();
     const head = if (head_entry) |h| try c.blob(h.oid) else "";
     const index_text = if (entry) |e| try c.blob(e.oid) else "";
@@ -666,4 +666,23 @@ test "staging (#332 review): a change whose replaced line is staged stages the d
     // Review's change from HEAD: the work tree's line 1, one long.
     try stageChange(&c, 1, 1);
     try expectGit(root, &.{ "show", ":a.txt" }, "a\nB\n");
+}
+
+test "staging (#332 review): only the mode changed in the index since it was read: refused, the mode kept" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const paths = try repoWith(&tmp, "1\n2\n3\n4\n5\n6\n7\n8\n", "1\nTWO\n3\n4\n5\n6\nSEVEN\n8\n") orelse return error.SkipZigTest;
+    defer for (paths) |p| testing.allocator.free(p);
+    const root, const abs = paths;
+    var c = (try Ctx.open(testing.allocator, testing.io, abs)).?;
+    defer c.deinit();
+    testing.allocator.free((try git(root, &.{ "add", "a.txt" })).?);
+    const seen = try c.indexEntry();
+    testing.allocator.free((try git(root, &.{ "update-index", "--chmod=+x", "a.txt" })).?);
+    try testing.expectError(error.Changed, unstageAt(&c, 6, seen));
+    try testing.expectError(error.Changed, unstageAt(&c, 1, seen));
+    const staged = (try git(root, &.{ "ls-files", "-s", "a.txt" })).?;
+    defer testing.allocator.free(staged);
+    try testing.expect(std.mem.startsWith(u8, staged, "100755 "));
 }

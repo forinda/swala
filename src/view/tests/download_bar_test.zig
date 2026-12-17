@@ -437,3 +437,76 @@ test "#263 (#332 review): a probe running when the offer is reset (a folder swit
     try testing.expectEqual(.catalog, s.step);
     try testing.expect(std.mem.indexOf(u8, net.url(), "zig_version=0.15.1") != null);
 }
+
+fn probeRig(r: *LspRig, servers: *[1]LanguageServer, env: *@import("../../env_probe.zig").Env) !*@import("../../lsp/Servers.zig").Server {
+    try zigRig(r, servers);
+    const a = r.arena.allocator();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try a.dupe(u8, buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)]);
+    try r.tmp.dir.createDirPath(testing.io, "zigbin");
+    env.* = .{ .gpa = testing.allocator, .process = .init(testing.allocator) };
+    try env.process.put("PATH", try std.fmt.allocPrint(a, "{s}/zigbin", .{root}));
+    r.files.env = env;
+    return r.servers.offer().?;
+}
+
+test "#263 (#332 review): Try Again before a cancelled probe ends asks the Zig there now, not the cancelled one's" {
+    if (@import("../../lsp/download.zig").system == null or @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    var env: @import("../../env_probe.zig").Env = undefined;
+    const sv = try probeRig(&r, &servers, &env);
+    defer r.deinit();
+    defer env.deinit();
+    defer r.files.env = null;
+    const s = &r.view.server_download;
+    s.server = sv;
+    var net: Net = .{};
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zigbin/zig", .data = "#!/bin/sh\n/bin/sleep 1\necho 0.13.0\n", .flags = .{ .permissions = .executable_file } });
+    try bar.begin(&r.view, &net, sv);
+    try testing.io.sleep(.fromMilliseconds(100), .awake);
+    s.cancelProbe();
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zigbin/zig", .data = "#!/bin/sh\necho 0.15.1\n", .flags = .{ .permissions = .executable_file } });
+    try bar.begin(&r.view, &net, sv);
+    for (0..800) |_| {
+        try bar.probed(&r.view, &net);
+        if (s.step != .version) break;
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try testing.expectEqual(.catalog, s.step);
+    try testing.expect(std.mem.indexOf(u8, net.url(), "zig_version=0.15.1") != null);
+}
+
+test "#263 (#332 review): Zig gone when a stale probe is asked again: the bar says so, not \"Asking\" for good" {
+    if (@import("../../lsp/download.zig").system == null or @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    var env: @import("../../env_probe.zig").Env = undefined;
+    const sv = try probeRig(&r, &servers, &env);
+    defer r.deinit();
+    defer env.deinit();
+    defer r.files.env = null;
+    const s = &r.view.server_download;
+    s.server = sv;
+    var net: Net = .{};
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zigbin/zig", .data = "#!/bin/sh\n/bin/sleep 1\necho 0.13.0\n", .flags = .{ .permissions = .executable_file } });
+    try bar.begin(&r.view, &net, sv);
+    try testing.io.sleep(.fromMilliseconds(100), .awake);
+    s.reset();
+    s.server = sv;
+    try bar.begin(&r.view, &net, sv);
+    try r.tmp.dir.deleteFile(testing.io, "zigbin/zig");
+    for (0..800) |_| {
+        try bar.probed(&r.view, &net);
+        if (s.step != .version) break;
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try testing.expectEqual(.file, s.step);
+    try testing.expect(s.why_len > 0);
+}

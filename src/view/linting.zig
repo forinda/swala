@@ -100,7 +100,16 @@ pub fn poll(v: *View) !void {
         // was for the old one; run again (its declaration kept readable,
         // `Startup.retired`).
         if (run.again or !std.mem.eql(u8, now.linter.pattern, run.found.linter.pattern)) {
-            _ = try start(v, o, now);
+            switch (try start(v, o, now)) {
+                .done => {},
+                // Its folder no longer trusted: run when it is again.
+                .untrusted => if (std.mem.indexOfScalar(u64, s.untrusted.items, o.serial) == null) try s.untrusted.append(gpa, o.serial),
+                // No room: the file's open-time linters tried again next
+                // frame (those running left alone).
+                .busy => if (std.mem.indexOfScalar(u64, s.seen.items, o.serial)) |at| {
+                    _ = s.seen.swapRemove(at);
+                },
+            }
             continue;
         }
         var now_run = run;

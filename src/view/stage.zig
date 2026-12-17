@@ -14,8 +14,10 @@ const View = @import("../view.zig").View;
 const Buffer = @import("../Editor.zig").Buffer;
 const staging = @import("../staging.zig");
 
-/// A file, and for a change the work tree's lines it covers.
-const Target = struct { path: []const u8, rel: []const u8, line: ?u32, len: u32 = 1 };
+/// A file, and for a change the work tree's lines it covers: a change's
+/// own, or none past the caret's line (`len` 0: the change on that line,
+/// or a deletion just before it; not one after it).
+const Target = struct { path: []const u8, rel: []const u8, line: ?u32, len: u32 = 0 };
 
 /// The file and line the commands act on, or null (said why).
 fn target(v: *View, change: bool) ?Target {

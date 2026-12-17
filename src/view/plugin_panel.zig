@@ -46,6 +46,9 @@ pub const Slot = struct {
     /// The module it started from (owned) and its plugin's panel count
     /// then: another copy of the plugin (the user's gone, the
     /// distribution's in use) is other code, started fresh.
+    // ponytail: compared by path, not bytes: a module rebuilt in place
+    // keeps running until swala starts again; its hash kept here would
+    // restart it on `reload_plugins`.
     module: []u8 = &.{},
     panels: usize = 0,
     runner: ?*code_plugin.Runner = null,

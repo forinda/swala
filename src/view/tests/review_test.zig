@@ -295,3 +295,42 @@ test "review (#298 review): a staged change is marked where it's seen, not only 
     // The change's two lines (one removed, one added), a bar each.
     try std.testing.expectEqual(before + 2, try stagedBars(&h));
 }
+
+test "staging (#332 review): the caret on a line with no change stages nothing, not a deletion just below it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try open(&h, &p, &tmp);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.view.review.shown = false;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    // HEAD and the index a b Y c; saved a b c.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "del.txt", .data = "a\nb\nY\nc\n" });
+    for ([_][]const []const u8{ &.{ "add", "del.txt" }, &.{ "commit", "-q", "-m", "del" } }) |args| {
+        var argv: std.ArrayList([]const u8) = .empty;
+        defer argv.deinit(std.testing.allocator);
+        try argv.appendSlice(std.testing.allocator, &.{ "git", "-c", "user.name=t", "-c", "user.email=t@t" });
+        try argv.appendSlice(std.testing.allocator, args);
+        const res = std.process.run(std.testing.allocator, std.testing.io, .{ .argv = argv.items, .cwd = .{ .path = root } }) catch return error.SkipZigTest;
+        std.testing.allocator.free(res.stdout);
+        std.testing.allocator.free(res.stderr);
+        if (res.term != .exited or res.term.exited != 0) return error.SkipZigTest;
+    }
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "del.txt", .data = "a\nb\nc\n" });
+    const path = try std.fmt.allocPrint(std.testing.allocator, "{s}/del.txt", .{root});
+    defer std.testing.allocator.free(path);
+    try std.testing.expect(try h.view.openFile(path));
+    try h.frame();
+    // The caret on b (line 1): unchanged.
+    h.key(.down, .{});
+    try h.frame();
+    h.key(.a, .{ .ctrl = true, .alt = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("Nothing to stage here: the change is staged already.", h.view.notice.text());
+}

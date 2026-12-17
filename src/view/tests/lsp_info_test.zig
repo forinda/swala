@@ -297,3 +297,38 @@ test "#262 (#332 review): out of memory at any point of a focus back leaves the 
     try testing.expect(i < 500);
     failing = .init(gpa, .{});
 }
+
+test "#118 (#332 review): quick open's walk run out of memory leaves no list pointing into the arena it reset" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try watchRig(&r);
+    defer r.deinit();
+    try r.view.listProjectFiles();
+    try testing.expect(r.view.project_files.len > 0);
+    // The arena's next allocations fail.
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
+    r.view.files_arena.?.deinit();
+    r.view.files_arena = .init(failing.allocator());
+    try testing.expectError(error.OutOfMemory, r.view.listProjectFiles());
+    try testing.expectEqual(0, r.view.project_files.len);
+}
+
+test "#262 (#332 review): leaving the window in another folder takes that folder's list, so files come there are told" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try watchRig(&r);
+    defer r.deinit();
+    const info = @import("../lsp_info.zig");
+    try r.tmp.dir.createDirPath(testing.io, "b");
+    const real_root = r.view.project.root;
+    defer r.view.project.root = real_root;
+    try info.focusLost(&r.view);
+    try info.focusBack(&r.view);
+    // Folder B open, then away and back with a file come in it.
+    r.view.project.root = try std.fmt.allocPrint(r.arena.allocator(), "{s}/b", .{real_root});
+    try info.focusLost(&r.view);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b/x.zig", .data = "" });
+    try info.focusBack(&r.view);
+    try r.frame();
+    try testing.expectEqual(1, (try watched(&r))[0]);
+}

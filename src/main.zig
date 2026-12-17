@@ -931,7 +931,8 @@ const App = struct {
         defer for (dirs) |*dir| dir.close(app.io);
         // Any layer's: `loadWith` falls back to the machine's and the
         // shipped folders after the user's and the plugins'.
-        for ([_][]const u8{ hc.light, hc.dark }) |name| if (!themeMod.Pair.there(app.io, dirs, app.config.enabled, name)) {
+        for ([_]struct { []const u8, zui.Theme.Scheme }{ .{ hc.light, .light }, .{ hc.dark, .dark } }) |ns| if (!themeMod.Pair.there(app.io, dirs, app.config.enabled, ns[0], ns[1])) {
+            const name = ns[0];
             std.log.warn("{s}: theme_high_contrast: {s} isn't there; the theme's colors are raised instead", .{ configMod.file_name, name });
             return app.config.theme;
         };

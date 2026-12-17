@@ -193,7 +193,8 @@ test "#102 (#332 review): a linter whose pattern changed while it ran (a reload)
     var x: Lint = .{};
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
-    const body = try std.fmt.allocPrint(r.arena.allocator(), "#!/bin/sh\ncat >/dev/null\nwhile [ ! -e '{s}/go' ]; do sleep 0.01; done\necho '-:1:1: error: ran'\n", .{root});
+    // Each run a line in `ran` once let go (`go`).
+    const body = try std.fmt.allocPrint(r.arena.allocator(), "#!/bin/sh\ncat >/dev/null\nwhile [ ! -e '{s}/go' ]; do sleep 0.01; done\necho run >> '{s}/ran'\necho '-:1:1: error: ran'\n", .{ root, root });
     try x.use(&r, body, .save, false);
     const o = r.files.list.items[0];
     r.key(.s, .{ .ctrl = true });
@@ -209,10 +210,14 @@ test "#102 (#332 review): a linter whose pattern changed while it ran (a reload)
     y.enabled = .{&y.plugin};
     r.config.enabled = &y.enabled;
     try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" });
-    // The first run's output dropped, a run started in its place.
+    // The first run's output dropped, a run started in its place: two
+    // runs in all, however soon the second ends.
+    try settle(&r);
     for (0..400) |_| {
+        var rbuf: [64]u8 = undefined;
+        const ran = r.tmp.dir.readFile(testing.io, "ran", &rbuf) catch "";
+        if (std.mem.count(u8, ran, "run\n") == 2) break;
         try r.frame();
-        if (r.view.linting.runs.items.len == 1 and r.view.linting.runs.items[0].found.linter == &y.linter[0]) break;
         try testing.io.sleep(.fromMilliseconds(5), .awake);
     } else return error.TestTimedOut;
     try settle(&r);
@@ -240,4 +245,38 @@ test "#102 (#332 review): an open-time try again (another linter refused for roo
     try testing.expect(!s.runs.items[0].again);
     try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" });
     try settle(&r);
+}
+
+test "#102 (#332 review): a run replaced after a reload while the folder isn't trusted runs once it's trusted again" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    var x: Lint = .{};
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const body = try std.fmt.allocPrint(r.arena.allocator(), "#!/bin/sh\ncat >/dev/null\nwhile [ ! -e '{s}/go' ]; do sleep 0.01; done\necho '-:1:1: error: ran'\n", .{root});
+    try x.use(&r, body, .open, false);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.zig", .data = "ok\n" });
+    const o = try r.files.open("b.zig");
+    try r.frame();
+    try testing.expectEqual(1, r.view.linting.runs.items.len);
+    // Trust taken back, and a reload changes the pattern (the same
+    // matches, written otherwise).
+    try r.view.trust.set(testing.allocator, root, false);
+    var y: Lint = .{};
+    y.linter = x.linter;
+    y.linter[0].pattern = pattern[0 .. pattern.len - 1];
+    y.plugin = x.plugin;
+    y.plugin.linters = &y.linter;
+    y.enabled = .{&y.plugin};
+    r.config.enabled = &y.enabled;
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" });
+    try settle(&r);
+    try testing.expectEqual(0, problems(o).len);
+    // Trusted again: its run.
+    try r.view.trust.set(testing.allocator, root, true);
+    try r.frame();
+    try settle(&r);
+    try testing.expectEqual(1, problems(o).len);
 }
