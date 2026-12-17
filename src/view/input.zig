@@ -128,6 +128,12 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 switch (v.keymap.press(k)) {
                     .action => |a| if (terminalPasses(a)) {
                         took = true;
+                        // Over the terminal, the tabs are the terminals'.
+                        if (a == .next_tab or a == .previous_tab) {
+                            v.keymap.reset();
+                            v.terminals.cycle(a == .previous_tab);
+                            continue;
+                        }
                         if (try v.act(f, a, k, ei)) moved = true;
                         continue;
                     },
@@ -136,7 +142,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 v.keymap.reset();
                 // Keys with a sequence of their own: sent, and what they'd
                 // type not sent again.
-                took = v.terminals.key(k.key, k.mods);
+                took = v.terminals.key(k.key, k.mods, f.sources);
                 continue;
             },
             .text => |t| {
