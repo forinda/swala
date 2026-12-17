@@ -91,6 +91,32 @@ pub const Formatter = struct {
     command: []const []const u8,
 };
 
+/// A linter a plugin contributes (#102): a program run on a file when it
+/// opens or is saved, each line of its output `pattern` matches a
+/// problem (`view/linting.zig` runs it).
+pub const Linter = struct {
+    name: []const u8,
+    languages: []const []const u8,
+    /// The program and its arguments, `{file}` in them the file's path
+    /// (then nothing on stdin; else the text on stdin).
+    command: []const []const u8,
+    on_open: bool = true,
+    on_save: bool = true,
+    /// swala's regex with named groups: `line` (needed), `column`,
+    /// `end_line`, `end_column` (1-based; columns in code points),
+    /// `severity`, `message`, `code`. Checked when read.
+    pattern: []const u8,
+
+    /// Whether `{file}` is in its arguments.
+    pub fn takesPath(l: *const Linter) bool {
+        for (l.command[1..]) |a| if (std.mem.indexOf(u8, a, "{file}") != null) return true;
+        return false;
+    }
+};
+
+/// Linters one plugin contributes, at most.
+pub const max_linters = 16;
+
 /// Formatters one plugin contributes, at most.
 pub const max_formatters = 16;
 
@@ -115,6 +141,8 @@ pub const Plugin = struct {
     language_servers: []const Server = &.{},
     /// Its formatters (#101).
     formatters: []const Formatter = &.{},
+    /// Its linters (#102).
+    linters: []const Linter = &.{},
     grammars: []const Grammar = &.{},
     themes: []const Theme = &.{},
     icon_sets: []const IconSet = &.{},
@@ -509,8 +537,20 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
                 if (try formatterOf(a, p.path, i, item)) |f| try out.append(a, f);
             }
             p.formatters = out.items;
-        } else if (known(k, &.{"linters"})) {
-            log.debug("{s}/plugin.json: contributes.{s}: not used yet", .{ p.path, k });
+        } else if (std.mem.eql(u8, k, "linters")) {
+            if (v != .array) {
+                warn("{s}/plugin.json: contributes.linters: not a list; left out", .{p.path});
+                continue;
+            }
+            var out: std.ArrayList(Linter) = .empty;
+            for (v.array.items, 0..) |item, i| {
+                if (out.items.len == max_linters) {
+                    warn("{s}/plugin.json: contributes.linters: over {d}; the rest left out", .{ p.path, max_linters });
+                    break;
+                }
+                if (try linterOf(a, p.path, i, item)) |l| try out.append(a, l);
+            }
+            p.linters = out.items;
         } else warn("{s}/plugin.json: contributes.{s}: not a kind of contribution; left out", .{ p.path, k });
     }
     // Settings' keys and servers checked against the rest (#268).
@@ -855,18 +895,62 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
     return s;
 }
 
+/// A linter as the manifest gives it, checked: a formatter's name,
+/// languages and command, `when` and a `pattern` that compiles with a
+/// `line` group.
+fn linterOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?Linter {
+    const f = try toolOf(a, path, "linters", i, v, &.{ "when", "pattern" }) orelse return null;
+    var l: Linter = .{ .name = f.name, .languages = f.languages, .command = f.command, .pattern = "" };
+    const o = v.object;
+    if (o.get("when")) |w| {
+        const ok = w == .string and for ([_][]const u8{ "open", "save", "both" }) |x| {
+            if (std.mem.eql(u8, w.string, x)) break true;
+        } else false;
+        if (!ok) {
+            warn("{s}/plugin.json: linters.{s}.when: not open, save or both; linter left out", .{ path, l.name });
+            return null;
+        }
+        l.on_open = w.string[0] != 's';
+        l.on_save = w.string[0] != 'o';
+    }
+    l.pattern = str(o, "pattern") orelse "";
+    if (l.pattern.len == 0 or l.pattern.len > 1024) {
+        warn("{s}/plugin.json: linters.{s}.pattern: no pattern; linter left out", .{ path, l.name });
+        return null;
+    }
+    var re = @import("regex/Regex.zig").compile(a, l.pattern, null) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            warn("{s}/plugin.json: linters.{s}.pattern: not a pattern swala reads ({t}); linter left out", .{ path, l.name, e });
+            return null;
+        },
+    };
+    defer re.deinit(a);
+    if (re.groupNamed("line") == null) {
+        warn("{s}/plugin.json: linters.{s}.pattern: no (?<line>...) group; linter left out", .{ path, l.name });
+        return null;
+    }
+    return l;
+}
+
 /// A formatter as the manifest gives it, checked: a name, the languages
 /// it formats, and a command (a program on `PATH`, or `bin/<name>` in the
 /// plugin's folder, made absolute).
 fn formatterOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?Formatter {
+    return toolOf(a, path, "formatters", i, v, &.{});
+}
+
+/// A formatter's or linter's name, languages and command; keys in
+/// `more` are the caller's.
+fn toolOf(a: std.mem.Allocator, path: []const u8, kind: []const u8, i: usize, v: std.json.Value, comptime more: []const []const u8) error{OutOfMemory}!?Formatter {
     if (v != .object) {
-        warn("{s}/plugin.json: formatters[{d}]: not an object; left out", .{ path, i });
+        warn("{s}/plugin.json: {s}[{d}]: not an object; left out", .{ path, kind, i });
         return null;
     }
     const o = v.object;
     const name = str(o, "name") orelse "";
     if (!validId(name)) {
-        warn("{s}/plugin.json: formatters[{d}]: no name (a-z, 0-9 and -); left out", .{ path, i });
+        warn("{s}/plugin.json: {s}[{d}]: no name (a-z, 0-9 and -); left out", .{ path, kind, i });
         return null;
     }
     var f: Formatter = .{ .name = name, .languages = &.{}, .command = &.{} };
@@ -877,34 +961,34 @@ fn formatterOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Val
             const list = config.Config.strings(a, e.value_ptr.*) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.Bad => {
-                    warn("{s}/plugin.json: formatters.{s}.{s}: not a list of strings within limits; formatter left out", .{ path, name, k });
+                    warn("{s}/plugin.json: {s}.{s}.{s}: not a list of strings within limits; left out", .{ path, kind, name, k });
                     return null;
                 },
             };
             if (k[0] == 'c') f.command = list else f.languages = list;
-        } else if (!known(k, &.{"name"}))
-            warn("{s}/plugin.json: formatters.{s}.{s}: not a setting; left out", .{ path, name, k });
+        } else if (!known(k, &.{"name"}) and !known(k, more))
+            warn("{s}/plugin.json: {s}.{s}.{s}: not a setting; left out", .{ path, kind, name, k });
     }
     for (f.languages) |l| if (!languageId(l)) {
-        warn("{s}/plugin.json: formatters.{s}.languages: {s} isn't a language id; formatter left out", .{ path, name, l });
+        warn("{s}/plugin.json: {s}.{s}.languages: {s} isn't a language id; left out", .{ path, kind, name, l });
         return null;
     };
     if (f.command.len == 0 or f.languages.len == 0) {
-        warn("{s}/plugin.json: formatters.{s}: no command or languages; formatter left out", .{ path, name });
+        warn("{s}/plugin.json: {s}.{s}: no command or languages; left out", .{ path, kind, name });
         return null;
     }
     const program = f.command[0];
     if (std.mem.startsWith(u8, program, "bin/")) {
         const base = program["bin/".len..];
         if (base.len == 0 or std.mem.indexOfScalar(u8, base, '/') != null or std.mem.eql(u8, base, ".") or std.mem.eql(u8, base, "..")) {
-            warn("{s}/plugin.json: formatters.{s}.command: not a program in bin/; formatter left out", .{ path, name });
+            warn("{s}/plugin.json: {s}.{s}.command: not a program in bin/; left out", .{ path, kind, name });
             return null;
         }
         const cmd = try a.dupe([]const u8, f.command);
         cmd[0] = try std.fmt.allocPrint(a, "{s}/{s}", .{ path, program });
         f.command = cmd;
     } else if (program.len == 0 or std.mem.indexOfScalar(u8, program, '/') != null) {
-        warn("{s}/plugin.json: formatters.{s}.command: neither a program's name nor bin/<name>; formatter left out", .{ path, name });
+        warn("{s}/plugin.json: {s}.{s}.command: neither a program's name nor bin/<name>; left out", .{ path, kind, name });
         return null;
     }
     return f;
@@ -2496,4 +2580,27 @@ test "a plugin's formatters (#101): a name, languages and a command, bin/ made a
     try testing.expectEqualStrings("--emit=stdout", p.formatters[0].command[1]);
     try testing.expectEqualStrings("/p/rust/bin/fmt", p.formatters[1].command[0]);
     try testing.expectEqualStrings("toml", p.formatters[1].languages[1]);
+}
+
+test "a plugin's linters (#102): when, a pattern with a line group; bad ones left out" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "rust", "name": "R", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "linters": [
+        \\    { "name": "clippy", "languages": ["rust"], "command": ["lint", "{file}"], "when": "save",
+        \\      "pattern": "^[^:]+:(?<line>\\d+):(?<column>\\d+): (?<severity>\\w+): (?<message>.*)$" },
+        \\    { "name": "stdin", "languages": ["rust"], "command": ["lint"], "pattern": "(?<line>\\d+)" },
+        \\    { "name": "noline", "languages": ["rust"], "command": ["x"], "pattern": "(?<col>\\d+)" },
+        \\    { "name": "badre", "languages": ["rust"], "command": ["x"], "pattern": "(\\1)" },
+        \\    { "name": "badwhen", "languages": ["rust"], "command": ["x"], "when": "never", "pattern": "(?<line>\\d+)" },
+        \\    { "name": "nopattern", "languages": ["rust"], "command": ["x"] } ] } }
+    , "rust")).?;
+    try testing.expectEqual(2, p.linters.len);
+    try testing.expect(!p.linters[0].on_open and p.linters[0].on_save);
+    try testing.expect(p.linters[0].takesPath());
+    try testing.expect(p.linters[1].on_open and p.linters[1].on_save and !p.linters[1].takesPath());
 }

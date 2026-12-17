@@ -71,6 +71,10 @@
   // or <plugin>:<name>: { "rust": "rustfmt" }.
   "formatters": {},
 
+  // Plugins' linters per language: false runs none, a list of names
+  // (or <plugin>:<name>) only those: { "json": false }.
+  "linters": {},
+
   // File names or extensions read as a language:
   // { ".jsonl": "json", "Zonfile": "zig" }.
   "file_types": {},

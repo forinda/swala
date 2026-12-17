@@ -26,6 +26,11 @@ sets for now (formatters and linters come later):
                             "sha256": "<64 hex digits>", "size": 18000000, "format": "gz" } },
         "settings": { "checkOnSave": true } }
     ],
+    "linters": [
+      { "name": "clippy", "languages": ["rust"], "when": "save",  // open, save or both (the default)
+        "command": ["lint", "--format=short", "{file}"],         // {file}: the saved file; without it, the text on stdin
+        "pattern": "^[^:]+:(?<line>\\d+):(?<column>\\d+): (?<severity>\\w+): (?<message>.*)$" }
+    ],
     "formatters": [
       { "name": "rustfmt", "languages": ["rust"],  // "formatters": { "rust": "rust:rustfmt" } picks one of several
         "command": ["rustfmt", "--emit=stdout"] }  // on PATH, or "bin/<name>"; the text on stdin, formatted on stdout
@@ -68,6 +73,20 @@ larger than `size`. The program is taken out of it by `format` and put in the pl
 
 The bar shows progress with Cancel. Not Now holds until swala restarts. A failed download says why and offers Try Again.
 `url` must be `https://`, and a bad entry is left out with a warning in the log.
+
+A linter runs when a file opens, when it's saved, or both. Each line of its output (stdout, then stderr) that its
+`pattern` matches is a problem, shown in the Problems panel, the gutter and as an underline like a language server's.
+The pattern is swala's regex with named groups:
+
+- `line` is required.
+- `column`, `end_line` and `end_column` are optional. They count from 1, columns in characters. With no column, the
+  problem marks its whole line; with no end, the word at the column.
+- `severity` reads `error`, `warning`, `info`/`note` or `hint`. Without one, the problem is a warning.
+- `message` is optional (else the whole line), as is `code` (shown after the message).
+
+A new run's problems replace the last run's. Each run has 5 seconds, and its exit code doesn't matter. A run still
+going when the next one is due is run again once it ends. A result for text changed since its run began is dropped.
+The `linters` setting turns them off per language.
 
 A formatter is given the file's text on stdin and writes the formatted text on stdout, run in the folder open. It has
 5 seconds, and its output may be at most 8 times the input and 16 MiB. A non-zero exit, or output that isn't UTF-8,

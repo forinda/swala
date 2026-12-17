@@ -163,6 +163,14 @@ pub const Language = struct {
 /// config.json, `"rust": "rustfmt"` (a short name) or `"rust:rustfmt"`.
 pub const FormatterPick = struct { language: []const u8, name: []const u8 };
 
+/// The linters wanted for a language (#102): `linters` in config.json,
+/// `"json": false` none, `"rust": ["clippy"]` only those (short or
+/// `<plugin>:<name>`).
+pub const LinterPick = struct { language: []const u8, names: ?[]const []const u8 };
+
+/// A plugin's linter, as `Config.lintersFor` lists them.
+pub const LinterFound = struct { plugin: []const u8, linter: *const plugin.Linter };
+
 /// A plugin's formatter for a language, as `Config.formatterFor` finds it.
 pub const FormatterFound = struct { plugin: []const u8, formatter: *const plugin.Formatter };
 
@@ -262,6 +270,8 @@ pub const Config = struct {
     languages: []const Language = &.{},
     /// The formatter picked per language (#101).
     formatters: []const FormatterPick = &.{},
+    /// The linters wanted per language (#102).
+    linters: []const LinterPick = &.{},
     file_types: []const FileType = &.{},
     language_servers: []const LanguageServer = &.{},
     /// `env` (#150): variables for the programs swala starts, over the
@@ -427,6 +437,8 @@ pub const Config = struct {
                     if (l.format_on_save == null) l.format_on_save = old.format_on_save;
                 };
                 c.languages = try merge(Language, "name", a, c.languages, over);
+            } else if (std.mem.eql(u8, key, "linters")) {
+                c.linters = try merge(LinterPick, "language", a, c.linters, try parseLinters(a, v, file));
             } else if (std.mem.eql(u8, key, "formatters")) {
                 c.formatters = try merge(FormatterPick, "language", a, c.formatters, try parseFormatters(a, v, file));
             } else if (std.mem.eql(u8, key, "env")) {
@@ -538,6 +550,32 @@ pub const Config = struct {
                 } else log.warn("{s}: languages.{s}.{s}: not a setting; left out", .{ file, name, f.key_ptr.* });
             }
             try out.append(a, l);
+        }
+        return out.items;
+    }
+
+    fn parseLinters(a: std.mem.Allocator, v: std.json.Value, file: []const u8) error{OutOfMemory}![]const LinterPick {
+        if (v != .object) {
+            log.warn("{s}: linters: not an object; left out", .{file});
+            return &.{};
+        }
+        var out: std.ArrayList(LinterPick) = .empty;
+        var it = v.object.iterator();
+        while (it.next()) |e| {
+            const names: ?[]const []const u8 = switch (e.value_ptr.*) {
+                .bool => |b| if (b) {
+                    log.warn("{s}: linters.{s}: true isn't a choice (false, or a list of names); left out", .{ file, e.key_ptr.* });
+                    continue;
+                } else null,
+                else => strings(a, e.value_ptr.*) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.Bad => {
+                        log.warn("{s}: linters.{s}: not false or a list of names; left out", .{ file, e.key_ptr.* });
+                        continue;
+                    },
+                },
+            };
+            try out.append(a, .{ .language = e.key_ptr.*, .names = names });
         }
         return out.items;
     }
@@ -1058,6 +1096,29 @@ pub const Config = struct {
         return first;
     }
 
+    /// The enabled plugins' linters for `language` (#102), as `linters`
+    /// in config.json allows, into `out`; how many.
+    pub fn lintersFor(c: *const Config, language: []const u8, out: []LinterFound) usize {
+        const names: ?[]const []const u8 = for (c.linters) |p| {
+            if (std.mem.eql(u8, p.language, language)) break p.names orelse return 0;
+        } else null;
+        var n: usize = 0;
+        for (c.enabled) |p| for (p.linters) |*l| {
+            if (n == out.len) return n;
+            if (!contains(l.languages, language)) continue;
+            if (names) |want| {
+                const ok = for (want) |w| {
+                    const full = w.len == p.id.len + 1 + l.name.len and std.mem.startsWith(u8, w, p.id) and w[p.id.len] == ':' and std.mem.endsWith(u8, w, l.name);
+                    if (full or std.mem.eql(u8, w, l.name)) break true;
+                } else false;
+                if (!ok) continue;
+            }
+            out[n] = .{ .plugin = p.id, .linter = l };
+            n += 1;
+        };
+        return n;
+    }
+
     /// The language `file_types` gives a file at `path`, if any.
     pub fn languageFor(c: *const Config, path: []const u8) ?*const languages.Language {
         const base = std.fs.path.basename(path);
@@ -1073,7 +1134,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "languages", "formatters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1898,4 +1959,26 @@ test "formatters (#101): the one named per language, short or full; else the onl
     try testing.expect(!c.formatOnSave("markdown"));
     try testing.expect(!c.formatOnSave("zig"));
     try testing.expect(!c.formatOnSave(null));
+}
+
+test "linters (#102): all of a language's by default; false none; a list only those" {
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var c = try Config.parse(testing.allocator,
+        \\{ "linters": { "json": false, "zig": ["b:lint"], "markdown": true, "toml": [1] } }
+    , "config.json");
+    defer c.deinit();
+    const la = [_]plugin.Linter{.{ .name = "lint", .languages = &.{ "zig", "json", "rust" }, .command = &.{"a"}, .pattern = "(?<line>\\d+)" }};
+    const lb = [_]plugin.Linter{.{ .name = "lint", .languages = &.{ "zig", "rust" }, .command = &.{"b"}, .pattern = "(?<line>\\d+)" }};
+    const pa: plugin.Plugin = .{ .id = "a", .name = "A", .version = "1.0.0", .path = "/a", .source = .user, .linters = &la };
+    const pb: plugin.Plugin = .{ .id = "b", .name = "B", .version = "1.0.0", .path = "/b", .source = .user, .linters = &lb };
+    const enabled = [_]*const plugin.Plugin{ &pa, &pb };
+    c.enabled = &enabled;
+    var out: [4]LinterFound = undefined;
+    try testing.expectEqual(2, c.lintersFor("rust", &out));
+    try testing.expectEqual(0, c.lintersFor("json", &out));
+    try testing.expectEqual(1, c.lintersFor("zig", &out));
+    try testing.expectEqualStrings("b", out[0].plugin);
+    try testing.expectEqual(1, c.lintersFor("rust", out[0..1]));
 }

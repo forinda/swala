@@ -84,7 +84,7 @@ fn start(v: *View, selection: bool, save: bool) Editor.Error!void {
         const n = @min(cmd.len, argv_buf.len);
         @memcpy(argv_buf[0..n], cmd[0..n]);
         argv_buf[0] = prog;
-        const job = format.Job.start(v.editor.gpa, fs.io, argv_buf[0..n], cwd, text, .{ .ctx = fs.wake.ctx, .call = fs.wake.call }) catch |e| {
+        const job = format.Job.start(v.editor.gpa, fs.io, argv_buf[0..n], cwd, text, .{ .ctx = fs.wake.ctx, .call = fs.wake.call }, .{}) catch |e| {
             v.say(.warning, "{s} didn't start: {t}.", .{ found.formatter.name, e });
             return;
         };

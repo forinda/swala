@@ -35,6 +35,11 @@ pub fn saveNow(v: *View) bool {
     };
     // The repository's status read again (#168).
     v.scm.stale = true;
+    // Its linters that run on save (#102).
+    if (v.files) |fs| for (fs.list.items) |o| if (&o.doc == d) {
+        @import("linting.zig").saved(v, o) catch {};
+        break;
+    };
     // A save that works closes what an earlier one said.
     if (v.notice.about_save) v.notice.revealed = false;
     return true;

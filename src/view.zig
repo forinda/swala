@@ -110,6 +110,8 @@ pub const View = struct {
     server_download: @import("view/download_bar.zig").State = .{},
     /// A formatter running, or the server asked to format (#101).
     formatting: ?@import("view/formatting.zig").Running = null,
+    /// Linters running (#102).
+    linting: @import("view/linting.zig").State = .{},
     palette_mode: enum { commands, files, themes, symbols, workspace_symbols } = .commands,
     /// Signature help (#262): the text and caret when last asked, so a
     /// change asks again.
@@ -904,6 +906,7 @@ pub const View = struct {
 
     pub fn deinit(v: *View) void {
         if (v.formatting) |r| if (r.job) |j| j.deinit();
+        v.linting.deinit(v.editor.gpa);
         v.contrast_cache.deinit(v.editor.gpa);
         v.keymap.deinit();
         v.find_bar.deinit(v.editor.gpa);
@@ -1002,6 +1005,7 @@ pub const View = struct {
         notice_h += try @import("view/suggest_bar.zig").build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         notice_h += try @import("view/download_bar.zig").build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         try @import("view/formatting.zig").poll(v);
+        try @import("view/linting.zig").poll(v);
         var moved = try v.takeEvents(f, click_id);
         if (try v.buildChrome(f, menu_rect, area, notice_h, click_id)) moved = true;
         // The explorer under the folder's name: what's open (#164).
@@ -1322,6 +1326,7 @@ test {
     _ = @import("view/tests/lsp_info_test.zig");
     _ = @import("view/tests/download_bar_test.zig");
     _ = @import("view/tests/formatting_test.zig");
+    _ = @import("view/tests/linting_test.zig");
     _ = @import("view/tests/tabs_test.zig");
     _ = @import("view/tests/welcome_test.zig");
     _ = @import("view/tests/panels_test.zig");

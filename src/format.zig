@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-//! Running a formatter (#101): a plugin's program given a file's text on
-//! stdin, writing it formatted on stdout, on a thread of its own so the
-//! window keeps drawing. Bounded: `timeout_ms` for the whole run (then
+//! Running a formatter (#101) or a linter (#102): a plugin's program
+//! given a file's text on stdin (or its path in its arguments), its
+//! output read, on a thread of its own so the window keeps drawing. Bounded: `timeout_ms` for the whole run (then
 //! it's killed), output at most `max_growth` times the input and at most
 //! `max_output`; a non-zero exit or output that isn't UTF-8 changes
 //! nothing and the first line of its stderr says why. The result goes
@@ -39,19 +39,28 @@ pub const Job = struct {
     thread: std.Thread = undefined,
     finished: std.atomic.Value(bool) = .init(false),
     outcome: Outcome = .{ .failed = "" },
+    /// What it wrote on stderr (`Options.any_exit`).
+    errors: []const u8 = "",
     /// Owns the outcome's bytes.
     arena: std.heap.ArenaAllocator,
     wake: ?Wake,
+    opts: Options = .{},
+
+    pub const Options = struct {
+        /// Any exit taken (a linter exits non-zero when it finds
+        /// something); its output at most `max_output`, not by growth.
+        any_exit: bool = false,
+    };
 
     pub const Wake = struct { ctx: *anyopaque, call: *const fn (*anyopaque) void };
 
     /// Runs `argv` with `input` on stdin, in `cwd` (null: swala's own);
     /// `wake` is called from the thread when it's done. `argv` and
     /// `input` are copied.
-    pub fn start(gpa: std.mem.Allocator, io: std.Io, argv: []const []const u8, cwd: ?[]const u8, input: []const u8, wake: ?Wake) !*Job {
+    pub fn start(gpa: std.mem.Allocator, io: std.Io, argv: []const []const u8, cwd: ?[]const u8, input: []const u8, wake: ?Wake, opts: Options) !*Job {
         const j = try gpa.create(Job);
         errdefer gpa.destroy(j);
-        j.* = .{ .gpa = gpa, .io = io, .argv = &.{}, .cwd = null, .input = &.{}, .arena = .init(gpa), .wake = wake };
+        j.* = .{ .gpa = gpa, .io = io, .argv = &.{}, .cwd = null, .input = &.{}, .arena = .init(gpa), .wake = wake, .opts = opts };
         errdefer j.arena.deinit();
         const a = j.arena.allocator();
         const copy = try a.alloc([]const u8, argv.len);
@@ -116,7 +125,7 @@ pub const Job = struct {
             return j.fail("{s}: {t}", .{ name, e });
         };
         defer feeder.join();
-        const limit = @min(max_output, @max(4096, j.input.len * max_growth));
+        const limit = if (j.opts.any_exit) max_output else @min(max_output, @max(4096, j.input.len * max_growth));
         var streams_buf: std.Io.File.MultiReader.Buffer(2) = undefined;
         var multi: std.Io.File.MultiReader = undefined;
         multi.init(j.gpa, j.io, streams_buf.toStreams(), &.{ child.stdout.?, child.stderr.? });
@@ -133,10 +142,11 @@ pub const Job = struct {
         const term = child.wait(j.io) catch |e| return j.fail("{s}: {t}", .{ name, e });
         killed = true;
         const err_text = multi.reader(1).buffered();
+        if (j.opts.any_exit) j.errors = try j.arena.allocator().dupe(u8, err_text);
         const first = std.mem.trim(u8, err_text[0 .. std.mem.indexOfScalar(u8, err_text, '\n') orelse err_text.len], " \r\t");
         const why = if (first.len > 0 and std.unicode.utf8ValidateSlice(first)) first[0..@min(first.len, 200)] else "";
         switch (term) {
-            .exited => |code| if (code != 0) return if (why.len > 0) j.fail("{s}: {s}", .{ name, why }) else j.fail("{s} failed (exit {d})", .{ name, code }),
+            .exited => |code| if (code != 0 and !j.opts.any_exit) return if (why.len > 0) j.fail("{s}: {s}", .{ name, why }) else j.fail("{s} failed (exit {d})", .{ name, code }),
             else => return j.fail("{s} stopped ({t})", .{ name, term }),
         }
         const out = multi.reader(0).buffered();
@@ -223,7 +233,7 @@ fn runScript(body: []const u8, input: []const u8) !struct { Outcome, *Job } {
     defer tmp.cleanup();
     const path = try script(&tmp, "fmt", body);
     defer testing.allocator.free(path);
-    const j = try Job.start(testing.allocator, testing.io, &.{path}, null, input, null);
+    const j = try Job.start(testing.allocator, testing.io, &.{path}, null, input, null, .{});
     while (!j.done()) try testing.io.sleep(.fromMilliseconds(5), .awake);
     return .{ j.outcome, j };
 }
@@ -272,7 +282,7 @@ test "formatters (#101): one that hangs is given up on at the timeout" {
 
 test "formatters (#101): a program that isn't there says so" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    const j = try Job.start(testing.allocator, testing.io, &.{"/no/such/formatter"}, null, "x", null);
+    const j = try Job.start(testing.allocator, testing.io, &.{"/no/such/formatter"}, null, "x", null, .{});
     defer j.deinit();
     while (!j.done()) try testing.io.sleep(.fromMilliseconds(5), .awake);
     try testing.expect(std.mem.startsWith(u8, j.outcome.failed, "formatter didn't start"));
@@ -302,4 +312,17 @@ test "formatters (#101): the program is found on PATH's absolute folders only, n
     try testing.expect(program(&out, testing.allocator, testing.io, &env, root, &.{}, "bin/fmt") == null);
     try testing.expect(program(&out, testing.allocator, testing.io, null, root, &.{}, "fmt") == null);
     try testing.expectEqualStrings("/abs/x", program(&out, testing.allocator, testing.io, null, root, &.{}, "/abs/x").?);
+}
+
+test "linters (#102): any exit taken, stderr kept" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try script(&tmp, "lint", "#!/bin/sh\ncat >/dev/null\necho 'a:1:2: bad'\necho 'b:3:4: worse' >&2\nexit 1\n");
+    defer testing.allocator.free(path);
+    const j = try Job.start(testing.allocator, testing.io, &.{path}, null, "x", null, .{ .any_exit = true });
+    defer j.deinit();
+    while (!j.done()) try testing.io.sleep(.fromMilliseconds(5), .awake);
+    try testing.expectEqualStrings("a:1:2: bad\n", j.outcome.text);
+    try testing.expectEqualStrings("b:3:4: worse\n", j.errors);
 }

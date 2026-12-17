@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: MIT
+
+//! Plugins' linters in the window (#102): run when a file opens or is
+//! saved, their problems the decorations of `<plugin>:<linter>`, a new
+//! run's replacing the last's; a result for a text changed since is
+//! dropped.
+
+const std = @import("std");
+const harness = @import("../test_harness.zig");
+const LspRig = harness.LspRig;
+const plugin = @import("../../plugin.zig");
+const Files = @import("../../files.zig").Files;
+const testing = std.testing;
+const local = @import("../../Editor.zig").Buffer.local;
+
+const pattern = "^[^:]*:(?<line>\\d+):(?<column>\\d+): (?<severity>\\w+): (?<message>.*)$";
+
+const Lint = struct {
+    linter: [1]plugin.Linter = undefined,
+    plugin: plugin.Plugin = undefined,
+    enabled: [1]*const plugin.Plugin = undefined,
+    argv: [2][]const u8 = undefined,
+
+    /// A linter `body` (a shell script) for Zig files; `file`: given the
+    /// path, else the text on stdin.
+    fn use(x: *Lint, r: *LspRig, body: []const u8, when: enum { open, save }, file: bool) !void {
+        try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "lint", .data = body, .flags = .{ .permissions = .executable_file } });
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        x.argv = .{ try r.arena.allocator().dupe(u8, buf[0..try r.tmp.dir.realPathFile(testing.io, "lint", &buf)]), "{file}" };
+        x.linter = .{.{ .name = "check", .languages = &.{"zig"}, .command = if (file) &x.argv else x.argv[0..1], .on_open = when == .open, .on_save = when == .save, .pattern = pattern }};
+        x.plugin = .{ .id = "zl", .name = "Zig lint", .version = "1.0.0", .path = "/p/zl", .source = .user, .linters = &x.linter };
+        x.enabled = .{&x.plugin};
+        r.config.enabled = &x.enabled;
+    }
+};
+
+fn settle(r: *LspRig) !void {
+    for (0..400) |_| {
+        try r.frame();
+        if (r.view.linting.runs.items.len == 0) return;
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    return error.TestTimedOut;
+}
+
+fn problems(o: *Files.Open) []const @import("../../decorations.zig").Item {
+    for (o.doc.editor.decorations.sets.items) |set| if (std.mem.eql(u8, set.source, "zl:check")) return set.items;
+    return &.{};
+}
+
+test "#102: a file opened is linted (its text on stdin); each problem a decoration by severity" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    var x: Lint = .{};
+    try x.use(&r, "#!/bin/sh\ngrep -n bad | sed 's/^\\([0-9]*\\):.*/-:\\1:1: error: bad here/'\necho '-:1:3: warning: on stderr' >&2\nexit 1\n", .open, false);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.zig", .data = "ok\nbad x\n" });
+    const o = try r.files.open("b.zig");
+    try settle(&r);
+    const got = problems(o);
+    try testing.expectEqual(2, got.len);
+    try testing.expectEqual(2, got[0].start);
+    try testing.expectEqual(.warning, got[0].tone);
+    try testing.expectEqual(3, got[1].start);
+    try testing.expectEqual(6, got[1].end);
+    try testing.expectEqual(.@"error", got[1].tone);
+    try testing.expectEqualStrings("bad here", got[1].message);
+}
+
+test "#102: a save lints the file by its path; the next run's problems replace the last's" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    var x: Lint = .{};
+    try x.use(&r, "#!/bin/sh\ngrep -n bad \"$1\" | sed 's/^\\([0-9]*\\):.*/-:\\1:1: error: bad/'\n", .save, true);
+    // Opened: a save-only linter doesn't run.
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.zig", .data = "bad\n" });
+    const ob = try r.files.open("b.zig");
+    try settle(&r);
+    try testing.expectEqual(0, problems(ob).len);
+    const o = r.files.list.items[0];
+    try r.view.document.?.editor.run(local, .{ .insert = .{ .text = "bad\nbad\n" } });
+    r.key(.s, .{ .ctrl = true });
+    try settle(&r);
+    try testing.expectEqual(2, problems(o).len);
+    try r.view.document.?.editor.run(local, .{ .select = .{ .tail = 0, .head = 8 } });
+    try r.view.document.?.editor.run(local, .{ .insert = .{ .text = "" } });
+    r.key(.s, .{ .ctrl = true });
+    try settle(&r);
+    try testing.expectEqual(0, problems(o).len);
+}
+
+test "#102: a result for a text changed since its run began is dropped" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    var x: Lint = .{};
+    try x.use(&r, "#!/bin/sh\ncat >/dev/null\nsleep 0.2\necho '-:1:1: error: old'\n", .open, false);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.zig", .data = "ok\n" });
+    const o = try r.files.open("b.zig");
+    try r.frame();
+    try o.doc.editor.run(local, .{ .insert = .{ .text = "y" } });
+    try settle(&r);
+    try testing.expectEqual(0, problems(o).len);
+}

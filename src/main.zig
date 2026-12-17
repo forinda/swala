@@ -1614,6 +1614,7 @@ test {
     _ = @import("trust.zig");
     _ = @import("env_probe.zig");
     _ = @import("format.zig");
+    _ = @import("lint.zig");
     _ = @import("tool_path.zig");
     _ = @import("log.zig");
     _ = @import("wasm/wasm.zig");
