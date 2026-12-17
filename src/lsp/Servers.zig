@@ -77,6 +77,16 @@ refs: Refs = .{},
 rename: Rename = .{},
 /// Code actions (#261): those offered at the caret, then the one chosen.
 actions: Actions = .{},
+/// Signature help (#262): the question waiting, the answer shown.
+signature: Signature = .{},
+/// A document's or the workspace's symbols (#262), once in.
+symbols: Symbols = .{},
+/// The inlay hints asked for (#262): one question at a time, and what
+/// it was for (not asked again until that changes).
+inlay: ?Asked = null,
+inlay_for: ?struct { doc: *Document, ops: usize, from: usize, to: usize } = null,
+/// Formatting asked for (#262).
+format: ?Asked = null,
 
 pub const Notice = struct { severity: zui.widgets.Severity, text: []const u8 };
 
@@ -123,6 +133,54 @@ pub const Rename = struct {
     pub fn name(r: *const Rename) []const u8 {
         return r.name_buf[0..r.name_len];
     }
+};
+
+pub const Signature = struct {
+    asked: ?Asked = null,
+    doc: ?*Document = null,
+    /// The label shown ("" for none) and its active parameter's bytes.
+    label_buf: [1024]u8 = undefined,
+    label_len: usize = 0,
+    bold: ?[2]usize = null,
+    /// Where it was asked.
+    at: usize = 0,
+
+    pub fn label(g: *const Signature) []const u8 {
+        return g.label_buf[0..g.label_len];
+    }
+
+    /// Hidden: Escape, or the text moved on past it.
+    pub fn close(g: *Signature) void {
+        g.label_len = 0;
+        g.doc = null;
+    }
+};
+
+pub const Symbols = struct {
+    asked: ?Asked = null,
+    /// The workspace's, for `query`; else `doc`'s.
+    workspace: bool = false,
+    doc: ?*Document = null,
+    /// Owns `list` and the paths.
+    arena: ?std.heap.ArenaAllocator = null,
+    list: []const Symbol = &.{},
+    serial: u64 = 0,
+
+    fn free(y: *Symbols) void {
+        if (y.arena) |*a| a.deinit();
+        y.* = .{ .serial = y.serial };
+    }
+};
+
+/// A symbol: its file (absolute; a document symbol's, its document's)
+/// and ranges in the server's units.
+pub const Symbol = struct {
+    name: []const u8,
+    detail: []const u8,
+    kind: u8,
+    depth: u8,
+    path: []const u8,
+    place: Reference,
 };
 
 pub const Actions = struct {
@@ -214,6 +272,16 @@ const Server = struct {
     init_options: ?std.json.Parsed(std.json.Value) = null,
     /// "lsp:<language>": its decorations' source; owned.
     source: []u8,
+    /// "inlay:<language>": its inlay hints' (#262); owned.
+    inlay_source: []u8,
+    /// Its long task in words ("Indexing 40%"), from `$/progress`; the
+    /// token it's for.
+    progress_buf: [160]u8 = undefined,
+    progress_len: usize = 0,
+    progress_token: [128]u8 = undefined,
+    progress_token_len: usize = 0,
+    progress_title: [96]u8 = undefined,
+    progress_title_len: usize = 0,
     /// Its plugin settings as last given (#268), hashed.
     settings_hash: u64 = 0,
     client: Client,
@@ -267,6 +335,7 @@ pub fn deinit(s: *Servers) void {
     s.completion.free();
     s.refs.free();
     s.actions.free();
+    s.symbols.free();
     s.gpa.free(s.root_uri);
     s.gpa.free(s.root);
     s.* = undefined;
@@ -288,6 +357,7 @@ pub fn setRoot(s: *Servers, sources: ?*zui.Sources, root: []const u8) error{OutO
         }
         for (sv.docs.items) |*e| {
             e.doc.editor.decorations.clear(sv.source);
+            e.doc.editor.decorations.clear(sv.inlay_source);
             sv.client.didClose(&e.lsp) catch {};
         }
         sv.client.shutdown(each);
@@ -302,6 +372,11 @@ pub fn setRoot(s: *Servers, sources: ?*zui.Sources, root: []const u8) error{OutO
     s.rename.asked = null;
     s.rename.ready = null;
     s.actions.free();
+    s.symbols.free();
+    s.signature = .{};
+    s.inlay = null;
+    s.inlay_for = null;
+    s.format = null;
     s.zls_missing = false;
     s.gpa.free(s.root_uri);
     s.gpa.free(s.root);
@@ -348,13 +423,18 @@ pub fn forget(s: *Servers, doc: *Document) void {
 /// What #261's requests wait for from `sv` or about `doc` given up
 /// (the server died, the file closed).
 fn drop(s: *Servers, sv: ?*Server, doc: ?*Document) void {
-    for ([_]*?Asked{ &s.refs.asked, &s.rename.asked, &s.actions.asked }) |slot| if (slot.*) |a| {
+    for ([_]*?Asked{ &s.refs.asked, &s.rename.asked, &s.actions.asked, &s.signature.asked, &s.symbols.asked, &s.inlay, &s.format }) |slot| if (slot.*) |a| {
         if (a.server == sv or a.doc == doc) slot.* = null;
     };
     if (s.rename.ready) |r| if (r.doc == doc) {
         s.rename.ready = null;
     };
     if ((sv != null and s.actions.server == sv) or (doc != null and s.actions.doc == doc)) s.actions.free();
+    if (doc != null and s.signature.doc == doc) s.signature.close();
+    if (doc != null and s.symbols.doc == doc) s.symbols.free();
+    if (s.inlay_for) |w| if (w.doc == doc) {
+        s.inlay_for = null;
+    };
 }
 
 fn freeServer(s: *Servers, sv: *Server) void {
@@ -367,6 +447,7 @@ fn freeServer(s: *Servers, sv: *Server) void {
     if (sv.init_options) |*o| o.deinit();
     s.gpa.free(sv.language);
     s.gpa.free(sv.source);
+    s.gpa.free(sv.inlay_source);
     s.gpa.free(sv.install_hint);
     s.gpa.destroy(sv);
 }
@@ -593,6 +674,90 @@ fn runAction(s: *Servers, sv: *Server, arena: std.mem.Allocator, a: Client.Actio
     if (a.command) |cmd| _ = try sv.client.executeCommand(cmd);
 }
 
+/// Asks for signature help at `at` in `doc` (#262): `trigger`, the
+/// character typed; `again` while one shows. False when no server can
+/// (`keyboard`: asked for, said why).
+pub fn askSignature(s: *Servers, doc: *Document, at: usize, trigger: ?u8, again: bool, keyboard: bool) error{OutOfMemory}!bool {
+    const sv, const e = s.entryOf(doc) orelse return if (keyboard) s.none(s.whyNot(doc)) else false;
+    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+    const id = try sv.client.askSignature(&e.lsp, at, trigger, again) orelse return if (keyboard) s.none("This file's language server doesn't show signatures.") else false;
+    if (s.signature.asked) |old| try old.server.client.cancel(old.id);
+    s.signature.asked = .{ .server = sv, .id = id, .doc = doc, .ops = doc.editor.buffer.log.items.len, .at = at };
+    return true;
+}
+
+/// The characters that ask `doc`'s server for signature help.
+pub fn signatureTriggersOf(s: *Servers, doc: *const Document) []const u8 {
+    const sv, _ = s.entryOf(doc) orelse return "";
+    return sv.client.caps.signatureTriggers();
+}
+
+/// Asks for `doc`'s symbols (`workspace` false), or the workspace's
+/// matching `query` through `doc`'s server; a newer question cancels
+/// the older.
+pub fn askSymbols(s: *Servers, doc: *Document, workspace: bool, query: []const u8) error{OutOfMemory}!bool {
+    const sv, const e = s.entryOf(doc) orelse return s.none(s.whyNot(doc));
+    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+    const id = (if (workspace) try sv.client.askWorkspaceSymbols(query) else try sv.client.askSymbols(&e.lsp)) orelse
+        return s.none(if (workspace) "This file's language server doesn't search the workspace's symbols." else "This file's language server doesn't list symbols.");
+    if (s.symbols.asked) |old| try old.server.client.cancel(old.id);
+    s.symbols.asked = .{ .server = sv, .id = id, .doc = doc, .ops = doc.editor.buffer.log.items.len, .at = @intFromBool(workspace) };
+    return true;
+}
+
+/// Asks for the inlay hints over `from`..`to` in `doc` (the lines
+/// shown), unless asked for just that already, or a question waits.
+pub fn askInlayHints(s: *Servers, doc: *Document, from: usize, to: usize) error{OutOfMemory}!void {
+    const ops = doc.editor.buffer.log.items.len;
+    if (s.inlay_for) |w| if (w.doc == doc and w.ops == ops and w.from == from and w.to == to) return;
+    if (s.inlay != null) return;
+    const sv, const e = s.entryOf(doc) orelse return;
+    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+    const id = try sv.client.askInlayHints(&e.lsp, from, to) orelse return;
+    s.inlay = .{ .server = sv, .id = id, .doc = doc, .ops = ops, .at = from };
+    s.inlay_for = .{ .doc = doc, .ops = ops, .from = from, .to = to };
+}
+
+/// Inlay hints turned off: none asked, those shown dropped.
+pub fn dropInlayHints(s: *Servers) void {
+    for (s.servers.items) |sv| for (sv.docs.items) |*e| e.doc.editor.decorations.clear(sv.inlay_source);
+    s.inlay_for = null;
+}
+
+/// Asks `doc`'s server to format it (`range`: the selection only); its
+/// edits applied in one step once in. False when no server can.
+pub fn askFormat(s: *Servers, doc: *Document, range: ?[2]usize, tab_size: u32, spaces: bool) error{OutOfMemory}!bool {
+    const sv, const e = s.entryOf(doc) orelse return s.none(s.whyNot(doc));
+    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+    const id = try sv.client.askFormatting(&e.lsp, range, tab_size, spaces) orelse
+        return s.none(if (range != null) "This file's language server doesn't format a selection." else "This file's language server doesn't format.");
+    s.format = .{ .server = sv, .id = id, .doc = doc, .ops = doc.editor.buffer.log.items.len, .at = 0 };
+    return true;
+}
+
+/// The servers' long tasks in words, for the status bar: the first
+/// running one's ("zls: Indexing 40%"), or empty.
+pub fn progressText(s: *const Servers, buf: []u8) []const u8 {
+    for (s.servers.items) |sv| if (sv.progress_len > 0 and sv.client.state != .dead)
+        return std.fmt.bufPrint(buf, "{s}: {s}", .{ std.fs.path.basename(sv.argv[0]), sv.progress_buf[0..sv.progress_len] }) catch buf[0..0];
+    return "";
+}
+
+/// Tells each server whose folder holds them that files changed outside
+/// swala (`workspace/didChangeWatchedFiles`): `created`, `changed`,
+/// `deleted`, absolute paths.
+pub fn filesChanged(s: *Servers, created: []const []const u8, changed: []const []const u8, deleted: []const []const u8) error{OutOfMemory}!void {
+    var arena: std.heap.ArenaAllocator = .init(s.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var events: std.ArrayList(Client.FileEvent) = .empty;
+    for ([_][]const []const u8{ created, changed, deleted }, 1..) |list, kind| for (list) |path| {
+        if (!under(s.root, path)) continue;
+        try events.append(a, .{ .uri = try fileUri(a, "/", path), .type = @intCast(kind) });
+    };
+    for (s.servers.items) |sv| try sv.client.didChangeWatchedFiles(events.items);
+}
+
 /// Whether `doc`'s server offers code actions: the gutter's light bulb.
 pub fn offersActions(s: *Servers, doc: *const Document) bool {
     const sv, _ = s.entryOf(doc) orelse return false;
@@ -784,6 +949,8 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     errdefer s.gpa.free(language);
     const source = try std.fmt.allocPrint(s.gpa, "lsp:{s}", .{set.language});
     errdefer s.gpa.free(source);
+    const inlay_source = try std.fmt.allocPrint(s.gpa, "inlay:{s}", .{set.language});
+    errdefer s.gpa.free(inlay_source);
     const argv = try s.gpa.alloc([]u8, set.argvLen());
     var n: usize = 0;
     errdefer {
@@ -800,7 +967,7 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     var init_options = if (set.settings) |v| try copyValue(s.gpa, v) else null;
     errdefer if (init_options) |*o| o.deinit();
     const hint = try s.gpa.dupe(u8, set.install_hint);
-    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .install_hint = hint, .init_options = init_options, .source = source, .client = .init(s.gpa), .tool = .{
+    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .install_hint = hint, .init_options = init_options, .source = source, .inlay_source = inlay_source, .client = .init(s.gpa), .tool = .{
         .env = vars,
         .explicit = b.path != null,
         .ignore_system_path = b.ignore_system_path,
@@ -929,8 +1096,10 @@ fn mourn(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
     s.unwatch(sv, f);
     for (sv.docs.items) |*e| {
         e.doc.editor.decorations.clear(sv.source);
+        e.doc.editor.decorations.clear(sv.inlay_source);
         e.lsp.deinit(s.gpa);
     }
+    sv.progress_len = 0;
     sv.docs.clearRetainingCapacity();
     if (s.definition) |d| if (d.server == sv) {
         s.definition = null;
@@ -1240,6 +1409,109 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
         },
         .executed => |ev| if (ev.refused) |why| {
             s.notice = .{ .severity = .warning, .text = s.say("The command failed: {s}", .{why}) };
+        },
+        .signature => |sg| {
+            const asked = s.signature.asked orelse return;
+            if (asked.server != sv or asked.id != sg.id) return;
+            s.signature.asked = null;
+            const g = &s.signature;
+            if (sg.label.len == 0 or asked.doc.editor.buffer.log.items.len != asked.ops) return g.close();
+            const n = @min(sg.label.len, g.label_buf.len);
+            @memcpy(g.label_buf[0..n], sg.label[0..n]);
+            g.label_len = n;
+            g.bold = if (sg.bold) |b| (if (b[1] <= n) b else null) else null;
+            g.doc = asked.doc;
+            g.at = asked.at;
+        },
+        .symbols, .workspace_symbols => |sy| {
+            const asked = s.symbols.asked orelse return;
+            if (asked.server != sv or asked.id != sy.id) return;
+            s.symbols.asked = null;
+            const workspace = h == .workspace_symbols;
+            s.symbols.free();
+            var arena: std.heap.ArenaAllocator = .init(s.gpa);
+            errdefer arena.deinit();
+            const a = arena.allocator();
+            const list = try a.alloc(Symbol, sy.list.len);
+            var n: usize = 0;
+            for (sy.list) |y| {
+                var buf: [std.fs.max_path_bytes]u8 = undefined;
+                const path = if (y.uri.len > 0) zui.portal.open_uri.filePath(y.uri, &buf) orelse continue else asked.doc.target;
+                const p_ = try a.dupe(u8, path);
+                list[n] = .{
+                    .name = try a.dupe(u8, y.name),
+                    .detail = try a.dupe(u8, y.detail),
+                    .kind = y.kind,
+                    .depth = y.depth,
+                    .path = p_,
+                    .place = .{ .path = p_, .range = y.selection, .encoding = sv.client.caps.encoding },
+                };
+                n += 1;
+            }
+            s.symbols.arena = arena;
+            s.symbols.list = list[0..n];
+            s.symbols.workspace = workspace;
+            s.symbols.doc = asked.doc;
+            s.symbols.serial +%= 1;
+        },
+        .inlay_hints => |ih| {
+            const asked = s.inlay orelse return;
+            if (asked.server != sv or asked.id != ih.id) return;
+            s.inlay = null;
+            const found = s.entryOf(asked.doc) orelse return;
+            if (found[0] != sv) return;
+            const m = &(found[1].lsp.mirror orelse return);
+            const b = &asked.doc.editor.buffer;
+            const since = found[1].lsp.sent;
+            const inputs = try f.arena.alloc(decoration.Input, ih.hints.len);
+            for (ih.hints, inputs) |hint, *in| {
+                const at = b.follow(position.offset(m, hint.at, sv.client.caps.encoding), .right, since);
+                in.* = .{ .from = at, .to = at, .tone = .hint, .hint = hint.label };
+            }
+            asked.doc.editor.decorations.set(b, sv.inlay_source, inputs) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.TooManySources => log.warn("{s}: inlay hints not shown: too many decoration sources", .{asked.doc.path}),
+            };
+        },
+        .formatted => |fm| {
+            const asked = s.format orelse return;
+            if (asked.server != sv or asked.id != fm.id) return;
+            s.format = null;
+            const edits = fm.edits orelse {
+                const why = fm.refused orelse "";
+                s.notice = .{ .severity = .warning, .text = if (why.len > 0) s.say("Not formatted: {s}", .{why}) else "Not formatted." };
+                return;
+            };
+            if (asked.doc.editor.buffer.log.items.len != asked.ops) {
+                s.notice = .{ .severity = .info, .text = "The text changed while it was being formatted; format again." };
+                return;
+            }
+            const one = [_]Client.FileEdit{.{ .uri = (s.entryOf(asked.doc) orelse return)[1].lsp.uri, .edits = edits }};
+            if (try s.applyEdit(sv, f.arena, .{ .files = &one })) |why| s.notice = .{ .severity = .warning, .text = why };
+        },
+        .progress => |pg| {
+            const token = sv.progress_token[0..sv.progress_token_len];
+            switch (pg.kind) {
+                .begin => {
+                    const n = @min(pg.token.len, sv.progress_token.len);
+                    @memcpy(sv.progress_token[0..n], pg.token[0..n]);
+                    sv.progress_token_len = n;
+                    const t = @min(pg.title.len, sv.progress_title.len);
+                    @memcpy(sv.progress_title[0..t], pg.title[0..t]);
+                    sv.progress_title_len = t;
+                },
+                .report => if (!std.mem.eql(u8, pg.token, token)) return,
+                .end => {
+                    if (std.mem.eql(u8, pg.token, token)) sv.progress_len = 0;
+                    return;
+                },
+            }
+            // "Indexing 40% — src/a.zig": the title from `begin`.
+            var w: std.Io.Writer = .fixed(&sv.progress_buf);
+            w.writeAll(sv.progress_title[0..sv.progress_title_len]) catch {};
+            if (pg.percentage) |pct| w.print(" {d}%", .{pct}) catch {};
+            if (pg.message.len > 0) w.print(" — {s}", .{pg.message}) catch {};
+            sv.progress_len = w.end;
         },
         .apply_edit => |ae| {
             const why = try s.applyEdit(sv, f.arena, ae.edit);
@@ -1995,7 +2267,7 @@ fn diagnoseOnce(gpa: std.mem.Allocator, b: *Buffer, d: *decoration.Decorations) 
     doc.editor.decorations = d.*;
     doc.target = "/p/a.zig";
     doc.path = "a.zig";
-    var sv: Server = .{ .language = @constCast("zig"), .argv = &.{}, .builtin = false, .source = @constCast("lsp:zig"), .client = c };
+    var sv: Server = .{ .language = @constCast("zig"), .argv = &.{}, .builtin = false, .source = @constCast("lsp:zig"), .inlay_source = @constCast("inlay:zig"), .client = c };
     defer sv.docs.deinit(gpa);
     var mirror = b.snapshot();
     defer mirror.deinit();
@@ -2407,4 +2679,166 @@ test "a server without references, rename or code actions: each says so" {
     try testing.expectEqualStrings("This file's language server doesn't rename.", r.s.notice.?.text);
     try testing.expect(!try r.s.askCodeActions(&o.doc, 7, 7));
     try testing.expect(!r.s.offersActions(&o.doc));
+}
+
+/// #262's server: signature help, symbols, inlay hints, formatting.
+const caps_262 = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\"],\"retriggerCharacters\":[\",\"]},\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,\"inlayHintProvider\":{},\"documentFormattingProvider\":true,\"documentRangeFormattingProvider\":true}}";
+
+test "signature help: the active signature's label, its parameter bold from UTF-16 offsets; none hides it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("b.zig", "f(1, \n");
+    try r.frame(0);
+    try r.answerInit(caps_262);
+    try testing.expectEqualStrings("(,", r.s.signatureTriggersOf(&o.doc));
+    try testing.expect(try r.s.askSignature(&o.doc, 5, ',', true, false));
+    try r.frame(0);
+    const ctx = (try r.last("textDocument/signatureHelp")).object.get("params").?.object.get("context").?.object;
+    try testing.expectEqualStrings(",", ctx.get("triggerCharacter").?.string);
+    try testing.expect(ctx.get("isRetrigger").?.bool);
+    // "fn f(é: u8, b: u8)": b's offsets in UTF-16 units are 12..17.
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"signatures\":[{{\"label\":\"fn f(é: u8, b: u8)\",\"parameters\":[{{\"label\":[5,10]}},{{\"label\":[12,17]}}]}}],\"activeParameter\":1}}}}", .{try idOf(&r, "textDocument/signatureHelp")});
+    try testing.expectEqualStrings("fn f(é: u8, b: u8)", r.s.signature.label());
+    const bold = r.s.signature.bold.?;
+    try testing.expectEqualStrings("b: u8", r.s.signature.label()[bold[0]..bold[1]]);
+    try testing.expectEqual(&o.doc, r.s.signature.doc.?);
+    // Asked again, none: hidden.
+    try testing.expect(try r.s.askSignature(&o.doc, 0, null, true, false));
+    try r.frame(0);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":null}}", .{try idOf(&r, "textDocument/signatureHelp")});
+    try testing.expectEqual(0, r.s.signature.label().len);
+}
+
+test "symbols: a document's nested ones flattened with their depth; the workspace's asked per query, the older cancelled" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("b.zig", "const S = struct {\n    fn f() void {}\n};\n");
+    try r.frame(0);
+    try r.answerInit(caps_262);
+    try testing.expect(try r.s.askSymbols(&o.doc, false, ""));
+    try r.frame(0);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"name\":\"S\",\"kind\":23,\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":2,\"character\":2}}}},\"selectionRange\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":7}}}},\"children\":[{{\"name\":\"f\",\"detail\":\"fn () void\",\"kind\":12,\"range\":{{\"start\":{{\"line\":1,\"character\":4}},\"end\":{{\"line\":1,\"character\":18}}}},\"selectionRange\":{{\"start\":{{\"line\":1,\"character\":7}},\"end\":{{\"line\":1,\"character\":8}}}}}}]}}]}}", .{try idOf(&r, "textDocument/documentSymbol")});
+    const list = r.s.symbols.list;
+    try testing.expectEqual(2, list.len);
+    try testing.expectEqualStrings("S", list[0].name);
+    try testing.expectEqual(0, list[0].depth);
+    try testing.expectEqualStrings("f", list[1].name);
+    try testing.expectEqual(1, list[1].depth);
+    try testing.expectEqualStrings("fn () void", list[1].detail);
+    try testing.expectEqual([2]usize{ 26, 27 }, offsetsOf(list[1].place, &o.doc));
+    try testing.expect(!r.s.symbols.workspace);
+
+    // The workspace's: typed "f", then "fo": the first cancelled.
+    try testing.expect(try r.s.askSymbols(&o.doc, true, "f"));
+    try r.frame(0);
+    const first = try idOf(&r, "workspace/symbol");
+    try testing.expect(try r.s.askSymbols(&o.doc, true, "fo"));
+    try r.frame(0);
+    try testing.expectEqual(first, (try r.last("$/cancelRequest")).object.get("params").?.object.get("id").?.integer);
+    try testing.expectEqualStrings("fo", (try r.last("workspace/symbol")).object.get("params").?.object.get("query").?.string);
+    var bb: [600]u8 = undefined;
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"name\":\"foo\",\"kind\":12,\"containerName\":\"S\",\"location\":{{\"uri\":\"{s}\",\"range\":{{\"start\":{{\"line\":1,\"character\":7}},\"end\":{{\"line\":1,\"character\":8}}}}}}}}]}}", .{ try idOf(&r, "workspace/symbol"), try uriOf(&r, &bb, "b.zig") });
+    try testing.expect(r.s.symbols.workspace);
+    try testing.expectEqualStrings("foo", r.s.symbols.list[0].name);
+    try testing.expectEqualStrings("S", r.s.symbols.list[0].detail);
+    try testing.expectStringEndsWith(r.s.symbols.list[0].path, "b.zig");
+}
+
+test "inlay hints: the lines asked once, shown as hints after their place, following edits; off drops them" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("b.zig", "const x = f();\n");
+    try r.frame(0);
+    try r.answerInit(caps_262);
+    try r.s.askInlayHints(&o.doc, 0, 15);
+    try r.s.askInlayHints(&o.doc, 0, 15); // the same: not asked again
+    try r.frame(0);
+    try testing.expectEqual(1, r.count("textDocument/inlayHint"));
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"position\":{{\"line\":0,\"character\":7}},\"label\":[{{\"value\":\": \"}},{{\"value\":\"u8\"}}],\"paddingLeft\":false}}]}}", .{try idOf(&r, "textDocument/inlayHint")});
+    const hints = only(&o.doc.editor.decorations, "inlay:zig");
+    try testing.expectEqual(1, hints.len);
+    try testing.expectEqualStrings(": u8", hints[0].hint);
+    try testing.expectEqual(7, hints[0].start);
+    try o.doc.editor.run(0, .{ .select = .{ .tail = 0, .head = 0 } });
+    try o.doc.editor.run(0, .{ .insert = .{ .text = "pub " } });
+    _ = o.doc.editor.decorations.sync(&o.doc.editor.buffer);
+    try testing.expectEqual(11, only(&o.doc.editor.decorations, "inlay:zig")[0].start);
+    r.s.dropInlayHints();
+    try testing.expectEqual(0, only(&o.doc.editor.decorations, "inlay:zig").len);
+}
+
+test "formatting: the server's edits applied in one step; a selection formats its range; edited meanwhile, not applied" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("b.zig", "const  x=1;\n");
+    try o.doc.editor.run(Buffer.local, .{ .insert = .{ .text = "" } }); // modified: not saved after
+    try r.frame(0);
+    try r.answerInit(caps_262);
+    try testing.expect(try r.s.askFormat(&o.doc, null, 4, true));
+    try r.frame(0);
+    const opts = (try r.last("textDocument/formatting")).object.get("params").?.object.get("options").?.object;
+    try testing.expectEqual(4, opts.get("tabSize").?.integer);
+    try testing.expect(opts.get("insertSpaces").?.bool);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":5}},\"end\":{{\"line\":0,\"character\":7}}}},\"newText\":\" \"}},{{\"range\":{{\"start\":{{\"line\":0,\"character\":8}},\"end\":{{\"line\":0,\"character\":9}}}},\"newText\":\" = \"}}]}}", .{try idOf(&r, "textDocument/formatting")});
+    const b = &o.doc.editor.buffer;
+    const now = try b.text.dupe(testing.allocator, 0, b.len());
+    defer testing.allocator.free(now);
+    try testing.expectEqualStrings("const x = 1;\n", now);
+    try o.doc.editor.run(Buffer.local, .{ .undo = .{} });
+    try testing.expectEqual(12, b.len());
+    // A selection: rangeFormatting.
+    try testing.expect(try r.s.askFormat(&o.doc, .{ 0, 5 }, 2, false));
+    try r.frame(0);
+    _ = try r.last("textDocument/rangeFormatting");
+    // Typed while it waited: its edits are for older text.
+    try o.doc.editor.run(Buffer.local, .{ .insert = .{ .text = "x" } });
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":1}}}},\"newText\":\"C\"}}]}}", .{try idOf(&r, "textDocument/rangeFormatting")});
+    try testing.expect(b.text.byteAt(0) != 'C');
+    try testing.expectEqualStrings("The text changed while it was being formatted; format again.", r.s.notice.?.text);
+}
+
+test "progress: begin, reports, end in the status bar's words; another token's report ignored" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    _ = try r.open("b.zig", "x\n");
+    try r.frame(0);
+    try r.answerInit(caps_262);
+    var buf: [256]u8 = undefined;
+    try testing.expectEqualStrings("", r.s.progressText(&buf));
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":{{\"token\":7,\"value\":{{\"kind\":\"begin\",\"title\":\"Indexing\",\"percentage\":0}}}}}}", .{});
+    try testing.expectEqualStrings("zls: Indexing 0%", r.s.progressText(&buf));
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":{{\"token\":7,\"value\":{{\"kind\":\"report\",\"message\":\"src/a.zig\",\"percentage\":40}}}}}}", .{});
+    try testing.expectEqualStrings("zls: Indexing 40% — src/a.zig", r.s.progressText(&buf));
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":{{\"token\":\"other\",\"value\":{{\"kind\":\"report\",\"percentage\":90}}}}}}", .{});
+    try testing.expectEqualStrings("zls: Indexing 40% — src/a.zig", r.s.progressText(&buf));
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":{{\"token\":7,\"value\":{{\"kind\":\"end\"}}}}}}", .{});
+    try testing.expectEqualStrings("", r.s.progressText(&buf));
+}
+
+test "files changed outside: didChangeWatchedFiles with each kind, only those in the folder" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    _ = try r.open("b.zig", "x\n");
+    try r.frame(0);
+    try r.answerInit(caps_262);
+    const in = try std.fmt.allocPrint(r.arena.allocator(), "{s}/new.zig", .{r.s.root});
+    try r.s.filesChanged(&.{in}, &.{}, &.{ "/elsewhere/x.zig", in });
+    try r.frame(0);
+    const changes = (try r.last("workspace/didChangeWatchedFiles")).object.get("params").?.object.get("changes").?.array.items;
+    try testing.expectEqual(2, changes.len);
+    try testing.expectEqual(1, changes[0].object.get("type").?.integer);
+    try testing.expectEqual(3, changes[1].object.get("type").?.integer);
+    try testing.expectStringEndsWith(changes[0].object.get("uri").?.string, "/new.zig");
 }
