@@ -907,6 +907,7 @@ pub const View = struct {
     pub fn deinit(v: *View) void {
         if (v.formatting) |r| if (r.job) |j| j.deinit();
         v.linting.deinit(v.editor.gpa);
+        v.server_download.reset();
         v.contrast_cache.deinit(v.editor.gpa);
         v.keymap.deinit();
         v.find_bar.deinit(v.editor.gpa);

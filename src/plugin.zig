@@ -863,7 +863,16 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
             const ok = e.value_ptr.* == .string and e.value_ptr.string.len <= max_install_hint and oneLine(e.value_ptr.string);
             if (ok) s.install_hint = e.value_ptr.string else warn("{s}/plugin.json: language_servers.{s}.install_hint: not one line of text up to {d} bytes; left out", .{ path, name, max_install_hint });
         } else if (std.mem.eql(u8, k, "download")) {
-            s.download = downloadOf(path, name, e.value_ptr.*);
+            if (s.download == null) s.download = downloadOf(path, name, e.value_ptr.*) else warn("{s}/plugin.json: language_servers.{s}: both download and catalog; the first kept", .{ path, name });
+        } else if (std.mem.eql(u8, k, "catalog")) {
+            // #263: asked of a catalog when offered, on the systems swala
+            // downloads for.
+            const kind = if (e.value_ptr.* == .string) @import("lsp/catalog.zig").Kind.parse(e.value_ptr.string) else null;
+            if (kind == null) {
+                warn("{s}/plugin.json: language_servers.{s}.catalog: not a catalog swala knows (zigtools); left out", .{ path, name });
+            } else if (s.download != null) {
+                warn("{s}/plugin.json: language_servers.{s}: both download and catalog; the first kept", .{ path, name });
+            } else if (@import("lsp/download.zig").system != null) s.download = .{ .url = "", .sha256 = @splat(0), .size = 0, .format = .tar_xz, .catalog = kind };
         } else if (!known(k, &.{ "name", "language" }))
             warn("{s}/plugin.json: language_servers.{s}.{s}: not a setting; left out", .{ path, name, k });
     }
@@ -1028,7 +1037,7 @@ fn downloadOf(path: []const u8, name: []const u8, v: std.json.Value) ?Download {
         warn(bad, .{ path, name, sys, "size isn't a number of bytes up to 512 MiB" });
         return null;
     }
-    const formats = [_]struct { []const u8, @import("lsp/download.zig").Format }{ .{ "gz", .gz }, .{ "tar.gz", .tar_gz }, .{ "zip", .zip }, .{ "none", .none } };
+    const formats = [_]struct { []const u8, @import("lsp/download.zig").Format }{ .{ "gz", .gz }, .{ "tar.gz", .tar_gz }, .{ "tar.xz", .tar_xz }, .{ "zip", .zip }, .{ "none", .none } };
     const f = str(o, "format") orelse "";
     const format = for (formats) |x| {
         if (std.mem.eql(u8, x[0], f)) break x[1];
@@ -2580,6 +2589,29 @@ test "a server's download (#99): this system's entry read and checked; the comma
     }
 }
 
+test "a server's catalog (#263): zigtools read; the command made bin/<name> as a download's; an unknown catalog left out" {
+    if (@import("lsp/download.zig").system == null) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = (try parseTest(a,
+        \\{ "schema": 1, "id": "zig", "name": "Zig", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "language_servers": [ { "name": "zls", "language": "zig", "command": ["zls"], "catalog": "zigtools" } ] } }
+    , "zig")).?;
+    const s = p.language_servers[0];
+    try testing.expectEqualStrings("/p/rust/bin/zls", s.command[0]); // parseTest's folder
+    try testing.expectEqual(.zigtools, s.download.?.catalog.?);
+    const was = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = was;
+    const q = (try parseTest(a,
+        \\{ "schema": 1, "id": "zig", "name": "Zig", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "language_servers": [ { "name": "zls", "language": "zig", "command": ["zls"], "catalog": "elsewhere" } ] } }
+    , "zig")).?;
+    try testing.expect(q.language_servers[0].download == null);
+    try testing.expectEqualStrings("zls", q.language_servers[0].command[0]);
+}
+
 test "a plugin's formatters (#101): a name, languages and a command, bin/ made absolute; bad ones left out" {
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
@@ -2640,6 +2672,11 @@ test "built-in plugins (#105): TypeScript and Emmet's manifests read whole" {
     const em = (try parse(a, @embedFile("built_in_emmet"), "emmet", "/usr/share/swala/plugins/emmet", .distribution, "0.5.0")).?;
     try testing.expectEqual(4, em.language_servers.len);
     try testing.expectEqualStrings("emmet-language-server", em.language_servers[0].command[0]);
+    // #263: ZLS asked of zigtools, on PATH first.
+    const zig = (try parse(a, @embedFile("built_in_zig"), "zig", "/usr/share/swala/plugins/zig", .distribution, "0.5.0")).?;
+    try testing.expectEqual(1, zig.language_servers.len);
+    try testing.expectEqualStrings("/usr/share/swala/plugins/zig/bin/zls", zig.language_servers[0].command[0]);
+    if (@import("lsp/download.zig").system != null) try testing.expectEqual(.zigtools, zig.language_servers[0].download.?.catalog.?);
 }
 
 test "built-in plugins (#105): a distribution's plugin downloads its servers into the user's servers folder" {

@@ -1659,6 +1659,8 @@ test {
     _ = @import("lsp/framing.zig");
     _ = @import("lsp/position.zig");
     _ = @import("lsp/download.zig");
+    _ = @import("lsp/minisign.zig");
+    _ = @import("lsp/catalog.zig");
     // Language servers run on Linux only (pipes and processes by syscall).
     if (@import("builtin").os.tag == .linux) {
         _ = @import("lsp/Client.zig");
