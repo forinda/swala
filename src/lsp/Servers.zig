@@ -852,9 +852,22 @@ fn nodePath(s: *Servers) ?[]const u8 {
 /// servers start with (and `sv` looks there).
 fn onPath(s: *Servers, sv: *const Server) bool {
     if (sv.tool.ignore_system_path) return false;
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const e = s.files.env orelse return false;
     const root: ?[]const u8 = if (s.root.len > 0) s.root else null;
-    return @import("../format.zig").program(&buf, s.gpa, s.files.io, s.files.env, root, s.config.env, std.fs.path.basename(sv.argv[0])) != null;
+    var arena: std.heap.ArenaAllocator = .init(s.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var map = e.merged(a, root, s.config.env) catch return false;
+    // Its own variables over them, as `tool_path.resolve` lays them when
+    // it starts: the PATH looked on is the one it would run with.
+    for (sv.tool.env) |v| if (v.value) |val| {
+        map.put(v.name, tool_path.fill(a, val, &map, root) catch return false) catch return false;
+    } else {
+        _ = map.orderedRemove(v.name);
+    };
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const name = std.fs.path.basename(sv.argv[0]);
+    return env_probe.which(&buf, s.files.io, &map, name).ptr != name.ptr;
 }
 
 fn forgetNode(s: *Servers) void {
@@ -3411,6 +3424,43 @@ test "node runtime (#298 review): a server of the same name on PATH, or a binary
     try r.frame(0);
     try testing.expect(r.s.offer() == null);
     try testing.expectEqual(2, r.f.launches);
+}
+
+test "node runtime (#332 review): the PATH looked on is the server's own (binary.env): a program of its name elsewhere doesn't skip Node" {
+    if (builtin.os.tag != .linux or runtime_.node == null) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    try r.tmp.dir.createDirPath(testing.io, "ts/bin");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "ts/bin/tsls", .data = "#!/usr/bin/env node\n", .flags = .{ .permissions = .executable_file } });
+    try r.tmp.dir.createDirPath(testing.io, "sys");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "sys/tsls", .data = "#!/bin/sh\n", .flags = .{ .permissions = .executable_file } });
+    try r.tmp.dir.createDirPath(testing.io, "empty");
+    var env: env_probe.Env = .{ .gpa = testing.allocator, .process = .init(testing.allocator) };
+    defer env.deinit();
+    try env.process.put("PATH", try std.fmt.allocPrint(a, "{s}/sys", .{root}));
+    r.s.files.env = &env;
+    defer r.s.files.env = null;
+    const cmd = try a.alloc([]const u8, 2);
+    cmd[0] = try std.fmt.allocPrint(a, "{s}/ts/bin/tsls", .{root});
+    cmd[1] = "--stdio";
+    const vars = [_]env_probe.Var{.{ .name = "PATH", .value = try std.fmt.allocPrint(a, "{s}/empty", .{root}) }};
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "typescript", .command = cmd, .file_types = &.{".ts"}, .plugin = "typescript", .runtime = .node, .binary = .{ .env = &vars } },
+    };
+    r.config.language_servers = &servers;
+    r.s.runtimes = try std.fmt.allocPrint(a, "{s}/runtimes", .{root});
+    _ = try r.open("a.ts", "let x = 1;\n");
+    try r.frame(0);
+    // Its PATH has no tsls: the plugin's copy runs, and wants Node.
+    try testing.expect(r.s.offer() != null);
+    try testing.expectEqual(0, r.f.launches);
 }
 
 fn newServerOnce(gpa: std.mem.Allocator) !void {

@@ -625,3 +625,23 @@ test "terminal (#298 review): a tab closed before its shell has ended: the shell
         try h.frame();
     }
 }
+
+test "terminal (#332 review): Ctrl+K, Ctrl+K, then a key of no chord: both Ctrl+Ks the shell's" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("cat -v") });
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
+    h.key(.k, .{ .ctrl = true });
+    h.key(.k, .{ .ctrl = true });
+    h.key(.q, .{ .ctrl = true, .alt = true });
+    h.w.inject(.{ .text = .init("Z") });
+    h.key(.enter, .{});
+    try waitFor(&h, "^K^K");
+}

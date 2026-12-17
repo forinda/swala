@@ -138,9 +138,14 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 // Strokes held for a chord before this key: the shell's
                 // if it comes to nothing of swala's.
                 const held = v.keymap.pending;
-                switch (v.keymap.press(k)) {
+                const result = v.keymap.press(k);
+                // A chord broken by this key: its strokes the shell's,
+                // whatever the key comes to.
+                const dropped = if (v.keymap.broke) held.slice() else held.slice()[0..0];
+                switch (result) {
                     .action => |a| if (terminalPasses(a)) {
                         took = true;
+                        for (dropped) |st| _ = v.terminals.key(st.key, .{ .ctrl = st.ctrl, .shift = st.shift, .alt = st.alt }, f.sources);
                         // Over the terminal, the tabs are the terminals'.
                         if (a == .next_tab or a == .previous_tab) {
                             v.keymap.reset();
@@ -154,6 +159,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     // Ctrl+T, the theme picker): held.
                     .pending => if (v.keymap.pendingLeadsTo(terminalPasses)) {
                         took = true;
+                        for (dropped) |st| _ = v.terminals.key(st.key, .{ .ctrl = st.ctrl, .shift = st.shift, .alt = st.alt }, f.sources);
                         continue;
                     },
                     .none => {},

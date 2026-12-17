@@ -286,6 +286,10 @@ pub const Keymap = struct {
     /// The last key of the chord that ran last: its repeats are taken
     /// (they'd type it), until another key is pressed.
     chord_end: ?zui.Key = null,
+    /// Whether the last `press` broke the chord pending before it (its
+    /// strokes dropped, the key taken on its own): for those strokes to
+    /// go where keys of no binding go.
+    broke: bool = false,
 
     /// Longest chord.
     pub const max_strokes = 4;
@@ -527,6 +531,7 @@ pub const Keymap = struct {
     /// that breaks a chord counts on its own. Modifier and lock keys
     /// pressed alone change nothing.
     pub fn press(km: *Keymap, k: zui.Event.Key) Result {
+        km.broke = false;
         if (isModifier(k.key)) return if (km.pending.len > 0) .pending else .none;
         if (k.repeat) {
             if (km.pending.len > 0) return .pending; // the held first stroke
@@ -535,6 +540,7 @@ pub const Keymap = struct {
         if (km.pending.len > 0) {
             const result = km.follow(k);
             if (result != .none) return result;
+            km.broke = true;
         }
         return km.follow(k);
     }

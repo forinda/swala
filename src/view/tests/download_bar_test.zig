@@ -372,12 +372,21 @@ test "#263 (#298 review): `zig version` asked off the frame: a Zig that hangs do
     s.server = sv;
     var net: Net = .{};
     // One that hangs: asked, and the window goes on.
-    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zigbin/zig", .data = "#!/bin/sh\nsleep 30\n", .flags = .{ .permissions = .executable_file } });
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zigbin/zig", .data = "#!/bin/sh\nexec /bin/sleep 2\n", .flags = .{ .permissions = .executable_file } });
     const t = std.Io.Timestamp.now(testing.io, .awake);
     try bar.begin(&r.view, &net, sv);
     try testing.expect(t.untilNow(testing.io, .awake).toMilliseconds() < 1000);
     try testing.expectEqual(.version, s.step);
     s.cancelProbe();
+    // The cancelled one drained, so the next asks afresh (a probe still
+    // running would be its answer).
+    for (0..800) |_| {
+        try bar.probed(&r.view, &net);
+        if (s.probe == null) break;
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try testing.expect(s.probe == null);
+    try testing.expectEqual(.file, s.step);
     // One that answers: the catalog asked for its version.
     try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zigbin/zig", .data = "#!/bin/sh\necho 0.15.1\n", .flags = .{ .permissions = .executable_file } });
     try bar.begin(&r.view, &net, sv);
