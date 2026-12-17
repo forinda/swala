@@ -256,7 +256,7 @@ pub const Completion = struct {
     }
 };
 
-const Server = struct {
+pub const Server = struct {
     /// The LSP language id; owned.
     language: []u8,
     /// Owned.
@@ -265,6 +265,13 @@ const Server = struct {
     builtin: bool,
     /// How to install its program (#212); owned, empty for none.
     install_hint: []u8 = &.{},
+    /// Its plugin's download for this system (#99): `url` and `program`
+    /// owned. The program goes to `argv[0]` (`<plugin>/bin/<name>`).
+    download: ?Download = null,
+    /// Not found, with a download: the window offers it (`offer`);
+    /// `declined`: "Not now", for the run.
+    wants_download: bool = false,
+    declined: bool = false,
     /// How its program is chosen and run (#151); `env` owned.
     tool: Client.Tool = .{},
     /// Its settings, copied (the config holding them goes on a reload),
@@ -449,6 +456,10 @@ fn freeServer(s: *Servers, sv: *Server) void {
     s.gpa.free(sv.source);
     s.gpa.free(sv.inlay_source);
     s.gpa.free(sv.install_hint);
+    if (sv.download) |d| {
+        s.gpa.free(d.url);
+        s.gpa.free(d.program);
+    }
     s.gpa.destroy(sv);
 }
 
@@ -758,6 +769,25 @@ pub fn filesChanged(s: *Servers, created: []const []const u8, changed: []const [
     for (s.servers.items) |sv| try sv.client.didChangeWatchedFiles(events.items);
 }
 
+/// A server whose program its plugin can download, not declined (#99):
+/// the window offers it.
+pub fn offer(s: *Servers) ?*Server {
+    for (s.servers.items) |sv| if (sv.wants_download and !sv.declined) return sv;
+    return null;
+}
+
+/// "Not now": not offered again this run.
+pub fn decline(sv: *Server) void {
+    sv.declined = true;
+}
+
+/// Its program downloaded and in place: started now.
+pub fn installed(s: *Servers, sv: *Server) void {
+    sv.wants_download = false;
+    sv.gave_up = false;
+    s.start(sv);
+}
+
 /// Whether `path` is a regular file: a place a server names is opened
 /// only then (a FIFO would hold the open, and the window).
 pub fn regularFile(s: *const Servers, path: []const u8) bool {
@@ -978,7 +1008,13 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     var init_options = if (set.settings) |v| try copyValue(s.gpa, v) else null;
     errdefer if (init_options) |*o| o.deinit();
     const hint = try s.gpa.dupe(u8, set.install_hint);
-    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .install_hint = hint, .init_options = init_options, .source = source, .inlay_source = inlay_source, .client = .init(s.gpa), .tool = .{
+    errdefer s.gpa.free(hint);
+    const dl: ?Download = if (set.download) |d| blk: {
+        const url = try s.gpa.dupe(u8, d.url);
+        errdefer s.gpa.free(url);
+        break :blk .{ .url = url, .sha256 = d.sha256, .size = d.size, .format = d.format, .program = try s.gpa.dupe(u8, d.program) };
+    } else null;
+    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .install_hint = hint, .download = dl, .init_options = init_options, .source = source, .inlay_source = inlay_source, .client = .init(s.gpa), .tool = .{
         .env = vars,
         .explicit = b.path != null,
         .ignore_system_path = b.ignore_system_path,
@@ -1051,6 +1087,12 @@ fn start(s: *Servers, sv: *Server) void {
             // Not installed: nothing to say but once, at info.
             if (!s.zls_missing) log.info("{s}: not found on PATH; no language server for {s} files", .{ sv.argv[0], sv.language });
             s.zls_missing = true;
+            sv.gave_up = true;
+            return;
+        } else if (sv.download != null and sv.tool.bundled) {
+            // Its plugin downloads it (#99): the window offers to.
+            log.info("{s}: not found; its plugin can download it", .{sv.argv[0]});
+            sv.wants_download = true;
             sv.gave_up = true;
             return;
         } else if (sv.install_hint.len > 0) {
@@ -1620,6 +1662,8 @@ pub const Set = struct {
     bundled: bool = false,
     /// How to install its program (#212); empty: none given.
     install_hint: []const u8 = "",
+    /// Its plugin's download (#99).
+    download: ?Download = null,
 
     /// The program and its arguments: `binary.path` in the command's
     /// first place, `binary.args` in the rest's.
@@ -1636,6 +1680,7 @@ pub const Set = struct {
 };
 
 const Binary = @import("../config.zig").Binary;
+pub const Download = @import("download.zig").Download;
 
 /// Where a `binary` came from, as the status bar says it.
 fn fromText(b: ?Binary) []const u8 {
@@ -1685,11 +1730,11 @@ pub fn setFor(config: *const Config, o: *const Files.Open) ?Set {
             if (std.mem.eql(u8, n, ls.language)) break true;
         } else false else false;
         if (!hit) continue;
-        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint };
+        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint, .download = ls.download };
         // A binary alone: Zig's built-in zls run its way, else its path.
         const zig_builtin = ls.command == null and b.path == null and std.mem.eql(u8, ls.language, "zig");
         const command = ls.command orelse if (zig_builtin) zls else if (b.path != null) &.{} else return null;
-        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint };
+        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download };
     }
     for (config.language_servers) |ls| if (std.mem.eql(u8, ls.language, "zig")) return null;
     const l = o.language orelse return null;
@@ -2857,4 +2902,64 @@ test "files changed outside: didChangeWatchedFiles with each kind, only those in
     try testing.expectEqual(1, changes[0].object.get("type").?.integer);
     try testing.expectEqual(3, changes[1].object.get("type").?.integer);
     try testing.expectStringEndsWith(changes[0].object.get("uri").?.string, "/new.zig");
+}
+
+test "server downloads (#99): a plugin's server not found, with a download, is offered; Not now holds for the run; installed, it starts" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const servers = [_]@import("../config.zig").LanguageServer{.{
+        .language = "rust",
+        .command = &.{"/p/rust/bin/ra"},
+        .file_types = &.{".rs"},
+        .plugin = "rust",
+        .install_hint = "cargo install ra",
+        .download = .{ .url = "https://example.org/ra.gz", .sha256 = @splat(1), .size = 10, .format = .gz },
+    }};
+    r.config.language_servers = &servers;
+    r.f.fail = error.NotFound;
+    _ = try r.open("a.rs", "fn main() {}\n");
+    try r.frame(0);
+    // Offered, not the install hint.
+    try testing.expect(r.s.notice == null);
+    const sv = r.s.offer().?;
+    try testing.expectEqualStrings("/p/rust/bin/ra", sv.argv[0]);
+    try testing.expectEqual(10, sv.download.?.size);
+    // Installed: started, the file sent to it once it's up.
+    r.f.fail = null;
+    r.s.installed(sv);
+    try r.frame(0);
+    try testing.expectEqual(1, r.f.launches);
+    try testing.expect(r.s.offer() == null);
+    try r.answerInit("{\"capabilities\":{\"textDocumentSync\":1}}");
+    try r.frame(0);
+    _ = try r.last("textDocument/didOpen");
+}
+
+test "server downloads (#99): Not now: not offered again; a server with no download says its install hint" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "rust", .command = &.{"/p/rust/bin/ra"}, .file_types = &.{".rs"}, .plugin = "rust", .download = .{ .url = "https://example.org/ra.gz", .sha256 = @splat(1), .size = 10, .format = .gz } },
+        .{ .language = "go", .command = &.{"/p/go/bin/gopls"}, .file_types = &.{".go"}, .plugin = "go", .install_hint = "go install gopls" },
+    };
+    r.config.language_servers = &servers;
+    r.f.fail = error.NotFound;
+    _ = try r.open("a.rs", "fn main() {}\n");
+    try r.frame(0);
+    decline(r.s.offer().?);
+    try testing.expect(r.s.offer() == null);
+    _ = try r.open("b.go", "package main\n");
+    try r.frame(0);
+    try testing.expect(r.s.offer() == null);
+    try testing.expect(std.mem.indexOf(u8, r.s.notice.?.text, "go install gopls") != null);
 }

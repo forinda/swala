@@ -72,7 +72,12 @@ pub const Server = struct {
     settings: ?std.json.Value = null,
     /// How to install its program, said when it isn't there (#212).
     install_hint: []const u8 = "",
+    /// Its program for this system, downloaded when it isn't on `PATH`
+    /// or in `bin/` (#99); `command[0]` is then `bin/<name>`.
+    download: ?Download = null,
 };
+
+pub const Download = @import("lsp/download.zig").Download;
 
 /// A plugin as its manifest says.
 pub const Plugin = struct {
@@ -786,12 +791,21 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
         } else if (std.mem.eql(u8, k, "install_hint")) {
             const ok = e.value_ptr.* == .string and e.value_ptr.string.len <= max_install_hint and oneLine(e.value_ptr.string);
             if (ok) s.install_hint = e.value_ptr.string else warn("{s}/plugin.json: language_servers.{s}.install_hint: not one line of text up to {d} bytes; left out", .{ path, name, max_install_hint });
-        } else if (!known(k, &.{ "name", "language", "download" }))
+        } else if (std.mem.eql(u8, k, "download")) {
+            s.download = downloadOf(path, name, e.value_ptr.*);
+        } else if (!known(k, &.{ "name", "language" }))
             warn("{s}/plugin.json: language_servers.{s}.{s}: not a setting; left out", .{ path, name, k });
     }
     if (s.command.len == 0) {
         warn("{s}/plugin.json: language_servers.{s}: no command; server left out", .{ path, name });
         return null;
+    }
+    // A download: the program is the plugin's own, in `bin/`, found on
+    // `PATH` first.
+    if (s.download != null and std.mem.indexOfScalar(u8, s.command[0], '/') == null) {
+        const cmd = try a.dupe([]const u8, s.command);
+        cmd[0] = try std.fmt.allocPrint(a, "bin/{s}", .{s.command[0]});
+        s.command = cmd;
     }
     const program = s.command[0];
     if (std.mem.startsWith(u8, program, "bin/")) {
@@ -808,6 +822,62 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
         return null;
     }
     return s;
+}
+
+/// This system's entry of a server's `download`, checked: an `https://`
+/// URL, a SHA-256 in hex, a size within `download.max_size`, a known
+/// format and, for an archive, the program's relative path in it. Other
+/// systems' entries are passed over; a bad one is warned of and left out
+/// (the server stays, as found on `PATH` or in `bin/`).
+fn downloadOf(path: []const u8, name: []const u8, v: std.json.Value) ?Download {
+    const sys = @import("lsp/download.zig").system orelse return null;
+    if (v != .object) {
+        warn("{s}/plugin.json: language_servers.{s}.download: not an object; left out", .{ path, name });
+        return null;
+    }
+    const t = v.object.get(sys) orelse return null;
+    const bad = "{s}/plugin.json: language_servers.{s}.download.{s}: {s}; left out";
+    if (t != .object) {
+        warn(bad, .{ path, name, sys, "not an object" });
+        return null;
+    }
+    const o = t.object;
+    const url = str(o, "url") orelse "";
+    if (!std.mem.startsWith(u8, url, "https://") or url.len > 2048 or !oneLine(url)) {
+        warn(bad, .{ path, name, sys, "url isn't an https:// URL" });
+        return null;
+    }
+    var sha: [32]u8 = undefined;
+    const hex = str(o, "sha256") orelse "";
+    if (hex.len != 64 or (std.fmt.hexToBytes(&sha, hex) catch null) == null) {
+        warn(bad, .{ path, name, sys, "sha256 isn't 64 hex digits" });
+        return null;
+    }
+    const size = o.get("size") orelse .null;
+    if (size != .integer or size.integer < 1 or size.integer > @import("lsp/download.zig").max_size) {
+        warn(bad, .{ path, name, sys, "size isn't a number of bytes up to 512 MiB" });
+        return null;
+    }
+    const formats = [_]struct { []const u8, @import("lsp/download.zig").Format }{ .{ "gz", .gz }, .{ "tar.gz", .tar_gz }, .{ "zip", .zip }, .{ "none", .none } };
+    const f = str(o, "format") orelse "";
+    const format = for (formats) |x| {
+        if (std.mem.eql(u8, x[0], f)) break x[1];
+    } else {
+        warn(bad, .{ path, name, sys, "format isn't gz, tar.gz, zip or none" });
+        return null;
+    };
+    const program = str(o, "program") orelse "";
+    if (format == .tar_gz or format == .zip) {
+        var parts = std.mem.splitScalar(u8, program, '/');
+        const ok = program.len > 0 and program.len <= 1024 and while (parts.next()) |p| {
+            if (p.len == 0 or std.mem.eql(u8, p, ".") or std.mem.eql(u8, p, "..") or !oneLine(p)) break false;
+        } else true;
+        if (!ok) {
+            warn(bad, .{ path, name, sys, "program isn't a relative path in the archive" });
+            return null;
+        }
+    }
+    return .{ .url = url, .sha256 = sha, .size = @intCast(size.integer), .format = format, .program = program };
 }
 
 fn grammar(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?Grammar {
@@ -2269,5 +2339,51 @@ test "check (#234): a plugin's code is read and checked" {
         , .{i}) });
         if (c.module) |m| try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/p.wasm", .{dir}), .data = m });
         try testing.expectEqual(c.problems, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
+    }
+}
+
+test "a server's download (#99): this system's entry read and checked; the command made bin/<name>; bad entries left out" {
+    const sys = @import("lsp/download.zig").system orelse return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const hash = "abababababababababababababababababababababababababababababababab";
+    const ok = try std.fmt.allocPrint(a,
+        \\{{ "schema": 1, "id": "rust", "name": "Rust", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "ra", "language": "rust", "command": ["rust-analyzer", "--stdio"],
+        \\    "download": {{ "{s}": {{ "url": "https://example.org/ra.zip", "sha256": "{s}", "size": 1000, "format": "zip", "program": "bin/ra" }},
+        \\                  "windows-x86_64": {{ "url": "nope" }} }} }} ] }} }}
+    , .{ sys, hash });
+    const p = (try parseTest(a, ok, "rust")).?;
+    const s = p.language_servers[0];
+    try testing.expectEqualStrings("/p/rust/bin/rust-analyzer", s.command[0]);
+    try testing.expectEqualStrings("--stdio", s.command[1]);
+    const d = s.download.?;
+    try testing.expectEqualStrings("https://example.org/ra.zip", d.url);
+    try testing.expectEqual(0xab, d.sha256[31]);
+    try testing.expectEqual(1000, d.size);
+    try testing.expectEqual(.zip, d.format);
+    try testing.expectEqualStrings("bin/ra", d.program);
+
+    // Each bad entry: warned of and left out; the server stays.
+    const was = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = was;
+    for ([_][]const u8{
+        "\"url\": \"http://example.org/ra\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1, \"format\": \"gz\"",
+        "\"url\": \"https://example.org/ra\", \"sha256\": \"ab\", \"size\": 1, \"format\": \"gz\"",
+        "\"url\": \"https://example.org/ra\", \"sha256\": \"" ++ hash ++ "\", \"size\": 0, \"format\": \"gz\"",
+        "\"url\": \"https://example.org/ra\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1, \"format\": \"rar\"",
+        "\"url\": \"https://example.org/ra\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1, \"format\": \"zip\", \"program\": \"../ra\"",
+        "\"url\": \"https://example.org/ra\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1, \"format\": \"tar.gz\"",
+    }) |entry| {
+        const text = try std.fmt.allocPrint(a,
+            \\{{ "schema": 1, "id": "rust", "name": "Rust", "version": "1.0.0", "swala": ">=0.1.0",
+            \\  "contributes": {{ "language_servers": [ {{ "name": "ra", "language": "rust", "command": ["rust-analyzer"],
+            \\    "download": {{ "{s}": {{ {s} }} }} }} ] }} }}
+        , .{ sys, entry });
+        const q = (try parseTest(a, text, "rust")).?;
+        try testing.expect(q.language_servers[0].download == null);
+        try testing.expectEqualStrings("rust-analyzer", q.language_servers[0].command[0]);
     }
 }

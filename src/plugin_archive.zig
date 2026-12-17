@@ -99,6 +99,11 @@ pub fn unpack(a: *const Archive, io: std.Io, dir: std.Io.Dir) !void {
 
 /// RFC 1952: one member; its header, DEFLATE data and trailer.
 fn gunzip(gpa: std.mem.Allocator, gz: []const u8) Error![]u8 {
+    return gunzipAtMost(gpa, gz, max_unpacked);
+}
+
+/// `gunzip` with its own limit on the bytes unpacked (#99's downloads).
+pub fn gunzipAtMost(gpa: std.mem.Allocator, gz: []const u8, limit: usize) Error![]u8 {
     if (gz.len < 18) return error.Truncated;
     if (gz[0] != 0x1f or gz[1] != 0x8b or gz[2] != 8) return error.Malformed;
     const flg = gz[3];
@@ -114,7 +119,7 @@ fn gunzip(gpa: std.mem.Allocator, gz: []const u8) Error![]u8 {
     };
     if (flg & 2 != 0) i += 2; // FHCRC
     if (i + 8 > gz.len) return error.Truncated;
-    const out = zui.media.inflate.inflate(gpa, gz[i .. gz.len - 8], max_unpacked) catch |e| return switch (e) {
+    const out = zui.media.inflate.inflate(gpa, gz[i .. gz.len - 8], limit) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.TooLarge => error.TooLarge,
         error.Truncated => error.Truncated,
@@ -174,6 +179,41 @@ fn parse(gpa: std.mem.Allocator, tar: []const u8, top: *?[]const u8) Error![]Ent
     if (long != null) return error.Malformed;
     if (top.* == null) return error.Malformed; // nothing in it
     return out.toOwnedSlice(gpa);
+}
+
+/// The bytes of the regular file at `want` in `tar` (a path as tar wrote
+/// it, `./` aside), or null when there's none. Other entries (links,
+/// folders, devices) are passed over, never written: nothing in the tar
+/// leads anywhere. Headers are checked as `read` checks them.
+pub fn tarFile(tar: []const u8, want: []const u8) Error!?[]const u8 {
+    var long: ?[]const u8 = null;
+    var at: usize = 0;
+    var seen: usize = 0;
+    while (true) {
+        if (at + 512 > tar.len) return error.Truncated;
+        const h = tar[at..][0..512];
+        at += 512;
+        if (std.mem.allEqual(u8, h, 0)) return null;
+        if (!checksumOk(h)) return error.Malformed;
+        seen += 1;
+        if (seen > max_entries * 16) return error.TooLarge;
+        const size = try octal(h[124..136]);
+        const padded = std.mem.alignForward(u64, size, 512);
+        if (padded > tar.len - at) return error.Truncated;
+        const data = tar[at..][0..@intCast(size)];
+        at += @intCast(padded);
+        const kind = h[156];
+        if (kind == 'L') {
+            if (long != null or size > max_path + 1) return error.Malformed;
+            long = std.mem.sliceTo(data, 0);
+            continue;
+        }
+        const name = long orelse (headerName(h) catch null) orelse "";
+        long = null;
+        if (kind != '0' and kind != 0) continue;
+        const bare = if (std.mem.startsWith(u8, name, "./")) name[2..] else name;
+        if (std.mem.eql(u8, bare, want)) return data;
+    }
 }
 
 /// A ustar header's name: `prefix/name`, the prefix only with the magic.

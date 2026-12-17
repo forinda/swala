@@ -21,6 +21,9 @@ sets for now (formatters and linters come later):
       { "name": "rust-analyzer", "language": "rust", "file_types": [".rs"],
         "command": ["rust-analyzer"],  // on PATH, or "bin/<name>" in the plugin's folder
         "install_hint": "rustup component add rust-analyzer", // said once when it isn't there
+        "download": {                    // offered when it isn't on PATH or in bin/
+          "linux-x86_64": { "url": "https://github.com/rust-lang/rust-analyzer/releases/download/2025-01-06/rust-analyzer-x86_64-unknown-linux-gnu.gz",
+                            "sha256": "<64 hex digits>", "size": 18000000, "format": "gz" } },
         "settings": { "checkOnSave": true } }
     ],
     "themes": [
@@ -48,6 +51,19 @@ sets for now (formatters and linters come later):
   }
 }
 ```
+
+A language server is found on `PATH` first, then as `bin/<name>` in the plugin's folder. With a `download` for this
+system (`linux-x86_64`, `linux-aarch64`), a bar over the editor offers it the first time a file of its language opens:
+"rust-analyzer isn't installed. Download it (18.0 MB)?". The download is checked against its `sha256` and is never
+larger than `size`. The program is taken out of it by `format` and put in the plugin's `bin/`, then the server starts:
+
+- `gz`: one gzipped file.
+- `tar.gz`: the regular file at `program` in the archive.
+- `zip`: the entry named `program`, stored or deflated.
+- `none`: the download is the program.
+
+The bar shows progress with Cancel. Not Now holds until swala restarts. A failed download says why and offers Try Again.
+`url` must be `https://`, and a bad entry is left out with a warning in the log.
 
 A grammar is a [tree-sitter](https://tree-sitter.github.io/) parser compiled as a shared library, at
 `grammars/<name>/<arch>-<os>.so` in the plugin's folder (`x86_64-linux.so`, `aarch64-linux.so`; `.dylib` and `.dll`
