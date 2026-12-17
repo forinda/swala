@@ -31,6 +31,8 @@ const Lint = struct {
         x.plugin = .{ .id = "zl", .name = "Zig lint", .version = "1.0.0", .path = "/p/zl", .source = .user, .linters = &x.linter };
         x.enabled = .{&x.plugin};
         r.config.enabled = &x.enabled;
+        // No folder open (a folder must be trusted for linters, #152).
+        r.view.project.root = "";
     }
 };
 
@@ -105,4 +107,26 @@ test "#102: a result for a text changed since its run began is dropped" {
     try o.doc.editor.run(local, .{ .insert = .{ .text = "y" } });
     try settle(&r);
     try testing.expectEqual(0, problems(o).len);
+}
+
+test "#102: in a folder open but not trusted, linters don't run" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    var x: Lint = .{};
+    try x.use(&r, "#!/bin/sh\ncat >/dev/null\necho '-:1:1: error: ran'\n", .open, false);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    r.view.project.root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    defer r.view.project.root = "";
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.zig", .data = "ok\n" });
+    const o = try r.files.open("b.zig");
+    try settle(&r);
+    try testing.expectEqual(0, problems(o).len);
+    // Trusted: they do.
+    try r.view.trust.set(testing.allocator, r.view.project.root, true);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "c.zig", .data = "ok\n" });
+    const oc = try r.files.open("c.zig");
+    try settle(&r);
+    try testing.expectEqual(1, problems(oc).len);
 }
