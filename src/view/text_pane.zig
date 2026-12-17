@@ -921,6 +921,12 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     try @import("completion.zig").popup(v, f, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h });
     // A rename's prompt and the code actions' menu, at the caret (#261).
     try @import("lsp_actions.zig").popups(v, f, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h }, click_id);
+    // Signature help above the caret; the inlay hints of the lines shown
+    // asked for (#262). Not for another group's text.
+    if (!v.drawing_other) {
+        try @import("lsp_info.zig").popup(v, f, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h });
+        if (range.end > range.first) try @import("lsp_info.zig").inlayHints(v, v.lines.start(range.first), if (range.end < count) v.lines.start(range.end) else b.len());
+    }
     try scroll.bars(f, text_id, bounds, f.theme.scrollbar());
     // Where the matches are in the whole text: ticks on the right edge.
     // ponytail: placed by byte, not by line (lines may still be being

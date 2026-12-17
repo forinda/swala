@@ -68,6 +68,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "vim_mode": false,
   "completion": true,                  // suggestions as you type
   "conceal": true,                     // .env values as bullets until shown
+  "inlay_hints": true,                 // language servers' type and parameter hints
   "languages": { "markdown": { "tab_width": 2 } },
   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
   "language_servers": {                // by LSP language id

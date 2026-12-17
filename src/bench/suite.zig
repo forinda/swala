@@ -22,6 +22,9 @@
 //!   made a byte offset and back (`lsp/position.zig`, ms).
 //! - `lsp_diagnose_10k_1MB_line`: 20,000 positions in order on that line
 //!   made offsets, as a publish of 10,000 diagnostics maps them (ms).
+//! - `inlay_hints_10k_1MB` (#262): 10,000 inlay hints spread over a 1 MB
+//!   file of short lines made offsets and set as hint decorations, as
+//!   a reply is taken (`Servers.apply`'s work but the JSON; ms).
 //! - `type_100k_carets`: a character typed at 100,000 carets (one per
 //!   line), then undone (ms; #3's selection commands edit so).
 //! - `startup_cold_1MB`, `startup_warm_1MB` (#26): swala's start as
@@ -130,6 +133,7 @@ pub const Bench = struct {
             if (i == 0) try b.decoratedFrames(size);
             if (i == 0 and @import("builtin").os.tag == .linux) try b.lspFrames(size);
             if (i == 0) try b.lspOffset(size);
+            if (i == 0) try b.inlayHints(size);
             try b.memory(size);
             // Throughput doesn't hang on the size: not 1 GB (minutes).
             if (size <= 100 << 20) try b.findThroughput(size);
@@ -472,6 +476,48 @@ pub const Bench = struct {
             if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
         }
         try b.record(sweep_name, "time", "ms", samples);
+    }
+
+    /// 10,000 inlay hints over a file of short lines, placed and set.
+    fn inlayHints(b: *Bench, size: usize) !void {
+        var name_buf: [64]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buf, "inlay_hints_10k_{f}", .{Size{ .bytes = size }});
+        if (!b.wants(name)) return;
+        const text = try b.gpa.alloc(u8, size);
+        defer b.gpa.free(text);
+        for (text, 0..) |*c, i| c.* = if (i % 50 == 49) '\n' else 'a';
+        var editor = try Editor.init(b.gpa, text);
+        defer editor.deinit();
+        // Lines counted, as they are by the time a server answers.
+        try waitCounted(b.io, &editor.buffer.text);
+        const position = @import("../lsp/position.zig");
+        const n = 10_000;
+        const lines = size / 50;
+        const hints = try b.gpa.alloc(Editor.decoration.Input, n);
+        defer b.gpa.free(hints);
+        const samples = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(samples);
+        b.begin(b.warmup + b.samples);
+        for (0..b.warmup + b.samples) |i| {
+            const t = b.now();
+            var sw: position.Sweep = .{ .text = &editor.buffer.text, .enc = .utf16 };
+            for (hints, 0..) |*h, k| {
+                const at = sw.offset(.{ .line = @intCast(k * lines / n), .character = 10 });
+                h.* = .{ .from = at, .to = at, .tone = .hint, .hint = ": u8" };
+            }
+            try editor.decorations.set(&editor.buffer, "inlay:zig", hints);
+            if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+        }
+        // Self-check: every hint set, the last at its line's 11th byte.
+        var it = editor.decorations.in(0, editor.buffer.len());
+        var count: usize = 0;
+        var last: usize = 0;
+        while (it.next()) |d| {
+            count += 1;
+            last = @max(last, d.start);
+        }
+        if (count != n or last != (n - 1) * lines / n * 50 + 10) return error.WrongPlace;
+        try b.record(name, "time", "ms", samples);
     }
 
     /// A character typed at a caret on every line, then undone: an edit
@@ -1194,7 +1240,7 @@ test "every benchmark runs, tiny: one JSON line each, numbers above zero" {
         try names.append(testing.allocator, r.name);
     }
     try testing.expectEqual(b.count, names.items.len);
-    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_cold_64KB", "startup_warm_64KB", "startup_warm_64KB/fonts", "font_catalog_cold", "font_catalog_warm", "project_search_20_files", "highlight_edit_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line", "type_1k_carets", "wasm_loop", "wasm_calls" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
+    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_cold_64KB", "startup_warm_64KB", "startup_warm_64KB/fonts", "font_catalog_cold", "font_catalog_warm", "project_search_20_files", "highlight_edit_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line", "inlay_hints_10k_64KB", "type_1k_carets", "wasm_loop", "wasm_calls" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
         for (names.items) |n| {
             if (std.mem.eql(u8, n, want)) break;
         } else {

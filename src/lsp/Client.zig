@@ -54,9 +54,25 @@ pub const Capabilities = struct {
     /// it sends without their edits.
     code_action: bool = false,
     code_action_resolve: bool = false,
+    /// #262: signature help, symbols, inlay hints, formatting.
+    signature: bool = false,
+    document_symbol: bool = false,
+    workspace_symbol: bool = false,
+    inlay_hint: bool = false,
+    formatting: bool = false,
+    range_formatting: bool = false,
     encoding: position.Encoding = .utf16,
     trigger_buf: [16]u8 = undefined,
     trigger_len: u8 = 0,
+    /// The characters that ask for signature help (and those that ask
+    /// again while it shows), one byte each.
+    sig_buf: [16]u8 = undefined,
+    sig_len: u8 = 0,
+
+    /// The characters that ask for signature help.
+    pub fn signatureTriggers(c: *const Capabilities) []const u8 {
+        return c.sig_buf[0..c.sig_len];
+    }
 
     /// The characters that ask for completion, one byte each: ASCII
     /// punctuation only (a longer trigger, "::", by its last character).
@@ -120,7 +136,55 @@ pub const Heard = union(enum) {
     /// The server asks for an edit (`workspace/applyEdit`): answer it
     /// with `answerApplyEdit` and its `id`, in this `poll`.
     apply_edit: struct { id: std.json.Value, edit: WorkspaceEdit },
+    /// Signature help (#262): the active signature's label ("" for
+    /// none), the active parameter's bytes in it, its documentation.
+    signature: struct { id: u64, label: []const u8 = "", bold: ?[2]usize = null, doc: []const u8 = "" },
+    /// A document's symbols, flattened in order, children after their
+    /// parent one deeper.
+    symbols: Symbols,
+    /// The workspace's symbols matching a query.
+    workspace_symbols: Symbols,
+    inlay_hints: struct { id: u64, hints: []const InlayHint = &.{} },
+    /// A formatting reply: its edits (null when refused: `refused`).
+    formatted: struct { id: u64, edits: ?[]const TextEdit = null, refused: ?[]const u8 = null },
+    /// `$/progress` (work done progress): a server's long task.
+    progress: Progress,
 };
+
+pub const Symbols = struct { id: u64, list: []const Symbol = &.{} };
+
+/// A symbol a reply names: in a document (`uri` empty) or a workspace.
+pub const Symbol = struct {
+    name: []const u8,
+    /// A document symbol's detail, a workspace symbol's container.
+    detail: []const u8 = "",
+    /// LSP's SymbolKind (1 file … 26 type parameter); 0 none.
+    kind: u8 = 0,
+    range: Range,
+    /// The name's range (`selectionRange`), else `range`.
+    selection: Range,
+    /// How deep it nests (0 at the top).
+    depth: u8 = 0,
+    uri: []const u8 = "",
+};
+
+/// An inlay hint: its text at a position (labels joined).
+pub const InlayHint = struct { at: position.Position, label: []const u8 };
+
+pub const Progress = struct {
+    token: []const u8,
+    kind: enum { begin, report, end },
+    title: []const u8 = "",
+    message: []const u8 = "",
+    percentage: ?u8 = null,
+};
+
+/// Most symbols read from one reply.
+pub const max_symbols = 10_000;
+/// Deepest nesting of document symbols read.
+pub const max_symbol_depth = 16;
+/// Most inlay hints read from one reply.
+pub const max_inlay_hints = 10_000;
 
 /// A place in a file a reply names.
 pub const Location = struct { uri: []const u8, range: Range };
@@ -282,7 +346,7 @@ pub const Doc = struct {
 };
 
 pub const Method = enum { definition, hover };
-const Kind = enum { initialize, definition, hover, completion, references, prepare_rename, rename, code_action, resolve, execute, shutdown };
+const Kind = enum { initialize, definition, hover, completion, references, prepare_rename, rename, code_action, resolve, execute, signature, document_symbol, workspace_symbol, inlay_hint, formatting, range_formatting, shutdown };
 
 /// Output waiting past this: the server stopped reading, it's hung.
 pub const max_out = 64 << 20;
@@ -351,6 +415,11 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
             .definition = .{ .linkSupport = true },
             .publishDiagnostics = .{ .versionSupport = true },
             .references = .{},
+            .signatureHelp = .{ .contextSupport = true, .signatureInformation = .{ .documentationFormat = &[_][]const u8{ "plaintext", "markdown" }, .parameterInformation = .{ .labelOffsetSupport = true }, .activeParameterSupport = true } },
+            .documentSymbol = .{ .hierarchicalDocumentSymbolSupport = true },
+            .inlayHint = .{},
+            .formatting = .{},
+            .rangeFormatting = .{},
             .rename = .{ .prepareSupport = true },
             .codeAction = .{
                 .codeActionLiteralSupport = .{ .codeActionKind = .{ .valueSet = &[_][]const u8{ "", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll" } } },
@@ -360,7 +429,8 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
                 .resolveSupport = .{ .properties = &[_][]const u8{"edit"} },
             },
         },
-        .workspace = .{ .configuration = true, .workspaceFolders = true, .applyEdit = true, .workspaceEdit = .{ .documentChanges = true }, .executeCommand = .{} },
+        .workspace = .{ .configuration = true, .workspaceFolders = true, .applyEdit = true, .workspaceEdit = .{ .documentChanges = true }, .executeCommand = .{}, .symbol = .{}, .didChangeWatchedFiles = .{ .dynamicRegistration = false } },
+        .window = .{ .workDoneProgress = true },
     };
     // Two literals: `initializationOptions` left out, not null, without any.
     const sent = if (init_options) |o| c.request(.initialize, .{
@@ -692,6 +762,72 @@ pub fn answerApplyEdit(c: *Client, id: std.json.Value, applied: bool, reason: ?[
     if (reason) |r| try c.reply(id, .{ .applied = applied, .failureReason = r }) else try c.reply(id, .{ .applied = applied });
 }
 
+/// Asks for signature help at `at` (#262): `trigger`, the character
+/// typed that asked, else asked for; `again` while one shows.
+pub fn askSignature(c: *Client, doc: *const Doc, at: usize, trigger: ?u8, again: bool) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.signature)) return null;
+    const mirror = &(doc.mirror orelse return null);
+    const id = c.next_id;
+    const where = .{ .uri = doc.uri };
+    const pos = position.of(mirror, at, c.caps.encoding);
+    if (trigger) |t|
+        try c.request(.signature, .{ .textDocument = where, .position = pos, .context = .{ .triggerKind = 2, .triggerCharacter = &[_]u8{t}, .isRetrigger = again } })
+    else
+        try c.request(.signature, .{ .textDocument = where, .position = pos, .context = .{ .triggerKind = if (again) @as(u8, 3) else 1, .isRetrigger = again } });
+    return id;
+}
+
+/// Asks for `doc`'s symbols.
+pub fn askSymbols(c: *Client, doc: *const Doc) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.document_symbol)) return null;
+    const id = c.next_id;
+    try c.request(.document_symbol, .{ .textDocument = .{ .uri = doc.uri } });
+    return id;
+}
+
+/// Asks for the workspace's symbols matching `query`.
+pub fn askWorkspaceSymbols(c: *Client, query: []const u8) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.workspace_symbol)) return null;
+    const id = c.next_id;
+    try c.request(.workspace_symbol, .{ .query = query });
+    return id;
+}
+
+/// Asks for the inlay hints over `from`..`to` in `doc`.
+pub fn askInlayHints(c: *Client, doc: *const Doc, from: usize, to: usize) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.inlay_hint)) return null;
+    const mirror = &(doc.mirror orelse return null);
+    const id = c.next_id;
+    try c.request(.inlay_hint, .{ .textDocument = .{ .uri = doc.uri }, .range = Range{ .start = position.of(mirror, from, c.caps.encoding), .end = position.of(mirror, to, c.caps.encoding) } });
+    return id;
+}
+
+/// Asks for the edits formatting `doc` (`range`: only that part, when
+/// the server formats ranges).
+pub fn askFormatting(c: *Client, doc: *const Doc, range: ?[2]usize, tab_size: u32, spaces: bool) error{OutOfMemory}!?u64 {
+    const mirror = &(doc.mirror orelse return null);
+    const options = .{ .tabSize = tab_size, .insertSpaces = spaces, .trimTrailingWhitespace = true, .insertFinalNewline = true };
+    const id = c.next_id;
+    if (range) |r| {
+        if (!c.can(c.caps.range_formatting)) return null;
+        try c.request(.range_formatting, .{ .textDocument = .{ .uri = doc.uri }, .range = Range{ .start = position.of(mirror, r[0], c.caps.encoding), .end = position.of(mirror, r[1], c.caps.encoding) }, .options = options });
+    } else {
+        if (!c.can(c.caps.formatting)) return null;
+        try c.request(.formatting, .{ .textDocument = .{ .uri = doc.uri }, .options = options });
+    }
+    return id;
+}
+
+/// A file the server may watch changed: `kind` 1 created, 2 changed,
+/// 3 deleted (`workspace/didChangeWatchedFiles`).
+pub const FileEvent = struct { uri: []const u8, type: u8 };
+
+/// Tells the server of files changed outside it.
+pub fn didChangeWatchedFiles(c: *Client, changes: []const FileEvent) error{OutOfMemory}!void {
+    if (c.state != .ready or changes.len == 0) return;
+    try c.notify("workspace/didChangeWatchedFiles", .{ .changes = changes });
+}
+
 /// Ready, offering it, and room for another request.
 fn can(c: *const Client, offered: bool) bool {
     return c.state == .ready and offered and c.pending.count() < max_pending;
@@ -797,6 +933,11 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
             .code_action => try out.append(arena, .{ .code_actions = .{ .id = k, .refused = why } }),
             .resolve => try out.append(arena, .{ .resolved = .{ .id = k, .refused = why } }),
             .execute => try out.append(arena, .{ .executed = .{ .id = k, .refused = why } }),
+            .signature => try out.append(arena, .{ .signature = .{ .id = k } }),
+            .document_symbol => try out.append(arena, .{ .symbols = .{ .id = k } }),
+            .workspace_symbol => try out.append(arena, .{ .workspace_symbols = .{ .id = k } }),
+            .inlay_hint => try out.append(arena, .{ .inlay_hints = .{ .id = k } }),
+            .formatting, .range_formatting => try out.append(arena, .{ .formatted = .{ .id = k, .refused = why } }),
             .initialize, .shutdown => {},
         }
         return;
@@ -825,6 +966,15 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
             .{ .id = kind.key, .edit = try workspaceEditOf(arena, result) } }),
         .code_action => try out.append(arena, .{ .code_actions = .{ .id = kind.key, .actions = try actionsOf(arena, result) } }),
         .resolve => try out.append(arena, .{ .resolved = .{ .id = kind.key, .action = try actionOf(arena, result) } }),
+        .signature => try out.append(arena, .{ .signature = try signatureOf(arena, kind.key, result) }),
+        .document_symbol => try out.append(arena, .{ .symbols = .{ .id = kind.key, .list = try symbolsOf(arena, result) } }),
+        .workspace_symbol => try out.append(arena, .{ .workspace_symbols = .{ .id = kind.key, .list = try symbolsOf(arena, result) } }),
+        .inlay_hint => try out.append(arena, .{ .inlay_hints = .{ .id = kind.key, .hints = try inlayHintsOf(arena, result) } }),
+        .formatting, .range_formatting => {
+            var total: usize = 0;
+            const edits = if (result == .null) &[_]TextEdit{} else try textEditsOf(arena, result, &total);
+            try out.append(arena, .{ .formatted = if (edits) |e| .{ .id = kind.key, .edits = e } else .{ .id = kind.key, .refused = "" } });
+        },
         .execute, .shutdown => {},
     }
 }
@@ -889,6 +1039,25 @@ fn notified(c: *Client, arena: std.mem.Allocator, method: []const u8, params: ?s
         }
         return out.append(arena, .{ .diagnostics = .{ .uri = uri.string, .version = version, .items = items[0..n] } });
     }
+    if (std.mem.eql(u8, method, "$/progress")) {
+        const tok = get(p, "token") orelse return;
+        const token = switch (tok) {
+            .string => |t| t[0..@min(t.len, 128)],
+            .integer => |n| try std.fmt.allocPrint(arena, "{d}", .{n}),
+            else => return,
+        };
+        const v = get(p, "value") orelse return;
+        const k = stringOf(v, "kind", 16) orelse return;
+        const kind = std.meta.stringToEnum(@FieldType(Progress, "kind"), k) orelse return;
+        const pct = get(v, "percentage");
+        return out.append(arena, .{ .progress = .{
+            .token = token,
+            .kind = kind,
+            .title = try sanitize(arena, stringOf(v, "title", 128) orelse ""),
+            .message = try sanitize(arena, stringOf(v, "message", 256) orelse ""),
+            .percentage = if (pct != null and pct.? == .integer and pct.?.integer >= 0 and pct.?.integer <= 100) @intCast(pct.?.integer) else null,
+        } });
+    }
     if (std.mem.eql(u8, method, "window/logMessage") or std.mem.eql(u8, method, "window/showMessage")) {
         const m = get(p, "message") orelse return;
         const t = get(p, "type");
@@ -921,6 +1090,22 @@ fn capabilities(caps: std.json.Value, encoding: std.json.Value) Capabilities {
         out.rename = provided(r);
         if (get(r, "prepareProvider")) |pp| out.prepare_rename = pp == .bool and pp.bool;
     }
+    if (get(caps, "signatureHelpProvider")) |sh| if (sh == .object) {
+        out.signature = true;
+        for ([_][]const u8{ "triggerCharacters", "retriggerCharacters" }) |key| if (get(sh, key)) |ts| if (ts == .array) for (ts.array.items) |t| {
+            if (t != .string or t.string.len == 0 or out.sig_len == out.sig_buf.len) continue;
+            const ch = t.string[t.string.len - 1];
+            if (!std.ascii.isPrint(ch) or std.ascii.isAlphanumeric(ch) or ch == '_') continue;
+            if (std.mem.indexOfScalar(u8, out.signatureTriggers(), ch) != null) continue;
+            out.sig_buf[out.sig_len] = ch;
+            out.sig_len += 1;
+        };
+    };
+    out.document_symbol = provided(get(caps, "documentSymbolProvider"));
+    out.workspace_symbol = provided(get(caps, "workspaceSymbolProvider"));
+    out.inlay_hint = provided(get(caps, "inlayHintProvider"));
+    out.formatting = provided(get(caps, "documentFormattingProvider"));
+    out.range_formatting = provided(get(caps, "documentRangeFormattingProvider"));
     if (get(caps, "codeActionProvider")) |a| {
         out.code_action = provided(a);
         if (get(a, "resolveProvider")) |rp| out.code_action_resolve = rp == .bool and rp.bool;
@@ -1063,6 +1248,109 @@ fn textEditsOf(arena: std.mem.Allocator, v: std.json.Value, total: *usize) error
     return out;
 }
 
+/// Signature help's active signature and parameter.
+fn signatureOf(arena: std.mem.Allocator, id: u64, result: std.json.Value) error{OutOfMemory}!@FieldType(Heard, "signature") {
+    const sigs = get(result, "signatures") orelse return .{ .id = id };
+    if (sigs != .array or sigs.array.items.len == 0) return .{ .id = id };
+    const which = intOf(get(result, "activeSignature")) orelse 0;
+    const sig = sigs.array.items[if (which < sigs.array.items.len) which else 0];
+    const label = try sanitize(arena, stringOf(sig, "label", 1024) orelse return .{ .id = id });
+    var out: @FieldType(Heard, "signature") = .{ .id = id, .label = label };
+    if (get(sig, "documentation")) |d| out.doc = try hoverText(arena, d);
+    const params = get(sig, "parameters") orelse return out;
+    if (params != .array) return out;
+    const k = intOf(get(sig, "activeParameter")) orelse intOf(get(result, "activeParameter")) orelse 0;
+    if (k >= params.array.items.len) return out;
+    const pl = get(params.array.items[k], "label") orelse return out;
+    switch (pl) {
+        // A substring of the label: its first place.
+        .string => |t| if (t.len > 0) if (std.mem.indexOf(u8, label, t)) |at| {
+            out.bold = .{ at, at + t.len };
+        },
+        // Offsets into the label, in UTF-16 units.
+        .array => |a| if (a.items.len == 2) if (intOf(a.items[0])) |s| if (intOf(a.items[1])) |e| if (s <= e) {
+            out.bold = .{ utf16Bytes(label, s), utf16Bytes(label, e) };
+        },
+        else => {},
+    }
+    return out;
+}
+
+/// A non-negative integer, else null.
+fn intOf(v: ?std.json.Value) ?usize {
+    const x = v orelse return null;
+    return if (x == .integer and x.integer >= 0) @intCast(x.integer) else null;
+}
+
+/// The byte offset in `text` after `units` UTF-16 code units (clamped).
+fn utf16Bytes(text: []const u8, units: usize) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < text.len and n < units) {
+        const len = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
+        if (i + len > text.len) break;
+        n += if (len == 4) 2 else 1;
+        i += len;
+    }
+    return i;
+}
+
+/// Document symbols (`DocumentSymbol`s, nested, or flat
+/// `SymbolInformation`s) or workspace symbols, flattened in order.
+fn symbolsOf(arena: std.mem.Allocator, result: std.json.Value) error{OutOfMemory}![]const Symbol {
+    var out: std.ArrayList(Symbol) = .empty;
+    if (result == .array) try symbolsInto(arena, &out, result.array.items, 0);
+    return out.items;
+}
+
+fn symbolsInto(arena: std.mem.Allocator, out: *std.ArrayList(Symbol), list: []const std.json.Value, depth: u8) error{OutOfMemory}!void {
+    for (list) |v| {
+        if (out.items.len >= max_symbols) return;
+        const name = try sanitize(arena, stringOf(v, "name", 256) orelse continue);
+        var s: Symbol = .{ .name = name, .range = undefined, .selection = undefined, .depth = depth };
+        if (get(v, "kind")) |k| if (k == .integer and k.integer >= 1 and k.integer <= 26) {
+            s.kind = @intCast(k.integer);
+        };
+        if (get(v, "location")) |loc| {
+            // SymbolInformation, or a WorkspaceSymbol (its range optional).
+            const u = get(loc, "uri") orelse continue;
+            if (u != .string) continue;
+            s.uri = u.string;
+            s.range = if (get(loc, "range")) |r| rangeOf(r) orelse continue else .{ .start = .{ .line = 0, .character = 0 }, .end = .{ .line = 0, .character = 0 } };
+            s.selection = s.range;
+            s.detail = try sanitize(arena, stringOf(v, "containerName", 256) orelse "");
+        } else {
+            s.range = rangeOf(get(v, "range") orelse continue) orelse continue;
+            s.selection = if (get(v, "selectionRange")) |r| rangeOf(r) orelse s.range else s.range;
+            s.detail = try sanitize(arena, stringOf(v, "detail", 256) orelse "");
+        }
+        try out.append(arena, s);
+        if (get(v, "children")) |ch| if (ch == .array and depth + 1 < max_symbol_depth) try symbolsInto(arena, out, ch.array.items, depth + 1);
+    }
+}
+
+/// Inlay hints: a string label, or parts joined.
+fn inlayHintsOf(arena: std.mem.Allocator, result: std.json.Value) error{OutOfMemory}![]const InlayHint {
+    if (result != .array) return &.{};
+    var out: std.ArrayList(InlayHint) = .empty;
+    for (result.array.items[0..@min(result.array.items.len, max_inlay_hints)]) |v| {
+        const at = positionOf(get(v, "position") orelse continue) orelse continue;
+        const l = get(v, "label") orelse continue;
+        var text: std.ArrayList(u8) = .empty;
+        switch (l) {
+            .string => |t| try text.appendSlice(arena, t[0..@min(t.len, 256)]),
+            .array => |parts| for (parts.items) |part| if (stringOf(part, "value", 256)) |t| {
+                if (text.items.len + t.len > 256) break;
+                try text.appendSlice(arena, t);
+            },
+            else => continue,
+        }
+        if (text.items.len == 0) continue;
+        try out.append(arena, .{ .at = at, .label = try sanitize(arena, std.mem.trim(u8, text.items, " ")) });
+    }
+    return out.items;
+}
+
 /// A code action reply's actions and commands, in order.
 fn actionsOf(arena: std.mem.Allocator, result: std.json.Value) error{OutOfMemory}![]const Action {
     if (result != .array) return &.{};
@@ -1123,6 +1411,12 @@ fn request(c: *Client, kind: Kind, params: anytype) error{OutOfMemory}!void {
         .code_action => "textDocument/codeAction",
         .resolve => "codeAction/resolve",
         .execute => "workspace/executeCommand",
+        .signature => "textDocument/signatureHelp",
+        .document_symbol => "textDocument/documentSymbol",
+        .workspace_symbol => "workspace/symbol",
+        .inlay_hint => "textDocument/inlayHint",
+        .formatting => "textDocument/formatting",
+        .range_formatting => "textDocument/rangeFormatting",
         .shutdown => "shutdown",
     };
     if (@TypeOf(params) == @TypeOf(null))

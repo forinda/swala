@@ -115,6 +115,17 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
         f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = sh.details;
         x -= 2 * pad;
     }
+    // A language server's long task (#262, `$/progress`): "zls: Indexing
+    // 40%", muted, left of its button.
+    if (v.servers) |sv| {
+        const text = sv.progressText(try f.arena.alloc(u8, 256));
+        const w = @ceil(zui.text.width(f.faces, text, size));
+        if (text.len > 0 and x - w > left) {
+            x -= w;
+            try zui.widgets.label(f, .{ .x = x, .y = rect.y, .w = w, .h = rect.h }, text, muted);
+            x -= 2 * pad;
+        }
+    }
     // A file with concealed values (#220): an eye showing them, a
     // toggle button "Show Values", pressed while they show.
     if (v.concealable()) {

@@ -28,6 +28,8 @@ with its description and a JSON Schema of its arguments.
 | `search_project`, `project_results`, `replace_project` | Search the project, read the results, replace them all |
 | `list_plugins` | The plugins installed (and whether they're on) and those suggested this run |
 | `go_to_definition`, `show_hover` | Ask the language server |
+| `trigger_signature_help`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline` | The call's signature above the caret, the file's or the workspace's symbols in the palette, the Outline in the side bar |
+| `format_document`, `format_selection` | The file, or the selection, formatted by its language server in one undo step |
 | `find_references`, `rename_symbol`, `code_actions` | Where what's at the caret is used (the References list), rename it across files (a prompt for the new name), the server's fixes and refactors there (a menu) |
 | `trigger_completion`, `complete`, `accept_completion` | Open suggestions at the caret, read the rows shown, put row `index` in |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |

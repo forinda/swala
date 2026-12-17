@@ -106,7 +106,18 @@ pub const View = struct {
     palette_return: zui.Id = .none,
     /// What the palette lists: commands (Ctrl+Shift+P), or the project's
     /// files to open (Ctrl+P, quick open, #118).
-    palette_mode: enum { commands, files, themes } = .commands,
+    palette_mode: enum { commands, files, themes, symbols, workspace_symbols } = .commands,
+    /// Signature help (#262): the text and caret when last asked, so a
+    /// change asks again.
+    sig_asked_ops: usize = 0,
+    sig_asked_caret: usize = 0,
+    /// The workspace symbols' query last asked for.
+    ws_query_hash: ?u64 = null,
+    /// The Outline in the side bar (#262), in the explorer's place; the
+    /// file and text its symbols were asked for.
+    outline_shown: bool = false,
+    outline_for: ?struct { *Document, usize } = null,
+    outline_selected: usize = 0,
     /// The color theme picker (#264): its themes and what happened.
     theme_pick: theme_pick.ThemePick = .{},
     /// The project's folders and files, a side bar (#120).
@@ -966,9 +977,9 @@ pub const View = struct {
         main.x += bar_w;
         main.w -= bar_w;
         var side: ?zui.DrawList.Rect = null;
-        if (v.explorer.shown or v.scm.shown) {
+        if (v.explorer.shown or v.scm.shown or v.outline_shown) {
             // One side bar: its width the explorer's, whichever shows.
-            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.scm.shown) "Source Control" else "Explorer" });
+            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else "Explorer" });
             side = parts[0];
             main = parts[1];
         }
@@ -991,7 +1002,7 @@ pub const View = struct {
             const head = @min(sr.h, zui.widgets.controlHeight(f));
             const inset = 12 * f.scale;
             try f.add(.{ .rect = .{ .rect = .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, .color = f.theme.colors.surface } });
-            const heading = if (v.scm.shown) "Source Control" else std.fs.path.basename(v.project.root);
+            const heading = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else std.fs.path.basename(v.project.root);
             if (sr.w > 2 * inset) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
             side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
         }
@@ -1001,6 +1012,8 @@ pub const View = struct {
             v.scm.stale = true;
             v.git_marks.stale();
             try v.explorer.refresh(v.editor.gpa, if (v.project.background) |bg| bg.io else null, v.project.root);
+            // Files come or gone outside swala, told to the servers (#262).
+            try @import("view/lsp_info.zig").focusBack(v);
         }
         v.was_focused = f.focused;
         // The file shown against HEAD (#23), off the frame thread.
@@ -1012,7 +1025,11 @@ pub const View = struct {
             try v.explorer.revealed.appendSlice(v.editor.gpa, d.path);
             try v.explorer.reveal(v.editor.gpa, d.path);
         };
-        if (v.scm.shown) {
+        if (v.outline_shown) {
+            if (side) |r| if (try @import("view/lsp_info.zig").buildOutline(v, f, r)) {
+                moved = true;
+            };
+        } else if (v.scm.shown) {
             if (v.project.background) |bg| v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
             if (side) |r| if (try v.scm.build(f, r)) |path| {
                 // A changed file opens with its changes shown (#24).
@@ -1295,6 +1312,7 @@ test {
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/lsp_test.zig");
     _ = @import("view/tests/lsp_actions_test.zig");
+    _ = @import("view/tests/lsp_info_test.zig");
     _ = @import("view/tests/tabs_test.zig");
     _ = @import("view/tests/welcome_test.zig");
     _ = @import("view/tests/panels_test.zig");
