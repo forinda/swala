@@ -245,6 +245,73 @@ pub const Context = struct {
     user_broken: bool,
     /// The Plugins page (#100); null: none.
     plugins: ?PluginsPage = null,
+    /// The installed font families (#267), sorted (`familiesOf`).
+    fonts: []const Family = &.{},
+    /// The text's faces, for the font preview; none: the window's.
+    preview_faces: []const zui.text.Face = &.{},
+    /// $SWALA_FONT is set: the font written isn't used in this run.
+    font_env: bool = false,
+};
+
+/// An installed font family (#267): monospaced when a face of it is.
+pub const Family = struct { name: []const u8, mono: bool };
+
+/// The catalog's families, each once, sorted.
+/// The catalog's families, each once, sorted by name; monospaced when a
+/// face is. Color and bitmap-only fonts are left out: the text can't use
+/// them. The names are borrowed from `entries`.
+pub fn familiesOf(gpa: std.mem.Allocator, entries: []const zui.fonts.discovery.Entry) ![]Family {
+    var list: std.ArrayList(Family) = .empty;
+    errdefer list.deinit(gpa);
+    for (entries) |e| {
+        if (!e.outlines or e.color or e.family.len == 0) continue;
+        try list.append(gpa, .{ .name = e.family, .mono = e.fixed_pitch });
+    }
+    std.mem.sort(Family, list.items, {}, struct {
+        fn lt(_: void, a: Family, b: Family) bool {
+            return std.mem.order(u8, a.name, b.name) == .lt;
+        }
+    }.lt);
+    var n: usize = 0;
+    for (list.items) |fam| {
+        if (n > 0 and std.mem.eql(u8, list.items[n - 1].name, fam.name)) {
+            list.items[n - 1].mono = list.items[n - 1].mono or fam.mono;
+        } else {
+            list.items[n] = fam;
+            n += 1;
+        }
+    }
+    list.shrinkRetainingCapacity(n);
+    return list.toOwnedSlice(gpa);
+}
+
+/// The font setting's families (#267): the first, the second (the
+/// fallback; "" for none) and the rest as written.
+fn fontParts(font: []const u8) [3][]const u8 {
+    var it = std.mem.splitScalar(u8, font, ',');
+    const first = std.mem.trim(u8, it.next() orelse "", " ");
+    const second = std.mem.trim(u8, it.next() orelse "", " ");
+    return .{ first, second, std.mem.trim(u8, it.rest(), " ") };
+}
+
+/// The font setting from its parts, empty ones left out.
+fn fontJoined(a: std.mem.Allocator, parts: [3][]const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (parts) |p| {
+        const t = std.mem.trim(u8, p, " ");
+        if (t.len == 0) continue;
+        if (out.items.len > 0) try out.appendSlice(a, ", ");
+        try out.appendSlice(a, t);
+    }
+    return out.items;
+}
+
+/// Code shown in the font picked (#267): letters easily confused, digits,
+/// punctuation, and Greek and CJK for the fallback.
+const font_preview = [_][]const u8{
+    "fn main() void { // 0O 1lI |",
+    "const x = [_]u8{ 0x2a, 7 } => {};",
+    "λ → π ≠ 3.14; 你好，世界",
 };
 
 /// What the Plugins page shows (#100).
@@ -303,9 +370,13 @@ pub const Window = struct {
     themes: std.ArrayList([]const u8) = .empty,
     /// Each one's label (its title and author, #86), as `themes`; owned.
     labels: std.ArrayList([]const u8) = .empty,
-    /// The font field's text, and the font it was last set from.
+    /// The Font and Fallback font fields' text (#267), and the font
+    /// setting they were last set from.
     font: std.ArrayList(u8) = .empty,
+    fallback: std.ArrayList(u8) = .empty,
     font_from: u64 = 0,
+    /// Show only monospaced fonts (#267).
+    mono_only: bool = true,
     /// Why the last change wasn't saved; empty when it was.
     failed_buf: [160]u8 = undefined,
     failed: []const u8 = "",
@@ -322,6 +393,7 @@ pub const Window = struct {
     pub fn deinit(w: *Window, gpa: std.mem.Allocator) void {
         for (w.themes.items) |n| gpa.free(n);
         w.themes.deinit(gpa);
+        w.fallback.deinit(gpa);
         for (w.labels.items) |n| gpa.free(n);
         w.labels.deinit(gpa);
         w.font.deinit(gpa);
@@ -593,25 +665,55 @@ pub const Window = struct {
             out.wrote = w.write(ctx, "icon_set", null) or out.wrote;
         y += try look.end() + gap;
 
-        // Font.
+        // Font (#267): the family and a fallback, from those installed.
+        const parts = fontParts(c.font);
         const font_hash = std.hash.Wyhash.hash(0, c.font);
         if (font_hash != w.font_from) {
             w.font.clearRetainingCapacity();
-            try w.font.appendSlice(ctx.gpa, c.font);
+            try w.font.appendSlice(ctx.gpa, parts[0]);
+            w.fallback.clearRetainingCapacity();
+            try w.fallback.appendSlice(ctx.gpa, if (parts[1].len > 0) parts[1] else "None");
             w.font_from = font_hash;
         }
-        var fg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Font", "Families tried left to right for each character; Enter saves", .{});
-        const font_sub = sourceText(c.from.font);
-        const entry = try fg.entryRow(@src(), "Font", ctx.gpa, &w.font, .{ .subtitle = font_sub, .disabled = locked });
-        if (entry.submitted and !locked) {
+        var mains: std.ArrayList([]const u8) = .empty;
+        try mains.append(a, "monospace");
+        var all: std.ArrayList([]const u8) = .empty;
+        try all.append(a, "None");
+        var installed = std.mem.eql(u8, parts[0], "monospace") or ctx.fonts.len == 0;
+        for (ctx.fonts) |fam| {
+            if (fam.mono or !w.mono_only) try mains.append(a, fam.name);
+            try all.append(a, fam.name);
+            if (std.ascii.eqlIgnoreCase(fam.name, parts[0])) installed = true;
+        }
+        var fg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Font", "The fallback draws the characters the font lacks", .{});
+        const font_sub = if (ctx.font_env) "SWALA_FONT is set for this run" else if (installed) sourceText(c.from.font) else try std.fmt.allocPrint(a, "{s}; not installed", .{sourceText(c.from.font)});
+        const main = try fg.comboboxRow(@src(), "Font", ctx.gpa, &w.font, mains.items, .{ .subtitle = font_sub, .disabled = locked }, .{ .allow_custom = true });
+        if (main.changes.len > 0 and !locked) {
             const v = std.mem.trim(u8, w.font.items, " ");
-            if (v.len > 0) out.wrote = w.write(ctx, "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(v, .{})})) or out.wrote;
+            if (v.len > 0) out.wrote = w.write(ctx, "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(try fontJoined(a, .{ v, parts[1], parts[2] }), .{})})) or out.wrote;
+        }
+        _ = try fg.switchRow(@src(), "Show only monospaced fonts", &w.mono_only, .{ .disabled = locked });
+        const back = try fg.comboboxRow(@src(), "Fallback font", ctx.gpa, &w.fallback, all.items, .{ .disabled = locked }, .{ .allow_custom = true });
+        if (back.changes.len > 0 and !locked and parts[0].len > 0) {
+            const t = std.mem.trim(u8, w.fallback.items, " ");
+            const v = if (std.mem.eql(u8, t, "None")) "" else t;
+            out.wrote = w.write(ctx, "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(try fontJoined(a, .{ parts[0], v, parts[2] }), .{})})) or out.wrote;
         }
         if (c.from.font == .user and !locked and try fg.buttonRow(@src(), "Reset font", .{})) {
             out.wrote = w.write(ctx, "font", null) or out.wrote;
-            w.font_from = 0; // the font below shows in the field
+            w.font_from = 0; // the font below shows in the fields
         }
-        _ = try fg.end();
+        y += try fg.end() + gap;
+        // The preview, in the font applied (a pick is applied at once).
+        const text_size = c.options.font_size * f.scale;
+        const line_h = @ceil(text_size * 1.5);
+        const pr: zui.DrawList.Rect = .{ .x = x, .y = y, .w = width, .h = line_h * @as(f32, @floatFromInt(font_preview.len)) + 2 * gap };
+        try f.describe(.{ .role = .document, .label = "Font preview", .bounds = pr });
+        try f.add(.{ .rect = .{ .rect = pr, .color = f.theme.colors.surface, .radius = .all(f.theme.radii.md * f.scale) } });
+        const ui_faces = f.faces;
+        defer f.faces = ui_faces;
+        if (ctx.preview_faces.len > 0) f.faces = ctx.preview_faces;
+        for (font_preview, 0..) |line, k| try ws.label(f, .{ .x = pr.x + gap, .y = pr.y + gap + line_h * @as(f32, @floatFromInt(k)), .w = pr.w - 2 * gap, .h = line_h }, line, .{ .size = text_size / f.scale });
         return out;
     }
 
@@ -856,6 +958,8 @@ const Harness = struct {
     out: Outcome = .{},
     /// The Plugins page's data, when the test has one.
     page: ?PluginsPage = null,
+    /// The installed font families (#267).
+    fonts: []const Family = &.{},
     /// A frame closed the window (`Frame.closeWindow`).
     closed: bool = false,
 
@@ -877,6 +981,7 @@ const Harness = struct {
         h.win = .{};
         h.closed = false;
         h.page = null;
+        h.fonts = &.{};
         h.out = .{};
         try h.frame();
     }
@@ -899,7 +1004,7 @@ const Harness = struct {
     }
 
     fn build(h: *Harness, f: *zui.Ui.Frame) !void {
-        const out = try h.win.buildWindow(f, .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .user_broken = h.config.broken & 4 != 0, .plugins = h.page });
+        const out = try h.win.buildWindow(f, .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .user_broken = h.config.broken & 4 != 0, .plugins = h.page, .fonts = h.fonts });
         if (out.open_file) h.out.open_file = true;
         if (out.install) |x| h.out.install = x;
         if (out.remove) |x| h.out.remove = x;
@@ -1091,18 +1196,138 @@ test "the window: file icons from swala or an enabled plugin's set; a missing on
     try testing.expectEqualStrings("", h.config.icon_set);
 }
 
-test "the window: the font saved on Enter" {
+fn press(h: *Harness, k: zui.Key, mods: zui.Mods) void {
+    h.w.inject(.{ .key = .{ .key = k, .code = 0, .mods = mods, .pressed = true } });
+}
+
+/// What a test's catalog has (#267): two monospaced families, one
+/// proportional.
+const test_fonts = [_]Family{ .{ .name = "Fira Code", .mono = true }, .{ .name = "Inter", .mono = false }, .{ .name = "JetBrains Mono", .mono = true } };
+
+fn listItems(h: *Harness, buf: [][]const u8) [][]const u8 {
+    var n: usize = 0;
+    for (h.ui.semantics) |x| if (x.role == .list_item and n < buf.len) {
+        buf[n] = x.label;
+        n += 1;
+    };
+    return buf[0..n];
+}
+
+test "font picker (#267): a family typed is saved on Enter, a font not installed too" {
     var h: Harness = undefined;
     try h.init("{ \"font\": \"monospace\" }", null);
     defer h.deinit();
-    try h.click(.text_input, "Font");
-    h.w.inject(.{ .key = .{ .key = .end, .code = 0, .mods = .{}, .pressed = true } });
-    h.w.inject(.{ .text = .init(", Noto") });
+    try h.click(.combobox, "Font");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Noto Sans Mono") });
     try h.frame();
     try testing.expectEqualStrings("monospace", h.config.font); // not yet
-    h.w.inject(.{ .key = .{ .key = .enter, .code = 0, .mods = .{}, .pressed = true } });
+    press(&h, .enter, .{});
     try h.frame();
-    try testing.expectEqualStrings("monospace, Noto", h.config.font);
+    try h.frame();
+    try testing.expectEqualStrings("Noto Sans Mono", h.config.font);
+}
+
+test "font picker (#267): the installed families, monospaced only by default, monospace first; one picked is written" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    h.fonts = &test_fonts;
+    try h.frame();
+    try testing.expect(h.node(.@"switch", "Show only monospaced fonts").?.state.checked);
+    try h.click(.combobox, "Font");
+    press(&h, .a, .{ .ctrl = true });
+    press(&h, .backspace, .{});
+    press(&h, .down, .{ .alt = true });
+    try h.frame();
+    try h.frame();
+    var buf: [8][]const u8 = undefined;
+    const mono = listItems(&h, &buf);
+    try testing.expectEqual(3, mono.len);
+    try testing.expectEqualStrings("monospace", mono[0]);
+    try testing.expectEqualStrings("Fira Code", mono[1]);
+    try testing.expectEqualStrings("JetBrains Mono", mono[2]);
+    press(&h, .escape, .{});
+    try h.frame();
+    try h.click(.@"switch", "Show only monospaced fonts");
+    try h.frame();
+    try h.click(.combobox, "Font");
+    press(&h, .a, .{ .ctrl = true });
+    press(&h, .backspace, .{});
+    press(&h, .down, .{ .alt = true });
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(4, listItems(&h, &buf).len);
+    press(&h, .escape, .{});
+    try h.frame();
+    try h.click(.combobox, "Font");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("JetBrains") });
+    try h.frame();
+    press(&h, .down, .{});
+    try h.frame();
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("JetBrains Mono", h.config.font);
+}
+
+test "font picker (#267): the fallback written second, any family; None takes it out; a third family kept" {
+    var h: Harness = undefined;
+    try h.init("{}", "{ \"font\": \"Fira Code, Noto Sans, Symbola\" }");
+    defer h.deinit();
+    h.fonts = &test_fonts;
+    try h.frame();
+    try testing.expectEqualStrings("Fira Code", h.node(.combobox, "Font").?.value);
+    try testing.expectEqualStrings("Noto Sans", h.node(.combobox, "Fallback font").?.value);
+    try h.click(.combobox, "Fallback font");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Inter") });
+    try h.frame();
+    press(&h, .down, .{});
+    try h.frame();
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("Fira Code, Inter, Symbola", h.config.font);
+    try h.click(.combobox, "Fallback font");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("None") });
+    try h.frame();
+    press(&h, .down, .{});
+    try h.frame();
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("Fira Code, Symbola", h.config.font);
+}
+
+test "font picker (#267): a family not installed is said; a preview of code under the rows" {
+    var h: Harness = undefined;
+    try h.init("{}", "{ \"font\": \"Nope Mono\" }");
+    defer h.deinit();
+    h.fonts = &test_fonts;
+    try h.frame();
+    try testing.expectEqualStrings("Set by you; not installed", h.node(.combobox, "Font").?.description);
+    try testing.expect(h.node(.document, "Font preview") != null);
+}
+
+test "font picker (#267): each family once, whatever its faces; monospaced when a face is; color and bitmap fonts left out" {
+    const E = zui.fonts.discovery.Entry;
+    const entries = [_]E{
+        .{ .family = "Inter", .style = "Regular", .path = "a", .face = 0, .fixed_pitch = false, .outlines = true },
+        .{ .family = "Fira Code", .style = "Bold", .path = "b", .face = 0, .fixed_pitch = true, .outlines = true },
+        .{ .family = "Fira Code", .style = "Regular", .path = "c", .face = 0, .fixed_pitch = true, .outlines = true },
+        .{ .family = "Noto Color Emoji", .style = "Regular", .path = "d", .face = 0, .fixed_pitch = false, .outlines = false, .color = true },
+        .{ .family = "Fixed", .style = "Regular", .path = "e", .face = 0, .fixed_pitch = true, .outlines = false },
+    };
+    const got = try familiesOf(testing.allocator, &entries);
+    defer testing.allocator.free(got);
+    try testing.expectEqual(2, got.len);
+    try testing.expectEqualStrings("Fira Code", got[0].name);
+    try testing.expect(got[0].mono);
+    try testing.expectEqualStrings("Inter", got[1].name);
+    try testing.expect(!got[1].mono);
 }
 
 test "the window: a font typed, Enter and a close in one frame: saved, then closed" {
@@ -1110,14 +1335,14 @@ test "the window: a font typed, Enter and a close in one frame: saved, then clos
     try h.init("{ \"font\": \"monospace\" }", null);
     defer h.deinit();
     h.ui.confirm_close = true; // as swala sets it: a close is asked
-    try h.click(.text_input, "Font");
-    h.w.inject(.{ .key = .{ .key = .end, .code = 0, .mods = .{}, .pressed = true } });
-    h.w.inject(.{ .text = .init(", Noto") });
-    h.w.inject(.{ .key = .{ .key = .enter, .code = 0, .mods = .{}, .pressed = true } });
+    try h.click(.combobox, "Font");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Noto Mono") });
+    press(&h, .enter, .{});
     h.w.advance(1000);
     h.w.inject(.close);
     try h.frame();
-    try testing.expectEqualStrings("monospace, Noto", h.config.font);
+    try testing.expectEqualStrings("Noto Mono", h.config.font);
     try testing.expect(h.closed);
 }
 

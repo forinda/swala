@@ -7,7 +7,14 @@ settings most people change: tab width,
 line numbers, the theme and whether it follows the desktop's light or dark style or stays one, and the font. Each
 row says where its value comes from (built in, shipped with swala, set for this machine, or set by you); a value
 of yours has a Reset row, which takes it out of your file so the one below shows again. The theme and font apply
-the next time swala starts.
+at once.
+
+The Font rows pick from the fonts installed: type to search, Enter to pick (a family that isn't installed can be
+typed too, and its row says so). "Show only monospaced fonts", on by default, keeps proportional families out of
+the Font list. The Fallback font draws the characters the font lacks (CJK, Greek, symbols); any family, or None.
+They write `"font": "<font>, <fallback>"`; families past the second, written by hand, are kept. A preview of code
+in the font shows under the rows. While `$SWALA_FONT` is set, the Font row says so and the font written waits for a
+run without it.
 
 "Move into New Window" at the top moves the settings into a window of their own, and "Move into Main Window" there
 brings them back as a tab. Closing that window (its close button, or the desktop's) closes the settings; Ctrl+Comma
