@@ -51,6 +51,7 @@ pub fn build(b: *std.Build) void {
     swala.root_module.addAnonymousImport("readme", .{ .root_source_file = b.path("README.md") });
     inline for (docs) |name| swala.root_module.addAnonymousImport("docs/" ++ name, .{ .root_source_file = b.path("docs/" ++ name ++ ".md") });
     addTreeSitter(b, swala.root_module, target, optimize);
+    addVt(b, swala.root_module, target, optimize);
     // swala's logo, drawn on the Welcome tab.
     swala.root_module.addAnonymousImport("logo", .{ .root_source_file = b.path("assets/logo.svg") });
     b.installArtifact(swala);
@@ -69,6 +70,10 @@ pub fn build(b: *std.Build) void {
         .{ "licenses/x11-keysyms.txt", "x11-keysyms.txt" },
         .{ "licenses/vscode-themes.txt", "vscode-themes.txt" },
     }) |l| b.installFile(l[0], b.fmt("share/licenses/swala/{s}", .{l[1]}));
+    // The terminal's VT engine (#92) and the Unicode library it uses.
+    const ghostty_dep = b.dependency("ghostty", .{ .target = target, .optimize = optimize, .simd = false, .@"vt-features" = "-kitty-graphics" });
+    b.getInstallStep().dependOn(&b.addInstallFile(ghostty_dep.path("LICENSE"), "share/licenses/swala/ghostty.txt").step);
+    b.getInstallStep().dependOn(&b.addInstallFile(ghostty_dep.builder.dependency("uucode", .{}).path("LICENSE.md"), "share/licenses/swala/uucode.txt").step);
     for ([_][]const u8{ "Inter-OFL.txt", "JetBrainsMono-OFL.txt" }) |f| {
         b.getInstallStep().dependOn(&b.addInstallFile(zui_dep.path(b.fmt("src/ui/font/bundled/{s}", .{f})), b.fmt("share/licenses/swala/{s}", .{f})).step);
     }
@@ -101,6 +106,7 @@ pub fn build(b: *std.Build) void {
     });
     bench.root_module.addOptions("build_options", options);
     addTreeSitter(b, bench.root_module, target, .ReleaseFast);
+    addVt(b, bench.root_module, target, .ReleaseFast);
     bench.root_module.addAnonymousImport("logo", .{ .root_source_file = b.path("assets/logo.svg") });
     const run_bench = b.addRunArtifact(bench);
     run_bench.setCwd(b.path("."));
@@ -167,6 +173,15 @@ pub fn build(b: *std.Build) void {
 /// `init.gpa` is malloc, and zui, compiled into swala, sees
 /// `builtin.link_libc` true. zui calls the kernel directly, so that
 /// changes nothing in it.
+/// The terminal's VT engine (#92): libghostty-vt as a Zig module, without
+/// its SIMD paths (vendored C++) or Kitty graphics (image decoding), so
+/// it is Zig alone over libc. `src/terminal/vt.zig` is the only file
+/// that imports it.
+fn addVt(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize) void {
+    const dep = b.dependency("ghostty", .{ .target = target, .optimize = optimize, .simd = false, .@"vt-features" = "-kitty-graphics" });
+    m.addImport("ghostty-vt", dep.module("ghostty-vt"));
+}
+
 fn addTreeSitter(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize) void {
     m.link_libc = true;
     const flags: []const []const u8 = &.{ "-std=c11", "-fvisibility=hidden" };

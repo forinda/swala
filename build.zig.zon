@@ -11,6 +11,10 @@
             .url = "git+https://github.com/forinda/z-ui?ref=v0.8.0#dae604513b49e62c51498c59fd279c991eec40a3",
             .hash = "z_ui-0.8.0-Jcy4k3DLrAOhV93uLpXlPgi4q50p6yLBR3B_4NnPysMI",
         },
+        .ghostty = .{
+            .url = "git+https://github.com/ghostty-org/ghostty?ref=vt-1.1.0#58deb5fb92503433c9da25047f9e7932b0ef1a2c",
+            .hash = "ghostty-1.4.1-dev-5UdBC9VIsAXr_WTePhvqdPvkznxtDut6pE0flQdofJ-u",
+        },
     },
     .paths = .{
         "build.zig",
