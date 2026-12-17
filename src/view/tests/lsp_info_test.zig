@@ -183,3 +183,152 @@ test "#262: a workspace symbol in a file that isn't a regular file (a FIFO) isn'
 }
 
 extern "c" fn mkfifo(path: [*:0]const u8, mode: c_uint) c_int;
+
+/// How many file events the servers were told of, each kind's count.
+fn watched(r: *LspRig) ![3]usize {
+    var n: [3]usize = .{ 0, 0, 0 };
+    for (r.fake.seen.items) |m| if (m.object.get("method")) |x| if (std.mem.eql(u8, x.string, "workspace/didChangeWatchedFiles")) {
+        for (m.object.get("params").?.object.get("changes").?.array.items) |c| n[@intCast(c.object.get("type").?.integer - 1)] += 1;
+    };
+    return n;
+}
+
+fn watchRig(r: *LspRig) !void {
+    try r.init("const a = 1;\n");
+    r.view.project.root = r.servers.root;
+    r.view.project.background = .{ .io = std.testing.io, .wake = .{ .ctx = r, .call = struct {
+        fn call(_: *anyopaque) void {}
+    }.call } };
+}
+
+test "#262 (#298 review): files come while away are told on the first focus back; a walk that fails tells nothing; quick open's walk doesn't swallow one" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try watchRig(&r);
+    defer r.deinit();
+    const info = @import("../lsp_info.zig");
+    // The unreadable folder below is logged as a warning.
+    const level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = level;
+    // Away: the files as they were; back: what came.
+    try info.focusLost(&r.view);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "new.zig", .data = "" });
+    try info.focusBack(&r.view);
+    try r.frame();
+    try testing.expectEqual([3]usize{ 1, 0, 0 }, try watched(&r));
+    // A folder that can't be read for a moment isn't every file deleted.
+    const real_root = r.view.project.root;
+    r.view.project.root = "/nonexistent-swala-test";
+    try info.focusBack(&r.view);
+    r.view.project.root = real_root;
+    try info.focusBack(&r.view);
+    try r.frame();
+    try testing.expectEqual([3]usize{ 1, 0, 0 }, try watched(&r));
+    // Quick open walks between: the file it lists is still told.
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "newer.zig", .data = "" });
+    try r.view.listProjectFiles();
+    try info.focusBack(&r.view);
+    try r.frame();
+    try testing.expectEqual([3]usize{ 2, 0, 0 }, try watched(&r));
+}
+
+test "#262 (#298 review): a workspace query typed while the server restarts is asked once it's back" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    testing.log_level = .err; // the crash is logged
+    defer testing.log_level = level;
+    var r: LspRig = undefined;
+    try r.initWith(source, caps);
+    defer r.deinit();
+    r.key(.t, .{ .ctrl = true });
+    try r.frame();
+    r.fake.closeOut(); // crashed
+    try r.frame();
+    r.w.inject(.{ .text = .init("oth") });
+    try r.frame();
+    // Back after its second: initialized again.
+    for (0..60) |_| try r.frame();
+    const init_ = try r.last("initialize");
+    try r.fake.send(try std.fmt.allocPrint(r.arena.allocator(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}", .{ init_.object.get("id").?.integer, caps }));
+    for (0..3) |_| try r.frame();
+    try testing.expectEqualStrings("oth", (try r.last("workspace/symbol")).object.get("params").?.object.get("query").?.string);
+}
+
+test "#262 (#332 review): a snapshot of another folder isn't compared against this one" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try watchRig(&r);
+    defer r.deinit();
+    const info = @import("../lsp_info.zig");
+    try r.tmp.dir.createDirPath(testing.io, "b");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b/b.zig", .data = "" });
+    const real_root = r.view.project.root;
+    defer r.view.project.root = real_root;
+    try info.focusLost(&r.view);
+    // Another folder open now (its own files, none of the first's).
+    r.view.project.root = try std.fmt.allocPrint(r.arena.allocator(), "{s}/b", .{real_root});
+    try info.focusBack(&r.view);
+    try r.frame();
+    try testing.expectEqual([3]usize{ 0, 0, 0 }, try watched(&r));
+}
+
+test "#262 (#332 review): out of memory at any point of a focus back leaves the snapshot whole (no double free)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try watchRig(&r);
+    defer r.deinit();
+    const info = @import("../lsp_info.zig");
+    try info.focusLost(&r.view);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "new.zig", .data = "" });
+    const gpa = r.view.editor.gpa;
+    defer r.view.editor.gpa = gpa;
+    var failing: std.testing.FailingAllocator = .init(gpa, .{});
+    var i: usize = 0;
+    while (i < 500) : (i += 1) {
+        failing = .init(gpa, .{ .fail_index = i });
+        r.view.editor.gpa = failing.allocator();
+        const res = info.focusBack(&r.view);
+        r.view.editor.gpa = gpa;
+        if (res) |_| break else |e| try testing.expectEqual(error.OutOfMemory, e);
+        // Away again, so the next try compares.
+        try info.focusLost(&r.view);
+    }
+    try testing.expect(i < 500);
+    failing = .init(gpa, .{});
+}
+
+test "#118 (#332 review): quick open's walk run out of memory leaves no list pointing into the arena it reset" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try watchRig(&r);
+    defer r.deinit();
+    try r.view.listProjectFiles();
+    try testing.expect(r.view.project_files.len > 0);
+    // The arena's next allocations fail.
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
+    r.view.files_arena.?.deinit();
+    r.view.files_arena = .init(failing.allocator());
+    try testing.expectError(error.OutOfMemory, r.view.listProjectFiles());
+    try testing.expectEqual(0, r.view.project_files.len);
+}
+
+test "#262 (#332 review): leaving the window in another folder takes that folder's list, so files come there are told" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try watchRig(&r);
+    defer r.deinit();
+    const info = @import("../lsp_info.zig");
+    try r.tmp.dir.createDirPath(testing.io, "b");
+    const real_root = r.view.project.root;
+    defer r.view.project.root = real_root;
+    try info.focusLost(&r.view);
+    try info.focusBack(&r.view);
+    // Folder B open, then away and back with a file come in it.
+    r.view.project.root = try std.fmt.allocPrint(r.arena.allocator(), "{s}/b", .{real_root});
+    try info.focusLost(&r.view);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b/x.zig", .data = "" });
+    try info.focusBack(&r.view);
+    try r.frame();
+    try testing.expectEqual(1, (try watched(&r))[0]);
+}

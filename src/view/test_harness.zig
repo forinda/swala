@@ -611,6 +611,15 @@ pub const LspRig = struct {
         return .{ .x = g.text_x + col * g.column_w, .y = @floatCast(g.line0_y + (@as(f64, @floatFromInt(line)) + 0.5) * g.line_h) };
     }
 
+    /// A click in the middle of the node `role` `label`.
+    pub fn clickNode(r: *LspRig, role: zui.semantics.Role, label: []const u8) !void {
+        const b = (nodeOf(&r.ui, role, label) orelse return error.TestNoNode).bounds;
+        const p: zui.Event.Point = .{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 };
+        r.w.inject(.{ .pointer_motion = p });
+        r.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = p.x, .y = p.y } });
+        r.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = p.x, .y = p.y } });
+    }
+
     pub fn key(r: *LspRig, k: zui.Key, mods: zui.Mods) void {
         r.w.inject(.{ .key = .{ .key = k, .code = 0, .mods = mods, .pressed = true } });
         r.w.inject(.{ .key = .{ .key = k, .code = 0, .mods = mods, .pressed = false } });

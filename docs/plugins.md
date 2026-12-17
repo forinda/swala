@@ -72,19 +72,23 @@ larger than `size`. The program is taken out of it by `format` and put in the pl
 - `none`: the download is the program.
 
 The bar shows progress with Cancel. Not Now holds until swala restarts. A failed download says why and offers Try Again.
+The file is checked against its SHA-256 again as it's unpacked. Once it's installed, the bar's notice says whether the
+server is running; one that didn't start (a folder mounted `noexec`, say) is said apart, with the log saying why.
 `url` must be `https://`, and a bad entry is left out with a warning in the log.
 
 A server whose program is a Node.js script says `"runtime": "node"`. swala then runs the plugin's own copy with
-Node.js: the `node` on `PATH` when it's version 20 or later, else swala's own. When there's neither, the bar offers
-to download Node.js (a pinned release from nodejs.org, checked against its SHA-256) into
-`~/.local/share/swala/runtimes/`, shared by every plugin. Only the `node` program is installed, not npm. A program
-found on `PATH` runs as it is.
+Node.js: the `node` on `PATH` when it's version 22.22.2 or later (typescript-language-server 6.1.0's minimum,
+compared whole), else swala's own. When there's neither, the bar offers to download Node.js (a pinned release from
+nodejs.org, checked against its SHA-256) into `~/.local/share/swala/runtimes/`, shared by every plugin. Only the `node` program is installed, not npm. A program
+found on `PATH` runs as it is. swala's Node.js is nodejs.org's glibc build: on a musl system such as Alpine it isn't
+offered, and swala says to install Node.js 22.22.2 or later yourself. `node --version` is given 2 seconds.
 
 Instead of `download`, a server can name a `catalog` that swala asks which build fits when it's offered. The only
-catalog is `"zigtools"`: ZLS, the build that matches the Zig on `PATH` (`zig version`). swala checks that build against
+catalog is `"zigtools"`: ZLS, the build that matches the Zig on `PATH` (`zig version`, run off the window's thread and
+given 5 seconds). swala checks that build against
 the catalog's SHA-256 and against its minisign signature under zigtools' key, which is pinned in swala. A signature
 for another file, such as an older release, is refused. When there's no Zig on `PATH`, or the catalog has no build for
-it, the bar says so.
+it, the bar says so. Try Again after a signature that didn't hold, or didn't come, asks the catalog afresh.
 
 A linter runs when a file opens, when it's saved, or both. Each line of its output (stdout, then stderr) that its
 `pattern` matches is a problem, shown in the Problems panel, the gutter and as an underline like a language server's.
@@ -98,12 +102,18 @@ The pattern is swala's regex with named groups:
 
 A new run's problems replace the last run's. Each run has 5 seconds, and its exit code doesn't matter. A run still
 going when the next one is due is run again once it ends. A result for text changed since its run began is dropped.
-The `linters` setting turns them off per language. Linters run only on files in a trusted folder, open or not: many read the config beside the file as code.
+The `linters` setting turns them off per language. Linters run only on files in a trusted folder, open or not: many read the config beside the file as code. A file opened before its folder was trusted is linted once it is. A linter turned off while it runs has its result dropped.
 
 A formatter is given the file's text on stdin and writes the formatted text on stdout, run in the folder open. It has
 5 seconds, and its output may be at most 8 times the input and 16 MiB. A non-zero exit, or output that isn't UTF-8,
 changes nothing, and the first line it wrote on stderr is shown. With no formatter for a language, Format Document
-asks its language server.
+asks its language server. As linters, a formatter runs only on files in a trusted folder (prettier, for one, runs a
+`.prettierrc.cjs` beside the file); elsewhere Format Document says why, and a save with `format_on_save` saves the
+file unformatted.
+
+Formatters and linters start in the environment their program was found in (the login shell's, the folder's, config's
+`env`), in a process group of their own: at the 5 seconds, it's killed with whatever it started, even one that closed
+its output and kept running.
 
 A grammar is a [tree-sitter](https://tree-sitter.github.io/) parser compiled as a shared library, at
 `grammars/<name>/<arch>-<os>.so` in the plugin's folder (`x86_64-linux.so`, `aarch64-linux.so`; `.dylib` and `.dll`
@@ -182,7 +192,7 @@ swala comes with three plugins, installed with it in `share/swala/plugins/`:
 
 Each server is found on `PATH` first. If typescript-language-server isn't there, swala offers to download its pinned
 release from npm into `~/.local/share/swala/servers/typescript/bin/`, and then Node.js too if there's none on `PATH`
-(version 20 or later). Emmet's server comes with libraries of its own, so it is installed
+(version 22.22.2 or later). Emmet's server comes with libraries of its own, so it is installed
 with npm (`npm install -g @olrtg/emmet-language-server`), as its install hint says, and needs Node.js and npm on `PATH`.
 
 Turn either off like any plugin (`"plugins": { "disabled": ["emmet"] }`). A plugin of the same id in your plugins
@@ -201,7 +211,8 @@ Settings (`Ctrl+,`) › **Plugins** is swala's plugin marketplace:
 
 An install takes effect at once: no restart. So does one from the command line (`swala --plugin install`, `update`,
 `remove`) while swala runs: it watches the plugins folders and says what changed ("Plugins: installed gruvbox-theme
-1.0.0."). A plugin's files edited by hand are used after `reload_plugins` ("Developer: Reload Plugins" in the palette). The archive's SHA-256 is checked against the index before anything is
+1.0.0."). A plugin's files edited by hand are used after `reload_plugins` ("Developer: Reload Plugins" in the palette). A panel's `.wasm` rebuilt at the same path is the exception
+while its panel runs: that code keeps running until swala starts again (a module at another path starts afresh). The archive's SHA-256 is checked against the index before anything is
 written, it is unpacked into a hidden folder, its manifest read as swala reads it, and only then moved into
 `~/.local/share/swala/plugins/<id>/`; an interrupted install leaves nothing behind. Paths outside the plugin's folder
 and links in an archive are refused.

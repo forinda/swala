@@ -350,6 +350,18 @@ test "terminal (#95): the screen's node has the cursor as its caret, output is a
     }
     // The last lines, the command's output among them.
     try std.testing.expect(std.mem.indexOf(u8, announced(&h), "two") != null);
+    // The prompt after it announced in its turn, and quiet a while: an
+    // announcement still waiting would read the screen with the typing
+    // on it (slow machines: the prompt comes after "three" is said).
+    var quiet: usize = 0;
+    n = 0;
+    while (quiet < 5) : (n += 1) {
+        if (n > 400) return error.TestNotQuiet;
+        quiet = if (h.view.terminals.current().?.heard) 0 else quiet + 1;
+        h.w.advance(100);
+        try std.testing.io.sleep(.fromMilliseconds(20), .awake);
+        try h.frame();
+    }
     // Typing's echo isn't announced; the caret is after it.
     h.w.inject(.{ .text = .init("xyz") });
     try waitFor(&h, "xyz");
@@ -431,7 +443,7 @@ fn cursorPixel(h: *Harness, dx: f32) bool {
     const p = h.view.terminals;
     const x: i32 = @intFromFloat(@floor(p.grid_rect.x + (@as(f32, @floatFromInt(cur.col)) + dx) * p.cell.w));
     const y: i32 = @intFromFloat(@floor(p.grid_rect.y + (@as(f32, @floatFromInt(cur.row)) + 0.5) * p.cell.h));
-    return h.w.bitmap().get(x, y) == zui.Bitmap.pack(t.screen.colors.cursor);
+    return h.w.bitmap().get(x, y) == zui.Bitmap.pack(t.screen.drawnColors().cursor);
 }
 
 test "terminal (#93): the cursor in the shape the program sets (DECSCUSR), blinking at the desktop's pace when it asks" {
@@ -484,4 +496,195 @@ test "terminal (#93): the cursor in the shape the program sets (DECSCUSR), blink
     try h.frame();
     try std.testing.expect(!cursorPixel(&h, 0.05));
     try std.testing.expect(!cursorPixel(&h, 0.5));
+}
+
+test "terminal (#298 review): a paste that arrives after the terminal changed isn't typed into another" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    const first = h.view.terminals.current().?.number;
+    // Ctrl+Shift+V on the first, the clipboard not read yet; another
+    // terminal opened before it comes.
+    h.view.terminal_paste = first;
+    h.key(.grave, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.terminals.current().?.number != first);
+    _ = try h.w.setClipboard("echo PASTED_HERE\n");
+    h.w.inject(.paste);
+    try h.frame();
+    try std.testing.expectEqual(null, h.view.terminal_paste);
+    try std.testing.io.sleep(.fromMilliseconds(300), .awake);
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(std.mem.indexOf(u8, termNode(&h).?.value, "PASTED_HERE") == null);
+}
+
+test "terminal (#298 review): the text's paste answered after the terminal took the focus goes to the text" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    // Ctrl+V in the text, the clipboard not read yet; then the terminal.
+    h.view.paste_wanted = true;
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    _ = try h.w.setClipboard("PASTED ");
+    h.w.inject(.paste);
+    try h.frame();
+    try std.testing.expect(!h.view.paste_wanted);
+    const b = &h.editor.buffer;
+    const all = try b.text.dupe(std.testing.allocator, 0, b.len());
+    defer std.testing.allocator.free(all);
+    try std.testing.expect(std.mem.indexOf(u8, all, "PASTED ") != null);
+}
+
+test "terminal (#298 review): Ctrl+K Ctrl+T picks a theme from the terminal; Ctrl+K then another key is the shell's, both strokes" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.key(.k, .{ .ctrl = true });
+    h.key(.t, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(h.view.theme_pick.wanted);
+    h.view.theme_pick.wanted = false;
+    h.view.palette_open = false;
+    try h.frame();
+    // A chord that comes to nothing: Ctrl+K and the key, the shell's.
+    h.w.inject(.{ .text = .init("cat -v") });
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
+    h.key(.k, .{ .ctrl = true });
+    h.key(.q, .{ .ctrl = true, .alt = true });
+    h.w.inject(.{ .text = .init("Z") });
+    h.key(.enter, .{});
+    try waitFor(&h, "^K");
+}
+
+test "terminal (#298 review): text after a wide character is drawn at its own column, not on the wide one's second cell" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    try h.w.resize(800, 900, 1);
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("clear; printf '\\344\\270\\255Q\\n'") });
+    h.key(.enter, .{});
+    try waitFor(&h, "中Q");
+    var f = try h.ui.begin(800, 900, 1);
+    try h.view.build(&f);
+    try f.end();
+    const p = &h.view.terminals;
+    const grid = p.grid_rect;
+    var qx: ?f32 = null;
+    for (f.list.commands.items) |c| if (c == .glyph and c.glyph.y > grid.y and c.glyph.y < grid.y + 2 * p.cell.h and c.glyph.glyph == h.font.glyphIndex('Q')) {
+        qx = c.glyph.x;
+    };
+    // Q is in column 2: 中 takes columns 0 and 1.
+    try std.testing.expect(qx.? >= grid.x + 2 * p.cell.w - 1);
+}
+
+/// Whether process `pid` is still there (running or a zombie).
+fn processThere(pid: i32) bool {
+    var buf: [32]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "/proc/{d}", .{pid}) catch unreachable;
+    std.Io.Dir.cwd().access(std.testing.io, path, .{}) catch return false;
+    return true;
+}
+
+test "terminal (#298 review): a tab closed before its shell has ended: the shell is reaped once it ends, no zombie left" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    // Hangups ignored a while: the shell outlives the tab's closing.
+    h.w.inject(.{ .text = .init("trap '' HUP; echo READY; sleep 0.3") });
+    h.key(.enter, .{});
+    try waitFor(&h, "READY\n");
+    const pid = h.view.terminals.current().?.pty.pid;
+    h.view.terminals.close(h.view.terminals.active, null);
+    var waited: usize = 0;
+    while (processThere(pid)) : (waited += 10) {
+        if (waited > 3000) return error.TestZombie;
+        try std.testing.io.sleep(.fromMilliseconds(10), .awake);
+        try h.frame();
+    }
+}
+
+test "terminal (#332 review): Ctrl+K, Ctrl+K, then a key of no chord: both Ctrl+Ks the shell's" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("cat -v") });
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
+    h.key(.k, .{ .ctrl = true });
+    h.key(.k, .{ .ctrl = true });
+    h.key(.q, .{ .ctrl = true, .alt = true });
+    h.w.inject(.{ .text = .init("Z") });
+    h.key(.enter, .{});
+    try waitFor(&h, "^K^K");
+}
+
+test "terminal (#332 review): a chord stroke held before Ctrl+Shift+V reaches the shell before the pasted text" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("cat -v") });
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
+    _ = try h.w.setClipboard("PQ");
+    h.key(.k, .{ .ctrl = true });
+    h.key(.v, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    h.w.inject(.paste);
+    try h.frame();
+    h.key(.enter, .{});
+    try waitFor(&h, "^KPQ");
+}
+
+test "terminal (#332 review): a chord that starts with a key typing text isn't held over the terminal: the text is the shell's" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    try h.view.keymap.bind("a b", .select_theme);
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("echo ") });
+    // As a keyboard sends them: the press, its text, the release.
+    for ([_]struct { zui.Key, []const u8 }{ .{ .a, "a" }, .{ .x, "x" } }) |kt| {
+        h.w.inject(.{ .key = .{ .key = kt[0], .code = 0, .mods = .{}, .pressed = true } });
+        h.w.inject(.{ .text = .init(kt[1]) });
+        h.w.inject(.{ .key = .{ .key = kt[0], .code = 0, .mods = .{}, .pressed = false } });
+    }
+    h.w.inject(.{ .text = .init("ZZ") });
+    h.key(.enter, .{});
+    try waitFor(&h, "\naxZZ");
 }

@@ -206,6 +206,12 @@ pub const View = struct {
     /// relative to `project.root` (in `files_arena`).
     project_files: []const []const u8 = &.{},
     files_arena: ?std.heap.ArenaAllocator = null,
+    /// The project's files as last told to the servers (#262), apart from
+    /// quick open's list: what a focus back compares against.
+    watch_files: []const []const u8 = &.{},
+    watch_arena: ?std.heap.ArenaAllocator = null,
+    /// The folder `watch_files` were walked in (in `watch_arena`).
+    watch_root: []const u8 = "",
     /// Asks a selection command for its pattern (prompt.zig).
     prompt: Prompt = .{},
     /// What selection commands did, or why they refused, for a moment
@@ -380,8 +386,9 @@ pub const View = struct {
     plugin_panels: @import("view/plugin_panel.zig").PluginPanels = .{},
     /// The terminal dock (#93).
     terminals: @import("view/terminal_panel.zig").Terminals = .{},
-    /// Ctrl+Shift+V on the terminal waits for the clipboard's text.
-    terminal_paste: bool = false,
+    /// Ctrl+Shift+V on the terminal waits for the clipboard's text: the
+    /// number of the terminal it's for (a pointer could be freed).
+    terminal_paste: ?u32 = null,
     /// Where the pointer last moved to, since when (frame clock), and
     /// whether it still rests there (a key or text ends the rest until
     /// it moves again): past `hover_rest_ms` a language server is asked
@@ -479,6 +486,7 @@ pub const View = struct {
 
     pub const save = saving.save;
     pub const saveNow = saving.saveNow;
+    pub const saveDoc = saving.saveDoc;
     pub const buildTabs = tabs.buildTabs;
     pub const finishClose = saving.finishClose;
     pub const switchFolder = saving.switchFolder;
@@ -542,6 +550,7 @@ pub const View = struct {
     pub const act = input.act;
     pub const buildPalette = input.buildPalette;
     pub const listProjectFiles = input.listProjectFiles;
+    pub const walkProject = input.walkProject;
     pub const openPalette = input.openPalette;
     pub const quickOpen = input.quickOpen;
     pub const selectTheme = theme_pick.selectTheme;
@@ -922,7 +931,7 @@ pub const View = struct {
     pub fn deinit(v: *View) void {
         if (v.formatting) |r| if (r.job) |j| j.deinit();
         v.linting.deinit(v.editor.gpa);
-        v.server_download.reset();
+        v.server_download.deinit();
         v.contrast_cache.deinit(v.editor.gpa);
         v.keymap.deinit();
         v.find_bar.deinit(v.editor.gpa);
@@ -930,6 +939,7 @@ pub const View = struct {
         v.rename_text.deinit(v.editor.gpa);
         v.theme_pick.deinit();
         if (v.files_arena) |*a| a.deinit();
+        if (v.watch_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
         v.git_marks.deinit();
         v.vim.deinit();
@@ -983,6 +993,10 @@ pub const View = struct {
             v.group_focus = false;
             f.focus(click_id);
         }
+        // A formatter's or linter's end, before the notice is drawn: what
+        // it says shows in the frame its wake brought.
+        try @import("view/formatting.zig").poll(v);
+        try @import("view/linting.zig").poll(v);
         // The bars across the top of the text (trust, suggestions).
         var notice_h: f32 = 0;
         // The window less zui's title bar, which it draws over the top
@@ -1021,8 +1035,6 @@ pub const View = struct {
         notice_h += try trust_bar.build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         notice_h += try @import("view/suggest_bar.zig").build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         notice_h += try @import("view/download_bar.zig").build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
-        try @import("view/formatting.zig").poll(v);
-        try @import("view/linting.zig").poll(v);
         var moved = try v.takeEvents(f, click_id);
         if (try v.buildChrome(f, menu_rect, area, notice_h, click_id)) moved = true;
         // The explorer under the folder's name: what's open (#164).
@@ -1038,11 +1050,15 @@ pub const View = struct {
         // changed.
         if (f.focused and !v.was_focused) {
             v.scm.stale = true;
+            // Review's staged marks are the index's: read again too.
+            v.review.stale = true;
             v.git_marks.stale();
             try v.explorer.refresh(v.editor.gpa, if (v.project.background) |bg| bg.io else null, v.project.root);
             // Files come or gone outside swala, told to the servers (#262).
             try @import("view/lsp_info.zig").focusBack(v);
         }
+        // Away: the files as they are, for the focus back to compare.
+        if (!f.focused and v.was_focused) try @import("view/lsp_info.zig").focusLost(v);
         v.was_focused = f.focused;
         // The file shown against HEAD (#23), off the frame thread.
         if (v.project.background) |bg| if (v.document) |d| if (!d.isUntitled())
@@ -1334,6 +1350,7 @@ test {
     _ = @import("view/tests/terminal_test.zig");
     _ = @import("view/terminal_panel.zig");
     _ = @import("view/plugin_panel.zig");
+    _ = @import("view/status_bar.zig");
     _ = @import("view/tests/bidi_test.zig");
     _ = @import("view/tests/find_test.zig");
     _ = @import("view/tests/commands_test.zig");
@@ -1344,6 +1361,7 @@ test {
     _ = @import("view/tests/lsp_actions_test.zig");
     _ = @import("view/tests/lsp_info_test.zig");
     _ = @import("view/tests/download_bar_test.zig");
+    _ = @import("view/download_bar.zig");
     _ = @import("view/tests/formatting_test.zig");
     _ = @import("view/tests/linting_test.zig");
     _ = @import("view/tests/tabs_test.zig");

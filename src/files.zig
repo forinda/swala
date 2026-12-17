@@ -33,6 +33,8 @@ pub const Files = struct {
     /// The environment programs start with (#150): formatters' and
     /// linters' programs found on its PATH (`format.program`).
     env: ?*const @import("env_probe.zig").Env = null,
+    /// The next `Open.serial`.
+    next_serial: u64 = 1,
 
     /// One open file.
     pub const Open = struct {
@@ -43,6 +45,10 @@ pub const Files = struct {
         language: ?*const languages.Language,
         highlights: ?highlight.Highlights,
         background: ?*Background,
+        /// Which opening of a file this is, never reused: work started
+        /// for a file (a formatter, a linter) finds it by this (`bySerial`),
+        /// as a closed file's address may be a new one's.
+        serial: u64 = 0,
 
         /// What the view colors this file with.
         pub fn syntax(o: *Open) ?View.Syntax {
@@ -98,6 +104,12 @@ pub const Files = struct {
         fs.gpa.destroy(o);
     }
 
+    /// The open file `serial` names, if it's still open.
+    pub fn bySerial(fs: *const Files, serial: u64) ?*Open {
+        for (fs.list.items) |o| if (o.serial == serial) return o;
+        return null;
+    }
+
     /// `path`, if it's open (by its real path: `./a`, `b/../a` and
     /// `/home/you/a` are one file).
     pub fn find(fs: *const Files, path: []const u8) ?*Open {
@@ -138,6 +150,8 @@ pub const Files = struct {
         o.language = null;
         o.highlights = null;
         o.background = null;
+        o.serial = fs.next_serial;
+        fs.next_serial += 1;
         fs.list.appendAssumeCapacity(o);
         return o;
     }
@@ -164,6 +178,8 @@ pub const Files = struct {
         errdefer if (o.highlights) |*h| h.deinit();
         o.background = null;
         if (o.language) |l| if (fs.parsing == null or fs.set.isCrashed(l)) o.highlights.?.useLexer();
+        o.serial = fs.next_serial;
+        fs.next_serial += 1;
         fs.list.appendAssumeCapacity(o);
         return o;
     }

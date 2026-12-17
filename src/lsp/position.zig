@@ -46,6 +46,22 @@ pub fn offset(text: *const Rope, p: Position, enc: Encoding) usize {
     return sw.offset(p);
 }
 
+/// `offset` of each of `ps` into `out`, in any order: sorted and walked
+/// with one `Sweep`, so a line is walked once however many positions
+/// are on it (an edit of thousands of places on one long line).
+pub fn offsets(gpa: std.mem.Allocator, text: *const Rope, ps: []const Position, enc: Encoding, out: []usize) error{OutOfMemory}!void {
+    const order = try gpa.alloc(u32, ps.len);
+    defer gpa.free(order);
+    for (order, 0..) |*o, i| o.* = @intCast(i);
+    std.mem.sort(u32, order, ps, struct {
+        fn lt(p: []const Position, a: u32, b: u32) bool {
+            return p[a].line < p[b].line or (p[a].line == p[b].line and p[a].character < p[b].character);
+        }
+    }.lt);
+    var sw: Sweep = .{ .text = text, .enc = enc };
+    for (order) |i| out[i] = sw.offset(ps[i]);
+}
+
 /// `offset` for many positions: one in order (by line, then character)
 /// after another goes on from where the last stopped, so positions
 /// sorted walk each line once; out of order, it starts the line over.
@@ -259,4 +275,18 @@ test "a sweep walking forward a few lines at a time lands where a lookup does" {
         const p: Position = .{ .line = line, .character = 3 };
         try testing.expectEqual(offset(&r, p, .utf16), sw.offset(p));
     }
+}
+
+test "offsets: many positions in any order, each where offset puts it" {
+    var text: [3000]u8 = undefined;
+    for (&text, 0..) |*c, i| c.* = if (i % 97 == 96) '\n' else if (i % 5 == 2) 0xC3 else if (i % 5 == 3) 0xA9 else 'a';
+    var r = try Rope.init(testing.allocator, &text);
+    defer r.deinit();
+    var prng: std.Random.DefaultPrng = .init(7);
+    const rand = prng.random();
+    var ps: [500]Position = undefined;
+    for (&ps) |*p| p.* = .{ .line = rand.uintLessThan(u32, 34), .character = rand.uintLessThan(u32, 120) };
+    var out: [500]usize = undefined;
+    try offsets(testing.allocator, &r, &ps, .utf16, &out);
+    for (ps, out) |p, o| try testing.expectEqual(offset(&r, p, .utf16), o);
 }

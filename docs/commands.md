@@ -29,7 +29,7 @@ with its description and a JSON Schema of its arguments.
 | `list_plugins` | The plugins installed (and whether they're on) and those suggested this run |
 | `go_to_definition`, `show_hover` | Ask the language server |
 | `trigger_signature_help`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline` | The call's signature above the caret, the file's or the workspace's symbols in the palette, the Outline in the side bar |
-| `format_document`, `format_selection` | The file formatted by its language's formatter (a plugin's, else the server's), or the selection by its server, in one undo step |
+| `format_document`, `format_selection` | The file formatted by its language's formatter (a plugin's, else the server's), or the selection by its server, in one undo step of the author that asked |
 | `find_references`, `rename_symbol`, `code_actions` | Where what's at the caret is used (the References list), rename it across files (a prompt for the new name), the server's fixes and refactors there (a menu) |
 | `trigger_completion`, `complete`, `accept_completion` | Open suggestions at the caret, read the rows shown, put row `index` in |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
@@ -86,4 +86,6 @@ swala --remote project_results
 
 It prints the reply, and exits with status 1 when the command failed (the message on stderr) and 2 on wrong usage.
 The protocol is JSON-RPC 2.0, one message per line: `list_commands`, and `run_command` with `name`, `args` and
-`author` (a number: an agent's edits are its own, undone separately from yours). Any program can speak it.
+`author` (a number: an agent's edits are its own, undone separately from yours). Any program can speak it. A few
+commands are only for the person at the window and refused here, whatever author is named: `trust_folder`,
+`toggle_terminal` and `new_terminal` (a terminal is a shell taking the keys).

@@ -27,9 +27,14 @@ const linux = std.os.linux;
 /// The terminal's size in cells and pixels.
 pub const Size = struct { rows: u16, cols: u16, width: u16 = 0, height: u16 = 0 };
 
+/// A child's process id.
+pub const Pid = linux.pid_t;
+
 /// How the child ended.
 pub const Exit = union(enum) { code: u8, signal: u8 };
 
+/// Why `spawn` failed: no pty pair (`NoPty`), no child (`SpawnFailed`: a
+/// fork or an argv[0] not absolute), not Linux (`Unsupported`).
 pub const Error = error{ OutOfMemory, NoPty, SpawnFailed, Unsupported };
 
 /// What the shell starts with.
@@ -43,6 +48,8 @@ pub const Options = struct {
     size: Size = .{ .rows = 24, .cols = 80 },
 };
 
+/// A shell on a pty: the primary end owned here (closed by `deinit`), the
+/// child to be reaped by `reap` (or `reapPid` once this is gone).
 pub const Pty = struct {
     /// The primary end: what the child writes is read here.
     primary: i32,
@@ -95,6 +102,8 @@ pub const Pty = struct {
         return if (linux.errno(r) == .SUCCESS) r else 0;
     }
 
+    /// The terminal's size told to the child (`TIOCSWINSZ`, and so
+    /// SIGWINCH); a failure is ignored: the child keeps the old size.
     pub fn resize(p: *Pty, size: Size) void {
         setSize(p.primary, size);
     }
@@ -108,6 +117,14 @@ pub const Pty = struct {
         const s: u32 = @bitCast(status);
         p.exit = if (s & 0x7f == 0) .{ .code = @truncate(s >> 8) } else .{ .signal = @truncate(s & 0x7f) };
         return p.exit;
+    }
+
+    /// Whether child `pid` has ended and is reaped now (or was already:
+    /// no such child); never waits. For a child whose `Pty` is gone.
+    pub fn reapPid(pid: linux.pid_t) bool {
+        var status: i32 = 0;
+        const r = linux.wait4(pid, &status, linux.W.NOHANG, null);
+        return linux.errno(r) != .SUCCESS or r != 0;
     }
 
     /// SIGHUP to the child's process group, as a terminal closing does.
@@ -160,7 +177,8 @@ fn child(replica: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:nu
     _ = linux.ioctl(fd, linux.T.IOCSCTTY, 0);
     for ([_]i32{ 0, 1, 2 }) |to| if (linux.errno(linux.dup2(fd, to)) != .SUCCESS) linux.exit_group(127);
     _ = linux.close_range(3, std.math.maxInt(i32), .{ .UNSHARE = false, .CLOEXEC = false });
-    if (cwd) |c| _ = linux.chdir(c);
+    // Not started elsewhere: a folder gone is the shell not started.
+    if (cwd) |c| if (linux.errno(linux.chdir(c)) != .SUCCESS) linux.exit_group(127);
     _ = linux.execve(argv[0].?, argv, envp);
     linux.exit_group(127);
 }
@@ -292,4 +310,11 @@ test "pty (#91): the environment handed to the shell holds each of the terminal'
     }
     try testing.expectEqual(1, terms);
     try testing.expectEqual(4, got.len);
+}
+
+test "pty (#298 review): a folder that isn't there (renamed, deleted) stops the child: no shell started somewhere else" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var p = try Pty.spawn(testing.allocator, .{ .argv = &.{ "/bin/sh", "-c", "exit 0" }, .cwd = "/nonexistent/folder" });
+    defer p.deinit();
+    try testing.expectEqual(Exit{ .code = 127 }, try waitExit(&p));
 }

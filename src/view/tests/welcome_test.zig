@@ -222,6 +222,7 @@ test "welcome (#265): a file outside the open folder is listed, a sibling sharin
 }
 
 test "welcome (#265): a root through a symbolic link: files opened by either path aren't listed" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // the fixture's link needs a privilege there
     var h: Harness = undefined;
     try h.init("");
     defer h.deinit();

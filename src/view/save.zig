@@ -21,7 +21,12 @@ pub fn save(v: *View) void {
 /// An untitled one isn't saved yet: the frame asks where, in the
 /// save dialog (`saveAs`).
 pub fn saveNow(v: *View) bool {
-    const d = v.document orelse return true;
+    return saveDoc(v, v.document orelse return true);
+}
+
+/// Saves `d`, shown or not (a format-on-save done after another file
+/// was shown); false (and logged) when that failed.
+pub fn saveDoc(v: *View, d: *Document) bool {
     if (d.isUntitled()) {
         v.save_wanted = true; // the window asks where
         return false;

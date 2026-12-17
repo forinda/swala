@@ -35,6 +35,17 @@ pub fn writeSetting(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, key:
     return writeIn(gpa, io, user_path, null, key, value);
 }
 
+/// An integer setting's spin value as an integer: rounded, clamped to
+/// i64 (a manifest's maximum can pass 2^63), NaN as 0.
+fn intOf(n: f64) i64 {
+    if (std.math.isNan(n)) return 0;
+    const r = @round(n);
+    // 2^63 isn't an i64; the f64 below it is.
+    if (r >= 9223372036854775807.0) return std.math.maxInt(i64);
+    if (r <= -9223372036854775808.0) return std.math.minInt(i64);
+    return @intFromFloat(r);
+}
+
 /// `writeSetting`, of `outer.key` when `outer` is given (its value null
 /// then never): the edit made on the same read of the file it replaces.
 // ponytail: an edit saved by another program between that read and the
@@ -418,6 +429,8 @@ pub const Window = struct {
     /// The Plugins page's search, and how tall it was last frame.
     query: std.ArrayList(u8) = .empty,
     plugins_h: f32 = 0,
+    /// A plugin's settings page's height last frame: what it scrolls.
+    settings_h: f32 = 0,
     /// A plugin to install once confirmed: not reviewed, or from another
     /// source than the one installed.
     confirm_buf: [64]u8 = undefined,
@@ -588,9 +601,14 @@ pub const Window = struct {
             } else w.page = 0;
             y += bh + gap;
         }
+        // A write that failed, said on every page.
+        if (w.failed.len > 0) {
+            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Not saved", w.failed, .{});
+            y += try g.end() + gap;
+        }
         if (w.page == 2) if (ctx.plugins) |pp| {
             for (pp.installed) |*p| if (std.mem.eql(u8, p.id, w.settings_of_buf[0..w.settings_of_len])) {
-                try w.pluginSettingsPage(f, ctx, p, x, y, width, locked, &out);
+                try w.pluginSettingsPage(f, ctx, p, .{ .x = area.x, .y = y, .w = area.w, .h = area.y + area.h - y }, x, width, locked, &out);
                 return out;
             };
             w.page = 1; // gone (removed, rescanned): back to the list
@@ -606,10 +624,6 @@ pub const Window = struct {
             y += try g.end() + gap;
         } else if (ctx.user_path == null) {
             var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "No home folder", "Settings can't be saved without $HOME or $XDG_CONFIG_HOME.", .{});
-            y += try g.end() + gap;
-        }
-        if (w.failed.len > 0) {
-            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Not saved", w.failed, .{});
             y += try g.end() + gap;
         }
 
@@ -682,7 +696,11 @@ pub const Window = struct {
             }
             var hc_pick = hc_now;
             if (try look.comboRow(@src(), "High contrast theme", hc_names.items, &hc_pick, .{ .subtitle = sourceText(c.from.theme_high_contrast), .disabled = locked }) and hc_pick != hc_now and hc_pick <= values.len)
-                out.wrote = w.write(ctx, "theme_high_contrast", if (hc_pick == 0) null else try themeValue(a, values[hc_pick - 1], .follow)) or out.wrote;
+                // "Raise" written as null: a lower layer's theme doesn't
+                // come back; Reset takes the key out.
+                out.wrote = w.write(ctx, "theme_high_contrast", if (hc_pick == 0) "null" else try themeValue(a, values[hc_pick - 1], .follow)) or out.wrote;
+            if (c.from.theme_high_contrast == .user and !locked and try look.buttonRow(@src(), "Reset high contrast theme", .{}))
+                out.wrote = w.write(ctx, "theme_high_contrast", null) or out.wrote;
         }
         // File icons: swala's own, or an enabled plugin's set (#103).
         var sets: std.ArrayList([]const u8) = .empty;
@@ -764,12 +782,21 @@ pub const Window = struct {
     /// A plugin's settings page (#268): a row per setting by its type,
     /// each writing its key into the user's config.json; Reset for the
     /// user's values.
-    fn pluginSettingsPage(w: *Window, f: *zui.Ui.Frame, ctx: Context, p: *const plugin.Plugin, x: f32, y0: f32, width: f32, locked: bool, out: *Outcome) !void {
+    fn pluginSettingsPage(w: *Window, f: *zui.Ui.Frame, ctx: Context, p: *const plugin.Plugin, view: zui.DrawList.Rect, x: f32, width: f32, locked: bool, out: *Outcome) !void {
         const ws = zui.widgets;
         const a = f.arena;
         const c = ctx.config;
         const gap = @round(f.theme.spacing.lg * f.scale);
-        var y = y0;
+        // Scrolled as the Plugins page is: rows past the window's
+        // height reachable.
+        const sid = f.id(@src(), 0);
+        const sc = try f.state(zui.Scroll, sid);
+        const bar = @round(8 * f.scale);
+        const bounds: zui.Scroll.Bounds = .{ .hit = view, .view = view, .content_w = view.w, .content_h = w.settings_h, .step = @round(48 * f.scale), .bar = bar };
+        try sc.update(f, sid, bounds);
+        try sc.begin(f, view);
+        const top = view.y - @as(f32, @floatCast(sc.y));
+        var y = top;
         var nav = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "", "", .{});
         if (try nav.actionRow(@src(), "All plugins", .{ .icon = zui.icons.lucide.chevron_left })) w.page = 1;
         y += try nav.end() + gap;
@@ -790,7 +817,7 @@ pub const Window = struct {
                     var n: f64 = if (integer) @floatFromInt(v.integer) else v.number;
                     const spin: ws.SpinRange = .{ .min = st.minimum orelse -1e9, .max = st.maximum orelse 1e9, .step = 1, .decimals = if (integer) 0 else 2 };
                     if (try g.spinRow(@src(), title, &n, spin, .{ .key = i, .subtitle = sub, .disabled = locked })) {
-                        const json = if (integer) try std.fmt.allocPrint(a, "{d}", .{@as(i64, @intFromFloat(@round(n)))}) else try std.fmt.allocPrint(a, "{d}", .{n});
+                        const json = if (integer) try std.fmt.allocPrint(a, "{d}", .{intOf(n)}) else try std.fmt.allocPrint(a, "{d}", .{n});
                         out.wrote = w.write(ctx, st.key, json) or out.wrote;
                     }
                 },
@@ -828,10 +855,13 @@ pub const Window = struct {
                     }
                 },
             }
-            if (c.settingFrom(st.key) == .user and !locked and try g.buttonRow(@src(), try std.fmt.allocPrint(a, "Reset {s}", .{title}), .{ .key = i }))
+            if (c.settingFrom(st) == .user and !locked and try g.buttonRow(@src(), try std.fmt.allocPrint(a, "Reset {s}", .{title}), .{ .key = i }))
                 out.wrote = w.write(ctx, st.key, null) or out.wrote;
         }
-        _ = try g.end();
+        y += try g.end() + gap;
+        try sc.end(f);
+        w.settings_h = y - top + bar;
+        try sc.bars(f, sid, bounds, f.theme.scrollbar());
     }
 
     /// Text field `k` of a plugin's settings page, set to `value` when
@@ -1080,6 +1110,13 @@ test "themeChoice reads back what themeValue writes; a hand-picked pair is neith
     try testing.expectEqualStrings("{ \"light\": \"a\\\"b\", \"dark\": \"a\\\"b-light\" }", try themeValue(a, "a\"b", .light));
 }
 
+test "intOf (#298 review): an integer setting's value past i64 is clamped, never a panic" {
+    try testing.expectEqual(3, intOf(2.6));
+    try testing.expectEqual(std.math.maxInt(i64), intOf(9223372036854775807.0));
+    try testing.expectEqual(std.math.minInt(i64), intOf(-1e300));
+    try testing.expectEqual(0, intOf(std.math.nan(f64)));
+}
+
 /// The window over settings in a temporary tree: shipped, machine and
 /// user folders, config.json read again after each change, as the app
 /// does.
@@ -1309,6 +1346,26 @@ test "the window: themes by title and author, plugins' named with their plugin; 
     try testing.expectEqualStrings("sea:ocean (missing)", h.node(.combobox, "Theme").?.value);
     try h.click(.button, "Reset theme");
     try testing.expectEqualStrings("default", h.config.theme.light);
+}
+
+test "the window (#298 review): Raise the current theme over a lower layer's high contrast theme stays chosen" {
+    var h: Harness = undefined;
+    try h.init("{ \"theme_high_contrast\": \"night\" }", null);
+    defer h.deinit();
+    var themes = try h.dirs[0].openDir(testing.io, "themes", .{ .iterate = true });
+    defer themes.close(testing.io);
+    try themes.writeFile(testing.io, .{ .sub_path = "night-light.json", .data = "{ \"title\": \"Night\" }" });
+    try themes.writeFile(testing.io, .{ .sub_path = "night-dark.json", .data = "{}" });
+    try h.win.listThemes(testing.allocator, testing.io, &.{themes});
+    try h.frame();
+    try testing.expect(h.config.theme_high_contrast != null);
+    try h.click(.combobox, "High contrast theme");
+    try h.click(.menuitem, "Raise the current theme");
+    try testing.expectEqual(null, h.config.theme_high_contrast);
+    try testing.expectEqual(.user, h.config.from.theme_high_contrast.?);
+    // Reset: the lower layer's again.
+    try h.click(.button, "Reset high contrast theme");
+    try testing.expectEqualStrings("night", h.config.theme_high_contrast.?.dark);
 }
 
 test "the window: file icons from swala or an enabled plugin's set; a missing one with Reset (#103)" {
@@ -1565,6 +1622,35 @@ const settings_installed = [_]plugin.Plugin{
     .{ .id = "pets", .name = "Pets", .version = "1.0.0", .path = "/u/pets", .source = .user, .settings = .{ .title = "Pet panel", .properties = &pet_settings } },
 };
 
+test "a plugin's settings page (#298 review): rows past the window's height scroll into view" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    var set: plugin.Set = .{ .arena = .init(testing.allocator), .plugins = &settings_installed };
+    defer set.arena.deinit();
+    h.set = &set;
+    h.config.deinit();
+    h.config = try h.load();
+    h.page = .{ .installed = &settings_installed, .root = "/u", .version = "0.4.0" };
+    try h.frame();
+    try openPlugins(&h);
+    try h.click(.button, "Pets 1.0.0");
+    try h.frame();
+    try h.click(.button, "Pet panel settings");
+    try h.frame();
+    try h.w.resize(560, 240, 1);
+    try h.frame();
+    try h.frame();
+    const below = h.node(.text_input, "Pet name").?.bounds;
+    try testing.expect(below.y + below.h > 240);
+    for (0..10) |_| {
+        h.w.inject(.{ .scroll = .{ .x = 280, .y = 200, .steps_y = 3 } });
+        try h.frame();
+    }
+    const now = h.node(.text_input, "Pet name").?.bounds;
+    try testing.expect(now.y + now.h <= 240);
+}
+
 test "a plugin's settings page (#268): rows by type writing config.json, their sources, Reset; back to the plugins" {
     var h: Harness = undefined;
     try h.init("{}", null);
@@ -1589,10 +1675,16 @@ test "a plugin's settings page (#268): rows by type writing config.json, their s
     try testing.expect(h.node(.text_input, "Pet name") != null);
     try h.frame();
     try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/settings_plugin_page.png");
+    // #298 review: a write that failed is said here too.
+    h.win.failed = "config.json: AccessDenied";
+    try h.frame();
+    try testing.expect(h.node(.group, "Not saved") != null);
+    h.win.failed = "";
+    try h.frame();
     try h.click(.@"switch", "Sleepy");
     try h.frame();
     try testing.expect(!h.config.setting(&pet_settings[2]).boolean);
-    try testing.expectEqual(.user, h.config.settingFrom("pets.sleepy").?);
+    try testing.expectEqual(.user, h.config.settingFrom(&pet_settings[2]).?);
     try h.click(.spinbutton, "Speed");
     press(&h, .up, .{});
     try h.frame();

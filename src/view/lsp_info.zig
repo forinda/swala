@@ -53,7 +53,7 @@ pub fn popup(v: *View, f: *zui.Ui.Frame, caret: zui.DrawList.Rect) !void {
     const g = &sv.signature;
     if (g.doc != doc or g.label_len == 0) return;
     const at = caretOf(v) catch return;
-    if (at < g.at -| 1) return g.close();
+    if (at < g.at -| 1) return sv.dismissSignature();
     if (g.asked == null and (v.editor.buffer.log.items.len != v.sig_asked_ops or at != v.sig_asked_caret)) {
         if (try sv.askSignature(doc, at, null, true, false)) noteAsked(v, at);
     }
@@ -73,7 +73,7 @@ pub fn popup(v: *View, f: *zui.Ui.Frame, caret: zui.DrawList.Rect) !void {
         _ = try w.richLabel(f, @src(), inner, label, bold, .{ .size = v.textSize() });
         try w.endPopup(f);
     }
-    if (!open) g.close();
+    if (!open) try sv.dismissSignature();
 }
 
 fn caretOf(v: *View) Editor.Error!usize {
@@ -139,9 +139,10 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
     // question cancelled.
     if (workspace) if (v.document) |doc| {
         const h = std.hash.Wyhash.hash(0, v.palette_query.items);
+        // Kept only once the server took the query: one asked while it
+        // (re)starts is asked again until it does.
         if (v.ws_query_hash != h) {
-            v.ws_query_hash = h;
-            _ = try sv.askSymbols(doc, true, v.palette_query.items);
+            if (try sv.askSymbols(doc, true, v.palette_query.items)) v.ws_query_hash = h;
             sv.notice = null; // no server here is said by the empty list
         }
     };
@@ -241,27 +242,60 @@ pub fn inlayHints(v: *View, from: usize, to: usize) !void {
 
 // --- files changed outside
 
+/// The window was left: the project's files as they are, when there's no
+/// list yet, for the focus back to compare against.
+pub fn focusLost(v: *View) !void {
+    // One of this folder's kept; another folder's taken anew.
+    if (v.watch_arena != null and std.mem.eql(u8, v.watch_root, v.project.root)) return;
+    const sv = v.servers orelse return;
+    if (sv.servers.items.len == 0 or v.project.root.len == 0) return;
+    var arena: std.heap.ArenaAllocator = .init(v.editor.gpa);
+    errdefer arena.deinit();
+    const files = try v.walkProject(arena.allocator()) orelse {
+        arena.deinit();
+        return;
+    };
+    v.watch_root = try arena.allocator().dupe(u8, v.project.root);
+    if (v.watch_arena) |*old| old.deinit();
+    v.watch_arena = arena;
+    v.watch_files = files;
+}
+
 /// The window has the focus back: the project's files walked again, and
-/// those come or gone since the last walk told to the servers.
+/// those come or gone since the last walk told to the servers. The files
+/// compared against are their own (`View.watch_files`, taken when the
+/// window was first left), not quick open's list; a walk that fails
+/// tells nothing and keeps them.
 // ponytail: created and deleted only, from the file list; a closed file
 // changed by another program isn't told (its stamp isn't kept). Walked
 // on the frame, as quick open does.
 pub fn focusBack(v: *View) !void {
     const sv = v.servers orelse return;
-    if (sv.servers.items.len == 0 or !v.hasProject()) return;
+    if (sv.servers.items.len == 0 or v.project.root.len == 0) return;
     const gpa = v.editor.gpa;
-    var old_arena = v.files_arena;
-    v.files_arena = null;
-    defer if (old_arena) |*a| a.deinit();
-    const old = v.project_files;
-    try v.listProjectFiles();
-    if (old_arena == null) return; // the first walk: nothing to compare
+    var next: std.heap.ArenaAllocator = .init(gpa);
+    var kept = false; // `next` is the view's once stored
+    errdefer if (!kept) next.deinit();
+    const now = try v.walkProject(next.allocator()) orelse {
+        next.deinit();
+        return;
+    };
+    const root = try next.allocator().dupe(u8, v.project.root);
+    const old_arena = v.watch_arena;
+    const old = v.watch_files;
+    const same = std.mem.eql(u8, v.watch_root, root);
+    v.watch_arena = next;
+    v.watch_files = now;
+    v.watch_root = root;
+    kept = true;
+    var had = old_arena orelse return; // the first walk: nothing to compare
+    defer had.deinit();
+    if (!same) return; // another folder's: nothing to compare either
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
     var created: std.ArrayList([]const u8) = .empty;
     var deleted: std.ArrayList([]const u8) = .empty;
-    const now = v.project_files;
     // Both sorted: one pass.
     var i: usize = 0;
     var j: usize = 0;

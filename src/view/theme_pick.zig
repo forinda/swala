@@ -56,7 +56,10 @@ pub const ThemePick = struct {
 };
 
 /// `select_theme`: the app is asked for the list.
+/// Already open on a preview: nothing (listed again, it would highlight
+/// the theme in use while the preview stays drawn).
 pub fn selectTheme(v: *View) error{OutOfMemory}!void {
+    if (v.theme_pick.active and v.palette_open) return;
     v.theme_pick.wanted = true;
 }
 

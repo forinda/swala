@@ -285,18 +285,20 @@ pub const Pair = struct {
         };
     }
 
-    /// Whether `name` leads to a theme (#269): a plugin's, or a file in
-    /// `own` (`<name>-light.json` or `<name>.json`); nothing warned.
-    pub fn there(io: std.Io, own: []const std.Io.Dir, plugins: []const *const plugin.Plugin, name: []const u8) bool {
-        if (preset(name) != null or std.mem.eql(u8, name, "default")) return true;
+    /// Whether `name` leads to a theme for `slot` (#269): a preset (as
+    /// `variant` takes them), a plugin's, or a file in `dirs`
+    /// (`<name>-<slot>.json` or `<name>.json`); nothing warned.
+    pub fn there(io: std.Io, dirs: []const std.Io.Dir, plugins: []const *const plugin.Plugin, name: []const u8, slot: zui.Theme.Scheme) bool {
+        if (preset(name) != null) return true;
+        for ([_][]const u8{ "default", "vscode", "zui" }) |n| if (std.mem.eql(u8, name, n)) return true;
         if (std.mem.indexOfScalar(u8, name, ':')) |colon| {
             for (plugins) |p| if (std.mem.eql(u8, p.id, name[0..colon])) if (themeIn(p, name[colon + 1 ..]) != null) return true;
             return false;
         }
         var buf: [256]u8 = undefined;
-        if (exists(io, own, std.fmt.bufPrint(&buf, "{s}-light", .{name}) catch name) or exists(io, own, name)) return true;
-        const base, _ = split(name);
-        if (!std.mem.eql(u8, base, name) and exists(io, own, base)) return true;
+        // As `find` and `variant` read them: a variant's own file, not
+        // its base's (`sea.json` doesn't load as "sea-dark").
+        if (exists(io, dirs, std.fmt.bufPrint(&buf, "{s}-{t}", .{ name, slot }) catch name) or exists(io, dirs, name)) return true;
         for (plugins) |p| if (themeIn(p, name) != null) return true;
         return false;
     }
@@ -1285,4 +1287,33 @@ test "a theme file's terminal colors (#94): set by name or palette over what it 
     // A theme that sets none: the presets for its variant.
     try testing.expectEqual(null, Theme.light.terminal);
     try testing.expectEqual(Theme.light.ui.colors.background, Theme.light.terminalColors().background);
+}
+
+test "theme (#332 review): a variant's name is there only when loading finds it: a base file alone doesn't count" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFiles(tmp.dir, &.{
+        .{ "sea.json", "{\"inherits\": \"dark\"}" },
+        .{ "lake-dark.json", "{\"inherits\": \"dark\"}" },
+    });
+    const dirs = [_]std.Io.Dir{tmp.dir};
+    try testing.expect(Pair.there(testing.io, &dirs, &.{}, "sea", .dark));
+    try testing.expect(!Pair.there(testing.io, &dirs, &.{}, "sea-dark", .dark));
+    try testing.expect(Pair.there(testing.io, &dirs, &.{}, "lake-dark", .dark));
+}
+
+test "theme (#332 review): whether a name is there follows its slot: the dark slot's own file counts for it" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFiles(tmp.dir, &.{
+        .{ "sea.json", "{\"inherits\": \"dark\"}" },
+        .{ "sea-dark-dark.json", "{\"inherits\": \"dark\"}" },
+        .{ "lake-dark.json", "{\"inherits\": \"dark\"}" },
+    });
+    const dirs = [_]std.Io.Dir{tmp.dir};
+    try testing.expect(Pair.there(testing.io, &dirs, &.{}, "sea-dark", .dark));
+    try testing.expect(!Pair.there(testing.io, &dirs, &.{}, "sea-dark", .light));
+    try testing.expect(Pair.there(testing.io, &dirs, &.{}, "lake", .dark));
+    try testing.expect(!Pair.there(testing.io, &dirs, &.{}, "lake", .light));
+    try testing.expect(Pair.there(testing.io, &dirs, &.{}, "sea", .light));
 }
