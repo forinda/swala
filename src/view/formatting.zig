@@ -74,7 +74,17 @@ fn start(v: *View, selection: bool, save: bool) Editor.Error!void {
         const text = b.text.dupe(v.editor.gpa, 0, b.len()) catch return error.OutOfMemory;
         defer v.editor.gpa.free(text);
         const cwd: ?[]const u8 = if (v.project.root.len > 0) v.project.root else null;
-        const job = format.Job.start(v.editor.gpa, fs.io, found.formatter.command, cwd, text, .{ .ctx = fs.wake.ctx, .call = fs.wake.call }) catch |e| {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const cmd = found.formatter.command;
+        const prog = format.program(&buf, v.editor.gpa, fs.io, fs.env, cwd, fs.config.env, cmd[0]) orelse {
+            v.say(.warning, "{s} isn't installed: {s} wasn't found on PATH.", .{ found.formatter.name, cmd[0] });
+            return;
+        };
+        var argv_buf: [64][]const u8 = undefined;
+        const n = @min(cmd.len, argv_buf.len);
+        @memcpy(argv_buf[0..n], cmd[0..n]);
+        argv_buf[0] = prog;
+        const job = format.Job.start(v.editor.gpa, fs.io, argv_buf[0..n], cwd, text, .{ .ctx = fs.wake.ctx, .call = fs.wake.call }) catch |e| {
             v.say(.warning, "{s} didn't start: {t}.", .{ found.formatter.name, e });
             return;
         };

@@ -30,6 +30,9 @@ pub const Files = struct {
     /// per language. Null: no parsing on threads (the lexer colors).
     parsing: ?Background.Options = null,
     list: std.ArrayList(*Open) = .empty,
+    /// The environment programs start with (#150): formatters' and
+    /// linters' programs found on its PATH (`format.program`).
+    env: ?*const @import("env_probe.zig").Env = null,
 
     /// One open file.
     pub const Open = struct {

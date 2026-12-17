@@ -187,6 +187,8 @@ pub fn main(init: std.process.Init) !u8 {
     // project's.
     var penv: env_probe.Env = .{ .gpa = gpa, .process = try env.clone(gpa) };
     defer penv.deinit();
+    s.files.env = &penv;
+    defer s.files.env = null;
     var spawner: Servers.Spawner = .{ .io = io_servers, .gpa = gpa, .env = &penv, .config = &s.config };
     var servers = try Servers.init(gpa, &s.config, &s.files, spawner.launch(), root);
     defer servers.deinit();

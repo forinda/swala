@@ -10,7 +10,7 @@
 //! kept), so carets, selections and decorations elsewhere stay.
 
 const std = @import("std");
-const log = std.log.scoped(.format);
+const env_probe = @import("env_probe.zig");
 
 /// The whole run, at most.
 pub const timeout_ms = 5000;
@@ -145,6 +145,20 @@ pub const Job = struct {
     }
 };
 
+/// The program to run for a formatter's or linter's `name`: a path as
+/// it is (a plugin's `bin/`, made absolute when read), else found on the
+/// PATH of the environment programs start with (`env`, the folder's
+/// `root` and config's `vars` merged in), relative PATH entries skipped,
+/// so a folder never supplies the program. Null: not found.
+pub fn program(buf: []u8, gpa: std.mem.Allocator, io: std.Io, env: ?*const env_probe.Env, root: ?[]const u8, vars: []const env_probe.Var, name: []const u8) ?[]const u8 {
+    if (std.mem.indexOfScalar(u8, name, '/') != null) return if (std.fs.path.isAbsolute(name)) name else null;
+    const e = env orelse return null;
+    var map = e.merged(gpa, root, vars) catch return null;
+    defer map.deinit();
+    const found = env_probe.which(buf, io, &map, name);
+    return if (found.ptr == name.ptr) null else found;
+}
+
 /// The one edit turning `old` into `new`: what lies between their common
 /// start and common end (both kept whole UTF-8 characters).
 pub const Edit = struct { from: usize, to: usize, text: []const u8 };
@@ -262,4 +276,30 @@ test "formatters (#101): a program that isn't there says so" {
     defer j.deinit();
     while (!j.done()) try testing.io.sleep(.fromMilliseconds(5), .awake);
     try testing.expect(std.mem.startsWith(u8, j.outcome.failed, "formatter didn't start"));
+}
+
+test "formatters (#101): the program is found on PATH's absolute folders only, never the folder open" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "bin");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "bin/fmt", .data = "", .flags = .{ .permissions = .executable_file } });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "planted", .data = "", .flags = .{ .permissions = .executable_file } });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try testing.allocator.dupe(u8, buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)]);
+    defer testing.allocator.free(root);
+    var process: std.process.Environ.Map = .init(testing.allocator);
+    const path = try std.fmt.allocPrint(testing.allocator, ".::{s}/bin", .{root});
+    defer testing.allocator.free(path);
+    try process.put("PATH", path);
+    var env: env_probe.Env = .{ .gpa = testing.allocator, .process = process };
+    defer env.deinit();
+    var out: [std.fs.max_path_bytes]u8 = undefined;
+    const found = program(&out, testing.allocator, testing.io, &env, root, &.{}, "fmt").?;
+    try testing.expect(std.mem.endsWith(u8, found, "/bin/fmt") and std.fs.path.isAbsolute(found));
+    // "." and "" on PATH, the program in the folder: not found.
+    try testing.expect(program(&out, testing.allocator, testing.io, &env, root, &.{}, "planted") == null);
+    try testing.expect(program(&out, testing.allocator, testing.io, &env, root, &.{}, "bin/fmt") == null);
+    try testing.expect(program(&out, testing.allocator, testing.io, null, root, &.{}, "fmt") == null);
+    try testing.expectEqualStrings("/abs/x", program(&out, testing.allocator, testing.io, null, root, &.{}, "/abs/x").?);
 }
