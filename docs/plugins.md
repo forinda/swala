@@ -92,7 +92,9 @@ Settings (`Ctrl+,`) › **Plugins** is swala's plugin marketplace:
   `plugins.disabled`), Update when the index has a newer version, and Remove for your own plugins (a distribution's
   can only be turned off).
 
-An install takes effect at once: no restart. The archive's SHA-256 is checked against the index before anything is
+An install takes effect at once: no restart. So does one from the command line (`swala --plugin install`, `update`,
+`remove`) while swala runs: it watches the plugins folders and says what changed ("Plugins: installed gruvbox-theme
+1.0.0."). A plugin's files edited by hand are used after `reload_plugins` ("Developer: Reload Plugins" in the palette). The archive's SHA-256 is checked against the index before anything is
 written, it is unpacked into a hidden folder, its manifest read as swala reads it, and only then moved into
 `~/.local/share/swala/plugins/<id>/`; an interrupted install leaves nothing behind. Paths outside the plugin's folder
 and links in an archive are refused.

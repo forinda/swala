@@ -495,8 +495,17 @@ pub const Startup = struct {
 
     /// Plugins scanned again (#100), the set before kept aside.
     pub fn rescanPlugins(s: *Startup, gpa: std.mem.Allocator, io: std.Io) error{OutOfMemory}!void {
+        var fresh = try plugin.scan(gpa, io, s.places, build_options.version);
+        s.usePlugins(gpa, fresh) catch |e| {
+            fresh.deinit();
+            return e;
+        };
+    }
+
+    /// `fresh` in use (#275: scanned by the app), the set before kept
+    /// aside; on an error the caller still owns `fresh`.
+    pub fn usePlugins(s: *Startup, gpa: std.mem.Allocator, fresh: plugin.Set) error{OutOfMemory}!void {
         try s.old_plugins.ensureUnusedCapacity(gpa, 1);
-        const fresh = try plugin.scan(gpa, io, s.places, build_options.version);
         s.old_plugins.appendAssumeCapacity(s.plugins);
         s.plugins = fresh;
     }

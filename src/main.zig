@@ -306,6 +306,19 @@ pub fn main(init: std.process.Init) !u8 {
     defer if (watch_keys) |w| w.stop(gpa);
     app.watch = watch;
     app.watch_keys = watch_keys;
+    // The plugins folders (#275): plugins installed from the command line
+    // while swala runs.
+    var roots_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer roots_arena.deinit();
+    const plugin_roots = blk: {
+        const rs = try plugin.roots(roots_arena.allocator(), s.places);
+        const paths = try roots_arena.allocator().alloc([]const u8, rs.len);
+        for (rs, paths) |r, *x| x.* = r.path;
+        break :blk paths;
+    };
+    const watch_plugins = try Watch.startPlugins(gpa, io, plugin_roots, 1000, watchMod.stampPlugins(io, plugin_roots), wake_ui);
+    defer watch_plugins.stop(gpa);
+    app.watch_plugins = watch_plugins;
 
     // Commands from other programs (`swala --remote`, remote.zig): run on
     // the server's thread while no frame is being built.
@@ -359,6 +372,8 @@ const App = struct {
     watch: ?*Watch = null,
     /// keymap.json's.
     watch_keys: ?*Watch = null,
+    /// The plugins folders (#275).
+    watch_plugins: ?*Watch = null,
     /// Held while a frame is built or a remote command runs.
     lock: std.Io.Mutex = .init,
     /// Wakes the frame loop after a remote command.
@@ -769,6 +784,10 @@ const App = struct {
     fn buildView(app: *App, f: *zui.Ui.Frame) !void {
         if (app.watch) |w| if (w.take()) try app.reload();
         if (app.watch_keys) |w| if (w.take()) try app.reloadKeys();
+        if (app.watch_plugins) |w| if (w.take()) {
+            _ = try app.followPlugins(false);
+        };
+        try app.takePluginReload();
         try app.view.build(f);
     }
 
@@ -902,6 +921,78 @@ const App = struct {
     /// now.
     fn reload(app: *App) !void {
         return app.reloadWith(false);
+    }
+
+    /// The plugins folders scanned again (#275: the watch saw them change,
+    /// or `force`d by `reload_plugins`): used when the plugins found differ
+    /// from those in use (ids, versions) or when forced, what changed
+    /// said; true when they were.
+    fn followPlugins(app: *App, force: bool) !bool {
+        const s = app.startup orelse return false;
+        var fresh = try plugin.scan(app.gpa, app.io, s.places, build_options.version);
+        const old = s.plugins.plugins;
+        if (!force and samePluginVersions(old, fresh.plugins)) {
+            fresh.deinit();
+            return false;
+        }
+        var msg: std.Io.Writer.Allocating = .init(app.gpa);
+        defer msg.deinit();
+        try describePluginChanges(&msg.writer, old, fresh.plugins);
+        s.usePlugins(app.gpa, fresh) catch |e| {
+            fresh.deinit();
+            return e;
+        };
+        try app.reloadWith(true);
+        if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
+        if (msg.written().len > 0) app.view.say(.info, "Plugins: {s}.", .{msg.written()}) else app.view.say(.info, "Plugins reloaded.", .{});
+        return true;
+    }
+
+    /// `reload_plugins` asked for in the view.
+    fn takePluginReload(app: *App) !void {
+        if (!app.view.plugins_reload) return;
+        app.view.plugins_reload = false;
+        _ = try app.followPlugins(true);
+    }
+
+    fn samePluginVersions(a: []const plugin.Plugin, b: []const plugin.Plugin) bool {
+        if (a.len != b.len) return false;
+        for (a, b) |x, y| if (!std.mem.eql(u8, x.id, y.id) or !std.mem.eql(u8, x.version, y.version)) return false;
+        return true;
+    }
+
+    /// "installed a 1.0.0, updated b 1.0 to 2.0, removed c" between the
+    /// plugins `old` and `new` (each sorted by id); nothing when only
+    /// their files changed.
+    fn describePluginChanges(w: *std.Io.Writer, old: []const plugin.Plugin, new: []const plugin.Plugin) !void {
+        var first = true;
+        const sep = struct {
+            fn put(wr: *std.Io.Writer, f: *bool) !void {
+                if (!f.*) try wr.writeAll(", ");
+                f.* = false;
+            }
+        };
+        for (new) |n| {
+            const was = for (old) |o| {
+                if (std.mem.eql(u8, o.id, n.id)) break o;
+            } else null;
+            if (was) |o| {
+                if (std.mem.eql(u8, o.version, n.version)) continue;
+                try sep.put(w, &first);
+                try w.print("updated {s} {s} to {s}", .{ n.id, o.version, n.version });
+            } else {
+                try sep.put(w, &first);
+                try w.print("installed {s} {s}", .{ n.id, n.version });
+            }
+        }
+        for (old) |o| {
+            const still = for (new) |n| {
+                if (std.mem.eql(u8, o.id, n.id)) break true;
+            } else false;
+            if (still) continue;
+            try sep.put(w, &first);
+            try w.print("removed {s}", .{o.id});
+        }
     }
 
     /// Plugins scanned again (#100: one installed, updated or removed):
@@ -1819,6 +1910,66 @@ test "a plugin in the data folder gives a server; turning it off in config.json 
     try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"plugins\": { \"disabled\": [\"rust\"] } }" });
     try app.reload();
     try std.testing.expectEqual(null, rust(&s.config));
+}
+
+test "plugins changed from the command line while swala runs (#275): picked up, said; nothing changed, nothing reloaded" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("HOME", root);
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path, .startup = &s };
+    const said = struct {
+        fn text(v: *const View) []const u8 {
+            return v.notice.buf[0..v.notice.len];
+        }
+    };
+    // Nothing changed: not scanned into use.
+    try std.testing.expect(!try app.followPlugins(false));
+    const kept = s.old_plugins.items.len;
+    // Installed by `swala --plugin install`: picked up, said.
+    try tmp.dir.createDirPath(io, "data/swala/plugins/fancy");
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/fancy/plugin.json", .data =
+        \\{ "schema": 1, "id": "fancy", "name": "Fancy", "version": "1.0.0", "swala": ">=0.0.1" }
+    });
+    try std.testing.expect(try app.followPlugins(false));
+    try std.testing.expectEqualStrings("fancy", s.plugins.plugins[0].id);
+    try std.testing.expectEqualStrings("Plugins: installed fancy 1.0.0.", said.text(&s.view));
+    try std.testing.expectEqual(kept + 1, s.old_plugins.items.len);
+    // The same again (the watch after an install from swala itself): not reloaded.
+    try std.testing.expect(!try app.followPlugins(false));
+    try std.testing.expectEqual(kept + 1, s.old_plugins.items.len);
+    // Updated, then removed.
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/fancy/plugin.json", .data =
+        \\{ "schema": 1, "id": "fancy", "name": "Fancy", "version": "2.0.0", "swala": ">=0.0.1" }
+    });
+    try std.testing.expect(try app.followPlugins(false));
+    try std.testing.expectEqualStrings("Plugins: updated fancy 1.0.0 to 2.0.0.", said.text(&s.view));
+    try tmp.dir.deleteTree(io, "data/swala/plugins/fancy");
+    try std.testing.expect(try app.followPlugins(false));
+    try std.testing.expectEqualStrings("Plugins: removed fancy.", said.text(&s.view));
+    try std.testing.expectEqual(0, s.plugins.plugins.len);
+    // By hand (`reload_plugins`): reloaded though nothing changed.
+    try @import("view/test_harness.zig").runJsonForTest(&s.view, "{\"reload_plugins\": {}}");
+    try std.testing.expect(s.view.plugins_reload);
+    const before = s.old_plugins.items.len;
+    try app.takePluginReload();
+    try std.testing.expect(!s.view.plugins_reload);
+    try std.testing.expectEqual(before + 1, s.old_plugins.items.len);
+    try std.testing.expectEqualStrings("Plugins reloaded.", said.text(&s.view));
 }
 
 test "plugins installed or removed while swala runs (#100): scanned again, with their servers and languages" {

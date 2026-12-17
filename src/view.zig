@@ -132,6 +132,8 @@ pub const View = struct {
     pane_sizes: [3]f32 = @splat(std.math.nan(f32)),
     /// The bottom panes take the text's room too (`toggle_maximized_panel`).
     panel_maximized: bool = false,
+    /// `reload_plugins` asked for; the app takes it.
+    plugins_reload: bool = false,
     /// Where the bottom panes are this frame (`layoutBottom`); empty
     /// when closed.
     bottom_rects: [3]zui.DrawList.Rect = @splat(.{ .x = 0, .y = 0, .w = 0, .h = 0 }),
@@ -750,6 +752,11 @@ pub const View = struct {
             v.bottom_rects[which[k]] = rects[k + 1];
             if (panes[k + 1].size != before[k + 1].size) v.pane_sizes[which[k]] = panes[k + 1].size;
         }
+    }
+
+    /// `reload_plugins` (#275): the app scans the plugins folders again.
+    pub fn reloadPlugins(v: *View) Editor.Error!void {
+        v.plugins_reload = true;
     }
 
     /// The bottom panes take the text's room, or give it back; with none
