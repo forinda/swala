@@ -35,6 +35,11 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Shift+F12` | Where what's at the caret is used, in the References list (`find_references`) |
 | `F2` | Rename what's at the caret across files (`rename_symbol`) |
 | `Ctrl+Period` | The language server's code actions at the caret (`code_actions`) |
+| `Ctrl+Shift+Space` | The signature of the call at the caret (`trigger_signature_help`) |
+| `Ctrl+Shift+O` | The file's symbols in the palette (`go_to_symbol`) |
+| `Ctrl+T` | The workspace's symbols in the palette (`go_to_workspace_symbol`) |
+| `Ctrl+Shift+I` | Format the file through its language server (`format_document`) |
+| `Ctrl+K Ctrl+F` | Format the selection (`format_selection`) |
 | `Ctrl+Space` | Suggestions at the caret (`trigger_completion`) |
 | `Ctrl+Shift+M` | Show the problems panel and focus it (`focus_problems`) |
 | `Ctrl+J` | Show or hide the bottom panel: the problems (`toggle_panel`) |
@@ -85,6 +90,10 @@ The others change only keys of actions swala has, from each editor's Linux keyma
 | Go to definition | `Ctrl+B` (not `F12`) | |
 | Find references | `Alt+F7` (not `Shift+F12`) | |
 | Code actions | `Alt+Enter` (not `Ctrl+Period`) | |
+| Signature help | `Ctrl+P` (not `Ctrl+Shift+Space`) | |
+| Symbols in the file | `Ctrl+F12` (not `Ctrl+Shift+O`) | |
+| Symbols in the workspace | `Ctrl+Alt+Shift+N` (not `Ctrl+T`) | |
+| Format the file | `Ctrl+Alt+L` (not `Ctrl+Shift+I`) | |
 | Explorer | `Alt+1` (not `Ctrl+B`) | `Ctrl+K Ctrl+B` (not `Ctrl+B`) |
 | Problems | `Alt+6`; next, previous `F2`, `Shift+F2` (not `F8`) | next, previous `F4`, `Shift+F4` (not `F8`) |
 | Settings | `Ctrl+Alt+S` (not `Ctrl+Comma`) | |
@@ -134,7 +143,7 @@ registers other than `+`, visual block.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `find_references`, `rename_symbol`, `code_actions`, `toggle_problems`, `toggle_panel`, `toggle_maximized_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `review_changes`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `toggle_conceal`, `show_accessibility_help`, `open_settings`, `select_theme`, `reload_plugins`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `find_references`, `rename_symbol`, `code_actions`, `trigger_signature_help`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline`, `format_document`, `format_selection`, `toggle_problems`, `toggle_panel`, `toggle_maximized_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `review_changes`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `toggle_conceal`, `show_accessibility_help`, `open_settings`, `select_theme`, `reload_plugins`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `toggle_source_control`, `trust_folder`, `restrict_folder`, `show_welcome`, or `null` to unbind:
 
 ```jsonc
 {

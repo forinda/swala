@@ -59,6 +59,9 @@
   // Values a language conceals (.env's) drawn as bullets until shown:
   // the eye in the status bar, or Toggle Concealed Values.
   "conceal": true,
+  // Language servers' inlay hints (types, parameter names), muted after
+  // their line.
+  "inlay_hints": true,
 
   // Settings per language, by name: { "markdown": { "tab_width": 2 } }.
   "languages": {},

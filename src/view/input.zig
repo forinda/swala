@@ -15,6 +15,7 @@ const menu_bar = @import("../menu_bar.zig");
 const problems_panel = @import("../problems_panel.zig");
 const prompt = @import("../prompt.zig");
 const view_mod = @import("../view.zig");
+const lsp_info = @import("lsp_info.zig");
 const groups = @import("groups.zig");
 const Buffer = Editor.Buffer;
 const ProjectPanel = @import("../project_panel.zig").ProjectPanel;
@@ -181,6 +182,13 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 // Escape in the text closes a notice first (VS Code's
                 // hides its notifications so); the next one is the
                 // keymap's.
+                // Signature help shown (#262): Escape hides it alone.
+                if (k.pressed and k.key == .escape and !f.escape_taken) if (v.servers) |sv| if (sv.signature.doc != null) {
+                    sv.signature.close();
+                    f.escape_taken = true;
+                    took = true;
+                    continue;
+                };
                 // A hover popup open takes Escape (closing), not the text.
                 if (k.pressed and k.key == .escape and v.hoverOpen() and !f.escape_taken) {
                     took = true;
@@ -238,6 +246,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 if (v.options.vim_mode) try v.vim.typed(t.slice());
                 try v.run(.{ .insert = .{ .text = t.slice() } });
                 try @import("completion.zig").typed(v, t.slice());
+                try lsp_info.typed(v, t.slice());
                 moved = true;
             },
             .preedit => |p| if (!std.meta.eql(p, v.preedit)) {
@@ -389,6 +398,20 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .find_references => if (!k.repeat) try v.findReferences(),
         .rename_symbol => if (!k.repeat) try v.renameSymbol(),
         .code_actions => if (!k.repeat) try v.codeActions(),
+        .trigger_signature_help => if (!k.repeat) try lsp_info.triggerSignature(v),
+        .go_to_symbol => if (!k.repeat) {
+            if (!v.palette_open) v.palette_return = f.input.?.focused;
+            try lsp_info.goToSymbol(v);
+            if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
+        },
+        .go_to_workspace_symbol => if (!k.repeat) {
+            if (!v.palette_open) v.palette_return = f.input.?.focused;
+            try lsp_info.goToWorkspaceSymbol(v);
+            if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
+        },
+        .toggle_outline => if (!k.repeat) try lsp_info.toggleOutline(v),
+        .format_document => if (!k.repeat) try lsp_info.formatDocument(v),
+        .format_selection => if (!k.repeat) try lsp_info.formatSelection(v),
         .toggle_problems, .toggle_panel => if (!k.repeat) try v.toggleProblems(),
         .toggle_maximized_panel => if (!k.repeat) try v.toggleMaximizedPanel(),
         .select_theme => if (!k.repeat) try v.selectTheme(),
@@ -522,6 +545,11 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
         v.scm.shown = false;
         if (v.explorer.shown) return;
     }
+    // The Outline in its place: the explorer instead.
+    if (v.outline_shown) {
+        v.outline_shown = false;
+        if (v.explorer.shown) return;
+    }
     const io = if (v.project.background) |bg| bg.io else null;
     v.explorer.toggle(v.editor.gpa, io, v.project.root) catch return error.OutOfMemory;
 }
@@ -531,6 +559,7 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
 pub fn focusExplorer(v: *View) Editor.Error!void {
     if (!v.hasProject()) return;
     v.scm.shown = false;
+    v.outline_shown = false;
     if (!v.explorer.shown) try toggleExplorer(v);
     v.explorer.focus_list = true;
 }
@@ -756,6 +785,7 @@ pub fn toggleSourceControl(v: *View) Editor.Error!void {
     }
     if (!v.hasProject()) return;
     v.explorer.shown = false;
+    v.outline_shown = false;
     v.scm.shown = true;
     v.scm.stale = true;
 }
@@ -794,7 +824,7 @@ pub fn hasProject(v: *View) bool {
 fn editsText(a: keymap.Action) bool {
     return switch (a) {
         .command => |c| c != .find and c != .next_problem and c != .previous_problem,
-        .cut, .copy, .paste, .go_to_definition, .show_hover, .find_references, .rename_symbol, .code_actions, .trigger_completion => true,
+        .cut, .copy, .paste, .go_to_definition, .show_hover, .find_references, .rename_symbol, .code_actions, .trigger_completion, .trigger_signature_help, .format_document, .format_selection => true,
         else => false,
     };
 }
@@ -889,6 +919,7 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         v.theme_pick.active = false;
         v.theme_pick.event = .cancel;
     }
+    if (v.palette_mode == .symbols or v.palette_mode == .workspace_symbols) return lsp_info.buildPalette(v, f);
     if (v.palette_mode == .files) {
         const items = try f.arena.alloc(zui.widgets.PaletteItem, v.project_files.len);
         for (v.project_files, items) |p, *it| it.* = .{ .label = p };
@@ -941,7 +972,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // The shown file's server's: Go's language items follow it.
     const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
-    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action })) |entry| switch (entry) {
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting, .outline_shown = v.outline_shown })) |entry| switch (entry) {
         .action => |a| {
             v.menu_action = a;
             f.redraw_in = 0;

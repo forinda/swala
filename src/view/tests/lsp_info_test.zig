@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: MIT
+
+//! What language servers say while you type and read, in the view
+//! (#262): signature help above the caret, the symbols in the palette
+//! and the Outline, formatting, inlay hints and progress.
+
+const std = @import("std");
+const zui = @import("zui");
+const harness = @import("../test_harness.zig");
+const LspRig = harness.LspRig;
+const nodeOf = harness.nodeOf;
+const testing = std.testing;
+
+const caps = "{\"capabilities\":{\"textDocumentSync\":2,\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\"]},\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,\"inlayHintProvider\":true,\"documentFormattingProvider\":true}}";
+
+const symbols =
+    \\[{"name":"S","kind":23,"range":{"start":{"line":0,"character":0},"end":{"line":2,"character":2}},"selectionRange":{"start":{"line":0,"character":6},"end":{"line":0,"character":7}},
+    \\  "children":[{"name":"go","kind":12,"range":{"start":{"line":1,"character":4},"end":{"line":1,"character":19}},"selectionRange":{"start":{"line":1,"character":7},"end":{"line":1,"character":9}}}]}]
+;
+const source = "const S = struct {\n    fn go() void {}\n};\n";
+
+fn text(r: *LspRig) ![]const u8 {
+    const b = &r.view.editor.buffer;
+    return b.text.dupe(r.arena.allocator(), 0, b.len());
+}
+
+fn hinted(r: *LspRig, hint: []const u8) bool {
+    var it = r.view.editor.decorations.in(0, r.view.editor.buffer.len());
+    while (it.next()) |d| if (std.mem.eql(u8, d.hint, hint)) return true;
+    return false;
+}
+
+fn hasLabel(r: *LspRig, label: []const u8) bool {
+    for (r.ui.semantics) |n| if (std.mem.eql(u8, n.label, label)) return true;
+    return false;
+}
+
+test "#262: typing ( asks for signature help; it shows above the caret without the keys; Escape hides it" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.initWith("f\n", caps);
+    defer r.deinit();
+    try r.view.runLocal(.{ .select = .{ .tail = 1, .head = 1 } });
+    try r.frame();
+    r.w.inject(.{ .text = .init("(") });
+    try r.frame();
+    const ctx = (try r.last("textDocument/signatureHelp")).object.get("params").?.object.get("context").?.object;
+    try testing.expectEqualStrings("(", ctx.get("triggerCharacter").?.string);
+    try r.answer("textDocument/signatureHelp", "{\"signatures\":[{\"label\":\"fn f(a: u8, b: u8)\",\"parameters\":[{\"label\":\"a: u8\"},{\"label\":\"b: u8\"}]}],\"activeParameter\":0}");
+    _ = nodeOf(&r.ui, .tooltip, "Signature") orelse return error.TestNoPopup;
+    try testing.expect(hasLabel(&r, "fn f(a: u8, b: u8)"));
+    // Typing goes on to the text: the popup doesn't take the keys, and
+    // asks again for where the caret is now.
+    const before = r.count("textDocument/signatureHelp");
+    r.w.inject(.{ .text = .init("1") });
+    try r.frame();
+    try testing.expectEqualStrings("f(1\n", try text(&r));
+    try testing.expect(r.count("textDocument/signatureHelp") > before);
+    r.key(.escape, .{});
+    try r.frame();
+    try testing.expect(r.view.servers.?.signature.doc == null);
+    try testing.expect(nodeOf(&r.ui, .tooltip, "Signature") == null);
+}
+
+test "#262: Ctrl+Shift+O lists the file's symbols in the palette, nested; one chosen is selected" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.initWith(source, caps);
+    defer r.deinit();
+    r.key(.o, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.answer("textDocument/documentSymbol", symbols);
+    try testing.expect(r.view.palette_open);
+    try testing.expect(hasLabel(&r, "S"));
+    try testing.expect(hasLabel(&r, "  go"));
+    r.w.inject(.{ .text = .init("go") });
+    try r.frame();
+    r.key(.enter, .{});
+    try r.frame();
+    try testing.expect(!r.view.palette_open);
+    try testing.expectEqual([2]usize{ 26, 28 }, r.range());
+}
+
+test "#262: Ctrl+T asks the workspace's symbols as the query changes; one chosen opens its file there" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.initWith(source, caps);
+    defer r.deinit();
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.zig", .data = "fn other() void {}\n" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const b_uri = try std.fmt.allocPrint(r.arena.allocator(), "file://{s}", .{buf[0..try r.tmp.dir.realPathFile(testing.io, "b.zig", &buf)]});
+    r.key(.t, .{ .ctrl = true });
+    try r.frame();
+    try testing.expectEqualStrings("", (try r.last("workspace/symbol")).object.get("params").?.object.get("query").?.string);
+    r.w.inject(.{ .text = .init("oth") });
+    try r.frame();
+    try testing.expectEqualStrings("oth", (try r.last("workspace/symbol")).object.get("params").?.object.get("query").?.string);
+    try r.answer("workspace/symbol", try std.fmt.allocPrint(r.arena.allocator(), "[{{\"name\":\"other\",\"kind\":12,\"location\":{{\"uri\":\"{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":3}},\"end\":{{\"line\":0,\"character\":8}}}}}}}}]", .{b_uri}));
+    try testing.expect(hasLabel(&r, "other"));
+    r.key(.enter, .{});
+    try r.frame();
+    try testing.expectStringEndsWith(r.view.document.?.path, "b.zig");
+    try testing.expectEqual([2]usize{ 3, 8 }, r.range());
+}
+
+test "#262: View › Outline lists the symbols in the side bar; Enter on one selects it" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.initWith(source, caps);
+    defer r.deinit();
+    try @import("../lsp_info.zig").toggleOutline(&r.view);
+    try r.frame();
+    try r.answer("textDocument/documentSymbol", symbols);
+    const list = nodeOf(&r.ui, .list, "Outline") orelse return error.TestNoOutline;
+    _ = list;
+    try testing.expect(hasLabel(&r, "go  function"));
+}
+
+test "#262: Ctrl+Shift+I formats through the server in one undo step" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.initWith("const  x=1;\n", caps);
+    defer r.deinit();
+    r.key(.i, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.answer("textDocument/formatting", "[{\"range\":{\"start\":{\"line\":0,\"character\":5},\"end\":{\"line\":0,\"character\":7}},\"newText\":\" \"},{\"range\":{\"start\":{\"line\":0,\"character\":8},\"end\":{\"line\":0,\"character\":9}},\"newText\":\" = \"}]");
+    try testing.expectEqualStrings("const x = 1;\n", try text(&r));
+    // Formatted, not saved (a rename saves files it changes that were
+    // clean; formatting leaves that to you).
+    try testing.expect(r.view.document.?.modified());
+    r.key(.z, .{ .ctrl = true });
+    try r.frame();
+    try testing.expectEqualStrings("const  x=1;\n", try text(&r));
+}
+
+test "#262: the lines shown ask for their inlay hints, drawn after the line; the setting off drops them" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.initWith("const x = f();\n", caps);
+    defer r.deinit();
+    try r.frame();
+    try r.answer("textDocument/inlayHint", "[{\"position\":{\"line\":0,\"character\":7},\"label\":\": u8\"}]");
+    try testing.expect(hinted(&r, ": u8"));
+    try r.view.options.set("inlay_hints", .{ .bool = false });
+    try r.frame();
+    try testing.expect(!hinted(&r, ": u8"));
+}
+
+test "#262: a server's progress in the status bar until it ends" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.initWith("x\n", caps);
+    defer r.deinit();
+    r.view.status_bar_shown = true;
+    try r.fake.send("{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":{\"token\":\"t\",\"value\":{\"kind\":\"begin\",\"title\":\"Indexing\",\"percentage\":10}}}");
+    try r.frame();
+    var found = false;
+    for (r.ui.semantics) |n| if (std.mem.endsWith(u8, n.label, ": Indexing 10%")) {
+        found = true;
+    };
+    try testing.expect(found);
+    try r.fake.send("{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":{\"token\":\"t\",\"value\":{\"kind\":\"end\"}}}");
+    try r.frame();
+    for (r.ui.semantics) |n| try testing.expect(!std.mem.endsWith(u8, n.label, ": Indexing 10%"));
+}

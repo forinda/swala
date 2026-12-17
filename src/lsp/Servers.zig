@@ -786,6 +786,11 @@ pub fn offsetsOf(place: Reference, doc: *const Document) [2]usize {
 /// version, a file that can't be opened, edits that overlap. Null when
 /// applied, else why not.
 fn applyEdit(s: *Servers, sv: *Server, arena: std.mem.Allocator, edit: Client.WorkspaceEdit) error{OutOfMemory}!?[]const u8 {
+    return s.applyEditSaving(sv, arena, edit, true);
+}
+
+/// `applyEdit`; `save` false leaves every file unsaved (formatting).
+fn applyEditSaving(s: *Servers, sv: *Server, arena: std.mem.Allocator, edit: Client.WorkspaceEdit, save: bool) error{OutOfMemory}!?[]const u8 {
     if (edit.unsupported) return "The edit creates, renames or deletes files, or is too big; nothing was changed.";
     const enc = sv.client.caps.encoding;
     const Plan = struct { o: *Files.Open, edits: []Buffer.Edit };
@@ -840,7 +845,7 @@ fn applyEdit(s: *Servers, sv: *Server, arena: std.mem.Allocator, edit: Client.Wo
             },
         };
         _ = try doc.editor.finder.sync(&doc.editor.buffer);
-        if (clean and !doc.isUntitled() and under(s.root, doc.target)) doc.save() catch |err| {
+        if (save and clean and !doc.isUntitled() and under(s.root, doc.target)) doc.save() catch |err| {
             log.warn("{s}: edited, not saved: {t}", .{ doc.path, err });
             unsaved += 1;
         };
@@ -1458,14 +1463,18 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             const asked = s.inlay orelse return;
             if (asked.server != sv or asked.id != ih.id) return;
             s.inlay = null;
+            // Turned off while it was asked: dropped.
+            if (s.inlay_for == null) return;
             const found = s.entryOf(asked.doc) orelse return;
             if (found[0] != sv) return;
             const m = &(found[1].lsp.mirror orelse return);
             const b = &asked.doc.editor.buffer;
             const since = found[1].lsp.sent;
             const inputs = try f.arena.alloc(decoration.Input, ih.hints.len);
+            // Hints come in order: each line walked once.
+            var sw: position.Sweep = .{ .text = m, .enc = sv.client.caps.encoding };
             for (ih.hints, inputs) |hint, *in| {
-                const at = b.follow(position.offset(m, hint.at, sv.client.caps.encoding), .right, since);
+                const at = b.follow(sw.offset(hint.at), .right, since);
                 in.* = .{ .from = at, .to = at, .tone = .hint, .hint = hint.label };
             }
             asked.doc.editor.decorations.set(b, sv.inlay_source, inputs) catch |err| switch (err) {
@@ -1487,7 +1496,7 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
                 return;
             }
             const one = [_]Client.FileEdit{.{ .uri = (s.entryOf(asked.doc) orelse return)[1].lsp.uri, .edits = edits }};
-            if (try s.applyEdit(sv, f.arena, .{ .files = &one })) |why| s.notice = .{ .severity = .warning, .text = why };
+            if (try s.applyEditSaving(sv, f.arena, .{ .files = &one }, false)) |why| s.notice = .{ .severity = .warning, .text = why };
         },
         .progress => |pg| {
             const token = sv.progress_token[0..sv.progress_token_len];
@@ -2779,7 +2788,6 @@ test "formatting: the server's edits applied in one step; a selection formats it
     try r.init("{}");
     defer r.deinit();
     const o = try r.open("b.zig", "const  x=1;\n");
-    try o.doc.editor.run(Buffer.local, .{ .insert = .{ .text = "" } }); // modified: not saved after
     try r.frame(0);
     try r.answerInit(caps_262);
     try testing.expect(try r.s.askFormat(&o.doc, null, 4, true));
@@ -2792,6 +2800,8 @@ test "formatting: the server's edits applied in one step; a selection formats it
     const now = try b.text.dupe(testing.allocator, 0, b.len());
     defer testing.allocator.free(now);
     try testing.expectEqualStrings("const x = 1;\n", now);
+    // Formatted, not saved: the file was clean, it's modified now.
+    try testing.expect(o.doc.modified());
     try o.doc.editor.run(Buffer.local, .{ .undo = .{} });
     try testing.expectEqual(12, b.len());
     // A selection: rangeFormatting.

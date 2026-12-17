@@ -80,6 +80,17 @@ Where the server offers them (Go's items are disabled where it doesn't):
 - **Code actions** (Ctrl+Period) shows the server's fixes and refactors at the caret in a menu. On the caret's line, a
   problem's marker in the gutter becomes a light bulb that opens them. An action's edit is applied as a rename's is,
   and its command runs on the server. A server's own edits (`workspace/applyEdit`) are applied the same way.
+- **Signature help**: typing a character the server names (often `(` and `,`), or Ctrl+Shift+Space, shows the call's
+  signature above the caret, the parameter you are on in bold. Typing goes on into the text; it follows the caret and
+  hides when the server has nothing to say or on Escape.
+- **Symbols**: Ctrl+Shift+O lists the file's symbols in the palette, nested ones indented; Ctrl+T searches the
+  workspace's, asking the server again as you type. View › Outline shows the file's symbols in the side bar.
+- **Inlay hints** (types, parameter names) the server offers for the lines shown are drawn muted after their line's
+  end, not between characters yet; the `inlay_hints` setting (`false`) turns them off.
+- **Format Document** (Ctrl+Shift+I) and Format Selection (Ctrl+K Ctrl+F) apply the server's formatting in one undo
+  step; if the text changed while it worked, nothing changes and the window says so.
+- A server's long task (indexing) shows in the status bar, as "zls: Indexing 40%", until it ends. Files created or
+  deleted in the folder outside swala are told to the servers when the window gets the focus back.
  The panes along the bottom (a plugin's panel, Problems, Search) each have a
 divider above them: drag it, or Tab to it and move it with the arrow keys (Home and End to the limits); their heights and
 the explorer's width come back with the folder. `toggle_maximized_panel` gives the bottom panes the text's room, and back.
