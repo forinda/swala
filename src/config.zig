@@ -125,6 +125,7 @@ pub const KeymapPreset = enum { vscode, jetbrains, sublime };
 pub const From = struct {
     font: ?layersMod.Kind = null,
     theme: ?layersMod.Kind = null,
+    theme_high_contrast: ?layersMod.Kind = null,
     tab_width: ?layersMod.Kind = null,
     line_numbers: ?layersMod.Kind = null,
     font_size: ?layersMod.Kind = null,
@@ -214,6 +215,9 @@ pub const Config = struct {
     font: []const u8 = "monospace",
     /// The theme for each of the desktop's color schemes (#81).
     theme: Themes = .{},
+    /// The theme while the desktop asks for high contrast (#269); null:
+    /// `theme`, its colors raised to 7:1.
+    theme_high_contrast: ?Themes = null,
     /// Which editor's keys swala starts from (#143).
     keymap_preset: KeymapPreset = .vscode,
     /// The plugin icon set files are drawn with (#103): `<plugin>:<set>`
@@ -308,6 +312,28 @@ pub const Config = struct {
                     if (std.mem.eql(u8, g, key)) break;
                 } else try list.append(a, try a.dupe(u8, key));
                 c.gated = list.items;
+                continue;
+            }
+            if (std.mem.eql(u8, key, "theme_high_contrast")) {
+                // A name, a { light, dark } pair, or null: raising (#269).
+                switch (v) {
+                    .null => c.theme_high_contrast = null,
+                    .string => |n| c.theme_high_contrast = .{ .light = n, .dark = n },
+                    .object => |o| {
+                        const l = o.get("light") orelse std.json.Value.null;
+                        const d = o.get("dark") orelse std.json.Value.null;
+                        if (l != .string or d != .string) {
+                            log.warn("{s}: theme_high_contrast: light and dark must name themes; left out", .{file});
+                            continue;
+                        }
+                        c.theme_high_contrast = .{ .light = l.string, .dark = d.string };
+                    },
+                    else => {
+                        log.warn("{s}: theme_high_contrast: not a theme's name; left out", .{file});
+                        continue;
+                    },
+                }
+                c.from.theme_high_contrast = c.kind;
                 continue;
             }
             if (std.mem.eql(u8, key, "theme") and v == .object) {
@@ -855,7 +881,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "window_zoom", "theme", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "languages", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "languages", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -877,6 +903,26 @@ fn isGated(key: []const u8) bool {
 pub const file_name = "config.json";
 
 const testing = std.testing;
+
+test "theme_high_contrast (#269): unset by default; a name, a pair, null; wrong values left out" {
+    var none = try Config.parse(testing.allocator, "{}", "config.json");
+    defer none.deinit();
+    try testing.expectEqual(null, none.theme_high_contrast);
+    var one = try Config.parse(testing.allocator, "{ \"theme_high_contrast\": \"github-theme:high-contrast\" }", "config.json");
+    defer one.deinit();
+    try testing.expectEqualStrings("github-theme:high-contrast", one.theme_high_contrast.?.light);
+    try testing.expectEqualStrings("github-theme:high-contrast", one.theme_high_contrast.?.dark);
+    var pair = try Config.parse(testing.allocator, "{ \"theme_high_contrast\": { \"light\": \"hc-light\", \"dark\": \"hc-dark\" } }", "config.json");
+    defer pair.deinit();
+    try testing.expectEqualStrings("hc-light", pair.theme_high_contrast.?.light);
+    try testing.expectEqualStrings("hc-dark", pair.theme_high_contrast.?.dark);
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var bad = try Config.parse(testing.allocator, "{ \"theme_high_contrast\": 5 }", "config.json");
+    defer bad.deinit();
+    try testing.expectEqual(null, bad.theme_high_contrast);
+}
 
 test "no file, or an empty one: the defaults" {
     var c = try Config.parse(testing.allocator, "{}", "config.json");

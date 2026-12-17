@@ -44,3 +44,12 @@ name (the names grammars give code, most general first: `keyword.control.import`
 A syntax color that reads at less than 4.5:1 on the theme's background is logged when the theme loads, with its
 name and ratio. With the desktop's high contrast on, every syntax color is raised to 7:1, keeping its hue, as the
 window's own colors are; switching back gives the theme's colors again.
+
+## High contrast
+
+When the desktop asks for high contrast, swala raises the theme's colors to 7:1, keeping their hues. A theme made for
+high contrast can be used instead: name it in `theme_high_contrast` (a theme's name, or `{ "light": …, "dark": … }`;
+Settings › Appearance › High contrast theme). It's switched in while the desktop asks for high contrast and out when
+it stops, its light or dark variant following the desktop's color scheme as the theme's does. A theme file that says
+`"high_contrast": true` is drawn as it is, its colors not raised again. One that isn't there is said once in the
+log, and the theme is raised as without one.

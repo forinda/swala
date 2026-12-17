@@ -18,6 +18,12 @@
   // { "light": "<name>", "dark": "<name>" } picks one for each.
   "theme": "default",
 
+  // The theme while the desktop asks for high contrast, as "theme" names
+  // one (a name, or { "light", "dark" }); null raises the theme's own
+  // colors to 7:1 instead. A theme file with "high_contrast": true is
+  // drawn as it is.
+  "theme_high_contrast": null,
+
   // The text's size in logical pixels, 6 to 72. Ctrl+= and Ctrl+-
   // zoom it for the run.
   "font_size": 14,

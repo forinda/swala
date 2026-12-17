@@ -549,6 +549,25 @@ pub const Window = struct {
             out.wrote = w.write(ctx, "theme", try themeValue(a, choice.name.?, @fromBackingInt(@intCast(style)))) or out.wrote;
         if (c.from.theme == .user and !locked and try look.buttonRow(@src(), "Reset theme", .{}))
             out.wrote = w.write(ctx, "theme", null) or out.wrote;
+        // The theme while the desktop asks for high contrast (#269): none,
+        // the theme raised; else one of the themes, with its light and
+        // dark variants following the desktop as the theme's do.
+        {
+            var hc_names: std.ArrayList([]const u8) = .empty;
+            try hc_names.append(a, "Raise the current theme");
+            try hc_names.appendSlice(a, names.items[0..listed]);
+            var hc_now: usize = 0;
+            if (c.theme_high_contrast) |t| {
+                hc_now = hc_names.items.len;
+                if (themeChoice(t).name) |n| for (values, 0..) |v, i| {
+                    if (std.mem.eql(u8, v, n)) hc_now = i + 1;
+                };
+                if (hc_now == hc_names.items.len) try hc_names.append(a, try std.fmt.allocPrint(a, "{s} / {s}", .{ t.light, t.dark }));
+            }
+            var hc_pick = hc_now;
+            if (try look.comboRow(@src(), "High contrast theme", hc_names.items, &hc_pick, .{ .subtitle = sourceText(c.from.theme_high_contrast), .disabled = locked }) and hc_pick != hc_now and hc_pick <= values.len)
+                out.wrote = w.write(ctx, "theme_high_contrast", if (hc_pick == 0) null else try themeValue(a, values[hc_pick - 1], .follow)) or out.wrote;
+        }
         // File icons: swala's own, or an enabled plugin's set (#103).
         var sets: std.ArrayList([]const u8) = .empty;
         var set_names: std.ArrayList([]const u8) = .empty;

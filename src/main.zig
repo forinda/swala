@@ -359,6 +359,8 @@ const App = struct {
     theme: ?*themeMod.Theme = null,
     /// The scheme `theme` was last set for (null: not yet).
     scheme: ?zui.Theme.Scheme = null,
+    /// The desktop asks for high contrast, as last followed (#269).
+    contrast: bool = false,
     /// The folders settings are read from (layers.zig).
     layers: []const configMod.Layer,
     /// The plugins found at startup (plugin.zig).
@@ -682,6 +684,7 @@ const App = struct {
             return;
         }
         app.timeStartup(f);
+        if (app.followContrast()) f.redraw_in = 0;
         app.followScheme(f);
         try app.followProject();
         if (try app.pollProbe(nowMs(app.io))) |ms| f.redraw_in = @min(f.redraw_in orelse ms, ms);
@@ -778,6 +781,7 @@ const App = struct {
         app.scheme = want;
         theme.* = themes.get(want).*;
         ui.theme = theme.ui;
+        app.followFlag();
         f.redraw_in = 0;
     }
 
@@ -863,7 +867,43 @@ const App = struct {
     }
 
     fn reloadTheme(app: *App) void {
-        app.applyTheme(app.config.theme);
+        app.applyTheme(app.themeWanted());
+    }
+
+    /// The theme to draw (#269): `theme_high_contrast` while the desktop
+    /// asks for high contrast and it's there, else `theme` (its colors
+    /// raised in high contrast, as zui and `contrasted` do).
+    fn themeWanted(app: *App) configMod.Themes {
+        if (!app.contrast) return app.config.theme;
+        const hc = app.config.theme_high_contrast orelse return app.config.theme;
+        var buf: [layersMod.max_layers]std.Io.Dir = undefined;
+        var own: usize = 0;
+        const dirs = layersMod.openSubOwn(app.layers, app.io, "themes", &buf, &own);
+        defer for (dirs) |*dir| dir.close(app.io);
+        for ([_][]const u8{ hc.light, hc.dark }) |name| if (!themeMod.Pair.there(app.io, dirs[0..@min(own, dirs.len)], app.config.enabled, name)) {
+            std.log.warn("{s}: theme_high_contrast: {s} isn't there; the theme's colors are raised instead", .{ configMod.file_name, name });
+            return app.config.theme;
+        };
+        return hc;
+    }
+
+    /// The desktop's contrast followed (#269): the theme switched when it
+    /// changed and `theme_high_contrast` is set; true when it changed.
+    fn followContrast(app: *App) bool {
+        const ui = app.ui orelse return false;
+        const want = if (ui.system.contrast) |c| c == .high else false;
+        if (want == app.contrast) return false;
+        app.contrast = want;
+        if (app.config.theme_high_contrast != null) app.reloadTheme();
+        return true;
+    }
+
+    /// zui raises a theme's colors in high contrast unless it was made for
+    /// it (#269): then they're drawn as they are.
+    fn followFlag(app: *App) void {
+        const ui = app.ui orelse return;
+        const theme = app.theme orelse return;
+        ui.high_contrast = if (theme.high_contrast) false else null;
     }
 
     /// The pair `t` names, loaded and swapped in (the highlighters
@@ -882,6 +922,7 @@ const App = struct {
         pair.deinit();
         pair.* = fresh;
         if (app.ui) |ui| ui.theme = theme.ui;
+        app.followFlag();
         if (app.files) |fs| fs.set.restyle();
         app.view.contrast_cache.clearRetainingCapacity(); // the old theme's raised colors
         std.log.info("theme {s} / {s}", .{ t.light, t.dark });
@@ -2146,6 +2187,54 @@ test "select_theme (#264): the themes listed, the current one first highlighted;
     defer gpa.free(text);
     try std.testing.expect(std.mem.indexOf(u8, text, "// mine") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "\"sea:ocean\"") != null);
+}
+
+test "theme_high_contrast (#269): used while the desktop asks for high contrast, not raised again; the theme back after; missing: raised" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // the missing theme's warning is expected
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.createDirPath(io, "config/swala/themes");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/hc-light.json", .data = "{ \"inherits\": \"light\", \"high_contrast\": true }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/hc-dark.json", .data = "{ \"inherits\": \"dark\", \"high_contrast\": true, \"ui\": { \"background\": \"#000000\" } }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"theme_high_contrast\": \"hc\" }" });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path, .startup = &s, .themes = &s.themes, .theme = &s.theme, .scheme = .dark };
+    const regular = s.themes.dark.ui.colors.background;
+    try std.testing.expect(!app.followContrast());
+    // Asked for: the high contrast pair, flagged: zui doesn't raise it.
+    ui.system.contrast = .high;
+    try std.testing.expect(app.followContrast());
+    try std.testing.expectEqual(zui.Color.hex(0x000000), s.themes.dark.ui.colors.background);
+    try std.testing.expectEqual(false, ui.high_contrast.?);
+    try std.testing.expect(!app.followContrast()); // once
+    // Off again: the theme before, zui following the desktop again.
+    ui.system.contrast = .normal;
+    try std.testing.expect(app.followContrast());
+    try std.testing.expectEqual(regular, s.themes.dark.ui.colors.background);
+    try std.testing.expectEqual(null, ui.high_contrast);
+    // A theme that isn't there: the theme, raised (as with none set).
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"theme_high_contrast\": \"gone\" }" });
+    try app.reload();
+    ui.system.contrast = .high;
+    try std.testing.expect(app.followContrast());
+    try std.testing.expectEqual(regular, s.themes.dark.ui.colors.background);
+    try std.testing.expectEqual(null, ui.high_contrast);
 }
 
 test "plugin icon sets (#103): named in config.json, followed as it changes and as the plugin is turned off and on" {
