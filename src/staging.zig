@@ -23,6 +23,8 @@ const Repo = @import("git/Repo.zig");
 const object = @import("git/object.zig");
 const write = @import("git/write.zig");
 const diff = @import("git/diff.zig");
+/// A repository's index, read.
+pub const Index = @import("git/index.zig").Index;
 
 pub const Error = error{
     /// Not in a repository's work tree, or not a file git would take.
@@ -95,6 +97,12 @@ pub const Ctx = struct {
     pub fn indexEntry(c: *Ctx) Error!?Entry {
         var x = (c.repo.readIndex(c.repo.gpa) catch return error.Unreadable) orelse return null;
         defer x.deinit();
+        return c.entryIn(&x);
+    }
+
+    /// `indexEntry` from an index read already (`x`, this file's
+    /// repository's): many files against one read.
+    pub fn entryIn(c: *const Ctx, x: *const Index) Error!?Entry {
         var conflicted = false;
         for (x.entries) |e| if (std.mem.eql(u8, e.path, c.rel)) {
             if (e.stage != 0) {
@@ -119,6 +127,12 @@ pub const Ctx = struct {
     /// (nothing staged), else none (empty).
     pub fn indexText(c: *Ctx) Error![]const u8 {
         if (try c.indexEntry()) |e| return c.blob(e.oid);
+        return "";
+    }
+
+    /// `indexText` from an index read already (`x`).
+    pub fn indexTextIn(c: *Ctx, x: *const Index) Error![]const u8 {
+        if (try c.entryIn(x)) |e| return c.blob(e.oid);
         return "";
     }
 

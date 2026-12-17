@@ -101,6 +101,9 @@ const Job = struct {
     }
 };
 
+/// Tests: how many times `compare` read an index.
+var index_reads: usize = 0;
+
 /// Each input against HEAD; those with no line changed left out. On a
 /// thread of its own: `gpa` thread-safe.
 fn compare(gpa: std.mem.Allocator, io: std.Io, inputs: []const Input) error{OutOfMemory}!Result {
@@ -108,6 +111,8 @@ fn compare(gpa: std.mem.Allocator, io: std.Io, inputs: []const Input) error{OutO
     errdefer out.arena.deinit();
     const a = out.arena.allocator();
     var files: std.ArrayList(File) = .empty;
+    var indexes: Indexes = .{};
+    defer indexes.deinit(gpa);
     for (inputs) |in| {
         var crlf = in.crlf;
         const now: []const u8 = if (in.text) |t| blk: {
@@ -126,7 +131,7 @@ fn compare(gpa: std.mem.Allocator, io: std.Io, inputs: []const Input) error{OutO
         if (binary(base) or binary(text) or std.mem.eql(u8, base, text)) continue;
         const hunks = try diff.lines(a, base, text, .{});
         if (hunks.len == 0) continue;
-        const staged = try stagedOf(gpa, io, a, in.path, crlf, text, hunks);
+        const staged = try stagedOf(gpa, io, a, &indexes, in.path, crlf, text, hunks);
         try files.append(a, .{
             .path = try a.dupe(u8, in.path),
             .rel = try a.dupe(u8, in.rel),
@@ -142,25 +147,62 @@ fn compare(gpa: std.mem.Allocator, io: std.Io, inputs: []const Input) error{OutO
     return out;
 }
 
+/// The last repository's index, read once for all its files (they come
+/// by folder, so a repository's mostly together).
+const Indexes = struct {
+    git_dir: ?[]u8 = null,
+    index: ?staging.Index = null,
+    /// Its read failed: none for this repository's files.
+    failed: bool = false,
+
+    fn of(ix: *Indexes, gpa: std.mem.Allocator, c: *staging.Ctx) error{OutOfMemory}!?*const staging.Index {
+        if (ix.git_dir == null or !std.mem.eql(u8, ix.git_dir.?, c.repo.git_dir)) {
+            ix.deinit(gpa);
+            ix.git_dir = try gpa.dupe(u8, c.repo.git_dir);
+            index_reads += 1;
+            ix.index = c.repo.readIndex(gpa) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => null,
+            };
+            ix.failed = ix.index == null;
+        }
+        if (ix.failed) return null;
+        return &ix.index.?;
+    }
+
+    fn deinit(ix: *Indexes, gpa: std.mem.Allocator) void {
+        if (ix.index) |*x| x.deinit();
+        if (ix.git_dir) |d| gpa.free(d);
+        ix.* = .{};
+    }
+};
+
 /// Which of `hunks` (HEAD to `now`) the index holds whole: no change
 /// from the index to `now` touches its lines (#202).
-fn stagedOf(gpa: std.mem.Allocator, io: std.Io, a: std.mem.Allocator, path: []const u8, crlf: bool, now: []const u8, hunks: []const diff.Hunk) error{OutOfMemory}![]const bool {
+fn stagedOf(gpa: std.mem.Allocator, io: std.Io, a: std.mem.Allocator, indexes: *Indexes, path: []const u8, crlf: bool, now: []const u8, hunks: []const diff.Hunk) error{OutOfMemory}![]const bool {
     const out = try a.alloc(bool, hunks.len);
     @memset(out, false);
     var c = (staging.Ctx.open(gpa, io, path) catch return out) orelse return out;
     defer c.deinit();
-    const raw = c.indexText() catch return out;
+    const x = (try indexes.of(gpa, &c)) orelse return out;
+    const raw = c.indexTextIn(x) catch return out;
     const index_text = if (crlf) try lf(a, raw) else raw;
     marks(hunks, try diff.lines(a, index_text, now, .{}), out);
     return out;
 }
 
 /// Each HEAD→now hunk staged when no index→now hunk (`unstaged`) touches
-/// its lines of now (a deletion: the line it sits before).
+/// its lines of now (a deletion: the line it sits before). A line the
+/// index has and now hasn't, at either edge of the hunk, touches it too:
+/// that line is the hunk's taking out, not staged.
 fn marks(hunks: []const diff.Hunk, unstaged: []const diff.Hunk, out: []bool) void {
     for (hunks, out) |h, *s| {
         s.* = for (unstaged) |u| {
-            if (u.b < h.b + @max(h.b_len, 1) and h.b < u.b + @max(u.b_len, 1)) break false;
+            const touches = if (u.b_len == 0)
+                h.b <= u.b and u.b <= h.b + h.b_len
+            else
+                u.b < h.b + @max(h.b_len, 1) and h.b < u.b + u.b_len;
+            if (touches) break false;
         } else true;
     }
 }
@@ -412,6 +454,11 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         const n = line.b orelse line.a.?;
         const text = std.mem.trimEnd(u8, if (old) lineAt(file.base, file.a_starts, n) else lineAt(file.now, file.b_starts, n), "\r\n");
         if (line.changed) try f.add(.{ .rect = .{ .rect = area, .color = if (old) c.invalid.fade(0.18) else c.accent.fade(0.18) } });
+        // A staged change's lines: a bar at their left edge, and
+        // "Staged" on its first row (below), as the description says.
+        const hunk = if (line.changed) diff_view.hunkOf(file.hunks, line) else null;
+        const staged_here = if (hunk) |k| k < file.staged.len and file.staged[k] else false;
+        if (staged_here) try f.add(.{ .rect = .{ .rect = .{ .x = area.x, .y = area.y, .w = @max(1, @round(3 * f.scale)), .h = area.h }, .color = c.accent } });
         var x = area.x;
         if (line.a) |k| try number(f, metrics, x, baseline, num_w, k + 1, c.text_muted);
         x += num_w;
@@ -425,15 +472,20 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         const what = if (!line.changed) "" else if (old) " removed" else " added";
         node.label = try std.fmt.allocPrint(f.arena, "Line {d}{s}: {s}", .{ n + 1, what, text });
         // A change's first row: which it is, and how to revert it.
-        if (line.changed) if (diff_view.hunkOf(file.hunks, line)) |k| {
+        if (hunk) |k| {
             const prev = rows.items[row_ref.index - 1].line;
             const first = prev == null or !prev.?.changed or diff_view.hunkOf(file.hunks, prev.?) != k;
-            const staged = k < file.staged.len and file.staged[k];
+            const staged = staged_here;
+            if (first and staged) {
+                const tag = "Staged";
+                const tw = @ceil(zui.text.width(f.faces, tag, metrics.size));
+                try zui.widgets.label(f, .{ .x = area.x + area.w - tw - pad, .y = area.y, .w = tw + pad, .h = area.h }, tag, .{ .color = c.text_muted });
+            }
             if (first) node.description = if (revert_keys) |keys|
                 try std.fmt.allocPrint(f.arena, "Change {d} of {d} in {s}{s}, {s} reverts it", .{ k + 1, file.hunks.len, file.rel, if (staged) ", staged" else "", keys })
             else
                 try std.fmt.allocPrint(f.arena, "Change {d} of {d} in {s}{s}", .{ k + 1, file.hunks.len, file.rel, if (staged) ", staged" else "" });
-        };
+        }
     }
     const out = try l.end();
     r.selected = sel;
@@ -507,4 +559,40 @@ test "review (#156): lines and their starts; a binary text; CRLF made LF" {
     try std.testing.expect(binary("a\x00b"));
     try std.testing.expect(!binary("ab"));
     try std.testing.expectEqualStrings("a\nb\n", try lf(a, "a\r\nb\r\n"));
+}
+
+test "review (#298 review): the index read once per repository, not once per changed file; each file's marks from it" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try @import("../git/status.zig").writeWorkTree(tmp.dir);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    var p1: [std.fs.max_path_bytes]u8 = undefined;
+    var p2: [std.fs.max_path_bytes]u8 = undefined;
+    const inputs = [_]Input{
+        .{ .path = try std.fmt.bufPrint(&p1, "{s}/modified.txt", .{root}), .rel = "modified.txt", .text = null, .crlf = false },
+        .{ .path = try std.fmt.bufPrint(&p2, "{s}/staged.txt", .{root}), .rel = "staged.txt", .text = null, .crlf = false },
+    };
+    const before = index_reads;
+    var r = try compare(std.testing.allocator, std.testing.io, &inputs);
+    defer r.arena.deinit();
+    try std.testing.expectEqual(before + 1, index_reads);
+    try std.testing.expectEqual(2, r.files.len);
+    try std.testing.expectEqualSlices(bool, &.{false}, r.files[0].staged);
+    try std.testing.expectEqualSlices(bool, &.{true}, r.files[1].staged);
+}
+
+test "review (#298 review): a replacement half staged (its line added, not the old one taken out) isn't staged" {
+    // HEAD a b c, index a B b c, now a B c: HEAD→now replaces b with B;
+    // index→now takes b out right after it.
+    var out: [1]bool = undefined;
+    marks(&.{.{ .a = 1, .a_len = 1, .b = 1, .b_len = 1 }}, &.{.{ .a = 2, .a_len = 1, .b = 2, .b_len = 0 }}, &out);
+    try std.testing.expect(!out[0]);
+    // Whole: the index is now.
+    marks(&.{.{ .a = 1, .a_len = 1, .b = 1, .b_len = 1 }}, &.{}, &out);
+    try std.testing.expect(out[0]);
+    // A deletion two lines on is another change.
+    marks(&.{.{ .a = 1, .a_len = 1, .b = 1, .b_len = 1 }}, &.{.{ .a = 3, .a_len = 1, .b = 3, .b_len = 0 }}, &out);
+    try std.testing.expect(out[0]);
 }

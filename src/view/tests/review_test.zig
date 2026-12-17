@@ -235,3 +235,63 @@ test "staging (#202): in the text, the change at the caret's line staged and uns
     try h.frame();
     try std.testing.expectEqualStrings("Unstaged modified.txt.", h.view.notice.text());
 }
+
+test "review (#298 review): the window's focus back reads the index again, so a change staged outside swala shows staged" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try open(&h, &p, &tmp);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    _ = nodeOf(&h.ui, .list_item, "modified.txt: 1 added, 1 removed") orelse return error.TestNoFile;
+    h.w.activated = false;
+    try h.frame();
+    // Staged by another program while swala was away.
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, "{s}/modified.txt", .{h.view.project.root});
+    var c = (try @import("../../staging.zig").Ctx.open(std.testing.allocator, std.testing.io, path)).?;
+    defer c.deinit();
+    try @import("../../staging.zig").stageFile(&c);
+    h.w.activated = true;
+    try settle(&h);
+    _ = nodeOf(&h.ui, .list_item, "modified.txt: 1 added, 1 removed; 1 of 1 staged") orelse return error.TestNotStaged;
+}
+
+/// Narrow bars in the accent color drawn in a 700×600 frame of `h`.
+fn stagedBars(h: *Harness) !usize {
+    var f = try h.ui.begin(700, 600, 1);
+    defer f.end() catch {};
+    try h.view.build(&f);
+    var buf: [256]zui.DrawList.Rect = undefined;
+    var n: usize = 0;
+    for (harness.rectsOf(&f, f.theme.colors.accent, &buf)) |r| n += @intFromBool(r.w <= 4 and r.h > 4);
+    return n;
+}
+
+test "review (#298 review): a staged change is marked where it's seen, not only for a screen reader" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try open(&h, &p, &tmp);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    const before = try stagedBars(&h);
+    try h.frame();
+    h.clickNode(.list_item, "modified.txt: 1 added, 1 removed");
+    try h.frame();
+    h.key(.down, .{});
+    try h.frame();
+    h.key(.a, .{ .ctrl = true, .alt = true });
+    try h.frame();
+    try settle(&h);
+    // The change's two lines (one removed, one added), a bar each.
+    try std.testing.expectEqual(before + 2, try stagedBars(&h));
+}

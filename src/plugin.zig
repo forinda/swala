@@ -52,8 +52,13 @@ pub var problems: usize = 0;
 
 fn warn(comptime format: []const u8, args: anytype) void {
     problems += 1;
+    if (@import("builtin").is_test) last_warning = std.fmt.bufPrint(&last_buf, format, args) catch "";
     log.warn(format, args);
 }
+
+/// Tests: the last warning's text.
+var last_buf: [512]u8 = undefined;
+var last_warning: []const u8 = "";
 
 /// Where a plugin was found.
 pub const Source = enum { distribution, user };
@@ -175,6 +180,10 @@ pub const Setting = struct {
     /// A number's bounds; an integer's are whole.
     minimum: ?f64 = null,
     maximum: ?f64 = null,
+    /// An integer's bounds as integers: compared without rounding (an
+    /// f64 has no 2^53 + 1).
+    int_minimum: ?i64 = null,
+    int_maximum: ?i64 = null,
     /// A string's choices and their titles (the choices when none).
     choices: []const []const u8 = &.{},
     titles: []const []const u8 = &.{},
@@ -189,10 +198,7 @@ pub const Setting = struct {
         switch (v) {
             .boolean => return true,
             .number => |n| return std.math.isFinite(n) and !(if (st.minimum) |m| n < m else false) and !(if (st.maximum) |m| n > m else false),
-            .integer => |n| {
-                const x: f64 = @floatFromInt(n);
-                return !(if (st.minimum) |m| x < m else false) and !(if (st.maximum) |m| x > m else false);
-            },
+            .integer => |n| return !(if (st.int_minimum) |m| n < m else false) and !(if (st.int_maximum) |m| n > m else false),
             .string => |t| {
                 if (t.len > st.max_length or !shown(t)) return false;
                 if (st.choices.len == 0) return true;
@@ -615,7 +621,17 @@ fn settingsOf(a: std.mem.Allocator, path: []const u8, v: std.json.Value) error{O
             break;
         }
         const key = e.key_ptr.*;
-        if (settingOf(a, key, e.value_ptr.*)) |st| {
+        if (settingOf(a, path, key, e.value_ptr.*)) |st| {
+            // A server's settings nest by their keys' dots: one key
+            // inside another for the same server can't be both a value
+            // and an object.
+            if (st.server) |sv| if (for (list.items) |*o| {
+                if (o.server == null or !std.mem.eql(u8, o.server.?, sv)) continue;
+                if (keyInside(o.key, st.key) or keyInside(st.key, o.key)) break o.key;
+            } else null) |other| {
+                warn("{s}/plugin.json: contributes.settings.{s}: inside {s} (or it inside it) for the same server; left out", .{ path, key, other });
+                continue;
+            };
             try list.append(a, st);
         } else |why| switch (why) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -626,61 +642,70 @@ fn settingsOf(a: std.mem.Allocator, path: []const u8, v: std.json.Value) error{O
     return out;
 }
 
+/// Whether `key` is `outer` or a key inside it (`outer.` then more).
+fn keyInside(outer: []const u8, key: []const u8) bool {
+    return std.mem.startsWith(u8, key, outer) and (key.len == outer.len or key[outer.len] == '.');
+}
+
 /// A property's key and schema; `error.Wrong` (warned) when it isn't one
 /// swala takes.
-fn settingOf(a: std.mem.Allocator, key: []const u8, v: std.json.Value) error{ OutOfMemory, Wrong }!Setting {
-    const path = "plugin.json";
+fn settingOf(a: std.mem.Allocator, path: []const u8, key: []const u8, v: std.json.Value) error{ OutOfMemory, Wrong }!Setting {
+    // Named by its folder: two plugins' warnings told apart.
     const bad = struct {
-        fn f(k: []const u8, comptime why: []const u8) error{Wrong} {
-            warn("{s}: contributes.settings.{s}: " ++ why ++ "; left out", .{ path, k });
+        fn f(p: []const u8, k: []const u8, comptime why: []const u8) error{Wrong} {
+            warn("{s}/plugin.json: contributes.settings.{s}: " ++ why ++ "; left out", .{ p, k });
             return error.Wrong;
         }
     }.f;
-    if (key.len == 0 or key.len > max_setting_key) return bad("?", "a key too long or empty");
-    for (key) |c| if (!(std.ascii.isAlphanumeric(c) or c == '.' or c == '_' or c == '-')) return bad("?", "a key of letters, digits, dots, _ and - only");
-    if (v != .object) return bad(key, "not an object");
+    if (key.len == 0 or key.len > max_setting_key) return bad(path, "?", "a key too long or empty");
+    for (key) |c| if (!(std.ascii.isAlphanumeric(c) or c == '.' or c == '_' or c == '-')) return bad(path, "?", "a key of letters, digits, dots, _ and - only");
+    if (v != .object) return bad(path, key, "not an object");
     const o = v.object;
-    const ty = o.get("type") orelse return bad(key, "no type");
-    if (ty != .string) return bad(key, "a type not a string");
+    const ty = o.get("type") orelse return bad(path, key, "no type");
+    if (ty != .string) return bad(path, key, "a type not a string");
     const kind: std.meta.Tag(Value) = if (std.mem.eql(u8, ty.string, "boolean")) .boolean else if (std.mem.eql(u8, ty.string, "number")) .number else if (std.mem.eql(u8, ty.string, "integer")) .integer else if (std.mem.eql(u8, ty.string, "string")) .string else if (std.mem.eql(u8, ty.string, "array")) blk: {
-        const items = o.get("items") orelse return bad(key, "a list without items");
+        const items = o.get("items") orelse return bad(path, key, "a list without items");
         const it = if (items == .object) items.object.get("type") else null;
-        if (it == null or it.? != .string or !std.mem.eql(u8, it.?.string, "string")) return bad(key, "a list of something other than strings");
+        if (it == null or it.? != .string or !std.mem.eql(u8, it.?.string, "string")) return bad(path, key, "a list of something other than strings");
         break :blk .strings;
-    } else return bad(key, "a type swala doesn't take (boolean, number, integer, string, array of strings)");
+    } else return bad(path, key, "a type swala doesn't take (boolean, number, integer, string, array of strings)");
     var st: Setting = .{ .key = key, .default = undefined };
     if (o.get("description")) |d| {
-        if (d != .string or !lineOk(d.string)) return bad(key, "a description not a line of text");
+        if (d != .string or !lineOk(d.string)) return bad(path, key, "a description not a line of text");
         st.description = d.string;
     }
     inline for (.{ "minimum", "maximum" }) |name| if (o.get(name)) |m| {
-        const n = Value.of(.number, m) orelse return bad(key, name ++ " not a number");
+        const n = Value.of(.number, m) orelse return bad(path, key, name ++ " not a number");
         @field(st, name) = n.number;
+        if (kind == .integer) {
+            if (m != .integer) return bad(path, key, name ++ " not a whole number");
+            @field(st, "int_" ++ name) = m.integer;
+        }
     };
     if (o.get("max_length")) |m| {
-        if (m != .integer or m.integer < 1) return bad(key, "max_length not a count");
+        if (m != .integer or m.integer < 1) return bad(path, key, "max_length not a count");
         st.max_length = @min(@as(usize, @intCast(m.integer)), max_setting_string);
     }
     if (o.get("enum")) |en| {
-        if (kind != .string or en != .array or en.array.items.len == 0 or en.array.items.len > max_choices) return bad(key, "enum not a list of strings");
+        if (kind != .string or en != .array or en.array.items.len == 0 or en.array.items.len > max_choices) return bad(path, key, "enum not a list of strings");
         const cs = try a.alloc([]const u8, en.array.items.len);
-        for (en.array.items, cs) |x, *c| c.* = if (x == .string and lineOk(x.string)) x.string else return bad(key, "enum not a list of strings");
+        for (en.array.items, cs) |x, *c| c.* = if (x == .string and lineOk(x.string)) x.string else return bad(path, key, "enum not a list of strings");
         st.choices = cs;
         st.titles = cs;
         if (o.get("enum_titles")) |et| {
-            if (et != .array or et.array.items.len != cs.len) return bad(key, "enum_titles not one per choice");
+            if (et != .array or et.array.items.len != cs.len) return bad(path, key, "enum_titles not one per choice");
             const ts = try a.alloc([]const u8, cs.len);
-            for (et.array.items, ts) |x, *t| t.* = if (x == .string and lineOk(x.string)) x.string else return bad(key, "enum_titles not lines of text");
+            for (et.array.items, ts) |x, *t| t.* = if (x == .string and lineOk(x.string)) x.string else return bad(path, key, "enum_titles not lines of text");
             st.titles = ts;
         }
     }
     if (o.get("server")) |sv| {
-        if (sv != .string or !validId(sv.string)) return bad(key, "server not a server's name");
+        if (sv != .string or !validId(sv.string)) return bad(path, key, "server not a server's name");
         st.server = sv.string;
     }
-    const d = o.get("default") orelse return bad(key, "no default");
-    st.default = (try Value.read(a, kind, d)) orelse return bad(key, "a default not of its type");
-    if (!st.fits(st.default)) return bad(key, "a default out of its bounds or choices");
+    const d = o.get("default") orelse return bad(path, key, "no default");
+    st.default = (try Value.read(a, kind, d)) orelse return bad(path, key, "a default not of its type");
+    if (!st.fits(st.default)) return bad(path, key, "a default out of its bounds or choices");
     return st;
 }
 
@@ -2708,4 +2733,45 @@ test "built-in plugins (#105): a distribution's plugin downloads its servers int
     const want = try std.fmt.allocPrint(testing.allocator, "{s}/swala/servers/typescript/bin/typescript-language-server", .{home});
     defer testing.allocator.free(want);
     if (@import("lsp/download.zig").system != null) try testing.expectEqualStrings(want, p.language_servers[0].command[0]);
+}
+
+test "a manifest's settings (#298 review): a setting's warning names its plugin's folder; an integer's bounds compared as integers" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    _ = try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "pets", "name": "Pets", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "settings": { "properties": { "pets.nodefault": { "type": "boolean" } } } } }
+    , "pets");
+    try testing.expect(std.mem.startsWith(u8, last_warning, "/p/rust/plugin.json: "));
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "pets", "name": "Pets", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "settings": { "properties": {
+        \\    "pets.big": { "type": "integer", "minimum": 0, "maximum": 9007199254740992, "default": 1 } } } } }
+    , "pets")).?;
+    const st = &p.settings.properties[0];
+    try testing.expect(st.fits(.{ .integer = 9007199254740992 }));
+    try testing.expect(!st.fits(.{ .integer = 9007199254740993 }));
+    try testing.expect(!st.fits(.{ .integer = -1 }));
+}
+
+test "a manifest's settings (#298 review): one key inside another for the same server refused, both named; siblings kept" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "python", "name": "Python", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": {
+        \\    "settings": { "properties": {
+        \\      "python.analysis.mode": { "type": "string", "default": "a", "server": "pyright" },
+        \\      "python.analysis.extra": { "type": "boolean", "default": true, "server": "pyright" },
+        \\      "python.analysis": { "type": "boolean", "default": true, "server": "pyright" } } },
+        \\    "language_servers": [ { "name": "pyright", "language": "python", "file_types": [".py"], "command": ["pyright-langserver", "--stdio"] } ] } }
+    , "python")).?;
+    try testing.expectEqual(2, p.settings.properties.len);
+    try testing.expect(std.mem.indexOf(u8, last_warning, "python.analysis") != null and std.mem.indexOf(u8, last_warning, "python.analysis.mode") != null);
 }

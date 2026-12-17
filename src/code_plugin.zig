@@ -200,9 +200,6 @@ pub const Runner = struct {
     /// what `init` draws shows.
     pub const Shown = struct { panel: usize, cols: u16, rows: u16 };
 
-    /// Starts `bytes` as plugin `id`'s code with `panels` panels: checked,
-    /// instantiated, `init` called (with `shown`'s grid sized). A module
-    /// refused or an `init` that fails gives an error, `why` saying what.
     /// A setting's key and its value as JSON (#268).
     pub const SettingJson = struct { key: []const u8, json: []const u8 };
 
@@ -224,6 +221,9 @@ pub const Runner = struct {
         r.settings = copy;
     }
 
+    /// Starts `bytes` as plugin `id`'s code with `panels` panels: checked,
+    /// instantiated, `init` called (with `shown`'s grid sized). A module
+    /// refused or an `init` that fails gives an error, `why` saying what.
     pub fn start(gpa: std.mem.Allocator, id: []const u8, bytes: []const u8, panels: usize, shown: ?Shown, now_ms: i64, dark: bool, settings: []const SettingJson, why: *[]const u8) !*Runner {
         const r = try gpa.create(Runner);
         errdefer gpa.destroy(r);

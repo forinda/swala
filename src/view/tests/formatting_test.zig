@@ -210,3 +210,22 @@ test "#101 (#298 review): Go › Format Document enabled by a plugin's formatter
     try r.frame();
     try testing.expect(!(harness.nodeWith(&r.ui, .menuitem, "Format Document") orelse return error.TestNoItem).state.disabled);
 }
+
+test "#101 (#298 review): format_document run by another author (an agent): its edit in that author's undo history" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const  x=1;\n");
+    defer r.deinit();
+    var x: Fmt = .{};
+    try x.use(&r, "#!/bin/sh\nsed 's/const  x=1/const x = 1/'\n");
+    _ = try @import("../../commands.zig").run(&r.view, r.arena.allocator(), 7, "format_document", null);
+    try r.frame();
+    try settle(&r);
+    try testing.expectEqualStrings("const x = 1;\n", try text(&r));
+    // The person's Ctrl+Z has nothing of it; the agent's undo takes it.
+    r.key(.z, .{ .ctrl = true });
+    try r.frame();
+    try testing.expectEqualStrings("const x = 1;\n", try text(&r));
+    try r.view.editor.run(7, .{ .undo = .{} });
+    try testing.expectEqualStrings("const  x=1;\n", try text(&r));
+}

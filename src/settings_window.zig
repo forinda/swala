@@ -855,7 +855,7 @@ pub const Window = struct {
                     }
                 },
             }
-            if (c.settingFrom(st.key) == .user and !locked and try g.buttonRow(@src(), try std.fmt.allocPrint(a, "Reset {s}", .{title}), .{ .key = i }))
+            if (c.settingFrom(st) == .user and !locked and try g.buttonRow(@src(), try std.fmt.allocPrint(a, "Reset {s}", .{title}), .{ .key = i }))
                 out.wrote = w.write(ctx, st.key, null) or out.wrote;
         }
         y += try g.end() + gap;
@@ -1684,7 +1684,7 @@ test "a plugin's settings page (#268): rows by type writing config.json, their s
     try h.click(.@"switch", "Sleepy");
     try h.frame();
     try testing.expect(!h.config.setting(&pet_settings[2]).boolean);
-    try testing.expectEqual(.user, h.config.settingFrom("pets.sleepy").?);
+    try testing.expectEqual(.user, h.config.settingFrom(&pet_settings[2]).?);
     try h.click(.spinbutton, "Speed");
     press(&h, .up, .{});
     try h.frame();

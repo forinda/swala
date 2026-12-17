@@ -77,11 +77,11 @@ server is running; one that didn't start (a folder mounted `noexec`, say) is sai
 `url` must be `https://`, and a bad entry is left out with a warning in the log.
 
 A server whose program is a Node.js script says `"runtime": "node"`. swala then runs the plugin's own copy with
-Node.js: the `node` on `PATH` when it's version 20 or later, else swala's own. When there's neither, the bar offers
-to download Node.js (a pinned release from nodejs.org, checked against its SHA-256) into
-`~/.local/share/swala/runtimes/`, shared by every plugin. Only the `node` program is installed, not npm. A program
+Node.js: the `node` on `PATH` when it's version 22.22.2 or later (typescript-language-server 6.1.0's minimum,
+compared whole), else swala's own. When there's neither, the bar offers to download Node.js (a pinned release from
+nodejs.org, checked against its SHA-256) into `~/.local/share/swala/runtimes/`, shared by every plugin. Only the `node` program is installed, not npm. A program
 found on `PATH` runs as it is. swala's Node.js is nodejs.org's glibc build: on a musl system such as Alpine it isn't
-offered, and swala says to install Node.js 20 or later yourself. `node --version` is given 2 seconds.
+offered, and swala says to install Node.js 22.22.2 or later yourself. `node --version` is given 2 seconds.
 
 Instead of `download`, a server can name a `catalog` that swala asks which build fits when it's offered. The only
 catalog is `"zigtools"`: ZLS, the build that matches the Zig on `PATH` (`zig version`, run off the window's thread and
