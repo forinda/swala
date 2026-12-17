@@ -46,6 +46,11 @@
 //!   inherits when left out.
 //! - `palette`: names for colors, used anywhere a color goes.
 //! - `ui`: the window's colors, by `zui.Theme.Colors` field.
+//! - `terminal` (#94): the integrated terminal's colors, by name
+//!   (`black` … `white`, `bright_black` … `bright_white`, `foreground`,
+//!   `background`, `cursor`, `selection`); what's left out comes from what
+//!   the file inherits, at the bottom `terminal/colors.zig`'s presets for
+//!   its variant. Its normal colors are checked as syntax colors are.
 //! - `syntax`: a color, or `color`, `bold`, `italic`; what's left out
 //!   comes from the name's nearest parent in this theme, the file's own
 //!   settings included (`keyword.control.import` from `keyword.control`
@@ -62,6 +67,7 @@
 //! https://docs.helix-editor.com/themes.html#scopes
 
 const std = @import("std");
+const term_colors = @import("terminal/colors.zig");
 const plugin = @import("plugin.zig");
 const zui = @import("zui");
 
@@ -118,8 +124,16 @@ pub const Theme = struct {
     /// Made for high contrast (#269: `"high_contrast": true`): swala
     /// doesn't raise its colors again.
     high_contrast: bool = false,
+    /// The terminal's colors a theme file set (#94); null: the presets
+    /// for its variant (`terminalColors`).
+    terminal: ?term_colors.Colors = null,
     /// Owns `rules` and their names, for a loaded theme.
     arena: ?*std.heap.ArenaAllocator = null,
+
+    /// The integrated terminal's colors in this theme (#94).
+    pub fn terminalColors(t: *const Theme) term_colors.Colors {
+        return t.terminal orelse term_colors.forUi(&t.ui);
+    }
 
     pub const dark: Theme = .{ .ui = .dark };
     pub const light: Theme = .{ .ui = .light };
@@ -381,6 +395,7 @@ pub const Pair = struct {
             var bufs: [16][128]u8 = undefined;
             var found: [16][]const u8 = undefined;
             for (unreadable(v[0], &bufs, &found)) |m| log.warn("theme {s} ({t}): syntax.{s} (WCAG 1.4.3)", .{ v[1], v[0].ui.scheme, m });
+            for (unreadableTerminal(v[0], &bufs, &found)) |m| log.warn("theme {s} ({t}): terminal.{s} (WCAG 1.4.3)", .{ v[1], v[0].ui.scheme, m });
         }
         p.align_(gpa) catch {
             // Out of memory: the presets, whose names agree.
@@ -500,6 +515,20 @@ pub fn unreadable(t: *const Theme, bufs: [][128]u8, out: [][]const u8) []const [
     return out[0..n];
 }
 
+/// The terminal's normal colors a theme file set that don't read on its
+/// terminal background at `min_contrast` (#94), as `unreadable` says them.
+pub fn unreadableTerminal(t: *const Theme, bufs: [][128]u8, out: [][]const u8) []const []const u8 {
+    const c = t.terminal orelse return out[0..0];
+    var n: usize = 0;
+    for (c.ansi, 0..) |a, i| if (c.held(i) and n < out.len) {
+        const ratio = zui.Theme.contrast(over(a, c.background), c.background);
+        if (ratio >= min_contrast) continue;
+        out[n] = std.fmt.bufPrint(&bufs[n], "{s}: #{x:0>2}{x:0>2}{x:0>2} is {d:.1}:1, under {d:.1}:1", .{ term_colors.names[i], a.r, a.g, a.b, ratio, min_contrast }) catch continue;
+        n += 1;
+    };
+    return out[0..n];
+}
+
 /// Capture names a theme (with what it inherits) styles, at most: far
 /// more than any needs, and few enough that loading stays quick.
 pub const max_rules = 1024;
@@ -587,7 +616,7 @@ fn loadFile(a: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, name: []
                 const c = p.at(e.key_ptr.*).hexColor(e.value_ptr.*) orelse continue;
                 try palette.put(a, e.key_ptr.*, c);
             }
-        } else if (!std.mem.eql(u8, key, "ui") and !std.mem.eql(u8, key, "syntax")) {
+        } else if (!std.mem.eql(u8, key, "ui") and !std.mem.eql(u8, key, "syntax") and !std.mem.eql(u8, key, "terminal")) {
             log.warn("theme {s}: {s}: not a theme key; left out", .{ file, key });
         }
     }
@@ -603,6 +632,25 @@ fn loadFile(a: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, name: []
             };
             log.warn("theme {s}: ui.{s}: not a window color; left out", .{ file, field });
         }
+    }
+    if (obj.get("terminal")) |v| term: {
+        const p = place.at("terminal");
+        const entries = p.object(v) orelse break :term;
+        var c = t.terminalColors();
+        var tit = entries.iterator();
+        next: while (tit.next()) |e| {
+            const k = e.key_ptr.*;
+            for (term_colors.names, 0..) |n, i| if (std.mem.eql(u8, k, n)) {
+                if (p.at(k).color(e.value_ptr.*, &palette)) |col| c.ansi[i] = col;
+                continue :next;
+            };
+            inline for (.{ "foreground", "background", "cursor", "selection" }) |f| if (std.mem.eql(u8, k, f)) {
+                if (p.at(k).color(e.value_ptr.*, &palette)) |col| @field(c, f) = col;
+                continue :next;
+            };
+            log.warn("theme {s}: terminal.{s}: not a terminal color; left out", .{ file, k });
+        }
+        t.terminal = c;
     }
     if (obj.get("syntax")) |v| syntax: {
         const p = place.at("syntax");
@@ -1206,4 +1254,35 @@ test "plugin themes (#86): named in full or alone while one source has it; the u
     var q = Pair.loadWith(a, testing.io, &dirs, 1, &plugins, "sea:tide", "sea:tide");
     defer q.deinit();
     try testing.expectEqual(Theme.vscode_light.ui.colors.background, q.light.ui.colors.background);
+}
+
+test "a theme file's terminal colors (#94): set by name or palette over what it inherits, the presets below; bad keys left out; low contrast said" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "base.json", .data =
+        \\{ "inherits": "dark", "palette": { "rose": "#ff5577" },
+        \\  "terminal": { "red": "rose", "background": "#101010", "nope": "#000000", "green": 3 } }
+    });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "child.json", .data =
+        \\{ "inherits": "base", "terminal": { "blue": "#202020" } }
+    });
+    var t = try Theme.load(testing.allocator, testing.io, tmp.dir, "child");
+    defer t.deinit();
+    const c = t.terminalColors();
+    try testing.expectEqual(zui.Color.hex(0xff5577), c.ansi[1]);
+    try testing.expectEqual(zui.Color.hex(0x101010), c.background);
+    try testing.expectEqual(zui.Color.hex(0x202020), c.ansi[4]);
+    // Green left as the preset's.
+    try testing.expectEqual(Theme.dark.terminalColors().ansi[2], c.ansi[2]);
+    var bufs: [16][128]u8 = undefined;
+    var found: [16][]const u8 = undefined;
+    const bad = unreadableTerminal(&t, &bufs, &found);
+    try testing.expectEqual(1, bad.len);
+    try testing.expect(std.mem.startsWith(u8, bad[0], "blue: #202020"));
+    // A theme that sets none: the presets for its variant.
+    try testing.expectEqual(null, Theme.light.terminal);
+    try testing.expectEqual(Theme.light.ui.colors.background, Theme.light.terminalColors().background);
 }
