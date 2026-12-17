@@ -449,6 +449,10 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
         }
     }
     if (!v.editor.decorations.any()) return .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items };
+    // The caret's line, where the server offers code actions (#261): its
+    // marker a light bulb opening them.
+    const bulb_line: ?usize = if (v.servers) |sv| (if (v.document) |doc| (if (sv.offersActions(doc)) v.editor.buffer.text.lineOf((v.editor.selectionsOf(Buffer.local) catch return error.OutOfMemory).caret(&v.editor.buffer, 0)) else null) else null) else null;
+    var bulb: ?usize = null;
     var at: ?usize = v.lines.start(range.first);
     for (range.first..range.end) |i| {
         const start = at orelse break;
@@ -462,15 +466,19 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
         }
         if (worst) |d| {
             const word = hover.toneWord(d.tone);
+            const lit = bulb_line == i;
+            if (lit) bulb = list.items.len;
             try list.append(arena, .{
                 .line = i,
-                .mark = .{ .icon = switch (d.tone) {
+                .mark = .{ .icon = if (lit) zui.icons.lucide.lightbulb else switch (d.tone) {
                     .@"error" => zui.icons.lucide.circle_x,
                     .warning => zui.icons.lucide.triangle_alert,
                     else => zui.icons.lucide.info,
                 } },
                 .color = draw.toneColor(theme, d.tone),
-                .label = if (d.message.len == 0)
+                .label = if (lit)
+                    try std.fmt.allocPrint(arena, "Code actions for line {d}: {s}", .{ i + 1, hover.cutText(d.message, 80) })
+                else if (d.message.len == 0)
                     try std.fmt.allocPrint(arena, "{s} on line {d}", .{ word, i + 1 })
                 else
                     try std.fmt.allocPrint(arena, "{s} on line {d}: {s}", .{ word, i + 1, hover.cutText(d.message, 80) }),
@@ -480,7 +488,7 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
         }
         at = next;
     }
-    return .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items };
+    return .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items, .bulb = bulb };
 }
 
 /// The text, its gutter and scrollbars, carets, selections, matches
@@ -684,6 +692,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
                 },
             };
             try v.run(.{ .select = .{ .tail = from, .head = to } });
+            // The light bulb: the code actions for its decoration.
+            if (c.on == .marker and marks.bulb == c.on.marker) try v.codeActions();
             // The keys go to the text, as after a click on it.
             // ponytail: applied after the frame's typing (a gutter
             // click doesn't say which event made it); typing in the
@@ -909,6 +919,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     };
     // Completion at the caret (#226), with or without a server.
     try @import("completion.zig").popup(v, f, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h });
+    // A rename's prompt and the code actions' menu, at the caret (#261).
+    try @import("lsp_actions.zig").popups(v, f, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h }, click_id);
     try scroll.bars(f, text_id, bounds, f.theme.scrollbar());
     // Where the matches are in the whole text: ticks on the right edge.
     // ponytail: placed by byte, not by line (lines may still be being

@@ -514,6 +514,11 @@ pub const LspRig = struct {
     const caps = "{\"capabilities\":{\"textDocumentSync\":2,\"definitionProvider\":true,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}}}";
 
     pub fn init(r: *LspRig, text: []const u8) !void {
+        return r.initWith(text, caps);
+    }
+
+    /// `init`, the server answering `initialize` with `server_caps`.
+    pub fn initWith(r: *LspRig, text: []const u8, server_caps: []const u8) !void {
         const gpa = std.testing.allocator;
         r.tmp = std.testing.tmpDir(.{});
         r.config = try config.Config.parse(gpa, "{}", "config.json");
@@ -540,7 +545,7 @@ pub const LspRig = struct {
         r.w = try .open(gpa, 400, 300, 1);
         try r.frame();
         const init_ = try r.last("initialize");
-        try r.fake.send(try std.fmt.allocPrint(r.arena.allocator(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}", .{ init_.object.get("id").?.integer, caps }));
+        try r.fake.send(try std.fmt.allocPrint(r.arena.allocator(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}", .{ init_.object.get("id").?.integer, server_caps }));
         try r.frame();
         try r.frame();
         _ = try r.last("textDocument/didOpen");

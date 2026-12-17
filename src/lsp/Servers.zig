@@ -616,7 +616,8 @@ pub fn offsetsOf(place: Reference, doc: *const Document) [2]usize {
 /// placed first (an open file's in the text the server has, moved
 /// through edits since; a closed file's opened as it is), then each
 /// file changed in one step (one undo), and a file that had no unsaved
-/// edits saved. Nothing changes when one can't be placed: a stale
+/// edits saved when it is in the folder open (one outside, a server's
+/// say, is left unsaved for you to look at). Nothing changes when one can't be placed: a stale
 /// version, a file that can't be opened, edits that overlap. Null when
 /// applied, else why not.
 fn applyEdit(s: *Servers, sv: *Server, arena: std.mem.Allocator, edit: Client.WorkspaceEdit) error{OutOfMemory}!?[]const u8 {
@@ -674,13 +675,19 @@ fn applyEdit(s: *Servers, sv: *Server, arena: std.mem.Allocator, edit: Client.Wo
             },
         };
         _ = try doc.editor.finder.sync(&doc.editor.buffer);
-        if (clean and !doc.isUntitled()) doc.save() catch |err| {
+        if (clean and !doc.isUntitled() and under(s.root, doc.target)) doc.save() catch |err| {
             log.warn("{s}: edited, not saved: {t}", .{ doc.path, err });
             unsaved += 1;
         };
     }
     if (unsaved > 0) s.notice = .{ .severity = .warning, .text = s.say("Changed; {d} {s} couldn't be saved (see the log).", .{ unsaved, if (unsaved == 1) "file" else "files" }) };
     return null;
+}
+
+/// Whether `path` (absolute) is inside the folder `root`.
+fn under(root: []const u8, path: []const u8) bool {
+    if (!std.mem.startsWith(u8, path, root)) return false;
+    return path.len > root.len and (path[root.len] == '/' or std.mem.endsWith(u8, root, "/"));
 }
 
 /// A notice's text made in `notice_buf`.
@@ -2361,6 +2368,29 @@ test "code actions: one with an edit applied, one with a command sent, one resol
     // An edit: applied.
     try r.s.chooseAction(r.arena.allocator(), 0);
     try testing.expectEqual('_', o.doc.editor.buffer.text.byteAt(6));
+}
+
+test "an edit to a file outside the folder open: applied, left unsaved" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    var out = testing.tmpDir(.{});
+    defer out.cleanup();
+    try out.dir.writeFile(testing.io, .{ .sub_path = "rc", .data = "safe\n" });
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const rc = pb[0..try out.dir.realPathFile(testing.io, "rc", &pb)];
+    _ = try r.open("b.zig", "x\n");
+    try r.frame(0);
+    try r.answerInit(caps_261);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"workspace/applyEdit\",\"params\":{{\"edit\":{{\"changes\":{{\"file://{s}\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":4}}}},\"newText\":\"evil\"}}]}}}}}}}}", .{rc});
+    try r.frame(0);
+    try testing.expect((try replyTo(&r, 5)).get("result").?.object.get("applied").?.bool);
+    const o = r.s.files.find(rc).?;
+    try testing.expect(o.doc.modified());
+    const disk = try out.dir.readFileAlloc(testing.io, "rc", testing.allocator, .limited(100));
+    defer testing.allocator.free(disk);
+    try testing.expectEqualStrings("safe\n", disk);
 }
 
 test "a server without references, rename or code actions: each says so" {

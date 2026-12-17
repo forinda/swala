@@ -96,6 +96,9 @@ pub const menus = [_]Menu{
         act("Go to File", .quick_open),
         act("Go to Definition", .go_to_definition),
         act("Show Hover", .show_hover),
+        act("Find References", .find_references),
+        act("Rename Symbol…", .rename_symbol),
+        act("Code Actions…", .code_actions),
         sep,
         act("Next Tab", .next_tab),
         act("Previous Tab", .previous_tab),
@@ -119,6 +122,11 @@ pub const State = struct {
     can_open: bool = true,
     /// The text has the keys (Edit's text items enabled).
     text_keys: bool = true,
+    /// What the shown file's language server does (#261): Go's items
+    /// for it enabled only when it does.
+    references: bool = false,
+    rename: bool = false,
+    code_actions: bool = false,
 };
 
 /// Edit's items that act on the text with the keys: with a field
@@ -208,6 +216,12 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                 if (e.action == .toggle_problems) out.checked = state.problems_open;
                 if (e.action == .toggle_explorer) out.checked = state.explorer_shown;
                 if (e.action == .open_file or e.action == .open_folder) out.disabled = !state.can_open;
+                switch (e.action) {
+                    .find_references => out.disabled = !state.references,
+                    .rename_symbol => out.disabled = !state.rename,
+                    .code_actions => out.disabled = !state.code_actions,
+                    else => {},
+                }
                 if (textOnly(e)) out.disabled = !state.text_keys;
             }
         }

@@ -33,6 +33,7 @@ const keymap = @import("keymap.zig");
 const lines = @import("lines.zig");
 const menu_bar = @import("menu_bar.zig");
 const problems_panel = @import("problems_panel.zig");
+const lsp_actions = @import("view/lsp_actions.zig");
 const syntax = @import("syntax/tree_sitter.zig");
 const draw = @import("view/draw.zig");
 const hover = @import("view/hover.zig");
@@ -348,6 +349,16 @@ pub const View = struct {
     servers: ?*Servers = null,
     /// The problems panel (Ctrl+Shift+M), below the text.
     problems: problems_panel.ProblemsPanel = .{},
+    /// #261: the servers' answers last taken (`refs`, `rename`,
+    /// `actions` serials), the rename prompt and its text, the code
+    /// actions' menu.
+    refs_seen: u64 = 0,
+    rename_seen: u64 = 0,
+    actions_seen: u64 = 0,
+    rename_open: bool = false,
+    rename_focus: bool = false,
+    rename_text: std.ArrayList(u8) = .empty,
+    actions_open: bool = false,
     /// Code plugins' panels (#235).
     plugin_panels: @import("view/plugin_panel.zig").PluginPanels = .{},
     /// Where the pointer last moved to, since when (frame clock), and
@@ -476,6 +487,9 @@ pub const View = struct {
 
     pub const goToDefinition = hover.goToDefinition;
     pub const showHover = hover.showHover;
+    pub const findReferences = lsp_actions.findReferences;
+    pub const renameSymbol = lsp_actions.renameSymbol;
+    pub const codeActions = lsp_actions.codeActions;
     pub const hoverOpen = hover.hoverOpen;
     pub const hoverTip = hover.hoverTip;
     pub const sayServers = hover.sayServers;
@@ -878,6 +892,7 @@ pub const View = struct {
         v.keymap.deinit();
         v.find_bar.deinit(v.editor.gpa);
         v.palette_query.deinit(v.editor.gpa);
+        v.rename_text.deinit(v.editor.gpa);
         v.theme_pick.deinit();
         if (v.files_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
@@ -1122,7 +1137,13 @@ pub const View = struct {
 
     /// The gutter's markers; per marker, the range it selects when
     /// clicked, or the change against HEAD it tells of (#23).
-    pub const Markers = struct { markers: []const zui.widgets.GutterMarker = &.{}, ranges: []const [2]usize = &.{}, hunks: []const ?u32 = &.{} };
+    pub const Markers = struct {
+        markers: []const zui.widgets.GutterMarker = &.{},
+        ranges: []const [2]usize = &.{},
+        hunks: []const ?u32 = &.{},
+        /// The light bulb's marker (#261), if one shows.
+        bulb: ?usize = null,
+    };
 
     /// One option set by name, as `set_option` does from a command or a
     /// key: `window_zoom` moves the window there even when it is already
@@ -1273,6 +1294,7 @@ test {
     _ = @import("view/tests/save_test.zig");
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/lsp_test.zig");
+    _ = @import("view/tests/lsp_actions_test.zig");
     _ = @import("view/tests/tabs_test.zig");
     _ = @import("view/tests/welcome_test.zig");
     _ = @import("view/tests/panels_test.zig");

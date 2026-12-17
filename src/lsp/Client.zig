@@ -1083,7 +1083,7 @@ pub fn actionOf(arena: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!
         if (cmd == .object) a.command = cmd;
     }
     if (get(v, "edit")) |e| a.edit = try workspaceEditOf(arena, e);
-    if (get(v, "disabled")) |d| a.disabled = stringOf(d, "reason", 256) orelse "";
+    if (get(v, "disabled")) |d| a.disabled = try sanitize(arena, stringOf(d, "reason", 256) orelse "");
     if (get(v, "isPreferred")) |p| a.preferred = p == .bool and p.bool;
     return a;
 }
@@ -1655,7 +1655,7 @@ test "the server's requests: configuration gets a null per item, unknown methods
     try r.ready(incremental);
     _ = try r.f.received();
     try r.send("{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"workspace/configuration\",\"params\":{{\"items\":[{{}},{{}},{{\"section\":\"zls\"}}]}}}}", .{});
-    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":\"s\",\"method\":\"workspace/applyEdit\",\"params\":{{}}}}", .{});
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":\"s\",\"method\":\"window/showDocument\",\"params\":{{}}}}", .{});
     try r.send("{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"client/registerCapability\",\"params\":{{}}}}", .{});
     const msgs = try r.f.received();
     try testing.expectEqual(3, msgs.len);

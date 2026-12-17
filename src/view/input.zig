@@ -386,6 +386,9 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         },
         .go_to_definition => if (!k.repeat) try v.goToDefinition(),
         .show_hover => if (!k.repeat) try v.showHover(),
+        .find_references => if (!k.repeat) try v.findReferences(),
+        .rename_symbol => if (!k.repeat) try v.renameSymbol(),
+        .code_actions => if (!k.repeat) try v.codeActions(),
         .toggle_problems, .toggle_panel => if (!k.repeat) try v.toggleProblems(),
         .toggle_maximized_panel => if (!k.repeat) try v.toggleMaximizedPanel(),
         .select_theme => if (!k.repeat) try v.selectTheme(),
@@ -791,7 +794,7 @@ pub fn hasProject(v: *View) bool {
 fn editsText(a: keymap.Action) bool {
     return switch (a) {
         .command => |c| c != .find and c != .next_problem and c != .previous_problem,
-        .cut, .copy, .paste, .go_to_definition, .show_hover, .trigger_completion => true,
+        .cut, .copy, .paste, .go_to_definition, .show_hover, .find_references, .rename_symbol, .code_actions, .trigger_completion => true,
         else => false,
     };
 }
@@ -936,7 +939,9 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         v.menu_action = null;
         if (try v.act(f, a, .{ .code = 0, .pressed = true }, f.events.len)) moved = true;
     }
-    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .can_open = canOpen(f), .text_keys = v.text_keys })) |entry| switch (entry) {
+    // The shown file's server's: Go's language items follow it.
+    const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action })) |entry| switch (entry) {
         .action => |a| {
             v.menu_action = a;
             f.redraw_in = 0;
@@ -991,12 +996,15 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
             f.focus(click_id);
         }
     }
-    // The problems, below the text; one chosen opens.
+    // The problems, below the text; one chosen opens. References found
+    // (#261) open it on them.
+    @import("lsp_actions.zig").takeReferences(v);
     if (v.problems.open) {
         const rows = try problems_panel.collect(f.arena, try problems_panel.docsOf(f.arena, v.files, v.document));
-        if (try v.problems.build(f, panes[1], rows)) |c| {
-            const here = if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false;
-            if (try v.openAt(c.path, here, c.start, c.end)) {
+        const refs = if (v.servers) |sv| sv.refs.places else &.{};
+        if (try v.problems.build(f, panes[1], rows, refs, v.project_root orelse "")) |c| {
+            const opened = if (c.ref) |k| try @import("lsp_actions.zig").openReference(v, k) else try v.openAt(c.path, if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false, c.start, c.end);
+            if (opened) {
                 f.focus(click_id);
                 moved = true;
             }
