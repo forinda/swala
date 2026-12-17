@@ -148,9 +148,10 @@ login shell's, the folder's, then `env` from config.json), with `TERM=xterm-256c
 
 The keys go to the shell, Escape, Ctrl+C, Ctrl+W and Ctrl+K included, except the window's own: the palette
 (Ctrl+Shift+P), quick open (Ctrl+P), Ctrl+\` and Ctrl+Shift+\`, Ctrl+Shift+M, Ctrl+Comma, switching tabs, the theme
-picker and project search. F6 moves on to the next region. Ctrl+Shift+V pastes (bracketed when the program asks for
+picker and project search. Over the terminal, Ctrl+PageDown and Ctrl+PageUp move to the next and previous terminal. F6
+moves on to the next region. Ctrl+Shift+V pastes (bracketed when the program asks for
 it). The wheel and Shift+PageUp/PageDown scroll back through the last 10 MiB of output; typing goes back to the
-bottom. A shell that ends says how, and its tab stays until closed; closing a tab hangs its shell up. The dock's
+bottom. A shell that ends says how, and its tab stays until closed (Enter closes it); closing a tab hangs its shell up. The dock's
 height is kept with the folder's other sizes.
 
 Drag over the text to select it, double-click to select a word, triple-click a line, and Shift+click to select from
@@ -161,7 +162,11 @@ the pointer turns into a hand over one, and a tooltip shows where it goes (a pro
 go to another; anything but plain ASCII in it is shown escaped). A `file://` link opens the file in a tab here, never
 in the desktop's app for it, so output can't start a program. A program that takes the mouse (`htop`, `vim` with
 `mouse=a`, `tmux`) is told its presses, releases, wheel and, when it asks, motion; hold Shift to select or scroll back
-instead. Linux only.
+instead.
+
+Screen readers read the terminal as a document, a line per row, its caret the cursor; scrolled back, the lines shown.
+New output is announced politely, its last three lines at most every half second; what you type isn't read back as
+it echoes. Linux only.
 
 ## Syntax highlighting
 

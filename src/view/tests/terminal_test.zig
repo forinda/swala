@@ -318,3 +318,79 @@ test "terminal (#93): a program that takes the mouse is told presses, releases a
     try std.testing.expect(std.mem.indexOf(u8, termNode(&h).?.value, "^[[<0;2;1") == null);
     try std.testing.expect(h.view.terminals.current().?.screen.hasSelection());
 }
+
+/// What the terminal last announced (its status node), or "".
+fn announced(h: *Harness) []const u8 {
+    for (h.ui.semantics) |n| if (n.role == .status and std.mem.startsWith(u8, n.label, "Terminal: ")) return n.label;
+    return "";
+}
+
+test "terminal (#95): the screen's node has the cursor as its caret, output is announced politely (not typing's echo), the dock is labelled" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    var panel: ?zui.semantics.Node = null;
+    for (h.ui.semantics) |n| if (n.role == .tab_panel and std.mem.startsWith(u8, n.label, "Terminal 1: ")) {
+        panel = n;
+    };
+    try std.testing.expect(panel != null);
+    h.w.inject(.{ .text = .init("printf 'one\\ntwo\\nthree\\n'") });
+    h.key(.enter, .{});
+    try waitFor(&h, "\nthree");
+    var n: usize = 0;
+    while (std.mem.indexOf(u8, announced(&h), "three") == null) : (n += 1) {
+        if (n > 200) return error.TestNotAnnounced;
+        h.w.advance(100);
+        try std.testing.io.sleep(.fromMilliseconds(5), .awake);
+        try h.frame();
+    }
+    // The last lines, the command's output among them.
+    try std.testing.expect(std.mem.indexOf(u8, announced(&h), "two") != null);
+    // Typing's echo isn't announced; the caret is after it.
+    h.w.inject(.{ .text = .init("xyz") });
+    try waitFor(&h, "xyz");
+    for (0..10) |_| {
+        h.w.advance(100);
+        try h.frame();
+    }
+    try std.testing.expect(std.mem.indexOf(u8, announced(&h), "xyz") == null);
+    const node = termNode(&h).?;
+    const caret = node.caret orelse return error.TestNoCaret;
+    try std.testing.expectEqual(caret.at, caret.anchor);
+    try std.testing.expect(std.mem.endsWith(u8, node.value[0..caret.at], "xyz"));
+}
+
+test "terminal (#95): keyboard only, Ctrl+PageUp/Down move between terminals and Enter closes one that ended" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.key(.grave, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.terminals.active);
+    h.key(.page_up, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.terminals.active);
+    h.key(.page_down, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.terminals.active);
+    h.key(.page_down, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.terminals.active);
+    h.w.inject(.{ .text = .init("exit") });
+    h.key(.enter, .{});
+    try waitFor(&h, "Press Enter to close");
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.terminals.list.items.len);
+    try std.testing.expect(std.mem.startsWith(u8, termNode(&h).?.label, "Terminal 2: "));
+}

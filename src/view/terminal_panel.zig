@@ -51,6 +51,14 @@ pub const max_input = 1 << 20;
 /// Terminals open at once, at most (zui watches 16 descriptors in all).
 pub const max_terms = 8;
 
+/// New output is announced at most once in this many ms, the last lines.
+pub const announce_ms = 500;
+/// How many of the last lines, and at most how many bytes of them.
+const announce_lines = 3;
+const announce_max = 400;
+/// Output this soon after a key that isn't Enter is its echo.
+const echo_ms = 300;
+
 pub const Term = struct {
     pty: pty_mod.Pty,
     screen: *vt.Screen,
@@ -68,6 +76,10 @@ pub const Term = struct {
     ended: bool = false,
     /// Its pty is closed (the shell's side gone).
     closed: bool = false,
+    /// Output came that screen readers haven't been told of (#95).
+    heard: bool = false,
+    /// Output before this time (ms) is typing's echo, not announced.
+    echo_until: i64 = 0,
 
     fn deinit(t: *Term, gpa: std.mem.Allocator, sources: ?*zui.Sources) void {
         if (t.watched) if (sources) |s| s.unwatchFd(t.pty.primary);
@@ -128,6 +140,14 @@ pub const Terminals = struct {
     open_file: ?[]u8 = null,
     /// Why the last terminal couldn't open, said once by the view.
     failed: ?[]const u8 = null,
+    /// The frame's time, for `send` (typing's echo).
+    now: i64 = 0,
+    /// What was last announced (#95), when, and how many times: each
+    /// announcement a status node of its own, so screen readers hear it.
+    said: [announce_max]u8 = undefined,
+    said_len: usize = 0,
+    said_at: i64 = std.math.minInt(i32),
+    said_count: u32 = 0,
 
     pub fn deinit(p: *Terminals, sources: ?*zui.Sources) void {
         const gpa = p.gpa orelse return;
@@ -228,6 +248,7 @@ pub const Terminals = struct {
     /// says how one ended. Run every frame, shown or not.
     pub fn pump(p: *Terminals, f: *zui.Ui.Frame) void {
         if (p.gpa == null) return;
+        p.now = f.time_ms;
         var buf: [64 * 1024]u8 = undefined;
         for (p.list.items) |t| {
             if (!t.watched and !t.closed) if (f.sources) |s| {
@@ -247,6 +268,7 @@ pub const Terminals = struct {
                 t.screen.feed(buf[0..n]);
             }
             if (got >= max_read) f.redraw_in = 0;
+            if (got > 0 and p.now >= t.echo_until) t.heard = true;
             const replies = t.screen.replies();
             if (replies.len > 0 and !t.closed) t.screen.written(t.pty.write(replies));
             if (t.input.items.len > 0 and !t.closed) {
@@ -258,8 +280,8 @@ pub const Terminals = struct {
                 t.ended = true;
                 var b: [96]u8 = undefined;
                 const said = switch (e) {
-                    .code => |c| std.fmt.bufPrint(&b, "\r\n[Process exited with code {d}]\r\n", .{c}),
-                    .signal => |s| std.fmt.bufPrint(&b, "\r\n[Process ended by signal {d}]\r\n", .{s}),
+                    .code => |c| std.fmt.bufPrint(&b, "\r\n[Process exited with code {d}]\r\nPress Enter to close.\r\n", .{c}),
+                    .signal => |s| std.fmt.bufPrint(&b, "\r\n[Process ended by signal {d}]\r\nPress Enter to close.\r\n", .{s}),
                 } catch unreachable;
                 t.screen.feed(said);
             };
@@ -276,11 +298,25 @@ pub const Terminals = struct {
         if (t.input.items.len + bytes.len > max_input) return;
         t.input.appendSlice(p.gpa.?, bytes) catch return;
         t.screen.scrollToBottom();
+        // What a command line echoes isn't announced; what Enter brings is.
+        t.echo_until = if (std.mem.indexOfAny(u8, bytes, "\r\n") != null) 0 else p.now + echo_ms;
     }
 
-    /// A key pressed on the grid; whether it sent anything.
-    pub fn key(p: *Terminals, k: zui.Key, mods: zui.Mods) bool {
+    /// The next terminal (or the previous), wrapping.
+    pub fn cycle(p: *Terminals, back: bool) void {
+        const n = p.list.items.len;
+        if (n == 0) return;
+        p.active = if (back) (p.active + n - 1) % n else (p.active + 1) % n;
+    }
+
+    /// A key pressed on the grid; whether it sent anything. Enter on a
+    /// terminal whose shell ended closes it.
+    pub fn key(p: *Terminals, k: zui.Key, mods: zui.Mods, sources: ?*zui.Sources) bool {
         const t = p.current() orelse return false;
+        if (t.ended and k == .enter and !mods.ctrl and !mods.alt and !mods.shift) {
+            p.close(p.active, sources);
+            return true;
+        }
         if (mods.shift and !mods.ctrl and (k == .page_up or k == .page_down)) {
             t.screen.scroll(if (k == .page_up) -@as(isize, t.rows -| 1) else t.rows -| 1);
             return true;
@@ -426,7 +462,10 @@ pub const Terminals = struct {
         const s = f.scale;
         const c = f.theme.colors;
         try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
-        try f.beginNode(.{ .role = .tab_panel, .label = "Terminal", .bounds = rect });
+        var pn: [64]u8 = undefined;
+        var pl: [80]u8 = undefined;
+        const panel_label = if (p.current()) |t| std.fmt.bufPrint(&pl, "Terminal {s}", .{t.label(&pn)}) catch "Terminal" else "Terminal";
+        try f.beginNode(.{ .role = .tab_panel, .label = panel_label, .bounds = rect });
         defer f.endNode();
         const ch = zui.widgets.controlHeight(f);
         const pad = @round(8 * s);
@@ -523,16 +562,73 @@ pub const Terminals = struct {
             p.focus_grid = false;
             f.focus(p.grid_id);
         }
-        try draw(f, t, grid, p.cell.w, p.cell.h, m.ascent, faces, size, it.focused, p.grid_id);
+        const shown = try draw(f, t, grid, p.cell.w, p.cell.h, m.ascent, faces, size, it.focused, p.grid_id);
+        // New output, politely (#95): the last lines, at most once per
+        // `announce_ms`, each time a status node of its own.
+        if (t.heard) {
+            const since = f.time_ms - p.said_at;
+            if (since >= announce_ms) {
+                t.heard = false;
+                p.said_at = f.time_ms;
+                p.said_count +%= 1;
+                p.said_len = lastLines(shown.text, shown.cursor_row, &p.said).len;
+            } else f.redraw_in = @min(f.redraw_in orelse std.math.maxInt(u32), @as(u32, @intCast(announce_ms - since)));
+        }
+        if (p.said_len > 0) try f.describe(.{ .id = f.id(@src(), p.said_count), .role = .status, .label = try std.fmt.allocPrint(f.arena, "Terminal: {s}", .{p.said[0..p.said_len]}), .bounds = grid });
     }
 };
 
-fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, ascent: f32, faces: []const zui.text.Face, size: f32, focused: bool, id: zui.Id) !void {
+/// The last `announce_lines` lines with text up to row `upto` of `text`
+/// (a line per row), joined by spaces into `out`, cut on a character.
+fn lastLines(text: []const u8, upto: usize, out: []u8) []const u8 {
+    var lines: [announce_lines][]const u8 = undefined;
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    var row: usize = 0;
+    while (it.next()) |line| : (row += 1) {
+        if (row > upto) break;
+        const l = std.mem.trim(u8, line, " ");
+        if (l.len == 0) continue;
+        if (n == announce_lines) {
+            std.mem.copyForwards([]const u8, lines[0 .. n - 1], lines[1..n]);
+            n -= 1;
+        }
+        lines[n] = l;
+        n += 1;
+    }
+    var w: std.Io.Writer = .fixed(out);
+    for (lines[0..n], 0..) |l, i| {
+        if (i > 0) w.writeByte(' ') catch break;
+        w.writeAll(l) catch {
+            w.end = out.len;
+            break;
+        };
+    }
+    // Lines are whole characters; only a cut can split one.
+    var end = w.end;
+    while (end > 0 and !std.unicode.utf8ValidateSlice(out[0..end])) end -= 1;
+    return out[0..end];
+}
+
+test "lastLines: the last lines with text up to the cursor's row, joined, cut on a character" {
+    var buf: [400]u8 = undefined;
+    try std.testing.expectEqualStrings("b c $", lastLines("a\nb\n\nc\n$\nlater", 4, &buf));
+    var small: [6]u8 = undefined;
+    try std.testing.expectEqualStrings("ab é", lastLines("ab\né€", 1, &small));
+    try std.testing.expectEqualStrings("", lastLines("\n  \n", 5, &buf));
+}
+
+/// Draws the screen and describes it; what it says, a line per row.
+fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, ascent: f32, faces: []const zui.text.Face, size: f32, focused: bool, id: zui.Id) !struct { text: []const u8, cursor_row: usize } {
     const colors = t.screen.colors;
     try f.add(.{ .rect = .{ .rect = rect, .color = colors.background } });
     var cells: [1000]vt.Screen.Cell = undefined;
     var run: std.ArrayList(u8) = .empty;
     var text: std.ArrayList(u8) = .empty;
+    const cur = t.screen.cursor();
+    // The cursor as the node's caret (#95), when it's on the screen shown.
+    const caret_shown = t.screen.atBottom() and cur.row < t.rows;
+    var caret: usize = 0;
     for (0..t.rows) |ri| {
         const row = t.screen.row(@intCast(ri), &cells);
         const y = rect.y + @as(f32, @floatFromInt(ri)) * lh;
@@ -580,15 +676,18 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
         // The screen as text for screen readers, a line per row.
         if (ri > 0) try text.append(f.arena, '\n');
         const line_start = text.items.len;
-        for (row) |cell| if (!cell.tail) {
+        for (row, 0..) |cell, ci| if (!cell.tail) {
+            if (caret_shown and ri == cur.row and ci == cur.col) caret = text.items.len;
             try appendCp(f.arena, &text, if (cell.cp == 0) ' ' else cell.cp);
             for (cell.more) |cp| try appendCp(f.arena, &text, cp);
         };
+        if (caret_shown and ri == cur.row and cur.col >= row.len) caret = text.items.len;
         while (text.items.len > line_start and text.items[text.items.len - 1] == ' ') text.items.len -= 1;
+        // A caret past the line's end (blanks trimmed) is at its end.
+        if (caret_shown and ri == cur.row) caret = @min(caret, text.items.len);
     }
     // The cursor: a block where it is, an outline when the grid hasn't
     // the keys; none while scrolled back or hidden by the program.
-    const cur = t.screen.cursor();
     if (cur.visible and t.screen.atBottom() and cur.row < t.rows and cur.col < t.cols) {
         const r: zui.DrawList.Rect = .{ .x = rect.x + @as(f32, @floatFromInt(cur.col)) * cw, .y = rect.y + @as(f32, @floatFromInt(cur.row)) * lh, .w = cw, .h = lh };
         if (focused) {
@@ -604,7 +703,8 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
     var nb: [64]u8 = undefined;
     var lb: [80]u8 = undefined;
     const label = std.fmt.bufPrint(&lb, "Terminal {s}", .{t.label(&nb)}) catch "Terminal";
-    try f.describe(.{ .id = id, .role = .document, .label = label, .value = text.items, .bounds = rect, .multiline = true, .read_only = true });
+    try f.describe(.{ .id = id, .role = .document, .label = label, .value = text.items, .bounds = rect, .multiline = true, .read_only = true, .caret = if (caret_shown) zui.semantics.Caret.of(caret, caret, text.items.len) else null });
+    return .{ .text = text.items, .cursor_row = if (caret_shown) cur.row else t.rows };
 }
 
 /// A link as its tooltip shows it: every byte that isn't printable ASCII
