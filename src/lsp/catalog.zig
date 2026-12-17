@@ -131,21 +131,6 @@ fn oneLine(a: std.mem.Allocator, s: []const u8) ![]const u8 {
     return out;
 }
 
-/// The Zig at `zig` (a path), as `zig version` prints it; null when it
-/// can't be run or prints no version. Owned.
-pub fn zigVersion(gpa: std.mem.Allocator, io: std.Io, zig: []const u8) ?[]u8 {
-    const res = std.process.run(gpa, io, .{ .argv = &.{ zig, "version" }, .stdout_limit = .limited(256), .stderr_limit = .limited(4096) }) catch return null;
-    defer gpa.free(res.stderr);
-    const v = std.mem.trim(u8, res.stdout, " \t\r\n");
-    if (res.term != .exited or res.term.exited != 0 or !validVersion(v)) {
-        gpa.free(res.stdout);
-        return null;
-    }
-    const out = gpa.dupe(u8, v) catch null;
-    gpa.free(res.stdout);
-    return out;
-}
-
 // --- tests
 
 const testing = std.testing;
@@ -182,20 +167,4 @@ test "catalog (#263): zigtools' answer read for this system; no build, a catalog
         "{\"version\":\"0.15.1\",\"x86_64-linux\":{\"tarball\":\"http://x/zls.tar.xz\",\"shasum\":\"3bb38f522cb23213e8c075ac6b170273fe49b4274b8c12b034cc496407400067\",\"size\":\"1\"}}", "{\"version\":\"0.15.1\",\"x86_64-linux\":{\"tarball\":\"https://x/zls.tar.xz\",\"shasum\":\"00\",\"size\":\"1\"}}", "{\"version\":\"0.15.1\",\"x86_64-linux\":{\"tarball\":\"https://x/zls.tar.xz\",\"shasum\":\"3bb38f522cb23213e8c075ac6b170273fe49b4274b8c12b034cc496407400067\",\"size\":\"99999999999\"}}",
     }) |bad| try testing.expectError(error.Malformed, answer(a, .zigtools, bad, "linux-x86_64"));
     for (0..body.len) |n| _ = answer(a, .zigtools, body[0..n], "linux-x86_64") catch {};
-}
-
-test "catalog (#263): the Zig on PATH asked its version; a program that isn't Zig gives none" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "zig", .data = "#!/bin/sh\necho 0.15.1\n", .flags = .{ .permissions = .executable_file } });
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "nope", .data = "#!/bin/sh\necho 'not a version; rm -rf'\n", .flags = .{ .permissions = .executable_file } });
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
-    var p1: [std.fs.max_path_bytes]u8 = undefined;
-    const v = zigVersion(testing.allocator, testing.io, try std.fmt.bufPrint(&p1, "{s}/zig", .{root})).?;
-    defer testing.allocator.free(v);
-    try testing.expectEqualStrings("0.15.1", v);
-    try testing.expectEqual(null, zigVersion(testing.allocator, testing.io, try std.fmt.bufPrint(&p1, "{s}/nope", .{root})));
-    try testing.expectEqual(null, zigVersion(testing.allocator, testing.io, try std.fmt.bufPrint(&p1, "{s}/missing", .{root})));
 }

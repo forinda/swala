@@ -1047,11 +1047,11 @@ fn downloadOf(path: []const u8, name: []const u8, v: std.json.Value) ?Download {
     const format = for (formats) |x| {
         if (std.mem.eql(u8, x[0], f)) break x[1];
     } else {
-        warn(bad, .{ path, name, sys, "format isn't gz, tar.gz, zip or none" });
+        warn(bad, .{ path, name, sys, "format isn't gz, tar.gz, tar.xz, zip or none" });
         return null;
     };
     const program = str(o, "program") orelse "";
-    if (format == .tar_gz or format == .zip) {
+    if (format == .tar_gz or format == .tar_xz or format == .zip) {
         var parts = std.mem.splitScalar(u8, program, '/');
         const ok = program.len > 0 and program.len <= 1024 and while (parts.next()) |p| {
             if (p.len == 0 or std.mem.eql(u8, p, ".") or std.mem.eql(u8, p, "..") or !oneLine(p)) break false;
@@ -2582,6 +2582,7 @@ test "a server's download (#99): this system's entry read and checked; the comma
         "\"url\": \"https://example.org/ra\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1, \"format\": \"rar\"",
         "\"url\": \"https://example.org/ra\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1, \"format\": \"zip\", \"program\": \"../ra\"",
         "\"url\": \"https://example.org/ra\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1, \"format\": \"tar.gz\"",
+        "\"url\": \"https://example.org/ra\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1, \"format\": \"tar.xz\"",
     }) |entry| {
         const text = try std.fmt.allocPrint(a,
             \\{{ "schema": 1, "id": "rust", "name": "Rust", "version": "1.0.0", "swala": ">=0.1.0",

@@ -28,6 +28,11 @@ const format = @import("../format.zig");
 const runtime = @import("../lsp/runtime.zig");
 const log = std.log.scoped(.lsp);
 
+/// The download bar's state: the offer shown (`server`), the request in
+/// flight (`id`, what it is: `step`), why the last one failed, a
+/// catalog's answer and signature (in `arena`), and a `zig version`
+/// probe running (`probe`). `reset` drops all but `serial` and a probe
+/// still running (its thread ends by its timeout; `deinit` waits).
 pub const State = struct {
     /// The download in flight, and the server it's for.
     id: ?u32 = null,
@@ -41,18 +46,40 @@ pub const State = struct {
     serial: u64 = 0,
     /// What `id` is (#263): a catalog's answer or a signature fetched, or
     /// the file downloaded.
-    step: enum { file, catalog, signature } = .file,
+    step: enum { file, version, catalog, signature } = .file,
     /// A catalog's answer and the signature it pointed to; in `arena`.
     found: ?Found = null,
     signature: []const u8 = "",
     arena: ?std.heap.ArenaAllocator = null,
+    /// `zig version` running off the frame (#263), for `step` `.version`.
+    probe: ?*format.Job = null,
 
     const Found = @FieldType(catalog.Answer, "found");
 
     /// Back to no offer, `serial` kept.
     pub fn reset(s: *State) void {
         if (s.arena) |*a| a.deinit();
-        s.* = .{ .serial = s.serial };
+        s.* = .{ .serial = s.serial, .probe = s.probe };
+    }
+
+    /// `reset`, and a probe still running waited for and freed.
+    pub fn deinit(s: *State) void {
+        s.reset();
+        if (s.probe) |j| j.deinit();
+        s.probe = null;
+    }
+
+    /// A `zig version` asked no longer wanted: its answer dropped (the
+    /// job freed once it ends).
+    pub fn cancelProbe(s: *State) void {
+        if (s.step == .version) s.step = .file;
+    }
+
+    /// The catalog's answer and signature dropped: the next Download
+    /// asks again (a signature that failed or didn't come).
+    fn forgetCatalog(s: *State) void {
+        s.found = null;
+        s.signature = "";
     }
 
     /// The download for `sv`: its pinned one, or the catalog's answer.
@@ -67,7 +94,12 @@ pub const State = struct {
     }
 
     fn fail(s: *State, comptime fmt: []const u8, args: anytype) void {
-        const text: []const u8 = std.fmt.bufPrint(&s.why_buf, fmt, args) catch "";
+        const text: []const u8 = std.fmt.bufPrint(&s.why_buf, fmt, args) catch blk: {
+            // Too long to show whole: still a reason, never none.
+            const short = "it failed; the log says why";
+            @memcpy(s.why_buf[0..short.len], short);
+            break :blk s.why_buf[0..short.len];
+        };
         s.why_len = text.len;
         s.id = null;
     }
@@ -81,7 +113,7 @@ fn targetOf(s: *const State, servers: *const Servers, sv: *const Servers.Server,
     if (sv.wants_runtime) return .{
         .bin = runtime.nodeBin(buf, servers.runtimes orelse return null) catch return null,
         .name = "node",
-        .dl = runtime.node orelse return null,
+        .dl = servers.node_download orelse return null,
     };
     return .{ .bin = std.fs.path.dirname(sv.argv[0]) orelse return null, .name = nameOf(sv), .dl = s.downloadOf(sv) };
 }
@@ -107,6 +139,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
     const s = &v.server_download;
     const servers = v.servers orelse return 0;
     _ = live(s, servers, f);
+    try probed(v, f);
     try answered(v, f, f.fetched);
     try take(v, f.downloaded);
     const sv = s.server orelse servers.offer() orelse return 0;
@@ -136,7 +169,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
     var actions: [2]zui.Action = undefined;
     var n_actions: usize = 2;
     var severity: zui.widgets.Severity = .question;
-    if (s.id != null and s.step == .catalog) {
+    if (s.step == .version or (s.id != null and s.step == .catalog)) {
         w.print("Asking which {s} fits…", .{name}) catch {};
         actions[0] = .{ .name = "cancel", .label = "Cancel" };
         n_actions = 1;
@@ -169,6 +202,10 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
     for (r.pressed) |k| switch (k) {
         0 => if (s.id) |id| {
             f.cancel(id);
+            if (s.step == .signature) s.forgetCatalog();
+            s.fail("cancelled", .{});
+        } else if (s.step == .version) {
+            s.cancelProbe();
             s.fail("cancelled", .{});
         } else try start(v, f, sv),
         else => {
@@ -182,9 +219,19 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
 /// Starts downloading `sv`'s program beside it: `bin/.<name>.download`.
 /// `f`: a `*zui.Ui.Frame`, or in tests anything with its `fetch` and
 /// `download`.
+pub fn begin(v: *View, f: anytype, sv: *Servers.Server) !void {
+    return start(v, f, sv);
+}
+
 fn start(v: *View, f: anytype, sv: *Servers.Server) !void {
     const s = &v.server_download;
-    if (!sv.wants_runtime) if (sv.download.?.catalog) |kind| if (s.found == null) return ask(v, f, sv, kind);
+    // A catalog's server: asked first, and again when there's no
+    // signature to check the build by (one failed or never came).
+    if (!sv.wants_runtime) if (sv.download.?.catalog) |kind| if (s.found == null or s.signature.len == 0) {
+        _ = kind;
+        s.forgetCatalog();
+        return ask(v, sv);
+    };
     var tbuf: [std.fs.max_path_bytes]u8 = undefined;
     const t = targetOf(s, v.servers.?, sv, &tbuf) orelse return s.fail("no folder for it", .{});
     const dl = t.dl;
@@ -206,7 +253,7 @@ fn start(v: *View, f: anytype, sv: *Servers.Server) !void {
 
 /// A catalog asked which build fits (#263): zigtools for the Zig on the
 /// merged `PATH`.
-fn ask(v: *View, f: anytype, sv: *Servers.Server, kind: catalog.Kind) !void {
+fn ask(v: *View, sv: *Servers.Server) !void {
     const s = &v.server_download;
     const servers = v.servers.?;
     const fs = servers.files;
@@ -215,11 +262,39 @@ fn ask(v: *View, f: anytype, sv: *Servers.Server, kind: catalog.Kind) !void {
     const root: ?[]const u8 = if (v.project.root.len > 0) v.project.root else null;
     const zig = format.program(&zig_buf, gpa, fs.io, fs.env, root, fs.config.env, "zig") orelse
         return s.fail("Zig isn't installed, and {s} needs it; install Zig first", .{nameOf(sv)});
-    const version = catalog.zigVersion(gpa, fs.io, zig) orelse return s.fail("{s} didn't say its version", .{zig});
-    defer gpa.free(version);
-    var url_buf: [512]u8 = undefined;
-    const url = catalog.url(&url_buf, kind, version) catch return s.fail("Zig's version {s} can't be asked of the catalog", .{version});
     s.why_len = 0;
+    s.step = .version;
+    // One still running from before: its answer is this one's.
+    if (s.probe != null) return;
+    // `zig version` on a thread of its own, bounded: a Zig that hangs
+    // doesn't stop the window (`probed` takes its answer).
+    var env = try format.envFor(gpa, fs.env, root, fs.config.env);
+    defer if (env) |*e| e.deinit();
+    s.probe = format.Job.start(gpa, fs.io, &.{ zig, "version" }, null, "", .{ .ctx = fs.wake.ctx, .call = fs.wake.call }, .{ .env = if (env) |*e| e else null, .timeout_ms = version_ms }) catch |e| return s.fail("{s} didn't start ({t})", .{ zig, e });
+}
+
+/// `zig version`, at most.
+const version_ms = 5000;
+
+/// The `zig version` probe's answer, once it's in: the catalog asked
+/// for that version. `f`: as `start`'s.
+pub fn probed(v: *View, f: anytype) !void {
+    const s = &v.server_download;
+    const j = s.probe orelse return;
+    if (!j.done()) return;
+    defer j.deinit();
+    s.probe = null;
+    if (s.step != .version) return; // cancelled, or the bar gone
+    s.step = .file;
+    const servers = v.servers orelse return;
+    const sv = live(s, servers, null) orelse return;
+    const kind = sv.download.?.catalog orelse return;
+    const version = switch (j.outcome) {
+        .text => |t| std.mem.trim(u8, t, " \t\r\n"),
+        .failed => |why| return s.fail("Zig didn't say its version ({s})", .{why}),
+    };
+    var url_buf: [512]u8 = undefined;
+    const url = catalog.url(&url_buf, kind, version) catch return s.fail("Zig's version can't be asked of the catalog", .{});
     s.id = f.fetch(.{ .url = url, .headers = &.{.{ .name = "User-Agent", .value = "swala" }}, .limits = .{ .body_bytes = 64 << 10 } }) catch |e| return s.fail("{t}", .{e});
     s.step = .catalog;
     log.info("{s}: asking {s}", .{ nameOf(sv), url });
@@ -231,12 +306,20 @@ pub fn answered(v: *View, f: anytype, fetched: []const zui.Ui.Fetched) !void {
     const s = &v.server_download;
     const servers = v.servers orelse return;
     const id = s.id orelse return;
-    if (s.step == .file) return;
+    if (s.step == .file or s.step == .version) return;
     const sv = live(s, servers, null) orelse return;
     for (fetched) |got| if (got.id == id) {
         s.id = null;
-        const res = got.result catch |e| return s.fail("the catalog couldn't be reached ({t})", .{e});
-        if (res.status != 200) return s.fail("the catalog answered {d}", .{res.status});
+        // No signature this time: the next try asks the catalog again.
+        errdefer if (s.step == .signature) s.forgetCatalog();
+        const res = got.result catch |e| {
+            if (s.step == .signature) s.forgetCatalog();
+            return s.fail("the catalog couldn't be reached ({t})", .{e});
+        };
+        if (res.status != 200) {
+            if (s.step == .signature) s.forgetCatalog();
+            return s.fail("the catalog answered {d}", .{res.status});
+        }
         if (s.arena == null) s.arena = .init(v.editor.gpa);
         const a = s.arena.?.allocator();
         switch (s.step) {
@@ -254,7 +337,7 @@ pub fn answered(v: *View, f: anytype, fetched: []const zui.Ui.Fetched) !void {
                 s.signature = try a.dupe(u8, res.body);
                 try start(v, f, sv);
             },
-            .file => unreachable,
+            .file, .version => unreachable,
         }
     };
 }
@@ -283,33 +366,46 @@ pub fn take(v: *View, downloaded: []const zui.Ui.Downloaded) !void {
         var bin = std.Io.Dir.cwd().openDir(io, bin_path, .{}) catch |e| return s.fail("{t}", .{e});
         defer bin.close(io);
         const dl = t.dl;
-        if (dl.catalog) |kind| signed(v.editor.gpa, io, bin, nameOf(sv), kind, s.signature, s.found.?.file) catch |e| {
+        // Read once: the signature checked and the program unpacked on
+        // the same bytes, whatever happens to the file meanwhile.
+        const gpa = v.editor.gpa;
+        const bytes = download.readDownload(gpa, io, bin, t.name) catch |e| return s.fail("it couldn't be read ({t})", .{e});
+        defer gpa.free(bytes);
+        if (dl.catalog) |kind| minisign.verify(kind.key(), s.signature, bytes, s.found.?.file) catch |e| {
+            // Not this signature again: the next try asks afresh.
+            s.forgetCatalog();
             var buf: [std.fs.max_name_bytes + 16]u8 = undefined;
             if (std.fmt.bufPrint(&buf, ".{s}.download", .{nameOf(sv)})) |p| bin.deleteFile(io, p) catch {} else |_| {}
             return s.fail("{s}", .{switch (e) {
                 error.WrongKey, error.BadSignature, error.Malformed => "its signature doesn't hold under the catalog's key",
-                else => @errorName(e),
             }});
         };
-        download.install(v.editor.gpa, io, bin, t.name, dl) catch |e| return s.fail("it couldn't be unpacked ({t})", .{e});
+        download.installFrom(gpa, io, bin, t.name, dl, bytes) catch |e| return switch (e) {
+            error.Checksum => s.fail("it isn't the file its plugin pins (its SHA-256 differs)", .{}),
+            else => s.fail("it couldn't be unpacked ({t})", .{e}),
+        };
         log.info("{s}: installed in {s}", .{ t.name, bin_path });
+        // Installed, then started: a launch that fails (a folder
+        // mounted noexec, a build for another libc) said apart.
         if (sv.wants_runtime) {
-            v.say(.info, "Node.js {s} is installed; {s} starts now.", .{ runtime.node_version, nameOf(sv) });
-            servers.runtimeInstalled();
+            if (servers.runtimeInstalled())
+                v.say(.info, "Node.js {s} is installed; {s} is running.", .{ runtime.node_version, nameOf(sv) })
+            else
+                v.say(.warning, "Node.js {s} is installed, but {s} didn't start; the log says why.", .{ runtime.node_version, nameOf(sv) });
+        } else if (servers.installed(sv)) {
+            v.say(.info, "{s} is installed and running.", .{nameOf(sv)});
         } else {
-            v.say(.info, "{s} is installed; it starts now.", .{nameOf(sv)});
-            servers.installed(sv);
+            v.say(.warning, "{s} is installed, but it didn't start; the log says why.", .{nameOf(sv)});
         }
         s.reset();
     };
 }
 
-/// The download in `bin` checked against `sig` under `kind`'s key, as
-/// the file `file` (#263).
-fn signed(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []const u8, kind: catalog.Kind, sig: []const u8, file: []const u8) !void {
-    var buf: [std.fs.max_name_bytes + 16]u8 = undefined;
-    const path = try std.fmt.bufPrint(&buf, ".{s}.download", .{name});
-    const bytes = try bin.readFileAlloc(io, path, gpa, .limited(download.max_size));
-    defer gpa.free(bytes);
-    try minisign.verify(kind.key(), sig, bytes, file);
+test "download bar (#298 review): a reason too long to show whole still gives one" {
+    var s: State = .{};
+    const long: [400]u8 = @splat('x');
+    s.fail("{s}", .{&long});
+    try std.testing.expectEqualStrings("it failed; the log says why", s.why());
+    s.fail("{s}", .{"short"});
+    try std.testing.expectEqualStrings("short", s.why());
 }

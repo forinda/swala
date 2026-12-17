@@ -210,6 +210,19 @@ fn exitedBy(child: *const std.process.Child, io: std.Io, started: std.Io.Timesta
     }
 }
 
+/// What `argv` prints on stdout (owned), run as a `Job` with nothing
+/// on stdin, waited for at most `ms` (its exit too); null when it can't
+/// be run, fails or takes longer. For quick questions (`node --version`).
+pub fn probe(gpa: std.mem.Allocator, io: std.Io, argv: []const []const u8, ms: u32) ?[]u8 {
+    const j = Job.start(gpa, io, argv, null, "", null, .{ .timeout_ms = ms }) catch return null;
+    defer j.deinit();
+    while (!j.done()) io.sleep(.fromMilliseconds(2), .awake) catch {};
+    return switch (j.outcome) {
+        .text => |t| gpa.dupe(u8, t) catch null,
+        .failed => null,
+    };
+}
+
 /// The environment a tool found by `program` starts with: `env` with
 /// the folder's and config's variables (null: swala's own, as without
 /// `env`). The caller frees it.

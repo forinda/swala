@@ -108,11 +108,29 @@ fn unxz(gpa: std.mem.Allocator, bytes: []const u8) Error![]u8 {
 /// Takes the program out of `bin/.<name>.download` and puts it in place as
 /// `bin/<name>`, executable; the download is deleted either way.
 pub fn install(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []const u8, dl: Download) !void {
+    const bytes = try readDownload(gpa, io, bin, name);
+    defer gpa.free(bytes);
+    return installFrom(gpa, io, bin, name, dl, bytes);
+}
+
+/// The download `bin/.<name>.download` read whole (at most `max_size`),
+/// for checks made on the same bytes `installFrom` unpacks. Owned.
+pub fn readDownload(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []const u8) ![]u8 {
+    var dl_buf: [std.fs.max_name_bytes + 16]u8 = undefined;
+    const got = try std.fmt.bufPrint(&dl_buf, ".{s}.download", .{name});
+    return bin.readFileAlloc(io, got, gpa, .limited(max_size));
+}
+
+/// `install` from `bytes`, the download as read once: unpacked only
+/// when its SHA-256 is `dl`'s (the file may have changed since the
+/// download was checked), the download deleted either way.
+pub fn installFrom(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []const u8, dl: Download, bytes: []const u8) !void {
     var dl_buf: [std.fs.max_name_bytes + 16]u8 = undefined;
     const got = try std.fmt.bufPrint(&dl_buf, ".{s}.download", .{name});
     defer bin.deleteFile(io, got) catch {};
-    const bytes = try bin.readFileAlloc(io, got, gpa, .limited(max_size));
-    defer gpa.free(bytes);
+    var sum: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &sum, .{});
+    if (!std.mem.eql(u8, &sum, &dl.sha256)) return error.Checksum;
     const program = try unpack(gpa, bytes, dl.format, dl.program);
     defer gpa.free(program);
     var new_buf: [std.fs.max_name_bytes + 16]u8 = undefined;
@@ -329,13 +347,16 @@ test "server downloads (#99): install puts the program in place, executable, and
     const gz = try archive.testGzip(testing.allocator, "program");
     defer testing.allocator.free(gz);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = ".ra.download", .data = gz });
-    try install(testing.allocator, testing.io, tmp.dir, "ra", .{ .url = "https://x", .sha256 = @splat(0), .size = gz.len, .format = .gz });
+    var sum: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(gz, &sum, .{});
+    try install(testing.allocator, testing.io, tmp.dir, "ra", .{ .url = "https://x", .sha256 = sum, .size = gz.len, .format = .gz });
     const st = try tmp.dir.statFile(testing.io, "ra", .{});
     if (comptime std.Io.File.Permissions.has_executable_bit) try testing.expect(st.permissions.toMode() & 0o100 != 0);
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, ".ra.download", .{}));
     // A broken download: nothing put in place, the download gone.
     try tmp.dir.writeFile(testing.io, .{ .sub_path = ".rb.download", .data = "not gzip at all, no" });
-    try testing.expectError(error.Malformed, install(testing.allocator, testing.io, tmp.dir, "rb", .{ .url = "https://x", .sha256 = @splat(0), .size = 19, .format = .gz }));
+    std.crypto.hash.sha2.Sha256.hash("not gzip at all, no", &sum, .{});
+    try testing.expectError(error.Malformed, install(testing.allocator, testing.io, tmp.dir, "rb", .{ .url = "https://x", .sha256 = sum, .size = 19, .format = .gz }));
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "rb", .{}));
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, ".rb.download", .{}));
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, ".rb.new", .{}));
@@ -356,4 +377,19 @@ test "tar.xz (#263): the program taken out of an xz tar; a link, a missing progr
         if (unpack(testing.allocator, &buf, .tar_xz, "zls")) |b| testing.allocator.free(b) else |_| {}
         buf[i] ^= 0x20;
     }
+}
+
+test "server downloads (#298 review): install unpacks only the bytes its SHA-256 names, read once" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const gz = try archive.testGzip(testing.allocator, "program");
+    defer testing.allocator.free(gz);
+    var sum: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(gz, &sum, .{});
+    // Changed on disk after the download was checked: refused.
+    const other = try archive.testGzip(testing.allocator, "swapped");
+    defer testing.allocator.free(other);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".ra.download", .data = other });
+    try testing.expectError(error.Checksum, install(testing.allocator, testing.io, tmp.dir, "ra", .{ .url = "https://x", .sha256 = sum, .size = gz.len, .format = .gz }));
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "ra", .{}));
 }

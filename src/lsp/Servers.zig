@@ -74,6 +74,9 @@ zls_missing: bool = false,
 /// Where swala's own runtimes go (#259): `<data>/swala/runtimes`; none
 /// in tests that don't say.
 runtimes: ?[]const u8 = null,
+/// swala's own Node build for this system (`runtime.node`; a test's
+/// own in tests): what the download bar fetches and checks.
+node_download: ?@import("download.zig").Download = runtime_.node,
 /// The Node found for servers that want one, once per folder (#259).
 node: union(enum) { unknown, none, found: []u8 } = .unknown,
 /// Find references (#261): the request waiting, and the places once in.
@@ -851,13 +854,17 @@ fn forgetNode(s: *Servers) void {
 }
 
 /// swala's own Node in place (#259): every server waiting for one starts.
-pub fn runtimeInstalled(s: *Servers) void {
+/// Returns whether every one of them is running.
+pub fn runtimeInstalled(s: *Servers) bool {
     s.forgetNode();
+    var all = true;
     for (s.servers.items) |x| if (x.wants_runtime) {
         x.wants_runtime = false;
         x.gave_up = false;
         s.start(x);
+        if (x.client.state == .dead and !s.hold) all = false;
     };
+    return all;
 }
 
 /// "Not now": not offered again this run.
@@ -865,8 +872,10 @@ pub fn decline(sv: *Server) void {
     sv.declined = true;
 }
 
-/// Its program downloaded and in place: started now.
-pub fn installed(s: *Servers, sv: *Server) void {
+/// Its program downloaded and in place: started now. Returns whether
+/// `sv` is running (or waiting to start); false: it failed to launch
+/// (the log says why), for the window to say apart from the install.
+pub fn installed(s: *Servers, sv: *Server) bool {
     // Every server waiting for this program (one program serving
     // several languages, #105) starts with it.
     for (s.servers.items) |x| if (x == sv or (x.wants_download and std.mem.eql(u8, x.argv[0], sv.argv[0]))) {
@@ -874,6 +883,7 @@ pub fn installed(s: *Servers, sv: *Server) void {
         x.gave_up = false;
         s.start(x);
     };
+    return sv.client.state != .dead or sv.waiting;
 }
 
 /// Whether `path` is a regular file: a place a server names is opened
@@ -1180,7 +1190,12 @@ fn start(s: *Servers, sv: *Server) void {
     // binary.path, then a program of its name on PATH.
     sv.tool.node = null;
     if (sv.runtime != null and sv.tool.bundled and !sv.tool.explicit and std.fs.path.isAbsolute(sv.argv[0]) and s.regularFile(sv.argv[0]) and !s.onPath(sv)) {
-        if (s.nodePath()) |n| sv.tool.node = n else if (runtime_.node != null and s.runtimes != null) {
+        if (s.nodePath()) |n| sv.tool.node = n else if (s.node_download != null and s.runtimes != null and !runtime_.nodeRunsHere(s.files.io)) {
+            // swala's Node is glibc's: on another libc, the system's.
+            s.notice = .{ .severity = .info, .text = s.say("{s} needs Node.js {d} or later. Install it: swala's own build doesn't run on this system.", .{ std.fs.path.basename(sv.argv[0]), runtime_.min_major }) };
+            sv.gave_up = true;
+            return;
+        } else if (s.node_download != null and s.runtimes != null) {
             log.info("{s}: no Node.js {d} or later to run it; swala can download one", .{ sv.argv[0], runtime_.min_major });
             sv.wants_runtime = true;
             sv.gave_up = true;
@@ -3237,7 +3252,7 @@ test "server downloads (#99): a plugin's server not found, with a download, is o
     try testing.expectEqual(10, sv.download.?.size);
     // Installed: started, the file sent to it once it's up.
     r.f.fail = null;
-    r.s.installed(sv);
+    try testing.expect(r.s.installed(sv));
     try r.frame(0);
     try testing.expectEqual(1, r.f.launches);
     try testing.expect(r.s.offer() == null);
@@ -3290,7 +3305,7 @@ test "built-in plugins (#105): one program for several languages, downloaded onc
     try r.frame(0);
     const sv = r.s.offer().?;
     r.f.fail = null;
-    r.s.installed(sv);
+    try testing.expect(r.s.installed(sv));
     try r.frame(0);
     try testing.expectEqual(2, r.f.launches);
     try testing.expect(r.s.offer() == null);
@@ -3325,7 +3340,7 @@ test "node runtime (#259): a plugin's own copy with no Node to run it is offered
     const own = try std.fmt.allocPrint(a, "runtimes/node-v{s}/bin", .{runtime_.node_version});
     try r.tmp.dir.createDirPath(testing.io, own);
     try r.tmp.dir.writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/node", .{own}), .data = "#!/bin/sh\n", .flags = .{ .permissions = .executable_file } });
-    r.s.runtimeInstalled();
+    try testing.expect(r.s.runtimeInstalled());
     try r.frame(0);
     try testing.expectEqual(1, r.f.launches);
     try testing.expect(r.s.offer() == null);

@@ -208,11 +208,20 @@ pub fn tarFile(tar: []const u8, want: []const u8) Error!?[]const u8 {
             long = std.mem.sliceTo(data, 0);
             continue;
         }
-        const name = long orelse (headerName(h) catch null) orelse "";
+        // A POSIX `prefix/name` matched in place (`read` refuses it,
+        // the plugin package's stricter rule; a download's tar is only
+        // searched for one file).
+        const prefix: []const u8 = if (long == null and std.mem.eql(u8, h[257..263], "ustar\x00")) std.mem.sliceTo(h[345..500], 0) else "";
+        const name = long orelse std.mem.sliceTo(h[0..100], 0);
         long = null;
         if (kind != '0' and kind != 0) continue;
-        const bare = if (std.mem.startsWith(u8, name, "./")) name[2..] else name;
-        if (std.mem.eql(u8, bare, want)) return data;
+        if (prefix.len == 0) {
+            const bare = if (std.mem.startsWith(u8, name, "./")) name[2..] else name;
+            if (std.mem.eql(u8, bare, want)) return data;
+        } else {
+            const p = if (std.mem.startsWith(u8, prefix, "./")) prefix[2..] else prefix;
+            if (want.len == p.len + 1 + name.len and std.mem.startsWith(u8, want, p) and want[p.len] == '/' and std.mem.endsWith(u8, want, name)) return data;
+        }
     }
 }
 
@@ -497,4 +506,30 @@ test "plugin archive (#98): out of memory fails cleanly" {
             a.deinit(gpa);
         }
     }.run, .{gz});
+}
+
+test "plugin archive (#298 review): tarFile finds a POSIX ustar entry stored as prefix and name" {
+    // As a POSIX writer stores a path past 100 bytes: the folders in
+    // `prefix`, the rest in `name`, the magic "ustar\0".
+    var h: [512]u8 = @splat(0);
+    const folder: [110]u8 = @splat('a');
+    @memcpy(h[0..6], "server");
+    @memcpy(h[345..][0..110], &folder);
+    _ = std.fmt.bufPrint(h[100..108], "{o:0>7}", .{0o755}) catch unreachable;
+    _ = std.fmt.bufPrint(h[108..116], "0000000", .{}) catch unreachable;
+    _ = std.fmt.bufPrint(h[116..124], "0000000", .{}) catch unreachable;
+    _ = std.fmt.bufPrint(h[124..136], "{o:0>11}", .{2}) catch unreachable;
+    _ = std.fmt.bufPrint(h[136..148], "{o:0>11}", .{0}) catch unreachable;
+    h[156] = '0';
+    @memcpy(h[257..265], "ustar\x0000");
+    @memset(h[148..156], ' ');
+    var sum: u32 = 0;
+    for (h) |b| sum += b;
+    _ = std.fmt.bufPrint(h[148..156], "{o:0>6}\x00 ", .{sum}) catch unreachable;
+    var tar: [512 * 4]u8 = @splat(0);
+    @memcpy(tar[0..512], &h);
+    @memcpy(tar[512..514], "ok");
+    try testing.expectEqualStrings("ok", (try tarFile(&tar, &folder ++ "/server")).?);
+    try testing.expectEqual(null, try tarFile(&tar, "server"));
+    try testing.expectEqual(null, try tarFile(&tar, &folder ++ "server"));
 }
