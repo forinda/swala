@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 //! Plugins (#96, E40 #85): a folder each, `plugin.json` saying what it
-//! contributes: file types, language servers, grammars and code (`wasm`,
-//! #234: a WebAssembly module run by `code_plugin.zig`); the other kinds
-//! (themes, icon sets, formatters, linters) come with their stories and are
-//! passed over quietly until then.
+//! contributes: file types, language servers, formatters (#101), grammars,
+//! themes, icon sets and code (`wasm`, #234: a WebAssembly module run by
+//! `code_plugin.zig`); linters come with their story and are passed over
+//! quietly until then.
 //!
 //! ```json
 //! {
@@ -79,6 +79,21 @@ pub const Server = struct {
 
 pub const Download = @import("lsp/download.zig").Download;
 
+/// A formatter a plugin contributes (#101): a program given a file's text
+/// on stdin that writes it formatted on stdout (`format.zig` runs it).
+pub const Formatter = struct {
+    /// Its name in the plugin; its full name is `<plugin>:<name>`.
+    name: []const u8,
+    /// The LSP language ids it formats.
+    languages: []const []const u8,
+    /// The program and its arguments: on `PATH`, or `bin/<name>` made
+    /// absolute.
+    command: []const []const u8,
+};
+
+/// Formatters one plugin contributes, at most.
+pub const max_formatters = 16;
+
 /// A plugin as its manifest says.
 pub const Plugin = struct {
     id: []const u8,
@@ -98,6 +113,8 @@ pub const Plugin = struct {
     /// Its file types for languages swala knows (others it leaves out).
     file_types: []const config.FileType = &.{},
     language_servers: []const Server = &.{},
+    /// Its formatters (#101).
+    formatters: []const Formatter = &.{},
     grammars: []const Grammar = &.{},
     themes: []const Theme = &.{},
     icon_sets: []const IconSet = &.{},
@@ -478,7 +495,21 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
                 if (try iconSetOf(a, p.path, i, item)) |t| try out.append(a, t);
             }
             p.icon_sets = out.items;
-        } else if (known(k, &.{ "formatters", "linters" })) {
+        } else if (std.mem.eql(u8, k, "formatters")) {
+            if (v != .array) {
+                warn("{s}/plugin.json: contributes.formatters: not a list; left out", .{p.path});
+                continue;
+            }
+            var out: std.ArrayList(Formatter) = .empty;
+            for (v.array.items, 0..) |item, i| {
+                if (out.items.len == max_formatters) {
+                    warn("{s}/plugin.json: contributes.formatters: over {d}; the rest left out", .{ p.path, max_formatters });
+                    break;
+                }
+                if (try formatterOf(a, p.path, i, item)) |f| try out.append(a, f);
+            }
+            p.formatters = out.items;
+        } else if (known(k, &.{"linters"})) {
             log.debug("{s}/plugin.json: contributes.{s}: not used yet", .{ p.path, k });
         } else warn("{s}/plugin.json: contributes.{s}: not a kind of contribution; left out", .{ p.path, k });
     }
@@ -822,6 +853,61 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
         return null;
     }
     return s;
+}
+
+/// A formatter as the manifest gives it, checked: a name, the languages
+/// it formats, and a command (a program on `PATH`, or `bin/<name>` in the
+/// plugin's folder, made absolute).
+fn formatterOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?Formatter {
+    if (v != .object) {
+        warn("{s}/plugin.json: formatters[{d}]: not an object; left out", .{ path, i });
+        return null;
+    }
+    const o = v.object;
+    const name = str(o, "name") orelse "";
+    if (!validId(name)) {
+        warn("{s}/plugin.json: formatters[{d}]: no name (a-z, 0-9 and -); left out", .{ path, i });
+        return null;
+    }
+    var f: Formatter = .{ .name = name, .languages = &.{}, .command = &.{} };
+    var it = o.iterator();
+    while (it.next()) |e| {
+        const k = e.key_ptr.*;
+        if (std.mem.eql(u8, k, "command") or std.mem.eql(u8, k, "languages")) {
+            const list = config.Config.strings(a, e.value_ptr.*) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Bad => {
+                    warn("{s}/plugin.json: formatters.{s}.{s}: not a list of strings within limits; formatter left out", .{ path, name, k });
+                    return null;
+                },
+            };
+            if (k[0] == 'c') f.command = list else f.languages = list;
+        } else if (!known(k, &.{"name"}))
+            warn("{s}/plugin.json: formatters.{s}.{s}: not a setting; left out", .{ path, name, k });
+    }
+    for (f.languages) |l| if (!languageId(l)) {
+        warn("{s}/plugin.json: formatters.{s}.languages: {s} isn't a language id; formatter left out", .{ path, name, l });
+        return null;
+    };
+    if (f.command.len == 0 or f.languages.len == 0) {
+        warn("{s}/plugin.json: formatters.{s}: no command or languages; formatter left out", .{ path, name });
+        return null;
+    }
+    const program = f.command[0];
+    if (std.mem.startsWith(u8, program, "bin/")) {
+        const base = program["bin/".len..];
+        if (base.len == 0 or std.mem.indexOfScalar(u8, base, '/') != null or std.mem.eql(u8, base, ".") or std.mem.eql(u8, base, "..")) {
+            warn("{s}/plugin.json: formatters.{s}.command: not a program in bin/; formatter left out", .{ path, name });
+            return null;
+        }
+        const cmd = try a.dupe([]const u8, f.command);
+        cmd[0] = try std.fmt.allocPrint(a, "{s}/{s}", .{ path, program });
+        f.command = cmd;
+    } else if (program.len == 0 or std.mem.indexOfScalar(u8, program, '/') != null) {
+        warn("{s}/plugin.json: formatters.{s}.command: neither a program's name nor bin/<name>; formatter left out", .{ path, name });
+        return null;
+    }
+    return f;
 }
 
 /// This system's entry of a server's `download`, checked: an `https://`
@@ -1765,7 +1851,7 @@ test "unknown keys are left out; the rest stays" {
     defer arena.deinit();
     const p = (try parseTest(arena.allocator(),
         \\{ "schema": 1, "id": "rust", "name": "R", "version": "1.0.0", "swala": ">=0.1.0", "bogus": 1,
-        \\  "contributes": { "bogus": [], "formatters": [], "linters": [], "icon_sets": [],
+        \\  "contributes": { "bogus": [], "linters": [], "icon_sets": [],
         \\    "language_servers": [ { "name": "ra", "language": "rust", "command": ["ra"], "extra": 1 }, 7 ] } }
     , "rust")).?;
     try testing.expectEqual(1, p.language_servers.len);
@@ -2386,4 +2472,28 @@ test "a server's download (#99): this system's entry read and checked; the comma
         try testing.expect(q.language_servers[0].download == null);
         try testing.expectEqualStrings("rust-analyzer", q.language_servers[0].command[0]);
     }
+}
+
+test "a plugin's formatters (#101): a name, languages and a command, bin/ made absolute; bad ones left out" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "rust", "name": "R", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "formatters": [
+        \\    { "name": "rustfmt", "languages": ["rust"], "command": ["rustfmt", "--emit=stdout"] },
+        \\    { "name": "own", "languages": ["rust", "toml"], "command": ["bin/fmt"] },
+        \\    { "name": "Bad Name", "languages": ["rust"], "command": ["x"] },
+        \\    { "name": "nolang", "languages": [], "command": ["x"] },
+        \\    { "name": "abs", "languages": ["rust"], "command": ["/usr/bin/x"] },
+        \\    { "name": "up", "languages": ["rust"], "command": ["bin/../x"] },
+        \\    7 ] } }
+    , "rust")).?;
+    try testing.expectEqual(2, p.formatters.len);
+    try testing.expectEqualStrings("rustfmt", p.formatters[0].name);
+    try testing.expectEqualStrings("--emit=stdout", p.formatters[0].command[1]);
+    try testing.expectEqualStrings("/p/rust/bin/fmt", p.formatters[1].command[0]);
+    try testing.expectEqualStrings("toml", p.formatters[1].languages[1]);
 }

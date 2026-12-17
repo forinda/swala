@@ -16,6 +16,7 @@ const problems_panel = @import("../problems_panel.zig");
 const prompt = @import("../prompt.zig");
 const view_mod = @import("../view.zig");
 const lsp_info = @import("lsp_info.zig");
+const formatting = @import("formatting.zig");
 const groups = @import("groups.zig");
 const Buffer = Editor.Buffer;
 const ProjectPanel = @import("../project_panel.zig").ProjectPanel;
@@ -410,8 +411,8 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
         },
         .toggle_outline => if (!k.repeat) try lsp_info.toggleOutline(v),
-        .format_document => if (!k.repeat) try lsp_info.formatDocument(v),
-        .format_selection => if (!k.repeat) try lsp_info.formatSelection(v),
+        .format_document => if (!k.repeat) try formatting.formatDocument(v),
+        .format_selection => if (!k.repeat) try formatting.formatSelection(v),
         .toggle_problems, .toggle_panel => if (!k.repeat) try v.toggleProblems(),
         .toggle_maximized_panel => if (!k.repeat) try v.toggleMaximizedPanel(),
         .select_theme => if (!k.repeat) try v.selectTheme(),

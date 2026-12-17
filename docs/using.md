@@ -87,8 +87,11 @@ Where the server offers them (Go's items are disabled where it doesn't):
   workspace's, asking the server again as you type. View › Outline shows the file's symbols in the side bar.
 - **Inlay hints** (types, parameter names) the server offers for the lines shown are drawn muted after their line's
   end, not between characters yet; the `inlay_hints` setting (`false`) turns them off.
-- **Format Document** (Ctrl+Shift+I) and Format Selection (Ctrl+K Ctrl+F) apply the server's formatting in one undo
-  step; if the text changed while it worked, nothing changes and the window says so.
+- **Format Document** (Ctrl+Shift+I) runs the language's formatter: a plugin's (see [plugins](plugins.md)), else the
+  language server's. Format Selection (Ctrl+K Ctrl+F) formats the selection through the server. The result goes in
+  as one undo step, changing only what differs, so carets elsewhere stay. If the text changed while it worked, or the
+  formatter failed, nothing changes and the window says why (a formatter's first line of errors). With
+  `"languages": { "rust": { "format_on_save": true } }`, Ctrl+S formats first, then saves.
 - A server's long task (indexing) shows in the status bar, as "zls: Indexing 40%", until it ends. Files created or
   deleted in the folder outside swala are told to the servers when the window gets the focus back.
  The panes along the bottom (a plugin's panel, Problems, Search) each have a
