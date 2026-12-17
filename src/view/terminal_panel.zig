@@ -140,6 +140,10 @@ pub const Terminals = struct {
     open_file: ?[]u8 = null,
     /// Why the last terminal couldn't open, said once by the view.
     failed: ?[]const u8 = null,
+    /// When the cursor last moved or was typed at, and where it was:
+    /// its blink starts over then.
+    blink_from: ?i64 = null,
+    blink_at: u64 = 0,
     /// The frame's time, for `send` (typing's echo).
     now: i64 = 0,
     /// What was last announced (#95), when, and how many times: each
@@ -562,7 +566,19 @@ pub const Terminals = struct {
             p.focus_grid = false;
             f.focus(p.grid_id);
         }
-        const shown = try draw(f, t, grid, p.cell.w, p.cell.h, m.ascent, faces, size, it.focused, p.grid_id);
+        // The cursor blinks when the program asks (DECSCUSR, mode 12),
+        // at the desktop's pace, starting over as it moves or is typed at.
+        const cur = t.screen.cursor();
+        const at = std.hash.Wyhash.hash(0, std.mem.asBytes(&[3]usize{ cur.row, cur.col, p.active }));
+        var input = at != p.blink_at;
+        for (f.events, 0..) |e, ei| if (ei < f.targets.len and f.targets[ei] == p.grid_id) switch (e) {
+            .key, .text, .pointer_button => input = true,
+            else => {},
+        };
+        p.blink_at = at;
+        if (input or p.blink_from == null) p.blink_from = f.time_ms;
+        const lit = !it.focused or !cur.blinking or @import("text_pane.zig").blinkOn(f, p.blink_from.?, false);
+        const shown = try draw(f, t, grid, p.cell.w, p.cell.h, m.ascent, faces, size, it.focused, lit, p.grid_id);
         // New output, politely (#95): the last lines, at most once per
         // `announce_ms`, each time a status node of its own.
         if (t.heard) {
@@ -619,7 +635,7 @@ test "lastLines: the last lines with text up to the cursor's row, joined, cut on
 }
 
 /// Draws the screen and describes it; what it says, a line per row.
-fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, ascent: f32, faces: []const zui.text.Face, size: f32, focused: bool, id: zui.Id) !struct { text: []const u8, cursor_row: usize } {
+fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, ascent: f32, faces: []const zui.text.Face, size: f32, focused: bool, lit: bool, id: zui.Id) !struct { text: []const u8, cursor_row: usize } {
     const colors = t.screen.colors;
     try f.add(.{ .rect = .{ .rect = rect, .color = colors.background } });
     var cells: [1000]vt.Screen.Cell = undefined;
@@ -696,18 +712,23 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
         // A caret past the line's end (blanks trimmed) is at its end.
         if (caret_shown and ri == cur.row) caret = @min(caret, text.items.len);
     }
-    // The cursor: a block where it is, an outline when the grid hasn't
+    // The cursor: in the program's shape (block, bar, underline), off
+    // in a blink's dark half (`lit`); an outline when the grid hasn't
     // the keys; none while scrolled back or hidden by the program.
     if (cur.visible and t.screen.atBottom() and cur.row < t.rows and cur.col < t.cols) {
         const r: zui.DrawList.Rect = .{ .x = rect.x + @as(f32, @floatFromInt(cur.col)) * cw, .y = rect.y + @as(f32, @floatFromInt(cur.row)) * lh, .w = cw, .h = lh };
-        if (focused) {
-            var cc = colors.cursor;
-            cc.a = 0xb0;
-            try f.add(.{ .rect = .{ .rect = r, .color = cc } });
-        } else {
-            const th = @max(1, @round(f.scale));
+        const th = @max(1, @round(f.scale));
+        if (!focused) {
             for ([_]zui.DrawList.Rect{ .{ .x = r.x, .y = r.y, .w = r.w, .h = th }, .{ .x = r.x, .y = r.y + r.h - th, .w = r.w, .h = th }, .{ .x = r.x, .y = r.y, .w = th, .h = r.h }, .{ .x = r.x + r.w - th, .y = r.y, .w = th, .h = r.h } }) |e| try f.add(.{ .rect = .{ .rect = e, .color = colors.cursor } });
-        }
+        } else if (lit) switch (cur.style) {
+            .block => {
+                var cc = colors.cursor;
+                cc.a = 0xb0;
+                try f.add(.{ .rect = .{ .rect = r, .color = cc } });
+            },
+            .bar => try f.add(.{ .rect = .{ .rect = .{ .x = r.x, .y = r.y, .w = 2 * th, .h = r.h }, .color = colors.cursor } }),
+            .underline => try f.add(.{ .rect = .{ .rect = .{ .x = r.x, .y = r.y + r.h - 2 * th, .w = r.w, .h = 2 * th }, .color = colors.cursor } }),
+        };
         if (focused and f.text_area == null) f.text_area = .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
     }
     var nb: [64]u8 = undefined;
