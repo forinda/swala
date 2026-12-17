@@ -126,6 +126,7 @@ pub const Ctx = struct {
         if (try c.indexEntry()) |e| return e.mode == 0o100755;
         if (try c.headEntry()) |e| return e.mode == 0o100755;
         const st = std.Io.Dir.cwd().statFile(c.repo.io, c.abs, .{}) catch return false;
+        if (comptime !std.Io.File.Permissions.has_executable_bit) return false;
         return st.permissions.toMode() & 0o100 != 0;
     }
 };

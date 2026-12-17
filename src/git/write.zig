@@ -79,7 +79,9 @@ pub fn writeBlob(r: *Repo, data: []const u8) Error!object.Oid {
     defer r.gpa.free(z);
     var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
     const tmp = std.fmt.bufPrint(&tmp_buf, "{s}/tmp_obj_{s}", .{ dir, hex[2..10] }) catch return error.Unwritable;
-    cwd.writeFile(r.io, .{ .sub_path = tmp, .data = z, .flags = .{ .exclusive = true, .permissions = .fromMode(0o444) } }) catch |e| switch (e) {
+    // Read-only, as git writes objects (where files have modes).
+    const ro: std.Io.File.Permissions = if (comptime std.Io.File.Permissions.has_executable_bit) .fromMode(0o444) else .default_file;
+    cwd.writeFile(r.io, .{ .sub_path = tmp, .data = z, .flags = .{ .exclusive = true, .permissions = ro } }) catch |e| switch (e) {
         // Another writer of the same object: theirs stands.
         error.PathAlreadyExists => return oid,
         else => return error.Unwritable,

@@ -300,7 +300,7 @@ test "server downloads (#99): install puts the program in place, executable, and
     try tmp.dir.writeFile(testing.io, .{ .sub_path = ".ra.download", .data = gz });
     try install(testing.allocator, testing.io, tmp.dir, "ra", .{ .url = "https://x", .sha256 = @splat(0), .size = gz.len, .format = .gz });
     const st = try tmp.dir.statFile(testing.io, "ra", .{});
-    try testing.expect(st.permissions.toMode() & 0o100 != 0);
+    if (comptime std.Io.File.Permissions.has_executable_bit) try testing.expect(st.permissions.toMode() & 0o100 != 0);
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, ".ra.download", .{}));
     // A broken download: nothing put in place, the download gone.
     try tmp.dir.writeFile(testing.io, .{ .sub_path = ".rb.download", .data = "not gzip at all, no" });
