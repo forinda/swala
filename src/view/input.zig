@@ -1154,6 +1154,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         switch (err) {
             error.NoPortal => v.say(.warning, "Links can't be opened here: there's no desktop portal to open them with", .{}),
             error.UnsafeUri => v.say(.warning, "Only http, https, mailto and file links open", .{}),
+            error.RunsProgram => v.say(.warning, "Not opened: the link is to a program, or a file swala can't read", .{}),
             else => v.say(.warning, "The link didn't open: {t}", .{err}),
         }
     }

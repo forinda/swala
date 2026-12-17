@@ -232,3 +232,23 @@ test "terminal (#93): a hand over a link; Ctrl+click opens it (said when it can'
     try h.frame();
     try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "portal") != null);
 }
+
+test "terminal (#93): a link's target shows in a tooltip before it's opened, an OSC 8 link's too (its text may say otherwise)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("clear; printf '\\033]8;;https://evil.example/\\033\\\\https://good.example\\033]8;;\\033\\\\ end\\n'") });
+    h.key(.enter, .{});
+    try waitFor(&h, "good.example end");
+    h.w.inject(.{ .pointer_motion = cellPoint(&h, 0, 3) });
+    try h.frame();
+    try h.frame();
+    const tip = for (h.ui.semantics) |n| {
+        if (n.role == .tooltip) break n;
+    } else return error.TestNoTooltip;
+    try std.testing.expectEqualStrings("https://evil.example/ (Ctrl+click to open)", tip.label);
+}

@@ -439,17 +439,30 @@ pub const Terminals = struct {
             const at = p.cellAt(t, pt.x, pt.y);
             if (d.unit != .cell or !std.meta.eql(at, d.from)) t.screen.select(d.from, at, d.unit);
         };
-        // Over a link, a hand: Ctrl+click opens it.
-        if (it.hovered) {
+        // Over a link, a hand, and where it goes in a tooltip: an OSC 8
+        // link's text needn't say (it can show one site and go to
+        // another), so its target is shown before Ctrl+click opens it.
+        f.cursor = .text;
+        if (it.hovered) if (f.pointer) |pt| {
             var buf: [4096]u8 = undefined;
-            f.cursor = if (f.pointer) |pt| (if (t.screen.linkAt(p.cellAt(t, pt.x, pt.y), &buf) != null) .pointer else .text) else .text;
-        }
+            const at = p.cellAt(t, pt.x, pt.y);
+            if (t.screen.linkAt(at, &buf)) |link| {
+                f.cursor = .pointer;
+                const shown = if (link.len > 200) try std.mem.concat(f.arena, u8, &.{ link[0..200], "…" }) else link;
+                const tip = try std.fmt.allocPrint(f.arena, "{s} (Ctrl+click to open)", .{shown});
+                const cell: zui.DrawList.Rect = .{ .x = grid.x + @as(f32, @floatFromInt(at.col)) * p.cell.w, .y = grid.y + @as(f32, @floatFromInt(at.row)) * p.cell.h, .w = p.cell.w, .h = p.cell.h };
+                try zui.widgets.tooltip(f, @src(), cell, tip, .{ .widget = .none, .key = std.hash.Wyhash.hash(0, link), .delay_ms = 0 });
+            }
+        };
         if (p.open_link) |link| {
             p.open_link = null;
             defer p.gpa.?.free(link);
-            _ = f.openUri(link) catch |err| {
-                p.link_failed = err;
-            };
+            if (runsProgram(p.io.?, link))
+                p.link_failed = error.RunsProgram
+            else
+                _ = f.openUri(link) catch |err| {
+                    p.link_failed = err;
+                };
         }
         if (p.focus_grid) {
             p.focus_grid = false;
@@ -537,6 +550,63 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
     var lb: [80]u8 = undefined;
     const label = std.fmt.bufPrint(&lb, "Terminal {s}", .{t.label(&nb)}) catch "Terminal";
     try f.describe(.{ .id = id, .role = .document, .label = label, .value = text.items, .bounds = rect, .multiline = true, .read_only = true });
+}
+
+/// A `file:` link to something that opening could run: an executable
+/// file or a `.desktop` entry. Output a program wrote isn't trusted to
+/// start programs; a folder or a document opens as ever. One that can't
+/// be read (gone, unreadable) counts as runnable.
+fn runsProgram(io: std.Io, uri: []const u8) bool {
+    if (!std.ascii.startsWithIgnoreCase(uri, "file://")) return false;
+    // The terminal is Linux's alone; elsewhere no file link opens.
+    if (comptime @import("builtin").os.tag == .windows) return true;
+    // `file://host/path`: the path from its first slash (`localhost` or
+    // none; another host's path isn't opened by the portal either).
+    const rest = uri["file://".len..];
+    const slash = std.mem.indexOfScalar(u8, rest, '/') orelse return true;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const raw = rest[slash..];
+    if (raw.len > buf.len) return true;
+    @memcpy(buf[0..raw.len], raw);
+    const path = std.Uri.percentDecodeInPlace(buf[0..raw.len]);
+    if (std.ascii.endsWithIgnoreCase(path, ".desktop")) return true;
+    const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch return true;
+    if (st.kind == .directory) return false;
+    return st.permissions.toMode() & 0o111 != 0;
+}
+
+test "terminal links (#93): file links to a program or a .desktop entry aren't opened; documents, folders, web links are" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "doc.txt", .data = "x" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "run.sh", .data = "#!/bin/sh\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "a b.desktop", .data = "[Desktop Entry]\n" });
+    {
+        var f = try tmp.dir.openFile(io, "run.sh", .{});
+        defer f.close(io);
+        try f.setPermissions(io, .fromMode(0o755));
+    }
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const root = rb[0..try tmp.dir.realPathFile(io, ".", &rb)];
+    const a = std.testing.allocator;
+    const doc = try std.fmt.allocPrint(a, "file://{s}/doc.txt", .{root});
+    defer a.free(doc);
+    const run = try std.fmt.allocPrint(a, "file://localhost{s}/run.sh", .{root});
+    defer a.free(run);
+    const desk = try std.fmt.allocPrint(a, "file://{s}/a%20b.desktop", .{root});
+    defer a.free(desk);
+    const dir = try std.fmt.allocPrint(a, "file://{s}", .{root});
+    defer a.free(dir);
+    const gone = try std.fmt.allocPrint(a, "file://{s}/nope", .{root});
+    defer a.free(gone);
+    try std.testing.expect(!runsProgram(io, doc));
+    try std.testing.expect(runsProgram(io, run));
+    try std.testing.expect(runsProgram(io, desk));
+    try std.testing.expect(!runsProgram(io, dir));
+    try std.testing.expect(runsProgram(io, gone));
+    try std.testing.expect(!runsProgram(io, "https://example.com/x.desktop"));
 }
 
 fn appendCp(a: std.mem.Allocator, out: *std.ArrayList(u8), cp: u21) !void {

@@ -157,7 +157,8 @@ Drag over the text to select it, double-click to select a word, triple-click a l
 where you last pressed. The selection stays on its text as output scrolls it. Once you let go it's the primary
 selection, which a middle click pastes (a middle click in the terminal pastes yours); Ctrl+Shift+C copies it to the
 clipboard. Ctrl+click opens a link: one a program wrote (OSC 8), or a plain `http://`, `https://` or `file://` URL;
-the pointer turns into a hand over one. Mouse reporting (a program like `htop` or `vim` taking the mouse) isn't there
+the pointer turns into a hand over one, and a tooltip shows where it goes (a program's link can show one address and
+go to another). A `file://` link to a program or a `.desktop` file isn't opened. Mouse reporting (a program like `htop` or `vim` taking the mouse) isn't there
 yet. Linux only.
 
 ## Syntax highlighting
