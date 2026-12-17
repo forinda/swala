@@ -14,7 +14,8 @@ const View = @import("../view.zig").View;
 const Buffer = @import("../Editor.zig").Buffer;
 const staging = @import("../staging.zig");
 
-const Target = struct { path: []const u8, rel: []const u8, line: ?u32 };
+/// A file, and for a change the work tree's lines it covers.
+const Target = struct { path: []const u8, rel: []const u8, line: ?u32, len: u32 = 1 };
 
 /// The file and line the commands act on, or null (said why).
 fn target(v: *View, change: bool) ?Target {
@@ -33,7 +34,7 @@ fn target(v: *View, change: bool) ?Target {
             return null;
         };
         const h = file.hunks[sc[1]];
-        return .{ .path = file.path, .rel = file.rel, .line = h.b };
+        return .{ .path = file.path, .rel = file.rel, .line = h.b, .len = h.b_len };
     }
     const doc = v.document orelse return null;
     if (doc.isUntitled()) {
@@ -42,12 +43,11 @@ fn target(v: *View, change: bool) ?Target {
     }
     const rel = std.fs.path.basename(doc.path);
     if (!change) return .{ .path = doc.path, .rel = rel, .line = null };
-    const line: u32 = if (v.diff_view.shown) blk: {
-        const k = v.diff_view.selected_hunk orelse break :blk caretLine(v) orelse return null;
-        if (k >= v.git_marks.hunks.len) break :blk caretLine(v) orelse return null;
-        break :blk v.git_marks.hunks[k].b;
-    } else caretLine(v) orelse return null;
-    return .{ .path = doc.path, .rel = rel, .line = line };
+    if (v.diff_view.shown) if (v.diff_view.selected_hunk) |k| if (k < v.git_marks.hunks.len) {
+        const h = v.git_marks.hunks[k];
+        return .{ .path = doc.path, .rel = rel, .line = h.b, .len = h.b_len };
+    };
+    return .{ .path = doc.path, .rel = rel, .line = caretLine(v) orelse return null };
 }
 
 fn caretLine(v: *View) ?u32 {
@@ -80,7 +80,7 @@ fn run(v: *View, op: Op) !void {
     };
     defer c.deinit();
     const result = switch (op) {
-        .stage_change => staging.stageChange(&c, t.line.?),
+        .stage_change => staging.stageChange(&c, t.line.?, t.len),
         .unstage_change => if (staging.indexLine(&c, t.line.?)) |l| staging.unstageChange(&c, l) else |e| e,
         .stage_file => staging.stageFile(&c),
         .unstage_file => staging.unstageFile(&c),
@@ -110,6 +110,8 @@ fn say(v: *View, t: Target, e: anyerror) void {
     v.say(.warning, "{s}", .{switch (e) {
         error.Locked => "Git's index is locked by another program (index.lock); try again once it's done.",
         error.NotTracked => "Only regular files can be staged here.",
+        error.Changed => "Git's index changed while staging (another program staged this file); look again and retry.",
+        error.Conflicted => "The file is in conflict: settle it, then stage the whole file.",
         else => "Git's index couldn't be written.",
     }});
     std.log.scoped(.swala).warn("staging {s}: {t}", .{ t.path, e });
