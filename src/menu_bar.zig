@@ -91,6 +91,7 @@ pub const menus = [_]Menu{
         act("Source Control", .toggle_source_control),
         act("Outline", .toggle_outline),
         act("Problems", .toggle_problems),
+        act("Terminal", .toggle_terminal),
         act("Color Theme…", .select_theme),
     } },
     .{ .title = "&Go", .items = &.{
@@ -122,6 +123,8 @@ pub const State = struct {
     problems_open: bool,
     /// The explorer is shown (View › Explorer checked).
     explorer_shown: bool = false,
+    /// The terminal dock is shown (View › Terminal checked).
+    terminal_shown: bool = false,
     /// The desktop has a file dialog (File › Open… enabled).
     can_open: bool = true,
     /// The text has the keys (Edit's text items enabled).
@@ -225,6 +228,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                 }) orelse "";
                 if (e.action == .toggle_problems) out.checked = state.problems_open;
                 if (e.action == .toggle_explorer) out.checked = state.explorer_shown;
+                if (e.action == .toggle_terminal) out.checked = state.terminal_shown;
                 if (e.action == .open_file or e.action == .open_folder) out.disabled = !state.can_open;
                 switch (e.action) {
                     .find_references => out.disabled = !state.references,

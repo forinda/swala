@@ -59,7 +59,7 @@ pub const Session = struct {
     /// The side bar's width and the bottom panes' heights (#266), as
     /// fractions: side bar, plugin panel, Problems, Project Search; null
     /// when not resized.
-    sizes: [4]?f32 = @splat(null),
+    sizes: [5]?f32 = @splat(null),
 
     pub fn items(s: *const Session) []const Tab {
         return s.tabs[0..s.len];
@@ -153,14 +153,15 @@ pub const Session = struct {
     }
 };
 
-/// `<side> <plugin> <problems> <project>`, each a fraction strictly
-/// between 0 and 1 or `-`; anything else leaves that one unset, and a
-/// line without four leaves them all unset.
-fn sizesOf(text: []const u8) [4]?f32 {
-    var out: [4]?f32 = @splat(null);
+/// `<side> <plugin> <problems> <project> [<terminal>]`, each a fraction
+/// strictly between 0 and 1 or `-`; anything else leaves that one unset,
+/// and a line without four or five leaves them all unset (the terminal's,
+/// #93, came later: a line of four leaves it unset).
+fn sizesOf(text: []const u8) [5]?f32 {
+    var out: [5]?f32 = @splat(null);
     var it = std.mem.splitScalar(u8, text, ' ');
-    for (&out) |*o| {
-        const word = it.next() orelse return @splat(null);
+    for (&out, 0..) |*o, i| {
+        const word = it.next() orelse return if (i == 4) out else @splat(null);
         const v = std.fmt.parseFloat(f32, word) catch continue;
         if (v > 0 and v < 1) o.* = v;
     }
@@ -336,8 +337,10 @@ test "session (#266): the side bar's and bottom panes' sizes kept; a size not a 
     var buf: [256]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     try s.write(&w);
-    try testing.expectEqualStrings("file /a/x.zig\nsizes 0.25 - 0.3 0.4\n", w.buffered());
-    for ([_][]const u8{ "sizes 2 nan -0.1 inf\n", "sizes 0.5\n", "sizes 0.1 0.2 0.3 0.4 0.5\n", "sizes x y z w\n" }) |t| {
+    try testing.expectEqualStrings("file /a/x.zig\nsizes 0.25 - 0.3 0.4 -\n", w.buffered());
+    // The terminal's (#93), fifth.
+    try testing.expectEqual(0.5, Session.parse("sizes 0.1 0.2 0.3 0.4 0.5\n").sizes[4].?);
+    for ([_][]const u8{ "sizes 2 nan -0.1 inf\n", "sizes 0.5\n", "sizes 0.1 0.2 0.3 0.4 0.5 0.6\n", "sizes x y z w\n" }) |t| {
         const bad = Session.parse(t);
         try testing.expectEqual(@as(?f32, null), bad.sizes[1]);
         try testing.expectEqual(@as(?f32, null), bad.sizes[2]);

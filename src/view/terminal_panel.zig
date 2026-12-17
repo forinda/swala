@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: MIT
+
+//! The terminal dock (#93, E41): terminals in a pane under the text, a
+//! tab each. Each is a shell on a pty (`terminal/pty.zig`) whose output is
+//! read into a screen (`terminal/vt.zig`) and drawn here in the editor's
+//! monospace faces, a cell at a time on the grid the faces' "0" makes.
+//!
+//! - `toggle_terminal` (Ctrl+`) shows the dock and gives the terminal the
+//!   keys, a terminal opened if there's none; again hides it and gives
+//!   the text the keys back. `new_terminal` (Ctrl+Shift+`) opens another.
+//! - The shell is `$SHELL` (else `/bin/sh`) in the folder open (else the
+//!   home folder), in the environment language servers get (#150).
+//! - Each frame reads what the shells wrote (at most `max_read` each, the
+//!   next frame asked for when there's more), answers what they asked,
+//!   and writes what was typed. A shell that ends says how in its
+//!   terminal; its tab stays until closed. Closing a tab hangs it up.
+//! - Keys: text as typed, named keys as xterm sends them
+//!   (`terminal/keys.zig`); a key swala binds is swala's, Escape too
+//!   (the text gets the keys back). Ctrl+Shift+V pastes (bracketed when
+//!   the program asked). The wheel and Shift+PageUp/PageDown scroll
+//!   through the scrollback; typing goes back to the bottom.
+//! - Read as a document: each line of the screen, the label "Terminal 1:
+//!   zsh" (#95 goes further).
+//!
+//! ponytail: one face for every cell (no bold or italic faces yet), no
+//! selection, no links, no mouse reporting; those are #93's next part.
+
+const std = @import("std");
+const zui = @import("zui");
+const pty_mod = @import("../terminal/pty.zig");
+const vt = @import("../terminal/vt.zig");
+const keys = @import("../terminal/keys.zig");
+const Colors = @import("../terminal/colors.zig").Colors;
+const env_probe = @import("../env_probe.zig");
+const log = std.log.scoped(.swala);
+
+/// Bytes read from a shell per frame, at most: a program writing without
+/// end doesn't hold the window.
+pub const max_read = 1 << 20;
+/// Bytes typed and not yet taken by the shell, at most.
+pub const max_input = 1 << 20;
+/// Terminals open at once, at most (zui watches 16 descriptors in all).
+pub const max_terms = 8;
+
+pub const Term = struct {
+    pty: pty_mod.Pty,
+    screen: *vt.Screen,
+    /// "1", "2"…: its number, for its label.
+    number: u32,
+    /// The shell's name (`zsh`), for its label when no title is set.
+    shell: []const u8,
+    rows: u16,
+    cols: u16,
+    /// What was typed and the shell hasn't taken yet.
+    input: std.ArrayList(u8) = .empty,
+    /// Its fd is watched in zui's `Sources` (the window wakes on output).
+    watched: bool = false,
+    /// It ended and said so.
+    ended: bool = false,
+    /// Its pty is closed (the shell's side gone).
+    closed: bool = false,
+
+    fn deinit(t: *Term, gpa: std.mem.Allocator, sources: ?*zui.Sources) void {
+        if (t.watched) if (sources) |s| s.unwatchFd(t.pty.primary);
+        t.pty.hangup();
+        _ = t.pty.reap();
+        t.pty.deinit();
+        t.screen.destroy();
+        t.input.deinit(gpa);
+        gpa.free(t.shell);
+    }
+
+    /// "1: zsh", or the title the program set.
+    pub fn label(t: *Term, buf: []u8) []const u8 {
+        const title = t.screen.title();
+        return std.fmt.bufPrint(buf, "{d}: {s}", .{ t.number, if (title.len > 0) title else t.shell }) catch buf[0..0];
+    }
+};
+
+pub const Terminals = struct {
+    gpa: ?std.mem.Allocator = null,
+    io: ?std.Io = null,
+    list: std.ArrayList(*Term) = .empty,
+    active: usize = 0,
+    shown: bool = false,
+    /// The environment shells start in, as language servers': set by the
+    /// app (`Servers.Spawner`'s).
+    env: ?*const env_probe.Env = null,
+    config_env: []const env_probe.Var = &.{},
+    /// The folder shells start in; null: the home folder.
+    root: ?[]const u8 = null,
+    /// The colors terminals are drawn in (the theme's, #94).
+    colors: ?Colors = null,
+    next_number: u32 = 1,
+    /// A new terminal asked for, opened in the next build (it needs the
+    /// grid's size).
+    want_new: bool = false,
+    /// The grid takes the keys in the next frame.
+    focus_grid: bool = false,
+    /// The text takes the keys back in the next frame.
+    give_back: bool = false,
+    grid_id: zui.Id = .none,
+    grid_rect: zui.DrawList.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
+    cell: struct { w: f32, h: f32 } = .{ .w = 8, .h = 16 },
+    /// Why the last terminal couldn't open, said once by the view.
+    failed: ?[]const u8 = null,
+
+    pub fn deinit(p: *Terminals, sources: ?*zui.Sources) void {
+        const gpa = p.gpa orelse return;
+        for (p.list.items) |t| {
+            t.deinit(gpa, sources);
+            gpa.destroy(t);
+        }
+        p.list.deinit(gpa);
+        p.* = .{};
+    }
+
+    /// `toggle_terminal`: shown and given the keys (a terminal opened if
+    /// none is), or hidden and the keys back to the text.
+    pub fn toggle(p: *Terminals) void {
+        if (p.shown) {
+            p.shown = false;
+            p.give_back = true;
+            return;
+        }
+        p.shown = true;
+        p.focus_grid = true;
+        if (p.list.items.len == 0) p.want_new = true;
+    }
+
+    /// `new_terminal`: another terminal, shown and given the keys.
+    pub fn openNew(p: *Terminals) void {
+        p.shown = true;
+        p.focus_grid = true;
+        p.want_new = true;
+    }
+
+    /// The dock's height before it's resized (#266's panes).
+    pub fn height(p: *const Terminals, f: *const zui.Ui.Frame) f32 {
+        if (!p.shown) return 0;
+        return @round(@min(f.height * 0.35, 300 * f.scale));
+    }
+
+    fn spawn(p: *Terminals, rows: u16, cols: u16) !void {
+        const gpa = p.gpa.?;
+        const io = p.io.?;
+        if (p.list.items.len >= max_terms) {
+            p.failed = "At most 8 terminals are open at once.";
+            return;
+        }
+        var env = if (p.env) |e| try e.merged(gpa, p.root, p.config_env) else std.process.Environ.Map.init(gpa);
+        defer env.deinit();
+        const sh = pty_mod.shell(&env);
+        const cwd = p.root orelse env.get("HOME");
+        const colors = p.colors orelse @import("../terminal/colors.zig").forUi(&zui.Theme.dark);
+        const screen = try vt.Screen.create(gpa, io, rows, cols, colors);
+        errdefer screen.destroy();
+        const name = try gpa.dupe(u8, std.fs.path.basename(sh));
+        errdefer gpa.free(name);
+        const t = try gpa.create(Term);
+        errdefer gpa.destroy(t);
+        try p.list.ensureUnusedCapacity(gpa, 1);
+        const pt = pty_mod.Pty.spawn(gpa, .{ .argv = &.{sh}, .env = &env, .cwd = cwd, .size = .{ .rows = rows, .cols = cols } }) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                log.warn("{s}: no terminal: {t}", .{ sh, e });
+                p.failed = "The terminal couldn't start its shell.";
+                gpa.free(name);
+                gpa.destroy(t);
+                screen.destroy();
+                return;
+            },
+        };
+        t.* = .{ .pty = pt, .screen = screen, .number = p.next_number, .shell = name, .rows = rows, .cols = cols };
+        p.next_number += 1;
+        p.list.insertAssumeCapacity(@min(p.active + 1, p.list.items.len), t);
+        p.active = @min(p.active + 1, p.list.items.len - 1);
+        if (p.list.items.len == 1) p.active = 0;
+    }
+
+    /// Closes terminal `i`: its shell hung up.
+    pub fn close(p: *Terminals, i: usize, sources: ?*zui.Sources) void {
+        const gpa = p.gpa orelse return;
+        if (i >= p.list.items.len) return;
+        const t = p.list.orderedRemove(i);
+        t.deinit(gpa, sources);
+        gpa.destroy(t);
+        p.active = zui.widgets.tabAfterClose(p.active, i, p.list.items.len + 1);
+        if (p.list.items.len == 0) {
+            p.shown = false;
+            p.give_back = true;
+        }
+    }
+
+    /// The theme changed: every terminal in its colors.
+    pub fn setColors(p: *Terminals, colors: Colors) void {
+        p.colors = colors;
+        for (p.list.items) |t| t.screen.setColors(colors) catch {};
+    }
+
+    /// Reads what each shell wrote, answers it, writes what was typed,
+    /// says how one ended. Run every frame, shown or not.
+    pub fn pump(p: *Terminals, f: *zui.Ui.Frame) void {
+        if (p.gpa == null) return;
+        var buf: [64 * 1024]u8 = undefined;
+        for (p.list.items) |t| {
+            if (!t.watched and !t.closed) if (f.sources) |s| {
+                s.watchFd(t.pty.primary, .{ .readable = true }) catch |e| log.warn("terminal {d}: output not watched: {t}", .{ t.number, e });
+                t.watched = true;
+            };
+            var got: usize = 0;
+            while (!t.closed and got < max_read) {
+                const n = t.pty.read(&buf) catch {
+                    t.closed = true;
+                    if (t.watched) if (f.sources) |s| s.unwatchFd(t.pty.primary);
+                    t.watched = false;
+                    break;
+                };
+                if (n == 0) break;
+                got += n;
+                t.screen.feed(buf[0..n]);
+            }
+            if (got >= max_read) f.redraw_in = 0;
+            const replies = t.screen.replies();
+            if (replies.len > 0 and !t.closed) t.screen.written(t.pty.write(replies));
+            if (t.input.items.len > 0 and !t.closed) {
+                const n = t.pty.write(t.input.items);
+                t.input.replaceRangeAssumeCapacity(0, n, &.{});
+                if (t.input.items.len > 0) f.redraw_in = @min(f.redraw_in orelse 16, 16);
+            }
+            if (!t.ended) if (t.pty.reap()) |e| {
+                t.ended = true;
+                var b: [96]u8 = undefined;
+                const said = switch (e) {
+                    .code => |c| std.fmt.bufPrint(&b, "\r\n[Process exited with code {d}]\r\n", .{c}),
+                    .signal => |s| std.fmt.bufPrint(&b, "\r\n[Process ended by signal {d}]\r\n", .{s}),
+                } catch unreachable;
+                t.screen.feed(said);
+            };
+            // A shell gone but not reaped yet: look again soon.
+            if (t.closed and !t.ended) f.redraw_in = @min(f.redraw_in orelse 50, 50);
+        }
+    }
+
+    /// `bytes` for the shown terminal's shell, the view back at the
+    /// bottom.
+    pub fn send(p: *Terminals, bytes: []const u8) void {
+        const t = p.current() orelse return;
+        if (t.ended) return;
+        if (t.input.items.len + bytes.len > max_input) return;
+        t.input.appendSlice(p.gpa.?, bytes) catch return;
+        t.screen.scrollToBottom();
+    }
+
+    /// A key pressed on the grid; whether it sent anything.
+    pub fn key(p: *Terminals, k: zui.Key, mods: zui.Mods) bool {
+        const t = p.current() orelse return false;
+        if (mods.shift and !mods.ctrl and (k == .page_up or k == .page_down)) {
+            t.screen.scroll(if (k == .page_up) -@as(isize, t.rows -| 1) else t.rows -| 1);
+            return true;
+        }
+        var b: [16]u8 = undefined;
+        const bytes = keys.encode(k, mods, t.screen.applicationCursor(), &b) orelse return false;
+        p.send(bytes);
+        return true;
+    }
+
+    /// Text pasted into the shown terminal: wrapped when the program
+    /// asked for bracketed paste, its own end marker taken out.
+    pub fn paste(p: *Terminals, text: []const u8) void {
+        const t = p.current() orelse return;
+        if (!t.screen.bracketedPaste()) return p.send(text);
+        p.send("\x1b[200~");
+        var it = std.mem.splitSequence(u8, text, "\x1b[201~");
+        while (it.next()) |part| p.send(part);
+        p.send("\x1b[201~");
+    }
+
+    /// The wheel over the grid: `steps` lines (down positive).
+    pub fn wheel(p: *Terminals, steps: f32) void {
+        const t = p.current() orelse return;
+        t.screen.scroll(@intFromFloat(@round(steps * 3)));
+    }
+
+    pub fn current(p: *Terminals) ?*Term {
+        if (p.active >= p.list.items.len) return null;
+        return p.list.items[p.active];
+    }
+
+    /// The dock over `rect`: its tabs, a button for a new terminal and
+    /// one to hide the dock, and the shown terminal.
+    pub fn build(p: *Terminals, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, faces: []const zui.text.Face, size: f32) !void {
+        if (!p.shown) {
+            p.grid_id = .none;
+            return;
+        }
+        const s = f.scale;
+        const c = f.theme.colors;
+        try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
+        try f.beginNode(.{ .role = .tab_panel, .label = "Terminal", .bounds = rect });
+        defer f.endNode();
+        const ch = zui.widgets.controlHeight(f);
+        const pad = @round(8 * s);
+        const m = zui.text.lineMetrics(faces[0].font, size);
+        p.cell = .{ .w = @max(1, zui.text.width(faces, "0", size)), .h = @max(1, @ceil(m.height)) };
+        const grid: zui.DrawList.Rect = .{ .x = rect.x + pad, .y = rect.y + ch, .w = @max(0, rect.w - 2 * pad), .h = @max(0, rect.h - ch - pad / 2) };
+        const cols: u16 = @intFromFloat(std.math.clamp(@floor(grid.w / p.cell.w), 1, 1000));
+        const rows: u16 = @intFromFloat(std.math.clamp(@floor(grid.h / p.cell.h), 1, 500));
+        if (p.want_new) {
+            p.want_new = false;
+            try p.spawn(rows, cols);
+        }
+
+        // The title row: the tabs, then New Terminal and Hide.
+        const buttons = 2 * ch;
+        var labels_buf: [max_terms][]const u8 = undefined;
+        var names: [max_terms][64]u8 = undefined;
+        for (p.list.items, 0..) |t, i| labels_buf[i] = t.label(&names[i]);
+        var sel = p.active;
+        const strip: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = @max(0, rect.w - buttons - pad), .h = ch };
+        const r = try zui.widgets.tabBar(f, @src(), strip, labels_buf[0..p.list.items.len], &sel, .{ .label = "Terminals", .closable = true, .reorder = true });
+        if (r.moved) |mv| {
+            const t = p.list.orderedRemove(mv.from);
+            p.list.insertAssumeCapacity(mv.to, t);
+        }
+        p.active = sel;
+        var k = r.closed.len;
+        while (k > 0) {
+            k -= 1;
+            p.close(r.closed[k], f.sources);
+        }
+        const bx = rect.x + rect.w - buttons - pad / 2;
+        if (try zui.widgets.iconButton(f, @src(), .{ .x = bx, .y = rect.y, .w = ch, .h = ch }, zui.icons.lucide.plus, "New Terminal", .{ .variant = .flat })) p.openNew();
+        if (try zui.widgets.iconButton(f, @src(), .{ .x = bx + ch, .y = rect.y, .w = ch, .h = ch }, zui.icons.lucide.x, "Hide Terminal", .{ .variant = .flat })) p.toggle();
+
+        p.grid_id = f.id(@src(), 0);
+        p.grid_rect = grid;
+        const t = p.current() orelse {
+            p.grid_id = .none;
+            if (p.failed) |why| _ = try zui.text.draw(&f.list, f.arena, faces, why, grid.x, grid.y + m.ascent, size, c.text_muted);
+            return;
+        };
+        if (t.rows != rows or t.cols != cols) {
+            t.rows = rows;
+            t.cols = cols;
+            t.pty.resize(.{ .rows = rows, .cols = cols, .width = @intFromFloat(grid.w), .height = @intFromFloat(grid.h) });
+            t.screen.resize(rows, cols) catch {};
+        }
+        const it = try f.interact(p.grid_id, grid, .{ .click = true, .focus = true, .scroll = true });
+        if (p.focus_grid) {
+            p.focus_grid = false;
+            f.focus(p.grid_id);
+        }
+        try draw(f, t, grid, p.cell.w, p.cell.h, m.ascent, faces, size, it.focused, p.grid_id);
+    }
+};
+
+fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, ascent: f32, faces: []const zui.text.Face, size: f32, focused: bool, id: zui.Id) !void {
+    const colors = t.screen.colors;
+    try f.add(.{ .rect = .{ .rect = rect, .color = colors.background } });
+    var cells: [1000]vt.Screen.Cell = undefined;
+    var run: std.ArrayList(u8) = .empty;
+    var text: std.ArrayList(u8) = .empty;
+    for (0..t.rows) |ri| {
+        const row = t.screen.row(@intCast(ri), &cells);
+        const y = rect.y + @as(f32, @floatFromInt(ri)) * lh;
+        // Backgrounds: runs of one color, the default's left out.
+        var col: usize = 0;
+        while (col < row.len) {
+            const bg = row[col].bg;
+            const start = col;
+            while (col < row.len and std.meta.eql(row[col].bg, bg)) : (col += 1) {}
+            if (!std.meta.eql(bg, colors.background)) try f.add(.{ .rect = .{ .rect = .{ .x = rect.x + @as(f32, @floatFromInt(start)) * cw, .y = y, .w = @as(f32, @floatFromInt(col - start)) * cw, .h = lh }, .color = bg } });
+        }
+        // Text: runs of one color, each cell at its column.
+        col = 0;
+        while (col < row.len) {
+            const fg = row[col].fg;
+            const start = col;
+            run.clearRetainingCapacity();
+            while (col < row.len and std.meta.eql(row[col].fg, fg) and (col == start or !row[col].wide)) : (col += 1) {
+                const cell = row[col];
+                if (cell.tail) continue;
+                try appendCp(f.arena, &run, if (cell.cp == 0) ' ' else cell.cp);
+                for (cell.more) |cp| try appendCp(f.arena, &run, cp);
+                if (cell.wide) {
+                    col += 1;
+                    break;
+                }
+            }
+            if (std.mem.trim(u8, run.items, " ").len == 0) continue;
+            const color = if (row[start].faint) fg.mix(colors.background, 0.4) else fg;
+            _ = try zui.text.draw(&f.list, f.arena, faces, run.items, rect.x + @as(f32, @floatFromInt(start)) * cw, y + ascent, size, color);
+        }
+        // Underlines and strikes, a line each per cell.
+        for (row, 0..) |cell, i| if (cell.underline or cell.strike) {
+            const x = rect.x + @as(f32, @floatFromInt(i)) * cw;
+            const th = @max(1, @round(f.scale));
+            const ly = if (cell.underline) y + ascent + 2 * th else y + lh / 2;
+            try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = ly, .w = cw, .h = th }, .color = cell.fg } });
+        };
+        // The screen as text for screen readers, a line per row.
+        if (ri > 0) try text.append(f.arena, '\n');
+        const line_start = text.items.len;
+        for (row) |cell| if (!cell.tail) {
+            try appendCp(f.arena, &text, if (cell.cp == 0) ' ' else cell.cp);
+            for (cell.more) |cp| try appendCp(f.arena, &text, cp);
+        };
+        while (text.items.len > line_start and text.items[text.items.len - 1] == ' ') text.items.len -= 1;
+    }
+    // The cursor: a block where it is, an outline when the grid hasn't
+    // the keys; none while scrolled back or hidden by the program.
+    const cur = t.screen.cursor();
+    if (cur.visible and t.screen.atBottom() and cur.row < t.rows and cur.col < t.cols) {
+        const r: zui.DrawList.Rect = .{ .x = rect.x + @as(f32, @floatFromInt(cur.col)) * cw, .y = rect.y + @as(f32, @floatFromInt(cur.row)) * lh, .w = cw, .h = lh };
+        if (focused) {
+            var cc = colors.cursor;
+            cc.a = 0xb0;
+            try f.add(.{ .rect = .{ .rect = r, .color = cc } });
+        } else {
+            const th = @max(1, @round(f.scale));
+            for ([_]zui.DrawList.Rect{ .{ .x = r.x, .y = r.y, .w = r.w, .h = th }, .{ .x = r.x, .y = r.y + r.h - th, .w = r.w, .h = th }, .{ .x = r.x, .y = r.y, .w = th, .h = r.h }, .{ .x = r.x + r.w - th, .y = r.y, .w = th, .h = r.h } }) |e| try f.add(.{ .rect = .{ .rect = e, .color = colors.cursor } });
+        }
+        if (focused and f.text_area == null) f.text_area = .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
+    }
+    var nb: [64]u8 = undefined;
+    var lb: [80]u8 = undefined;
+    const label = std.fmt.bufPrint(&lb, "Terminal {s}", .{t.label(&nb)}) catch "Terminal";
+    try f.describe(.{ .id = id, .role = .document, .label = label, .value = text.items, .bounds = rect, .multiline = true, .read_only = true });
+}
+
+fn appendCp(a: std.mem.Allocator, out: *std.ArrayList(u8), cp: u21) !void {
+    var b: [4]u8 = undefined;
+    const n = std.unicode.utf8Encode(cp, &b) catch return out.append(a, '?');
+    try out.appendSlice(a, b[0..n]);
+}

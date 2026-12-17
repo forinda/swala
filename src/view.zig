@@ -147,14 +147,14 @@ pub const View = struct {
     recent: Recent = .{},
     /// The bottom panes' heights (#266) as fractions of the room under the
     /// tabs: a plugin's panel, Problems, Project Search; NaN until moved.
-    pane_sizes: [3]f32 = @splat(std.math.nan(f32)),
+    pane_sizes: [4]f32 = @splat(std.math.nan(f32)),
     /// The bottom panes take the text's room too (`toggle_maximized_panel`).
     panel_maximized: bool = false,
     /// `reload_plugins` asked for; the app takes it.
     plugins_reload: bool = false,
     /// Where the bottom panes are this frame (`layoutBottom`); empty
     /// when closed.
-    bottom_rects: [3]zui.DrawList.Rect = @splat(.{ .x = 0, .y = 0, .w = 0, .h = 0 }),
+    bottom_rects: [4]zui.DrawList.Rect = @splat(.{ .x = 0, .y = 0, .w = 0, .h = 0 }),
     /// A divider's thickness this frame.
     bottom_line: f32 = 1,
     /// Where `recent` is kept (swala's state folder); none in tests
@@ -378,6 +378,10 @@ pub const View = struct {
     actions_open: bool = false,
     /// Code plugins' panels (#235).
     plugin_panels: @import("view/plugin_panel.zig").PluginPanels = .{},
+    /// The terminal dock (#93).
+    terminals: @import("view/terminal_panel.zig").Terminals = .{},
+    /// Ctrl+Shift+V on the terminal waits for the clipboard's text.
+    terminal_paste: bool = false,
     /// Where the pointer last moved to, since when (frame clock), and
     /// whether it still rests there (a key or text ends the rest until
     /// it moves again): past `hover_rest_ms` a language server is asked
@@ -728,10 +732,10 @@ pub const View = struct {
     }
 
     /// The panes along the bottom, top first: a plugin's, Problems,
-    /// Project Search, as `layoutBottom` sized them this frame, each with
-    /// the divider above it (0 for one closed).
-    pub fn bottomPanes(v: *const View) [3]f32 {
-        var hs: [3]f32 = undefined;
+    /// Project Search, the terminal, as `layoutBottom` sized them this
+    /// frame, each with the divider above it (0 for one closed).
+    pub fn bottomPanes(v: *const View) [4]f32 {
+        var hs: [4]f32 = undefined;
         for (v.bottom_rects, &hs) |r, *h| h.* = r.h + @as(f32, if (r.h > 0) v.bottom_line else 0);
         return hs;
     }
@@ -743,11 +747,11 @@ pub const View = struct {
     /// keeps its fraction of the room in `pane_sizes`. Maximised, the
     /// text folds away; a divider dragged down opens it again.
     pub fn layoutBottom(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, whole: f32) !void {
-        const wanted: [3]f32 = .{ v.plugin_panels.height(f), v.problems.height(f), v.project.height(f) };
+        const wanted: [4]f32 = .{ v.plugin_panels.height(f), v.problems.height(f), v.project.height(f), v.terminals.height(f) };
         v.bottom_rects = @splat(.{ .x = 0, .y = 0, .w = 0, .h = 0 });
         v.bottom_line = @max(1, @round(f.scale));
-        var panes: [4]zui.widgets.Pane = undefined;
-        var which: [3]usize = undefined;
+        var panes: [5]zui.widgets.Pane = undefined;
+        var which: [4]usize = undefined;
         var n: usize = 0;
         const room = @max(1, rect.h);
         // Panes at their own heights share at most three quarters of the
@@ -797,7 +801,7 @@ pub const View = struct {
     /// The bottom panes take the text's room, or give it back; with none
     /// open, the problems open maximised.
     pub fn toggleMaximizedPanel(v: *View) Editor.Error!void {
-        if (!v.problems.open and v.plugin_panels.shown == null and !v.project.open) {
+        if (!v.problems.open and v.plugin_panels.shown == null and !v.project.open and !v.terminals.shown) {
             try v.toggleProblems();
             v.panel_maximized = true;
             return;
@@ -893,6 +897,17 @@ pub const View = struct {
         n.since_ms = null;
     }
 
+    /// `toggle_terminal` (#93): the dock shown and given the keys, a
+    /// terminal opened if none is; again, hidden and the keys back.
+    pub fn toggleTerminal(v: *View) Editor.Error!void {
+        v.terminals.toggle();
+    }
+
+    /// `new_terminal` (#93): another terminal in the dock.
+    pub fn newTerminal(v: *View) Editor.Error!void {
+        v.terminals.openNew();
+    }
+
     pub fn toggleProblems(v: *View) Editor.Error!void {
         v.problems.toggle();
     }
@@ -923,6 +938,7 @@ pub const View = struct {
         v.suggestion.deinit(v.editor.gpa);
         v.completion.deinit(v.editor.gpa);
         v.plugin_panels.deinit();
+        v.terminals.deinit(null);
         v.review.deinit();
         @import("view/groups.zig").deinit(v);
         v.tabs.deinit(v.editor.gpa);
@@ -1315,6 +1331,7 @@ pub const View = struct {
 test {
     _ = @import("view/tests/text_test.zig");
     _ = @import("view/tests/plugin_panel_test.zig");
+    _ = @import("view/tests/terminal_test.zig");
     _ = @import("view/plugin_panel.zig");
     _ = @import("view/tests/bidi_test.zig");
     _ = @import("view/tests/find_test.zig");

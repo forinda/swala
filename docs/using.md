@@ -137,6 +137,23 @@ said in the window and the server isn't started: no other program is tried in it
 variable. The status bar names the open file's server: press it to see its program, whether it runs, where `binary`
 was set and its variables.
 
+## Terminal
+
+Ctrl+\` (`toggle_terminal`, View › Terminal) shows a terminal under the text and gives it the keys, opening one if none
+is open; pressed again, it hides the terminal and the text has the keys back. Ctrl+Shift+\` (`new_terminal`, or the +
+button) opens another, each in a tab named by its number and the shell or the title the program set. A terminal runs
+your `$SHELL` (else `/bin/sh`) in the folder open, or your home folder, in the environment language servers get (your
+login shell's, the folder's, then `env` from config.json), with `TERM=xterm-256color`, `COLORTERM=truecolor` and
+`TERM_PROGRAM=swala`. It's drawn in the editor's font and the theme's terminal colors (see [themes](themes.md)).
+
+The keys go to the shell, Escape, Ctrl+C, Ctrl+W and Ctrl+K included, except the window's own: the palette
+(Ctrl+Shift+P), quick open (Ctrl+P), Ctrl+\` and Ctrl+Shift+\`, Ctrl+Shift+M, Ctrl+Comma, switching tabs, the theme
+picker and project search. F6 moves on to the next region. Ctrl+Shift+V pastes (bracketed when the program asks for
+it). The wheel and Shift+PageUp/PageDown scroll back through the last 10 MiB of output; typing goes back to the
+bottom. A shell that ends says how, and its tab stays until closed; closing a tab hangs its shell up. The dock's
+height is kept with the folder's other sizes. Selecting and copying text, links and mouse reporting aren't there
+yet. Linux only.
+
 ## Syntax highlighting
 
 JSON (`.json`, `.jsonc`), Zig (`.zig`, `.zon`) and Markdown (`.md`, `.markdown`, with code blocks colored in their
