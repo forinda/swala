@@ -111,6 +111,16 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
         }
         if (e == .pointer_button and !e.pointer_button.pressed and e.pointer_button.button == .left and v.terminals.drag != null) try v.terminals.release(f);
         const on_term = v.terminals.grid_id != .none and f.targets.len == f.events.len and f.targets[ei] == v.terminals.grid_id;
+        // A clipboard read answered goes to what asked, wherever the
+        // focus is now: a terminal's Ctrl+Shift+V (only into that
+        // terminal: one opened, closed or moved to since doesn't get
+        // it, a newline would run it), then the text's Ctrl+V.
+        if (e == .paste) if (v.terminal_paste) |asked| {
+            v.terminal_paste = null;
+            const t = v.terminals.current();
+            if (t != null and t.?.number == asked) if (try f.paste()) |text| v.terminals.paste(text);
+            if (!v.paste_wanted) continue;
+        };
         if (on_term) switch (e) {
             .key => |k| {
                 v.trackMods(k);
@@ -121,10 +131,13 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     continue;
                 }
                 if (k.key == .v and k.mods.ctrl and k.mods.shift) {
-                    if (try f.paste()) |text| v.terminals.paste(text) else v.terminal_paste = true;
+                    if (try f.paste()) |text| v.terminals.paste(text) else v.terminal_paste = if (v.terminals.current()) |t| t.number else null;
                     took = true;
                     continue;
                 }
+                // Strokes held for a chord before this key: the shell's
+                // if it comes to nothing of swala's.
+                const held = v.keymap.pending;
                 switch (v.keymap.press(k)) {
                     .action => |a| if (terminalPasses(a)) {
                         took = true;
@@ -137,9 +150,16 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                         if (try v.act(f, a, k, ei)) moved = true;
                         continue;
                     },
-                    .pending, .none => {},
+                    // A chord that can still come to one of those (Ctrl+K
+                    // Ctrl+T, the theme picker): held.
+                    .pending => if (v.keymap.pendingLeadsTo(terminalPasses)) {
+                        took = true;
+                        continue;
+                    },
+                    .none => {},
                 }
                 v.keymap.reset();
+                for (held.slice()) |st| _ = v.terminals.key(st.key, .{ .ctrl = st.ctrl, .shift = st.shift, .alt = st.alt }, f.sources);
                 // Keys with a sequence of their own: sent, and what they'd
                 // type not sent again.
                 took = v.terminals.key(k.key, k.mods, f.sources);
@@ -150,13 +170,9 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 v.terminals.send(t.slice());
                 continue;
             },
-            .paste => {
-                if (v.terminal_paste) {
-                    v.terminal_paste = false;
-                    if (try f.paste()) |text| v.terminals.paste(text);
-                }
-                continue;
-            },
+            // The text's paste asked before the terminal took the focus:
+            // on to the text, below.
+            .paste => if (!v.paste_wanted) continue,
             .scroll => |sc| {
                 // The program's when it took the mouse (but with Shift):
                 // a wheel press per notch, at the pointer.
@@ -1024,6 +1040,13 @@ fn nothing(folder: bool) []const u8 {
 
 pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
     if (!v.palette_open) {
+        // Closed over a theme's preview some other way than Enter or
+        // Escape (another bar opening): the theme before back.
+        if (v.theme_pick.active) {
+            v.theme_pick.active = false;
+            v.theme_pick.event = .cancel;
+            v.palette_mode = .commands;
+        }
         // Built closed too: it gives the focus back when it closes.
         _ = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &.{}, .{});
         return false;
@@ -1090,7 +1113,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // The shown file's server's: Go's language items follow it.
     const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
-    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting, .outline_shown = v.outline_shown })) |entry| switch (entry) {
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown })) |entry| switch (entry) {
         .action => |a| {
             v.menu_action = a;
             f.redraw_in = 0;
@@ -1136,6 +1159,9 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     // not built, its plugin kept for when the text shows again.
     // The text and the panes below it, each resizable (#266).
     const top_h = notice_h + v.find_bar.shown;
+    // References found (#261) open the problems panel on them: before
+    // the panes are laid out, so it has its room in this frame.
+    @import("lsp_actions.zig").takeReferences(v);
     try v.layoutBottom(f, .{ .x = area.x, .y = area.y + top_h, .w = area.w, .h = @max(0, area.h - top_h) }, area.h);
     const panes = v.bottom_rects;
     if (v.pageShown()) v.plugin_panels.cover() else {
@@ -1145,9 +1171,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
             f.focus(click_id);
         }
     }
-    // The problems, below the text; one chosen opens. References found
-    // (#261) open it on them.
-    @import("lsp_actions.zig").takeReferences(v);
+    // The problems, below the text; one chosen opens.
     if (v.problems.open) {
         const rows = try problems_panel.collect(f.arena, try problems_panel.docsOf(f.arena, v.files, v.document));
         const refs = if (v.servers) |sv| sv.refs.places else &.{};

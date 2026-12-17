@@ -192,3 +192,21 @@ test "#101 (#298 review): a file closed while it's formatted: its result goes no
     const b = &d.doc.editor.buffer;
     try testing.expectEqualStrings("d\n", try b.text.dupe(r.arena.allocator(), 0, b.len()));
 }
+
+test "#101 (#298 review): Go › Format Document enabled by a plugin's formatter, the server's lacking" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const x = 1;\n");
+    defer r.deinit();
+    try testing.expect(!r.servers.capsOf(r.view.document.?).?.formatting);
+    try r.clickNode(.menuitem, "Go");
+    try r.frame();
+    try testing.expect((harness.nodeWith(&r.ui, .menuitem, "Format Document") orelse return error.TestNoItem).state.disabled);
+    r.key(.escape, .{});
+    try r.frame();
+    var x: Fmt = .{};
+    try x.use(&r, "#!/bin/sh\ncat\n");
+    try r.clickNode(.menuitem, "Go");
+    try r.frame();
+    try testing.expect(!(harness.nodeWith(&r.ui, .menuitem, "Format Document") orelse return error.TestNoItem).state.disabled);
+}

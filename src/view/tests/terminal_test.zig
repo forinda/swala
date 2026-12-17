@@ -497,3 +497,76 @@ test "terminal (#93): the cursor in the shape the program sets (DECSCUSR), blink
     try std.testing.expect(!cursorPixel(&h, 0.05));
     try std.testing.expect(!cursorPixel(&h, 0.5));
 }
+
+test "terminal (#298 review): a paste that arrives after the terminal changed isn't typed into another" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    const first = h.view.terminals.current().?.number;
+    // Ctrl+Shift+V on the first, the clipboard not read yet; another
+    // terminal opened before it comes.
+    h.view.terminal_paste = first;
+    h.key(.grave, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.terminals.current().?.number != first);
+    _ = try h.w.setClipboard("echo PASTED_HERE\n");
+    h.w.inject(.paste);
+    try h.frame();
+    try std.testing.expectEqual(null, h.view.terminal_paste);
+    try std.testing.io.sleep(.fromMilliseconds(300), .awake);
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(std.mem.indexOf(u8, termNode(&h).?.value, "PASTED_HERE") == null);
+}
+
+test "terminal (#298 review): the text's paste answered after the terminal took the focus goes to the text" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    // Ctrl+V in the text, the clipboard not read yet; then the terminal.
+    h.view.paste_wanted = true;
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    _ = try h.w.setClipboard("PASTED ");
+    h.w.inject(.paste);
+    try h.frame();
+    try std.testing.expect(!h.view.paste_wanted);
+    const b = &h.editor.buffer;
+    const all = try b.text.dupe(std.testing.allocator, 0, b.len());
+    defer std.testing.allocator.free(all);
+    try std.testing.expect(std.mem.indexOf(u8, all, "PASTED ") != null);
+}
+
+test "terminal (#298 review): Ctrl+K Ctrl+T picks a theme from the terminal; Ctrl+K then another key is the shell's, both strokes" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.key(.k, .{ .ctrl = true });
+    h.key(.t, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(h.view.theme_pick.wanted);
+    h.view.theme_pick.wanted = false;
+    h.view.palette_open = false;
+    try h.frame();
+    // A chord that comes to nothing: Ctrl+K and the key, the shell's.
+    h.w.inject(.{ .text = .init("cat -v") });
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
+    h.key(.k, .{ .ctrl = true });
+    h.key(.q, .{ .ctrl = true, .alt = true });
+    h.w.inject(.{ .text = .init("Z") });
+    h.key(.enter, .{});
+    try waitFor(&h, "^K");
+}

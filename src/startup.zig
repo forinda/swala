@@ -151,6 +151,9 @@ pub const Startup = struct {
     /// edit made before the watches start is seen.
     config_seen: u64 = 0,
     keys_seen: u64 = 0,
+    /// The plugins folders' stamp before they were scanned (#275): an
+    /// install finishing during startup is seen by the watch.
+    plugins_seen: u64 = 0,
     /// The plugins found (plugin.zig); the config points into them.
     plugins: plugin.Set,
     /// Sets replaced while swala ran (`rescanPlugins`), kept until
@@ -243,6 +246,14 @@ pub const Startup = struct {
         if (plugins_root) |r| @import("plugin_install.zig").cleanup(io, r);
         s.places = places;
         s.old_plugins = .empty;
+        {
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            const rs = try plugin.roots(arena.allocator(), places);
+            const paths = try arena.allocator().alloc([]const u8, rs.len);
+            for (rs, paths) |r, *x| x.* = r.path;
+            s.plugins_seen = watchMod.stampPlugins(io, paths);
+        }
         s.plugins = try plugin.scan(gpa, io, places, build_options.version);
         errdefer s.plugins.deinit();
         if (s.plugins.plugins.len > 0) {

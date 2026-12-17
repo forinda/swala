@@ -539,6 +539,19 @@ pub const Keymap = struct {
         return km.follow(k);
     }
 
+    /// Whether the strokes pending can still come to an action `ok`
+    /// takes: a chord worth holding where other keys go elsewhere (the
+    /// terminal's shell).
+    pub fn pendingLeadsTo(km: *const Keymap, ok: *const fn (Action) bool) bool {
+        const typed = km.pending.slice();
+        if (typed.len == 0) return false;
+        for (km.bindings.items) |b| {
+            const bs = b.strokes.slice();
+            if (bs.len > typed.len and sameStrokes(bs[0..typed.len], typed) and ok(b.action)) return true;
+        }
+        return false;
+    }
+
     /// `press` for the strokes pending, then `k`; pending is cleared,
     /// or holds them all when a longer binding starts with them.
     fn follow(km: *Keymap, k: zui.Event.Key) Result {

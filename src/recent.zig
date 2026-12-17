@@ -52,6 +52,9 @@ pub const Recent = struct {
     pub fn add(r: *Recent, kind: Kind, path: []const u8) void {
         if (!usable(path)) return;
         r.remove(path);
+        // A folder's files go first: they may make room for it, and
+        // the oldest is dropped only if they don't.
+        if (kind == .folder) r.dropInside(path);
         if (r.len == max) r.len -= 1;
         std.mem.copyBackwards(Entry, r.entries[1 .. r.len + 1], r.entries[0..r.len]);
         r.entries[0].kind = kind;
@@ -59,7 +62,19 @@ pub const Recent = struct {
         @memcpy(r.entries[0].buf[0..path.len], path);
         r.len += 1;
         r.changed = true;
-        if (kind == .folder) r.dropInsideFolders();
+    }
+
+    /// Takes out the files listed inside `folder`.
+    fn dropInside(r: *Recent, folder: []const u8) void {
+        var i: usize = 0;
+        while (i < r.len) {
+            const e = &r.entries[i];
+            if (e.kind == .file and inside(folder, e.path())) {
+                std.mem.copyForwards(Entry, r.entries[i .. r.len - 1], r.entries[i + 1 .. r.len]);
+                r.len -= 1;
+                r.changed = true;
+            } else i += 1;
+        }
     }
 
     /// Takes `path` out, if it's there.
@@ -283,4 +298,16 @@ test "parse (#265): a file inside a listed folder left out, as a list the old sw
     try testing.expectEqualStrings("/code/app2/c.zig", r.items()[1].path());
     try testing.expectEqualStrings("/notes.md", r.items()[2].path());
     try testing.expectEqualStrings("/code/other", r.items()[3].path());
+}
+
+test "add (#298 review): a folder's files make room before the oldest is dropped" {
+    var r: Recent = .{};
+    r.add(.folder, "/Z");
+    r.add(.file, "/A/f");
+    var buf: [16]u8 = undefined;
+    for (0..max - 2) |i| r.add(.file, std.fmt.bufPrint(&buf, "/o{d}", .{i}) catch unreachable);
+    try std.testing.expectEqual(max, r.len);
+    r.add(.folder, "/A");
+    try std.testing.expectEqual(max, r.len);
+    try std.testing.expectEqualStrings("/Z", r.items()[max - 1].path());
 }
