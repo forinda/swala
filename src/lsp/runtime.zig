@@ -13,7 +13,8 @@
 // ponytail: Node alone, no npm: servers that need their own packages
 // installed (emmet-language-server, pyright) still want Node and npm on
 // PATH; `npm install --ignore-scripts` with the pinned Node is the
-// upgrade. `node --version` runs on the frame thread, once per folder.
+// upgrade. `node --version` runs on the frame thread, once per folder,
+// for at most `probe_ms`.
 
 const std = @import("std");
 const download = @import("download.zig");
@@ -34,7 +35,7 @@ pub const node_version = "26.15.0";
 
 /// This system's pinned build, or null where swala downloads none.
 pub const node: ?download.Download = if (download.system) |sys|
-    if (std.mem.eql(u8, sys, "linux-x86_64")) build("x64", "8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6", 33372680) else if (std.mem.eql(u8, sys, "linux-aarch64")) build("arm64", "9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af", 34798980) else null
+    if (std.mem.eql(u8, sys, "linux-x86_64")) build("x64", "8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6", 34798980) else if (std.mem.eql(u8, sys, "linux-aarch64")) build("arm64", "9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af", 33372680) else null
 else
     null;
 
@@ -45,6 +46,27 @@ fn build(comptime arch: []const u8, comptime hex: *const [64]u8, size: u64) down
     return .{ .url = "https://nodejs.org/dist/v" ++ node_version ++ "/" ++ name ++ ".tar.xz", .sha256 = sha, .size = size, .format = .tar_xz, .program = name ++ "/bin/node" };
 }
 
+/// Whether swala's Node build for `sys` can run on the system under
+/// `root` ("" the real one): the builds are glibc's, their loader must be
+/// there (a musl system has none; swala's own being static says nothing).
+pub fn nodeRunsUnder(io: std.Io, root: []const u8, sys: []const u8) bool {
+    const loader = if (std.mem.eql(u8, sys, "linux-x86_64"))
+        "/lib64/ld-linux-x86-64.so.2"
+    else if (std.mem.eql(u8, sys, "linux-aarch64"))
+        "/lib/ld-linux-aarch64.so.1"
+    else
+        return false;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "{s}{s}", .{ root, loader }) catch return false;
+    std.Io.Dir.cwd().access(io, path, .{}) catch return false;
+    return true;
+}
+
+/// `nodeRunsUnder` this system.
+pub fn nodeRunsHere(io: std.Io) bool {
+    return nodeRunsUnder(io, "", download.system orelse return false);
+}
+
 /// Where swala's own Node goes: `<runtimes>/node-v<version>/bin`.
 pub fn nodeBin(buf: []u8, runtimes: []const u8) error{NoSpaceLeft}![]const u8 {
     return std.fmt.bufPrint(buf, "{s}/node-v{s}/bin", .{ runtimes, node_version });
@@ -53,12 +75,13 @@ pub fn nodeBin(buf: []u8, runtimes: []const u8) error{NoSpaceLeft}![]const u8 {
 /// The major version `node --version` prints ("v22.1.0": 22), or null
 /// when it can't be run or prints something else.
 pub fn nodeMajor(gpa: std.mem.Allocator, io: std.Io, path: []const u8) ?u32 {
-    const res = std.process.run(gpa, io, .{ .argv = &.{ path, "--version" }, .stdout_limit = .limited(256), .stderr_limit = .limited(4096) }) catch return null;
-    defer gpa.free(res.stdout);
-    defer gpa.free(res.stderr);
-    if (res.term != .exited or res.term.exited != 0) return null;
-    return major(std.mem.trim(u8, res.stdout, " \t\r\n"));
+    const out = @import("../format.zig").probe(gpa, io, &.{ path, "--version" }, probe_ms) orelse return null;
+    defer gpa.free(out);
+    return major(std.mem.trim(u8, out, " \t\r\n"));
 }
+
+/// `node --version`, at most (its exit too): it runs on the frame thread.
+pub const probe_ms = 2000;
 
 fn major(v: []const u8) ?u32 {
     if (v.len < 2 or v[0] != 'v') return null;
@@ -91,4 +114,32 @@ test "runtime (#259): this system's pinned Node build: nodejs.org's https URL, t
     try testing.expectEqual(.tar_xz, n.format);
     var buf: [64]u8 = undefined;
     try testing.expectEqualStrings("/d/runtimes/node-v26.15.0/bin", try nodeBin(&buf, "/d/runtimes"));
+}
+
+test "runtime (#298 review): swala's Node is offered only where its glibc loader is (none on a musl system)" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try testing.expect(!nodeRunsUnder(testing.io, root, "linux-x86_64"));
+    try tmp.dir.createDirPath(testing.io, "lib64");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "lib64/ld-linux-x86-64.so.2", .data = "" });
+    try testing.expect(nodeRunsUnder(testing.io, root, "linux-x86_64"));
+    try testing.expect(!nodeRunsUnder(testing.io, root, "linux-aarch64"));
+    try tmp.dir.createDirPath(testing.io, "lib");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "lib/ld-linux-aarch64.so.1", .data = "" });
+    try testing.expect(nodeRunsUnder(testing.io, root, "linux-aarch64"));
+    try testing.expect(!nodeRunsUnder(testing.io, root, "macos-aarch64"));
+}
+
+test "runtime (#298 review): a `node` that hangs on --version is given up on, not waited for" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "node", .data = "#!/bin/sh\nexec 1>&- 2>&-\nsleep 30\n", .flags = .{ .permissions = .executable_file } });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = buf[0..try tmp.dir.realPathFile(testing.io, "node", &buf)];
+    const t = std.Io.Timestamp.now(testing.io, .awake);
+    try testing.expectEqual(null, nodeMajor(testing.allocator, testing.io, path));
+    try testing.expect(t.untilNow(testing.io, .awake).toMilliseconds() < 5000);
 }

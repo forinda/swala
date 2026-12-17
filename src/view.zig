@@ -928,7 +928,7 @@ pub const View = struct {
     pub fn deinit(v: *View) void {
         if (v.formatting) |r| if (r.job) |j| j.deinit();
         v.linting.deinit(v.editor.gpa);
-        v.server_download.reset();
+        v.server_download.deinit();
         v.contrast_cache.deinit(v.editor.gpa);
         v.keymap.deinit();
         v.find_bar.deinit(v.editor.gpa);
@@ -1354,6 +1354,7 @@ test {
     _ = @import("view/tests/lsp_actions_test.zig");
     _ = @import("view/tests/lsp_info_test.zig");
     _ = @import("view/tests/download_bar_test.zig");
+    _ = @import("view/download_bar.zig");
     _ = @import("view/tests/formatting_test.zig");
     _ = @import("view/tests/linting_test.zig");
     _ = @import("view/tests/tabs_test.zig");

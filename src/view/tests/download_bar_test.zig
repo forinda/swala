@@ -13,6 +13,12 @@ const archive = @import("../../plugin_archive.zig");
 const LanguageServer = @import("../../config.zig").LanguageServer;
 const testing = std.testing;
 
+fn sha256Of(bytes: []const u8) [32]u8 {
+    var sum: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &sum, .{});
+    return sum;
+}
+
 /// A rig with a plugin's Rust server (in `<tmp>/rust/bin/ra`, not there)
 /// that downloads, `b.rs` shown.
 fn rig(r: *LspRig, servers: *[1]LanguageServer) !void {
@@ -62,6 +68,7 @@ test "#99: a download's answer: the program put in place, executable, and the se
     try r.tmp.dir.createDirPath(testing.io, "rust/bin");
     // Not gzip: said, and offered again.
     try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "rust/bin/.ra.download", .data = "not a gzip stream at all" });
+    sv.download.?.sha256 = sha256Of("not a gzip stream at all");
     r.view.server_download.server = sv;
     r.view.server_download.id = 7;
     const ok: zui.Ui.Downloaded = .{ .id = 7, .result = .{ .status = 200, .size = 1, .sha256 = @splat(0), .resumed = 0, .url = "" } };
@@ -73,6 +80,7 @@ test "#99: a download's answer: the program put in place, executable, and the se
     const gz = try archive.testGzip(testing.allocator, "#!/bin/sh\n");
     defer testing.allocator.free(gz);
     try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "rust/bin/.ra.download", .data = gz });
+    sv.download.?.sha256 = sha256Of(gz);
     r.view.server_download.id = 8;
     r.fake.fail = null;
     const launches = r.fake.launches;
@@ -83,6 +91,30 @@ test "#99: a download's answer: the program put in place, executable, and the se
     try testing.expectEqual(launches + 1, r.fake.launches);
     try r.frame();
     try testing.expect(harness.nodeOf(&r.ui, .button, "Try Again") == null);
+    _ = harness.nodeWith(&r.ui, .status, "ra is installed and running.") orelse return error.TestNotSaid;
+}
+
+test "#99 (#298 review): installed but its launch fails: said apart from the install" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try rig(&r, &servers);
+    defer r.deinit();
+    const sv = r.servers.offer().?;
+    try r.tmp.dir.createDirPath(testing.io, "rust/bin");
+    const gz = try archive.testGzip(testing.allocator, "#!/bin/sh\n");
+    defer testing.allocator.free(gz);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "rust/bin/.ra.download", .data = gz });
+    sv.download.?.sha256 = sha256Of(gz);
+    r.view.server_download.server = sv;
+    r.view.server_download.id = 8;
+    r.fake.fail = error.Failed; // e.g. a filesystem mounted noexec
+    try bar.take(&r.view, &.{.{ .id = 8, .result = .{ .status = 200, .size = gz.len, .sha256 = @splat(0), .resumed = 0, .url = "" } }});
+    try r.frame();
+    _ = harness.nodeWith(&r.ui, .alert, "ra is installed, but it didn't start") orelse return error.TestNotSaid;
 }
 
 test "#99: a download refused for its checksum says so" {
@@ -220,7 +252,7 @@ test "#263: a catalog's server offered without a size; its answer, the signature
         try bar.answered(&r.view, &net, &.{got_sig});
         try testing.expectEqual(.file, s.step);
         try testing.expect(std.mem.endsWith(u8, net.url(), ".tar.xz"));
-        try testing.expect(net.sha != null);
+        try testing.expectEqual(sha256Of(tarball), net.sha.?);
         // The build in.
         try r.tmp.dir.createDirPath(testing.io, "zig/bin");
         try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zig/bin/.zls.download", .data = tarball });
@@ -236,6 +268,11 @@ test "#263: a catalog's server offered without a size; its answer, the signature
             try testing.expectError(error.FileNotFound, r.tmp.dir.statFile(testing.io, "zig/bin/zls", .{}));
             try testing.expectError(error.FileNotFound, r.tmp.dir.statFile(testing.io, "zig/bin/.zls.download", .{}));
             try testing.expectEqualStrings("its signature doesn't hold under the catalog's key", s.why_buf[0..s.why_len]);
+            // Try Again: the catalog asked again (here: no Zig to ask
+            // for, said), not the same build with the same signature.
+            try bar.begin(&r.view, &net, sv);
+            try testing.expect(s.id == null);
+            try testing.expectEqualStrings("Zig isn't installed, and zls needs it; install Zig first", s.why_buf[0..s.why_len]);
             s.reset();
         }
     }
@@ -298,7 +335,9 @@ test "#259: a server whose own copy has no Node to run it offers Node.js; the do
     const sv = r.servers.offer().?;
     const bin = try std.fmt.allocPrint(a, "runtimes/node-v{s}/bin", .{runtime.node_version});
     try r.tmp.dir.createDirPath(testing.io, bin);
-    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/.node.download", .{bin}), .data = @embedFile("../../testdata/download/node.tar.xz") });
+    const node_xz = @embedFile("../../testdata/download/node.tar.xz");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/.node.download", .{bin}), .data = node_xz });
+    r.servers.node_download.?.sha256 = sha256Of(node_xz);
     r.view.server_download.server = sv;
     r.view.server_download.id = 9;
     const launches = r.fake.launches;
@@ -308,4 +347,45 @@ test "#259: a server whose own copy has no Node to run it offers Node.js; the do
     try testing.expect(!sv.wants_runtime);
     try testing.expectEqual(launches + 1, r.fake.launches);
     try testing.expect(std.mem.endsWith(u8, sv.tool.node.?, "/bin/node"));
+}
+
+test "#263 (#298 review): `zig version` asked off the frame: a Zig that hangs doesn't stop it; its answer asks the catalog" {
+    if (@import("../../lsp/download.zig").system == null or @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try zigRig(&r, &servers);
+    defer r.deinit();
+    const a = r.arena.allocator();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try a.dupe(u8, buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)]);
+    try r.tmp.dir.createDirPath(testing.io, "zigbin");
+    var env: @import("../../env_probe.zig").Env = .{ .gpa = testing.allocator, .process = .init(testing.allocator) };
+    defer env.deinit();
+    try env.process.put("PATH", try std.fmt.allocPrint(a, "{s}/zigbin", .{root}));
+    r.files.env = &env;
+    defer r.files.env = null;
+    const s = &r.view.server_download;
+    const sv = r.servers.offer().?;
+    s.server = sv;
+    var net: Net = .{};
+    // One that hangs: asked, and the window goes on.
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zigbin/zig", .data = "#!/bin/sh\nsleep 30\n", .flags = .{ .permissions = .executable_file } });
+    const t = std.Io.Timestamp.now(testing.io, .awake);
+    try bar.begin(&r.view, &net, sv);
+    try testing.expect(t.untilNow(testing.io, .awake).toMilliseconds() < 1000);
+    try testing.expectEqual(.version, s.step);
+    s.cancelProbe();
+    // One that answers: the catalog asked for its version.
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zigbin/zig", .data = "#!/bin/sh\necho 0.15.1\n", .flags = .{ .permissions = .executable_file } });
+    try bar.begin(&r.view, &net, sv);
+    for (0..400) |_| {
+        try bar.probed(&r.view, &net);
+        if (s.step != .version) break;
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try testing.expectEqual(.catalog, s.step);
+    try testing.expect(std.mem.indexOf(u8, net.url(), "zig_version=0.15.1") != null);
 }
