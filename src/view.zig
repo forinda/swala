@@ -106,6 +106,8 @@ pub const View = struct {
     palette_return: zui.Id = .none,
     /// What the palette lists: commands (Ctrl+Shift+P), or the project's
     /// files to open (Ctrl+P, quick open, #118).
+    /// A language server's download offered (#99).
+    server_download: @import("view/download_bar.zig").State = .{},
     palette_mode: enum { commands, files, themes, symbols, workspace_symbols } = .commands,
     /// Signature help (#262): the text and caret when last asked, so a
     /// change asks again.
@@ -995,6 +997,7 @@ pub const View = struct {
         if (v.notice.len > 0 and v.frames_built > 0) try v.buildNotice(f, status_rect, click_id);
         notice_h += try trust_bar.build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         notice_h += try @import("view/suggest_bar.zig").build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
+        notice_h += try @import("view/download_bar.zig").build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         var moved = try v.takeEvents(f, click_id);
         if (try v.buildChrome(f, menu_rect, area, notice_h, click_id)) moved = true;
         // The explorer under the folder's name: what's open (#164).
@@ -1313,6 +1316,7 @@ test {
     _ = @import("view/tests/lsp_test.zig");
     _ = @import("view/tests/lsp_actions_test.zig");
     _ = @import("view/tests/lsp_info_test.zig");
+    _ = @import("view/tests/download_bar_test.zig");
     _ = @import("view/tests/tabs_test.zig");
     _ = @import("view/tests/welcome_test.zig");
     _ = @import("view/tests/panels_test.zig");
