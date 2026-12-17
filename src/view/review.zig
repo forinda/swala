@@ -17,8 +17,9 @@
 //! Enter on a row opens its file there (a header: at its first change).
 //! `revert_change` on a change's row puts it back to HEAD's lines in its
 //! file, opened, unsaved: undo brings it back. Escape closes the view.
-// ponytail: against HEAD only, as the diff view: staging and unstaging
-// a change wait for writing git's index (#202). No syntax colors or
+// ponytail: against HEAD, as the diff view, with each change marked
+// staged when the index holds it whole (#202: `stage_change` and the
+// rest, `stage.zig`); not split into staged and unstaged lists. No syntax colors or
 // changed-word marks here (the diff view of one file has them); folds
 // aren't opened in place (Enter goes to the file).
 
@@ -26,6 +27,7 @@ const std = @import("std");
 const zui = @import("zui");
 const diff = @import("../git/diff.zig");
 const git_marks = @import("../git_marks.zig");
+const staging = @import("../staging.zig");
 const diff_view = @import("diff_view.zig");
 const Rope = @import("../rope.zig").Rope;
 const view_mod = @import("../view.zig");
@@ -48,6 +50,8 @@ pub const File = struct {
     a_starts: []const u32,
     b_starts: []const u32,
     hunks: []const diff.Hunk,
+    /// Per hunk: whole in the index already (#202).
+    staged: []const bool = &.{},
 
     /// Lines as the diff counts them: none after a last newline.
     fn lineCount(line_starts: []const u32) u32 {
@@ -122,6 +126,7 @@ fn compare(gpa: std.mem.Allocator, io: std.Io, inputs: []const Input) error{OutO
         if (binary(base) or binary(text) or std.mem.eql(u8, base, text)) continue;
         const hunks = try diff.lines(a, base, text, .{});
         if (hunks.len == 0) continue;
+        const staged = try stagedOf(gpa, io, a, in.path, crlf, text, hunks);
         try files.append(a, .{
             .path = try a.dupe(u8, in.path),
             .rel = try a.dupe(u8, in.rel),
@@ -130,10 +135,46 @@ fn compare(gpa: std.mem.Allocator, io: std.Io, inputs: []const Input) error{OutO
             .a_starts = try starts(a, base),
             .b_starts = try starts(a, text),
             .hunks = hunks,
+            .staged = staged,
         });
     }
     out.files = files.items;
     return out;
+}
+
+/// Which of `hunks` (HEAD to `now`) the index holds whole: no change
+/// from the index to `now` touches its lines (#202).
+fn stagedOf(gpa: std.mem.Allocator, io: std.Io, a: std.mem.Allocator, path: []const u8, crlf: bool, now: []const u8, hunks: []const diff.Hunk) error{OutOfMemory}![]const bool {
+    const out = try a.alloc(bool, hunks.len);
+    @memset(out, false);
+    var c = (staging.Ctx.open(gpa, io, path) catch return out) orelse return out;
+    defer c.deinit();
+    const raw = c.indexText() catch return out;
+    const index_text = if (crlf) try lf(a, raw) else raw;
+    marks(hunks, try diff.lines(a, index_text, now, .{}), out);
+    return out;
+}
+
+/// Each HEAD→now hunk staged when no index→now hunk (`unstaged`) touches
+/// its lines of now (a deletion: the line it sits before).
+fn marks(hunks: []const diff.Hunk, unstaged: []const diff.Hunk, out: []bool) void {
+    for (hunks, out) |h, *s| {
+        s.* = for (unstaged) |u| {
+            if (u.b < h.b + @max(h.b_len, 1) and h.b < u.b + @max(u.b_len, 1)) break false;
+        } else true;
+    }
+}
+
+test "review (#202): a change is staged when nothing between the index and the text touches its lines" {
+    const head_now = [_]diff.Hunk{ .{ .a = 1, .a_len = 1, .b = 1, .b_len = 1 }, .{ .a = 6, .a_len = 1, .b = 6, .b_len = 1 }, .{ .a = 9, .a_len = 1, .b = 9, .b_len = 0 } };
+    // The index has the second change and the deletion; the first not.
+    const index_now = [_]diff.Hunk{.{ .a = 1, .a_len = 1, .b = 1, .b_len = 1 }};
+    var out: [3]bool = undefined;
+    marks(&head_now, &index_now, &out);
+    try std.testing.expectEqualSlices(bool, &.{ false, true, true }, &out);
+    // The deletion not staged: the index still has the line there.
+    marks(&head_now, &.{.{ .a = 9, .a_len = 1, .b = 9, .b_len = 0 }}, &out);
+    try std.testing.expectEqualSlices(bool, &.{ true, true, false }, &out);
 }
 
 fn lf(a: std.mem.Allocator, text: []const u8) ![]const u8 {
@@ -185,6 +226,8 @@ pub const Review = struct {
     list_id: zui.Id = .none,
     /// The change the selected row is in: file and hunk.
     selected_change: ?[2]u32 = null,
+    /// The file the selected row is in (#202: `stage_file`).
+    selected_file: ?u32 = null,
 
     pub fn deinit(r: *Review) void {
         if (r.job) |j| if (j.finish()) |res| {
@@ -280,6 +323,7 @@ pub const Go = struct { path: []const u8, line: u32 };
 pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) !?Go {
     const r = &v.review;
     r.selected_change = null;
+    r.selected_file = null;
     r.poll(v);
     const c = f.theme.colors;
     const ch = zui.widgets.controlHeight(f);
@@ -351,6 +395,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
             try label.print(f.arena, "{s}:", .{file.rel});
             if (added > 0) try label.print(f.arena, " {d} added", .{added});
             if (removed > 0) try label.print(f.arena, "{s} {d} removed", .{ if (added > 0) "," else "", removed });
+            var staged: usize = 0;
+            for (file.staged) |s| staged += @intFromBool(s);
+            if (staged > 0) try label.print(f.arena, "; {d} of {d} staged", .{ staged, file.hunks.len });
             node.label = label.items;
             try f.add(.{ .rect = .{ .rect = area, .color = c.surface } });
             try zui.widgets.label(f, .{ .x = area.x + pad, .y = area.y, .w = @max(0, area.w - pad), .h = area.h }, label.items, .{});
@@ -381,14 +428,16 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         if (line.changed) if (diff_view.hunkOf(file.hunks, line)) |k| {
             const prev = rows.items[row_ref.index - 1].line;
             const first = prev == null or !prev.?.changed or diff_view.hunkOf(file.hunks, prev.?) != k;
+            const staged = k < file.staged.len and file.staged[k];
             if (first) node.description = if (revert_keys) |keys|
-                try std.fmt.allocPrint(f.arena, "Change {d} of {d} in {s}, {s} reverts it", .{ k + 1, file.hunks.len, file.rel, keys })
+                try std.fmt.allocPrint(f.arena, "Change {d} of {d} in {s}{s}, {s} reverts it", .{ k + 1, file.hunks.len, file.rel, if (staged) ", staged" else "", keys })
             else
-                try std.fmt.allocPrint(f.arena, "Change {d} of {d} in {s}", .{ k + 1, file.hunks.len, file.rel });
+                try std.fmt.allocPrint(f.arena, "Change {d} of {d} in {s}{s}", .{ k + 1, file.hunks.len, file.rel, if (staged) ", staged" else "" });
         };
     }
     const out = try l.end();
     r.selected = sel;
+    if (sel < rows.items.len) r.selected_file = rows.items[sel].file;
     if (sel < rows.items.len) if (rows.items[sel].line) |line| if (line.changed) {
         const fi = rows.items[sel].file;
         if (diff_view.hunkOf(res.files[fi].hunks, line)) |k| r.selected_change = .{ fi, k };

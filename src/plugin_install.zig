@@ -473,6 +473,9 @@ test "plugin install (#98): a checksum mismatch, another plugin, a refused manif
 }
 
 test "plugin install (#98): an update pinning the same downloads keeps bin/, others don't" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // its pinned download's made-up checksum is warned of
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var buf: [std.fs.max_path_bytes * 2]u8 = undefined;

@@ -241,7 +241,9 @@ pub fn which(buf: []u8, io: std.Io, map: *const Map, name: []const u8) []const u
         if (dir.len == 0 or !std.fs.path.isAbsolute(dir)) continue;
         const full = std.fmt.bufPrint(buf, "{s}/{s}", .{ dir, name }) catch continue;
         const st = std.Io.Dir.cwd().statFile(io, full, .{}) catch continue;
-        if (st.kind == .file and st.permissions.toMode() & 0o111 != 0) return full;
+        if (st.kind != .file) continue;
+        if (comptime !std.Io.File.Permissions.has_executable_bit) return full;
+        if (st.permissions.toMode() & 0o111 != 0) return full;
     }
     return name;
 }
