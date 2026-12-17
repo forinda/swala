@@ -3,6 +3,7 @@
 //! Find references, rename and code actions in the view (#261): the
 //! keys, the References list, the rename prompt, the code actions' menu
 //! and the gutter's light bulb.
+//! The requests: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/
 
 const std = @import("std");
 const zui = @import("zui");
@@ -143,8 +144,64 @@ test "#261: Go's Find References, Rename Symbol and Code Actions are disabled wh
     defer r.deinit();
     const caps_of = r.servers.capsOf(r.view.document.?).?;
     try testing.expect(!caps_of.references and !caps_of.rename and !caps_of.code_action);
+    // Go's items, disabled.
+    try r.clickNode(.menuitem, "Go");
+    try r.frame();
+    for ([_][]const u8{ "Find References", "Rename Symbol", "Code Actions" }) |name| {
+        const item = harness.nodeWith(&r.ui, .menuitem, name) orelse return error.TestNoItem;
+        try testing.expect(item.state.disabled);
+    }
+    r.key(.escape, .{});
+    try r.frame();
+    // The key, refused in words.
     r.key(.f12, .{ .shift = true });
     try r.frame();
     try testing.expectEqual(0, r.count("textDocument/references"));
     _ = nodeOf(&r.ui, .status, "This file's language server doesn't find references.") orelse return error.TestNoNotice;
+}
+
+test "#261 (#298 review): with another file in a second group, the code actions menu still opens in the group that asked" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.initWith("const foo = 1;\n", caps);
+    defer r.deinit();
+    // Split, and another file in the new group; back to the first.
+    r.key(.backslash, .{ .ctrl = true });
+    try r.frame();
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.zig", .data = "const b = 2;\n" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const b_path = try std.fmt.bufPrint(&buf, "{s}/b.zig", .{r.servers.root});
+    _ = try r.view.openFile(b_path);
+    try r.frame();
+    r.key(.@"1", .{ .ctrl = true });
+    try r.frame();
+    try r.frame();
+    try r.view.runLocal(.{ .select = .{ .tail = 7, .head = 7 } });
+    r.key(.period, .{ .ctrl = true });
+    try r.frame();
+    try r.answer("textDocument/codeAction", "[{\"title\":\"Do it\",\"command\":{\"title\":\"x\",\"command\":\"x\"}}]");
+    try r.frame();
+    try testing.expect(r.view.actions_open);
+    _ = nodeOf(&r.ui, .menuitem, "Do it") orelse return error.TestNoMenu;
+}
+
+test "#261 (#298 review): References to Problems by the panel's switch: the problems' list has the focus" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.initWith("const foo = 1;\n", caps);
+    defer r.deinit();
+    try r.w.resize(800, 600, 1);
+    try r.view.runLocal(.{ .select = .{ .tail = 7, .head = 7 } });
+    r.key(.f12, .{ .shift = true });
+    try r.frame();
+    const a = try uri(&r, "a.zig");
+    try r.answer("textDocument/references", try std.fmt.allocPrint(r.arena.allocator(), "[{{\"uri\":\"{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}}}}]", .{a}));
+    try r.frame();
+    try testing.expectEqual(.references, r.view.problems.tab);
+    try r.clickNode(.radio, "Problems");
+    try r.frame();
+    try r.frame();
+    try testing.expectEqual(.problems, r.view.problems.tab);
+    const list = harness.nodeWith(&r.ui, .list, "Problems:") orelse return error.TestNoList;
+    try testing.expect(list.state.focused);
 }

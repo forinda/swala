@@ -206,6 +206,10 @@ pub const View = struct {
     /// relative to `project.root` (in `files_arena`).
     project_files: []const []const u8 = &.{},
     files_arena: ?std.heap.ArenaAllocator = null,
+    /// The project's files as last told to the servers (#262), apart from
+    /// quick open's list: what a focus back compares against.
+    watch_files: []const []const u8 = &.{},
+    watch_arena: ?std.heap.ArenaAllocator = null,
     /// Asks a selection command for its pattern (prompt.zig).
     prompt: Prompt = .{},
     /// What selection commands did, or why they refused, for a moment
@@ -542,6 +546,7 @@ pub const View = struct {
     pub const act = input.act;
     pub const buildPalette = input.buildPalette;
     pub const listProjectFiles = input.listProjectFiles;
+    pub const walkProject = input.walkProject;
     pub const openPalette = input.openPalette;
     pub const quickOpen = input.quickOpen;
     pub const selectTheme = theme_pick.selectTheme;
@@ -930,6 +935,7 @@ pub const View = struct {
         v.rename_text.deinit(v.editor.gpa);
         v.theme_pick.deinit();
         if (v.files_arena) |*a| a.deinit();
+        if (v.watch_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
         v.git_marks.deinit();
         v.vim.deinit();
@@ -1043,6 +1049,8 @@ pub const View = struct {
             // Files come or gone outside swala, told to the servers (#262).
             try @import("view/lsp_info.zig").focusBack(v);
         }
+        // Away: the files as they are, for the focus back to compare.
+        if (!f.focused and v.was_focused) try @import("view/lsp_info.zig").focusLost(v);
         v.was_focused = f.focused;
         // The file shown against HEAD (#23), off the frame thread.
         if (v.project.background) |bg| if (v.document) |d| if (!d.isUntitled())
@@ -1334,6 +1342,7 @@ test {
     _ = @import("view/tests/terminal_test.zig");
     _ = @import("view/terminal_panel.zig");
     _ = @import("view/plugin_panel.zig");
+    _ = @import("view/status_bar.zig");
     _ = @import("view/tests/bidi_test.zig");
     _ = @import("view/tests/find_test.zig");
     _ = @import("view/tests/commands_test.zig");

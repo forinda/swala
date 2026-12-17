@@ -279,7 +279,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 // keymap's.
                 // Signature help shown (#262): Escape hides it alone.
                 if (k.pressed and k.key == .escape and !f.escape_taken) if (v.servers) |sv| if (sv.signature.doc != null) {
-                    sv.signature.close();
+                    try sv.dismissSignature();
                     f.escape_taken = true;
                     took = true;
                     continue;
@@ -615,15 +615,20 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
 pub fn listProjectFiles(v: *View) !void {
     const gpa = v.editor.gpa;
     if (v.files_arena) |*a| _ = a.reset(.retain_capacity) else v.files_arena = .init(gpa);
-    v.project_files = &.{};
+    v.project_files = try walkProject(v, v.files_arena.?.allocator()) orelse &.{};
+}
+
+/// The project's files (ignore rules apply), sorted, in `a`; null when
+/// its folder couldn't be read (not the same as none there).
+pub fn walkProject(v: *View, a: std.mem.Allocator) !?[]const []const u8 {
     // Project search's Io: set where swala searches (main, tests).
-    const io = (v.project.background orelse return).io;
+    const io = (v.project.background orelse return null).io;
     var root = std.Io.Dir.cwd().openDir(io, v.project.root, .{ .iterate = true }) catch |e| {
-        log.warn("quick open: {s} not read: {t}", .{ v.project.root, e });
-        return;
+        log.warn("{s} not read: {t}", .{ v.project.root, e });
+        return null;
     };
     defer root.close(io);
-    v.project_files = try @import("../project/walk.zig").files(v.files_arena.?.allocator(), io, root, .{}, null);
+    return try @import("../project/walk.zig").files(a, io, root, .{}, null);
 }
 
 /// Opens the palette listing `mode`'s items: from one list to the
