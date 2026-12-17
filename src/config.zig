@@ -921,7 +921,7 @@ pub const Config = struct {
         return hit;
     }
 
-    fn contains(list: []const []const u8, s: []const u8) bool {
+    pub fn contains(list: []const []const u8, s: []const u8) bool {
         for (list) |x| if (std.mem.eql(u8, x, s)) return true;
         return false;
     }

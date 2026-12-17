@@ -253,6 +253,32 @@ pub const Context = struct {
     font_env: bool = false,
 };
 
+/// A text field's text and the value it was set from (#268).
+const Text = struct { buf: std.ArrayList(u8) = .empty, from: u64 = 0 };
+
+/// A plugin setting's row title (#268): its key past the first dot, each
+/// part's words split at capitals, the first capitalized, parts joined
+/// by " › ": `python.analysis.typeCheckingMode` is "Analysis › Type
+/// checking mode".
+fn settingTitle(a: std.mem.Allocator, key: []const u8) ![]const u8 {
+    const rest = if (std.mem.indexOfScalar(u8, key, '.')) |d| key[d + 1 ..] else key;
+    var out: std.ArrayList(u8) = .empty;
+    var parts = std.mem.splitScalar(u8, rest, '.');
+    while (parts.next()) |part| {
+        if (part.len == 0) continue;
+        if (out.items.len > 0) try out.appendSlice(a, " › ");
+        for (part, 0..) |ch, j| {
+            if (j == 0) {
+                try out.append(a, std.ascii.toUpper(ch));
+            } else if (std.ascii.isUpper(ch)) {
+                try out.append(a, ' ');
+                try out.append(a, std.ascii.toLower(ch));
+            } else try out.append(a, if (ch == '_' or ch == '-') ' ' else ch);
+        }
+    }
+    return if (out.items.len > 0) out.items else key;
+}
+
 /// An installed font family (#267): monospaced when a face of it is.
 pub const Family = struct { name: []const u8, mono: bool };
 
@@ -380,8 +406,15 @@ pub const Window = struct {
     /// Why the last change wasn't saved; empty when it was.
     failed_buf: [160]u8 = undefined,
     failed: []const u8 = "",
-    /// The page shown: 0 General, 1 Plugins (#100).
+    /// The page shown: 0 General, 1 Plugins (#100), 2 a plugin's
+    /// settings (#268: `settings_of`).
     page: usize = 0,
+    /// The plugin whose settings page shows (#268), by id.
+    settings_of_buf: [plugin.max_id]u8 = undefined,
+    settings_of_len: usize = 0,
+    /// The text rows' fields on that page, and the value each was set
+    /// from.
+    texts: std.ArrayList(Text) = .empty,
     /// The Plugins page's search, and how tall it was last frame.
     query: std.ArrayList(u8) = .empty,
     plugins_h: f32 = 0,
@@ -394,6 +427,8 @@ pub const Window = struct {
         for (w.themes.items) |n| gpa.free(n);
         w.themes.deinit(gpa);
         w.fallback.deinit(gpa);
+        for (w.texts.items) |*t| t.buf.deinit(gpa);
+        w.texts.deinit(gpa);
         for (w.labels.items) |n| gpa.free(n);
         w.labels.deinit(gpa);
         w.font.deinit(gpa);
@@ -547,11 +582,20 @@ pub const Window = struct {
             if (ctx.plugins != null) {
                 const pages = [_][]const u8{ "General", "Plugins" };
                 const sw = @min(width - bw - gap, @round(240 * s));
-                if (sw > 0) _ = try ws.segmented(f, @src(), .{ .x = x, .y = y, .w = sw, .h = bh }, &pages, &w.page, .{});
+                // A plugin's settings page (2) is under Plugins.
+                var seg: usize = @min(w.page, 1);
+                if (sw > 0 and try ws.segmented(f, @src(), .{ .x = x, .y = y, .w = sw, .h = bh }, &pages, &seg, .{})) w.page = seg;
             } else w.page = 0;
             y += bh + gap;
         }
-        if (w.page == 1) if (ctx.plugins) |pp| {
+        if (w.page == 2) if (ctx.plugins) |pp| {
+            for (pp.installed) |*p| if (std.mem.eql(u8, p.id, w.settings_of_buf[0..w.settings_of_len])) {
+                try w.pluginSettingsPage(f, ctx, p, x, y, width, locked, &out);
+                return out;
+            };
+            w.page = 1; // gone (removed, rescanned): back to the list
+        };
+        if (w.page == 1 or w.page == 2) if (ctx.plugins) |pp| {
             try w.pluginsPage(f, ctx, pp, .{ .x = area.x, .y = y, .w = area.w, .h = area.y + area.h - y }, x, width, locked, &out);
             return out;
         };
@@ -717,6 +761,93 @@ pub const Window = struct {
         return out;
     }
 
+    /// A plugin's settings page (#268): a row per setting by its type,
+    /// each writing its key into the user's config.json; Reset for the
+    /// user's values.
+    fn pluginSettingsPage(w: *Window, f: *zui.Ui.Frame, ctx: Context, p: *const plugin.Plugin, x: f32, y0: f32, width: f32, locked: bool, out: *Outcome) !void {
+        const ws = zui.widgets;
+        const a = f.arena;
+        const c = ctx.config;
+        const gap = @round(f.theme.spacing.lg * f.scale);
+        var y = y0;
+        var nav = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "", "", .{});
+        if (try nav.actionRow(@src(), "All plugins", .{ .icon = zui.icons.lucide.chevron_left })) w.page = 1;
+        y += try nav.end() + gap;
+        var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, p.settings.title, "", .{});
+        var text_k: usize = 0;
+        for (p.settings.properties, 0..) |*st, i| {
+            const title = try settingTitle(a, st.key);
+            const v = c.setting(st);
+            const sub = st.description;
+            switch (v) {
+                .boolean => |b| {
+                    var on = b;
+                    if (try g.switchRow(@src(), title, &on, .{ .key = i, .subtitle = sub, .disabled = locked }))
+                        out.wrote = w.write(ctx, st.key, if (on) "true" else "false") or out.wrote;
+                },
+                .integer, .number => {
+                    const integer = v == .integer;
+                    var n: f64 = if (integer) @floatFromInt(v.integer) else v.number;
+                    const spin: ws.SpinRange = .{ .min = st.minimum orelse -1e9, .max = st.maximum orelse 1e9, .step = 1, .decimals = if (integer) 0 else 2 };
+                    if (try g.spinRow(@src(), title, &n, spin, .{ .key = i, .subtitle = sub, .disabled = locked })) {
+                        const json = if (integer) try std.fmt.allocPrint(a, "{d}", .{@as(i64, @intFromFloat(@round(n)))}) else try std.fmt.allocPrint(a, "{d}", .{n});
+                        out.wrote = w.write(ctx, st.key, json) or out.wrote;
+                    }
+                },
+                .string => |t| if (st.choices.len > 0) {
+                    var k: usize = 0;
+                    for (st.choices, 0..) |ch, j| if (std.mem.eql(u8, ch, t)) {
+                        k = j;
+                    };
+                    if (try g.comboRow(@src(), title, st.titles, &k, .{ .key = i, .subtitle = sub, .disabled = locked }))
+                        out.wrote = w.write(ctx, st.key, try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(st.choices[k], .{})})) or out.wrote;
+                } else {
+                    const field = try w.textField(ctx.gpa, text_k, t);
+                    text_k += 1;
+                    const r = try g.entryRow(@src(), title, ctx.gpa, &field.buf, .{ .key = i, .subtitle = sub, .disabled = locked });
+                    if (r.submitted and !locked) {
+                        const typed = field.buf.items[0..@min(field.buf.items.len, st.max_length)];
+                        if (st.fits(.{ .string = typed })) out.wrote = w.write(ctx, st.key, try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(typed, .{})})) or out.wrote;
+                    }
+                },
+                .strings => |l| {
+                    // ponytail: a list edited as one line, comma-separated;
+                    // a list row when settings need items with commas.
+                    const joined = try std.mem.join(a, ", ", l);
+                    const field = try w.textField(ctx.gpa, text_k, joined);
+                    text_k += 1;
+                    const r = try g.entryRow(@src(), title, ctx.gpa, &field.buf, .{ .key = i, .subtitle = sub, .disabled = locked });
+                    if (r.submitted and !locked) {
+                        var items: std.ArrayList([]const u8) = .empty;
+                        var it = std.mem.splitScalar(u8, field.buf.items, ',');
+                        while (it.next()) |item| {
+                            const one = std.mem.trim(u8, item, " ");
+                            if (one.len > 0) try items.append(a, one);
+                        }
+                        if (st.fits(.{ .strings = items.items })) out.wrote = w.write(ctx, st.key, try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(items.items, .{})})) or out.wrote;
+                    }
+                },
+            }
+            if (c.settingFrom(st.key) == .user and !locked and try g.buttonRow(@src(), try std.fmt.allocPrint(a, "Reset {s}", .{title}), .{ .key = i }))
+                out.wrote = w.write(ctx, st.key, null) or out.wrote;
+        }
+        _ = try g.end();
+    }
+
+    /// Text field `k` of a plugin's settings page, set to `value` when
+    /// that changed since it was last set.
+    fn textField(w: *Window, gpa: std.mem.Allocator, k: usize, value: []const u8) !*Text {
+        while (w.texts.items.len <= k) try w.texts.append(gpa, .{});
+        const t = &w.texts.items[k];
+        const h = std.hash.Wyhash.hash(1, value);
+        if (t.from != h) {
+            t.buf.clearRetainingCapacity();
+            try t.buf.appendSlice(gpa, value);
+            t.from = h;
+        }
+        return t;
+    }
+
     /// The Plugins page (#100): what's installed, each turned on or off,
     /// updated or removed, over what the index offers, searched.
     fn pluginsPage(w: *Window, f: *zui.Ui.Frame, ctx: Context, pp: PluginsPage, view: zui.DrawList.Rect, x: f32, width: f32, locked: bool, out: *Outcome) !void {
@@ -764,7 +895,8 @@ pub const Window = struct {
         for (pp.installed, 0..) |*p, i| {
             const newer = if (pp.index) |ix| (if (plugin_index.find(ix, p.id)) |e| (if (isNewer(e.version, p.version)) e else null) else null) else null;
             const mine = p.source == .user and pp.root != null;
-            const rows: usize = 1 + @as(usize, @intFromBool(newer != null)) + 1;
+            const has_settings = p.settings.properties.len > 0 and !config.Config.contains(ctx.config.disabled, p.id);
+            const rows: usize = 1 + @as(usize, @intFromBool(newer != null)) + 1 + @as(usize, @intFromBool(has_settings));
             const shown = try f.state(Open, f.id(@src(), i));
             const title = try std.fmt.allocPrint(a, "{s} {s}", .{ p.name, p.version });
             if (try inst.beginExpanderRow(@src(), title, &shown.on, rows, .{ .key = i, .subtitle = try aboutOf(a, p) })) {
@@ -773,6 +905,13 @@ pub const Window = struct {
                 } else true;
                 if (try inst.switchRow(@src(), try std.fmt.allocPrint(a, "Use {s}", .{p.name}), &on, .{ .key = i, .disabled = locked }))
                     out.wrote = w.writeIn(ctx, "plugins", "disabled", try disabledWith(a, ctx.config.disabled, p.id, !on)) or out.wrote;
+                if (has_settings and try inst.actionRow(@src(), try std.fmt.allocPrint(a, "{s} settings", .{p.settings.title}), .{ .key = i, .end_icon = zui.icons.lucide.chevron_right })) {
+                    const n = @min(p.id.len, w.settings_of_buf.len);
+                    @memcpy(w.settings_of_buf[0..n], p.id[0..n]);
+                    w.settings_of_len = n;
+                    w.page = 2;
+                    for (w.texts.items) |*t| t.from = 0; // read again
+                }
                 if (newer) |e| if (try inst.buttonRow(@src(), try std.fmt.allocPrint(a, "Update {s} to {s}", .{ p.name, e.version }), .{ .key = i, .disabled = busy or !mine })) {
                     var buf: [suggest.max_url]u8 = undefined;
                     const was = if (pp.io) |io| plugin_install.sourceOf(io, pp.root.?, p.id, &buf) else null;
@@ -960,11 +1099,14 @@ const Harness = struct {
     page: ?PluginsPage = null,
     /// The installed font families (#267).
     fonts: []const Family = &.{},
+    /// The plugins config.json is checked against (#268).
+    set: ?*const plugin.Set = null,
     /// A frame closed the window (`Frame.closeWindow`).
     closed: bool = false,
 
     fn init(h: *Harness, shipped: []const u8, user: ?[]const u8) !void {
         const io = testing.io;
+        h.set = null;
         h.tmp = testing.tmpDir(.{});
         for ([_][]const u8{ "shipped/themes", "machine", "user" }) |d| try h.tmp.dir.createDirPath(io, d);
         try h.tmp.dir.writeFile(io, .{ .sub_path = "shipped/config.json", .data = shipped });
@@ -996,11 +1138,11 @@ const Harness = struct {
     }
 
     fn load(h: *Harness) !config.Config {
-        return config.Config.load(testing.allocator, testing.io, &.{
+        return config.Config.loadWith(testing.allocator, testing.io, &.{
             .{ .dir = h.dirs[0], .path = "shipped", .kind = .shipped },
             .{ .dir = h.dirs[1], .path = "machine", .kind = .machine },
             .{ .dir = h.dirs[2], .path = "user", .kind = .user },
-        });
+        }, h.set);
     }
 
     fn build(h: *Harness, f: *zui.Ui.Frame) !void {
@@ -1412,6 +1554,65 @@ const page_installed = [_]plugin.Plugin{
     .{ .id = "pets", .name = "Pets", .version = "1.0.0", .path = "/u/pets", .source = .user, .publisher = "Ada" },
     .{ .id = "rust", .name = "Rust", .version = "1.0.0", .path = "/s/rust", .source = .distribution },
 };
+
+const pet_settings = [_]plugin.Setting{
+    .{ .key = "pets.kind", .default = .{ .string = "cat" }, .choices = &.{ "cat", "dog" }, .titles = &.{ "Cat", "Dog" }, .description = "Which pet walks in the panel." },
+    .{ .key = "pets.speed", .default = .{ .integer = 3 }, .minimum = 1, .maximum = 10 },
+    .{ .key = "pets.sleepy", .default = .{ .boolean = true } },
+    .{ .key = "pets.petName", .default = .{ .string = "Rex" } },
+};
+const settings_installed = [_]plugin.Plugin{
+    .{ .id = "pets", .name = "Pets", .version = "1.0.0", .path = "/u/pets", .source = .user, .settings = .{ .title = "Pet panel", .properties = &pet_settings } },
+};
+
+test "a plugin's settings page (#268): rows by type writing config.json, their sources, Reset; back to the plugins" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    var set: plugin.Set = .{ .arena = .init(testing.allocator), .plugins = &settings_installed };
+    defer set.arena.deinit();
+    h.set = &set;
+    h.config.deinit();
+    h.config = try h.load();
+    h.page = .{ .installed = &settings_installed, .root = "/u", .version = "0.4.0" };
+    try h.frame();
+    try openPlugins(&h);
+    try h.click(.button, "Pets 1.0.0");
+    try h.frame();
+    try h.click(.button, "Pet panel settings");
+    try h.frame();
+    // Titles from the keys; a choice by its title; descriptions.
+    const kind = h.node(.combobox, "Kind").?;
+    try testing.expectEqualStrings("Cat", kind.value);
+    try testing.expectEqualStrings("Which pet walks in the panel.", kind.description);
+    try testing.expect(h.node(.@"switch", "Sleepy").?.state.checked);
+    try testing.expect(h.node(.text_input, "Pet name") != null);
+    try h.frame();
+    try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/settings_plugin_page.png");
+    try h.click(.@"switch", "Sleepy");
+    try h.frame();
+    try testing.expect(!h.config.setting(&pet_settings[2]).boolean);
+    try testing.expectEqual(.user, h.config.settingFrom("pets.sleepy").?);
+    try h.click(.spinbutton, "Speed");
+    press(&h, .up, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(4, h.config.setting(&pet_settings[1]).integer);
+    try h.click(.text_input, "Pet name");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Tom") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("Tom", h.config.setting(&pet_settings[3]).string);
+    // Reset: back to the default.
+    try h.click(.button, "Reset Sleepy");
+    try h.frame();
+    try testing.expect(h.config.setting(&pet_settings[2]).boolean);
+    try h.click(.button, "All plugins");
+    try h.frame();
+    try testing.expect(h.node(.button, "Pets 1.0.0") != null);
+}
 
 /// Opens the Plugins page.
 fn openPlugins(h: *Harness) !void {
