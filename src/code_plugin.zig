@@ -15,10 +15,15 @@
 //! - `panel_clear(panel)`: every cell blank.
 //! - `theme_dark() -> 0 or 1`.
 //! - `timer(ms)`: `tick` called again in `ms` (at least `min_timer_ms`).
+//! - `setting(key_ptr, key_len, out_ptr, out_cap) -> len` (#268): one of
+//!   the plugin's settings as JSON written at `out_ptr`, its length
+//!   returned; past `out_cap`, the length and nothing written; -1 for a
+//!   key it hasn't.
 //!
 //! Its exports: `init(api_version) -> 0 for ok`, `tick(now_ms: i64)`, and
 //! optionally `key(panel, code, mods) -> 1 when taken`, `click(panel,
-//! col, row)`.
+//! col, row)`, `settings_changed()` (its settings changed: read them
+//! again).
 //!
 //! A module is untrusted: `check` refuses one importing anything else
 //! (no WASI: no files, network, processes or documents), or without its
@@ -90,6 +95,7 @@ const imports = [_]Sig{
     .{ .name = "panel_clear", .params = &.{i32_}, .results = &.{} },
     .{ .name = "theme_dark", .params = &.{}, .results = &.{i32_} },
     .{ .name = "timer", .params = &.{i32_}, .results = &.{} },
+    .{ .name = "setting", .params = &.{ i32_, i32_, i32_, i32_ }, .results = &.{i32_} },
 };
 
 const exports = [_]struct { sig: Sig, required: bool }{
@@ -97,6 +103,7 @@ const exports = [_]struct { sig: Sig, required: bool }{
     .{ .sig = .{ .name = "tick", .params = &.{.i64}, .results = &.{} }, .required = true },
     .{ .sig = .{ .name = "key", .params = &.{ i32_, i32_, i32_ }, .results = &.{i32_} }, .required = false },
     .{ .sig = .{ .name = "click", .params = &.{ i32_, i32_, i32_ }, .results = &.{} }, .required = false },
+    .{ .sig = .{ .name = "settings_changed", .params = &.{}, .results = &.{} }, .required = false },
 };
 
 fn sigOf(t: reader.FuncType, s: Sig) bool {
@@ -185,6 +192,9 @@ pub const Runner = struct {
     log_lines: u32 = 0,
     log_dropped: u32 = 0,
     stop_buf: [96]u8 = undefined,
+    /// Its settings (#268), keys and JSON in `settings_arena`.
+    settings: []const SettingJson = &.{},
+    settings_arena: ?std.heap.ArenaAllocator = null,
 
     /// A panel shown as its plugin starts, sized before `init` runs, so
     /// what `init` draws shows.
@@ -193,7 +203,28 @@ pub const Runner = struct {
     /// Starts `bytes` as plugin `id`'s code with `panels` panels: checked,
     /// instantiated, `init` called (with `shown`'s grid sized). A module
     /// refused or an `init` that fails gives an error, `why` saying what.
-    pub fn start(gpa: std.mem.Allocator, id: []const u8, bytes: []const u8, panels: usize, shown: ?Shown, now_ms: i64, dark: bool, why: *[]const u8) !*Runner {
+    /// A setting's key and its value as JSON (#268).
+    pub const SettingJson = struct { key: []const u8, json: []const u8 };
+
+    /// Its settings now (#268): `settings_changed` is called when it has
+    /// it.
+    pub fn setSettings(r: *Runner, settings: []const SettingJson, now_ms: i64) !void {
+        try r.keepSettings(settings);
+        if (r.inst.exportedFunc("settings_changed") != null) r.call("settings_changed", &.{}, &.{}, now_ms);
+    }
+
+    fn keepSettings(r: *Runner, settings: []const SettingJson) !void {
+        var arena: std.heap.ArenaAllocator = .init(r.gpa);
+        errdefer arena.deinit();
+        const a = arena.allocator();
+        const copy = try a.alloc(SettingJson, settings.len);
+        for (settings, copy) |x, *c| c.* = .{ .key = try a.dupe(u8, x.key), .json = try a.dupe(u8, x.json) };
+        if (r.settings_arena) |*old| old.deinit();
+        r.settings_arena = arena;
+        r.settings = copy;
+    }
+
+    pub fn start(gpa: std.mem.Allocator, id: []const u8, bytes: []const u8, panels: usize, shown: ?Shown, now_ms: i64, dark: bool, settings: []const SettingJson, why: *[]const u8) !*Runner {
         const r = try gpa.create(Runner);
         errdefer gpa.destroy(r);
         r.* = .{ .gpa = gpa, .id = id, .bytes = &.{}, .m = undefined, .inst = undefined, .grids = &.{}, .now_ms = now_ms, .dark = dark, .log_window_ms = now_ms };
@@ -206,6 +237,8 @@ pub const Runner = struct {
         errdefer gpa.free(r.grids);
         errdefer for (r.grids) |g| gpa.free(g.cells);
         if (shown) |sh| if (sh.panel < panels) try r.resize(sh.panel, sh.cols, sh.rows);
+        try r.keepSettings(settings);
+        errdefer if (r.settings_arena) |*sa| sa.deinit();
         // `check` let through each API 1 function at most once.
         var externs: [imports.len]Instance.Extern = undefined;
         std.debug.assert(r.m.imports.len <= externs.len);
@@ -237,6 +270,7 @@ pub const Runner = struct {
         gpa.free(r.grids);
         r.inst.deinit();
         r.m.deinit();
+        if (r.settings_arena) |*sa| sa.deinit();
         gpa.free(r.bytes);
         gpa.destroy(r);
     }
@@ -392,6 +426,25 @@ const host = struct {
         r.changed = true;
     }
 
+    fn setting(ctx: ?*anyopaque, inst: *Instance, args: []const u64, results: []u64) Instance.Trap!void {
+        const r = runner(ctx);
+        const key = try inst.memorySlice(@truncate(args[0]), @truncate(args[1]));
+        try charge(inst, key.len);
+        const json = for (r.settings) |st| {
+            if (std.mem.eql(u8, st.key, key)) break st.json;
+        } else {
+            results[0] = @as(u32, @bitCast(@as(i32, -1)));
+            return;
+        };
+        const cap: u32 = @truncate(args[3]);
+        if (json.len <= cap) {
+            const out = try inst.memorySlice(@truncate(args[2]), @intCast(json.len));
+            try charge(inst, json.len);
+            @memcpy(out, json);
+        }
+        results[0] = @intCast(json.len);
+    }
+
     fn theme_dark(ctx: ?*anyopaque, _: *Instance, _: []const u64, results: []u64) Instance.Trap!void {
         results[0] = @intFromBool(runner(ctx).dark);
     }
@@ -419,7 +472,7 @@ const testing = std.testing;
 
 fn started(bytes: []const u8) !*Runner {
     var why: []const u8 = "";
-    const r = try Runner.start(testing.allocator, "test", bytes, 1, null, 0, true, &why);
+    const r = try Runner.start(testing.allocator, "test", bytes, 1, null, 0, true, &.{}, &why);
     try r.resize(0, 30, 3);
     return r;
 }
@@ -446,11 +499,25 @@ test "code plugin: a plugin draws into its panel when it ticks" {
     try testing.expectEqualStrings("tick 0002 cols 030 dark 0", r.grids[0].row(0, &buf));
 }
 
+test "code plugin (#268): it reads its settings at init and again when they change" {
+    var why: []const u8 = "";
+    const kind = [_]Runner.SettingJson{.{ .key = "pets.kind", .json = "\"cat\"" }};
+    const r = try Runner.start(testing.allocator, "pets", @embedFile("testdata/plugins/settings.wasm"), 1, .{ .panel = 0, .cols = 30, .rows = 3 }, 0, true, &kind, &why);
+    defer r.deinit();
+    var buf: [128]u8 = undefined;
+    try testing.expectEqualStrings("\"cat\"", std.mem.trimEnd(u8, r.grids[0].row(0, &buf), " "));
+    // -1 for a key it hasn't; the length, nothing written, for a buffer too small.
+    try testing.expectEqualStrings("missing y short y", std.mem.trimEnd(u8, r.grids[0].row(1, &buf), " "));
+    const dog = [_]Runner.SettingJson{.{ .key = "pets.kind", .json = "\"dog\"" }};
+    try r.setSettings(&dog, 10);
+    try testing.expectEqualStrings("\"dog\"", std.mem.trimEnd(u8, r.grids[0].row(0, &buf), " "));
+}
+
 test "code plugin: the runner keeps its own copy of the module" {
     const gpa = testing.allocator;
     const bytes = try gpa.dupe(u8, @embedFile("testdata/plugins/draw.wasm"));
     var why: []const u8 = "";
-    const r = try Runner.start(gpa, "test", bytes, 1, null, 0, true, &why);
+    const r = try Runner.start(gpa, "test", bytes, 1, null, 0, true, &.{}, &why);
     defer r.deinit();
     @memset(bytes, 0xaa);
     gpa.free(bytes);
@@ -550,7 +617,7 @@ test "code plugin: an init that fails, refused" {
         "\x07\x0f\x02\x04init\x00\x00\x04tick\x00\x01" ++
         "\x0a\x09\x02\x04\x00\x41\x01\x0b\x02\x00\x0b";
     var why: []const u8 = "";
-    try testing.expectError(error.NotAPlugin, Runner.start(testing.allocator, "t", bytes, 1, null, 0, true, &why));
+    try testing.expectError(error.NotAPlugin, Runner.start(testing.allocator, "t", bytes, 1, null, 0, true, &.{}, &why));
     try testing.expectEqualStrings("its init failed", why);
 }
 
@@ -598,7 +665,7 @@ test "code plugin: a module importing a function twice is refused, past 16 too" 
     };
     const bytes = "\x00asm\x01\x00\x00\x00\x01\x05\x01\x60\x01\x7f\x00" ++ [_]u8{ 2, body.len, 1 } ++ body;
     var why: []const u8 = "";
-    try testing.expectError(error.NotAPlugin, Runner.start(testing.allocator, "t", bytes, 1, null, 0, true, &why));
+    try testing.expectError(error.NotAPlugin, Runner.start(testing.allocator, "t", bytes, 1, null, 0, true, &.{}, &why));
     try testing.expectEqualStrings("imports a function twice", why);
 }
 
@@ -651,7 +718,7 @@ test "code plugin: out of memory at each allocation" {
     try testing.checkAllAllocationFailures(testing.allocator, struct {
         fn run(a: std.mem.Allocator) !void {
             var why: []const u8 = "";
-            const r = try Runner.start(a, "test", @embedFile("testdata/plugins/draw.wasm"), 1, .{ .panel = 0, .cols = 20, .rows = 4 }, 0, true, &why);
+            const r = try Runner.start(a, "test", @embedFile("testdata/plugins/draw.wasm"), 1, .{ .panel = 0, .cols = 20, .rows = 4 }, 0, true, &.{}, &why);
             defer r.deinit();
             try r.resize(0, 10, 2);
             r.tick(100);

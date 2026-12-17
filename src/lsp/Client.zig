@@ -249,6 +249,9 @@ pending: std.AutoHashMapUnmanaged(u64, Kind) = .empty,
 caps: Capabilities = .{},
 /// `max_out`; less in tests.
 out_limit: usize = max_out,
+/// The settings it's given (#268), answering `workspace/configuration`;
+/// owned.
+configuration: ?std.json.Parsed(std.json.Value) = null,
 
 pub fn init(gpa: std.mem.Allocator) Client {
     return .{ .gpa = gpa };
@@ -315,7 +318,43 @@ pub fn deinit(c: *Client) void {
     c.reader.deinit(c.gpa);
     c.out.deinit(c.gpa);
     c.pending.deinit(c.gpa);
+    if (c.configuration) |*p| p.deinit();
     c.* = undefined;
+}
+
+/// The settings the server is given (#268), copied: what
+/// `workspace/configuration` is answered from; a running server is told
+/// with `workspace/didChangeConfiguration`.
+pub fn configure(c: *Client, settings: ?std.json.Value) error{OutOfMemory}!void {
+    if (c.configuration) |*p| p.deinit();
+    c.configuration = null;
+    if (settings) |v| {
+        const text = try std.json.Stringify.valueAlloc(c.gpa, v, .{});
+        defer c.gpa.free(text);
+        // The writer's own output reads back, but for numbers JSON can't
+        // say (an infinity written as such): then none.
+        c.configuration = std.json.parseFromSlice(std.json.Value, c.gpa, text, .{}) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => blk: {
+                log.warn("settings for the server not JSON: {t}; none given", .{e});
+                break :blk null;
+            },
+        };
+    }
+    if (c.state == .ready) try c.notify("workspace/didChangeConfiguration", .{ .settings = if (c.configuration) |p| p.value else .null });
+}
+
+/// The settings under `section` (dotted: `python.analysis`); all of them
+/// for none; null when they don't have it.
+fn sectionOf(c: *const Client, section: ?[]const u8) std.json.Value {
+    var v = if (c.configuration) |p| p.value else return .null;
+    const name = section orelse return v;
+    var it = std.mem.splitScalar(u8, name, '.');
+    while (it.next()) |part| {
+        if (v != .object) return .null;
+        v = v.object.get(part) orelse return .null;
+    }
+    return v;
 }
 
 /// Whether output waits to be written: watch the server's stdin.
@@ -624,13 +663,17 @@ pub const max_config_items = 1024;
 fn answer(c: *Client, method: []const u8, id: std.json.Value, params: ?std.json.Value) error{OutOfMemory}!void {
     if (id != .integer and id != .string) return; // not an id: can't be answered
     if (std.mem.eql(u8, method, "workspace/configuration")) {
-        // No settings of ours: null for each item asked (the server's
-        // defaults).
+        // Each item's section of the settings (#268), null where they
+        // have none (the server's defaults).
         const items = get(params orelse .null, "items");
         const n = if (items != null and items.? == .array) items.?.array.items.len else 0;
         if (n <= max_config_items) {
-            const nulls: [max_config_items]?u8 = @splat(null);
-            return c.reply(id, nulls[0..n]);
+            var out: [max_config_items]std.json.Value = undefined;
+            for (out[0..n], 0..) |*o, k| {
+                const sec = get(items.?.array.items[k], "section");
+                o.* = c.sectionOf(if (sec != null and sec.? == .string) sec.?.string else null);
+            }
+            return c.reply(id, out[0..n]);
         }
         var body: std.ArrayList(u8) = .empty;
         defer body.deinit(c.gpa);
@@ -1351,6 +1394,32 @@ test "the server's requests: configuration gets a null per item, unknown methods
         const got = (try r.f.received())[0].object;
         if (n == 70) try testing.expectEqual(70, got.get("result").?.array.items.len) else try testing.expectEqual(-32602, got.get("error").?.object.get("code").?.integer);
     }
+}
+
+test "plugin settings (#268): configuration answered per section from them; a change sent as didChangeConfiguration" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"python\":{\"analysis\":{\"typeCheckingMode\":\"strict\"}}}", .{});
+    defer parsed.deinit();
+    try r.c.configure(parsed.value);
+    try r.ready(incremental);
+    _ = try r.f.received();
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"workspace/configuration\",\"params\":{{\"items\":[{{\"section\":\"python.analysis\"}},{{\"section\":\"python.nope\"}},{{}}]}}}}", .{});
+    const msgs = try r.f.received();
+    const got = msgs[0].object.get("result").?.array.items;
+    try testing.expectEqualStrings("strict", got[0].object.get("typeCheckingMode").?.string);
+    try testing.expectEqual(std.json.Value.null, got[1]);
+    try testing.expect(got[2].object.get("python") != null);
+    // Changed while it runs: told.
+    var changed = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"python\":{\"analysis\":{\"typeCheckingMode\":\"off\"}}}", .{});
+    defer changed.deinit();
+    try r.c.configure(changed.value);
+    try r.pump();
+    const told = try r.f.received();
+    try testing.expectEqualStrings("workspace/didChangeConfiguration", told[0].object.get("method").?.string);
+    try testing.expectEqualStrings("off", told[0].object.get("params").?.object.get("settings").?.object.get("python").?.object.get("analysis").?.object.get("typeCheckingMode").?.string);
 }
 
 test "a body that isn't JSON-RPC closes the server" {

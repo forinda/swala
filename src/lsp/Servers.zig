@@ -151,6 +151,8 @@ const Server = struct {
     init_options: ?std.json.Parsed(std.json.Value) = null,
     /// "lsp:<language>": its decorations' source; owned.
     source: []u8,
+    /// Its plugin settings as last given (#268), hashed.
+    settings_hash: u64 = 0,
     client: Client,
     docs: std.ArrayList(Entry) = .empty,
     /// The fds watched in `Sources`, to unwatch once they're closed.
@@ -478,7 +480,29 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
         .from = fromText(set.binary),
     } };
     s.servers.appendAssumeCapacity(sv);
+    try s.configure(sv);
     return sv;
+}
+
+/// Plugin settings changed (config.json read again, #268): each server
+/// whose settings differ is given them, and told when it runs.
+pub fn reconfigure(s: *Servers) error{OutOfMemory}!void {
+    for (s.servers.items) |sv| try s.configure(sv);
+}
+
+/// `sv` given its plugin's settings (#268) when they changed.
+fn configure(s: *Servers, sv: *Server) error{OutOfMemory}!void {
+    var arena: std.heap.ArenaAllocator = .init(s.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ls = for (s.config.language_servers) |ls| {
+        if (std.mem.eql(u8, ls.language, sv.language)) break ls;
+    } else return;
+    const v = try s.config.serverSettings(a, ls);
+    const h = if (v) |x| std.hash.Wyhash.hash(0, try std.json.Stringify.valueAlloc(a, x, .{})) else 0;
+    if (h == sv.settings_hash) return;
+    sv.settings_hash = h;
+    try sv.client.configure(v);
 }
 
 /// `v` copied into an arena of its own: written out and read back

@@ -98,7 +98,112 @@ pub const Plugin = struct {
     icon_sets: []const IconSet = &.{},
     /// Its WebAssembly code (#234), run by `code_plugin.zig`.
     code: ?Code = null,
+    /// The settings it declares (#268), shown on its page.
+    settings: Settings = .{},
 };
+
+/// Settings a plugin declares (#268): `contributes.settings`, a bounded
+/// JSON Schema subset (https://json-schema.org/understanding-json-schema).
+pub const Settings = struct {
+    /// Its page's title; the plugin's name when none is given.
+    title: []const u8 = "",
+    /// In the manifest's order, at most `max_settings`.
+    properties: []const Setting = &.{},
+};
+
+/// One setting a plugin declares (#268), stored in config.json under
+/// `key` like any setting.
+pub const Setting = struct {
+    /// Starts with the plugin's id or a language it contributes, then a
+    /// dot: `pets.kind`, `python.analysis.typeCheckingMode`.
+    key: []const u8,
+    default: Value,
+    /// One line of plain text, at most `max_description` bytes.
+    description: []const u8 = "",
+    /// A number's bounds; an integer's are whole.
+    minimum: ?f64 = null,
+    maximum: ?f64 = null,
+    /// A string's choices and their titles (the choices when none).
+    choices: []const []const u8 = &.{},
+    titles: []const []const u8 = &.{},
+    /// A string's longest value in bytes.
+    max_length: usize = max_setting_string,
+    /// The language server it's for (its `name`), when one.
+    server: ?[]const u8 = null,
+
+    /// Whether `v` fits: its type, bounds, choices and length.
+    pub fn fits(st: *const Setting, v: Value) bool {
+        if (std.meta.activeTag(v) != std.meta.activeTag(st.default)) return false;
+        switch (v) {
+            .boolean => return true,
+            .number => |n| return std.math.isFinite(n) and !(if (st.minimum) |m| n < m else false) and !(if (st.maximum) |m| n > m else false),
+            .integer => |n| {
+                const x: f64 = @floatFromInt(n);
+                return !(if (st.minimum) |m| x < m else false) and !(if (st.maximum) |m| x > m else false);
+            },
+            .string => |t| {
+                if (t.len > st.max_length or !shown(t)) return false;
+                if (st.choices.len == 0) return true;
+                for (st.choices) |c| if (std.mem.eql(u8, c, t)) return true;
+                return false;
+            },
+            .strings => |l| {
+                if (l.len > max_setting_items) return false;
+                for (l) |t| if (t.len > st.max_length or !shown(t)) return false;
+                return true;
+            },
+        }
+    }
+};
+
+/// A setting's value (#268), as its type says.
+pub const Value = union(enum) {
+    boolean: bool,
+    number: f64,
+    integer: i64,
+    string: []const u8,
+    strings: []const []const u8,
+
+    /// `j` read as a value of `like`'s type; null when it isn't one.
+    pub fn of(like: std.meta.Tag(Value), j: std.json.Value) ?Value {
+        return switch (like) {
+            .boolean => if (j == .bool) .{ .boolean = j.bool } else null,
+            .number => switch (j) {
+                .integer => |n| .{ .number = @floatFromInt(n) },
+                .float => |n| .{ .number = n },
+                else => null,
+            },
+            .integer => if (j == .integer) .{ .integer = j.integer } else null,
+            .string => if (j == .string) .{ .string = j.string } else null,
+            // Its items borrowed from `j`'s strings; at most
+            // `max_setting_items` read.
+            .strings => null,
+        };
+    }
+
+    /// `j` as a list of strings in `a`; null when it isn't one.
+    pub fn stringsOf(a: std.mem.Allocator, j: std.json.Value) error{OutOfMemory}!?Value {
+        if (j != .array or j.array.items.len > max_setting_items) return null;
+        const out = try a.alloc([]const u8, j.array.items.len);
+        for (j.array.items, out) |x, *o| o.* = if (x == .string) x.string else return null;
+        return .{ .strings = out };
+    }
+
+    /// `j` read as a value of `like`'s type, lists too.
+    pub fn read(a: std.mem.Allocator, like: std.meta.Tag(Value), j: std.json.Value) error{OutOfMemory}!?Value {
+        return if (like == .strings) Value.stringsOf(a, j) else Value.of(like, j);
+    }
+};
+
+/// Settings read from one manifest; the rest are left out.
+pub const max_settings = 64;
+/// A setting's key, at most, in bytes.
+pub const max_setting_key = 128;
+/// A string setting's value, at most, in bytes; a list's items, at most.
+pub const max_setting_string = 1024;
+pub const max_setting_items = 64;
+/// A string setting's choices, at most.
+pub const max_choices = 64;
 
 /// A plugin's code (#234): a WebAssembly module and the panels it draws.
 pub const Code = struct {
@@ -336,6 +441,8 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
                 if (try grammar(a, p.path, i, item)) |g| try out.append(a, g);
             }
             p.grammars = out.items;
+        } else if (std.mem.eql(u8, k, "settings")) {
+            p.settings = try settingsOf(a, p.path, v);
         } else if (std.mem.eql(u8, k, "wasm")) {
             p.code = try codeOf(a, p.path, v);
         } else if (std.mem.eql(u8, k, "themes")) {
@@ -370,6 +477,133 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
             log.debug("{s}/plugin.json: contributes.{s}: not used yet", .{ p.path, k });
         } else warn("{s}/plugin.json: contributes.{s}: not a kind of contribution; left out", .{ p.path, k });
     }
+    // Settings' keys and servers checked against the rest (#268).
+    var kept: usize = 0;
+    const props: []Setting = @constCast(p.settings.properties);
+    for (props) |st| {
+        if (!settingKeyOwned(p, st.key)) {
+            warn("{s}/plugin.json: contributes.settings.{s}: not under the plugin's id or a language it contributes; left out", .{ p.path, st.key });
+            continue;
+        }
+        if (st.server) |name| if (for (p.language_servers) |sv| {
+            if (std.mem.eql(u8, sv.name, name)) break false;
+        } else true) {
+            warn("{s}/plugin.json: contributes.settings.{s}: server {s} isn't the plugin's; left out", .{ p.path, st.key, name });
+            continue;
+        };
+        props[kept] = st;
+        kept += 1;
+    }
+    p.settings.properties = props[0..kept];
+    if (p.settings.title.len == 0) p.settings.title = p.name;
+}
+
+/// Whether `key` starts with `p`'s id or a language it contributes, then
+/// a dot.
+fn settingKeyOwned(p: *const Plugin, key: []const u8) bool {
+    const under = struct {
+        fn f(k: []const u8, prefix: []const u8) bool {
+            return prefix.len > 0 and k.len > prefix.len + 1 and std.mem.startsWith(u8, k, prefix) and k[prefix.len] == '.';
+        }
+    }.f;
+    if (under(key, p.id)) return true;
+    for (p.language_servers) |sv| if (under(key, sv.language)) return true;
+    for (p.file_types) |ft| if (under(key, ft.language)) return true;
+    for (p.grammars) |g| if (g.language.names.len > 0 and under(key, g.language.names[0])) return true;
+    return false;
+}
+
+/// `{ "title", "properties": { "<key>": { "type", "default", … } } }`
+/// (#268); a wrong property is left out alone, warned.
+fn settingsOf(a: std.mem.Allocator, path: []const u8, v: std.json.Value) error{OutOfMemory}!Settings {
+    var out: Settings = .{};
+    if (v != .object) {
+        warn("{s}/plugin.json: contributes.settings: not an object; left out", .{path});
+        return out;
+    }
+    if (v.object.get("title")) |t| {
+        if (t == .string and lineOk(t.string) and t.string.len <= max_panel_title) out.title = t.string else warn("{s}/plugin.json: contributes.settings.title: not a line of text; left out", .{path});
+    }
+    const props = v.object.get("properties") orelse return out;
+    if (props != .object) {
+        warn("{s}/plugin.json: contributes.settings.properties: not an object; left out", .{path});
+        return out;
+    }
+    var list: std.ArrayList(Setting) = .empty;
+    var it = props.object.iterator();
+    while (it.next()) |e| {
+        if (list.items.len == max_settings) {
+            warn("{s}/plugin.json: contributes.settings: over {d}; the rest left out", .{ path, max_settings });
+            break;
+        }
+        const key = e.key_ptr.*;
+        if (settingOf(a, key, e.value_ptr.*)) |st| {
+            try list.append(a, st);
+        } else |why| switch (why) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Wrong => {},
+        }
+    }
+    out.properties = list.items;
+    return out;
+}
+
+/// A property's key and schema; `error.Wrong` (warned) when it isn't one
+/// swala takes.
+fn settingOf(a: std.mem.Allocator, key: []const u8, v: std.json.Value) error{ OutOfMemory, Wrong }!Setting {
+    const path = "plugin.json";
+    const bad = struct {
+        fn f(k: []const u8, comptime why: []const u8) error{Wrong} {
+            warn("{s}: contributes.settings.{s}: " ++ why ++ "; left out", .{ path, k });
+            return error.Wrong;
+        }
+    }.f;
+    if (key.len == 0 or key.len > max_setting_key) return bad("?", "a key too long or empty");
+    for (key) |c| if (!(std.ascii.isAlphanumeric(c) or c == '.' or c == '_' or c == '-')) return bad("?", "a key of letters, digits, dots, _ and - only");
+    if (v != .object) return bad(key, "not an object");
+    const o = v.object;
+    const ty = o.get("type") orelse return bad(key, "no type");
+    if (ty != .string) return bad(key, "a type not a string");
+    const kind: std.meta.Tag(Value) = if (std.mem.eql(u8, ty.string, "boolean")) .boolean else if (std.mem.eql(u8, ty.string, "number")) .number else if (std.mem.eql(u8, ty.string, "integer")) .integer else if (std.mem.eql(u8, ty.string, "string")) .string else if (std.mem.eql(u8, ty.string, "array")) blk: {
+        const items = o.get("items") orelse return bad(key, "a list without items");
+        const it = if (items == .object) items.object.get("type") else null;
+        if (it == null or it.? != .string or !std.mem.eql(u8, it.?.string, "string")) return bad(key, "a list of something other than strings");
+        break :blk .strings;
+    } else return bad(key, "a type swala doesn't take (boolean, number, integer, string, array of strings)");
+    var st: Setting = .{ .key = key, .default = undefined };
+    if (o.get("description")) |d| {
+        if (d != .string or !lineOk(d.string)) return bad(key, "a description not a line of text");
+        st.description = d.string;
+    }
+    inline for (.{ "minimum", "maximum" }) |name| if (o.get(name)) |m| {
+        const n = Value.of(.number, m) orelse return bad(key, name ++ " not a number");
+        @field(st, name) = n.number;
+    };
+    if (o.get("max_length")) |m| {
+        if (m != .integer or m.integer < 1) return bad(key, "max_length not a count");
+        st.max_length = @min(@as(usize, @intCast(m.integer)), max_setting_string);
+    }
+    if (o.get("enum")) |en| {
+        if (kind != .string or en != .array or en.array.items.len == 0 or en.array.items.len > max_choices) return bad(key, "enum not a list of strings");
+        const cs = try a.alloc([]const u8, en.array.items.len);
+        for (en.array.items, cs) |x, *c| c.* = if (x == .string and lineOk(x.string)) x.string else return bad(key, "enum not a list of strings");
+        st.choices = cs;
+        st.titles = cs;
+        if (o.get("enum_titles")) |et| {
+            if (et != .array or et.array.items.len != cs.len) return bad(key, "enum_titles not one per choice");
+            const ts = try a.alloc([]const u8, cs.len);
+            for (et.array.items, ts) |x, *t| t.* = if (x == .string and lineOk(x.string)) x.string else return bad(key, "enum_titles not lines of text");
+            st.titles = ts;
+        }
+    }
+    if (o.get("server")) |sv| {
+        if (sv != .string or !validId(sv.string)) return bad(key, "server not a server's name");
+        st.server = sv.string;
+    }
+    const d = o.get("default") orelse return bad(key, "no default");
+    st.default = (try Value.read(a, kind, d)) orelse return bad(key, "a default not of its type");
+    if (!st.fits(st.default)) return bad(key, "a default out of its bounds or choices");
+    return st;
 }
 
 /// `{ "name", "title", "set": "<file>.json", "files": { "types",
@@ -1168,6 +1402,88 @@ const rust_manifest =
 
 fn parseTest(a: std.mem.Allocator, text: []const u8, id: []const u8) !?Plugin {
     return parse(a, text, id, "/p/rust", .user, "0.3.0");
+}
+
+test "a manifest's settings (#268): each type, bounds and choices; a title" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "pets", "name": "Pets", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "settings": { "title": "Pet panel", "properties": {
+        \\    "pets.kind": { "type": "string", "enum": ["cat", "dog"], "enum_titles": ["Cat", "Dog"], "default": "cat", "description": "Which pet walks in the panel." },
+        \\    "pets.speed": { "type": "number", "minimum": 1, "maximum": 10, "default": 3 },
+        \\    "pets.count": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2 },
+        \\    "pets.sleepy": { "type": "boolean", "default": true },
+        \\    "pets.name": { "type": "string", "max_length": 8, "default": "Rex" },
+        \\    "pets.toys": { "type": "array", "items": { "type": "string" }, "default": ["ball"] } } } } }
+    , "pets")).?;
+    try testing.expectEqualStrings("Pet panel", p.settings.title);
+    const ps = p.settings.properties;
+    try testing.expectEqual(6, ps.len);
+    try testing.expectEqualStrings("pets.kind", ps[0].key);
+    try testing.expectEqualStrings("cat", ps[0].default.string);
+    try testing.expectEqualStrings("Dog", ps[0].titles[1]);
+    try testing.expectEqualStrings("Which pet walks in the panel.", ps[0].description);
+    try testing.expectEqual(3, ps[1].default.number);
+    try testing.expectEqual(10, ps[1].maximum.?);
+    try testing.expectEqual(2, ps[2].default.integer);
+    try testing.expect(ps[3].default.boolean);
+    try testing.expectEqual(8, ps[4].max_length);
+    try testing.expectEqualStrings("ball", ps[5].default.strings[0]);
+    // What fits.
+    try testing.expect(ps[0].fits(.{ .string = "dog" }));
+    try testing.expect(!ps[0].fits(.{ .string = "fish" }));
+    try testing.expect(!ps[1].fits(.{ .number = 11 }));
+    try testing.expect(ps[2].fits(.{ .integer = 4 }));
+    try testing.expect(!ps[4].fits(.{ .string = "Rexanderson" }));
+    try testing.expect(!ps[3].fits(.{ .string = "yes" }));
+    try testing.expectEqual(Value{ .integer = 3 }, Value.of(.integer, .{ .integer = 3 }).?);
+    try testing.expectEqual(Value{ .number = 3 }, Value.of(.number, .{ .integer = 3 }).?);
+    try testing.expectEqual(null, Value.of(.integer, .{ .float = 2.5 }));
+    try testing.expectEqual(null, Value.of(.boolean, .{ .string = "true" }));
+}
+
+test "a manifest's settings (#268): wrong ones left out alone, warned; a server's and a language's keys" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const before = problems;
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "python", "name": "Python", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": {
+        \\    "settings": { "properties": {
+        \\      "python.analysis.typeCheckingMode": { "type": "string", "enum": ["off", "basic", "strict"], "default": "basic", "server": "pyright" },
+        \\      "rust.other": { "type": "boolean", "default": true },
+        \\      "python.bad type": { "type": "boolean", "default": true },
+        \\      "python.nodefault": { "type": "boolean" },
+        \\      "python.wrongdefault": { "type": "number", "default": "x" },
+        \\      "python.outofbounds": { "type": "number", "minimum": 1, "maximum": 2, "default": 3 },
+        \\      "python.spoof": { "type": "boolean", "default": true, "description": "a\u202eb" },
+        \\      "python.what": { "type": "object", "default": {} },
+        \\      "python.noserver": { "type": "boolean", "default": true, "server": "nope" } } },
+        \\    "language_servers": [ { "name": "pyright", "language": "python", "file_types": [".py"], "command": ["pyright-langserver", "--stdio"] } ] } }
+    , "python")).?;
+    try testing.expectEqualStrings("Python", p.settings.title);
+    try testing.expectEqual(1, p.settings.properties.len);
+    try testing.expectEqualStrings("pyright", p.settings.properties[0].server.?);
+    try testing.expectEqual(before + 8, problems);
+}
+
+test "a manifest's settings (#268): at most max_settings" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(a, "{ \"schema\": 1, \"id\": \"pets\", \"name\": \"Pets\", \"version\": \"1.0.0\", \"swala\": \">=0.1.0\", \"contributes\": { \"settings\": { \"properties\": {");
+    for (0..max_settings + 5) |k| try text.print(a, "{s}\"pets.s{d}\": {{ \"type\": \"boolean\", \"default\": true }}", .{ if (k > 0) "," else "", k });
+    try text.appendSlice(a, "} } } }");
+    const p = (try parseTest(a, text.items, "pets")).?;
+    try testing.expectEqual(max_settings, p.settings.properties.len);
 }
 
 test "a manifest's themes (#86): both variants, inside its folder, else left out naming it" {

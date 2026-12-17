@@ -640,6 +640,7 @@ const App = struct {
     /// runner, one turned on again starts fresh.
     fn setPanels(app: *App) !void {
         try app.view.plugin_panels.set(app.gpa, app.io, app.config.enabled);
+        try app.view.plugin_panels.useSettings(app.config, if (app.ui) |u| u.clock_ms else 0);
     }
 
     fn apply(app: *App) !void {
@@ -1117,6 +1118,7 @@ const App = struct {
         if (new_keys) try app.reloadKeys();
         try app.setPanels();
         try app.apply();
+        if (app.servers) |sv| try sv.reconfigure(); // plugin settings (#268)
         std.log.info("{s}: reloaded", .{configMod.file_name});
     }
 };
