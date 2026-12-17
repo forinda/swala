@@ -163,3 +163,23 @@ test "#262: a server's progress in the status bar until it ends" {
     try r.frame();
     for (r.ui.semantics) |n| try testing.expect(!std.mem.endsWith(u8, n.label, ": Indexing 10%"));
 }
+
+test "#262: a workspace symbol in a file that isn't a regular file (a FIFO) isn't opened; the window says so" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.initWith(source, caps);
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const fifo = try std.fmt.allocPrintSentinel(r.arena.allocator(), "{s}/pipe.zig", .{dir}, 0);
+    if (mkfifo(fifo, 0o644) != 0) return error.SkipZigTest;
+    r.key(.t, .{ .ctrl = true });
+    try r.frame();
+    try r.answer("workspace/symbol", try std.fmt.allocPrint(r.arena.allocator(), "[{{\"name\":\"other\",\"kind\":12,\"location\":{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":1}}}}}}}}]", .{fifo}));
+    r.key(.enter, .{});
+    try r.frame();
+    try testing.expectStringEndsWith(r.view.document.?.path, "a.zig");
+    try testing.expectEqualStrings("pipe.zig isn't a file; not opened.", r.view.notice.text());
+}
+
+extern "c" fn mkfifo(path: [*:0]const u8, mode: c_uint) c_int;

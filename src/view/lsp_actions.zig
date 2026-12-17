@@ -63,6 +63,10 @@ pub fn openReference(v: *View, k: usize) !bool {
     if (k >= sv.refs.places.len) return false;
     const place = sv.refs.places[k];
     const here = if (v.files) |fs| (if (fs.find(place.path)) |o| v.document == &o.doc else false) else false;
+    if (!here and !sv.regularFile(place.path)) {
+        v.say(.warning, "{s} isn't a file; not opened.", .{std.fs.path.basename(place.path)});
+        return false;
+    }
     if (!here and !try v.openFile(place.path)) return false;
     const doc = v.document orelse return false;
     const at = Servers.offsetsOf(place, doc);

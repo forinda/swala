@@ -758,6 +758,12 @@ pub fn filesChanged(s: *Servers, created: []const []const u8, changed: []const [
     for (s.servers.items) |sv| try sv.client.didChangeWatchedFiles(events.items);
 }
 
+/// Whether `path` is a regular file: a place a server names is opened
+/// only then (a FIFO would hold the open, and the window).
+pub fn regularFile(s: *const Servers, path: []const u8) bool {
+    return if (s.files.dir.statFile(s.files.io, path, .{})) |st| st.kind == .file else |_| false;
+}
+
 /// Whether `doc`'s server offers code actions: the gutter's light bulb.
 pub fn offersActions(s: *Servers, doc: *const Document) bool {
     const sv, _ = s.entryOf(doc) orelse return false;

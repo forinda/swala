@@ -160,6 +160,10 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
 
 fn goTo(v: *View, y: Servers.Symbol) !bool {
     const here = if (v.document) |d| std.mem.eql(u8, d.target, y.path) else false;
+    if (!here and !v.servers.?.regularFile(y.path)) {
+        v.say(.warning, "{s} isn't a file; not opened.", .{std.fs.path.basename(y.path)});
+        return false;
+    }
     if (!here and !try v.openFile(y.path)) return false;
     const doc = v.document orelse return false;
     const at = Servers.offsetsOf(y.place, doc);
