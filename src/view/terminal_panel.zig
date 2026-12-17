@@ -265,15 +265,21 @@ pub const Terminals = struct {
         return true;
     }
 
-    /// Text pasted into the shown terminal: wrapped when the program
-    /// asked for bracketed paste, its own end marker taken out.
+    /// Text pasted into the shown terminal, whole or not at all: wrapped
+    /// when the program asked for bracketed paste, with every ESC taken
+    /// out of it (as xterm does) so no part of it can end the paste and
+    /// run as typed.
     pub fn paste(p: *Terminals, text: []const u8) void {
         const t = p.current() orelse return;
         if (!t.screen.bracketedPaste()) return p.send(text);
-        p.send("\x1b[200~");
-        var it = std.mem.splitSequence(u8, text, "\x1b[201~");
-        while (it.next()) |part| p.send(part);
-        p.send("\x1b[201~");
+        const gpa = p.gpa.?;
+        var buf: std.ArrayList(u8) = .empty;
+        defer buf.deinit(gpa);
+        buf.ensureTotalCapacity(gpa, text.len + 12) catch return;
+        buf.appendSliceAssumeCapacity("\x1b[200~");
+        for (text) |b| if (b != 0x1b) buf.appendAssumeCapacity(b);
+        buf.appendSliceAssumeCapacity("\x1b[201~");
+        p.send(buf.items);
     }
 
     /// The wheel over the grid: `steps` lines (down positive).
@@ -433,4 +439,23 @@ fn appendCp(a: std.mem.Allocator, out: *std.ArrayList(u8), cp: u21) !void {
     var b: [4]u8 = undefined;
     const n = std.unicode.utf8Encode(cp, &b) catch return out.append(a, '?');
     try out.appendSlice(a, b[0..n]);
+}
+
+test "terminal paste (#93): bracketed, no ESC of the text left, so a marker split around one can't end the paste; whole or nothing" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    var p: Terminals = .{ .gpa = gpa, .io = std.testing.io };
+    defer p.deinit(null);
+    try p.spawn(4, 20);
+    const t = p.current().?;
+    t.screen.feed("\x1b[?2004h");
+    p.paste("a\x1b[20\x1b[201~1~b\x1b[201~c");
+    try std.testing.expectEqualStrings("\x1b[200~a[20[201~1~b[201~c\x1b[201~", t.input.items);
+    // Past the input bound: nothing sent, not a part.
+    t.input.clearRetainingCapacity();
+    const big = try gpa.alloc(u8, max_input);
+    defer gpa.free(big);
+    @memset(big, 'x');
+    p.paste(big);
+    try std.testing.expectEqual(0, t.input.items.len);
 }

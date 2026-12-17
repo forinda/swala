@@ -128,3 +128,15 @@ test "terminal (#93): Escape is the shell's (vi needs it), the keys stay on the 
     try h.frame();
     try std.testing.expect(!termNode(&h).?.state.focused);
 }
+
+test "terminal (#93): an agent or remote client can't open or toggle a terminal" {
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const commands = @import("../../commands.zig");
+    try std.testing.expectError(error.NotAllowed, commands.run(&h.view, arena.allocator(), 7, "toggle_terminal", null));
+    try std.testing.expectError(error.NotAllowed, commands.run(&h.view, arena.allocator(), 7, "new_terminal", null));
+    try std.testing.expect(!h.view.terminals.shown and !h.view.terminals.want_new);
+}
