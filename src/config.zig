@@ -167,6 +167,8 @@ pub const LanguageServer = struct {
     settings: ?std.json.Value = null,
     /// The plugin it came from (#96); null: config.json's.
     plugin: ?[]const u8 = null,
+    /// Its name in that plugin (#268: its settings say it).
+    server: ?[]const u8 = null,
     /// How to install its program (a plugin's, #212), said when it's missing.
     install_hint: []const u8 = "",
     /// A plugin's server named in config.json (`"rust": "b-rust:ra"`, or
@@ -775,6 +777,49 @@ pub const Config = struct {
         return st.default;
     }
 
+    /// The settings plugin server `ls` is given (#268): its plugin's
+    /// settings that name it, as nested objects by their keys' dots, each
+    /// config.json's value or its default; null when there are none.
+    pub fn serverSettings(c: *const Config, a: std.mem.Allocator, ls: LanguageServer) error{OutOfMemory}!?std.json.Value {
+        const id = ls.plugin orelse return null;
+        const name = ls.server orelse return null;
+        const p = for (c.enabled) |p| {
+            if (std.mem.eql(u8, p.id, id)) break p;
+        } else return null;
+        var root: ?std.json.Value = null;
+        for (p.settings.properties) |*st| {
+            const for_it = st.server orelse continue;
+            if (!std.mem.eql(u8, for_it, name)) continue;
+            if (root == null) root = .{ .object = .empty };
+            var at = &root.?;
+            var parts = std.mem.splitScalar(u8, st.key, '.');
+            while (parts.next()) |part| {
+                const last = parts.peek() == null;
+                const e = try at.object.getOrPut(a, part);
+                if (last) {
+                    e.value_ptr.* = try jsonOf(a, c.setting(st));
+                } else if (!e.found_existing or e.value_ptr.* != .object) e.value_ptr.* = .{ .object = .empty };
+                at = e.value_ptr;
+                if (last) break;
+            }
+        }
+        return root;
+    }
+
+    fn jsonOf(a: std.mem.Allocator, v: plugin.Value) error{OutOfMemory}!std.json.Value {
+        return switch (v) {
+            .boolean => |b| .{ .bool = b },
+            .number => |n| .{ .float = n },
+            .integer => |n| .{ .integer = n },
+            .string => |t| .{ .string = t },
+            .strings => |l| blk: {
+                var arr: std.json.Array = .init(a);
+                for (l) |t| try arr.append(.{ .string = t });
+                break :blk .{ .array = arr };
+            },
+        };
+    }
+
     /// Which layer set `key` (#268); null: the default (unset, or not
     /// fitting its setting).
     pub fn settingFrom(c: *const Config, key: []const u8) ?layersMod.Kind {
@@ -874,7 +919,7 @@ pub const Config = struct {
     }
 
     fn fromPlugin(id: []const u8, s: plugin.Server, language: []const u8) LanguageServer {
-        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id, .install_hint = s.install_hint };
+        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id, .server = s.name, .install_hint = s.install_hint };
     }
 
     /// Each `pick` replaced by the plugin's server it names; one naming
@@ -1415,6 +1460,27 @@ test "plugin settings (#268): a disabled plugin's values kept untouched; a dotte
     defer c.deinit();
     try testing.expectEqual(1, c.plugin_values.len);
     try testing.expectEqualStrings("pets.kind", c.plugin_values[0].key);
+}
+
+const py_plugin = .{ "python", "{ \"settings\": { \"properties\": { \"python.analysis.typeCheckingMode\": { \"type\": \"string\", \"enum\": [\"off\", \"basic\", \"strict\"], \"default\": \"basic\", \"server\": \"pyright\" }, \"python.analysis.extra\": { \"type\": \"array\", \"items\": { \"type\": \"string\" }, \"default\": [], \"server\": \"pyright\" }, \"python.other\": { \"type\": \"boolean\", \"default\": true } } }, \"language_servers\": [ { \"name\": \"pyright\", \"language\": \"python\", \"command\": [\"pyright-langserver\"] } ] }" };
+
+test "plugin settings (#268): a server's, nested by their keys' dots, values or defaults" {
+    var set = try testPlugins(&.{py_plugin});
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var c = try loadTest(&tmp, "{}", "{ \"python.analysis.typeCheckingMode\": \"strict\" }", &set);
+    defer c.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const v = (try c.serverSettings(arena.allocator(), serverFor(&c, "python").?)).?;
+    const analysis = v.object.get("python").?.object.get("analysis").?.object;
+    try testing.expectEqualStrings("strict", analysis.get("typeCheckingMode").?.string);
+    try testing.expectEqual(0, analysis.get("extra").?.array.items.len);
+    // Not the server's: left out.
+    try testing.expectEqual(null, v.object.get("python").?.object.get("other"));
+    // A server with no settings declared: none.
+    try testing.expectEqual(null, try c.serverSettings(arena.allocator(), .{ .language = "x", .command = null }));
 }
 
 test "the user's null turns a plugin's server off" {

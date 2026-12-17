@@ -1117,6 +1117,7 @@ const App = struct {
         if (new_keys) try app.reloadKeys();
         try app.setPanels();
         try app.apply();
+        if (app.servers) |sv| try sv.reconfigure(); // plugin settings (#268)
         std.log.info("{s}: reloaded", .{configMod.file_name});
     }
 };
