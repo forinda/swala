@@ -140,3 +140,95 @@ test "terminal (#93): an agent or remote client can't open or toggle a terminal"
     try std.testing.expectError(error.NotAllowed, commands.run(&h.view, arena.allocator(), 7, "new_terminal", null));
     try std.testing.expect(!h.view.terminals.shown and !h.view.terminals.want_new);
 }
+
+/// The middle of cell (`row`, `col`) of the shown terminal's grid.
+fn cellPoint(h: *Harness, row: f32, col: f32) zui.Event.Point {
+    const p = &h.view.terminals;
+    return .{ .x = p.grid_rect.x + (col + 0.5) * p.cell.w, .y = p.grid_rect.y + (row + 0.5) * p.cell.h };
+}
+
+fn press(h: *Harness, at: zui.Event.Point, pressed: bool, time: u32, mods: zui.Mods) void {
+    h.w.inject(.{ .pointer_motion = at });
+    h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = pressed, .x = at.x, .y = at.y, .time = time, .mods = mods } });
+}
+
+/// A shell in the dock showing two known lines at its top.
+fn twoLines(h: *Harness) !void {
+    try open(h);
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("clear; printf 'alpha beta-gamma delta\\nsee https://ex.ample/p.\\n'") });
+    h.key(.enter, .{});
+    try waitFor(h, "see https://ex.ample/p.");
+}
+
+test "terminal (#93): a drag selects, made the primary selection; Ctrl+Shift+C copies it; double and triple clicks select a word and a line" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try twoLines(&h);
+    defer h.deinit();
+    const t = h.view.terminals.current().?;
+    // A drag from "beta" into "delta".
+    press(&h, cellPoint(&h, 0, 6), true, 1000, .{});
+    try h.frame();
+    h.w.inject(.{ .pointer_motion = cellPoint(&h, 0, 18) });
+    try h.frame();
+    press(&h, cellPoint(&h, 0, 18), false, 1050, .{});
+    try h.frame();
+    try std.testing.expectEqualStrings("beta-gamma de", h.w.primarySelection().?);
+    h.key(.c, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("beta-gamma de", h.w.clipboard().?);
+    // Two presses on one cell: its word ("-" inside it). Three: the line.
+    for ([_]u32{ 5000, 5100 }) |time| {
+        press(&h, cellPoint(&h, 0, 8), true, time, .{});
+        press(&h, cellPoint(&h, 0, 8), false, time + 10, .{});
+    }
+    try h.frame();
+    try std.testing.expectEqualStrings("beta-gamma", h.w.primarySelection().?);
+    press(&h, cellPoint(&h, 0, 8), true, 5200, .{});
+    press(&h, cellPoint(&h, 0, 8), false, 5210, .{});
+    try h.frame();
+    try std.testing.expectEqualStrings("alpha beta-gamma delta", h.w.primarySelection().?);
+    // Shift+click extends from where the selection started.
+    press(&h, cellPoint(&h, 0, 0), true, 9000, .{});
+    press(&h, cellPoint(&h, 0, 0), false, 9010, .{});
+    press(&h, cellPoint(&h, 1, 2), true, 9900, .{ .shift = true });
+    press(&h, cellPoint(&h, 1, 2), false, 9910, .{ .shift = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("alpha beta-gamma delta\nsee", h.w.primarySelection().?);
+    // A single click clears it; Ctrl+Shift+C with nothing selected
+    // copies nothing and sends nothing.
+    press(&h, cellPoint(&h, 1, 0), true, 20000, .{});
+    press(&h, cellPoint(&h, 1, 0), false, 20010, .{});
+    try h.frame();
+    try std.testing.expect(!t.screen.hasSelection());
+    h.key(.c, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("beta-gamma de", h.w.clipboard().?);
+    try std.testing.expectEqual(0, t.input.items.len);
+}
+
+test "terminal (#93): a hand over a link; Ctrl+click opens it (said when it can't), a plain click doesn't" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try twoLines(&h);
+    defer h.deinit();
+    h.w.inject(.{ .pointer_motion = cellPoint(&h, 1, 8) });
+    try h.frame();
+    try std.testing.expectEqual(.pointer, h.w.cursor);
+    h.w.inject(.{ .pointer_motion = cellPoint(&h, 0, 1) });
+    try h.frame();
+    try std.testing.expectEqual(.text, h.w.cursor);
+    press(&h, cellPoint(&h, 1, 8), true, 100, .{});
+    press(&h, cellPoint(&h, 1, 8), false, 110, .{});
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.notice.len);
+    // No portal in a test: it says so.
+    press(&h, cellPoint(&h, 1, 8), true, 9000, .{ .ctrl = true });
+    press(&h, cellPoint(&h, 1, 8), false, 9010, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "portal") != null);
+}

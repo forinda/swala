@@ -204,11 +204,147 @@ pub const Screen = struct {
         return s.term.screens.active.pages.viewport == .active;
     }
 
+    /// A place on the visible screen: row and column, 0-based.
+    pub const At = struct { row: u16, col: u16 };
+
+    /// What a selection grows by: a cell, a word (double click), a line
+    /// (triple click).
+    pub const Unit = enum { cell, word, line };
+
+    /// Where a word ends, as Ghostty's defaults: blanks, quotes, brackets
+    /// and the separators of paths and lists. `/`, `.`, `-` stay inside
+    /// a word, so a path or a URL is one.
+    const word_boundaries = [_]u21{ 0, ' ', '\t', '\'', '"', 0x2502, '`', '|', ':', ';', ',', '(', ')', '[', ']', '{', '}', '<', '>', '$' };
+
+    fn pinAt(s: *Screen, at: At) ?vt.Pin {
+        return s.term.screens.active.pages.pin(.{ .viewport = .{ .x = at.col, .y = at.row } });
+    }
+
+    /// Selects from `from` to `to` (either order), grown to whole words or
+    /// lines at both ends. The selection is kept on the text through
+    /// output and scrolling (libghostty-vt tracks it) until cleared, or
+    /// the program switches screens.
+    pub fn select(s: *Screen, from: At, to: At, unit: Unit) void {
+        const scr = s.term.screens.active;
+        const a = s.pinAt(from) orelse return;
+        const b = s.pinAt(to) orelse return;
+        const first, const last = if (b.before(a)) .{ b, a } else .{ a, b };
+        const sel: vt.Selection = switch (unit) {
+            .cell => .init(first, last, false),
+            .word, .line => .init(s.unitAt(first, unit).topLeft(scr), s.unitAt(last, unit).bottomRight(scr), false),
+        };
+        scr.select(sel) catch {};
+    }
+
+    fn unitAt(s: *Screen, pin: vt.Pin, unit: Unit) vt.Selection {
+        const scr = s.term.screens.active;
+        const got = switch (unit) {
+            .word => scr.selectWord(pin, &word_boundaries),
+            .line => scr.selectLine(.{ .pin = pin }),
+            .cell => null,
+        };
+        return got orelse .init(pin, pin, false);
+    }
+
+    pub fn clearSelection(s: *Screen) void {
+        s.term.screens.active.clearSelection();
+    }
+
+    pub fn hasSelection(s: *const Screen) bool {
+        return s.term.screens.active.selection != null;
+    }
+
+    /// The columns of visible row `y` that are selected, `[from, to)`;
+    /// null when none are.
+    pub fn selectedIn(s: *Screen, y: u16) ?[2]u16 {
+        const scr = s.term.screens.active;
+        const sel = scr.selection orelse return null;
+        const pin = scr.pages.pin(.{ .viewport = .{ .y = y } }) orelse return null;
+        const in = sel.containedRow(scr, pin) orelse return null;
+        const tl = in.topLeft(scr);
+        const br = in.bottomRight(scr);
+        return .{ @intCast(tl.x), @intCast(br.x + 1) };
+    }
+
+    /// The selected text, soft-wrapped lines joined, blanks around it
+    /// trimmed; null with nothing selected.
+    pub fn selectionText(s: *Screen, gpa: std.mem.Allocator) !?[:0]const u8 {
+        const scr = s.term.screens.active;
+        const sel = scr.selection orelse return null;
+        return try scr.selectionString(gpa, .{ .sel = sel, .trim = true });
+    }
+
+    /// The link at `at`, copied into `buf`: the program's (OSC 8), else
+    /// a plain `http://`, `https://` or `file://` URL written there.
+    /// ponytail: a plain URL is read on its row alone, not across a
+    /// soft wrap; OSC 8 links are, being on every cell.
+    pub fn linkAt(s: *Screen, at: At, buf: []u8) ?[]const u8 {
+        const pin = s.pinAt(at) orelse return null;
+        const rc = pin.rowAndCell();
+        if (rc.cell.hyperlink) {
+            const page = pin.node.page();
+            if (page.lookupHyperlink(rc.cell)) |id| {
+                const uri = page.hyperlink_set.get(page.memory, id).uri.slice(page.memory);
+                if (uri.len <= buf.len) {
+                    @memcpy(buf[0..uri.len], uri);
+                    return buf[0..uri.len];
+                }
+            }
+        }
+        // The row as bytes, a byte a column (anything not ASCII ends a URL).
+        var line: [1000]u8 = undefined;
+        const row0 = s.pinAt(.{ .row = at.row, .col = 0 }) orelse return null;
+        const cells = row0.cells(.all);
+        const n = @min(cells.len, line.len);
+        for (cells[0..n], line[0..n]) |*c, *b| {
+            const cp = if (c.hasText()) c.codepoint() else ' ';
+            b.* = if (cp < 0x7f and cp > ' ') @intCast(cp) else ' ';
+        }
+        const url = urlAt(line[0..n], at.col) orelse return null;
+        if (url.len > buf.len) return null;
+        @memcpy(buf[0..url.len], url);
+        return buf[0..url.len];
+    }
+
     /// The title a program set (OSC 0 or 2); empty if none.
     pub fn title(s: *Screen) []const u8 {
         return s.term.getTitle() orelse "";
     }
 };
+
+/// The URL in `line` that column `col` is on, if any: a run of URL
+/// characters from `http://`, `https://` or `file://`, closing
+/// punctuation left off its end (as a sentence's full stop).
+pub fn urlAt(line: []const u8, col: usize) ?[]const u8 {
+    if (col >= line.len) return null;
+    var from: usize = 0;
+    while (from < line.len) {
+        const rest = line[from..];
+        const i = inline for (.{ "https://", "http://", "file://" }) |scheme| {
+            if (std.mem.indexOf(u8, rest, scheme)) |k| break k;
+        } else return null;
+        // The earliest scheme from here.
+        var start = from + i;
+        inline for (.{ "https://", "http://", "file://" }) |scheme| if (std.mem.indexOf(u8, rest, scheme)) |k| {
+            start = @min(start, from + k);
+        };
+        var end = start;
+        while (end < line.len and urlByte(line[end])) end += 1;
+        while (end > start and std.mem.indexOfScalar(u8, ".,;:!?'\")]}>", line[end - 1]) != null) {
+            // A closing bracket the URL opened stays: (wiki/Foo_(bar)).
+            if (line[end - 1] == ')' and std.mem.count(u8, line[start .. end - 1], "(") > std.mem.count(u8, line[start .. end - 1], ")")) break;
+            end -= 1;
+        }
+        const scheme_end = std.mem.indexOf(u8, line[start..end], "://").? + 3;
+        if (col >= start and col < end and end > start + scheme_end) return line[start..end];
+        from = @max(end, start + 1);
+    }
+    return null;
+}
+
+fn urlByte(b: u8) bool {
+    return std.ascii.isAlphanumeric(b) or std.mem.indexOfScalar(u8, "-._~:/?#[]@!$&'()*+,;=%", b) != null;
+}
 
 const testing = std.testing;
 fn testColors() Colors {
@@ -335,4 +471,60 @@ test "vt (#92): every prefix and byte flip of a corpus of escapes feeds without 
         defer s.destroy();
         s.feed(&buf);
     };
+}
+
+test "vt (#93): a plain URL under a column: its scheme to its end, closing punctuation off, a bracket it opened kept" {
+    const line = "see https://example.com/a?b=1. and (http://x.org/wiki/F_(b)) or file:///tmp/a.txt";
+    try testing.expectEqualStrings("https://example.com/a?b=1", urlAt(line, 4).?);
+    try testing.expectEqualStrings("https://example.com/a?b=1", urlAt(line, 28).?);
+    try testing.expectEqual(null, urlAt(line, 29)); // the full stop
+    try testing.expectEqual(null, urlAt(line, 0));
+    try testing.expectEqualStrings("http://x.org/wiki/F_(b)", urlAt(line, 40).?);
+    try testing.expectEqualStrings("file:///tmp/a.txt", urlAt(line, line.len - 1).?);
+    try testing.expectEqual(null, urlAt("https:// alone", 2));
+    try testing.expectEqual(null, urlAt("x", 5));
+}
+
+test "vt (#93): selections by cell, word and line, kept on their text as it scrolls, read as text" {
+    const s = try Screen.create(testing.allocator, testing.io, 4, 20, testColors());
+    defer s.destroy();
+    s.feed("one two-three four\r\nsecond line here");
+    s.select(.{ .row = 0, .col = 4 }, .{ .row = 0, .col = 6 }, .cell);
+    var t = (try s.selectionText(testing.allocator)).?;
+    try testing.expectEqualStrings("two", t);
+    testing.allocator.free(t);
+    try testing.expectEqual([2]u16{ 4, 7 }, s.selectedIn(0).?);
+    try testing.expectEqual(null, s.selectedIn(1));
+    // Backwards, by word: from "four" back to "two-three".
+    s.select(.{ .row = 0, .col = 15 }, .{ .row = 0, .col = 5 }, .word);
+    t = (try s.selectionText(testing.allocator)).?;
+    try testing.expectEqualStrings("two-three four", t);
+    testing.allocator.free(t);
+    s.select(.{ .row = 1, .col = 2 }, .{ .row = 1, .col = 2 }, .line);
+    t = (try s.selectionText(testing.allocator)).?;
+    try testing.expectEqualStrings("second line here", t);
+    testing.allocator.free(t);
+    // Output scrolls it up a row: the selection goes with its text.
+    s.feed("\r\na\r\nb\r\nc");
+    try testing.expectEqual(null, s.selectedIn(1));
+    try testing.expect(s.selectedIn(0) != null);
+    t = (try s.selectionText(testing.allocator)).?;
+    try testing.expectEqualStrings("second line here", t);
+    testing.allocator.free(t);
+    s.clearSelection();
+    try testing.expect(!s.hasSelection());
+    try testing.expectEqual(null, try s.selectionText(testing.allocator));
+}
+
+test "vt (#93): a link under a cell: the program's (OSC 8) first, else a plain URL" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 40, testColors());
+    defer s.destroy();
+    s.feed("\x1b]8;;https://a.example/x\x1b\\click\x1b]8;;\x1b\\ then https://b.example/y.");
+    var buf: [256]u8 = undefined;
+    try testing.expectEqualStrings("https://a.example/x", s.linkAt(.{ .row = 0, .col = 2 }, &buf).?);
+    try testing.expectEqual(null, s.linkAt(.{ .row = 0, .col = 7 }, &buf));
+    try testing.expectEqualStrings("https://b.example/y", s.linkAt(.{ .row = 0, .col = 14 }, &buf).?);
+    try testing.expectEqual(null, s.linkAt(.{ .row = 2, .col = 0 }, &buf));
+    var small: [4]u8 = undefined;
+    try testing.expectEqual(null, s.linkAt(.{ .row = 0, .col = 2 }, &small));
 }

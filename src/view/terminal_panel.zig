@@ -19,11 +19,18 @@
 //!   (the text gets the keys back). Ctrl+Shift+V pastes (bracketed when
 //!   the program asked). The wheel and Shift+PageUp/PageDown scroll
 //!   through the scrollback; typing goes back to the bottom.
+//! - Selection: a drag selects by cell, a double click by word, a triple
+//!   click by line, Shift+click from the last press; libghostty-vt keeps
+//!   it on its text through output and scrolling. Let go, it's the
+//!   primary selection (a middle click pastes it); Ctrl+Shift+C copies
+//!   it. Ctrl+click opens a link (OSC 8, else a plain URL) through the
+//!   desktop's OpenURI portal; the pointer is a hand over one.
 //! - Read as a document: each line of the screen, the label "Terminal 1:
 //!   zsh" (#95 goes further).
 //!
 //! ponytail: one face for every cell (no bold or italic faces yet), no
-//! selection, no links, no mouse reporting; those are #93's next part.
+//! mouse reporting (a program asking for the mouse gets none; selecting
+//! works as ever); those are #93's next part.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -102,6 +109,16 @@ pub const Terminals = struct {
     grid_id: zui.Id = .none,
     grid_rect: zui.DrawList.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
     cell: struct { w: f32, h: f32 } = .{ .w = 8, .h = 16 },
+    /// The last press on the grid, for double and triple clicks.
+    last_press: ?struct { time: u32, at: vt.Screen.At, count: u8 } = null,
+    /// A press held on the grid selects as it moves: from where, by what.
+    drag: ?struct { from: vt.Screen.At, unit: vt.Screen.Unit } = null,
+    /// Where the last selection started, for Shift+click to extend it.
+    anchor: ?vt.Screen.At = null,
+    /// A link a Ctrl+click asked for, opened by the next build (it has
+    /// the frame's portal); what went wrong opening one, for the view.
+    open_link: ?[]u8 = null,
+    link_failed: ?anyerror = null,
     /// Why the last terminal couldn't open, said once by the view.
     failed: ?[]const u8 = null,
 
@@ -112,6 +129,7 @@ pub const Terminals = struct {
             gpa.destroy(t);
         }
         p.list.deinit(gpa);
+        if (p.open_link) |l| gpa.free(l);
         p.* = .{};
     }
 
@@ -288,6 +306,69 @@ pub const Terminals = struct {
         t.screen.scroll(@intFromFloat(@round(steps * 3)));
     }
 
+    /// The cell under a point of the grid, clamped onto it.
+    fn cellAt(p: *const Terminals, t: *const Term, x: f32, y: f32) vt.Screen.At {
+        const col = @floor((x - p.grid_rect.x) / p.cell.w);
+        const row = @floor((y - p.grid_rect.y) / p.cell.h);
+        return .{
+            .row = @intFromFloat(std.math.clamp(row, 0, @as(f32, @floatFromInt(t.rows -| 1)))),
+            .col = @intFromFloat(std.math.clamp(col, 0, @as(f32, @floatFromInt(t.cols -| 1)))),
+        };
+    }
+
+    /// A left press on the grid at (`x`, `y`): Ctrl opens the link there;
+    /// else one press starts a selection by cell, two by word, three by
+    /// line (within `double_ms` of the last, on its cell); Shift selects
+    /// from where the last press started.
+    pub fn press(p: *Terminals, x: f32, y: f32, time: u32, mods: zui.Mods, double_ms: u32) void {
+        const t = p.current() orelse return;
+        const at = p.cellAt(t, x, y);
+        if (mods.ctrl) {
+            var buf: [4096]u8 = undefined;
+            const link = t.screen.linkAt(at, &buf) orelse return;
+            const gpa = p.gpa orelse return;
+            if (p.open_link) |old| gpa.free(old);
+            p.open_link = gpa.dupe(u8, link) catch null;
+            return;
+        }
+        const count: u8 = if (p.last_press) |l|
+            (if (std.meta.eql(l.at, at) and time -% l.time <= double_ms) l.count % 3 + 1 else 1)
+        else
+            1;
+        p.last_press = .{ .time = time, .at = at, .count = count };
+        const unit: vt.Screen.Unit = switch (count) {
+            1 => .cell,
+            2 => .word,
+            else => .line,
+        };
+        if (mods.shift) if (p.anchor) |from| {
+            t.screen.select(from, at, .cell);
+            p.drag = .{ .from = from, .unit = .cell };
+            return;
+        };
+        p.anchor = at;
+        p.drag = .{ .from = at, .unit = unit };
+        if (unit == .cell) t.screen.clearSelection() else t.screen.select(at, at, unit);
+    }
+
+    /// The press let go: the selection made is the primary selection
+    /// (pasted by a middle click elsewhere), as in any X or Wayland
+    /// terminal.
+    pub fn release(p: *Terminals, f: *zui.Ui.Frame) !void {
+        if (p.drag == null) return;
+        p.drag = null;
+        const t = p.current() orelse return;
+        if (try t.screen.selectionText(f.arena)) |text| _ = try f.copyPrimary(text);
+    }
+
+    /// Ctrl+Shift+C: the selection to the clipboard; false with none.
+    pub fn copy(p: *Terminals, f: *zui.Ui.Frame) !bool {
+        const t = p.current() orelse return false;
+        const text = try t.screen.selectionText(f.arena) orelse return false;
+        _ = try f.copy(text);
+        return true;
+    }
+
     pub fn current(p: *Terminals) ?*Term {
         if (p.active >= p.list.items.len) return null;
         return p.list.items[p.active];
@@ -353,6 +434,23 @@ pub const Terminals = struct {
             t.screen.resize(rows, cols) catch {};
         }
         const it = try f.interact(p.grid_id, grid, .{ .click = true, .focus = true, .scroll = true });
+        // A held press selects as the pointer moves.
+        if (p.drag) |d| if (it.active) if (f.pointer) |pt| {
+            const at = p.cellAt(t, pt.x, pt.y);
+            if (d.unit != .cell or !std.meta.eql(at, d.from)) t.screen.select(d.from, at, d.unit);
+        };
+        // Over a link, a hand: Ctrl+click opens it.
+        if (it.hovered) {
+            var buf: [4096]u8 = undefined;
+            f.cursor = if (f.pointer) |pt| (if (t.screen.linkAt(p.cellAt(t, pt.x, pt.y), &buf) != null) .pointer else .text) else .text;
+        }
+        if (p.open_link) |link| {
+            p.open_link = null;
+            defer p.gpa.?.free(link);
+            _ = f.openUri(link) catch |err| {
+                p.link_failed = err;
+            };
+        }
         if (p.focus_grid) {
             p.focus_grid = false;
             f.focus(p.grid_id);
@@ -377,6 +475,12 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
             const start = col;
             while (col < row.len and std.meta.eql(row[col].bg, bg)) : (col += 1) {}
             if (!std.meta.eql(bg, colors.background)) try f.add(.{ .rect = .{ .rect = .{ .x = rect.x + @as(f32, @floatFromInt(start)) * cw, .y = y, .w = @as(f32, @floatFromInt(col - start)) * cw, .h = lh }, .color = bg } });
+        }
+        // The selection over the backgrounds, under the text.
+        if (t.screen.selectedIn(@intCast(ri))) |sel| {
+            const from: f32 = @floatFromInt(sel[0]);
+            const to: f32 = @floatFromInt(@min(sel[1], t.cols));
+            if (to > from) try f.add(.{ .rect = .{ .rect = .{ .x = rect.x + from * cw, .y = y, .w = (to - from) * cw, .h = lh }, .color = colors.selection } });
         }
         // Text: runs of one color, each cell at its column.
         col = 0;

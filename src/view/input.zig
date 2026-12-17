@@ -95,11 +95,19 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
         // The terminal (#93): keys are the shell's (Escape and Ctrl+K
         // too), but for swala's own (`terminalPasses`); Ctrl+Shift+V
         // pastes; the wheel scrolls back.
+        // A press held on the terminal ends where it's let go, on the
+        // grid or not.
+        if (e == .pointer_button and !e.pointer_button.pressed and e.pointer_button.button == .left and v.terminals.drag != null) try v.terminals.release(f);
         const on_term = v.terminals.grid_id != .none and f.targets.len == f.events.len and f.targets[ei] == v.terminals.grid_id;
         if (on_term) switch (e) {
             .key => |k| {
                 v.trackMods(k);
                 if (!k.pressed) continue;
+                if (k.key == .c and k.mods.ctrl and k.mods.shift) {
+                    _ = try v.terminals.copy(f);
+                    took = true;
+                    continue;
+                }
                 if (k.key == .v and k.mods.ctrl and k.mods.shift) {
                     if (try f.paste()) |text| v.terminals.paste(text) else v.terminal_paste = true;
                     took = true;
@@ -134,6 +142,16 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             .scroll => |sc| {
                 v.terminals.wheel(sc.steps_y);
                 continue;
+            },
+            // Presses select (and Ctrl+click opens a link); a middle
+            // click pastes the primary selection.
+            .pointer_button => |pb| {
+                const k = if (pointer_scale > 0) v.geometry.outputScale() / pointer_scale else 1;
+                switch (pb.button) {
+                    .left => if (pb.pressed) v.terminals.press(pb.x * k, pb.y * k, pb.time, pb.mods, f.system.double_click_ms orelse 400),
+                    .middle => if (pb.pressed) if (try f.pastePrimary()) |text| v.terminals.paste(text),
+                    else => {},
+                }
             },
             .preedit => continue,
             else => {},
@@ -1130,6 +1148,14 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     if (v.terminals.failed) |why| {
         v.terminals.failed = null;
         v.say(.warning, "{s}", .{why});
+    }
+    if (v.terminals.link_failed) |err| {
+        v.terminals.link_failed = null;
+        switch (err) {
+            error.NoPortal => v.say(.warning, "Links can't be opened here: there's no desktop portal to open them with", .{}),
+            error.UnsafeUri => v.say(.warning, "Only http, https, mailto and file links open", .{}),
+            else => v.say(.warning, "The link didn't open: {t}", .{err}),
+        }
     }
     // The command palette, over everything (a popup layer); what it
     // runs shows in this frame.
