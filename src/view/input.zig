@@ -92,6 +92,52 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
         // ...): those still run.
         // A paste the text asked for (Ctrl+V before the bar opened) is
         // still the text's.
+        // The terminal (#93): keys are the shell's (Escape and Ctrl+K
+        // too), but for swala's own (`terminalPasses`); Ctrl+Shift+V
+        // pastes; the wheel scrolls back.
+        const on_term = v.terminals.grid_id != .none and f.targets.len == f.events.len and f.targets[ei] == v.terminals.grid_id;
+        if (on_term) switch (e) {
+            .key => |k| {
+                v.trackMods(k);
+                if (!k.pressed) continue;
+                if (k.key == .v and k.mods.ctrl and k.mods.shift) {
+                    if (try f.paste()) |text| v.terminals.paste(text) else v.terminal_paste = true;
+                    took = true;
+                    continue;
+                }
+                switch (v.keymap.press(k)) {
+                    .action => |a| if (terminalPasses(a)) {
+                        took = true;
+                        if (try v.act(f, a, k, ei)) moved = true;
+                        continue;
+                    },
+                    .pending, .none => {},
+                }
+                v.keymap.reset();
+                // Keys with a sequence of their own: sent, and what they'd
+                // type not sent again.
+                took = v.terminals.key(k.key, k.mods);
+                continue;
+            },
+            .text => |t| {
+                if (drop_text) continue;
+                v.terminals.send(t.slice());
+                continue;
+            },
+            .paste => {
+                if (v.terminal_paste) {
+                    v.terminal_paste = false;
+                    if (try f.paste()) |text| v.terminals.paste(text);
+                }
+                continue;
+            },
+            .scroll => |sc| {
+                v.terminals.wheel(sc.steps_y);
+                continue;
+            },
+            .preedit => continue,
+            else => {},
+        };
         // A plugin's grid (#235): Escape gives the text the keys back, a
         // key the keymap binds is swala's, the rest the plugin's.
         const on_grid = v.plugin_panels.grid_id != .none and f.targets.len == f.events.len and f.targets[ei] == v.plugin_panels.grid_id;
@@ -484,6 +530,8 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .focus_explorer => if (!k.repeat) try v.focusExplorer(),
         .focus_problems => if (!k.repeat) try v.focusProblems(),
         .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
+        .toggle_terminal => if (!k.repeat) try v.toggleTerminal(),
+        .new_terminal => if (!k.repeat) try v.newTerminal(),
         .toggle_source_control => if (!k.repeat) try v.toggleSourceControl(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
         .restrict_folder => if (!k.repeat) try v.restrictFolder(),
@@ -990,7 +1038,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // The shown file's server's: Go's language items follow it.
     const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
-    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting, .outline_shown = v.outline_shown })) |entry| switch (entry) {
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting, .outline_shown = v.outline_shown })) |entry| switch (entry) {
         .action => |a| {
             v.menu_action = a;
             f.redraw_in = 0;
@@ -1072,6 +1120,17 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
             }
         }
     }
+    // The terminal dock (#93), lowest; under a page not built.
+    v.terminals.pump(f);
+    if (v.pageShown()) v.terminals.grid_id = .none else try v.terminals.build(f, panes[3], v.faces, v.textSize() * f.scale);
+    if (v.terminals.give_back) {
+        v.terminals.give_back = false;
+        f.focus(click_id);
+    }
+    if (v.terminals.failed) |why| {
+        v.terminals.failed = null;
+        v.say(.warning, "{s}", .{why});
+    }
     // The command palette, over everything (a popup layer); what it
     // runs shows in this frame.
     if (try v.buildPalette(f)) moved = true;
@@ -1110,7 +1169,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
 /// order: side bar, editor, panel, status bar; null with only one.
 // ponytail: a region gets its main control, not the one focused last in it.
 fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
-    var ids: [6]zui.Id = undefined;
+    var ids: [7]zui.Id = undefined;
     var n: usize = 0;
     if (v.explorer.shown and v.explorer.list_id != .none) {
         ids[n] = v.explorer.list_id;
@@ -1130,6 +1189,10 @@ fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, bac
         ids[n] = v.problems.list_id;
         n += 1;
     }
+    if (v.terminals.grid_id != .none) {
+        ids[n] = v.terminals.grid_id;
+        n += 1;
+    }
     if (v.status_bar_shown and v.status_id != .none) {
         ids[n] = v.status_id;
         n += 1;
@@ -1137,4 +1200,14 @@ fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, bac
     if (n == 1) return null;
     const here = std.mem.indexOfScalar(zui.Id, ids[0..n], at) orelse std.mem.indexOfScalar(zui.Id, ids[0..n], text_id).?; // elsewhere: as from the text
     return ids[if (back) (here + n - 1) % n else (here + 1) % n];
+}
+
+/// The keymap's actions that work over the terminal (#93), as VS Code's
+/// `terminal.integrated.commandsToSkipShell`: the window's own, not
+/// editing (Ctrl+C, Ctrl+W, Ctrl+K are the shell's).
+fn terminalPasses(a: @import("../keymap.zig").Action) bool {
+    return switch (a) {
+        .open_palette, .quick_open, .toggle_terminal, .new_terminal, .toggle_problems, .toggle_maximized_panel, .open_settings, .next_tab, .previous_tab, .switch_tab, .switch_tab_back, .focus_explorer, .focus_problems, .open_project_search, .select_theme => true,
+        else => false,
+    };
 }

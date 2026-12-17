@@ -807,7 +807,28 @@ const App = struct {
             _ = try app.followPlugins(false);
         };
         try app.takePluginReload();
+        app.syncTerminals(f);
         try app.view.build(f);
+    }
+
+    /// The terminal dock's set-up (#93): where shells start, in what
+    /// environment, and the theme's terminal colors (raised to 7:1 under
+    /// high contrast, #94), recoloring open terminals when they change.
+    fn syncTerminals(app: *App, f: *const zui.Ui.Frame) void {
+        const t = &app.view.terminals;
+        if (t.gpa == null) {
+            t.gpa = app.gpa;
+            t.io = app.io;
+        }
+        if (app.spawner) |sp| {
+            t.env = sp.env;
+            t.config_env = sp.config.env;
+        }
+        t.root = app.project.root;
+        const theme = app.theme orelse return;
+        var c = theme.terminalColors();
+        if (f.high_contrast and !theme.high_contrast) c = c.raise(7);
+        if (t.colors == null or !std.meta.eql(t.colors.?, c)) t.setColors(c);
     }
 
     /// The theme config.json names, loaded again from the layers'
@@ -1670,6 +1691,7 @@ test {
     _ = @import("terminal/pty.zig");
     _ = @import("terminal/colors.zig");
     _ = @import("terminal/vt.zig");
+    _ = @import("terminal/keys.zig");
     // Language servers run on Linux only (pipes and processes by syscall).
     if (@import("builtin").os.tag == .linux) {
         _ = @import("lsp/Client.zig");

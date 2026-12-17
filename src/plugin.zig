@@ -2671,7 +2671,10 @@ test "built-in plugins (#105): TypeScript and Emmet's manifests read whole" {
     const ts = (try parse(a, @embedFile("built_in_typescript"), "typescript", "/usr/share/swala/plugins/typescript", .distribution, "0.5.0")).?;
     try testing.expectEqual(4, ts.language_servers.len);
     for (ts.language_servers) |sv| {
-        try testing.expectEqualStrings("/usr/share/swala/plugins/typescript/bin/typescript-language-server", sv.command[0]);
+        // With no pinned download for this system (Windows), the command
+        // stays a name looked up on PATH.
+        const want = if (@import("lsp/download.zig").system != null) "/usr/share/swala/plugins/typescript/bin/typescript-language-server" else "typescript-language-server";
+        try testing.expectEqualStrings(want, sv.command[0]);
         if (@import("lsp/download.zig").system != null) try testing.expectEqualStrings("package/lib/cli.mjs", sv.download.?.program);
         try testing.expectEqual(.node, sv.runtime.?); // #259
     }
@@ -2681,7 +2684,7 @@ test "built-in plugins (#105): TypeScript and Emmet's manifests read whole" {
     // #263: ZLS asked of zigtools, on PATH first.
     const zig = (try parse(a, @embedFile("built_in_zig"), "zig", "/usr/share/swala/plugins/zig", .distribution, "0.5.0")).?;
     try testing.expectEqual(1, zig.language_servers.len);
-    try testing.expectEqualStrings("/usr/share/swala/plugins/zig/bin/zls", zig.language_servers[0].command[0]);
+    try testing.expectEqualStrings(if (@import("lsp/download.zig").system != null) "/usr/share/swala/plugins/zig/bin/zls" else "zls", zig.language_servers[0].command[0]);
     if (@import("lsp/download.zig").system != null) try testing.expectEqual(.zigtools, zig.language_servers[0].download.?.catalog.?);
 }
 

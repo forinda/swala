@@ -10,6 +10,6 @@
   desktop session's `PATH`. Debian's and Ubuntu's `~/.profile` add it at login once it exists; elsewhere add it there.
 - **Fonts:** swala uses the fonts `font` (or `SWALA_FONT`) names, `monospace` by default (the system's), then its
   bundled JetBrains Mono. A font it can't read is named in the log.
-- **Logs** go to stderr, or to `SWALA_LOG_FILE`. `SWALA_LOG=debug` shows everything.
+- **Logs** go to stderr, or to `SWALA_LOG_FILE`. `SWALA_LOG=debug` shows everything but the terminal's screen, whose scopes (`stream`, `osc`, `screen`, …) show errors only unless named (`SWALA_LOG=stream:debug`).
 - **No syntax colors for a language:** a grammar that crashed swala is turned off; delete its flag in
   `~/.local/state/swala` to try it again.

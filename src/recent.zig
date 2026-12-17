@@ -166,7 +166,7 @@ pub const Recent = struct {
 pub fn inside(folder: []const u8, path: []const u8) bool {
     if (folder.len == 0) return false;
     if (!std.mem.startsWith(u8, path, folder) or path.len == folder.len) return false;
-    return folder[folder.len - 1] == '/' or path[folder.len] == '/';
+    return std.fs.path.isSep(folder[folder.len - 1]) or std.fs.path.isSep(path[folder.len]);
 }
 
 /// An absolute path on one line that fits.
@@ -255,6 +255,11 @@ test "inside (#265): a folder's own files and folders, not a sibling sharing its
     try testing.expect(inside("/", "/etc/hosts"));
     try testing.expect(inside("/code/app/", "/code/app/main.zig"));
     try testing.expect(!inside("", "/code/app/main.zig")); // no folder: nothing in it, no index past its end
+    // Windows' real paths are written with backslashes.
+    if (@import("builtin").os.tag == .windows) {
+        try testing.expect(inside("C:\\code\\app", "C:\\code\\app\\main.zig"));
+        try testing.expect(!inside("C:\\code\\app", "C:\\code\\app2\\main.zig"));
+    }
 }
 
 test "add (#265): a folder opened takes out the files listed inside it, as the next start would" {

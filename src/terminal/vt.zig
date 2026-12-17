@@ -179,6 +179,31 @@ pub const Screen = struct {
         return .{ .row = c.y, .col = c.x, .visible = s.term.modes.get(.cursor_visible) };
     }
 
+    /// Arrow keys as `ESC O A` (DECCKM), not `ESC [ A`.
+    pub fn applicationCursor(s: *const Screen) bool {
+        return s.term.modes.get(.cursor_keys);
+    }
+
+    /// Pastes wrapped in `ESC [200~` … `ESC [201~` (mode 2004).
+    pub fn bracketedPaste(s: *const Screen) bool {
+        return s.term.modes.get(.bracketed_paste);
+    }
+
+    /// The view moved `lines` through the scrollback (up negative).
+    pub fn scroll(s: *Screen, lines: isize) void {
+        s.term.scrollViewport(.{ .delta = lines });
+    }
+
+    /// The view back at the bottom, where the program writes.
+    pub fn scrollToBottom(s: *Screen) void {
+        s.term.scrollViewport(.bottom);
+    }
+
+    /// Whether the view is at the bottom (not in the scrollback).
+    pub fn atBottom(s: *const Screen) bool {
+        return s.term.screens.active.pages.viewport == .active;
+    }
+
     /// The title a program set (OSC 0 or 2); empty if none.
     pub fn title(s: *Screen) []const u8 {
         return s.term.getTitle() orelse "";
@@ -253,6 +278,26 @@ test "vt (#92): device attributes and cursor position reports are answered, boun
     try testing.expect(s.replies().len <= max_replies and s.replies().len > max_replies - 16);
 }
 
+test "vt (#93): modes programs set, and scrolling through the scrollback and back" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 10, testColors());
+    defer s.destroy();
+    try testing.expect(!s.applicationCursor() and !s.bracketedPaste());
+    s.feed("\x1b[?1h\x1b[?2004h");
+    try testing.expect(s.applicationCursor() and s.bracketedPaste());
+    for (0..10) |i| {
+        var b: [8]u8 = undefined;
+        s.feed(try std.fmt.bufPrint(&b, "l{d}\r\n", .{i}));
+    }
+    try testing.expect(s.atBottom());
+    s.scroll(-3);
+    try testing.expect(!s.atBottom());
+    var buf: [10]Screen.Cell = undefined;
+    try testing.expectEqual('l', s.row(0, &buf)[0].cp);
+    try testing.expectEqual('5', s.row(0, &buf)[1].cp);
+    s.scrollToBottom();
+    try testing.expect(s.atBottom());
+}
+
 test "vt (#92): the title, a resize, the alternate screen and back" {
     const s = try Screen.create(testing.allocator, testing.io, 3, 10, testColors());
     defer s.destroy();
@@ -272,6 +317,10 @@ test "vt (#92): the title, a resize, the alternate screen and back" {
 }
 
 test "vt (#92): every prefix and byte flip of a corpus of escapes feeds without failing" {
+    // libghostty-vt warns of sequences it doesn't do; flips make many.
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
     const corpus = "\x1b[1;31mred\x1b[0m\x1b[?1049h\x1b]0;t\x07\x1b[10;20r\x1b[5L\x1b[3P\x1b[2X\x1bP+q544e\x1b\\\x1b]8;;https://x\x1b\\link\x1b]8;;\x1b\\\x1b[38;2;1;2;3m\xe4\xb8\xad\xf0\x9f\x98\x80\x1b[?1006h\x1b[6n";
     var buf: [corpus.len]u8 = undefined;
     for (0..corpus.len + 1) |n| {

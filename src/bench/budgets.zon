@@ -55,9 +55,10 @@
     .{ .name = "type_100k_carets", .best = 2300, .allocs = 9084403, .kb = 507392 },
     // swala's own repository (CI's checkout): it grows with every story,
     // so these two are held loosely, about twice what's measured (HEAD
-    // read: 756 allocations, 9216 KiB; status: 1 ms, 27, 192 KiB). Raise
-    // them when its tree has doubled.
-    .{ .name = "git_read_head", .best = 180, .allocs = 1200, .kb = 18432 },
+    // read at 378 files: 1512 allocations, 14566 KiB, raised from 199
+    // files' 756 and 9216; status: 1 ms, 27, 192 KiB). Raise them when
+    // its tree has doubled again.
+    .{ .name = "git_read_head", .best = 180, .allocs = 3000, .kb = 36864 },
     .{ .name = "git_status", .best = 20, .allocs = 60, .kb = 512 },
     // Line diffs (#22): a 100,000-line file, a line in a hundred edited;
     // 1,000 files of 50 lines. Set loosely before the batch's bench run;
