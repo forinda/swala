@@ -47,7 +47,12 @@ pub const Disk = struct {
     }
 };
 
-pub const OpenError = Rope.FileError || std.Io.File.OpenError || error{OutOfMemory};
+pub const OpenError = Rope.FileError || std.Io.File.OpenError || std.Io.File.StatError || error{
+    OutOfMemory,
+    /// A FIFO, socket or device: opening it could wait for ever, or read
+    /// without end.
+    NotAFile,
+};
 
 /// Opens `path` in `dir`: mapped, its lines counted in the background.
 // ponytail: the file must exist; opening a new file comes with a file
@@ -59,9 +64,16 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, path: []const u
 /// `open`, and `counted` is called (from the counting thread) once the
 /// lines are counted: the window wakes to show the numbers.
 pub fn openCounted(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, path: []const u8, counted: ?Rope.Done) OpenError!Document {
+    // Only a regular file (a link to one too). Checked before the open,
+    // which would wait on a FIFO for a writer, and again on what was
+    // opened, in case the path changed in between.
+    // ponytail: a FIFO put in its place between the two still blocks the
+    // open; opening non-blocking needs std.Io's open flags to allow it.
+    if ((try dir.statFile(io, path, .{})).kind != .file) return error.NotAFile;
     const file = try dir.openFile(io, path, .{});
     defer file.close(io);
     const stat = try file.stat(io);
+    if (stat.kind != .file) return error.NotAFile;
     const owned = try gpa.dupe(u8, path);
     errdefer gpa.free(owned);
     const target = if (dir.realPathFileAlloc(io, path, gpa)) |r| real: {
@@ -542,4 +554,22 @@ test "a file's .gitattributes: its line ending for new lines, marked binary; fro
         try std.testing.expectEqual(w.eol, d.eol);
         try std.testing.expectEqual(w.binary, d.marked_binary);
     }
+}
+
+test "open: a FIFO or a device isn't opened (it would wait, or never end), a link to a file is" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const root = rb[0..try tmp.dir.realPathFile(io, ".", &rb)];
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const fifo = try std.fmt.bufPrintSentinel(&pb, "{s}/pipe", .{root}, 0);
+    try std.testing.expectEqual(0, std.os.linux.mknodat(std.os.linux.AT.FDCWD, fifo, std.os.linux.S.IFIFO | 0o600, 0));
+    try std.testing.expectError(error.NotAFile, open(std.testing.allocator, io, tmp.dir, "pipe"));
+    try std.testing.expectError(error.NotAFile, open(std.testing.allocator, io, std.Io.Dir.cwd(), "/dev/zero"));
+    try tmp.dir.writeFile(io, .{ .sub_path = "real.txt", .data = "x\n" });
+    try tmp.dir.symLink(io, "real.txt", "link.txt", .{});
+    var d = try open(std.testing.allocator, io, tmp.dir, "link.txt");
+    d.deinit();
 }

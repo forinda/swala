@@ -151,7 +151,15 @@ The keys go to the shell, Escape, Ctrl+C, Ctrl+W and Ctrl+K included, except the
 picker and project search. F6 moves on to the next region. Ctrl+Shift+V pastes (bracketed when the program asks for
 it). The wheel and Shift+PageUp/PageDown scroll back through the last 10 MiB of output; typing goes back to the
 bottom. A shell that ends says how, and its tab stays until closed; closing a tab hangs its shell up. The dock's
-height is kept with the folder's other sizes. Selecting and copying text, links and mouse reporting aren't there
+height is kept with the folder's other sizes.
+
+Drag over the text to select it, double-click to select a word, triple-click a line, and Shift+click to select from
+where you last pressed. The selection stays on its text as output scrolls it. Once you let go it's the primary
+selection, which a middle click pastes (a middle click in the terminal pastes yours); Ctrl+Shift+C copies it to the
+clipboard. Ctrl+click opens a link: one a program wrote (OSC 8), or a plain `http://`, `https://` or `file://` URL;
+the pointer turns into a hand over one, and a tooltip shows where it goes (a program's link can show one address and
+go to another; anything but plain ASCII in it is shown escaped). A `file://` link opens the file in a tab here, never
+in the desktop's app for it, so output can't start a program. Mouse reporting (a program like `htop` or `vim` taking the mouse) isn't there
 yet. Linux only.
 
 ## Syntax highlighting

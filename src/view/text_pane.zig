@@ -539,8 +539,13 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     // The scroll offset is the text view's state, kept by zui.
     const text_id = f.id(@src(), 0);
     const scroll = try f.state(zui.Scroll, text_id);
+    // The wheel scrolls the text over it, its gutter and the bars above
+    // it; not over the panes below it, whose own it is (#93).
+    const body_r = l.rect(body);
+    var hit = l.rect(window);
+    hit.h = body_r.y + body_r.h - hit.y;
     var bounds: zui.Scroll.Bounds = .{
-        .hit = l.rect(window),
+        .hit = hit,
         .view = text_view,
         .content_w = @as(f64, @floatFromInt(v.widest + 2)) * digit + bar,
         .content_h = content_h,
