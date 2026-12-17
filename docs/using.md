@@ -67,7 +67,20 @@ what it did, and each is one undo step.
 
 swala runs a language server for the files you open and shows what it says: errors and warnings underlined and in
 the gutter (F8 and Shift+F8 go to the next and previous), go to definition (F12), what a name is when the pointer rests
-on it (Ctrl+K Ctrl+I shows all of it at the caret), and the problems of every open file in a panel (Ctrl+Shift+M focuses it, Ctrl+J shows or hides the bottom panel). The panes along the bottom (a plugin's panel, Problems, Search) each have a
+on it (Ctrl+K Ctrl+I shows all of it at the caret), and the problems of every open file in a panel (Ctrl+Shift+M focuses it, Ctrl+J shows or hides the bottom panel).
+
+Where the server offers them (Go's items are disabled where it doesn't):
+
+- **Find references** (Shift+F12) lists where what's at the caret is used, its declaration too, in the bottom panel's
+  References list, by file and line; Enter opens one. The panel's Problems and References switch between its two lists.
+- **Rename** (F2) asks for the new name in a prompt at the name, selected; Enter renames it everywhere the server says.
+  Each file changes in one step (Ctrl+Z undoes it there); a file that wasn't open is opened, and one with no unsaved
+  edits is saved, unless it is outside the folder open: that one is left unsaved for you to look at. If the server refuses, or the edit is for text that changed since, or it would create, rename or
+  delete files, nothing changes and the window says why.
+- **Code actions** (Ctrl+Period) shows the server's fixes and refactors at the caret in a menu. On the caret's line, a
+  problem's marker in the gutter becomes a light bulb that opens them. An action's edit is applied as a rename's is,
+  and its command runs on the server. A server's own edits (`workspace/applyEdit`) are applied the same way.
+ The panes along the bottom (a plugin's panel, Problems, Search) each have a
 divider above them: drag it, or Tab to it and move it with the arrow keys (Home and End to the limits); their heights and
 the explorer's width come back with the folder. `toggle_maximized_panel` gives the bottom panes the text's room, and back.
 Zig files get `zls` when it is on your `PATH`; others are set in `config.json` (`language_servers`, below). A server

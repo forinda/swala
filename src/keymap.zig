@@ -58,6 +58,12 @@ pub const Action = union(enum) {
     go_to_definition,
     /// Show what a language server says about what's at the caret.
     show_hover,
+    /// List where what's at the caret is used (a language server's, #261).
+    find_references,
+    /// Rename what's at the caret across files (a language server's).
+    rename_symbol,
+    /// Show the code actions a language server offers at the caret.
+    code_actions,
     /// Show or hide the problems panel.
     toggle_problems,
     /// Show or hide the bottom panel (#145; Problems, later the terminal).
@@ -400,7 +406,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_panel", "toggle_maximized_panel", "select_theme", "reload_plugins", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "window_zoom_in", "window_zoom_out", "window_zoom_reset", "next_change", "previous_change", "show_change", "open_diff", "revert_change", "review_changes", "split_editor", "markdown_preview", "markdown_preview_toggle", "trigger_completion", "focus_group_1", "focus_group_2", "focus_group_3", "focus_group_4", "toggle_tab_moves_focus", "toggle_conceal", "show_accessibility_help", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "close_other_tabs", "close_tabs_to_right", "close_all_tabs", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "find_references", "rename_symbol", "code_actions", "toggle_problems", "toggle_panel", "toggle_maximized_panel", "select_theme", "reload_plugins", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "window_zoom_in", "window_zoom_out", "window_zoom_reset", "next_change", "previous_change", "show_change", "open_diff", "revert_change", "review_changes", "split_editor", "markdown_preview", "markdown_preview_toggle", "trigger_completion", "focus_group_1", "focus_group_2", "focus_group_3", "focus_group_4", "toggle_tab_moves_focus", "toggle_conceal", "show_accessibility_help", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "close_other_tabs", "close_tabs_to_right", "close_all_tabs", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -577,6 +583,9 @@ pub const Keymap = struct {
             .{ "shift+f8", .{ .command = .{ .previous_problem = .{} } } },
             .{ "f12", .go_to_definition },
             .{ "ctrl+k ctrl+i", .show_hover },
+            .{ "shift+f12", .find_references },
+            .{ "f2", .rename_symbol },
+            .{ "ctrl+period", .code_actions },
             .{ "ctrl+shift+m", .focus_problems },
             .{ "ctrl+j", .toggle_panel },
             .{ "ctrl+shift+e", .focus_explorer },
@@ -665,6 +674,8 @@ pub const Keymap = struct {
                 .{ "ctrl+f4", .close_tab },                                    .{ "ctrl+pagedown", null },
                 .{ "alt+right", .next_tab },                                   .{ "ctrl+pageup", null },
                 .{ "alt+left", .previous_tab },                                .{ "ctrl+y", null },
+                .{ "shift+f12", null },                                        .{ "alt+f7", .find_references },
+                .{ "ctrl+period", null },                                      .{ "alt+enter", .code_actions },
             },
             // Sublime Text's Linux keymap.
             .sublime => &.{
