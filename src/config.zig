@@ -152,7 +152,19 @@ pub const PluginValue = struct {
 /// name (`default`, `dark`, `light`, a theme file's) for each.
 pub const Themes = struct { light: []const u8 = "default", dark: []const u8 = "default" };
 
-pub const Language = struct { name: []const u8, tab_width: ?u8 = null };
+pub const Language = struct {
+    name: []const u8,
+    tab_width: ?u8 = null,
+    /// Formatted before each save (#101); off unless set.
+    format_on_save: ?bool = null,
+};
+
+/// The formatter picked for a language (#101): `formatters` in
+/// config.json, `"rust": "rustfmt"` (a short name) or `"rust:rustfmt"`.
+pub const FormatterPick = struct { language: []const u8, name: []const u8 };
+
+/// A plugin's formatter for a language, as `Config.formatterFor` finds it.
+pub const FormatterFound = struct { plugin: []const u8, formatter: *const plugin.Formatter };
 
 /// Files named `pattern` (an extension with its dot, else a whole file
 /// name; `.eslintrc` is both) are in `language`.
@@ -248,6 +260,8 @@ pub const Config = struct {
     icon_set: []const u8 = "",
     options: Options = .{},
     languages: []const Language = &.{},
+    /// The formatter picked per language (#101).
+    formatters: []const FormatterPick = &.{},
     file_types: []const FileType = &.{},
     language_servers: []const LanguageServer = &.{},
     /// `env` (#150): variables for the programs swala starts, over the
@@ -408,10 +422,13 @@ pub const Config = struct {
             } else if (std.mem.eql(u8, key, "languages")) {
                 const over = try parseLanguages(a, v, file);
                 // A setting left out or refused keeps the one below.
-                for (over) |*l| if (l.tab_width == null) for (c.languages) |old| {
-                    if (std.mem.eql(u8, old.name, l.name)) l.tab_width = old.tab_width;
+                for (over) |*l| for (c.languages) |old| if (std.mem.eql(u8, old.name, l.name)) {
+                    if (l.tab_width == null) l.tab_width = old.tab_width;
+                    if (l.format_on_save == null) l.format_on_save = old.format_on_save;
                 };
                 c.languages = try merge(Language, "name", a, c.languages, over);
+            } else if (std.mem.eql(u8, key, "formatters")) {
+                c.formatters = try merge(FormatterPick, "language", a, c.formatters, try parseFormatters(a, v, file));
             } else if (std.mem.eql(u8, key, "env")) {
                 c.env = try merge(env_probe.Var, "name", a, c.env, try parseEnv(a, v, file));
             } else if (std.mem.eql(u8, key, "file_types")) {
@@ -511,7 +528,9 @@ pub const Config = struct {
             var l: Language = .{ .name = lang.names[0] };
             var fit = e.value_ptr.object.iterator();
             while (fit.next()) |f| {
-                if (std.mem.eql(u8, f.key_ptr.*, "tab_width")) {
+                if (std.mem.eql(u8, f.key_ptr.*, "format_on_save")) {
+                    if (f.value_ptr.* == .bool) l.format_on_save = f.value_ptr.bool else log.warn("{s}: languages.{s}.format_on_save: not true or false; left out", .{ file, name });
+                } else if (std.mem.eql(u8, f.key_ptr.*, "tab_width")) {
                     l.tab_width = Options.tabWidth(f.value_ptr.*) orelse blk: {
                         log.warn("{s}: languages.{s}.tab_width: not a whole number from 1 to 16; left out", .{ file, name });
                         break :blk null;
@@ -519,6 +538,23 @@ pub const Config = struct {
                 } else log.warn("{s}: languages.{s}.{s}: not a setting; left out", .{ file, name, f.key_ptr.* });
             }
             try out.append(a, l);
+        }
+        return out.items;
+    }
+
+    fn parseFormatters(a: std.mem.Allocator, v: std.json.Value, file: []const u8) error{OutOfMemory}![]const FormatterPick {
+        if (v != .object) {
+            log.warn("{s}: formatters: not an object; left out", .{file});
+            return &.{};
+        }
+        var out: std.ArrayList(FormatterPick) = .empty;
+        var it = v.object.iterator();
+        while (it.next()) |e| {
+            const name = if (e.value_ptr.* == .string and e.value_ptr.string.len > 0 and e.value_ptr.string.len <= 128) e.value_ptr.string else {
+                log.warn("{s}: formatters.{s}: not a formatter's name; left out", .{ file, e.key_ptr.* });
+                continue;
+            };
+            try out.append(a, .{ .language = e.key_ptr.*, .name = name });
         }
         return out.items;
     }
@@ -988,6 +1024,40 @@ pub const Config = struct {
         return c.options.tab_width;
     }
 
+    /// Whether files in `language` are formatted before they're saved.
+    pub fn formatOnSave(c: *const Config, language: ?[]const u8) bool {
+        const lang = languages.byName(language orelse return false) orelse return false;
+        for (c.languages) |l| if (std.mem.eql(u8, l.name, lang.names[0])) return l.format_on_save orelse false;
+        return false;
+    }
+
+    /// The formatter for files in `language` (#101): the one `formatters`
+    /// names (`<plugin>:<name>` or a short name), else the enabled
+    /// plugins' only one for it; several and none named: the first by
+    /// plugin id, warned once a load. Null: none, the language server's
+    /// formatting instead.
+    pub fn formatterFor(c: *const Config, language: []const u8) ?FormatterFound {
+        const pick: ?[]const u8 = for (c.formatters) |p| {
+            if (std.mem.eql(u8, p.language, language)) break p.name;
+        } else null;
+        var first: ?FormatterFound = null;
+        var count: usize = 0;
+        for (c.enabled) |p| for (p.formatters) |*f| {
+            if (!contains(f.languages, language)) continue;
+            if (pick) |want| {
+                const short = std.mem.eql(u8, want, f.name);
+                const full = want.len == p.id.len + 1 + f.name.len and std.mem.startsWith(u8, want, p.id) and want[p.id.len] == ':' and std.mem.endsWith(u8, want, f.name);
+                if (short or full) return .{ .plugin = p.id, .formatter = f };
+                continue;
+            }
+            count += 1;
+            if (first == null) first = .{ .plugin = p.id, .formatter = f };
+        };
+        if (pick) |want| log.warn("formatters.{s}: {s}: no enabled plugin's formatter for it", .{ language, want });
+        if (count > 1) log.warn("{s}: {d} formatters; {s}:{s} used. To pick: \"formatters\": {{ \"{s}\": \"<plugin>:<name>\" }}", .{ language, count, first.?.plugin, first.?.formatter.name, language });
+        return first;
+    }
+
     /// The language `file_types` gives a file at `path`, if any.
     pub fn languageFor(c: *const Config, path: []const u8) ?*const languages.Language {
         const base = std.fs.path.basename(path);
@@ -1003,7 +1073,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "languages", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "languages", "formatters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1803,4 +1873,29 @@ test "keymap_preset (#143): vscode, jetbrains or sublime; another left out" {
         defer c.deinit();
         try testing.expectEqual(case[1], c.keymap_preset);
     }
+}
+
+test "formatters (#101): the one named per language, short or full; else the only one, the first of several; format_on_save" {
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var c = try Config.parse(testing.allocator,
+        \\{ "formatters": { "rust": "b:fmt", "toml": "nope", "zig": 3 },
+        \\  "languages": { "json": { "format_on_save": true }, "zig": { "format_on_save": "yes" } } }
+    , "config.json");
+    defer c.deinit();
+    const fa = [_]plugin.Formatter{.{ .name = "fmt", .languages = &.{ "rust", "json" }, .command = &.{"a"} }};
+    const fb = [_]plugin.Formatter{.{ .name = "fmt", .languages = &.{ "rust", "toml", "json" }, .command = &.{"b"} }};
+    const pa: plugin.Plugin = .{ .id = "a", .name = "A", .version = "1.0.0", .path = "/a", .source = .user, .formatters = &fa };
+    const pb: plugin.Plugin = .{ .id = "b", .name = "B", .version = "1.0.0", .path = "/b", .source = .user, .formatters = &fb };
+    const enabled = [_]*const plugin.Plugin{ &pa, &pb };
+    c.enabled = &enabled;
+    try testing.expectEqualStrings("b", c.formatterFor("rust").?.plugin);
+    try testing.expectEqualStrings("a", c.formatterFor("json").?.plugin); // several: the first
+    try testing.expect(c.formatterFor("toml") == null); // named one not there: none, not another
+    try testing.expect(c.formatterFor("zig") == null);
+    try testing.expect(c.formatOnSave("json")); // per language swala knows
+    try testing.expect(!c.formatOnSave("markdown"));
+    try testing.expect(!c.formatOnSave("zig"));
+    try testing.expect(!c.formatOnSave(null));
 }

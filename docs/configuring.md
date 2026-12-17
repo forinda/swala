@@ -92,7 +92,8 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `hot_exit` | `true` | Quitting asks nothing: unsaved changes and untitled files are kept (in swala's state folder, `backups/`) and come back with the folder's tabs next time; a file changed on disk since is flagged and not overwritten. `false` asks to save them instead |
 | `vim_mode` | `false` | Vim's modal editing over the keymap preset ([Vim mode](keys.md#vim-mode)) |
 | `completion` | `true` | Suggestions at the caret as you type ([Completion](using.md#completion)) |
-| `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width` |
+| `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width`, and `format_on_save` (`false`) |
+| `formatters` | none | The formatter per language when plugins give several: its name or `<plugin>:<name>` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
 | `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](using.md#language-servers)); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`) |
 | `plugins` | `{ "disabled": [], "sources": [...] }` | `disabled`: plugins turned off by id, still installed; `sources`: the indexes plugins are installed from; `suggest`: false stops suggestions ([Plugins](plugins.md)) |

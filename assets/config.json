@@ -63,8 +63,13 @@
   // their line.
   "inlay_hints": true,
 
-  // Settings per language, by name: { "markdown": { "tab_width": 2 } }.
+  // Settings per language, by name: { "markdown": { "tab_width": 2 } };
+  // "format_on_save": true formats a file before it is saved.
   "languages": {},
+
+  // The formatter per language when plugins give several, by its name
+  // or <plugin>:<name>: { "rust": "rustfmt" }.
+  "formatters": {},
 
   // File names or extensions read as a language:
   // { ".jsonl": "json", "Zonfile": "zig" }.

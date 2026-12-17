@@ -12,6 +12,8 @@ const View = @import("../view.zig").View;
 const log = std.log.scoped(.swala);
 
 pub fn save(v: *View) void {
+    // Formatted first when its language says so; saved once it is (#101).
+    if (@import("formatting.zig").saveFormatted(v)) return;
     _ = v.saveNow();
 }
 

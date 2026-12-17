@@ -38,7 +38,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+Shift+Space` | The signature of the call at the caret (`trigger_signature_help`) |
 | `Ctrl+Shift+O` | The file's symbols in the palette (`go_to_symbol`) |
 | `Ctrl+T` | The workspace's symbols in the palette (`go_to_workspace_symbol`) |
-| `Ctrl+Shift+I` | Format the file through its language server (`format_document`) |
+| `Ctrl+Shift+I` | Format the file with its formatter or language server (`format_document`) |
 | `Ctrl+K Ctrl+F` | Format the selection (`format_selection`) |
 | `Ctrl+Space` | Suggestions at the caret (`trigger_completion`) |
 | `Ctrl+Shift+M` | Show the problems panel and focus it (`focus_problems`) |

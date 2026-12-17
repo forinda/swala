@@ -26,6 +26,10 @@ sets for now (formatters and linters come later):
                             "sha256": "<64 hex digits>", "size": 18000000, "format": "gz" } },
         "settings": { "checkOnSave": true } }
     ],
+    "formatters": [
+      { "name": "rustfmt", "languages": ["rust"],  // "formatters": { "rust": "rust:rustfmt" } picks one of several
+        "command": ["rustfmt", "--emit=stdout"] }  // on PATH, or "bin/<name>"; the text on stdin, formatted on stdout
+    ],
     "themes": [
       { "name": "ocean", "title": "Ocean",      // "theme": "rust:ocean"
         "light": "themes/ocean-light.json", "dark": "themes/ocean-dark.json" } // both, in the plugin's folder
@@ -64,6 +68,11 @@ larger than `size`. The program is taken out of it by `format` and put in the pl
 
 The bar shows progress with Cancel. Not Now holds until swala restarts. A failed download says why and offers Try Again.
 `url` must be `https://`, and a bad entry is left out with a warning in the log.
+
+A formatter is given the file's text on stdin and writes the formatted text on stdout, run in the folder open. It has
+5 seconds, and its output may be at most 8 times the input and 16 MiB. A non-zero exit, or output that isn't UTF-8,
+changes nothing, and the first line it wrote on stderr is shown. With no formatter for a language, Format Document
+asks its language server.
 
 A grammar is a [tree-sitter](https://tree-sitter.github.io/) parser compiled as a shared library, at
 `grammars/<name>/<arch>-<os>.so` in the plugin's folder (`x86_64-linux.so`, `aarch64-linux.so`; `.dylib` and `.dll`

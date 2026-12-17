@@ -4,8 +4,7 @@
 //! help in a popup above the caret, the document's symbols in the
 //! palette (`@`, Ctrl+Shift+O) and in the side bar's Outline, the
 //! workspace's symbols in the palette as you type (`#`, Ctrl+T), inlay
-//! hints for the lines shown, formatting through the server
-//! (`format_document`, `format_selection`), and files changed outside
+//! hints for the lines shown, and files changed outside
 //! swala told to the servers when the window gets the focus back.
 //! https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_signatureHelp
 
@@ -238,43 +237,6 @@ pub fn inlayHints(v: *View, from: usize, to: usize) !void {
         return;
     }
     try sv.askInlayHints(doc, from, to);
-}
-
-// --- formatting
-
-/// `format_document` (Ctrl+Shift+I): the server's formatting applied
-/// in one step once it answers.
-pub fn formatDocument(v: *View) Editor.Error!void {
-    return format(v, false);
-}
-
-/// `format_selection` (Ctrl+K Ctrl+F): the first selection's lines,
-/// formatted; with none, the whole file.
-pub fn formatSelection(v: *View) Editor.Error!void {
-    return format(v, true);
-}
-
-fn format(v: *View, selection: bool) Editor.Error!void {
-    const sv = v.servers orelse return v.say(.info, "No language server is set for this file.", .{});
-    const doc = v.document orelse return v.say(.info, "No language server is running for this file.", .{});
-    const sel = try v.editor.selectionsOf(Buffer.local);
-    const r = sel.range(&v.editor.buffer, 0);
-    const range: ?[2]usize = if (selection and r[0] != r[1]) .{ r[0], r[1] } else null;
-    const tab: u32 = @intCast(@min(v.options.tab_width, 64));
-    if (!try sv.askFormat(doc, range, tab, !indentsWithTabs(&v.editor.buffer))) v.sayServers(sv);
-}
-
-/// Whether the first indented line in the text's first 64 KiB starts
-/// with a tab: the file's own indentation, told to the server.
-fn indentsWithTabs(b: *const Buffer) bool {
-    var buf: [64 << 10]u8 = undefined;
-    const text = b.text.copy(0, buf[0..@min(buf.len, b.len())]);
-    var at_start = true;
-    for (text) |ch| {
-        if (at_start and (ch == '\t' or ch == ' ')) return ch == '\t';
-        at_start = ch == '\n';
-    }
-    return false;
 }
 
 // --- files changed outside
