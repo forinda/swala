@@ -8,8 +8,8 @@
 //! decorations, so the problems panel, gutter and underlines show them
 //! as any other. A run still going when the next is due has its result
 //! dropped and runs again once it ends; a result for a text changed
-//! since it was asked is dropped too (the next save lints again). In a
-//! folder open but not trusted (#152) linters don't run.
+//! since it was asked is dropped too (the next save lints again). A file
+//! in a folder not trusted (#152) isn't linted, folder open or not.
 
 const std = @import("std");
 const View = @import("../view.zig").View;
@@ -93,9 +93,6 @@ fn alive(fs: *const Files, o: *const Files.Open) bool {
 fn due(v: *View, o: *Files.Open, when: enum { open, save }) !void {
     const fs = v.files orelse return;
     if (o.doc.isUntitled()) return;
-    // Linters run by themselves, and many read the project's own config
-    // as code (eslint's): in a folder not trusted (#152), none.
-    if (v.project.root.len > 0 and !@import("trust_bar.zig").trusts(v, v.project.root)) return;
     const lang = o.language orelse return;
     var found: [max_per_file]config.LinterFound = undefined;
     const n = fs.config.lintersFor(lang.names[0], &found);
@@ -109,10 +106,23 @@ fn due(v: *View, o: *Files.Open, when: enum { open, save }) !void {
     }
 }
 
+/// Whether the file's folder is trusted (#152). Linters run by
+/// themselves, and many read the config beside the file as code
+/// (eslint's), so a file in a folder not trusted, folder open or not,
+/// isn't linted. Checked at each start, a run coalesced (`again`) too.
+fn trusted(v: *View, o: *const Files.Open) bool {
+    const fs = v.files orelse return false;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const n = fs.dir.realPathFile(fs.io, o.doc.path, &buf) catch return false;
+    const dir = std.fs.path.dirname(buf[0..n]) orelse return false;
+    return v.trust.trusts(dir);
+}
+
 fn start(v: *View, o: *Files.Open, f: config.LinterFound) !void {
     const fs = v.files.?;
     const gpa = v.editor.gpa;
     if (v.linting.runs.items.len >= max_runs) return;
+    if (!trusted(v, o)) return;
     const l = f.linter;
     const root: ?[]const u8 = if (v.project.root.len > 0) v.project.root else null;
     var buf: [std.fs.max_path_bytes]u8 = undefined;
