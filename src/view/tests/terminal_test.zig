@@ -443,7 +443,7 @@ fn cursorPixel(h: *Harness, dx: f32) bool {
     const p = h.view.terminals;
     const x: i32 = @intFromFloat(@floor(p.grid_rect.x + (@as(f32, @floatFromInt(cur.col)) + dx) * p.cell.w));
     const y: i32 = @intFromFloat(@floor(p.grid_rect.y + (@as(f32, @floatFromInt(cur.row)) + 0.5) * p.cell.h));
-    return h.w.bitmap().get(x, y) == zui.Bitmap.pack(t.screen.colors.cursor);
+    return h.w.bitmap().get(x, y) == zui.Bitmap.pack(t.screen.drawnColors().cursor);
 }
 
 test "terminal (#93): the cursor in the shape the program sets (DECSCUSR), blinking at the desktop's pace when it asks" {
@@ -569,4 +569,59 @@ test "terminal (#298 review): Ctrl+K Ctrl+T picks a theme from the terminal; Ctr
     h.w.inject(.{ .text = .init("Z") });
     h.key(.enter, .{});
     try waitFor(&h, "^K");
+}
+
+test "terminal (#298 review): text after a wide character is drawn at its own column, not on the wide one's second cell" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    try h.w.resize(800, 900, 1);
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("clear; printf '\\344\\270\\255Q\\n'") });
+    h.key(.enter, .{});
+    try waitFor(&h, "Q");
+    var f = try h.ui.begin(800, 900, 1);
+    try h.view.build(&f);
+    try f.end();
+    const p = &h.view.terminals;
+    const grid = p.grid_rect;
+    var qx: ?f32 = null;
+    for (f.list.commands.items) |c| if (c == .glyph and c.glyph.y > grid.y and c.glyph.y < grid.y + 2 * p.cell.h and c.glyph.glyph == h.font.glyphIndex('Q')) {
+        qx = c.glyph.x;
+    };
+    // Q is in column 2: 中 takes columns 0 and 1.
+    try std.testing.expect(qx.? >= grid.x + 2 * p.cell.w - 1);
+}
+
+/// Whether process `pid` is still there (running or a zombie).
+fn processThere(pid: i32) bool {
+    var buf: [32]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "/proc/{d}", .{pid}) catch unreachable;
+    std.Io.Dir.cwd().access(std.testing.io, path, .{}) catch return false;
+    return true;
+}
+
+test "terminal (#298 review): a tab closed before its shell has ended: the shell is reaped once it ends, no zombie left" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    // Hangups ignored a while: the shell outlives the tab's closing.
+    h.w.inject(.{ .text = .init("trap '' HUP; echo READY; sleep 0.3") });
+    h.key(.enter, .{});
+    try waitFor(&h, "READY\n");
+    const pid = h.view.terminals.current().?.pty.pid;
+    h.view.terminals.close(h.view.terminals.active, null);
+    var waited: usize = 0;
+    while (processThere(pid)) : (waited += 10) {
+        if (waited > 3000) return error.TestZombie;
+        try std.testing.io.sleep(.fromMilliseconds(10), .awake);
+        try h.frame();
+    }
 }

@@ -59,6 +59,8 @@ const announce_max = 400;
 /// Output this soon after a key that isn't Enter is its echo.
 const echo_ms = 300;
 
+/// One terminal: its shell's pty and its screen, both owned, and freed
+/// when `Terminals.close` closes it.
 pub const Term = struct {
     pty: pty_mod.Pty,
     screen: *vt.Screen,
@@ -98,12 +100,17 @@ pub const Term = struct {
     }
 };
 
+/// The dock's terminals, owned: opened by `toggle` and `new_terminal`,
+/// pumped each frame, closed by `close` or `deinit`.
 pub const Terminals = struct {
     gpa: ?std.mem.Allocator = null,
     io: ?std.Io = null,
     list: std.ArrayList(*Term) = .empty,
     active: usize = 0,
     shown: bool = false,
+    /// Shells whose tab closed before they ended (one ignoring SIGHUP a
+    /// while): reaped by `pump` once they end, never waited for.
+    orphans: std.ArrayList(pty_mod.Pid) = .empty,
     /// The environment shells start in, as language servers': set by the
     /// app (`Servers.Spawner`'s).
     env: ?*const env_probe.Env = null,
@@ -153,6 +160,8 @@ pub const Terminals = struct {
     said_at: i64 = std.math.minInt(i32),
     said_count: u32 = 0,
 
+    /// Every terminal closed: its shell hung up, fds unwatched, screens
+    /// freed.
     pub fn deinit(p: *Terminals, sources: ?*zui.Sources) void {
         const gpa = p.gpa orelse return;
         for (p.list.items) |t| {
@@ -160,6 +169,9 @@ pub const Terminals = struct {
             gpa.destroy(t);
         }
         p.list.deinit(gpa);
+        // Swala ending: those still running are init's to reap.
+        for (p.orphans.items) |pid| _ = pty_mod.Pty.reapPid(pid);
+        p.orphans.deinit(gpa);
         if (p.open_link) |l| gpa.free(l);
         if (p.open_file) |l| gpa.free(l);
         p.* = .{};
@@ -233,7 +245,10 @@ pub const Terminals = struct {
         const gpa = p.gpa orelse return;
         if (i >= p.list.items.len) return;
         const t = p.list.orderedRemove(i);
+        const pid = t.pty.pid;
         t.deinit(gpa, sources);
+        // Not ended yet: reaped later, by `pump`.
+        if (!pty_mod.Pty.reapPid(pid)) p.orphans.append(gpa, pid) catch log.warn("terminal: shell {d} left unreaped", .{pid});
         gpa.destroy(t);
         p.active = zui.widgets.tabAfterClose(p.active, i, p.list.items.len + 1);
         if (p.list.items.len == 0) {
@@ -253,6 +268,11 @@ pub const Terminals = struct {
     pub fn pump(p: *Terminals, f: *zui.Ui.Frame) void {
         if (p.gpa == null) return;
         p.now = f.time_ms;
+        var k: usize = 0;
+        while (k < p.orphans.items.len) {
+            if (pty_mod.Pty.reapPid(p.orphans.items[k])) _ = p.orphans.swapRemove(k) else k += 1;
+        }
+        if (p.orphans.items.len > 0) f.redraw_in = @min(f.redraw_in orelse 100, 100);
         var buf: [64 * 1024]u8 = undefined;
         for (p.list.items) |t| {
             if (!t.watched and !t.closed) if (f.sources) |s| {
@@ -274,7 +294,13 @@ pub const Terminals = struct {
             if (got >= max_read) f.redraw_in = 0;
             if (got > 0 and p.now >= t.echo_until) t.heard = true;
             const replies = t.screen.replies();
-            if (replies.len > 0 and !t.closed) t.screen.written(t.pty.write(replies));
+            if (replies.len > 0 and !t.closed) {
+                t.screen.written(t.pty.write(replies));
+                // Not all taken (the pty full): again soon, as typed
+                // input is; a program waiting on a reply writes nothing
+                // that would wake the window.
+                if (t.screen.replies().len > 0) f.redraw_in = @min(f.redraw_in orelse 16, 16);
+            }
             if (t.input.items.len > 0 and !t.closed) {
                 const n = t.pty.write(t.input.items);
                 t.input.replaceRangeAssumeCapacity(0, n, &.{});
@@ -451,6 +477,8 @@ pub const Terminals = struct {
         t.input.appendSlice(p.gpa.?, bytes) catch return;
     }
 
+    /// The terminal shown; null when none is. Valid until the next
+    /// `close`, `deinit` or a terminal opened (the list moves).
     pub fn current(p: *Terminals) ?*Term {
         if (p.active >= p.list.items.len) return null;
         return p.list.items[p.active];
@@ -636,7 +664,7 @@ test "lastLines: the last lines with text up to the cursor's row, joined, cut on
 
 /// Draws the screen and describes it; what it says, a line per row.
 fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, ascent: f32, faces: []const zui.text.Face, size: f32, focused: bool, lit: bool, id: zui.Id) !struct { text: []const u8, cursor_row: usize } {
-    const colors = t.screen.colors;
+    const colors = t.screen.drawnColors();
     try f.add(.{ .rect = .{ .rect = rect, .color = colors.background } });
     var cells: [1000]vt.Screen.Cell = undefined;
     var run: std.ArrayList(u8) = .empty;
@@ -679,8 +707,10 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
                 if (cell.tail) continue;
                 try appendCp(f.arena, &run, if (cell.cp == 0) ' ' else cell.cp);
                 for (cell.more) |cp| try appendCp(f.arena, &run, cp);
+                // A wide one ends its run, its tail with it: the next
+                // run starts at the column after both.
                 if (cell.wide) {
-                    col += 1;
+                    col += 2;
                     break;
                 }
             }

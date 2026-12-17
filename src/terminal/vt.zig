@@ -33,6 +33,9 @@ pub const max_replies = 64 * 1024;
 
 const Handler = @FieldType(vt.TerminalStream, "handler");
 
+/// A terminal's screen and scrollback, made by `create` and owned by
+/// the caller until `destroy`: what's fed is parsed into it, replies
+/// queued for the pty.
 pub const Screen = struct {
     gpa: std.mem.Allocator,
     term: vt.Terminal,
@@ -60,6 +63,7 @@ pub const Screen = struct {
         return s;
     }
 
+    /// Frees it, its scrollback and the replies not written; `s` is gone.
     pub fn destroy(s: *Screen) void {
         const gpa = s.gpa;
         s.stream.deinit();
@@ -98,19 +102,36 @@ pub const Screen = struct {
         s.pending.shrinkRetainingCapacity(left);
     }
 
+    /// The grid at `rows` × `cols` (each at least 1), text reflowed; out
+    /// of memory leaves the old size.
     pub fn resize(s: *Screen, rows: u16, cols: u16) !void {
         try s.stream.handler.resize(.{ .cols = @max(cols, 1), .rows = @max(rows, 1) });
     }
 
     /// The theme changed: its colors from now on, the palette's first 16
-    /// reset to them.
+    /// reset to them. The default foreground, background and cursor are
+    /// libghostty-vt's defaults too, so OSC 10/11/12 queries answer them;
+    /// a program's own (set by OSC 10/11/12) stay until it resets them.
     pub fn setColors(s: *Screen, colors: Colors) !void {
         s.colors = colors;
+        s.term.colors.foreground.default = rgbOf(colors.foreground);
+        s.term.colors.background.default = rgbOf(colors.background);
+        s.term.colors.cursor.default = rgbOf(colors.cursor);
         var p = vt.color.default;
         for (colors.ansi, 0..) |c, i| p[i] = .{ .r = c.r, .g = c.g, .b = c.b };
         const next: vt.color.DynamicPalette = try .init(s.gpa, p);
         s.term.colors.palette.deinit(s.gpa);
         s.term.colors.palette = next;
+    }
+
+    /// The colors drawn: the theme's, with the default foreground,
+    /// background and cursor a program set (OSC 10/11/12) over them.
+    pub fn drawnColors(s: *const Screen) Colors {
+        var c = s.colors;
+        if (s.term.colors.foreground.get()) |v| c.foreground = colorOf(v);
+        if (s.term.colors.background.get()) |v| c.background = colorOf(v);
+        if (s.term.colors.cursor.get()) |v| c.cursor = colorOf(v);
+        return c;
     }
 
     /// A cell as it's drawn: its text, colors resolved (inverse applied),
@@ -137,21 +158,18 @@ pub const Screen = struct {
         const pages = &s.term.screens.active.pages;
         const pin = pages.pin(.{ .viewport = .{ .y = y } }) orelse return out[0..0];
         const pal = &s.term.colors.palette.current;
+        const drawn = s.drawnColors();
         const cells = pin.cells(.all);
         const n = @min(cells.len, out.len);
         for (cells[0..n], out[0..n]) |*c, *o| {
             const st = pin.style(c);
-            const rgb = struct {
-                fn of(v: vt.color.RGB) zui.Color {
-                    return .{ .r = v.r, .g = v.g, .b = v.b, .a = 255 };
-                }
-            }.of;
+            const rgb = colorOf;
             var fg = switch (st.fg_color.value()) {
-                .none => s.colors.foreground,
+                .none => drawn.foreground,
                 .palette => |i| rgb(pal[i]),
                 .rgb => |v| rgb(v),
             };
-            var bg = if (st.bg(c, pal)) |v| rgb(v) else s.colors.background;
+            var bg = if (st.bg(c, pal)) |v| rgb(v) else drawn.background;
             if (st.flags.inverse) std.mem.swap(zui.Color, &fg, &bg);
             if (st.flags.invisible) fg = bg;
             o.* = .{
@@ -419,6 +437,14 @@ fn urlByte(b: u8) bool {
 }
 
 const testing = std.testing;
+fn colorOf(v: vt.color.RGB) zui.Color {
+    return .{ .r = v.r, .g = v.g, .b = v.b, .a = 255 };
+}
+
+fn rgbOf(c: zui.Color) vt.color.RGB {
+    return .{ .r = c.r, .g = c.g, .b = c.b };
+}
+
 fn testColors() Colors {
     return @import("colors.zig").forUi(&zui.Theme.dark);
 }
@@ -630,4 +656,30 @@ test "vt (#93): the mouse as the program asks: nothing until it does; presses, r
     try testing.expectEqualStrings("\x1b[M\x20\x23\x21", s.mouse(.press, .left, 25, 5, .{}, 10, 20, true, &buf));
     s.feed("\x1b[?1000l");
     try testing.expect(!s.mouseWanted());
+}
+
+test "vt (#298 review): OSC 10/11 queries answer the theme's colors; a program's own default colors are the ones drawn; a theme change keeps them" {
+    const tc = testColors();
+    const s = try Screen.create(testing.allocator, testing.io, 3, 10, tc);
+    defer s.destroy();
+    s.feed("\x1b]11;?\x1b\\");
+    var want: [64]u8 = undefined;
+    const bg = try std.fmt.bufPrint(&want, "rgb:{x:0>2}{x:0>2}/{x:0>2}{x:0>2}/{x:0>2}{x:0>2}", .{ tc.background.r, tc.background.r, tc.background.g, tc.background.g, tc.background.b, tc.background.b });
+    try testing.expect(std.mem.indexOf(u8, s.replies(), bg) != null);
+    s.written(s.replies().len);
+    // The program sets its own foreground and background.
+    s.feed("\x1b]10;rgb:12/34/56\x1b\\\x1b]11;rgb:01/02/03\x1b\\a");
+    var buf: [10]Screen.Cell = undefined;
+    var r = s.row(0, &buf);
+    try testing.expectEqual(zui.Color{ .r = 0x12, .g = 0x34, .b = 0x56, .a = 255 }, r[0].fg);
+    try testing.expectEqual(zui.Color{ .r = 1, .g = 2, .b = 3, .a = 255 }, r[0].bg);
+    try testing.expectEqual(zui.Color{ .r = 1, .g = 2, .b = 3, .a = 255 }, s.drawnColors().background);
+    // A theme change: the program's still win; reset, the theme's.
+    try s.setColors(tc);
+    r = s.row(0, &buf);
+    try testing.expectEqual(zui.Color{ .r = 0x12, .g = 0x34, .b = 0x56, .a = 255 }, r[0].fg);
+    s.feed("\x1b]110\x1b\\\x1b]111\x1b\\");
+    r = s.row(0, &buf);
+    try testing.expectEqual(tc.foreground, r[0].fg);
+    try testing.expectEqual(tc.background, s.drawnColors().background);
 }
