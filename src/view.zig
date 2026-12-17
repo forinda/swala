@@ -33,10 +33,12 @@ const keymap = @import("keymap.zig");
 const lines = @import("lines.zig");
 const menu_bar = @import("menu_bar.zig");
 const problems_panel = @import("problems_panel.zig");
+const lsp_actions = @import("view/lsp_actions.zig");
 const syntax = @import("syntax/tree_sitter.zig");
 const draw = @import("view/draw.zig");
 const hover = @import("view/hover.zig");
 const input = @import("view/input.zig");
+const theme_pick = @import("view/theme_pick.zig");
 const saving = @import("view/save.zig");
 const tabs = @import("view/tabs.zig");
 const groups = @import("view/groups.zig");
@@ -104,7 +106,26 @@ pub const View = struct {
     palette_return: zui.Id = .none,
     /// What the palette lists: commands (Ctrl+Shift+P), or the project's
     /// files to open (Ctrl+P, quick open, #118).
-    palette_mode: enum { commands, files } = .commands,
+    /// A language server's download offered (#99).
+    server_download: @import("view/download_bar.zig").State = .{},
+    /// A formatter running, or the server asked to format (#101).
+    formatting: ?@import("view/formatting.zig").Running = null,
+    /// Linters running (#102).
+    linting: @import("view/linting.zig").State = .{},
+    palette_mode: enum { commands, files, themes, symbols, workspace_symbols } = .commands,
+    /// Signature help (#262): the text and caret when last asked, so a
+    /// change asks again.
+    sig_asked_ops: usize = 0,
+    sig_asked_caret: usize = 0,
+    /// The workspace symbols' query last asked for.
+    ws_query_hash: ?u64 = null,
+    /// The Outline in the side bar (#262), in the explorer's place; the
+    /// file and text its symbols were asked for.
+    outline_shown: bool = false,
+    outline_for: ?struct { *Document, usize } = null,
+    outline_selected: usize = 0,
+    /// The color theme picker (#264): its themes and what happened.
+    theme_pick: theme_pick.ThemePick = .{},
     /// The project's folders and files, a side bar (#120).
     explorer: Explorer = .{},
     /// The Source Control view (#168), in the explorer's place.
@@ -124,6 +145,18 @@ pub const View = struct {
     welcome_shown: bool = false,
     /// The folders and files opened lately, for the Welcome tab.
     recent: Recent = .{},
+    /// The bottom panes' heights (#266) as fractions of the room under the
+    /// tabs: a plugin's panel, Problems, Project Search; NaN until moved.
+    pane_sizes: [4]f32 = @splat(std.math.nan(f32)),
+    /// The bottom panes take the text's room too (`toggle_maximized_panel`).
+    panel_maximized: bool = false,
+    /// `reload_plugins` asked for; the app takes it.
+    plugins_reload: bool = false,
+    /// Where the bottom panes are this frame (`layoutBottom`); empty
+    /// when closed.
+    bottom_rects: [4]zui.DrawList.Rect = @splat(.{ .x = 0, .y = 0, .w = 0, .h = 0 }),
+    /// A divider's thickness this frame.
+    bottom_line: f32 = 1,
     /// Where `recent` is kept (swala's state folder); none in tests
     /// that don't say.
     recent_store: ?struct { io: std.Io, dir: std.Io.Dir } = null,
@@ -333,8 +366,22 @@ pub const View = struct {
     servers: ?*Servers = null,
     /// The problems panel (Ctrl+Shift+M), below the text.
     problems: problems_panel.ProblemsPanel = .{},
+    /// #261: the servers' answers last taken (`refs`, `rename`,
+    /// `actions` serials), the rename prompt and its text, the code
+    /// actions' menu.
+    refs_seen: u64 = 0,
+    rename_seen: u64 = 0,
+    actions_seen: u64 = 0,
+    rename_open: bool = false,
+    rename_focus: bool = false,
+    rename_text: std.ArrayList(u8) = .empty,
+    actions_open: bool = false,
     /// Code plugins' panels (#235).
     plugin_panels: @import("view/plugin_panel.zig").PluginPanels = .{},
+    /// The terminal dock (#93).
+    terminals: @import("view/terminal_panel.zig").Terminals = .{},
+    /// Ctrl+Shift+V on the terminal waits for the clipboard's text.
+    terminal_paste: bool = false,
     /// Where the pointer last moved to, since when (frame clock), and
     /// whether it still rests there (a key or text ends the rest until
     /// it moves again): past `hover_rest_ms` a language server is asked
@@ -368,6 +415,10 @@ pub const View = struct {
         serial: u64 = 0,
         /// About a save that failed: a save that works closes it.
         about_save: bool = false,
+        /// When it was first drawn (an info notice goes `notice_ms` after).
+        since_ms: ?i64 = null,
+        /// The card's height last frame: it's anchored by its bottom.
+        card_h: f32 = 0,
 
         pub fn text(n: *const Notice) []const u8 {
             return n.buf[0..n.len];
@@ -457,6 +508,9 @@ pub const View = struct {
 
     pub const goToDefinition = hover.goToDefinition;
     pub const showHover = hover.showHover;
+    pub const findReferences = lsp_actions.findReferences;
+    pub const renameSymbol = lsp_actions.renameSymbol;
+    pub const codeActions = lsp_actions.codeActions;
     pub const hoverOpen = hover.hoverOpen;
     pub const hoverTip = hover.hoverTip;
     pub const sayServers = hover.sayServers;
@@ -490,6 +544,8 @@ pub const View = struct {
     pub const listProjectFiles = input.listProjectFiles;
     pub const openPalette = input.openPalette;
     pub const quickOpen = input.quickOpen;
+    pub const selectTheme = theme_pick.selectTheme;
+    pub const openThemePick = theme_pick.openThemePick;
     pub const newFile = input.newFile;
     pub const openProjectFile = input.openProjectFile;
     pub const toggleExplorer = input.toggleExplorer;
@@ -652,11 +708,18 @@ pub const View = struct {
         v.md_preview_shown = true;
     }
 
-    /// Puts `path` first in the recent list, kept at once.
+    /// Puts `path` first in the recent list, kept at once; a file inside
+    /// the folder open isn't listed, the folder is (#265).
     pub fn noteRecent(v: *View, kind: @import("recent.zig").Kind, path: []const u8) void {
         const store = v.recent_store orelse return;
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const n = std.Io.Dir.cwd().realPathFile(store.io, path, &buf) catch return;
+        if (kind == .file and v.project.root.len > 0) {
+            var root: [std.fs.max_path_bytes]u8 = undefined;
+            if (std.Io.Dir.cwd().realPathFile(store.io, v.project.root, &root)) |m| {
+                if (@import("recent.zig").inside(root[0..m], buf[0..n])) return;
+            } else |_| {}
+        }
         v.recent.add(kind, buf[0..n]);
         v.recent.save(store.io, store.dir);
     }
@@ -669,17 +732,87 @@ pub const View = struct {
     }
 
     /// The panes along the bottom, top first: a plugin's, Problems,
-    /// Project Search. Each its own height, scaled down together to at most
-    /// three quarters of `h`, so the text keeps the rest.
-    pub fn bottomPanes(v: *const View, f: *const zui.Ui.Frame, h: f32) [3]f32 {
-        var hs: [3]f32 = .{ v.plugin_panels.height(f), v.problems.height(f), v.project.height(f) };
-        const sum = hs[0] + hs[1] + hs[2];
-        const room = @max(0, h * 0.75);
-        if (sum > room) for (&hs) |*x| {
-            x.* = @floor(x.* * room / sum);
-        };
+    /// Project Search, the terminal, as `layoutBottom` sized them this
+    /// frame, each with the divider above it (0 for one closed).
+    pub fn bottomPanes(v: *const View) [4]f32 {
+        var hs: [4]f32 = undefined;
+        for (v.bottom_rects, &hs) |r, *h| h.* = r.h + @as(f32, if (r.h > 0) v.bottom_line else 0);
         return hs;
     }
+
+    /// Lays the text and the bottom panes out over `rect` (#266): zui's
+    /// `splitN`, a divider above each open pane, dragged or moved with
+    /// the arrows; the text keeps `min_text`, each pane `min_pane`. A
+    /// pane not resized yet takes its own height (`height`); one resized
+    /// keeps its fraction of the room in `pane_sizes`. Maximised, the
+    /// text folds away; a divider dragged down opens it again.
+    pub fn layoutBottom(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, whole: f32) !void {
+        const wanted: [4]f32 = .{ v.plugin_panels.height(f), v.problems.height(f), v.project.height(f), v.terminals.height(f) };
+        v.bottom_rects = @splat(.{ .x = 0, .y = 0, .w = 0, .h = 0 });
+        v.bottom_line = @max(1, @round(f.scale));
+        var panes: [5]zui.widgets.Pane = undefined;
+        var which: [4]usize = undefined;
+        var n: usize = 0;
+        const room = @max(1, rect.h);
+        // Panes at their own heights share at most three quarters of the
+        // room with those resized.
+        var set: f32 = 0;
+        var own: f32 = 0;
+        for (wanted, v.pane_sizes) |w, x| if (w > 0) {
+            if (std.math.isNan(x)) own += w / room else set += x;
+        };
+        // The fractions are of the room less the dividers; the panes at
+        // most three quarters of `whole` (the editor's height, the bars
+        // above the text in it), their dividers and a pixel each of
+        // rounding taken from them.
+        var dividers: f32 = 0;
+        for (wanted) |w| if (w > 0) {
+            dividers += v.bottom_line;
+        };
+        const cap = @min(1, @max(0, 0.75 * whole - 2 * dividers) / @max(1, room - dividers));
+        const scale_own = if (own > 0 and set + own > cap) @max(0, cap - set) / own else 1;
+        var taken: f32 = 0;
+        for (wanted, 0..) |w, i| if (w > 0) {
+            const size = if (std.math.isNan(v.pane_sizes[i])) w / room * scale_own else v.pane_sizes[i];
+            panes[n + 1] = .{ .size = size, .min = min_pane };
+            which[n] = i;
+            taken += size;
+            n += 1;
+        };
+        if (n == 0) {
+            v.panel_maximized = false;
+            return;
+        }
+        panes[0] = .{ .size = @max(0.01, 1 - taken), .min = min_text, .collapsible = true, .collapsed = v.panel_maximized };
+        const before = panes;
+        const rects = try zui.widgets.splitN(f, @src(), rect, .column, panes[0 .. n + 1], .{ .label = "Panel" });
+        v.panel_maximized = panes[0].collapsed;
+        for (0..n) |k| {
+            v.bottom_rects[which[k]] = rects[k + 1];
+            if (panes[k + 1].size != before[k + 1].size) v.pane_sizes[which[k]] = panes[k + 1].size;
+        }
+    }
+
+    /// `reload_plugins` (#275): the app scans the plugins folders again.
+    pub fn reloadPlugins(v: *View) Editor.Error!void {
+        v.plugins_reload = true;
+    }
+
+    /// The bottom panes take the text's room, or give it back; with none
+    /// open, the problems open maximised.
+    pub fn toggleMaximizedPanel(v: *View) Editor.Error!void {
+        if (!v.problems.open and v.plugin_panels.shown == null and !v.project.open and !v.terminals.shown) {
+            try v.toggleProblems();
+            v.panel_maximized = true;
+            return;
+        }
+        v.panel_maximized = !v.panel_maximized;
+    }
+
+    /// The least the text keeps beside the bottom panes, logical pixels.
+    pub const min_text = 64;
+    /// The least a bottom pane keeps: its title row and a line or two.
+    pub const min_pane = 56;
 
     /// A page (Welcome, Settings) is the tab shown, not a file.
     /// Whether the shown file's language conceals values (#220) and
@@ -709,6 +842,46 @@ pub const View = struct {
     /// Says `fmt` in the window (an info bar above the text, read by
     /// screen readers: a status for `.info`, an alert for warnings and
     /// errors) until it's closed or another replaces it.
+    /// The notice's card (#274): zui's info bar in a popup layer, at most
+    /// 440 px wide, its bottom a margin above the status bar (`bottom`'s
+    /// top) and its right a margin in from the window's; an info notice
+    /// closed after `notice_ms`.
+    // ponytail: one notice at a time and no list of those gone (a bell);
+    // both when notices come often enough to need them.
+    fn buildNotice(v: *View, f: *zui.Ui.Frame, bottom: zui.DrawList.Rect, click_id: zui.Id) !void {
+        const n = &v.notice;
+        if (n.revealed and n.severity == .info) {
+            const since = n.since_ms orelse f.time_ms;
+            n.since_ms = since;
+            const left = since + notice_ms - f.time_ms;
+            if (left <= 0) n.revealed = false else f.redraw_in = @min(f.redraw_in orelse @as(u32, @intCast(left)), @as(u32, @intCast(left)));
+        }
+        const s = f.scale;
+        const margin = @round(f.theme.spacing.xl * s);
+        const w = @min(@round(440 * s), @max(0, f.content.w - 2 * margin));
+        const base = (if (bottom.h > 0) bottom.y else f.content.y + f.content.h) - margin;
+        const y = @max(f.content.y, base - n.card_h);
+        const rect: zui.DrawList.Rect = .{ .x = f.content.x + f.content.w - margin - w, .y = y, .w = w, .h = @max(0, base - y) };
+        try f.pushLayer(.popup);
+        defer f.popLayer() catch {};
+        if (n.card_h > 0) {
+            const card: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = n.card_h };
+            // Nothing beneath takes a press on it.
+            _ = try f.interact(f.id(@src(), 0), card, .{ .block = true });
+            try f.add(.{ .shadow = .{ .rect = card, .color = .hexa(0x00000060), .blur = 12 * s, .radius = .all(f.theme.radii.md * s) } });
+        }
+        const r = try zui.widgets.infoBar(f, @src(), .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = f.content.h }, n.text(), &n.revealed, .{
+            .severity = n.severity,
+            .key = n.serial,
+        });
+        if (n.card_h != r.height) f.redraw_in = 0; // placed by it next frame
+        n.card_h = r.height;
+        if (r.closed) f.focus(click_id);
+    }
+
+    /// How long an info notice stays (#274); warnings stay until closed.
+    pub const notice_ms = 8000;
+
     pub fn say(v: *View, severity: zui.widgets.Severity, comptime fmt: []const u8, args: anytype) void {
         const n = &v.notice;
         var w: std.Io.Writer = .fixed(&n.buf);
@@ -721,6 +894,18 @@ pub const View = struct {
         n.revealed = true;
         n.serial +%= 1;
         n.about_save = false;
+        n.since_ms = null;
+    }
+
+    /// `toggle_terminal` (#93): the dock shown and given the keys, a
+    /// terminal opened if none is; again, hidden and the keys back.
+    pub fn toggleTerminal(v: *View) Editor.Error!void {
+        v.terminals.toggle();
+    }
+
+    /// `new_terminal` (#93): another terminal in the dock.
+    pub fn newTerminal(v: *View) Editor.Error!void {
+        v.terminals.openNew();
     }
 
     pub fn toggleProblems(v: *View) Editor.Error!void {
@@ -735,10 +920,15 @@ pub const View = struct {
     }
 
     pub fn deinit(v: *View) void {
+        if (v.formatting) |r| if (r.job) |j| j.deinit();
+        v.linting.deinit(v.editor.gpa);
+        v.server_download.reset();
         v.contrast_cache.deinit(v.editor.gpa);
         v.keymap.deinit();
         v.find_bar.deinit(v.editor.gpa);
         v.palette_query.deinit(v.editor.gpa);
+        v.rename_text.deinit(v.editor.gpa);
+        v.theme_pick.deinit();
         if (v.files_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
         v.git_marks.deinit();
@@ -748,6 +938,7 @@ pub const View = struct {
         v.suggestion.deinit(v.editor.gpa);
         v.completion.deinit(v.editor.gpa);
         v.plugin_panels.deinit();
+        v.terminals.deinit(null);
         v.review.deinit();
         @import("view/groups.zig").deinit(v);
         v.tabs.deinit(v.editor.gpa);
@@ -792,8 +983,7 @@ pub const View = struct {
             v.group_focus = false;
             f.focus(click_id);
         }
-        // A notice (`say`) across the top, before the events: Escape or a
-        // click on its close button is its, not the text's.
+        // The bars across the top of the text (trust, suggestions).
         var notice_h: f32 = 0;
         // The window less zui's title bar, which it draws over the top
         // where the desktop draws none (GNOME).
@@ -812,9 +1002,9 @@ pub const View = struct {
         main.x += bar_w;
         main.w -= bar_w;
         var side: ?zui.DrawList.Rect = null;
-        if (v.explorer.shown or v.scm.shown) {
+        if (v.explorer.shown or v.scm.shown or v.outline_shown) {
             // One side bar: its width the explorer's, whichever shows.
-            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.scm.shown) "Source Control" else "Explorer" });
+            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else "Explorer" });
             side = parts[0];
             main = parts[1];
         }
@@ -824,16 +1014,15 @@ pub const View = struct {
         // Not in the first frame: screen readers hear what changes after
         // it (zui's AT-SPI bridge sends no events for the first).
         if (v.notice.len > 0 and v.frames_built == 0) f.redraw_in = 50;
-        if (v.notice.len > 0 and v.frames_built > 0) {
-            const r = try zui.widgets.infoBar(f, @src(), area, v.notice.text(), &v.notice.revealed, .{
-                .severity = v.notice.severity,
-                .key = v.notice.serial,
-            });
-            notice_h = r.height;
-            if (r.closed) f.focus(click_id);
-        }
+        // A notice (`say`, #274) as a card in the bottom right corner,
+        // over the text, above the status bar; before the events: Escape
+        // or a click on its close button is its, not the text's.
+        if (v.notice.len > 0 and v.frames_built > 0) try v.buildNotice(f, status_rect, click_id);
         notice_h += try trust_bar.build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         notice_h += try @import("view/suggest_bar.zig").build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
+        notice_h += try @import("view/download_bar.zig").build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
+        try @import("view/formatting.zig").poll(v);
+        try @import("view/linting.zig").poll(v);
         var moved = try v.takeEvents(f, click_id);
         if (try v.buildChrome(f, menu_rect, area, notice_h, click_id)) moved = true;
         // The explorer under the folder's name: what's open (#164).
@@ -841,7 +1030,7 @@ pub const View = struct {
             const head = @min(sr.h, zui.widgets.controlHeight(f));
             const inset = 12 * f.scale;
             try f.add(.{ .rect = .{ .rect = .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, .color = f.theme.colors.surface } });
-            const heading = if (v.scm.shown) "Source Control" else std.fs.path.basename(v.project.root);
+            const heading = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else std.fs.path.basename(v.project.root);
             if (sr.w > 2 * inset) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
             side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
         }
@@ -851,6 +1040,8 @@ pub const View = struct {
             v.scm.stale = true;
             v.git_marks.stale();
             try v.explorer.refresh(v.editor.gpa, if (v.project.background) |bg| bg.io else null, v.project.root);
+            // Files come or gone outside swala, told to the servers (#262).
+            try @import("view/lsp_info.zig").focusBack(v);
         }
         v.was_focused = f.focused;
         // The file shown against HEAD (#23), off the frame thread.
@@ -862,7 +1053,11 @@ pub const View = struct {
             try v.explorer.revealed.appendSlice(v.editor.gpa, d.path);
             try v.explorer.reveal(v.editor.gpa, d.path);
         };
-        if (v.scm.shown) {
+        if (v.outline_shown) {
+            if (side) |r| if (try @import("view/lsp_info.zig").buildOutline(v, f, r)) {
+                moved = true;
+            };
+        } else if (v.scm.shown) {
             if (v.project.background) |bg| v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
             if (side) |r| if (try v.scm.build(f, r)) |path| {
                 // A changed file opens with its changes shown (#24).
@@ -987,7 +1182,13 @@ pub const View = struct {
 
     /// The gutter's markers; per marker, the range it selects when
     /// clicked, or the change against HEAD it tells of (#23).
-    pub const Markers = struct { markers: []const zui.widgets.GutterMarker = &.{}, ranges: []const [2]usize = &.{}, hunks: []const ?u32 = &.{} };
+    pub const Markers = struct {
+        markers: []const zui.widgets.GutterMarker = &.{},
+        ranges: []const [2]usize = &.{},
+        hunks: []const ?u32 = &.{},
+        /// The light bulb's marker (#261), if one shows.
+        bulb: ?usize = null,
+    };
 
     /// One option set by name, as `set_option` does from a command or a
     /// key: `window_zoom` moves the window there even when it is already
@@ -1130,6 +1331,7 @@ pub const View = struct {
 test {
     _ = @import("view/tests/text_test.zig");
     _ = @import("view/tests/plugin_panel_test.zig");
+    _ = @import("view/tests/terminal_test.zig");
     _ = @import("view/plugin_panel.zig");
     _ = @import("view/tests/bidi_test.zig");
     _ = @import("view/tests/find_test.zig");
@@ -1138,8 +1340,16 @@ test {
     _ = @import("view/tests/save_test.zig");
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/lsp_test.zig");
+    _ = @import("view/tests/lsp_actions_test.zig");
+    _ = @import("view/tests/lsp_info_test.zig");
+    _ = @import("view/tests/download_bar_test.zig");
+    _ = @import("view/tests/formatting_test.zig");
+    _ = @import("view/tests/linting_test.zig");
     _ = @import("view/tests/tabs_test.zig");
     _ = @import("view/tests/welcome_test.zig");
+    _ = @import("view/tests/panels_test.zig");
+    _ = @import("view/tests/theme_pick_test.zig");
+    _ = @import("view/tests/notices_test.zig");
     _ = @import("view/tests/session_test.zig");
     _ = @import("view/tests/hot_exit_test.zig");
     _ = @import("view/tests/zoom_test.zig");

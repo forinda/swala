@@ -18,6 +18,12 @@
   // { "light": "<name>", "dark": "<name>" } picks one for each.
   "theme": "default",
 
+  // The theme while the desktop asks for high contrast, as "theme" names
+  // one (a name, or { "light", "dark" }); null raises the theme's own
+  // colors to 7:1 instead. A theme file with "high_contrast": true is
+  // drawn as it is.
+  "theme_high_contrast": null,
+
   // The text's size in logical pixels, 6 to 72. Ctrl+= and Ctrl+-
   // zoom it for the run.
   "font_size": 14,
@@ -53,9 +59,21 @@
   // Values a language conceals (.env's) drawn as bullets until shown:
   // the eye in the status bar, or Toggle Concealed Values.
   "conceal": true,
+  // Language servers' inlay hints (types, parameter names), muted after
+  // their line.
+  "inlay_hints": true,
 
-  // Settings per language, by name: { "markdown": { "tab_width": 2 } }.
+  // Settings per language, by name: { "markdown": { "tab_width": 2 } };
+  // "format_on_save": true formats a file before it is saved.
   "languages": {},
+
+  // The formatter per language when plugins give several, by its name
+  // or <plugin>:<name>: { "rust": "rustfmt" }.
+  "formatters": {},
+
+  // Plugins' linters per language: false runs none, a list of names
+  // (or <plugin>:<name>) only those: { "json": false }.
+  "linters": {},
 
   // File names or extensions read as a language:
   // { ".jsonl": "json", "Zonfile": "zig" }.

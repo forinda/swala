@@ -15,15 +15,17 @@ const SaveApp = harness.SaveApp;
 const nodeOf = harness.nodeOf;
 const nodeWith = harness.nodeWith;
 
-test "#57: a notice shows above the text as a status, until it's closed" {
+test "#57: a notice shows over the text as a status, until it's closed" {
     var h: Harness = undefined;
     try h.init("abc");
     defer h.deinit();
+    try h.frame();
+    const line0 = h.view.geometry.line0_y;
     h.view.say(.info, "Opened {s} only: {s} not opened.", .{ "a.txt", "b.txt" });
     try h.frame();
-    const n = nodeOf(&h.ui, .status, "Opened a.txt only: b.txt not opened.") orelse return error.TestExpectedNotice;
-    // The text starts below it.
-    try std.testing.expect(h.view.geometry.line0_y >= n.bounds.y + n.bounds.h);
+    _ = nodeOf(&h.ui, .status, "Opened a.txt only: b.txt not opened.") orelse return error.TestExpectedNotice;
+    // In the corner (#274): the text stays where it was.
+    try std.testing.expectEqual(line0, h.view.geometry.line0_y);
     // Typing still goes to the text.
     h.w.inject(.{ .text = .init("x") });
     try h.frame();

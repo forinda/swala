@@ -15,6 +15,9 @@ const menu_bar = @import("../menu_bar.zig");
 const problems_panel = @import("../problems_panel.zig");
 const prompt = @import("../prompt.zig");
 const view_mod = @import("../view.zig");
+const lsp_info = @import("lsp_info.zig");
+const formatting = @import("formatting.zig");
+const stage = @import("stage.zig");
 const groups = @import("groups.zig");
 const Buffer = Editor.Buffer;
 const ProjectPanel = @import("../project_panel.zig").ProjectPanel;
@@ -89,6 +92,52 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
         // ...): those still run.
         // A paste the text asked for (Ctrl+V before the bar opened) is
         // still the text's.
+        // The terminal (#93): keys are the shell's (Escape and Ctrl+K
+        // too), but for swala's own (`terminalPasses`); Ctrl+Shift+V
+        // pastes; the wheel scrolls back.
+        const on_term = v.terminals.grid_id != .none and f.targets.len == f.events.len and f.targets[ei] == v.terminals.grid_id;
+        if (on_term) switch (e) {
+            .key => |k| {
+                v.trackMods(k);
+                if (!k.pressed) continue;
+                if (k.key == .v and k.mods.ctrl and k.mods.shift) {
+                    if (try f.paste()) |text| v.terminals.paste(text) else v.terminal_paste = true;
+                    took = true;
+                    continue;
+                }
+                switch (v.keymap.press(k)) {
+                    .action => |a| if (terminalPasses(a)) {
+                        took = true;
+                        if (try v.act(f, a, k, ei)) moved = true;
+                        continue;
+                    },
+                    .pending, .none => {},
+                }
+                v.keymap.reset();
+                // Keys with a sequence of their own: sent, and what they'd
+                // type not sent again.
+                took = v.terminals.key(k.key, k.mods);
+                continue;
+            },
+            .text => |t| {
+                if (drop_text) continue;
+                v.terminals.send(t.slice());
+                continue;
+            },
+            .paste => {
+                if (v.terminal_paste) {
+                    v.terminal_paste = false;
+                    if (try f.paste()) |text| v.terminals.paste(text);
+                }
+                continue;
+            },
+            .scroll => |sc| {
+                v.terminals.wheel(sc.steps_y);
+                continue;
+            },
+            .preedit => continue,
+            else => {},
+        };
         // A plugin's grid (#235): Escape gives the text the keys back, a
         // key the keymap binds is swala's, the rest the plugin's.
         const on_grid = v.plugin_panels.grid_id != .none and f.targets.len == f.events.len and f.targets[ei] == v.plugin_panels.grid_id;
@@ -181,6 +230,13 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 // Escape in the text closes a notice first (VS Code's
                 // hides its notifications so); the next one is the
                 // keymap's.
+                // Signature help shown (#262): Escape hides it alone.
+                if (k.pressed and k.key == .escape and !f.escape_taken) if (v.servers) |sv| if (sv.signature.doc != null) {
+                    sv.signature.close();
+                    f.escape_taken = true;
+                    took = true;
+                    continue;
+                };
                 // A hover popup open takes Escape (closing), not the text.
                 if (k.pressed and k.key == .escape and v.hoverOpen() and !f.escape_taken) {
                     took = true;
@@ -238,6 +294,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 if (v.options.vim_mode) try v.vim.typed(t.slice());
                 try v.run(.{ .insert = .{ .text = t.slice() } });
                 try @import("completion.zig").typed(v, t.slice());
+                try lsp_info.typed(v, t.slice());
                 moved = true;
             },
             .preedit => |p| if (!std.meta.eql(p, v.preedit)) {
@@ -386,7 +443,27 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         },
         .go_to_definition => if (!k.repeat) try v.goToDefinition(),
         .show_hover => if (!k.repeat) try v.showHover(),
+        .find_references => if (!k.repeat) try v.findReferences(),
+        .rename_symbol => if (!k.repeat) try v.renameSymbol(),
+        .code_actions => if (!k.repeat) try v.codeActions(),
+        .trigger_signature_help => if (!k.repeat) try lsp_info.triggerSignature(v),
+        .go_to_symbol => if (!k.repeat) {
+            if (!v.palette_open) v.palette_return = f.input.?.focused;
+            try lsp_info.goToSymbol(v);
+            if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
+        },
+        .go_to_workspace_symbol => if (!k.repeat) {
+            if (!v.palette_open) v.palette_return = f.input.?.focused;
+            try lsp_info.goToWorkspaceSymbol(v);
+            if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
+        },
+        .toggle_outline => if (!k.repeat) try lsp_info.toggleOutline(v),
+        .format_document => if (!k.repeat) try formatting.formatDocument(v),
+        .format_selection => if (!k.repeat) try formatting.formatSelection(v),
         .toggle_problems, .toggle_panel => if (!k.repeat) try v.toggleProblems(),
+        .toggle_maximized_panel => if (!k.repeat) try v.toggleMaximizedPanel(),
+        .select_theme => if (!k.repeat) try v.selectTheme(),
+        .reload_plugins => if (!k.repeat) try v.reloadPlugins(),
         .next_change => try goToChange(v, false),
         .previous_change => try goToChange(v, true),
         .show_change => if (!k.repeat) showChange(v),
@@ -396,6 +473,22 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             return true;
         },
         .review_changes => if (!k.repeat) reviewChanges(v),
+        .stage_change => if (!k.repeat) {
+            try stage.stageChange(v);
+            return true;
+        },
+        .unstage_change => if (!k.repeat) {
+            try stage.unstageChange(v);
+            return true;
+        },
+        .stage_file => if (!k.repeat) {
+            try stage.stageFile(v);
+            return true;
+        },
+        .unstage_file => if (!k.repeat) {
+            try stage.unstageFile(v);
+            return true;
+        },
         .markdown_preview => if (!k.repeat) {
             try v.markdownPreview();
             f.redraw_in = 0;
@@ -437,6 +530,8 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .focus_explorer => if (!k.repeat) try v.focusExplorer(),
         .focus_problems => if (!k.repeat) try v.focusProblems(),
         .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
+        .toggle_terminal => if (!k.repeat) try v.toggleTerminal(),
+        .new_terminal => if (!k.repeat) try v.newTerminal(),
         .toggle_source_control => if (!k.repeat) try v.toggleSourceControl(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
         .restrict_folder => if (!k.repeat) try v.restrictFolder(),
@@ -516,6 +611,11 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
         v.scm.shown = false;
         if (v.explorer.shown) return;
     }
+    // The Outline in its place: the explorer instead.
+    if (v.outline_shown) {
+        v.outline_shown = false;
+        if (v.explorer.shown) return;
+    }
     const io = if (v.project.background) |bg| bg.io else null;
     v.explorer.toggle(v.editor.gpa, io, v.project.root) catch return error.OutOfMemory;
 }
@@ -525,6 +625,7 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
 pub fn focusExplorer(v: *View) Editor.Error!void {
     if (!v.hasProject()) return;
     v.scm.shown = false;
+    v.outline_shown = false;
     if (!v.explorer.shown) try toggleExplorer(v);
     v.explorer.focus_list = true;
 }
@@ -750,6 +851,7 @@ pub fn toggleSourceControl(v: *View) Editor.Error!void {
     }
     if (!v.hasProject()) return;
     v.explorer.shown = false;
+    v.outline_shown = false;
     v.scm.shown = true;
     v.scm.stale = true;
 }
@@ -788,7 +890,7 @@ pub fn hasProject(v: *View) bool {
 fn editsText(a: keymap.Action) bool {
     return switch (a) {
         .command => |c| c != .find and c != .next_problem and c != .previous_problem,
-        .cut, .copy, .paste, .go_to_definition, .show_hover, .trigger_completion => true,
+        .cut, .copy, .paste, .go_to_definition, .show_hover, .find_references, .rename_symbol, .code_actions, .trigger_completion, .trigger_signature_help, .format_document, .format_selection => true,
         else => false,
     };
 }
@@ -874,6 +976,16 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         _ = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &.{}, .{});
         return false;
     }
+    if (v.palette_mode == .themes) {
+        try @import("theme_pick.zig").buildThemePalette(v, f);
+        return false;
+    }
+    if (v.theme_pick.active) {
+        // Another list opened over it: the theme before back.
+        v.theme_pick.active = false;
+        v.theme_pick.event = .cancel;
+    }
+    if (v.palette_mode == .symbols or v.palette_mode == .workspace_symbols) return lsp_info.buildPalette(v, f);
     if (v.palette_mode == .files) {
         const items = try f.arena.alloc(zui.widgets.PaletteItem, v.project_files.len);
         for (v.project_files, items) |p, *it| it.* = .{ .label = p };
@@ -924,7 +1036,9 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         v.menu_action = null;
         if (try v.act(f, a, .{ .code = 0, .pressed = true }, f.events.len)) moved = true;
     }
-    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .can_open = canOpen(f), .text_keys = v.text_keys })) |entry| switch (entry) {
+    // The shown file's server's: Go's language items follow it.
+    const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting, .outline_shown = v.outline_shown })) |entry| switch (entry) {
         .action => |a| {
             v.menu_action = a;
             f.redraw_in = 0;
@@ -968,20 +1082,26 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // A plugin's panel (#235), above the problems; under a page (Settings)
     // not built, its plugin kept for when the text shows again.
-    const panes = v.bottomPanes(f, area.h);
+    // The text and the panes below it, each resizable (#266).
+    const top_h = notice_h + v.find_bar.shown;
+    try v.layoutBottom(f, .{ .x = area.x, .y = area.y + top_h, .w = area.w, .h = @max(0, area.h - top_h) }, area.h);
+    const panes = v.bottom_rects;
     if (v.pageShown()) v.plugin_panels.cover() else {
-        try v.plugin_panels.build(f, .{ .x = area.x, .y = area.y + area.h - panes[0] - panes[1] - panes[2], .w = area.w, .h = panes[0] }, v.faces, v.textSize() * f.scale);
+        try v.plugin_panels.build(f, panes[0], v.faces, v.textSize() * f.scale);
         if (v.plugin_panels.give_back) {
             v.plugin_panels.give_back = false;
             f.focus(click_id);
         }
     }
-    // The problems, below the text; one chosen opens.
+    // The problems, below the text; one chosen opens. References found
+    // (#261) open it on them.
+    @import("lsp_actions.zig").takeReferences(v);
     if (v.problems.open) {
         const rows = try problems_panel.collect(f.arena, try problems_panel.docsOf(f.arena, v.files, v.document));
-        if (try v.problems.build(f, .{ .x = area.x, .y = area.y + area.h - panes[1] - panes[2], .w = area.w, .h = panes[1] }, rows)) |c| {
-            const here = if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false;
-            if (try v.openAt(c.path, here, c.start, c.end)) {
+        const refs = if (v.servers) |sv| sv.refs.places else &.{};
+        if (try v.problems.build(f, panes[1], rows, refs, v.project_root orelse "")) |c| {
+            const opened = if (c.ref) |k| try @import("lsp_actions.zig").openReference(v, k) else try v.openAt(c.path, if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false, c.start, c.end);
+            if (opened) {
                 f.focus(click_id);
                 moved = true;
             }
@@ -993,12 +1113,23 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // Project search, below the text; a match chosen opens.
     if (v.project.open) {
-        if (try v.project.build(f, .{ .x = area.x, .y = area.y + area.h - panes[2], .w = area.w, .h = panes[2] }, v)) |c| {
+        if (try v.project.build(f, panes[2], v)) |c| {
             if (try v.openMatch(c)) {
                 f.focus(click_id);
                 moved = true;
             }
         }
+    }
+    // The terminal dock (#93), lowest; under a page not built.
+    v.terminals.pump(f);
+    if (v.pageShown()) v.terminals.grid_id = .none else try v.terminals.build(f, panes[3], v.faces, v.textSize() * f.scale);
+    if (v.terminals.give_back) {
+        v.terminals.give_back = false;
+        f.focus(click_id);
+    }
+    if (v.terminals.failed) |why| {
+        v.terminals.failed = null;
+        v.say(.warning, "{s}", .{why});
     }
     // The command palette, over everything (a popup layer); what it
     // runs shows in this frame.
@@ -1038,7 +1169,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
 /// order: side bar, editor, panel, status bar; null with only one.
 // ponytail: a region gets its main control, not the one focused last in it.
 fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
-    var ids: [6]zui.Id = undefined;
+    var ids: [7]zui.Id = undefined;
     var n: usize = 0;
     if (v.explorer.shown and v.explorer.list_id != .none) {
         ids[n] = v.explorer.list_id;
@@ -1058,6 +1189,10 @@ fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, bac
         ids[n] = v.problems.list_id;
         n += 1;
     }
+    if (v.terminals.grid_id != .none) {
+        ids[n] = v.terminals.grid_id;
+        n += 1;
+    }
     if (v.status_bar_shown and v.status_id != .none) {
         ids[n] = v.status_id;
         n += 1;
@@ -1065,4 +1200,14 @@ fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, bac
     if (n == 1) return null;
     const here = std.mem.indexOfScalar(zui.Id, ids[0..n], at) orelse std.mem.indexOfScalar(zui.Id, ids[0..n], text_id).?; // elsewhere: as from the text
     return ids[if (back) (here + n - 1) % n else (here + 1) % n];
+}
+
+/// The keymap's actions that work over the terminal (#93), as VS Code's
+/// `terminal.integrated.commandsToSkipShell`: the window's own, not
+/// editing (Ctrl+C, Ctrl+W, Ctrl+K are the shell's).
+fn terminalPasses(a: @import("../keymap.zig").Action) bool {
+    return switch (a) {
+        .open_palette, .quick_open, .toggle_terminal, .new_terminal, .toggle_problems, .toggle_maximized_panel, .open_settings, .next_tab, .previous_tab, .switch_tab, .switch_tab_back, .focus_explorer, .focus_problems, .open_project_search, .select_theme => true,
+        else => false,
+    };
 }

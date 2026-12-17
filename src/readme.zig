@@ -1,22 +1,26 @@
 // SPDX-License-Identifier: MIT
-//! The README is swala's one document (#52): this test keeps it in step
-//! with the code. Every command (`commands.zig`), every config.json
-//! setting (`config.zig`), every environment variable swala reads and
-//! every default key binding (`keymap.zig`) must appear in it, so adding
-//! one without documenting it fails `zig build test`.
+//! The README and the docs under `docs/` (#52, split by topic in #276):
+//! this test keeps them in step with the code. Every command
+//! (`commands.zig`), every config.json setting (`config.zig`), every
+//! environment variable swala reads and every default key binding
+//! (`keymap.zig`) must appear in one of them, so adding one without
+//! documenting it fails `zig build test`.
 const std = @import("std");
 const commands = @import("commands.zig");
 const config = @import("config.zig");
 const keymap = @import("keymap.zig");
 
-const readme = @embedFile("readme");
+/// The README and every doc, one after the other (build.zig's `docs`).
+const readme = @embedFile("readme") ++ @embedFile("docs/install") ++ @embedFile("docs/using") ++ @embedFile("docs/keys") ++
+    @embedFile("docs/commands") ++ @embedFile("docs/configuring") ++ @embedFile("docs/plugins") ++ @embedFile("docs/themes") ++
+    @embedFile("docs/building") ++ @embedFile("docs/troubleshooting");
 
 /// What a name looks like in the README: `name`, in code.
 fn expectNamed(name: []const u8, what: []const u8) !void {
     var buf: [128]u8 = undefined;
     const quoted = try std.fmt.bufPrint(&buf, "`{s}`", .{name});
     if (std.mem.indexOf(u8, readme, quoted) == null) {
-        std.debug.print("README.md doesn't name the {s} {s}\n", .{ what, quoted });
+        std.debug.print("Neither README.md nor docs/ name the {s} {s}\n", .{ what, quoted });
         return error.Undocumented;
     }
 }

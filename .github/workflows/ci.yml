@@ -37,6 +37,12 @@ jobs:
         run: zig build check -Dtarget=aarch64-macos
       - name: Test
         shell: bash
+        env:
+          # translate-c (libghostty-vt's) links advapi32 on Windows, and Zig
+          # asks pkg-config first: the runner's is Strawberry Perl's broken
+          # shim, whose error Zig prints though it carries on. No pkg-config
+          # at all is silent.
+          PKG_CONFIG: ${{ matrix.os == 'windows-latest' && 'pkg-config-none' || 'pkg-config' }}
         # A passing run prints nothing. Zig prints "failed command" above any
         # test output, which reads as a failure (#62); a test that logs on
         # purpose sets std.testing.log_level = .err for itself.

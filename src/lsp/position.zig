@@ -19,7 +19,9 @@
 const std = @import("std");
 const Rope = @import("../rope.zig").Rope;
 
-pub const Encoding = enum { utf8, utf16 };
+/// Units a character counts as: its UTF-8 bytes, its UTF-16 units, or
+/// one (`code_points`: linters' columns, #102).
+pub const Encoding = enum { utf8, utf16, code_points };
 
 pub const Position = struct { line: u32, character: u32 };
 
@@ -58,7 +60,12 @@ pub const Sweep = struct {
 
     pub fn offset(sw: *Sweep, p: Position) usize {
         if (sw.line != p.line or p.character < sw.units) {
-            const start = sw.text.lineStart(p.line) orelse slowLineStart(sw.text, p.line);
+            // A few lines on: walked to from here, not looked up (a
+            // lookup scans its 1 MiB block from the start).
+            const start = if (sw.line != null and p.line > sw.line.? and p.line - sw.line.? <= max_step)
+                forward(sw.text, sw.end, p.line - sw.line.?)
+            else
+                sw.text.lineStart(p.line) orelse slowLineStart(sw.text, p.line);
             sw.* = .{ .text = sw.text, .enc = sw.enc, .line = p.line, .at = start, .end = sw.text.lineEndAt(start) };
         }
         var c: Cursor = .{ .text = sw.text, .at = sw.at };
@@ -92,6 +99,7 @@ const Char = struct {
         return switch (enc) {
             .utf8 => ch.u8s,
             .utf16 => ch.u16s,
+            .code_points => 1,
         };
     }
 };
@@ -146,6 +154,16 @@ fn slowLineOf(text: *const Rope, at: usize) usize {
 }
 
 /// `lineStart` before the rope's lines are counted: from the start.
+/// Lines a `Sweep` walks forward rather than looking the line up.
+const max_step = 64;
+
+/// The start of the `n`th line after the one ending at `end`.
+fn forward(text: *const Rope, end: usize, n: u32) usize {
+    var at = end;
+    for (0..n) |_| at = text.nextLineStart(at) orelse return text.len();
+    return at;
+}
+
 fn slowLineStart(text: *const Rope, line: usize) usize {
     var start: usize = 0;
     for (0..line) |_| start = text.nextLineStart(start) orelse return text.len();
@@ -228,4 +246,17 @@ test "a text over several leaves, and one whose lines aren't counted yet" {
     try testing.expectEqual(10, offset(&uncounted, .{ .line = 1, .character = 4 }, .utf16));
     try testing.expectEqual(13, offset(&uncounted, .{ .line = 2, .character = 1 }, .utf16));
     try testing.expectEqual(16, offset(&uncounted, .{ .line = 7, .character = 1 }, .utf16));
+}
+
+test "a sweep walking forward a few lines at a time lands where a lookup does" {
+    var text: [4000]u8 = undefined;
+    for (&text, 0..) |*c, i| c.* = if (i % 7 == 6) '\n' else if (i % 7 == 2) 0xC3 else if (i % 7 == 3) 0xA9 else 'a';
+    var r = try Rope.init(testing.allocator, &text);
+    defer r.deinit();
+    var sw: Sweep = .{ .text = &r, .enc = .utf16 };
+    var line: u32 = 0;
+    while (line < 600) : (line += 1 + line % 70) {
+        const p: Position = .{ .line = line, .character = 3 };
+        try testing.expectEqual(offset(&r, p, .utf16), sw.offset(p));
+    }
 }

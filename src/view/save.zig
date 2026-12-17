@@ -12,6 +12,8 @@ const View = @import("../view.zig").View;
 const log = std.log.scoped(.swala);
 
 pub fn save(v: *View) void {
+    // Formatted first when its language says so; saved once it is (#101).
+    if (@import("formatting.zig").saveFormatted(v)) return;
     _ = v.saveNow();
 }
 
@@ -33,6 +35,11 @@ pub fn saveNow(v: *View) bool {
     };
     // The repository's status read again (#168).
     v.scm.stale = true;
+    // Its linters that run on save (#102).
+    if (v.files) |fs| for (fs.list.items) |o| if (&o.doc == d) {
+        @import("linting.zig").saved(v, o) catch {};
+        break;
+    };
     // A save that works closes what an earlier one said.
     if (v.notice.about_save) v.notice.revealed = false;
     return true;

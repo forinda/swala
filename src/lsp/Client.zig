@@ -45,9 +45,34 @@ pub const Capabilities = struct {
     definition: bool = false,
     hover: bool = false,
     completion: bool = false,
+    /// `textDocument/references` (#261).
+    references: bool = false,
+    /// `textDocument/rename`, and `prepareRename` before it.
+    rename: bool = false,
+    prepare_rename: bool = false,
+    /// `textDocument/codeAction`, and `codeAction/resolve` for actions
+    /// it sends without their edits.
+    code_action: bool = false,
+    code_action_resolve: bool = false,
+    /// #262: signature help, symbols, inlay hints, formatting.
+    signature: bool = false,
+    document_symbol: bool = false,
+    workspace_symbol: bool = false,
+    inlay_hint: bool = false,
+    formatting: bool = false,
+    range_formatting: bool = false,
     encoding: position.Encoding = .utf16,
     trigger_buf: [16]u8 = undefined,
     trigger_len: u8 = 0,
+    /// The characters that ask for signature help (and those that ask
+    /// again while it shows), one byte each.
+    sig_buf: [16]u8 = undefined,
+    sig_len: u8 = 0,
+
+    /// The characters that ask for signature help.
+    pub fn signatureTriggers(c: *const Capabilities) []const u8 {
+        return c.sig_buf[0..c.sig_len];
+    }
 
     /// The characters that ask for completion, one byte each: ASCII
     /// punctuation only (a longer trigger, "::", by its last character).
@@ -94,7 +119,109 @@ pub const Heard = union(enum) {
     hover: struct { id: u64, text: []const u8, range: ?Range = null },
     /// A completion request's reply (none for an error).
     completion: struct { id: u64, incomplete: bool = false, items: []const CompletionItem = &.{} },
+    /// A references request's reply: none for an error (`refused`).
+    references: struct { id: u64, places: []const Location = &.{}, refused: ?[]const u8 = null },
+    /// `prepareRename`'s reply: the range to rename and its text, or
+    /// neither (the server leaves it to the client: the word there);
+    /// `refused` when it can't be renamed (the server's words, or "").
+    prepare_rename: struct { id: u64, range: ?Range = null, placeholder: ?[]const u8 = null, refused: ?[]const u8 = null },
+    /// A rename's reply: its edit, or why not.
+    rename: struct { id: u64, edit: ?WorkspaceEdit = null, refused: ?[]const u8 = null },
+    /// A code action request's reply.
+    code_actions: struct { id: u64, actions: []const Action = &.{}, refused: ?[]const u8 = null },
+    /// `codeAction/resolve`'s reply: the action filled in.
+    resolved: struct { id: u64, action: ?Action = null, refused: ?[]const u8 = null },
+    /// `workspace/executeCommand` failed.
+    executed: struct { id: u64, refused: ?[]const u8 = null },
+    /// The server asks for an edit (`workspace/applyEdit`): answer it
+    /// with `answerApplyEdit` and its `id`, in this `poll`.
+    apply_edit: struct { id: std.json.Value, edit: WorkspaceEdit },
+    /// Signature help (#262): the active signature's label ("" for
+    /// none), the active parameter's bytes in it, its documentation.
+    signature: struct { id: u64, label: []const u8 = "", bold: ?[2]usize = null, doc: []const u8 = "" },
+    /// A document's symbols, flattened in order, children after their
+    /// parent one deeper.
+    symbols: Symbols,
+    /// The workspace's symbols matching a query.
+    workspace_symbols: Symbols,
+    inlay_hints: struct { id: u64, hints: []const InlayHint = &.{} },
+    /// A formatting reply: its edits (null when refused: `refused`).
+    formatted: struct { id: u64, edits: ?[]const TextEdit = null, refused: ?[]const u8 = null },
+    /// `$/progress` (work done progress): a server's long task.
+    progress: Progress,
 };
+
+pub const Symbols = struct { id: u64, list: []const Symbol = &.{} };
+
+/// A symbol a reply names: in a document (`uri` empty) or a workspace.
+pub const Symbol = struct {
+    name: []const u8,
+    /// A document symbol's detail, a workspace symbol's container.
+    detail: []const u8 = "",
+    /// LSP's SymbolKind (1 file … 26 type parameter); 0 none.
+    kind: u8 = 0,
+    range: Range,
+    /// The name's range (`selectionRange`), else `range`.
+    selection: Range,
+    /// How deep it nests (0 at the top).
+    depth: u8 = 0,
+    uri: []const u8 = "",
+};
+
+/// An inlay hint: its text at a position (labels joined).
+pub const InlayHint = struct { at: position.Position, label: []const u8 };
+
+pub const Progress = struct {
+    token: []const u8,
+    kind: enum { begin, report, end },
+    title: []const u8 = "",
+    message: []const u8 = "",
+    percentage: ?u8 = null,
+};
+
+/// Most symbols read from one reply.
+pub const max_symbols = 10_000;
+/// Deepest nesting of document symbols read.
+pub const max_symbol_depth = 16;
+/// Most inlay hints read from one reply.
+pub const max_inlay_hints = 10_000;
+
+/// A place in a file a reply names.
+pub const Location = struct { uri: []const u8, range: Range };
+
+/// Edits to one file, as a `WorkspaceEdit` names them; `version` the
+/// document's as the server had it (null: whatever it is).
+pub const FileEdit = struct { uri: []const u8, version: ?i64 = null, edits: []const TextEdit };
+
+/// A `WorkspaceEdit`: `changes` or `documentChanges`, read alike.
+pub const WorkspaceEdit = struct {
+    files: []const FileEdit = &.{},
+    /// It creates, renames or deletes files (not done), or names more
+    /// than swala reads: not applied at all.
+    unsupported: bool = false,
+};
+
+/// A code action, or a bare command, as offered.
+pub const Action = struct {
+    title: []const u8,
+    edit: ?WorkspaceEdit = null,
+    /// The `Command` to run after the edit (`{command, arguments}`).
+    command: ?std.json.Value = null,
+    /// Why it can't be chosen now (`disabled.reason`), or null.
+    disabled: ?[]const u8 = null,
+    preferred: bool = false,
+    /// What came in, sent back to `codeAction/resolve`.
+    raw: std.json.Value,
+};
+
+/// Most places read from a references reply.
+pub const max_locations = 10_000;
+/// Most files one workspace edit changes.
+pub const max_edit_files = 1000;
+/// Most text edits one workspace edit makes, over all its files.
+pub const max_text_edits = 100_000;
+/// Most code actions read from one reply.
+pub const max_actions = 256;
 
 /// A text edit a reply names.
 pub const TextEdit = struct { range: Range, text: []const u8 };
@@ -219,7 +346,7 @@ pub const Doc = struct {
 };
 
 pub const Method = enum { definition, hover };
-const Kind = enum { initialize, definition, hover, completion, shutdown };
+const Kind = enum { initialize, definition, hover, completion, references, prepare_rename, rename, code_action, resolve, execute, signature, document_symbol, workspace_symbol, inlay_hint, formatting, range_formatting, shutdown };
 
 /// Output waiting past this: the server stopped reading, it's hung.
 pub const max_out = 64 << 20;
@@ -249,6 +376,9 @@ pending: std.AutoHashMapUnmanaged(u64, Kind) = .empty,
 caps: Capabilities = .{},
 /// `max_out`; less in tests.
 out_limit: usize = max_out,
+/// The settings it's given (#268), answering `workspace/configuration`;
+/// owned.
+configuration: ?std.json.Parsed(std.json.Value) = null,
 
 pub fn init(gpa: std.mem.Allocator) Client {
     return .{ .gpa = gpa };
@@ -284,8 +414,23 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
             .completion = .{ .contextSupport = true, .completionItem = .{ .snippetSupport = true, .documentationFormat = &[_][]const u8{ "plaintext", "markdown" } } },
             .definition = .{ .linkSupport = true },
             .publishDiagnostics = .{ .versionSupport = true },
+            .references = .{},
+            .signatureHelp = .{ .contextSupport = true, .signatureInformation = .{ .documentationFormat = &[_][]const u8{ "plaintext", "markdown" }, .parameterInformation = .{ .labelOffsetSupport = true }, .activeParameterSupport = true } },
+            .documentSymbol = .{ .hierarchicalDocumentSymbolSupport = true },
+            .inlayHint = .{},
+            .formatting = .{},
+            .rangeFormatting = .{},
+            .rename = .{ .prepareSupport = true },
+            .codeAction = .{
+                .codeActionLiteralSupport = .{ .codeActionKind = .{ .valueSet = &[_][]const u8{ "", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll" } } },
+                .isPreferredSupport = true,
+                .disabledSupport = true,
+                .dataSupport = true,
+                .resolveSupport = .{ .properties = &[_][]const u8{"edit"} },
+            },
         },
-        .workspace = .{ .configuration = true, .workspaceFolders = true },
+        .workspace = .{ .configuration = true, .workspaceFolders = true, .applyEdit = true, .workspaceEdit = .{ .documentChanges = true }, .executeCommand = .{}, .symbol = .{}, .didChangeWatchedFiles = .{ .dynamicRegistration = false } },
+        .window = .{ .workDoneProgress = true },
     };
     // Two literals: `initializationOptions` left out, not null, without any.
     const sent = if (init_options) |o| c.request(.initialize, .{
@@ -315,7 +460,43 @@ pub fn deinit(c: *Client) void {
     c.reader.deinit(c.gpa);
     c.out.deinit(c.gpa);
     c.pending.deinit(c.gpa);
+    if (c.configuration) |*p| p.deinit();
     c.* = undefined;
+}
+
+/// The settings the server is given (#268), copied: what
+/// `workspace/configuration` is answered from; a running server is told
+/// with `workspace/didChangeConfiguration`.
+pub fn configure(c: *Client, settings: ?std.json.Value) error{OutOfMemory}!void {
+    if (c.configuration) |*p| p.deinit();
+    c.configuration = null;
+    if (settings) |v| {
+        const text = try std.json.Stringify.valueAlloc(c.gpa, v, .{});
+        defer c.gpa.free(text);
+        // The writer's own output reads back, but for numbers JSON can't
+        // say (an infinity written as such): then none.
+        c.configuration = std.json.parseFromSlice(std.json.Value, c.gpa, text, .{}) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => blk: {
+                log.warn("settings for the server not JSON: {t}; none given", .{e});
+                break :blk null;
+            },
+        };
+    }
+    if (c.state == .ready) try c.notify("workspace/didChangeConfiguration", .{ .settings = if (c.configuration) |p| p.value else .null });
+}
+
+/// The settings under `section` (dotted: `python.analysis`); all of them
+/// for none; null when they don't have it.
+fn sectionOf(c: *const Client, section: ?[]const u8) std.json.Value {
+    var v = if (c.configuration) |p| p.value else return .null;
+    const name = section orelse return v;
+    var it = std.mem.splitScalar(u8, name, '.');
+    while (it.next()) |part| {
+        if (v != .object) return .null;
+        v = v.object.get(part) orelse return .null;
+    }
+    return v;
 }
 
 /// Whether output waits to be written: watch the server's stdin.
@@ -505,6 +686,153 @@ pub fn ask(c: *Client, method: Method, doc: *const Doc, at: usize) error{OutOfMe
     return id;
 }
 
+/// Asks where what is at `at` is used, its declaration included
+/// (#261); null when the server can't.
+pub fn askReferences(c: *Client, doc: *const Doc, at: usize) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.references)) return null;
+    const mirror = &(doc.mirror orelse return null);
+    const id = c.next_id;
+    try c.request(.references, .{ .textDocument = .{ .uri = doc.uri }, .position = position.of(mirror, at, c.caps.encoding), .context = .{ .includeDeclaration = true } });
+    return id;
+}
+
+/// Asks whether what is at `at` can be renamed, and its range; null
+/// when the server doesn't say before (`rename` alone: the word there).
+pub fn askPrepareRename(c: *Client, doc: *const Doc, at: usize) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.rename and c.caps.prepare_rename)) return null;
+    const mirror = &(doc.mirror orelse return null);
+    const id = c.next_id;
+    try c.request(.prepare_rename, .{ .textDocument = .{ .uri = doc.uri }, .position = position.of(mirror, at, c.caps.encoding) });
+    return id;
+}
+
+/// Asks for the edit renaming what is at `at` to `name`.
+pub fn askRename(c: *Client, doc: *const Doc, at: usize, name: []const u8) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.rename)) return null;
+    const mirror = &(doc.mirror orelse return null);
+    const id = c.next_id;
+    try c.request(.rename, .{ .textDocument = .{ .uri = doc.uri }, .position = position.of(mirror, at, c.caps.encoding), .newName = name });
+    return id;
+}
+
+/// Asks for the code actions over `from`..`to`, with the server's own
+/// diagnostics there as context.
+pub fn askCodeActions(c: *Client, doc: *const Doc, from: usize, to: usize, diagnostics: []const Diagnostic) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.code_action)) return null;
+    const mirror = &(doc.mirror orelse return null);
+    const id = c.next_id;
+    const Out = struct { range: Range, severity: u3, message: []const u8, source: ?[]const u8 };
+    var list: std.ArrayList(Out) = .empty;
+    defer list.deinit(c.gpa);
+    for (diagnostics) |d| try list.append(c.gpa, .{ .range = d.range, .severity = d.severity, .message = d.message, .source = if (d.source.len > 0) d.source else null });
+    try c.request(.code_action, .{
+        .textDocument = .{ .uri = doc.uri },
+        .range = Range{ .start = position.of(mirror, from, c.caps.encoding), .end = position.of(mirror, to, c.caps.encoding) },
+        .context = .{ .diagnostics = list.items, .triggerKind = 1 },
+    });
+    return id;
+}
+
+/// Asks the server to fill in `action`'s edit (`codeAction/resolve`);
+/// null when it doesn't resolve.
+pub fn resolveAction(c: *Client, action: *const Action) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.code_action_resolve)) return null;
+    const id = c.next_id;
+    try c.request(.resolve, action.raw);
+    return id;
+}
+
+/// Runs `command` (`{command, arguments}`) on the server
+/// (`workspace/executeCommand`); its edits come as `apply_edit`.
+pub fn executeCommand(c: *Client, command: std.json.Value) error{OutOfMemory}!?u64 {
+    if (!c.can(true)) return null;
+    const name = get(command, "command") orelse return null;
+    if (name != .string) return null;
+    const id = c.next_id;
+    if (get(command, "arguments")) |args|
+        try c.request(.execute, .{ .command = name.string, .arguments = args })
+    else
+        try c.request(.execute, .{ .command = name.string });
+    return id;
+}
+
+/// Answers the server's `workspace/applyEdit` `id`: whether it was
+/// applied, and why not.
+pub fn answerApplyEdit(c: *Client, id: std.json.Value, applied: bool, reason: ?[]const u8) error{OutOfMemory}!void {
+    if (reason) |r| try c.reply(id, .{ .applied = applied, .failureReason = r }) else try c.reply(id, .{ .applied = applied });
+}
+
+/// Asks for signature help at `at` (#262): `trigger`, the character
+/// typed that asked, else asked for; `again` while one shows.
+pub fn askSignature(c: *Client, doc: *const Doc, at: usize, trigger: ?u8, again: bool) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.signature)) return null;
+    const mirror = &(doc.mirror orelse return null);
+    const id = c.next_id;
+    const where = .{ .uri = doc.uri };
+    const pos = position.of(mirror, at, c.caps.encoding);
+    if (trigger) |t|
+        try c.request(.signature, .{ .textDocument = where, .position = pos, .context = .{ .triggerKind = 2, .triggerCharacter = &[_]u8{t}, .isRetrigger = again } })
+    else
+        try c.request(.signature, .{ .textDocument = where, .position = pos, .context = .{ .triggerKind = if (again) @as(u8, 3) else 1, .isRetrigger = again } });
+    return id;
+}
+
+/// Asks for `doc`'s symbols.
+pub fn askSymbols(c: *Client, doc: *const Doc) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.document_symbol)) return null;
+    const id = c.next_id;
+    try c.request(.document_symbol, .{ .textDocument = .{ .uri = doc.uri } });
+    return id;
+}
+
+/// Asks for the workspace's symbols matching `query`.
+pub fn askWorkspaceSymbols(c: *Client, query: []const u8) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.workspace_symbol)) return null;
+    const id = c.next_id;
+    try c.request(.workspace_symbol, .{ .query = query });
+    return id;
+}
+
+/// Asks for the inlay hints over `from`..`to` in `doc`.
+pub fn askInlayHints(c: *Client, doc: *const Doc, from: usize, to: usize) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.inlay_hint)) return null;
+    const mirror = &(doc.mirror orelse return null);
+    const id = c.next_id;
+    try c.request(.inlay_hint, .{ .textDocument = .{ .uri = doc.uri }, .range = Range{ .start = position.of(mirror, from, c.caps.encoding), .end = position.of(mirror, to, c.caps.encoding) } });
+    return id;
+}
+
+/// Asks for the edits formatting `doc` (`range`: only that part, when
+/// the server formats ranges).
+pub fn askFormatting(c: *Client, doc: *const Doc, range: ?[2]usize, tab_size: u32, spaces: bool) error{OutOfMemory}!?u64 {
+    const mirror = &(doc.mirror orelse return null);
+    const options = .{ .tabSize = tab_size, .insertSpaces = spaces, .trimTrailingWhitespace = true, .insertFinalNewline = true };
+    const id = c.next_id;
+    if (range) |r| {
+        if (!c.can(c.caps.range_formatting)) return null;
+        try c.request(.range_formatting, .{ .textDocument = .{ .uri = doc.uri }, .range = Range{ .start = position.of(mirror, r[0], c.caps.encoding), .end = position.of(mirror, r[1], c.caps.encoding) }, .options = options });
+    } else {
+        if (!c.can(c.caps.formatting)) return null;
+        try c.request(.formatting, .{ .textDocument = .{ .uri = doc.uri }, .options = options });
+    }
+    return id;
+}
+
+/// A file the server may watch changed: `kind` 1 created, 2 changed,
+/// 3 deleted (`workspace/didChangeWatchedFiles`).
+pub const FileEvent = struct { uri: []const u8, type: u8 };
+
+/// Tells the server of files changed outside it.
+pub fn didChangeWatchedFiles(c: *Client, changes: []const FileEvent) error{OutOfMemory}!void {
+    if (c.state != .ready or changes.len == 0) return;
+    try c.notify("workspace/didChangeWatchedFiles", .{ .changes = changes });
+}
+
+/// Ready, offering it, and room for another request.
+fn can(c: *const Client, offered: bool) bool {
+    return c.state == .ready and offered and c.pending.count() < max_pending;
+}
+
 /// Gives up on request `id`: its reply is dropped, and the server told.
 pub fn cancel(c: *Client, id: u64) error{OutOfMemory}!void {
     if (!c.pending.remove(id) or c.state == .dead) return;
@@ -576,7 +904,11 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
     const id = get(msg, "id");
     if (method) |m| {
         if (m != .string) return; // nothing to answer to
-        if (id) |i| return c.answer(m.string, i, get(msg, "params"));
+        if (id) |i| if (std.mem.eql(u8, m.string, "workspace/applyEdit")) {
+            if (i != .integer and i != .string) return;
+            const edit = get(get(msg, "params") orelse .null, "edit") orelse .null;
+            return out.append(arena, .{ .apply_edit = .{ .id = i, .edit = try workspaceEditOf(arena, edit) } });
+        } else return c.answer(m.string, i, get(msg, "params"));
         return c.notified(arena, m.string, get(msg, "params"), out);
     }
     // A reply: to one of ours (an integer id we sent), else ignored.
@@ -587,12 +919,26 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
         const text = get(err, "message");
         log.info("server: {t} failed: {s}", .{ kind.value, if (text != null and text.? == .string) text.?.string else "" });
         if (kind.value == .initialize) return c.kill();
-        // An answer all the same: the request is over.
+        // An answer all the same: the request is over. The server's
+        // words, for the ones said in the window.
+        const why = try sanitize(arena, if (text != null and text.? == .string) text.?.string[0..@min(text.?.string.len, 512)] else "");
+        const k = kind.key;
         switch (kind.value) {
-            .definition => try out.append(arena, .{ .definition = .{ .id = kind.key } }),
-            .hover => try out.append(arena, .{ .hover = .{ .id = kind.key, .text = "" } }),
-            .completion => try out.append(arena, .{ .completion = .{ .id = kind.key } }),
-            else => {},
+            .definition => try out.append(arena, .{ .definition = .{ .id = k } }),
+            .hover => try out.append(arena, .{ .hover = .{ .id = k, .text = "" } }),
+            .completion => try out.append(arena, .{ .completion = .{ .id = k } }),
+            .references => try out.append(arena, .{ .references = .{ .id = k, .refused = why } }),
+            .prepare_rename => try out.append(arena, .{ .prepare_rename = .{ .id = k, .refused = why } }),
+            .rename => try out.append(arena, .{ .rename = .{ .id = k, .refused = why } }),
+            .code_action => try out.append(arena, .{ .code_actions = .{ .id = k, .refused = why } }),
+            .resolve => try out.append(arena, .{ .resolved = .{ .id = k, .refused = why } }),
+            .execute => try out.append(arena, .{ .executed = .{ .id = k, .refused = why } }),
+            .signature => try out.append(arena, .{ .signature = .{ .id = k } }),
+            .document_symbol => try out.append(arena, .{ .symbols = .{ .id = k } }),
+            .workspace_symbol => try out.append(arena, .{ .workspace_symbols = .{ .id = k } }),
+            .inlay_hint => try out.append(arena, .{ .inlay_hints = .{ .id = k } }),
+            .formatting, .range_formatting => try out.append(arena, .{ .formatted = .{ .id = k, .refused = why } }),
+            .initialize, .shutdown => {},
         }
         return;
     }
@@ -612,7 +958,24 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
             .range = if (get(result, "range")) |r| rangeOf(r) else null,
         } }),
         .completion => try out.append(arena, .{ .completion = try completionOf(arena, kind.key, result) }),
-        .shutdown => {},
+        .references => try out.append(arena, .{ .references = .{ .id = kind.key, .places = try locationsOf(arena, result) } }),
+        .prepare_rename => try out.append(arena, .{ .prepare_rename = prepareOf(kind.key, result) }),
+        .rename => try out.append(arena, .{ .rename = if (result == .null)
+            .{ .id = kind.key, .refused = "" }
+        else
+            .{ .id = kind.key, .edit = try workspaceEditOf(arena, result) } }),
+        .code_action => try out.append(arena, .{ .code_actions = .{ .id = kind.key, .actions = try actionsOf(arena, result) } }),
+        .resolve => try out.append(arena, .{ .resolved = .{ .id = kind.key, .action = try actionOf(arena, result) } }),
+        .signature => try out.append(arena, .{ .signature = try signatureOf(arena, kind.key, result) }),
+        .document_symbol => try out.append(arena, .{ .symbols = .{ .id = kind.key, .list = try symbolsOf(arena, result) } }),
+        .workspace_symbol => try out.append(arena, .{ .workspace_symbols = .{ .id = kind.key, .list = try symbolsOf(arena, result) } }),
+        .inlay_hint => try out.append(arena, .{ .inlay_hints = .{ .id = kind.key, .hints = try inlayHintsOf(arena, result) } }),
+        .formatting, .range_formatting => {
+            var total: usize = 0;
+            const edits = if (result == .null) &[_]TextEdit{} else try textEditsOf(arena, result, &total);
+            try out.append(arena, .{ .formatted = if (edits) |e| .{ .id = kind.key, .edits = e } else .{ .id = kind.key, .refused = "" } });
+        },
+        .execute, .shutdown => {},
     }
 }
 
@@ -624,13 +987,17 @@ pub const max_config_items = 1024;
 fn answer(c: *Client, method: []const u8, id: std.json.Value, params: ?std.json.Value) error{OutOfMemory}!void {
     if (id != .integer and id != .string) return; // not an id: can't be answered
     if (std.mem.eql(u8, method, "workspace/configuration")) {
-        // No settings of ours: null for each item asked (the server's
-        // defaults).
+        // Each item's section of the settings (#268), null where they
+        // have none (the server's defaults).
         const items = get(params orelse .null, "items");
         const n = if (items != null and items.? == .array) items.?.array.items.len else 0;
         if (n <= max_config_items) {
-            const nulls: [max_config_items]?u8 = @splat(null);
-            return c.reply(id, nulls[0..n]);
+            var out: [max_config_items]std.json.Value = undefined;
+            for (out[0..n], 0..) |*o, k| {
+                const sec = get(items.?.array.items[k], "section");
+                o.* = c.sectionOf(if (sec != null and sec.? == .string) sec.?.string else null);
+            }
+            return c.reply(id, out[0..n]);
         }
         var body: std.ArrayList(u8) = .empty;
         defer body.deinit(c.gpa);
@@ -672,6 +1039,25 @@ fn notified(c: *Client, arena: std.mem.Allocator, method: []const u8, params: ?s
         }
         return out.append(arena, .{ .diagnostics = .{ .uri = uri.string, .version = version, .items = items[0..n] } });
     }
+    if (std.mem.eql(u8, method, "$/progress")) {
+        const tok = get(p, "token") orelse return;
+        const token = switch (tok) {
+            .string => |t| t[0..@min(t.len, 128)],
+            .integer => |n| try std.fmt.allocPrint(arena, "{d}", .{n}),
+            else => return,
+        };
+        const v = get(p, "value") orelse return;
+        const k = stringOf(v, "kind", 16) orelse return;
+        const kind = std.meta.stringToEnum(@FieldType(Progress, "kind"), k) orelse return;
+        const pct = get(v, "percentage");
+        return out.append(arena, .{ .progress = .{
+            .token = token,
+            .kind = kind,
+            .title = try sanitize(arena, stringOf(v, "title", 128) orelse ""),
+            .message = try sanitize(arena, stringOf(v, "message", 256) orelse ""),
+            .percentage = if (pct != null and pct.? == .integer and pct.?.integer >= 0 and pct.?.integer <= 100) @intCast(pct.?.integer) else null,
+        } });
+    }
     if (std.mem.eql(u8, method, "window/logMessage") or std.mem.eql(u8, method, "window/showMessage")) {
         const m = get(p, "message") orelse return;
         const t = get(p, "type");
@@ -699,6 +1085,31 @@ fn capabilities(caps: std.json.Value, encoding: std.json.Value) Capabilities {
     };
     out.definition = provided(get(caps, "definitionProvider"));
     out.hover = provided(get(caps, "hoverProvider"));
+    out.references = provided(get(caps, "referencesProvider"));
+    if (get(caps, "renameProvider")) |r| {
+        out.rename = provided(r);
+        if (get(r, "prepareProvider")) |pp| out.prepare_rename = pp == .bool and pp.bool;
+    }
+    if (get(caps, "signatureHelpProvider")) |sh| if (sh == .object) {
+        out.signature = true;
+        for ([_][]const u8{ "triggerCharacters", "retriggerCharacters" }) |key| if (get(sh, key)) |ts| if (ts == .array) for (ts.array.items) |t| {
+            if (t != .string or t.string.len == 0 or out.sig_len == out.sig_buf.len) continue;
+            const ch = t.string[t.string.len - 1];
+            if (!std.ascii.isPrint(ch) or std.ascii.isAlphanumeric(ch) or ch == '_') continue;
+            if (std.mem.indexOfScalar(u8, out.signatureTriggers(), ch) != null) continue;
+            out.sig_buf[out.sig_len] = ch;
+            out.sig_len += 1;
+        };
+    };
+    out.document_symbol = provided(get(caps, "documentSymbolProvider"));
+    out.workspace_symbol = provided(get(caps, "workspaceSymbolProvider"));
+    out.inlay_hint = provided(get(caps, "inlayHintProvider"));
+    out.formatting = provided(get(caps, "documentFormattingProvider"));
+    out.range_formatting = provided(get(caps, "documentRangeFormattingProvider"));
+    if (get(caps, "codeActionProvider")) |a| {
+        out.code_action = provided(a);
+        if (get(a, "resolveProvider")) |rp| out.code_action_resolve = rp == .bool and rp.bool;
+    }
     if (get(caps, "completionProvider")) |cp| if (cp == .object) {
         out.completion = true;
         if (get(cp, "triggerCharacters")) |ts| if (ts == .array) for (ts.array.items) |t| {
@@ -770,6 +1181,201 @@ fn hoverText(arena: std.mem.Allocator, contents: std.json.Value) error{OutOfMemo
     return sanitize(arena, out.items[0..n]);
 }
 
+/// A references reply's places: a list of `Location`s (null: none).
+fn locationsOf(arena: std.mem.Allocator, result: std.json.Value) error{OutOfMemory}![]const Location {
+    if (result != .array) return &.{};
+    var out: std.ArrayList(Location) = .empty;
+    for (result.array.items[0..@min(result.array.items.len, max_locations)]) |v| {
+        const u = get(v, "uri") orelse continue;
+        if (u != .string) continue;
+        try out.append(arena, .{ .uri = u.string, .range = rangeOf(get(v, "range") orelse continue) orelse continue });
+    }
+    return out.items;
+}
+
+/// `prepareRename`'s reply: a `Range`, `{range, placeholder}`,
+/// `{defaultBehavior}`, or null (can't be renamed).
+fn prepareOf(id: u64, result: std.json.Value) @FieldType(Heard, "prepare_rename") {
+    if (result != .object) return .{ .id = id, .refused = "" };
+    if (get(result, "defaultBehavior")) |d| return if (d == .bool and d.bool) .{ .id = id } else .{ .id = id, .refused = "" };
+    if (get(result, "range")) |r| return .{ .id = id, .range = rangeOf(r) orelse return .{ .id = id, .refused = "" }, .placeholder = stringOf(result, "placeholder", 1024) };
+    return .{ .id = id, .range = rangeOf(result) orelse return .{ .id = id, .refused = "" } };
+}
+
+/// A `WorkspaceEdit`'s text edits by file: `documentChanges` (each a
+/// `TextDocumentEdit`) when it has them, else `changes`. One that also
+/// creates, renames or deletes files, or past the limits, is
+/// `unsupported`: applied in part, it would leave the files half done.
+fn workspaceEditOf(arena: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!WorkspaceEdit {
+    const no: WorkspaceEdit = .{ .unsupported = true };
+    if (v != .object) return no;
+    var files: std.ArrayList(FileEdit) = .empty;
+    var total: usize = 0;
+    if (get(v, "documentChanges")) |dc| {
+        if (dc != .array or dc.array.items.len > max_edit_files) return no;
+        for (dc.array.items) |d| {
+            if (get(d, "kind") != null) return no; // create, rename, delete
+            const td = get(d, "textDocument") orelse return no;
+            const u = get(td, "uri") orelse return no;
+            if (u != .string) return no;
+            const ver = get(td, "version");
+            const edits = try textEditsOf(arena, get(d, "edits") orelse return no, &total) orelse return no;
+            try files.append(arena, .{ .uri = u.string, .version = if (ver != null and ver.? == .integer) ver.?.integer else null, .edits = edits });
+        }
+    } else if (get(v, "changes")) |ch| {
+        if (ch != .object or ch.object.count() > max_edit_files) return no;
+        var it = ch.object.iterator();
+        while (it.next()) |kv| {
+            const edits = try textEditsOf(arena, kv.value_ptr.*, &total) orelse return no;
+            try files.append(arena, .{ .uri = kv.key_ptr.*, .edits = edits });
+        }
+    }
+    return .{ .files = files.items };
+}
+
+/// A list of `TextEdit`s (an annotated one read alike); null when one
+/// isn't, or past `max_text_edits` with `total`.
+fn textEditsOf(arena: std.mem.Allocator, v: std.json.Value, total: *usize) error{OutOfMemory}!?[]const TextEdit {
+    if (v != .array) return null;
+    total.* += v.array.items.len;
+    if (total.* > max_text_edits) return null;
+    const out = try arena.alloc(TextEdit, v.array.items.len);
+    for (v.array.items, out) |e, *o| {
+        const t = get(e, "newText") orelse return null;
+        if (t != .string) return null;
+        o.* = .{ .range = rangeOf(get(e, "range") orelse return null) orelse return null, .text = t.string };
+    }
+    return out;
+}
+
+/// Signature help's active signature and parameter.
+fn signatureOf(arena: std.mem.Allocator, id: u64, result: std.json.Value) error{OutOfMemory}!@FieldType(Heard, "signature") {
+    const sigs = get(result, "signatures") orelse return .{ .id = id };
+    if (sigs != .array or sigs.array.items.len == 0) return .{ .id = id };
+    const which = intOf(get(result, "activeSignature")) orelse 0;
+    const sig = sigs.array.items[if (which < sigs.array.items.len) which else 0];
+    const label = try sanitize(arena, stringOf(sig, "label", 1024) orelse return .{ .id = id });
+    var out: @FieldType(Heard, "signature") = .{ .id = id, .label = label };
+    if (get(sig, "documentation")) |d| out.doc = try hoverText(arena, d);
+    const params = get(sig, "parameters") orelse return out;
+    if (params != .array) return out;
+    const k = intOf(get(sig, "activeParameter")) orelse intOf(get(result, "activeParameter")) orelse 0;
+    if (k >= params.array.items.len) return out;
+    const pl = get(params.array.items[k], "label") orelse return out;
+    switch (pl) {
+        // A substring of the label: its first place.
+        .string => |t| if (t.len > 0) if (std.mem.indexOf(u8, label, t)) |at| {
+            out.bold = .{ at, at + t.len };
+        },
+        // Offsets into the label, in UTF-16 units.
+        .array => |a| if (a.items.len == 2) if (intOf(a.items[0])) |s| if (intOf(a.items[1])) |e| if (s <= e) {
+            out.bold = .{ utf16Bytes(label, s), utf16Bytes(label, e) };
+        },
+        else => {},
+    }
+    return out;
+}
+
+/// A non-negative integer, else null.
+fn intOf(v: ?std.json.Value) ?usize {
+    const x = v orelse return null;
+    return if (x == .integer and x.integer >= 0) @intCast(x.integer) else null;
+}
+
+/// The byte offset in `text` after `units` UTF-16 code units (clamped).
+fn utf16Bytes(text: []const u8, units: usize) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < text.len and n < units) {
+        const len = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
+        if (i + len > text.len) break;
+        n += if (len == 4) 2 else 1;
+        i += len;
+    }
+    return i;
+}
+
+/// Document symbols (`DocumentSymbol`s, nested, or flat
+/// `SymbolInformation`s) or workspace symbols, flattened in order.
+fn symbolsOf(arena: std.mem.Allocator, result: std.json.Value) error{OutOfMemory}![]const Symbol {
+    var out: std.ArrayList(Symbol) = .empty;
+    if (result == .array) try symbolsInto(arena, &out, result.array.items, 0);
+    return out.items;
+}
+
+fn symbolsInto(arena: std.mem.Allocator, out: *std.ArrayList(Symbol), list: []const std.json.Value, depth: u8) error{OutOfMemory}!void {
+    for (list) |v| {
+        if (out.items.len >= max_symbols) return;
+        const name = try sanitize(arena, stringOf(v, "name", 256) orelse continue);
+        var s: Symbol = .{ .name = name, .range = undefined, .selection = undefined, .depth = depth };
+        if (get(v, "kind")) |k| if (k == .integer and k.integer >= 1 and k.integer <= 26) {
+            s.kind = @intCast(k.integer);
+        };
+        if (get(v, "location")) |loc| {
+            // SymbolInformation, or a WorkspaceSymbol (its range optional).
+            const u = get(loc, "uri") orelse continue;
+            if (u != .string) continue;
+            s.uri = u.string;
+            s.range = if (get(loc, "range")) |r| rangeOf(r) orelse continue else .{ .start = .{ .line = 0, .character = 0 }, .end = .{ .line = 0, .character = 0 } };
+            s.selection = s.range;
+            s.detail = try sanitize(arena, stringOf(v, "containerName", 256) orelse "");
+        } else {
+            s.range = rangeOf(get(v, "range") orelse continue) orelse continue;
+            s.selection = if (get(v, "selectionRange")) |r| rangeOf(r) orelse s.range else s.range;
+            s.detail = try sanitize(arena, stringOf(v, "detail", 256) orelse "");
+        }
+        try out.append(arena, s);
+        if (get(v, "children")) |ch| if (ch == .array and depth + 1 < max_symbol_depth) try symbolsInto(arena, out, ch.array.items, depth + 1);
+    }
+}
+
+/// Inlay hints: a string label, or parts joined.
+fn inlayHintsOf(arena: std.mem.Allocator, result: std.json.Value) error{OutOfMemory}![]const InlayHint {
+    if (result != .array) return &.{};
+    var out: std.ArrayList(InlayHint) = .empty;
+    for (result.array.items[0..@min(result.array.items.len, max_inlay_hints)]) |v| {
+        const at = positionOf(get(v, "position") orelse continue) orelse continue;
+        const l = get(v, "label") orelse continue;
+        var text: std.ArrayList(u8) = .empty;
+        switch (l) {
+            .string => |t| try text.appendSlice(arena, t[0..@min(t.len, 256)]),
+            .array => |parts| for (parts.items) |part| if (stringOf(part, "value", 256)) |t| {
+                if (text.items.len + t.len > 256) break;
+                try text.appendSlice(arena, t);
+            },
+            else => continue,
+        }
+        if (text.items.len == 0) continue;
+        try out.append(arena, .{ .at = at, .label = try sanitize(arena, std.mem.trim(u8, text.items, " ")) });
+    }
+    return out.items;
+}
+
+/// A code action reply's actions and commands, in order.
+fn actionsOf(arena: std.mem.Allocator, result: std.json.Value) error{OutOfMemory}![]const Action {
+    if (result != .array) return &.{};
+    var out: std.ArrayList(Action) = .empty;
+    for (result.array.items[0..@min(result.array.items.len, max_actions)]) |v| if (try actionOf(arena, v)) |a| try out.append(arena, a);
+    return out.items;
+}
+
+/// A `CodeAction`, or a `Command` (its `command` a string).
+pub fn actionOf(arena: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!?Action {
+    const title = stringOf(v, "title", 256) orelse return null;
+    var a: Action = .{ .title = try sanitize(arena, title), .raw = v };
+    if (get(v, "command")) |cmd| {
+        if (cmd == .string) {
+            a.command = v; // a bare Command
+            return a;
+        }
+        if (cmd == .object) a.command = cmd;
+    }
+    if (get(v, "edit")) |e| a.edit = try workspaceEditOf(arena, e);
+    if (get(v, "disabled")) |d| a.disabled = try sanitize(arena, stringOf(d, "reason", 256) orelse "");
+    if (get(v, "isPreferred")) |p| a.preferred = p == .bool and p.bool;
+    return a;
+}
+
 fn get(v: std.json.Value, key: []const u8) ?std.json.Value {
     return if (v == .object) v.object.get(key) else null;
 }
@@ -799,6 +1405,18 @@ fn request(c: *Client, kind: Kind, params: anytype) error{OutOfMemory}!void {
         .definition => "textDocument/definition",
         .hover => "textDocument/hover",
         .completion => "textDocument/completion",
+        .references => "textDocument/references",
+        .prepare_rename => "textDocument/prepareRename",
+        .rename => "textDocument/rename",
+        .code_action => "textDocument/codeAction",
+        .resolve => "codeAction/resolve",
+        .execute => "workspace/executeCommand",
+        .signature => "textDocument/signatureHelp",
+        .document_symbol => "textDocument/documentSymbol",
+        .workspace_symbol => "workspace/symbol",
+        .inlay_hint => "textDocument/inlayHint",
+        .formatting => "textDocument/formatting",
+        .range_formatting => "textDocument/rangeFormatting",
         .shutdown => "shutdown",
     };
     if (@TypeOf(params) == @TypeOf(null))
@@ -1331,7 +1949,7 @@ test "the server's requests: configuration gets a null per item, unknown methods
     try r.ready(incremental);
     _ = try r.f.received();
     try r.send("{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"workspace/configuration\",\"params\":{{\"items\":[{{}},{{}},{{\"section\":\"zls\"}}]}}}}", .{});
-    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":\"s\",\"method\":\"workspace/applyEdit\",\"params\":{{}}}}", .{});
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":\"s\",\"method\":\"window/showDocument\",\"params\":{{}}}}", .{});
     try r.send("{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"client/registerCapability\",\"params\":{{}}}}", .{});
     const msgs = try r.f.received();
     try testing.expectEqual(3, msgs.len);
@@ -1351,6 +1969,32 @@ test "the server's requests: configuration gets a null per item, unknown methods
         const got = (try r.f.received())[0].object;
         if (n == 70) try testing.expectEqual(70, got.get("result").?.array.items.len) else try testing.expectEqual(-32602, got.get("error").?.object.get("code").?.integer);
     }
+}
+
+test "plugin settings (#268): configuration answered per section from them; a change sent as didChangeConfiguration" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"python\":{\"analysis\":{\"typeCheckingMode\":\"strict\"}}}", .{});
+    defer parsed.deinit();
+    try r.c.configure(parsed.value);
+    try r.ready(incremental);
+    _ = try r.f.received();
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"workspace/configuration\",\"params\":{{\"items\":[{{\"section\":\"python.analysis\"}},{{\"section\":\"python.nope\"}},{{}}]}}}}", .{});
+    const msgs = try r.f.received();
+    const got = msgs[0].object.get("result").?.array.items;
+    try testing.expectEqualStrings("strict", got[0].object.get("typeCheckingMode").?.string);
+    try testing.expectEqual(std.json.Value.null, got[1]);
+    try testing.expect(got[2].object.get("python") != null);
+    // Changed while it runs: told.
+    var changed = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"python\":{\"analysis\":{\"typeCheckingMode\":\"off\"}}}", .{});
+    defer changed.deinit();
+    try r.c.configure(changed.value);
+    try r.pump();
+    const told = try r.f.received();
+    try testing.expectEqualStrings("workspace/didChangeConfiguration", told[0].object.get("method").?.string);
+    try testing.expectEqualStrings("off", told[0].object.get("params").?.object.get("settings").?.object.get("python").?.object.get("analysis").?.object.get("typeCheckingMode").?.string);
 }
 
 test "a body that isn't JSON-RPC closes the server" {
@@ -1518,4 +2162,33 @@ test "a real process: its exit is heard through a Sources watch and it is reaped
     try testing.expectEqual(.CHILD, linux.errno(linux.wait4(pid, &status, linux.W.NOHANG, null))); // reaped: no zombie
     try testing.expectError(error.NotFound, c.start(launch, &.{"/nonexistent/swala-no-such-server"}, "file:///p", null));
     try testing.expectEqual(.dead, c.state);
+}
+
+test "workspace edits read defensively: file operations, bad edits and too many are unsupported, never half read" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_]struct { json: []const u8, files: ?usize }{
+        .{ .json = "{\"changes\":{\"file:///a\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":\"x\"}]}}", .files = 1 },
+        .{ .json = "{\"documentChanges\":[{\"kind\":\"create\",\"uri\":\"file:///b\"}]}", .files = null },
+        .{ .json = "{\"documentChanges\":[{\"textDocument\":{\"uri\":\"file:///a\",\"version\":3},\"edits\":{}}]}", .files = null },
+        .{ .json = "{\"changes\":{\"file:///a\":[{\"range\":{\"start\":{\"line\":-1,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":\"x\"}]}}", .files = null },
+        .{ .json = "{\"changes\":{\"file:///a\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":3}]}}", .files = null },
+        .{ .json = "[]", .files = null },
+        .{ .json = "{}", .files = 0 },
+    };
+    for (cases) |c| {
+        const v = try std.json.parseFromSliceLeaky(std.json.Value, a, c.json, .{});
+        const e = try workspaceEditOf(a, v);
+        if (c.files) |n| {
+            try testing.expect(!e.unsupported);
+            try testing.expectEqual(n, e.files.len);
+        } else try testing.expect(e.unsupported);
+    }
+    // Past `max_text_edits`, over all files.
+    var big: std.ArrayList(u8) = .empty;
+    try big.appendSlice(a, "{\"changes\":{\"file:///a\":[");
+    for (0..max_text_edits + 1) |i| try big.appendSlice(a, if (i == 0) "{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"newText\":\"\"}" else ",{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"newText\":\"\"}");
+    try big.appendSlice(a, "]}}");
+    try testing.expect((try workspaceEditOf(a, try std.json.parseFromSliceLeaky(std.json.Value, a, big.items, .{}))).unsupported);
 }

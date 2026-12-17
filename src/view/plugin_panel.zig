@@ -25,7 +25,6 @@ const std = @import("std");
 const zui = @import("zui");
 const plugin = @import("../plugin.zig");
 const code_plugin = @import("../code_plugin.zig");
-const divider = @import("../divider.zig");
 
 const log = std.log.scoped(.plugin);
 
@@ -56,6 +55,9 @@ pub const reduced_tick_ms = 1000;
 pub const PluginPanels = struct {
     gpa: ?std.mem.Allocator = null,
     io: ?std.Io = null,
+    /// The settings plugins read (#268); none: their defaults unknown,
+    /// none given.
+    config: ?*const @import("../config.zig").Config = null,
     list: []const Panel = &.{},
     shown: ?usize = null,
     /// Pointers to the slots are kept while a frame is built: each its
@@ -111,6 +113,36 @@ pub const PluginPanels = struct {
             gpa.destroy(s);
             _ = p.slots.orderedRemove(i);
         }
+    }
+
+    /// Plugins' settings from `cfg` (#268), each running plugin given
+    /// its own again (it hears of a change through `settings_changed`).
+    pub fn useSettings(p: *PluginPanels, cfg: *const @import("../config.zig").Config, now_ms: i64) !void {
+        p.config = cfg;
+        const gpa = p.gpa orelse return;
+        for (p.slots.items) |s| if (s.runner) |r| {
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            const now = try settingsOf(arena.allocator(), cfg, s.plugin);
+            if (sameSettings(r.settings, now)) continue;
+            try r.setSettings(now, now_ms);
+        };
+    }
+
+    /// Plugin `id`'s settings in `cfg` as JSON (#268).
+    fn settingsOf(a: std.mem.Allocator, cfg: *const @import("../config.zig").Config, id: []const u8) ![]const code_plugin.Runner.SettingJson {
+        const pl = for (cfg.enabled) |pl| {
+            if (std.mem.eql(u8, pl.id, id)) break pl;
+        } else return &.{};
+        const out = try a.alloc(code_plugin.Runner.SettingJson, pl.settings.properties.len);
+        for (pl.settings.properties, out) |*st, *o| o.* = .{ .key = st.key, .json = try std.json.Stringify.valueAlloc(a, try @import("../config.zig").Config.jsonOf(a, cfg.setting(st)), .{}) };
+        return out;
+    }
+
+    fn sameSettings(a: []const code_plugin.Runner.SettingJson, b: []const code_plugin.Runner.SettingJson) bool {
+        if (a.len != b.len) return false;
+        for (a, b) |x, y| if (!std.mem.eql(u8, x.key, y.key) or !std.mem.eql(u8, x.json, y.json)) return false;
+        return true;
     }
 
     pub fn deinit(p: *PluginPanels) void {
@@ -175,7 +207,10 @@ pub const PluginPanels = struct {
             else => return failed(s, why),
         };
         defer gpa.free(bytes);
-        s.runner = code_plugin.Runner.start(gpa, panel.plugin, bytes, count, .{ .panel = panel.index, .cols = cols, .rows = rows }, now_ms, dark, &why) catch |e| switch (e) {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const settings = if (p.config) |cfg| try settingsOf(arena.allocator(), cfg, panel.plugin) else &.{};
+        s.runner = code_plugin.Runner.start(gpa, panel.plugin, bytes, count, .{ .panel = panel.index, .cols = cols, .rows = rows }, now_ms, dark, settings, &why) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return failed(s, why),
         };
@@ -200,7 +235,6 @@ pub const PluginPanels = struct {
         const s = f.scale;
         const c = f.theme.colors;
         try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
-        try divider.horizontal(f, rect.x, rect.y, rect.w);
         try f.beginNode(.{ .role = .tab_panel, .label = panel.title, .bounds = rect });
         defer f.endNode();
 

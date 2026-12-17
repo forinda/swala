@@ -1,0 +1,66 @@
+# Themes
+
+A theme has a light and a dark variant, and swala draws the one your desktop's color scheme asks for, switching as
+it changes (dark when the desktop has no preference). Its files are JSON, `<name>-light.json` and `<name>-dark.json`
+in `~/.config/swala/themes/`, picked with `"theme": "<name>"`; one `<name>.json` serves both (swala says so once).
+Themes are also read from `themes/` beside the shipped and the machine's `config.json` (`/usr/share/swala/themes/`,
+`/etc/xdg/swala/themes/`); a file of yours with the same name replaces theirs. Both variants' colors are checked
+for contrast (4.5:1 for code, WCAG 1.4.3), each named in the warning.
+
+Plugins bring themes too (`contributes.themes`). `"theme": "<plugin>:<name>"` names one in full; `"<name>"` alone
+works while only one source has it: your own `themes/` first, then the plugins turned on, then the machine's and
+the shipped ones. A plugin's theme inherits only `dark`, `light`, `vscode-dark`, `vscode-light` or a file in its own
+folder, and one without both variants is left out. If its plugin is removed or turned off, the default theme is
+drawn, said once, until it's back; the settings window shows it as missing, with Reset. The window lists themes by
+their `"title"` and `"author"` (optional in any theme file) and plugins' with the plugin that brings them. Ctrl+K Ctrl+T
+(`select_theme`, View › Color Theme…) lists the same themes in the palette: each one is previewed as it's highlighted,
+Enter writes it to your config.json (comments kept, the style kept), Escape puts the one before back.
+
+An icon set gives files their icons in the tabs, the explorer, source control, project search and the problems
+panel: a file's whole name
+first, then its type (the longest, `.d.ts` before `.ts`), then the set's default; a folder's name, then its
+default. Icons take the theme's text color unless the set gives them colors of their own, and screen readers read
+the file's name. The set is untrusted: read once (at most 8 MiB), each icon loaded the first time a file needs it
+and kept; one that won't load (text, masks, filters and other things zui doesn't draw) is warned about once and
+swala's icon drawn in its place. Pick a set with `icon_set` or in the settings window (Appearance › File icons).
+
+A theme file starts from `dark` or `light` and changes what it names: the window's colors and a style per capture
+name (the names grammars give code, most general first: `keyword.control.import` falls back to `keyword`).
+`"variant": "light"` or `"dark"` says which of a pair it is; left out, it's what it inherits.
+
+```jsonc
+{
+  "inherits": "dark",
+  "palette": { "pink": "#f5c2e7" },
+  "ui": { "background": "#11111b", "accent": "pink" },
+  "syntax": {
+    "keyword": "pink",
+    "comment": { "italic": false },
+    "keyword.control.import": { "color": "#cba6f7", "bold": true }
+  }
+}
+```
+
+A syntax color that reads at less than 4.5:1 on the theme's background is logged when the theme loads, with its
+name and ratio. With the desktop's high contrast on, every syntax color is raised to 7:1, keeping its hue, as the
+window's own colors are; switching back gives the theme's colors again.
+
+A `terminal` section sets the integrated terminal's colors: the 16 ANSI colors by name (`black`, `red`, `green`,
+`yellow`, `blue`, `magenta`, `cyan`, `white`, and `bright_black` through `bright_white`), `foreground`, `background`,
+`cursor` and `selection`, each a color or a palette name. What a file leaves out comes from what it inherits, and
+otherwise from swala's palette for its variant, chosen so each normal color reads at 4.5:1 on the background. Exceptions:
+the color that matches the background (black on a dark one, white and bright white on a light one) and bright black,
+which is used for dim text. A file's own terminal color under 4.5:1 is logged when the theme loads.
+
+```jsonc
+"terminal": { "background": "#11111b", "red": "#f38ba8", "bright_black": "#585b70" }
+```
+
+## High contrast
+
+When the desktop asks for high contrast, swala raises the theme's colors to 7:1, keeping their hues. A theme made for
+high contrast can be used instead: name it in `theme_high_contrast` (a theme's name, or `{ "light": …, "dark": … }`;
+Settings › Appearance › High contrast theme). It's switched in while the desktop asks for high contrast and out when
+it stops, its light or dark variant following the desktop's color scheme as the theme's does. A theme file that says
+`"high_contrast": true` is drawn as it is, its colors not raised again. One that isn't there is said once in the
+log, and the theme is raised as without one.

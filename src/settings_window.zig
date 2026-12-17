@@ -215,6 +215,25 @@ pub fn themeValue(arena: std.mem.Allocator, name: []const u8, style: Style) erro
     };
 }
 
+/// The themes `Window.themeList` lists.
+pub const ThemeList = struct { values: []const []const u8, names: []const []const u8, current: ?usize };
+
+/// The pair config.json's `theme` names when written as `themeValue(name,
+/// style)` writes it (#264: a theme previewed before it's written). In
+/// `arena`.
+pub fn themesOf(arena: std.mem.Allocator, name: []const u8, style: Style) error{OutOfMemory}!config.Themes {
+    if (std.mem.eql(u8, name, "default")) return switch (style) {
+        .follow => .{},
+        .light => .{ .light = "light", .dark = "light" },
+        .dark => .{ .light = "dark", .dark = "dark" },
+    };
+    return switch (style) {
+        .follow => .{ .light = name, .dark = name },
+        .light => .{ .light = name, .dark = try std.fmt.allocPrint(arena, "{s}-light", .{name}) },
+        .dark => .{ .light = try std.fmt.allocPrint(arena, "{s}-dark", .{name}), .dark = name },
+    };
+}
+
 /// What the window needs from the app each frame.
 pub const Context = struct {
     gpa: std.mem.Allocator,
@@ -226,6 +245,99 @@ pub const Context = struct {
     user_broken: bool,
     /// The Plugins page (#100); null: none.
     plugins: ?PluginsPage = null,
+    /// The installed font families (#267), sorted (`familiesOf`).
+    fonts: []const Family = &.{},
+    /// The text's faces, for the font preview; none: the window's.
+    preview_faces: []const zui.text.Face = &.{},
+    /// $SWALA_FONT is set: the font written isn't used in this run.
+    font_env: bool = false,
+};
+
+/// A text field's text and the value it was set from (#268).
+const Text = struct { buf: std.ArrayList(u8) = .empty, from: u64 = 0 };
+
+/// A plugin setting's row title (#268): its key past the first dot, each
+/// part's words split at capitals, the first capitalized, parts joined
+/// by " › ": `python.analysis.typeCheckingMode` is "Analysis › Type
+/// checking mode".
+fn settingTitle(a: std.mem.Allocator, key: []const u8) ![]const u8 {
+    const rest = if (std.mem.indexOfScalar(u8, key, '.')) |d| key[d + 1 ..] else key;
+    var out: std.ArrayList(u8) = .empty;
+    var parts = std.mem.splitScalar(u8, rest, '.');
+    while (parts.next()) |part| {
+        if (part.len == 0) continue;
+        if (out.items.len > 0) try out.appendSlice(a, " › ");
+        for (part, 0..) |ch, j| {
+            if (j == 0) {
+                try out.append(a, std.ascii.toUpper(ch));
+            } else if (std.ascii.isUpper(ch)) {
+                try out.append(a, ' ');
+                try out.append(a, std.ascii.toLower(ch));
+            } else try out.append(a, if (ch == '_' or ch == '-') ' ' else ch);
+        }
+    }
+    return if (out.items.len > 0) out.items else key;
+}
+
+/// An installed font family (#267): monospaced when a face of it is.
+pub const Family = struct { name: []const u8, mono: bool };
+
+/// The catalog's families, each once, sorted.
+/// The catalog's families, each once, sorted by name; monospaced when a
+/// face is. Color and bitmap-only fonts are left out: the text can't use
+/// them. The names are borrowed from `entries`.
+pub fn familiesOf(gpa: std.mem.Allocator, entries: []const zui.fonts.discovery.Entry) ![]Family {
+    var list: std.ArrayList(Family) = .empty;
+    errdefer list.deinit(gpa);
+    for (entries) |e| {
+        if (!e.outlines or e.color or e.family.len == 0) continue;
+        try list.append(gpa, .{ .name = e.family, .mono = e.fixed_pitch });
+    }
+    std.mem.sort(Family, list.items, {}, struct {
+        fn lt(_: void, a: Family, b: Family) bool {
+            return std.mem.order(u8, a.name, b.name) == .lt;
+        }
+    }.lt);
+    var n: usize = 0;
+    for (list.items) |fam| {
+        if (n > 0 and std.mem.eql(u8, list.items[n - 1].name, fam.name)) {
+            list.items[n - 1].mono = list.items[n - 1].mono or fam.mono;
+        } else {
+            list.items[n] = fam;
+            n += 1;
+        }
+    }
+    list.shrinkRetainingCapacity(n);
+    return list.toOwnedSlice(gpa);
+}
+
+/// The font setting's families (#267): the first, the second (the
+/// fallback; "" for none) and the rest as written.
+fn fontParts(font: []const u8) [3][]const u8 {
+    var it = std.mem.splitScalar(u8, font, ',');
+    const first = std.mem.trim(u8, it.next() orelse "", " ");
+    const second = std.mem.trim(u8, it.next() orelse "", " ");
+    return .{ first, second, std.mem.trim(u8, it.rest(), " ") };
+}
+
+/// The font setting from its parts, empty ones left out.
+fn fontJoined(a: std.mem.Allocator, parts: [3][]const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (parts) |p| {
+        const t = std.mem.trim(u8, p, " ");
+        if (t.len == 0) continue;
+        if (out.items.len > 0) try out.appendSlice(a, ", ");
+        try out.appendSlice(a, t);
+    }
+    return out.items;
+}
+
+/// Code shown in the font picked (#267): letters easily confused, digits,
+/// punctuation, and Greek and CJK for the fallback.
+const font_preview = [_][]const u8{
+    "fn main() void { // 0O 1lI |",
+    "const x = [_]u8{ 0x2a, 7 } => {};",
+    "λ → π ≠ 3.14; 你好，世界",
 };
 
 /// What the Plugins page shows (#100).
@@ -284,14 +396,25 @@ pub const Window = struct {
     themes: std.ArrayList([]const u8) = .empty,
     /// Each one's label (its title and author, #86), as `themes`; owned.
     labels: std.ArrayList([]const u8) = .empty,
-    /// The font field's text, and the font it was last set from.
+    /// The Font and Fallback font fields' text (#267), and the font
+    /// setting they were last set from.
     font: std.ArrayList(u8) = .empty,
+    fallback: std.ArrayList(u8) = .empty,
     font_from: u64 = 0,
+    /// Show only monospaced fonts (#267).
+    mono_only: bool = true,
     /// Why the last change wasn't saved; empty when it was.
     failed_buf: [160]u8 = undefined,
     failed: []const u8 = "",
-    /// The page shown: 0 General, 1 Plugins (#100).
+    /// The page shown: 0 General, 1 Plugins (#100), 2 a plugin's
+    /// settings (#268: `settings_of`).
     page: usize = 0,
+    /// The plugin whose settings page shows (#268), by id.
+    settings_of_buf: [plugin.max_id]u8 = undefined,
+    settings_of_len: usize = 0,
+    /// The text rows' fields on that page, and the value each was set
+    /// from.
+    texts: std.ArrayList(Text) = .empty,
     /// The Plugins page's search, and how tall it was last frame.
     query: std.ArrayList(u8) = .empty,
     plugins_h: f32 = 0,
@@ -303,6 +426,9 @@ pub const Window = struct {
     pub fn deinit(w: *Window, gpa: std.mem.Allocator) void {
         for (w.themes.items) |n| gpa.free(n);
         w.themes.deinit(gpa);
+        w.fallback.deinit(gpa);
+        for (w.texts.items) |*t| t.buf.deinit(gpa);
+        w.texts.deinit(gpa);
         for (w.labels.items) |n| gpa.free(n);
         w.labels.deinit(gpa);
         w.font.deinit(gpa);
@@ -354,6 +480,31 @@ pub const Window = struct {
         w.labels.clearRetainingCapacity();
         try w.labels.ensureTotalCapacity(gpa, w.themes.items.len);
         for (w.themes.items) |name| w.labels.appendAssumeCapacity(try labelOf(gpa, io, dirs, name));
+    }
+
+    /// The themes to pick from, as config.json's `theme` names them and as
+    /// shown: Default, the layers' by title and author (`listThemes`),
+    /// the enabled plugins' (#86) with their plugin; `current` the one
+    /// `c.theme` names, if listed. In `a`.
+    pub fn themeList(w: *const Window, a: std.mem.Allocator, c: *const config.Config) !ThemeList {
+        var values: std.ArrayList([]const u8) = .empty;
+        var names: std.ArrayList([]const u8) = .empty;
+        try values.append(a, "default");
+        try names.append(a, "Default");
+        try values.appendSlice(a, w.themes.items);
+        try names.appendSlice(a, if (w.labels.items.len == w.themes.items.len) w.labels.items else w.themes.items);
+        for (c.enabled) |p| for (p.themes) |t| {
+            try values.append(a, try std.fmt.allocPrint(a, "{s}:{s}", .{ p.id, t.name }));
+            try names.append(a, if (p.authors.len > 0)
+                try std.fmt.allocPrint(a, "{s} ({s}, by {s})", .{ t.title, p.name, p.authors[0] })
+            else
+                try std.fmt.allocPrint(a, "{s} ({s})", .{ t.title, p.name }));
+        };
+        var current: ?usize = null;
+        if (themeChoice(c.theme).name) |n| for (values.items, 0..) |v, i| {
+            if (std.mem.eql(u8, v, n)) current = i;
+        };
+        return .{ .values = values.items, .names = names.items, .current = current };
     }
 
     /// A theme's label: the `title` and `author` its light file gives
@@ -431,11 +582,20 @@ pub const Window = struct {
             if (ctx.plugins != null) {
                 const pages = [_][]const u8{ "General", "Plugins" };
                 const sw = @min(width - bw - gap, @round(240 * s));
-                if (sw > 0) _ = try ws.segmented(f, @src(), .{ .x = x, .y = y, .w = sw, .h = bh }, &pages, &w.page, .{});
+                // A plugin's settings page (2) is under Plugins.
+                var seg: usize = @min(w.page, 1);
+                if (sw > 0 and try ws.segmented(f, @src(), .{ .x = x, .y = y, .w = sw, .h = bh }, &pages, &seg, .{})) w.page = seg;
             } else w.page = 0;
             y += bh + gap;
         }
-        if (w.page == 1) if (ctx.plugins) |pp| {
+        if (w.page == 2) if (ctx.plugins) |pp| {
+            for (pp.installed) |*p| if (std.mem.eql(u8, p.id, w.settings_of_buf[0..w.settings_of_len])) {
+                try w.pluginSettingsPage(f, ctx, p, x, y, width, locked, &out);
+                return out;
+            };
+            w.page = 1; // gone (removed, rescanned): back to the list
+        };
+        if (w.page == 1 or w.page == 2) if (ctx.plugins) |pp| {
             try w.pluginsPage(f, ctx, pp, .{ .x = area.x, .y = y, .w = area.w, .h = area.y + area.h - y }, x, width, locked, &out);
             return out;
         };
@@ -482,26 +642,11 @@ pub const Window = struct {
         // Appearance: the theme, and which of its variants shows.
         var look = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Appearance", "", .{});
         const choice = themeChoice(c.theme);
-        // The themes' names as written, and as shown: the layers' by
-        // title and author, the enabled plugins' (#86) with their plugin.
-        var values: std.ArrayList([]const u8) = .empty;
-        var names: std.ArrayList([]const u8) = .empty;
-        try values.append(a, "default");
-        try names.append(a, "Default");
-        try values.appendSlice(a, w.themes.items);
-        try names.appendSlice(a, if (w.labels.items.len == w.themes.items.len) w.labels.items else w.themes.items);
-        for (c.enabled) |p| for (p.themes) |t| {
-            try values.append(a, try std.fmt.allocPrint(a, "{s}:{s}", .{ p.id, t.name }));
-            try names.append(a, if (p.authors.len > 0)
-                try std.fmt.allocPrint(a, "{s} ({s}, by {s})", .{ t.title, p.name, p.authors[0] })
-            else
-                try std.fmt.allocPrint(a, "{s} ({s})", .{ t.title, p.name }));
-        };
-        const listed = values.items.len;
-        var picked: usize = listed;
-        if (choice.name) |n| for (values.items, 0..) |v, i| {
-            if (std.mem.eql(u8, v, n)) picked = i;
-        };
+        const listed_themes = try w.themeList(a, c);
+        const values = listed_themes.values;
+        var names: std.ArrayList([]const u8) = .fromOwnedSlice(@constCast(listed_themes.names));
+        const listed = values.len;
+        const picked = listed_themes.current orelse listed;
         // A theme the window doesn't list (a pair picked by hand, one
         // file for both) shows as it's written; a plugin's no plugin
         // gives, as missing.
@@ -512,7 +657,7 @@ pub const Window = struct {
         const theme_sub = sourceText(c.from.theme);
         var now = picked;
         if (try look.comboRow(@src(), "Theme", names.items, &now, .{ .subtitle = theme_sub, .disabled = locked }) and now < listed) {
-            const name = values.items[now];
+            const name = values[now];
             out.wrote = w.write(ctx, "theme", try themeValue(a, name, if (choice.name != null) choice.style else .follow)) or out.wrote;
         }
         var style: usize = @backingInt(choice.style);
@@ -520,6 +665,25 @@ pub const Window = struct {
             out.wrote = w.write(ctx, "theme", try themeValue(a, choice.name.?, @fromBackingInt(@intCast(style)))) or out.wrote;
         if (c.from.theme == .user and !locked and try look.buttonRow(@src(), "Reset theme", .{}))
             out.wrote = w.write(ctx, "theme", null) or out.wrote;
+        // The theme while the desktop asks for high contrast (#269): none,
+        // the theme raised; else one of the themes, with its light and
+        // dark variants following the desktop as the theme's do.
+        {
+            var hc_names: std.ArrayList([]const u8) = .empty;
+            try hc_names.append(a, "Raise the current theme");
+            try hc_names.appendSlice(a, names.items[0..listed]);
+            var hc_now: usize = 0;
+            if (c.theme_high_contrast) |t| {
+                hc_now = hc_names.items.len;
+                if (themeChoice(t).name) |n| for (values, 0..) |v, i| {
+                    if (std.mem.eql(u8, v, n)) hc_now = i + 1;
+                };
+                if (hc_now == hc_names.items.len) try hc_names.append(a, try std.fmt.allocPrint(a, "{s} / {s}", .{ t.light, t.dark }));
+            }
+            var hc_pick = hc_now;
+            if (try look.comboRow(@src(), "High contrast theme", hc_names.items, &hc_pick, .{ .subtitle = sourceText(c.from.theme_high_contrast), .disabled = locked }) and hc_pick != hc_now and hc_pick <= values.len)
+                out.wrote = w.write(ctx, "theme_high_contrast", if (hc_pick == 0) null else try themeValue(a, values[hc_pick - 1], .follow)) or out.wrote;
+        }
         // File icons: swala's own, or an enabled plugin's set (#103).
         var sets: std.ArrayList([]const u8) = .empty;
         var set_names: std.ArrayList([]const u8) = .empty;
@@ -545,26 +709,143 @@ pub const Window = struct {
             out.wrote = w.write(ctx, "icon_set", null) or out.wrote;
         y += try look.end() + gap;
 
-        // Font.
+        // Font (#267): the family and a fallback, from those installed.
+        const parts = fontParts(c.font);
         const font_hash = std.hash.Wyhash.hash(0, c.font);
         if (font_hash != w.font_from) {
             w.font.clearRetainingCapacity();
-            try w.font.appendSlice(ctx.gpa, c.font);
+            try w.font.appendSlice(ctx.gpa, parts[0]);
+            w.fallback.clearRetainingCapacity();
+            try w.fallback.appendSlice(ctx.gpa, if (parts[1].len > 0) parts[1] else "None");
             w.font_from = font_hash;
         }
-        var fg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Font", "Families tried left to right for each character; Enter saves", .{});
-        const font_sub = sourceText(c.from.font);
-        const entry = try fg.entryRow(@src(), "Font", ctx.gpa, &w.font, .{ .subtitle = font_sub, .disabled = locked });
-        if (entry.submitted and !locked) {
+        var mains: std.ArrayList([]const u8) = .empty;
+        try mains.append(a, "monospace");
+        var all: std.ArrayList([]const u8) = .empty;
+        try all.append(a, "None");
+        var installed = std.mem.eql(u8, parts[0], "monospace") or ctx.fonts.len == 0;
+        for (ctx.fonts) |fam| {
+            if (fam.mono or !w.mono_only) try mains.append(a, fam.name);
+            try all.append(a, fam.name);
+            if (std.ascii.eqlIgnoreCase(fam.name, parts[0])) installed = true;
+        }
+        var fg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Font", "The fallback draws the characters the font lacks", .{});
+        const font_sub = if (ctx.font_env) "SWALA_FONT is set for this run" else if (installed) sourceText(c.from.font) else try std.fmt.allocPrint(a, "{s}; not installed", .{sourceText(c.from.font)});
+        const main = try fg.comboboxRow(@src(), "Font", ctx.gpa, &w.font, mains.items, .{ .subtitle = font_sub, .disabled = locked }, .{ .allow_custom = true });
+        if (main.changes.len > 0 and !locked) {
             const v = std.mem.trim(u8, w.font.items, " ");
-            if (v.len > 0) out.wrote = w.write(ctx, "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(v, .{})})) or out.wrote;
+            if (v.len > 0) out.wrote = w.write(ctx, "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(try fontJoined(a, .{ v, parts[1], parts[2] }), .{})})) or out.wrote;
+        }
+        _ = try fg.switchRow(@src(), "Show only monospaced fonts", &w.mono_only, .{ .disabled = locked });
+        const back = try fg.comboboxRow(@src(), "Fallback font", ctx.gpa, &w.fallback, all.items, .{ .disabled = locked }, .{ .allow_custom = true });
+        if (back.changes.len > 0 and !locked and parts[0].len > 0) {
+            const t = std.mem.trim(u8, w.fallback.items, " ");
+            const v = if (std.mem.eql(u8, t, "None")) "" else t;
+            out.wrote = w.write(ctx, "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(try fontJoined(a, .{ parts[0], v, parts[2] }), .{})})) or out.wrote;
         }
         if (c.from.font == .user and !locked and try fg.buttonRow(@src(), "Reset font", .{})) {
             out.wrote = w.write(ctx, "font", null) or out.wrote;
-            w.font_from = 0; // the font below shows in the field
+            w.font_from = 0; // the font below shows in the fields
         }
-        _ = try fg.end();
+        y += try fg.end() + gap;
+        // The preview, in the font applied (a pick is applied at once).
+        const text_size = c.options.font_size * f.scale;
+        const line_h = @ceil(text_size * 1.5);
+        const pr: zui.DrawList.Rect = .{ .x = x, .y = y, .w = width, .h = line_h * @as(f32, @floatFromInt(font_preview.len)) + 2 * gap };
+        try f.describe(.{ .role = .document, .label = "Font preview", .bounds = pr });
+        try f.add(.{ .rect = .{ .rect = pr, .color = f.theme.colors.surface, .radius = .all(f.theme.radii.md * f.scale) } });
+        const ui_faces = f.faces;
+        defer f.faces = ui_faces;
+        if (ctx.preview_faces.len > 0) f.faces = ctx.preview_faces;
+        for (font_preview, 0..) |line, k| try ws.label(f, .{ .x = pr.x + gap, .y = pr.y + gap + line_h * @as(f32, @floatFromInt(k)), .w = pr.w - 2 * gap, .h = line_h }, line, .{ .size = text_size / f.scale });
         return out;
+    }
+
+    /// A plugin's settings page (#268): a row per setting by its type,
+    /// each writing its key into the user's config.json; Reset for the
+    /// user's values.
+    fn pluginSettingsPage(w: *Window, f: *zui.Ui.Frame, ctx: Context, p: *const plugin.Plugin, x: f32, y0: f32, width: f32, locked: bool, out: *Outcome) !void {
+        const ws = zui.widgets;
+        const a = f.arena;
+        const c = ctx.config;
+        const gap = @round(f.theme.spacing.lg * f.scale);
+        var y = y0;
+        var nav = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "", "", .{});
+        if (try nav.actionRow(@src(), "All plugins", .{ .icon = zui.icons.lucide.chevron_left })) w.page = 1;
+        y += try nav.end() + gap;
+        var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, p.settings.title, "", .{});
+        var text_k: usize = 0;
+        for (p.settings.properties, 0..) |*st, i| {
+            const title = try settingTitle(a, st.key);
+            const v = c.setting(st);
+            const sub = st.description;
+            switch (v) {
+                .boolean => |b| {
+                    var on = b;
+                    if (try g.switchRow(@src(), title, &on, .{ .key = i, .subtitle = sub, .disabled = locked }))
+                        out.wrote = w.write(ctx, st.key, if (on) "true" else "false") or out.wrote;
+                },
+                .integer, .number => {
+                    const integer = v == .integer;
+                    var n: f64 = if (integer) @floatFromInt(v.integer) else v.number;
+                    const spin: ws.SpinRange = .{ .min = st.minimum orelse -1e9, .max = st.maximum orelse 1e9, .step = 1, .decimals = if (integer) 0 else 2 };
+                    if (try g.spinRow(@src(), title, &n, spin, .{ .key = i, .subtitle = sub, .disabled = locked })) {
+                        const json = if (integer) try std.fmt.allocPrint(a, "{d}", .{@as(i64, @intFromFloat(@round(n)))}) else try std.fmt.allocPrint(a, "{d}", .{n});
+                        out.wrote = w.write(ctx, st.key, json) or out.wrote;
+                    }
+                },
+                .string => |t| if (st.choices.len > 0) {
+                    var k: usize = 0;
+                    for (st.choices, 0..) |ch, j| if (std.mem.eql(u8, ch, t)) {
+                        k = j;
+                    };
+                    if (try g.comboRow(@src(), title, st.titles, &k, .{ .key = i, .subtitle = sub, .disabled = locked }))
+                        out.wrote = w.write(ctx, st.key, try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(st.choices[k], .{})})) or out.wrote;
+                } else {
+                    const field = try w.textField(ctx.gpa, text_k, t);
+                    text_k += 1;
+                    const r = try g.entryRow(@src(), title, ctx.gpa, &field.buf, .{ .key = i, .subtitle = sub, .disabled = locked });
+                    if (r.submitted and !locked) {
+                        const typed = field.buf.items[0..@min(field.buf.items.len, st.max_length)];
+                        if (st.fits(.{ .string = typed })) out.wrote = w.write(ctx, st.key, try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(typed, .{})})) or out.wrote;
+                    }
+                },
+                .strings => |l| {
+                    // ponytail: a list edited as one line, comma-separated;
+                    // a list row when settings need items with commas.
+                    const joined = try std.mem.join(a, ", ", l);
+                    const field = try w.textField(ctx.gpa, text_k, joined);
+                    text_k += 1;
+                    const r = try g.entryRow(@src(), title, ctx.gpa, &field.buf, .{ .key = i, .subtitle = sub, .disabled = locked });
+                    if (r.submitted and !locked) {
+                        var items: std.ArrayList([]const u8) = .empty;
+                        var it = std.mem.splitScalar(u8, field.buf.items, ',');
+                        while (it.next()) |item| {
+                            const one = std.mem.trim(u8, item, " ");
+                            if (one.len > 0) try items.append(a, one);
+                        }
+                        if (st.fits(.{ .strings = items.items })) out.wrote = w.write(ctx, st.key, try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(items.items, .{})})) or out.wrote;
+                    }
+                },
+            }
+            if (c.settingFrom(st.key) == .user and !locked and try g.buttonRow(@src(), try std.fmt.allocPrint(a, "Reset {s}", .{title}), .{ .key = i }))
+                out.wrote = w.write(ctx, st.key, null) or out.wrote;
+        }
+        _ = try g.end();
+    }
+
+    /// Text field `k` of a plugin's settings page, set to `value` when
+    /// that changed since it was last set.
+    fn textField(w: *Window, gpa: std.mem.Allocator, k: usize, value: []const u8) !*Text {
+        while (w.texts.items.len <= k) try w.texts.append(gpa, .{});
+        const t = &w.texts.items[k];
+        const h = std.hash.Wyhash.hash(1, value);
+        if (t.from != h) {
+            t.buf.clearRetainingCapacity();
+            try t.buf.appendSlice(gpa, value);
+            t.from = h;
+        }
+        return t;
     }
 
     /// The Plugins page (#100): what's installed, each turned on or off,
@@ -614,7 +895,8 @@ pub const Window = struct {
         for (pp.installed, 0..) |*p, i| {
             const newer = if (pp.index) |ix| (if (plugin_index.find(ix, p.id)) |e| (if (isNewer(e.version, p.version)) e else null) else null) else null;
             const mine = p.source == .user and pp.root != null;
-            const rows: usize = 1 + @as(usize, @intFromBool(newer != null)) + 1;
+            const has_settings = p.settings.properties.len > 0 and !config.Config.contains(ctx.config.disabled, p.id);
+            const rows: usize = 1 + @as(usize, @intFromBool(newer != null)) + 1 + @as(usize, @intFromBool(has_settings));
             const shown = try f.state(Open, f.id(@src(), i));
             const title = try std.fmt.allocPrint(a, "{s} {s}", .{ p.name, p.version });
             if (try inst.beginExpanderRow(@src(), title, &shown.on, rows, .{ .key = i, .subtitle = try aboutOf(a, p) })) {
@@ -623,6 +905,13 @@ pub const Window = struct {
                 } else true;
                 if (try inst.switchRow(@src(), try std.fmt.allocPrint(a, "Use {s}", .{p.name}), &on, .{ .key = i, .disabled = locked }))
                     out.wrote = w.writeIn(ctx, "plugins", "disabled", try disabledWith(a, ctx.config.disabled, p.id, !on)) or out.wrote;
+                if (has_settings and try inst.actionRow(@src(), try std.fmt.allocPrint(a, "{s} settings", .{p.settings.title}), .{ .key = i, .end_icon = zui.icons.lucide.chevron_right })) {
+                    const n = @min(p.id.len, w.settings_of_buf.len);
+                    @memcpy(w.settings_of_buf[0..n], p.id[0..n]);
+                    w.settings_of_len = n;
+                    w.page = 2;
+                    for (w.texts.items) |*t| t.from = 0; // read again
+                }
                 if (newer) |e| if (try inst.buttonRow(@src(), try std.fmt.allocPrint(a, "Update {s} to {s}", .{ p.name, e.version }), .{ .key = i, .disabled = busy or !mine })) {
                     var buf: [suggest.max_url]u8 = undefined;
                     const was = if (pp.io) |io| plugin_install.sourceOf(io, pp.root.?, p.id, &buf) else null;
@@ -766,6 +1055,16 @@ test "writeSetting: a file that isn't a JSON object is left as it is" {
     }
 }
 
+test "themesOf (#264): the pair themeChoice reads as that name and style" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "default", "paper", "sea:ocean" }) |name| for ([_]Style{ .follow, .light, .dark }) |style| {
+        const got = themeChoice(try themesOf(arena.allocator(), name, style));
+        try testing.expectEqualStrings(name, got.name.?);
+        try testing.expectEqual(style, got.style);
+    };
+}
+
 test "themeChoice reads back what themeValue writes; a hand-picked pair is neither" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -798,11 +1097,16 @@ const Harness = struct {
     out: Outcome = .{},
     /// The Plugins page's data, when the test has one.
     page: ?PluginsPage = null,
+    /// The installed font families (#267).
+    fonts: []const Family = &.{},
+    /// The plugins config.json is checked against (#268).
+    set: ?*const plugin.Set = null,
     /// A frame closed the window (`Frame.closeWindow`).
     closed: bool = false,
 
     fn init(h: *Harness, shipped: []const u8, user: ?[]const u8) !void {
         const io = testing.io;
+        h.set = null;
         h.tmp = testing.tmpDir(.{});
         for ([_][]const u8{ "shipped/themes", "machine", "user" }) |d| try h.tmp.dir.createDirPath(io, d);
         try h.tmp.dir.writeFile(io, .{ .sub_path = "shipped/config.json", .data = shipped });
@@ -819,6 +1123,7 @@ const Harness = struct {
         h.win = .{};
         h.closed = false;
         h.page = null;
+        h.fonts = &.{};
         h.out = .{};
         try h.frame();
     }
@@ -833,15 +1138,15 @@ const Harness = struct {
     }
 
     fn load(h: *Harness) !config.Config {
-        return config.Config.load(testing.allocator, testing.io, &.{
+        return config.Config.loadWith(testing.allocator, testing.io, &.{
             .{ .dir = h.dirs[0], .path = "shipped", .kind = .shipped },
             .{ .dir = h.dirs[1], .path = "machine", .kind = .machine },
             .{ .dir = h.dirs[2], .path = "user", .kind = .user },
-        });
+        }, h.set);
     }
 
     fn build(h: *Harness, f: *zui.Ui.Frame) !void {
-        const out = try h.win.buildWindow(f, .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .user_broken = h.config.broken & 4 != 0, .plugins = h.page });
+        const out = try h.win.buildWindow(f, .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .user_broken = h.config.broken & 4 != 0, .plugins = h.page, .fonts = h.fonts });
         if (out.open_file) h.out.open_file = true;
         if (out.install) |x| h.out.install = x;
         if (out.remove) |x| h.out.remove = x;
@@ -1033,18 +1338,138 @@ test "the window: file icons from swala or an enabled plugin's set; a missing on
     try testing.expectEqualStrings("", h.config.icon_set);
 }
 
-test "the window: the font saved on Enter" {
+fn press(h: *Harness, k: zui.Key, mods: zui.Mods) void {
+    h.w.inject(.{ .key = .{ .key = k, .code = 0, .mods = mods, .pressed = true } });
+}
+
+/// What a test's catalog has (#267): two monospaced families, one
+/// proportional.
+const test_fonts = [_]Family{ .{ .name = "Fira Code", .mono = true }, .{ .name = "Inter", .mono = false }, .{ .name = "JetBrains Mono", .mono = true } };
+
+fn listItems(h: *Harness, buf: [][]const u8) [][]const u8 {
+    var n: usize = 0;
+    for (h.ui.semantics) |x| if (x.role == .list_item and n < buf.len) {
+        buf[n] = x.label;
+        n += 1;
+    };
+    return buf[0..n];
+}
+
+test "font picker (#267): a family typed is saved on Enter, a font not installed too" {
     var h: Harness = undefined;
     try h.init("{ \"font\": \"monospace\" }", null);
     defer h.deinit();
-    try h.click(.text_input, "Font");
-    h.w.inject(.{ .key = .{ .key = .end, .code = 0, .mods = .{}, .pressed = true } });
-    h.w.inject(.{ .text = .init(", Noto") });
+    try h.click(.combobox, "Font");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Noto Sans Mono") });
     try h.frame();
     try testing.expectEqualStrings("monospace", h.config.font); // not yet
-    h.w.inject(.{ .key = .{ .key = .enter, .code = 0, .mods = .{}, .pressed = true } });
+    press(&h, .enter, .{});
     try h.frame();
-    try testing.expectEqualStrings("monospace, Noto", h.config.font);
+    try h.frame();
+    try testing.expectEqualStrings("Noto Sans Mono", h.config.font);
+}
+
+test "font picker (#267): the installed families, monospaced only by default, monospace first; one picked is written" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    h.fonts = &test_fonts;
+    try h.frame();
+    try testing.expect(h.node(.@"switch", "Show only monospaced fonts").?.state.checked);
+    try h.click(.combobox, "Font");
+    press(&h, .a, .{ .ctrl = true });
+    press(&h, .backspace, .{});
+    press(&h, .down, .{ .alt = true });
+    try h.frame();
+    try h.frame();
+    var buf: [8][]const u8 = undefined;
+    const mono = listItems(&h, &buf);
+    try testing.expectEqual(3, mono.len);
+    try testing.expectEqualStrings("monospace", mono[0]);
+    try testing.expectEqualStrings("Fira Code", mono[1]);
+    try testing.expectEqualStrings("JetBrains Mono", mono[2]);
+    press(&h, .escape, .{});
+    try h.frame();
+    try h.click(.@"switch", "Show only monospaced fonts");
+    try h.frame();
+    try h.click(.combobox, "Font");
+    press(&h, .a, .{ .ctrl = true });
+    press(&h, .backspace, .{});
+    press(&h, .down, .{ .alt = true });
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(4, listItems(&h, &buf).len);
+    press(&h, .escape, .{});
+    try h.frame();
+    try h.click(.combobox, "Font");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("JetBrains") });
+    try h.frame();
+    press(&h, .down, .{});
+    try h.frame();
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("JetBrains Mono", h.config.font);
+}
+
+test "font picker (#267): the fallback written second, any family; None takes it out; a third family kept" {
+    var h: Harness = undefined;
+    try h.init("{}", "{ \"font\": \"Fira Code, Noto Sans, Symbola\" }");
+    defer h.deinit();
+    h.fonts = &test_fonts;
+    try h.frame();
+    try testing.expectEqualStrings("Fira Code", h.node(.combobox, "Font").?.value);
+    try testing.expectEqualStrings("Noto Sans", h.node(.combobox, "Fallback font").?.value);
+    try h.click(.combobox, "Fallback font");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Inter") });
+    try h.frame();
+    press(&h, .down, .{});
+    try h.frame();
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("Fira Code, Inter, Symbola", h.config.font);
+    try h.click(.combobox, "Fallback font");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("None") });
+    try h.frame();
+    press(&h, .down, .{});
+    try h.frame();
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("Fira Code, Symbola", h.config.font);
+}
+
+test "font picker (#267): a family not installed is said; a preview of code under the rows" {
+    var h: Harness = undefined;
+    try h.init("{}", "{ \"font\": \"Nope Mono\" }");
+    defer h.deinit();
+    h.fonts = &test_fonts;
+    try h.frame();
+    try testing.expectEqualStrings("Set by you; not installed", h.node(.combobox, "Font").?.description);
+    try testing.expect(h.node(.document, "Font preview") != null);
+}
+
+test "font picker (#267): each family once, whatever its faces; monospaced when a face is; color and bitmap fonts left out" {
+    const E = zui.fonts.discovery.Entry;
+    const entries = [_]E{
+        .{ .family = "Inter", .style = "Regular", .path = "a", .face = 0, .fixed_pitch = false, .outlines = true },
+        .{ .family = "Fira Code", .style = "Bold", .path = "b", .face = 0, .fixed_pitch = true, .outlines = true },
+        .{ .family = "Fira Code", .style = "Regular", .path = "c", .face = 0, .fixed_pitch = true, .outlines = true },
+        .{ .family = "Noto Color Emoji", .style = "Regular", .path = "d", .face = 0, .fixed_pitch = false, .outlines = false, .color = true },
+        .{ .family = "Fixed", .style = "Regular", .path = "e", .face = 0, .fixed_pitch = true, .outlines = false },
+    };
+    const got = try familiesOf(testing.allocator, &entries);
+    defer testing.allocator.free(got);
+    try testing.expectEqual(2, got.len);
+    try testing.expectEqualStrings("Fira Code", got[0].name);
+    try testing.expect(got[0].mono);
+    try testing.expectEqualStrings("Inter", got[1].name);
+    try testing.expect(!got[1].mono);
 }
 
 test "the window: a font typed, Enter and a close in one frame: saved, then closed" {
@@ -1052,14 +1477,14 @@ test "the window: a font typed, Enter and a close in one frame: saved, then clos
     try h.init("{ \"font\": \"monospace\" }", null);
     defer h.deinit();
     h.ui.confirm_close = true; // as swala sets it: a close is asked
-    try h.click(.text_input, "Font");
-    h.w.inject(.{ .key = .{ .key = .end, .code = 0, .mods = .{}, .pressed = true } });
-    h.w.inject(.{ .text = .init(", Noto") });
-    h.w.inject(.{ .key = .{ .key = .enter, .code = 0, .mods = .{}, .pressed = true } });
+    try h.click(.combobox, "Font");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Noto Mono") });
+    press(&h, .enter, .{});
     h.w.advance(1000);
     h.w.inject(.close);
     try h.frame();
-    try testing.expectEqualStrings("monospace, Noto", h.config.font);
+    try testing.expectEqualStrings("Noto Mono", h.config.font);
     try testing.expect(h.closed);
 }
 
@@ -1129,6 +1554,65 @@ const page_installed = [_]plugin.Plugin{
     .{ .id = "pets", .name = "Pets", .version = "1.0.0", .path = "/u/pets", .source = .user, .publisher = "Ada" },
     .{ .id = "rust", .name = "Rust", .version = "1.0.0", .path = "/s/rust", .source = .distribution },
 };
+
+const pet_settings = [_]plugin.Setting{
+    .{ .key = "pets.kind", .default = .{ .string = "cat" }, .choices = &.{ "cat", "dog" }, .titles = &.{ "Cat", "Dog" }, .description = "Which pet walks in the panel." },
+    .{ .key = "pets.speed", .default = .{ .integer = 3 }, .minimum = 1, .maximum = 10 },
+    .{ .key = "pets.sleepy", .default = .{ .boolean = true } },
+    .{ .key = "pets.petName", .default = .{ .string = "Rex" } },
+};
+const settings_installed = [_]plugin.Plugin{
+    .{ .id = "pets", .name = "Pets", .version = "1.0.0", .path = "/u/pets", .source = .user, .settings = .{ .title = "Pet panel", .properties = &pet_settings } },
+};
+
+test "a plugin's settings page (#268): rows by type writing config.json, their sources, Reset; back to the plugins" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    var set: plugin.Set = .{ .arena = .init(testing.allocator), .plugins = &settings_installed };
+    defer set.arena.deinit();
+    h.set = &set;
+    h.config.deinit();
+    h.config = try h.load();
+    h.page = .{ .installed = &settings_installed, .root = "/u", .version = "0.4.0" };
+    try h.frame();
+    try openPlugins(&h);
+    try h.click(.button, "Pets 1.0.0");
+    try h.frame();
+    try h.click(.button, "Pet panel settings");
+    try h.frame();
+    // Titles from the keys; a choice by its title; descriptions.
+    const kind = h.node(.combobox, "Kind").?;
+    try testing.expectEqualStrings("Cat", kind.value);
+    try testing.expectEqualStrings("Which pet walks in the panel.", kind.description);
+    try testing.expect(h.node(.@"switch", "Sleepy").?.state.checked);
+    try testing.expect(h.node(.text_input, "Pet name") != null);
+    try h.frame();
+    try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/settings_plugin_page.png");
+    try h.click(.@"switch", "Sleepy");
+    try h.frame();
+    try testing.expect(!h.config.setting(&pet_settings[2]).boolean);
+    try testing.expectEqual(.user, h.config.settingFrom("pets.sleepy").?);
+    try h.click(.spinbutton, "Speed");
+    press(&h, .up, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(4, h.config.setting(&pet_settings[1]).integer);
+    try h.click(.text_input, "Pet name");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Tom") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("Tom", h.config.setting(&pet_settings[3]).string);
+    // Reset: back to the default.
+    try h.click(.button, "Reset Sleepy");
+    try h.frame();
+    try testing.expect(h.config.setting(&pet_settings[2]).boolean);
+    try h.click(.button, "All plugins");
+    try h.frame();
+    try testing.expect(h.node(.button, "Pets 1.0.0") != null);
+}
 
 /// Opens the Plugins page.
 fn openPlugins(h: *Harness) !void {

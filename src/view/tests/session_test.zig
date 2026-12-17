@@ -155,3 +155,32 @@ test "session (#188): editor groups come back, each its tabs and file, the activ
     try std.testing.expectEqualStrings("c.txt", std.fs.path.basename(other.document.?.path));
     try std.testing.expectEqual(2, h2.view.files.?.list.items.len);
 }
+
+test "session (#266): the side bar's width and the bottom panes' heights come back with the folder" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try withStore(&h, &p);
+    defer p.deinit();
+    var b1: [512]u8 = undefined;
+    try std.testing.expect(try h.view.openFile(try abs(&b1, &h, "a.txt")));
+    h.view.explorer.fraction = 0.3;
+    h.view.pane_sizes[1] = 0.45;
+    try h.frame(); // written
+    h.view.show(&h.editor, null, null) catch {};
+
+    var h2: Harness = undefined;
+    try h2.init("");
+    defer h2.deinit();
+    var p2: ProjectFixture = undefined;
+    try withStore(&h2, &p2);
+    defer p2.deinit();
+    h2.view.project.root = h.view.project.root;
+    h2.view.recent_store = h.view.recent_store;
+    try std.testing.expect(try session.restore(&h2.view));
+    defer h2.view.show(&h2.editor, null, null) catch {};
+    try std.testing.expectEqual(0.3, h2.view.explorer.fraction);
+    try std.testing.expectEqual(0.45, h2.view.pane_sizes[1]);
+    try std.testing.expect(std.math.isNan(h2.view.pane_sizes[0]));
+}

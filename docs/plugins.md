@@ -1,0 +1,230 @@
+# Plugins
+
+A plugin is a folder holding a `plugin.json`, named for its id: `~/.local/share/swala/plugins/<id>/`
+(`$XDG_DATA_HOME/swala/plugins/` when that's set), or a distribution's in `swala/plugins/` in each of
+`$XDG_DATA_DIRS`; the same id in both, yours is used. Install them from the Plugins page ([Installing
+plugins](#installing-plugins)), or add the folder yourself and start swala again. A plugin brings language servers, grammars, file types, themes and icon
+sets for now (formatters and linters come later):
+
+```jsonc
+{
+  "schema": 1,
+  "id": "rust",                        // the folder's name: a-z, 0-9 and -
+  "name": "Rust",
+  "version": "1.2.0",
+  "authors": ["Ada Lovelace <ada@example.org>"],
+  "tags": ["rust", "language-server"],
+  "swala": ">=0.3.0",                  // the swala versions it works with
+  "contributes": {
+    "file_types": { ".ron": "json" },
+    "language_servers": [
+      { "name": "rust-analyzer", "language": "rust", "file_types": [".rs"],
+        "command": ["rust-analyzer"],  // on PATH, or "bin/<name>" in the plugin's folder
+        "install_hint": "rustup component add rust-analyzer", // said once when it isn't there
+        "download": {                    // offered when it isn't on PATH or in bin/
+          "linux-x86_64": { "url": "https://github.com/rust-lang/rust-analyzer/releases/download/2025-01-06/rust-analyzer-x86_64-unknown-linux-gnu.gz",
+                            "sha256": "<64 hex digits>", "size": 18000000, "format": "gz" } },
+        "settings": { "checkOnSave": true } }
+    ],
+    "linters": [
+      { "name": "clippy", "languages": ["rust"], "when": "save",  // open, save or both (the default)
+        "command": ["lint", "--format=short", "{file}"],         // {file}: the saved file; without it, the text on stdin
+        "pattern": "^[^:]+:(?<line>\\d+):(?<column>\\d+): (?<severity>\\w+): (?<message>.*)$" }
+    ],
+    "formatters": [
+      { "name": "rustfmt", "languages": ["rust"],  // "formatters": { "rust": "rust:rustfmt" } picks one of several
+        "command": ["rustfmt", "--emit=stdout"] }  // on PATH, or "bin/<name>"; the text on stdin, formatted on stdout
+    ],
+    "themes": [
+      { "name": "ocean", "title": "Ocean",      // "theme": "rust:ocean"
+        "light": "themes/ocean-light.json", "dark": "themes/ocean-dark.json" } // both, in the plugin's folder
+    ],
+    "icon_sets": [
+      { "name": "seti", "title": "Seti",          // "icon_set": "rust:seti"
+        "set": "icons/seti.json",                 // an Iconify JSON set in the plugin's folder
+        "files": { "types": { ".rs": "rust" }, "names": { "Cargo.toml": "cargo" },
+                   "folders": { "src": "folder-src" }, "file": "file", "folder": "folder" } }
+    ],
+    "grammars": [
+      { "name": "rust", "names": ["rs"], "file_types": [".rs"], "files": [],
+        "symbol": "tree_sitter_rust",           // the default: tree_sitter_<name>, - as _
+        "highlights": "queries/highlights.scm", // in the plugin's folder
+        "injections": "queries/injections.scm", // optional
+        "later_wins": true,                     // nvim-treesitter's queries: the last pattern wins
+        "lexer": { "line_comments": ["//"], "quotes": ["\"", "'"], "numbers": true } },
+      { "name": "dotenv", "file_types": [".env"], "files": [".env", ".env.*"],  // a name and a *: a prefix
+        "lexer": { "line_comments": ["#"], "quotes": ["\"", "'"], "interpolate": ["\""], // $VAR in "…"
+                   "keywords": ["export"], "key_value": "=", "variables": "$",
+                   "conceal": "values" } }  // lexer rules alone; values hidden until shown
+    ]
+  }
+}
+```
+
+A language server is found on `PATH` first, then as `bin/<name>` in the plugin's folder. With a `download` for this
+system (`linux-x86_64`, `linux-aarch64`), a bar over the editor offers it the first time a file of its language opens:
+"rust-analyzer isn't installed. Download it (18.0 MB)?". The download is checked against its `sha256` and is never
+larger than `size`. The program is taken out of it by `format` and put in the plugin's `bin/`, then the server starts:
+
+- `gz`: one gzipped file.
+- `tar.gz`, `tar.xz`: the regular file at `program` in the archive.
+- `zip`: the entry named `program`, stored or deflated.
+- `none`: the download is the program.
+
+The bar shows progress with Cancel. Not Now holds until swala restarts. A failed download says why and offers Try Again.
+`url` must be `https://`, and a bad entry is left out with a warning in the log.
+
+A server whose program is a Node.js script says `"runtime": "node"`. swala then runs the plugin's own copy with
+Node.js: the `node` on `PATH` when it's version 20 or later, else swala's own. When there's neither, the bar offers
+to download Node.js (a pinned release from nodejs.org, checked against its SHA-256) into
+`~/.local/share/swala/runtimes/`, shared by every plugin. Only the `node` program is installed, not npm. A program
+found on `PATH` runs as it is.
+
+Instead of `download`, a server can name a `catalog` that swala asks which build fits when it's offered. The only
+catalog is `"zigtools"`: ZLS, the build that matches the Zig on `PATH` (`zig version`). swala checks that build against
+the catalog's SHA-256 and against its minisign signature under zigtools' key, which is pinned in swala. A signature
+for another file, such as an older release, is refused. When there's no Zig on `PATH`, or the catalog has no build for
+it, the bar says so.
+
+A linter runs when a file opens, when it's saved, or both. Each line of its output (stdout, then stderr) that its
+`pattern` matches is a problem, shown in the Problems panel, the gutter and as an underline like a language server's.
+The pattern is swala's regex with named groups:
+
+- `line` is required.
+- `column`, `end_line` and `end_column` are optional. They count from 1, columns in characters. With no column, the
+  problem marks its whole line; with no end, the word at the column.
+- `severity` reads `error`, `warning`, `info`/`note` or `hint`. Without one, the problem is a warning.
+- `message` is optional (else the whole line), as is `code` (shown after the message).
+
+A new run's problems replace the last run's. Each run has 5 seconds, and its exit code doesn't matter. A run still
+going when the next one is due is run again once it ends. A result for text changed since its run began is dropped.
+The `linters` setting turns them off per language. Linters run only on files in a trusted folder, open or not: many read the config beside the file as code.
+
+A formatter is given the file's text on stdin and writes the formatted text on stdout, run in the folder open. It has
+5 seconds, and its output may be at most 8 times the input and 16 MiB. A non-zero exit, or output that isn't UTF-8,
+changes nothing, and the first line it wrote on stderr is shown. With no formatter for a language, Format Document
+asks its language server.
+
+A grammar is a [tree-sitter](https://tree-sitter.github.io/) parser compiled as a shared library, at
+`grammars/<name>/<arch>-<os>.so` in the plugin's folder (`x86_64-linux.so`, `aarch64-linux.so`; `.dylib` and `.dll`
+elsewhere), with its queries. swala comes with JSON, Zig and Markdown; other languages are grammar plugins, so swala
+stays small and only the languages you use are loaded: a grammar is loaded the first time a file in its language
+opens, and Markdown fences and other languages' injections find it by name. One that won't load (a missing library,
+a missing symbol, an ABI the runtime doesn't take), or whose highlights query doesn't compile, is colored by its
+`lexer` rules instead, and the log says why; so is one that crashed swala last time. A grammar with a language's
+name swala or an earlier plugin has already is left out. Grammars are native code running inside swala: only
+plugins in the folders above are loaded, never a project's own. A grammar with `lexer` rules and no `highlights`
+(`.env`'s) has no library: its files are colored by those rules alone.
+
+`"conceal": "values"` (with `key_value`) hides each key's value, from after the sign to a comment or the line's end,
+as bullets, a bullet a column; the lines with a caret show theirs, so you can edit them. Copying copies the real text.
+The eye in the status bar ("Show Values", a toggle button for screen readers) or Toggle Concealed Values in the
+palette (`toggle_conceal`) shows a file's values until you hide them again; `conceal` false in config.json shows them everywhere.
+Concealing keeps values off the screen (screen shares, someone looking over your shoulder); the file itself is as it
+was.
+
+`swala --plugin check <folder>...` checks plugins as swala reads them and as the
+[plugins repo](https://github.com/forinda/swala-plugins) takes them: every problem is printed with its place and the
+exit status is 1 on any. Beyond the manifest, it wants `authors` and `tags`, a grammar library for each target the
+repo builds (`x86_64-linux`, `aarch64-linux`), the one for this system loading, and the queries compiling. A
+grammar's `source` (`{ "repository": "https://…", "rev": "<40 hex>", "path": "src" }`) is what the repo builds it
+from. Loading a grammar runs its code: check only plugins you would install.
+
+Plugins sit between the machine's settings and yours: a plugin's server replaces the shipped or machine one for its
+language, and yours replaces the plugin's. Two plugins with a server for one language: the first by id is used, and
+the log says how to pick the other by its full name, `<plugin>:<server>`:
+`"language_servers": { "rust": "other-rust:ra" }`. `"plugins": { "disabled": ["rust"] }` turns a plugin off
+without removing it. A plugin whose manifest is wrong, or whose `swala` range leaves this version out, is left out
+and the log says why; the plugins in use are logged at the start.
+
+### A plugin's settings
+
+A plugin can declare settings of its own in `contributes.settings`, a small part of JSON Schema:
+
+```json
+"settings": {
+  "title": "Pets",
+  "properties": {
+    "pets.kind":   { "type": "string", "enum": ["cat", "dog"], "enum_titles": ["Cat", "Dog"], "default": "cat", "description": "Which pet walks in the panel." },
+    "pets.speed":  { "type": "integer", "minimum": 1, "maximum": 10, "default": 3 },
+    "pets.sleepy": { "type": "boolean", "default": true },
+    "python.analysis.typeCheckingMode": { "type": "string", "enum": ["off", "basic", "strict"], "default": "basic", "server": "pyright" }
+  }
+}
+```
+
+Keys start with the plugin's id or a language it contributes, then a dot. Types are `boolean`, `number` and
+`integer` (`minimum`, `maximum`), `string` (`enum` with `enum_titles`, `max_length`) and `array` of strings; every
+setting has a `default`; a `description` is one line of plain text; at most 64 a plugin. One that's wrong is left out
+and the log says why.
+
+Their values go in config.json like any setting (`"pets.kind": "dog"`), so layers, Reset and "Set by you" work as for
+the rest; a value that doesn't fit its setting is warned of and the default used. In the settings window, Plugins ›
+the plugin › "<title> settings" opens a page of them: a switch, a number field within its bounds, a list of the
+choices, or a text field. A folder's own `.swala/config.json` can set them only once the folder is trusted (a server
+may run what they name). A plugin turned off keeps its values in config.json.
+
+Settings with `"server"` are that language server's: it reads them through `workspace/configuration` (each key's
+dots as nested objects) and is told of a change (`workspace/didChangeConfiguration`). A code plugin reads its own with
+the `setting(key_ptr, key_len, out_ptr, out_cap)` import (the value as JSON, its length returned; -1 for a key it
+hasn't), and its optional `settings_changed` export is called when they change.
+
+## Built-in plugins
+
+swala comes with three plugins, installed with it in `share/swala/plugins/`:
+
+- **TypeScript** (`typescript`): `typescript-language-server` for `.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.mjs`,
+  `.cjs` and `.jsx` files. It uses the project's own TypeScript from `node_modules`.
+- **Emmet** (`emmet`): `emmet-language-server`, its abbreviations offered as completions in HTML, CSS, SCSS and Less.
+- **Zig** (`zig`): ZLS for `.zig` and `.zon` files. The `zls` on `PATH` is used first. Otherwise swala offers to
+  download the ZLS build that matches your Zig from zigtools, checked by its signature, into
+  `~/.local/share/swala/servers/zig/bin/`. Zig itself isn't downloaded yet.
+
+Each server is found on `PATH` first. If typescript-language-server isn't there, swala offers to download its pinned
+release from npm into `~/.local/share/swala/servers/typescript/bin/`, and then Node.js too if there's none on `PATH`
+(version 20 or later). Emmet's server comes with libraries of its own, so it is installed
+with npm (`npm install -g @olrtg/emmet-language-server`), as its install hint says, and needs Node.js and npm on `PATH`.
+
+Turn either off like any plugin (`"plugins": { "disabled": ["emmet"] }`). A plugin of the same id in your plugins
+folder replaces the built-in one.
+
+## Installing plugins
+
+Settings (`Ctrl+,`) › **Plugins** is swala's plugin marketplace:
+
+- **Browse** lists what the indexes offer that isn't installed. The search field matches name, id, tags, kind
+  (what `contributes` has: `grammars`, `language_servers`, `themes`, `icon_sets`, `wasm`) and language, fuzzily. Each row says what the plugin
+  brings; pressing it installs it.
+- **Installed** has a row per plugin: its version, who made it, what it brings. Opened, it has a switch (on or off,
+  `plugins.disabled`), Update when the index has a newer version, and Remove for your own plugins (a distribution's
+  can only be turned off).
+
+An install takes effect at once: no restart. So does one from the command line (`swala --plugin install`, `update`,
+`remove`) while swala runs: it watches the plugins folders and says what changed ("Plugins: installed gruvbox-theme
+1.0.0."). A plugin's files edited by hand are used after `reload_plugins` ("Developer: Reload Plugins" in the palette). The archive's SHA-256 is checked against the index before anything is
+written, it is unpacked into a hidden folder, its manifest read as swala reads it, and only then moved into
+`~/.local/share/swala/plugins/<id>/`; an interrupted install leaves nothing behind. Paths outside the plugin's folder
+and links in an archive are refused.
+
+From a terminal: `swala --plugin install <id>`, `swala --plugin update <id>`, `swala --plugin remove <id>`,
+`swala --plugin list`.
+
+The index is `plugins.sources` in config.json, the [plugins repo](https://github.com/forinda/swala-plugins)'s by
+default, fetched over HTTPS at most once a day and kept in `~/.cache/swala/plugins/index.json`;
+`swala --plugin update` always fetches it, and `swala --plugin install <id>` fetches it again when the id isn't in
+the kept one (a plugin published since). Add your own index
+(`https` only) to `sources`; a plugin whose id the plugins repo also has comes from the plugins repo. Plugins from any
+other source are marked "Not reviewed: from <host>" and install only once you confirm. A plugin's grammars and
+code run inside swala: install only plugins you trust. Agents and remote clients can list plugins, never install
+them.
+
+## Suggestions
+
+When a file is shown that swala can't color, or whose language has no server, swala suggests the plugin that would,
+from the plugins index (`index.json` of the [plugins repo](https://github.com/forinda/swala-plugins)'s releases),
+read from `~/.cache/swala/plugins/index.json` (`$XDG_CACHE_HOME/swala/...`) and never fetched for this. The first
+plugin by id whose `file_types` or `files` match the file (or whose `languages` name its language), that fits this
+swala and isn't installed or turned off, shows in a bar over the editor: Download opens its archive, to unpack into
+the plugins folder (Install, where the Plugins page can, installs it as above); Don't Suggest keeps it from being suggested again (`~/.local/state/swala/plugin-suggestions`);
+closing it is "not now". A plugin is suggested at most once a run, one at a time. `"plugins": { "suggest": false }`
+turns suggestions off. `list_plugins` tells agents what's installed and suggested; they can't install plugins.

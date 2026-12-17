@@ -8,6 +8,9 @@
 //! a description; the view's own (`save`, `set_option`) are added here.
 
 const std = @import("std");
+const lsp_info = @import("view/lsp_info.zig");
+const formatting = @import("view/formatting.zig");
+const stage = @import("view/stage.zig");
 const Editor = @import("Editor.zig");
 const Buffer = @import("Buffer.zig");
 const View = @import("view.zig").View;
@@ -64,6 +67,15 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "list_plugins", .description = "The plugins installed (id, enabled) and those suggested this run for files shown (#217); agents can't install them.", .args = schemaOf(struct {}) },
     .{ .name = "project_results", .description = "The project search's results so far: done, files searched, matches (path, line, column, text).", .args = schemaOf(struct {}) },
     .{ .name = "go_to_definition", .description = "Ask the file's language server where what is at the caret is defined, and open it there once it answers.", .args = schemaOf(struct {}) },
+    .{ .name = "find_references", .description = "Ask the file's language server where what is at the caret is used, its declaration included, and list the places in the References panel once it answers.", .args = schemaOf(struct {}) },
+    .{ .name = "rename_symbol", .description = "Ask the file's language server what is at the caret to rename, and ask for its new name in a prompt there; the server's edit is applied across files, one undo step per file.", .args = schemaOf(struct {}) },
+    .{ .name = "code_actions", .description = "Ask the file's language server for the code actions at the caret (fixes, refactors) and show them in a menu there.", .args = schemaOf(struct {}) },
+    .{ .name = "trigger_signature_help", .description = "Ask the file's language server for the signature of the call at the caret, and show it above the caret, its current parameter bold.", .args = schemaOf(struct {}) },
+    .{ .name = "go_to_symbol", .description = "Ask the file's language server for the file's symbols and list them in the palette; one chosen is shown.", .args = schemaOf(struct {}) },
+    .{ .name = "go_to_workspace_symbol", .description = "List the workspace's symbols in the palette, asking the file's language server as you type; one chosen opens.", .args = schemaOf(struct {}) },
+    .{ .name = "toggle_outline", .description = "Show or hide the Outline in the side bar: the shown file's symbols from its language server, nested; one chosen is shown.", .args = schemaOf(struct {}) },
+    .{ .name = "format_document", .description = "Ask the file's language server to format the file, and apply its edits in one undo step.", .args = schemaOf(struct {}) },
+    .{ .name = "format_selection", .description = "Ask the file's language server to format the first selection (the whole file when nothing is selected), and apply its edits in one undo step.", .args = schemaOf(struct {}) },
     .{ .name = "show_hover", .description = "Ask the file's language server about what is at the caret, and show its answer in a popup at the caret.", .args = schemaOf(struct {}) },
     .{ .name = "open_folder", .description = "Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it. Open tabs stay.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_source_control", .description = "Show or hide the Source Control view: what changed in the project's Git repository, staged and not; a file chosen opens.", .args = schemaOf(struct {}) },
@@ -71,7 +83,12 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "restrict_folder", .description = "Take back the folder open's trust: its own settings that run programs are left out.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_explorer", .description = "Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_problems", .description = "Show or hide the problems panel: the errors, warnings and infos of the open files.", .args = schemaOf(struct {}) },
+    .{ .name = "toggle_terminal", .description = "Show the terminal dock and give its terminal the keys (one opened if none is), or hide it and give the text the keys back.", .args = schemaOf(struct {}) },
+    .{ .name = "new_terminal", .description = "Open another terminal in the dock: the shell in the folder open, in the environment language servers get.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_panel", .description = "Show or hide the bottom panel (the problems).", .args = schemaOf(struct {}) },
+    .{ .name = "reload_plugins", .description = "Scan the plugins folders again: plugins installed, updated or removed from the command line, or edited by hand, used at once.", .args = schemaOf(struct {}) },
+    .{ .name = "select_theme", .description = "Pick a color theme from a list, each previewed as it's highlighted; Enter keeps it (written to the user's config.json), Escape puts the one before back.", .args = schemaOf(struct {}) },
+    .{ .name = "toggle_maximized_panel", .description = "Give the bottom panes the text's room, or give it back (opens the problems when no pane is open).", .args = schemaOf(struct {}) },
     .{ .name = "focus_explorer", .description = "Show the explorer and give it the keys.", .args = schemaOf(struct {}) },
     .{ .name = "focus_problems", .description = "Show the problems panel and give it the keys.", .args = schemaOf(struct {}) },
     .{ .name = "next_change", .description = "Go to the next change against HEAD (the gutter's bars), wrapping round.", .args = schemaOf(struct {}) },
@@ -87,6 +104,10 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "focus_group_2", .description = "The keys to the second editor group, if there is one.", .args = schemaOf(struct {}) },
     .{ .name = "focus_group_3", .description = "The keys to the third editor group, if there is one.", .args = schemaOf(struct {}) },
     .{ .name = "focus_group_4", .description = "The keys to the fourth editor group, if there is one.", .args = schemaOf(struct {}) },
+    .{ .name = "stage_change", .description = "Stage the change at the caret (in Review Changes, the selected row's): the saved file's lines put in git's index.", .args = schemaOf(struct {}) },
+    .{ .name = "unstage_change", .description = "Unstage the change at the caret (in Review Changes, the selected row's): the index's lines put back to HEAD's.", .args = schemaOf(struct {}) },
+    .{ .name = "stage_file", .description = "Stage the whole file (in Review Changes, the selected row's) as it is saved.", .args = schemaOf(struct {}) },
+    .{ .name = "unstage_file", .description = "Unstage the whole file (in Review Changes, the selected row's): the index's entry back to HEAD's.", .args = schemaOf(struct {}) },
     .{ .name = "review_changes", .description = "Every changed file's changes since HEAD in one list in the text's place: Enter on a line opens its file there, revert_change reverts a change; Escape closes it.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_tab_moves_focus", .description = "Make Tab move the focus between regions instead of typing a tab, or type it again.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_conceal", .description = "Show the shown file's concealed values (a .env file's), or hide them again.", .args = schemaOf(struct {}) },
@@ -230,8 +251,22 @@ const titles = .{
     .complete = null,
     .go_to_definition = "Go to Definition",
     .show_hover = "Show Hover",
+    .find_references = "Find References",
+    .rename_symbol = "Rename Symbol",
+    .code_actions = "Code Actions",
+    .trigger_signature_help = "Show Signature Help",
+    .go_to_symbol = "Go to Symbol in File",
+    .go_to_workspace_symbol = "Go to Symbol in Workspace",
+    .toggle_outline = "Toggle Outline",
+    .format_document = "Format Document",
+    .format_selection = "Format Selection",
     .toggle_problems = "Toggle Problems",
+    .toggle_terminal = "View: Toggle Terminal",
+    .new_terminal = "Terminal: Create New Terminal",
     .toggle_panel = "Toggle Panel",
+    .toggle_maximized_panel = "Toggle Maximized Panel",
+    .select_theme = "Preferences: Color Theme",
+    .reload_plugins = "Developer: Reload Plugins",
     .focus_explorer = "Focus Explorer",
     .focus_problems = "Focus Problems",
     .next_change = "Go to Next Change",
@@ -240,6 +275,10 @@ const titles = .{
     .open_diff = "Open Changes",
     .revert_change = "Revert Change",
     .review_changes = "Review Changes",
+    .stage_change = "Stage Change",
+    .unstage_change = "Unstage Change",
+    .stage_file = "Stage File",
+    .unstage_file = "Unstage File",
     .split_editor = "Split Editor",
     .markdown_preview = "Open Markdown Preview to the Side",
     .markdown_preview_toggle = "Toggle Markdown Preview",
@@ -408,7 +447,10 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     // Trust is the person's to give (#152): not an agent's or a remote
     // client's, which could then run the folder's programs unasked.
     if (std.mem.eql(u8, name, "trust_folder") and author != Buffer.local) return error.NotAllowed;
-    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "show_hover", View.showHover }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_panel", View.toggleProblems }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "next_change", nextChange }, .{ "previous_change", previousChange }, .{ "show_change", showChange }, .{ "open_diff", openDiff }, .{ "revert_change", revertChange }, .{ "review_changes", reviewChanges }, .{ "split_editor", splitEditor }, .{ "markdown_preview", View.markdownPreview }, .{ "markdown_preview_toggle", View.toggleMarkdownPreview }, .{ "trigger_completion", @import("view/completion.zig").trigger }, .{ "focus_group_1", focusGroup(0) }, .{ "focus_group_2", focusGroup(1) }, .{ "focus_group_3", focusGroup(2) }, .{ "focus_group_4", focusGroup(3) }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "toggle_conceal", toggleConceal }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "window_zoom_in", windowZoomIn }, .{ "window_zoom_out", windowZoomOut }, .{ "window_zoom_reset", windowZoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "close_other_tabs", View.closeOtherTabs }, .{ "close_tabs_to_right", View.closeTabsToRight }, .{ "close_all_tabs", View.closeAllTabs }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
+    // A terminal runs a shell with the keys (#93): the person's to open,
+    // not an agent's or a remote client's.
+    if ((std.mem.eql(u8, name, "toggle_terminal") or std.mem.eql(u8, name, "new_terminal")) and author != Buffer.local) return error.NotAllowed;
+    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "toggle_terminal", View.toggleTerminal }, .{ "new_terminal", View.newTerminal }, .{ "show_hover", View.showHover }, .{ "find_references", View.findReferences }, .{ "rename_symbol", View.renameSymbol }, .{ "code_actions", View.codeActions }, .{ "trigger_signature_help", lsp_info.triggerSignature }, .{ "go_to_symbol", lsp_info.goToSymbol }, .{ "go_to_workspace_symbol", lsp_info.goToWorkspaceSymbol }, .{ "toggle_outline", lsp_info.toggleOutline }, .{ "format_document", formatting.formatDocument }, .{ "format_selection", formatting.formatSelection }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_panel", View.toggleProblems }, .{ "toggle_maximized_panel", View.toggleMaximizedPanel }, .{ "select_theme", View.selectTheme }, .{ "reload_plugins", View.reloadPlugins }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "next_change", nextChange }, .{ "previous_change", previousChange }, .{ "show_change", showChange }, .{ "open_diff", openDiff }, .{ "revert_change", revertChange }, .{ "review_changes", reviewChanges }, .{ "stage_change", stage.stageChange }, .{ "unstage_change", stage.unstageChange }, .{ "stage_file", stage.stageFile }, .{ "unstage_file", stage.unstageFile }, .{ "split_editor", splitEditor }, .{ "markdown_preview", View.markdownPreview }, .{ "markdown_preview_toggle", View.toggleMarkdownPreview }, .{ "trigger_completion", @import("view/completion.zig").trigger }, .{ "focus_group_1", focusGroup(0) }, .{ "focus_group_2", focusGroup(1) }, .{ "focus_group_3", focusGroup(2) }, .{ "focus_group_4", focusGroup(3) }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "toggle_conceal", toggleConceal }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "window_zoom_in", windowZoomIn }, .{ "window_zoom_out", windowZoomOut }, .{ "window_zoom_reset", windowZoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "close_other_tabs", View.closeOtherTabs }, .{ "close_tabs_to_right", View.closeTabsToRight }, .{ "close_all_tabs", View.closeAllTabs }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome } }) |c| if (std.mem.eql(u8, name, c[0])) {
         if (given.object.count() != 0) return error.BadArguments;
         try c[1](v);
         // An agent's toggle (or focus_*) leaves the keys where they are.

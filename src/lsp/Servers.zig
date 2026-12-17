@@ -71,6 +71,27 @@ notice_buf: [512]u8 = undefined,
 jump: ?Jump = null,
 /// The built-in zls was looked for and isn't there: said once.
 zls_missing: bool = false,
+/// Where swala's own runtimes go (#259): `<data>/swala/runtimes`; none
+/// in tests that don't say.
+runtimes: ?[]const u8 = null,
+/// The Node found for servers that want one, once per folder (#259).
+node: union(enum) { unknown, none, found: []u8 } = .unknown,
+/// Find references (#261): the request waiting, and the places once in.
+refs: Refs = .{},
+/// Rename (#261): the range to rename once known, then the edit.
+rename: Rename = .{},
+/// Code actions (#261): those offered at the caret, then the one chosen.
+actions: Actions = .{},
+/// Signature help (#262): the question waiting, the answer shown.
+signature: Signature = .{},
+/// A document's or the workspace's symbols (#262), once in.
+symbols: Symbols = .{},
+/// The inlay hints asked for (#262): one question at a time, and what
+/// it was for (not asked again until that changes).
+inlay: ?Asked = null,
+inlay_for: ?struct { doc: *Document, ops: usize, from: usize, to: usize } = null,
+/// Formatting asked for (#262).
+format: ?Asked = null,
 
 pub const Notice = struct { severity: zui.widgets.Severity, text: []const u8 };
 
@@ -79,6 +100,111 @@ pub const Notice = struct { severity: zui.widgets.Severity, text: []const u8 };
 pub const Jump = struct { path: []const u8, start: usize, end: usize, buf: [std.fs.max_path_bytes]u8 = undefined };
 
 const Asked = struct { server: *Server, id: u64, doc: *Document, ops: usize, at: usize };
+
+/// A place a references reply names: its file (absolute) and its range
+/// in the text the server has, read in `encoding`.
+pub const Reference = struct {
+    path: []const u8,
+    range: Client.Range,
+    encoding: position.Encoding,
+    /// Its line's text, when the file is open; else empty.
+    line_text: []const u8 = "",
+};
+
+pub const Refs = struct {
+    asked: ?Asked = null,
+    /// Owns `places`.
+    arena: ?std.heap.ArenaAllocator = null,
+    places: []const Reference = &.{},
+    /// Counts the answers, so the view sees a new one.
+    serial: u64 = 0,
+
+    fn free(r: *Refs) void {
+        if (r.arena) |*a| a.deinit();
+        r.* = .{ .serial = r.serial };
+    }
+};
+
+pub const Rename = struct {
+    /// `prepareRename` or `rename` waiting.
+    asked: ?Asked = null,
+    /// What to rename, in the text as it is now: its range and name
+    /// (the prompt's to show), once known; `serial` counts them.
+    ready: ?struct { doc: *Document, ops: usize, start: usize, end: usize } = null,
+    name_buf: [256]u8 = undefined,
+    name_len: usize = 0,
+    serial: u64 = 0,
+
+    pub fn name(r: *const Rename) []const u8 {
+        return r.name_buf[0..r.name_len];
+    }
+};
+
+pub const Signature = struct {
+    asked: ?Asked = null,
+    doc: ?*Document = null,
+    /// The label shown ("" for none) and its active parameter's bytes.
+    label_buf: [1024]u8 = undefined,
+    label_len: usize = 0,
+    bold: ?[2]usize = null,
+    /// Where it was asked.
+    at: usize = 0,
+
+    pub fn label(g: *const Signature) []const u8 {
+        return g.label_buf[0..g.label_len];
+    }
+
+    /// Hidden: Escape, or the text moved on past it.
+    pub fn close(g: *Signature) void {
+        g.label_len = 0;
+        g.doc = null;
+    }
+};
+
+pub const Symbols = struct {
+    asked: ?Asked = null,
+    /// The workspace's, for `query`; else `doc`'s.
+    workspace: bool = false,
+    doc: ?*Document = null,
+    /// Owns `list` and the paths.
+    arena: ?std.heap.ArenaAllocator = null,
+    list: []const Symbol = &.{},
+    serial: u64 = 0,
+
+    fn free(y: *Symbols) void {
+        if (y.arena) |*a| a.deinit();
+        y.* = .{ .serial = y.serial };
+    }
+};
+
+/// A symbol: its file (absolute; a document symbol's, its document's)
+/// and ranges in the server's units.
+pub const Symbol = struct {
+    name: []const u8,
+    detail: []const u8,
+    kind: u8,
+    depth: u8,
+    path: []const u8,
+    place: Reference,
+};
+
+pub const Actions = struct {
+    /// The request for them, or the chosen one's resolve, waiting.
+    asked: ?Asked = null,
+    /// Owns `list`.
+    arena: ?std.heap.ArenaAllocator = null,
+    /// The actions offered, in order (each as it came, `raw`).
+    list: []const Client.Action = &.{},
+    server: ?*Server = null,
+    doc: ?*Document = null,
+    ops: usize = 0,
+    serial: u64 = 0,
+
+    fn free(a: *Actions) void {
+        if (a.arena) |*x| x.deinit();
+        a.* = .{ .serial = a.serial };
+    }
+};
 
 /// The last hover asked for and its text, once in.
 pub const Hover = struct {
@@ -135,7 +261,7 @@ pub const Completion = struct {
     }
 };
 
-const Server = struct {
+pub const Server = struct {
     /// The LSP language id; owned.
     language: []u8,
     /// Owned.
@@ -144,6 +270,17 @@ const Server = struct {
     builtin: bool,
     /// How to install its program (#212); owned, empty for none.
     install_hint: []u8 = &.{},
+    /// Its plugin's download for this system (#99): `url` and `program`
+    /// owned. The program goes to `argv[0]` (`<plugin>/bin/<name>`).
+    download: ?Download = null,
+    /// Not found, with a download: the window offers it (`offer`);
+    /// `declined`: "Not now", for the run.
+    wants_download: bool = false,
+    declined: bool = false,
+    /// Its own copy is there but no Node runs it (#259): the window
+    /// offers swala's own (`runtime.node`).
+    runtime: ?runtime_.Kind = null,
+    wants_runtime: bool = false,
     /// How its program is chosen and run (#151); `env` owned.
     tool: Client.Tool = .{},
     /// Its settings, copied (the config holding them goes on a reload),
@@ -151,6 +288,18 @@ const Server = struct {
     init_options: ?std.json.Parsed(std.json.Value) = null,
     /// "lsp:<language>": its decorations' source; owned.
     source: []u8,
+    /// "inlay:<language>": its inlay hints' (#262); owned.
+    inlay_source: []u8,
+    /// Its long task in words ("Indexing 40%"), from `$/progress`; the
+    /// token it's for.
+    progress_buf: [160]u8 = undefined,
+    progress_len: usize = 0,
+    progress_token: [128]u8 = undefined,
+    progress_token_len: usize = 0,
+    progress_title: [96]u8 = undefined,
+    progress_title_len: usize = 0,
+    /// Its plugin settings as last given (#268), hashed.
+    settings_hash: u64 = 0,
     client: Client,
     docs: std.ArrayList(Entry) = .empty,
     /// The fds watched in `Sources`, to unwatch once they're closed.
@@ -191,6 +340,7 @@ pub fn init(gpa: std.mem.Allocator, config: *const Config, files: *Files, launch
 
 /// Asks each server to go (at most 500 ms in all), then frees all.
 pub fn deinit(s: *Servers) void {
+    s.forgetNode();
     const each: u32 = @intCast(500 / @max(1, s.servers.items.len));
     for (s.servers.items) |sv| {
         for (sv.docs.items) |*e| sv.client.didClose(&e.lsp) catch {};
@@ -200,6 +350,9 @@ pub fn deinit(s: *Servers) void {
     s.servers.deinit(s.gpa);
     if (s.hover.text) |t| s.gpa.free(t);
     s.completion.free();
+    s.refs.free();
+    s.actions.free();
+    s.symbols.free();
     s.gpa.free(s.root_uri);
     s.gpa.free(s.root);
     s.* = undefined;
@@ -221,6 +374,7 @@ pub fn setRoot(s: *Servers, sources: ?*zui.Sources, root: []const u8) error{OutO
         }
         for (sv.docs.items) |*e| {
             e.doc.editor.decorations.clear(sv.source);
+            e.doc.editor.decorations.clear(sv.inlay_source);
             sv.client.didClose(&e.lsp) catch {};
         }
         sv.client.shutdown(each);
@@ -231,7 +385,17 @@ pub fn setRoot(s: *Servers, sources: ?*zui.Sources, root: []const u8) error{OutO
     if (s.hover.text) |t| s.gpa.free(t);
     s.hover = .{};
     s.completion.free();
+    s.refs.asked = null;
+    s.rename.asked = null;
+    s.rename.ready = null;
+    s.actions.free();
+    s.symbols.free();
+    s.signature = .{};
+    s.inlay = null;
+    s.inlay_for = null;
+    s.format = null;
     s.zls_missing = false;
+    s.forgetNode();
     s.gpa.free(s.root_uri);
     s.gpa.free(s.root);
     s.root = owned;
@@ -271,6 +435,24 @@ pub fn forget(s: *Servers, doc: *Document) void {
         s.hover = .{};
     }
     if (s.completion.doc == doc) s.completion.free();
+    s.drop(null, doc);
+}
+
+/// What #261's requests wait for from `sv` or about `doc` given up
+/// (the server died, the file closed).
+fn drop(s: *Servers, sv: ?*Server, doc: ?*Document) void {
+    for ([_]*?Asked{ &s.refs.asked, &s.rename.asked, &s.actions.asked, &s.signature.asked, &s.symbols.asked, &s.inlay, &s.format }) |slot| if (slot.*) |a| {
+        if (a.server == sv or a.doc == doc) slot.* = null;
+    };
+    if (s.rename.ready) |r| if (r.doc == doc) {
+        s.rename.ready = null;
+    };
+    if ((sv != null and s.actions.server == sv) or (doc != null and s.actions.doc == doc)) s.actions.free();
+    if (doc != null and s.signature.doc == doc) s.signature.close();
+    if (doc != null and s.symbols.doc == doc) s.symbols.free();
+    if (s.inlay_for) |w| if (w.doc == doc) {
+        s.inlay_for = null;
+    };
 }
 
 fn freeServer(s: *Servers, sv: *Server) void {
@@ -283,7 +465,12 @@ fn freeServer(s: *Servers, sv: *Server) void {
     if (sv.init_options) |*o| o.deinit();
     s.gpa.free(sv.language);
     s.gpa.free(sv.source);
+    s.gpa.free(sv.inlay_source);
     s.gpa.free(sv.install_hint);
+    if (sv.download) |d| {
+        s.gpa.free(d.url);
+        s.gpa.free(d.program);
+    }
     s.gpa.destroy(sv);
 }
 
@@ -379,6 +566,399 @@ pub fn askCompletion(s: *Servers, doc: *Document, at: usize, trigger: ?u8) error
     return true;
 }
 
+/// Asks `doc`'s server where what is at `at` is used (#261); heard in
+/// a later `poll` (`refs`). False when no server can (`notice` says why).
+pub fn askReferences(s: *Servers, doc: *Document, at: usize) error{OutOfMemory}!bool {
+    const sv, const e = s.entryOf(doc) orelse return s.none(s.whyNot(doc));
+    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+    const id = try sv.client.askReferences(&e.lsp, at) orelse return s.none("This file's language server doesn't find references.");
+    s.refs.asked = .{ .server = sv, .id = id, .doc = doc, .ops = doc.editor.buffer.log.items.len, .at = at };
+    return true;
+}
+
+/// Asks what to rename at `at` (#261): `prepareRename` when the server
+/// says before, else the word there at once. Once known it's
+/// `rename.ready`, for the prompt.
+pub fn askRename(s: *Servers, doc: *Document, at: usize) error{OutOfMemory}!bool {
+    const sv, const e = s.entryOf(doc) orelse return s.none(s.whyNot(doc));
+    if (!sv.client.caps.rename) return s.none("This file's language server doesn't rename.");
+    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+    s.rename.ready = null;
+    const ops = doc.editor.buffer.log.items.len;
+    if (try sv.client.askPrepareRename(&e.lsp, at)) |id| {
+        s.rename.asked = .{ .server = sv, .id = id, .doc = doc, .ops = ops, .at = at };
+        return true;
+    }
+    const w = wordAt(&doc.editor.buffer.text, at);
+    if (w[0] == w[1]) return s.none("Nothing to rename here.");
+    s.setRename(doc, w[0], w[1], null);
+    return true;
+}
+
+/// Renames what `rename.ready` names to `name`: the server's edit,
+/// applied across files once it comes.
+pub fn renameTo(s: *Servers, name: []const u8) error{OutOfMemory}!bool {
+    const r = s.rename.ready orelse return false;
+    s.rename.ready = null;
+    if (r.doc.editor.buffer.log.items.len != r.ops) return s.none("The text changed; rename again.");
+    const sv, const e = s.entryOf(r.doc) orelse return s.none(s.whyNot(r.doc));
+    try sv.client.didChange(&e.lsp, &r.doc.editor.buffer);
+    const id = try sv.client.askRename(&e.lsp, r.start, name) orelse return s.none("This file's language server doesn't rename.");
+    s.rename.asked = .{ .server = sv, .id = id, .doc = r.doc, .ops = r.doc.editor.buffer.log.items.len, .at = r.start };
+    return true;
+}
+
+fn setRename(s: *Servers, doc: *Document, from: usize, to: usize, placeholder: ?[]const u8) void {
+    const r = &s.rename;
+    const b = &doc.editor.buffer;
+    const n = @min(to - from, r.name_buf.len);
+    var len: usize = 0;
+    if (placeholder) |p| {
+        len = @min(p.len, r.name_buf.len);
+        @memcpy(r.name_buf[0..len], p[0..len]);
+    } else {
+        len = b.text.copy(from, r.name_buf[0..n]).len;
+    }
+    while (len > 0 and len < r.name_buf.len and !std.unicode.utf8ValidateSlice(r.name_buf[0..len])) len -= 1;
+    r.name_len = len;
+    r.ready = .{ .doc = doc, .ops = b.log.items.len, .start = from, .end = to };
+    r.serial +%= 1;
+}
+
+/// The run of word bytes (letters, digits, `_`, any byte past ASCII)
+/// around `at`.
+// ponytail: bytes, not Unicode word boundaries; the server's
+// `prepareRename` says better where it has one.
+fn wordAt(text: *const Buffer.Rope, at: usize) [2]usize {
+    const word = struct {
+        fn is(ch: u8) bool {
+            return std.ascii.isAlphanumeric(ch) or ch == '_' or ch >= 0x80;
+        }
+    }.is;
+    var a = @min(at, text.len());
+    var b = a;
+    while (a > 0 and word(text.byteAt(a - 1))) a -= 1;
+    while (b < text.len() and word(text.byteAt(b))) b += 1;
+    return .{ a, b };
+}
+
+/// Asks for the code actions over `from`..`to` in `doc` (#261), the
+/// server's diagnostics there as context; heard in a later `poll`
+/// (`actions`).
+pub fn askCodeActions(s: *Servers, doc: *Document, from: usize, to: usize) error{OutOfMemory}!bool {
+    const sv, const e = s.entryOf(doc) orelse return s.none(s.whyNot(doc));
+    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+    const m = &(e.lsp.mirror orelse return false);
+    const enc = sv.client.caps.encoding;
+    var diags: std.ArrayList(Client.Diagnostic) = .empty;
+    defer diags.deinit(s.gpa);
+    for (doc.editor.decorations.sets.items) |set| if (std.mem.eql(u8, set.source, sv.source)) for (set.items) |d| {
+        if (d.end < from or d.start > to) continue;
+        try diags.append(s.gpa, .{
+            .range = .{ .start = position.of(m, d.start, enc), .end = position.of(m, d.end, enc) },
+            .severity = switch (d.tone) {
+                .@"error" => 1,
+                .warning => 2,
+                .info => 3,
+                else => 4,
+            },
+            .message = d.message,
+        });
+    };
+    const id = try sv.client.askCodeActions(&e.lsp, from, to, diags.items) orelse return s.none("This file's language server doesn't offer code actions.");
+    s.actions.free();
+    s.actions.asked = .{ .server = sv, .id = id, .doc = doc, .ops = doc.editor.buffer.log.items.len, .at = from };
+    return true;
+}
+
+/// Runs action `k` of those offered: its edit applied, then its
+/// command sent; resolved first when it came without either.
+pub fn chooseAction(s: *Servers, arena: std.mem.Allocator, k: usize) error{OutOfMemory}!void {
+    const sv = s.actions.server orelse return;
+    if (k >= s.actions.list.len) return;
+    const a = s.actions.list[k];
+    if (a.disabled) |why| {
+        s.notice = .{ .severity = .info, .text = s.say("Not available: {s}", .{why}) };
+        return;
+    }
+    if (a.edit == null and a.command == null) if (try sv.client.resolveAction(&a)) |id| {
+        s.actions.asked = .{ .server = sv, .id = id, .doc = s.actions.doc.?, .ops = s.actions.ops, .at = 0 };
+        return;
+    };
+    try s.runAction(sv, arena, a);
+}
+
+fn runAction(s: *Servers, sv: *Server, arena: std.mem.Allocator, a: Client.Action) error{OutOfMemory}!void {
+    if (a.edit) |edit| if (try s.applyEdit(sv, arena, edit)) |why| {
+        s.notice = .{ .severity = .warning, .text = why };
+        return;
+    };
+    if (a.command) |cmd| _ = try sv.client.executeCommand(cmd);
+}
+
+/// Asks for signature help at `at` in `doc` (#262): `trigger`, the
+/// character typed; `again` while one shows. False when no server can
+/// (`keyboard`: asked for, said why).
+pub fn askSignature(s: *Servers, doc: *Document, at: usize, trigger: ?u8, again: bool, keyboard: bool) error{OutOfMemory}!bool {
+    const sv, const e = s.entryOf(doc) orelse return if (keyboard) s.none(s.whyNot(doc)) else false;
+    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+    const id = try sv.client.askSignature(&e.lsp, at, trigger, again) orelse return if (keyboard) s.none("This file's language server doesn't show signatures.") else false;
+    if (s.signature.asked) |old| try old.server.client.cancel(old.id);
+    s.signature.asked = .{ .server = sv, .id = id, .doc = doc, .ops = doc.editor.buffer.log.items.len, .at = at };
+    return true;
+}
+
+/// The characters that ask `doc`'s server for signature help.
+pub fn signatureTriggersOf(s: *Servers, doc: *const Document) []const u8 {
+    const sv, _ = s.entryOf(doc) orelse return "";
+    return sv.client.caps.signatureTriggers();
+}
+
+/// Asks for `doc`'s symbols (`workspace` false), or the workspace's
+/// matching `query` through `doc`'s server; a newer question cancels
+/// the older.
+pub fn askSymbols(s: *Servers, doc: *Document, workspace: bool, query: []const u8) error{OutOfMemory}!bool {
+    const sv, const e = s.entryOf(doc) orelse return s.none(s.whyNot(doc));
+    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+    const id = (if (workspace) try sv.client.askWorkspaceSymbols(query) else try sv.client.askSymbols(&e.lsp)) orelse
+        return s.none(if (workspace) "This file's language server doesn't search the workspace's symbols." else "This file's language server doesn't list symbols.");
+    if (s.symbols.asked) |old| try old.server.client.cancel(old.id);
+    s.symbols.asked = .{ .server = sv, .id = id, .doc = doc, .ops = doc.editor.buffer.log.items.len, .at = @intFromBool(workspace) };
+    return true;
+}
+
+/// Asks for the inlay hints over `from`..`to` in `doc` (the lines
+/// shown), unless asked for just that already, or a question waits.
+pub fn askInlayHints(s: *Servers, doc: *Document, from: usize, to: usize) error{OutOfMemory}!void {
+    const ops = doc.editor.buffer.log.items.len;
+    if (s.inlay_for) |w| if (w.doc == doc and w.ops == ops and w.from == from and w.to == to) return;
+    if (s.inlay != null) return;
+    const sv, const e = s.entryOf(doc) orelse return;
+    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+    const id = try sv.client.askInlayHints(&e.lsp, from, to) orelse return;
+    s.inlay = .{ .server = sv, .id = id, .doc = doc, .ops = ops, .at = from };
+    s.inlay_for = .{ .doc = doc, .ops = ops, .from = from, .to = to };
+}
+
+/// Inlay hints turned off: none asked, those shown dropped.
+pub fn dropInlayHints(s: *Servers) void {
+    for (s.servers.items) |sv| for (sv.docs.items) |*e| e.doc.editor.decorations.clear(sv.inlay_source);
+    s.inlay_for = null;
+}
+
+/// Asks `doc`'s server to format it (`range`: the selection only); its
+/// edits applied in one step once in. False when no server can.
+pub fn askFormat(s: *Servers, doc: *Document, range: ?[2]usize, tab_size: u32, spaces: bool) error{OutOfMemory}!bool {
+    const sv, const e = s.entryOf(doc) orelse return s.none(s.whyNot(doc));
+    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+    const id = try sv.client.askFormatting(&e.lsp, range, tab_size, spaces) orelse
+        return s.none(if (range != null) "This file's language server doesn't format a selection." else "This file's language server doesn't format.");
+    s.format = .{ .server = sv, .id = id, .doc = doc, .ops = doc.editor.buffer.log.items.len, .at = 0 };
+    return true;
+}
+
+/// The servers' long tasks in words, for the status bar: the first
+/// running one's ("zls: Indexing 40%"), or empty.
+pub fn progressText(s: *const Servers, buf: []u8) []const u8 {
+    for (s.servers.items) |sv| if (sv.progress_len > 0 and sv.client.state != .dead)
+        return std.fmt.bufPrint(buf, "{s}: {s}", .{ std.fs.path.basename(sv.argv[0]), sv.progress_buf[0..sv.progress_len] }) catch buf[0..0];
+    return "";
+}
+
+/// Tells each server whose folder holds them that files changed outside
+/// swala (`workspace/didChangeWatchedFiles`): `created`, `changed`,
+/// `deleted`, absolute paths.
+pub fn filesChanged(s: *Servers, created: []const []const u8, changed: []const []const u8, deleted: []const []const u8) error{OutOfMemory}!void {
+    var arena: std.heap.ArenaAllocator = .init(s.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var events: std.ArrayList(Client.FileEvent) = .empty;
+    for ([_][]const []const u8{ created, changed, deleted }, 1..) |list, kind| for (list) |path| {
+        if (!under(s.root, path)) continue;
+        try events.append(a, .{ .uri = try fileUri(a, "/", path), .type = @intCast(kind) });
+    };
+    for (s.servers.items) |sv| try sv.client.didChangeWatchedFiles(events.items);
+}
+
+/// A server whose program its plugin can download, not declined (#99):
+/// the window offers it.
+pub fn offer(s: *Servers) ?*Server {
+    for (s.servers.items) |sv| if ((sv.wants_download or sv.wants_runtime) and !sv.declined) return sv;
+    return null;
+}
+
+/// The Node that runs servers wanting one (#259): `node` on the merged
+/// `PATH` when it's `runtime.min_major` or later, else swala's own when
+/// it's there; asked once per folder.
+fn nodePath(s: *Servers) ?[]const u8 {
+    switch (s.node) {
+        .found => |p| return p,
+        .none => return null,
+        .unknown => {},
+    }
+    s.node = .none;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root: ?[]const u8 = if (s.root.len > 0) s.root else null;
+    if (@import("../format.zig").program(&buf, s.gpa, s.files.io, s.files.env, root, s.config.env, "node")) |sys| {
+        const m = runtime_.nodeMajor(s.gpa, s.files.io, sys);
+        if (m != null and m.? >= runtime_.min_major) {
+            s.node = .{ .found = s.gpa.dupe(u8, sys) catch return null };
+            return s.node.found;
+        }
+        log.info("{s}: Node.js {?d} is older than {d}; not used", .{ sys, m, runtime_.min_major });
+    }
+    const dir = runtime_.nodeBin(&buf, s.runtimes orelse return null) catch return null;
+    var full: [std.fs.max_path_bytes]u8 = undefined;
+    const own = std.fmt.bufPrint(&full, "{s}/node", .{dir}) catch return null;
+    if (!s.regularFile(own)) return null;
+    s.node = .{ .found = s.gpa.dupe(u8, own) catch return null };
+    return s.node.found;
+}
+
+fn forgetNode(s: *Servers) void {
+    if (s.node == .found) s.gpa.free(s.node.found);
+    s.node = .unknown;
+}
+
+/// swala's own Node in place (#259): every server waiting for one starts.
+pub fn runtimeInstalled(s: *Servers) void {
+    s.forgetNode();
+    for (s.servers.items) |x| if (x.wants_runtime) {
+        x.wants_runtime = false;
+        x.gave_up = false;
+        s.start(x);
+    };
+}
+
+/// "Not now": not offered again this run.
+pub fn decline(sv: *Server) void {
+    sv.declined = true;
+}
+
+/// Its program downloaded and in place: started now.
+pub fn installed(s: *Servers, sv: *Server) void {
+    // Every server waiting for this program (one program serving
+    // several languages, #105) starts with it.
+    for (s.servers.items) |x| if (x == sv or (x.wants_download and std.mem.eql(u8, x.argv[0], sv.argv[0]))) {
+        x.wants_download = false;
+        x.gave_up = false;
+        s.start(x);
+    };
+}
+
+/// Whether `path` is a regular file: a place a server names is opened
+/// only then (a FIFO would hold the open, and the window).
+pub fn regularFile(s: *const Servers, path: []const u8) bool {
+    return if (s.files.dir.statFile(s.files.io, path, .{})) |st| st.kind == .file else |_| false;
+}
+
+/// Whether `doc`'s server offers code actions: the gutter's light bulb.
+pub fn offersActions(s: *Servers, doc: *const Document) bool {
+    const sv, _ = s.entryOf(doc) orelse return false;
+    return sv.client.caps.code_action;
+}
+
+/// What `doc`'s server can do, for the menus.
+pub fn capsOf(s: *Servers, doc: *const Document) ?Client.Capabilities {
+    const sv, _ = s.entryOf(doc) orelse return null;
+    return sv.client.caps;
+}
+
+/// `place` in `doc` (the file it names, open): its offsets.
+pub fn offsetsOf(place: Reference, doc: *const Document) [2]usize {
+    const text = &doc.editor.buffer.text;
+    const a = position.offset(text, place.range.start, place.encoding);
+    return .{ a, @max(a, position.offset(text, place.range.end, place.encoding)) };
+}
+
+/// Applies `edit` from `sv` across files (#261): every file's edits
+/// placed first (an open file's in the text the server has, moved
+/// through edits since; a closed file's opened as it is), then each
+/// file changed in one step (one undo), and a file that had no unsaved
+/// edits saved when it is in the folder open (one outside, a server's
+/// say, is left unsaved for you to look at). Nothing changes when one can't be placed: a stale
+/// version, a file that can't be opened, edits that overlap. Null when
+/// applied, else why not.
+fn applyEdit(s: *Servers, sv: *Server, arena: std.mem.Allocator, edit: Client.WorkspaceEdit) error{OutOfMemory}!?[]const u8 {
+    return s.applyEditSaving(sv, arena, edit, true);
+}
+
+/// `applyEdit`; `save` false leaves every file unsaved (formatting).
+fn applyEditSaving(s: *Servers, sv: *Server, arena: std.mem.Allocator, edit: Client.WorkspaceEdit, save: bool) error{OutOfMemory}!?[]const u8 {
+    if (edit.unsupported) return "The edit creates, renames or deletes files, or is too big; nothing was changed.";
+    const enc = sv.client.caps.encoding;
+    const Plan = struct { o: *Files.Open, edits: []Buffer.Edit };
+    const plan = try arena.alloc(Plan, edit.files.len);
+    for (edit.files, plan, 0..) |fe, *p, i| {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = zui.portal.open_uri.filePath(fe.uri, &buf) orelse return "The edit names a place that isn't a file here; nothing was changed.";
+        const was = s.files.find(path);
+        const entry: ?*Entry = if (was) |o| for (sv.docs.items) |*e| {
+            if (e.doc == &o.doc and e.lsp.mirror != null) break e;
+        } else null else null;
+        if (fe.version) |v| if (entry == null or entry.?.lsp.version != v)
+            return "The edit is for an older version of a file; nothing was changed.";
+        const o = was orelse blk: {
+            const regular = if (s.files.dir.statFile(s.files.io, path, .{})) |st| st.kind == .file else |_| false;
+            break :blk (if (regular) s.files.open(path) else error.NotAFile) catch |err| {
+                log.warn("{s}: not opened to edit: {t}", .{ path, err });
+                return "A file the edit changes couldn't be opened; nothing was changed.";
+            };
+        };
+        for (plan[0..i]) |q| if (q.o == o) return "The edit changes a file twice; nothing was changed.";
+        const b = &o.doc.editor.buffer;
+        const edits = try arena.alloc(Buffer.Edit, fe.edits.len);
+        for (fe.edits, edits) |te, *out| {
+            if (entry) |e| {
+                const m = &e.lsp.mirror.?;
+                const from = position.offset(m, te.range.start, enc);
+                out.* = .{ .from = b.follow(from, .left, e.lsp.sent), .to = b.follow(@max(from, position.offset(m, te.range.end, enc)), .right, e.lsp.sent), .text = te.text };
+            } else {
+                const from = position.offset(&b.text, te.range.start, enc);
+                out.* = .{ .from = from, .to = @max(from, position.offset(&b.text, te.range.end, enc)), .text = te.text };
+            }
+        }
+        // In order, those at one place as listed (LSP's rule).
+        std.mem.sort(Buffer.Edit, edits, {}, struct {
+            fn lt(_: void, x: Buffer.Edit, y: Buffer.Edit) bool {
+                return x.from < y.from;
+            }
+        }.lt);
+        if (edits.len > 1) for (edits[1..], 0..) |x, k| if (x.from < edits[k].to) return "The edit's changes overlap; nothing was changed.";
+        p.* = .{ .o = o, .edits = edits };
+    }
+    var unsaved: usize = 0;
+    for (plan) |p| {
+        const doc = &p.o.doc;
+        const clean = !doc.modified();
+        doc.editor.buffer.edit(Buffer.local, p.edits) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                log.warn("{s}: edit refused: {t}", .{ doc.path, err });
+                continue;
+            },
+        };
+        _ = try doc.editor.finder.sync(&doc.editor.buffer);
+        if (save and clean and !doc.isUntitled() and under(s.root, doc.target)) doc.save() catch |err| {
+            log.warn("{s}: edited, not saved: {t}", .{ doc.path, err });
+            unsaved += 1;
+        };
+    }
+    if (unsaved > 0) s.notice = .{ .severity = .warning, .text = s.say("Changed; {d} {s} couldn't be saved (see the log).", .{ unsaved, if (unsaved == 1) "file" else "files" }) };
+    return null;
+}
+
+/// Whether `path` (absolute) is inside the folder `root`.
+fn under(root: []const u8, path: []const u8) bool {
+    if (!std.mem.startsWith(u8, path, root)) return false;
+    return path.len > root.len and (path[root.len] == '/' or std.mem.endsWith(u8, root, "/"));
+}
+
+/// A notice's text made in `notice_buf`.
+fn say(s: *Servers, comptime fmt: []const u8, args: anytype) []const u8 {
+    return std.fmt.bufPrint(&s.notice_buf, fmt, args) catch s.notice_buf[0..];
+}
+
 /// The characters that ask `doc`'s server for completion; none without one.
 pub fn triggersOf(s: *Servers, doc: *Document) []const u8 {
     const sv, _ = s.entryOf(doc) orelse return "";
@@ -408,6 +988,20 @@ fn whyNot(s: *Servers, doc: *const Document) []const u8 {
         break;
     };
     return "This file's language server isn't running.";
+}
+
+fn setNone(s: *Servers, text: []const u8) void {
+    _ = s.none(text);
+}
+
+/// `v` copied into `a` (through JSON text: the frame's arena it came
+/// in goes).
+fn copyIn(a: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!std.json.Value {
+    const text = std.json.Stringify.valueAlloc(a, v, .{}) catch return error.OutOfMemory;
+    return std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => unreachable, // it was just written
+    };
 }
 
 fn none(s: *Servers, text: []const u8) bool {
@@ -454,6 +1048,8 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     errdefer s.gpa.free(language);
     const source = try std.fmt.allocPrint(s.gpa, "lsp:{s}", .{set.language});
     errdefer s.gpa.free(source);
+    const inlay_source = try std.fmt.allocPrint(s.gpa, "inlay:{s}", .{set.language});
+    errdefer s.gpa.free(inlay_source);
     const argv = try s.gpa.alloc([]u8, set.argvLen());
     var n: usize = 0;
     errdefer {
@@ -470,7 +1066,13 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     var init_options = if (set.settings) |v| try copyValue(s.gpa, v) else null;
     errdefer if (init_options) |*o| o.deinit();
     const hint = try s.gpa.dupe(u8, set.install_hint);
-    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .install_hint = hint, .init_options = init_options, .source = source, .client = .init(s.gpa), .tool = .{
+    errdefer s.gpa.free(hint);
+    const dl: ?Download = if (set.download) |d| blk: {
+        const url = try s.gpa.dupe(u8, d.url);
+        errdefer s.gpa.free(url);
+        break :blk .{ .url = url, .sha256 = d.sha256, .size = d.size, .format = d.format, .program = try s.gpa.dupe(u8, d.program), .catalog = d.catalog };
+    } else null;
+    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .install_hint = hint, .download = dl, .runtime = set.runtime, .init_options = init_options, .source = source, .inlay_source = inlay_source, .client = .init(s.gpa), .tool = .{
         .env = vars,
         .explicit = b.path != null,
         .ignore_system_path = b.ignore_system_path,
@@ -478,7 +1080,29 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
         .from = fromText(set.binary),
     } };
     s.servers.appendAssumeCapacity(sv);
+    try s.configure(sv);
     return sv;
+}
+
+/// Plugin settings changed (config.json read again, #268): each server
+/// whose settings differ is given them, and told when it runs.
+pub fn reconfigure(s: *Servers) error{OutOfMemory}!void {
+    for (s.servers.items) |sv| try s.configure(sv);
+}
+
+/// `sv` given its plugin's settings (#268) when they changed.
+fn configure(s: *Servers, sv: *Server) error{OutOfMemory}!void {
+    var arena: std.heap.ArenaAllocator = .init(s.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ls = for (s.config.language_servers) |ls| {
+        if (std.mem.eql(u8, ls.language, sv.language)) break ls;
+    } else return;
+    const v = try s.config.serverSettings(a, ls);
+    const h = if (v) |x| std.hash.Wyhash.hash(0, try std.json.Stringify.valueAlloc(a, x, .{})) else 0;
+    if (h == sv.settings_hash) return;
+    sv.settings_hash = h;
+    try sv.client.configure(v);
 }
 
 /// `v` copied into an arena of its own: written out and read back
@@ -507,6 +1131,17 @@ fn start(s: *Servers, sv: *Server) void {
         sv.gave_up = true;
         return;
     }
+    // #259: its own copy there, a Node to run it: the system's or
+    // swala's own; none: the window offers swala's.
+    sv.tool.node = null;
+    if (sv.runtime != null and sv.tool.bundled and std.fs.path.isAbsolute(sv.argv[0]) and s.regularFile(sv.argv[0])) {
+        if (s.nodePath()) |n| sv.tool.node = n else if (runtime_.node != null and s.runtimes != null) {
+            log.info("{s}: no Node.js {d} or later to run it; swala can download one", .{ sv.argv[0], runtime_.min_major });
+            sv.wants_runtime = true;
+            sv.gave_up = true;
+            return;
+        }
+    }
     var launch = s.launch;
     launch.tool = &sv.tool;
     sv.client.start(launch, @ptrCast(sv.argv), s.root_uri, if (sv.init_options) |o| o.value else null) catch |e| switch (e) {
@@ -521,6 +1156,12 @@ fn start(s: *Servers, sv: *Server) void {
             // Not installed: nothing to say but once, at info.
             if (!s.zls_missing) log.info("{s}: not found on PATH; no language server for {s} files", .{ sv.argv[0], sv.language });
             s.zls_missing = true;
+            sv.gave_up = true;
+            return;
+        } else if (sv.download != null and sv.tool.bundled) {
+            // Its plugin downloads it (#99): the window offers to.
+            log.info("{s}: not found; its plugin can download it", .{sv.argv[0]});
+            sv.wants_download = true;
             sv.gave_up = true;
             return;
         } else if (sv.install_hint.len > 0) {
@@ -577,8 +1218,10 @@ fn mourn(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
     s.unwatch(sv, f);
     for (sv.docs.items) |*e| {
         e.doc.editor.decorations.clear(sv.source);
+        e.doc.editor.decorations.clear(sv.inlay_source);
         e.lsp.deinit(s.gpa);
     }
+    sv.progress_len = 0;
     sv.docs.clearRetainingCapacity();
     if (s.definition) |d| if (d.server == sv) {
         s.definition = null;
@@ -588,6 +1231,7 @@ fn mourn(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
         s.hover = .{};
     }
     if (s.completion.server == sv) s.completion.free();
+    s.drop(sv, null);
     const now = f.time_ms;
     var kept: usize = 0;
     for (sv.deaths[0..sv.deaths_len]) |t| if (now - t < death_window_ms) {
@@ -771,6 +1415,235 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             c.incomplete = cv.incomplete;
             c.serial +%= 1;
         },
+        .references => |rv| {
+            const asked = s.refs.asked orelse return;
+            if (asked.server != sv or asked.id != rv.id) return;
+            s.refs.asked = null;
+            if (rv.refused) |why| {
+                s.notice = .{ .severity = .info, .text = if (why.len > 0) s.say("No references: {s}", .{why}) else "No references found." };
+                return;
+            }
+            if (rv.places.len == 0) {
+                s.notice = .{ .severity = .info, .text = "No references found." };
+                return;
+            }
+            s.refs.free();
+            var arena: std.heap.ArenaAllocator = .init(s.gpa);
+            errdefer arena.deinit();
+            const a = arena.allocator();
+            var places: std.ArrayList(Reference) = .empty;
+            for (rv.places) |l| {
+                var buf: [std.fs.max_path_bytes]u8 = undefined;
+                const path = zui.portal.open_uri.filePath(l.uri, &buf) orelse continue;
+                var pl: Reference = .{ .path = try a.dupe(u8, path), .range = l.range, .encoding = sv.client.caps.encoding };
+                // The line, from an open file's text as the server has it.
+                for (sv.docs.items) |*e| if (std.mem.eql(u8, e.doc.target, path)) if (e.lsp.mirror) |*m| {
+                    const at = position.offset(m, .{ .line = l.range.start.line, .character = 0 }, .utf8);
+                    const end = @min(m.lineEndAt(at), at + 200);
+                    pl.line_text = try Client.sanitize(a, std.mem.trim(u8, try m.dupe(a, at, end), " \t\r"));
+                };
+                try places.append(a, pl);
+            }
+            // By file, then place.
+            std.mem.sort(Reference, places.items, {}, struct {
+                fn lt(_: void, x: Reference, y: Reference) bool {
+                    return switch (std.mem.order(u8, x.path, y.path)) {
+                        .lt => true,
+                        .gt => false,
+                        .eq => x.range.start.line < y.range.start.line or (x.range.start.line == y.range.start.line and x.range.start.character < y.range.start.character),
+                    };
+                }
+            }.lt);
+            s.refs.arena = arena;
+            s.refs.places = places.items;
+            s.refs.serial +%= 1;
+        },
+        .prepare_rename => |pr| {
+            const asked = s.rename.asked orelse return;
+            if (asked.server != sv or asked.id != pr.id) return;
+            s.rename.asked = null;
+            if (asked.doc.editor.buffer.log.items.len != asked.ops) return;
+            if (pr.refused) |why| {
+                s.notice = .{ .severity = .info, .text = if (why.len > 0) s.say("Can't rename this: {s}", .{why}) else "Nothing to rename here." };
+                return;
+            }
+            const found = s.entryOf(asked.doc) orelse return;
+            const b = &asked.doc.editor.buffer;
+            const from, const to = if (pr.range) |r| blk: {
+                const m = &(found[1].lsp.mirror orelse return);
+                const a = b.follow(position.offset(m, r.start, sv.client.caps.encoding), .right, found[1].lsp.sent);
+                break :blk .{ a, @max(a, b.follow(position.offset(m, r.end, sv.client.caps.encoding), .left, found[1].lsp.sent)) };
+            } else wordAt(&b.text, asked.at);
+            if (from == to) return s.setNone("Nothing to rename here.");
+            s.setRename(asked.doc, from, to, pr.placeholder);
+        },
+        .rename => |rv| {
+            const asked = s.rename.asked orelse return;
+            if (asked.server != sv or asked.id != rv.id) return;
+            s.rename.asked = null;
+            const edit = rv.edit orelse {
+                const why = rv.refused orelse "";
+                s.notice = .{ .severity = .warning, .text = if (why.len > 0) s.say("Not renamed: {s}", .{why}) else "Not renamed: the language server gave no edit." };
+                return;
+            };
+            if (try s.applyEdit(sv, f.arena, edit)) |why| {
+                s.notice = .{ .severity = .warning, .text = why };
+                return;
+            }
+            if (s.notice == null) {
+                var n: usize = 0;
+                for (edit.files) |fe| n += fe.edits.len;
+                s.notice = .{ .severity = .info, .text = s.say("Renamed {d} {s} in {d} {s}.", .{ n, if (n == 1) "place" else "places", edit.files.len, if (edit.files.len == 1) "file" else "files" }) };
+            }
+        },
+        .code_actions => |cv| {
+            const asked = s.actions.asked orelse return;
+            if (asked.server != sv or asked.id != cv.id) return;
+            s.actions.asked = null;
+            if (asked.doc.editor.buffer.log.items.len != asked.ops) return;
+            if (cv.actions.len == 0) {
+                s.notice = .{ .severity = .info, .text = "No code actions here." };
+                return;
+            }
+            s.actions.free();
+            var arena: std.heap.ArenaAllocator = .init(s.gpa);
+            errdefer arena.deinit();
+            const a = arena.allocator();
+            // Kept whole (sent back to resolve), read again from a copy.
+            const list = try a.alloc(Client.Action, cv.actions.len);
+            for (cv.actions, list) |x, *o| o.* = try Client.actionOf(a, try copyIn(a, x.raw)) orelse unreachable;
+            s.actions.arena = arena;
+            s.actions.list = list;
+            s.actions.server = sv;
+            s.actions.doc = asked.doc;
+            s.actions.ops = asked.ops;
+            s.actions.serial +%= 1;
+        },
+        .resolved => |rv| {
+            const asked = s.actions.asked orelse return;
+            if (asked.server != sv or asked.id != rv.id) return;
+            s.actions.asked = null;
+            const a = rv.action orelse {
+                s.notice = .{ .severity = .warning, .text = if (rv.refused) |why| s.say("The action failed: {s}", .{why}) else "The action failed." };
+                return;
+            };
+            try s.runAction(sv, f.arena, a);
+        },
+        .executed => |ev| if (ev.refused) |why| {
+            s.notice = .{ .severity = .warning, .text = s.say("The command failed: {s}", .{why}) };
+        },
+        .signature => |sg| {
+            const asked = s.signature.asked orelse return;
+            if (asked.server != sv or asked.id != sg.id) return;
+            s.signature.asked = null;
+            const g = &s.signature;
+            if (sg.label.len == 0 or asked.doc.editor.buffer.log.items.len != asked.ops) return g.close();
+            const n = @min(sg.label.len, g.label_buf.len);
+            @memcpy(g.label_buf[0..n], sg.label[0..n]);
+            g.label_len = n;
+            g.bold = if (sg.bold) |b| (if (b[1] <= n) b else null) else null;
+            g.doc = asked.doc;
+            g.at = asked.at;
+        },
+        .symbols, .workspace_symbols => |sy| {
+            const asked = s.symbols.asked orelse return;
+            if (asked.server != sv or asked.id != sy.id) return;
+            s.symbols.asked = null;
+            const workspace = h == .workspace_symbols;
+            s.symbols.free();
+            var arena: std.heap.ArenaAllocator = .init(s.gpa);
+            errdefer arena.deinit();
+            const a = arena.allocator();
+            const list = try a.alloc(Symbol, sy.list.len);
+            var n: usize = 0;
+            for (sy.list) |y| {
+                var buf: [std.fs.max_path_bytes]u8 = undefined;
+                const path = if (y.uri.len > 0) zui.portal.open_uri.filePath(y.uri, &buf) orelse continue else asked.doc.target;
+                const p_ = try a.dupe(u8, path);
+                list[n] = .{
+                    .name = try a.dupe(u8, y.name),
+                    .detail = try a.dupe(u8, y.detail),
+                    .kind = y.kind,
+                    .depth = y.depth,
+                    .path = p_,
+                    .place = .{ .path = p_, .range = y.selection, .encoding = sv.client.caps.encoding },
+                };
+                n += 1;
+            }
+            s.symbols.arena = arena;
+            s.symbols.list = list[0..n];
+            s.symbols.workspace = workspace;
+            s.symbols.doc = asked.doc;
+            s.symbols.serial +%= 1;
+        },
+        .inlay_hints => |ih| {
+            const asked = s.inlay orelse return;
+            if (asked.server != sv or asked.id != ih.id) return;
+            s.inlay = null;
+            // Turned off while it was asked: dropped.
+            if (s.inlay_for == null) return;
+            const found = s.entryOf(asked.doc) orelse return;
+            if (found[0] != sv) return;
+            const m = &(found[1].lsp.mirror orelse return);
+            const b = &asked.doc.editor.buffer;
+            const since = found[1].lsp.sent;
+            const inputs = try f.arena.alloc(decoration.Input, ih.hints.len);
+            // Hints come in order: each line walked once.
+            var sw: position.Sweep = .{ .text = m, .enc = sv.client.caps.encoding };
+            for (ih.hints, inputs) |hint, *in| {
+                const at = b.follow(sw.offset(hint.at), .right, since);
+                in.* = .{ .from = at, .to = at, .tone = .hint, .hint = hint.label };
+            }
+            asked.doc.editor.decorations.set(b, sv.inlay_source, inputs) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.TooManySources => log.warn("{s}: inlay hints not shown: too many decoration sources", .{asked.doc.path}),
+            };
+        },
+        .formatted => |fm| {
+            const asked = s.format orelse return;
+            if (asked.server != sv or asked.id != fm.id) return;
+            s.format = null;
+            const edits = fm.edits orelse {
+                const why = fm.refused orelse "";
+                s.notice = .{ .severity = .warning, .text = if (why.len > 0) s.say("Not formatted: {s}", .{why}) else "Not formatted." };
+                return;
+            };
+            if (asked.doc.editor.buffer.log.items.len != asked.ops) {
+                s.notice = .{ .severity = .info, .text = "The text changed while it was being formatted; format again." };
+                return;
+            }
+            const one = [_]Client.FileEdit{.{ .uri = (s.entryOf(asked.doc) orelse return)[1].lsp.uri, .edits = edits }};
+            if (try s.applyEditSaving(sv, f.arena, .{ .files = &one }, false)) |why| s.notice = .{ .severity = .warning, .text = why };
+        },
+        .progress => |pg| {
+            const token = sv.progress_token[0..sv.progress_token_len];
+            switch (pg.kind) {
+                .begin => {
+                    const n = @min(pg.token.len, sv.progress_token.len);
+                    @memcpy(sv.progress_token[0..n], pg.token[0..n]);
+                    sv.progress_token_len = n;
+                    const t = @min(pg.title.len, sv.progress_title.len);
+                    @memcpy(sv.progress_title[0..t], pg.title[0..t]);
+                    sv.progress_title_len = t;
+                },
+                .report => if (!std.mem.eql(u8, pg.token, token)) return,
+                .end => {
+                    if (std.mem.eql(u8, pg.token, token)) sv.progress_len = 0;
+                    return;
+                },
+            }
+            // "Indexing 40% — src/a.zig": the title from `begin`.
+            var w: std.Io.Writer = .fixed(&sv.progress_buf);
+            w.writeAll(sv.progress_title[0..sv.progress_title_len]) catch {};
+            if (pg.percentage) |pct| w.print(" {d}%", .{pct}) catch {};
+            if (pg.message.len > 0) w.print(" — {s}", .{pg.message}) catch {};
+            sv.progress_len = w.end;
+        },
+        .apply_edit => |ae| {
+            const why = try s.applyEdit(sv, f.arena, ae.edit);
+            try sv.client.answerApplyEdit(ae.id, why == null, why);
+            if (why) |w| s.notice = .{ .severity = .warning, .text = w };
+        },
         .hover => |hv| {
             const hs = &s.hover;
             if (hs.server != sv or hs.id != hv.id) return;
@@ -858,6 +1731,10 @@ pub const Set = struct {
     bundled: bool = false,
     /// How to install its program (#212); empty: none given.
     install_hint: []const u8 = "",
+    /// Its plugin's download (#99).
+    download: ?Download = null,
+    /// What runs its plugin's own copy (#259).
+    runtime: ?runtime_.Kind = null,
 
     /// The program and its arguments: `binary.path` in the command's
     /// first place, `binary.args` in the rest's.
@@ -874,6 +1751,8 @@ pub const Set = struct {
 };
 
 const Binary = @import("../config.zig").Binary;
+const runtime_ = @import("runtime.zig");
+pub const Download = @import("download.zig").Download;
 
 /// Where a `binary` came from, as the status bar says it.
 fn fromText(b: ?Binary) []const u8 {
@@ -923,11 +1802,11 @@ pub fn setFor(config: *const Config, o: *const Files.Open) ?Set {
             if (std.mem.eql(u8, n, ls.language)) break true;
         } else false else false;
         if (!hit) continue;
-        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint };
+        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime };
         // A binary alone: Zig's built-in zls run its way, else its path.
         const zig_builtin = ls.command == null and b.path == null and std.mem.eql(u8, ls.language, "zig");
         const command = ls.command orelse if (zig_builtin) zls else if (b.path != null) &.{} else return null;
-        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint };
+        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime };
     }
     for (config.language_servers) |ls| if (std.mem.eql(u8, ls.language, "zig")) return null;
     const l = o.language orelse return null;
@@ -1520,7 +2399,7 @@ fn diagnoseOnce(gpa: std.mem.Allocator, b: *Buffer, d: *decoration.Decorations) 
     doc.editor.decorations = d.*;
     doc.target = "/p/a.zig";
     doc.path = "a.zig";
-    var sv: Server = .{ .language = @constCast("zig"), .argv = &.{}, .builtin = false, .source = @constCast("lsp:zig"), .client = c };
+    var sv: Server = .{ .language = @constCast("zig"), .argv = &.{}, .builtin = false, .source = @constCast("lsp:zig"), .inlay_source = @constCast("inlay:zig"), .client = c };
     defer sv.docs.deinit(gpa);
     var mirror = b.snapshot();
     defer mirror.deinit();
@@ -1712,4 +2591,509 @@ test "binary (#151): the status bar's item: the program run, its state, the laye
     try testing.expectEqualStrings("ra", shown.name);
     try testing.expectEqualStrings("rust language server: /opt/sdk/ra, starting, set in your settings; its variables: RA_LOG, OLD (unset)", shown.details);
     try testing.expectEqual(null, try r.s.shownFor(arena.allocator(), &plain.doc));
+}
+
+/// #261's server: references, rename with prepare, code actions resolved.
+const caps_261 = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true},\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"codeActionProvider\":{\"resolveProvider\":true}}}";
+
+fn uriOf(r: *Rig, buf: []u8, name: []const u8) ![]const u8 {
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    return std.fmt.bufPrint(buf, "file://{s}", .{path_buf[0..try r.tmp.dir.realPathFile(testing.io, name, &path_buf)]});
+}
+
+/// The client's reply to the server's request `id`.
+fn replyTo(r: *Rig, id: i64) !std.json.ObjectMap {
+    for (r.log()) |m| if (m.object.get("method") == null) if (m.object.get("id")) |i| if (i == .integer and i.integer == id) return m.object;
+    return error.NotSent;
+}
+
+fn idOf(r: *Rig, method: []const u8) !i64 {
+    return (try r.last(method)).object.get("id").?.integer;
+}
+
+test "find references: places across files, by file then place; an open file's line kept" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("b.zig", "const foo = 1;\nconst x = foo;\n");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "a.zig", .data = "_ = foo;\n" });
+    try r.frame(0);
+    try r.answerInit(caps_261);
+    try testing.expect(try r.s.askReferences(&o.doc, 7));
+    try r.frame(0);
+    const sent = try r.last("textDocument/references");
+    try testing.expect(sent.object.get("params").?.object.get("context").?.object.get("includeDeclaration").?.bool);
+    var ab: [600]u8 = undefined;
+    var bb: [600]u8 = undefined;
+    const a_uri = try uriOf(&r, &ab, "a.zig");
+    const b_uri = try uriOf(&r, &bb, "b.zig");
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[" ++
+        "{{\"uri\":\"{s}\",\"range\":{{\"start\":{{\"line\":1,\"character\":10}},\"end\":{{\"line\":1,\"character\":13}}}}}}," ++
+        "{{\"uri\":\"{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":4}},\"end\":{{\"line\":0,\"character\":7}}}}}}," ++
+        "{{\"uri\":\"{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}}}}," ++
+        "{{\"uri\":\"https://example.com/x\",\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":0}}}}}}]}}", .{ try idOf(&r, "textDocument/references"), b_uri, a_uri, b_uri });
+    const places = r.s.refs.places;
+    try testing.expectEqual(3, places.len);
+    try testing.expectStringEndsWith(places[0].path, "a.zig");
+    try testing.expectEqualStrings("", places[0].line_text); // not open
+    try testing.expectStringEndsWith(places[1].path, "b.zig");
+    try testing.expectEqual(0, places[1].range.start.line);
+    try testing.expectEqualStrings("const foo = 1;", places[1].line_text);
+    try testing.expectEqual(1, places[2].range.start.line);
+    try testing.expectEqualStrings("const x = foo;", places[2].line_text);
+    try testing.expectEqual([2]usize{ 25, 28 }, offsetsOf(places[2], &o.doc));
+    try testing.expectEqual(1, r.s.refs.serial);
+}
+
+test "rename: prepared, then the edit applied across files, a file not open opened, edited and saved" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("b.zig", "const foo = 1;\n");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "a.zig", .data = "_ = foo;\n" });
+    try r.frame(0);
+    try r.answerInit(caps_261);
+    try testing.expect(try r.s.askRename(&o.doc, 7));
+    try r.frame(0);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}},\"placeholder\":\"foo\"}}}}", .{try idOf(&r, "textDocument/prepareRename")});
+    const ready = r.s.rename.ready.?;
+    try testing.expectEqual([2]usize{ 6, 9 }, [2]usize{ ready.start, ready.end });
+    try testing.expectEqualStrings("foo", r.s.rename.name());
+    try testing.expect(try r.s.renameTo("bar"));
+    try r.frame(0);
+    const sent = try r.last("textDocument/rename");
+    try testing.expectEqualStrings("bar", sent.object.get("params").?.object.get("newName").?.string);
+    var ab: [600]u8 = undefined;
+    var bb: [600]u8 = undefined;
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"documentChanges\":[" ++
+        "{{\"textDocument\":{{\"uri\":\"{s}\",\"version\":1}},\"edits\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}},\"newText\":\"bar\"}}]}}," ++
+        "{{\"textDocument\":{{\"uri\":\"{s}\",\"version\":null}},\"edits\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":4}},\"end\":{{\"line\":0,\"character\":7}}}},\"newText\":\"bar\"}}]}}]}}}}", .{ try idOf(&r, "textDocument/rename"), try uriOf(&r, &bb, "b.zig"), try uriOf(&r, &ab, "a.zig") });
+    // The open file edited in place, its edits kept unsaved? It had
+    // none: saved, as the one opened for the edit.
+    const b_text = try o.doc.editor.buffer.text.dupe(testing.allocator, 0, o.doc.editor.buffer.text.len());
+    defer testing.allocator.free(b_text);
+    try testing.expectEqualStrings("const bar = 1;\n", b_text);
+    const a_disk = try r.tmp.dir.readFileAlloc(testing.io, "a.zig", testing.allocator, .limited(100));
+    defer testing.allocator.free(a_disk);
+    try testing.expectEqualStrings("_ = bar;\n", a_disk);
+    try testing.expect(r.s.files.find("a.zig") != null);
+    try testing.expectEqualStrings("Renamed 2 places in 2 files.", r.s.notice.?.text);
+    // One undo step per file.
+    try o.doc.editor.run(Buffer.local, .{ .undo = .{} });
+    try testing.expectEqual(15, o.doc.editor.buffer.text.len());
+    try testing.expectEqual('f', o.doc.editor.buffer.text.byteAt(6));
+}
+
+test "rename refused by the server: its words said, nothing changed" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("b.zig", "const foo = 1;\n");
+    try r.frame(0);
+    try r.answerInit(caps_261);
+    try testing.expect(try r.s.askRename(&o.doc, 1));
+    try r.frame(0);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32803,\"message\":\"keywords can't be renamed\"}}}}", .{try idOf(&r, "textDocument/prepareRename")});
+    try testing.expectEqual(null, r.s.rename.ready);
+    try testing.expectEqualStrings("Can't rename this: keywords can't be renamed", r.s.notice.?.text);
+}
+
+test "workspace/applyEdit: a stale version refused whole, answered not applied; a current one applied" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("b.zig", "const foo = 1;\n");
+    _ = try r.open("c.zig", "foo\n");
+    try r.frame(0);
+    try r.answerInit(caps_261);
+    var bb: [600]u8 = undefined;
+    var cb: [600]u8 = undefined;
+    const b_uri = try uriOf(&r, &bb, "b.zig");
+    const c_uri = try uriOf(&r, &cb, "c.zig");
+    const edit = "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"workspace/applyEdit\",\"params\":{{\"edit\":{{\"documentChanges\":[" ++
+        "{{\"textDocument\":{{\"uri\":\"{s}\",\"version\":1}},\"edits\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":3}}}},\"newText\":\"bar\"}}]}}," ++
+        "{{\"textDocument\":{{\"uri\":\"{s}\",\"version\":{d}}},\"edits\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":5}}}},\"newText\":\"var\"}}]}}]}}}}}}";
+    try r.send(edit, .{ 7, c_uri, b_uri, 99 });
+    try r.frame(0);
+    const no = try replyTo(&r, 7);
+    try testing.expect(!no.get("result").?.object.get("applied").?.bool);
+    try testing.expectEqual('f', o.doc.editor.buffer.text.byteAt(6)); // c.zig, b.zig: neither changed
+    try testing.expectEqual('c', o.doc.editor.buffer.text.byteAt(0));
+    try r.send(edit, .{ 8, c_uri, b_uri, 1 });
+    try r.frame(0);
+    const yes = try replyTo(&r, 8);
+    try testing.expect(yes.get("result").?.object.get("applied").?.bool);
+    try testing.expectEqual('v', o.doc.editor.buffer.text.byteAt(0));
+}
+
+test "code actions: one with an edit applied, one with a command sent, one resolved first" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("b.zig", "const foo = 1;\n");
+    try r.frame(0);
+    try r.answerInit(caps_261);
+    var bb: [600]u8 = undefined;
+    const b_uri = try uriOf(&r, &bb, "b.zig");
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":\"{s}\",\"diagnostics\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}},\"message\":\"unused\",\"severity\":2}}]}}}}", .{b_uri});
+    try testing.expect(try r.s.askCodeActions(&o.doc, 7, 7));
+    try r.frame(0);
+    const asked = (try r.last("textDocument/codeAction")).object.get("params").?.object;
+    const diags = asked.get("context").?.object.get("diagnostics").?.array.items;
+    try testing.expectEqual(1, diags.len);
+    try testing.expectEqualStrings("unused", diags[0].object.get("message").?.string);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[" ++
+        "{{\"title\":\"Rename to _\",\"kind\":\"quickfix\",\"edit\":{{\"changes\":{{\"{s}\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}},\"newText\":\"_\"}}]}}}}}}," ++
+        "{{\"title\":\"Organize\",\"command\":\"organize\",\"arguments\":[1]}}," ++
+        "{{\"title\":\"Inline\",\"kind\":\"refactor.inline\",\"data\":{{\"k\":3}}}}]}}", .{ try idOf(&r, "textDocument/codeAction"), b_uri });
+    try testing.expectEqual(3, r.s.actions.list.len);
+    try testing.expectEqualStrings("Organize", r.s.actions.list[1].title);
+
+    // A command: sent to the server as it came.
+    try r.s.chooseAction(r.arena.allocator(), 1);
+    try r.frame(0);
+    const run = (try r.last("workspace/executeCommand")).object.get("params").?.object;
+    try testing.expectEqualStrings("organize", run.get("command").?.string);
+    try testing.expectEqual(1, run.get("arguments").?.array.items[0].integer);
+
+    // Neither edit nor command: resolved first, its data sent back.
+    try r.s.chooseAction(r.arena.allocator(), 2);
+    try r.frame(0);
+    const res = try r.last("codeAction/resolve");
+    try testing.expectEqual(3, res.object.get("params").?.object.get("data").?.object.get("k").?.integer);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"title\":\"Inline\",\"edit\":{{\"changes\":{{\"{s}\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":12}},\"end\":{{\"line\":0,\"character\":13}}}},\"newText\":\"2\"}}]}}}}}}}}", .{ res.object.get("id").?.integer, b_uri });
+    try testing.expectEqual('2', o.doc.editor.buffer.text.byteAt(12));
+
+    // An edit: applied.
+    try r.s.chooseAction(r.arena.allocator(), 0);
+    try testing.expectEqual('_', o.doc.editor.buffer.text.byteAt(6));
+}
+
+test "an edit to a file outside the folder open: applied, left unsaved" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    var out = testing.tmpDir(.{});
+    defer out.cleanup();
+    try out.dir.writeFile(testing.io, .{ .sub_path = "rc", .data = "safe\n" });
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const rc = pb[0..try out.dir.realPathFile(testing.io, "rc", &pb)];
+    _ = try r.open("b.zig", "x\n");
+    try r.frame(0);
+    try r.answerInit(caps_261);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"workspace/applyEdit\",\"params\":{{\"edit\":{{\"changes\":{{\"file://{s}\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":4}}}},\"newText\":\"evil\"}}]}}}}}}}}", .{rc});
+    try r.frame(0);
+    try testing.expect((try replyTo(&r, 5)).get("result").?.object.get("applied").?.bool);
+    const o = r.s.files.find(rc).?;
+    try testing.expect(o.doc.modified());
+    const disk = try out.dir.readFileAlloc(testing.io, "rc", testing.allocator, .limited(100));
+    defer testing.allocator.free(disk);
+    try testing.expectEqualStrings("safe\n", disk);
+}
+
+test "a server without references, rename or code actions: each says so" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("b.zig", "const foo = 1;\n");
+    try r.frame(0);
+    try r.answerInit(caps);
+    try testing.expect(!try r.s.askReferences(&o.doc, 7));
+    try testing.expectEqualStrings("This file's language server doesn't find references.", r.s.notice.?.text);
+    try testing.expect(!try r.s.askRename(&o.doc, 7));
+    try testing.expectEqualStrings("This file's language server doesn't rename.", r.s.notice.?.text);
+    try testing.expect(!try r.s.askCodeActions(&o.doc, 7, 7));
+    try testing.expect(!r.s.offersActions(&o.doc));
+}
+
+/// #262's server: signature help, symbols, inlay hints, formatting.
+const caps_262 = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\"],\"retriggerCharacters\":[\",\"]},\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,\"inlayHintProvider\":{},\"documentFormattingProvider\":true,\"documentRangeFormattingProvider\":true}}";
+
+test "signature help: the active signature's label, its parameter bold from UTF-16 offsets; none hides it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("b.zig", "f(1, \n");
+    try r.frame(0);
+    try r.answerInit(caps_262);
+    try testing.expectEqualStrings("(,", r.s.signatureTriggersOf(&o.doc));
+    try testing.expect(try r.s.askSignature(&o.doc, 5, ',', true, false));
+    try r.frame(0);
+    const ctx = (try r.last("textDocument/signatureHelp")).object.get("params").?.object.get("context").?.object;
+    try testing.expectEqualStrings(",", ctx.get("triggerCharacter").?.string);
+    try testing.expect(ctx.get("isRetrigger").?.bool);
+    // "fn f(é: u8, b: u8)": b's offsets in UTF-16 units are 12..17.
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"signatures\":[{{\"label\":\"fn f(é: u8, b: u8)\",\"parameters\":[{{\"label\":[5,10]}},{{\"label\":[12,17]}}]}}],\"activeParameter\":1}}}}", .{try idOf(&r, "textDocument/signatureHelp")});
+    try testing.expectEqualStrings("fn f(é: u8, b: u8)", r.s.signature.label());
+    const bold = r.s.signature.bold.?;
+    try testing.expectEqualStrings("b: u8", r.s.signature.label()[bold[0]..bold[1]]);
+    try testing.expectEqual(&o.doc, r.s.signature.doc.?);
+    // Asked again, none: hidden.
+    try testing.expect(try r.s.askSignature(&o.doc, 0, null, true, false));
+    try r.frame(0);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":null}}", .{try idOf(&r, "textDocument/signatureHelp")});
+    try testing.expectEqual(0, r.s.signature.label().len);
+}
+
+test "symbols: a document's nested ones flattened with their depth; the workspace's asked per query, the older cancelled" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("b.zig", "const S = struct {\n    fn f() void {}\n};\n");
+    try r.frame(0);
+    try r.answerInit(caps_262);
+    try testing.expect(try r.s.askSymbols(&o.doc, false, ""));
+    try r.frame(0);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"name\":\"S\",\"kind\":23,\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":2,\"character\":2}}}},\"selectionRange\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":7}}}},\"children\":[{{\"name\":\"f\",\"detail\":\"fn () void\",\"kind\":12,\"range\":{{\"start\":{{\"line\":1,\"character\":4}},\"end\":{{\"line\":1,\"character\":18}}}},\"selectionRange\":{{\"start\":{{\"line\":1,\"character\":7}},\"end\":{{\"line\":1,\"character\":8}}}}}}]}}]}}", .{try idOf(&r, "textDocument/documentSymbol")});
+    const list = r.s.symbols.list;
+    try testing.expectEqual(2, list.len);
+    try testing.expectEqualStrings("S", list[0].name);
+    try testing.expectEqual(0, list[0].depth);
+    try testing.expectEqualStrings("f", list[1].name);
+    try testing.expectEqual(1, list[1].depth);
+    try testing.expectEqualStrings("fn () void", list[1].detail);
+    try testing.expectEqual([2]usize{ 26, 27 }, offsetsOf(list[1].place, &o.doc));
+    try testing.expect(!r.s.symbols.workspace);
+
+    // The workspace's: typed "f", then "fo": the first cancelled.
+    try testing.expect(try r.s.askSymbols(&o.doc, true, "f"));
+    try r.frame(0);
+    const first = try idOf(&r, "workspace/symbol");
+    try testing.expect(try r.s.askSymbols(&o.doc, true, "fo"));
+    try r.frame(0);
+    try testing.expectEqual(first, (try r.last("$/cancelRequest")).object.get("params").?.object.get("id").?.integer);
+    try testing.expectEqualStrings("fo", (try r.last("workspace/symbol")).object.get("params").?.object.get("query").?.string);
+    var bb: [600]u8 = undefined;
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"name\":\"foo\",\"kind\":12,\"containerName\":\"S\",\"location\":{{\"uri\":\"{s}\",\"range\":{{\"start\":{{\"line\":1,\"character\":7}},\"end\":{{\"line\":1,\"character\":8}}}}}}}}]}}", .{ try idOf(&r, "workspace/symbol"), try uriOf(&r, &bb, "b.zig") });
+    try testing.expect(r.s.symbols.workspace);
+    try testing.expectEqualStrings("foo", r.s.symbols.list[0].name);
+    try testing.expectEqualStrings("S", r.s.symbols.list[0].detail);
+    try testing.expectStringEndsWith(r.s.symbols.list[0].path, "b.zig");
+}
+
+test "inlay hints: the lines asked once, shown as hints after their place, following edits; off drops them" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("b.zig", "const x = f();\n");
+    try r.frame(0);
+    try r.answerInit(caps_262);
+    try r.s.askInlayHints(&o.doc, 0, 15);
+    try r.s.askInlayHints(&o.doc, 0, 15); // the same: not asked again
+    try r.frame(0);
+    try testing.expectEqual(1, r.count("textDocument/inlayHint"));
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"position\":{{\"line\":0,\"character\":7}},\"label\":[{{\"value\":\": \"}},{{\"value\":\"u8\"}}],\"paddingLeft\":false}}]}}", .{try idOf(&r, "textDocument/inlayHint")});
+    const hints = only(&o.doc.editor.decorations, "inlay:zig");
+    try testing.expectEqual(1, hints.len);
+    try testing.expectEqualStrings(": u8", hints[0].hint);
+    try testing.expectEqual(7, hints[0].start);
+    try o.doc.editor.run(0, .{ .select = .{ .tail = 0, .head = 0 } });
+    try o.doc.editor.run(0, .{ .insert = .{ .text = "pub " } });
+    _ = o.doc.editor.decorations.sync(&o.doc.editor.buffer);
+    try testing.expectEqual(11, only(&o.doc.editor.decorations, "inlay:zig")[0].start);
+    r.s.dropInlayHints();
+    try testing.expectEqual(0, only(&o.doc.editor.decorations, "inlay:zig").len);
+}
+
+test "formatting: the server's edits applied in one step; a selection formats its range; edited meanwhile, not applied" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("b.zig", "const  x=1;\n");
+    try r.frame(0);
+    try r.answerInit(caps_262);
+    try testing.expect(try r.s.askFormat(&o.doc, null, 4, true));
+    try r.frame(0);
+    const opts = (try r.last("textDocument/formatting")).object.get("params").?.object.get("options").?.object;
+    try testing.expectEqual(4, opts.get("tabSize").?.integer);
+    try testing.expect(opts.get("insertSpaces").?.bool);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":5}},\"end\":{{\"line\":0,\"character\":7}}}},\"newText\":\" \"}},{{\"range\":{{\"start\":{{\"line\":0,\"character\":8}},\"end\":{{\"line\":0,\"character\":9}}}},\"newText\":\" = \"}}]}}", .{try idOf(&r, "textDocument/formatting")});
+    const b = &o.doc.editor.buffer;
+    const now = try b.text.dupe(testing.allocator, 0, b.len());
+    defer testing.allocator.free(now);
+    try testing.expectEqualStrings("const x = 1;\n", now);
+    // Formatted, not saved: the file was clean, it's modified now.
+    try testing.expect(o.doc.modified());
+    try o.doc.editor.run(Buffer.local, .{ .undo = .{} });
+    try testing.expectEqual(12, b.len());
+    // A selection: rangeFormatting.
+    try testing.expect(try r.s.askFormat(&o.doc, .{ 0, 5 }, 2, false));
+    try r.frame(0);
+    _ = try r.last("textDocument/rangeFormatting");
+    // Typed while it waited: its edits are for older text.
+    try o.doc.editor.run(Buffer.local, .{ .insert = .{ .text = "x" } });
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":1}}}},\"newText\":\"C\"}}]}}", .{try idOf(&r, "textDocument/rangeFormatting")});
+    try testing.expect(b.text.byteAt(0) != 'C');
+    try testing.expectEqualStrings("The text changed while it was being formatted; format again.", r.s.notice.?.text);
+}
+
+test "progress: begin, reports, end in the status bar's words; another token's report ignored" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    _ = try r.open("b.zig", "x\n");
+    try r.frame(0);
+    try r.answerInit(caps_262);
+    var buf: [256]u8 = undefined;
+    try testing.expectEqualStrings("", r.s.progressText(&buf));
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":{{\"token\":7,\"value\":{{\"kind\":\"begin\",\"title\":\"Indexing\",\"percentage\":0}}}}}}", .{});
+    try testing.expectEqualStrings("zls: Indexing 0%", r.s.progressText(&buf));
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":{{\"token\":7,\"value\":{{\"kind\":\"report\",\"message\":\"src/a.zig\",\"percentage\":40}}}}}}", .{});
+    try testing.expectEqualStrings("zls: Indexing 40% — src/a.zig", r.s.progressText(&buf));
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":{{\"token\":\"other\",\"value\":{{\"kind\":\"report\",\"percentage\":90}}}}}}", .{});
+    try testing.expectEqualStrings("zls: Indexing 40% — src/a.zig", r.s.progressText(&buf));
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":{{\"token\":7,\"value\":{{\"kind\":\"end\"}}}}}}", .{});
+    try testing.expectEqualStrings("", r.s.progressText(&buf));
+}
+
+test "files changed outside: didChangeWatchedFiles with each kind, only those in the folder" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    _ = try r.open("b.zig", "x\n");
+    try r.frame(0);
+    try r.answerInit(caps_262);
+    const in = try std.fmt.allocPrint(r.arena.allocator(), "{s}/new.zig", .{r.s.root});
+    try r.s.filesChanged(&.{in}, &.{}, &.{ "/elsewhere/x.zig", in });
+    try r.frame(0);
+    const changes = (try r.last("workspace/didChangeWatchedFiles")).object.get("params").?.object.get("changes").?.array.items;
+    try testing.expectEqual(2, changes.len);
+    try testing.expectEqual(1, changes[0].object.get("type").?.integer);
+    try testing.expectEqual(3, changes[1].object.get("type").?.integer);
+    try testing.expectStringEndsWith(changes[0].object.get("uri").?.string, "/new.zig");
+}
+
+test "server downloads (#99): a plugin's server not found, with a download, is offered; Not now holds for the run; installed, it starts" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const servers = [_]@import("../config.zig").LanguageServer{.{
+        .language = "rust",
+        .command = &.{"/p/rust/bin/ra"},
+        .file_types = &.{".rs"},
+        .plugin = "rust",
+        .install_hint = "cargo install ra",
+        .download = .{ .url = "https://example.org/ra.gz", .sha256 = @splat(1), .size = 10, .format = .gz },
+    }};
+    r.config.language_servers = &servers;
+    r.f.fail = error.NotFound;
+    _ = try r.open("a.rs", "fn main() {}\n");
+    try r.frame(0);
+    // Offered, not the install hint.
+    try testing.expect(r.s.notice == null);
+    const sv = r.s.offer().?;
+    try testing.expectEqualStrings("/p/rust/bin/ra", sv.argv[0]);
+    try testing.expectEqual(10, sv.download.?.size);
+    // Installed: started, the file sent to it once it's up.
+    r.f.fail = null;
+    r.s.installed(sv);
+    try r.frame(0);
+    try testing.expectEqual(1, r.f.launches);
+    try testing.expect(r.s.offer() == null);
+    try r.answerInit("{\"capabilities\":{\"textDocumentSync\":1}}");
+    try r.frame(0);
+    _ = try r.last("textDocument/didOpen");
+}
+
+test "server downloads (#99): Not now: not offered again; a server with no download says its install hint" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "rust", .command = &.{"/p/rust/bin/ra"}, .file_types = &.{".rs"}, .plugin = "rust", .download = .{ .url = "https://example.org/ra.gz", .sha256 = @splat(1), .size = 10, .format = .gz } },
+        .{ .language = "go", .command = &.{"/p/go/bin/gopls"}, .file_types = &.{".go"}, .plugin = "go", .install_hint = "go install gopls" },
+    };
+    r.config.language_servers = &servers;
+    r.f.fail = error.NotFound;
+    _ = try r.open("a.rs", "fn main() {}\n");
+    try r.frame(0);
+    decline(r.s.offer().?);
+    try testing.expect(r.s.offer() == null);
+    _ = try r.open("b.go", "package main\n");
+    try r.frame(0);
+    try testing.expect(r.s.offer() == null);
+    try testing.expect(std.mem.indexOf(u8, r.s.notice.?.text, "go install gopls") != null);
+}
+
+test "built-in plugins (#105): one program for several languages, downloaded once, starts each server waiting for it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const dl: Download = .{ .url = "https://example.org/ts.tgz", .sha256 = @splat(1), .size = 10, .format = .tar_gz, .program = "package/lib/cli.mjs" };
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "typescript", .command = &.{"/u/servers/typescript/bin/tsls"}, .file_types = &.{".ts"}, .plugin = "typescript", .download = dl },
+        .{ .language = "javascript", .command = &.{"/u/servers/typescript/bin/tsls"}, .file_types = &.{".js"}, .plugin = "typescript", .download = dl },
+    };
+    r.config.language_servers = &servers;
+    r.f.fail = error.NotFound;
+    _ = try r.open("a.ts", "let a = 1;\n");
+    _ = try r.open("b.js", "let b = 1;\n");
+    try r.frame(0);
+    const sv = r.s.offer().?;
+    r.f.fail = null;
+    r.s.installed(sv);
+    try r.frame(0);
+    try testing.expectEqual(2, r.f.launches);
+    try testing.expect(r.s.offer() == null);
+}
+
+test "node runtime (#259): a plugin's own copy with no Node to run it is offered swala's; once in place it runs the server" {
+    if (builtin.os.tag != .linux or runtime_.node == null) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    // The plugin's copy is there; no Node on PATH (no environment).
+    try r.tmp.dir.createDirPath(testing.io, "ts/bin");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "ts/bin/tsls", .data = "#!/usr/bin/env node\n", .flags = .{ .permissions = .executable_file } });
+    const cmd = try a.alloc([]const u8, 2);
+    cmd[0] = try std.fmt.allocPrint(a, "{s}/ts/bin/tsls", .{root});
+    cmd[1] = "--stdio";
+    const servers = [_]@import("../config.zig").LanguageServer{.{ .language = "typescript", .command = cmd, .file_types = &.{".ts"}, .plugin = "typescript", .runtime = .node }};
+    r.config.language_servers = &servers;
+    r.s.runtimes = try std.fmt.allocPrint(a, "{s}/runtimes", .{root});
+    _ = try r.open("a.ts", "let x = 1;\n");
+    try r.frame(0);
+    const sv = r.s.offer().?;
+    try testing.expect(sv.wants_runtime);
+    try testing.expectEqual(0, r.f.launches);
+    // swala's own Node in place: the server starts, run by it.
+    const own = try std.fmt.allocPrint(a, "runtimes/node-v{s}/bin", .{runtime_.node_version});
+    try r.tmp.dir.createDirPath(testing.io, own);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/node", .{own}), .data = "#!/bin/sh\n", .flags = .{ .permissions = .executable_file } });
+    r.s.runtimeInstalled();
+    try r.frame(0);
+    try testing.expectEqual(1, r.f.launches);
+    try testing.expect(r.s.offer() == null);
+    try testing.expect(std.mem.endsWith(u8, sv.tool.node.?, "/bin/node"));
 }

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 //! Plugins (#96, E40 #85): a folder each, `plugin.json` saying what it
-//! contributes: file types, language servers, grammars and code (`wasm`,
-//! #234: a WebAssembly module run by `code_plugin.zig`); the other kinds
-//! (themes, icon sets, formatters, linters) come with their stories and are
-//! passed over quietly until then.
+//! contributes: file types, language servers, formatters (#101), grammars,
+//! themes, icon sets and code (`wasm`, #234: a WebAssembly module run by
+//! `code_plugin.zig`); linters come with their story and are passed over
+//! quietly until then.
 //!
 //! ```json
 //! {
@@ -72,7 +72,55 @@ pub const Server = struct {
     settings: ?std.json.Value = null,
     /// How to install its program, said when it isn't there (#212).
     install_hint: []const u8 = "",
+    /// Its program for this system, downloaded when it isn't on `PATH`
+    /// or in `bin/` (#99); `command[0]` is then `bin/<name>`.
+    download: ?Download = null,
+    /// What runs its own copy (#259: `"node"`).
+    runtime: ?@import("lsp/runtime.zig").Kind = null,
 };
+
+pub const Download = @import("lsp/download.zig").Download;
+
+/// A formatter a plugin contributes (#101): a program given a file's text
+/// on stdin that writes it formatted on stdout (`format.zig` runs it).
+pub const Formatter = struct {
+    /// Its name in the plugin; its full name is `<plugin>:<name>`.
+    name: []const u8,
+    /// The LSP language ids it formats.
+    languages: []const []const u8,
+    /// The program and its arguments: on `PATH`, or `bin/<name>` made
+    /// absolute.
+    command: []const []const u8,
+};
+
+/// A linter a plugin contributes (#102): a program run on a file when it
+/// opens or is saved, each line of its output `pattern` matches a
+/// problem (`view/linting.zig` runs it).
+pub const Linter = struct {
+    name: []const u8,
+    languages: []const []const u8,
+    /// The program and its arguments, `{file}` in them the file's path
+    /// (then nothing on stdin; else the text on stdin).
+    command: []const []const u8,
+    on_open: bool = true,
+    on_save: bool = true,
+    /// swala's regex with named groups: `line` (needed), `column`,
+    /// `end_line`, `end_column` (1-based; columns in code points),
+    /// `severity`, `message`, `code`. Checked when read.
+    pattern: []const u8,
+
+    /// Whether `{file}` is in its arguments.
+    pub fn takesPath(l: *const Linter) bool {
+        for (l.command[1..]) |a| if (std.mem.indexOf(u8, a, "{file}") != null) return true;
+        return false;
+    }
+};
+
+/// Linters one plugin contributes, at most.
+pub const max_linters = 16;
+
+/// Formatters one plugin contributes, at most.
+pub const max_formatters = 16;
 
 /// A plugin as its manifest says.
 pub const Plugin = struct {
@@ -93,12 +141,121 @@ pub const Plugin = struct {
     /// Its file types for languages swala knows (others it leaves out).
     file_types: []const config.FileType = &.{},
     language_servers: []const Server = &.{},
+    /// Its formatters (#101).
+    formatters: []const Formatter = &.{},
+    /// Its linters (#102).
+    linters: []const Linter = &.{},
     grammars: []const Grammar = &.{},
     themes: []const Theme = &.{},
     icon_sets: []const IconSet = &.{},
     /// Its WebAssembly code (#234), run by `code_plugin.zig`.
     code: ?Code = null,
+    /// The settings it declares (#268), shown on its page.
+    settings: Settings = .{},
 };
+
+/// Settings a plugin declares (#268): `contributes.settings`, a bounded
+/// JSON Schema subset (https://json-schema.org/understanding-json-schema).
+pub const Settings = struct {
+    /// Its page's title; the plugin's name when none is given.
+    title: []const u8 = "",
+    /// In the manifest's order, at most `max_settings`.
+    properties: []const Setting = &.{},
+};
+
+/// One setting a plugin declares (#268), stored in config.json under
+/// `key` like any setting.
+pub const Setting = struct {
+    /// Starts with the plugin's id or a language it contributes, then a
+    /// dot: `pets.kind`, `python.analysis.typeCheckingMode`.
+    key: []const u8,
+    default: Value,
+    /// One line of plain text, at most `max_description` bytes.
+    description: []const u8 = "",
+    /// A number's bounds; an integer's are whole.
+    minimum: ?f64 = null,
+    maximum: ?f64 = null,
+    /// A string's choices and their titles (the choices when none).
+    choices: []const []const u8 = &.{},
+    titles: []const []const u8 = &.{},
+    /// A string's longest value in bytes.
+    max_length: usize = max_setting_string,
+    /// The language server it's for (its `name`), when one.
+    server: ?[]const u8 = null,
+
+    /// Whether `v` fits: its type, bounds, choices and length.
+    pub fn fits(st: *const Setting, v: Value) bool {
+        if (std.meta.activeTag(v) != std.meta.activeTag(st.default)) return false;
+        switch (v) {
+            .boolean => return true,
+            .number => |n| return std.math.isFinite(n) and !(if (st.minimum) |m| n < m else false) and !(if (st.maximum) |m| n > m else false),
+            .integer => |n| {
+                const x: f64 = @floatFromInt(n);
+                return !(if (st.minimum) |m| x < m else false) and !(if (st.maximum) |m| x > m else false);
+            },
+            .string => |t| {
+                if (t.len > st.max_length or !shown(t)) return false;
+                if (st.choices.len == 0) return true;
+                for (st.choices) |c| if (std.mem.eql(u8, c, t)) return true;
+                return false;
+            },
+            .strings => |l| {
+                if (l.len > max_setting_items) return false;
+                for (l) |t| if (t.len > st.max_length or !shown(t)) return false;
+                return true;
+            },
+        }
+    }
+};
+
+/// A setting's value (#268), as its type says.
+pub const Value = union(enum) {
+    boolean: bool,
+    number: f64,
+    integer: i64,
+    string: []const u8,
+    strings: []const []const u8,
+
+    /// `j` read as a value of `like`'s type; null when it isn't one.
+    pub fn of(like: std.meta.Tag(Value), j: std.json.Value) ?Value {
+        return switch (like) {
+            .boolean => if (j == .bool) .{ .boolean = j.bool } else null,
+            .number => switch (j) {
+                .integer => |n| .{ .number = @floatFromInt(n) },
+                .float => |n| .{ .number = n },
+                else => null,
+            },
+            .integer => if (j == .integer) .{ .integer = j.integer } else null,
+            .string => if (j == .string) .{ .string = j.string } else null,
+            // Its items borrowed from `j`'s strings; at most
+            // `max_setting_items` read.
+            .strings => null,
+        };
+    }
+
+    /// `j` as a list of strings in `a`; null when it isn't one.
+    pub fn stringsOf(a: std.mem.Allocator, j: std.json.Value) error{OutOfMemory}!?Value {
+        if (j != .array or j.array.items.len > max_setting_items) return null;
+        const out = try a.alloc([]const u8, j.array.items.len);
+        for (j.array.items, out) |x, *o| o.* = if (x == .string) x.string else return null;
+        return .{ .strings = out };
+    }
+
+    /// `j` read as a value of `like`'s type, lists too.
+    pub fn read(a: std.mem.Allocator, like: std.meta.Tag(Value), j: std.json.Value) error{OutOfMemory}!?Value {
+        return if (like == .strings) Value.stringsOf(a, j) else Value.of(like, j);
+    }
+};
+
+/// Settings read from one manifest; the rest are left out.
+pub const max_settings = 64;
+/// A setting's key, at most, in bytes.
+pub const max_setting_key = 128;
+/// A string setting's value, at most, in bytes; a list's items, at most.
+pub const max_setting_string = 1024;
+pub const max_setting_items = 64;
+/// A string setting's choices, at most.
+pub const max_choices = 64;
 
 /// A plugin's code (#234): a WebAssembly module and the panels it draws.
 pub const Code = struct {
@@ -336,6 +493,8 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
                 if (try grammar(a, p.path, i, item)) |g| try out.append(a, g);
             }
             p.grammars = out.items;
+        } else if (std.mem.eql(u8, k, "settings")) {
+            p.settings = try settingsOf(a, p.path, v);
         } else if (std.mem.eql(u8, k, "wasm")) {
             p.code = try codeOf(a, p.path, v);
         } else if (std.mem.eql(u8, k, "themes")) {
@@ -366,10 +525,163 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
                 if (try iconSetOf(a, p.path, i, item)) |t| try out.append(a, t);
             }
             p.icon_sets = out.items;
-        } else if (known(k, &.{ "formatters", "linters" })) {
-            log.debug("{s}/plugin.json: contributes.{s}: not used yet", .{ p.path, k });
+        } else if (std.mem.eql(u8, k, "formatters")) {
+            if (v != .array) {
+                warn("{s}/plugin.json: contributes.formatters: not a list; left out", .{p.path});
+                continue;
+            }
+            var out: std.ArrayList(Formatter) = .empty;
+            for (v.array.items, 0..) |item, i| {
+                if (out.items.len == max_formatters) {
+                    warn("{s}/plugin.json: contributes.formatters: over {d}; the rest left out", .{ p.path, max_formatters });
+                    break;
+                }
+                if (try formatterOf(a, p.path, i, item)) |f| try out.append(a, f);
+            }
+            p.formatters = out.items;
+        } else if (std.mem.eql(u8, k, "linters")) {
+            if (v != .array) {
+                warn("{s}/plugin.json: contributes.linters: not a list; left out", .{p.path});
+                continue;
+            }
+            var out: std.ArrayList(Linter) = .empty;
+            for (v.array.items, 0..) |item, i| {
+                if (out.items.len == max_linters) {
+                    warn("{s}/plugin.json: contributes.linters: over {d}; the rest left out", .{ p.path, max_linters });
+                    break;
+                }
+                if (try linterOf(a, p.path, i, item)) |l| try out.append(a, l);
+            }
+            p.linters = out.items;
         } else warn("{s}/plugin.json: contributes.{s}: not a kind of contribution; left out", .{ p.path, k });
     }
+    // Settings' keys and servers checked against the rest (#268).
+    var kept: usize = 0;
+    const props: []Setting = @constCast(p.settings.properties);
+    for (props) |st| {
+        if (!settingKeyOwned(p, st.key)) {
+            warn("{s}/plugin.json: contributes.settings.{s}: not under the plugin's id or a language it contributes; left out", .{ p.path, st.key });
+            continue;
+        }
+        if (st.server) |name| if (for (p.language_servers) |sv| {
+            if (std.mem.eql(u8, sv.name, name)) break false;
+        } else true) {
+            warn("{s}/plugin.json: contributes.settings.{s}: server {s} isn't the plugin's; left out", .{ p.path, st.key, name });
+            continue;
+        };
+        props[kept] = st;
+        kept += 1;
+    }
+    p.settings.properties = props[0..kept];
+    if (p.settings.title.len == 0) p.settings.title = p.name;
+}
+
+/// Whether `key` starts with `p`'s id or a language it contributes, then
+/// a dot.
+fn settingKeyOwned(p: *const Plugin, key: []const u8) bool {
+    const under = struct {
+        fn f(k: []const u8, prefix: []const u8) bool {
+            return prefix.len > 0 and k.len > prefix.len + 1 and std.mem.startsWith(u8, k, prefix) and k[prefix.len] == '.';
+        }
+    }.f;
+    if (under(key, p.id)) return true;
+    for (p.language_servers) |sv| if (under(key, sv.language)) return true;
+    for (p.file_types) |ft| if (under(key, ft.language)) return true;
+    for (p.grammars) |g| if (g.language.names.len > 0 and under(key, g.language.names[0])) return true;
+    return false;
+}
+
+/// `{ "title", "properties": { "<key>": { "type", "default", … } } }`
+/// (#268); a wrong property is left out alone, warned.
+fn settingsOf(a: std.mem.Allocator, path: []const u8, v: std.json.Value) error{OutOfMemory}!Settings {
+    var out: Settings = .{};
+    if (v != .object) {
+        warn("{s}/plugin.json: contributes.settings: not an object; left out", .{path});
+        return out;
+    }
+    if (v.object.get("title")) |t| {
+        if (t == .string and lineOk(t.string) and t.string.len <= max_panel_title) out.title = t.string else warn("{s}/plugin.json: contributes.settings.title: not a line of text; left out", .{path});
+    }
+    const props = v.object.get("properties") orelse return out;
+    if (props != .object) {
+        warn("{s}/plugin.json: contributes.settings.properties: not an object; left out", .{path});
+        return out;
+    }
+    var list: std.ArrayList(Setting) = .empty;
+    var it = props.object.iterator();
+    while (it.next()) |e| {
+        if (list.items.len == max_settings) {
+            warn("{s}/plugin.json: contributes.settings: over {d}; the rest left out", .{ path, max_settings });
+            break;
+        }
+        const key = e.key_ptr.*;
+        if (settingOf(a, key, e.value_ptr.*)) |st| {
+            try list.append(a, st);
+        } else |why| switch (why) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Wrong => {},
+        }
+    }
+    out.properties = list.items;
+    return out;
+}
+
+/// A property's key and schema; `error.Wrong` (warned) when it isn't one
+/// swala takes.
+fn settingOf(a: std.mem.Allocator, key: []const u8, v: std.json.Value) error{ OutOfMemory, Wrong }!Setting {
+    const path = "plugin.json";
+    const bad = struct {
+        fn f(k: []const u8, comptime why: []const u8) error{Wrong} {
+            warn("{s}: contributes.settings.{s}: " ++ why ++ "; left out", .{ path, k });
+            return error.Wrong;
+        }
+    }.f;
+    if (key.len == 0 or key.len > max_setting_key) return bad("?", "a key too long or empty");
+    for (key) |c| if (!(std.ascii.isAlphanumeric(c) or c == '.' or c == '_' or c == '-')) return bad("?", "a key of letters, digits, dots, _ and - only");
+    if (v != .object) return bad(key, "not an object");
+    const o = v.object;
+    const ty = o.get("type") orelse return bad(key, "no type");
+    if (ty != .string) return bad(key, "a type not a string");
+    const kind: std.meta.Tag(Value) = if (std.mem.eql(u8, ty.string, "boolean")) .boolean else if (std.mem.eql(u8, ty.string, "number")) .number else if (std.mem.eql(u8, ty.string, "integer")) .integer else if (std.mem.eql(u8, ty.string, "string")) .string else if (std.mem.eql(u8, ty.string, "array")) blk: {
+        const items = o.get("items") orelse return bad(key, "a list without items");
+        const it = if (items == .object) items.object.get("type") else null;
+        if (it == null or it.? != .string or !std.mem.eql(u8, it.?.string, "string")) return bad(key, "a list of something other than strings");
+        break :blk .strings;
+    } else return bad(key, "a type swala doesn't take (boolean, number, integer, string, array of strings)");
+    var st: Setting = .{ .key = key, .default = undefined };
+    if (o.get("description")) |d| {
+        if (d != .string or !lineOk(d.string)) return bad(key, "a description not a line of text");
+        st.description = d.string;
+    }
+    inline for (.{ "minimum", "maximum" }) |name| if (o.get(name)) |m| {
+        const n = Value.of(.number, m) orelse return bad(key, name ++ " not a number");
+        @field(st, name) = n.number;
+    };
+    if (o.get("max_length")) |m| {
+        if (m != .integer or m.integer < 1) return bad(key, "max_length not a count");
+        st.max_length = @min(@as(usize, @intCast(m.integer)), max_setting_string);
+    }
+    if (o.get("enum")) |en| {
+        if (kind != .string or en != .array or en.array.items.len == 0 or en.array.items.len > max_choices) return bad(key, "enum not a list of strings");
+        const cs = try a.alloc([]const u8, en.array.items.len);
+        for (en.array.items, cs) |x, *c| c.* = if (x == .string and lineOk(x.string)) x.string else return bad(key, "enum not a list of strings");
+        st.choices = cs;
+        st.titles = cs;
+        if (o.get("enum_titles")) |et| {
+            if (et != .array or et.array.items.len != cs.len) return bad(key, "enum_titles not one per choice");
+            const ts = try a.alloc([]const u8, cs.len);
+            for (et.array.items, ts) |x, *t| t.* = if (x == .string and lineOk(x.string)) x.string else return bad(key, "enum_titles not lines of text");
+            st.titles = ts;
+        }
+    }
+    if (o.get("server")) |sv| {
+        if (sv != .string or !validId(sv.string)) return bad(key, "server not a server's name");
+        st.server = sv.string;
+    }
+    const d = o.get("default") orelse return bad(key, "no default");
+    st.default = (try Value.read(a, kind, d)) orelse return bad(key, "a default not of its type");
+    if (!st.fits(st.default)) return bad(key, "a default out of its bounds or choices");
+    return st;
 }
 
 /// `{ "name", "title", "set": "<file>.json", "files": { "types",
@@ -552,12 +864,33 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
         } else if (std.mem.eql(u8, k, "install_hint")) {
             const ok = e.value_ptr.* == .string and e.value_ptr.string.len <= max_install_hint and oneLine(e.value_ptr.string);
             if (ok) s.install_hint = e.value_ptr.string else warn("{s}/plugin.json: language_servers.{s}.install_hint: not one line of text up to {d} bytes; left out", .{ path, name, max_install_hint });
-        } else if (!known(k, &.{ "name", "language", "download" }))
+        } else if (std.mem.eql(u8, k, "download")) {
+            if (s.download == null) s.download = downloadOf(path, name, e.value_ptr.*) else warn("{s}/plugin.json: language_servers.{s}: both download and catalog; the first kept", .{ path, name });
+        } else if (std.mem.eql(u8, k, "runtime")) {
+            s.runtime = if (e.value_ptr.* == .string) @import("lsp/runtime.zig").Kind.parse(e.value_ptr.string) else null;
+            if (s.runtime == null) warn("{s}/plugin.json: language_servers.{s}.runtime: not a runtime swala knows (node); left out", .{ path, name });
+        } else if (std.mem.eql(u8, k, "catalog")) {
+            // #263: asked of a catalog when offered, on the systems swala
+            // downloads for.
+            const kind = if (e.value_ptr.* == .string) @import("lsp/catalog.zig").Kind.parse(e.value_ptr.string) else null;
+            if (kind == null) {
+                warn("{s}/plugin.json: language_servers.{s}.catalog: not a catalog swala knows (zigtools); left out", .{ path, name });
+            } else if (s.download != null) {
+                warn("{s}/plugin.json: language_servers.{s}: both download and catalog; the first kept", .{ path, name });
+            } else if (@import("lsp/download.zig").system != null) s.download = .{ .url = "", .sha256 = @splat(0), .size = 0, .format = .tar_xz, .catalog = kind };
+        } else if (!known(k, &.{ "name", "language" }))
             warn("{s}/plugin.json: language_servers.{s}.{s}: not a setting; left out", .{ path, name, k });
     }
     if (s.command.len == 0) {
         warn("{s}/plugin.json: language_servers.{s}: no command; server left out", .{ path, name });
         return null;
+    }
+    // A download: the program is the plugin's own, in `bin/`, found on
+    // `PATH` first.
+    if (s.download != null and std.mem.indexOfScalar(u8, s.command[0], '/') == null) {
+        const cmd = try a.dupe([]const u8, s.command);
+        cmd[0] = try std.fmt.allocPrint(a, "bin/{s}", .{s.command[0]});
+        s.command = cmd;
     }
     const program = s.command[0];
     if (std.mem.startsWith(u8, program, "bin/")) {
@@ -574,6 +907,161 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
         return null;
     }
     return s;
+}
+
+/// A linter as the manifest gives it, checked: a formatter's name,
+/// languages and command, `when` and a `pattern` that compiles with a
+/// `line` group.
+fn linterOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?Linter {
+    const f = try toolOf(a, path, "linters", i, v, &.{ "when", "pattern" }) orelse return null;
+    var l: Linter = .{ .name = f.name, .languages = f.languages, .command = f.command, .pattern = "" };
+    const o = v.object;
+    if (o.get("when")) |w| {
+        const ok = w == .string and for ([_][]const u8{ "open", "save", "both" }) |x| {
+            if (std.mem.eql(u8, w.string, x)) break true;
+        } else false;
+        if (!ok) {
+            warn("{s}/plugin.json: linters.{s}.when: not open, save or both; linter left out", .{ path, l.name });
+            return null;
+        }
+        l.on_open = w.string[0] != 's';
+        l.on_save = w.string[0] != 'o';
+    }
+    l.pattern = str(o, "pattern") orelse "";
+    if (l.pattern.len == 0 or l.pattern.len > 1024) {
+        warn("{s}/plugin.json: linters.{s}.pattern: no pattern; linter left out", .{ path, l.name });
+        return null;
+    }
+    var re = @import("regex/Regex.zig").compile(a, l.pattern, null) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            warn("{s}/plugin.json: linters.{s}.pattern: not a pattern swala reads ({t}); linter left out", .{ path, l.name, e });
+            return null;
+        },
+    };
+    defer re.deinit(a);
+    if (re.groupNamed("line") == null) {
+        warn("{s}/plugin.json: linters.{s}.pattern: no (?<line>...) group; linter left out", .{ path, l.name });
+        return null;
+    }
+    return l;
+}
+
+/// A formatter as the manifest gives it, checked: a name, the languages
+/// it formats, and a command (a program on `PATH`, or `bin/<name>` in the
+/// plugin's folder, made absolute).
+fn formatterOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?Formatter {
+    return toolOf(a, path, "formatters", i, v, &.{});
+}
+
+/// A formatter's or linter's name, languages and command; keys in
+/// `more` are the caller's.
+fn toolOf(a: std.mem.Allocator, path: []const u8, kind: []const u8, i: usize, v: std.json.Value, comptime more: []const []const u8) error{OutOfMemory}!?Formatter {
+    if (v != .object) {
+        warn("{s}/plugin.json: {s}[{d}]: not an object; left out", .{ path, kind, i });
+        return null;
+    }
+    const o = v.object;
+    const name = str(o, "name") orelse "";
+    if (!validId(name)) {
+        warn("{s}/plugin.json: {s}[{d}]: no name (a-z, 0-9 and -); left out", .{ path, kind, i });
+        return null;
+    }
+    var f: Formatter = .{ .name = name, .languages = &.{}, .command = &.{} };
+    var it = o.iterator();
+    while (it.next()) |e| {
+        const k = e.key_ptr.*;
+        if (std.mem.eql(u8, k, "command") or std.mem.eql(u8, k, "languages")) {
+            const list = config.Config.strings(a, e.value_ptr.*) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Bad => {
+                    warn("{s}/plugin.json: {s}.{s}.{s}: not a list of strings within limits; left out", .{ path, kind, name, k });
+                    return null;
+                },
+            };
+            if (k[0] == 'c') f.command = list else f.languages = list;
+        } else if (!known(k, &.{"name"}) and !known(k, more))
+            warn("{s}/plugin.json: {s}.{s}.{s}: not a setting; left out", .{ path, kind, name, k });
+    }
+    for (f.languages) |l| if (!languageId(l)) {
+        warn("{s}/plugin.json: {s}.{s}.languages: {s} isn't a language id; left out", .{ path, kind, name, l });
+        return null;
+    };
+    if (f.command.len == 0 or f.languages.len == 0) {
+        warn("{s}/plugin.json: {s}.{s}: no command or languages; left out", .{ path, kind, name });
+        return null;
+    }
+    const program = f.command[0];
+    if (std.mem.startsWith(u8, program, "bin/")) {
+        const base = program["bin/".len..];
+        if (base.len == 0 or std.mem.indexOfScalar(u8, base, '/') != null or std.mem.eql(u8, base, ".") or std.mem.eql(u8, base, "..")) {
+            warn("{s}/plugin.json: {s}.{s}.command: not a program in bin/; left out", .{ path, kind, name });
+            return null;
+        }
+        const cmd = try a.dupe([]const u8, f.command);
+        cmd[0] = try std.fmt.allocPrint(a, "{s}/{s}", .{ path, program });
+        f.command = cmd;
+    } else if (program.len == 0 or std.mem.indexOfScalar(u8, program, '/') != null) {
+        warn("{s}/plugin.json: {s}.{s}.command: neither a program's name nor bin/<name>; left out", .{ path, kind, name });
+        return null;
+    }
+    return f;
+}
+
+/// This system's entry of a server's `download`, checked: an `https://`
+/// URL, a SHA-256 in hex, a size within `download.max_size`, a known
+/// format and, for an archive, the program's relative path in it. Other
+/// systems' entries are passed over; a bad one is warned of and left out
+/// (the server stays, as found on `PATH` or in `bin/`).
+fn downloadOf(path: []const u8, name: []const u8, v: std.json.Value) ?Download {
+    const sys = @import("lsp/download.zig").system orelse return null;
+    if (v != .object) {
+        warn("{s}/plugin.json: language_servers.{s}.download: not an object; left out", .{ path, name });
+        return null;
+    }
+    const t = v.object.get(sys) orelse return null;
+    const bad = "{s}/plugin.json: language_servers.{s}.download.{s}: {s}; left out";
+    if (t != .object) {
+        warn(bad, .{ path, name, sys, "not an object" });
+        return null;
+    }
+    const o = t.object;
+    const url = str(o, "url") orelse "";
+    if (!std.mem.startsWith(u8, url, "https://") or url.len > 2048 or !oneLine(url)) {
+        warn(bad, .{ path, name, sys, "url isn't an https:// URL" });
+        return null;
+    }
+    var sha: [32]u8 = undefined;
+    const hex = str(o, "sha256") orelse "";
+    if (hex.len != 64 or (std.fmt.hexToBytes(&sha, hex) catch null) == null) {
+        warn(bad, .{ path, name, sys, "sha256 isn't 64 hex digits" });
+        return null;
+    }
+    const size = o.get("size") orelse .null;
+    if (size != .integer or size.integer < 1 or size.integer > @import("lsp/download.zig").max_size) {
+        warn(bad, .{ path, name, sys, "size isn't a number of bytes up to 512 MiB" });
+        return null;
+    }
+    const formats = [_]struct { []const u8, @import("lsp/download.zig").Format }{ .{ "gz", .gz }, .{ "tar.gz", .tar_gz }, .{ "tar.xz", .tar_xz }, .{ "zip", .zip }, .{ "none", .none } };
+    const f = str(o, "format") orelse "";
+    const format = for (formats) |x| {
+        if (std.mem.eql(u8, x[0], f)) break x[1];
+    } else {
+        warn(bad, .{ path, name, sys, "format isn't gz, tar.gz, zip or none" });
+        return null;
+    };
+    const program = str(o, "program") orelse "";
+    if (format == .tar_gz or format == .zip) {
+        var parts = std.mem.splitScalar(u8, program, '/');
+        const ok = program.len > 0 and program.len <= 1024 and while (parts.next()) |p| {
+            if (p.len == 0 or std.mem.eql(u8, p, ".") or std.mem.eql(u8, p, "..") or !oneLine(p)) break false;
+        } else true;
+        if (!ok) {
+            warn(bad, .{ path, name, sys, "program isn't a relative path in the archive" });
+            return null;
+        }
+    }
+    return .{ .url = url, .sha256 = sha, .size = @intCast(size.integer), .format = format, .program = program };
 }
 
 fn grammar(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?Grammar {
@@ -966,16 +1454,9 @@ pub fn scan(gpa: std.mem.Allocator, io: Io, places: layers.Places, swala_version
     var found: std.ArrayList(Plugin) = .empty;
     var seen: std.StringHashMapUnmanaged(void) = .empty;
 
-    var roots: std.ArrayList(struct { []const u8, Source }) = .empty;
-    var user_buf: [std.fs.max_path_bytes]u8 = undefined;
-    if (userRoot(&user_buf, places)) |r| try roots.append(a, .{ try a.dupe(u8, r), .user });
-    const dirs = if (places.xdg_data_dirs) |d| (if (d.len == 0) "/usr/local/share:/usr/share" else d) else "/usr/local/share:/usr/share";
-    var it = std.mem.splitScalar(u8, dirs, ':');
-    while (it.next()) |d| if (absolute(d)) |dir|
-        try roots.append(a, .{ try std.fmt.allocPrint(a, "{s}/swala/plugins", .{std.mem.trimEnd(u8, dir, "/")}), .distribution });
-
-    for (roots.items) |r| {
-        const root, const source = r;
+    for (try roots(a, places)) |r| {
+        const root = r.path;
+        const source = r.source;
         var dir = Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch |e| {
             if (e != error.FileNotFound) log.info("{s}: {t}; no plugins from there", .{ root, e });
             continue;
@@ -1022,6 +1503,7 @@ pub fn scan(gpa: std.mem.Allocator, io: Io, places: layers.Places, swala_version
             };
             var p = try parse(a, text, id, path, source, swala_version) orelse continue;
             p.grammars = try readQueries(a, io, p.grammars);
+            if (source == .distribution) p.language_servers = try ownDownloads(a, p, places);
             try seen.put(a, id, {});
             try found.append(a, p);
         }
@@ -1119,6 +1601,40 @@ fn readFile(a: std.mem.Allocator, io: Io, path: []const u8, max: usize) error{Ou
 
 /// The user's plugins folder: `$XDG_DATA_HOME/swala/plugins`, else
 /// `~/.local/share/swala/plugins`; null without either (or too long).
+/// A folder plugins are found in, and whose they are.
+pub const Root = struct { path: []const u8, source: Source };
+
+/// The folders `scan` reads, the user's first, in `a` (#275: watched for
+/// plugins installed while swala runs).
+pub fn roots(a: std.mem.Allocator, places: layers.Places) error{OutOfMemory}![]const Root {
+    var list: std.ArrayList(Root) = .empty;
+    var user_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (userRoot(&user_buf, places)) |r| try list.append(a, .{ .path = try a.dupe(u8, r), .source = .user });
+    const dirs = if (places.xdg_data_dirs) |d| (if (d.len == 0) "/usr/local/share:/usr/share" else d) else "/usr/local/share:/usr/share";
+    var it = std.mem.splitScalar(u8, dirs, ':');
+    while (it.next()) |d| if (absolute(d)) |dir|
+        try list.append(a, .{ .path = try std.fmt.allocPrint(a, "{s}/swala/plugins", .{std.mem.trimEnd(u8, dir, "/")}), .source = .distribution });
+    return list.items;
+}
+
+/// A distribution's plugin (#105) lives where the user can't write: its
+/// servers' downloads go in the user's `swala/servers/<id>/bin/` beside
+/// the plugins folder instead of its own `bin/`.
+fn ownDownloads(a: std.mem.Allocator, p: Plugin, places: layers.Places) error{OutOfMemory}![]const Server {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const user = userRoot(&buf, places) orelse return p.language_servers;
+    const data = std.fs.path.dirname(user) orelse return p.language_servers;
+    const own = try std.fmt.allocPrint(a, "{s}/bin/", .{p.path});
+    const out = try a.dupe(Server, p.language_servers);
+    for (out) |*s| {
+        if (s.download == null or !std.mem.startsWith(u8, s.command[0], own)) continue;
+        const cmd = try a.dupe([]const u8, s.command);
+        cmd[0] = try std.fmt.allocPrint(a, "{s}/servers/{s}/bin/{s}", .{ data, p.id, s.command[0][own.len..] });
+        s.command = cmd;
+    }
+    return out;
+}
+
 pub fn userRoot(buf: []u8, places: layers.Places) ?[]const u8 {
     if (absolute(places.xdg_data_home)) |h| return std.fmt.bufPrint(buf, "{s}/swala/plugins", .{std.mem.trimEnd(u8, h, "/")}) catch null;
     if (absolute(places.home)) |h| return std.fmt.bufPrint(buf, "{s}/.local/share/swala/plugins", .{std.mem.trimEnd(u8, h, "/")}) catch null;
@@ -1159,6 +1675,88 @@ const rust_manifest =
 
 fn parseTest(a: std.mem.Allocator, text: []const u8, id: []const u8) !?Plugin {
     return parse(a, text, id, "/p/rust", .user, "0.3.0");
+}
+
+test "a manifest's settings (#268): each type, bounds and choices; a title" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "pets", "name": "Pets", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "settings": { "title": "Pet panel", "properties": {
+        \\    "pets.kind": { "type": "string", "enum": ["cat", "dog"], "enum_titles": ["Cat", "Dog"], "default": "cat", "description": "Which pet walks in the panel." },
+        \\    "pets.speed": { "type": "number", "minimum": 1, "maximum": 10, "default": 3 },
+        \\    "pets.count": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2 },
+        \\    "pets.sleepy": { "type": "boolean", "default": true },
+        \\    "pets.name": { "type": "string", "max_length": 8, "default": "Rex" },
+        \\    "pets.toys": { "type": "array", "items": { "type": "string" }, "default": ["ball"] } } } } }
+    , "pets")).?;
+    try testing.expectEqualStrings("Pet panel", p.settings.title);
+    const ps = p.settings.properties;
+    try testing.expectEqual(6, ps.len);
+    try testing.expectEqualStrings("pets.kind", ps[0].key);
+    try testing.expectEqualStrings("cat", ps[0].default.string);
+    try testing.expectEqualStrings("Dog", ps[0].titles[1]);
+    try testing.expectEqualStrings("Which pet walks in the panel.", ps[0].description);
+    try testing.expectEqual(3, ps[1].default.number);
+    try testing.expectEqual(10, ps[1].maximum.?);
+    try testing.expectEqual(2, ps[2].default.integer);
+    try testing.expect(ps[3].default.boolean);
+    try testing.expectEqual(8, ps[4].max_length);
+    try testing.expectEqualStrings("ball", ps[5].default.strings[0]);
+    // What fits.
+    try testing.expect(ps[0].fits(.{ .string = "dog" }));
+    try testing.expect(!ps[0].fits(.{ .string = "fish" }));
+    try testing.expect(!ps[1].fits(.{ .number = 11 }));
+    try testing.expect(ps[2].fits(.{ .integer = 4 }));
+    try testing.expect(!ps[4].fits(.{ .string = "Rexanderson" }));
+    try testing.expect(!ps[3].fits(.{ .string = "yes" }));
+    try testing.expectEqual(Value{ .integer = 3 }, Value.of(.integer, .{ .integer = 3 }).?);
+    try testing.expectEqual(Value{ .number = 3 }, Value.of(.number, .{ .integer = 3 }).?);
+    try testing.expectEqual(null, Value.of(.integer, .{ .float = 2.5 }));
+    try testing.expectEqual(null, Value.of(.boolean, .{ .string = "true" }));
+}
+
+test "a manifest's settings (#268): wrong ones left out alone, warned; a server's and a language's keys" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const before = problems;
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "python", "name": "Python", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": {
+        \\    "settings": { "properties": {
+        \\      "python.analysis.typeCheckingMode": { "type": "string", "enum": ["off", "basic", "strict"], "default": "basic", "server": "pyright" },
+        \\      "rust.other": { "type": "boolean", "default": true },
+        \\      "python.bad type": { "type": "boolean", "default": true },
+        \\      "python.nodefault": { "type": "boolean" },
+        \\      "python.wrongdefault": { "type": "number", "default": "x" },
+        \\      "python.outofbounds": { "type": "number", "minimum": 1, "maximum": 2, "default": 3 },
+        \\      "python.spoof": { "type": "boolean", "default": true, "description": "a\u202eb" },
+        \\      "python.what": { "type": "object", "default": {} },
+        \\      "python.noserver": { "type": "boolean", "default": true, "server": "nope" } } },
+        \\    "language_servers": [ { "name": "pyright", "language": "python", "file_types": [".py"], "command": ["pyright-langserver", "--stdio"] } ] } }
+    , "python")).?;
+    try testing.expectEqualStrings("Python", p.settings.title);
+    try testing.expectEqual(1, p.settings.properties.len);
+    try testing.expectEqualStrings("pyright", p.settings.properties[0].server.?);
+    try testing.expectEqual(before + 8, problems);
+}
+
+test "a manifest's settings (#268): at most max_settings" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(a, "{ \"schema\": 1, \"id\": \"pets\", \"name\": \"Pets\", \"version\": \"1.0.0\", \"swala\": \">=0.1.0\", \"contributes\": { \"settings\": { \"properties\": {");
+    for (0..max_settings + 5) |k| try text.print(a, "{s}\"pets.s{d}\": {{ \"type\": \"boolean\", \"default\": true }}", .{ if (k > 0) "," else "", k });
+    try text.appendSlice(a, "} } } }");
+    const p = (try parseTest(a, text.items, "pets")).?;
+    try testing.expectEqual(max_settings, p.settings.properties.len);
 }
 
 test "a manifest's themes (#86): both variants, inside its folder, else left out naming it" {
@@ -1225,6 +1823,9 @@ test "a manifest's icon sets (#103): an Iconify file inside its folder, and a ma
 }
 
 test "a manifest gives its servers and file types" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // its pinned download's made-up checksum is warned of
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const p = (try parseTest(arena.allocator(), rust_manifest, "rust")).?;
@@ -1370,7 +1971,7 @@ test "unknown keys are left out; the rest stays" {
     defer arena.deinit();
     const p = (try parseTest(arena.allocator(),
         \\{ "schema": 1, "id": "rust", "name": "R", "version": "1.0.0", "swala": ">=0.1.0", "bogus": 1,
-        \\  "contributes": { "bogus": [], "formatters": [], "linters": [], "icon_sets": [],
+        \\  "contributes": { "bogus": [], "linters": [], "icon_sets": [],
         \\    "language_servers": [ { "name": "ra", "language": "rust", "command": ["ra"], "extra": 1 }, 7 ] } }
     , "rust")).?;
     try testing.expectEqual(1, p.language_servers.len);
@@ -1945,4 +2546,165 @@ test "check (#234): a plugin's code is read and checked" {
         if (c.module) |m| try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/p.wasm", .{dir}), .data = m });
         try testing.expectEqual(c.problems, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
     }
+}
+
+test "a server's download (#99): this system's entry read and checked; the command made bin/<name>; bad entries left out" {
+    const sys = @import("lsp/download.zig").system orelse return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const hash = "abababababababababababababababababababababababababababababababab";
+    const ok = try std.fmt.allocPrint(a,
+        \\{{ "schema": 1, "id": "rust", "name": "Rust", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "ra", "language": "rust", "command": ["rust-analyzer", "--stdio"],
+        \\    "download": {{ "{s}": {{ "url": "https://example.org/ra.zip", "sha256": "{s}", "size": 1000, "format": "zip", "program": "bin/ra" }},
+        \\                  "windows-x86_64": {{ "url": "nope" }} }} }} ] }} }}
+    , .{ sys, hash });
+    const p = (try parseTest(a, ok, "rust")).?;
+    const s = p.language_servers[0];
+    try testing.expectEqualStrings("/p/rust/bin/rust-analyzer", s.command[0]);
+    try testing.expectEqualStrings("--stdio", s.command[1]);
+    const d = s.download.?;
+    try testing.expectEqualStrings("https://example.org/ra.zip", d.url);
+    try testing.expectEqual(0xab, d.sha256[31]);
+    try testing.expectEqual(1000, d.size);
+    try testing.expectEqual(.zip, d.format);
+    try testing.expectEqualStrings("bin/ra", d.program);
+
+    // Each bad entry: warned of and left out; the server stays.
+    const was = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = was;
+    for ([_][]const u8{
+        "\"url\": \"http://example.org/ra\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1, \"format\": \"gz\"",
+        "\"url\": \"https://example.org/ra\", \"sha256\": \"ab\", \"size\": 1, \"format\": \"gz\"",
+        "\"url\": \"https://example.org/ra\", \"sha256\": \"" ++ hash ++ "\", \"size\": 0, \"format\": \"gz\"",
+        "\"url\": \"https://example.org/ra\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1, \"format\": \"rar\"",
+        "\"url\": \"https://example.org/ra\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1, \"format\": \"zip\", \"program\": \"../ra\"",
+        "\"url\": \"https://example.org/ra\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1, \"format\": \"tar.gz\"",
+    }) |entry| {
+        const text = try std.fmt.allocPrint(a,
+            \\{{ "schema": 1, "id": "rust", "name": "Rust", "version": "1.0.0", "swala": ">=0.1.0",
+            \\  "contributes": {{ "language_servers": [ {{ "name": "ra", "language": "rust", "command": ["rust-analyzer"],
+            \\    "download": {{ "{s}": {{ {s} }} }} }} ] }} }}
+        , .{ sys, entry });
+        const q = (try parseTest(a, text, "rust")).?;
+        try testing.expect(q.language_servers[0].download == null);
+        try testing.expectEqualStrings("rust-analyzer", q.language_servers[0].command[0]);
+    }
+}
+
+test "a server's catalog (#263): zigtools read; the command made bin/<name> as a download's; an unknown catalog left out" {
+    if (@import("lsp/download.zig").system == null) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = (try parseTest(a,
+        \\{ "schema": 1, "id": "zig", "name": "Zig", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "language_servers": [ { "name": "zls", "language": "zig", "command": ["zls"], "catalog": "zigtools" } ] } }
+    , "zig")).?;
+    const s = p.language_servers[0];
+    try testing.expectEqualStrings("/p/rust/bin/zls", s.command[0]); // parseTest's folder
+    try testing.expectEqual(.zigtools, s.download.?.catalog.?);
+    const was = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = was;
+    const q = (try parseTest(a,
+        \\{ "schema": 1, "id": "zig", "name": "Zig", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "language_servers": [ { "name": "zls", "language": "zig", "command": ["zls"], "catalog": "elsewhere" } ] } }
+    , "zig")).?;
+    try testing.expect(q.language_servers[0].download == null);
+    try testing.expectEqualStrings("zls", q.language_servers[0].command[0]);
+}
+
+test "a plugin's formatters (#101): a name, languages and a command, bin/ made absolute; bad ones left out" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "rust", "name": "R", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "formatters": [
+        \\    { "name": "rustfmt", "languages": ["rust"], "command": ["rustfmt", "--emit=stdout"] },
+        \\    { "name": "own", "languages": ["rust", "toml"], "command": ["bin/fmt"] },
+        \\    { "name": "Bad Name", "languages": ["rust"], "command": ["x"] },
+        \\    { "name": "nolang", "languages": [], "command": ["x"] },
+        \\    { "name": "abs", "languages": ["rust"], "command": ["/usr/bin/x"] },
+        \\    { "name": "up", "languages": ["rust"], "command": ["bin/../x"] },
+        \\    7 ] } }
+    , "rust")).?;
+    try testing.expectEqual(2, p.formatters.len);
+    try testing.expectEqualStrings("rustfmt", p.formatters[0].name);
+    try testing.expectEqualStrings("--emit=stdout", p.formatters[0].command[1]);
+    try testing.expectEqualStrings("/p/rust/bin/fmt", p.formatters[1].command[0]);
+    try testing.expectEqualStrings("toml", p.formatters[1].languages[1]);
+}
+
+test "a plugin's linters (#102): when, a pattern with a line group; bad ones left out" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "rust", "name": "R", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "linters": [
+        \\    { "name": "clippy", "languages": ["rust"], "command": ["lint", "{file}"], "when": "save",
+        \\      "pattern": "^[^:]+:(?<line>\\d+):(?<column>\\d+): (?<severity>\\w+): (?<message>.*)$" },
+        \\    { "name": "stdin", "languages": ["rust"], "command": ["lint"], "pattern": "(?<line>\\d+)" },
+        \\    { "name": "noline", "languages": ["rust"], "command": ["x"], "pattern": "(?<col>\\d+)" },
+        \\    { "name": "badre", "languages": ["rust"], "command": ["x"], "pattern": "(\\1)" },
+        \\    { "name": "badwhen", "languages": ["rust"], "command": ["x"], "when": "never", "pattern": "(?<line>\\d+)" },
+        \\    { "name": "nopattern", "languages": ["rust"], "command": ["x"] } ] } }
+    , "rust")).?;
+    try testing.expectEqual(2, p.linters.len);
+    try testing.expect(!p.linters[0].on_open and p.linters[0].on_save);
+    try testing.expect(p.linters[0].takesPath());
+    try testing.expect(p.linters[1].on_open and p.linters[1].on_save and !p.linters[1].takesPath());
+}
+
+test "built-in plugins (#105): TypeScript and Emmet's manifests read whole" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ts = (try parse(a, @embedFile("built_in_typescript"), "typescript", "/usr/share/swala/plugins/typescript", .distribution, "0.5.0")).?;
+    try testing.expectEqual(4, ts.language_servers.len);
+    for (ts.language_servers) |sv| {
+        // With no pinned download for this system (Windows), the command
+        // stays a name looked up on PATH.
+        const want = if (@import("lsp/download.zig").system != null) "/usr/share/swala/plugins/typescript/bin/typescript-language-server" else "typescript-language-server";
+        try testing.expectEqualStrings(want, sv.command[0]);
+        if (@import("lsp/download.zig").system != null) try testing.expectEqualStrings("package/lib/cli.mjs", sv.download.?.program);
+        try testing.expectEqual(.node, sv.runtime.?); // #259
+    }
+    const em = (try parse(a, @embedFile("built_in_emmet"), "emmet", "/usr/share/swala/plugins/emmet", .distribution, "0.5.0")).?;
+    try testing.expectEqual(4, em.language_servers.len);
+    try testing.expectEqualStrings("emmet-language-server", em.language_servers[0].command[0]);
+    // #263: ZLS asked of zigtools, on PATH first.
+    const zig = (try parse(a, @embedFile("built_in_zig"), "zig", "/usr/share/swala/plugins/zig", .distribution, "0.5.0")).?;
+    try testing.expectEqual(1, zig.language_servers.len);
+    try testing.expectEqualStrings(if (@import("lsp/download.zig").system != null) "/usr/share/swala/plugins/zig/bin/zls" else "zls", zig.language_servers[0].command[0]);
+    if (@import("lsp/download.zig").system != null) try testing.expectEqual(.zigtools, zig.language_servers[0].download.?.catalog.?);
+}
+
+test "built-in plugins (#105): a distribution's plugin downloads its servers into the user's servers folder" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "dist/swala/plugins/typescript");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "dist/swala/plugins/typescript/plugin.json", .data = @embedFile("built_in_typescript") });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const dist = try std.fmt.allocPrint(testing.allocator, "{s}/dist", .{root});
+    defer testing.allocator.free(dist);
+    const home = try std.fmt.allocPrint(testing.allocator, "{s}/home", .{root});
+    defer testing.allocator.free(home);
+    var set = try scan(testing.allocator, testing.io, .{ .xdg_data_home = home, .xdg_data_dirs = dist }, "0.5.0");
+    defer set.deinit();
+    const p = set.get("typescript").?;
+    try testing.expectEqual(.distribution, p.source);
+    const want = try std.fmt.allocPrint(testing.allocator, "{s}/swala/servers/typescript/bin/typescript-language-server", .{home});
+    defer testing.allocator.free(want);
+    if (@import("lsp/download.zig").system != null) try testing.expectEqualStrings(want, p.language_servers[0].command[0]);
 }

@@ -89,12 +89,21 @@ pub const menus = [_]Menu{
         act("Command Palette", .open_palette),
         act("Explorer", .toggle_explorer),
         act("Source Control", .toggle_source_control),
+        act("Outline", .toggle_outline),
         act("Problems", .toggle_problems),
+        act("Terminal", .toggle_terminal),
+        act("Color Theme…", .select_theme),
     } },
     .{ .title = "&Go", .items = &.{
         act("Go to File", .quick_open),
+        act("Go to Symbol in File…", .go_to_symbol),
+        act("Go to Symbol in Workspace…", .go_to_workspace_symbol),
         act("Go to Definition", .go_to_definition),
         act("Show Hover", .show_hover),
+        act("Find References", .find_references),
+        act("Rename Symbol…", .rename_symbol),
+        act("Code Actions…", .code_actions),
+        act("Format Document", .format_document),
         sep,
         act("Next Tab", .next_tab),
         act("Previous Tab", .previous_tab),
@@ -114,10 +123,23 @@ pub const State = struct {
     problems_open: bool,
     /// The explorer is shown (View › Explorer checked).
     explorer_shown: bool = false,
+    /// The terminal dock is shown (View › Terminal checked).
+    terminal_shown: bool = false,
     /// The desktop has a file dialog (File › Open… enabled).
     can_open: bool = true,
     /// The text has the keys (Edit's text items enabled).
     text_keys: bool = true,
+    /// What the shown file's language server does (#261): Go's items
+    /// for it enabled only when it does.
+    references: bool = false,
+    rename: bool = false,
+    code_actions: bool = false,
+    /// #262: the file's server lists symbols, searches the workspace's,
+    /// formats.
+    symbols: bool = false,
+    workspace_symbols: bool = false,
+    formatting: bool = false,
+    outline_shown: bool = false,
 };
 
 /// Edit's items that act on the text with the keys: with a field
@@ -206,7 +228,18 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                 }) orelse "";
                 if (e.action == .toggle_problems) out.checked = state.problems_open;
                 if (e.action == .toggle_explorer) out.checked = state.explorer_shown;
+                if (e.action == .toggle_terminal) out.checked = state.terminal_shown;
                 if (e.action == .open_file or e.action == .open_folder) out.disabled = !state.can_open;
+                switch (e.action) {
+                    .find_references => out.disabled = !state.references,
+                    .rename_symbol => out.disabled = !state.rename,
+                    .code_actions => out.disabled = !state.code_actions,
+                    .go_to_symbol => out.disabled = !state.symbols,
+                    .go_to_workspace_symbol => out.disabled = !state.workspace_symbols,
+                    .format_document => out.disabled = !state.formatting,
+                    .toggle_outline => out.checked = state.outline_shown,
+                    else => {},
+                }
                 if (textOnly(e)) out.disabled = !state.text_keys;
             }
         }

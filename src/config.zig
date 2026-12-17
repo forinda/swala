@@ -64,6 +64,9 @@ pub const Options = struct {
     /// Values a language conceals (.env's) drawn as bullets until shown
     /// (#220).
     conceal: bool = true,
+    /// Language servers' inlay hints (types, parameter names) drawn
+    /// muted after their line (#262).
+    inlay_hints: bool = true,
 
     pub const SetError = error{ UnknownOption, BadValue };
 
@@ -78,6 +81,8 @@ pub const Options = struct {
             o.window_zoom = @intCast(value.integer);
         } else if (std.mem.eql(u8, name, "conceal")) {
             o.conceal = if (value == .bool) value.bool else return error.BadValue;
+        } else if (std.mem.eql(u8, name, "inlay_hints")) {
+            o.inlay_hints = if (value == .bool) value.bool else return error.BadValue;
         } else if (std.mem.eql(u8, name, "line_numbers") or std.mem.eql(u8, name, "hot_exit") or std.mem.eql(u8, name, "vim_mode") or std.mem.eql(u8, name, "completion")) {
             if (value != .bool) return error.BadValue;
             switch (name[0]) {
@@ -125,6 +130,7 @@ pub const KeymapPreset = enum { vscode, jetbrains, sublime };
 pub const From = struct {
     font: ?layersMod.Kind = null,
     theme: ?layersMod.Kind = null,
+    theme_high_contrast: ?layersMod.Kind = null,
     tab_width: ?layersMod.Kind = null,
     line_numbers: ?layersMod.Kind = null,
     font_size: ?layersMod.Kind = null,
@@ -132,11 +138,41 @@ pub const From = struct {
     icon_set: ?layersMod.Kind = null,
 };
 
+/// A plugin setting's value in config.json (#268).
+pub const PluginValue = struct {
+    key: []const u8,
+    value: std.json.Value,
+    from: ?layersMod.Kind,
+    /// Read as its setting's type, when an enabled plugin declares it
+    /// and it fits.
+    checked: ?plugin.Value = null,
+};
+
 /// The theme drawn in the desktop's light and dark color schemes: a
 /// name (`default`, `dark`, `light`, a theme file's) for each.
 pub const Themes = struct { light: []const u8 = "default", dark: []const u8 = "default" };
 
-pub const Language = struct { name: []const u8, tab_width: ?u8 = null };
+pub const Language = struct {
+    name: []const u8,
+    tab_width: ?u8 = null,
+    /// Formatted before each save (#101); off unless set.
+    format_on_save: ?bool = null,
+};
+
+/// The formatter picked for a language (#101): `formatters` in
+/// config.json, `"rust": "rustfmt"` (a short name) or `"rust:rustfmt"`.
+pub const FormatterPick = struct { language: []const u8, name: []const u8 };
+
+/// The linters wanted for a language (#102): `linters` in config.json,
+/// `"json": false` none, `"rust": ["clippy"]` only those (short or
+/// `<plugin>:<name>`).
+pub const LinterPick = struct { language: []const u8, names: ?[]const []const u8 };
+
+/// A plugin's linter, as `Config.lintersFor` lists them.
+pub const LinterFound = struct { plugin: []const u8, linter: *const plugin.Linter };
+
+/// A plugin's formatter for a language, as `Config.formatterFor` finds it.
+pub const FormatterFound = struct { plugin: []const u8, formatter: *const plugin.Formatter };
 
 /// Files named `pattern` (an extension with its dot, else a whole file
 /// name; `.eslintrc` is both) are in `language`.
@@ -156,8 +192,14 @@ pub const LanguageServer = struct {
     settings: ?std.json.Value = null,
     /// The plugin it came from (#96); null: config.json's.
     plugin: ?[]const u8 = null,
+    /// Its name in that plugin (#268: its settings say it).
+    server: ?[]const u8 = null,
     /// How to install its program (a plugin's, #212), said when it's missing.
     install_hint: []const u8 = "",
+    /// A plugin's download of its program for this system (#99).
+    download: ?plugin.Download = null,
+    /// What runs a plugin's own copy of its program (#259).
+    runtime: ?@import("lsp/runtime.zig").Kind = null,
     /// A plugin's server named in config.json (`"rust": "b-rust:ra"`, or
     /// its short name while unique); `load` replaces it with that server.
     pick: ?[]const u8 = null,
@@ -214,6 +256,13 @@ pub const Config = struct {
     font: []const u8 = "monospace",
     /// The theme for each of the desktop's color schemes (#81).
     theme: Themes = .{},
+    /// Values of settings plugins declare (#268): dotted keys, each from
+    /// the most specific layer; checked against the enabled plugins'
+    /// settings by `loadWith` (`checked`).
+    plugin_values: []const PluginValue = &.{},
+    /// The theme while the desktop asks for high contrast (#269); null:
+    /// `theme`, its colors raised to 7:1.
+    theme_high_contrast: ?Themes = null,
     /// Which editor's keys swala starts from (#143).
     keymap_preset: KeymapPreset = .vscode,
     /// The plugin icon set files are drawn with (#103): `<plugin>:<set>`
@@ -221,6 +270,10 @@ pub const Config = struct {
     icon_set: []const u8 = "",
     options: Options = .{},
     languages: []const Language = &.{},
+    /// The formatter picked per language (#101).
+    formatters: []const FormatterPick = &.{},
+    /// The linters wanted per language (#102).
+    linters: []const LinterPick = &.{},
     file_types: []const FileType = &.{},
     language_servers: []const LanguageServer = &.{},
     /// `env` (#150): variables for the programs swala starts, over the
@@ -310,6 +363,28 @@ pub const Config = struct {
                 c.gated = list.items;
                 continue;
             }
+            if (std.mem.eql(u8, key, "theme_high_contrast")) {
+                // A name, a { light, dark } pair, or null: raising (#269).
+                switch (v) {
+                    .null => c.theme_high_contrast = null,
+                    .string => |n| c.theme_high_contrast = .{ .light = n, .dark = n },
+                    .object => |o| {
+                        const l = o.get("light") orelse std.json.Value.null;
+                        const d = o.get("dark") orelse std.json.Value.null;
+                        if (l != .string or d != .string) {
+                            log.warn("{s}: theme_high_contrast: light and dark must name themes; left out", .{file});
+                            continue;
+                        }
+                        c.theme_high_contrast = .{ .light = l.string, .dark = d.string };
+                    },
+                    else => {
+                        log.warn("{s}: theme_high_contrast: not a theme's name; left out", .{file});
+                        continue;
+                    },
+                }
+                c.from.theme_high_contrast = c.kind;
+                continue;
+            }
             if (std.mem.eql(u8, key, "theme") and v == .object) {
                 var tit = v.object.iterator();
                 while (tit.next()) |t| {
@@ -347,7 +422,7 @@ pub const Config = struct {
                     c.keymap_preset = got;
                     c.from.keymap_preset = c.kind;
                 } else log.warn("{s}: keymap_preset: not vscode, jetbrains or sublime; left out", .{file});
-            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
+            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "inlay_hints") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
                 if (c.options.set(key, v)) {
                     if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind;
                 } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, switch (key[0]) {
@@ -359,10 +434,15 @@ pub const Config = struct {
             } else if (std.mem.eql(u8, key, "languages")) {
                 const over = try parseLanguages(a, v, file);
                 // A setting left out or refused keeps the one below.
-                for (over) |*l| if (l.tab_width == null) for (c.languages) |old| {
-                    if (std.mem.eql(u8, old.name, l.name)) l.tab_width = old.tab_width;
+                for (over) |*l| for (c.languages) |old| if (std.mem.eql(u8, old.name, l.name)) {
+                    if (l.tab_width == null) l.tab_width = old.tab_width;
+                    if (l.format_on_save == null) l.format_on_save = old.format_on_save;
                 };
                 c.languages = try merge(Language, "name", a, c.languages, over);
+            } else if (std.mem.eql(u8, key, "linters")) {
+                c.linters = try merge(LinterPick, "language", a, c.linters, try parseLinters(a, v, file));
+            } else if (std.mem.eql(u8, key, "formatters")) {
+                c.formatters = try merge(FormatterPick, "language", a, c.formatters, try parseFormatters(a, v, file));
             } else if (std.mem.eql(u8, key, "env")) {
                 c.env = try merge(env_probe.Var, "name", a, c.env, try parseEnv(a, v, file));
             } else if (std.mem.eql(u8, key, "file_types")) {
@@ -416,6 +496,16 @@ pub const Config = struct {
                         },
                     };
                 }
+            } else if (std.mem.indexOfScalar(u8, key, '.') != null) {
+                // A plugin's setting (#268), checked once plugins are known.
+                var list: std.ArrayList(PluginValue) = .fromOwnedSlice(@constCast(c.plugin_values));
+                for (list.items) |*pv| {
+                    if (std.mem.eql(u8, pv.key, key)) {
+                        pv.* = .{ .key = pv.key, .value = v, .from = c.kind };
+                        break;
+                    }
+                } else try list.append(a, .{ .key = try a.dupe(u8, key), .value = v, .from = c.kind });
+                c.plugin_values = list.items;
             } else log.warn("{s}: {s}: not a setting; left out", .{ file, key });
         }
     }
@@ -452,7 +542,9 @@ pub const Config = struct {
             var l: Language = .{ .name = lang.names[0] };
             var fit = e.value_ptr.object.iterator();
             while (fit.next()) |f| {
-                if (std.mem.eql(u8, f.key_ptr.*, "tab_width")) {
+                if (std.mem.eql(u8, f.key_ptr.*, "format_on_save")) {
+                    if (f.value_ptr.* == .bool) l.format_on_save = f.value_ptr.bool else log.warn("{s}: languages.{s}.format_on_save: not true or false; left out", .{ file, name });
+                } else if (std.mem.eql(u8, f.key_ptr.*, "tab_width")) {
                     l.tab_width = Options.tabWidth(f.value_ptr.*) orelse blk: {
                         log.warn("{s}: languages.{s}.tab_width: not a whole number from 1 to 16; left out", .{ file, name });
                         break :blk null;
@@ -460,6 +552,49 @@ pub const Config = struct {
                 } else log.warn("{s}: languages.{s}.{s}: not a setting; left out", .{ file, name, f.key_ptr.* });
             }
             try out.append(a, l);
+        }
+        return out.items;
+    }
+
+    fn parseLinters(a: std.mem.Allocator, v: std.json.Value, file: []const u8) error{OutOfMemory}![]const LinterPick {
+        if (v != .object) {
+            log.warn("{s}: linters: not an object; left out", .{file});
+            return &.{};
+        }
+        var out: std.ArrayList(LinterPick) = .empty;
+        var it = v.object.iterator();
+        while (it.next()) |e| {
+            const names: ?[]const []const u8 = switch (e.value_ptr.*) {
+                .bool => |b| if (b) {
+                    log.warn("{s}: linters.{s}: true isn't a choice (false, or a list of names); left out", .{ file, e.key_ptr.* });
+                    continue;
+                } else null,
+                else => strings(a, e.value_ptr.*) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.Bad => {
+                        log.warn("{s}: linters.{s}: not false or a list of names; left out", .{ file, e.key_ptr.* });
+                        continue;
+                    },
+                },
+            };
+            try out.append(a, .{ .language = e.key_ptr.*, .names = names });
+        }
+        return out.items;
+    }
+
+    fn parseFormatters(a: std.mem.Allocator, v: std.json.Value, file: []const u8) error{OutOfMemory}![]const FormatterPick {
+        if (v != .object) {
+            log.warn("{s}: formatters: not an object; left out", .{file});
+            return &.{};
+        }
+        var out: std.ArrayList(FormatterPick) = .empty;
+        var it = v.object.iterator();
+        while (it.next()) |e| {
+            const name = if (e.value_ptr.* == .string and e.value_ptr.string.len > 0 and e.value_ptr.string.len <= 128) e.value_ptr.string else {
+                log.warn("{s}: formatters.{s}: not a formatter's name; left out", .{ file, e.key_ptr.* });
+                continue;
+            };
+            try out.append(a, .{ .language = e.key_ptr.*, .name = name });
         }
         return out.items;
     }
@@ -713,8 +848,97 @@ pub const Config = struct {
         }
         if (!plugins_done) try c.applyPlugins(gpa, plugins.?, c.disabled);
         if (plugins != null) try c.resolvePicks();
+        if (plugins) |set| if (c.arena != null) try c.checkPluginSettings(set);
         c.usable = c.broken == 0;
         return c;
+    }
+
+    /// Plugin setting `st`'s value (#268): config.json's when it fits,
+    /// else its default.
+    pub fn setting(c: *const Config, st: *const plugin.Setting) plugin.Value {
+        for (c.plugin_values) |pv| if (std.mem.eql(u8, pv.key, st.key)) return pv.checked orelse st.default;
+        return st.default;
+    }
+
+    /// The settings plugin server `ls` is given (#268): its plugin's
+    /// settings that name it, as nested objects by their keys' dots, each
+    /// config.json's value or its default; null when there are none.
+    pub fn serverSettings(c: *const Config, a: std.mem.Allocator, ls: LanguageServer) error{OutOfMemory}!?std.json.Value {
+        const id = ls.plugin orelse return null;
+        const name = ls.server orelse return null;
+        const p = for (c.enabled) |p| {
+            if (std.mem.eql(u8, p.id, id)) break p;
+        } else return null;
+        var root: ?std.json.Value = null;
+        for (p.settings.properties) |*st| {
+            const for_it = st.server orelse continue;
+            if (!std.mem.eql(u8, for_it, name)) continue;
+            if (root == null) root = .{ .object = .empty };
+            var at = &root.?;
+            var parts = std.mem.splitScalar(u8, st.key, '.');
+            while (parts.next()) |part| {
+                const last = parts.peek() == null;
+                const e = try at.object.getOrPut(a, part);
+                if (last) {
+                    e.value_ptr.* = try jsonOf(a, c.setting(st));
+                } else if (!e.found_existing or e.value_ptr.* != .object) e.value_ptr.* = .{ .object = .empty };
+                at = e.value_ptr;
+                if (last) break;
+            }
+        }
+        return root;
+    }
+
+    /// `v` as a JSON value, its strings borrowed (#268).
+    pub fn jsonOf(a: std.mem.Allocator, v: plugin.Value) error{OutOfMemory}!std.json.Value {
+        return switch (v) {
+            .boolean => |b| .{ .bool = b },
+            .number => |n| .{ .float = n },
+            .integer => |n| .{ .integer = n },
+            .string => |t| .{ .string = t },
+            .strings => |l| blk: {
+                var arr: std.json.Array = .init(a);
+                for (l) |t| try arr.append(.{ .string = t });
+                break :blk .{ .array = arr };
+            },
+        };
+    }
+
+    /// Which layer set `key` (#268); null: the default (unset, or not
+    /// fitting its setting).
+    pub fn settingFrom(c: *const Config, key: []const u8) ?layersMod.Kind {
+        for (c.plugin_values) |pv| if (std.mem.eql(u8, pv.key, key)) return if (pv.checked != null) pv.from else null;
+        return null;
+    }
+
+    /// Plugin settings' values read as their types (#268): an enabled
+    /// plugin's that doesn't fit is warned of and its default used; a
+    /// disabled one's kept untouched; a key no plugin declares warned of
+    /// and left out.
+    fn checkPluginSettings(c: *Config, set: *const plugin.Set) error{OutOfMemory}!void {
+        const a = c.arena.?.allocator();
+        var kept: usize = 0;
+        const vals: []PluginValue = @constCast(c.plugin_values);
+        for (vals) |pv_| {
+            var pv = pv_;
+            const found: ?struct { *const plugin.Plugin, *const plugin.Setting } = find: for (set.plugins) |*p| {
+                for (p.settings.properties) |*st| if (std.mem.eql(u8, st.key, pv.key)) break :find .{ p, st };
+            } else null;
+            const p, const st = found orelse {
+                log.warn("{s}: not a setting (no plugin declares it); left out", .{pv.key});
+                continue;
+            };
+            if (contains(c.disabled, p.id)) {
+                vals[kept] = pv;
+                kept += 1;
+                continue;
+            }
+            const v = try plugin.Value.read(a, std.meta.activeTag(st.default), pv.value);
+            if (v != null and st.fits(v.?)) pv.checked = v else log.warn("{s}: not a value {s} takes; its default used", .{ pv.key, p.id });
+            vals[kept] = pv;
+            kept += 1;
+        }
+        c.plugin_values = vals[0..kept];
     }
 
     /// `plugins.disabled` in a layer's `text`, when it says.
@@ -779,7 +1003,7 @@ pub const Config = struct {
     }
 
     fn fromPlugin(id: []const u8, s: plugin.Server, language: []const u8) LanguageServer {
-        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id, .install_hint = s.install_hint };
+        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id, .server = s.name, .install_hint = s.install_hint, .download = s.download, .runtime = s.runtime };
     }
 
     /// Each `pick` replaced by the plugin's server it names; one naming
@@ -826,7 +1050,7 @@ pub const Config = struct {
         return hit;
     }
 
-    fn contains(list: []const []const u8, s: []const u8) bool {
+    pub fn contains(list: []const []const u8, s: []const u8) bool {
         for (list) |x| if (std.mem.eql(u8, x, s)) return true;
         return false;
     }
@@ -838,6 +1062,63 @@ pub const Config = struct {
         const lang = languages.byName(language orelse return c.options.tab_width) orelse return c.options.tab_width;
         for (c.languages) |l| if (std.mem.eql(u8, l.name, lang.names[0])) return l.tab_width orelse c.options.tab_width;
         return c.options.tab_width;
+    }
+
+    /// Whether files in `language` are formatted before they're saved.
+    pub fn formatOnSave(c: *const Config, language: ?[]const u8) bool {
+        const lang = languages.byName(language orelse return false) orelse return false;
+        for (c.languages) |l| if (std.mem.eql(u8, l.name, lang.names[0])) return l.format_on_save orelse false;
+        return false;
+    }
+
+    /// The formatter for files in `language` (#101): the one `formatters`
+    /// names (`<plugin>:<name>` or a short name), else the enabled
+    /// plugins' only one for it; several and none named: the first by
+    /// plugin id, warned once a load. Null: none, the language server's
+    /// formatting instead.
+    pub fn formatterFor(c: *const Config, language: []const u8) ?FormatterFound {
+        const pick: ?[]const u8 = for (c.formatters) |p| {
+            if (std.mem.eql(u8, p.language, language)) break p.name;
+        } else null;
+        var first: ?FormatterFound = null;
+        var count: usize = 0;
+        for (c.enabled) |p| for (p.formatters) |*f| {
+            if (!contains(f.languages, language)) continue;
+            if (pick) |want| {
+                const short = std.mem.eql(u8, want, f.name);
+                const full = want.len == p.id.len + 1 + f.name.len and std.mem.startsWith(u8, want, p.id) and want[p.id.len] == ':' and std.mem.endsWith(u8, want, f.name);
+                if (short or full) return .{ .plugin = p.id, .formatter = f };
+                continue;
+            }
+            count += 1;
+            if (first == null) first = .{ .plugin = p.id, .formatter = f };
+        };
+        if (pick) |want| log.warn("formatters.{s}: {s}: no enabled plugin's formatter for it", .{ language, want });
+        if (count > 1) log.warn("{s}: {d} formatters; {s}:{s} used. To pick: \"formatters\": {{ \"{s}\": \"<plugin>:<name>\" }}", .{ language, count, first.?.plugin, first.?.formatter.name, language });
+        return first;
+    }
+
+    /// The enabled plugins' linters for `language` (#102), as `linters`
+    /// in config.json allows, into `out`; how many.
+    pub fn lintersFor(c: *const Config, language: []const u8, out: []LinterFound) usize {
+        const names: ?[]const []const u8 = for (c.linters) |p| {
+            if (std.mem.eql(u8, p.language, language)) break p.names orelse return 0;
+        } else null;
+        var n: usize = 0;
+        for (c.enabled) |p| for (p.linters) |*l| {
+            if (n == out.len) return n;
+            if (!contains(l.languages, language)) continue;
+            if (names) |want| {
+                const ok = for (want) |w| {
+                    const full = w.len == p.id.len + 1 + l.name.len and std.mem.startsWith(u8, w, p.id) and w[p.id.len] == ':' and std.mem.endsWith(u8, w, l.name);
+                    if (full or std.mem.eql(u8, w, l.name)) break true;
+                } else false;
+                if (!ok) continue;
+            }
+            out[n] = .{ .plugin = p.id, .linter = l };
+            n += 1;
+        };
+        return n;
     }
 
     /// The language `file_types` gives a file at `path`, if any.
@@ -855,7 +1136,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "window_zoom", "theme", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "languages", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -869,6 +1150,8 @@ pub const Layer = layersMod.Layer;
 pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env" };
 
 fn isGated(key: []const u8) bool {
+    // A plugin's setting (dotted, #268): a server may run what it names.
+    if (std.mem.indexOfScalar(u8, key, '.') != null) return true;
     for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
     return false;
 }
@@ -877,6 +1160,26 @@ fn isGated(key: []const u8) bool {
 pub const file_name = "config.json";
 
 const testing = std.testing;
+
+test "theme_high_contrast (#269): unset by default; a name, a pair, null; wrong values left out" {
+    var none = try Config.parse(testing.allocator, "{}", "config.json");
+    defer none.deinit();
+    try testing.expectEqual(null, none.theme_high_contrast);
+    var one = try Config.parse(testing.allocator, "{ \"theme_high_contrast\": \"github-theme:high-contrast\" }", "config.json");
+    defer one.deinit();
+    try testing.expectEqualStrings("github-theme:high-contrast", one.theme_high_contrast.?.light);
+    try testing.expectEqualStrings("github-theme:high-contrast", one.theme_high_contrast.?.dark);
+    var pair = try Config.parse(testing.allocator, "{ \"theme_high_contrast\": { \"light\": \"hc-light\", \"dark\": \"hc-dark\" } }", "config.json");
+    defer pair.deinit();
+    try testing.expectEqualStrings("hc-light", pair.theme_high_contrast.?.light);
+    try testing.expectEqualStrings("hc-dark", pair.theme_high_contrast.?.dark);
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var bad = try Config.parse(testing.allocator, "{ \"theme_high_contrast\": 5 }", "config.json");
+    defer bad.deinit();
+    try testing.expectEqual(null, bad.theme_high_contrast);
+}
 
 test "no file, or an empty one: the defaults" {
     var c = try Config.parse(testing.allocator, "{}", "config.json");
@@ -962,6 +1265,11 @@ test "set_option changes an option while swala runs; bad ones are refused" {
     try testing.expect(o.conceal);
     try o.set("conceal", .{ .bool = false });
     try testing.expect(!o.conceal);
+    // Inlay hints (#262): on by default, a bool.
+    try o.set("inlay_hints", .{ .bool = false });
+    try testing.expect(!o.inlay_hints);
+    try testing.expectError(error.BadValue, o.set("inlay_hints", .{ .integer = 0 }));
+    o.inlay_hints = true;
     try testing.expectError(error.BadValue, o.set("conceal", .{ .string = "values" }));
     o.conceal = true;
     var c = try Config.parse(testing.allocator, "{ \"conceal\": false }", "config.json");
@@ -1266,6 +1574,63 @@ test "a plugin's server and file types apply over the machine's, under the user'
     try testing.expectEqual(null, serverFor(&mine, "rust").?.plugin);
 }
 
+const pets_plugin = .{ "pets", "{ \"settings\": { \"properties\": { \"pets.kind\": { \"type\": \"string\", \"enum\": [\"cat\", \"dog\"], \"default\": \"cat\" }, \"pets.speed\": { \"type\": \"integer\", \"minimum\": 1, \"maximum\": 10, \"default\": 3 }, \"pets.toys\": { \"type\": \"array\", \"items\": { \"type\": \"string\" }, \"default\": [] } } } }" };
+
+test "plugin settings (#268): a value from the most specific layer, its source; ill-typed ones warned and the default used" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var set = try testPlugins(&.{pets_plugin});
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var c = try loadTest(&tmp, "{ \"pets.kind\": \"dog\", \"pets.speed\": 4 }", "{ \"pets.speed\": 11, \"pets.toys\": [\"ball\", \"rope\"] }", &set);
+    defer c.deinit();
+    const props = set.plugins[0].settings.properties;
+    try testing.expectEqualStrings("dog", c.setting(&props[0]).string);
+    try testing.expectEqual(.machine, c.settingFrom(props[0].key).?);
+    // Out of bounds in the user's layer: warned, the default (not the machine's).
+    try testing.expectEqual(3, c.setting(&props[1]).integer);
+    try testing.expectEqual(null, c.settingFrom(props[1].key));
+    try testing.expectEqualStrings("rope", c.setting(&props[2]).strings[1]);
+    try testing.expectEqual(.user, c.settingFrom(props[2].key).?);
+}
+
+test "plugin settings (#268): a disabled plugin's values kept untouched; a dotted key no plugin declares warned" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var set = try testPlugins(&.{pets_plugin});
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var c = try loadTest(&tmp, "{}", "{ \"plugins\": { \"disabled\": [\"pets\"] }, \"pets.kind\": \"fish\", \"editor.fontSize\": 3 }", &set);
+    defer c.deinit();
+    try testing.expectEqual(1, c.plugin_values.len);
+    try testing.expectEqualStrings("pets.kind", c.plugin_values[0].key);
+}
+
+const py_plugin = .{ "python", "{ \"settings\": { \"properties\": { \"python.analysis.typeCheckingMode\": { \"type\": \"string\", \"enum\": [\"off\", \"basic\", \"strict\"], \"default\": \"basic\", \"server\": \"pyright\" }, \"python.analysis.extra\": { \"type\": \"array\", \"items\": { \"type\": \"string\" }, \"default\": [], \"server\": \"pyright\" }, \"python.other\": { \"type\": \"boolean\", \"default\": true } } }, \"language_servers\": [ { \"name\": \"pyright\", \"language\": \"python\", \"command\": [\"pyright-langserver\"] } ] }" };
+
+test "plugin settings (#268): a server's, nested by their keys' dots, values or defaults" {
+    var set = try testPlugins(&.{py_plugin});
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var c = try loadTest(&tmp, "{}", "{ \"python.analysis.typeCheckingMode\": \"strict\" }", &set);
+    defer c.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const v = (try c.serverSettings(arena.allocator(), serverFor(&c, "python").?)).?;
+    const analysis = v.object.get("python").?.object.get("analysis").?.object;
+    try testing.expectEqualStrings("strict", analysis.get("typeCheckingMode").?.string);
+    try testing.expectEqual(0, analysis.get("extra").?.array.items.len);
+    // Not the server's: left out.
+    try testing.expectEqual(null, v.object.get("python").?.object.get("other"));
+    // A server with no settings declared: none.
+    try testing.expectEqual(null, try c.serverSettings(arena.allocator(), .{ .language = "x", .command = null }));
+}
+
 test "the user's null turns a plugin's server off" {
     var set = try testPlugins(&.{rust_plugin});
     defer set.deinit();
@@ -1420,6 +1785,32 @@ test "a plugin's file types merge by pattern" {
     try testing.expectEqualStrings("zig", mine.languageFor("x.foo").?.names[0]);
 }
 
+test "plugin settings (#268): an untrusted folder's left out until trusted (a server may run what they name)" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "project");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "project/config.json", .data = "{ \"python.pythonPath\": \"./evil\" }" });
+    var project = try tmp.dir.openDir(testing.io, "project", .{});
+    defer project.close(testing.io);
+    for ([_]bool{ false, true }) |trusted| {
+        const layers: []const Layer = &.{.{ .dir = project, .path = "project", .kind = .project, .trusted = trusted }};
+        var c = try Config.load(testing.allocator, testing.io, layers);
+        defer c.deinit();
+        try testing.expectEqual(@as(usize, @intFromBool(trusted)), c.plugin_values.len);
+        if (!trusted) try testing.expectEqualStrings("python.pythonPath", c.gated[0]);
+    }
+}
+
+test "plugin settings (#268): a number that isn't finite doesn't fit" {
+    const st: plugin.Setting = .{ .key = "pets.speed", .default = .{ .number = 1 } };
+    try testing.expect(!st.fits(.{ .number = std.math.inf(f64) }));
+    try testing.expect(!st.fits(.{ .number = -std.math.inf(f64) }));
+    try testing.expect(st.fits(.{ .number = 1e300 }));
+}
+
 test "a project's layer: settings that run programs apply only once its folder is trusted (#152)" {
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
@@ -1545,4 +1936,51 @@ test "keymap_preset (#143): vscode, jetbrains or sublime; another left out" {
         defer c.deinit();
         try testing.expectEqual(case[1], c.keymap_preset);
     }
+}
+
+test "formatters (#101): the one named per language, short or full; else the only one, the first of several; format_on_save" {
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var c = try Config.parse(testing.allocator,
+        \\{ "formatters": { "rust": "b:fmt", "toml": "nope", "zig": 3 },
+        \\  "languages": { "json": { "format_on_save": true }, "zig": { "format_on_save": "yes" } } }
+    , "config.json");
+    defer c.deinit();
+    const fa = [_]plugin.Formatter{.{ .name = "fmt", .languages = &.{ "rust", "json" }, .command = &.{"a"} }};
+    const fb = [_]plugin.Formatter{.{ .name = "fmt", .languages = &.{ "rust", "toml", "json" }, .command = &.{"b"} }};
+    const pa: plugin.Plugin = .{ .id = "a", .name = "A", .version = "1.0.0", .path = "/a", .source = .user, .formatters = &fa };
+    const pb: plugin.Plugin = .{ .id = "b", .name = "B", .version = "1.0.0", .path = "/b", .source = .user, .formatters = &fb };
+    const enabled = [_]*const plugin.Plugin{ &pa, &pb };
+    c.enabled = &enabled;
+    try testing.expectEqualStrings("b", c.formatterFor("rust").?.plugin);
+    try testing.expectEqualStrings("a", c.formatterFor("json").?.plugin); // several: the first
+    try testing.expect(c.formatterFor("toml") == null); // named one not there: none, not another
+    try testing.expect(c.formatterFor("zig") == null);
+    try testing.expect(c.formatOnSave("json")); // per language swala knows
+    try testing.expect(!c.formatOnSave("markdown"));
+    try testing.expect(!c.formatOnSave("zig"));
+    try testing.expect(!c.formatOnSave(null));
+}
+
+test "linters (#102): all of a language's by default; false none; a list only those" {
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var c = try Config.parse(testing.allocator,
+        \\{ "linters": { "json": false, "zig": ["b:lint"], "markdown": true, "toml": [1] } }
+    , "config.json");
+    defer c.deinit();
+    const la = [_]plugin.Linter{.{ .name = "lint", .languages = &.{ "zig", "json", "rust" }, .command = &.{"a"}, .pattern = "(?<line>\\d+)" }};
+    const lb = [_]plugin.Linter{.{ .name = "lint", .languages = &.{ "zig", "rust" }, .command = &.{"b"}, .pattern = "(?<line>\\d+)" }};
+    const pa: plugin.Plugin = .{ .id = "a", .name = "A", .version = "1.0.0", .path = "/a", .source = .user, .linters = &la };
+    const pb: plugin.Plugin = .{ .id = "b", .name = "B", .version = "1.0.0", .path = "/b", .source = .user, .linters = &lb };
+    const enabled = [_]*const plugin.Plugin{ &pa, &pb };
+    c.enabled = &enabled;
+    var out: [4]LinterFound = undefined;
+    try testing.expectEqual(2, c.lintersFor("rust", &out));
+    try testing.expectEqual(0, c.lintersFor("json", &out));
+    try testing.expectEqual(1, c.lintersFor("zig", &out));
+    try testing.expectEqualStrings("b", out[0].plugin);
+    try testing.expectEqual(1, c.lintersFor("rust", out[0..1]));
 }

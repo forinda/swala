@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: MIT
+
+//! Staging from the window (#202): `stage_change` (Ctrl+Alt+A),
+//! `unstage_change` (Ctrl+Shift+Alt+A), `stage_file` (Ctrl+K Alt+A) and
+//! `unstage_file` (Ctrl+K Shift+Alt+A), through `staging.zig`. In Review
+//! Changes they take the selected row's change or file; elsewhere (the
+//! diff view too) the shown file and the change at the caret's line (the
+//! diff view's selected row). The staged text is the file as saved: one
+//! with unsaved edits is refused with a word to save it first. What
+//! happened is said; Source Control and the review read again.
+
+const std = @import("std");
+const View = @import("../view.zig").View;
+const Buffer = @import("../Editor.zig").Buffer;
+const staging = @import("../staging.zig");
+
+const Target = struct { path: []const u8, rel: []const u8, line: ?u32 };
+
+/// The file and line the commands act on, or null (said why).
+fn target(v: *View, change: bool) ?Target {
+    if (v.review.shown) {
+        const r = &v.review;
+        const res = r.result orelse return null;
+        const fi = r.selected_file orelse {
+            v.say(.info, "No file selected: choose a row of one.", .{});
+            return null;
+        };
+        if (fi >= res.files.len) return null;
+        const file = res.files[fi];
+        if (!change) return .{ .path = file.path, .rel = file.rel, .line = null };
+        const sc = r.selected_change orelse {
+            v.say(.info, "No change selected: choose a line of one.", .{});
+            return null;
+        };
+        const h = file.hunks[sc[1]];
+        return .{ .path = file.path, .rel = file.rel, .line = h.b };
+    }
+    const doc = v.document orelse return null;
+    if (doc.isUntitled()) {
+        v.say(.info, "Save the file first: an untitled file isn't in Git.", .{});
+        return null;
+    }
+    const rel = std.fs.path.basename(doc.path);
+    if (!change) return .{ .path = doc.path, .rel = rel, .line = null };
+    const line: u32 = if (v.diff_view.shown) blk: {
+        const k = v.diff_view.selected_hunk orelse break :blk caretLine(v) orelse return null;
+        if (k >= v.git_marks.hunks.len) break :blk caretLine(v) orelse return null;
+        break :blk v.git_marks.hunks[k].b;
+    } else caretLine(v) orelse return null;
+    return .{ .path = doc.path, .rel = rel, .line = line };
+}
+
+fn caretLine(v: *View) ?u32 {
+    const b = &v.editor.buffer;
+    const caret = (v.editor.selectionsOf(Buffer.local) catch return null).caret(b, 0);
+    return @intCast(b.text.lineOf(caret) orelse return null);
+}
+
+/// Whether the file at `path` has unsaved edits (said if so).
+fn unsaved(v: *View, t: Target) bool {
+    const fs = v.files orelse return false;
+    for (fs.list.items) |o| if (std.mem.eql(u8, o.doc.path, t.path) and o.doc.modified()) {
+        v.say(.info, "Save {s} first: what's staged is the file as saved.", .{t.rel});
+        return true;
+    };
+    return false;
+}
+
+const Op = enum { stage_change, unstage_change, stage_file, unstage_file };
+
+fn run(v: *View, op: Op) !void {
+    const change = op == .stage_change or op == .unstage_change;
+    const t = target(v, change) orelse return;
+    if (op != .unstage_file and unsaved(v, t)) return;
+    const gpa = v.editor.gpa;
+    const io = if (v.files) |fs| fs.io else return;
+    var c = (staging.Ctx.open(gpa, io, t.path) catch |e| return say(v, t, e)) orelse {
+        v.say(.info, "{s} isn't in a Git repository.", .{t.rel});
+        return;
+    };
+    defer c.deinit();
+    const result = switch (op) {
+        .stage_change => staging.stageChange(&c, t.line.?),
+        .unstage_change => if (staging.indexLine(&c, t.line.?)) |l| staging.unstageChange(&c, l) else |e| e,
+        .stage_file => staging.stageFile(&c),
+        .unstage_file => staging.unstageFile(&c),
+    };
+    result catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NoChange => {
+            v.say(.info, "{s}", .{switch (op) {
+                .stage_change => "Nothing to stage here: the change is staged already.",
+                else => "Nothing staged here.",
+            }});
+            return;
+        },
+        else => return say(v, t, e),
+    };
+    v.say(.info, "{s} {s}.", .{ switch (op) {
+        .stage_change => "Staged a change in",
+        .unstage_change => "Unstaged a change in",
+        .stage_file => "Staged",
+        .unstage_file => "Unstaged",
+    }, c.rel });
+    v.scm.stale = true;
+    v.review.stale = true;
+}
+
+fn say(v: *View, t: Target, e: anyerror) void {
+    v.say(.warning, "{s}", .{switch (e) {
+        error.Locked => "Git's index is locked by another program (index.lock); try again once it's done.",
+        error.NotTracked => "Only regular files can be staged here.",
+        else => "Git's index couldn't be written.",
+    }});
+    std.log.scoped(.swala).warn("staging {s}: {t}", .{ t.path, e });
+}
+
+pub fn stageChange(v: *View) !void {
+    return run(v, .stage_change);
+}
+pub fn unstageChange(v: *View) !void {
+    return run(v, .unstage_change);
+}
+pub fn stageFile(v: *View) !void {
+    return run(v, .stage_file);
+}
+pub fn unstageFile(v: *View) !void {
+    return run(v, .unstage_file);
+}

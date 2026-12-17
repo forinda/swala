@@ -2,6 +2,10 @@ const std = @import("std");
 /// The package manifest: its version is swala's (`swala --version`).
 const zon = @import("build.zig.zon");
 
+/// The user's docs under `docs/` (#276), checked with the README by
+/// `src/readme.zig`; a new one goes here and there.
+pub const docs = [_][]const u8{ "install", "using", "keys", "commands", "configuring", "plugins", "themes", "building", "troubleshooting" };
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -38,10 +42,16 @@ pub fn build(b: *std.Build) void {
     swala.root_module.addAnonymousImport("desktop_entry", .{ .root_source_file = b.path("assets/io.github.forinda.swala.desktop") });
     // The shipped settings, for config.zig's test that they're the defaults.
     swala.root_module.addAnonymousImport("shipped_config", .{ .root_source_file = b.path("assets/config.json") });
-    // The README, for readme.zig's test that it names every command,
-    // setting and key binding.
+    // The built-in plugins' manifests (#105), for plugin.zig's tests.
+    swala.root_module.addAnonymousImport("built_in_typescript", .{ .root_source_file = b.path("assets/plugins/typescript/plugin.json") });
+    swala.root_module.addAnonymousImport("built_in_emmet", .{ .root_source_file = b.path("assets/plugins/emmet/plugin.json") });
+    swala.root_module.addAnonymousImport("built_in_zig", .{ .root_source_file = b.path("assets/plugins/zig/plugin.json") });
+    // The README and the docs, for readme.zig's test that they name
+    // every command, setting and key binding.
     swala.root_module.addAnonymousImport("readme", .{ .root_source_file = b.path("README.md") });
+    inline for (docs) |name| swala.root_module.addAnonymousImport("docs/" ++ name, .{ .root_source_file = b.path("docs/" ++ name ++ ".md") });
     addTreeSitter(b, swala.root_module, target, optimize);
+    addVt(b, swala.root_module, target, optimize);
     // swala's logo, drawn on the Welcome tab.
     swala.root_module.addAnonymousImport("logo", .{ .root_source_file = b.path("assets/logo.svg") });
     b.installArtifact(swala);
@@ -60,6 +70,10 @@ pub fn build(b: *std.Build) void {
         .{ "licenses/x11-keysyms.txt", "x11-keysyms.txt" },
         .{ "licenses/vscode-themes.txt", "vscode-themes.txt" },
     }) |l| b.installFile(l[0], b.fmt("share/licenses/swala/{s}", .{l[1]}));
+    // The terminal's VT engine (#92) and the Unicode library it uses.
+    const ghostty_dep = b.dependency("ghostty", .{ .target = target, .optimize = optimize, .simd = false, .@"vt-features" = "-kitty-graphics" });
+    b.getInstallStep().dependOn(&b.addInstallFile(ghostty_dep.path("LICENSE"), "share/licenses/swala/ghostty.txt").step);
+    b.getInstallStep().dependOn(&b.addInstallFile(ghostty_dep.builder.dependency("uucode", .{}).path("LICENSE.md"), "share/licenses/swala/uucode.txt").step);
     for ([_][]const u8{ "Inter-OFL.txt", "JetBrainsMono-OFL.txt" }) |f| {
         b.getInstallStep().dependOn(&b.addInstallFile(zui_dep.path(b.fmt("src/ui/font/bundled/{s}", .{f})), b.fmt("share/licenses/swala/{s}", .{f})).step);
     }
@@ -70,6 +84,8 @@ pub fn build(b: *std.Build) void {
     b.installFile("assets/logo.svg", "share/icons/hicolor/scalable/apps/io.github.forinda.swala.svg");
     // The shipped settings layer (layers.zig): every setting at its default.
     b.installFile("assets/config.json", "share/swala/config.json");
+    // The built-in plugins (#105): a distribution's, turned off like any.
+    b.installDirectory(.{ .source_dir = b.path("assets/plugins"), .install_dir = .prefix, .install_subdir = "share/swala/plugins" });
 
     const run = b.addRunArtifact(swala);
     run.step.dependOn(b.getInstallStep());
@@ -90,6 +106,7 @@ pub fn build(b: *std.Build) void {
     });
     bench.root_module.addOptions("build_options", options);
     addTreeSitter(b, bench.root_module, target, .ReleaseFast);
+    addVt(b, bench.root_module, target, .ReleaseFast);
     bench.root_module.addAnonymousImport("logo", .{ .root_source_file = b.path("assets/logo.svg") });
     const run_bench = b.addRunArtifact(bench);
     run_bench.setCwd(b.path("."));
@@ -133,6 +150,14 @@ pub fn build(b: *std.Build) void {
         bare_run.expectExitCode(1);
         bare_run.expectStdErrMatch("swala: XDG_RUNTIME_DIR is not set");
         test_step.dependOn(&bare_run.step);
+        // The built-in plugins (#105) pass the check plugins are held to.
+        const plugins_run = b.addRunArtifact(swala);
+        plugins_run.setCwd(b.path("."));
+        plugins_run.addArgs(&.{ "--plugin", "check", "assets/plugins/typescript", "assets/plugins/emmet", "assets/plugins/zig" });
+        plugins_run.expectExitCode(0);
+        plugins_run.expectStdErrMatch("assets/plugins/emmet: ok");
+        plugins_run.expectStdErrMatch("assets/plugins/zig: ok");
+        test_step.dependOn(&plugins_run.step);
     }
     // The changelog generator's own tests (tools/release.sh runs it).
     const changelog = b.createModule(.{ .root_source_file = b.path("tools/changelog.zig"), .target = target, .optimize = optimize });
@@ -148,6 +173,15 @@ pub fn build(b: *std.Build) void {
 /// `init.gpa` is malloc, and zui, compiled into swala, sees
 /// `builtin.link_libc` true. zui calls the kernel directly, so that
 /// changes nothing in it.
+/// The terminal's VT engine (#92): libghostty-vt as a Zig module, without
+/// its SIMD paths (vendored C++) or Kitty graphics (image decoding), so
+/// it is Zig alone over libc. `src/terminal/vt.zig` is the only file
+/// that imports it.
+fn addVt(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize) void {
+    const dep = b.dependency("ghostty", .{ .target = target, .optimize = optimize, .simd = false, .@"vt-features" = "-kitty-graphics" });
+    m.addImport("ghostty-vt", dep.module("ghostty-vt"));
+}
+
 fn addTreeSitter(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize) void {
     m.link_libc = true;
     const flags: []const []const u8 = &.{ "-std=c11", "-fvisibility=hidden" };

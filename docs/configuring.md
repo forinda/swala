@@ -1,0 +1,117 @@
+# Configuring
+
+## Settings
+
+Ctrl+Comma (or Open Settings in the palette, or the gear in the activity bar) opens a Settings tab with the
+settings most people change: tab width,
+line numbers, the theme and whether it follows the desktop's light or dark style or stays one, and the font. Each
+row says where its value comes from (built in, shipped with swala, set for this machine, or set by you); a value
+of yours has a Reset row, which takes it out of your file so the one below shows again. The theme and font apply
+at once.
+
+The Font rows pick from the fonts installed: type to search, Enter to pick (a family that isn't installed can be
+typed too, and its row says so). "Show only monospaced fonts", on by default, keeps proportional families out of
+the Font list. The Fallback font draws the characters the font lacks (CJK, Greek, symbols); any family, or None.
+They write `"font": "<font>, <fallback>"`; families past the second, written by hand, are kept. A preview of code
+in the font shows under the rows. While `$SWALA_FONT` is set, the Font row says so and the font written waits for a
+run without it.
+
+"Move into New Window" at the top moves the settings into a window of their own, and "Move into Main Window" there
+brings them back as a tab. Closing that window (its close button, or the desktop's) closes the settings; Ctrl+Comma
+opens the tab again. Ctrl+W, or the tab's ×, closes the tab.
+
+### A folder's own settings
+
+A folder can carry settings of its own in `.swala/config.json`, read over yours while it's open (a row from it
+says "Set by this folder"). Those that run programs, `language_servers`, `plugins`, `env` and plugins' own settings
+(dotted keys like `python.pythonPath`, which a server may run), are that folder's code
+running on your machine: they apply only once you trust the folder, as VS Code's workspace trust does. Until then a
+bar names them and offers Trust Folder; closing it leaves them off, and the bar asks again the next time the folder
+opens. Trusted folders are kept in `~/.local/state/swala/trusted.txt` (`$XDG_STATE_HOME/swala`), one per line, and
+a folder trusted trusts those inside it. The `trust_folder` and `restrict_folder` commands (the palette) change it.
+The rest of a folder's settings (tab width, languages, file types, theme, font) apply either way.
+
+A change is saved at once into your `config.json`: only that key, set where it is or added after the last one, so
+your other settings and comments stay. A `config.json` of yours that can't be read is never written over: the
+window says so and offers to open it.
+
+## config.json
+
+`~/.config/swala/config.json` (`$XDG_CONFIG_HOME/swala/config.json` when that's set). Every setting is optional;
+comments and trailing commas are fine. swala watches the file and applies changes while it runs, the theme and font included; a mistake is
+reported in the log by its file and place (`languages.markdown.tab_width`) and the value below it kept.
+
+Settings come in layers, each setting taken from the most specific one that sets it:
+
+1. built into swala;
+2. shipped: `/usr/share/swala/config.json` (each `swala/` in `$XDG_DATA_DIRS`), every setting at its default, with
+   a comment on each. An update of swala replaces it, so don't edit it: new defaults reach you this way;
+3. the machine's: `/etc/xdg/swala/config.json` (each `swala/` in `$XDG_CONFIG_DIRS`), for distributions and
+   admins;
+4. yours: `~/.config/swala/config.json`, holding only what you changed.
+
+`languages`, `file_types` and `language_servers` merge by their keys: your `"rust"` server replaces the shipped
+one, and `null` turns one off. Removing your file, or a setting from it, brings back the one below. A file that
+isn't JSON is left out whole, and the layers below it still apply.
+
+```jsonc
+{
+  "font": "JetBrains Mono, monospace", // fonts in order, the bundled JetBrains Mono always last
+  "theme": "dark",                     // dark, light, or a theme file's name
+  "font_size": 14,                     // logical pixels, 6 to 72
+  "window_zoom": 100,                  // the whole window, 50 to 300%
+  "keymap_preset": "vscode",           // vscode, jetbrains or sublime
+  "icon_set": "",                      // file icons: "" swala's, or a plugin's set
+  "tab_width": 4,                      // 1 to 16
+  "line_numbers": true,
+  "hot_exit": true,
+  "vim_mode": false,
+  "completion": true,                  // suggestions as you type
+  "conceal": true,                     // .env values as bullets until shown
+  "inlay_hints": true,                 // language servers' type and parameter hints
+  "languages": { "markdown": { "tab_width": 2 } },
+  "file_types": { ".jsonl": "json", "Zonfile": "zig" },
+  "language_servers": {                // by LSP language id
+    "rust": { "command": ["rust-analyzer"], "file_types": [".rs"] },
+    "typescript": { "command": ["typescript-language-server", "--stdio"], "file_types": [".ts", ".tsx"] },
+    "zig": null                        // no zls
+  }
+}
+```
+
+| Setting | Default | What |
+|---|---|---|
+| `font` | `"monospace"` | Font families in order, comma-separated (`SWALA_FONT` wins over it) |
+| `theme` | `"default"` | a theme, drawn light or dark as your desktop's color scheme says: `default` (swala's pair: `vscode`, VS Code's Dark Modern and Light Modern colors, raised where they don't read at 4.5:1; swala isn't VS Code), `zui` (the toolkit's own pair, the default before 0.3.0), `dark` or `light` (always that one of `zui`), or a theme's `<name>` (one may inherit `vscode-dark` or `vscode-light`); `{ "light": "<name>", "dark": "<name>" }` picks one for each |
+| `font_size` | `14` | The text's size in logical pixels, 6 to 72; Ctrl+= and Ctrl+- zoom it for the run |
+| `window_zoom` | `100` | The whole window's zoom in percent, 50 to 300; Ctrl+Shift+= and Ctrl+Shift+- zoom it for the run |
+| `icon_set` | `""` | File icons: `""` for swala's own, or a plugin's icon set, `"<plugin>:<set>"` or the set's name alone while one plugin has it ([Plugins](plugins.md)); where the set has no icon for a file, swala's is drawn |
+| `keymap_preset` | `"vscode"` | Which editor's keys swala starts from: `vscode`, `jetbrains` or `sublime` ([Keymap presets](keys.md#keymap-presets)); keymap.json goes over them |
+| `tab_width` | `4` | Columns between tab stops, 1 to 16 |
+| `line_numbers` | `true` | Line numbers in a gutter left of the text |
+| `hot_exit` | `true` | Quitting asks nothing: unsaved changes and untitled files are kept (in swala's state folder, `backups/`) and come back with the folder's tabs next time; a file changed on disk since is flagged and not overwritten. `false` asks to save them instead |
+| `vim_mode` | `false` | Vim's modal editing over the keymap preset ([Vim mode](keys.md#vim-mode)) |
+| `completion` | `true` | Suggestions at the caret as you type ([Completion](using.md#completion)) |
+| `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width`, and `format_on_save` (`false`) |
+| `linters` | none | Plugins' linters per language: `false` runs none, a list of names (or `<plugin>:<name>`) only those |
+| `formatters` | none | The formatter per language when plugins give several: its name or `<plugin>:<name>` |
+| `file_types` | none | A file name's extension (with its dot) or whole name → a language |
+| `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](using.md#language-servers)); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`) |
+| `plugins` | `{ "disabled": [], "sources": [...] }` | `disabled`: plugins turned off by id, still installed; `sources`: the indexes plugins are installed from; `suggest`: false stops suggestions ([Plugins](plugins.md)) |
+| `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
+
+`font_size`, `tab_width`, `line_numbers`, `hot_exit`, `vim_mode` and `completion` can also be set from a key or a script with `set_option`.
+
+## Environment variables
+
+| Variable | What |
+|---|---|
+| `SWALA_FONT` | Fonts, as `font` in `config.json` (wins over it) |
+| `SWALA_FONT_DISCOVERY` | `off`: don't scan the system's fonts (the bundled ones only) |
+| `SWALA_LOG` | What the log shows: a level for everything (`debug`), per part (`wayland:debug,font:info`) or both (`warn,font:debug`). Levels `off`, `error`, `warn`, `info`, `debug`; default `warn` (`info` in debug builds) |
+| `SWALA_LOG_FILE` | Write the log here instead of to stderr (replaced each run) |
+| `SWALA_SOCKET` | The `--remote` socket (default `$XDG_RUNTIME_DIR/swala.sock`) |
+| `SWALA_SYNTAX_MAX_MB` | Files over this many MB (16) are colored by the lexer, not tree-sitter |
+| `SWALA_SYNTAX_BUDGET_MS` | Parses over this many ms (3000) give way to the lexer |
+| `SWALA_STARTUP_EXIT` | `1`: exit once the first frame is shown (for timing a start) |
+| `SWALA_RESOLVING_ENVIRONMENT` | Set to `1` while swala asks your login shell for its environment, so rc files can skip slow setup (and a swala started from one doesn't ask again) |

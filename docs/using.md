@@ -1,0 +1,179 @@
+# Using swala
+
+## The window
+
+On GNOME, where apps draw their own window frame, swala's logo, menus, the window's title and the minimize,
+maximize and close buttons share one row; drag its blank space to move the window, double-click it to maximize,
+right-click it for the window menu. Where the desktop draws the frame (KDE), the menus are a row of their own under it.
+Down the left edge, the activity bar's buttons open the Explorer, project Search and the Problems panel (the open ones
+marked), and Settings at the bottom; hover one for its shortcut. Opening a folder shows the explorer, its name at
+the top. Source Control (Ctrl+Shift+G, or its button in the activity bar, which counts the changed files) takes the explorer's place: the repository's changes under "Staged Changes" and "Changes", each with its letter (M modified, A added, D deleted, U untracked, C conflict) and folder; a file chosen opens. It's read again when it opens, after a save and when the window gets the focus back, never holding up a frame. Ctrl+Alt+A stages the change at the caret (or Review Changes' selected row) and Ctrl+Shift+Alt+A unstages it; Ctrl+K Alt+A and Ctrl+K Shift+Alt+A do a whole file. swala writes git's index itself, under `index.lock` as git does, and stages the file as saved (a file with unsaved edits is refused until it's saved). Review Changes' headers say how many of a file's changes are staged. Each file in the explorer has an icon for its kind (code, text, config, image, script, archive…), folders open or closed. F6 and Shift+F6 move between the explorer, the text, the open panels and the status bar; Escape in the
+explorer goes back to the text. Along the bottom, the status bar shows the problems' count (click it for the panel) and, on the right, the
+caret's line and column, the tab size, the line ending and the language. The title reads `● file — folder — swala` (the dot while the file has unsaved changes).
+What swala tells you (a save that failed, a plugin installed, a file that couldn't open) shows in a card in the
+bottom right corner, above the status bar, over the text: information goes after 8 seconds, a warning stays until
+you close it (its × or Escape in the text).
+
+## Starting it
+
+```sh
+swala                 # the Welcome tab, no folder open
+swala notes.md        # a file (several: the first, the rest named in the window)
+swala ~/code/app      # a folder: the project (File › Open Folder… changes it while swala runs)
+swala .               # the folder you're in, as the project
+swala --version
+```
+
+Only a folder you name (or open with File › Open Folder…) is the project: project search, quick open and the explorer
+work on it, and say so when there's none. The folder you start swala in isn't taken for one. With no arguments swala
+shows the Welcome tab (Help › Welcome brings it back): New File, Open File…, Open Folder…, Go to File and the Command
+Palette, then the folders and files you opened lately (the last 10, kept in `$XDG_STATE_HOME/swala/recent.txt`; one
+that's gone is dropped). A file you open inside the folder open isn't listed: the folder is, as other editors list a
+workspace and not its files; a file opened on its own, or from outside the folder, is. Tab moves through them and Enter opens one; a folder opens as the project. swala needs a Wayland desktop session; without one it says what's missing and exits (see
+[Troubleshooting](troubleshooting.md)).
+
+## Editing
+
+- **Multiple cursors:** Ctrl+Alt+Up and Ctrl+Alt+Down add a cursor above or below, Alt+click adds one where you click,
+  Escape goes back to one. Everything you type or delete happens at every cursor.
+- **Find and replace:** Ctrl+F opens the find bar (the selection as its query), Ctrl+H with the replacement field.
+  Match case, whole word and regex are toggles in the field (Alt+C, Alt+W, Alt+R). Enter and Shift+Enter (or F3,
+  Shift+F3) go to the next and previous match, Alt+Enter selects every match, Ctrl+Alt+Enter replaces all. The count
+  says "3 of 12"; on a big file it counts while the search runs.
+- **Regular expressions** are swala's own, close to Rust's regex crate: classes `[a-z]`, `\d \w \s`, Unicode
+  categories `\p{L}`, groups `(...)`, `(?:...)`, `(?<name>...)`, repetition `* + ? {n,m}` (lazy with `?`), anchors
+  `^ $ \b`, flags `(?i)`, `(?m)`, `(?s)`, `(?x)`. No backreferences or lookaround: every search runs in linear time.
+  Replacements take `$1`, `${name}`, `$0` (the whole match) and `$$` (a dollar sign).
+- **Project search:** Ctrl+Shift+F searches every file in the project that `.gitignore`, `.ignore`,
+  `.git/info/exclude` and your global ignore file don't exclude (git's `core.excludesFile`, else
+  `$XDG_CONFIG_HOME/git/ignore`, or `~/.config/git/ignore` without it), as you type, with the same options and a file filter. Files `.gitattributes` marks
+  `binary` or `-text` are skipped, and so are those it marks `linguist-generated` or `linguist-vendored`. Results are listed by file; Enter or a click opens one.
+  Replace all changes every match, one undo step per file; a file changed since the search is left alone and
+  counted. At most 10,000 matches are listed.
+- **Undo and redo:** Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y. Each edit command is one step.
+- **The command palette:** Ctrl+Shift+P lists every command that needs no arguments by its title ("Select All
+  Matches", with its shortcut), filtered as you type.
+
+## Selection commands
+
+Commands that work on every selection at once, from the palette or a key: select the matches of a regular expression
+inside the selections (Ctrl+K S), split them at it (Ctrl+K Shift+S) or into lines (Shift+Alt+I), keep or drop those
+that match (Ctrl+K K, Ctrl+K Shift+K), replace in them with `$1` groups (Ctrl+K R, with a count of what it would
+replace), upper, lower and title case (Ctrl+K U, L, T), and trim, sort, unique, reverse, rotate, align and number
+them. A single selection works on its lines. Those that need a pattern ask for it (empty: the find query); each says
+what it did, and each is one undo step.
+
+## Language servers
+
+swala runs a language server for the files you open and shows what it says: errors and warnings underlined and in
+the gutter (F8 and Shift+F8 go to the next and previous), go to definition (F12), what a name is when the pointer rests
+on it (Ctrl+K Ctrl+I shows all of it at the caret), and the problems of every open file in a panel (Ctrl+Shift+M focuses it, Ctrl+J shows or hides the bottom panel).
+
+Where the server offers them (Go's items are disabled where it doesn't):
+
+- **Find references** (Shift+F12) lists where what's at the caret is used, its declaration too, in the bottom panel's
+  References list, by file and line; Enter opens one. The panel's Problems and References switch between its two lists.
+- **Rename** (F2) asks for the new name in a prompt at the name, selected; Enter renames it everywhere the server says.
+  Each file changes in one step (Ctrl+Z undoes it there); a file that wasn't open is opened, and one with no unsaved
+  edits is saved, unless it is outside the folder open: that one is left unsaved for you to look at. If the server refuses, or the edit is for text that changed since, or it would create, rename or
+  delete files, nothing changes and the window says why.
+- **Code actions** (Ctrl+Period) shows the server's fixes and refactors at the caret in a menu. On the caret's line, a
+  problem's marker in the gutter becomes a light bulb that opens them. An action's edit is applied as a rename's is,
+  and its command runs on the server. A server's own edits (`workspace/applyEdit`) are applied the same way.
+- **Signature help**: typing a character the server names (often `(` and `,`), or Ctrl+Shift+Space, shows the call's
+  signature above the caret, the parameter you are on in bold. Typing goes on into the text; it follows the caret and
+  hides when the server has nothing to say or on Escape.
+- **Symbols**: Ctrl+Shift+O lists the file's symbols in the palette, nested ones indented; Ctrl+T searches the
+  workspace's, asking the server again as you type. View › Outline shows the file's symbols in the side bar.
+- **Inlay hints** (types, parameter names) the server offers for the lines shown are drawn muted after their line's
+  end, not between characters yet; the `inlay_hints` setting (`false`) turns them off.
+- **Format Document** (Ctrl+Shift+I) runs the language's formatter: a plugin's (see [plugins](plugins.md)), else the
+  language server's. Format Selection (Ctrl+K Ctrl+F) formats the selection through the server. The result goes in
+  as one undo step, changing only what differs, so carets elsewhere stay. If the text changed while it worked, or the
+  formatter failed, nothing changes and the window says why (a formatter's first line of errors). With
+  `"languages": { "rust": { "format_on_save": true } }`, Ctrl+S formats first, then saves.
+- **Linters** from plugins run when a file opens or is saved; their problems show with the language server's (see
+  [plugins](plugins.md)).
+- A server's long task (indexing) shows in the status bar, as "zls: Indexing 40%", until it ends. Files created or
+  deleted in the folder outside swala are told to the servers when the window gets the focus back.
+ The panes along the bottom (a plugin's panel, Problems, Search) each have a
+divider above them: drag it, or Tab to it and move it with the arrow keys (Home and End to the limits); their heights and
+the explorer's width come back with the folder. `toggle_maximized_panel` gives the bottom panes the text's room, and back.
+Zig files get `zls` when it is on your `PATH`; others are set in `config.json` (`language_servers`, below). A server
+runs with your rights and may run the project's own code: `zls` builds the project's `build.zig` to find its
+packages. In a folder you don't trust, set `"zig": null` first. A server that stops is started again after a few
+seconds, up to five times in three minutes. At most 8 run at once.
+
+### Completion
+
+Suggestions open under the caret as you type a word (from its second letter), after a character the server says asks
+for them (`.` in most languages), or on Ctrl+Space. They come from the file's language server, or, with none, from
+the words of the open files. Typing narrows them, Up and Down choose, Enter or Tab put one in (with any import the
+server adds along with it: one undo takes both back), and Escape closes them; the chosen one's documentation shows
+beside them. A snippet goes in with its placeholders' defaults and the caret where it says. `"completion": false`
+in config.json turns the typing trigger off; Ctrl+Space still asks.
+
+Servers start in your login shell's environment, as a terminal would give it: started from the desktop, swala asks
+`$SHELL -l -i` for it once (in your home folder, with `SWALA_RESOLVING_ENVIRONMENT=1` set so your rc files can skip
+slow setup), and in each folder you trust, so direnv, mise or asdf apply there. Servers wait until it comes; past 3
+seconds the window says so, and past 10 swala gives up and says that too. Started from a terminal, swala keeps the
+environment it was given (it already came through your shell), though trusted folders are still asked. `env` in
+`config.json` adds or unsets variables on top, and a server's program is found on the `PATH` that results.
+
+A server's `binary` says where its program is and how it runs, over what its `command` says:
+
+```jsonc
+"language_servers": {
+  "rust": { "binary": { "path": "${userHome}/sdk/bin/rust-analyzer", "args": [], "env": { "RA_LOG": "info" } } },
+  "zig": { "binary": { "path": "${workspaceFolder}/tools/zls" } }  // this folder's own zls
+}
+```
+
+Set alone in a layer, `binary` is laid over the server a lower layer (or a plugin, or Zig's built-in zls) sets. The
+program is, first to last: `binary.path` (a folder's own, once you trust it, then yours), the program found on the
+`PATH` above, then a plugin's own copy; `ignore_system_path` skips the `PATH`. A `binary.path` that isn't a program is
+said in the window and the server isn't started: no other program is tried in its place. `${env:NAME}`,
+`${workspaceFolder}` and `${userHome}` are filled in in `path`, `args` and `env`'s values; a `null` in `env` unsets a
+variable. The status bar names the open file's server: press it to see its program, whether it runs, where `binary`
+was set and its variables.
+
+## Terminal
+
+Ctrl+\` (`toggle_terminal`, View › Terminal) shows a terminal under the text and gives it the keys, opening one if none
+is open; pressed again, it hides the terminal and the text has the keys back. Ctrl+Shift+\` (`new_terminal`, or the +
+button) opens another, each in a tab named by its number and the shell or the title the program set. A terminal runs
+your `$SHELL` (else `/bin/sh`) in the folder open, or your home folder, in the environment language servers get (your
+login shell's, the folder's, then `env` from config.json), with `TERM=xterm-256color`, `COLORTERM=truecolor` and
+`TERM_PROGRAM=swala`. It's drawn in the editor's font and the theme's terminal colors (see [themes](themes.md)).
+
+The keys go to the shell, Escape, Ctrl+C, Ctrl+W and Ctrl+K included, except the window's own: the palette
+(Ctrl+Shift+P), quick open (Ctrl+P), Ctrl+\` and Ctrl+Shift+\`, Ctrl+Shift+M, Ctrl+Comma, switching tabs, the theme
+picker and project search. F6 moves on to the next region. Ctrl+Shift+V pastes (bracketed when the program asks for
+it). The wheel and Shift+PageUp/PageDown scroll back through the last 10 MiB of output; typing goes back to the
+bottom. A shell that ends says how, and its tab stays until closed; closing a tab hangs its shell up. The dock's
+height is kept with the folder's other sizes. Selecting and copying text, links and mouse reporting aren't there
+yet. Linux only.
+
+## Syntax highlighting
+
+JSON (`.json`, `.jsonc`), Zig (`.zig`, `.zon`) and Markdown (`.md`, `.markdown`, with code blocks colored in their
+own language), through tree-sitter. A file's language comes from its extension, else its first line (`#!`, an
+Emacs `-*- mode: x -*-` or a Vim `vim: ft=x` modeline), or from `file_types` in `config.json`. Files over 16 MB
+(`SWALA_SYNTAX_MAX_MB`) and parses that take over 3 seconds (`SWALA_SYNTAX_BUDGET_MS`) are colored by a small lexer
+instead. A grammar that crashed swala isn't run again until you delete its flag in `~/.local/state/swala`.
+
+## Files
+
+- **Saving:** Ctrl+S. An untitled document asks where, in the desktop's save dialog.
+- **Changed on disk:** swala refuses to save over a file another program changed since you opened it, and says so.
+- **`.gitattributes`:** a new line gets the file's `eol` (`lf` or `crlf`), else LF. A file marked `binary` or `-text`
+  opens with a warning that editing it may damage it.
+- **Large files** open at once, whatever their size: they're mapped, not read, and their lines counted in the
+  background (until then the line numbers are hidden and scrolling is by estimate).
+- **Closing with unsaved changes** asks "Save Changes?": Cancel keeps the window, Discard closes it, Save saves every
+  changed file and then closes.
+- **Tabs:** a file opened gets its tab right of the one shown. A file clicked in the explorer opens in the preview
+  tab (its description says "Preview"), which the next file clicked there takes over, until you edit it, click it
+  twice or open it with Enter. Closing the file shown shows the one you used before it. Ctrl+Tab goes back to the
+  file used last; hold Ctrl and press Tab again to go further back, and let go to stay. Ctrl+Shift+T opens again the
+  files you closed, the last first.

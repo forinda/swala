@@ -90,8 +90,15 @@ pub fn run(e: Env, cmd: []const u8, id: ?[]const u8) error{ OutOfMemory, WriteFa
     if (updating and !mine) return fail(e, "{s}: not installed{s}", .{ which, if (have != null) " (your system's plugin is updated with your system)" else "" });
     if (!updating and mine) return fail(e, "{s}: already installed; swala --plugin update {s}", .{ which, which });
 
-    var index = try loadIndex(e, updating);
+    var cached = false;
+    var index = try loadIndex(e, updating, &cached);
     defer index.deinit();
+    // Not in the cache: published since it was written, maybe (#272).
+    if (cached and plugin_index.find(&index, which) == null) {
+        const fetched = try loadIndex(e, true, &cached);
+        index.deinit();
+        index = fetched;
+    }
     const entry = plugin_index.find(&index, which) orelse return fail(e, "{s}: not in the plugins index", .{which});
     if (!(plugin.fits(entry.swala, e.version) orelse false)) return fail(e, "{s} {s} is for swala {s}, not {s}", .{ which, entry.version, entry.swala, e.version });
     if (entry.sha256.len == 0 or entry.url.len == 0) return fail(e, "{s}: the index gives no archive and checksum for it", .{which});
@@ -143,11 +150,14 @@ fn fail(e: Env, comptime fmt: []const u8, args: anytype) error{WriteFailed}!bool
 
 /// The index: the cache when fresh and not `force`d, else fetched from
 /// every source and cached; a source that fails is said and skipped, and
-/// when all fail the cache is used as it is.
-fn loadIndex(e: Env, force: bool) error{ OutOfMemory, WriteFailed }!suggest.Index {
+/// when all fail the cache is used as it is. `cached`: the fresh cache
+/// was read, nothing fetched.
+fn loadIndex(e: Env, force: bool, cached: *bool) error{ OutOfMemory, WriteFailed }!suggest.Index {
+    cached.* = false;
     if (!force) if (e.index_path) |p| if (plugin_index.fresh(e.io, p, e.now)) {
         if (try plugin_index.cachedFor(e.gpa, e.io, p, e.sources)) |bytes| {
             defer e.gpa.free(bytes);
+            cached.* = true;
             return suggest.parse(e.gpa, bytes);
         }
     };
@@ -353,6 +363,33 @@ test "plugin cli (#98): install, list, update, remove" {
     try testing.expectEqualStrings("removed pets\n", r.said());
     try testing.expect(!try r.run(&fake2, "remove", "pets"));
     try testing.expect(!try r.run(&fake2, "update", "pets"));
+}
+
+test "plugin cli (#272): an id not in the fresh cached index fetches it once more before refusing" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    // The index before pets was published: cached by a first try.
+    var before: Fake = .{ .bodies = &.{.{ plugin_index.default_source, "{ \"schema\": 1, \"plugins\": [] }" }} };
+    try testing.expect(!try r.run(&before, "install", "pets"));
+    try testing.expectEqualStrings("pets: not in the plugins index\n", r.said());
+    try testing.expectEqual(1, before.asked); // fetched, not again
+    // Published since, the cache still fresh: fetched again, installed.
+    const v1 = try archive.testArchive(testing.allocator, &.{.{ .name = "pets/plugin.json", .data = manifest("1.0.0") }});
+    defer testing.allocator.free(v1);
+    const index1 = try indexOf(testing.allocator, "1.0.0", v1);
+    defer testing.allocator.free(index1);
+    var after: Fake = .{ .bodies = &.{ .{ plugin_index.default_source, index1 }, .{ "https://p/pets.tar.gz", v1 } } };
+    try testing.expect(try r.run(&after, "install", "pets"));
+    try testing.expectEqualStrings("installed pets 1.0.0\n", r.said());
+    try testing.expectEqual(2, after.asked); // the index, the archive
+    // In neither: one fetch, then refused.
+    try testing.expect(!try r.run(&after, "install", "cats"));
+    try testing.expectEqualStrings("cats: not in the plugins index\n", r.said());
+    try testing.expectEqual(3, after.asked);
 }
 
 test "plugin cli (#98): a checksum mismatch installs nothing; not in the index, a bad id, no command" {

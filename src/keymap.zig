@@ -58,10 +58,35 @@ pub const Action = union(enum) {
     go_to_definition,
     /// Show what a language server says about what's at the caret.
     show_hover,
+    /// List where what's at the caret is used (a language server's, #261).
+    find_references,
+    /// Rename what's at the caret across files (a language server's).
+    rename_symbol,
+    /// Show the code actions a language server offers at the caret.
+    code_actions,
+    /// Show the signature of the call at the caret (#262).
+    trigger_signature_help,
+    /// Go to a symbol of the file, from the palette.
+    go_to_symbol,
+    /// Go to a symbol of the workspace, from the palette.
+    go_to_workspace_symbol,
+    /// Show or hide the Outline in the side bar.
+    toggle_outline,
+    /// Format the file through its language server.
+    format_document,
+    /// Format the selection through the file's language server.
+    format_selection,
     /// Show or hide the problems panel.
     toggle_problems,
+    /// Show the terminal dock and give it the keys, or hide it (#93).
+    toggle_terminal,
+    /// Open another terminal in the dock (#93).
+    new_terminal,
     /// Show or hide the bottom panel (#145; Problems, later the terminal).
     toggle_panel,
+    toggle_maximized_panel,
+    select_theme,
+    reload_plugins,
     /// Show the explorer and give it the keys (#145).
     focus_explorer,
     /// Show the problems panel and give it the keys (#145).
@@ -78,6 +103,14 @@ pub const Action = union(enum) {
     revert_change,
     /// Every changed file's changes against HEAD in one list (#156).
     review_changes,
+    /// The change at the caret (or Review Changes' row) staged (#202).
+    stage_change,
+    /// The change at the caret (or the row) unstaged (#202).
+    unstage_change,
+    /// The whole file staged (#202).
+    stage_file,
+    /// The whole file unstaged (#202).
+    unstage_file,
     /// The shown file in a new editor group right of the active one
     /// (#188; VS Code's Ctrl+\\).
     split_editor,
@@ -397,7 +430,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "toggle_problems", "toggle_panel", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "window_zoom_in", "window_zoom_out", "window_zoom_reset", "next_change", "previous_change", "show_change", "open_diff", "revert_change", "review_changes", "split_editor", "markdown_preview", "markdown_preview_toggle", "trigger_completion", "focus_group_1", "focus_group_2", "focus_group_3", "focus_group_4", "toggle_tab_moves_focus", "toggle_conceal", "show_accessibility_help", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "close_other_tabs", "close_tabs_to_right", "close_all_tabs", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "find_references", "rename_symbol", "code_actions", "trigger_signature_help", "go_to_symbol", "go_to_workspace_symbol", "toggle_outline", "format_document", "format_selection", "toggle_problems", "toggle_terminal", "new_terminal", "toggle_panel", "toggle_maximized_panel", "select_theme", "reload_plugins", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "window_zoom_in", "window_zoom_out", "window_zoom_reset", "next_change", "previous_change", "show_change", "open_diff", "revert_change", "review_changes", "stage_change", "unstage_change", "stage_file", "unstage_file", "split_editor", "markdown_preview", "markdown_preview_toggle", "trigger_completion", "focus_group_1", "focus_group_2", "focus_group_3", "focus_group_4", "toggle_tab_moves_focus", "toggle_conceal", "show_accessibility_help", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "close_other_tabs", "close_tabs_to_right", "close_all_tabs", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -574,12 +607,24 @@ pub const Keymap = struct {
             .{ "shift+f8", .{ .command = .{ .previous_problem = .{} } } },
             .{ "f12", .go_to_definition },
             .{ "ctrl+k ctrl+i", .show_hover },
+            .{ "shift+f12", .find_references },
+            .{ "f2", .rename_symbol },
+            .{ "ctrl+period", .code_actions },
+            .{ "ctrl+shift+space", .trigger_signature_help },
+            .{ "ctrl+shift+o", .go_to_symbol },
+            .{ "ctrl+t", .go_to_workspace_symbol },
+            .{ "ctrl+shift+i", .format_document },
+            .{ "ctrl+k ctrl+f", .format_selection },
             .{ "ctrl+shift+m", .focus_problems },
             .{ "ctrl+j", .toggle_panel },
             .{ "ctrl+shift+e", .focus_explorer },
             .{ "alt+f5", .next_change },
             .{ "shift+alt+f5", .previous_change },
             .{ "ctrl+alt+z", .revert_change },
+            .{ "ctrl+alt+a", .stage_change },
+            .{ "ctrl+alt+shift+a", .unstage_change },
+            .{ "ctrl+k alt+a", .stage_file },
+            .{ "ctrl+k alt+shift+a", .unstage_file },
             .{ "ctrl+backslash", .split_editor },
             .{ "ctrl+k v", .markdown_preview },
             .{ "ctrl+shift+v", .markdown_preview_toggle },
@@ -600,8 +645,11 @@ pub const Keymap = struct {
             .{ "ctrl+shift+minus", .window_zoom_out },
             .{ "ctrl+shift+0", .window_zoom_reset },
             .{ "ctrl+b", .toggle_explorer },
+            .{ "ctrl+grave", .toggle_terminal },
+            .{ "ctrl+shift+grave", .new_terminal },
             .{ "ctrl+shift+g", .toggle_source_control },
             .{ "ctrl+k ctrl+o", .open_folder },
+            .{ "ctrl+k ctrl+t", .select_theme },
             .{ "ctrl+comma", .open_settings },
             .{ "ctrl+tab", .switch_tab },
             .{ "ctrl+shift+tab", .switch_tab_back },
@@ -661,6 +709,12 @@ pub const Keymap = struct {
                 .{ "ctrl+f4", .close_tab },                                    .{ "ctrl+pagedown", null },
                 .{ "alt+right", .next_tab },                                   .{ "ctrl+pageup", null },
                 .{ "alt+left", .previous_tab },                                .{ "ctrl+y", null },
+                .{ "shift+f12", null },                                        .{ "alt+f7", .find_references },
+                .{ "ctrl+period", null },                                      .{ "alt+enter", .code_actions },
+                .{ "ctrl+shift+space", null },                                 .{ "ctrl+p", .trigger_signature_help },
+                .{ "ctrl+shift+o", null },                                     .{ "ctrl+f12", .go_to_symbol },
+                .{ "ctrl+t", null },                                           .{ "ctrl+alt+shift+n", .go_to_workspace_symbol },
+                .{ "ctrl+shift+i", null },                                     .{ "ctrl+alt+l", .format_document },
             },
             // Sublime Text's Linux keymap.
             .sublime => &.{
@@ -971,7 +1025,7 @@ test "a plain Ctrl+K binding works again once the default Ctrl+K chords are unbo
     const json =
         \\{ "ctrl+k ctrl+i": null, "ctrl+k s": null, "ctrl+k shift+s": null, "ctrl+k k": null,
         \\  "ctrl+k shift+k": null, "ctrl+k r": null, "ctrl+k u": null, "ctrl+k l": null,
-        \\  "ctrl+k t": null, "ctrl+k ctrl+o": null, "ctrl+k ctrl+w": null, "ctrl+k v": null, "ctrl+k": "save" }
+        \\  "ctrl+k t": null, "ctrl+k ctrl+o": null, "ctrl+k ctrl+t": null, "ctrl+k ctrl+w": null, "ctrl+k v": null, "ctrl+k ctrl+f": null, "ctrl+k alt+a": null, "ctrl+k alt+shift+a": null, "ctrl+k": "save" }
     ;
     try testing.expectEqual(0, try km.apply(json, "keymap.json"));
     try testing.expectEqual(Keymap.Result{ .action = .save }, km.press(stroke(.k, .{ .ctrl = true })));

@@ -12,6 +12,8 @@
 //!   (`wayland:debug,font:info`), or both (`warn,font:debug`). Levels are
 //!   `off`, `error`, `warn`, `info`, `debug`. Default: `info` in debug
 //!   builds, `warn` otherwise.
+//!   The terminal's screen (libghostty-vt, #92) logs under its own scopes
+//!   (`vt_scopes`: `stream`, `osc`, `screen`…), errors only unless named.
 //! - `SWALA_LOG_FILE`: write here instead of stderr (replaced each run).
 //!
 //! Each line: seconds since start, level, scope, message:
@@ -46,6 +48,11 @@ pub const Filter = struct {
     /// Whether a message at `level` from `scope` is shown.
     pub fn enabled(f: *const Filter, level: Level, scope: []const u8) bool {
         var limit = f.default;
+        // libghostty-vt's (#92) warn of every sequence a program sends
+        // that it doesn't do: errors only, unless named.
+        for (vt_scopes) |s| if (std.mem.eql(u8, s, scope)) {
+            if (limit) |l| limit = if (@backingInt(l) > @backingInt(Level.err)) .err else l;
+        };
         for (f.scopes[0..f.len]) |s| {
             if (std.mem.eql(u8, s.name, scope)) limit = s.level;
         }
@@ -71,6 +78,10 @@ pub const Parsed = struct {
 /// Scopes `SWALA_LOG` may name: zui's layers, swala's own, and `default`
 /// for messages logged without a scope.
 pub const scopes = [_][]const u8{ "wayland", "font", "text", "render", "core", "swala", "startup", "default" };
+
+/// libghostty-vt's scopes (the terminal's screen, #92): errors only by
+/// default, as a program's unknown sequences are warned of one by one.
+pub const vt_scopes = [_][]const u8{ "stream", "stream_terminal", "parser", "osc", "osc_color", "osc_hyperlink", "osc_semantic_prompt", "osc_program_status", "osc_kitty_color", "osc_rxvt_extension", "osc_hierarchical_context", "sgr", "screen", "page", "page_list", "terminal", "terminal_dcs", "terminal_apc", "terminal_mem", "terminal_tmux", "kitty_clipboard", "kitty_clipboard_protocol", "kitty_desktop_notification", "kitty_dnd", "kitty_text_sizing", "key_encode", "mouse_encode", "render_state" };
 
 /// Opens `path` (relative to `dir`) as the log file, emptied, unless it
 /// is the file being edited (`edited`): then null, and nothing is touched.
@@ -124,7 +135,7 @@ pub fn parse(setting: []const u8, default: Level) Parsed {
 }
 
 fn known(name: []const u8) bool {
-    for (scopes) |s| if (std.mem.eql(u8, s, name)) return true;
+    for (scopes ++ vt_scopes) |s| if (std.mem.eql(u8, s, name)) return true;
     return false;
 }
 
@@ -319,4 +330,13 @@ test "lines carry time, level, scope and message" {
             "   0.000005 debug: plain\n",
         w.buffered(),
     );
+}
+
+test "log (#92): libghostty-vt's scopes show errors only, unless SWALA_LOG names them" {
+    const p = parse("info", .warn);
+    try std.testing.expect(!p.filter.enabled(.warn, "stream"));
+    try std.testing.expect(p.filter.enabled(.err, "stream"));
+    try std.testing.expect(p.filter.enabled(.warn, "swala"));
+    const named = parse("stream:debug", .warn);
+    try std.testing.expect(named.filter.enabled(.warn, "stream"));
 }
