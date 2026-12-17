@@ -25,6 +25,7 @@ const download = @import("../lsp/download.zig");
 const catalog = @import("../lsp/catalog.zig");
 const minisign = @import("../lsp/minisign.zig");
 const format = @import("../format.zig");
+const runtime = @import("../lsp/runtime.zig");
 const log = std.log.scoped(.lsp);
 
 pub const State = struct {
@@ -72,6 +73,19 @@ pub const State = struct {
     }
 };
 
+/// What a download is for: the program's folder and name, and the
+/// download; for a server wanting Node (#259), swala's own Node.
+const Target = struct { bin: []const u8, name: []const u8, dl: download.Download };
+
+fn targetOf(s: *const State, servers: *const Servers, sv: *const Servers.Server, buf: []u8) ?Target {
+    if (sv.wants_runtime) return .{
+        .bin = runtime.nodeBin(buf, servers.runtimes orelse return null) catch return null,
+        .name = "node",
+        .dl = runtime.node orelse return null,
+    };
+    return .{ .bin = std.fs.path.dirname(sv.argv[0]) orelse return null, .name = nameOf(sv), .dl = s.downloadOf(sv) };
+}
+
 /// The program's name: `argv[0]`'s base name.
 fn nameOf(sv: *const Servers.Server) []const u8 {
     return std.fs.path.basename(sv.argv[0]);
@@ -110,8 +124,14 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
         s.reset();
         return 0;
     }
-    const dl = sv.download.?;
-    const name = nameOf(sv);
+    var tbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const t = targetOf(s, servers, sv, &tbuf) orelse {
+        Servers.decline(sv);
+        s.reset();
+        return 0;
+    };
+    const dl = t.dl;
+    const name = if (sv.wants_runtime) "Node.js" else t.name;
     var w: std.Io.Writer = .fixed(&s.text_buf);
     var actions: [2]zui.Action = undefined;
     var n_actions: usize = 2;
@@ -131,6 +151,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
         w.print("{s} couldn't be downloaded: {s}.", .{ name, s.why() }) catch {};
         actions = .{ .{ .name = "download", .label = "Try Again" }, .{ .name = "later", .label = "Not Now" } };
         severity = .@"error";
+    } else if (sv.wants_runtime) {
+        w.print("{s} needs Node.js {d} or later, which isn't installed. Download Node.js {s} ({d:.1} MB)?", .{ nameOf(sv), runtime.min_major, runtime.node_version, @as(f64, @floatFromInt(dl.size)) / 1e6 }) catch {};
+        actions = .{ .{ .name = "download", .label = "Download" }, .{ .name = "later", .label = "Not Now" } };
     } else if (dl.catalog != null) {
         w.print("{s} isn't installed, so {s} files have no language server. Download the build that fits your Zig?", .{ name, sv.language }) catch {};
         actions = .{ .{ .name = "download", .label = "Download" }, .{ .name = "later", .label = "Not Now" } };
@@ -161,13 +184,15 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
 /// `download`.
 fn start(v: *View, f: anytype, sv: *Servers.Server) !void {
     const s = &v.server_download;
-    if (sv.download.?.catalog) |kind| if (s.found == null) return ask(v, f, sv, kind);
-    const dl = s.downloadOf(sv);
-    const bin = std.fs.path.dirname(sv.argv[0]) orelse return s.fail("no folder for it", .{});
+    if (!sv.wants_runtime) if (sv.download.?.catalog) |kind| if (s.found == null) return ask(v, f, sv, kind);
+    var tbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const t = targetOf(s, v.servers.?, sv, &tbuf) orelse return s.fail("no folder for it", .{});
+    const dl = t.dl;
+    const bin = t.bin;
     const io = v.servers.?.files.io;
     std.Io.Dir.cwd().createDirPath(io, bin) catch |e| return s.fail("{s} couldn't be made ({t})", .{ bin, e });
     var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = download.partPath(&buf, bin, nameOf(sv)) catch return s.fail("its path is too long", .{});
+    const path = download.partPath(&buf, bin, t.name) catch return s.fail("its path is too long", .{});
     s.why_len = 0;
     s.id = f.download(dl.url, path, .{
         .headers = &.{.{ .name = "User-Agent", .value = "swala" }},
@@ -176,7 +201,7 @@ fn start(v: *View, f: anytype, sv: *Servers.Server) !void {
         .limits = .{ .body_bytes = dl.size },
     }) catch |e| return s.fail("{t}", .{e});
     s.step = .file;
-    log.info("{s}: downloading {s}", .{ nameOf(sv), dl.url });
+    log.info("{s}: downloading {s}", .{ t.name, dl.url });
 }
 
 /// A catalog asked which build fits (#263): zigtools for the Zig on the
@@ -252,10 +277,12 @@ pub fn take(v: *View, downloaded: []const zui.Ui.Downloaded) !void {
         }});
         if (saved.status < 200 or saved.status >= 300) return s.fail("the server answered {d}", .{saved.status});
         const io = servers.files.io;
-        const bin_path = std.fs.path.dirname(sv.argv[0]).?;
+        var tbuf: [std.fs.max_path_bytes]u8 = undefined;
+        const t = targetOf(s, servers, sv, &tbuf) orelse return s.fail("no folder for it", .{});
+        const bin_path = t.bin;
         var bin = std.Io.Dir.cwd().openDir(io, bin_path, .{}) catch |e| return s.fail("{t}", .{e});
         defer bin.close(io);
-        const dl = s.downloadOf(sv);
+        const dl = t.dl;
         if (dl.catalog) |kind| signed(v.editor.gpa, io, bin, nameOf(sv), kind, s.signature, s.found.?.file) catch |e| {
             var buf: [std.fs.max_name_bytes + 16]u8 = undefined;
             if (std.fmt.bufPrint(&buf, ".{s}.download", .{nameOf(sv)})) |p| bin.deleteFile(io, p) catch {} else |_| {}
@@ -264,10 +291,15 @@ pub fn take(v: *View, downloaded: []const zui.Ui.Downloaded) !void {
                 else => @errorName(e),
             }});
         };
-        download.install(v.editor.gpa, io, bin, nameOf(sv), dl) catch |e| return s.fail("it couldn't be unpacked ({t})", .{e});
-        log.info("{s}: installed in {s}", .{ nameOf(sv), bin_path });
-        v.say(.info, "{s} is installed; it starts now.", .{nameOf(sv)});
-        servers.installed(sv);
+        download.install(v.editor.gpa, io, bin, t.name, dl) catch |e| return s.fail("it couldn't be unpacked ({t})", .{e});
+        log.info("{s}: installed in {s}", .{ t.name, bin_path });
+        if (sv.wants_runtime) {
+            v.say(.info, "Node.js {s} is installed; {s} starts now.", .{ runtime.node_version, nameOf(sv) });
+            servers.runtimeInstalled();
+        } else {
+            v.say(.info, "{s} is installed; it starts now.", .{nameOf(sv)});
+            servers.installed(sv);
+        }
         s.reset();
     };
 }

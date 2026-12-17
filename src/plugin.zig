@@ -75,6 +75,8 @@ pub const Server = struct {
     /// Its program for this system, downloaded when it isn't on `PATH`
     /// or in `bin/` (#99); `command[0]` is then `bin/<name>`.
     download: ?Download = null,
+    /// What runs its own copy (#259: `"node"`).
+    runtime: ?@import("lsp/runtime.zig").Kind = null,
 };
 
 pub const Download = @import("lsp/download.zig").Download;
@@ -864,6 +866,9 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
             if (ok) s.install_hint = e.value_ptr.string else warn("{s}/plugin.json: language_servers.{s}.install_hint: not one line of text up to {d} bytes; left out", .{ path, name, max_install_hint });
         } else if (std.mem.eql(u8, k, "download")) {
             if (s.download == null) s.download = downloadOf(path, name, e.value_ptr.*) else warn("{s}/plugin.json: language_servers.{s}: both download and catalog; the first kept", .{ path, name });
+        } else if (std.mem.eql(u8, k, "runtime")) {
+            s.runtime = if (e.value_ptr.* == .string) @import("lsp/runtime.zig").Kind.parse(e.value_ptr.string) else null;
+            if (s.runtime == null) warn("{s}/plugin.json: language_servers.{s}.runtime: not a runtime swala knows (node); left out", .{ path, name });
         } else if (std.mem.eql(u8, k, "catalog")) {
             // #263: asked of a catalog when offered, on the systems swala
             // downloads for.
@@ -2668,6 +2673,7 @@ test "built-in plugins (#105): TypeScript and Emmet's manifests read whole" {
     for (ts.language_servers) |sv| {
         try testing.expectEqualStrings("/usr/share/swala/plugins/typescript/bin/typescript-language-server", sv.command[0]);
         if (@import("lsp/download.zig").system != null) try testing.expectEqualStrings("package/lib/cli.mjs", sv.download.?.program);
+        try testing.expectEqual(.node, sv.runtime.?); // #259
     }
     const em = (try parse(a, @embedFile("built_in_emmet"), "emmet", "/usr/share/swala/plugins/emmet", .distribution, "0.5.0")).?;
     try testing.expectEqual(4, em.language_servers.len);

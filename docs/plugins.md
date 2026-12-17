@@ -74,6 +74,12 @@ larger than `size`. The program is taken out of it by `format` and put in the pl
 The bar shows progress with Cancel. Not Now holds until swala restarts. A failed download says why and offers Try Again.
 `url` must be `https://`, and a bad entry is left out with a warning in the log.
 
+A server whose program is a Node.js script says `"runtime": "node"`. swala then runs the plugin's own copy with
+Node.js: the `node` on `PATH` when it's version 20 or later, else swala's own. When there's neither, the bar offers
+to download Node.js (a pinned release from nodejs.org, checked against its SHA-256) into
+`~/.local/share/swala/runtimes/`, shared by every plugin. Only the `node` program is installed, not npm. A program
+found on `PATH` runs as it is.
+
 Instead of `download`, a server can name a `catalog` that swala asks which build fits when it's offered. The only
 catalog is `"zigtools"`: ZLS, the build that matches the Zig on `PATH` (`zig version`). swala checks that build against
 the catalog's SHA-256 and against its minisign signature under zigtools' key, which is pinned in swala. A signature
@@ -174,10 +180,10 @@ swala comes with three plugins, installed with it in `share/swala/plugins/`:
   download the ZLS build that matches your Zig from zigtools, checked by its signature, into
   `~/.local/share/swala/servers/zig/bin/`. Zig itself isn't downloaded yet.
 
-TypeScript and Emmet need Node.js on `PATH`. swala doesn't download Node.js. Each server is found on `PATH` first. If
-typescript-language-server isn't there, swala offers to download its pinned release from npm into
-`~/.local/share/swala/servers/typescript/bin/`. Emmet's server comes with libraries of its own, so it is installed
-with npm (`npm install -g @olrtg/emmet-language-server`), as its install hint says.
+Each server is found on `PATH` first. If typescript-language-server isn't there, swala offers to download its pinned
+release from npm into `~/.local/share/swala/servers/typescript/bin/`, and then Node.js too if there's none on `PATH`
+(version 20 or later). Emmet's server comes with libraries of its own, so it is installed
+with npm (`npm install -g @olrtg/emmet-language-server`), as its install hint says, and needs Node.js and npm on `PATH`.
 
 Turn either off like any plugin (`"plugins": { "disabled": ["emmet"] }`). A plugin of the same id in your plugins
 folder replaces the built-in one.

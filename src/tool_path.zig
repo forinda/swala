@@ -30,6 +30,9 @@ pub const Tool = struct {
     ignore_system_path: bool = false,
     /// argv[0] is a plugin's own copy: `PATH`'s wins over it.
     bundled: bool = false,
+    /// The Node that runs a plugin's own copy (#259: `"runtime": "node"`):
+    /// put before it when it's that copy that runs, not `PATH`'s program.
+    node: ?[]const u8 = null,
     /// The layer `binary` came from ("user", "folder"), or empty.
     from: []const u8 = "",
     /// Set when it starts: the program run, for the status bar.
@@ -102,9 +105,18 @@ pub fn resolve(a: std.mem.Allocator, io: std.Io, map: *Map, argv: []const []cons
     if (tool.explicit) {
         if (!executable(io, out[0])) return error.NotThere;
     } else if (tool.bundled) {
-        if (!tool.ignore_system_path) {
-            const found = env_probe.which(&buf, io, map, std.fs.path.basename(out[0]));
-            if (std.fs.path.isAbsolute(found)) out[0] = try a.dupe(u8, found);
+        const found = if (tool.ignore_system_path) "" else env_probe.which(&buf, io, map, std.fs.path.basename(out[0]));
+        if (std.fs.path.isAbsolute(found)) {
+            out[0] = try a.dupe(u8, found);
+        } else if (tool.node) |node| {
+            // The plugin's own copy, a Node program: Node runs it.
+            const with = try a.alloc([]const u8, out.len + 1);
+            with[0] = node;
+            @memcpy(with[1..], out);
+            const n = @min(node.len, tool.ran.len);
+            @memcpy(tool.ran[0..n], node[0..n]);
+            tool.ran_len = n;
+            return with;
         }
     } else if (tool.ignore_system_path) {
         if (std.mem.indexOfScalar(u8, out[0], '/') == null) return error.NotFound;
@@ -207,4 +219,30 @@ test "tool paths: its variables over the merged environment, filled in; null uns
     try testing.expectEqualStrings("/p/log", r.map.get("RA_LOG").?);
     try testing.expectEqual(null, r.map.get("GONE"));
     try testing.expectEqualStrings("--dir=/p", args[1]);
+}
+
+test "tool paths (#259): a plugin's own copy with a Node runtime is run by that Node; PATH's program as it is" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "path");
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    var m: Map = .init(testing.allocator);
+    defer m.deinit();
+    try m.put("PATH", try std.fmt.allocPrint(a, "{s}/path", .{root}));
+    var tool: Tool = .{ .bundled = true, .node = "/rt/bin/node" };
+    const got = try resolve(a, testing.io, &m, &.{ "/p/bin/tsls", "--stdio" }, &tool, null);
+    try testing.expectEqual(3, got.len);
+    try testing.expectEqualStrings("/rt/bin/node", got[0]);
+    try testing.expectEqualStrings("/p/bin/tsls", got[1]);
+    try testing.expectEqualStrings("/rt/bin/node", tool.program());
+    // On PATH: that program, no Node put before it.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "path/tsls", .data = "#!/bin/sh\n", .flags = .{ .permissions = .executable_file } });
+    const on_path = try resolve(a, testing.io, &m, &.{ "/p/bin/tsls", "--stdio" }, &tool, null);
+    try testing.expectEqual(2, on_path.len);
+    try testing.expect(std.mem.endsWith(u8, on_path[0], "/path/tsls"));
 }

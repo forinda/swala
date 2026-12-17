@@ -191,6 +191,11 @@ pub fn main(init: std.process.Init) !u8 {
     defer s.files.env = null;
     var spawner: Servers.Spawner = .{ .io = io_servers, .gpa = gpa, .env = &penv, .config = &s.config };
     var servers = try Servers.init(gpa, &s.config, &s.files, spawner.launch(), root);
+    // #259: swala's own runtimes beside the user's plugins.
+    var runtimes_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (plugin.userRoot(&runtimes_buf, s.places)) |plugins_dir| if (std.fs.path.dirname(plugins_dir)) |data| {
+        servers.runtimes = std.fmt.bufPrint(runtimes_buf[plugins_dir.len..], "{s}/runtimes", .{data}) catch null;
+    };
     defer servers.deinit();
     const probe: ?*env_probe.Probe = if (env_probe.wanted(io, env)) env_probe.Probe.start(gpa, io, env.get("SHELL").?, env.get("HOME") orelse "/", env, env_probe.timeout_ms, nowMs(io), .{ .ctx = &ui, .call = struct {
         fn call(ctx: *anyopaque) void {
@@ -1661,6 +1666,7 @@ test {
     _ = @import("lsp/download.zig");
     _ = @import("lsp/minisign.zig");
     _ = @import("lsp/catalog.zig");
+    _ = @import("lsp/runtime.zig");
     // Language servers run on Linux only (pipes and processes by syscall).
     if (@import("builtin").os.tag == .linux) {
         _ = @import("lsp/Client.zig");
