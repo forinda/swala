@@ -133,6 +133,16 @@ pub const From = struct {
     icon_set: ?layersMod.Kind = null,
 };
 
+/// A plugin setting's value in config.json (#268).
+pub const PluginValue = struct {
+    key: []const u8,
+    value: std.json.Value,
+    from: ?layersMod.Kind,
+    /// Read as its setting's type, when an enabled plugin declares it
+    /// and it fits.
+    checked: ?plugin.Value = null,
+};
+
 /// The theme drawn in the desktop's light and dark color schemes: a
 /// name (`default`, `dark`, `light`, a theme file's) for each.
 pub const Themes = struct { light: []const u8 = "default", dark: []const u8 = "default" };
@@ -215,6 +225,10 @@ pub const Config = struct {
     font: []const u8 = "monospace",
     /// The theme for each of the desktop's color schemes (#81).
     theme: Themes = .{},
+    /// Values of settings plugins declare (#268): dotted keys, each from
+    /// the most specific layer; checked against the enabled plugins'
+    /// settings by `loadWith` (`checked`).
+    plugin_values: []const PluginValue = &.{},
     /// The theme while the desktop asks for high contrast (#269); null:
     /// `theme`, its colors raised to 7:1.
     theme_high_contrast: ?Themes = null,
@@ -442,6 +456,16 @@ pub const Config = struct {
                         },
                     };
                 }
+            } else if (std.mem.indexOfScalar(u8, key, '.') != null) {
+                // A plugin's setting (#268), checked once plugins are known.
+                var list: std.ArrayList(PluginValue) = .fromOwnedSlice(@constCast(c.plugin_values));
+                for (list.items) |*pv| {
+                    if (std.mem.eql(u8, pv.key, key)) {
+                        pv.* = .{ .key = pv.key, .value = v, .from = c.kind };
+                        break;
+                    }
+                } else try list.append(a, .{ .key = try a.dupe(u8, key), .value = v, .from = c.kind });
+                c.plugin_values = list.items;
             } else log.warn("{s}: {s}: not a setting; left out", .{ file, key });
         }
     }
@@ -739,8 +763,53 @@ pub const Config = struct {
         }
         if (!plugins_done) try c.applyPlugins(gpa, plugins.?, c.disabled);
         if (plugins != null) try c.resolvePicks();
+        if (plugins) |set| if (c.arena != null) try c.checkPluginSettings(set);
         c.usable = c.broken == 0;
         return c;
+    }
+
+    /// Plugin setting `st`'s value (#268): config.json's when it fits,
+    /// else its default.
+    pub fn setting(c: *const Config, st: *const plugin.Setting) plugin.Value {
+        for (c.plugin_values) |pv| if (std.mem.eql(u8, pv.key, st.key)) return pv.checked orelse st.default;
+        return st.default;
+    }
+
+    /// Which layer set `key` (#268); null: the default (unset, or not
+    /// fitting its setting).
+    pub fn settingFrom(c: *const Config, key: []const u8) ?layersMod.Kind {
+        for (c.plugin_values) |pv| if (std.mem.eql(u8, pv.key, key)) return if (pv.checked != null) pv.from else null;
+        return null;
+    }
+
+    /// Plugin settings' values read as their types (#268): an enabled
+    /// plugin's that doesn't fit is warned of and its default used; a
+    /// disabled one's kept untouched; a key no plugin declares warned of
+    /// and left out.
+    fn checkPluginSettings(c: *Config, set: *const plugin.Set) error{OutOfMemory}!void {
+        const a = c.arena.?.allocator();
+        var kept: usize = 0;
+        const vals: []PluginValue = @constCast(c.plugin_values);
+        for (vals) |pv_| {
+            var pv = pv_;
+            const found: ?struct { *const plugin.Plugin, *const plugin.Setting } = find: for (set.plugins) |*p| {
+                for (p.settings.properties) |*st| if (std.mem.eql(u8, st.key, pv.key)) break :find .{ p, st };
+            } else null;
+            const p, const st = found orelse {
+                log.warn("{s}: not a setting (no plugin declares it); left out", .{pv.key});
+                continue;
+            };
+            if (contains(c.disabled, p.id)) {
+                vals[kept] = pv;
+                kept += 1;
+                continue;
+            }
+            const v = try plugin.Value.read(a, std.meta.activeTag(st.default), pv.value);
+            if (v != null and st.fits(v.?)) pv.checked = v else log.warn("{s}: not a value {s} takes; its default used", .{ pv.key, p.id });
+            vals[kept] = pv;
+            kept += 1;
+        }
+        c.plugin_values = vals[0..kept];
     }
 
     /// `plugins.disabled` in a layer's `text`, when it says.
@@ -1310,6 +1379,42 @@ test "a plugin's server and file types apply over the machine's, under the user'
     defer mine.deinit();
     try testing.expectEqualStrings("mine", serverFor(&mine, "rust").?.command.?[0]);
     try testing.expectEqual(null, serverFor(&mine, "rust").?.plugin);
+}
+
+const pets_plugin = .{ "pets", "{ \"settings\": { \"properties\": { \"pets.kind\": { \"type\": \"string\", \"enum\": [\"cat\", \"dog\"], \"default\": \"cat\" }, \"pets.speed\": { \"type\": \"integer\", \"minimum\": 1, \"maximum\": 10, \"default\": 3 }, \"pets.toys\": { \"type\": \"array\", \"items\": { \"type\": \"string\" }, \"default\": [] } } } }" };
+
+test "plugin settings (#268): a value from the most specific layer, its source; ill-typed ones warned and the default used" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var set = try testPlugins(&.{pets_plugin});
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var c = try loadTest(&tmp, "{ \"pets.kind\": \"dog\", \"pets.speed\": 4 }", "{ \"pets.speed\": 11, \"pets.toys\": [\"ball\", \"rope\"] }", &set);
+    defer c.deinit();
+    const props = set.plugins[0].settings.properties;
+    try testing.expectEqualStrings("dog", c.setting(&props[0]).string);
+    try testing.expectEqual(.machine, c.settingFrom(props[0].key).?);
+    // Out of bounds in the user's layer: warned, the default (not the machine's).
+    try testing.expectEqual(3, c.setting(&props[1]).integer);
+    try testing.expectEqual(null, c.settingFrom(props[1].key));
+    try testing.expectEqualStrings("rope", c.setting(&props[2]).strings[1]);
+    try testing.expectEqual(.user, c.settingFrom(props[2].key).?);
+}
+
+test "plugin settings (#268): a disabled plugin's values kept untouched; a dotted key no plugin declares warned" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var set = try testPlugins(&.{pets_plugin});
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var c = try loadTest(&tmp, "{}", "{ \"plugins\": { \"disabled\": [\"pets\"] }, \"pets.kind\": \"fish\", \"editor.fontSize\": 3 }", &set);
+    defer c.deinit();
+    try testing.expectEqual(1, c.plugin_values.len);
+    try testing.expectEqualStrings("pets.kind", c.plugin_values[0].key);
 }
 
 test "the user's null turns a plugin's server off" {
