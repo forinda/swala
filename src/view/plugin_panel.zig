@@ -43,6 +43,11 @@ pub const Panel = struct {
 /// A plugin's code, once one of its panels has shown.
 pub const Slot = struct {
     plugin: []const u8,
+    /// The module it started from (owned) and its plugin's panel count
+    /// then: another copy of the plugin (the user's gone, the
+    /// distribution's in use) is other code, started fresh.
+    module: []u8 = &.{},
+    panels: usize = 0,
     runner: ?*code_plugin.Runner = null,
     /// Why it couldn't start ("Not started: …"); null once it has.
     failed: ?[]const u8 = null,
@@ -102,14 +107,18 @@ pub const PluginPanels = struct {
         var i: usize = 0;
         while (i < p.slots.items.len) {
             const s = p.slots.items[i];
-            const kept = for (p.list) |q| {
-                if (std.mem.eql(u8, q.plugin, s.plugin)) break true;
-            } else false;
-            if (kept) {
+            var count: usize = 0;
+            var same_module = false;
+            for (p.list) |q| if (std.mem.eql(u8, q.plugin, s.plugin)) {
+                count += 1;
+                same_module = std.mem.eql(u8, q.module, s.module);
+            };
+            if (count > 0 and count == s.panels and same_module) {
                 i += 1;
                 continue;
             }
             if (s.runner) |r| r.deinit();
+            gpa.free(s.module);
             gpa.destroy(s);
             _ = p.slots.orderedRemove(i);
         }
@@ -149,6 +158,7 @@ pub const PluginPanels = struct {
         const gpa = p.gpa orelse return;
         for (p.slots.items) |s| {
             if (s.runner) |r| r.deinit();
+            gpa.free(s.module);
             gpa.destroy(s);
         }
         p.slots.deinit(gpa);
@@ -189,18 +199,20 @@ pub const PluginPanels = struct {
         if (p.slotOf(panel.plugin)) |s| return s;
         const gpa = p.gpa.?;
         try p.slots.ensureUnusedCapacity(gpa, 1);
+        var count: usize = 0;
+        for (p.list) |q| if (std.mem.eql(u8, q.plugin, panel.plugin)) {
+            count += 1;
+        };
+        const module = try gpa.dupe(u8, panel.module);
+        errdefer gpa.free(module);
         const s = try gpa.create(Slot);
-        s.* = .{ .plugin = panel.plugin };
+        s.* = .{ .plugin = panel.plugin, .module = module, .panels = count };
         p.slots.appendAssumeCapacity(s);
         // Out of memory: no slot, so the next frame tries again.
         errdefer {
             _ = p.slots.pop();
             gpa.destroy(s);
         }
-        var count: usize = 0;
-        for (p.list) |q| if (std.mem.eql(u8, q.plugin, panel.plugin)) {
-            count += 1;
-        };
         var why: []const u8 = "";
         const bytes = plugin.readModule(gpa, p.io.?, panel.module, panel.module_from, &why) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -430,4 +442,30 @@ test "plugin panels (#235): out of memory at each allocation leaves no half-made
             try p.set(a, testing.io, &.{});
         }
     }.run, .{&pets});
+}
+
+test "plugin panels (#332 review): a plugin of the same id from another copy (its module or panels changed) starts fresh; settings alone keep it" {
+    const one: plugin.Plugin = .{
+        .id = "pets",
+        .name = "Pets",
+        .version = "1.0.0",
+        .path = "src/testdata/plugins",
+        .source = .user,
+        .code = .{ .module = "src/testdata/plugins/draw.wasm", .panels = &.{.{ .id = "pets", .title = "Pets" }} },
+    };
+    var two = one;
+    two.source = .distribution;
+    two.code = .{ .module = "src/testdata/plugins/draw.wasm", .panels = &.{ .{ .id = "pets", .title = "Pets" }, .{ .id = "pets2", .title = "More pets" } } };
+    var p: PluginPanels = .{};
+    defer p.deinit();
+    try p.set(testing.allocator, testing.io, &.{&one});
+    _ = try p.slotFor(p.list[0], true, 0, 20, 4);
+    // The same plugin again (a settings reload): its code kept.
+    try p.set(testing.allocator, testing.io, &.{&one});
+    try testing.expect(p.slotOf("pets") != null);
+    // Another copy with two panels: the one-panel code dropped.
+    try p.set(testing.allocator, testing.io, &.{&two});
+    try testing.expect(p.slotOf("pets") == null);
+    _ = try p.slotFor(p.list[1], true, 0, 20, 4);
+    try testing.expect(p.slotOf("pets").?.runner != null);
 }

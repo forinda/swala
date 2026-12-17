@@ -407,7 +407,12 @@ test "formatters (#298 review): one that closes its output and keeps running is 
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const path = try script(&tmp, "fmt", "#!/bin/sh\nexec 1>&- 2>&-\nsleep 30\n");
+    var dbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = dbuf[0..try tmp.dir.realPathFile(testing.io, ".", &dbuf)];
+    // A process of its own below it (#332 review): killed with it.
+    const body = try std.fmt.allocPrint(testing.allocator, "#!/bin/sh\nexec 1>&- 2>&-\nsleep 30 &\necho $! > '{s}/pid'\nwait\n", .{dir});
+    defer testing.allocator.free(body);
+    const path = try script(&tmp, "fmt", body);
     defer testing.allocator.free(path);
     const t = std.Io.Timestamp.now(testing.io, .awake);
     const j = try Job.start(testing.allocator, testing.io, &.{path}, null, "x", null, .{ .timeout_ms = 300 });
@@ -417,6 +422,28 @@ test "formatters (#298 review): one that closes its output and keeps running is 
         try testing.io.sleep(.fromMilliseconds(5), .awake);
     }
     try testing.expect(std.mem.indexOf(u8, j.outcome.failed, "took longer than") != null);
+    var pbuf: [32]u8 = undefined;
+    const pid_text = std.mem.trim(u8, try tmp.dir.readFile(testing.io, "pid", &pbuf), " \n");
+    const pid = try std.fmt.parseInt(std.os.linux.pid_t, pid_text, 10);
+    // Gone, or a zombie its new parent hasn't reaped yet.
+    var gone = false;
+    for (0..200) |_| {
+        var sbuf: [64]u8 = undefined;
+        const stat_path = try std.fmt.bufPrint(&sbuf, "/proc/{d}/stat", .{pid});
+        var tbuf: [512]u8 = undefined;
+        const stat = std.Io.Dir.cwd().readFile(testing.io, stat_path, &tbuf) catch {
+            gone = true;
+            break;
+        };
+        const close = std.mem.lastIndexOfScalar(u8, stat, ')') orelse break;
+        if (stat.len > close + 2 and stat[close + 2] == 'Z') {
+            gone = true;
+            break;
+        }
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    if (!gone) _ = std.os.linux.kill(pid, std.os.linux.SIG.KILL);
+    try testing.expect(gone);
 }
 
 test "formatters (#298 review): one that doesn't read a big input is killed at the timeout, not waited for" {

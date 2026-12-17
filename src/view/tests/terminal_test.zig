@@ -582,7 +582,7 @@ test "terminal (#298 review): text after a wide character is drawn at its own co
     try h.frame();
     h.w.inject(.{ .text = .init("clear; printf '\\344\\270\\255Q\\n'") });
     h.key(.enter, .{});
-    try waitFor(&h, "Q");
+    try waitFor(&h, "中Q");
     var f = try h.ui.begin(800, 900, 1);
     try h.view.build(&f);
     try f.end();
@@ -624,4 +624,67 @@ test "terminal (#298 review): a tab closed before its shell has ended: the shell
         try std.testing.io.sleep(.fromMilliseconds(10), .awake);
         try h.frame();
     }
+}
+
+test "terminal (#332 review): Ctrl+K, Ctrl+K, then a key of no chord: both Ctrl+Ks the shell's" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("cat -v") });
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
+    h.key(.k, .{ .ctrl = true });
+    h.key(.k, .{ .ctrl = true });
+    h.key(.q, .{ .ctrl = true, .alt = true });
+    h.w.inject(.{ .text = .init("Z") });
+    h.key(.enter, .{});
+    try waitFor(&h, "^K^K");
+}
+
+test "terminal (#332 review): a chord stroke held before Ctrl+Shift+V reaches the shell before the pasted text" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("cat -v") });
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
+    _ = try h.w.setClipboard("PQ");
+    h.key(.k, .{ .ctrl = true });
+    h.key(.v, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    h.w.inject(.paste);
+    try h.frame();
+    h.key(.enter, .{});
+    try waitFor(&h, "^KPQ");
+}
+
+test "terminal (#332 review): a chord that starts with a key typing text isn't held over the terminal: the text is the shell's" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    try h.view.keymap.bind("a b", .select_theme);
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("echo ") });
+    // As a keyboard sends them: the press, its text, the release.
+    for ([_]struct { zui.Key, []const u8 }{ .{ .a, "a" }, .{ .x, "x" } }) |kt| {
+        h.w.inject(.{ .key = .{ .key = kt[0], .code = 0, .mods = .{}, .pressed = true } });
+        h.w.inject(.{ .text = .init(kt[1]) });
+        h.w.inject(.{ .key = .{ .key = kt[0], .code = 0, .mods = .{}, .pressed = false } });
+    }
+    h.w.inject(.{ .text = .init("ZZ") });
+    h.key(.enter, .{});
+    try waitFor(&h, "\naxZZ");
 }

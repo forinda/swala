@@ -372,16 +372,64 @@ test "#263 (#298 review): `zig version` asked off the frame: a Zig that hangs do
     s.server = sv;
     var net: Net = .{};
     // One that hangs: asked, and the window goes on.
-    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zigbin/zig", .data = "#!/bin/sh\nsleep 30\n", .flags = .{ .permissions = .executable_file } });
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zigbin/zig", .data = "#!/bin/sh\nexec /bin/sleep 2\n", .flags = .{ .permissions = .executable_file } });
     const t = std.Io.Timestamp.now(testing.io, .awake);
     try bar.begin(&r.view, &net, sv);
     try testing.expect(t.untilNow(testing.io, .awake).toMilliseconds() < 1000);
     try testing.expectEqual(.version, s.step);
     s.cancelProbe();
+    // The cancelled one drained, so the next asks afresh (a probe still
+    // running would be its answer).
+    for (0..800) |_| {
+        try bar.probed(&r.view, &net);
+        if (s.probe == null) break;
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try testing.expect(s.probe == null);
+    try testing.expectEqual(.file, s.step);
     // One that answers: the catalog asked for its version.
     try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zigbin/zig", .data = "#!/bin/sh\necho 0.15.1\n", .flags = .{ .permissions = .executable_file } });
     try bar.begin(&r.view, &net, sv);
     for (0..400) |_| {
+        try bar.probed(&r.view, &net);
+        if (s.step != .version) break;
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try testing.expectEqual(.catalog, s.step);
+    try testing.expect(std.mem.indexOf(u8, net.url(), "zig_version=0.15.1") != null);
+}
+
+test "#263 (#332 review): a probe running when the offer is reset (a folder switched) isn't the next one's answer" {
+    if (@import("../../lsp/download.zig").system == null or @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try zigRig(&r, &servers);
+    defer r.deinit();
+    const a = r.arena.allocator();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try a.dupe(u8, buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)]);
+    try r.tmp.dir.createDirPath(testing.io, "zigbin");
+    var env: @import("../../env_probe.zig").Env = .{ .gpa = testing.allocator, .process = .init(testing.allocator) };
+    defer env.deinit();
+    try env.process.put("PATH", try std.fmt.allocPrint(a, "{s}/zigbin", .{root}));
+    r.files.env = &env;
+    defer r.files.env = null;
+    const s = &r.view.server_download;
+    const sv = r.servers.offer().?;
+    s.server = sv;
+    var net: Net = .{};
+    // The old folder's Zig: slow, and it says another version.
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zigbin/zig", .data = "#!/bin/sh\n/bin/sleep 1\necho 0.13.0\n", .flags = .{ .permissions = .executable_file } });
+    try bar.begin(&r.view, &net, sv);
+    try testing.io.sleep(.fromMilliseconds(100), .awake);
+    s.reset();
+    s.server = sv;
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zigbin/zig", .data = "#!/bin/sh\necho 0.15.1\n", .flags = .{ .permissions = .executable_file } });
+    try bar.begin(&r.view, &net, sv);
+    for (0..800) |_| {
         try bar.probed(&r.view, &net);
         if (s.step != .version) break;
         try testing.io.sleep(.fromMilliseconds(5), .awake);

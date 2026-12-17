@@ -254,3 +254,46 @@ test "#262 (#298 review): a workspace query typed while the server restarts is a
     for (0..3) |_| try r.frame();
     try testing.expectEqualStrings("oth", (try r.last("workspace/symbol")).object.get("params").?.object.get("query").?.string);
 }
+
+test "#262 (#332 review): a snapshot of another folder isn't compared against this one" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try watchRig(&r);
+    defer r.deinit();
+    const info = @import("../lsp_info.zig");
+    try r.tmp.dir.createDirPath(testing.io, "b");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b/b.zig", .data = "" });
+    const real_root = r.view.project.root;
+    defer r.view.project.root = real_root;
+    try info.focusLost(&r.view);
+    // Another folder open now (its own files, none of the first's).
+    r.view.project.root = try std.fmt.allocPrint(r.arena.allocator(), "{s}/b", .{real_root});
+    try info.focusBack(&r.view);
+    try r.frame();
+    try testing.expectEqual([3]usize{ 0, 0, 0 }, try watched(&r));
+}
+
+test "#262 (#332 review): out of memory at any point of a focus back leaves the snapshot whole (no double free)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try watchRig(&r);
+    defer r.deinit();
+    const info = @import("../lsp_info.zig");
+    try info.focusLost(&r.view);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "new.zig", .data = "" });
+    const gpa = r.view.editor.gpa;
+    defer r.view.editor.gpa = gpa;
+    var failing: std.testing.FailingAllocator = .init(gpa, .{});
+    var i: usize = 0;
+    while (i < 500) : (i += 1) {
+        failing = .init(gpa, .{ .fail_index = i });
+        r.view.editor.gpa = failing.allocator();
+        const res = info.focusBack(&r.view);
+        r.view.editor.gpa = gpa;
+        if (res) |_| break else |e| try testing.expectEqual(error.OutOfMemory, e);
+        // Away again, so the next try compares.
+        try info.focusLost(&r.view);
+    }
+    try testing.expect(i < 500);
+    failing = .init(gpa, .{});
+}

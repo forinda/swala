@@ -575,6 +575,16 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
             warn("{s}/plugin.json: contributes.settings.{s}: server {s} isn't the plugin's; left out", .{ p.path, st.key, name });
             continue;
         };
+        // A server's settings nest by their keys' dots: one key inside
+        // another kept for the same server can't be both a value and an
+        // object.
+        if (st.server) |sv| if (for (props[0..kept]) |*o| {
+            if (o.server == null or !std.mem.eql(u8, o.server.?, sv)) continue;
+            if (keyInside(o.key, st.key) or keyInside(st.key, o.key)) break o.key;
+        } else null) |other| {
+            warn("{s}/plugin.json: contributes.settings.{s}: inside {s} (or it inside it) for the same server; left out", .{ p.path, st.key, other });
+            continue;
+        };
         props[kept] = st;
         kept += 1;
     }
@@ -622,16 +632,6 @@ fn settingsOf(a: std.mem.Allocator, path: []const u8, v: std.json.Value) error{O
         }
         const key = e.key_ptr.*;
         if (settingOf(a, path, key, e.value_ptr.*)) |st| {
-            // A server's settings nest by their keys' dots: one key
-            // inside another for the same server can't be both a value
-            // and an object.
-            if (st.server) |sv| if (for (list.items) |*o| {
-                if (o.server == null or !std.mem.eql(u8, o.server.?, sv)) continue;
-                if (keyInside(o.key, st.key) or keyInside(st.key, o.key)) break o.key;
-            } else null) |other| {
-                warn("{s}/plugin.json: contributes.settings.{s}: inside {s} (or it inside it) for the same server; left out", .{ path, key, other });
-                continue;
-            };
             try list.append(a, st);
         } else |why| switch (why) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -2774,4 +2774,22 @@ test "a manifest's settings (#298 review): one key inside another for the same s
     , "python")).?;
     try testing.expectEqual(2, p.settings.properties.len);
     try testing.expect(std.mem.indexOf(u8, last_warning, "python.analysis") != null and std.mem.indexOf(u8, last_warning, "python.analysis.mode") != null);
+}
+
+test "a manifest's settings (#332 review): a key left out (not the plugin's) doesn't take a key inside it with it" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "python", "name": "Python", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": {
+        \\    "settings": { "properties": {
+        \\      "python": { "type": "boolean", "default": true, "server": "pyright" },
+        \\      "python.analysis": { "type": "boolean", "default": true, "server": "pyright" } } },
+        \\    "language_servers": [ { "name": "pyright", "language": "python", "file_types": [".py"], "command": ["pyright-langserver", "--stdio"] } ] } }
+    , "python")).?;
+    try testing.expectEqual(1, p.settings.properties.len);
+    try testing.expectEqualStrings("python.analysis", p.settings.properties[0].key);
 }

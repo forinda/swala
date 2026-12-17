@@ -88,6 +88,12 @@ pub fn encode(key: zui.Key, mods: zui.Mods, app_cursor: bool, buf: *[16]u8) ?[]c
 /// The character a printable key types on a US layout, shifted or not.
 // ponytail: US layout only; the layout's keysym (zui's key events
 // carrying it) for others.
+/// Whether a stroke types text (a `text` event of its own follows its
+/// press): a character key without Ctrl or Alt.
+pub fn typesText(key: zui.Key, ctrl: bool, alt: bool) bool {
+    return !ctrl and !alt and printable(key, false) != null;
+}
+
 fn printable(key: zui.Key, shift: bool) ?u8 {
     const pairs = [_]struct { zui.Key, u8, u8 }{
         .{ .@"1", '1', '!' },      .{ .@"2", '2', '@' },         .{ .@"3", '3', '#' },          .{ .@"4", '4', '$' },

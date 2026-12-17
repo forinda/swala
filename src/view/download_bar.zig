@@ -53,13 +53,17 @@ pub const State = struct {
     arena: ?std.heap.ArenaAllocator = null,
     /// `zig version` running off the frame (#263), for `step` `.version`.
     probe: ?*format.Job = null,
+    /// `probe` was asked for an offer since reset (another folder's,
+    /// another environment's): its answer is no one's, and a new ask
+    /// waits for it to end (`probed`) and asks afresh.
+    probe_stale: bool = false,
 
     const Found = @FieldType(catalog.Answer, "found");
 
     /// Back to no offer, `serial` kept.
     pub fn reset(s: *State) void {
         if (s.arena) |*a| a.deinit();
-        s.* = .{ .serial = s.serial, .probe = s.probe };
+        s.* = .{ .serial = s.serial, .probe = s.probe, .probe_stale = s.probe != null };
     }
 
     /// `reset`, and a probe still running waited for and freed.
@@ -264,13 +268,17 @@ fn ask(v: *View, sv: *Servers.Server) !void {
         return s.fail("Zig isn't installed, and {s} needs it; install Zig first", .{nameOf(sv)});
     s.why_len = 0;
     s.step = .version;
-    // One still running from before: its answer is this one's.
+    // One still running from before: its answer is this one's, unless
+    // it's from before a reset (`probed` asks again once it ends).
     if (s.probe != null) return;
     // `zig version` on a thread of its own, bounded: a Zig that hangs
     // doesn't stop the window (`probed` takes its answer).
     var env = try format.envFor(gpa, fs.env, root, fs.config.env);
     defer if (env) |*e| e.deinit();
-    s.probe = format.Job.start(gpa, fs.io, &.{ zig, "version" }, null, "", .{ .ctx = fs.wake.ctx, .call = fs.wake.call }, .{ .env = if (env) |*e| e else null, .timeout_ms = version_ms }) catch |e| return s.fail("{s} didn't start ({t})", .{ zig, e });
+    s.probe = format.Job.start(gpa, fs.io, &.{ zig, "version" }, null, "", .{ .ctx = fs.wake.ctx, .call = fs.wake.call }, .{ .env = if (env) |*e| e else null, .timeout_ms = version_ms }) catch |e| {
+        s.step = .file;
+        return s.fail("{s} didn't start ({t})", .{ zig, e });
+    };
 }
 
 /// `zig version`, at most.
@@ -282,9 +290,17 @@ pub fn probed(v: *View, f: anytype) !void {
     const s = &v.server_download;
     const j = s.probe orelse return;
     if (!j.done()) return;
+    const stale = s.probe_stale;
     defer j.deinit();
     s.probe = null;
+    s.probe_stale = false;
     if (s.step != .version) return; // cancelled, or the bar gone
+    if (stale) {
+        // Asked for since: its own probe now.
+        const servers = v.servers orelse return;
+        const sv = live(s, servers, null) orelse return;
+        return ask(v, sv);
+    }
     s.step = .file;
     const servers = v.servers orelse return;
     const sv = live(s, servers, null) orelse return;

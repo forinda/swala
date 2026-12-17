@@ -114,11 +114,17 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []cons
 }
 
 /// The download `bin/.<name>.download` read whole (at most `max_size`),
-/// for checks made on the same bytes `installFrom` unpacks. Owned.
+/// for checks made on the same bytes `installFrom` unpacks. Owned. One
+/// that can't be read (too big above all) is deleted.
 pub fn readDownload(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []const u8) ![]u8 {
+    return readLimited(gpa, io, bin, name, max_size);
+}
+
+fn readLimited(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []const u8, limit: usize) ![]u8 {
     var dl_buf: [std.fs.max_name_bytes + 16]u8 = undefined;
     const got = try std.fmt.bufPrint(&dl_buf, ".{s}.download", .{name});
-    return bin.readFileAlloc(io, got, gpa, .limited(max_size));
+    errdefer bin.deleteFile(io, got) catch {};
+    return bin.readFileAlloc(io, got, gpa, .limited(limit));
 }
 
 /// `install` from `bytes`, the download as read once: unpacked only
@@ -392,4 +398,12 @@ test "server downloads (#298 review): install unpacks only the bytes its SHA-256
     try tmp.dir.writeFile(testing.io, .{ .sub_path = ".ra.download", .data = other });
     try testing.expectError(error.Checksum, install(testing.allocator, testing.io, tmp.dir, "ra", .{ .url = "https://x", .sha256 = sum, .size = gz.len, .format = .gz }));
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "ra", .{}));
+}
+
+test "download (#332 review): a download that can't be read (past its limit) is deleted" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".srv.download", .data = "0123456789" });
+    try testing.expectError(error.StreamTooLong, readLimited(testing.allocator, testing.io, tmp.dir, "srv", 4));
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, ".srv.download", .{}));
 }

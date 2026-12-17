@@ -144,10 +144,19 @@ pub const Ctx = struct {
     /// The executable bit a whole file is staged with: the file's own
     /// where `core.fileMode` says it counts, else `executable`'s.
     fn diskExecutable(c: *Ctx) Error!bool {
-        if (comptime !std.Io.File.Permissions.has_executable_bit) return c.executable();
-        if (!@import("git/status.zig").Config.read(c.repo.gpa, c.repo.io, &c.repo).file_mode) return c.executable();
-        const st = std.Io.Dir.cwd().statFile(c.repo.io, c.abs, .{}) catch return c.executable();
+        if (comptime !std.Io.File.Permissions.has_executable_bit) return c.wholeExecutable();
+        if (!@import("git/status.zig").Config.read(c.repo.gpa, c.repo.io, &c.repo).file_mode) return c.wholeExecutable();
+        const st = std.Io.Dir.cwd().statFile(c.repo.io, c.abs, .{}) catch return c.wholeExecutable();
         return st.permissions.toMode() & 0o100 != 0;
+    }
+
+    /// `executable` for a whole file: a conflict's stages are what it
+    /// replaces, so HEAD's mode (else a regular file's), not a refusal.
+    fn wholeExecutable(c: *Ctx) Error!bool {
+        return c.executable() catch |e| switch (e) {
+            error.Conflicted => if (try c.headEntry()) |h| h.mode == 0o100755 else false,
+            else => e,
+        };
     }
 
     /// The executable bit part of a file is staged with: the index's,
@@ -206,6 +215,38 @@ fn applied(a_alloc: std.mem.Allocator, a: []const u8, b: []const u8, h: diff.Hun
     return std.mem.concat(a_alloc, u8, &.{ a[0..a_from], b[b_from..b_to], a[a_to..] });
 }
 
+/// `a` with every one of `hunks` (in order, not overlapping, as `diff`
+/// gives them) applied: their lines of `a` replaced by `b`'s, in one pass
+/// (line starts found once, the result written once).
+fn appliedMany(al: std.mem.Allocator, a: []const u8, b: []const u8, hunks: []const diff.Hunk) error{OutOfMemory}![]u8 {
+    var scratch: std.heap.ArenaAllocator = .init(al);
+    defer scratch.deinit();
+    const as = try starts(scratch.allocator(), a);
+    const bs = try starts(scratch.allocator(), b);
+    const a_last: u32 = @intCast(as.len - 1);
+    const b_last: u32 = @intCast(bs.len - 1);
+    var size: usize = a.len;
+    for (hunks) |h| {
+        size -= as[@min(h.a + h.a_len, a_last)] - as[@min(h.a, a_last)];
+        size += bs[@min(h.b + h.b_len, b_last)] - bs[@min(h.b, b_last)];
+    }
+    const out = try al.alloc(u8, size);
+    var at: usize = 0;
+    var from: usize = 0;
+    for (hunks) |h| {
+        const a_from = as[@min(h.a, a_last)];
+        const a_to = as[@min(h.a + h.a_len, a_last)];
+        const piece = b[bs[@min(h.b, b_last)]..bs[@min(h.b + h.b_len, b_last)]];
+        @memcpy(out[at..][0 .. a_from - from], a[from..a_from]);
+        at += a_from - from;
+        @memcpy(out[at..][0..piece.len], piece);
+        at += piece.len;
+        from = a_to;
+    }
+    @memcpy(out[at..], a[from..]);
+    return out;
+}
+
 /// The file's bytes on disk; null when it's gone. Anything but a regular
 /// file (a symbolic link above all: its target's bytes aren't the
 /// file's) is refused, checked without following links.
@@ -237,36 +278,44 @@ pub fn stageChange(c: *Ctx, line: u32, len: u32) Error!void {
     };
     const index_text = if (entry) |e| try c.blob(e.oid) else "";
     const hunks = try diff.lines(a, index_text, now, .{});
-    // The changes touching the lines, applied from the last back so each
-    // one's place in the index's text still holds.
-    var text: []const u8 = index_text;
-    var any = false;
-    var k = hunks.len;
-    while (k > 0) {
-        k -= 1;
-        const h = hunks[k];
-        if (!(h.b < line + @max(len, 1) and line < h.b + @max(h.b_len, 1))) continue;
-        text = try applied(a, text, now, h);
-        any = true;
-    }
-    if (!any) return error.NoChange;
+    // The changes touching the lines, applied together in one pass.
+    var picked: std.ArrayList(diff.Hunk) = .empty;
+    // A deletion counts at either edge of the lines (as Review's marks
+    // count it unstaged); other changes when they overlap them.
+    for (hunks) |h| if (if (h.b_len == 0)
+        line <= h.b and h.b <= line + len
+    else
+        h.b < line + @max(len, 1) and line < h.b + h.b_len) try picked.append(a, h);
+    if (picked.items.len == 0) return error.NoChange;
+    const text = try appliedMany(a, index_text, now, picked.items);
     try write.stageOver(&c.repo, c.rel, text, try c.executable(), base);
 }
 
-/// Unstages the HEAD→index change at the index's `line`.
+/// Unstages the HEAD→index change at the index's `line`. Refused
+/// (`Changed`) when the index changed since it was read.
 pub fn unstageChange(c: *Ctx, line: u32) Error!void {
+    return unstageAt(c, line, try c.indexEntry());
+}
+
+/// `unstageChange` against `entry`, the index's entry as read: the
+/// change worked out from it, and written only over it.
+fn unstageAt(c: *Ctx, line: u32, entry: ?Entry) Error!void {
     const a = c.arena.allocator();
-    const head = try c.headText();
-    const index_text = try c.indexText();
+    const base: write.Base = .{ .entry = if (entry) |e| e.oid else null };
+    const head_entry = try c.headEntry();
+    const head = if (head_entry) |h| try c.blob(h.oid) else "";
+    const index_text = if (entry) |e| try c.blob(e.oid) else "";
     const hunks = try diff.lines(a, head, index_text, .{});
     const h = hunkAtB(hunks, line) orelse return error.NoChange;
     // Reversed: the index's lines replaced by HEAD's.
     const back = try applied(a, index_text, head, .{ .a = h.b, .a_len = h.b_len, .b = h.a, .b_len = h.a_len });
-    const exec = try c.executable();
     // Back to HEAD's whole: the entry as HEAD has it.
-    if (std.mem.eql(u8, back, head)) return unstageFile(c);
-    const entry = try c.indexEntry();
-    try write.stageOver(&c.repo, c.rel, back, exec, .{ .entry = if (entry) |e| e.oid else null });
+    if (std.mem.eql(u8, back, head)) {
+        const he = head_entry orelse return write.unstageOver(&c.repo, c.rel, null, base);
+        return write.unstageOver(&c.repo, c.rel, .{ .oid = he.oid, .mode = he.mode, .size = @truncate(head.len) }, base);
+    }
+    const exec = if (entry) |e| e.mode == 0o100755 else if (head_entry) |he| he.mode == 0o100755 else false;
+    try write.stageOver(&c.repo, c.rel, back, exec, base);
 }
 
 /// The work tree's `line` as a line of the index's text: moved through
@@ -498,6 +547,33 @@ test "staging (#298 review): a conflicted file's index text is refused, not read
     try testing.expectError(error.Conflicted, c.indexText());
 }
 
+test "staging (#332 review): a conflict resolved and saved stages whole with core.fileMode off, its stages replaced" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const paths = try repoWith(&tmp, "1\n", "1\n") orelse return error.SkipZigTest;
+    defer for (paths) |p| testing.allocator.free(p);
+    const root, const abs = paths;
+    testing.allocator.free((try git(root, &.{ "config", "core.fileMode", "false" })).?);
+    testing.allocator.free((try git(root, &.{ "checkout", "-q", "-b", "other" })).?);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "2\n" });
+    testing.allocator.free((try git(root, &.{ "commit", "-q", "-am", "two" })).?);
+    testing.allocator.free((try git(root, &.{ "checkout", "-q", "main" })).?);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "3\n" });
+    testing.allocator.free((try git(root, &.{ "commit", "-q", "-am", "three" })).?);
+    try testing.expectError(error.GitFailed, git(root, &.{ "merge", "-q", "other" }));
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "resolved\n" });
+    var c = (try Ctx.open(testing.allocator, testing.io, abs)).?;
+    defer c.deinit();
+    try stageFile(&c);
+    const staged = (try git(root, &.{ "ls-files", "-s" })).?;
+    defer testing.allocator.free(staged);
+    // One stage-0 entry, not a regular file's mode made executable.
+    try testing.expect(std.mem.startsWith(u8, staged, "100644 "));
+    try testing.expect(std.mem.endsWith(u8, std.mem.trimEnd(u8, staged, "\n"), "\t0\ta.txt") or std.mem.indexOf(u8, staged, " 0\ta.txt") != null);
+    try testing.expectEqual(1, std.mem.count(u8, staged, "\n"));
+}
+
 test "staging (#298 review): a path below the work tree in index form, either separator on Windows" {
     const a = testing.allocator;
     const posix = (try relPath(a, "/r", "/r/sub", "n", false)).?;
@@ -515,4 +591,79 @@ test "staging (#298 review): a path below the work tree in index form, either se
     const odd = (try relPath(a, "/r", "/r/a\\b", "n", false)).?;
     defer a.free(odd);
     try testing.expectEqualStrings("a\\b/n", odd);
+}
+
+test "staging (#332 review): many changes applied in one pass: the result of applying each, its allocations not one per change" {
+    const a = testing.allocator;
+    var old: std.ArrayList(u8) = .empty;
+    defer old.deinit(a);
+    var new: std.ArrayList(u8) = .empty;
+    defer new.deinit(a);
+    for (0..1000) |i| {
+        try old.print(a, "line {d}\n", .{i});
+        try new.print(a, "{s} {d}\n", .{ if (i % 2 == 0) "LINE" else "line", i });
+    }
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const hunks = try diff.lines(arena.allocator(), old.items, new.items, .{});
+    try testing.expect(hunks.len >= 400);
+    // One by one, from the last back: what it must equal.
+    var want: []const u8 = old.items;
+    var k = hunks.len;
+    while (k > 0) {
+        k -= 1;
+        want = try applied(arena.allocator(), want, new.items, hunks[k]);
+    }
+    var counting: std.testing.FailingAllocator = .init(a, .{});
+    const got = try appliedMany(counting.allocator(), old.items, new.items, hunks);
+    defer counting.allocator().free(got);
+    try testing.expectEqualStrings(want, got);
+    try testing.expectEqualStrings(new.items, got);
+    try testing.expect(counting.alloc_index < 16);
+}
+
+test "staging (#332 review): an unstage worked out from one index, the index changed since: refused, the newer index kept" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const paths = try repoWith(&tmp, "1\n2\n3\n4\n5\n6\n7\n8\n", "1\nTWO\n3\n4\n5\n6\nSEVEN\n8\n") orelse return error.SkipZigTest;
+    defer for (paths) |p| testing.allocator.free(p);
+    const root, const abs = paths;
+    var c = (try Ctx.open(testing.allocator, testing.io, abs)).?;
+    defer c.deinit();
+    // Both changes staged, then that index read.
+    testing.allocator.free((try git(root, &.{ "add", "a.txt" })).?);
+    const seen = try c.indexEntry();
+    // Another program stages something newer.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "1\nTWO\n3\nFOUR\n5\n6\nSEVEN\n8\n" });
+    testing.allocator.free((try git(root, &.{ "add", "a.txt" })).?);
+    // Unstaging one change as of the index first read: refused.
+    try testing.expectError(error.Changed, unstageAt(&c, 6, seen));
+    try expectGit(root, &.{ "show", ":a.txt" }, "1\nTWO\n3\nFOUR\n5\n6\nSEVEN\n8\n");
+    // One change staged, read; a newer one staged meanwhile: unstaging
+    // the one (back to HEAD whole) refused too.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "1\nTWO\n3\n4\n5\n6\n7\n8\n" });
+    testing.allocator.free((try git(root, &.{ "add", "a.txt" })).?);
+    const one = try c.indexEntry();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "1\nTWO\n3\n4\n5\n6\n7\nEIGHT\n" });
+    testing.allocator.free((try git(root, &.{ "add", "a.txt" })).?);
+    try testing.expectError(error.Changed, unstageAt(&c, 1, one));
+    try expectGit(root, &.{ "show", ":a.txt" }, "1\nTWO\n3\n4\n5\n6\n7\nEIGHT\n");
+}
+
+test "staging (#332 review): a change whose replaced line is staged stages the deletion just after it too" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // HEAD a b c; work tree a B (b replaced, c gone); B staged alone.
+    const paths = try repoWith(&tmp, "a\nb\nc\n", "a\nB\nc\n") orelse return error.SkipZigTest;
+    defer for (paths) |p| testing.allocator.free(p);
+    const root, const abs = paths;
+    testing.allocator.free((try git(root, &.{ "add", "a.txt" })).?);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "a\nB\n" });
+    var c = (try Ctx.open(testing.allocator, testing.io, abs)).?;
+    defer c.deinit();
+    // Review's change from HEAD: the work tree's line 1, one long.
+    try stageChange(&c, 1, 1);
+    try expectGit(root, &.{ "show", ":a.txt" }, "a\nB\n");
 }

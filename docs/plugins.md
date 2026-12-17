@@ -192,7 +192,7 @@ swala comes with three plugins, installed with it in `share/swala/plugins/`:
 
 Each server is found on `PATH` first. If typescript-language-server isn't there, swala offers to download its pinned
 release from npm into `~/.local/share/swala/servers/typescript/bin/`, and then Node.js too if there's none on `PATH`
-(version 20 or later). Emmet's server comes with libraries of its own, so it is installed
+(version 22.22.2 or later). Emmet's server comes with libraries of its own, so it is installed
 with npm (`npm install -g @olrtg/emmet-language-server`), as its install hint says, and needs Node.js and npm on `PATH`.
 
 Turn either off like any plugin (`"plugins": { "disabled": ["emmet"] }`). A plugin of the same id in your plugins

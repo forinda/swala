@@ -149,9 +149,21 @@ pub const PluginValue = struct {
 
     pub const Check = struct { setting: *const plugin.Setting, value: plugin.Value };
 
+    /// The value as `st` reads it: checked by `st`, else by a
+    /// declaration of the same schema (plugins scanned anew while these
+    /// settings are kept: the old ones stay readable, `Startup.retired`).
     fn checkOf(pv: *const PluginValue, st: *const plugin.Setting) ?plugin.Value {
         for (pv.checks) |k| if (k.setting == st) return k.value;
+        for (pv.checks) |k| if (sameSchema(k.setting, st)) return k.value;
         return null;
+    }
+
+    fn sameSchema(a: *const plugin.Setting, b: *const plugin.Setting) bool {
+        if (!std.mem.eql(u8, a.key, b.key) or std.meta.activeTag(a.default) != std.meta.activeTag(b.default)) return false;
+        if (a.minimum != b.minimum or a.maximum != b.maximum or a.int_minimum != b.int_minimum or a.int_maximum != b.int_maximum or a.max_length != b.max_length) return false;
+        if (a.choices.len != b.choices.len) return false;
+        for (a.choices, b.choices) |x, y| if (!std.mem.eql(u8, x, y)) return false;
+        return true;
     }
 };
 
@@ -2040,4 +2052,18 @@ test "plugin settings (#298 review): two plugins declaring one key: each reads i
     var d = try loadTest(&tmp, "{}", "{ \"python.mode\": true, \"plugins\": { \"disabled\": [\"pya\"] } }", &set);
     defer d.deinit();
     try testing.expectEqual(true, d.setting(b_st).boolean);
+}
+
+test "config (#332 review): a plugin's setting declared again (plugins scanned anew, the settings kept) still finds its value" {
+    const old: plugin.Setting = .{ .key = "pets.kind", .default = .{ .string = "cat" }, .choices = &.{ "cat", "dog" } };
+    var again = old; // the same schema at another address
+    _ = &again;
+    const changed: plugin.Setting = .{ .key = "pets.kind", .default = .{ .boolean = false } };
+    const values = [_]PluginValue{.{ .key = "pets.kind", .value = .{ .string = "dog" }, .from = .user, .checks = &.{.{ .setting = &old, .value = .{ .string = "dog" } }} }};
+    const c: Config = .{ .plugin_values = &values };
+    try testing.expectEqualStrings("dog", c.setting(&again).string);
+    try testing.expectEqual(.user, c.settingFrom(&again).?);
+    // Its schema changed: not this value's.
+    try testing.expectEqual(false, c.setting(&changed).boolean);
+    try testing.expectEqual(null, c.settingFrom(&changed));
 }

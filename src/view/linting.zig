@@ -96,7 +96,10 @@ pub fn poll(v: *View) !void {
         const o = fs.bySerial(run.serial) orelse continue;
         // The linter as config says now: turned off or gone, nothing.
         const now = current(v, o, run.found) orelse continue;
-        if (run.again) {
+        // Its pattern changed since it started (a reload): the output
+        // was for the old one; run again (its declaration kept readable,
+        // `Startup.retired`).
+        if (run.again or !std.mem.eql(u8, now.linter.pattern, run.found.linter.pattern)) {
             _ = try start(v, o, now);
             continue;
         }
@@ -133,12 +136,14 @@ fn due(v: *View, o: *Files.Open, when: enum { open, save }) !Started {
     var out: Started = .done;
     for (found[0..n]) |f| {
         if (!(if (when == .open) f.linter.on_open else f.linter.on_save)) continue;
-        // One running: its result dropped, run again after.
+        // One running: on a save, its result dropped and run again
+        // after; on open (a try again for a linter refused room), it's
+        // this file's open-time run already.
         const running = for (v.linting.runs.items) |*r| {
             if (r.serial == o.serial and std.mem.eql(u8, r.found.plugin, f.plugin) and std.mem.eql(u8, r.found.linter.name, f.linter.name)) break r;
         } else null;
         if (running) |r| {
-            r.again = true;
+            if (when == .save) r.again = true;
             continue;
         }
         switch (try start(v, o, f)) {

@@ -210,6 +210,8 @@ pub const View = struct {
     /// quick open's list: what a focus back compares against.
     watch_files: []const []const u8 = &.{},
     watch_arena: ?std.heap.ArenaAllocator = null,
+    /// The folder `watch_files` were walked in (in `watch_arena`).
+    watch_root: []const u8 = "",
     /// Asks a selection command for its pattern (prompt.zig).
     prompt: Prompt = .{},
     /// What selection commands did, or why they refused, for a moment

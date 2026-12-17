@@ -254,6 +254,7 @@ pub fn focusLost(v: *View) !void {
         arena.deinit();
         return;
     };
+    v.watch_root = try arena.allocator().dupe(u8, v.project.root);
     v.watch_arena = arena;
     v.watch_files = files;
 }
@@ -271,17 +272,23 @@ pub fn focusBack(v: *View) !void {
     if (sv.servers.items.len == 0 or v.project.root.len == 0) return;
     const gpa = v.editor.gpa;
     var next: std.heap.ArenaAllocator = .init(gpa);
-    errdefer next.deinit();
+    var kept = false; // `next` is the view's once stored
+    errdefer if (!kept) next.deinit();
     const now = try v.walkProject(next.allocator()) orelse {
         next.deinit();
         return;
     };
+    const root = try next.allocator().dupe(u8, v.project.root);
     const old_arena = v.watch_arena;
     const old = v.watch_files;
+    const same = std.mem.eql(u8, v.watch_root, root);
     v.watch_arena = next;
     v.watch_files = now;
+    v.watch_root = root;
+    kept = true;
     var had = old_arena orelse return; // the first walk: nothing to compare
     defer had.deinit();
+    if (!same) return; // another folder's: nothing to compare either
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
