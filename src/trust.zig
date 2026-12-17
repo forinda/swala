@@ -27,6 +27,9 @@ const max_file = max * (std.fs.max_path_bytes + 1);
 pub const Trust = struct {
     /// The trusted folders, oldest first.
     folders: std.ArrayList([]u8) = .empty,
+    /// Counts the changes `set` made: work refused for trust is tried
+    /// again when it moves.
+    changes: u64 = 0,
 
     pub fn deinit(t: *Trust, gpa: std.mem.Allocator) void {
         for (t.folders.items) |p| gpa.free(p);
@@ -52,6 +55,7 @@ pub const Trust = struct {
         for (t.folders.items, 0..) |p, i| if (std.mem.eql(u8, p, f)) {
             if (trusted) return;
             gpa.free(t.folders.orderedRemove(i));
+            t.changes +%= 1;
             return;
         };
         if (!trusted) return;
@@ -59,6 +63,7 @@ pub const Trust = struct {
         const own = try gpa.dupe(u8, f);
         errdefer gpa.free(own);
         try t.folders.append(gpa, own);
+        t.changes +%= 1;
     }
 
     /// The list `text` holds; lines that aren't absolute paths left out.

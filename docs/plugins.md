@@ -98,12 +98,18 @@ The pattern is swala's regex with named groups:
 
 A new run's problems replace the last run's. Each run has 5 seconds, and its exit code doesn't matter. A run still
 going when the next one is due is run again once it ends. A result for text changed since its run began is dropped.
-The `linters` setting turns them off per language. Linters run only on files in a trusted folder, open or not: many read the config beside the file as code.
+The `linters` setting turns them off per language. Linters run only on files in a trusted folder, open or not: many read the config beside the file as code. A file opened before its folder was trusted is linted once it is. A linter turned off while it runs has its result dropped.
 
 A formatter is given the file's text on stdin and writes the formatted text on stdout, run in the folder open. It has
 5 seconds, and its output may be at most 8 times the input and 16 MiB. A non-zero exit, or output that isn't UTF-8,
 changes nothing, and the first line it wrote on stderr is shown. With no formatter for a language, Format Document
-asks its language server.
+asks its language server. As linters, a formatter runs only on files in a trusted folder (prettier, for one, runs a
+`.prettierrc.cjs` beside the file); elsewhere Format Document says why, and a save with `format_on_save` saves the
+file unformatted.
+
+Formatters and linters start in the environment their program was found in (the login shell's, the folder's, config's
+`env`), in a process group of their own: at the 5 seconds, it's killed with whatever it started, even one that closed
+its output and kept running.
 
 A grammar is a [tree-sitter](https://tree-sitter.github.io/) parser compiled as a shared library, at
 `grammars/<name>/<arch>-<os>.so` in the plugin's folder (`x86_64-linux.so`, `aarch64-linux.so`; `.dylib` and `.dll`

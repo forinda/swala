@@ -10,6 +10,7 @@
 //! kept), so carets, selections and decorations elsewhere stay.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const env_probe = @import("env_probe.zig");
 
 /// The whole run, at most.
@@ -45,11 +46,18 @@ pub const Job = struct {
     arena: std.heap.ArenaAllocator,
     wake: ?Wake,
     opts: Options = .{},
+    /// `Options.env`'s copy.
+    env: ?std.process.Environ.Map = null,
 
     pub const Options = struct {
         /// Any exit taken (a linter exits non-zero when it finds
         /// something); its output at most `max_output`, not by growth.
         any_exit: bool = false,
+        /// The environment it starts with (copied): the one its program
+        /// was found by (`envFor`). Null: swala's own.
+        env: ?*const std.process.Environ.Map = null,
+        /// The whole run, at most: reading its output and its exit.
+        timeout_ms: u32 = timeout_ms,
     };
 
     pub const Wake = struct { ctx: *anyopaque, call: *const fn (*anyopaque) void };
@@ -68,6 +76,9 @@ pub const Job = struct {
         j.argv = copy;
         j.cwd = if (cwd) |c| try a.dupe(u8, c) else null;
         j.input = try a.dupe(u8, input);
+        if (opts.env) |e| j.env = try e.clone(gpa);
+        errdefer if (j.env) |*e| e.deinit();
+        j.opts.env = null;
         j.thread = try std.Thread.spawn(.{}, run, .{j});
         return j;
     }
@@ -79,6 +90,7 @@ pub const Job = struct {
     /// Waits for the thread and frees the job and its outcome.
     pub fn deinit(j: *Job) void {
         j.thread.join();
+        if (j.env) |*e| e.deinit();
         j.arena.deinit();
         j.gpa.destroy(j);
     }
@@ -97,16 +109,20 @@ pub const Job = struct {
 
     fn format(j: *Job) error{OutOfMemory}!Outcome {
         const name = std.fs.path.basename(j.argv[0]);
-        const deadline: std.Io.Timeout = .{ .deadline = .fromNow(j.io, .{ .raw = .fromMilliseconds(timeout_ms), .clock = .awake }) };
+        const budget = j.opts.timeout_ms;
+        const started = std.Io.Timestamp.now(j.io, .awake);
+        const deadline: std.Io.Timeout = .{ .deadline = .fromNow(j.io, .{ .raw = .fromMilliseconds(budget), .clock = .awake }) };
         var child = std.process.spawn(j.io, .{
             .argv = j.argv,
             .cwd = if (j.cwd) |c| .{ .path = c } else .inherit,
+            .environ_map = if (j.env) |*e| e else null,
+            // A group of its own: what it starts (a script's commands)
+            // is killed with it, pipes and all.
+            .pgid = if (builtin.os.tag == .linux) 0 else null,
             .stdin = .pipe,
             .stdout = .pipe,
             .stderr = .pipe,
         }) catch |e| return j.fail("{s} didn't start ({t})", .{ name, e });
-        var killed = false;
-        defer if (!killed) child.kill(j.io);
         // stdin written on a thread of its own: a formatter writing as it
         // reads would fill its stdout while we wrote.
         const Feed = struct {
@@ -122,9 +138,18 @@ pub const Job = struct {
         child.stdin = null;
         const feeder = std.Thread.spawn(.{}, Feed.feed, .{ j.io, stdin, j.input }) catch |e| {
             stdin.close(j.io);
+            killGroup(&child);
+            child.kill(j.io);
             return j.fail("{s}: {t}", .{ name, e });
         };
         defer feeder.join();
+        // Killed before the feeder is joined (defers run last first): a
+        // write blocked on a child that doesn't read ends with it.
+        var killed = false;
+        defer if (!killed) {
+            killGroup(&child);
+            child.kill(j.io);
+        };
         const limit = if (j.opts.any_exit) max_output else @min(max_output, @max(4096, j.input.len * max_growth));
         var streams_buf: std.Io.File.MultiReader.Buffer(2) = undefined;
         var multi: std.Io.File.MultiReader = undefined;
@@ -135,10 +160,13 @@ pub const Job = struct {
             if (multi.reader(1).buffered().len > max_stderr) return j.fail("{s} wrote too much on stderr", .{name});
         } else |e| switch (e) {
             error.EndOfStream => {},
-            error.Timeout => return j.fail("{s} took longer than {d} s", .{ name, timeout_ms / 1000 }),
+            error.Timeout => return j.fail("{s} took longer than {d} s", .{ name, budget / 1000 }),
             else => return j.fail("{s}'s output wasn't read ({t})", .{ name, e }),
         }
         multi.checkAnyError() catch |e| return j.fail("{s}'s output wasn't read ({t})", .{ name, e });
+        // Its output closed, it may still run: its exit waited for to the
+        // same deadline, then it's killed.
+        if (!exitedBy(&child, j.io, started, budget)) return j.fail("{s} took longer than {d} s", .{ name, budget / 1000 });
         const term = child.wait(j.io) catch |e| return j.fail("{s}: {t}", .{ name, e });
         killed = true;
         const err_text = multi.reader(1).buffered();
@@ -154,6 +182,41 @@ pub const Job = struct {
         return .{ .text = try j.arena.allocator().dupe(u8, out) };
     }
 };
+
+/// SIGKILL to `child`'s process group (its own, `pgid` 0), so what it
+/// started goes too and no one holds its pipes.
+fn killGroup(child: *const std.process.Child) void {
+    if (builtin.os.tag != .linux) return;
+    const pid = child.id orelse return;
+    _ = std.os.linux.kill(-pid, .KILL);
+}
+
+/// Whether `child` has exited (not reaped: `wait` takes it at once) by
+/// `budget` ms from `started`.
+// ponytail: Linux only; elsewhere the wait isn't bounded (formatters and
+// linters run on Linux for now, as language servers do).
+fn exitedBy(child: *const std.process.Child, io: std.Io, started: std.Io.Timestamp, budget: u32) bool {
+    if (builtin.os.tag != .linux) return true;
+    const linux = std.os.linux;
+    const pid = child.id orelse return true;
+    while (true) {
+        var info = std.mem.zeroes(linux.siginfo_t);
+        const rc = linux.waitid(.PID, pid, &info, linux.W.EXITED | linux.W.NOHANG | linux.W.NOWAIT, null);
+        // Exited (or not ours to wait for: `wait` says so).
+        if (linux.errno(rc) != .SUCCESS) return true;
+        if (std.mem.readInt(i32, std.mem.asBytes(&info)[0..4], .little) != 0) return true;
+        if (started.untilNow(io, .awake).toMilliseconds() >= budget) return false;
+        io.sleep(.fromMilliseconds(5), .awake) catch return false;
+    }
+}
+
+/// The environment a tool found by `program` starts with: `env` with
+/// the folder's and config's variables (null: swala's own, as without
+/// `env`). The caller frees it.
+pub fn envFor(gpa: std.mem.Allocator, env: ?*const env_probe.Env, root: ?[]const u8, vars: []const env_probe.Var) error{OutOfMemory}!?std.process.Environ.Map {
+    const e = env orelse return null;
+    return try e.merged(gpa, root, vars);
+}
 
 /// The program to run for a formatter's or linter's `name`: a path as
 /// it is (a plugin's `bin/`, made absolute when read), else found on the
@@ -325,4 +388,55 @@ test "linters (#102): any exit taken, stderr kept" {
     while (!j.done()) try testing.io.sleep(.fromMilliseconds(5), .awake);
     try testing.expectEqualStrings("a:1:2: bad\n", j.outcome.text);
     try testing.expectEqualStrings("b:3:4: worse\n", j.errors);
+}
+
+test "formatters (#298 review): one that closes its output and keeps running is given up on at the timeout" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try script(&tmp, "fmt", "#!/bin/sh\nexec 1>&- 2>&-\nsleep 30\n");
+    defer testing.allocator.free(path);
+    const t = std.Io.Timestamp.now(testing.io, .awake);
+    const j = try Job.start(testing.allocator, testing.io, &.{path}, null, "x", null, .{ .timeout_ms = 300 });
+    defer j.deinit();
+    while (!j.done()) {
+        if (t.untilNow(testing.io, .awake).toMilliseconds() > 3000) return error.TestNotGivenUp;
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try testing.expect(std.mem.indexOf(u8, j.outcome.failed, "took longer than") != null);
+}
+
+test "formatters (#298 review): one that doesn't read a big input is killed at the timeout, not waited for" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try script(&tmp, "fmt", "#!/bin/sh\nsleep 30\n");
+    defer testing.allocator.free(path);
+    const big = try testing.allocator.alloc(u8, 1 << 20);
+    defer testing.allocator.free(big);
+    @memset(big, 'a');
+    const t = std.Io.Timestamp.now(testing.io, .awake);
+    const j = try Job.start(testing.allocator, testing.io, &.{path}, null, big, null, .{ .timeout_ms = 300 });
+    defer j.deinit();
+    while (!j.done()) {
+        if (t.untilNow(testing.io, .awake).toMilliseconds() > 3000) return error.TestNotKilled;
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+}
+
+test "formatters (#298 review): the program runs in the environment it was found in" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try script(&tmp, "fmt", "#!/bin/sh\ncat >/dev/null\nprintf '%s' \"$SWALA_TEST_VAR\"\n");
+    defer testing.allocator.free(path);
+    var env: env_probe.Env = .{ .gpa = testing.allocator, .process = .init(testing.allocator) };
+    defer env.deinit();
+    try env.process.put("PATH", "/usr/bin:/bin");
+    var map = (try envFor(testing.allocator, &env, null, &.{.{ .name = "SWALA_TEST_VAR", .value = "from-config" }})).?;
+    defer map.deinit();
+    const j = try Job.start(testing.allocator, testing.io, &.{path}, null, "x", null, .{ .env = &map });
+    defer j.deinit();
+    while (!j.done()) try testing.io.sleep(.fromMilliseconds(5), .awake);
+    try testing.expectEqualStrings("from-config", j.outcome.text);
 }

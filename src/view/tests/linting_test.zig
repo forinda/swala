@@ -132,3 +132,48 @@ test "#102: a file in a folder not trusted isn't linted, folder open or not; tru
     try settle(&r);
     try testing.expectEqual(1, problems(oc).len);
 }
+
+test "#102 (#298 review): a file opened in a folder not trusted is linted once the folder is trusted" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    var x: Lint = .{};
+    try x.use(&r, "#!/bin/sh\ncat >/dev/null\necho '-:1:1: error: ran'\n", .open, false);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try r.view.trust.set(testing.allocator, root, false);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.zig", .data = "ok\n" });
+    const o = try r.files.open("b.zig");
+    try settle(&r);
+    try testing.expectEqual(0, problems(o).len);
+    try r.view.trust.set(testing.allocator, root, true);
+    try r.frame();
+    try settle(&r);
+    try testing.expectEqual(1, problems(o).len);
+}
+
+test "#102 (#298 review): a linter turned off while it runs: its result dropped, a run due again not started" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    var x: Lint = .{};
+    try x.use(&r, "#!/bin/sh\ncat >/dev/null\nsleep 0.2\necho '-:1:1: error: ran'\n", .save, false);
+    const o = r.files.list.items[0];
+    r.key(.s, .{ .ctrl = true });
+    try r.frame();
+    r.key(.s, .{ .ctrl = true }); // due again while it runs
+    try r.frame();
+    try testing.expect(r.view.linting.runs.items[0].again);
+    r.config.enabled = &.{};
+    try settle(&r);
+    try testing.expectEqual(0, problems(o).len);
+    // Once, without a second save due: its result dropped too.
+    r.config.enabled = &x.enabled;
+    r.key(.s, .{ .ctrl = true });
+    try r.frame();
+    r.config.enabled = &.{};
+    try settle(&r);
+    try testing.expectEqual(0, problems(o).len);
+}
