@@ -23,7 +23,8 @@ const log = std.log.scoped(.format);
 pub const Running = struct {
     /// A plugin's formatter: its job. Null: the server's, asked.
     job: ?*format.Job = null,
-    open: *Files.Open,
+    /// The file's `Files.Open.serial`: found again by it, gone or not.
+    serial: u64,
     /// The text's op count when asked: a change since refuses the result.
     ops: usize,
     /// Saved once formatted (`format_on_save`).
@@ -70,6 +71,13 @@ fn start(v: *View, selection: bool, save: bool) Editor.Error!void {
     const fs = v.files.?;
     const ops = o.doc.editor.buffer.log.items.len;
     if (languageOf(o)) |lang| if (fs.config.formatterFor(lang)) |found| {
+        // A plugin's formatter reads the config beside the file, some
+        // as code (prettier's .cjs): only in a folder trusted (#152), as
+        // linters. A save goes on unformatted.
+        if (!@import("linting.zig").trusted(v, o)) {
+            v.say(.info, "Not formatted: this folder isn't trusted, and {s} may run its code.", .{found.formatter.name});
+            return;
+        }
         const b = &o.doc.editor.buffer;
         const text = b.text.dupe(v.editor.gpa, 0, b.len()) catch return error.OutOfMemory;
         defer v.editor.gpa.free(text);
@@ -84,11 +92,14 @@ fn start(v: *View, selection: bool, save: bool) Editor.Error!void {
         const n = @min(cmd.len, argv_buf.len);
         @memcpy(argv_buf[0..n], cmd[0..n]);
         argv_buf[0] = prog;
-        const job = format.Job.start(v.editor.gpa, fs.io, argv_buf[0..n], cwd, text, .{ .ctx = fs.wake.ctx, .call = fs.wake.call }, .{}) catch |e| {
+        // Run in the environment it was found in (#150).
+        var env = try format.envFor(v.editor.gpa, fs.env, cwd, fs.config.env);
+        defer if (env) |*e| e.deinit();
+        const job = format.Job.start(v.editor.gpa, fs.io, argv_buf[0..n], cwd, text, .{ .ctx = fs.wake.ctx, .call = fs.wake.call }, .{ .env = if (env) |*e| e else null }) catch |e| {
             v.say(.warning, "{s} didn't start: {t}.", .{ found.formatter.name, e });
             return;
         };
-        v.formatting = .{ .job = job, .open = o, .ops = ops, .save = save };
+        v.formatting = .{ .job = job, .serial = o.serial, .ops = ops, .save = save };
         return;
     };
     // The language server's.
@@ -102,7 +113,7 @@ fn start(v: *View, selection: bool, save: bool) Editor.Error!void {
         if (save) sv.notice = null else v.sayServers(sv);
         return;
     }
-    v.formatting = .{ .open = o, .ops = ops, .save = save };
+    v.formatting = .{ .serial = o.serial, .ops = ops, .save = save };
 }
 
 /// Each frame: a formatter's result applied (or why not said), the save
@@ -110,15 +121,12 @@ fn start(v: *View, selection: bool, save: bool) Editor.Error!void {
 pub fn poll(v: *View) !void {
     const run = v.formatting orelse return;
     const fs = v.files orelse return;
-    const alive = for (fs.list.items) |o| {
-        if (o == run.open) break true;
-    } else false;
+    const open = fs.bySerial(run.serial);
     if (run.job) |job| {
         if (!job.done()) return;
         defer job.deinit();
         v.formatting = null;
-        if (!alive) return;
-        const doc = &run.open.doc;
+        const doc = &(open orelse return).doc;
         switch (job.outcome) {
             .failed => |why| v.say(.warning, "Not formatted: {s}.", .{why}),
             .text => |text| if (doc.editor.buffer.log.items.len != run.ops) {
@@ -135,7 +143,10 @@ pub fn poll(v: *View) !void {
         v.formatting = null;
         v.sayServers(sv);
     }
-    if (run.save and alive and &run.open.doc == v.document) _ = v.saveNow();
+    // Saved whether or not it's still the one shown.
+    if (run.save) if (open) |o| {
+        _ = v.saveDoc(&o.doc);
+    };
 }
 
 /// `text` in place of the document's, as its smallest edit.

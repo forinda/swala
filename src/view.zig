@@ -483,6 +483,7 @@ pub const View = struct {
 
     pub const save = saving.save;
     pub const saveNow = saving.saveNow;
+    pub const saveDoc = saving.saveDoc;
     pub const buildTabs = tabs.buildTabs;
     pub const finishClose = saving.finishClose;
     pub const switchFolder = saving.switchFolder;

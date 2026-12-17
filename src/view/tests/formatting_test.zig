@@ -28,6 +28,8 @@ const Fmt = struct {
         x.plugin = .{ .id = "zigfmt", .name = "Zig fmt", .version = "1.0.0", .path = "/p/zigfmt", .source = .user, .formatters = &x.formatter };
         x.enabled = .{&x.plugin};
         r.config.enabled = &x.enabled;
+        // The rig's folder trusted: formatters run only in one.
+        try r.view.trust.set(testing.allocator, buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)], true);
     }
 };
 
@@ -113,4 +115,80 @@ test "#101: format_on_save formats, then saves what was formatted" {
     const disk = try r.tmp.dir.readFileAlloc(testing.io, "a.zig", r.arena.allocator(), .limited(64));
     try testing.expectEqualStrings("BA\n", disk);
     try testing.expect(!r.view.document.?.modified());
+}
+
+fn formatOnSave(r: *LspRig) void {
+    const langs = struct {
+        const list = [_]@import("../../config.zig").Language{.{ .name = "zig", .format_on_save = true }};
+    };
+    r.config.languages = &langs.list;
+}
+
+test "#101 (#298 review): a folder not trusted doesn't run a formatter; a save there saves unformatted" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("a\n");
+    defer r.deinit();
+    var x: Fmt = .{};
+    try x.use(&r, "#!/bin/sh\ntr a-z A-Z\n");
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try r.view.trust.set(testing.allocator, buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)], false);
+    r.key(.i, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try settle(&r);
+    try testing.expectEqualStrings("a\n", try text(&r));
+    try testing.expectEqualStrings("Not formatted: this folder isn't trusted, and upper may run its code.", r.view.notice.text());
+    formatOnSave(&r);
+    try r.view.document.?.editor.run(local, .{ .insert = .{ .text = "b" } });
+    r.key(.s, .{ .ctrl = true });
+    try r.frame();
+    try settle(&r);
+    const disk = try r.tmp.dir.readFileAlloc(testing.io, "a.zig", r.arena.allocator(), .limited(64));
+    try testing.expectEqualStrings("ba\n", disk);
+}
+
+test "#101 (#298 review): format_on_save saves the file it formatted though another is shown by then" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("a\n");
+    defer r.deinit();
+    var x: Fmt = .{};
+    try x.use(&r, "#!/bin/sh\nsleep 0.2\ntr a-z A-Z\n");
+    formatOnSave(&r);
+    try r.view.document.?.editor.run(local, .{ .insert = .{ .text = "b" } });
+    r.key(.s, .{ .ctrl = true });
+    try r.frame();
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.txt", .data = "other\n" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    _ = try r.view.openFile(buf[0..try r.tmp.dir.realPathFile(testing.io, "b.txt", &buf)]);
+    try r.frame();
+    try settle(&r);
+    const disk = try r.tmp.dir.readFileAlloc(testing.io, "a.zig", r.arena.allocator(), .limited(64));
+    try testing.expectEqualStrings("BA\n", disk);
+}
+
+test "#101 (#298 review): a file closed while it's formatted: its result goes nowhere, not into a file opened since" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("a\n");
+    defer r.deinit();
+    var x: Fmt = .{};
+    try x.use(&r, "#!/bin/sh\nsleep 0.2\ntr a-z A-Z\n");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "c.zig", .data = "c\n" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const c_path = try r.arena.allocator().dupe(u8, buf[0..try r.tmp.dir.realPathFile(testing.io, "c.zig", &buf)]);
+    _ = try r.view.openFile(c_path);
+    try r.frame();
+    const closed = r.view.files.?.find(c_path).?;
+    r.key(.i, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    // Closed, and the next file opened where it was: its Open's address
+    // is free to be used again.
+    try r.view.closeTabNow(closed);
+    try r.frame();
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "d.zig", .data = "d\n" });
+    const d = try r.files.open("d.zig");
+    try settle(&r);
+    const b = &d.doc.editor.buffer;
+    try testing.expectEqualStrings("d\n", try b.text.dupe(r.arena.allocator(), 0, b.len()));
 }
