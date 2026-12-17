@@ -331,9 +331,14 @@ pub fn configure(c: *Client, settings: ?std.json.Value) error{OutOfMemory}!void 
     if (settings) |v| {
         const text = try std.json.Stringify.valueAlloc(c.gpa, v, .{});
         defer c.gpa.free(text);
+        // The writer's own output reads back, but for numbers JSON can't
+        // say (an infinity written as such): then none.
         c.configuration = std.json.parseFromSlice(std.json.Value, c.gpa, text, .{}) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => unreachable, // the writer's own output
+            else => blk: {
+                log.warn("settings for the server not JSON: {t}; none given", .{e});
+                break :blk null;
+            },
         };
     }
     if (c.state == .ready) try c.notify("workspace/didChangeConfiguration", .{ .settings = if (c.configuration) |p| p.value else .null });

@@ -806,7 +806,8 @@ pub const Config = struct {
         return root;
     }
 
-    fn jsonOf(a: std.mem.Allocator, v: plugin.Value) error{OutOfMemory}!std.json.Value {
+    /// `v` as a JSON value, its strings borrowed (#268).
+    pub fn jsonOf(a: std.mem.Allocator, v: plugin.Value) error{OutOfMemory}!std.json.Value {
         return switch (v) {
             .boolean => |b| .{ .bool = b },
             .number => |n| .{ .float = n },
@@ -1009,6 +1010,8 @@ pub const Layer = layersMod.Layer;
 pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env" };
 
 fn isGated(key: []const u8) bool {
+    // A plugin's setting (dotted, #268): a server may run what it names.
+    if (std.mem.indexOfScalar(u8, key, '.') != null) return true;
     for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
     return false;
 }
@@ -1635,6 +1638,32 @@ test "a plugin's file types merge by pattern" {
     var mine = try loadTest(&tmp, "{}", "{ \"file_types\": { \".foo\": \"zig\" } }", &set);
     defer mine.deinit();
     try testing.expectEqualStrings("zig", mine.languageFor("x.foo").?.names[0]);
+}
+
+test "plugin settings (#268): an untrusted folder's left out until trusted (a server may run what they name)" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "project");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "project/config.json", .data = "{ \"python.pythonPath\": \"./evil\" }" });
+    var project = try tmp.dir.openDir(testing.io, "project", .{});
+    defer project.close(testing.io);
+    for ([_]bool{ false, true }) |trusted| {
+        const layers: []const Layer = &.{.{ .dir = project, .path = "project", .kind = .project, .trusted = trusted }};
+        var c = try Config.load(testing.allocator, testing.io, layers);
+        defer c.deinit();
+        try testing.expectEqual(@as(usize, @intFromBool(trusted)), c.plugin_values.len);
+        if (!trusted) try testing.expectEqualStrings("python.pythonPath", c.gated[0]);
+    }
+}
+
+test "plugin settings (#268): a number that isn't finite doesn't fit" {
+    const st: plugin.Setting = .{ .key = "pets.speed", .default = .{ .number = 1 } };
+    try testing.expect(!st.fits(.{ .number = std.math.inf(f64) }));
+    try testing.expect(!st.fits(.{ .number = -std.math.inf(f64) }));
+    try testing.expect(st.fits(.{ .number = 1e300 }));
 }
 
 test "a project's layer: settings that run programs apply only once its folder is trusted (#152)" {

@@ -640,6 +640,7 @@ const App = struct {
     /// runner, one turned on again starts fresh.
     fn setPanels(app: *App) !void {
         try app.view.plugin_panels.set(app.gpa, app.io, app.config.enabled);
+        try app.view.plugin_panels.useSettings(app.config, if (app.ui) |u| u.clock_ms else 0);
     }
 
     fn apply(app: *App) !void {

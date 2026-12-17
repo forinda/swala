@@ -136,7 +136,7 @@ pub const Setting = struct {
         if (std.meta.activeTag(v) != std.meta.activeTag(st.default)) return false;
         switch (v) {
             .boolean => return true,
-            .number => |n| return !std.math.isNan(n) and !(if (st.minimum) |m| n < m else false) and !(if (st.maximum) |m| n > m else false),
+            .number => |n| return std.math.isFinite(n) and !(if (st.minimum) |m| n < m else false) and !(if (st.maximum) |m| n > m else false),
             .integer => |n| {
                 const x: f64 = @floatFromInt(n);
                 return !(if (st.minimum) |m| x < m else false) and !(if (st.maximum) |m| x > m else false);
