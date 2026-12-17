@@ -120,7 +120,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
     if (v.servers) |sv| {
         const text = sv.progressText(try f.arena.alloc(u8, 256));
         const w = @ceil(zui.text.width(f.faces, text, size));
-        if (text.len > 0 and x - w > left) {
+        // Show Values (below) goes left of it: room kept for that first.
+        const eye: f32 = if (v.concealable()) rect.h - 4 * s + 2 * pad else 0;
+        if (text.len > 0 and progressFits(x, w, 2 * pad + eye, left)) {
             x -= w;
             try zui.widgets.label(f, .{ .x = x, .y = rect.y, .w = w, .h = rect.h }, text, muted);
             x -= 2 * pad;
@@ -152,4 +154,16 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
         x -= 2 * pad;
     }
     return chosen;
+}
+
+/// Whether a progress label `w` wide fits right of `x` with `after` (its
+/// spacing and what is placed left of it) still clear of `left`.
+fn progressFits(x: f32, w: f32, after: f32, left: f32) bool {
+    return x - w - after > left;
+}
+
+test "progress (#298 review): left out when Show Values would no longer fit beside it" {
+    // 100 px between the left controls and the label's right edge.
+    try std.testing.expect(progressFits(200, 80, 16, 100));
+    try std.testing.expect(!progressFits(200, 80, 16 + 28, 100));
 }

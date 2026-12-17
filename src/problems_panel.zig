@@ -113,7 +113,9 @@ pub const ProblemsPanel = struct {
         // builds only the rows in view).
         var l = try w.beginList(f, @src(), list_rect, rows.len, &sel, .{ .label = title });
         p.list_id = l.id;
-        if (p.focus_list) {
+        // Only while it's the tab shown: a switch this frame is the
+        // other list's, next frame.
+        if (p.focus_list and p.tab == .problems) {
             f.focus(l.id);
             p.focus_list = false;
         }
@@ -168,7 +170,7 @@ fn buildReferences(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect,
     var sel = p.ref_selected;
     var l = try w.beginList(f, @src(), list_rect, refs.len, &sel, .{ .label = title });
     p.list_id = l.id;
-    if (p.focus_list) {
+    if (p.focus_list and p.tab == .references) {
         f.focus(l.id);
         p.focus_list = false;
     }
