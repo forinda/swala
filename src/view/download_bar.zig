@@ -46,10 +46,22 @@ fn nameOf(sv: *const Servers.Server) []const u8 {
     return std.fs.path.basename(sv.argv[0]);
 }
 
+/// `s.server` when it's still one of `servers`' (a folder switched or
+/// settings reloaded free them); else the bar is dropped, its download
+/// cancelled.
+fn live(s: *State, servers: *Servers, f: ?*zui.Ui.Frame) ?*Servers.Server {
+    const sv = s.server orelse return null;
+    for (servers.servers.items) |x| if (x == sv) return sv;
+    if (s.id) |id| if (f) |fr| fr.cancel(id);
+    s.* = .{ .serial = s.serial };
+    return null;
+}
+
 /// The bar, over the editor in `area`; its height (0 when none shows).
 pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
     const s = &v.server_download;
     const servers = v.servers orelse return 0;
+    _ = live(s, servers, f);
     try take(v, f.downloaded);
     const sv = s.server orelse servers.offer() orelse return 0;
     if (s.server != sv) {
@@ -130,7 +142,7 @@ pub fn take(v: *View, downloaded: []const zui.Ui.Downloaded) !void {
     const s = &v.server_download;
     const servers = v.servers orelse return;
     const id = s.id orelse return;
-    const sv = s.server orelse return;
+    const sv = live(s, servers, null) orelse return;
     for (downloaded) |got| if (got.id == id) {
         s.id = null;
         const saved = got.result catch |e| return s.fail("{s}", .{switch (e) {

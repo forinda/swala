@@ -100,3 +100,20 @@ test "#99: a download refused for its checksum says so" {
     try r.frame();
     _ = harness.nodeWith(&r.ui, .alert, "isn't the file its plugin pins") orelse return error.TestNotSaid;
 }
+
+test "#99: a server freed while its download runs (the folder switched) drops the bar; its answer is ignored" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try rig(&r, &servers);
+    defer r.deinit();
+    r.view.server_download.server = r.servers.offer().?;
+    r.view.server_download.id = 5;
+    try r.servers.setRoot(null, r.servers.root);
+    try bar.take(&r.view, &.{.{ .id = 5, .result = error.Checksum }});
+    try testing.expect(r.view.server_download.server == null);
+    try testing.expect(r.view.server_download.id == null);
+}
