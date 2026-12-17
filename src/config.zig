@@ -1077,6 +1077,16 @@ pub const Config = struct {
     /// plugin id, warned once a load. Null: none, the language server's
     /// formatting instead.
     pub fn formatterFor(c: *const Config, language: []const u8) ?FormatterFound {
+        return c.findFormatter(language, true);
+    }
+
+    /// `formatterFor` with nothing logged: for what's asked each frame
+    /// (the menu's Format Document).
+    pub fn hasFormatter(c: *const Config, language: []const u8) bool {
+        return c.findFormatter(language, false) != null;
+    }
+
+    fn findFormatter(c: *const Config, language: []const u8, say: bool) ?FormatterFound {
         const pick: ?[]const u8 = for (c.formatters) |p| {
             if (std.mem.eql(u8, p.language, language)) break p.name;
         } else null;
@@ -1093,6 +1103,7 @@ pub const Config = struct {
             count += 1;
             if (first == null) first = .{ .plugin = p.id, .formatter = f };
         };
+        if (!say) return first;
         if (pick) |want| log.warn("formatters.{s}: {s}: no enabled plugin's formatter for it", .{ language, want });
         if (count > 1) log.warn("{s}: {d} formatters; {s}:{s} used. To pick: \"formatters\": {{ \"{s}\": \"<plugin>:<name>\" }}", .{ language, count, first.?.plugin, first.?.formatter.name, language });
         return first;

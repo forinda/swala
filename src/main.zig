@@ -324,7 +324,7 @@ pub fn main(init: std.process.Init) !u8 {
         for (rs, paths) |r, *x| x.* = r.path;
         break :blk paths;
     };
-    const watch_plugins = try Watch.startPlugins(gpa, io, plugin_roots, 1000, watchMod.stampPlugins(io, plugin_roots), wake_ui);
+    const watch_plugins = try Watch.startPlugins(gpa, io, plugin_roots, 1000, s.plugins_seen, wake_ui);
     defer watch_plugins.stop(gpa);
     app.watch_plugins = watch_plugins;
 
@@ -387,6 +387,9 @@ const App = struct {
     watch_keys: ?*Watch = null,
     /// The plugins folders (#275).
     watch_plugins: ?*Watch = null,
+    /// Plugins changed while config.json didn't read (#298 review): the
+    /// settings and servers refreshed once it does.
+    plugins_pending: bool = false,
     /// Held while a frame is built or a remote command runs.
     lock: std.Io.Mutex = .init,
     /// Wakes the frame loop after a remote command.
@@ -576,12 +579,12 @@ const App = struct {
         // Another folder, or its trust changed: its settings whatever the
         // last ones were, so a trust taken back never leaves settings
         // made under it in use; failing that, its servers go.
-        const reloaded = app.reloadWith(!same or trust_changed);
+        const reloaded = app.reloadWith(if (!same or trust_changed) .folder else .edit);
         if (std.meta.isError(reloaded) and !app.project.trusted) app.config.language_servers = &.{};
         // Servers started under the last trust stop, and start again from
         // the settings now in force (#182).
         if (trust_changed) if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
-        try reloaded;
+        _ = try reloaded;
         v.askTrust(if (app.project.trusted) &.{} else app.config.gated);
     }
 
@@ -620,9 +623,11 @@ const App = struct {
         app.lock.lockUncancelable(app.io);
         defer app.lock.unlock(app.io);
         defer if (app.ui) |u| u.wake();
-        // Trust is given at swala's window only (#152): a remote client
+        // Trust is given at swala's window only (#152), and a terminal
+        // (a shell with the keys) opened there only: a remote client
         // names whatever author it likes, the local one too.
-        if (std.mem.eql(u8, name, "trust_folder")) return .{ .failure = "only the person at swala's window may do that" };
+        for ([_][]const u8{ "trust_folder", "new_terminal", "toggle_terminal" }) |own|
+            if (std.mem.eql(u8, name, own)) return .{ .failure = "only the person at swala's window may do that" };
         const result = commands.run(app.view, arena, author, name, args) catch |e| return .{ .failure = switch (e) {
             error.UnknownCommand => "no such command (list_commands lists them)",
             error.NotAllowed => "only the person at swala's window may do that",
@@ -897,6 +902,15 @@ const App = struct {
                     return;
                 };
                 try app.reload();
+                // A higher layer (this folder's `.swala/config.json`)
+                // may name another: the reload saw no change and kept
+                // the preview; what's in force drawn, and said.
+                const chosen = try sw.themesOf(arena.allocator(), pick.values[i], style);
+                if (!std.mem.eql(u8, chosen.light, app.config.theme.light) or !std.mem.eql(u8, chosen.dark, app.config.theme.dark)) {
+                    app.reloadTheme();
+                    if (app.config.from.theme == .project)
+                        app.view.say(.info, "The theme is saved, but this folder's settings name another; that one is used here.", .{});
+                }
             },
             .cancel => app.reloadTheme(),
         }
@@ -913,10 +927,11 @@ const App = struct {
         if (!app.contrast) return app.config.theme;
         const hc = app.config.theme_high_contrast orelse return app.config.theme;
         var buf: [layersMod.max_layers]std.Io.Dir = undefined;
-        var own: usize = 0;
-        const dirs = layersMod.openSubOwn(app.layers, app.io, "themes", &buf, &own);
+        const dirs = layersMod.openSub(app.layers, app.io, "themes", &buf);
         defer for (dirs) |*dir| dir.close(app.io);
-        for ([_][]const u8{ hc.light, hc.dark }) |name| if (!themeMod.Pair.there(app.io, dirs[0..@min(own, dirs.len)], app.config.enabled, name)) {
+        // Any layer's: `loadWith` falls back to the machine's and the
+        // shipped folders after the user's and the plugins'.
+        for ([_][]const u8{ hc.light, hc.dark }) |name| if (!themeMod.Pair.there(app.io, dirs, app.config.enabled, name)) {
             std.log.warn("{s}: theme_high_contrast: {s} isn't there; the theme's colors are raised instead", .{ configMod.file_name, name });
             return app.config.theme;
         };
@@ -997,7 +1012,12 @@ const App = struct {
     /// Reads config.json again: options, the theme and the font apply
     /// now.
     fn reload(app: *App) !void {
-        return app.reloadWith(false);
+        // Plugins that came while config.json didn't read: refreshed
+        // with it now.
+        const pending = app.plugins_pending;
+        if (!try app.reloadWith(if (pending) .plugins else .edit) or !pending) return;
+        app.plugins_pending = false;
+        if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
     }
 
     /// The plugins folders scanned again (#275: the watch saw them change,
@@ -1019,7 +1039,13 @@ const App = struct {
             fresh.deinit();
             return e;
         };
-        try app.reloadWith(true);
+        // config.json not reading just now: the settings in use kept,
+        // the refresh waiting for it (`reload`).
+        if (!try app.reloadWith(.plugins)) {
+            app.plugins_pending = true;
+            return true;
+        }
+        app.plugins_pending = false;
         if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
         if (msg.written().len > 0) app.view.say(.info, "Plugins: {s}.", .{msg.written()}) else app.view.say(.info, "Plugins reloaded.", .{});
         return true;
@@ -1034,7 +1060,10 @@ const App = struct {
 
     fn samePluginVersions(a: []const plugin.Plugin, b: []const plugin.Plugin) bool {
         if (a.len != b.len) return false;
-        for (a, b) |x, y| if (!std.mem.eql(u8, x.id, y.id) or !std.mem.eql(u8, x.version, y.version)) return false;
+        // Where it's from too: a user's copy removed brings the
+        // distribution's of the same id and version.
+        for (a, b) |x, y| if (!std.mem.eql(u8, x.id, y.id) or !std.mem.eql(u8, x.version, y.version) or
+            x.source != y.source or !std.mem.eql(u8, x.path, y.path)) return false;
         return true;
     }
 
@@ -1077,7 +1106,11 @@ const App = struct {
     fn reloadPlugins(app: *App) !void {
         const s = app.startup orelse return;
         try s.rescanPlugins(app.gpa, app.io);
-        try app.reloadWith(true);
+        if (!try app.reloadWith(.plugins)) {
+            app.plugins_pending = true;
+            return;
+        }
+        app.plugins_pending = false;
         if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
     }
 
@@ -1100,6 +1133,13 @@ const App = struct {
         return true;
     }
 
+    /// Whether two optional theme pairs name the same themes.
+    fn sameThemes(a: ?configMod.Themes, b: ?configMod.Themes) bool {
+        const x = a orelse return b == null;
+        const y = b orelse return false;
+        return std.mem.eql(u8, x.light, y.light) and std.mem.eql(u8, x.dark, y.dark);
+    }
+
     fn samePlugins(a: []const *const plugin.Plugin, b: []const *const plugin.Plugin) bool {
         if (a.len != b.len) return false;
         for (a, b) |x, y| if (!std.mem.eql(u8, x.id, y.id)) return false;
@@ -1107,7 +1147,16 @@ const App = struct {
     }
 
     /// `reload`; `anew`: whatever broke since (another folder's layer).
-    fn reloadWith(app: *App, anew: bool) !void {
+    /// Why settings are read again: an edit to a config.json, another
+    /// folder (or its trust) whose settings replace the last whatever
+    /// they are, plugins scanned again (theme and icons looked up anew).
+    const Reload = enum { edit, folder, plugins };
+
+    /// config.json read again from every layer; false when a layer that
+    /// read before doesn't now and the settings in use were kept (only
+    /// a `.folder` takes them as they are).
+    fn reloadWith(app: *App, how: Reload) !bool {
+        const anew = how != .edit;
         // Every plugin's languages while it's read; then the enabled ones'
         // (#100: turned on or off), and the list of what's installed.
         if (app.startup) |s| try s.allPluginLanguages();
@@ -1119,15 +1168,16 @@ const App = struct {
             s.listInstalled(app.config) catch |e| std.log.warn("plugins not listed: {t}", .{e});
         };
         var fresh = try configMod.Config.loadWith(app.gpa, app.io, app.layersNow(), app.plugins);
-        if (!anew and fresh.broken & ~app.config.broken != 0) {
+        if (how != .folder and fresh.broken & ~app.config.broken != 0) {
             fresh.deinit();
             std.log.warn("{s}: keeping the settings in use", .{configMod.file_name});
-            return;
+            return false;
         }
         const new_font = !std.mem.eql(u8, fresh.font, app.config.font);
         // Plugins turned on or off, or scanned again, may bring or take
         // the theme (#86).
         const new_theme = anew or !std.mem.eql(u8, fresh.theme.light, app.config.theme.light) or !std.mem.eql(u8, fresh.theme.dark, app.config.theme.dark) or
+            !sameThemes(fresh.theme_high_contrast, app.config.theme_high_contrast) or
             !samePlugins(fresh.enabled, app.config.enabled);
         const new_keys = fresh.keymap_preset != app.config.keymap_preset;
         const new_icons = anew or !std.mem.eql(u8, fresh.icon_set, app.config.icon_set) or !samePlugins(fresh.enabled, app.config.enabled);
@@ -1148,6 +1198,7 @@ const App = struct {
         try app.apply();
         if (app.servers) |sv| try sv.reconfigure(); // plugin settings (#268)
         std.log.info("{s}: reloaded", .{configMod.file_name});
+        return true;
     }
 };
 
@@ -1323,6 +1374,24 @@ test "a remote client can't trust a folder, whatever author it names (#152)" {
     const reply = App.runRemote(&app, arena.allocator(), Buffer.local, "trust_folder", null);
     try std.testing.expect(reply == .failure);
     try std.testing.expect(!view.trusts("/some/folder") and !view.trust_changed);
+}
+
+test "a remote client can't open a terminal, whatever author it names (#298 review)" {
+    const gpa = std.testing.allocator;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    for ([_][]const u8{ "new_terminal", "toggle_terminal" }) |name| {
+        const reply = App.runRemote(&app, arena.allocator(), Buffer.local, name, null);
+        try std.testing.expect(reply == .failure);
+        try std.testing.expect(!view.terminals.shown and !view.terminals.want_new);
+    }
 }
 
 test "the login shell's environment (#150): taken when read; a slow one said, a failed one said; a trusted folder's read in it" {
@@ -2052,6 +2121,44 @@ test "plugins changed from the command line while swala runs (#275): picked up, 
     try std.testing.expect(try app.followPlugins(false));
     try std.testing.expectEqualStrings("Plugins: removed fancy.", said.text(&s.view));
     try std.testing.expectEqual(0, s.plugins.plugins.len);
+    // #298 review: the user's copy over a distribution's of the same
+    // id and version: removing it brings the distribution's into use.
+    for ([_][]const u8{ "system/swala/plugins/twin", "data/swala/plugins/twin" }) |dir| {
+        try tmp.dir.createDirPath(io, dir);
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&p, "{s}/plugin.json", .{dir}), .data =
+            \\{ "schema": 1, "id": "twin", "name": "Twin", "version": "1.0.0", "swala": ">=0.0.1" }
+        });
+    }
+    try std.testing.expect(try app.followPlugins(false));
+    try std.testing.expectEqual(.user, s.plugins.plugins[0].source);
+    try tmp.dir.deleteTree(io, "data/swala/plugins/twin");
+    try std.testing.expect(try app.followPlugins(false));
+    try std.testing.expectEqual(.distribution, s.plugins.plugins[0].source);
+    try tmp.dir.deleteTree(io, "system/swala/plugins/twin");
+    try std.testing.expect(try app.followPlugins(false));
+    // #298 review: config.json broken mid-edit when a plugin comes: the
+    // settings in use kept, the plugins' refresh waiting for it to read.
+    {
+        const level = std.testing.log_level;
+        defer std.testing.log_level = level;
+        std.testing.log_level = .err;
+        try tmp.dir.createDirPath(io, "config/swala");
+        try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"tab_width\": 7 }" });
+        try app.reload();
+        try std.testing.expectEqual(7, s.config.options.tab_width);
+        try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"tab_width\": 3, " });
+        try tmp.dir.createDirPath(io, "data/swala/plugins/late");
+        try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/late/plugin.json", .data =
+            \\{ "schema": 1, "id": "late", "name": "Late", "version": "1.0.0", "swala": ">=0.0.1" }
+        });
+        _ = try app.followPlugins(false);
+        try std.testing.expectEqual(7, s.config.options.tab_width);
+        try std.testing.expect(app.plugins_pending);
+        try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"tab_width\": 3 }" });
+        try app.reload();
+        try std.testing.expectEqual(3, s.config.options.tab_width);
+        try std.testing.expect(!app.plugins_pending);
+    }
     // By hand (`reload_plugins`): reloaded though nothing changed.
     try @import("view/test_harness.zig").runJsonForTest(&s.view, "{\"reload_plugins\": {}}");
     try std.testing.expect(s.view.plugins_reload);
@@ -2236,6 +2343,22 @@ test "select_theme (#264): the themes listed, the current one first highlighted;
     defer gpa.free(text);
     try std.testing.expect(std.mem.indexOf(u8, text, "// mine") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "\"sea:ocean\"") != null);
+
+    // #298 review: the folder's own settings name paper: choosing ocean
+    // writes the user's, the folder's wins, and paper is drawn, said.
+    try tmp.dir.createDirPath(io, "proj/.swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "proj/.swala/config.json", .data = "{ \"theme\": \"paper\" }" });
+    try s.view.setProject(null, try std.fmt.bufPrint(&p, "{s}/proj", .{root}));
+    try app.followProject();
+    defer app.project.deinit(io, gpa);
+    try std.testing.expectEqual(zui.Color.hex(0x000022), s.themes.dark.ui.colors.background);
+    pick.event = .{ .preview = 2 };
+    try app.takeThemePick();
+    try std.testing.expectEqual(zui.Color.hex(0x000011), s.themes.dark.ui.colors.background);
+    pick.event = .{ .choose = 2 };
+    try app.takeThemePick();
+    try std.testing.expectEqual(zui.Color.hex(0x000022), s.themes.dark.ui.colors.background);
+    try std.testing.expect(std.mem.indexOf(u8, s.view.notice.text(), "this folder's settings") != null);
 }
 
 test "theme_high_contrast (#269): used while the desktop asks for high contrast, not raised again; the theme back after; missing: raised" {
@@ -2284,6 +2407,56 @@ test "theme_high_contrast (#269): used while the desktop asks for high contrast,
     try std.testing.expect(app.followContrast());
     try std.testing.expectEqual(regular, s.themes.dark.ui.colors.background);
     try std.testing.expectEqual(null, ui.high_contrast);
+}
+
+test "theme_high_contrast (#298 review): changed or cleared while in use, followed; a machine's theme or a preset found" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.createDirPath(io, "config/swala/themes");
+    try tmp.dir.createDirPath(io, "machine/swala/themes");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/hc.json", .data = "{ \"inherits\": \"dark\", \"high_contrast\": true, \"ui\": { \"background\": \"#000000\" } }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/hc2.json", .data = "{ \"inherits\": \"dark\", \"high_contrast\": true, \"ui\": { \"background\": \"#111111\" } }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "machine/swala/themes/site.json", .data = "{ \"inherits\": \"dark\", \"high_contrast\": true, \"ui\": { \"background\": \"#222222\" } }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"theme_high_contrast\": \"hc\" }" });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path, .startup = &s, .themes = &s.themes, .theme = &s.theme, .scheme = .dark };
+    const regular = s.themes.dark.ui.colors.background;
+    ui.system.contrast = .high;
+    try std.testing.expect(app.followContrast());
+    try std.testing.expectEqual(zui.Color.hex(0x000000), s.themes.dark.ui.colors.background);
+    // Another one named while high contrast is on: drawn.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"theme_high_contrast\": \"hc2\" }" });
+    try app.reload();
+    try std.testing.expectEqual(zui.Color.hex(0x111111), s.themes.dark.ui.colors.background);
+    // One only in the machine's folder: found, drawn.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"theme_high_contrast\": \"site\" }" });
+    try app.reload();
+    try std.testing.expectEqual(zui.Color.hex(0x222222), s.themes.dark.ui.colors.background);
+    // Cleared: the theme, at once.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{}" });
+    try app.reload();
+    try std.testing.expectEqual(regular, s.themes.dark.ui.colors.background);
+    // zui's presets by name.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"theme_high_contrast\": \"zui\" }" });
+    try app.reload();
+    try std.testing.expectEqual(zui.Theme.dark.colors.background, s.themes.dark.ui.colors.background);
 }
 
 test "plugin icon sets (#103): named in config.json, followed as it changes and as the plugin is turned off and on" {

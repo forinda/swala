@@ -384,8 +384,9 @@ pub const View = struct {
     plugin_panels: @import("view/plugin_panel.zig").PluginPanels = .{},
     /// The terminal dock (#93).
     terminals: @import("view/terminal_panel.zig").Terminals = .{},
-    /// Ctrl+Shift+V on the terminal waits for the clipboard's text.
-    terminal_paste: bool = false,
+    /// Ctrl+Shift+V on the terminal waits for the clipboard's text: the
+    /// number of the terminal it's for (a pointer could be freed).
+    terminal_paste: ?u32 = null,
     /// Where the pointer last moved to, since when (frame clock), and
     /// whether it still rests there (a key or text ends the rest until
     /// it moves again): past `hover_rest_ms` a language server is asked
@@ -990,6 +991,10 @@ pub const View = struct {
             v.group_focus = false;
             f.focus(click_id);
         }
+        // A formatter's or linter's end, before the notice is drawn: what
+        // it says shows in the frame its wake brought.
+        try @import("view/formatting.zig").poll(v);
+        try @import("view/linting.zig").poll(v);
         // The bars across the top of the text (trust, suggestions).
         var notice_h: f32 = 0;
         // The window less zui's title bar, which it draws over the top
@@ -1028,8 +1033,6 @@ pub const View = struct {
         notice_h += try trust_bar.build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         notice_h += try @import("view/suggest_bar.zig").build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         notice_h += try @import("view/download_bar.zig").build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
-        try @import("view/formatting.zig").poll(v);
-        try @import("view/linting.zig").poll(v);
         var moved = try v.takeEvents(f, click_id);
         if (try v.buildChrome(f, menu_rect, area, notice_h, click_id)) moved = true;
         // The explorer under the folder's name: what's open (#164).

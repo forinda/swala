@@ -82,3 +82,31 @@ test "theme pick (#264): the command palette opened over it puts the theme befor
 }
 
 const ThemeEvent = @import("../theme_pick.zig").ThemePick.Event;
+
+test "theme pick (#298 review): closed another way than Enter or Escape, the theme before comes back" {
+    var h: Harness = undefined;
+    try opened(&h);
+    defer h.deinit();
+    h.key(.down, .{});
+    try h.frame();
+    h.view.theme_pick.event = null;
+    // Closed under it (as Ctrl+F does, the find bar opening).
+    h.view.palette_open = false;
+    try h.frame();
+    try std.testing.expectEqual(ThemeEvent.cancel, h.view.theme_pick.event.?);
+    try std.testing.expect(!h.view.theme_pick.active);
+}
+
+test "theme pick (#298 review): select_theme again while previewing changes nothing: the preview and its highlight kept" {
+    var h: Harness = undefined;
+    try opened(&h);
+    defer h.deinit();
+    h.key(.down, .{});
+    try h.frame();
+    h.view.theme_pick.event = null;
+    try harness.runJsonForTest(&h.view, "{\"select_theme\": {}}");
+    try std.testing.expect(!h.view.theme_pick.wanted);
+    try h.frame();
+    try std.testing.expectEqual(2, h.view.theme_pick.highlighted.?);
+    try std.testing.expectEqual(null, h.view.theme_pick.event);
+}

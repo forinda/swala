@@ -86,4 +86,6 @@ swala --remote project_results
 
 It prints the reply, and exits with status 1 when the command failed (the message on stderr) and 2 on wrong usage.
 The protocol is JSON-RPC 2.0, one message per line: `list_commands`, and `run_command` with `name`, `args` and
-`author` (a number: an agent's edits are its own, undone separately from yours). Any program can speak it.
+`author` (a number: an agent's edits are its own, undone separately from yours). Any program can speak it. A few
+commands are only for the person at the window and refused here, whatever author is named: `trust_folder`,
+`toggle_terminal` and `new_terminal` (a terminal is a shell taking the keys).

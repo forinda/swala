@@ -58,6 +58,14 @@ fn languageOf(o: *const Files.Open) ?[]const u8 {
     return l.names[0];
 }
 
+/// Whether the shown file's language has a plugin's formatter (#101):
+/// Format Document runs it, the server's formatting or not.
+pub fn hasFormatter(v: *View) bool {
+    const o = openOf(v) orelse return false;
+    const lang = languageOf(o) orelse return false;
+    return v.files.?.config.hasFormatter(lang);
+}
+
 fn openOf(v: *View) ?*Files.Open {
     const fs = v.files orelse return null;
     const doc = v.document orelse return null;
