@@ -115,6 +115,9 @@ pub const Theme = struct {
     ui: zui.Theme,
     /// From the theme file, in its order.
     rules: []const Rule = &.{},
+    /// Made for high contrast (#269: `"high_contrast": true`): swala
+    /// doesn't raise its colors again.
+    high_contrast: bool = false,
     /// Owns `rules` and their names, for a loaded theme.
     arena: ?*std.heap.ArenaAllocator = null,
 
@@ -266,6 +269,22 @@ pub const Pair = struct {
             .plugin => |pt| std.fmt.bufPrint(buf, "{s}:{s}", .{ pt.plugin.id, pt.theme.name }) catch name,
             else => name,
         };
+    }
+
+    /// Whether `name` leads to a theme (#269): a plugin's, or a file in
+    /// `own` (`<name>-light.json` or `<name>.json`); nothing warned.
+    pub fn there(io: std.Io, own: []const std.Io.Dir, plugins: []const *const plugin.Plugin, name: []const u8) bool {
+        if (preset(name) != null or std.mem.eql(u8, name, "default")) return true;
+        if (std.mem.indexOfScalar(u8, name, ':')) |colon| {
+            for (plugins) |p| if (std.mem.eql(u8, p.id, name[0..colon])) if (themeIn(p, name[colon + 1 ..]) != null) return true;
+            return false;
+        }
+        var buf: [256]u8 = undefined;
+        if (exists(io, own, std.fmt.bufPrint(&buf, "{s}-light", .{name}) catch name) or exists(io, own, name)) return true;
+        const base, _ = split(name);
+        if (!std.mem.eql(u8, base, name) and exists(io, own, base)) return true;
+        for (plugins) |p| if (themeIn(p, name) != null) return true;
+        return false;
     }
 
     /// Where a theme's name leads.
@@ -556,6 +575,10 @@ fn loadFile(a: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, name: []
         const key = kv.key_ptr.*;
         const v = kv.value_ptr.*;
         if (std.mem.eql(u8, key, "inherits") or std.mem.eql(u8, key, "variant") or std.mem.eql(u8, key, "title") or std.mem.eql(u8, key, "author")) continue;
+        if (std.mem.eql(u8, key, "high_contrast")) {
+            if (v == .bool) t.high_contrast = v.bool else log.warn("theme {s}: high_contrast: not true or false; left out", .{file});
+            continue;
+        }
         if (std.mem.eql(u8, key, "palette")) {
             const p = place.at("palette");
             const entries = p.object(v) orelse continue;
@@ -751,6 +774,25 @@ test "a theme's own names: the longest prefix wins, and on a tie over the aliase
 
 fn writeFiles(dir: std.Io.Dir, files: []const [2][]const u8) !void {
     for (files) |f| try dir.writeFile(testing.io, .{ .sub_path = f[0], .data = f[1] });
+}
+
+test "a theme file (#269): high_contrast true marks it designed for high contrast, inherited too; anything else isn't" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    try writeFiles(tmp.dir, &.{
+        .{ "hc.json", "{ \"inherits\": \"dark\", \"high_contrast\": true }" },
+        .{ "child.json", "{ \"inherits\": \"hc\" }" },
+        .{ "plain.json", "{ \"inherits\": \"dark\" }" },
+        .{ "wrong.json", "{ \"inherits\": \"dark\", \"high_contrast\": \"yes\" }" },
+    });
+    inline for (.{ .{ "hc", true }, .{ "child", true }, .{ "plain", false }, .{ "wrong", false } }) |c| {
+        var t = try Theme.load(testing.allocator, testing.io, tmp.dir, c[0]);
+        defer t.deinit();
+        try testing.expectEqual(c[1], t.high_contrast);
+    }
 }
 
 test "a theme file: inherits a preset, names colors, sets the window's and the code's" {
