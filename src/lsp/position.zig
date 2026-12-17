@@ -19,7 +19,9 @@
 const std = @import("std");
 const Rope = @import("../rope.zig").Rope;
 
-pub const Encoding = enum { utf8, utf16 };
+/// Units a character counts as: its UTF-8 bytes, its UTF-16 units, or
+/// one (`code_points`: linters' columns, #102).
+pub const Encoding = enum { utf8, utf16, code_points };
 
 pub const Position = struct { line: u32, character: u32 };
 
@@ -97,6 +99,7 @@ const Char = struct {
         return switch (enc) {
             .utf8 => ch.u8s,
             .utf16 => ch.u16s,
+            .code_points => 1,
         };
     }
 };

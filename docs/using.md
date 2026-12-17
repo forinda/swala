@@ -92,6 +92,8 @@ Where the server offers them (Go's items are disabled where it doesn't):
   as one undo step, changing only what differs, so carets elsewhere stay. If the text changed while it worked, or the
   formatter failed, nothing changes and the window says why (a formatter's first line of errors). With
   `"languages": { "rust": { "format_on_save": true } }`, Ctrl+S formats first, then saves.
+- **Linters** from plugins run when a file opens or is saved; their problems show with the language server's (see
+  [plugins](plugins.md)).
 - A server's long task (indexing) shows in the status bar, as "zls: Indexing 40%", until it ends. Files created or
   deleted in the folder outside swala are told to the servers when the window gets the focus back.
  The panes along the bottom (a plugin's panel, Problems, Search) each have a
