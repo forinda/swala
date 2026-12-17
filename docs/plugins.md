@@ -67,12 +67,18 @@ system (`linux-x86_64`, `linux-aarch64`), a bar over the editor offers it the fi
 larger than `size`. The program is taken out of it by `format` and put in the plugin's `bin/`, then the server starts:
 
 - `gz`: one gzipped file.
-- `tar.gz`: the regular file at `program` in the archive.
+- `tar.gz`, `tar.xz`: the regular file at `program` in the archive.
 - `zip`: the entry named `program`, stored or deflated.
 - `none`: the download is the program.
 
 The bar shows progress with Cancel. Not Now holds until swala restarts. A failed download says why and offers Try Again.
 `url` must be `https://`, and a bad entry is left out with a warning in the log.
+
+Instead of `download`, a server can name a `catalog` that swala asks which build fits when it's offered. The only
+catalog is `"zigtools"`: ZLS, the build that matches the Zig on `PATH` (`zig version`). swala checks that build against
+the catalog's SHA-256 and against its minisign signature under zigtools' key, which is pinned in swala. A signature
+for another file, such as an older release, is refused. When there's no Zig on `PATH`, or the catalog has no build for
+it, the bar says so.
 
 A linter runs when a file opens, when it's saved, or both. Each line of its output (stdout, then stderr) that its
 `pattern` matches is a problem, shown in the Problems panel, the gutter and as an underline like a language server's.
@@ -159,13 +165,16 @@ hasn't), and its optional `settings_changed` export is called when they change.
 
 ## Built-in plugins
 
-swala comes with two plugins, installed with it in `share/swala/plugins/`:
+swala comes with three plugins, installed with it in `share/swala/plugins/`:
 
 - **TypeScript** (`typescript`): `typescript-language-server` for `.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.mjs`,
   `.cjs` and `.jsx` files. It uses the project's own TypeScript from `node_modules`.
 - **Emmet** (`emmet`): `emmet-language-server`, its abbreviations offered as completions in HTML, CSS, SCSS and Less.
+- **Zig** (`zig`): ZLS for `.zig` and `.zon` files. The `zls` on `PATH` is used first. Otherwise swala offers to
+  download the ZLS build that matches your Zig from zigtools, checked by its signature, into
+  `~/.local/share/swala/servers/zig/bin/`. Zig itself isn't downloaded yet.
 
-Both need Node.js on `PATH`. swala doesn't download Node.js. Each server is found on `PATH` first. If
+TypeScript and Emmet need Node.js on `PATH`. swala doesn't download Node.js. Each server is found on `PATH` first. If
 typescript-language-server isn't there, swala offers to download its pinned release from npm into
 `~/.local/share/swala/servers/typescript/bin/`. Emmet's server comes with libraries of its own, so it is installed
 with npm (`npm install -g @olrtg/emmet-language-server`), as its install hint says.

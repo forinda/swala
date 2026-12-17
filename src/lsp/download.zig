@@ -12,6 +12,8 @@
 //! - `gz`: one gzip member, the program (RFC 1952);
 //! - `tar.gz`: the regular file at `program` in a gzipped tar (POSIX
 //!   ustar, GNU long names), nothing else written;
+//! - `tar.xz`: as `tar.gz`, xz-compressed (std's xz; #263: zigtools' ZLS
+//!   builds);
 //! - `zip`: the entry named `program`, stored or deflated (APPNOTE 6.3.10
 //!   §4.3), its CRC-32 checked; encrypted entries and ZIP64 refused;
 //! - `none`: the download is the program.
@@ -30,7 +32,7 @@ pub const max_size = 512 << 20;
 /// A program, unpacked, at most.
 pub const max_program = 1 << 30;
 
-pub const Format = enum { gz, tar_gz, zip, none };
+pub const Format = enum { gz, tar_gz, tar_xz, zip, none };
 
 /// One system's download, as the manifest pins it.
 pub const Download = struct {
@@ -41,8 +43,11 @@ pub const Download = struct {
     /// the window offers.
     size: u64,
     format: Format,
-    /// The program's path in a `tar.gz` or `zip`.
+    /// The program's path in a `tar.gz`, `tar.xz` or `zip`.
     program: []const u8 = "",
+    /// Not pinned but asked of a catalog when it's offered (#263): `url`,
+    /// `sha256` and `size` come from its answer (`lsp/catalog.zig`).
+    catalog: ?@import("catalog.zig").Kind = null,
 };
 
 /// This system's name in a manifest's `download`, or null where swala
@@ -70,7 +75,33 @@ pub fn unpack(gpa: std.mem.Allocator, bytes: []const u8, format: Format, program
             const data = try archive.tarFile(tar, program) orelse return error.NotInArchive;
             return gpa.dupe(u8, data);
         },
+        .tar_xz => {
+            const tar = try unxz(gpa, bytes);
+            defer gpa.free(tar);
+            const data = try archive.tarFile(tar, program) orelse return error.NotInArchive;
+            return gpa.dupe(u8, data);
+        },
         .zip => unzipOne(gpa, bytes, program),
+    };
+}
+
+/// An xz stream's bytes, at most `max_program`.
+fn unxz(gpa: std.mem.Allocator, bytes: []const u8) Error![]u8 {
+    var in: std.Io.Reader = .fixed(bytes);
+    const buffer = try gpa.alloc(u8, 1 << 16);
+    var d = std.compress.xz.Decompress.init(&in, gpa, buffer) catch {
+        gpa.free(buffer);
+        return error.Malformed;
+    };
+    defer d.deinit();
+    return d.reader.allocRemaining(gpa, .limited(max_program)) catch |e| switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.StreamTooLong => error.TooLarge,
+        error.ReadFailed => if (d.err) |de| switch (de) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.EndOfStream => error.Truncated,
+            else => error.Malformed,
+        } else error.Malformed,
     };
 }
 
@@ -308,4 +339,21 @@ test "server downloads (#99): install puts the program in place, executable, and
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "rb", .{}));
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, ".rb.download", .{}));
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, ".rb.new", .{}));
+}
+
+test "tar.xz (#263): the program taken out of an xz tar; a link, a missing program, cut or flipped bytes refused" {
+    const good = @embedFile("../testdata/download/zls.tar.xz");
+    const got = try unpack(testing.allocator, good, .tar_xz, "zls");
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings("#!/bin/sh\necho zls\n", got);
+    try testing.expectError(error.NotInArchive, unpack(testing.allocator, good, .tar_xz, "zig"));
+    // A link named as the program is never followed.
+    try testing.expect(std.meta.isError(unpack(testing.allocator, @embedFile("../testdata/download/zls-link.tar.xz"), .tar_xz, "zls")));
+    for (0..good.len) |n| if (unpack(testing.allocator, good[0..n], .tar_xz, "zls")) |b| testing.allocator.free(b) else |_| {};
+    var buf: [good.len]u8 = good.*;
+    for (0..good.len) |i| {
+        buf[i] ^= 0x20;
+        if (unpack(testing.allocator, &buf, .tar_xz, "zls")) |b| testing.allocator.free(b) else |_| {}
+        buf[i] ^= 0x20;
+    }
 }

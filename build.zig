@@ -45,6 +45,7 @@ pub fn build(b: *std.Build) void {
     // The built-in plugins' manifests (#105), for plugin.zig's tests.
     swala.root_module.addAnonymousImport("built_in_typescript", .{ .root_source_file = b.path("assets/plugins/typescript/plugin.json") });
     swala.root_module.addAnonymousImport("built_in_emmet", .{ .root_source_file = b.path("assets/plugins/emmet/plugin.json") });
+    swala.root_module.addAnonymousImport("built_in_zig", .{ .root_source_file = b.path("assets/plugins/zig/plugin.json") });
     // The README and the docs, for readme.zig's test that they name
     // every command, setting and key binding.
     swala.root_module.addAnonymousImport("readme", .{ .root_source_file = b.path("README.md") });
@@ -146,9 +147,10 @@ pub fn build(b: *std.Build) void {
         // The built-in plugins (#105) pass the check plugins are held to.
         const plugins_run = b.addRunArtifact(swala);
         plugins_run.setCwd(b.path("."));
-        plugins_run.addArgs(&.{ "--plugin", "check", "assets/plugins/typescript", "assets/plugins/emmet" });
+        plugins_run.addArgs(&.{ "--plugin", "check", "assets/plugins/typescript", "assets/plugins/emmet", "assets/plugins/zig" });
         plugins_run.expectExitCode(0);
         plugins_run.expectStdErrMatch("assets/plugins/emmet: ok");
+        plugins_run.expectStdErrMatch("assets/plugins/zig: ok");
         test_step.dependOn(&plugins_run.step);
     }
     // The changelog generator's own tests (tools/release.sh runs it).

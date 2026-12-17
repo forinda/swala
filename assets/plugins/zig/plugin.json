@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "zig",
+  "name": "Zig",
+  "version": "1.0.0",
+  "description": "ZLS for Zig files: the one on PATH, else the build that matches your Zig, downloaded from zigtools and checked by its signature.",
+  "publisher": "swala",
+  "authors": ["The swala authors"],
+  "tags": ["zig", "language-server"],
+  "license": "MIT",
+  "swala": ">=0.4.0",
+  "contributes": {
+    "language_servers": [
+      { "name": "zls", "language": "zig", "file_types": [".zig", ".zon"],
+        "command": ["zls"],
+        "catalog": "zigtools",
+        "install_hint": "Install ZLS from https://github.com/zigtools/zls/releases, or your package manager" }
+    ]
+  }
+}

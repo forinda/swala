@@ -1016,7 +1016,7 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     const dl: ?Download = if (set.download) |d| blk: {
         const url = try s.gpa.dupe(u8, d.url);
         errdefer s.gpa.free(url);
-        break :blk .{ .url = url, .sha256 = d.sha256, .size = d.size, .format = d.format, .program = try s.gpa.dupe(u8, d.program) };
+        break :blk .{ .url = url, .sha256 = d.sha256, .size = d.size, .format = d.format, .program = try s.gpa.dupe(u8, d.program), .catalog = d.catalog };
     } else null;
     sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .install_hint = hint, .download = dl, .init_options = init_options, .source = source, .inlay_source = inlay_source, .client = .init(s.gpa), .tool = .{
         .env = vars,

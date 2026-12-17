@@ -117,3 +117,155 @@ test "#99: a server freed while its download runs (the folder switched) drops th
     try testing.expect(r.view.server_download.server == null);
     try testing.expect(r.view.server_download.id == null);
 }
+
+/// Stands in for the frame's `fetch` and `download` (#263).
+const Net = struct {
+    url_buf: [256]u8 = undefined,
+    url_len: usize = 0,
+    sha: ?[32]u8 = null,
+    next: u32 = 40,
+
+    fn url(n: *const Net) []const u8 {
+        return n.url_buf[0..n.url_len];
+    }
+    fn keep(n: *Net, u: []const u8) u32 {
+        @memcpy(n.url_buf[0..u.len], u);
+        n.url_len = u.len;
+        n.next += 1;
+        return n.next;
+    }
+    pub fn fetch(n: *Net, req: zui.Ui.FetchRequest) !u32 {
+        return n.keep(req.url);
+    }
+    pub fn download(n: *Net, u: []const u8, path: []const u8, opts: zui.Ui.DownloadOptions) !u32 {
+        _ = path;
+        n.sha = opts.sha256;
+        return n.keep(u);
+    }
+};
+
+/// A rig with the Zig plugin's zls (`<tmp>/zig/bin/zls`, not there),
+/// asked of zigtools; `b.zig` shown.
+fn zigRig(r: *LspRig, servers: *[1]LanguageServer) !void {
+    try r.init("x\n");
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    const cmd = try a.alloc([]const u8, 1);
+    cmd[0] = try std.fmt.allocPrint(a, "{s}/zig/bin/zls", .{root});
+    servers.* = .{.{ .language = "zig", .command = cmd, .file_types = &.{".zig"}, .plugin = "zig", .download = .{ .url = "", .sha256 = @splat(0), .size = 0, .format = .tar_xz, .catalog = .zigtools } }};
+    r.config.language_servers = servers;
+    r.fake.fail = error.NotFound;
+    // The rig's own text started the built-in zls: gone with the folder.
+    try r.servers.setRoot(null, r.servers.root);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.zig", .data = "const x = 1;\n" });
+    _ = try r.view.openFile("b.zig");
+    try r.frame();
+    try r.frame();
+}
+
+const minisign = @import("../../lsp/minisign.zig");
+const catalog = @import("../../lsp/catalog.zig");
+const tarball = @embedFile("../../testdata/download/zls.tar.xz");
+
+fn catalogBody(a: std.mem.Allocator, size: usize) ![]const u8 {
+    var sha: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(tarball, &sha, .{});
+    return std.fmt.allocPrint(a,
+        \\{{"version":"0.15.1","x86_64-linux":{{"tarball":"https://b.example/zls-x86_64-linux-0.15.1.tar.xz","shasum":"{x}","size":"{d}"}},
+        \\"aarch64-linux":{{"tarball":"https://b.example/zls-aarch64-linux-0.15.1.tar.xz","shasum":"{x}","size":"{d}"}}}}
+    , .{ sha, size, sha, size });
+}
+
+fn answer(body: []const u8) zui.Ui.Fetched {
+    return .{ .id = 0, .result = .{ .status = 200, .headers = &.{}, .body = body, .url = "" } };
+}
+
+test "#263: a catalog's server offered without a size; its answer, the signature, the build, checked and installed; a bad signature refused" {
+    if (@import("../../lsp/download.zig").system == null) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try zigRig(&r, &servers);
+    defer r.deinit();
+    _ = harness.nodeWith(&r.ui, .status, "zls isn't installed, so zig files have no language server. Download the build that fits your Zig?") orelse return error.TestNoOffer;
+    const kp = try std.crypto.sign.Ed25519.KeyPair.generateDeterministic(@splat(3));
+    const id: [8]u8 = @splat(5);
+    catalog.test_key = try minisign.testKey(kp, id);
+    defer catalog.test_key = null;
+    const a = r.arena.allocator();
+    const s = &r.view.server_download;
+    const sv = r.servers.offer().?;
+    var net: Net = .{};
+    const file = try std.fmt.allocPrint(a, "zls-{s}-0.15.1.tar.xz", .{switch (@import("builtin").cpu.arch) {
+        .aarch64 => "aarch64-linux",
+        else => "x86_64-linux",
+    }});
+    for ([_]bool{ false, true }) |good| {
+        s.server = sv;
+        s.id = 1;
+        s.step = .catalog;
+        var got = answer(try catalogBody(a, tarball.len));
+        got.id = 1;
+        try bar.answered(&r.view, &net, &.{got});
+        try testing.expectEqual(.signature, s.step);
+        try testing.expect(std.mem.endsWith(u8, net.url(), ".tar.xz.minisig"));
+        // The signature: by the key, for this file (or another file).
+        var sig_buf: [512]u8 = undefined;
+        const sig = try minisign.sign(&sig_buf, kp, id, tarball, if (good) try std.fmt.allocPrint(a, "timestamp:1\tfile:{s}", .{file}) else "timestamp:1\tfile:zls-old.tar.xz", true);
+        var got_sig = answer(sig);
+        got_sig.id = s.id.?;
+        try bar.answered(&r.view, &net, &.{got_sig});
+        try testing.expectEqual(.file, s.step);
+        try testing.expect(std.mem.endsWith(u8, net.url(), ".tar.xz"));
+        try testing.expect(net.sha != null);
+        // The build in.
+        try r.tmp.dir.createDirPath(testing.io, "zig/bin");
+        try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zig/bin/.zls.download", .data = tarball });
+        const done: zui.Ui.Downloaded = .{ .id = s.id.?, .result = .{ .status = 200, .size = tarball.len, .sha256 = net.sha.?, .resumed = 0, .url = "" } };
+        r.fake.fail = if (good) null else error.NotFound;
+        try bar.take(&r.view, &.{done});
+        if (good) {
+            const zls = try r.tmp.dir.readFileAlloc(testing.io, "zig/bin/zls", testing.allocator, .limited(1024));
+            defer testing.allocator.free(zls);
+            try testing.expectEqualStrings("#!/bin/sh\necho zls\n", zls);
+            try testing.expect(!sv.wants_download);
+        } else {
+            try testing.expectError(error.FileNotFound, r.tmp.dir.statFile(testing.io, "zig/bin/zls", .{}));
+            try testing.expectError(error.FileNotFound, r.tmp.dir.statFile(testing.io, "zig/bin/.zls.download", .{}));
+            try testing.expectEqualStrings("its signature doesn't hold under the catalog's key", s.why_buf[0..s.why_len]);
+            s.reset();
+        }
+    }
+}
+
+test "#263: the catalog's \"no build\" said; no Zig on PATH said before asking" {
+    if (@import("../../lsp/download.zig").system == null) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try zigRig(&r, &servers);
+    defer r.deinit();
+    const s = &r.view.server_download;
+    var net: Net = .{};
+    s.server = r.servers.offer().?;
+    s.id = 1;
+    s.step = .catalog;
+    var got = answer("{\"code\":1,\"message\":\"ZLS has no builds for Zig 0.99\"}");
+    got.id = 1;
+    try bar.answered(&r.view, &net, &.{got});
+    try r.frame();
+    _ = harness.nodeWith(&r.ui, .alert, "zls couldn't be downloaded: ZLS has no builds for Zig 0.99.") orelse return error.TestNotSaid;
+    // Try Again with no Zig found (the rig has no environment): said.
+    const b = (harness.nodeOf(&r.ui, .button, "Try Again") orelse return error.TestNoButton).bounds;
+    const p: zui.Event.Point = .{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 };
+    r.w.inject(.{ .pointer_motion = p });
+    r.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = p.x, .y = p.y } });
+    r.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = p.x, .y = p.y } });
+    try r.frame();
+    _ = harness.nodeWith(&r.ui, .alert, "Zig isn't installed, and zls needs it; install Zig first") orelse return error.TestNotSaid;
+}
