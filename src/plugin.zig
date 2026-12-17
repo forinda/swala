@@ -1489,6 +1489,7 @@ pub fn scan(gpa: std.mem.Allocator, io: Io, places: layers.Places, swala_version
             };
             var p = try parse(a, text, id, path, source, swala_version) orelse continue;
             p.grammars = try readQueries(a, io, p.grammars);
+            if (source == .distribution) p.language_servers = try ownDownloads(a, p, places);
             try seen.put(a, id, {});
             try found.append(a, p);
         }
@@ -1600,6 +1601,24 @@ pub fn roots(a: std.mem.Allocator, places: layers.Places) error{OutOfMemory}![]c
     while (it.next()) |d| if (absolute(d)) |dir|
         try list.append(a, .{ .path = try std.fmt.allocPrint(a, "{s}/swala/plugins", .{std.mem.trimEnd(u8, dir, "/")}), .source = .distribution });
     return list.items;
+}
+
+/// A distribution's plugin (#105) lives where the user can't write: its
+/// servers' downloads go in the user's `swala/servers/<id>/bin/` beside
+/// the plugins folder instead of its own `bin/`.
+fn ownDownloads(a: std.mem.Allocator, p: Plugin, places: layers.Places) error{OutOfMemory}![]const Server {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const user = userRoot(&buf, places) orelse return p.language_servers;
+    const data = std.fs.path.dirname(user) orelse return p.language_servers;
+    const own = try std.fmt.allocPrint(a, "{s}/bin/", .{p.path});
+    const out = try a.dupe(Server, p.language_servers);
+    for (out) |*s| {
+        if (s.download == null or !std.mem.startsWith(u8, s.command[0], own)) continue;
+        const cmd = try a.dupe([]const u8, s.command);
+        cmd[0] = try std.fmt.allocPrint(a, "{s}/servers/{s}/bin/{s}", .{ data, p.id, s.command[0][own.len..] });
+        s.command = cmd;
+    }
+    return out;
 }
 
 pub fn userRoot(buf: []u8, places: layers.Places) ?[]const u8 {
@@ -2603,4 +2622,40 @@ test "a plugin's linters (#102): when, a pattern with a line group; bad ones lef
     try testing.expect(!p.linters[0].on_open and p.linters[0].on_save);
     try testing.expect(p.linters[0].takesPath());
     try testing.expect(p.linters[1].on_open and p.linters[1].on_save and !p.linters[1].takesPath());
+}
+
+test "built-in plugins (#105): TypeScript and Emmet's manifests read whole" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ts = (try parse(a, @embedFile("built_in_typescript"), "typescript", "/usr/share/swala/plugins/typescript", .distribution, "0.5.0")).?;
+    try testing.expectEqual(4, ts.language_servers.len);
+    for (ts.language_servers) |sv| {
+        try testing.expectEqualStrings("/usr/share/swala/plugins/typescript/bin/typescript-language-server", sv.command[0]);
+        if (@import("lsp/download.zig").system != null) try testing.expectEqualStrings("package/lib/cli.mjs", sv.download.?.program);
+    }
+    const em = (try parse(a, @embedFile("built_in_emmet"), "emmet", "/usr/share/swala/plugins/emmet", .distribution, "0.5.0")).?;
+    try testing.expectEqual(4, em.language_servers.len);
+    try testing.expectEqualStrings("emmet-language-server", em.language_servers[0].command[0]);
+}
+
+test "built-in plugins (#105): a distribution's plugin downloads its servers into the user's servers folder" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "dist/swala/plugins/typescript");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "dist/swala/plugins/typescript/plugin.json", .data = @embedFile("built_in_typescript") });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const dist = try std.fmt.allocPrint(testing.allocator, "{s}/dist", .{root});
+    defer testing.allocator.free(dist);
+    const home = try std.fmt.allocPrint(testing.allocator, "{s}/home", .{root});
+    defer testing.allocator.free(home);
+    var set = try scan(testing.allocator, testing.io, .{ .xdg_data_home = home, .xdg_data_dirs = dist }, "0.5.0");
+    defer set.deinit();
+    const p = set.get("typescript").?;
+    try testing.expectEqual(.distribution, p.source);
+    const want = try std.fmt.allocPrint(testing.allocator, "{s}/swala/servers/typescript/bin/typescript-language-server", .{home});
+    defer testing.allocator.free(want);
+    if (@import("lsp/download.zig").system != null) try testing.expectEqualStrings(want, p.language_servers[0].command[0]);
 }

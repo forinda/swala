@@ -783,9 +783,13 @@ pub fn decline(sv: *Server) void {
 
 /// Its program downloaded and in place: started now.
 pub fn installed(s: *Servers, sv: *Server) void {
-    sv.wants_download = false;
-    sv.gave_up = false;
-    s.start(sv);
+    // Every server waiting for this program (one program serving
+    // several languages, #105) starts with it.
+    for (s.servers.items) |x| if (x == sv or (x.wants_download and std.mem.eql(u8, x.argv[0], sv.argv[0]))) {
+        x.wants_download = false;
+        x.gave_up = false;
+        s.start(x);
+    };
 }
 
 /// Whether `path` is a regular file: a place a server names is opened
@@ -2962,4 +2966,30 @@ test "server downloads (#99): Not now: not offered again; a server with no downl
     try r.frame(0);
     try testing.expect(r.s.offer() == null);
     try testing.expect(std.mem.indexOf(u8, r.s.notice.?.text, "go install gopls") != null);
+}
+
+test "built-in plugins (#105): one program for several languages, downloaded once, starts each server waiting for it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const dl: Download = .{ .url = "https://example.org/ts.tgz", .sha256 = @splat(1), .size = 10, .format = .tar_gz, .program = "package/lib/cli.mjs" };
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "typescript", .command = &.{"/u/servers/typescript/bin/tsls"}, .file_types = &.{".ts"}, .plugin = "typescript", .download = dl },
+        .{ .language = "javascript", .command = &.{"/u/servers/typescript/bin/tsls"}, .file_types = &.{".js"}, .plugin = "typescript", .download = dl },
+    };
+    r.config.language_servers = &servers;
+    r.f.fail = error.NotFound;
+    _ = try r.open("a.ts", "let a = 1;\n");
+    _ = try r.open("b.js", "let b = 1;\n");
+    try r.frame(0);
+    const sv = r.s.offer().?;
+    r.f.fail = null;
+    r.s.installed(sv);
+    try r.frame(0);
+    try testing.expectEqual(2, r.f.launches);
+    try testing.expect(r.s.offer() == null);
 }

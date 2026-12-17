@@ -42,6 +42,9 @@ pub fn build(b: *std.Build) void {
     swala.root_module.addAnonymousImport("desktop_entry", .{ .root_source_file = b.path("assets/io.github.forinda.swala.desktop") });
     // The shipped settings, for config.zig's test that they're the defaults.
     swala.root_module.addAnonymousImport("shipped_config", .{ .root_source_file = b.path("assets/config.json") });
+    // The built-in plugins' manifests (#105), for plugin.zig's tests.
+    swala.root_module.addAnonymousImport("built_in_typescript", .{ .root_source_file = b.path("assets/plugins/typescript/plugin.json") });
+    swala.root_module.addAnonymousImport("built_in_emmet", .{ .root_source_file = b.path("assets/plugins/emmet/plugin.json") });
     // The README and the docs, for readme.zig's test that they name
     // every command, setting and key binding.
     swala.root_module.addAnonymousImport("readme", .{ .root_source_file = b.path("README.md") });
@@ -75,6 +78,8 @@ pub fn build(b: *std.Build) void {
     b.installFile("assets/logo.svg", "share/icons/hicolor/scalable/apps/io.github.forinda.swala.svg");
     // The shipped settings layer (layers.zig): every setting at its default.
     b.installFile("assets/config.json", "share/swala/config.json");
+    // The built-in plugins (#105): a distribution's, turned off like any.
+    b.installDirectory(.{ .source_dir = b.path("assets/plugins"), .install_dir = .prefix, .install_subdir = "share/swala/plugins" });
 
     const run = b.addRunArtifact(swala);
     run.step.dependOn(b.getInstallStep());
@@ -138,6 +143,13 @@ pub fn build(b: *std.Build) void {
         bare_run.expectExitCode(1);
         bare_run.expectStdErrMatch("swala: XDG_RUNTIME_DIR is not set");
         test_step.dependOn(&bare_run.step);
+        // The built-in plugins (#105) pass the check plugins are held to.
+        const plugins_run = b.addRunArtifact(swala);
+        plugins_run.setCwd(b.path("."));
+        plugins_run.addArgs(&.{ "--plugin", "check", "assets/plugins/typescript", "assets/plugins/emmet" });
+        plugins_run.expectExitCode(0);
+        plugins_run.expectStdErrMatch("assets/plugins/emmet: ok");
+        test_step.dependOn(&plugins_run.step);
     }
     // The changelog generator's own tests (tools/release.sh runs it).
     const changelog = b.createModule(.{ .root_source_file = b.path("tools/changelog.zig"), .target = target, .optimize = optimize });
