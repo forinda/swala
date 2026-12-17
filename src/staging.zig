@@ -161,7 +161,15 @@ fn applied(a_alloc: std.mem.Allocator, a: []const u8, b: []const u8, h: diff.Hun
     return std.mem.concat(a_alloc, u8, &.{ a[0..a_from], b[b_from..b_to], a[a_to..] });
 }
 
+/// The file's bytes on disk; null when it's gone. Anything but a regular
+/// file (a symbolic link above all: its target's bytes aren't the
+/// file's) is refused, checked without following links.
 fn diskText(c: *Ctx) Error!?[]const u8 {
+    const st = std.Io.Dir.cwd().statFile(c.repo.io, c.abs, .{ .follow_symlinks = false }) catch |e| return switch (e) {
+        error.FileNotFound => null,
+        else => error.Unreadable,
+    };
+    if (st.kind != .file) return error.NotTracked;
     return std.Io.Dir.cwd().readFileAlloc(c.repo.io, c.abs, c.arena.allocator(), .limited(1 << 30)) catch |e| switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.FileNotFound => null,
@@ -336,4 +344,21 @@ test "staging (#202): whole files: a new one added and taken back out, a deleted
     try expectGit(root, &.{ "status", "--porcelain" }, "D  a.txt\n?? new.txt\n");
     // Outside any repository: none.
     try testing.expect(try Ctx.open(testing.allocator, testing.io, "/a.txt") == null);
+}
+
+test "staging (#202): a symbolic link is refused, never staged as what it points to" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const paths = try repoWith(&tmp, "a\n", "a\n") orelse return error.SkipZigTest;
+    defer for (paths) |p| testing.allocator.free(p);
+    const root, const abs = paths;
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "secret", .data = "private\n" });
+    try tmp.dir.deleteFile(testing.io, "a.txt");
+    try tmp.dir.symLink(testing.io, "secret", "a.txt", .{});
+    var c = (try Ctx.open(testing.allocator, testing.io, abs)).?;
+    defer c.deinit();
+    try testing.expectError(error.NotTracked, stageFile(&c));
+    try testing.expectError(error.NotTracked, stageChange(&c, 0));
+    try expectGit(root, &.{ "diff", "--cached", "--name-only" }, "");
 }
