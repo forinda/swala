@@ -97,6 +97,18 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
         // pastes; the wheel scrolls back.
         // A press held on the terminal ends where it's let go, on the
         // grid or not.
+        // A button the program has (mouse reporting) is let go there too.
+        // Motion is the program's when it asked for it.
+        if (v.terminals.grid_id != .none) {
+            const k = if (pointer_scale > 0) v.geometry.outputScale() / pointer_scale else 1;
+            switch (e) {
+                .pointer_button => |pb| if (!pb.pressed) {
+                    if (v.terminals.mouse_held != null) _ = v.terminals.report(.release, termButton(pb.button), pb.x * k, pb.y * k, pb.mods);
+                },
+                .pointer_motion => |pm| _ = v.terminals.report(.motion, null, pm.x * k, pm.y * k, v.mods),
+                else => {},
+            }
+        }
         if (e == .pointer_button and !e.pointer_button.pressed and e.pointer_button.button == .left and v.terminals.drag != null) try v.terminals.release(f);
         const on_term = v.terminals.grid_id != .none and f.targets.len == f.events.len and f.targets[ei] == v.terminals.grid_id;
         if (on_term) switch (e) {
@@ -140,13 +152,24 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 continue;
             },
             .scroll => |sc| {
-                v.terminals.wheel(sc.steps_y);
+                // The program's when it took the mouse (but with Shift):
+                // a wheel press per notch, at the pointer.
+                const at = f.pointer orelse zui.Event.Point{ .x = 0, .y = 0 };
+                const notches: usize = @intFromFloat(@max(1, @abs(@round(sc.steps_y))));
+                const up = sc.steps_y < 0;
+                var told = false;
+                if (sc.steps_y != 0) for (0..notches) |_| {
+                    if (v.terminals.report(.press, if (up) .wheel_up else .wheel_down, at.x, at.y, v.mods)) told = true;
+                };
+                if (!told) v.terminals.wheel(sc.steps_y);
                 continue;
             },
             // Presses select (and Ctrl+click opens a link); a middle
             // click pastes the primary selection.
             .pointer_button => |pb| {
                 const k = if (pointer_scale > 0) v.geometry.outputScale() / pointer_scale else 1;
+                // The program's when it took the mouse (Shift: swala's).
+                if (pb.pressed) if (termButton(pb.button)) |b| if (v.terminals.report(.press, b, pb.x * k, pb.y * k, pb.mods)) continue;
                 switch (pb.button) {
                     .left => if (pb.pressed) v.terminals.press(pb.x * k, pb.y * k, pb.time, pb.mods, f.system.double_click_ms orelse 400),
                     .middle => if (pb.pressed) if (try f.pastePrimary()) |text| v.terminals.paste(text),
@@ -1242,5 +1265,14 @@ fn terminalPasses(a: @import("../keymap.zig").Action) bool {
     return switch (a) {
         .open_palette, .quick_open, .toggle_terminal, .new_terminal, .toggle_problems, .toggle_maximized_panel, .open_settings, .next_tab, .previous_tab, .switch_tab, .switch_tab_back, .focus_explorer, .focus_problems, .open_project_search, .select_theme => true,
         else => false,
+    };
+}
+
+fn termButton(b: zui.Event.MouseButton) ?@import("../terminal/vt.zig").Screen.MouseButton {
+    return switch (b) {
+        .left => .left,
+        .middle => .middle,
+        .right => .right,
+        else => null,
     };
 }

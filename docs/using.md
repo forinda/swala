@@ -159,8 +159,9 @@ selection, which a middle click pastes (a middle click in the terminal pastes yo
 clipboard. Ctrl+click opens a link: one a program wrote (OSC 8), or a plain `http://`, `https://` or `file://` URL;
 the pointer turns into a hand over one, and a tooltip shows where it goes (a program's link can show one address and
 go to another; anything but plain ASCII in it is shown escaped). A `file://` link opens the file in a tab here, never
-in the desktop's app for it, so output can't start a program. Mouse reporting (a program like `htop` or `vim` taking the mouse) isn't there
-yet. Linux only.
+in the desktop's app for it, so output can't start a program. A program that takes the mouse (`htop`, `vim` with
+`mouse=a`, `tmux`) is told its presses, releases, wheel and, when it asks, motion; hold Shift to select or scroll back
+instead. Linux only.
 
 ## Syntax highlighting
 

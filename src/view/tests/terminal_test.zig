@@ -281,3 +281,40 @@ test "terminal (#93): Ctrl+click on a file link opens the file in a tab here, ne
     try std.testing.expectEqualStrings(try std.fmt.bufPrint(&want, "{s}/a.txt", .{root}), p.opened.items);
     try std.testing.expectEqual(0, h.view.notice.len);
 }
+
+test "terminal (#93): a program that takes the mouse is told presses, releases and the wheel; Shift keeps them swala's" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    // Normal tracking in SGR form; `cat` reads, the tty echoes what it
+    // gets (ESC as ^[).
+    h.w.inject(.{ .text = .init("clear; printf '\\033[?1000h\\033[?1006h'; cat") });
+    h.key(.enter, .{});
+    try h.frame();
+    var n: usize = 0;
+    while (!h.view.terminals.current().?.screen.mouseWanted()) : (n += 1) {
+        if (n > 1000) return error.TestTimeout;
+        try std.testing.io.sleep(.fromMilliseconds(5), .awake);
+        try h.frame();
+    }
+    press(&h, cellPoint(&h, 2, 4), true, 100, .{});
+    press(&h, cellPoint(&h, 2, 4), false, 110, .{});
+    try waitFor(&h, "^[[<0;5;3M^[[<0;5;3m");
+    try std.testing.expect(!h.view.terminals.current().?.screen.hasSelection());
+    h.w.inject(.{ .pointer_motion = cellPoint(&h, 1, 1) });
+    h.w.inject(.{ .scroll = .{ .x = 0, .y = 1, .steps_y = 1 } });
+    try waitFor(&h, "^[[<65;2;2M");
+    // Shift: a double click selects a word, nothing is told.
+    for ([_]u32{ 5000, 5100 }) |time| {
+        press(&h, cellPoint(&h, 0, 1), true, time, .{ .shift = true });
+        press(&h, cellPoint(&h, 0, 1), false, time + 10, .{ .shift = true });
+    }
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(std.mem.indexOf(u8, termNode(&h).?.value, "^[[<0;2;1") == null);
+    try std.testing.expect(h.view.terminals.current().?.screen.hasSelection());
+}

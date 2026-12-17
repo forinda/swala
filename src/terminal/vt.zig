@@ -38,6 +38,9 @@ pub const Screen = struct {
     term: vt.Terminal,
     stream: vt.TerminalStream,
     pending: std.ArrayList(u8) = .empty,
+    /// The cell the program was last told the mouse is on: motion within
+    /// it isn't told again.
+    last_mouse: LastCell = null,
     /// The theme's terminal colors: defaults and the first 16 of the
     /// palette (a program may change any with OSC 4).
     colors: Colors,
@@ -306,6 +309,61 @@ pub const Screen = struct {
         return buf[0..url.len];
     }
 
+    pub const MouseAction = enum { press, release, motion };
+    pub const MouseButton = enum { left, middle, right, wheel_up, wheel_down };
+
+    const MouseOptions = vt.input.MouseEncodeOptions;
+    const LastCell = @typeInfo(@typeInfo(@FieldType(MouseOptions, "last_cell")).optional.child).pointer.child;
+
+    /// The program asked for the mouse (modes 9, 1000, 1002, 1003):
+    /// presses, and with some modes motion, are its, not a selection's.
+    pub fn mouseWanted(s: *const Screen) bool {
+        return s.term.flags.mouse_event != .none;
+    }
+
+    /// A mouse event as the program asked for it (its mode and format:
+    /// X10, UTF-8, SGR, urxvt, SGR pixels), into `out`: the bytes for
+    /// its input, empty when it isn't told of this one (motion it didn't
+    /// ask for, motion within the cell last told, a release in X10 mode).
+    /// (`x`, `y`) is in pixels from the grid's top left, cells
+    /// `cell_w` × `cell_h`; `held`: a button is down (a drag outside the
+    /// grid is told only then).
+    pub fn mouse(s: *Screen, action: MouseAction, button: ?MouseButton, x: f32, y: f32, mods: zui.Mods, cell_w: f32, cell_h: f32, held: bool, out: []u8) []const u8 {
+        const cw: u32 = @intFromFloat(@max(1, @round(cell_w)));
+        const ch: u32 = @intFromFloat(@max(1, @round(cell_h)));
+        // Pixels as the encoder's whole-pixel cells see them.
+        const px = x / @max(cell_w, 1) * @as(f32, @floatFromInt(cw));
+        const py = y / @max(cell_h, 1) * @as(f32, @floatFromInt(ch));
+        var w: std.Io.Writer = .fixed(out);
+        vt.input.encodeMouse(&w, .{
+            .action = switch (action) {
+                .press => .press,
+                .release => .release,
+                .motion => .motion,
+            },
+            .button = if (button) |b| switch (b) {
+                .left => .left,
+                .middle => .middle,
+                .right => .right,
+                .wheel_up => .four,
+                .wheel_down => .five,
+            } else null,
+            .mods = .{ .shift = mods.shift, .ctrl = mods.ctrl, .alt = mods.alt, .super = mods.super },
+            .pos = .{ .x = px, .y = py },
+        }, .{
+            .event = s.term.flags.mouse_event,
+            .format = s.term.flags.mouse_format,
+            .size = .{
+                .screen = .{ .width = @as(u32, s.term.cols) * cw, .height = @as(u32, s.term.rows) * ch },
+                .cell = .{ .width = cw, .height = ch },
+                .padding = .{},
+            },
+            .any_button_pressed = held,
+            .last_cell = &s.last_mouse,
+        }) catch return &.{};
+        return w.buffered();
+    }
+
     /// The title a program set (OSC 0 or 2); empty if none.
     pub fn title(s: *Screen) []const u8 {
         return s.term.getTitle() orelse "";
@@ -527,4 +585,35 @@ test "vt (#93): a link under a cell: the program's (OSC 8) first, else a plain U
     try testing.expectEqual(null, s.linkAt(.{ .row = 2, .col = 0 }, &buf));
     var small: [4]u8 = undefined;
     try testing.expectEqual(null, s.linkAt(.{ .row = 0, .col = 2 }, &small));
+}
+
+test "vt (#93): the mouse as the program asks: nothing until it does; presses, releases and the wheel in SGR; motion only in its modes, once a cell; X10's" {
+    const s = try Screen.create(testing.allocator, testing.io, 10, 40, testColors());
+    defer s.destroy();
+    var buf: [64]u8 = undefined;
+    try testing.expect(!s.mouseWanted());
+    try testing.expectEqualStrings("", s.mouse(.press, .left, 25, 5, .{}, 10, 20, true, &buf));
+    // Normal tracking, SGR format: cell (2, 0) is "3;1" (1-based).
+    s.feed("\x1b[?1000h\x1b[?1006h");
+    try testing.expect(s.mouseWanted());
+    try testing.expectEqualStrings("\x1b[<0;3;1M", s.mouse(.press, .left, 25, 5, .{}, 10, 20, true, &buf));
+    try testing.expectEqualStrings("\x1b[<0;3;1m", s.mouse(.release, .left, 25, 5, .{}, 10, 20, false, &buf));
+    try testing.expectEqualStrings("\x1b[<2;5;2M", s.mouse(.press, .right, 45, 25, .{}, 10, 20, true, &buf));
+    try testing.expectEqualStrings("\x1b[<18;5;2M", s.mouse(.press, .right, 45, 25, .{ .ctrl = true }, 10, 20, true, &buf));
+    try testing.expectEqualStrings("\x1b[<64;1;1M", s.mouse(.press, .wheel_up, 1, 1, .{}, 10, 20, false, &buf));
+    try testing.expectEqualStrings("\x1b[<65;1;1M", s.mouse(.press, .wheel_down, 1, 1, .{}, 10, 20, false, &buf));
+    // Motion isn't told in mode 1000.
+    try testing.expectEqualStrings("", s.mouse(.motion, null, 55, 5, .{}, 10, 20, false, &buf));
+    // Mode 1003: all motion, once per cell.
+    s.feed("\x1b[?1003h");
+    try testing.expectEqualStrings("\x1b[<35;6;1M", s.mouse(.motion, null, 55, 5, .{}, 10, 20, false, &buf));
+    try testing.expectEqualStrings("", s.mouse(.motion, null, 57, 6, .{}, 10, 20, false, &buf));
+    try testing.expectEqualStrings("\x1b[<32;7;1M", s.mouse(.motion, .left, 65, 5, .{}, 10, 20, true, &buf));
+    // Cells of a fractional size: the column the pixel is in.
+    try testing.expectEqualStrings("\x1b[<0;4;1M", s.mouse(.press, .left, 3.5 * 8.4, 2, .{}, 8.4, 17.5, true, &buf));
+    // X10 format (no 1006): ESC [ M and bytes 32 over.
+    s.feed("\x1b[?1006l\x1b[?1003l\x1b[?1000h");
+    try testing.expectEqualStrings("\x1b[M\x20\x23\x21", s.mouse(.press, .left, 25, 5, .{}, 10, 20, true, &buf));
+    s.feed("\x1b[?1000l");
+    try testing.expect(!s.mouseWanted());
 }
