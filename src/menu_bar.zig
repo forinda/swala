@@ -90,6 +90,7 @@ pub const menus = [_]Menu{
         act("Explorer", .toggle_explorer),
         act("Source Control", .toggle_source_control),
         act("Problems", .toggle_problems),
+        act("Color Theme…", .select_theme),
     } },
     .{ .title = "&Go", .items = &.{
         act("Go to File", .quick_open),

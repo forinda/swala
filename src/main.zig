@@ -671,7 +671,9 @@ const App = struct {
         try app.followProject();
         if (try app.pollProbe(nowMs(app.io))) |ms| f.redraw_in = @min(f.redraw_in orelse ms, ms);
         if (app.servers) |s| try s.poll(f);
+        try app.listThemePick();
         try app.buildView(f);
+        try app.takeThemePick();
         // A plugin installed from the suggestion bar: used at once (#100).
         if (app.view.suggestion.changed) {
             app.view.suggestion.changed = false;
@@ -797,14 +799,64 @@ const App = struct {
         app.gpa.destroy(set);
     }
 
+    /// The color theme picker asked for (#264, `select_theme`): the
+    /// themes listed as the settings window lists them, the palette opened
+    /// on them.
+    fn listThemePick(app: *App) !void {
+        const pick = &app.view.theme_pick;
+        if (!pick.wanted) return;
+        pick.wanted = false;
+        var buf: [layersMod.max_layers]std.Io.Dir = undefined;
+        const dirs = layersMod.openSub(app.layers, app.io, "themes", &buf);
+        defer for (dirs) |*d| d.close(app.io);
+        try app.settings.listThemes(app.gpa, app.io, dirs);
+        const list = try app.settings.themeList(pick.listing(app.gpa), app.config);
+        pick.values = list.values;
+        pick.names = list.names;
+        pick.initial = list.current;
+        try app.view.openThemePick();
+    }
+
+    /// What the picker asked for: a theme previewed (loaded, nothing
+    /// written), chosen (written to the user's config.json, read again)
+    /// or let go (config.json's theme back).
+    fn takeThemePick(app: *App) !void {
+        const pick = &app.view.theme_pick;
+        const event = pick.event orelse return;
+        pick.event = null;
+        const sw = @import("settings_window.zig");
+        const choice = sw.themeChoice(app.config.theme);
+        const style: sw.Style = if (choice.name != null) choice.style else .follow;
+        var arena: std.heap.ArenaAllocator = .init(app.gpa);
+        defer arena.deinit();
+        switch (event) {
+            .preview => |i| if (i < pick.values.len) app.applyTheme(try sw.themesOf(arena.allocator(), pick.values[i], style)),
+            .choose => |i| if (i < pick.values.len) {
+                sw.writeSetting(app.gpa, app.io, app.user_path, "theme", try sw.themeValue(arena.allocator(), pick.values[i], style)) catch |e| {
+                    app.view.say(.warning, "The theme wasn't saved: {t}.", .{e});
+                    app.reloadTheme();
+                    return;
+                };
+                try app.reload();
+            },
+            .cancel => app.reloadTheme(),
+        }
+    }
+
     fn reloadTheme(app: *App) void {
+        app.applyTheme(app.config.theme);
+    }
+
+    /// The pair `t` names, loaded and swapped in (the highlighters
+    /// restyled); config.json's theme stays as it is.
+    fn applyTheme(app: *App, t: configMod.Themes) void {
         const pair = app.themes orelse return;
         const theme = app.theme orelse return;
         var buf: [layersMod.max_layers]std.Io.Dir = undefined;
         var own: usize = 0;
         const dirs = layersMod.openSubOwn(app.layers, app.io, "themes", &buf, &own);
         defer for (dirs) |*dir| dir.close(app.io);
-        const fresh = themeMod.Pair.loadWith(app.gpa, app.io, dirs, own, app.config.enabled, app.config.theme.light, app.config.theme.dark);
+        const fresh = themeMod.Pair.loadWith(app.gpa, app.io, dirs, own, app.config.enabled, t.light, t.dark);
         // `theme` and the highlighters point into the old pair: replaced
         // before it goes.
         theme.* = fresh.get(app.scheme orelse .dark).*;
@@ -813,7 +865,7 @@ const App = struct {
         if (app.ui) |ui| ui.theme = theme.ui;
         if (app.files) |fs| fs.set.restyle();
         app.view.contrast_cache.clearRetainingCapacity(); // the old theme's raised colors
-        std.log.info("{s}: theme {s} / {s}", .{ configMod.file_name, app.config.theme.light, app.config.theme.dark });
+        std.log.info("theme {s} / {s}", .{ t.light, t.dark });
     }
 
     /// The font config.json names, loaded again (`Startup.setFont`);
@@ -1878,6 +1930,71 @@ test "plugin themes (#86): named in config.json, followed as the plugin is turne
     try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/sea/themes/d.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"background\": \"#000022\" } }" });
     try app.reloadPlugins();
     try std.testing.expectEqual(zui.Color.hex(0x000022), s.themes.dark.ui.colors.background);
+}
+
+test "select_theme (#264): the themes listed, the current one first highlighted; previewed, let go, chosen and written" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.createDirPath(io, "data/swala/plugins/sea/themes");
+    try tmp.dir.createDirPath(io, "config/swala/themes");
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/sea/plugin.json", .data =
+        \\{ "schema": 1, "id": "sea", "name": "Sea", "version": "1.0.0", "swala": ">=0.0.1",
+        \\  "contributes": { "themes": [ { "name": "ocean", "title": "Ocean", "light": "themes/l.json", "dark": "themes/d.json" } ] } }
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/sea/themes/l.json", .data = "{ \"inherits\": \"light\" }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/sea/themes/d.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"background\": \"#000011\" } }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/paper-light.json", .data = "{ \"inherits\": \"light\", \"title\": \"Paper\" }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/themes/paper-dark.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"background\": \"#000022\" } }" });
+    // A comment that must outlive the write.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{\n  // mine\n  \"theme\": \"paper\"\n}\n" });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path, .startup = &s, .themes = &s.themes, .theme = &s.theme };
+    defer app.settings.deinit(gpa);
+    try std.testing.expectEqual(zui.Color.hex(0x000022), s.themes.dark.ui.colors.background);
+
+    s.view.theme_pick.wanted = true;
+    try app.listThemePick();
+    const pick = &s.view.theme_pick;
+    try std.testing.expect(s.view.palette_open);
+    try std.testing.expectEqual(3, pick.values.len);
+    try std.testing.expectEqualStrings("default", pick.values[0]);
+    try std.testing.expectEqualStrings("paper", pick.values[1]);
+    try std.testing.expectEqualStrings("sea:ocean", pick.values[2]);
+    try std.testing.expectEqualStrings("Paper", pick.names[1]);
+    try std.testing.expectEqual(1, pick.initial.?);
+
+    // Previewed: its colors, config.json untouched.
+    pick.event = .{ .preview = 2 };
+    try app.takeThemePick();
+    try std.testing.expectEqual(zui.Color.hex(0x000011), s.themes.dark.ui.colors.background);
+    try std.testing.expectEqualStrings("paper", s.config.theme.dark);
+    // Let go: the one before.
+    pick.event = .cancel;
+    try app.takeThemePick();
+    try std.testing.expectEqual(zui.Color.hex(0x000022), s.themes.dark.ui.colors.background);
+    // Chosen: written, the comment kept, applied.
+    pick.event = .{ .choose = 2 };
+    try app.takeThemePick();
+    try std.testing.expectEqual(zui.Color.hex(0x000011), s.themes.dark.ui.colors.background);
+    try std.testing.expectEqualStrings("sea:ocean", s.config.theme.dark);
+    const text = try tmp.dir.readFileAlloc(io, "config/swala/config.json", gpa, .limited(4096));
+    defer gpa.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "// mine") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"sea:ocean\"") != null);
 }
 
 test "plugin icon sets (#103): named in config.json, followed as it changes and as the plugin is turned off and on" {
