@@ -46,7 +46,7 @@ swala-v$v-x86_64-linux/bin/swala [file]
 ```
 
 The archive is an install prefix: `bin/swala`, the desktop entry and icon, and the licenses of what's compiled in with it (tree-sitter, its
-grammars and queries, Unicode and X11 data, the fonts, musl, Zig's runtime) in `share/licenses/swala/`. To install
+grammars and queries, libghostty-vt and uucode, Unicode and X11 data, the fonts, musl, Zig's runtime) in `share/licenses/swala/`. To install
 it for yourself, with `~/.local/bin` on your `PATH`:
 
 ```sh

@@ -1,7 +1,8 @@
 # Building from source
 
-Zig 0.17, nothing else: no system libraries. zui comes as a package, pinned to a release in `build.zig.zon`, and
-`zig build` fetches it.
+Zig 0.17, nothing else: no system libraries. zui and libghostty-vt (the terminal's screen) come as packages, pinned
+to releases in `build.zig.zon`, and `zig build` fetches them (libghostty-vt's from github.com and
+deps.files.ghostty.org).
 
 ```sh
 git clone https://github.com/forinda/swala
