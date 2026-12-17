@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "id": "typescript",
+  "name": "TypeScript",
+  "version": "1.0.0",
+  "description": "TypeScript and JavaScript through typescript-language-server, with the project's own TypeScript.",
+  "publisher": "swala",
+  "authors": ["The swala authors"],
+  "tags": ["typescript", "javascript", "language-server"],
+  "license": "MIT",
+  "swala": ">=0.4.0",
+  "contributes": {
+    "language_servers": [
+      { "name": "typescript-language-server", "language": "typescript",
+        "file_types": [".ts", ".mts", ".cts"],
+        "command": ["typescript-language-server", "--stdio"],
+        "install_hint": "Node.js 22 or later is needed: install it, then npm install -g typescript-language-server typescript",
+        "download": {
+          "linux-x86_64": { "url": "https://registry.npmjs.org/typescript-language-server/-/typescript-language-server-6.1.0.tgz",
+            "sha256": "7e32f3958f4ce9f6e5d7169dd091602456896d2768a62a32b5abc62ea51767b0", "size": 523059,
+            "format": "tar.gz", "program": "package/lib/cli.mjs" },
+          "linux-aarch64": { "url": "https://registry.npmjs.org/typescript-language-server/-/typescript-language-server-6.1.0.tgz",
+            "sha256": "7e32f3958f4ce9f6e5d7169dd091602456896d2768a62a32b5abc62ea51767b0", "size": 523059,
+            "format": "tar.gz", "program": "package/lib/cli.mjs" } } },
+      { "name": "typescript-language-server-tsx", "language": "typescriptreact",
+        "file_types": [".tsx"],
+        "command": ["typescript-language-server", "--stdio"],
+        "install_hint": "Node.js 22 or later is needed: install it, then npm install -g typescript-language-server typescript",
+        "download": {
+          "linux-x86_64": { "url": "https://registry.npmjs.org/typescript-language-server/-/typescript-language-server-6.1.0.tgz",
+            "sha256": "7e32f3958f4ce9f6e5d7169dd091602456896d2768a62a32b5abc62ea51767b0", "size": 523059,
+            "format": "tar.gz", "program": "package/lib/cli.mjs" },
+          "linux-aarch64": { "url": "https://registry.npmjs.org/typescript-language-server/-/typescript-language-server-6.1.0.tgz",
+            "sha256": "7e32f3958f4ce9f6e5d7169dd091602456896d2768a62a32b5abc62ea51767b0", "size": 523059,
+            "format": "tar.gz", "program": "package/lib/cli.mjs" } } },
+      { "name": "typescript-language-server-js", "language": "javascript",
+        "file_types": [".js", ".mjs", ".cjs"],
+        "command": ["typescript-language-server", "--stdio"],
+        "install_hint": "Node.js 22 or later is needed: install it, then npm install -g typescript-language-server typescript",
+        "download": {
+          "linux-x86_64": { "url": "https://registry.npmjs.org/typescript-language-server/-/typescript-language-server-6.1.0.tgz",
+            "sha256": "7e32f3958f4ce9f6e5d7169dd091602456896d2768a62a32b5abc62ea51767b0", "size": 523059,
+            "format": "tar.gz", "program": "package/lib/cli.mjs" },
+          "linux-aarch64": { "url": "https://registry.npmjs.org/typescript-language-server/-/typescript-language-server-6.1.0.tgz",
+            "sha256": "7e32f3958f4ce9f6e5d7169dd091602456896d2768a62a32b5abc62ea51767b0", "size": 523059,
+            "format": "tar.gz", "program": "package/lib/cli.mjs" } } },
+      { "name": "typescript-language-server-jsx", "language": "javascriptreact",
+        "file_types": [".jsx"],
+        "command": ["typescript-language-server", "--stdio"],
+        "install_hint": "Node.js 22 or later is needed: install it, then npm install -g typescript-language-server typescript",
+        "download": {
+          "linux-x86_64": { "url": "https://registry.npmjs.org/typescript-language-server/-/typescript-language-server-6.1.0.tgz",
+            "sha256": "7e32f3958f4ce9f6e5d7169dd091602456896d2768a62a32b5abc62ea51767b0", "size": 523059,
+            "format": "tar.gz", "program": "package/lib/cli.mjs" },
+          "linux-aarch64": { "url": "https://registry.npmjs.org/typescript-language-server/-/typescript-language-server-6.1.0.tgz",
+            "sha256": "7e32f3958f4ce9f6e5d7169dd091602456896d2768a62a32b5abc62ea51767b0", "size": 523059,
+            "format": "tar.gz", "program": "package/lib/cli.mjs" } } }
+    ]
+  }
+}

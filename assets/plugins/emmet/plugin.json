@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "emmet",
+  "name": "Emmet",
+  "version": "1.0.0",
+  "description": "Emmet abbreviations as completions in HTML and style sheets, through emmet-language-server.",
+  "publisher": "swala",
+  "authors": ["The swala authors"],
+  "tags": ["emmet", "html", "css", "language-server"],
+  "license": "MIT",
+  "swala": ">=0.4.0",
+  "contributes": {
+    "language_servers": [
+      { "name": "emmet-language-server", "language": "html", "file_types": [".html", ".htm"],
+        "command": ["emmet-language-server", "--stdio"],
+        "install_hint": "Node.js is needed: install it, then npm install -g @olrtg/emmet-language-server" },
+      { "name": "emmet-language-server-css", "language": "css", "file_types": [".css"],
+        "command": ["emmet-language-server", "--stdio"],
+        "install_hint": "Node.js is needed: install it, then npm install -g @olrtg/emmet-language-server" },
+      { "name": "emmet-language-server-scss", "language": "scss", "file_types": [".scss"],
+        "command": ["emmet-language-server", "--stdio"],
+        "install_hint": "Node.js is needed: install it, then npm install -g @olrtg/emmet-language-server" },
+      { "name": "emmet-language-server-less", "language": "less", "file_types": [".less"],
+        "command": ["emmet-language-server", "--stdio"],
+        "install_hint": "Node.js is needed: install it, then npm install -g @olrtg/emmet-language-server" }
+    ]
+  }
+}

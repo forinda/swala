@@ -157,6 +157,22 @@ dots as nested objects) and is told of a change (`workspace/didChangeConfigurati
 the `setting(key_ptr, key_len, out_ptr, out_cap)` import (the value as JSON, its length returned; -1 for a key it
 hasn't), and its optional `settings_changed` export is called when they change.
 
+## Built-in plugins
+
+swala comes with two plugins, installed with it in `share/swala/plugins/`:
+
+- **TypeScript** (`typescript`): `typescript-language-server` for `.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.mjs`,
+  `.cjs` and `.jsx` files. It uses the project's own TypeScript from `node_modules`.
+- **Emmet** (`emmet`): `emmet-language-server`, its abbreviations offered as completions in HTML, CSS, SCSS and Less.
+
+Both need Node.js on `PATH`. swala doesn't download Node.js. Each server is found on `PATH` first. If
+typescript-language-server isn't there, swala offers to download its pinned release from npm into
+`~/.local/share/swala/servers/typescript/bin/`. Emmet's server comes with libraries of its own, so it is installed
+with npm (`npm install -g @olrtg/emmet-language-server`), as its install hint says.
+
+Turn either off like any plugin (`"plugins": { "disabled": ["emmet"] }`). A plugin of the same id in your plugins
+folder replaces the built-in one.
+
 ## Installing plugins
 
 Settings (`Ctrl+,`) › **Plugins** is swala's plugin marketplace:
