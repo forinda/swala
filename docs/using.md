@@ -10,6 +10,9 @@ marked), and Settings at the bottom; hover one for its shortcut. Opening a folde
 the top. Source Control (Ctrl+Shift+G, or its button in the activity bar, which counts the changed files) takes the explorer's place: the repository's changes under "Staged Changes" and "Changes", each with its letter (M modified, A added, D deleted, U untracked, C conflict) and folder; a file chosen opens. It's read again when it opens, after a save and when the window gets the focus back, never holding up a frame. Each file in the explorer has an icon for its kind (code, text, config, image, script, archive…), folders open or closed. F6 and Shift+F6 move between the explorer, the text, the open panels and the status bar; Escape in the
 explorer goes back to the text. Along the bottom, the status bar shows the problems' count (click it for the panel) and, on the right, the
 caret's line and column, the tab size, the line ending and the language. The title reads `● file — folder — swala` (the dot while the file has unsaved changes).
+What swala tells you (a save that failed, a plugin installed, a file that couldn't open) shows in a card in the
+bottom right corner, above the status bar, over the text: information goes after 8 seconds, a warning stays until
+you close it (its × or Escape in the text).
 
 ## Starting it
 

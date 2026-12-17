@@ -383,6 +383,10 @@ pub const View = struct {
         serial: u64 = 0,
         /// About a save that failed: a save that works closes it.
         about_save: bool = false,
+        /// When it was first drawn (an info notice goes `notice_ms` after).
+        since_ms: ?i64 = null,
+        /// The card's height last frame: it's anchored by its bottom.
+        card_h: f32 = 0,
 
         pub fn text(n: *const Notice) []const u8 {
             return n.buf[0..n.len];
@@ -803,6 +807,46 @@ pub const View = struct {
     /// Says `fmt` in the window (an info bar above the text, read by
     /// screen readers: a status for `.info`, an alert for warnings and
     /// errors) until it's closed or another replaces it.
+    /// The notice's card (#274): zui's info bar in a popup layer, at most
+    /// 440 px wide, its bottom a margin above the status bar (`bottom`'s
+    /// top) and its right a margin in from the window's; an info notice
+    /// closed after `notice_ms`.
+    // ponytail: one notice at a time and no list of those gone (a bell);
+    // both when notices come often enough to need them.
+    fn buildNotice(v: *View, f: *zui.Ui.Frame, bottom: zui.DrawList.Rect, click_id: zui.Id) !void {
+        const n = &v.notice;
+        if (n.revealed and n.severity == .info) {
+            const since = n.since_ms orelse f.time_ms;
+            n.since_ms = since;
+            const left = since + notice_ms - f.time_ms;
+            if (left <= 0) n.revealed = false else f.redraw_in = @min(f.redraw_in orelse @as(u32, @intCast(left)), @as(u32, @intCast(left)));
+        }
+        const s = f.scale;
+        const margin = @round(f.theme.spacing.xl * s);
+        const w = @min(@round(440 * s), @max(0, f.content.w - 2 * margin));
+        const base = (if (bottom.h > 0) bottom.y else f.content.y + f.content.h) - margin;
+        const y = @max(f.content.y, base - n.card_h);
+        const rect: zui.DrawList.Rect = .{ .x = f.content.x + f.content.w - margin - w, .y = y, .w = w, .h = @max(0, base - y) };
+        try f.pushLayer(.popup);
+        defer f.popLayer() catch {};
+        if (n.card_h > 0) {
+            const card: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = n.card_h };
+            // Nothing beneath takes a press on it.
+            _ = try f.interact(f.id(@src(), 0), card, .{ .block = true });
+            try f.add(.{ .shadow = .{ .rect = card, .color = .hexa(0x00000060), .blur = 12 * s, .radius = .all(f.theme.radii.md * s) } });
+        }
+        const r = try zui.widgets.infoBar(f, @src(), .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = f.content.h }, n.text(), &n.revealed, .{
+            .severity = n.severity,
+            .key = n.serial,
+        });
+        if (n.card_h != r.height) f.redraw_in = 0; // placed by it next frame
+        n.card_h = r.height;
+        if (r.closed) f.focus(click_id);
+    }
+
+    /// How long an info notice stays (#274); warnings stay until closed.
+    pub const notice_ms = 8000;
+
     pub fn say(v: *View, severity: zui.widgets.Severity, comptime fmt: []const u8, args: anytype) void {
         const n = &v.notice;
         var w: std.Io.Writer = .fixed(&n.buf);
@@ -815,6 +859,7 @@ pub const View = struct {
         n.revealed = true;
         n.serial +%= 1;
         n.about_save = false;
+        n.since_ms = null;
     }
 
     pub fn toggleProblems(v: *View) Editor.Error!void {
@@ -887,8 +932,7 @@ pub const View = struct {
             v.group_focus = false;
             f.focus(click_id);
         }
-        // A notice (`say`) across the top, before the events: Escape or a
-        // click on its close button is its, not the text's.
+        // The bars across the top of the text (trust, suggestions).
         var notice_h: f32 = 0;
         // The window less zui's title bar, which it draws over the top
         // where the desktop draws none (GNOME).
@@ -919,14 +963,10 @@ pub const View = struct {
         // Not in the first frame: screen readers hear what changes after
         // it (zui's AT-SPI bridge sends no events for the first).
         if (v.notice.len > 0 and v.frames_built == 0) f.redraw_in = 50;
-        if (v.notice.len > 0 and v.frames_built > 0) {
-            const r = try zui.widgets.infoBar(f, @src(), area, v.notice.text(), &v.notice.revealed, .{
-                .severity = v.notice.severity,
-                .key = v.notice.serial,
-            });
-            notice_h = r.height;
-            if (r.closed) f.focus(click_id);
-        }
+        // A notice (`say`, #274) as a card in the bottom right corner,
+        // over the text, above the status bar; before the events: Escape
+        // or a click on its close button is its, not the text's.
+        if (v.notice.len > 0 and v.frames_built > 0) try v.buildNotice(f, status_rect, click_id);
         notice_h += try trust_bar.build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         notice_h += try @import("view/suggest_bar.zig").build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         var moved = try v.takeEvents(f, click_id);
@@ -1237,6 +1277,7 @@ test {
     _ = @import("view/tests/welcome_test.zig");
     _ = @import("view/tests/panels_test.zig");
     _ = @import("view/tests/theme_pick_test.zig");
+    _ = @import("view/tests/notices_test.zig");
     _ = @import("view/tests/session_test.zig");
     _ = @import("view/tests/hot_exit_test.zig");
     _ = @import("view/tests/zoom_test.zig");
