@@ -350,6 +350,18 @@ test "terminal (#95): the screen's node has the cursor as its caret, output is a
     }
     // The last lines, the command's output among them.
     try std.testing.expect(std.mem.indexOf(u8, announced(&h), "two") != null);
+    // The prompt after it announced in its turn, and quiet a while: an
+    // announcement still waiting would read the screen with the typing
+    // on it (slow machines: the prompt comes after "three" is said).
+    var quiet: usize = 0;
+    n = 0;
+    while (quiet < 5) : (n += 1) {
+        if (n > 400) return error.TestNotQuiet;
+        quiet = if (h.view.terminals.current().?.heard) 0 else quiet + 1;
+        h.w.advance(100);
+        try std.testing.io.sleep(.fromMilliseconds(20), .awake);
+        try h.frame();
+    }
     // Typing's echo isn't announced; the caret is after it.
     h.w.inject(.{ .text = .init("xyz") });
     try waitFor(&h, "xyz");
