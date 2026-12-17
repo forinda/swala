@@ -1647,6 +1647,8 @@ test {
     _ = @import("git/object.zig");
     _ = @import("git/delta.zig");
     _ = @import("git/pack.zig");
+    _ = @import("git/write.zig");
+    _ = @import("staging.zig");
     _ = @import("git/index.zig");
     _ = @import("git/Repo.zig");
     _ = @import("git/status.zig");

@@ -130,3 +130,108 @@ test "review (#156): its page is filled, so the text drawn there before doesn't 
         while (x < 650) : (x += 1) try std.testing.expectEqual(back, bmp.get(x, y));
     }
 }
+
+test "review (#202): Ctrl+Alt+A stages the selected change, the header says so; Ctrl+Alt+Shift+A unstages it; Ctrl+K Alt+A a whole file" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try open(&h, &p, &tmp);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.clickNode(.list_item, "modified.txt: 1 added, 1 removed");
+    try h.frame();
+    h.key(.down, .{});
+    try h.frame();
+    h.key(.a, .{ .ctrl = true, .alt = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("Staged a change in modified.txt.", h.view.notice.text());
+    try settle(&h);
+    _ = nodeOf(&h.ui, .list_item, "modified.txt: 1 added, 1 removed; 1 of 1 staged") orelse return error.TestNotStaged;
+    // Again: nothing left to stage there.
+    h.clickNode(.list_item, "modified.txt: 1 added, 1 removed; 1 of 1 staged");
+    try h.frame();
+    h.key(.down, .{});
+    try h.frame();
+    h.key(.a, .{ .ctrl = true, .alt = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("Nothing to stage here: the change is staged already.", h.view.notice.text());
+    h.key(.a, .{ .ctrl = true, .alt = true, .shift = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("Unstaged a change in modified.txt.", h.view.notice.text());
+    try settle(&h);
+    _ = nodeOf(&h.ui, .list_item, "modified.txt: 1 added, 1 removed") orelse return error.TestStillStaged;
+    // The untracked file whole: Ctrl+K Alt+A on its header.
+    h.clickNode(.list_item, "untracked.txt: 1 added");
+    try h.frame();
+    h.key(.k, .{ .ctrl = true });
+    h.key(.a, .{ .alt = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("Staged untracked.txt.", h.view.notice.text());
+    try settle(&h);
+    _ = nodeOf(&h.ui, .list_item, "untracked.txt: 1 added; 1 of 1 staged") orelse return error.TestNotStaged;
+}
+
+test "review (#202): a file with unsaved edits isn't staged; the window says to save it" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try open(&h, &p, &tmp);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    const path = try std.fmt.allocPrint(std.testing.allocator, "{s}/modified.txt", .{root});
+    defer std.testing.allocator.free(path);
+    try std.testing.expect(try h.view.openFile(path));
+    try h.view.run(.{ .insert = .{ .text = "x" } });
+    try harness.runJsonForTest(&h.view, "{\"review_changes\": {}}");
+    try settle(&h);
+    h.clickNode(.list_item, "modified.txt: 1 added, 1 removed");
+    try h.frame();
+    h.key(.down, .{});
+    try h.frame();
+    h.key(.a, .{ .ctrl = true, .alt = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("Save modified.txt first: what's staged is the file as saved.", h.view.notice.text());
+}
+
+test "staging (#202): in the text, the change at the caret's line staged and unstaged; the whole file too" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try open(&h, &p, &tmp);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.view.review.shown = false;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    const path = try std.fmt.allocPrint(std.testing.allocator, "{s}/modified.txt", .{root});
+    defer std.testing.allocator.free(path);
+    try std.testing.expect(try h.view.openFile(path));
+    try h.frame();
+    h.key(.a, .{ .ctrl = true, .alt = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("Staged a change in modified.txt.", h.view.notice.text());
+    h.key(.a, .{ .ctrl = true, .alt = true, .shift = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("Unstaged a change in modified.txt.", h.view.notice.text());
+    // A line with no change: nothing there.
+    try harness.runJsonForTest(&h.view, "{\"stage_file\": {}}");
+    try h.frame();
+    try std.testing.expectEqualStrings("Staged modified.txt.", h.view.notice.text());
+    try harness.runJsonForTest(&h.view, "{\"unstage_file\": {}}");
+    try h.frame();
+    try std.testing.expectEqualStrings("Unstaged modified.txt.", h.view.notice.text());
+}

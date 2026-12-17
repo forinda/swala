@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: MIT
+
+//! Staging and unstaging (#202), as VS Code's "Stage Selected Ranges"
+//! and Zed's project diff: a change (a hunk) or a whole file moved into
+//! the index or back out, through `git/write.zig`. Headless: a file's
+//! absolute path and line numbers in, the index written.
+//!
+//! - `stageChange`: the index→work tree change at a line of the work
+//!   tree's text applied to the index's text.
+//! - `unstageChange`: the HEAD→index change at a line of the index's
+//!   text undone in it (HEAD's lines put back).
+//! - `stageFile`: the work tree's text as the index's; a deleted file's
+//!   entry taken out. `unstageFile`: HEAD's blob back, or the entry out.
+//!
+//! Bytes as they are: lines end at `\n` (a `\r` before it is the line's),
+//! so line numbers match a diff of CRLF-to-LF text.
+// ponytail: the work tree's text is the file on disk, as git sees it:
+// unsaved edits aren't staged (the view says to save first). A symbolic
+// link or a submodule isn't staged here.
+
+const std = @import("std");
+const Repo = @import("git/Repo.zig");
+const object = @import("git/object.zig");
+const write = @import("git/write.zig");
+const diff = @import("git/diff.zig");
+
+pub const Error = error{
+    /// Not in a repository's work tree, or not a file git would take.
+    NotTracked,
+    /// The repository couldn't be read.
+    Unreadable,
+    /// No change at that line.
+    NoChange,
+} || write.Error;
+
+/// A file in its repository.
+pub const Ctx = struct {
+    repo: Repo,
+    /// The path in the work tree, `/`-separated.
+    rel: []const u8,
+    abs: []const u8,
+    arena: std.heap.ArenaAllocator,
+
+    /// The repository `abs` (an absolute path) is in; null outside any.
+    pub fn open(gpa: std.mem.Allocator, io: std.Io, abs: []const u8) Error!?Ctx {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        errdefer arena.deinit();
+        const a = arena.allocator();
+        var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const dir = dir_buf[0 .. std.Io.Dir.cwd().realPathFile(io, std.fs.path.dirname(abs) orelse ".", &dir_buf) catch return null];
+        var repo = (Repo.discover(gpa, io, dir, .{}) catch return error.Unreadable) orelse return null;
+        errdefer repo.deinit();
+        const tree = repo.work_tree orelse return null;
+        if (!std.mem.startsWith(u8, dir, tree) or (dir.len > tree.len and dir[tree.len] != '/')) return null;
+        const below = std.mem.trimStart(u8, dir[tree.len..], "/");
+        const name = std.fs.path.basename(abs);
+        const rel = if (below.len == 0) try a.dupe(u8, name) else try std.fmt.allocPrint(a, "{s}/{s}", .{ below, name });
+        return .{ .repo = repo, .rel = rel, .abs = try a.dupe(u8, abs), .arena = arena };
+    }
+
+    pub fn deinit(c: *Ctx) void {
+        c.repo.deinit();
+        c.arena.deinit();
+    }
+
+    /// HEAD's entry for the file: its blob and mode; null when HEAD has
+    /// none (or no commit yet).
+    pub fn headEntry(c: *Ctx) Error!?Entry {
+        const a = c.arena.allocator();
+        var head_buf: [512]u8 = undefined;
+        const commit_id = ((c.repo.head(&head_buf) catch return error.Unreadable).oid) orelse return null;
+        const commit = (c.repo.read(a, commit_id) catch return error.Unreadable) orelse return error.Unreadable;
+        var oid = (object.Commit.parse(commit.data) catch return error.Unreadable).tree;
+        var parts = std.mem.splitScalar(u8, c.rel, '/');
+        while (parts.next()) |part| {
+            const tree = (c.repo.read(a, oid) catch return error.Unreadable) orelse return error.Unreadable;
+            if (tree.kind != .tree) return error.Unreadable;
+            var it: object.TreeIterator = .init(tree.data);
+            const entry = while (it.next() catch return error.Unreadable) |e| {
+                if (std.mem.eql(u8, e.name, part)) break e;
+            } else return null;
+            if (parts.peek() == null) {
+                const k = entry.kind() orelse return null;
+                if (k != .file and k != .executable) return error.NotTracked;
+                return .{ .oid = entry.oid, .mode = if (k == .executable) 0o100755 else 0o100644 };
+            }
+            if (entry.kind() != .tree) return null;
+            oid = entry.oid;
+        }
+        return null;
+    }
+
+    /// The index's stage-0 entry for the file; null when it has none.
+    pub fn indexEntry(c: *Ctx) Error!?Entry {
+        var x = (c.repo.readIndex(c.repo.gpa) catch return error.Unreadable) orelse return null;
+        defer x.deinit();
+        for (x.entries) |e| if (e.stage == 0 and std.mem.eql(u8, e.path, c.rel)) {
+            if (e.mode != 0o100644 and e.mode != 0o100755) return error.NotTracked;
+            return .{ .oid = e.oid, .mode = e.mode };
+        };
+        return null;
+    }
+
+    /// A blob's bytes (in the arena).
+    pub fn blob(c: *Ctx, oid: object.Oid) Error![]const u8 {
+        const o = (c.repo.read(c.arena.allocator(), oid) catch return error.Unreadable) orelse return error.Unreadable;
+        if (o.kind != .blob) return error.Unreadable;
+        return o.data;
+    }
+
+    /// The index's text for the file: its entry's blob, else HEAD's
+    /// (nothing staged), else none (empty).
+    pub fn indexText(c: *Ctx) Error![]const u8 {
+        if (try c.indexEntry()) |e| return c.blob(e.oid);
+        return "";
+    }
+
+    pub fn headText(c: *Ctx) Error![]const u8 {
+        if (try c.headEntry()) |e| return c.blob(e.oid);
+        return "";
+    }
+
+    /// The executable bit the file should be staged with: the index's,
+    /// else HEAD's, else the file's own.
+    fn executable(c: *Ctx) Error!bool {
+        if (try c.indexEntry()) |e| return e.mode == 0o100755;
+        if (try c.headEntry()) |e| return e.mode == 0o100755;
+        const st = std.Io.Dir.cwd().statFile(c.repo.io, c.abs, .{}) catch return false;
+        return st.permissions.toMode() & 0o100 != 0;
+    }
+};
+
+pub const Entry = struct { oid: object.Oid, mode: u32 };
+
+/// Where each line of `text` starts, and its end.
+fn starts(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]u32 {
+    var out: std.ArrayList(u32) = .empty;
+    try out.append(a, 0);
+    for (text, 0..) |ch, i| if (ch == '\n') try out.append(a, @intCast(i + 1));
+    if (out.items[out.items.len - 1] != text.len) try out.append(a, @intCast(text.len));
+    return out.items;
+}
+
+/// The hunk whose `b` side holds `line` (a deletion: the line it sits
+/// before).
+pub fn hunkAtB(hunks: []const diff.Hunk, line: u32) ?diff.Hunk {
+    for (hunks) |h| if ((line >= h.b and line < h.b + h.b_len) or (h.b_len == 0 and line == h.b)) return h;
+    return null;
+}
+
+/// `a` with lines `h.a ..+ h.a_len` replaced by `b`'s `h.b ..+ h.b_len`.
+fn applied(a_alloc: std.mem.Allocator, a: []const u8, b: []const u8, h: diff.Hunk) error{OutOfMemory}![]u8 {
+    const as = try starts(a_alloc, a);
+    const bs = try starts(a_alloc, b);
+    const a_last: u32 = @intCast(as.len - 1);
+    const b_last: u32 = @intCast(bs.len - 1);
+    const a_from = as[@min(h.a, a_last)];
+    const a_to = as[@min(h.a + h.a_len, a_last)];
+    const b_from = bs[@min(h.b, b_last)];
+    const b_to = bs[@min(h.b + h.b_len, b_last)];
+    return std.mem.concat(a_alloc, u8, &.{ a[0..a_from], b[b_from..b_to], a[a_to..] });
+}
+
+fn diskText(c: *Ctx) Error!?[]const u8 {
+    return std.Io.Dir.cwd().readFileAlloc(c.repo.io, c.abs, c.arena.allocator(), .limited(1 << 30)) catch |e| switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.FileNotFound => null,
+        else => error.Unreadable,
+    };
+}
+
+/// Stages the index→work tree change at the work tree's `line`.
+pub fn stageChange(c: *Ctx, line: u32) Error!void {
+    const a = c.arena.allocator();
+    const now = try diskText(c) orelse "";
+    const index_text = try c.indexText();
+    const hunks = try diff.lines(a, index_text, now, .{});
+    const h = hunkAtB(hunks, line) orelse return error.NoChange;
+    try write.stage(&c.repo, c.rel, try applied(a, index_text, now, h), try c.executable());
+}
+
+/// Unstages the HEAD→index change at the index's `line`.
+pub fn unstageChange(c: *Ctx, line: u32) Error!void {
+    const a = c.arena.allocator();
+    const head = try c.headText();
+    const index_text = try c.indexText();
+    const hunks = try diff.lines(a, head, index_text, .{});
+    const h = hunkAtB(hunks, line) orelse return error.NoChange;
+    // Reversed: the index's lines replaced by HEAD's.
+    const back = try applied(a, index_text, head, .{ .a = h.b, .a_len = h.b_len, .b = h.a, .b_len = h.a_len });
+    const exec = try c.executable();
+    // Back to HEAD's whole: the entry as HEAD has it.
+    if (std.mem.eql(u8, back, head)) return unstageFile(c);
+    try write.stage(&c.repo, c.rel, back, exec);
+}
+
+/// The work tree's `line` as a line of the index's text: moved through
+/// the index→work tree changes before it (one inside a change: its
+/// start).
+pub fn indexLine(c: *Ctx, line: u32) Error!u32 {
+    const a = c.arena.allocator();
+    const now = try diskText(c) orelse "";
+    const hunks = try diff.lines(a, try c.indexText(), now, .{});
+    var shift: i64 = 0;
+    for (hunks) |h| {
+        if (line < h.b) break;
+        if (line < h.b + h.b_len) return h.a;
+        shift += @as(i64, h.a_len) - @as(i64, h.b_len);
+    }
+    return @intCast(@max(0, @as(i64, line) + shift));
+}
+
+/// Stages the whole file as the work tree has it (deleted: its entry
+/// taken out).
+pub fn stageFile(c: *Ctx) Error!void {
+    const now = try diskText(c) orelse return write.unstage(&c.repo, c.rel, null);
+    try write.stage(&c.repo, c.rel, now, try c.executable());
+}
+
+/// Unstages the whole file: HEAD's entry back, or none.
+pub fn unstageFile(c: *Ctx) Error!void {
+    const h = try c.headEntry() orelse return write.unstage(&c.repo, c.rel, null);
+    const size: u32 = @truncate((try c.blob(h.oid)).len);
+    try write.unstage(&c.repo, c.rel, .{ .oid = h.oid, .mode = h.mode, .size = size });
+}
+
+const testing = std.testing;
+
+fn git(dir: []const u8, args: []const []const u8) !?[]u8 {
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(testing.allocator);
+    try argv.appendSlice(testing.allocator, &.{ "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false" });
+    try argv.appendSlice(testing.allocator, args);
+    const res = std.process.run(testing.allocator, testing.io, .{ .argv = argv.items, .cwd = .{ .path = dir } }) catch |e| switch (e) {
+        error.FileNotFound => return null,
+        else => return e,
+    };
+    defer testing.allocator.free(res.stderr);
+    if (res.term != .exited or res.term.exited != 0) return error.GitFailed;
+    return res.stdout;
+}
+
+/// A repository with `a.txt` committed as `committed`, then written as
+/// `now`; its root (owned) and `a.txt`'s absolute path.
+fn repoWith(tmp: *testing.TmpDir, committed: []const u8, now: []const u8) !?[2][]u8 {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try testing.allocator.dupe(u8, buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)]);
+    errdefer testing.allocator.free(root);
+    const out = try git(root, &.{ "init", "-q", "-b", "main" }) orelse {
+        testing.allocator.free(root);
+        return null;
+    };
+    testing.allocator.free(out);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = committed });
+    for ([_][]const []const u8{ &.{ "add", "." }, &.{ "commit", "-q", "-m", "first" } }) |args| testing.allocator.free((try git(root, args)).?);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = now });
+    return .{ root, try std.fmt.allocPrint(testing.allocator, "{s}/a.txt", .{root}) };
+}
+
+/// git's diff from its first hunk on (the header names blobs).
+fn expectHunks(root: []const u8, args: []const []const u8, want: []const u8) !void {
+    const got = (try git(root, args)).?;
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings(want, got[std.mem.indexOf(u8, got, "@@") orelse 0 ..]);
+}
+
+fn expectGit(root: []const u8, args: []const []const u8, want: []const u8) !void {
+    const got = (try git(root, args)).?;
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings(want, got);
+}
+
+test "staging (#202): one change of two staged, git agrees; unstaged, back to HEAD whole" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const paths = try repoWith(&tmp, "1\n2\n3\n4\n5\n6\n7\n8\n", "1\nTWO\n3\n4\n5\n6\nSEVEN\n8\n") orelse return error.SkipZigTest;
+    defer for (paths) |p| testing.allocator.free(p);
+    const root, const abs = paths;
+    var c = (try Ctx.open(testing.allocator, testing.io, abs)).?;
+    defer c.deinit();
+    try testing.expectEqualStrings("a.txt", c.rel);
+    // The second change (line 7, 0-based 6) staged alone.
+    try stageChange(&c, 6);
+    try expectHunks(root, &.{ "diff", "--cached", "--no-color", "-U0" }, "@@ -7 +7 @@\n-7\n+SEVEN\n");
+    try expectHunks(root, &.{ "diff", "--no-color", "-U0" }, "@@ -2 +2 @@\n-2\n+TWO\n");
+    // No change at a line between them.
+    try testing.expectError(error.NoChange, stageChange(&c, 3));
+    // Unstaged by the index's line: back to HEAD, nothing staged.
+    try unstageChange(&c, 6);
+    try expectGit(root, &.{ "diff", "--cached", "--name-only" }, "");
+    try expectGit(root, &.{ "status", "--porcelain" }, " M a.txt\n");
+}
+
+test "staging (#202): a work tree line maps to the index's through the changes before it" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const paths = try repoWith(&tmp, "a\nb\nc\n", "new\nnew\na\nb\nc\nd\n") orelse return error.SkipZigTest;
+    defer for (paths) |p| testing.allocator.free(p);
+    var c = (try Ctx.open(testing.allocator, testing.io, paths[1])).?;
+    defer c.deinit();
+    // "b" is line 3 now, line 1 in the index.
+    try testing.expectEqual(1, try indexLine(&c, 3));
+    // Inside the added lines: the change's place.
+    try testing.expectEqual(0, try indexLine(&c, 1));
+    // The added end staged, then unstaged at the index's line 3.
+    try stageChange(&c, 5);
+    try testing.expectEqualStrings("a\nb\nc\nd\n", try c.indexText());
+    try unstageChange(&c, 3);
+    try testing.expectEqualStrings("a\nb\nc\n", try c.indexText());
+}
+
+test "staging (#202): whole files: a new one added and taken back out, a deleted one, CRLF kept as it is" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const paths = try repoWith(&tmp, "x\r\ny\r\n", "x\r\nY\r\n") orelse return error.SkipZigTest;
+    defer for (paths) |p| testing.allocator.free(p);
+    const root, const abs = paths;
+    var c = (try Ctx.open(testing.allocator, testing.io, abs)).?;
+    defer c.deinit();
+    try stageChange(&c, 1);
+    try testing.expectEqualStrings("x\r\nY\r\n", try c.indexText());
+    try unstageFile(&c);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "new.txt", .data = "n\n" });
+    const new_abs = try std.fmt.allocPrint(testing.allocator, "{s}/new.txt", .{root});
+    defer testing.allocator.free(new_abs);
+    var n = (try Ctx.open(testing.allocator, testing.io, new_abs)).?;
+    defer n.deinit();
+    try stageFile(&n);
+    try expectGit(root, &.{ "status", "--porcelain" }, " M a.txt\nA  new.txt\n");
+    try unstageFile(&n);
+    try tmp.dir.deleteFile(testing.io, "a.txt");
+    try stageFile(&c);
+    try expectGit(root, &.{ "status", "--porcelain" }, "D  a.txt\n?? new.txt\n");
+    // Outside any repository: none.
+    try testing.expect(try Ctx.open(testing.allocator, testing.io, "/a.txt") == null);
+}

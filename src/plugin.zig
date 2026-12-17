@@ -1809,6 +1809,9 @@ test "a manifest's icon sets (#103): an Iconify file inside its folder, and a ma
 }
 
 test "a manifest gives its servers and file types" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // its pinned download's made-up checksum is warned of
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const p = (try parseTest(arena.allocator(), rust_manifest, "rust")).?;

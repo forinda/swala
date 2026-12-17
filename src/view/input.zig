@@ -17,6 +17,7 @@ const prompt = @import("../prompt.zig");
 const view_mod = @import("../view.zig");
 const lsp_info = @import("lsp_info.zig");
 const formatting = @import("formatting.zig");
+const stage = @import("stage.zig");
 const groups = @import("groups.zig");
 const Buffer = Editor.Buffer;
 const ProjectPanel = @import("../project_panel.zig").ProjectPanel;
@@ -426,6 +427,22 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             return true;
         },
         .review_changes => if (!k.repeat) reviewChanges(v),
+        .stage_change => if (!k.repeat) {
+            try stage.stageChange(v);
+            return true;
+        },
+        .unstage_change => if (!k.repeat) {
+            try stage.unstageChange(v);
+            return true;
+        },
+        .stage_file => if (!k.repeat) {
+            try stage.stageFile(v);
+            return true;
+        },
+        .unstage_file => if (!k.repeat) {
+            try stage.unstageFile(v);
+            return true;
+        },
         .markdown_preview => if (!k.repeat) {
             try v.markdownPreview();
             f.redraw_in = 0;
