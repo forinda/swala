@@ -833,7 +833,8 @@ fn nodePath(s: *Servers) ?[]const u8 {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const root: ?[]const u8 = if (s.root.len > 0) s.root else null;
     if (@import("../format.zig").program(&buf, s.gpa, s.files.io, s.files.env, root, s.config.env, "node")) |sys| {
-        const m = runtime_.nodeVersion(s.gpa, s.files.io, sys);
+        var text: runtime_.VersionText = undefined;
+        const m = runtime_.nodeVersion(s.gpa, s.files.io, sys, &text);
         if (runtime_.newEnough(m)) {
             s.node = .{ .found = s.gpa.dupe(u8, sys) catch return null };
             return s.node.found;

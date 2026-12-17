@@ -280,7 +280,12 @@ pub fn stageChange(c: *Ctx, line: u32, len: u32) Error!void {
     const hunks = try diff.lines(a, index_text, now, .{});
     // The changes touching the lines, applied together in one pass.
     var picked: std.ArrayList(diff.Hunk) = .empty;
-    for (hunks) |h| if (h.b < line + @max(len, 1) and line < h.b + @max(h.b_len, 1)) try picked.append(a, h);
+    // A deletion counts at either edge of the lines (as Review's marks
+    // count it unstaged); other changes when they overlap them.
+    for (hunks) |h| if (if (h.b_len == 0)
+        line <= h.b and h.b <= line + len
+    else
+        h.b < line + @max(len, 1) and line < h.b + h.b_len) try picked.append(a, h);
     if (picked.items.len == 0) return error.NoChange;
     const text = try appliedMany(a, index_text, now, picked.items);
     try write.stageOver(&c.repo, c.rel, text, try c.executable(), base);
@@ -644,4 +649,21 @@ test "staging (#332 review): an unstage worked out from one index, the index cha
     testing.allocator.free((try git(root, &.{ "add", "a.txt" })).?);
     try testing.expectError(error.Changed, unstageAt(&c, 1, one));
     try expectGit(root, &.{ "show", ":a.txt" }, "1\nTWO\n3\n4\n5\n6\n7\nEIGHT\n");
+}
+
+test "staging (#332 review): a change whose replaced line is staged stages the deletion just after it too" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // HEAD a b c; work tree a B (b replaced, c gone); B staged alone.
+    const paths = try repoWith(&tmp, "a\nb\nc\n", "a\nB\nc\n") orelse return error.SkipZigTest;
+    defer for (paths) |p| testing.allocator.free(p);
+    const root, const abs = paths;
+    testing.allocator.free((try git(root, &.{ "add", "a.txt" })).?);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "a\nB\n" });
+    var c = (try Ctx.open(testing.allocator, testing.io, abs)).?;
+    defer c.deinit();
+    // Review's change from HEAD: the work tree's line 1, one long.
+    try stageChange(&c, 1, 1);
+    try expectGit(root, &.{ "show", ":a.txt" }, "a\nB\n");
 }

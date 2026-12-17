@@ -75,12 +75,20 @@ pub fn nodeBin(buf: []u8, runtimes: []const u8) error{NoSpaceLeft}![]const u8 {
     return std.fmt.bufPrint(buf, "{s}/node-v{s}/bin", .{ runtimes, node_version });
 }
 
+/// Room for what `node --version` prints, which a version's pre-release
+/// and build parts point into.
+pub const VersionText = [64]u8;
+
 /// The version `node --version` prints ("v22.1.0"), or null when it
-/// can't be run or prints something else.
-pub fn nodeVersion(gpa: std.mem.Allocator, io: std.Io, path: []const u8) ?std.SemanticVersion {
+/// can't be run or prints something else (or more than `VersionText`
+/// holds). Its `pre` and `build` point into `text`: good while it is.
+pub fn nodeVersion(gpa: std.mem.Allocator, io: std.Io, path: []const u8, text: *VersionText) ?std.SemanticVersion {
     const out = @import("../format.zig").probe(gpa, io, &.{ path, "--version" }, probe_ms) orelse return null;
     defer gpa.free(out);
-    return version(std.mem.trim(u8, out, " \t\r\n"));
+    const v = std.mem.trim(u8, out, " \t\r\n");
+    if (v.len > text.len) return null;
+    @memcpy(text[0..v.len], v);
+    return version(text[0..v.len]);
 }
 
 /// Whether `v` is `min_version` or later.
@@ -116,8 +124,9 @@ test "runtime (#259, #298 review): Node's version read from `node --version`, co
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
     var p: [std.fs.max_path_bytes]u8 = undefined;
-    try testing.expectEqual(18, nodeVersion(testing.allocator, testing.io, try std.fmt.bufPrint(&p, "{s}/node", .{root})).?.major);
-    try testing.expectEqual(null, nodeVersion(testing.allocator, testing.io, try std.fmt.bufPrint(&p, "{s}/none", .{root})));
+    var text: VersionText = undefined;
+    try testing.expectEqual(18, nodeVersion(testing.allocator, testing.io, try std.fmt.bufPrint(&p, "{s}/node", .{root}), &text).?.major);
+    try testing.expectEqual(null, nodeVersion(testing.allocator, testing.io, try std.fmt.bufPrint(&p, "{s}/none", .{root}), &text));
 }
 
 test "runtime (#259): this system's pinned Node build: nodejs.org's https URL, the program inside it" {
@@ -153,6 +162,22 @@ test "runtime (#298 review): a `node` that hangs on --version is given up on, no
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = buf[0..try tmp.dir.realPathFile(testing.io, "node", &buf)];
     const t = std.Io.Timestamp.now(testing.io, .awake);
-    try testing.expectEqual(null, nodeVersion(testing.allocator, testing.io, path));
+    var text: VersionText = undefined;
+    try testing.expectEqual(null, nodeVersion(testing.allocator, testing.io, path, &text));
     try testing.expect(t.untilNow(testing.io, .awake).toMilliseconds() < 5000);
+}
+
+test "runtime (#332 review): a pre-release Node's suffix stays readable after nodeVersion returns" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "node", .data = "#!/bin/sh\necho v22.1.0-rc.1\n", .flags = .{ .permissions = .executable_file } });
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = pbuf[0..try tmp.dir.realPathFile(testing.io, ".", &pbuf)];
+    var nbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const prog = try std.fmt.bufPrint(&nbuf, "{s}/node", .{dir});
+    var text: VersionText = undefined;
+    const v = nodeVersion(testing.allocator, testing.io, prog, &text).?;
+    try testing.expectEqualStrings("rc.1", v.pre.?);
+    try testing.expect(!newEnough(v));
 }

@@ -47,14 +47,17 @@ pub const Recent = struct {
 
     /// Puts `path` (absolute, one line) first, moving it up if it's
     /// there already, the oldest dropped past `max`. Others are left out.
-    /// A folder takes out the files listed inside it (#265), as reading
-    /// the list back would.
+    /// A folder takes out the files listed inside it or any folder listed
+    /// (#265), as reading the list back would.
     pub fn add(r: *Recent, kind: Kind, path: []const u8) void {
         if (!usable(path)) return;
         r.remove(path);
         // A folder's files go first: they may make room for it, and
         // the oldest is dropped only if they don't.
-        if (kind == .folder) r.dropInside(path);
+        if (kind == .folder) {
+            r.dropInside(path);
+            r.dropInsideFolders();
+        }
         if (r.len == max) r.len -= 1;
         std.mem.copyBackwards(Entry, r.entries[1 .. r.len + 1], r.entries[0..r.len]);
         r.entries[0].kind = kind;
@@ -310,4 +313,18 @@ test "add (#298 review): a folder's files make room before the oldest is dropped
     r.add(.folder, "/A");
     try std.testing.expectEqual(max, r.len);
     try std.testing.expectEqualStrings("/Z", r.items()[max - 1].path());
+}
+
+test "recent (#332 review): adding a folder also takes out files inside folders listed already, before the oldest is dropped" {
+    var r: Recent = .{};
+    r.add(.folder, "/Z");
+    for ([_][]const u8{ "/f1", "/f2", "/f3", "/f4", "/f5", "/f6" }) |p| r.add(.file, p);
+    r.add(.folder, "/A");
+    // Listed while another folder was open: inside /A all the same.
+    r.add(.file, "/A/f");
+    try testing.expectEqual(9, r.len);
+    r.add(.folder, "/C");
+    r.add(.folder, "/D");
+    try testing.expect(!r.find("/A/f"));
+    try testing.expect(r.find("/Z"));
 }

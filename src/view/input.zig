@@ -125,6 +125,13 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             .key => |k| {
                 v.trackMods(k);
                 if (!k.pressed) continue;
+                // Copy and paste aren't chords' strokes: one held before
+                // them is the shell's, first.
+                if ((k.key == .c or k.key == .v) and k.mods.ctrl and k.mods.shift and v.keymap.pending.len > 0) {
+                    const held = v.keymap.pending;
+                    v.keymap.reset();
+                    for (held.slice()) |st| _ = v.terminals.key(st.key, .{ .ctrl = st.ctrl, .shift = st.shift, .alt = st.alt }, f.sources);
+                }
                 if (k.key == .c and k.mods.ctrl and k.mods.shift) {
                     _ = try v.terminals.copy(f);
                     took = true;
@@ -157,7 +164,11 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     },
                     // A chord that can still come to one of those (Ctrl+K
                     // Ctrl+T, the theme picker): held.
-                    .pending => if (v.keymap.pendingLeadsTo(terminalPasses)) {
+                    // ponytail: a chord whose strokes type text ("a b")
+                    // isn't held here, its text the shell's: holding it
+                    // would need each stroke's text event kept to give
+                    // back. Such a chord runs from the editor only.
+                    .pending => if (v.keymap.pendingLeadsTo(terminalPasses) and !typesAny(v.keymap.pending.slice())) {
                         took = true;
                         for (dropped) |st| _ = v.terminals.key(st.key, .{ .ctrl = st.ctrl, .shift = st.shift, .alt = st.alt }, f.sources);
                         continue;
@@ -979,6 +990,12 @@ pub fn openFolder(v: *View) Editor.Error!void {
 /// Makes the folder `path` (absolute) the project: project search
 /// stops, quick open lists it next time, the explorer (shown) reads it,
 /// the language servers start again in it. Its caller closes the tabs first (`switchFolder`).
+/// Whether any of `strokes` types text over the terminal.
+fn typesAny(strokes: anytype) bool {
+    for (strokes) |st| if (@import("../terminal/keys.zig").typesText(st.key, st.ctrl, st.alt)) return true;
+    return false;
+}
+
 pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutOfMemory}!void {
     const gpa = v.editor.gpa;
     const owned = try gpa.dupe(u8, path);

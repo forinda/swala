@@ -159,7 +159,11 @@ test "#102 (#298 review): a linter turned off while it runs: its result dropped,
     try r.init("x\n");
     defer r.deinit();
     var x: Lint = .{};
-    try x.use(&r, "#!/bin/sh\ncat >/dev/null\nsleep 0.2\necho '-:1:1: error: ran'\n", .save, false);
+    // It ends only once the test lets it (`go`), not by a time.
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const body = try std.fmt.allocPrint(r.arena.allocator(), "#!/bin/sh\ncat >/dev/null\nwhile [ ! -e '{s}/go' ]; do sleep 0.01; done\necho '-:1:1: error: ran'\n", .{root});
+    try x.use(&r, body, .save, false);
     const o = r.files.list.items[0];
     r.key(.s, .{ .ctrl = true });
     try r.frame();
@@ -167,13 +171,73 @@ test "#102 (#298 review): a linter turned off while it runs: its result dropped,
     try r.frame();
     try testing.expect(r.view.linting.runs.items[0].again);
     r.config.enabled = &.{};
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" });
     try settle(&r);
     try testing.expectEqual(0, problems(o).len);
     // Once, without a second save due: its result dropped too.
+    try r.tmp.dir.deleteFile(testing.io, "go");
     r.config.enabled = &x.enabled;
     r.key(.s, .{ .ctrl = true });
     try r.frame();
     r.config.enabled = &.{};
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" });
     try settle(&r);
     try testing.expectEqual(0, problems(o).len);
+}
+
+test "#102 (#332 review): a linter whose pattern changed while it ran (a reload): its output not read by the new pattern; run again" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    var x: Lint = .{};
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const body = try std.fmt.allocPrint(r.arena.allocator(), "#!/bin/sh\ncat >/dev/null\nwhile [ ! -e '{s}/go' ]; do sleep 0.01; done\necho '-:1:1: error: ran'\n", .{root});
+    try x.use(&r, body, .save, false);
+    const o = r.files.list.items[0];
+    r.key(.s, .{ .ctrl = true });
+    try r.frame();
+    try testing.expectEqual(1, r.view.linting.runs.items.len);
+    // Reloaded: the same plugin and linter, another pattern (every
+    // line a problem at line 1 col 1, message the whole line).
+    var y: Lint = .{};
+    y.linter = x.linter;
+    y.linter[0].pattern = "^(?<message>-)(?<line>\\d*)";
+    y.plugin = x.plugin;
+    y.plugin.linters = &y.linter;
+    y.enabled = .{&y.plugin};
+    r.config.enabled = &y.enabled;
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" });
+    // The first run's output dropped, a run started in its place.
+    for (0..400) |_| {
+        try r.frame();
+        if (r.view.linting.runs.items.len == 1 and r.view.linting.runs.items[0].found.linter == &y.linter[0]) break;
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    } else return error.TestTimedOut;
+    try settle(&r);
+    _ = o;
+}
+
+test "#102 (#332 review): an open-time try again (another linter refused for room) doesn't run one started already a second time" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    var x: Lint = .{};
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const body = try std.fmt.allocPrint(r.arena.allocator(), "#!/bin/sh\ncat >/dev/null\nwhile [ ! -e '{s}/go' ]; do sleep 0.01; done\n", .{root});
+    try x.use(&r, body, .open, false);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.zig", .data = "ok\n" });
+    const o = try r.files.open("b.zig");
+    try r.frame();
+    try testing.expectEqual(1, r.view.linting.runs.items.len);
+    // As a file left unseen when a second linter found no room.
+    const s = &r.view.linting;
+    _ = s.seen.swapRemove(std.mem.indexOfScalar(u64, s.seen.items, o.serial).?);
+    try r.frame();
+    try testing.expect(!s.runs.items[0].again);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" });
+    try settle(&r);
 }

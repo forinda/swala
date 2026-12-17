@@ -128,9 +128,9 @@ pub const Screen = struct {
     /// background and cursor a program set (OSC 10/11/12) over them.
     pub fn drawnColors(s: *const Screen) Colors {
         var c = s.colors;
-        if (s.term.colors.foreground.get()) |v| c.foreground = colorOf(v);
-        if (s.term.colors.background.get()) |v| c.background = colorOf(v);
-        if (s.term.colors.cursor.get()) |v| c.cursor = colorOf(v);
+        if (s.term.colors.foreground.override) |v| c.foreground = colorOf(v);
+        if (s.term.colors.background.override) |v| c.background = colorOf(v);
+        if (s.term.colors.cursor.override) |v| c.cursor = colorOf(v);
         return c;
     }
 
@@ -682,4 +682,15 @@ test "vt (#298 review): OSC 10/11 queries answer the theme's colors; a program's
     r = s.row(0, &buf);
     try testing.expectEqual(tc.foreground, r[0].fg);
     try testing.expectEqual(tc.background, s.drawnColors().background);
+}
+
+test "vt (#332 review): with no color of a program's own, the theme's are drawn as they are, alpha kept" {
+    var tc = testColors();
+    tc.background.a = 128;
+    tc.foreground.a = 200;
+    const s = try Screen.create(testing.allocator, testing.io, 3, 10, tc);
+    defer s.destroy();
+    try testing.expectEqual(tc.background, s.drawnColors().background);
+    try testing.expectEqual(tc.foreground, s.drawnColors().foreground);
+    try testing.expectEqual(tc.cursor, s.drawnColors().cursor);
 }
