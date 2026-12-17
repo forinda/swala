@@ -389,6 +389,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .toggle_problems, .toggle_panel => if (!k.repeat) try v.toggleProblems(),
         .toggle_maximized_panel => if (!k.repeat) try v.toggleMaximizedPanel(),
         .select_theme => if (!k.repeat) try v.selectTheme(),
+        .reload_plugins => if (!k.repeat) try v.reloadPlugins(),
         .next_change => try goToChange(v, false),
         .previous_change => try goToChange(v, true),
         .show_change => if (!k.repeat) showChange(v),

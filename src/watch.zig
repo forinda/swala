@@ -29,6 +29,8 @@ pub const Watch = struct {
     done: ?Done,
     /// The files as last seen (`stamp`).
     seen: u64,
+    /// Instead of `name` in `dirs`: plugins folders (`stampPlugins`).
+    roots: []const []const u8 = &.{},
     changed: std.atomic.Value(bool) = .init(false),
     quit: Io.Event = .unset,
     thread: std.Thread = undefined,
@@ -42,6 +44,21 @@ pub const Watch = struct {
         w.* = .{ .io = io, .dirs = dirs, .name = name, .interval_ms = interval_ms, .done = done, .seen = seen };
         w.thread = try std.Thread.spawn(.{}, run, .{w});
         return w;
+    }
+
+    /// Watches the plugins folders `roots` (they outlive the watch) on a
+    /// thread (#275): a plugin folder come, gone or its `plugin.json`
+    /// changed. `seen`: `stampPlugins` when they were last scanned.
+    pub fn startPlugins(gpa: std.mem.Allocator, io: Io, roots: []const []const u8, interval_ms: i64, seen: u64, done: ?Done) (error{OutOfMemory} || std.Thread.SpawnError)!*Watch {
+        const w = try gpa.create(Watch);
+        errdefer gpa.destroy(w);
+        w.* = .{ .io = io, .dirs = &.{}, .name = "", .roots = roots, .interval_ms = interval_ms, .done = done, .seen = seen };
+        w.thread = try std.Thread.spawn(.{}, run, .{w});
+        return w;
+    }
+
+    fn now(w: *const Watch) u64 {
+        return if (w.roots.len > 0) stampPlugins(w.io, w.roots) else stamp(w.io, w.dirs, w.name);
     }
 
     /// Stops the thread (at once, not after the interval) and frees `w`.
@@ -63,14 +80,54 @@ pub const Watch = struct {
                 error.Canceled => return,
             };
             if (w.quit.isSet()) return;
-            const now = stamp(w.io, w.dirs, w.name);
-            if (now == w.seen) continue;
-            w.seen = now;
+            var at = w.now();
+            if (at == w.seen) continue;
+            // Settled first: an install or update renames folders in
+            // steps; one change, told once they stop.
+            var tries: u8 = 0;
+            while (tries < 10) : (tries += 1) {
+                w.quit.waitTimeout(w.io, .{ .duration = .{ .raw = .fromMilliseconds(@min(w.interval_ms, 300)), .clock = .awake } }) catch |e| switch (e) {
+                    error.Timeout => {},
+                    error.Canceled => return,
+                };
+                if (w.quit.isSet()) return;
+                const again = w.now();
+                if (again == at) break;
+                at = again;
+            }
+            w.seen = at;
             w.changed.store(true, .release);
             if (w.done) |d| d.call(d.ctx);
         }
     }
 };
+
+/// The plugins folders `roots` as they are now (#275): each plugin
+/// folder's name (dot folders left out, as `plugin.scan` does) and its
+/// `plugin.json`'s stamp; summed, so the order the folder lists them in
+/// doesn't count.
+pub fn stampPlugins(io: Io, roots: []const []const u8) u64 {
+    var sum: u64 = 0;
+    for (roots, 0..) |root, k| {
+        var dir = Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch continue;
+        defer dir.close(io);
+        var it = dir.iterate();
+        while (it.next(io) catch null) |e| {
+            if (e.name.len == 0 or e.name[0] == '.') continue;
+            var h: std.hash.Wyhash = .init(k);
+            h.update(e.name);
+            var buf: [std.fs.max_name_bytes + 16]u8 = undefined;
+            const manifest = std.fmt.bufPrint(&buf, "{s}/plugin.json", .{e.name}) catch continue;
+            if (dir.statFile(io, manifest, .{})) |st| {
+                h.update(std.mem.asBytes(&st.mtime.nanoseconds));
+                h.update(std.mem.asBytes(&st.size));
+                h.update(std.mem.asBytes(&st.inode));
+            } else |_| h.update("none");
+            sum +%= h.final();
+        }
+    }
+    return sum;
+}
 
 /// `name` in each of `dirs` as it is now: a hash of each one's
 /// modification time, size and inode, or that it isn't there.
@@ -187,4 +244,24 @@ test "a change in any of the folders is seen; one in the user's removed too" {
     try waitChange(w);
     try dirs[0].writeFile(testing.io, .{ .sub_path = "config.json", .data = "{ \"tab_width\": 2 }" });
     try waitChange(w);
+}
+
+test "stampPlugins (#275): a plugin folder added, removed or its plugin.json changed moves the stamp; a dot folder doesn't" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(testing.io, &buf)];
+    const roots: []const []const u8 = &.{ root, "/nowhere/swala/plugins" };
+    const empty = stampPlugins(testing.io, roots);
+    try tmp.dir.createDirPath(testing.io, ".staging-pets");
+    try testing.expectEqual(empty, stampPlugins(testing.io, roots));
+    try tmp.dir.createDirPath(testing.io, "pets");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "pets/plugin.json", .data = "{}" });
+    const one = stampPlugins(testing.io, roots);
+    try testing.expect(one != empty);
+    try testing.expectEqual(one, stampPlugins(testing.io, roots));
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "pets/plugin.json", .data = "{ }" });
+    try testing.expect(stampPlugins(testing.io, roots) != one);
+    try tmp.dir.deleteTree(testing.io, "pets");
+    try testing.expectEqual(empty, stampPlugins(testing.io, roots));
 }

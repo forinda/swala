@@ -966,16 +966,9 @@ pub fn scan(gpa: std.mem.Allocator, io: Io, places: layers.Places, swala_version
     var found: std.ArrayList(Plugin) = .empty;
     var seen: std.StringHashMapUnmanaged(void) = .empty;
 
-    var roots: std.ArrayList(struct { []const u8, Source }) = .empty;
-    var user_buf: [std.fs.max_path_bytes]u8 = undefined;
-    if (userRoot(&user_buf, places)) |r| try roots.append(a, .{ try a.dupe(u8, r), .user });
-    const dirs = if (places.xdg_data_dirs) |d| (if (d.len == 0) "/usr/local/share:/usr/share" else d) else "/usr/local/share:/usr/share";
-    var it = std.mem.splitScalar(u8, dirs, ':');
-    while (it.next()) |d| if (absolute(d)) |dir|
-        try roots.append(a, .{ try std.fmt.allocPrint(a, "{s}/swala/plugins", .{std.mem.trimEnd(u8, dir, "/")}), .distribution });
-
-    for (roots.items) |r| {
-        const root, const source = r;
+    for (try roots(a, places)) |r| {
+        const root = r.path;
+        const source = r.source;
         var dir = Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch |e| {
             if (e != error.FileNotFound) log.info("{s}: {t}; no plugins from there", .{ root, e });
             continue;
@@ -1119,6 +1112,22 @@ fn readFile(a: std.mem.Allocator, io: Io, path: []const u8, max: usize) error{Ou
 
 /// The user's plugins folder: `$XDG_DATA_HOME/swala/plugins`, else
 /// `~/.local/share/swala/plugins`; null without either (or too long).
+/// A folder plugins are found in, and whose they are.
+pub const Root = struct { path: []const u8, source: Source };
+
+/// The folders `scan` reads, the user's first, in `a` (#275: watched for
+/// plugins installed while swala runs).
+pub fn roots(a: std.mem.Allocator, places: layers.Places) error{OutOfMemory}![]const Root {
+    var list: std.ArrayList(Root) = .empty;
+    var user_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (userRoot(&user_buf, places)) |r| try list.append(a, .{ .path = try a.dupe(u8, r), .source = .user });
+    const dirs = if (places.xdg_data_dirs) |d| (if (d.len == 0) "/usr/local/share:/usr/share" else d) else "/usr/local/share:/usr/share";
+    var it = std.mem.splitScalar(u8, dirs, ':');
+    while (it.next()) |d| if (absolute(d)) |dir|
+        try list.append(a, .{ .path = try std.fmt.allocPrint(a, "{s}/swala/plugins", .{std.mem.trimEnd(u8, dir, "/")}), .source = .distribution });
+    return list.items;
+}
+
 pub fn userRoot(buf: []u8, places: layers.Places) ?[]const u8 {
     if (absolute(places.xdg_data_home)) |h| return std.fmt.bufPrint(buf, "{s}/swala/plugins", .{std.mem.trimEnd(u8, h, "/")}) catch null;
     if (absolute(places.home)) |h| return std.fmt.bufPrint(buf, "{s}/.local/share/swala/plugins", .{std.mem.trimEnd(u8, h, "/")}) catch null;
