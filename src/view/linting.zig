@@ -8,7 +8,8 @@
 //! decorations, so the problems panel, gutter and underlines show them
 //! as any other. A run still going when the next is due has its result
 //! dropped and runs again once it ends; a result for a text changed
-//! since it was asked is dropped too (the next save lints again).
+//! since it was asked is dropped too (the next save lints again). In a
+//! folder open but not trusted (#152) linters don't run.
 
 const std = @import("std");
 const View = @import("../view.zig").View;
@@ -92,6 +93,9 @@ fn alive(fs: *const Files, o: *const Files.Open) bool {
 fn due(v: *View, o: *Files.Open, when: enum { open, save }) !void {
     const fs = v.files orelse return;
     if (o.doc.isUntitled()) return;
+    // Linters run by themselves, and many read the project's own config
+    // as code (eslint's): in a folder not trusted (#152), none.
+    if (v.project.root.len > 0 and !@import("trust_bar.zig").trusts(v, v.project.root)) return;
     const lang = o.language orelse return;
     var found: [max_per_file]config.LinterFound = undefined;
     const n = fs.config.lintersFor(lang.names[0], &found);

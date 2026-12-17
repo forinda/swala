@@ -86,7 +86,7 @@ The pattern is swala's regex with named groups:
 
 A new run's problems replace the last run's. Each run has 5 seconds, and its exit code doesn't matter. A run still
 going when the next one is due is run again once it ends. A result for text changed since its run began is dropped.
-The `linters` setting turns them off per language.
+The `linters` setting turns them off per language. With a folder open, linters run only once it's trusted: many read the project's own config as code.
 
 A formatter is given the file's text on stdin and writes the formatted text on stdout, run in the folder open. It has
 5 seconds, and its output may be at most 8 times the input and 16 MiB. A non-zero exit, or output that isn't UTF-8,
