@@ -28,9 +28,11 @@
 //! - Read as a document: each line of the screen, the label "Terminal 1:
 //!   zsh" (#95 goes further).
 //!
-//! ponytail: one face for every cell (no bold or italic faces yet), no
-//! mouse reporting (a program asking for the mouse gets none; selecting
-//! works as ever); those are #93's next part.
+//! - Mouse reporting: a program that asks (modes 9, 1000, 1002, 1003, in
+//!   any format) is told presses, releases, the wheel and motion, by
+//!   libghostty-vt's encoder; Shift keeps a press or the wheel swala's.
+//!
+//! ponytail: one face for every cell (no bold or italic faces yet).
 
 const std = @import("std");
 const zui = @import("zui");
@@ -113,6 +115,9 @@ pub const Terminals = struct {
     last_press: ?struct { time: u32, at: vt.Screen.At, count: u8 } = null,
     /// A press held on the grid selects as it moves: from where, by what.
     drag: ?struct { from: vt.Screen.At, unit: vt.Screen.Unit } = null,
+    /// A button the program was told went down (mouse reporting): its
+    /// release is the program's too, wherever it's let go.
+    mouse_held: ?vt.Screen.MouseButton = null,
     /// Where the last selection started, for Shift+click to extend it.
     anchor: ?vt.Screen.At = null,
     /// A link a Ctrl+click asked for, opened by the next build (it has
@@ -370,6 +375,40 @@ pub const Terminals = struct {
         const text = try t.screen.selectionText(f.arena) orelse return false;
         _ = try f.copy(text);
         return true;
+    }
+
+    /// A mouse event at (`x`, `y`) for the program, when it asked for
+    /// the mouse (htop, vim, tmux): whether it was its (sent, or one it
+    /// doesn't want told). Shift keeps presses and the wheel swala's
+    /// (select, scroll back), as in xterm; a release of a button the
+    /// program has is always its.
+    pub fn report(p: *Terminals, action: vt.Screen.MouseAction, button: ?vt.Screen.MouseButton, x: f32, y: f32, mods: zui.Mods) bool {
+        const t = p.current() orelse return false;
+        if (action == .release) {
+            if (p.mouse_held == null) return false;
+        } else if (!t.screen.mouseWanted() or (mods.shift and action == .press)) return false;
+        const held = switch (action) {
+            .press => button != null and button != .wheel_up and button != .wheel_down,
+            .release => false,
+            .motion => p.mouse_held != null,
+        };
+        var buf: [64]u8 = undefined;
+        const out = t.screen.mouse(action, if (action == .motion) p.mouse_held else button, x - p.grid_rect.x, y - p.grid_rect.y, mods, p.cell.w, p.cell.h, held, &buf);
+        switch (action) {
+            .press => if (held) {
+                p.mouse_held = button;
+            },
+            .release => p.mouse_held = null,
+            .motion => {},
+        }
+        if (out.len > 0) p.sendRaw(t, out);
+        return true;
+    }
+
+    /// Bytes for the shell that aren't typing: the view stays where it is.
+    fn sendRaw(p: *Terminals, t: *Term, bytes: []const u8) void {
+        if (t.ended or t.input.items.len + bytes.len > max_input) return;
+        t.input.appendSlice(p.gpa.?, bytes) catch return;
     }
 
     pub fn current(p: *Terminals) ?*Term {
