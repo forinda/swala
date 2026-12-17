@@ -205,10 +205,19 @@ pub fn caretsOn(v: *View, f: *zui.Ui.Frame, sel: *const Editor.Selections, b: *c
     };
     v.blink_carets = carets;
     if (input or v.blink_from == null) v.blink_from = f.time_ms;
+    return blinkOn(f, v.blink_from.?, selected);
+}
+
+/// Whether a caret blinking since `from` (input or a move) shows now:
+/// at the desktop's pace (`Frame.system`, else GTK's 1200 ms) for
+/// `view_mod.blink_timeout_ms`, the window focused and nothing
+/// `selected`; otherwise it holds still, shown. Asks a frame for the
+/// next change. The text's carets and the terminal's cursor (#93).
+pub fn blinkOn(f: *zui.Ui.Frame, from: i64, selected: bool) bool {
     const period: i64 = f.system.caret_blink_ms orelse 1200;
     const half = @divTrunc(period, 2);
     if (!(f.system.caret_blink orelse true) or !f.focused or selected or half <= 0) return true;
-    const elapsed = @max(0, f.time_ms - v.blink_from.?);
+    const elapsed = @max(0, f.time_ms - from);
     if (elapsed >= view_mod.blink_timeout_ms) return true;
     const next: u32 = @intCast(@min(half - @mod(elapsed, half), view_mod.blink_timeout_ms - elapsed));
     f.redraw_in = @min(f.redraw_in orelse next, next);

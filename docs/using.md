@@ -145,7 +145,8 @@ button) opens another, each in a tab named by its number and the shell or the ti
 your `$SHELL` (else `/bin/sh`) in the folder open, or your home folder, in the environment language servers get (your
 login shell's, the folder's, then `env` from config.json), with `TERM=xterm-256color`, `COLORTERM=truecolor` and
 `TERM_PROGRAM=swala`. It's drawn in the editor's font and the theme's terminal colors (see [themes](themes.md)), bold and
-italic text drawn heavier and slanted from that font.
+italic text drawn heavier and slanted from that font. The cursor takes the shape the program sets (block, bar or
+underline) and blinks when it asks, at your desktop's caret blink pace (not at all when blinking is off).
 
 The keys go to the shell, Escape, Ctrl+C, Ctrl+W and Ctrl+K included, except the window's own: the palette
 (Ctrl+Shift+P), quick open (Ctrl+P), Ctrl+\` and Ctrl+Shift+\`, Ctrl+Shift+M, Ctrl+Comma, switching tabs, the theme

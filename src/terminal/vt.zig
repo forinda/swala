@@ -176,10 +176,24 @@ pub const Screen = struct {
         return s.term.plainString(gpa);
     }
 
-    /// Where the cursor is (0-based) and whether it shows.
-    pub fn cursor(s: *Screen) struct { row: u16, col: u16, visible: bool } {
+    /// The cursor's shape, as a program sets it (DECSCUSR).
+    pub const CursorShape = enum { block, bar, underline };
+
+    /// Where the cursor is (0-based), whether it shows, its shape and
+    /// whether the program wants it blinking (DECSCUSR, mode 12).
+    pub fn cursor(s: *Screen) struct { row: u16, col: u16, visible: bool, style: CursorShape, blinking: bool } {
         const c = s.term.screens.active.cursor;
-        return .{ .row = c.y, .col = c.x, .visible = s.term.modes.get(.cursor_visible) };
+        return .{
+            .row = c.y,
+            .col = c.x,
+            .visible = s.term.modes.get(.cursor_visible),
+            .style = switch (c.cursor_style) {
+                .bar => .bar,
+                .underline => .underline,
+                else => .block,
+            },
+            .blinking = s.term.modes.get(.cursor_blinking),
+        };
     }
 
     /// Arrow keys as `ESC O A` (DECCKM), not `ESC [ A`.

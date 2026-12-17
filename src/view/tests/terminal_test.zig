@@ -422,3 +422,66 @@ test "terminal (#93): bold and italic text is drawn bold and italic (synthetic, 
     try std.testing.expectEqual(zui.DrawList.FontStyle{ .bold = true, .italic = true }, seen[2].?);
     try std.testing.expectEqual(zui.DrawList.FontStyle{}, seen[3].?);
 }
+
+/// Whether the pixel at `dx` across the cursor's cell (a fraction), half
+/// way down, is the cursor's color.
+fn cursorPixel(h: *Harness, dx: f32) bool {
+    const t = h.view.terminals.current().?;
+    const cur = t.screen.cursor();
+    const p = h.view.terminals;
+    const x: i32 = @intFromFloat(@floor(p.grid_rect.x + (@as(f32, @floatFromInt(cur.col)) + dx) * p.cell.w));
+    const y: i32 = @intFromFloat(@floor(p.grid_rect.y + (@as(f32, @floatFromInt(cur.row)) + 0.5) * p.cell.h));
+    return h.w.bitmap().get(x, y) == zui.Bitmap.pack(t.screen.colors.cursor);
+}
+
+test "terminal (#93): the cursor in the shape the program sets (DECSCUSR), blinking at the desktop's pace when it asks" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    try h.w.resize(800, 900, 1);
+    h.ui.system.caret_blink_ms = 1000;
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    // A blinking bar.
+    h.w.inject(.{ .text = .init("clear; printf '\\033[5 q'") });
+    h.key(.enter, .{});
+    var n: usize = 0;
+    while (h.view.terminals.current().?.screen.cursor().style != .bar) : (n += 1) {
+        if (n > 1000) return error.TestTimeout;
+        try std.testing.io.sleep(.fromMilliseconds(5), .awake);
+        try h.frame();
+    }
+    for (0..20) |_| {
+        try std.testing.io.sleep(.fromMilliseconds(5), .awake);
+        try h.frame();
+    }
+    h.w.advance(10);
+    try h.frame();
+    try std.testing.expect(cursorPixel(&h, 0.05));
+    try std.testing.expect(!cursorPixel(&h, 0.6));
+    h.w.advance(600); // past half a blink: off
+    try h.frame();
+    try std.testing.expect(!cursorPixel(&h, 0.05));
+    h.w.advance(500); // on again
+    try h.frame();
+    try std.testing.expect(cursorPixel(&h, 0.05));
+    // The desktop says don't blink: it holds still.
+    h.ui.system.caret_blink = false;
+    h.w.advance(600);
+    try h.frame();
+    try std.testing.expect(cursorPixel(&h, 0.05));
+    // An underline: at the cell's foot, not its middle.
+    h.w.inject(.{ .text = .init("printf '\\033[4 q'") });
+    h.key(.enter, .{});
+    n = 0;
+    while (h.view.terminals.current().?.screen.cursor().style != .underline) : (n += 1) {
+        if (n > 1000) return error.TestTimeout;
+        try std.testing.io.sleep(.fromMilliseconds(5), .awake);
+        try h.frame();
+    }
+    try h.frame();
+    try std.testing.expect(!cursorPixel(&h, 0.05));
+    try std.testing.expect(!cursorPixel(&h, 0.5));
+}
