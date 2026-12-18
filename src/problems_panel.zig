@@ -6,7 +6,7 @@
 //! message, source. Enter or a click opens the file there. `problems`
 //! (the command) lists the same as JSON. Its second list (#261): the
 //! places a language server's find references named, by file and line,
-//! switched to with a segmented control in its title row. Its third
+//! switched to with tabs at its title row's start. Its third
 //! (#361): Output, what swala and the programs it runs said
 //! (`output.zig`'s channels), one channel at a time.
 // ponytail: rows are gathered every frame the panel shows, at most
@@ -54,24 +54,28 @@ pub const ProblemsPanel = struct {
 
     pub const Tab = enum { problems, references, output };
 
-    /// Problems | References | Output at the title row's right;
-    /// References only while there are some. Its width.
+    /// Problems | References | Output as tabs at the title row's
+    /// start, as other editors' panels have them; References only while
+    /// there are some. Their width: the row's own controls go after.
     fn tabs(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, ch: f32, has_refs: bool) !f32 {
         const all = [_]Tab{ .problems, .references, .output };
         const shown: []const Tab = if (has_refs) &all else &.{ .problems, .output };
         const all_labels = [_][]const u8{ "Problems", "References", "Output" };
         var labels: [3][]const u8 = undefined;
         var cur: usize = 0;
+        var tw: f32 = 0;
         for (shown, 0..) |t, i| {
             labels[i] = all_labels[@backingInt(t)];
             if (t == p.tab) cur = i;
+            const text_w = if (f.faces.len > 0) zui.text.width(f.faces, labels[i], f.theme.text.body * f.scale) else 60 * f.scale;
+            tw += @ceil(text_w + 2 * f.theme.spacing.lg * f.scale);
         }
-        const sw = @round(@min(rect.w / 2, @as(f32, @floatFromInt(shown.len)) * 105 * f.scale));
-        if (sw > 0 and try w.segmented(f, @src(), .{ .x = rect.x + rect.w - sw - @round(4 * f.scale), .y = rect.y + @round(2 * f.scale), .w = sw, .h = ch - @round(4 * f.scale) }, labels[0..shown.len], &cur, .{})) {
+        tw = @min(tw, rect.w * 0.6);
+        if (tw > 0 and try w.tabs(f, @src(), .{ .x = rect.x, .y = rect.y, .w = tw, .h = ch }, labels[0..shown.len], &cur, .{ .label = "Panel views" })) {
             p.tab = shown[cur];
             p.focus_list = true;
         }
-        return sw;
+        return tw;
     }
 
     /// Opens on Output (#361), on the channel `name` when given.
@@ -151,8 +155,8 @@ pub const ProblemsPanel = struct {
             counts[1], if (counts[1] == 1) "warning" else "warnings",
             counts[2], "info",
         });
-        try w.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = @max(0, rect.w - 2 * pad), .h = ch }, title, .{ .color = c.text_muted, .size = f.theme.text.small });
-        _ = try p.tabs(f, rect, ch, refs.len > 0);
+        const tw = try p.tabs(f, rect, ch, refs.len > 0);
+        try w.label(f, .{ .x = rect.x + tw + pad, .y = rect.y, .w = @max(0, rect.w - tw - 2 * pad), .h = ch }, title, .{ .color = c.text_muted, .size = f.theme.text.small });
         const list_rect: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, rect.h - ch) };
         p.selected = if (rows.len == 0) 0 else @min(p.selected, rows.len - 1);
         var sel = p.selected;
@@ -210,8 +214,8 @@ fn buildReferences(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect,
     var files: usize = 0;
     for (refs, 0..) |r, i| files += @intFromBool(i == 0 or !std.mem.eql(u8, r.path, refs[i - 1].path));
     const title = try std.fmt.allocPrint(f.arena, "References: {d} in {d} {s}", .{ refs.len, files, if (files == 1) "file" else "files" });
-    try w.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = @max(0, rect.w - 2 * pad), .h = ch }, title, .{ .color = c.text_muted, .size = f.theme.text.small });
-    _ = try p.tabs(f, rect, ch, true);
+    const tw = try p.tabs(f, rect, ch, true);
+    try w.label(f, .{ .x = rect.x + tw + pad, .y = rect.y, .w = @max(0, rect.w - tw - 2 * pad), .h = ch }, title, .{ .color = c.text_muted, .size = f.theme.text.small });
     const list_rect: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, rect.h - ch) };
     p.ref_selected = @min(p.ref_selected, refs.len - 1);
     var sel = p.ref_selected;
@@ -258,12 +262,13 @@ fn buildOutput(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, out
     }
     const body: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, rect.h - ch) };
     if (names.len == 0) {
-        try w.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = @max(0, rect.w - 2 * pad - sw), .h = ch }, "Output: nothing said yet", .{ .color = c.text_muted, .size = f.theme.text.small });
+        try w.label(f, .{ .x = rect.x + sw + pad, .y = rect.y, .w = @max(0, rect.w - 2 * pad - sw), .h = ch }, "Output: nothing said yet", .{ .color = c.text_muted, .size = f.theme.text.small });
         return;
     }
     if (p.out_channel >= names.len) p.out_channel = 0;
-    // The title row: the channel, then Copy All and Clear.
-    var x = rect.x + pad;
+    // The title row: after the tabs, the channel, then Copy All and
+    // Clear.
+    var x = rect.x + sw + pad;
     const row_y = rect.y + @round(2 * s);
     const bh = ch - @round(4 * s);
     const room = @max(0, rect.w - 2 * pad - sw);

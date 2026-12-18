@@ -62,7 +62,11 @@ test "output (#361): Problems' tabs offer Output; toggle_problems from Output go
     try h.w.resize(800, 500, 1);
     try harness.runJsonForTest(&h.view, "{\"toggle_problems\": {}}");
     try h.frame();
-    h.clickNode(.radio, "Output");
+    // Tabs, not buttons: a tab list along the title row's start.
+    const strip = harness.nodeOf(&h.ui, .tab_list, "Panel views") orelse return error.TestNoTabs;
+    try std.testing.expect(harness.nodeOf(&h.ui, .tab, "Output").?.bounds.x < strip.bounds.x + strip.bounds.w);
+    try std.testing.expect(strip.bounds.x < h.view.bottom_rects[1].x + 200);
+    h.clickNode(.tab, "Output");
     try h.frame();
     try h.frame();
     _ = documentWith(&h, "Output: swala") orelse return error.TestNotShown;
