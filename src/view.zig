@@ -1095,32 +1095,52 @@ pub const View = struct {
         v.problems.toggle();
     }
 
-    /// The grammars that crashed swala last time (#361), each reported in
-    /// Output's `crash_channel` (its language, flag, library) and said in
-    /// a warning with Show Output; once per language while swala runs.
+    /// The grammars that can't be used (#361, #362): one that crashed
+    /// swala last time (its crash flag), or that its probe refused or
+    /// that crashed it. Each reported in Output's `crash_channel` (its
+    /// language, why, its library) and said in a warning with Show
+    /// Output; once per language while swala runs. Cheap to call each
+    /// frame: a probe happens when a file first wants its grammar.
     pub fn reportCrashes(v: *View, set: *@import("syntax/highlight.zig").Set) void {
         const languages = @import("syntax/languages.zig");
-        const flags = set.flags orelse return;
-        var first: ?[]const u8 = null;
+        var first: ?*const languages.Language = null;
+        var first_flag = false;
         var n: usize = 0;
         for ([2][]const *const languages.Language{ &languages.all, languages.plugins }) |list| for (list) |l| {
             const i = languages.indexOf(l);
-            if (v.crashes_said.isSet(i) or !set.isCrashed(l)) continue;
+            if (v.crashes_said.isSet(i)) continue;
+            var buf: [1024]u8 = undefined;
+            var why_buf: [64]u8 = undefined;
+            const lib = if (l.library) |b| b.path else "built in";
+            const flagged = set.flags != null and set.isCrashed(l);
+            const probed: ?@import("syntax/probe.zig").Verdict = if (l.library) |b| b.probed else null;
+            const text = if (flagged)
+                std.fmt.bufPrint(&buf, "{s}: its grammar crashed swala last time; colored by a lexer until {s}/crashed-{s}-* is deleted. Its library: {s}.\n", .{ l.names[0], set.flags.?.path, l.names[0], lib }) catch continue
+            else if (probed) |pv| switch (pv) {
+                .works => continue,
+                .refused => |why| std.fmt.bufPrint(&buf, "{s}: {s}: {s}; colored by a lexer, never loaded into swala.\n", .{ l.names[0], lib, why }) catch continue,
+                .crashed => |sig| std.fmt.bufPrint(&buf, "{s}: {s}: {s}; colored by a lexer, never loaded into swala.\n", .{ l.names[0], lib, std.fmt.bufPrint(&why_buf, "it crashed its probe (signal {d})", .{sig}) catch "it crashed its probe" }) catch continue,
+                .timed_out => std.fmt.bufPrint(&buf, "{s}: {s}: its probe didn't finish in time; colored by a lexer, never loaded into swala.\n", .{ l.names[0], lib }) catch continue,
+            } else continue;
             v.crashes_said.set(i);
-            if (first == null) first = l.names[0];
-            n += 1;
-            if (v.output) |o| {
-                var buf: [1024]u8 = undefined;
-                const lib = if (l.library) |b| b.path else "built in";
-                const text = std.fmt.bufPrint(&buf, "{s}: its grammar crashed swala last time; colored by a lexer until {s}/crashed-{s}-* is deleted. Its library: {s}.\n", .{ l.names[0], flags.path, l.names[0], lib }) catch continue;
-                o.append(crash_channel, text);
+            if (first == null) {
+                first = l;
+                first_flag = flagged;
             }
+            n += 1;
+            if (v.output) |o| o.append(crash_channel, text);
         };
-        const name = first orelse return;
-        if (n == 1)
+        const l = first orelse return;
+        const name = l.names[0];
+        if (n > 1)
+            v.say(.warning, "{d} grammars can't be used, {s}'s among them, so their files are colored without them.", .{ n, name })
+        else if (first_flag)
             v.say(.warning, "{s}'s grammar crashed swala last time, so its files are colored without it.", .{name})
-        else
-            v.say(.warning, "{d} grammars crashed swala last time, {s}'s among them, so their files are colored without them.", .{ n, name });
+        else switch (l.library.?.probed.?) {
+            .crashed => v.say(.warning, "{s}'s grammar crashed its check, so its files are colored without it.", .{name}),
+            .timed_out => v.say(.warning, "{s}'s grammar didn't finish its check in time, so its files are colored without it.", .{name}),
+            else => v.say(.warning, "{s}'s grammar didn't pass its check, so its files are colored without it.", .{name}),
+        }
         v.notice.output = crash_channel;
     }
 
