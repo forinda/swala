@@ -10,6 +10,61 @@ at the top of the next one.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
+### Added
+
+- **dap:** a Debug Adapter Protocol client, over stdio or TCP ([#352](https://github.com/forinda/swala/pull/352))
+- **plugins:** grammar libraries and plugin folders checked against their budgets ([#351](https://github.com/forinda/swala/pull/351))
+- **plugins:** a Plugins view in the side bar, a plugin's details in a tab ([#350](https://github.com/forinda/swala/pull/350))
+- **settings:** a sidebar of sections and a search over every setting ([#349](https://github.com/forinda/swala/pull/349))
+- **terminal:** profiles, a default profile and Create New Terminal (With Profile) ([#346](https://github.com/forinda/swala/pull/346))
+- **terminal:** a font and size of its own, the editor's by default ([#342](https://github.com/forinda/swala/pull/342))
+- **hot-exit:** unsaved text backed up as you type, so a crash keeps it ([#341](https://github.com/forinda/swala/pull/341))
+- **info:** swala --info and Help › About swala ([#338](https://github.com/forinda/swala/pull/338))
+- **terminal:** the cursor in the program's shape, blinking when it asks ([#303](https://github.com/forinda/swala/pull/303))
+- **terminal:** bold and italic text ([#302](https://github.com/forinda/swala/pull/302))
+- **terminal:** screen readers follow the cursor and hear new output ([#301](https://github.com/forinda/swala/pull/301))
+- **terminal:** programs that take the mouse are told its presses, wheel and motion ([#300](https://github.com/forinda/swala/pull/300))
+- **terminal:** select and copy text, open links ([#299](https://github.com/forinda/swala/pull/299))
+- **terminal:** a terminal dock under the text ([#297](https://github.com/forinda/swala/pull/297))
+- **terminal:** the terminal's screen, read by libghostty-vt ([#296](https://github.com/forinda/swala/pull/296))
+- **themes:** terminal colors per theme variant, readable by default ([#295](https://github.com/forinda/swala/pull/295))
+- **terminal:** a pseudoterminal and the shell on it ([#294](https://github.com/forinda/swala/pull/294))
+- **plugins:** Node.js downloaded for Node-based language servers when there's none ([#293](https://github.com/forinda/swala/pull/293))
+- **plugins:** ZLS downloaded from zigtools to match your Zig, checked by its signature ([#292](https://github.com/forinda/swala/pull/292))
+- **git:** stage and unstage a change or a whole file ([#290](https://github.com/forinda/swala/pull/290))
+- **plugins:** TypeScript and Emmet as built-in plugins ([#289](https://github.com/forinda/swala/pull/289))
+- **plugins:** linters from plugins, their problems shown as the language server's ([#288](https://github.com/forinda/swala/pull/288))
+- **plugins:** formatters from plugins, and format on save ([#287](https://github.com/forinda/swala/pull/287))
+- **plugins:** download a plugin's language server when it isn't installed ([#286](https://github.com/forinda/swala/pull/286))
+- **lsp:** signature help, symbols, inlay hints, formatting and progress ([#285](https://github.com/forinda/swala/pull/285))
+- **lsp:** find references, rename and code actions ([#284](https://github.com/forinda/swala/pull/284))
+- **plugins:** settings a plugin declares, on a page of its own, read by its servers and code ([#283](https://github.com/forinda/swala/pull/283))
+- **settings:** pick the font and a fallback from the fonts installed ([#282](https://github.com/forinda/swala/pull/282))
+- **theme:** a high contrast theme used while the desktop asks for high contrast ([#281](https://github.com/forinda/swala/pull/281))
+- **view:** notices in the bottom right corner, over the text ([#280](https://github.com/forinda/swala/pull/280))
+- **plugins:** plugins changed from the command line are used while swala runs ([#279](https://github.com/forinda/swala/pull/279))
+- **theme:** pick a color theme with a live preview (Ctrl+K Ctrl+T) ([#273](https://github.com/forinda/swala/pull/273))
+- **view:** resize the bottom panes; their sizes kept per folder ([#271](https://github.com/forinda/swala/pull/271))
+
+### Fixed
+
+- review fixes for the v0.5.0 batch ([#353](https://github.com/forinda/swala/pull/353))
+- **wasm:** compiled code checked against the interpreter before it runs ([#340](https://github.com/forinda/swala/pull/340))
+- review of the v0.5.0 batch, twice over ([#343](https://github.com/forinda/swala/pull/343))
+- #332's second review: staging at the caret and by mode, probes cancelled, Quick Open's list, watch lists per folder ([#336](https://github.com/forinda/swala/pull/336))
+- Node offered by the server's own PATH, plugin code per copy, staging races, broken chords in the terminal (#332 review) ([#335](https://github.com/forinda/swala/pull/335))
+- **terminal:** Alt keys, a folder gone, shells reaped after closing, wide characters, OSC colors (#298 review) ([#314](https://github.com/forinda/swala/pull/314))
+- plugin settings per plugin, Node.js 22.22.2, Review's staged marks, formatting's author (#298 review) ([#313](https://github.com/forinda/swala/pull/313))
+- remote terminals refused; themes, plugins and paste follow what asked (#298 review) ([#312](https://github.com/forinda/swala/pull/312))
+- **lsp:** server downloads checked on the bytes unpacked; Node.js on musl and probes bounded (#298 review) ([#309](https://github.com/forinda/swala/pull/309))
+- **format:** formatters only in trusted folders; tools bounded, in their environment (#298 review) ([#308](https://github.com/forinda/swala/pull/308))
+- **lsp:** stale replies, server failures and workspace edits (#298 review) ([#307](https://github.com/forinda/swala/pull/307))
+- **git:** staging can't lose another program's changes or stage a broken index ([#306](https://github.com/forinda/swala/pull/306))
+- **plugins:** install fetches the index again when the id isn't in the cached one ([#278](https://github.com/forinda/swala/pull/278))
+- **welcome:** a file opened inside the open folder isn't a recent file; the folder is ([#270](https://github.com/forinda/swala/pull/270))
+
 ## [0.4.0] - 2026-12-16
 
 ### Added
@@ -138,7 +193,8 @@ at the top of the next one.
 - **build:** read-only agents held to commands that read ([#42](https://github.com/forinda/swala/pull/42))
 - **build:** stacked pull requests each get a changelog line ([#40](https://github.com/forinda/swala/pull/40))
 
-[Unreleased]: https://github.com/forinda/swala/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/forinda/swala/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/forinda/swala/releases/tag/v0.5.0
 [0.4.0]: https://github.com/forinda/swala/releases/tag/v0.4.0
 [0.3.0]: https://github.com/forinda/swala/releases/tag/v0.3.0
 [0.2.0]: https://github.com/forinda/swala/releases/tag/v0.2.0
