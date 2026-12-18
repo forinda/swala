@@ -18,6 +18,7 @@ const suggest_bar = @import("view/suggest_bar.zig");
 const plugin_install = @import("plugin_install.zig");
 const plugin_index = @import("plugin_index.zig");
 const log = @import("log.zig");
+const Output = @import("output.zig").Output;
 const plugin = @import("plugin.zig");
 const plugin_cli = @import("plugin_cli.zig");
 const icons = @import("icons.zig");
@@ -239,6 +240,12 @@ pub fn main(init: std.process.Init) !u8 {
     const phases: startup.Phases = .begin(io);
     log.init(io, env, if (args.len >= 2) std.mem.span(args[1]) else null);
     defer log.deinit();
+    // The Output panel's channels (#361): swala's own lines from here on,
+    // until every thread that logs has ended (the defers after these).
+    var out: Output = .init(gpa);
+    defer out.deinit();
+    log.setOutput(&out);
+    defer log.setOutput(null);
     // No file (a launcher with nothing chosen): an untitled document,
     // saved through the save dialog.
     // `swala <folder>`: that folder is the project, nothing opened in it
@@ -318,6 +325,9 @@ pub fn main(init: std.process.Init) !u8 {
         m.deinit();
     } else |_| {};
     view.servers = &servers;
+    view.output = &out;
+    servers.output = &out;
+    view.plugin_panels.output = &out;
     // The project's session (#138): its tabs back; with no arguments and
     // none, the Welcome tab.
     const restored = try @import("session.zig").restore(view);
@@ -502,6 +512,8 @@ const App = struct {
     files: ?*Files = null,
     /// What the fonts are loaded into (`Startup.setFont`).
     startup: ?*Startup = null,
+    /// `View.reportCrashes` has run (#361).
+    crashes_reported: bool = false,
     /// Their language servers: polled before the view, sent the
     /// frame's edits after it.
     servers: ?*Servers = null,
@@ -881,6 +893,11 @@ const App = struct {
             if (app.settings.id == f.window_id) try app.buildSettings(f, null);
             return;
         }
+        // #361: grammars that crashed swala last time, said once.
+        if (!app.crashes_reported) if (app.startup) |st| {
+            app.crashes_reported = true;
+            app.view.reportCrashes(&st.set);
+        };
         app.timeStartup(f);
         if (app.followContrast()) f.redraw_in = 0;
         app.followScheme(f);
@@ -2062,6 +2079,7 @@ test {
     _ = @import("lint.zig");
     _ = @import("tool_path.zig");
     _ = @import("log.zig");
+    _ = @import("output.zig");
     _ = @import("wasm/wasm.zig");
     _ = @import("code_plugin.zig");
     _ = @import("startup.zig");

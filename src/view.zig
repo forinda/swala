@@ -405,6 +405,11 @@ pub const View = struct {
     /// The language servers (main's), if any: definitions, hovers, and
     /// what they say (#46).
     servers: ?*Servers = null,
+    /// The Output panel's channels (#361): the app's; none in tests that
+    /// don't make one.
+    output: ?*@import("output.zig").Output = null,
+    /// Languages whose crash `reportCrashes` said (#361).
+    crashes_said: std.StaticBitSet(@import("syntax/languages.zig").max) = .empty,
     /// The problems panel (Ctrl+Shift+M), below the text.
     problems: problems_panel.ProblemsPanel = .{},
     /// #261: the servers' answers last taken (`refs`, `rename`,
@@ -457,6 +462,8 @@ pub const View = struct {
         serial: u64 = 0,
         /// About a save that failed: a save that works closes it.
         about_save: bool = false,
+        /// An Output channel its Show Output opens (#361); null: none.
+        output: ?[]const u8 = null,
         /// When it was first drawn (an info notice goes `notice_ms` after).
         since_ms: ?i64 = null,
         /// The card's height last frame: it's anchored by its bottom.
@@ -1029,10 +1036,16 @@ pub const View = struct {
             _ = try f.interact(f.id(@src(), 0), card, .{ .block = true });
             try f.add(.{ .shadow = .{ .rect = card, .color = .hexa(0x00000060), .blur = 12 * s, .radius = .all(f.theme.radii.md * s) } });
         }
+        const show_output: []const zui.Action = &.{.{ .name = "output", .label = "Show Output" }};
         const r = try zui.widgets.infoBar(f, @src(), .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = f.content.h }, n.text(), &n.revealed, .{
             .severity = n.severity,
             .key = n.serial,
+            .actions = if (n.output != null) show_output else &.{},
         });
+        for (r.pressed) |_| if (n.output) |channel| {
+            v.problems.showOutput(channel);
+            n.revealed = false;
+        };
         if (n.card_h != r.height) f.redraw_in = 0; // placed by it next frame
         n.card_h = r.height;
         if (r.closed) f.focus(click_id);
@@ -1054,6 +1067,7 @@ pub const View = struct {
         n.serial +%= 1;
         n.about_save = false;
         n.since_ms = null;
+        n.output = null;
     }
 
     /// `toggle_terminal` (#93): the dock shown and given the keys, a
@@ -1079,6 +1093,43 @@ pub const View = struct {
 
     pub fn toggleProblems(v: *View) Editor.Error!void {
         v.problems.toggle();
+    }
+
+    /// The grammars that crashed swala last time (#361), each reported in
+    /// Output's `crash_channel` (its language, flag, library) and said in
+    /// a warning with Show Output; once per language while swala runs.
+    pub fn reportCrashes(v: *View, set: *@import("syntax/highlight.zig").Set) void {
+        const languages = @import("syntax/languages.zig");
+        const flags = set.flags orelse return;
+        var first: ?[]const u8 = null;
+        var n: usize = 0;
+        for ([2][]const *const languages.Language{ &languages.all, languages.plugins }) |list| for (list) |l| {
+            const i = languages.indexOf(l);
+            if (v.crashes_said.isSet(i) or !set.isCrashed(l)) continue;
+            v.crashes_said.set(i);
+            if (first == null) first = l.names[0];
+            n += 1;
+            if (v.output) |o| {
+                var buf: [1024]u8 = undefined;
+                const lib = if (l.library) |b| b.path else "built in";
+                const text = std.fmt.bufPrint(&buf, "{s}: its grammar crashed swala last time; colored by a lexer until {s}/crashed-{s}-* is deleted. Its library: {s}.\n", .{ l.names[0], flags.path, l.names[0], lib }) catch continue;
+                o.append(crash_channel, text);
+            }
+        };
+        const name = first orelse return;
+        if (n == 1)
+            v.say(.warning, "{s}'s grammar crashed swala last time, so its files are colored without it.", .{name})
+        else
+            v.say(.warning, "{d} grammars crashed swala last time, {s}'s among them, so their files are colored without them.", .{ n, name });
+        v.notice.output = crash_channel;
+    }
+
+    /// Output's channel for grammar crashes (#361).
+    pub const crash_channel = "Grammars";
+
+    /// `toggle_output` (#361): the panel on Output, or closed when it is.
+    pub fn toggleOutput(v: *View) Editor.Error!void {
+        v.problems.toggleOutput();
     }
 
     /// Asks for the settings window: the app opens it (or keeps the one
@@ -1544,6 +1595,7 @@ test {
     _ = @import("view/tests/about_test.zig");
     _ = @import("view/tests/plugins_test.zig");
     _ = @import("view/tests/panels_test.zig");
+    _ = @import("view/tests/output_test.zig");
     _ = @import("view/tests/theme_pick_test.zig");
     _ = @import("view/tests/notices_test.zig");
     _ = @import("view/tests/session_test.zig");

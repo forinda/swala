@@ -94,6 +94,13 @@ Where the server offers them (Go's items are disabled where it doesn't):
 
 - **Find references** (Shift+F12) lists where what's at the caret is used, its declaration too, in the bottom panel's
   References list, by file and line; Enter opens one. The panel's Problems and References switch between its two lists.
+
+**Output** (Ctrl+K Ctrl+H, View › Output, or the panel's Output tab) shows what was said, one channel at a time:
+`swala` (its own log lines, at the level `SWALA_LOG` picks), each language server's stderr ("zls (zig)"), each
+code plugin's log lines ("Plugin: <id>"), and `Grammars` (a grammar that crashed swala last time: its language, its flag, its library). Each keeps its last 256 KiB
+of whole lines, colors and other escape sequences left out. Copy All puts the channel on the clipboard, Clear empties
+it. The view stays at the newest line while it's there; scroll up and it stays put. A grammar that crashed swala is
+said once when swala starts, in a warning with Show Output. A server's stderr no longer goes to swala's.
 - **Rename** (F2) asks for the new name in a prompt at the name, selected; Enter renames it everywhere the server says.
   Each file changes in one step (Ctrl+Z undoes it there); a file that wasn't open is opened, and one with no unsaved
   edits is saved, unless it is outside the folder open: that one is left unsaved for you to look at. If the server refuses, or the edit is for text that changed since, or it would create, rename or

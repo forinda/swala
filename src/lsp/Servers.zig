@@ -77,6 +77,9 @@ runtimes: ?[]const u8 = null,
 /// swala's own Node build for this system (`runtime.node`; a test's
 /// own in tests): what the download bar fetches and checks.
 node_download: ?@import("download.zig").Download = runtime_.node,
+/// The Output panel's store (#361): each server's stderr goes to its
+/// channel (`channelOf`). The app's; none in most tests.
+output: ?*output_.Output = null,
 /// The Node found for servers that want one, once per folder (#259).
 node: union(enum) { unknown, none, found: []u8 } = .unknown,
 /// Find references (#261): the request waiting, and the places once in.
@@ -315,6 +318,8 @@ pub const Server = struct {
     docs: std.ArrayList(Entry) = .empty,
     /// The fds watched in `Sources`, to unwatch once they're closed.
     watched_from: i32 = -1,
+    /// Its stderr's fd watched (#361), or -1.
+    watched_err: i32 = -1,
     watched_to: i32 = -1,
     /// When it last died (frame clock), within the window.
     deaths: [max_deaths]i64 = undefined,
@@ -381,6 +386,7 @@ pub fn setRoot(s: *Servers, sources: ?*zui.Sources, root: []const u8) error{OutO
         if (sources) |src| {
             if (sv.watched_from >= 0) src.unwatchFd(sv.watched_from);
             if (sv.watched_to >= 0) src.unwatchFd(sv.watched_to);
+            if (sv.watched_err >= 0) src.unwatchFd(sv.watched_err);
             if (sv.timer) |t| src.removeTimer(t);
         }
         for (sv.docs.items) |*e| {
@@ -510,6 +516,25 @@ pub fn poll(s: *Servers, f: *zui.Ui.Frame) error{OutOfMemory}!void {
         if (fd.fd == sv.watched_to and sv.client.state != .dead) sv.client.writable();
     };
     for (s.servers.items) |sv| s.mourn(sv, f);
+    s.takeErrors();
+}
+
+/// Each server's stderr, read so far, into its Output channel (#361).
+fn takeErrors(s: *Servers) void {
+    for (s.servers.items) |sv| {
+        sv.client.readErrors();
+        if (sv.client.errors.items.len == 0) continue;
+        if (s.output) |o| {
+            var buf: [output_.max_name]u8 = undefined;
+            o.append(channelOf(sv, &buf), sv.client.errors.items);
+        }
+        sv.client.errors.clearRetainingCapacity();
+    }
+}
+
+/// A server's Output channel (#361): "<program> (<language>)".
+pub fn channelOf(sv: *const Server, buf: *[output_.max_name]u8) []const u8 {
+    return std.fmt.bufPrint(buf, "{s} ({s})", .{ std.fs.path.basename(sv.argv[0]), sv.language }) catch buf[0..];
 }
 
 /// After the view builds: new files opened on their servers, the
@@ -1359,6 +1384,11 @@ fn watch(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
         sources.watchFd(sv.client.from, .{ .readable = true }) catch |e| log.warn("{s}: its output isn't watched: {t}", .{ sv.argv[0], e });
         sv.watched_from = sv.client.from;
     }
+    // Its stderr wakes the window too (#361).
+    if (sv.watched_err != sv.client.err and sv.client.err >= 0) {
+        sources.watchFd(sv.client.err, .{ .readable = true }) catch |e| log.warn("{s}: its stderr isn't watched: {t}", .{ sv.argv[0], e });
+        sv.watched_err = sv.client.err;
+    }
     if (sv.client.wantsWrite()) {
         if (sv.watched_to != sv.client.to) {
             sources.watchFd(sv.client.to, .{ .writable = true }) catch |e| log.warn("{s}: its input isn't watched: {t}", .{ sv.argv[0], e });
@@ -1375,9 +1405,11 @@ fn unwatch(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
     if (f.sources) |sources| {
         if (sv.watched_from >= 0) sources.unwatchFd(sv.watched_from);
         if (sv.watched_to >= 0) sources.unwatchFd(sv.watched_to);
+        if (sv.watched_err >= 0) sources.unwatchFd(sv.watched_err);
     }
     sv.watched_from = -1;
     sv.watched_to = -1;
+    sv.watched_err = -1;
 }
 
 // --- documents
@@ -1859,6 +1891,7 @@ pub const Set = struct {
 const Binary = @import("../config.zig").Binary;
 const runtime_ = @import("runtime.zig");
 pub const Download = @import("download.zig").Download;
+const output_ = @import("../output.zig");
 const download = @import("download.zig");
 
 /// Where a `binary` came from, as the status bar says it.
@@ -1970,7 +2003,7 @@ pub const Spawner = struct {
             error.NotThere => error.NotThere,
             error.NotFound => error.NotFound,
         };
-        return Client.spawn(sp.io, args, if (sp.env != null) &map else null);
+        return Client.spawnWith(sp.io, args, if (sp.env != null) &map else null, .pipe);
     }
 };
 
@@ -3364,6 +3397,33 @@ test "built-in plugins (#105): one program for several languages, downloaded onc
     try r.frame(0);
     try testing.expectEqual(2, r.f.launches);
     try testing.expect(r.s.offer() == null);
+}
+
+test "a server's stderr (#361): taken each frame into its Output channel, \"<program> (<language>)\"" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    var out: output_.Output = .init(testing.allocator);
+    defer out.deinit();
+    r.s.output = &out;
+    _ = try r.open("a.zig", "const a = 1;\n");
+    try r.frame(0);
+    const sv = r.s.servers.items[0];
+    // The fake has no stderr: one of the test's own in its place.
+    var fds: [2]i32 = undefined;
+    try testing.expectEqual(.SUCCESS, std.os.linux.errno(std.os.linux.pipe2(&fds, .{ .NONBLOCK = true })));
+    defer _ = std.os.linux.close(fds[1]);
+    sv.client.err = fds[0];
+    _ = std.os.linux.write(fds[1], "info: \x1b[1mready\x1b[0m\n", 22);
+    try r.frame(0);
+    var buf: [output_.max_name]u8 = undefined;
+    const name = channelOf(sv, &buf);
+    try testing.expectEqualStrings("zls (zig)", name);
+    const got = (try out.read(testing.allocator, name)) orelse return error.TestNoChannel;
+    defer testing.allocator.free(got.text);
+    try testing.expectEqualStrings("info: ready\n", got.text);
+    try testing.expectEqual(0, sv.client.errors.items.len);
 }
 
 test "a server's packages (#359): ${download:<name>} in its settings is that package's folder beside its program" {

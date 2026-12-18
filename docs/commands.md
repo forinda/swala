@@ -33,6 +33,7 @@ with its description and a JSON Schema of its arguments.
 | `find_references`, `rename_symbol`, `code_actions` | Where what's at the caret is used (the References list), rename it across files (a prompt for the new name), the server's fixes and refactors there (a menu) |
 | `trigger_completion`, `complete`, `accept_completion` | Open suggestions at the caret, read the rows shown, put row `index` in |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
+| `toggle_output` | The bottom panel on Output (what swala, its language servers and its grammars said), or closed when it shows Output |
 | `toggle_terminal`, `new_terminal` | The terminal dock shown (a terminal opened if none is) or hidden; another terminal |
 | `new_terminal_with_profile` | A terminal profile picked in the palette, then a terminal running it |
 | `open_diff` | The file's changes since HEAD in the text's place, inline or side by side (a change bar clicked, a file chosen in Source Control, too); Escape closes them, Enter on a line goes there |
