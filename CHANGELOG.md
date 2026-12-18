@@ -10,6 +10,28 @@ at the top of the next one.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-18
+
+### Added
+
+- **settings:** flat rows with their source and key, Open config.json, plugins' icons and a plugin page header ([#378](https://github.com/forinda/swala/pull/378))
+- **fonts:** the interface's own font, Inter by default, never the editor's; ui_font and ui_font_size ([#377](https://github.com/forinda/swala/pull/377))
+- **themes:** colors for the title bar, activity bar, side bar, panel and status bar ([#375](https://github.com/forinda/swala/pull/375))
+- **explorer:** file and folder icons colored by language or tool, a theme's own by kind ([#374](https://github.com/forinda/swala/pull/374))
+- **explorer:** new file and new folder, nested paths, refresh and collapse all ([#373](https://github.com/forinda/swala/pull/373))
+- **lsp:** the hover shows the whole answer in a card, its Markdown drawn ([#371](https://github.com/forinda/swala/pull/371))
+- **plugins:** each plugin's own icon, and its details as a header, actions and tabs ([#370](https://github.com/forinda/swala/pull/370))
+- **syntax:** a plugin's grammar checked in a child process first, so one that fails to load is turned off instead of crashing swala ([#365](https://github.com/forinda/swala/pull/365))
+- **view:** the Output panel: swala's log, each language server's stderr, plugins' log lines, grammar crashes ([#364](https://github.com/forinda/swala/pull/364))
+- **plugins:** a server's npm package unpacked whole, and packages downloaded with it ([#363](https://github.com/forinda/swala/pull/363))
+
+### Fixed
+
+- **lsp:** the hover card stays in the window and shows plain text as written; long Markdown no longer slows swala; New File and New Folder refuse a path through a linked folder ([#381](https://github.com/forinda/swala/pull/381))
+- **syntax:** no grammar probed in a build that loads none ([#380](https://github.com/forinda/swala/pull/380))
+- **problems:** the panel's Problems, References and Output as tabs, not buttons ([#376](https://github.com/forinda/swala/pull/376))
+- grammar plugins load in the released binaries, and never crash a static build ([#354](https://github.com/forinda/swala/pull/354))
+
 ## [0.5.0] - 2026-12-18
 
 ### Added
@@ -193,7 +215,8 @@ at the top of the next one.
 - **build:** read-only agents held to commands that read ([#42](https://github.com/forinda/swala/pull/42))
 - **build:** stacked pull requests each get a changelog line ([#40](https://github.com/forinda/swala/pull/40))
 
-[Unreleased]: https://github.com/forinda/swala/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/forinda/swala/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/forinda/swala/releases/tag/v0.6.0
 [0.5.0]: https://github.com/forinda/swala/releases/tag/v0.5.0
 [0.4.0]: https://github.com/forinda/swala/releases/tag/v0.4.0
 [0.3.0]: https://github.com/forinda/swala/releases/tag/v0.3.0
