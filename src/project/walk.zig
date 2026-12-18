@@ -47,6 +47,9 @@ pub const Options = struct {
     /// files (no `.ignore`, and none that is a link), nothing left out
     /// for its attributes, symbolic links listed as files.
     git: bool = false,
+    /// Empty folders listed too, each as its path and a `/` (the
+    /// explorer's, #355): one that holds anything shows through it.
+    folders: bool = false,
     /// Files and folders to leave out without judging them by the ignore
     /// rules (git status: what the index tracks, as git's own walk skips
     /// it; a folder there is a gitlink, a submodule, not looked into).
@@ -128,6 +131,8 @@ pub fn files(arena: std.mem.Allocator, io: std.Io, root: std.Io.Dir, opts: Optio
                 return std.mem.order(u8, a.name, b.name) == .lt;
             }
         }.less);
+        // An empty folder, listed when asked.
+        if (opts.folders and names.items.len == 0 and folder.len > 0) try out.append(arena, try std.fmt.allocPrint(arena, "{s}/", .{folder}));
         // Files of this folder now; its folders after, in order (pushed in reverse).
         var sub: std.ArrayList([]const u8) = .empty;
         for (names.items) |n| {

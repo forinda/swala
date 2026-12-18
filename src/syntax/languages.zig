@@ -43,7 +43,7 @@ pub const Language = struct {
     /// library can't be loaded (logged once): the lexer colors it.
     pub fn tsLanguage(l: *const Language) ?ts.Language {
         if (l.grammar) |g| return g();
-        return (l.library orelse return null).get(l.names[0]);
+        return (l.library orelse return null).get(l);
     }
 };
 
@@ -54,6 +54,19 @@ pub const Library = struct {
     path: []const u8,
     symbol: [:0]const u8,
     state: union(enum) { unloaded, loaded: ts.Language, failed } = .unloaded,
+    /// What its probe found (#362); null: not probed.
+    probed: ?probe.Verdict = null,
+    why_buf: [probe.max_why]u8 = undefined,
+
+    /// Why its probe didn't take it, in words; empty when it did.
+    pub fn reason(lib: *const Library) []const u8 {
+        return switch (lib.probed orelse return "") {
+            .works => "",
+            .refused => |why| why,
+            .crashed => "it crashed its probe",
+            .timed_out => "its probe didn't finish in time",
+        };
+    }
 
     const Fn = *const fn () callconv(.c) @FieldType(ts.Language, "raw");
 
@@ -68,7 +81,8 @@ pub const Library = struct {
         else => true,
     };
 
-    fn get(lib: *Library, name: []const u8) ?ts.Language {
+    fn get(lib: *Library, lang: *const Language) ?ts.Language {
+        const name = lang.names[0];
         switch (lib.state) {
             .loaded => |l| return l,
             .failed => return null,
@@ -82,6 +96,15 @@ pub const Library = struct {
         if (comptime !loads_grammars) {
             log.info("{s}: no grammar plugins in this build; colored by the lexer", .{name});
             return null;
+        }
+        // #362: tried in a child first; only one that works comes in.
+        if (prober) |p| {
+            const v = probe.check(std.heap.page_allocator, p.io, p, lib.path, lib.symbol, lang.highlights, lang.injections, &lib.why_buf);
+            lib.probed = v;
+            if (v != .works) {
+                log.warn("{s}: {s}: {s}; colored by the lexer", .{ name, lib.path, lib.reason() });
+                return null;
+            }
         }
         var dl = std.DynLib.open(lib.path) catch |e| {
             log.warn("{s}: {s}: {t}; colored by the lexer", .{ name, lib.path, e });
@@ -125,6 +148,11 @@ pub const all = [_]*const Language{ &json, &zig, &markdown, &markdown_inline };
 // ponytail: a global set once; plugins turned on or off take effect at
 // the next start, not at a config reload.
 pub var plugins: []const *const Language = &.{};
+/// How plugins' grammar libraries are tried before they're loaded
+/// (#362); null: loaded untried (tests, builds that can't probe). Set
+/// once at startup.
+pub var prober: ?probe.Prober = null;
+const probe = @import("probe.zig");
 /// At most this many plugin languages.
 pub const max_plugins = 64;
 /// Built-in and plugin languages together, at most.
@@ -291,4 +319,25 @@ test "a plugin's grammar (#215): loaded from its library once; one that won't lo
     try testing.expect(missing.state == .failed);
     var no_symbol: Library = .{ .path = options.test_grammar, .symbol = "tree_sitter_nope" };
     try testing.expectEqual(null, (Language{ .names = &.{"n"}, .extensions = &.{}, .library = &no_symbol, .highlights = "", .injections = "" }).tsLanguage());
+}
+
+test "a plugin's grammar probed first (#362): one that works loads; one that faults never loads in swala, the lexer colors, its verdict kept" {
+    if (!Library.loads_grammars or builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    const options = @import("build_options");
+    prober = .{ .io = testing.io, .argv = &.{options.probe_host}, .timeout_ms = 5000 };
+    defer prober = null;
+    var good: Library = .{ .path = options.test_grammar, .symbol = "tree_sitter_testgrammar" };
+    const l: Language = .{ .names = &.{"testgrammar"}, .extensions = &.{}, .library = &good, .highlights = ts.highlights_json, .injections = "" };
+    try testing.expect(l.tsLanguage() != null);
+    try testing.expectEqual(.works, std.meta.activeTag(good.probed.?));
+    // Faulting in its language function: here it would end the tests.
+    var bad: Library = .{ .path = options.test_grammar_faults, .symbol = "tree_sitter_fault" };
+    const b: Language = .{ .names = &.{"faulty"}, .extensions = &.{}, .library = &bad, .highlights = "", .injections = "" };
+    try testing.expectEqual(null, b.tsLanguage());
+    try testing.expect(bad.state == .failed);
+    try testing.expect(bad.probed.? == .crashed);
+    try testing.expect(bad.reason().len > 0);
 }

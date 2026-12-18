@@ -5,7 +5,7 @@
 set -f
 input=$(cat)
 refuse() {
-	echo "read-only agent: $1. Allowed, joined by |: git diff/log/show/status/blame/ls-files/rev-parse/merge-base; gh api <repos|orgs|users|search path> (--paginate, --slurp, --jq/-q, -H Accept:...); gh issue|pr view|list, gh pr diff; curl -fsSL <https://raw.githubusercontent.com/forinda/...>; grep, ls, cat, head, tail, wc; find without actions." >&2
+	echo "read-only agent: $1. Allowed, joined by |: git diff/log/show/status/blame/ls-files/rev-parse/merge-base; gh api <repos|orgs|users|search path> (--paginate, --slurp, --jq/-q, -H Accept:...); gh issue|pr view|list (--milestone, --limit …), gh pr diff; curl -fsSL <https://raw.githubusercontent.com/forinda/...>; grep, ls, cat, head, tail, wc; find without actions." >&2
 	exit 2
 }
 command -v jq >/dev/null 2>&1 || refuse "jq is needed to read the command"
@@ -95,8 +95,8 @@ WORDS
 				fi
 				case $a in
 				-c | --comments | --patch | --name-only | --color=never) ;;
-				--json | -q | --jq | -R | --repo | -s | --state | -L | --limit | -l | --label | -B | --base | -A | --author | --search | -S) want=1 ;;
-				--json=* | --jq=* | --repo=* | --state=* | --limit=*) ;;
+				--json | -q | --jq | -R | --repo | -s | --state | -L | --limit | -l | --label | -B | --base | -A | --author | --search | -S | -m | --milestone) want=1 ;;
+				--json=* | --jq=* | --repo=* | --state=* | --limit=* | --milestone=*) ;;
 				-*) exit 1 ;;
 				esac
 			done

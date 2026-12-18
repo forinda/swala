@@ -541,6 +541,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .format_document => if (!k.repeat) try formatting.formatDocument(v),
         .format_selection => if (!k.repeat) try formatting.formatSelection(v),
         .toggle_problems, .toggle_panel => if (!k.repeat) try v.toggleProblems(),
+        .toggle_output => if (!k.repeat) try v.toggleOutput(),
         .toggle_maximized_panel => if (!k.repeat) try v.toggleMaximizedPanel(),
         .select_theme => if (!k.repeat) try v.selectTheme(),
         .reload_plugins => if (!k.repeat) try v.reloadPlugins(),
@@ -610,6 +611,10 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .focus_explorer => if (!k.repeat) try v.focusExplorer(),
         .focus_problems => if (!k.repeat) try v.focusProblems(),
         .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
+        .new_file_in_explorer => if (!k.repeat) try v.newFileInExplorer(),
+        .new_folder_in_explorer => if (!k.repeat) try v.newFolderInExplorer(),
+        .refresh_explorer => if (!k.repeat) try v.refreshExplorer(),
+        .collapse_explorer => if (!k.repeat) try v.collapseExplorer(),
         .toggle_terminal => if (!k.repeat) try v.toggleTerminal(),
         .new_terminal => if (!k.repeat) try v.newTerminal(),
         .new_terminal_with_profile => if (!k.repeat) {
@@ -724,6 +729,38 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
 
 /// Ctrl+Shift+E (#145): the explorer shown (in Source Control's place)
 /// and given the keys; shown already, only the keys.
+/// The explorer shown in the side bar (the views in its place hidden).
+fn showExplorer(v: *View) Editor.Error!bool {
+    if (!v.hasProject()) return false;
+    v.scm.shown = false;
+    v.outline_shown = false;
+    v.plugins_shown = false;
+    if (!v.explorer.shown) try toggleExplorer(v);
+    return v.explorer.shown;
+}
+
+/// New File in the explorer (#355): a name field under the selected
+/// folder; slashes make folders.
+pub fn newFileInExplorer(v: *View) Editor.Error!void {
+    if (try showExplorer(v)) try v.explorer.startNew(v.editor.gpa, .file);
+}
+
+/// New Folder in the explorer (#355).
+pub fn newFolderInExplorer(v: *View) Editor.Error!void {
+    if (try showExplorer(v)) try v.explorer.startNew(v.editor.gpa, .folder);
+}
+
+/// The explorer's tree read again from the disk (#355).
+pub fn refreshExplorer(v: *View) Editor.Error!void {
+    if (!try showExplorer(v)) return;
+    try v.explorer.refresh(v.editor.gpa, if (v.project.background) |bg| bg.io else null, v.project.root);
+}
+
+/// Every folder of the explorer closed (#355).
+pub fn collapseExplorer(v: *View) Editor.Error!void {
+    if (try showExplorer(v)) try v.explorer.collapseAll(v.editor.gpa);
+}
+
 pub fn focusExplorer(v: *View) Editor.Error!void {
     if (!v.hasProject()) return;
     v.scm.shown = false;
@@ -940,6 +977,7 @@ fn setZoom(v: *View, percent: u16) void {
 
 pub fn focusProblems(v: *View) Editor.Error!void {
     v.problems.open = true;
+    v.problems.tab = .problems;
     v.problems.focus_list = true;
     v.problems.give_back = false;
 }
@@ -1024,6 +1062,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     };
     v.project.stop(gpa);
     v.palette_open = false; // quick open lists the old folder's files
+    v.explorer.cancelNew(gpa); // its parent was the old folder's (#379 review)
     if (v.project_root) |r| gpa.free(r);
     v.project_root = owned;
     v.project.root = owned;
@@ -1166,7 +1205,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // The shown file's server's: Go's language items follow it.
     const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
-    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown })) |entry| switch (entry) {
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab != .output, .output_shown = v.problems.open and v.problems.tab == .output, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown })) |entry| switch (entry) {
         .action => |a| {
             v.menu_action = a;
             f.redraw_in = 0;
@@ -1215,8 +1254,16 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     // References found (#261) open the problems panel on them: before
     // the panes are laid out, so it has its room in this frame.
     @import("lsp_actions.zig").takeReferences(v);
+    // The panes in the panel's colors (#357), to the terminal's end.
+    var panel_scope: @import("../region.zig").Scope = undefined;
+    panel_scope.begin(f, v.regions.get(.panel));
+    errdefer panel_scope.end(f);
     try v.layoutBottom(f, .{ .x = area.x, .y = area.y + top_h, .w = area.w, .h = @max(0, area.h - top_h) }, area.h);
     const panes = v.bottom_rects;
+    // A theme's own background behind them: they draw none of theirs.
+    if (v.regions.get(.panel).background) |bg| for (panes) |r| if (r.h > 0) {
+        try f.add(.{ .rect = .{ .rect = r, .color = bg } });
+    };
     if (v.pageShown()) v.plugin_panels.cover() else {
         try v.plugin_panels.build(f, panes[0], v.faces, v.textSize() * f.scale);
         if (v.plugin_panels.give_back) {
@@ -1228,7 +1275,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     if (v.problems.open) {
         const rows = try problems_panel.collect(f.arena, try problems_panel.docsOf(f.arena, v.files, v.document));
         const refs = if (v.servers) |sv| sv.refs.places else &.{};
-        if (try v.problems.build(f, panes[1], rows, refs, v.project_root orelse "")) |c| {
+        if (try v.problems.build(f, panes[1], rows, refs, v.project_root orelse "", v.output)) |c| {
             const opened = if (c.ref) |k| try @import("lsp_actions.zig").openReference(v, k) else try v.openAt(c.path, if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false, c.start, c.end);
             if (opened) {
                 f.focus(click_id);
@@ -1256,6 +1303,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         v.terminals.give_back = false;
         f.focus(click_id);
     }
+    panel_scope.end(f);
     if (v.terminals.failed) |why| {
         v.terminals.failed = null;
         v.say(.warning, "{s}", .{why});
@@ -1356,7 +1404,7 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
 /// editing (Ctrl+C, Ctrl+W, Ctrl+K are the shell's).
 pub fn terminalPasses(a: @import("../keymap.zig").Action) bool {
     return switch (a) {
-        .open_palette, .quick_open, .toggle_terminal, .new_terminal, .new_terminal_with_profile, .toggle_problems, .toggle_maximized_panel, .open_settings, .next_tab, .previous_tab, .switch_tab, .switch_tab_back, .focus_explorer, .focus_problems, .open_project_search, .select_theme, .show_plugins => true,
+        .open_palette, .quick_open, .toggle_terminal, .new_terminal, .new_terminal_with_profile, .toggle_problems, .toggle_output, .toggle_maximized_panel, .open_settings, .next_tab, .previous_tab, .switch_tab, .switch_tab_back, .focus_explorer, .focus_problems, .open_project_search, .select_theme, .show_plugins => true,
         else => false,
     };
 }

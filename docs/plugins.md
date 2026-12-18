@@ -15,6 +15,7 @@ sets for now (formatters and linters come later):
   "authors": ["Ada Lovelace <ada@example.org>"],
   "tags": ["rust", "language-server"],
   "swala": ">=0.3.0",                  // the swala versions it works with
+  "icon": "icon.svg",                  // an SVG or PNG in its folder, shown in the Plugins view
   "contributes": {
     "file_types": { ".ron": "json" },
     "language_servers": [
@@ -71,6 +72,26 @@ larger than `size`. The program is taken out of it by `format` and put in the pl
 - `zip`: the entry named `program`, stored or deflated.
 - `none`: the download is the program.
 
+A Node.js server published on npm whose script needs the files beside it says `"unpack": "all"` with a `tar.gz`:
+the whole package is unpacked into `bin/<name>.pkg/`, without its top folder (npm's `package/`), and `bin/<name>` is
+a link to `program` in it (`"program": "langserver.index.js"`). A package installed again replaces the old one whole.
+An archive of up to 512 MiB, 1 GiB unpacked and 65,536 entries is taken; paths that leave the folder are refused.
+
+A server that needs other packages beside it lists them in `with` (at most 4), each a gzipped tar with its own
+`name`, `url`, `sha256` and `size`:
+
+```jsonc
+"with": [ { "name": "typescript", "url": "https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz",
+            "sha256": "<64 hex digits>", "size": 4377468 } ]
+```
+
+They're downloaded first, one after another ("Downloading typescript-language-server (1 of 2, typescript)…"), each unpacked whole into
+`bin/<name>.with/<package>/`, and then the program. The offer counts all of them in its size. In the server's
+`settings`, `${download:<package>}` is that package's folder, so a server can be told where it is:
+`"settings": { "tsserver": { "fallbackPath": "${download:typescript}/lib/tsserver.js" } }`. When the plugin's own copy
+is what would run and a package isn't there (it was installed before the plugin brought one), the download is offered
+again. Packages with dependencies of their own aren't resolved: each is taken as it is published.
+
 The bar shows progress with Cancel. Not Now holds until swala restarts. A failed download says why and offers Try Again.
 The file is checked against its SHA-256 again as it's unpacked. Once it's installed, the bar's notice says whether the
 server is running; one that didn't start (a folder mounted `noexec`, say) is said apart, with the log saying why.
@@ -124,8 +145,16 @@ a missing symbol, an ABI the runtime doesn't take), or whose highlights query do
 `lexer` rules instead, and the log says why; so is one that crashed swala last time, and every one in a static
 musl build of swala, which can't load libraries (the releases link glibc and load them). A grammar with a language's
 name swala or an earlier plugin has already is left out. Grammars are native code running inside swala: only
-plugins in the folders above are loaded, never a project's own. A grammar with `lexer` rules and no `highlights`
-(`.env`'s) has no library: its files are colored by those rules alone.
+plugins in the folders above are loaded, never a project's own. On Linux each grammar library is tried first in a
+child process of its own, `swala --plugin probe <library> <symbol>` with its queries on stdin: loaded, its language
+function called, its ABI checked, its queries compiled and a sample parsed, within 2 seconds. Only one that passes is
+loaded into swala; one that fails, crashes or hangs is colored by its `lexer` rules, said once in the window and in
+Output's `Grammars` channel, and never brought into swala. The probe catches a library that fails or crashes while
+loading, compiling its queries or parsing its sample; one that passes is parsed in swala from then on, so a grammar
+that crashes only on some later text still takes swala down (and is turned off at the next start).
+The answer is kept in `~/.cache/swala/grammars.txt` by the library's path, size and time, so a library is tried once
+per version; a probe that ran out of time is tried again at the next start. A grammar with `lexer` rules and no
+`highlights` (`.env`'s) has no library: its files are colored by those rules alone.
 
 `"conceal": "values"` (with `key_value`) hides each key's value, from after the sign to a comment or the line's end,
 as bullets, a bullet a column; the lines with a caret show theirs, so you can edit them. Copying copies the real text.
@@ -175,7 +204,7 @@ and the log says why.
 
 Their values go in config.json like any setting (`"pets.kind": "dog"`), so layers, Reset and "Set by you" work as for
 the rest; a value that doesn't fit its setting is warned of and the default used. In the settings window, the plugin's
-entry under Plugins in the sidebar (or Plugins › the plugin › "<title> settings") opens a page of them: a switch, a number field within its bounds, a list of the
+entry under Plugins in the sidebar (or Plugins › the plugin › "<title> settings") opens a page of them, under the plugin's icon, name and version (Show details opens its details tab): a switch, a number field within its bounds, a list of the
 choices, or a text field. A folder's own `.swala/config.json` can set them only once the folder is trusted (a server
 may run what they name). A plugin turned off keeps its values in config.json.
 
@@ -189,14 +218,16 @@ hasn't), and its optional `settings_changed` export is called when they change.
 swala comes with three plugins, installed with it in `share/swala/plugins/`:
 
 - **TypeScript** (`typescript`): `typescript-language-server` for `.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.mjs`,
-  `.cjs` and `.jsx` files. It uses the project's own TypeScript from `node_modules`.
+  `.cjs` and `.jsx` files. It uses the project's own TypeScript from `node_modules`, else TypeScript 5.9.3 downloaded
+  with it.
 - **Emmet** (`emmet`): `emmet-language-server`, its abbreviations offered as completions in HTML, CSS, SCSS and Less.
 - **Zig** (`zig`): ZLS for `.zig` and `.zon` files. The `zls` on `PATH` is used first. Otherwise swala offers to
   download the ZLS build that matches your Zig from zigtools, checked by its signature, into
   `~/.local/share/swala/servers/zig/bin/`. Zig itself isn't downloaded yet.
 
 Each server is found on `PATH` first. If typescript-language-server isn't there, swala offers to download its pinned
-release from npm into `~/.local/share/swala/servers/typescript/bin/`, and then Node.js too if there's none on `PATH`
+release from npm, with TypeScript 5.9.3 for projects that have none, into
+`~/.local/share/swala/servers/typescript/bin/`, and then Node.js too if there's none on `PATH`
 (version 22.22.2 or later). Emmet's server comes with libraries of its own, so it is installed
 with npm (`npm install -g @olrtg/emmet-language-server`), as its install hint says, and needs Node.js and npm on `PATH`.
 
@@ -208,21 +239,31 @@ folder replaces the built-in one.
 The **Plugins** view (`Ctrl+Shift+X`, View › Plugins, or its button in the activity bar) is swala's plugin
 marketplace, in the side bar in the explorer's place:
 
-- **Installed** lists your plugins and the distribution's, each with its version and what it says it does; "Off"
-  when it's turned off, "Update" when the index has a newer version.
-- **Browse** lists what the indexes offer that isn't installed.
+- **Installed** lists your plugins and the distribution's, each with its icon, its version and what it says it does;
+  "Off" when it's turned off, "Update" when the index has a newer version.
+- **Browse** lists what the indexes offer that isn't installed, with the icons the index names (fetched once into
+  `~/.cache/swala/plugin-icons/`, each checked against its SHA-256).
 - The search field matches name, id, description, tags and publisher, and takes filters: `@installed`, `@enabled`,
   `@disabled`, `@updates`, `@builtin` (the distribution's), `@tag:<tag>` and `@contributes:<kind>` (`grammars`,
   `language_servers`, `formatters`, `linters`, `themes`, `icon_sets`, `file_types`, `settings`, `panels`). The filter
   button beside it adds them.
 - A plugin pressed opens its details in a tab, a preview the next one replaces; a double press or Enter keeps it.
-  The tab shows who made it, where it comes from, its tags and the swala versions it works with; a switch turning it
-  on or off (`plugins.disabled`); its settings (the settings window at its page); Update, Remove (a distribution's
-  can only be turned off) or Install; Show README when the plugin has a `README.md` (opened in the Markdown
-  preview); and everything it contributes. A plugin from an index other than swala's own is asked about before it
-  installs.
+  The tab's top row is its icon, name and version, who made it, what it does, where it comes from and the swala
+  versions it works with. Below it: Update or Install, a **…** menu (Remove (a distribution's can only be turned
+  off), Open README in the Markdown preview, its settings in the settings window), its tags, and a switch turning it
+  on or off (`plugins.disabled`). Then two tabs: **General**, its `README.md` and everything it contributes, and
+  **Settings**, its settings with their values and where each is set. A plugin from an index other than swala's own
+  is asked about before it installs.
 
 Settings' sidebar lists the plugins with settings; its **Plugins** row shows this view.
+
+A plugin's **icon** (`"icon"` in `plugin.json`) is a path in its folder to an SVG or a PNG of at most 256×256, at most
+64 KiB. An SVG keeps its own colors (`currentColor` is the theme's text color) and draws what swala's icons draw:
+paths and shapes, solid fills and strokes, no text, images, gradients, masks or filters. It's shown in the list, larger
+at the top of the details tab, and in the tab itself (an SVG; a PNG's tab shows the fallback). A plugin without one,
+or whose icon doesn't load, is drawn by what it contributes: a theme a palette, a language its files' icon, an icon
+set a file tree, others a puzzle piece. `swala --plugin check` reads the icon as the view does and says what's wrong.
+An index offers a plugin's icon as `"icon": { "url": "https://…", "sha256": "<64 hex digits>" }`.
 
 An install takes effect at once: no restart. So does one from the command line (`swala --plugin install`, `update`,
 `remove`) while swala runs: it watches the plugins folders and says what changed ("Plugins: installed gruvbox-theme

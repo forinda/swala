@@ -67,6 +67,8 @@
 //! https://docs.helix-editor.com/themes.html#scopes
 
 const std = @import("std");
+const icons_mod = @import("icons.zig");
+const region = @import("region.zig");
 const term_colors = @import("terminal/colors.zig");
 const plugin = @import("plugin.zig");
 const zui = @import("zui");
@@ -127,6 +129,12 @@ pub const Theme = struct {
     /// The terminal's colors a theme file set (#94); null: the presets
     /// for its variant (`terminalColors`).
     terminal: ?term_colors.Colors = null,
+    /// File icons' colors by kind a theme file set (#356, `ui.icons`);
+    /// null: the defaults (`icons.colorOf`).
+    icons: std.EnumArray(icons_mod.Kind, ?zui.Color) = .initFill(null),
+    /// The title bar's, activity bar's, side bar's, panel's and status
+    /// bar's own colors a theme file set (#357, `ui.<region>`).
+    regions: region.Regions = .initFill(.{}),
     /// Owns `rules` and their names, for a loaded theme.
     arena: ?*std.heap.ArenaAllocator = null,
 
@@ -469,7 +477,8 @@ pub const Pair = struct {
 
 /// `c` as drawn over `bg`: its alpha blended (in linear light, as the
 /// renderer does), opaque.
-fn over(c: zui.Color, bg: zui.Color) zui.Color {
+/// `c` as it shows over `bg`: opaque.
+pub fn over(c: zui.Color, bg: zui.Color) zui.Color {
     var o = c;
     o.a = 255;
     var b = bg;
@@ -628,6 +637,35 @@ fn loadFile(a: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, name: []
         var uit = entries.iterator();
         next: while (uit.next()) |e| {
             const field = e.key_ptr.*;
+            if (std.meta.stringToEnum(region.Region, field)) |which| {
+                const rp = p.at(field);
+                const keys = rp.object(e.value_ptr.*) orelse continue;
+                var c = t.regions.get(which);
+                var rit = keys.iterator();
+                inner: while (rit.next()) |re| {
+                    const k = re.key_ptr.*;
+                    inline for (region.Colors.keys) |key_name| if (std.mem.eql(u8, k, key_name)) {
+                        if (rp.at(k).color(re.value_ptr.*, &palette)) |col| @field(c, key_name) = col;
+                        continue :inner;
+                    };
+                    log.warn("theme {s}: ui.{s}.{s}: not a region color; left out", .{ file, field, k });
+                }
+                t.regions.set(which, c);
+                continue;
+            }
+            if (std.mem.eql(u8, field, "icons")) {
+                const ip = p.at("icons");
+                const kinds = ip.object(e.value_ptr.*) orelse continue;
+                var kit = kinds.iterator();
+                while (kit.next()) |ke| {
+                    const kind = std.meta.stringToEnum(icons_mod.Kind, ke.key_ptr.*) orelse {
+                        log.warn("theme {s}: ui.icons.{s}: not an icon kind; left out", .{ file, ke.key_ptr.* });
+                        continue;
+                    };
+                    if (ip.at(ke.key_ptr.*).color(ke.value_ptr.*, &palette)) |c| t.icons.set(kind, c);
+                }
+                continue;
+            }
             inline for (comptime std.meta.fieldNames(zui.Theme.Colors)) |f_name| if (std.mem.eql(u8, field, f_name)) {
                 if (p.at(field).color(e.value_ptr.*, &palette)) |c| @field(t.ui.colors, f_name) = c;
                 continue :next;
@@ -702,18 +740,30 @@ fn loadFile(a: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, name: []
 const Place = struct {
     file: []const u8,
     parent: []const u8 = "",
+    /// The level between, in `ui.side_bar.border` (#379 review).
+    mid: []const u8 = "",
     key: []const u8 = "",
 
-    /// Two levels are all a theme file has: `syntax`, `syntax.string`.
+    /// Three levels are all a theme file has: `syntax`, `syntax.string`,
+    /// `ui.side_bar.border`.
     fn at(p: Place, key: []const u8) Place {
         if (p.parent.len == 0) return .{ .file = p.file, .parent = key };
-        return .{ .file = p.file, .parent = p.parent, .key = key };
+        if (p.key.len == 0) return .{ .file = p.file, .parent = p.parent, .key = key };
+        return .{ .file = p.file, .parent = p.parent, .mid = p.key, .key = key };
+    }
+
+    /// Its dotted name in `buf`, cut to fit.
+    fn name(p: Place, buf: []u8) []const u8 {
+        var w: std.Io.Writer = .fixed(buf);
+        w.writeAll(p.parent) catch {};
+        if (p.mid.len > 0) w.print(".{s}", .{p.mid}) catch {};
+        if (p.key.len > 0) w.print(".{s}", .{p.key}) catch {};
+        return w.buffered();
     }
 
     fn warn(p: Place, comptime what: []const u8, args: anytype) void {
-        if (p.key.len == 0) {
-            log.warn("theme {s}: {s}: " ++ what ++ "; left out", .{ p.file, p.parent } ++ args);
-        } else log.warn("theme {s}: {s}.{s}: " ++ what ++ "; left out", .{ p.file, p.parent, p.key } ++ args);
+        var buf: [256]u8 = undefined;
+        log.warn("theme {s}: {s}: " ++ what ++ "; left out", .{ p.file, p.name(&buf) } ++ args);
     }
 
     fn object(p: Place, v: std.json.Value) ?std.json.ObjectMap {
@@ -954,6 +1004,11 @@ test "a value's place in a theme file, for messages" {
     try testing.expectEqualStrings("", p.at("syntax").key);
     try testing.expectEqualStrings("syntax", p.at("syntax").at("string").parent);
     try testing.expectEqualStrings("string", p.at("syntax").at("string").key);
+    // #379 review: three levels named whole.
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("ui.side_bar.border", p.at("ui").at("side_bar").at("border").name(&buf));
+    try testing.expectEqualStrings("ui.icons.zig", p.at("ui").at("icons").at("zig").name(&buf));
+    try testing.expectEqualStrings("syntax.string", p.at("syntax").at("string").name(&buf));
 }
 
 test "the example in this file's doc (and the website's) loads as described" {
@@ -1316,4 +1371,52 @@ test "theme (#332 review): whether a name is there follows its slot: the dark sl
     try testing.expect(Pair.there(testing.io, &dirs, &.{}, "lake", .dark));
     try testing.expect(!Pair.there(testing.io, &dirs, &.{}, "lake", .light));
     try testing.expect(Pair.there(testing.io, &dirs, &.{}, "sea", .light));
+}
+
+test "ui.icons (#356): a theme's icon colors by kind, from the palette too; an unknown kind or a bad color left out" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFiles(tmp.dir, &.{.{
+        "icons.json",
+        \\{
+        \\  "palette": { "blue": "#3178c6" },
+        \\  "ui": { "icons": { "typescript": "blue", "json": "#cbcb41", "cobol": "#ffffff", "zig": "nope" } }
+        \\}
+    }});
+    const was = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = was;
+    var t = try Theme.load(testing.allocator, testing.io, tmp.dir, "icons");
+    defer t.deinit();
+    try testing.expectEqual(zui.Color.hex(0x3178c6), t.icons.get(.typescript).?);
+    try testing.expectEqual(zui.Color.hex(0xcbcb41), t.icons.get(.json).?);
+    try testing.expectEqual(null, t.icons.get(.zig));
+}
+
+test "ui regions (#357): a region's background, foreground, border, the activity bar's active and badge; unknown keys and bad colors left out" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFiles(tmp.dir, &.{.{
+        "regions.json",
+        \\{
+        \\  "palette": { "navy": "#1e1e5a" },
+        \\  "ui": {
+        \\    "status_bar": { "background": "navy", "foreground": "#ffffff" },
+        \\    "activity_bar": { "active": "#ff8800", "badge": "#00ff00", "glow": "#ffffff" },
+        \\    "side_bar": { "border": "nope" },
+        \\    "panel": 3
+        \\  }
+        \\}
+    }});
+    const was = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = was;
+    var t = try Theme.load(testing.allocator, testing.io, tmp.dir, "regions");
+    defer t.deinit();
+    try testing.expectEqual(zui.Color.hex(0x1e1e5a), t.regions.get(.status_bar).background.?);
+    try testing.expectEqual(zui.Color.hex(0xffffff), t.regions.get(.status_bar).foreground.?);
+    try testing.expectEqual(zui.Color.hex(0xff8800), t.regions.get(.activity_bar).active.?);
+    try testing.expectEqual(zui.Color.hex(0x00ff00), t.regions.get(.activity_bar).badge.?);
+    try testing.expectEqual(null, t.regions.get(.side_bar).border);
+    try testing.expectEqual(@as(?zui.Color, null), t.regions.get(.panel).background);
 }

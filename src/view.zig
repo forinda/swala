@@ -173,6 +173,10 @@ pub const View = struct {
     plugin_tab_id_len: usize = 0,
     plugin_tab_name_buf: [128]u8 = undefined,
     plugin_tab_name_len: usize = 0,
+    /// The plugin tab's icon (#360), set by the app each frame.
+    plugin_tab_icon: ?zui.icons.Icon = null,
+    /// The theme's colors per region (#357), set by the app each frame.
+    regions: @import("region.zig").Regions = .initFill(.{}),
     plugin_tab_area: ?zui.DrawList.Rect = null,
     /// The Plugins view's own state: its search, sections, a confirm.
     plugins_state: @import("plugins_view.zig").State = .{},
@@ -405,6 +409,12 @@ pub const View = struct {
     /// The language servers (main's), if any: definitions, hovers, and
     /// what they say (#46).
     servers: ?*Servers = null,
+    /// The Output panel's channels (#361): the app's; none in tests that
+    /// don't make one.
+    output: ?*@import("output.zig").Output = null,
+    /// Languages whose crash `reportCrashes` said (#361).
+    /// By name (#379 review): a plugins reload moves their places. Owned keys.
+    crashes_said: std.StringHashMapUnmanaged(void) = .empty,
     /// The problems panel (Ctrl+Shift+M), below the text.
     problems: problems_panel.ProblemsPanel = .{},
     /// #261: the servers' answers last taken (`refs`, `rename`,
@@ -435,6 +445,11 @@ pub const View = struct {
     /// is off its row (on the tooltip, WCAG 1.4.13; zui hides it once
     /// the pointer leaves both).
     hover_tip: ?struct { rect: zui.DrawList.Rect, key: u64 } = null,
+    /// Where the pointer's hover card was drawn last (#367): the pointer
+    /// on it keeps it.
+    hover_card: ?zui.DrawList.Rect = null,
+    /// A key hid the card: none until the pointer moves.
+    tip_hushed: bool = false,
     /// The `show_hover` popup's text (its id), and whether a second
     /// Ctrl+K Ctrl+I asked for the keys to go into it.
     hover_label: zui.Id = .none,
@@ -457,6 +472,8 @@ pub const View = struct {
         serial: u64 = 0,
         /// About a save that failed: a save that works closes it.
         about_save: bool = false,
+        /// An Output channel its Show Output opens (#361); null: none.
+        output: ?[]const u8 = null,
         /// When it was first drawn (an info notice goes `notice_ms` after).
         since_ms: ?i64 = null,
         /// The card's height last frame: it's anchored by its bottom.
@@ -595,6 +612,10 @@ pub const View = struct {
     pub const toggleExplorer = input.toggleExplorer;
     pub const toggleSourceControl = input.toggleSourceControl;
     pub const focusExplorer = input.focusExplorer;
+    pub const newFileInExplorer = input.newFileInExplorer;
+    pub const newFolderInExplorer = input.newFolderInExplorer;
+    pub const refreshExplorer = input.refreshExplorer;
+    pub const collapseExplorer = input.collapseExplorer;
     pub const zoomIn = input.zoomIn;
     pub const zoomOut = input.zoomOut;
     pub const zoomReset = input.zoomReset;
@@ -895,6 +916,14 @@ pub const View = struct {
     /// pane not resized yet takes its own height (`height`); one resized
     /// keeps its fraction of the room in `pane_sizes`. Maximised, the
     /// text folds away; a divider dragged down opens it again.
+    /// `build` in `rect` under `which`'s colors (#357).
+    fn regionBuild(v: *View, f: *zui.Ui.Frame, which: @import("region.zig").Region, comptime build_fn: anytype, rect: zui.DrawList.Rect) !?keymap.Action {
+        var scope: @import("region.zig").Scope = undefined;
+        scope.begin(f, v.regions.get(which));
+        defer scope.end(f);
+        return build_fn(v, f, rect);
+    }
+
     pub fn layoutBottom(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, whole: f32) !void {
         const wanted: [4]f32 = .{ v.plugin_panels.height(f), v.problems.height(f), v.project.height(f), v.terminals.height(f) };
         v.bottom_rects = @splat(.{ .x = 0, .y = 0, .w = 0, .h = 0 });
@@ -1029,10 +1058,16 @@ pub const View = struct {
             _ = try f.interact(f.id(@src(), 0), card, .{ .block = true });
             try f.add(.{ .shadow = .{ .rect = card, .color = .hexa(0x00000060), .blur = 12 * s, .radius = .all(f.theme.radii.md * s) } });
         }
+        const show_output: []const zui.Action = &.{.{ .name = "output", .label = "Show Output" }};
         const r = try zui.widgets.infoBar(f, @src(), .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = f.content.h }, n.text(), &n.revealed, .{
             .severity = n.severity,
             .key = n.serial,
+            .actions = if (n.output != null) show_output else &.{},
         });
+        for (r.pressed) |_| if (n.output) |channel| {
+            v.problems.showOutput(channel);
+            n.revealed = false;
+        };
         if (n.card_h != r.height) f.redraw_in = 0; // placed by it next frame
         n.card_h = r.height;
         if (r.closed) f.focus(click_id);
@@ -1054,6 +1089,7 @@ pub const View = struct {
         n.serial +%= 1;
         n.about_save = false;
         n.since_ms = null;
+        n.output = null;
     }
 
     /// `toggle_terminal` (#93): the dock shown and given the keys, a
@@ -1081,6 +1117,81 @@ pub const View = struct {
         v.problems.toggle();
     }
 
+    /// The grammars that can't be used (#361, #362): one that crashed
+    /// swala last time (its crash flag), or that its probe refused or
+    /// that crashed it. Each reported in Output's `crash_channel` (its
+    /// language, why, its library) and said in a warning with Show
+    /// Output; once per language while swala runs. Cheap to call each
+    /// frame: a probe happens when a file first wants its grammar.
+    pub fn reportCrashes(v: *View, set: *@import("syntax/highlight.zig").Set) void {
+        const languages = @import("syntax/languages.zig");
+        var first: ?*const languages.Language = null;
+        var first_flag = false;
+        var n: usize = 0;
+        for ([2][]const *const languages.Language{ &languages.all, languages.plugins }) |list| for (list) |l| {
+            if (v.crashes_said.contains(l.names[0])) continue;
+            var buf: [1024]u8 = undefined;
+            var why_buf: [64]u8 = undefined;
+            const lib = if (l.library) |b| b.path else "built in";
+            const flagged = set.flags != null and set.isCrashed(l);
+            const probed: ?@import("syntax/probe.zig").Verdict = if (l.library) |b| b.probed else null;
+            const text = if (flagged)
+                clipped(&buf, "{s}: its grammar crashed swala last time; colored by a lexer until {s}/crashed-{s}-* is deleted. Its library: {s}.\n", .{ l.names[0], set.flags.?.path, l.names[0], lib })
+            else if (probed) |pv| switch (pv) {
+                .works => continue,
+                .refused => |why| clipped(&buf, "{s}: {s}: {s}; colored by a lexer, never loaded into swala.\n", .{ l.names[0], lib, why }),
+                .crashed => |sig| clipped(&buf, "{s}: {s}: {s}; colored by a lexer, never loaded into swala.\n", .{ l.names[0], lib, std.fmt.bufPrint(&why_buf, "it crashed its probe (signal {d})", .{sig}) catch "it crashed its probe" }),
+                .timed_out => clipped(&buf, "{s}: {s}: its probe didn't finish in time; colored by a lexer, never loaded into swala.\n", .{ l.names[0], lib }),
+            } else continue;
+            // Out of memory: said again next frame, harmless.
+            const key = v.editor.gpa.dupe(u8, l.names[0]) catch continue;
+            v.crashes_said.put(v.editor.gpa, key, {}) catch {
+                v.editor.gpa.free(key);
+                continue;
+            };
+            if (first == null) {
+                first = l;
+                first_flag = flagged;
+            }
+            n += 1;
+            if (v.output) |o| o.append(crash_channel, text);
+        };
+        const l = first orelse return;
+        const name = l.names[0];
+        if (n > 1)
+            v.say(.warning, "{d} grammars can't be used, {s}'s among them, so their files are colored without them.", .{ n, name })
+        else if (first_flag)
+            v.say(.warning, "{s}'s grammar crashed swala last time, so its files are colored without it.", .{name})
+        else switch (l.library.?.probed.?) {
+            .crashed => v.say(.warning, "{s}'s grammar crashed its check, so its files are colored without it.", .{name}),
+            .timed_out => v.say(.warning, "{s}'s grammar didn't finish its check in time, so its files are colored without it.", .{name}),
+            else => v.say(.warning, "{s}'s grammar didn't pass its check, so its files are colored without it.", .{name}),
+        }
+        v.notice.output = crash_channel;
+    }
+
+    /// `fmt` into `buf`; too long, cut at a character's edge and ended
+    /// "…\n" (#379 review: a long reason was left out whole).
+    fn clipped(buf: *[1024]u8, comptime fmt: []const u8, args: anytype) []const u8 {
+        var w: std.Io.Writer = .fixed(buf);
+        w.print(fmt, args) catch {
+            const tail = "…\n";
+            var n = buf.len - tail.len;
+            while (n > 0 and buf[n] & 0xC0 == 0x80) n -= 1;
+            @memcpy(buf[n..][0..tail.len], tail);
+            return buf[0 .. n + tail.len];
+        };
+        return w.buffered();
+    }
+
+    /// Output's channel for grammar crashes (#361).
+    pub const crash_channel = "Grammars";
+
+    /// `toggle_output` (#361): the panel on Output, or closed when it is.
+    pub fn toggleOutput(v: *View) Editor.Error!void {
+        v.problems.toggleOutput();
+    }
+
     /// Asks for the settings window: the app opens it (or keeps the one
     /// open) once the frame is built.
     pub fn openSettings(v: *View) Editor.Error!void {
@@ -1090,6 +1201,11 @@ pub const View = struct {
 
     pub fn deinit(v: *View) void {
         v.plugins_state.deinit(v.editor.gpa);
+        {
+            var it = v.crashes_said.keyIterator();
+            while (it.next()) |k| v.editor.gpa.free(k.*);
+            v.crashes_said.deinit(v.editor.gpa);
+        }
         v.backups.deinit(v.editor.gpa);
         if (v.about_arena) |*a| a.deinit();
         if (v.formatting) |r| if (r.job) |j| j.deinit();
@@ -1202,11 +1318,20 @@ pub const View = struct {
         if (try v.buildChrome(f, menu_rect, area, notice_h, click_id)) moved = true;
         // The explorer under the folder's name: what's open (#164).
         if (side) |sr| {
+            var scope: @import("region.zig").Scope = undefined;
+            scope.begin(f, v.regions.get(.side_bar));
+            defer scope.end(f);
             const head = @min(sr.h, zui.widgets.controlHeight(f));
             const inset = 12 * f.scale;
+            // The whole bar in a theme's own background: the views
+            // below may draw none.
+            if (v.regions.get(.side_bar).background) |bg| try f.add(.{ .rect = .{ .rect = sr, .color = bg } });
             try f.add(.{ .rect = .{ .rect = .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, .color = f.theme.colors.surface } });
             const heading = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else std.fs.path.basename(v.project.root);
-            if (sr.w > 2 * inset) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
+            // The explorer's tools at the header's end (#355).
+            const tools = v.explorer.shown and !v.scm.shown and !v.outline_shown and !v.plugins_shown;
+            const tools_w = if (tools) try explorerTools(v, f, .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }) else 0;
+            if (sr.w > 2 * inset + tools_w) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset - tools_w, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
             side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
         }
         // The window's focus back: the repository and the files may have
@@ -1233,6 +1358,9 @@ pub const View = struct {
             try v.explorer.reveal(v.editor.gpa, d.path);
         };
         v.plugins_area = null;
+        var side_scope: @import("region.zig").Scope = undefined;
+        side_scope.begin(f, v.regions.get(.side_bar));
+        errdefer side_scope.end(f);
         if (v.plugins_shown) {
             // The app draws it there, after the view (main.zig).
             v.plugins_area = side;
@@ -1247,9 +1375,10 @@ pub const View = struct {
                 if (try v.openFile(path)) moved = true;
                 v.diff_view.open(null);
             };
-        } else if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r)) |pick| {
+        } else if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r, if (v.project.background) |bg| bg.io else null, v.project.root)) |pick| {
             if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
         };
+        side_scope.end(f);
         v.settings_area = null;
         v.plugin_tab_area = null;
         // The editor groups side by side (#188): the others first, as
@@ -1309,11 +1438,11 @@ pub const View = struct {
         } else try v.drawText(f, metrics, here, notice_h, here_id, moved);
         f.popId();
         // After the text: it comes first in the Tab order.
-        if (try @import("view/status_bar.zig").build(v, f, status_rect)) |a| {
+        if (try regionBuild(v, f, .status_bar, @import("view/status_bar.zig").build, status_rect)) |a| {
             v.menu_action = a;
             f.redraw_in = 0;
         }
-        if (try @import("view/activity_bar.zig").build(v, f, bar_rect)) |a| {
+        if (try regionBuild(v, f, .activity_bar, @import("view/activity_bar.zig").build, bar_rect)) |a| {
             v.menu_action = a;
             f.redraw_in = 0;
         }
@@ -1544,6 +1673,7 @@ test {
     _ = @import("view/tests/about_test.zig");
     _ = @import("view/tests/plugins_test.zig");
     _ = @import("view/tests/panels_test.zig");
+    _ = @import("view/tests/output_test.zig");
     _ = @import("view/tests/theme_pick_test.zig");
     _ = @import("view/tests/notices_test.zig");
     _ = @import("view/tests/session_test.zig");
@@ -1697,4 +1827,38 @@ test "Ctrl+W on the Welcome tab closes it, not the file behind it" {
     try h.frame();
     try std.testing.expect(!h.view.welcome);
     try @import("view/test_harness.zig").expectContents(&h, "cat");
+}
+
+/// The explorer header's buttons (#355), right to left from `head`'s
+/// end: Collapse All, Refresh, New Folder, New File, each its command
+/// and its keys in the tooltip. The width they take; none when the bar
+/// is too narrow for them (the folder's name is cut short first).
+fn explorerTools(v: *View, f: *zui.Ui.Frame, head: zui.DrawList.Rect) !f32 {
+    const lucide = zui.icons.lucide;
+    const s = f.scale;
+    const b = @round(@min(head.h, 26 * s));
+    const gap = @round(2 * s);
+    const tools = [_]struct { icon: zui.icons.Icon, name: []const u8, action: @import("keymap.zig").Action }{
+        .{ .icon = lucide.file_plus, .name = "New File", .action = .new_file_in_explorer },
+        .{ .icon = lucide.folder_plus, .name = "New Folder", .action = .new_folder_in_explorer },
+        .{ .icon = lucide.refresh_cw, .name = "Refresh", .action = .refresh_explorer },
+        .{ .icon = lucide.chevrons_down_up, .name = "Collapse All", .action = .collapse_explorer },
+    };
+    const w = tools.len * (b + gap) + @round(8 * s);
+    if (head.w < w + 24 * s) return 0;
+    var x = head.x + head.w - w;
+    for (tools, 0..) |t, i| {
+        var buf: [64]u8 = undefined;
+        const keys = v.keymap.shortcut(&buf, @tagName(t.action));
+        const tip = if (keys) |k| try std.fmt.allocPrint(f.arena, "{s} ({s})", .{ t.name, k }) else t.name;
+        if (try zui.widgets.iconButton(f, @src(), .{ .x = x, .y = head.y + @round((head.h - b) / 2), .w = b, .h = b }, t.icon, tip, .{ .variant = .flat, .key = i })) switch (t.action) {
+            .new_file_in_explorer => try v.newFileInExplorer(),
+            .new_folder_in_explorer => try v.newFolderInExplorer(),
+            .refresh_explorer => try v.refreshExplorer(),
+            .collapse_explorer => try v.collapseExplorer(),
+            else => {},
+        };
+        x += b + gap;
+    }
+    return w;
 }

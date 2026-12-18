@@ -78,6 +78,7 @@ pub const Action = union(enum) {
     format_selection,
     /// Show or hide the problems panel.
     toggle_problems,
+    toggle_output,
     /// Show the terminal dock and give it the keys, or hide it (#93).
     toggle_terminal,
     /// Open another terminal in the dock (#93).
@@ -142,6 +143,11 @@ pub const Action = union(enum) {
     window_zoom_reset,
     /// Show or hide the explorer side bar (#120).
     toggle_explorer,
+    /// The explorer's New File, New Folder, Refresh and Collapse All (#355).
+    new_file_in_explorer,
+    new_folder_in_explorer,
+    refresh_explorer,
+    collapse_explorer,
     toggle_source_control,
     trust_folder,
     restrict_folder,
@@ -440,7 +446,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "find_references", "rename_symbol", "code_actions", "trigger_signature_help", "go_to_symbol", "go_to_workspace_symbol", "toggle_outline", "format_document", "format_selection", "toggle_problems", "toggle_terminal", "new_terminal", "new_terminal_with_profile", "show_plugins", "toggle_panel", "toggle_maximized_panel", "select_theme", "reload_plugins", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "window_zoom_in", "window_zoom_out", "window_zoom_reset", "next_change", "previous_change", "show_change", "open_diff", "revert_change", "review_changes", "stage_change", "unstage_change", "stage_file", "unstage_file", "split_editor", "markdown_preview", "markdown_preview_toggle", "trigger_completion", "focus_group_1", "focus_group_2", "focus_group_3", "focus_group_4", "toggle_tab_moves_focus", "toggle_conceal", "show_accessibility_help", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "close_other_tabs", "close_tabs_to_right", "close_all_tabs", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome", "show_about" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "find_references", "rename_symbol", "code_actions", "trigger_signature_help", "go_to_symbol", "go_to_workspace_symbol", "toggle_outline", "format_document", "format_selection", "toggle_problems", "toggle_output", "toggle_terminal", "new_terminal", "new_terminal_with_profile", "show_plugins", "toggle_panel", "toggle_maximized_panel", "select_theme", "reload_plugins", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "window_zoom_in", "window_zoom_out", "window_zoom_reset", "next_change", "previous_change", "show_change", "open_diff", "revert_change", "review_changes", "stage_change", "unstage_change", "stage_file", "unstage_file", "split_editor", "markdown_preview", "markdown_preview_toggle", "trigger_completion", "focus_group_1", "focus_group_2", "focus_group_3", "focus_group_4", "toggle_tab_moves_focus", "toggle_conceal", "show_accessibility_help", "toggle_explorer", "new_file_in_explorer", "new_folder_in_explorer", "refresh_explorer", "collapse_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "close_other_tabs", "close_tabs_to_right", "close_all_tabs", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome", "show_about" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -640,6 +646,7 @@ pub const Keymap = struct {
             .{ "ctrl+t", .go_to_workspace_symbol },
             .{ "ctrl+shift+i", .format_document },
             .{ "ctrl+k ctrl+f", .format_selection },
+            .{ "ctrl+k ctrl+h", .toggle_output },
             .{ "ctrl+shift+m", .focus_problems },
             .{ "ctrl+j", .toggle_panel },
             .{ "ctrl+shift+e", .focus_explorer },
@@ -1051,7 +1058,7 @@ test "a plain Ctrl+K binding works again once the default Ctrl+K chords are unbo
     const json =
         \\{ "ctrl+k ctrl+i": null, "ctrl+k s": null, "ctrl+k shift+s": null, "ctrl+k k": null,
         \\  "ctrl+k shift+k": null, "ctrl+k r": null, "ctrl+k u": null, "ctrl+k l": null,
-        \\  "ctrl+k t": null, "ctrl+k ctrl+o": null, "ctrl+k ctrl+t": null, "ctrl+k ctrl+w": null, "ctrl+k v": null, "ctrl+k ctrl+f": null, "ctrl+k alt+a": null, "ctrl+k alt+shift+a": null, "ctrl+k": "save" }
+        \\  "ctrl+k t": null, "ctrl+k ctrl+o": null, "ctrl+k ctrl+t": null, "ctrl+k ctrl+w": null, "ctrl+k v": null, "ctrl+k ctrl+f": null, "ctrl+k ctrl+h": null, "ctrl+k alt+a": null, "ctrl+k alt+shift+a": null, "ctrl+k": "save" }
     ;
     try testing.expectEqual(0, try km.apply(json, "keymap.json"));
     try testing.expectEqual(Keymap.Result{ .action = .save }, km.press(stroke(.k, .{ .ctrl = true })));

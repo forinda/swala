@@ -7,7 +7,11 @@ maximize and close buttons share one row; drag its blank space to move the windo
 right-click it for the window menu. Where the desktop draws the frame (KDE), the menus are a row of their own under it.
 Down the left edge, the activity bar's buttons open the Explorer, project Search and the Problems panel (the open ones
 marked), and Settings at the bottom; hover one for its shortcut. Opening a folder shows the explorer, its name at
-the top. Source Control (Ctrl+Shift+G, or its button in the activity bar, which counts the changed files) takes the explorer's place: the repository's changes under "Staged Changes" and "Changes", each with its letter (M modified, A added, D deleted, U untracked, C conflict) and folder; a file chosen opens. The Plugins view (Ctrl+Shift+X, its button counting the updates offered) takes it too: plugins installed and offered, a plugin's details opening in a tab ([Plugins](plugins.md#installing-plugins)). It's read again when it opens, after a save and when the window gets the focus back, never holding up a frame. Ctrl+Alt+A stages the change at the caret (or Review Changes' selected row) and Ctrl+Shift+Alt+A unstages it; Ctrl+K Alt+A and Ctrl+K Shift+Alt+A do a whole file. swala writes git's index itself, under `index.lock` as git does, and stages the file as saved (a file with unsaved edits is refused until it's saved). Review Changes' headers say how many of a file's changes are staged. Each file in the explorer has an icon for its kind (code, text, config, image, script, archive…), folders open or closed. F6 and Shift+F6 move between the explorer, the text, the open panels and the status bar; Escape in the
+the top, with New File, New Folder, Refresh and Collapse All buttons beside it. New File and New Folder ask for a name
+above the tree, in the selected folder (or a selected file's folder, else the folder's root); slashes make the folders
+on the way (`src/lib/util.ts`); Enter makes it and opens a file, Escape cancels, and a name that's there already, empty,
+absolute, with `..` or through a folder that's a link is said under the field. A double click below the tree's rows starts a new file at the root. Empty
+folders are listed too. Source Control (Ctrl+Shift+G, or its button in the activity bar, which counts the changed files) takes the explorer's place: the repository's changes under "Staged Changes" and "Changes", each with its letter (M modified, A added, D deleted, U untracked, C conflict) and folder; a file chosen opens. The Plugins view (Ctrl+Shift+X, its button counting the updates offered) takes it too: plugins installed and offered, a plugin's details opening in a tab ([Plugins](plugins.md#installing-plugins)). It's read again when it opens, after a save and when the window gets the focus back, never holding up a frame. Ctrl+Alt+A stages the change at the caret (or Review Changes' selected row) and Ctrl+Shift+Alt+A unstages it; Ctrl+K Alt+A and Ctrl+K Shift+Alt+A do a whole file. swala writes git's index itself, under `index.lock` as git does, and stages the file as saved (a file with unsaved edits is refused until it's saved). Review Changes' headers say how many of a file's changes are staged. Each file in the explorer has an icon for its kind (code, text, config, image, script, archive…), folders open or closed. F6 and Shift+F6 move between the explorer, the text, the open panels and the status bar; Escape in the
 explorer goes back to the text. Along the bottom, the status bar shows the problems' count (click it for the panel) and, on the right, the
 caret's line and column, the tab size, the line ending and the language. The title reads `● file — folder — swala` (the dot while the file has unsaved changes).
 What swala tells you (a save that failed, a plugin installed, a file that couldn't open) shows in a card in the
@@ -88,12 +92,21 @@ what it did, and each is one undo step.
 
 swala runs a language server for the files you open and shows what it says: errors and warnings underlined and in
 the gutter (F8 and Shift+F8 go to the next and previous), go to definition (F12), what a name is when the pointer rests
-on it (Ctrl+K Ctrl+I shows all of it at the caret), and the problems of every open file in a panel (Ctrl+Shift+M focuses it, Ctrl+J shows or hides the bottom panel).
+on it (a card with its signature and documentation, kept open while the pointer is on the name or the card, scrolled
+when long, always within the window; a server's plain text shown as written, not as Markdown; a key hides it, but
+Ctrl+C with the pointer on it copies; Ctrl+K Ctrl+I shows the same at the caret), and the problems of every open file in a panel (Ctrl+Shift+M focuses it, Ctrl+J shows or hides the bottom panel).
 
 Where the server offers them (Go's items are disabled where it doesn't):
 
 - **Find references** (Shift+F12) lists where what's at the caret is used, its declaration too, in the bottom panel's
   References list, by file and line; Enter opens one. The panel's Problems and References switch between its two lists.
+
+**Output** (Ctrl+K Ctrl+H, View › Output, or the panel's Output tab) shows what was said, one channel at a time:
+`swala` (its own log lines, at the level `SWALA_LOG` picks), each language server's stderr (`zls (zig)`), each
+code plugin's log lines (`Plugin: <id>`), and `Grammars` (a grammar that crashed swala last time: its language, its flag, its library). Each keeps its last 256 KiB
+of whole lines, colors and other escape sequences left out. Copy All puts the channel on the clipboard, Clear empties
+it. The view stays at the newest line while it's there; scroll up and it stays put. A grammar that crashed swala is
+said once when swala starts, in a warning with Show Output. A server's stderr no longer goes to swala's.
 - **Rename** (F2) asks for the new name in a prompt at the name, selected; Enter renames it everywhere the server says.
   Each file changes in one step (Ctrl+Z undoes it there); a file that wasn't open is opened, and one with no unsaved
   edits is saved, unless it is outside the folder open: that one is left unsaved for you to look at. If the server refuses, or the edit is for text that changed since, or it would create, rename or

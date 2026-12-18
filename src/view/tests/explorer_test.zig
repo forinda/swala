@@ -314,3 +314,136 @@ test "explorer (#147): the file shown is revealed, its folders opened; letters t
     try h.frame();
     try std.testing.expectEqualStrings("a.txt", selectedRow(&h).?);
 }
+
+/// Whether a node's label or description says `text`.
+fn says(h: *Harness, text: []const u8) bool {
+    for (h.ui.semantics) |n| if (std.mem.indexOf(u8, n.label, text) != null or std.mem.indexOf(u8, n.description, text) != null) return true;
+    return false;
+}
+
+test "explorer (#355): New File in the selected folder makes a nested path and opens it; a name there already is refused; Escape cancels; a double click below the rows starts one at the root; Collapse All" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.clickNode(.treeitem, "src"); // opened and selected
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "New File");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(says(&h, "New file in src"));
+    h.w.inject(.{ .text = .init("lib/util.ts") });
+    try h.frame();
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    _ = try p.tmp.dir.statFile(std.testing.io, "src/lib/util.ts", .{});
+    try std.testing.expectEqualStrings("util.ts", shown(&h));
+    try std.testing.expect(!says(&h, "New file in"));
+    var buf: [256]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try rows(&h, &buf), "util.ts") != null); // revealed
+    // A folder by a name there already: said, the field kept.
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "Collapse All");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("src/ .gitignore a.txt ", try rows(&h, &buf));
+    h.clickNode(.treeitem, "a.txt"); // a file at the root: the root
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "New Folder");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(says(&h, "New folder in the folder's root"));
+    h.w.inject(.{ .text = .init("src") });
+    try h.frame();
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(says(&h, "Something by that name is there already."));
+    // Escape: closed, nothing made.
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!says(&h, "New folder in"));
+    // A double click below the rows: New File at the root.
+    const tree = nodeOf(&h.ui, .tree, "Explorer").?.bounds;
+    const pt: zui.Event.Point = .{ .x = tree.x + tree.w / 2, .y = tree.y + tree.h - 10 };
+    for (0..2) |_| {
+        h.w.inject(.{ .pointer_motion = pt });
+        h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = pt.x, .y = pt.y } });
+        h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = pt.x, .y = pt.y } });
+        try h.frame();
+    }
+    try h.frame();
+    try std.testing.expect(says(&h, "New file in the folder's root"));
+}
+
+test "explorer (#379 review): an agent's New File leaves the keys where they are; another folder opened drops a name being typed" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    _ = try @import("../../commands.zig").run(&h.view, arena.allocator(), 7, "new_file_in_explorer", .{ .object = .empty });
+    try std.testing.expect(h.view.explorer.naming != null and !h.view.explorer.naming.?.focus);
+    try h.frame();
+    try h.frame();
+    for (h.ui.semantics) |n| if (n.role == .text_input and std.mem.startsWith(u8, n.label, "New file in")) try std.testing.expect(!n.state.focused);
+    // A folder opened while it waits: the name typed for the old one
+    // isn't made in the new one.
+    try h.view.setProject(null, h.view.project.root);
+    try std.testing.expect(h.view.explorer.naming == null);
+}
+
+test "explorer (#356): file and folder icons colored by kind, readable in dark, light and high contrast" {
+    const names = [_][]const u8{ "explorer_icons_dark", "explorer_icons_light", "explorer_icons_dark_high_contrast" };
+    const themes = [_]zui.Theme{ zui.Theme.dark, zui.Theme.light, zui.Theme.dark.highContrast() };
+    for (names, themes) |name, theme| {
+        var h: Harness = undefined;
+        try h.init("");
+        defer h.deinit();
+        var p: ProjectFixture = undefined;
+        try p.init(&h);
+        defer p.deinit();
+        defer h.view.show(&h.editor, null, null) catch {};
+        h.ui.theme = theme;
+        h.ui.follow_system = false;
+        for ([_][]const u8{ "package.json", ".gitignore", ".prettierrc", ".env", "src/main.ts", "src/app.tsx", "docs/README.md", "node_modules/x/index.js", "build.zig", "logo.svg", "notes.txt" }) |f| {
+            if (std.fs.path.dirname(f)) |d| try p.tmp.dir.createDirPath(std.testing.io, d);
+            try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = f, .data = "" });
+        }
+        try h.w.resize(900, 320, 1);
+        h.key(.b, .{ .ctrl = true });
+        try h.frame();
+        try h.frame();
+        h.clickNode(.treeitem, "src");
+        try h.frame();
+        try h.frame();
+        // The tree alone: the header names the temporary folder.
+        const t = nodeOf(&h.ui, .tree, "Explorer").?.bounds;
+        const view = h.w.bitmap().view(@intFromFloat(t.x), @intFromFloat(t.y), @intFromFloat(t.x + t.w), @intFromFloat(t.y + t.h));
+        var path_buf: [96]u8 = undefined;
+        try zui.testing.golden.expectMatchesFile(view, try std.fmt.bufPrint(&path_buf, "src/testdata/golden/{s}.png", .{name}));
+    }
+}

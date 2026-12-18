@@ -198,7 +198,7 @@ test "#261 (#298 review): References to Problems by the panel's switch: the prob
     try r.answer("textDocument/references", try std.fmt.allocPrint(r.arena.allocator(), "[{{\"uri\":\"{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}}}}]", .{a}));
     try r.frame();
     try testing.expectEqual(.references, r.view.problems.tab);
-    try r.clickNode(.radio, "Problems");
+    try r.clickNode(.tab, "Problems");
     try r.frame();
     try r.frame();
     try testing.expectEqual(.problems, r.view.problems.tab);

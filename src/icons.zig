@@ -24,6 +24,132 @@ pub var set: ?*icon_set.Set = null;
 /// What an interface icon means.
 pub const Id = enum { explorer, search, problems, settings, source_control, close, more };
 
+/// What a file or folder is, for its icon's color (#356): as VS Code's
+/// Seti and Material icon themes tell them apart.
+pub const Kind = enum {
+    javascript,
+    typescript,
+    json,
+    markdown,
+    zig,
+    python,
+    rust,
+    go,
+    c,
+    html,
+    css,
+    shell,
+    git,
+    node,
+    prettier,
+    eslint,
+    docker,
+    env,
+    image,
+    archive,
+    folder_src,
+    folder_test,
+    folder_github,
+    folder_node_modules,
+    folder_docs,
+};
+
+/// The theme's own colors (`"ui": {"icons": {"<kind>": ...}}`), set by
+/// the app as a theme loads; null: the default.
+pub var colors: std.EnumArray(Kind, ?zui.Color) = .initFill(null);
+
+/// Each kind's color before a theme's: the language's or the tool's
+/// own (GitHub linguist's, the tools' logos), raised to read.
+const defaults: std.EnumArray(Kind, zui.Color) = .init(.{
+    .javascript = .hex(0xf1e05a),
+    .typescript = .hex(0x3178c6),
+    .json = .hex(0xcbcb41),
+    .markdown = .hex(0x519aba),
+    .zig = .hex(0xf7a41d),
+    .python = .hex(0x3572a5),
+    .rust = .hex(0xdea584),
+    .go = .hex(0x00add8),
+    .c = .hex(0x6e9fd5),
+    .html = .hex(0xe34c26),
+    .css = .hex(0x8e6bd8),
+    .shell = .hex(0x89e051),
+    .git = .hex(0xf14e32),
+    .node = .hex(0x8bc34a),
+    .prettier = .hex(0x56b3b4),
+    .eslint = .hex(0x8080f2),
+    .docker = .hex(0x2496ed),
+    .env = .hex(0xecd53f),
+    .image = .hex(0xa074c4),
+    .archive = .hex(0xc08b50),
+    .folder_src = .hex(0x42a5f5),
+    .folder_test = .hex(0x26a69a),
+    .folder_github = .hex(0x8b949e),
+    .folder_node_modules = .hex(0x8bc34a),
+    .folder_docs = .hex(0x0288d1),
+});
+
+/// Whole names (case aside) and what they are.
+const kind_names = [_]struct { []const u8, Kind }{
+    .{ "package.json", .node },        .{ "package-lock.json", .node },    .{ "pnpm-lock.yaml", .node },
+    .{ "yarn.lock", .node },           .{ ".npmrc", .node },               .{ ".nvmrc", .node },
+    .{ ".gitignore", .git },           .{ ".gitattributes", .git },        .{ ".gitmodules", .git },
+    .{ ".prettierrc", .prettier },     .{ ".prettierignore", .prettier },  .{ "prettier.config.js", .prettier },
+    .{ ".eslintrc", .eslint },         .{ ".eslintignore", .eslint },      .{ "eslint.config.js", .eslint },
+    .{ "eslint.config.mjs", .eslint }, .{ "dockerfile", .docker },         .{ ".dockerignore", .docker },
+    .{ "compose.yaml", .docker },      .{ "docker-compose.yml", .docker }, .{ "build.zig", .zig },
+    .{ "build.zig.zon", .zig },        .{ "cargo.toml", .rust },           .{ "go.mod", .go },
+};
+
+/// Name starts (case aside): `.prettierrc.json`, `.env.local`.
+const kind_prefixes = [_]struct { []const u8, Kind }{
+    .{ ".prettierrc", .prettier }, .{ ".eslintrc", .eslint }, .{ ".env", .env }, .{ "dockerfile", .docker },
+};
+
+const kind_suffixes = [_]struct { []const u8, Kind }{
+    .{ "js", .javascript }, .{ "mjs", .javascript }, .{ "cjs", .javascript }, .{ "jsx", .javascript },
+    .{ "ts", .typescript }, .{ "mts", .typescript }, .{ "cts", .typescript }, .{ "tsx", .typescript },
+    .{ "json", .json },     .{ "jsonc", .json },     .{ "md", .markdown },    .{ "markdown", .markdown },
+    .{ "zig", .zig },       .{ "zon", .zig },        .{ "py", .python },      .{ "rs", .rust },
+    .{ "go", .go },         .{ "c", .c },            .{ "h", .c },            .{ "cc", .c },
+    .{ "cpp", .c },         .{ "hpp", .c },          .{ "html", .html },      .{ "htm", .html },
+    .{ "css", .css },       .{ "scss", .css },       .{ "less", .css },       .{ "sh", .shell },
+    .{ "bash", .shell },    .{ "zsh", .shell },      .{ "fish", .shell },     .{ "png", .image },
+    .{ "jpg", .image },     .{ "jpeg", .image },     .{ "gif", .image },      .{ "svg", .image },
+    .{ "webp", .image },    .{ "ico", .image },      .{ "zip", .archive },    .{ "gz", .archive },
+    .{ "tar", .archive },   .{ "xz", .archive },     .{ "tgz", .archive },
+};
+
+const kind_folders = [_]struct { []const u8, Kind }{
+    .{ "src", .folder_src },        .{ "test", .folder_test },      .{ "tests", .folder_test },
+    .{ "__tests__", .folder_test }, .{ ".github", .folder_github }, .{ "node_modules", .folder_node_modules },
+    .{ "docs", .folder_docs },      .{ "doc", .folder_docs },
+};
+
+/// What `name` is, for its icon's color; null: nothing known (muted).
+pub fn kindOf(name: []const u8, folder: bool) ?Kind {
+    if (folder) {
+        for (kind_folders) |e| if (std.ascii.eqlIgnoreCase(name, e[0])) return e[1];
+        return null;
+    }
+    for (kind_names) |e| if (std.ascii.eqlIgnoreCase(name, e[0])) return e[1];
+    for (kind_prefixes) |e| if (std.ascii.startsWithIgnoreCase(name, e[0])) return e[1];
+    if (std.mem.lastIndexOfScalar(u8, name, '.')) |dot| if (dot > 0) {
+        const suffix = name[dot + 1 ..];
+        for (kind_suffixes) |e| if (std.ascii.eqlIgnoreCase(suffix, e[0])) return e[1];
+    };
+    return null;
+}
+
+/// The color of an icon of `kind` in `t`: the theme's own, else the
+/// default, raised (its hue kept) to 3:1 on the side bar, 4.5:1 under
+/// high contrast (WCAG 1.4.11); none known: muted.
+pub fn colorOf(t: *const zui.Theme, kind: ?Kind) zui.Color {
+    const k = kind orelse return t.colors.text_muted;
+    const base = colors.get(k) orelse defaults.get(k);
+    const min: f32 = if (t.level == .aaa) 4.5 else 3;
+    return @import("theme.zig").raised(base, t.colors.surface, min);
+}
+
 /// The icon for `id`.
 pub fn ui(id: Id) Icon {
     return switch (id) {
@@ -143,4 +269,37 @@ test "folder icons: open or closed; .git its own" {
     try std.testing.expect(same(file("src", true, true), lucide.folder_open));
     try std.testing.expect(same(file(".git", true, true), lucide.folder_git));
     try std.testing.expect(same(file("main.zig", true, false), lucide.folder)); // a folder's suffix means nothing
+}
+
+test "icon kinds (#356): whole names, then suffixes, folders by name; none for the rest" {
+    try std.testing.expectEqual(Kind.node, kindOf("package.json", false).?);
+    try std.testing.expectEqual(Kind.node, kindOf("pnpm-lock.yaml", false).?);
+    try std.testing.expectEqual(Kind.json, kindOf("tsconfig.json", false).?);
+    try std.testing.expectEqual(Kind.typescript, kindOf("root.TSX", false).?);
+    try std.testing.expectEqual(Kind.git, kindOf(".gitignore", false).?);
+    try std.testing.expectEqual(Kind.prettier, kindOf(".prettierrc", false).?);
+    try std.testing.expectEqual(Kind.eslint, kindOf("eslint.config.js", false).?);
+    try std.testing.expectEqual(Kind.env, kindOf(".env.local", false).?);
+    try std.testing.expectEqual(Kind.docker, kindOf("Dockerfile", false).?);
+    try std.testing.expectEqual(Kind.folder_node_modules, kindOf("node_modules", true).?);
+    try std.testing.expectEqual(Kind.folder_github, kindOf(".github", true).?);
+    try std.testing.expectEqual(null, kindOf("notes.unknown", false));
+    try std.testing.expectEqual(null, kindOf("lib", true));
+}
+
+test "icon colors (#356): a theme's own, else the default; raised to 3:1 on the side bar, 4.5:1 under high contrast; none muted" {
+    var t = zui.Theme.dark;
+    defer colors = .initFill(null);
+    const bg = t.colors.surface;
+    try std.testing.expect(zui.Theme.contrast(colorOf(&t, .typescript), bg) >= 3);
+    try std.testing.expectEqual(t.colors.text_muted, colorOf(&t, null));
+    // A theme's own, raised too.
+    colors.set(.typescript, zui.Color.hex(0x101020)); // too dark on dark
+    try std.testing.expect(zui.Theme.contrast(colorOf(&t, .typescript), bg) >= 3);
+    colors.set(.typescript, zui.Color.hex(0xff00ff));
+    try std.testing.expectEqual(zui.Color.hex(0xff00ff), colorOf(&t, .typescript));
+    // High contrast: 4.5:1 at least.
+    t = zui.Theme.light;
+    t.level = .aaa;
+    try std.testing.expect(zui.Theme.contrast(colorOf(&t, .json), t.colors.surface) >= 4.5);
 }

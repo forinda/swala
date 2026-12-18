@@ -34,6 +34,7 @@
 // of swala's but its panels' sizes and whether the theme is dark.
 
 const std = @import("std");
+const Output = @import("output.zig").Output;
 const wasm = @import("wasm/wasm.zig");
 const reader = wasm.reader;
 const Instance = wasm.Instance;
@@ -174,6 +175,8 @@ pub fn load(gpa: std.mem.Allocator, bytes: []const u8, why: *[]const u8) !reader
 pub const Runner = struct {
     gpa: std.mem.Allocator,
     id: []const u8,
+    /// Its log lines go to Output's "Plugin: <id>" too (#361).
+    output: ?*Output = null,
     /// The module's bytes, its own copy: `m` borrows from them.
     bytes: []const u8,
     m: reader.Module,
@@ -224,10 +227,10 @@ pub const Runner = struct {
     /// Starts `bytes` as plugin `id`'s code with `panels` panels: checked,
     /// instantiated, `init` called (with `shown`'s grid sized). A module
     /// refused or an `init` that fails gives an error, `why` saying what.
-    pub fn start(gpa: std.mem.Allocator, id: []const u8, bytes: []const u8, panels: usize, shown: ?Shown, now_ms: i64, dark: bool, settings: []const SettingJson, why: *[]const u8) !*Runner {
+    pub fn start(gpa: std.mem.Allocator, id: []const u8, bytes: []const u8, panels: usize, shown: ?Shown, now_ms: i64, dark: bool, settings: []const SettingJson, output: ?*Output, why: *[]const u8) !*Runner {
         const r = try gpa.create(Runner);
         errdefer gpa.destroy(r);
-        r.* = .{ .gpa = gpa, .id = id, .bytes = &.{}, .m = undefined, .inst = undefined, .grids = &.{}, .now_ms = now_ms, .dark = dark, .log_window_ms = now_ms };
+        r.* = .{ .gpa = gpa, .id = id, .bytes = &.{}, .m = undefined, .inst = undefined, .grids = &.{}, .now_ms = now_ms, .dark = dark, .log_window_ms = now_ms, .output = output };
         r.bytes = try gpa.dupe(u8, bytes);
         errdefer gpa.free(r.bytes);
         r.m = try load(gpa, r.bytes, why);
@@ -376,7 +379,17 @@ const host = struct {
         }
         r.log_lines += 1;
         var buf: [max_log_line]u8 = undefined;
-        std.log.scoped(.plugin).info("{s}: {s}", .{ r.id, clean(text, &buf) });
+        const line = clean(text, &buf);
+        std.log.scoped(.plugin).info("{s}: {s}", .{ r.id, line });
+        // #361: its own channel too, its words alone.
+        if (r.output) |o| {
+            var name_buf: [@import("output.zig").max_name]u8 = undefined;
+            const name = std.fmt.bufPrint(&name_buf, "Plugin: {s}", .{r.id}) catch name_buf[0..];
+            var line_buf: [max_log_line + 1]u8 = undefined;
+            @memcpy(line_buf[0..line.len], line);
+            line_buf[line.len] = '\n';
+            o.append(name, line_buf[0 .. line.len + 1]);
+        }
     }
 
     fn panel_cols(ctx: ?*anyopaque, _: *Instance, args: []const u64, results: []u64) Instance.Trap!void {
@@ -473,7 +486,7 @@ const testing = std.testing;
 
 fn started(bytes: []const u8) !*Runner {
     var why: []const u8 = "";
-    const r = try Runner.start(testing.allocator, "test", bytes, 1, null, 0, true, &.{}, &why);
+    const r = try Runner.start(testing.allocator, "test", bytes, 1, null, 0, true, &.{}, null, &why);
     try r.resize(0, 30, 3);
     return r;
 }
@@ -503,7 +516,7 @@ test "code plugin: a plugin draws into its panel when it ticks" {
 test "code plugin (#268): it reads its settings at init and again when they change" {
     var why: []const u8 = "";
     const kind = [_]Runner.SettingJson{.{ .key = "pets.kind", .json = "\"cat\"" }};
-    const r = try Runner.start(testing.allocator, "pets", @embedFile("testdata/plugins/settings.wasm"), 1, .{ .panel = 0, .cols = 30, .rows = 3 }, 0, true, &kind, &why);
+    const r = try Runner.start(testing.allocator, "pets", @embedFile("testdata/plugins/settings.wasm"), 1, .{ .panel = 0, .cols = 30, .rows = 3 }, 0, true, &kind, null, &why);
     defer r.deinit();
     var buf: [128]u8 = undefined;
     try testing.expectEqualStrings("\"cat\"", std.mem.trimEnd(u8, r.grids[0].row(0, &buf), " "));
@@ -518,7 +531,7 @@ test "code plugin: the runner keeps its own copy of the module" {
     const gpa = testing.allocator;
     const bytes = try gpa.dupe(u8, @embedFile("testdata/plugins/draw.wasm"));
     var why: []const u8 = "";
-    const r = try Runner.start(gpa, "test", bytes, 1, null, 0, true, &.{}, &why);
+    const r = try Runner.start(gpa, "test", bytes, 1, null, 0, true, &.{}, null, &why);
     defer r.deinit();
     @memset(bytes, 0xaa);
     gpa.free(bytes);
@@ -618,7 +631,7 @@ test "code plugin: an init that fails, refused" {
         "\x07\x0f\x02\x04init\x00\x00\x04tick\x00\x01" ++
         "\x0a\x09\x02\x04\x00\x41\x01\x0b\x02\x00\x0b";
     var why: []const u8 = "";
-    try testing.expectError(error.NotAPlugin, Runner.start(testing.allocator, "t", bytes, 1, null, 0, true, &.{}, &why));
+    try testing.expectError(error.NotAPlugin, Runner.start(testing.allocator, "t", bytes, 1, null, 0, true, &.{}, null, &why));
     try testing.expectEqualStrings("its init failed", why);
 }
 
@@ -666,7 +679,7 @@ test "code plugin: a module importing a function twice is refused, past 16 too" 
     };
     const bytes = "\x00asm\x01\x00\x00\x00\x01\x05\x01\x60\x01\x7f\x00" ++ [_]u8{ 2, body.len, 1 } ++ body;
     var why: []const u8 = "";
-    try testing.expectError(error.NotAPlugin, Runner.start(testing.allocator, "t", bytes, 1, null, 0, true, &.{}, &why));
+    try testing.expectError(error.NotAPlugin, Runner.start(testing.allocator, "t", bytes, 1, null, 0, true, &.{}, null, &why));
     try testing.expectEqualStrings("imports a function twice", why);
 }
 
@@ -715,11 +728,25 @@ test "code plugin: log lines cleaned and rate-limited" {
     try testing.expectEqual(0, r.log_dropped);
 }
 
+test "code plugin: its log lines in Output's \"Plugin: <id>\" channel too (#361)" {
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var out: Output = .init(testing.allocator);
+    defer out.deinit();
+    var why: []const u8 = "";
+    const r = try Runner.start(testing.allocator, "draw", @embedFile("testdata/plugins/draw.wasm"), 1, null, 0, true, &.{}, &out, &why);
+    defer r.deinit();
+    const got = (try out.read(testing.allocator, "Plugin: draw")) orelse return error.TestNoChannel;
+    defer testing.allocator.free(got.text);
+    try testing.expectEqual(1, std.mem.count(u8, got.text, "\n"));
+}
+
 test "code plugin: out of memory at each allocation" {
     try testing.checkAllAllocationFailures(testing.allocator, struct {
         fn run(a: std.mem.Allocator) !void {
             var why: []const u8 = "";
-            const r = try Runner.start(a, "test", @embedFile("testdata/plugins/draw.wasm"), 1, .{ .panel = 0, .cols = 20, .rows = 4 }, 0, true, &.{}, &why);
+            const r = try Runner.start(a, "test", @embedFile("testdata/plugins/draw.wasm"), 1, .{ .panel = 0, .cols = 20, .rows = 4 }, 0, true, &.{}, null, &why);
             defer r.deinit();
             try r.resize(0, 10, 2);
             r.tick(100);

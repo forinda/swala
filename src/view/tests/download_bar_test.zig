@@ -510,3 +510,54 @@ test "#263 (#332 review): Zig gone when a stale probe is asked again: the bar sa
     try testing.expectEqual(.file, s.step);
     try testing.expect(s.why_len > 0);
 }
+
+test "#359: a server's packages downloaded first, each said, then its program unpacked whole; started" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    const gpa = testing.allocator;
+    const ts = try archive.testArchive(gpa, &.{.{ .name = "package/lib/tsserver.js", .data = "ts" }});
+    defer gpa.free(ts);
+    const ls = try archive.testArchive(gpa, &.{
+        .{ .name = "package/lib/cli.mjs", .data = "#!/bin/sh\n" },
+        .{ .name = "package/lib/server.js", .data = "s" },
+    });
+    defer gpa.free(ls);
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try rig(&r, &servers);
+    defer r.deinit();
+    const sv = r.servers.offer().?;
+    const with = [_]@import("../../lsp/download.zig").Package{.{ .name = "typescript", .url = "https://registry.example/typescript.tgz", .sha256 = sha256Of(ts), .size = 4_000_000 }};
+    const d = &sv.download.?;
+    const kept = d.*;
+    defer d.* = kept; // the server frees its own copy
+    d.format = .tar_gz;
+    d.whole = true;
+    d.program = "lib/cli.mjs";
+    d.sha256 = sha256Of(ls);
+    d.with = &with;
+    try r.frame();
+    // The offer counts both.
+    _ = harness.nodeWith(&r.ui, .status, "Download it (22.0 MB)?") orelse return error.TestNotSaid;
+    var net: Net = .{};
+    try bar.begin(&r.view, &net, sv);
+    try testing.expectEqualStrings("https://registry.example/typescript.tgz", net.url());
+    try r.tmp.dir.createDirPath(testing.io, "rust/bin");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "rust/bin/.ra.with-typescript.download", .data = ts });
+    const ok: zui.Ui.Downloaded = .{ .id = net.next, .result = .{ .status = 200, .size = 1, .sha256 = @splat(0), .resumed = 0, .url = "" } };
+    try bar.take(&r.view, &.{ok});
+    var buf: [8]u8 = undefined;
+    try testing.expectEqualStrings("ts", try r.tmp.dir.readFile(testing.io, "rust/bin/ra.with/typescript/lib/tsserver.js", &buf));
+    // Then the program, from the next frame.
+    try bar.proceed(&r.view, &net);
+    try testing.expectEqualStrings("https://127.0.0.1:1/ra.gz", net.url());
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "rust/bin/.ra.download", .data = ls });
+    r.fake.fail = null;
+    const launches = r.fake.launches;
+    try bar.take(&r.view, &.{.{ .id = net.next, .result = ok.result }});
+    try testing.expectEqualStrings("s", try r.tmp.dir.readFile(testing.io, "rust/bin/ra.pkg/lib/server.js", &buf));
+    try testing.expect(!sv.wants_download);
+    try testing.expectEqual(launches + 1, r.fake.launches);
+}

@@ -92,6 +92,7 @@ pub const menus = [_]Menu{
         act("Plugins", .show_plugins),
         act("Outline", .toggle_outline),
         act("Problems", .toggle_problems),
+        act("Output", .toggle_output),
         act("Terminal", .toggle_terminal),
         act("Color Theme…", .select_theme),
     } },
@@ -123,6 +124,8 @@ pub const menus = [_]Menu{
 pub const State = struct {
     /// The problems panel is shown (View › Problems checked).
     problems_open: bool,
+    /// The panel shows Output (#361).
+    output_shown: bool = false,
     /// The explorer is shown (View › Explorer checked).
     explorer_shown: bool = false,
     /// The terminal dock is shown (View › Terminal checked).
@@ -229,6 +232,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                     else => |a| @tagName(a),
                 }) orelse "";
                 if (e.action == .toggle_problems) out.checked = state.problems_open;
+                if (e.action == .toggle_output) out.checked = state.output_shown;
                 if (e.action == .toggle_explorer) out.checked = state.explorer_shown;
                 if (e.action == .toggle_terminal) out.checked = state.terminal_shown;
                 if (e.action == .open_file or e.action == .open_folder) out.disabled = !state.can_open;

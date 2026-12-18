@@ -57,6 +57,11 @@ pub const State = struct {
     /// another environment's): its answer is no one's, and a new ask
     /// waits for it to end (`probed`) and asks afresh.
     probe_stale: bool = false,
+    /// The download's `with` packages in place so far (#359): they come
+    /// first, one at a time, then the program.
+    part: usize = 0,
+    /// A package is in: the next part starts on the next frame.
+    more: bool = false,
 
     const Found = @FieldType(catalog.Answer, "found");
 
@@ -148,11 +153,14 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
     try probed(v, f);
     try answered(v, f, f.fetched);
     try take(v, f.downloaded);
+    try proceed(v, f);
     const sv = s.server orelse servers.offer() orelse return 0;
     if (s.server != sv) {
         // A new offer: its own bar.
         s.server = sv;
         s.why_len = 0;
+        s.part = 0;
+        s.more = false;
         s.revealed = true;
         s.serial +%= 1;
     }
@@ -180,7 +188,10 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
         actions[0] = .{ .name = "cancel", .label = "Cancel" };
         n_actions = 1;
     } else if (s.id) |id| {
-        if (s.found) |fd| w.print("Downloading {s} {s}", .{ name, fd.version }) catch {} else w.print("Downloading {s}", .{name}) catch {};
+        if (s.found) |fd| w.print("Downloading {s} {s}", .{ name, fd.version }) catch {} else if (!sv.wants_runtime and dl.with.len > 0)
+            w.print("Downloading {s} ({d} of {d}, {s})", .{ name, s.part + 1, dl.with.len + 1, if (s.part < dl.with.len) dl.with[s.part].name else name }) catch {}
+        else
+            w.print("Downloading {s}", .{name}) catch {};
         if (f.progressOf(id)) |p| if (p.fraction()) |x| w.print(": {d}%", .{@as(u32, @intFromFloat(x * 100))}) catch {};
         w.writeAll("…") catch {};
         actions[0] = .{ .name = "cancel", .label = "Cancel" };
@@ -197,7 +208,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
         w.print("{s} isn't installed, so {s} files have no language server. Download the build that fits your Zig?", .{ name, sv.language }) catch {};
         actions = .{ .{ .name = "download", .label = "Download" }, .{ .name = "later", .label = "Not Now" } };
     } else {
-        w.print("{s} isn't installed, so {s} files have no language server. Download it ({d:.1} MB)?", .{ name, sv.language, @as(f64, @floatFromInt(dl.size)) / 1e6 }) catch {};
+        var size = dl.size;
+        for (dl.with) |p| size += p.size;
+        w.print("{s} isn't installed, so {s} files have no language server. Download it ({d:.1} MB)?", .{ name, sv.language, @as(f64, @floatFromInt(size)) / 1e6 }) catch {};
         actions = .{ .{ .name = "download", .label = "Download" }, .{ .name = "later", .label = "Not Now" } };
     }
     const r = try zui.widgets.infoBar(f, @src(), area, w.buffered(), &s.revealed, .{
@@ -220,6 +233,16 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
         },
     };
     return r.height;
+}
+
+/// The next part of a download whose package just went in (#359): run
+/// by the bar each frame, by tests with their own `f`.
+pub fn proceed(v: *View, f: anytype) !void {
+    const s = &v.server_download;
+    if (!s.more) return;
+    s.more = false;
+    const sv = live(s, v.servers orelse return, null) orelse return;
+    try start(v, f, sv);
 }
 
 /// Starts downloading `sv`'s program beside it: `bin/.<name>.download`.
@@ -245,6 +268,21 @@ fn start(v: *View, f: anytype, sv: *Servers.Server) !void {
     const io = v.servers.?.files.io;
     std.Io.Dir.cwd().createDirPath(io, bin) catch |e| return s.fail("{s} couldn't be made ({t})", .{ bin, e });
     var buf: [std.fs.max_path_bytes]u8 = undefined;
+    // #359: its packages first, one a time.
+    if (!sv.wants_runtime and s.part < dl.with.len) {
+        const pkg = dl.with[s.part];
+        const part = download.packagePartPath(&buf, bin, t.name, pkg.name) catch return s.fail("its path is too long", .{});
+        s.why_len = 0;
+        s.id = f.download(pkg.url, part, .{
+            .headers = &.{.{ .name = "User-Agent", .value = "swala" }},
+            .sha256 = pkg.sha256,
+            .resumable = true,
+            .limits = .{ .body_bytes = pkg.size },
+        }) catch |e| return s.fail("{t}", .{e});
+        s.step = .file;
+        log.info("{s}: downloading {s}", .{ pkg.name, pkg.url });
+        return;
+    }
     const path = download.partPath(&buf, bin, t.name) catch return s.fail("its path is too long", .{});
     s.why_len = 0;
     s.id = f.download(dl.url, path, .{
@@ -387,6 +425,17 @@ pub fn take(v: *View, downloaded: []const zui.Ui.Downloaded) !void {
         var bin = std.Io.Dir.cwd().openDir(io, bin_path, .{}) catch |e| return s.fail("{t}", .{e});
         defer bin.close(io);
         const dl = t.dl;
+        if (!sv.wants_runtime and s.part < dl.with.len) {
+            const pkg = dl.with[s.part];
+            download.installPackage(v.editor.gpa, io, bin, t.name, pkg) catch |e| return switch (e) {
+                error.Checksum => s.fail("{s} isn't the package its plugin pins (its SHA-256 differs)", .{pkg.name}),
+                else => s.fail("{s} couldn't be unpacked ({t})", .{ pkg.name, e }),
+            };
+            log.info("{s}: {s} installed", .{ t.name, pkg.name });
+            s.part += 1;
+            s.more = true;
+            return;
+        }
         // Read once: the signature checked and the program unpacked on
         // the same bytes, whatever happens to the file meanwhile.
         const gpa = v.editor.gpa;

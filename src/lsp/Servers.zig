@@ -13,7 +13,8 @@
 //! https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/
 // ponytail: one workspace folder, the working folder. At most
 // `max_servers` (zui's `Sources.max_fds` is 16: a server's stdout is
-// always watched, its stdin while output waits; stderr is swala's).
+// always watched, its stdin while output waits, its stderr when there's
+// room: `watchIn`).
 // Files past `max_file` aren't sent. Diagnostics for files that aren't open are dropped. A
 // definition in a file with edits not yet sent is placed in its text as
 // it is now. Config changes start servers for languages newly set but
@@ -77,6 +78,9 @@ runtimes: ?[]const u8 = null,
 /// swala's own Node build for this system (`runtime.node`; a test's
 /// own in tests): what the download bar fetches and checks.
 node_download: ?@import("download.zig").Download = runtime_.node,
+/// The Output panel's store (#361): each server's stderr goes to its
+/// channel (`channelOf`). The app's; none in most tests.
+output: ?*output_.Output = null,
 /// The Node found for servers that want one, once per folder (#259).
 node: union(enum) { unknown, none, found: []u8 } = .unknown,
 /// Find references (#261): the request waiting, and the places once in.
@@ -228,6 +232,8 @@ pub const Hover = struct {
     keyboard: bool = false,
     /// Owned; null until the reply.
     text: ?[]u8 = null,
+    /// Plain text, not Markdown (#379 review).
+    plain: bool = false,
     /// What the reply says it is about, else `at`..`at`.
     start: usize = 0,
     end: usize = 0,
@@ -315,6 +321,8 @@ pub const Server = struct {
     docs: std.ArrayList(Entry) = .empty,
     /// The fds watched in `Sources`, to unwatch once they're closed.
     watched_from: i32 = -1,
+    /// Its stderr's fd watched (#361), or -1.
+    watched_err: i32 = -1,
     watched_to: i32 = -1,
     /// When it last died (frame clock), within the window.
     deaths: [max_deaths]i64 = undefined,
@@ -381,6 +389,7 @@ pub fn setRoot(s: *Servers, sources: ?*zui.Sources, root: []const u8) error{OutO
         if (sources) |src| {
             if (sv.watched_from >= 0) src.unwatchFd(sv.watched_from);
             if (sv.watched_to >= 0) src.unwatchFd(sv.watched_to);
+            if (sv.watched_err >= 0) src.unwatchFd(sv.watched_err);
             if (sv.timer) |t| src.removeTimer(t);
         }
         for (sv.docs.items) |*e| {
@@ -481,10 +490,7 @@ fn freeServer(s: *Servers, sv: *Server) void {
     s.gpa.free(sv.source);
     s.gpa.free(sv.inlay_source);
     s.gpa.free(sv.install_hint);
-    if (sv.download) |d| {
-        s.gpa.free(d.url);
-        s.gpa.free(d.program);
-    }
+    if (sv.download) |d| download.free(s.gpa, d);
     s.gpa.destroy(sv);
 }
 
@@ -513,6 +519,25 @@ pub fn poll(s: *Servers, f: *zui.Ui.Frame) error{OutOfMemory}!void {
         if (fd.fd == sv.watched_to and sv.client.state != .dead) sv.client.writable();
     };
     for (s.servers.items) |sv| s.mourn(sv, f);
+    s.takeErrors();
+}
+
+/// Each server's stderr, read so far, into its Output channel (#361).
+fn takeErrors(s: *Servers) void {
+    for (s.servers.items) |sv| {
+        sv.client.readErrors();
+        if (sv.client.errors.items.len == 0) continue;
+        if (s.output) |o| {
+            var buf: [output_.max_name]u8 = undefined;
+            o.append(channelOf(sv, &buf), sv.client.errors.items);
+        }
+        sv.client.errors.clearRetainingCapacity();
+    }
+}
+
+/// A server's Output channel (#361): "<program> (<language>)".
+pub fn channelOf(sv: *const Server, buf: *[output_.max_name]u8) []const u8 {
+    return std.fmt.bufPrint(buf, "{s} ({s})", .{ std.fs.path.basename(sv.argv[0]), sv.language }) catch buf[0..];
 }
 
 /// After the view builds: new files opened on their servers, the
@@ -1134,17 +1159,17 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     errdefer freeVars(s.gpa, vars);
     var init_options = if (set.settings) |v| try copyValue(s.gpa, v) else null;
     errdefer if (init_options) |*o| o.deinit();
+    // #359: `${download:<name>}` the folder of a package the download
+    // brings, beside the program it puts in place: the command's, never
+    // `binary.path`'s (#379 review: the packages stay where it put them).
+    if (init_options) |*o| if (set.download) |d| if (d.with.len > 0 and set.command.len > 0) {
+        const program = set.command[0];
+        try download.fillPackages(o.arena.allocator(), &o.value, std.fs.path.dirname(program) orelse ".", std.fs.path.basename(program), d.with);
+    };
     const hint = try s.gpa.dupe(u8, set.install_hint);
     errdefer s.gpa.free(hint);
-    const dl: ?Download = if (set.download) |d| blk: {
-        const url = try s.gpa.dupe(u8, d.url);
-        errdefer s.gpa.free(url);
-        break :blk .{ .url = url, .sha256 = d.sha256, .size = d.size, .format = d.format, .program = try s.gpa.dupe(u8, d.program), .catalog = d.catalog };
-    } else null;
-    errdefer if (dl) |d| {
-        s.gpa.free(d.url);
-        s.gpa.free(d.program);
-    };
+    const dl: ?Download = if (set.download) |d| try download.copy(s.gpa, d) else null;
+    errdefer if (dl) |d| download.free(s.gpa, d);
     sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .install_hint = hint, .download = dl, .runtime = set.runtime, .init_options = init_options, .source = source, .inlay_source = inlay_source, .client = .init(s.gpa), .tool = .{
         .env = vars,
         .explicit = b.path != null,
@@ -1212,6 +1237,21 @@ fn start(s: *Servers, sv: *Server) void {
     // Only when the copy is what runs: `tool_path.resolve` prefers a
     // binary.path, then a program of its name on PATH.
     sv.tool.node = null;
+    // #359: its own copy runs, but a package it brings isn't there (put
+    // in before it brought one): offered again, as a whole.
+    if (sv.download) |d| if (d.with.len > 0 and sv.tool.bundled and !sv.tool.explicit and std.fs.path.isAbsolute(sv.argv[0]) and s.regularFile(sv.argv[0]) and !s.onPath(sv)) {
+        var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+        for (d.with) |p| {
+            const dir = download.packageDir(&dir_buf, std.fs.path.dirname(sv.argv[0]).?, std.fs.path.basename(sv.argv[0]), p.name) catch continue;
+            const there = if (s.files.dir.statFile(s.files.io, dir, .{})) |st| st.kind == .directory else |_| false;
+            if (!there) {
+                log.info("{s}: {s} it brings isn't installed; its plugin can download it", .{ sv.argv[0], p.name });
+                sv.wants_download = true;
+                sv.gave_up = true;
+                return;
+            }
+        }
+    };
     if (sv.runtime != null and sv.tool.bundled and !sv.tool.explicit and std.fs.path.isAbsolute(sv.argv[0]) and s.regularFile(sv.argv[0]) and !s.onPath(sv)) {
         if (s.nodePath()) |n| sv.tool.node = n else if (s.node_download != null and s.runtimes != null and !runtime_.nodeRunsHere(s.files.io)) {
             // swala's Node is glibc's: on another libc, the system's.
@@ -1342,20 +1382,44 @@ fn mourn(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
 
 fn watch(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
     _ = s;
-    const sources = f.sources orelse return;
+    watchIn(f.sources orelse return, sv);
+}
+
+/// Its pipes watched in `sources` (#379 review): stdout always, stdin
+/// while output waits, stderr when there's room. zui watches at most
+/// `Sources.max_fds`: stdin taking stderr's place when full (stderr is
+/// still read each frame, it only wakes no frame then). A watch that
+/// failed isn't recorded, so the next frame tries again.
+fn watchIn(sources: *zui.Sources, sv: *Server) void {
     if (sv.client.state == .dead) return;
     if (sv.watched_from != sv.client.from) {
-        sources.watchFd(sv.client.from, .{ .readable = true }) catch |e| log.warn("{s}: its output isn't watched: {t}", .{ sv.argv[0], e });
-        sv.watched_from = sv.client.from;
+        if (sources.watchFd(sv.client.from, .{ .readable = true })) |_| {
+            sv.watched_from = sv.client.from;
+        } else |e| log.warn("{s}: its output isn't watched: {t}", .{ sv.argv[0], e });
     }
     if (sv.client.wantsWrite()) {
         if (sv.watched_to != sv.client.to) {
-            sources.watchFd(sv.client.to, .{ .writable = true }) catch |e| log.warn("{s}: its input isn't watched: {t}", .{ sv.argv[0], e });
-            sv.watched_to = sv.client.to;
+            if (sources.watchFd(sv.client.to, .{ .writable = true })) |_| {
+                sv.watched_to = sv.client.to;
+            } else |e| if (sv.watched_err >= 0) {
+                // stderr gives its place to stdin, which can't wait.
+                sources.unwatchFd(sv.watched_err);
+                sv.watched_err = -1;
+                if (sources.watchFd(sv.client.to, .{ .writable = true })) |_| {
+                    sv.watched_to = sv.client.to;
+                } else |e2| log.warn("{s}: its input isn't watched: {t}", .{ sv.argv[0], e2 });
+            } else log.warn("{s}: its input isn't watched: {t}", .{ sv.argv[0], e });
         }
     } else if (sv.watched_to >= 0) {
         sources.unwatchFd(sv.watched_to);
         sv.watched_to = -1;
+    }
+    // Its stderr wakes the window too (#361), when there's room; none:
+    // read each frame all the same, quietly tried again later.
+    if (sv.watched_err != sv.client.err and sv.client.err >= 0 and !sv.client.wantsWrite()) {
+        if (sources.watchFd(sv.client.err, .{ .readable = true })) |_| {
+            sv.watched_err = sv.client.err;
+        } else |_| {}
     }
 }
 
@@ -1364,9 +1428,11 @@ fn unwatch(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
     if (f.sources) |sources| {
         if (sv.watched_from >= 0) sources.unwatchFd(sv.watched_from);
         if (sv.watched_to >= 0) sources.unwatchFd(sv.watched_to);
+        if (sv.watched_err >= 0) sources.unwatchFd(sv.watched_err);
     }
     sv.watched_from = -1;
     sv.watched_to = -1;
+    sv.watched_err = -1;
 }
 
 // --- documents
@@ -1744,6 +1810,7 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             if (hs.server != sv or hs.id != hv.id) return;
             hs.id = null;
             hs.text = try s.gpa.dupe(u8, hv.text);
+            hs.plain = hv.plain;
             if (hv.range) |r| if (s.entryOf(hs.doc.?)) |found| if (found[0] == sv) {
                 const m = &(found[1].lsp.mirror orelse return);
                 const b = &hs.doc.?.editor.buffer;
@@ -1848,6 +1915,8 @@ pub const Set = struct {
 const Binary = @import("../config.zig").Binary;
 const runtime_ = @import("runtime.zig");
 pub const Download = @import("download.zig").Download;
+const output_ = @import("../output.zig");
+const download = @import("download.zig");
 
 /// Where a `binary` came from, as the status bar says it.
 fn fromText(b: ?Binary) []const u8 {
@@ -1958,7 +2027,7 @@ pub const Spawner = struct {
             error.NotThere => error.NotThere,
             error.NotFound => error.NotFound,
         };
-        return Client.spawn(sp.io, args, if (sp.env != null) &map else null);
+        return Client.spawnWith(sp.io, args, if (sp.env != null) &map else null, .pipe);
     }
 };
 
@@ -3354,6 +3423,115 @@ test "built-in plugins (#105): one program for several languages, downloaded onc
     try testing.expect(r.s.offer() == null);
 }
 
+test "a server's stderr (#361): taken each frame into its Output channel, \"<program> (<language>)\"" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    var out: output_.Output = .init(testing.allocator);
+    defer out.deinit();
+    r.s.output = &out;
+    _ = try r.open("a.zig", "const a = 1;\n");
+    try r.frame(0);
+    const sv = r.s.servers.items[0];
+    // The fake has no stderr: one of the test's own in its place.
+    var fds: [2]i32 = undefined;
+    try testing.expectEqual(.SUCCESS, std.os.linux.errno(std.os.linux.pipe2(&fds, .{ .NONBLOCK = true })));
+    defer _ = std.os.linux.close(fds[1]);
+    sv.client.err = fds[0];
+    const said = "info: \x1b[1mready\x1b[0m\n";
+    _ = std.os.linux.write(fds[1], said, said.len);
+    try r.frame(0);
+    var buf: [output_.max_name]u8 = undefined;
+    const name = channelOf(sv, &buf);
+    try testing.expectEqualStrings("zls (zig)", name);
+    const got = (try out.read(testing.allocator, name)) orelse return error.TestNoChannel;
+    defer testing.allocator.free(got.text);
+    try testing.expectEqualStrings("info: ready\n", got.text);
+    try testing.expectEqual(0, sv.client.errors.items.len);
+}
+
+test "a server's packages (#359): ${download:<name>} in its settings is that package's folder beside its program" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const with = [_]download.Package{.{ .name = "typescript", .url = "https://example.org/t.tgz", .sha256 = @splat(2), .size = 5 }};
+    const dl: Download = .{ .url = "https://example.org/ts.tgz", .sha256 = @splat(1), .size = 10, .format = .tar_gz, .program = "lib/cli.mjs", .whole = true, .with = &with };
+    const settings = try std.json.parseFromSliceLeaky(std.json.Value, r.arena.allocator(),
+        \\{ "tsserver": { "fallbackPath": "${download:typescript}/lib" } }
+    , .{});
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "typescript", .command = &.{"/u/servers/typescript/bin/tsls"}, .file_types = &.{".ts"}, .plugin = "typescript", .download = dl, .settings = settings },
+    };
+    r.config.language_servers = &servers;
+    r.f.fail = error.NotFound;
+    _ = try r.open("a.ts", "let a = 1;\n");
+    try r.frame(0);
+    const sv = r.s.offer().?;
+    try testing.expectEqualStrings("/u/servers/typescript/bin/tsls.with/typescript/lib", sv.init_options.?.value.object.get("tsserver").?.object.get("fallbackPath").?.string);
+}
+
+test "a server's packages (#379 review): binary.path set: ${download:<name>} is still beside the plugin's own copy, where the download put it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const with = [_]download.Package{.{ .name = "typescript", .url = "https://example.org/t.tgz", .sha256 = @splat(2), .size = 5 }};
+    const dl: Download = .{ .url = "https://example.org/ts.tgz", .sha256 = @splat(1), .size = 10, .format = .tar_gz, .program = "lib/cli.mjs", .whole = true, .with = &with };
+    const settings = try std.json.parseFromSliceLeaky(std.json.Value, r.arena.allocator(),
+        \\{ "tsserver": { "fallbackPath": "${download:typescript}/lib" } }
+    , .{});
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "typescript", .command = &.{"/u/servers/typescript/bin/tsls"}, .file_types = &.{".ts"}, .plugin = "typescript", .download = dl, .settings = settings, .binary = .{ .path = "/opt/tools/custom-tsls" } },
+    };
+    r.config.language_servers = &servers;
+    r.f.fail = error.NotFound;
+    _ = try r.open("a.ts", "let a = 1;\n");
+    try r.frame(0);
+    const sv = for (r.s.servers.items) |x| {
+        if (std.mem.eql(u8, x.language, "typescript")) break x;
+    } else return error.TestNoServer;
+    try testing.expectEqualStrings("/u/servers/typescript/bin/tsls.with/typescript/lib", sv.init_options.?.value.object.get("tsserver").?.object.get("fallbackPath").?.string);
+}
+
+test "a server's packages (#359): its own copy there but a package not (installed before it had one): offered again" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    try r.tmp.dir.createDirPath(testing.io, "ts/bin");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "ts/bin/tsls", .data = "#!/bin/sh\n" });
+    const program = try std.fmt.allocPrint(a, "{s}/ts/bin/tsls", .{root});
+    const with = [_]download.Package{.{ .name = "typescript", .url = "https://example.org/t.tgz", .sha256 = @splat(2), .size = 5 }};
+    const dl: Download = .{ .url = "https://example.org/ts.tgz", .sha256 = @splat(1), .size = 10, .format = .tar_gz, .program = "package/lib/cli.mjs", .with = &with };
+    const cmd = try a.dupe([]const u8, &.{program});
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "typescript", .command = cmd, .file_types = &.{".ts"}, .plugin = "typescript", .download = dl },
+    };
+    r.config.language_servers = &servers;
+    _ = try r.open("a.ts", "let a = 1;\n");
+    try r.frame(0);
+    try testing.expectEqual(0, r.f.launches);
+    const sv = r.s.offer() orelse return error.TestNotOffered;
+    // Once it's there, it runs.
+    try r.tmp.dir.createDirPath(testing.io, "ts/bin/tsls.with/typescript");
+    try testing.expect(r.s.installed(sv));
+    try testing.expectEqual(1, r.f.launches);
+}
+
 test "node runtime (#259): a plugin's own copy with no Node to run it is offered swala's; once in place it runs the server" {
     if (builtin.os.tag != .linux or runtime_.node == null) return error.SkipZigTest;
     const log_level = testing.log_level;
@@ -3502,4 +3680,53 @@ const NoResize = struct {
 
 test "out of memory anywhere making a server (#298 review): an error, no half-made server listed, nothing leaked" {
     try testing.checkAllAllocationFailures(NoResize.allocator(), newServerOnce, .{});
+}
+
+test "watchIn (#379 review): with zui's watches full, a server's stdin takes its stderr's place; a failed watch is tried again" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const linux = std.os.linux;
+    var sources = zui.Sources.init(std.testing.allocator);
+    defer sources.deinit();
+    var pipes: [3][2]i32 = undefined;
+    for (&pipes) |*p| try std.testing.expectEqual(.SUCCESS, linux.errno(linux.pipe2(p, .{ .NONBLOCK = true })));
+    defer for (pipes) |p| {
+        _ = linux.close(p[0]);
+        _ = linux.close(p[1]);
+    };
+    var argv0 = "fake".*;
+    var argv = [_][]u8{&argv0};
+    var sv: Server = undefined;
+    sv.argv = &argv;
+    sv.watched_from = -1;
+    sv.watched_err = -1;
+    sv.watched_to = -1;
+    sv.client = .init(std.testing.allocator);
+    defer sv.client.out.deinit(std.testing.allocator);
+    sv.client.state = .ready;
+    sv.client.from = pipes[0][0];
+    sv.client.err = pipes[1][0];
+    sv.client.to = pipes[2][1];
+    // Others hold all but two of zui's watches.
+    var dummy: [zui.Sources.max_fds - 2]i32 = undefined;
+    for (&dummy) |*d| {
+        d.* = @intCast(linux.eventfd(0, linux.EFD.NONBLOCK));
+        try sources.watchFd(d.*, .{ .readable = true });
+    }
+    defer for (dummy) |d| {
+        sources.unwatchFd(d);
+        _ = linux.close(d);
+    };
+    watchIn(&sources, &sv);
+    try std.testing.expectEqual(pipes[0][0], sv.watched_from);
+    try std.testing.expectEqual(pipes[1][0], sv.watched_err);
+    // Output waits: stdin can't wait for room, stderr gives way.
+    try sv.client.out.appendSlice(std.testing.allocator, "x");
+    watchIn(&sources, &sv);
+    try std.testing.expectEqual(pipes[2][1], sv.watched_to);
+    try std.testing.expectEqual(-1, sv.watched_err);
+    // Written: stdin unwatched, stderr watched again.
+    sv.client.written = 1;
+    watchIn(&sources, &sv);
+    try std.testing.expectEqual(-1, sv.watched_to);
+    try std.testing.expectEqual(pipes[1][0], sv.watched_err);
 }

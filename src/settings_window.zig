@@ -19,6 +19,7 @@ const zui = @import("zui");
 const config = @import("config.zig");
 const jsonc = @import("jsonc.zig");
 const plugin = @import("plugin.zig");
+const plugin_icon = @import("plugin_icon.zig");
 const suggest = @import("suggest.zig");
 const plugin_index = @import("plugin_index.zig");
 const plugin_install = @import("plugin_install.zig");
@@ -264,6 +265,9 @@ pub const Context = struct {
     preview_faces: []const zui.text.Face = &.{},
     /// $SWALA_FONT is set: the font written isn't used in this run.
     font_env: bool = false,
+    /// Plugins' icons (#372: the sidebar's and a plugin page's), the
+    /// Plugins view's cache; null: the fallbacks.
+    icons: ?*plugin_icon.Cache = null,
 };
 
 /// A text field's text and the value it was set from (#268).
@@ -387,6 +391,8 @@ pub const Outcome = struct {
     remove: ?[]const u8 = null,
     /// The Plugins view asked for (#348): the sidebar's Plugins row.
     show_plugins: bool = false,
+    /// A plugin's details are to be shown (#372): its id.
+    details: ?[]const u8 = null,
 };
 
 /// Where the settings are shown: a tab (the default) or a window.
@@ -402,6 +408,31 @@ pub fn sourceText(from: ?layers.Kind) []const u8 {
     };
 }
 
+/// Ends a preferences group flat (#372): its rows with a faint line
+/// between them, no card's fill or border round them.
+// ponytail: zui's groups always draw the card; this clears the two
+// commands `end` writes for it, until zui's `GroupOptions` has a flat
+// style (forinda/z-ui#844).
+fn flatEnd(g: *zui.widgets.PreferencesGroup) error{OutOfMemory}!f32 {
+    const f = g.f;
+    const box = g.box;
+    const had = g.rows > 0;
+    const at = f.list.commands.items.len;
+    const h = try g.end();
+    if (had) {
+        const cmds = f.list.commands.items;
+        if (cmds[box] == .rect) cmds[box].rect.color = .transparent;
+        if (at < cmds.len and cmds[at] == .border) cmds[at].border.color = .transparent;
+    }
+    return h;
+}
+
+/// A row's subtitle (#372): where its value comes from, and its key
+/// in config.json ("Set by you · tab_width").
+fn keyed(a: std.mem.Allocator, from: ?layers.Kind, key: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "{s} · {s}", .{ sourceText(from), key });
+}
+
 const styles = [_][]const u8{ "Follow the desktop", "Always light", "Always dark" };
 
 /// The settings window: open or not, and what its rows keep between
@@ -415,7 +446,7 @@ const Section = struct { title: []const u8, rows: []const RowName };
 const sections = [_]Section{
     .{ .title = "Editor", .rows = &.{ .{ .title = "Font size", .key = "font_size" }, .{ .title = "Tab width", .key = "tab_width" }, .{ .title = "Line numbers", .key = "line_numbers" }, .{ .title = "Keymap", .key = "keymap_preset" } } },
     .{ .title = "Appearance", .rows = &.{ .{ .title = "Theme", .key = "theme" }, .{ .title = "Style", .key = "theme" }, .{ .title = "High contrast theme", .key = "theme_high_contrast" }, .{ .title = "File icons", .key = "icon_set" } } },
-    .{ .title = "Font", .rows = &.{ .{ .title = "Font", .key = "font" }, .{ .title = "Show only monospaced fonts", .key = "font" }, .{ .title = "Fallback font", .key = "font" } } },
+    .{ .title = "Font", .rows = &.{ .{ .title = "Editor font", .key = "font" }, .{ .title = "Show only monospaced fonts", .key = "font" }, .{ .title = "Fallback font", .key = "font" }, .{ .title = "Interface font", .key = "ui_font" }, .{ .title = "Interface font size", .key = "ui_font_size" } } },
     .{ .title = "Terminal", .rows = &.{ .{ .title = "Terminal font", .key = "terminal.font" }, .{ .title = "Terminal font size", .key = "terminal.font_size" }, .{ .title = "Default profile", .key = "terminal.default_profile" } } },
 };
 
@@ -476,6 +507,10 @@ pub const Window = struct {
     /// set from.
     term_font: std.ArrayList(u8) = .empty,
     term_font_from: u64 = 1,
+    /// The Interface font field's text (#366), and the setting it was
+    /// last set from.
+    ui_font: std.ArrayList(u8) = .empty,
+    ui_font_from: u64 = 1,
     /// Show only monospaced fonts (#267).
     mono_only: bool = true,
     /// Why the last change wasn't saved; empty when it was.
@@ -526,6 +561,7 @@ pub const Window = struct {
         w.themes.deinit(gpa);
         w.fallback.deinit(gpa);
         w.term_font.deinit(gpa);
+        w.ui_font.deinit(gpa);
         for (w.texts.items) |*t| t.buf.deinit(gpa);
         w.texts.deinit(gpa);
         for (w.labels.items) |n| gpa.free(n);
@@ -677,7 +713,7 @@ pub const Window = struct {
 
     /// The sidebar, a tree list "Settings sections"; where a row picked
     /// goes.
-    fn sidebar(w: *Window, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, list: []const Entry, now: ?usize) !?Go {
+    fn sidebar(w: *Window, f: *zui.Ui.Frame, ctx: Context, rect: zui.DrawList.Rect, list: []const Entry, now: ?usize) !?Go {
         w.side_sel = now orelse 0;
         var l = try zui.widgets.beginList(f, @src(), rect, list.len, &w.side_sel, .{ .label = "Settings sections", .tree = true, .none_selected = now == null });
         while (l.next() catch |err| {
@@ -687,7 +723,15 @@ pub const Window = struct {
             const e = list[row.index];
             f.semantics.nodes.items[row.node].label = e.label;
             const content = try row.disclosure(e.depth, e.node);
-            const inset = @round(4 * f.scale);
+            var inset = @round(4 * f.scale);
+            // #372: a plugin's icon before its name, its fallback when none.
+            if (e.go == .plugin) {
+                const p = e.go.plugin;
+                const side = @round(16 * f.scale);
+                const loaded = if (ctx.icons) |c| c.installed(ctx.gpa, ctx.io, p) else null;
+                try plugin_icon.draw(f, .{ .x = content.x + inset, .y = content.y + @round((content.h - side) / 2), .w = side, .h = side }, loaded, plugin_icon.fallbackOf(p));
+                inset += side + @round(6 * f.scale);
+            }
             try zui.widgets.label(f, .{ .x = content.x + inset, .y = content.y, .w = @max(0, content.w - inset), .h = content.h }, e.label, .{});
         }
         const r = try l.end();
@@ -787,7 +831,14 @@ pub const Window = struct {
             const bw = @min(full, @ceil(zui.text.width(f.faces, move, f.theme.text.body * s)) + 2 * @round(f.theme.spacing.lg * s));
             const bh = ws.controlHeight(f);
             if (try ws.button(f, @src(), .{ .x = area.x + pad + full - bw, .y = y, .w = bw, .h = bh }, move, .{})) out.move = true;
-            const sw = full - bw - gap;
+            // #372: the user's config.json, made when there's none (the
+            // app does); not while it can't be read (said below, with
+            // its own button) or there's no home for it.
+            const open_label = "Open config.json";
+            const ow = if (locked) 0 else @ceil(zui.text.width(f.faces, open_label, f.theme.text.body * s)) + 2 * gap;
+            const shows = ow > 0 and full - bw - ow - 2 * gap > @round(160 * s);
+            if (shows and try ws.button(f, @src(), .{ .x = area.x + pad + full - bw - gap - ow, .y = y, .w = ow, .h = bh }, open_label, .{ .variant = .flat })) out.open_file = true;
+            const sw = full - bw - gap - (if (shows) ow + gap else 0);
             if (sw > 0) _ = try ws.searchField(f, @src(), .{ .x = area.x + pad, .y = y, .w = sw, .h = bh }, ctx.gpa, &w.search, .{ .label = "Search settings", .placeholder = "Search settings" });
             y += bh + gap;
         }
@@ -795,7 +846,7 @@ pub const Window = struct {
         // A write that failed, said on every page.
         if (w.failed.len > 0) {
             var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = area.x + pad, .y = y, .w = full, .h = 0 }, "Not saved", w.failed, .{});
-            y += try g.end() + gap;
+            y += try flatEnd(&g) + gap;
         }
         // The sections (#344): a tree beside the rows, or a dropdown
         // above them in a narrow window.
@@ -806,7 +857,7 @@ pub const Window = struct {
         if (!narrow) {
             const side_w = @round(180 * s);
             const side_r: zui.DrawList.Rect = .{ .x = area.x + pad, .y = y, .w = side_w, .h = @max(0, body.h - pad) };
-            if (try w.sidebar(f, side_r, side, current)) |g| w.go(g);
+            if (try w.sidebar(f, ctx, side_r, side, current)) |g| w.go(g);
             body.x = side_r.x + side_w + gap;
             body.w = @max(0, area.x + area.w - body.x);
         }
@@ -886,10 +937,10 @@ pub const Window = struct {
         if (ctx.user_broken) {
             var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Your config.json can't be read", "swala won't write over it: fix it, then change settings here.", .{});
             if (try g.actionRow(@src(), "Open config.json", .{ .end_icon = zui.icons.lucide.chevron_right })) out.open_file = true;
-            y += try g.end() + gap;
+            y += try flatEnd(&g) + gap;
         } else if (ctx.user_path == null) {
             var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "No home folder", "Settings can't be saved without $HOME or $XDG_CONFIG_HOME.", .{});
-            y += try g.end() + gap;
+            y += try flatEnd(&g) + gap;
         }
 
         // Editor.
@@ -897,18 +948,18 @@ pub const Window = struct {
             w.section_y[0] = y - top;
             var ed = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Editor", "", .{});
             var size: f64 = c.options.font_size;
-            if (hit(q, "Font size", "font_size") and try ed.spinRow(@src(), "Font size", &size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = sourceText(c.from.font_size), .disabled = locked }))
+            if (hit(q, "Font size", "font_size") and try ed.spinRow(@src(), "Font size", &size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = try keyed(a, c.from.font_size, "font_size"), .disabled = locked }))
                 out.wrote = w.write(ctx, "font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
             var tab: f64 = @floatFromInt(c.options.tab_width);
-            if (hit(q, "Tab width", "tab_width") and try ed.spinRow(@src(), "Tab width", &tab, .{ .min = 1, .max = 16 }, .{ .subtitle = sourceText(c.from.tab_width), .disabled = locked }))
+            if (hit(q, "Tab width", "tab_width") and try ed.spinRow(@src(), "Tab width", &tab, .{ .min = 1, .max = 16 }, .{ .subtitle = try keyed(a, c.from.tab_width, "tab_width"), .disabled = locked }))
                 out.wrote = w.write(ctx, "tab_width", try std.fmt.allocPrint(a, "{d}", .{@as(u8, @intFromFloat(std.math.clamp(@round(tab), 1, 16)))})) or out.wrote;
             var lines = c.options.line_numbers;
-            if (hit(q, "Line numbers", "line_numbers") and try ed.switchRow(@src(), "Line numbers", &lines, .{ .subtitle = sourceText(c.from.line_numbers), .disabled = locked }))
+            if (hit(q, "Line numbers", "line_numbers") and try ed.switchRow(@src(), "Line numbers", &lines, .{ .subtitle = try keyed(a, c.from.line_numbers, "line_numbers"), .disabled = locked }))
                 out.wrote = w.write(ctx, "line_numbers", if (lines) "true" else "false") or out.wrote;
             // Keys (#143): which editor's keys swala starts from.
             const presets = [_][]const u8{ "VS Code", "JetBrains", "Sublime Text" };
             var preset: usize = @backingInt(c.keymap_preset);
-            if (hit(q, "Keymap", "keymap_preset") and try ed.comboRow(@src(), "Keymap", &presets, &preset, .{ .subtitle = sourceText(c.from.keymap_preset), .disabled = locked }))
+            if (hit(q, "Keymap", "keymap_preset") and try ed.comboRow(@src(), "Keymap", &presets, &preset, .{ .subtitle = try keyed(a, c.from.keymap_preset, "keymap_preset"), .disabled = locked }))
                 out.wrote = w.write(ctx, "keymap_preset", try std.fmt.allocPrint(a, "\"{t}\"", .{@as(config.KeymapPreset, @fromBackingInt(@intCast(preset)))})) or out.wrote;
             if (c.from.keymap_preset == .user and !locked and hit(q, "Keymap", "keymap_preset") and try ed.buttonRow(@src(), "Reset keymap", .{}))
                 out.wrote = w.write(ctx, "keymap_preset", null) or out.wrote;
@@ -918,7 +969,7 @@ pub const Window = struct {
                 out.wrote = w.write(ctx, "tab_width", null) or out.wrote;
             if (c.from.line_numbers == .user and !locked and hit(q, "Line numbers", "line_numbers") and try ed.buttonRow(@src(), "Reset line numbers", .{}))
                 out.wrote = w.write(ctx, "line_numbers", null) or out.wrote;
-            y += try ed.end() + gap;
+            y += try flatEnd(&ed) + gap;
         }
 
         // Appearance: the theme, and which of its variants shows.
@@ -938,7 +989,7 @@ pub const Window = struct {
                 (if (std.mem.indexOfScalar(u8, n, ':') != null) try std.fmt.allocPrint(a, "{s} (missing)", .{n}) else n)
             else
                 try std.fmt.allocPrint(a, "{s} / {s}", .{ c.theme.light, c.theme.dark }));
-            const theme_sub = sourceText(c.from.theme);
+            const theme_sub = try keyed(a, c.from.theme, "theme");
             var now = picked;
             if (hit(q, "Theme", "theme") and try look.comboRow(@src(), "Theme", names.items, &now, .{ .subtitle = theme_sub, .disabled = locked }) and now < listed) {
                 const name = values[now];
@@ -965,7 +1016,7 @@ pub const Window = struct {
                     if (hc_now == hc_names.items.len) try hc_names.append(a, try std.fmt.allocPrint(a, "{s} / {s}", .{ t.light, t.dark }));
                 }
                 var hc_pick = hc_now;
-                if (try look.comboRow(@src(), "High contrast theme", hc_names.items, &hc_pick, .{ .subtitle = sourceText(c.from.theme_high_contrast), .disabled = locked }) and hc_pick != hc_now and hc_pick <= values.len)
+                if (try look.comboRow(@src(), "High contrast theme", hc_names.items, &hc_pick, .{ .subtitle = try keyed(a, c.from.theme_high_contrast, "theme_high_contrast"), .disabled = locked }) and hc_pick != hc_now and hc_pick <= values.len)
                     // "Raise" written as null: a lower layer's theme doesn't
                     // come back; Reset takes the key out.
                     out.wrote = w.write(ctx, "theme_high_contrast", if (hc_pick == 0) "null" else try themeValue(a, values[hc_pick - 1], .follow)) or out.wrote;
@@ -991,11 +1042,11 @@ pub const Window = struct {
                 break;
             };
             if (set_now == sets_listed) try set_names.append(a, try std.fmt.allocPrint(a, "{s} (missing)", .{c.icon_set}));
-            if (hit(q, "File icons", "icon_set") and try look.comboRow(@src(), "File icons", set_names.items, &set_now, .{ .subtitle = sourceText(c.from.icon_set), .disabled = locked }) and set_now < sets_listed)
+            if (hit(q, "File icons", "icon_set") and try look.comboRow(@src(), "File icons", set_names.items, &set_now, .{ .subtitle = try keyed(a, c.from.icon_set, "icon_set"), .disabled = locked }) and set_now < sets_listed)
                 out.wrote = w.write(ctx, "icon_set", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(sets.items[set_now], .{})})) or out.wrote;
             if (c.from.icon_set == .user and !locked and hit(q, "File icons", "icon_set") and try look.buttonRow(@src(), "Reset file icons", .{}))
                 out.wrote = w.write(ctx, "icon_set", null) or out.wrote;
-            y += try look.end() + gap;
+            y += try flatEnd(&look) + gap;
         }
 
         // Font (#267): the family and a fallback, from those installed.
@@ -1021,9 +1072,9 @@ pub const Window = struct {
         if (found(q, 2) > 0) {
             w.section_y[2] = y - top;
             var fg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Font", "The fallback draws the characters the font lacks", .{});
-            const font_sub = if (ctx.font_env) "SWALA_FONT is set for this run" else if (installed) sourceText(c.from.font) else try std.fmt.allocPrint(a, "{s}; not installed", .{sourceText(c.from.font)});
-            if (hit(q, "Font", "font")) {
-                const main = try fg.comboboxRow(@src(), "Font", ctx.gpa, &w.font, mains.items, .{ .subtitle = font_sub, .disabled = locked }, .{ .allow_custom = true });
+            const font_sub = if (ctx.font_env) "SWALA_FONT is set for this run" else if (installed) try keyed(a, c.from.font, "font") else try std.fmt.allocPrint(a, "{s}; not installed", .{try keyed(a, c.from.font, "font")});
+            if (hit(q, "Editor font", "font")) {
+                const main = try fg.comboboxRow(@src(), "Editor font", ctx.gpa, &w.font, mains.items, .{ .subtitle = font_sub, .disabled = locked }, .{ .allow_custom = true });
                 if (main.changes.len > 0 and !locked) {
                     const v = std.mem.trim(u8, w.font.items, " ");
                     if (v.len > 0) out.wrote = w.write(ctx, "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(try fontJoined(a, .{ v, parts[1], parts[2] }), .{})})) or out.wrote;
@@ -1038,11 +1089,41 @@ pub const Window = struct {
                     out.wrote = w.write(ctx, "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(try fontJoined(a, .{ parts[0], v, parts[2] }), .{})})) or out.wrote;
                 }
             }
-            if (c.from.font == .user and !locked and hit(q, "Font", "font") and try fg.buttonRow(@src(), "Reset font", .{})) {
+            // The interface's (#366): the bundled Inter unless set.
+            const inter = "Inter (default)";
+            const ui_hash = if (c.ui_font) |t| std.hash.Wyhash.hash(0, t) else 0;
+            if (ui_hash != w.ui_font_from) {
+                w.ui_font.clearRetainingCapacity();
+                try w.ui_font.appendSlice(ctx.gpa, c.ui_font orelse inter);
+                w.ui_font_from = ui_hash;
+            }
+            if (hit(q, "Interface font", "ui_font")) {
+                var faces: std.ArrayList([]const u8) = .empty;
+                try faces.append(a, inter);
+                try faces.appendSlice(a, all.items[1..]);
+                const ui_sub = if (c.ui_font == null) "The bundled Inter, for menus, panels and dialogs" else try keyed(a, c.from.ui_font, "ui_font");
+                const uf = try fg.comboboxRow(@src(), "Interface font", ctx.gpa, &w.ui_font, faces.items, .{ .subtitle = ui_sub, .disabled = locked }, .{ .allow_custom = true });
+                if (uf.changes.len > 0 and !locked) {
+                    const v = std.mem.trim(u8, w.ui_font.items, " ");
+                    if (v.len == 0 or std.mem.eql(u8, v, inter)) {
+                        out.wrote = w.write(ctx, "ui_font", "null") or out.wrote;
+                    } else out.wrote = w.write(ctx, "ui_font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(v, .{})})) or out.wrote;
+                    w.ui_font_from = 1;
+                }
+            }
+            var ui_size: f64 = c.options.ui_font_size orelse 14;
+            const ui_size_sub = if (c.options.ui_font_size == null) "Default" else try keyed(a, c.from.ui_font_size, "ui_font_size");
+            if (hit(q, "Interface font size", "ui_font_size") and try fg.spinRow(@src(), "Interface font size", &ui_size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = ui_size_sub, .disabled = locked }))
+                out.wrote = w.write(ctx, "ui_font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(ui_size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
+            if (c.from.ui_font == .user and !locked and hit(q, "Interface font", "ui_font") and try fg.buttonRow(@src(), "Reset interface font", .{}))
+                out.wrote = w.write(ctx, "ui_font", null) or out.wrote;
+            if (c.from.ui_font_size == .user and !locked and hit(q, "Interface font size", "ui_font_size") and try fg.buttonRow(@src(), "Reset interface font size", .{}))
+                out.wrote = w.write(ctx, "ui_font_size", null) or out.wrote;
+            if (c.from.font == .user and !locked and hit(q, "Editor font", "font") and try fg.buttonRow(@src(), "Reset font", .{})) {
                 out.wrote = w.write(ctx, "font", null) or out.wrote;
                 w.font_from = 0; // the font below shows in the fields
             }
-            y += try fg.end() + gap;
+            y += try flatEnd(&fg) + gap;
         }
 
         // The terminal's font and size (#310), the editor's unless set.
@@ -1059,7 +1140,7 @@ pub const Window = struct {
         if (found(q, 3) > 0) {
             w.section_y[3] = y - top;
             var tg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Terminal", "", .{});
-            const term_sub = if (c.terminal_font == null) same else sourceText(c.from.terminal_font);
+            const term_sub = if (c.terminal_font == null) same else try keyed(a, c.from.terminal_font, "terminal.font");
             if (hit(q, "Terminal font", "terminal.font")) {
                 const tf = try tg.comboboxRow(@src(), "Terminal font", ctx.gpa, &w.term_font, terms.items, .{ .subtitle = term_sub, .disabled = locked }, .{ .allow_custom = true });
                 if (tf.changes.len > 0 and !locked) {
@@ -1072,7 +1153,7 @@ pub const Window = struct {
                 }
             }
             var term_size: f64 = c.options.terminal_font_size orelse c.options.font_size;
-            const size_sub = if (c.options.terminal_font_size == null) same else sourceText(c.from.terminal_font_size);
+            const size_sub = if (c.options.terminal_font_size == null) same else try keyed(a, c.from.terminal_font_size, "terminal.font_size");
             if (hit(q, "Terminal font size", "terminal.font_size") and try tg.spinRow(@src(), "Terminal font size", &term_size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = size_sub, .disabled = locked }))
                 out.wrote = w.write(ctx, "terminal.font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(term_size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
             if (c.from.terminal_font == .user and !locked and hit(q, "Terminal font", "terminal.font") and try tg.buttonRow(@src(), "Reset terminal font", .{}))
@@ -1094,12 +1175,12 @@ pub const Window = struct {
             // A folder's own is in force over the user's (#353 review): a
             // pick here wouldn't change it, so none is offered.
             const by_folder = c.from.terminal_default_profile == .project;
-            const prof_sub = if (by_folder) "Set by this folder's .swala/config.json: change it there" else if (c.terminal_default_profile == null) "Ctrl+` and Ctrl+Shift+` open it" else sourceText(c.from.terminal_default_profile);
+            const prof_sub = if (by_folder) "Set by this folder's .swala/config.json: change it there" else if (c.terminal_default_profile == null) "Ctrl+` and Ctrl+Shift+` open it" else try keyed(a, c.from.terminal_default_profile, "terminal.default_profile");
             if (hit(q, "Default profile", "terminal.default_profile") and try tg.comboRow(@src(), "Default profile", prof_names.items, &pick, .{ .subtitle = prof_sub, .disabled = locked or by_folder }))
                 out.wrote = w.write(ctx, "terminal.default_profile", if (pick == 0) "null" else try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(prof_names.items[pick], .{})})) or out.wrote;
             if (c.from.terminal_default_profile == .user and !locked and hit(q, "Default profile", "terminal.default_profile") and try tg.buttonRow(@src(), "Reset default profile", .{}))
                 out.wrote = w.write(ctx, "terminal.default_profile", null) or out.wrote;
-            y += try tg.end() + gap;
+            y += try flatEnd(&tg) + gap;
         }
         // The preview, in the font applied (a pick is applied at once).
         if (q.len == 0) {
@@ -1122,7 +1203,7 @@ pub const Window = struct {
                 if (pluginFound(c, p, q) == 0) continue;
                 var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, p.settings.title, "", .{ .key = i });
                 try w.pluginRows(f, ctx, &g, p, q, &text_k, locked, &out);
-                y += try g.end() + gap;
+                y += try flatEnd(&g) + gap;
             }
         };
         y += pad - gap;
@@ -1155,10 +1236,29 @@ pub const Window = struct {
         try sc.begin(f, view);
         const top = view.y - @as(f32, @floatCast(sc.y));
         var y = top;
-        var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, p.settings.title, "", .{});
+        // #372: the plugin first, its icon, name, version and publisher,
+        // and the way to its details tab.
+        {
+            const s = f.scale;
+            const side = @round(40 * s);
+            const loaded = if (ctx.icons) |c| c.installed(ctx.gpa, ctx.io, p) else null;
+            try plugin_icon.draw(f, .{ .x = x, .y = y, .w = side, .h = side }, loaded, plugin_icon.fallbackOf(p));
+            const tx = x + side + gap;
+            const bw = @round(120 * s);
+            const tw = @max(0, width - side - gap - bw - gap);
+            const name_h = @ceil(f.theme.text.title * s * 1.3);
+            try ws.label(f, .{ .x = tx, .y = y - @round(2 * s), .w = tw, .h = name_h }, p.name, .{ .size = f.theme.text.title });
+            const a = f.arena;
+            const facts = if (p.authors.len > 0) try std.fmt.allocPrint(a, "Version {s} · by {s}", .{ p.version, p.authors[0] }) else try std.fmt.allocPrint(a, "Version {s}", .{p.version});
+            try ws.label(f, .{ .x = tx, .y = y + name_h, .w = tw, .h = @ceil(f.theme.text.small * s * 1.5) }, facts, .{ .size = f.theme.text.small, .color = f.theme.colors.text_muted });
+            const bh = @round(32 * s);
+            if (try ws.button(f, @src(), .{ .x = x + width - bw, .y = y + @round((side - bh) / 2), .w = bw, .h = bh }, "Show details", .{ .variant = .outline })) out.details = p.id;
+            y += side + gap * 2;
+        }
+        var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Settings", "", .{});
         var text_k: usize = 0;
         try w.pluginRows(f, ctx, &g, p, "", &text_k, locked, out);
-        y += try g.end() + gap;
+        y += try flatEnd(&g) + gap;
         try sc.end(f);
         w.settings_h = y - top + bar;
         try sc.bars(f, sid, bounds, f.theme.scrollbar());
@@ -1377,6 +1477,8 @@ const Harness = struct {
     config: config.Config,
     font: zui.Font,
     faces: [1]zui.text.Face,
+    sans: zui.Font,
+    ui_faces: [2]zui.text.Face,
     ui: zui.Ui,
     w: zui.headless.Window,
     win: Window = .{},
@@ -1405,7 +1507,11 @@ const Harness = struct {
         h.font = try zui.Font.parse(zui.fonts.mono);
         h.ui = zui.Ui.init(testing.allocator);
         h.faces = .{.{ .font = &h.font, .id = try h.ui.glyphs.addFont(h.font) }};
-        h.ui.faces = &h.faces;
+        // The interface in the bundled Inter, then the mono for what it
+        // lacks, as the app draws it (#366); the text in the mono.
+        h.sans = try zui.Font.parse(zui.fonts.sans);
+        h.ui_faces = .{ .{ .font = &h.sans, .id = try h.ui.glyphs.addFont(h.sans) }, h.faces[0] };
+        h.ui.faces = &h.ui_faces;
         h.ui.reduced_motion = true;
         h.w = try .open(testing.allocator, 820, 760, 1);
         h.win = .{};
@@ -1441,6 +1547,7 @@ const Harness = struct {
         if (out.remove) |x| h.out.remove = x;
         if (out.move) h.out.move = true;
         if (out.show_plugins) h.out.show_plugins = true;
+        if (out.details) |x| h.out.details = x;
         if (f.close_window) h.closed = true;
         if (out.wrote) {
             h.out.wrote = true;
@@ -1511,9 +1618,13 @@ test "the window: each row says where its value comes from; a change is saved to
     var h: Harness = undefined;
     try h.init("{ \"tab_width\": 4, \"line_numbers\": true }", "{\n  // mine\n  \"tab_width\": 2\n}\n");
     defer h.deinit();
-    try testing.expectEqualStrings("Set by you", h.node(.spinbutton, "Tab width").?.description);
-    try testing.expectEqualStrings("Shipped with swala", h.node(.@"switch", "Line numbers").?.description);
+    try testing.expectEqualStrings("Set by you · tab_width", h.node(.spinbutton, "Tab width").?.description); // #372: the key too
+    try testing.expectEqualStrings("Shipped with swala · line_numbers", h.node(.@"switch", "Line numbers").?.description);
     try testing.expect(h.node(.button, "Reset tab width") != null);
+    // #372: Open config.json at the top, the user's file.
+    try h.click(.button, "Open config.json");
+    try h.frame();
+    try testing.expect(h.out.open_file);
     try testing.expect(h.node(.button, "Reset line numbers") == null);
     try h.click(.@"switch", "Line numbers");
     try testing.expect(!h.config.options.line_numbers);
@@ -1521,11 +1632,11 @@ test "the window: each row says where its value comes from; a change is saved to
     defer testing.allocator.free(after);
     try testing.expectEqualStrings("{\n  // mine\n  \"tab_width\": 2,\n  \"line_numbers\": false\n}\n", after);
     try h.frame();
-    try testing.expectEqualStrings("Set by you", h.node(.@"switch", "Line numbers").?.description);
+    try testing.expectEqualStrings("Set by you · line_numbers", h.node(.@"switch", "Line numbers").?.description);
     try h.click(.button, "Reset tab width");
     try testing.expectEqual(4, h.config.options.tab_width);
     try h.frame();
-    try testing.expectEqualStrings("Shipped with swala", h.node(.spinbutton, "Tab width").?.description);
+    try testing.expectEqualStrings("Shipped with swala · tab_width", h.node(.spinbutton, "Tab width").?.description);
     try testing.expect(h.node(.button, "Reset tab width") == null);
 }
 
@@ -1570,7 +1681,7 @@ test "the window: themes with both variants listed; a theme and a style written 
     try h.frame();
     try testing.expectEqualStrings("sea", h.node(.combobox, "Theme").?.value);
     try testing.expectEqualStrings("Always dark", h.node(.combobox, "Style").?.value);
-    try testing.expectEqualStrings("Set by you", h.node(.combobox, "Theme").?.description); // applies at once: no restart said
+    try testing.expectEqualStrings("Set by you · theme", h.node(.combobox, "Theme").?.description); // applies at once: no restart said
 }
 
 test "the window: themes by title and author, plugins' named with their plugin; a missing one with Reset (#86)" {
@@ -1669,7 +1780,7 @@ test "font picker (#267): a family typed is saved on Enter, a font not installed
     var h: Harness = undefined;
     try h.init("{ \"font\": \"monospace\" }", null);
     defer h.deinit();
-    try h.click(.combobox, "Font");
+    try h.click(.combobox, "Editor font");
     press(&h, .a, .{ .ctrl = true });
     h.w.inject(.{ .text = .init("Noto Sans Mono") });
     try h.frame();
@@ -1687,7 +1798,7 @@ test "font picker (#267): the installed families, monospaced only by default, mo
     h.fonts = &test_fonts;
     try h.frame();
     try testing.expect(h.node(.@"switch", "Show only monospaced fonts").?.state.checked);
-    try h.click(.combobox, "Font");
+    try h.click(.combobox, "Editor font");
     press(&h, .a, .{ .ctrl = true });
     press(&h, .backspace, .{});
     press(&h, .down, .{ .alt = true });
@@ -1703,7 +1814,7 @@ test "font picker (#267): the installed families, monospaced only by default, mo
     try h.frame();
     try h.click(.@"switch", "Show only monospaced fonts");
     try h.frame();
-    try h.click(.combobox, "Font");
+    try h.click(.combobox, "Editor font");
     press(&h, .a, .{ .ctrl = true });
     press(&h, .backspace, .{});
     press(&h, .down, .{ .alt = true });
@@ -1712,7 +1823,7 @@ test "font picker (#267): the installed families, monospaced only by default, mo
     try testing.expectEqual(4, listItems(&h, &buf).len);
     press(&h, .escape, .{});
     try h.frame();
-    try h.click(.combobox, "Font");
+    try h.click(.combobox, "Editor font");
     press(&h, .a, .{ .ctrl = true });
     h.w.inject(.{ .text = .init("JetBrains") });
     try h.frame();
@@ -1742,7 +1853,7 @@ test "terminal font (#310): Same as the editor by default; a family picked or a 
     try h.frame();
     try h.frame();
     try testing.expectEqualStrings("Fira Code", h.config.terminal_font.?);
-    try testing.expectEqualStrings("Set by you", h.node(.combobox, "Terminal font").?.description);
+    try testing.expectEqualStrings("Set by you · terminal.font", h.node(.combobox, "Terminal font").?.description);
     // The size: one step up from the editor's.
     try h.click(.spinbutton, "Terminal font size");
     press(&h, .up, .{});
@@ -1774,6 +1885,48 @@ test "terminal font (#310): Same as the editor by default; a family picked or a 
     try testing.expectEqual(null, h.config.terminal_font);
 }
 
+test "interface font (#366): Default (Inter) by default; a family picked or a size set is written; Default takes it back" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    h.fonts = &test_fonts;
+    try h.frame();
+    try testing.expectEqualStrings("Inter (default)", h.node(.combobox, "Interface font").?.value);
+    try h.click(.combobox, "Interface font");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Fira") });
+    try h.frame();
+    press(&h, .down, .{});
+    try h.frame();
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("Fira Code", h.config.ui_font.?);
+    try testing.expectEqualStrings("Set by you · ui_font", h.node(.combobox, "Interface font").?.description);
+    try h.click(.spinbutton, "Interface font size");
+    press(&h, .up, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(15, h.config.options.ui_font_size.?);
+    // Default (Inter) picked: null, over a lower layer's.
+    try h.click(.combobox, "Interface font");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Inter (default)") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(null, h.config.ui_font);
+    // #379 review: Reset takes the key out (the layer below shows again).
+    try h.click(.button, "Reset interface font");
+    try h.frame();
+    try h.frame();
+    try testing.expect(h.config.from.ui_font != .user);
+    try h.click(.button, "Reset interface font size");
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(null, h.config.options.ui_font_size);
+}
+
 test "default profile (#311): $SHELL by default; a profile picked is written; Reset takes it out" {
     var h: Harness = undefined;
     try h.init("{}", null);
@@ -1785,7 +1938,7 @@ test "default profile (#311): $SHELL by default; a profile picked is written; Re
     try h.click(.menuitem, "fish");
     try h.frame();
     try testing.expectEqualStrings("fish", h.config.terminal_default_profile.?);
-    try testing.expectEqualStrings("Set by you", h.node(.combobox, "Default profile").?.description);
+    try testing.expectEqualStrings("Set by you · terminal.default_profile", h.node(.combobox, "Default profile").?.description);
     // The default shell picked writes null: none, over a lower layer's.
     try h.click(.combobox, "Default profile");
     try h.click(.menuitem, "Default shell ($SHELL)");
@@ -1826,7 +1979,7 @@ test "font picker (#267): the fallback written second, any family; None takes it
     defer h.deinit();
     h.fonts = &test_fonts;
     try h.frame();
-    try testing.expectEqualStrings("Fira Code", h.node(.combobox, "Font").?.value);
+    try testing.expectEqualStrings("Fira Code", h.node(.combobox, "Editor font").?.value);
     try testing.expectEqualStrings("Noto Sans", h.node(.combobox, "Fallback font").?.value);
     try h.click(.combobox, "Fallback font");
     press(&h, .a, .{ .ctrl = true });
@@ -1856,7 +2009,7 @@ test "font picker (#267): a family not installed is said; a preview of code unde
     defer h.deinit();
     h.fonts = &test_fonts;
     try h.frame();
-    try testing.expectEqualStrings("Set by you; not installed", h.node(.combobox, "Font").?.description);
+    try testing.expectEqualStrings("Set by you · font; not installed", h.node(.combobox, "Editor font").?.description);
     try testing.expect(h.node(.document, "Font preview") != null);
 }
 
@@ -1883,7 +2036,7 @@ test "the window: a font typed, Enter and a close in one frame: saved, then clos
     try h.init("{ \"font\": \"monospace\" }", null);
     defer h.deinit();
     h.ui.confirm_close = true; // as swala sets it: a close is asked
-    try h.click(.combobox, "Font");
+    try h.click(.combobox, "Editor font");
     press(&h, .a, .{ .ctrl = true });
     h.w.inject(.{ .text = .init("Noto Mono") });
     press(&h, .enter, .{});
@@ -2030,6 +2183,12 @@ test "a plugin's settings page (#268): rows by type writing config.json, their s
     try h.frame();
     try h.click(.treeitem, "Pet panel");
     try h.frame();
+    // #372: the plugin at the top, its version, a way to its details.
+    _ = h.node(.label, "Pets") orelse return error.TestNoHeader;
+    try testing.expect(h.node(.label, "Version 1.0.0") != null);
+    try h.click(.button, "Show details");
+    try h.frame();
+    try testing.expectEqualStrings("pets", h.out.details.?);
     // Titles from the keys; a choice by its title; descriptions.
     const kind = h.node(.combobox, "Kind").?;
     try testing.expectEqualStrings("Cat", kind.value);
@@ -2140,7 +2299,7 @@ test "sidebar (#344): Plugins and each plugin with settings under it open their 
     try testing.expect(h.out.show_plugins);
     try h.click(.treeitem, "Font");
     try h.frame();
-    try testing.expect(h.node(.combobox, "Font") != null);
+    try testing.expect(h.node(.combobox, "Editor font") != null);
 }
 
 test "search (#344): every setting by title and key, plugins' too; sections without a match left out, counts said" {
@@ -2164,8 +2323,10 @@ test "search (#344): every setting by title and key, plugins' too; sections with
     try testing.expect(h.node(.spinbutton, "Tab width") == null);
     try testing.expect(h.node(.treeitem, "Editor (1)") != null);
     try testing.expect(h.node(.treeitem, "Terminal (1)") != null);
+    try testing.expect(h.node(.spinbutton, "Interface font size") != null); // #366
+    try testing.expect(h.node(.treeitem, "Font (1)") != null);
     try testing.expect(h.node(.treeitem, "Appearance") == null and h.node(.treeitem, "Appearance (0)") == null);
-    try testing.expect(h.node(.status, "2 settings found") != null);
+    try testing.expect(h.node(.status, "3 settings found") != null);
     try testing.expect(h.node(.group, "Pet panel") == null);
     // By key, and a plugin's setting.
     press(&h, .a, .{ .ctrl = true });

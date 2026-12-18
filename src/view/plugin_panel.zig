@@ -63,6 +63,8 @@ pub const reduced_tick_ms = 1000;
 pub const PluginPanels = struct {
     gpa: ?std.mem.Allocator = null,
     io: ?std.Io = null,
+    /// Where a plugin's log lines go too (#361): Output's "Plugin: <id>".
+    output: ?*@import("../output.zig").Output = null,
     /// The settings plugins read (#268); none: their defaults unknown,
     /// none given.
     config: ?*const @import("../config.zig").Config = null,
@@ -225,7 +227,7 @@ pub const PluginPanels = struct {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const settings = if (p.config) |cfg| try settingsOf(arena.allocator(), cfg, panel.plugin) else &.{};
-        s.runner = code_plugin.Runner.start(gpa, panel.plugin, bytes, count, .{ .panel = panel.index, .cols = cols, .rows = rows }, now_ms, dark, settings, &why) catch |e| switch (e) {
+        s.runner = code_plugin.Runner.start(gpa, panel.plugin, bytes, count, .{ .panel = panel.index, .cols = cols, .rows = rows }, now_ms, dark, settings, p.output, &why) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return failed(s, why),
         };

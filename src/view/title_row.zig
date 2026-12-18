@@ -46,6 +46,12 @@ pub fn title(v: *const View, arena: std.mem.Allocator) ![]const u8 {
 /// The row across `rect`; the menu entry chosen this frame, if any.
 pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, state: menu_bar.State) !?menu_bar.Entry {
     if (rect.h == 0) return null;
+    // In the title bar's colors (#357).
+    // ponytail: the menus' dropdowns take them too: zui's menuBar has no
+    // style for its popups apart from its bar.
+    var scope: @import("../region.zig").Scope = undefined;
+    scope.begin(f, v.regions.get(.title_bar));
+    defer scope.end(f);
     const line = @max(1, @round(f.scale));
     if (!ownFrame(f)) {
         const chosen = try menu_bar.build(f, rect, &v.keymap, state);

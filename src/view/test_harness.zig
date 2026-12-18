@@ -56,6 +56,8 @@ pub const Harness = struct {
     font: zui.Font,
     ui: zui.Ui,
     faces: [1]zui.text.Face,
+    sans: zui.Font,
+    ui_faces: [2]zui.text.Face,
     editor: Editor,
     view: View,
     w: zui.headless.Window,
@@ -65,7 +67,11 @@ pub const Harness = struct {
         h.font = try zui.Font.parse(zui.fonts.mono);
         h.ui = zui.Ui.init(gpa);
         h.faces = .{.{ .font = &h.font, .id = try h.ui.glyphs.addFont(h.font) }};
-        h.ui.faces = &h.faces; // widgets' font (the find bar's), as main sets it
+        // The interface in the bundled Inter, then the mono for what it
+        // lacks, as the app draws it (#366); the text in the mono.
+        h.sans = try zui.Font.parse(zui.fonts.sans);
+        h.ui_faces = .{ .{ .font = &h.sans, .id = try h.ui.glyphs.addFont(h.sans) }, h.faces[0] };
+        h.ui.faces = &h.ui_faces;
         // The find bar shows at once, not sliding in over frames.
         h.ui.reduced_motion = true;
         h.ui.confirm_close = true; // as main sets it (#60)
@@ -507,6 +513,8 @@ pub const LspRig = struct {
     font: zui.Font,
     ui: zui.Ui,
     faces: [1]zui.text.Face,
+    sans: zui.Font,
+    ui_faces: [2]zui.text.Face,
     view: View,
     w: zui.headless.Window,
     arena: std.heap.ArenaAllocator,
@@ -536,7 +544,11 @@ pub const LspRig = struct {
         r.font = try zui.Font.parse(zui.fonts.mono);
         r.ui = zui.Ui.init(gpa);
         r.faces = .{.{ .font = &r.font, .id = try r.ui.glyphs.addFont(r.font) }};
-        r.ui.faces = &r.faces;
+        // The interface in the bundled Inter, then the mono for what it
+        // lacks, as the app draws it (#366); the text in the mono.
+        r.sans = try zui.Font.parse(zui.fonts.sans);
+        r.ui_faces = .{ .{ .font = &r.sans, .id = try r.ui.glyphs.addFont(r.sans) }, r.faces[0] };
+        r.ui.faces = &r.ui_faces;
         r.ui.reduced_motion = true;
         r.view = try View.init(gpa, &r.faces, &o.doc.editor);
         try r.view.show(&o.doc.editor, &o.doc, null);

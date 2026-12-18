@@ -12,43 +12,84 @@ const Servers = @import("../lsp/Servers.zig");
 const Buffer = Editor.Buffer;
 const View = @import("../view.zig").View;
 const clipTo = @import("draw.zig").clipTo;
+const md = @import("../markdown.zig");
+const md_blocks = @import("../markdown_blocks.zig");
 
 /// `show_hover`'s answer for the caret, whole, in a popup by it
-/// (Escape or a press outside closes it).
-// ponytail: plain text, as the server wrote it (Markdown's marks show);
-// taller than 60% of the window, it's cut (no scrolling).
+/// (Escape or a press outside closes it): the card the pointer's hover
+/// shows too (#367).
 pub fn hoverPopup(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, caret: usize, anchor: zui.DrawList.Rect, text_id: zui.Id) !void {
     if (!sv.hover.popup) return;
     const h = sv.hoverAt(doc, caret) orelse {
         sv.hover.popup = false;
         return;
     };
-    const text = try plainHover(f.arena, h.text.?);
-    const s = f.scale;
-    const pad = @round(f.theme.spacing.sm * s);
-    const bar = @round(8 * s);
-    const w = @round(@min(f.width * 0.8, 560 * s));
-    const c = try zui.widgets.richLabelContent(f, text, &.{}, .{});
-    const content_h: f64 = c.height(c.ctx, w - 2 * pad - bar);
-    const height: f32 = @floatCast(@round(@min(content_h + 2 * pad, f.height * 0.6)));
-    if (try zui.widgets.beginPopup(f, @src(), &sv.hover.popup, anchor, w, height, .{ .role = .tooltip, .label = "Documentation" })) |r| {
-        const view: zui.DrawList.Rect = .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
-        const sid = f.id(@src(), 0);
-        const sc = try f.state(zui.Scroll, sid);
-        const bounds: zui.Scroll.Bounds = .{ .hit = view, .view = view, .content_w = view.w, .content_h = content_h, .step = 3 * v.geometry.line_h, .bar = bar };
-        try sc.update(f, sid, bounds);
-        try sc.begin(f, view);
-        const res = try zui.widgets.richLabel(f, @src(), .{ .x = view.x, .y = view.y - @as(f32, @floatCast(sc.y)), .w = @max(0, view.w - bar), .h = @floatCast(content_h) }, text, &.{}, .{ .selectable = true });
-        try sc.end(f);
-        try sc.bars(f, sid, bounds, f.theme.scrollbar());
-        v.hover_label = res.id;
-        if (v.hover_focus) f.focus(res.id);
+    const c = try Card.of(v, f, h.text.?, h.plain);
+    if (try zui.widgets.beginPopup(f, @src(), &sv.hover.popup, anchor, c.w, c.h, .{ .role = .tooltip, .label = "Documentation" })) |r| {
+        // The popup's own padding is the card's.
+        const pad = @round(f.theme.spacing.sm * f.scale);
+        const first = try c.draw(v, f, .{ .x = r.x - pad, .y = r.y - pad, .w = r.w + 2 * pad, .h = r.h + 2 * pad }, 1);
+        v.hover_label = first;
+        if (v.hover_focus) f.focus(first);
         v.hover_focus = false;
         try zui.widgets.endPopup(f);
     }
     // Closed with the keys inside (Escape): back to the text.
     if (!sv.hover.popup) if (f.input) |in| if (in.focused == v.hover_label) f.focus(text_id);
 }
+
+/// A hover's answer as a card (#367): its Markdown parsed, the leading
+/// code block (the signature) in the editor's font over a rule, the
+/// rest drawn; about 80 columns wide, at most 60% of the window tall,
+/// scrolled past that.
+pub const Card = struct {
+    blocks: []const md.Block,
+    opts: md_blocks.Options,
+    content_h: f32,
+    w: f32,
+    h: f32,
+
+    pub fn of(v: *const View, f: *zui.Ui.Frame, text: []const u8, plain: bool) !Card {
+        const s = f.scale;
+        const pad = @round(f.theme.spacing.md * s);
+        const bar = @round(8 * s);
+        // Plain text as written (#379 review): one fenced block, never
+        // read as Markdown.
+        const source = if (plain) blk: {
+            const ticks = @max(3, @import("../lsp/Client.zig").longestTicks(text) + 1);
+            var b: std.ArrayList(u8) = .empty;
+            try b.appendNTimes(f.arena, '`', ticks);
+            try b.print(f.arena, "\n{s}\n", .{text});
+            try b.appendNTimes(f.arena, '`', ticks);
+            break :blk b.items;
+        } else text;
+        const blocks = try md.parse(f.arena, source);
+        const opts: md_blocks.Options = .{ .code_faces = v.faces, .signature = true };
+        const w = @round(@min(f.width * 0.8, 80 * v.geometry.column_w + 2 * pad + bar));
+        const content_h = try md_blocks.height(f, blocks, w - 2 * pad - bar, opts);
+        return .{ .blocks = blocks, .opts = opts, .content_h = content_h, .w = w, .h = @round(@min(content_h + 2 * pad, f.height * 0.6)) };
+    }
+
+    /// Drawn in `r`, scrolled; the first label's id (focused for keys).
+    pub fn draw(c: Card, v: *const View, f: *zui.Ui.Frame, r: zui.DrawList.Rect, key: u64) !zui.Id {
+        const s = f.scale;
+        const pad = @round(f.theme.spacing.md * s);
+        const bar = @round(8 * s);
+        const sid = f.id(@src(), key);
+        const sc = try f.state(zui.Scroll, sid);
+        const bounds: zui.Scroll.Bounds = .{ .hit = r, .view = r, .content_w = r.w, .content_h = c.content_h + 2 * pad, .step = 3 * v.geometry.line_h, .bar = bar };
+        try sc.update(f, sid, bounds);
+        try sc.begin(f, r);
+        var opts = c.opts;
+        opts.key = key;
+        var first: zui.Id = .none;
+        opts.first = &first;
+        _ = try md_blocks.draw(f, c.blocks, r.x + pad, r.y + pad - @as(f32, @floatCast(sc.y)), r.w - 2 * pad - bar, opts);
+        try sc.end(f);
+        try sc.bars(f, sid, bounds, f.theme.scrollbar());
+        return first;
+    }
+};
 
 /// A hover's text as read and shown: Markdown's code fences left out.
 // ponytail: other Markdown marks stay (`**`, `#`); a renderer is #626's.
@@ -144,15 +185,21 @@ pub fn hoverOpen(v: *const View) bool {
 }
 
 /// The pointer resting on the text past `View.hover_rest_ms` asks the
-/// language server about what's under it; its answer's first line
-/// shows as a tooltip by what it's about while the pointer stays on
-/// it, or on the tooltip.
-// ponytail: one line (zui's tooltip: forinda/z-ui#626); the whole
-// text is `show_hover`'s. The rest is timed here, not by zui's
-// tooltip (its text comes later: forinda/z-ui#634).
+/// language server about what's under it; its answer shows whole as a
+/// card by what it's about (#367), kept while the pointer is on either
+/// (WCAG 1.4.13: to scroll it, select and copy), hidden by a key until
+/// the pointer moves.
+// ponytail: in the window's own layer, not a surface of its own: zui's
+// popups take a grab, its tooltips no input.
 pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_view: zui.DrawList.Rect) !void {
     for (f.events) |e| switch (e) {
-        .key, .text => v.resting = false,
+        .key, .text => {
+            // Copying the card's text (#379 review): it stays for that.
+            if (e == .key and e.key.mods.ctrl and (e.key.key == .c or e.key.key == .insert) and onCard(v, f)) continue;
+            v.resting = false;
+            v.hover_tip = null;
+            v.tip_hushed = true;
+        },
         else => {},
     };
     const p = f.pointer orelse {
@@ -161,10 +208,17 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
         return;
     };
     if (v.rest_point == null or v.rest_point.?.x != p.x or v.rest_point.?.y != p.y) {
+        if (v.rest_point != null) v.tip_hushed = false;
         v.rest_point = p;
         v.rest_since = f.time_ms;
         v.resting = true;
     }
+    // On the card: kept.
+    const s = f.scale;
+    if (v.hover_tip != null) if (v.hover_card) |cr| {
+        const m = @round(6 * s);
+        if (p.x >= cr.x - m and p.x < cr.x + cr.w + m and p.y >= cr.y - m and p.y < cr.y + cr.h + m) return try drawTip(v, f, sv, doc);
+    };
     if (p.x < text_view.x or p.x >= text_view.x + text_view.w or p.y < text_view.y or p.y >= text_view.y + text_view.h) {
         v.hover_tip = null;
         return;
@@ -186,7 +240,7 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
         }
     }.x;
     const on_glyph = on_row and at < le and p.x < x_of(v, at) + 2 * g.column_w;
-    const under = if (on_glyph) sv.hoverAt(doc, at) else null;
+    const under = if (on_glyph and !v.tip_hushed and !sv.hover.popup) sv.hoverAt(doc, at) else null;
     if (under) |h| {
         // By what it's about, on this row.
         const a = @max(h.start, ls);
@@ -194,19 +248,9 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
         const x0 = x_of(v, a);
         const rect: zui.DrawList.Rect = .{ .x = x0, .y = row_y, .w = @max(g.column_w, x_of(v, b) - x0), .h = g.line_h };
         v.hover_tip = if (clipTo(rect, text_view)) |r| .{ .rect = r, .key = @as(u64, h.start) *% 31 +% h.at } else null;
-    } else if (v.hover_tip) |t| {
-        // Off the row the last one showed on (on the tooltip): kept
-        // while that answer stands.
-        const h = sv.hoverAt(doc, sv.hover.at);
-        if ((p.y >= t.rect.y and p.y < t.rect.y + t.rect.h) or h == null or @as(u64, h.?.start) *% 31 +% h.?.at != t.key) v.hover_tip = null;
-    }
-    if (v.hover_tip) |t| {
-        const h = sv.hoverAt(doc, sv.hover.at).?;
-        const first = firstTextLine(h.text.?);
-        const said = if (first.len > 120 or first.len < h.text.?.len) try std.mem.concat(f.arena, u8, &.{ cutText(first, 120), "…" }) else first;
-        try zui.widgets.tooltip(f, @src(), t.rect, said, .{ .widget = .none, .key = t.key, .delay_ms = 0 });
-        return;
-    }
+    } else v.hover_tip = null; // off it and off the card
+    if (v.hover_tip != null) return try drawTip(v, f, sv, doc);
+    v.hover_card = null;
     // Not while `show_hover` waits or shows.
     if (!on_glyph or !v.resting or sv.hover.popup or (sv.hover.keyboard and sv.hover.text == null and sv.hover.id != null)) return;
     const rested = f.time_ms - v.rest_since;
@@ -217,6 +261,54 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
     }
     v.resting = false; // asked once per rest
     _ = try sv.askHover(doc, at, false);
+}
+
+/// The pointer's card, below what it's about (above when there's no
+/// room), in the window.
+fn drawTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document) !void {
+    const t = v.hover_tip.?;
+    const h = sv.hoverAt(doc, sv.hover.at) orelse {
+        v.hover_tip = null;
+        v.hover_card = null;
+        return;
+    };
+    var c = try Card.of(v, f, h.text.?, h.plain);
+    const s = f.scale;
+    const gap = @round(f.theme.spacing.xs * s);
+    // Below the name, else above; too tall for either, on the side with
+    // more room, cut to it (scrolled): always in the window (#379 review).
+    const below = f.height - (t.rect.y + t.rect.h + gap);
+    const above = t.rect.y - gap;
+    var y = t.rect.y + t.rect.h + gap;
+    if (c.h > below) {
+        if (c.h <= above) {
+            y = above - c.h;
+        } else if (above > below) {
+            c.h = @max(0, above);
+            y = 0;
+        } else c.h = @max(0, below);
+    }
+    const r: zui.DrawList.Rect = .{ .x = @max(0, @min(t.rect.x, f.width - c.w)), .y = @max(0, y), .w = c.w, .h = c.h };
+    v.hover_card = r;
+    try f.pushLayer(.popup);
+    defer f.popLayer() catch {};
+    const radius = f.theme.radii.md * s;
+    const col = f.theme.colors;
+    try f.add(.{ .shadow = .{ .rect = r, .color = .hexa(0x00000040), .blur = 16 * s, .radius = .all(radius) } });
+    try f.add(.{ .rect = .{ .rect = r, .color = col.surface, .radius = .all(radius) } });
+    try f.add(.{ .border = .{ .rect = r, .color = if (f.theme.level == .aaa) col.border else col.control_hover, .width = @max(1, @round(s)), .radius = .all(radius) } });
+    const id = f.id(@src(), t.key);
+    _ = try f.interact(id, r, .{ .block = true });
+    try f.beginNode(.{ .id = id, .role = .tooltip, .label = "Documentation", .bounds = r });
+    defer f.endNode();
+    _ = try c.draw(v, f, r, t.key);
+}
+
+/// The pointer on the card shown.
+fn onCard(v: *const View, f: *const zui.Ui.Frame) bool {
+    const r = v.hover_card orelse return false;
+    const p = f.pointer orelse return false;
+    return p.x >= r.x and p.x < r.x + r.w and p.y >= r.y and p.y < r.y + r.h;
 }
 
 /// What the servers have to say, in the window.

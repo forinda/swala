@@ -328,7 +328,9 @@ fn imageLine(t: []const u8) ?struct { alt: []const u8, src: []const u8 } {
 }
 
 /// A link at `t[at]` (its `[`): its label, target, and where it ends.
-fn link(t: []const u8, at: usize) ?struct { label: []const u8, url: []const u8, end: usize } {
+const Link = struct { label: []const u8, url: []const u8, end: usize };
+
+fn link(t: []const u8, at: usize) ?Link {
     var depth: usize = 0;
     var i = at;
     const close = while (i < t.len) : (i += 1) {
@@ -342,8 +344,14 @@ fn link(t: []const u8, at: usize) ?struct { label: []const u8, url: []const u8, 
             else => {},
         }
     } else return null;
+    return linkFrom(t, at, close, null);
+}
+
+/// The rest of a link whose `[` at `at` closes at `close`: `(` right
+/// after, its target to the next `)` (through `paren` when given).
+fn linkFrom(t: []const u8, at: usize, close: usize, paren: ?*Seen) ?Link {
     if (close + 1 >= t.len or t[close + 1] != '(') return null;
-    const end = std.mem.indexOfScalarPos(u8, t, close + 2, ')') orelse return null;
+    const end = (if (paren) |m| m.find(t, close + 2, ")") else std.mem.indexOfScalarPos(u8, t, close + 2, ')')) orelse return null;
     var url = std.mem.trim(u8, t[close + 2 .. end], " \t");
     // A title after the target: `(x.png "Title")`.
     if (std.mem.indexOfAny(u8, url, " \t")) |sp| url = url[0..sp];
@@ -369,6 +377,46 @@ fn inlineOf(a: std.mem.Allocator, raw: []const u8) !Inline {
     return .{ .text = w.text.items, .spans = w.spans.items };
 }
 
+/// A forward search in one run of text (#379 review): its starts only
+/// grow, so what it found answers every later start up to there, and
+/// nothing found answers every later start: each byte looked at once,
+/// not once per opener (a paragraph of `<` or `[a](` was quadratic).
+const Seen = struct {
+    from: usize = 0,
+    at: ?usize = null,
+    valid: bool = false,
+
+    fn find(m: *Seen, s: []const u8, pos: usize, needle: []const u8) ?usize {
+        if (m.valid and pos >= m.from) {
+            const a = m.at orelse return null;
+            if (pos <= a) return a;
+        }
+        const r = if (pos <= s.len) std.mem.indexOfPos(u8, s, pos, needle) else null;
+        m.* = .{ .from = pos, .at = r, .valid = true };
+        return r;
+    }
+};
+
+/// Where each `[` in `s` closes (the `]` bringing its depth back), in
+/// one pass; `none` for one that doesn't. Escapes as `link` reads them.
+fn bracketMatches(a: std.mem.Allocator, s: []const u8) error{OutOfMemory}![]u32 {
+    const out = try a.alloc(u32, s.len);
+    @memset(out, none);
+    var stack: std.ArrayList(u32) = .empty;
+    defer stack.deinit(a);
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) switch (s[i]) {
+        '\\' => i += 1,
+        '[' => try stack.append(a, @intCast(i)),
+        ']' => if (stack.pop()) |o| {
+            out[o] = @intCast(i);
+        },
+        else => {},
+    };
+    return out;
+}
+const none = std.math.maxInt(u32);
+
 const Writer = struct {
     a: std.mem.Allocator,
     text: std.ArrayList(u8) = .empty,
@@ -393,6 +441,14 @@ const Writer = struct {
 
     fn run(w: *Writer, s: []const u8, style: Style, url: ?[]const u8, depth: usize) error{OutOfMemory}!void {
         if (depth >= max_depth) return w.emit(s, style, url);
+        // Searches remembered for this run (#379 review): linear.
+        var gt: Seen = .{};
+        var tilde: Seen = .{};
+        var paren: Seen = .{};
+        var ticks_none: [8]usize = @splat(std.math.maxInt(usize));
+        var emph_none: [2][3]usize = @splat(@splat(std.math.maxInt(usize)));
+        var closes: ?[]u32 = null;
+        defer if (closes) |c| w.a.free(c);
         var i: usize = 0;
         while (i < s.len) {
             const c = s[i];
@@ -403,7 +459,8 @@ const Writer = struct {
             }
             if (c == '`') {
                 const n = runOf(s, i);
-                if (closingTicks(s, i + n, n)) |close| {
+                const known_none = n <= ticks_none.len and i + n >= ticks_none[n - 1];
+                if (if (known_none) null else closingTicks(s, i + n, n)) |close| {
                     var code = s[i + n .. close];
                     if (code.len >= 2 and code[0] == ' ' and code[code.len - 1] == ' ') code = code[1 .. code.len - 1];
                     var st = style;
@@ -411,23 +468,27 @@ const Writer = struct {
                     try w.emit(code, st, url);
                     i = close + n;
                 } else {
+                    if (n <= ticks_none.len) ticks_none[n - 1] = @min(ticks_none[n - 1], i + n);
                     try w.emit(s[i .. i + n], style, url);
                     i += n;
                 }
                 continue;
             }
-            if (c == '!' and i + 1 < s.len and s[i + 1] == '[') if (link(s, i + 1)) |l| {
+            if ((c == '!' and i + 1 < s.len and s[i + 1] == '[') or (c == '[' and url == null)) if (closes == null) {
+                closes = try bracketMatches(w.a, s);
+            };
+            if (c == '!' and i + 1 < s.len and s[i + 1] == '[') if (closes.?[i + 1] != none) if (linkFrom(s, i + 1, closes.?[i + 1], &paren)) |l| {
                 // An image among text: its alt text.
                 try w.run(l.label, style, url, depth + 1);
                 i = l.end;
                 continue;
             };
-            if (c == '[' and url == null) if (link(s, i)) |l| {
+            if (c == '[' and url == null) if (closes.?[i] != none) if (linkFrom(s, i, closes.?[i], &paren)) |l| {
                 try w.run(l.label, style, l.url, depth + 1);
                 i = l.end;
                 continue;
             };
-            if (c == '<' and url == null) if (std.mem.indexOfScalarPos(u8, s, i + 1, '>')) |close| {
+            if (c == '<' and url == null) if (gt.find(s, i + 1, ">")) |close| {
                 const inner = s[i + 1 .. close];
                 if (autolink(inner)) {
                     try w.emit(inner, style, inner);
@@ -435,7 +496,7 @@ const Writer = struct {
                     continue;
                 }
             };
-            if (c == '~' and i + 1 < s.len and s[i + 1] == '~') if (std.mem.indexOfPos(u8, s, i + 2, "~~")) |close| if (close > i + 2) {
+            if (c == '~' and i + 1 < s.len and s[i + 1] == '~') if (tilde.find(s, i + 2, "~~")) |close| if (close > i + 2) {
                 var st = style;
                 st.strike = true;
                 try w.run(s[i + 2 .. close], st, url, depth + 1);
@@ -445,13 +506,17 @@ const Writer = struct {
             if (c == '*' or c == '_') {
                 const n = runOf(s, i);
                 const opens = n <= 3 and i + n < s.len and s[i + n] != ' ' and (c == '*' or i == 0 or !std.ascii.isAlphanumeric(s[i - 1]));
-                if (opens) if (closingRun(s, i + n, c, n)) |close| {
+                const ek: usize = if (c == '*') 0 else 1;
+                const emph_known = opens and i + n >= emph_none[ek][n - 1];
+                if (opens and !emph_known) if (closingRun(s, i + n, c, n)) |close| {
                     var st = style;
                     if (n >= 2) st.bold = true;
                     if (n != 2) st.italic = true;
                     try w.run(s[i + n .. close], st, url, depth + 1);
                     i = close + n;
                     continue;
+                } else {
+                    emph_none[ek][n - 1] = @min(emph_none[ek][n - 1], i + n);
                 };
                 try w.emit(s[i .. i + n], style, url);
                 i += n;
@@ -647,6 +712,31 @@ test "hostile documents stay within bounds" {
         for (try parse(a, buf[0..n])) |b| {
             for (b.body.spans) |s| try testing.expect(s.start <= s.end and s.end <= b.body.text.len);
             for (b.cells) |c| for (c.spans) |s| try testing.expect(s.start <= s.end and s.end <= c.text.len);
+        }
+    }
+}
+
+test "markdown (#379 review): unmatched openers don't make a paragraph quadratic: [, [a](, <, ~~, `, * and nesting each parse at once" {
+    const gpa = std.testing.allocator;
+    const n = 200_000;
+    const shapes = [_][]const u8{ "[", "[a](", "<", "~~x", "`` ", "**a ", "[", "_a " };
+    for (shapes, 0..) |piece, k| {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(gpa);
+        // The last shape: brackets nested deep, closed, never a link.
+        if (k == shapes.len - 2) {
+            try text.appendNTimes(gpa, '[', n / 2);
+            try text.appendNTimes(gpa, ']', n / 2);
+        } else while (text.items.len < n) try text.appendSlice(gpa, piece);
+        if (k == 1) try text.append(gpa, ')'); // one far away: found, every time
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const t0 = std.Io.Clock.awake.now(std.testing.io);
+        _ = try parse(arena.allocator(), text.items);
+        const ms = t0.durationTo(std.Io.Clock.awake.now(std.testing.io)).toMilliseconds();
+        if (ms > 1000) {
+            std.debug.print("shape {d} ({s}) took {d} ms\n", .{ k, piece, ms });
+            return error.TestTooSlow;
         }
     }
 }

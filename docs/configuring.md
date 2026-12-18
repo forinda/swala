@@ -4,23 +4,26 @@
 
 Ctrl+Comma (or Open Settings in the palette, or the gear in the activity bar) opens a Settings tab with the
 settings most people change: tab width,
-line numbers, the theme and whether it follows the desktop's light or dark style or stays one, and the font. Each
-row says where its value comes from (built in, shipped with swala, set for this machine, or set by you); a value
-of yours has a Reset row, which takes it out of your file so the one below shows again. The theme and font apply
-at once.
+line numbers, the theme and whether it follows the desktop's light or dark style or stays one, and the fonts. The
+rows are flat, a faint line between them, under each section's name. Under each row's title it says where its
+value comes from (built in, shipped with swala, set for this machine, or set by you) and its key in config.json
+("Set by you · tab_width"); a value of yours has a Reset row, which takes it out of your file so the one below
+shows again. The theme and fonts apply at once. Open config.json at the top opens your own file (made, as `{}`,
+when you have none yet), never the shipped or the machine's.
 
 A sidebar on the left lists the sections: Editor, Appearance, Font, Terminal, then Plugins with each plugin that has
-settings under it. Picking a section scrolls the page to it, and the sidebar follows as you scroll; Up and Down in it
+settings under it, its icon before its name. A plugin's page starts with its icon, name, version and publisher, and
+Show details opens its details tab. Picking a section scrolls the page to it, and the sidebar follows as you scroll; Up and Down in it
 move between sections. The search above both finds settings by their title or their key in config.json (`tab_width`,
 `terminal.font`), plugins' too: only the rows that match show, the sidebar keeps the sections that have any, each
 with how many, and the count is said above the rows. In a narrow window the sidebar folds into a Section list above
 the rows.
 
-The Font rows pick from the fonts installed: type to search, Enter to pick (a family that isn't installed can be
+The Editor font and Fallback font rows pick from the fonts installed: type to search, Enter to pick (a family that isn't installed can be
 typed too, and its row says so). "Show only monospaced fonts", on by default, keeps proportional families out of
-the Font list. The Fallback font draws the characters the font lacks (CJK, Greek, symbols); any family, or None.
+the Editor font list. The Fallback font draws the characters the font lacks (CJK, Greek, symbols); any family, or None.
 They write `"font": "<font>, <fallback>"`; families past the second, written by hand, are kept. A preview of code
-in the font shows under the rows. While `$SWALA_FONT` is set, the Font row says so and the font written waits for a
+in the font shows under the rows. While `$SWALA_FONT` is set, the Editor font row says so and the font written waits for a
 run without it.
 
 "Move into New Window" at the top moves the settings into a window of their own, and "Move into Main Window" there
@@ -66,6 +69,8 @@ isn't JSON is left out whole, and the layers below it still apply.
   "font": "JetBrains Mono, monospace", // fonts in order, the bundled JetBrains Mono always last
   "theme": "dark",                     // dark, light, or a theme file's name
   "font_size": 14,                     // logical pixels, 6 to 72
+  "ui_font": null,                     // the interface's; null: the bundled Inter
+  "ui_font_size": null,                // null: 14
   "terminal.font": null,               // the terminal's; null: the editor's
   "terminal.font_size": null,
   "terminal.profiles": { "fish": { "path": "fish", "args": ["-l"] } },
@@ -92,7 +97,9 @@ isn't JSON is left out whole, and the layers below it still apply.
 
 | Setting | Default | What |
 |---|---|---|
-| `font` | `"monospace"` | Font families in order, comma-separated (`SWALA_FONT` wins over it) |
+| `font` | `"monospace"` | The text's font families in order, comma-separated (`SWALA_FONT` wins over it); the interface doesn't use them |
+| `ui_font` | `null` | The interface's fonts (menus, panels, dialogs, settings), as `font`; `null` draws it in the bundled Inter on every system. Characters Inter lacks come from the system's sans fonts when swala has read its font list (a `font` naming a family, or the font picker), else the bundled JetBrains Mono: never the editor's `font` unless `ui_font` names it |
+| `ui_font_size` | `null` | The interface's text size, 6 to 72 (headings and small text in proportion); `null`, 14 |
 | `theme` | `"default"` | a theme, drawn light or dark as your desktop's color scheme says: `default` (swala's pair: `vscode`, VS Code's Dark Modern and Light Modern colors, raised where they don't read at 4.5:1; swala isn't VS Code), `zui` (the toolkit's own pair, the default before 0.3.0), `dark` or `light` (always that one of `zui`), or a theme's `<name>` (one may inherit `vscode-dark` or `vscode-light`); `{ "light": "<name>", "dark": "<name>" }` picks one for each |
 | `font_size` | `14` | The text's size in logical pixels, 6 to 72; Ctrl+= and Ctrl+- zoom it for the run |
 | `terminal.font` | `null` | The integrated terminal's fonts, as `font`; `null` draws it in the editor's font, following it when that changes. A family that isn't installed: the editor's, warned of in the log |

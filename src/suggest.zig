@@ -62,6 +62,10 @@ pub const Entry = struct {
     description: []const u8 = "",
     publisher: []const u8 = "",
     tags: []const []const u8 = &.{},
+    /// Its icon (#360), for Browse before it's installed: an https URL
+    /// and its SHA-256; both "" when the index gives none or a bad one.
+    icon_url: []const u8 = "",
+    icon_sha256: []const u8 = "",
 };
 
 /// The same id in another source than the one used (#104).
@@ -135,6 +139,12 @@ fn line(o: std.json.ObjectMap, key: []const u8) []const u8 {
     return if (plugin.shown(t)) t else "";
 }
 
+fn sha256Ok(sum: []const u8) bool {
+    return sum.len == 64 and for (sum) |c| {
+        if (!std.ascii.isDigit(c) and (c < 'a' or c > 'f')) break false;
+    } else true;
+}
+
 fn entryOf(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }!Entry {
     if (v != .object) return error.Bad;
     const o = v.object;
@@ -147,9 +157,15 @@ fn entryOf(a: std.mem.Allocator, v: std.json.Value) error{ OutOfMemory, Bad }!En
     const source = text(o, "source") catch "";
     if (httpsUrl(source)) e.source = source;
     const sum = text(o, "sha256") catch "";
-    if (sum.len == 64 and for (sum) |c| {
-        if (!std.ascii.isDigit(c) and (c < 'a' or c > 'f')) break false;
-    } else true) e.sha256 = sum;
+    if (sha256Ok(sum)) e.sha256 = sum;
+    if (o.get("icon")) |iv| if (iv == .object) {
+        const iu = text(iv.object, "url") catch "";
+        const is = text(iv.object, "sha256") catch "";
+        if (httpsUrl(iu) and sha256Ok(is)) {
+            e.icon_url = iu;
+            e.icon_sha256 = is;
+        }
+    };
     if (o.get("size")) |n| if (n == .integer and n.integer >= 0) {
         e.size = @intCast(n.integer);
     };
@@ -382,4 +398,24 @@ test "index text that could pass for other text is left out" {
     try testing.expectEqual(1, i.entries.len);
     try testing.expectEqualStrings("ok", i.entries[0].id);
     try testing.expectEqualStrings("", i.entries[0].description);
+}
+
+test "the index (#360): a plugin's icon, an https URL and its SHA-256; anything else left out" {
+    const sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    const text_ =
+        \\{ "schema": 1, "plugins": [
+        \\  { "id": "a", "version": "0.1.0", "name": "A", "swala": ">=0.3.0", "icon": { "url": "https://example.org/a.svg", "sha256": "SUM" } },
+        \\  { "id": "b", "version": "0.1.0", "name": "B", "swala": ">=0.3.0", "icon": { "url": "http://example.org/b.svg", "sha256": "SUM" } },
+        \\  { "id": "c", "version": "0.1.0", "name": "C", "swala": ">=0.3.0", "icon": { "url": "https://example.org/c.svg", "sha256": "ab" } },
+        \\  { "id": "d", "version": "0.1.0", "name": "D", "swala": ">=0.3.0", "icon": "https://example.org/d.svg" }
+        \\] }
+    ;
+    const t = try std.mem.replaceOwned(u8, testing.allocator, text_, "SUM", sum);
+    defer testing.allocator.free(t);
+    var i = try parse(testing.allocator, t);
+    defer i.deinit();
+    try testing.expectEqual(4, i.entries.len);
+    try testing.expectEqualStrings("https://example.org/a.svg", i.entries[0].icon_url);
+    try testing.expectEqualStrings(sum, i.entries[0].icon_sha256);
+    for (i.entries[1..]) |e| try testing.expectEqualStrings("", e.icon_url);
 }

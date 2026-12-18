@@ -13,7 +13,11 @@ and your system in a few lines.
   desktop session's `PATH`. Debian's and Ubuntu's `~/.profile` add it at login once it exists; elsewhere add it there.
 - **Fonts:** swala uses the fonts `font` (or `SWALA_FONT`) names, `monospace` by default (the system's), then its
   bundled JetBrains Mono. A font it can't read is named in the log.
-- **Logs** go to stderr, or to `SWALA_LOG_FILE`. `SWALA_LOG=debug` shows everything but the terminal's screen, whose scopes (`stream`, `osc`, `screen`, …) show errors only unless named (`SWALA_LOG=stream:debug`).
+- **Logs** go to stderr, or to `SWALA_LOG_FILE`, and to Output's `swala` channel (Ctrl+K Ctrl+H). A language
+  server's own messages (its stderr) are in its channel there. `SWALA_LOG=debug` shows everything but the terminal's screen, whose scopes (`stream`, `osc`, `screen`, …) show errors only unless named (`SWALA_LOG=stream:debug`).
 - **No syntax colors for a language:** a grammar that crashed swala (loading its library, compiling its queries or
   parsing) is turned off, for its files and where other files embed it; delete its flag (`crashed-<language>-*`) in
-  `~/.local/state/swala` to try it again.
+  `~/.local/state/swala` to try it again. swala says so when it starts, and Output's `Grammars` channel names the flag
+  and the grammar's library. A grammar whose check failed before it was loaded (it crashed or hung its probe, or isn't a
+  grammar swala takes) is said the same way, with why; a new version of its library is checked again, or delete
+  `~/.cache/swala/grammars.txt` to check them all again.

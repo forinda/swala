@@ -165,7 +165,21 @@ var state: struct {
     io: ?std.Io = null,
     start: std.Io.Timestamp = .zero,
     file: ?std.Io.File = null,
+    /// The Output panel's store (#361): each line shown also goes to its
+    /// "swala" channel. Set once the window's app has one.
+    output: ?*Output = null,
 } = .{};
+
+const Output = @import("output.zig").Output;
+
+/// The channel of the Output panel swala's own lines go to.
+pub const channel = "swala";
+
+/// Each line shown from now on also goes to `o`'s `channel` (#361);
+/// null: no more. Set before other threads log, or after they're done.
+pub fn setOutput(o: ?*Output) void {
+    state.output = o;
+}
 
 /// Longest line written; longer ones end in "...".
 // ponytail: fixed buffer per line; switch to a streaming writer if long
@@ -216,6 +230,7 @@ pub fn logFn(comptime level: Level, comptime scope: @EnumLiteral(), comptime for
         w.end = buf.len;
     };
     const line = w.buffered();
+    if (state.output) |o| o.append(channel, line);
 
     // The stderr lock also serializes writes to the log file, so lines
     // from different threads never interleave.
@@ -339,4 +354,30 @@ test "log (#92): libghostty-vt's scopes show errors only, unless SWALA_LOG names
     try std.testing.expect(p.filter.enabled(.warn, "swala"));
     const named = parse("stream:debug", .warn);
     try std.testing.expect(named.filter.enabled(.warn, "stream"));
+}
+
+test "log lines shown go to the Output panel's swala channel too (#361); those filtered out don't" {
+    const saved = state;
+    defer state = saved;
+    var o: Output = .init(testing.allocator);
+    defer o.deinit();
+    // Written to a file, not the test's stderr.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try tmp.dir.createFile(testing.io, "log", .{});
+    defer f.close(testing.io);
+    state.io = testing.io;
+    state.file = f;
+    state.filter = parse("warn", .warn).filter;
+    setOutput(&o);
+    logFn(.info, .swala, "not {s}", .{"shown"});
+    try testing.expect(o.generation(channel) == null);
+    state.filter = parse("off,startup:debug", .warn).filter;
+    logFn(.info, .startup, "first frame in {d} ms", .{12});
+    setOutput(null);
+    logFn(.info, .startup, "after", .{});
+    const r = (try o.read(testing.allocator, channel)).?;
+    defer testing.allocator.free(r.text);
+    try testing.expect(std.mem.endsWith(u8, r.text, "info(startup): first frame in 12 ms\n"));
+    try testing.expectEqual(1, std.mem.count(u8, r.text, "\n"));
 }

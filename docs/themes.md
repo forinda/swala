@@ -56,6 +56,30 @@ which is used for dim text. A file's own terminal color under 4.5:1 is logged wh
 "terminal": { "background": "#11111b", "red": "#f38ba8", "bright_black": "#585b70" }
 ```
 
+`ui` also colors the window's regions apart: `title_bar`, `activity_bar`, `side_bar`, `panel` (the bottom panes)
+and `status_bar`, each an object of `background`, `foreground` and `border`; the activity bar also takes `active` (the
+open view's mark) and `badge` (its counts). Each is a color or a palette name. A region left out is drawn as before, in
+the window's surface and text colors. A region's text is raised, keeping its hue, to read at 4.5:1 on its background
+(7:1 under high contrast). The title bar's menus open in its colors.
+
+```jsonc
+"ui": {
+  "status_bar": { "background": "#007acc", "foreground": "#ffffff" },
+  "activity_bar": { "background": "#10141c", "active": "#ffb000" }
+}
+```
+
+The explorer colors each file's and folder's icon by what it is; files swala doesn't know are muted. `ui.icons` sets
+those colors by kind, each a color or a palette name: `javascript`, `typescript`, `json`, `markdown`, `zig`, `python`,
+`rust`, `go`, `c`, `html`, `css`, `shell`, `git`, `node`, `prettier`, `eslint`, `docker`, `env`, `image`, `archive`,
+and the folders `folder_src`, `folder_test`, `folder_github`, `folder_node_modules`, `folder_docs`. A kind left out
+takes the language's or tool's own color. Each is raised, keeping its hue, to read at 3:1 on the side bar (4.5:1 under
+high contrast). A plugin's icon set draws its own icons in the muted color.
+
+```jsonc
+"ui": { "icons": { "typescript": "blue", "folder_src": "#42a5f5" } }
+```
+
 ## High contrast
 
 When the desktop asks for high contrast, swala raises the theme's colors to 7:1, keeping their hues. A theme made for
