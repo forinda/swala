@@ -1523,7 +1523,7 @@ test "a folder's own settings: those that run programs wait for its trust (#152)
         const r = try app.running(arena.allocator());
         try std.testing.expect(r.layers.len > 0);
         try std.testing.expectEqualStrings("project", r.layers[0].kind);
-        try std.testing.expect(std.mem.endsWith(u8, r.layers[0].path, "project/.swala"));
+        try std.testing.expect(std.mem.endsWith(u8, r.layers[0].path, "project" ++ std.fs.path.sep_str ++ ".swala"));
     }
     try std.testing.expect(serverNamed(&config, "./run-me") == false);
     // Trusted: asked no more, and kept.
