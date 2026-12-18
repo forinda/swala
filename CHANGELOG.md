@@ -18,6 +18,7 @@ at the top of the next one.
 - **plugins:** grammar libraries and plugin folders checked against their budgets ([#351](https://github.com/forinda/swala/pull/351))
 - **plugins:** a Plugins view in the side bar, a plugin's details in a tab ([#350](https://github.com/forinda/swala/pull/350))
 - **settings:** a sidebar of sections and a search over every setting ([#349](https://github.com/forinda/swala/pull/349))
+- **terminal:** profiles, a default profile and Create New Terminal (With Profile) ([#346](https://github.com/forinda/swala/pull/346))
 - **terminal:** a font and size of its own, the editor's by default ([#342](https://github.com/forinda/swala/pull/342))
 - **hot-exit:** unsaved text backed up as you type, so a crash keeps it ([#341](https://github.com/forinda/swala/pull/341))
 - **info:** swala --info and Help › About swala ([#338](https://github.com/forinda/swala/pull/338))
@@ -51,8 +52,7 @@ at the top of the next one.
 
 - review fixes for the v0.5.0 batch ([#353](https://github.com/forinda/swala/pull/353))
 - **wasm:** compiled code checked against the interpreter before it runs ([#340](https://github.com/forinda/swala/pull/340))
-- second review of the v0.5.0 batch ([#343](https://github.com/forinda/swala/pull/343))
-- review of the v0.5.0 batch ([#343](https://github.com/forinda/swala/pull/343))
+- review of the v0.5.0 batch, twice over ([#343](https://github.com/forinda/swala/pull/343))
 - #332's second review: staging at the caret and by mode, probes cancelled, Quick Open's list, watch lists per folder ([#336](https://github.com/forinda/swala/pull/336))
 - Node offered by the server's own PATH, plugin code per copy, staging races, broken chords in the terminal (#332 review) ([#335](https://github.com/forinda/swala/pull/335))
 - **terminal:** Alt keys, a folder gone, shells reaped after closing, wide characters, OSC colors (#298 review) ([#314](https://github.com/forinda/swala/pull/314))
