@@ -67,6 +67,7 @@
 //! https://docs.helix-editor.com/themes.html#scopes
 
 const std = @import("std");
+const icons_mod = @import("icons.zig");
 const term_colors = @import("terminal/colors.zig");
 const plugin = @import("plugin.zig");
 const zui = @import("zui");
@@ -127,6 +128,9 @@ pub const Theme = struct {
     /// The terminal's colors a theme file set (#94); null: the presets
     /// for its variant (`terminalColors`).
     terminal: ?term_colors.Colors = null,
+    /// File icons' colors by kind a theme file set (#356, `ui.icons`);
+    /// null: the defaults (`icons.colorOf`).
+    icons: std.EnumArray(icons_mod.Kind, ?zui.Color) = .initFill(null),
     /// Owns `rules` and their names, for a loaded theme.
     arena: ?*std.heap.ArenaAllocator = null,
 
@@ -628,6 +632,19 @@ fn loadFile(a: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, name: []
         var uit = entries.iterator();
         next: while (uit.next()) |e| {
             const field = e.key_ptr.*;
+            if (std.mem.eql(u8, field, "icons")) {
+                const ip = p.at("icons");
+                const kinds = ip.object(e.value_ptr.*) orelse continue;
+                var kit = kinds.iterator();
+                while (kit.next()) |ke| {
+                    const kind = std.meta.stringToEnum(icons_mod.Kind, ke.key_ptr.*) orelse {
+                        log.warn("theme {s}: ui.icons.{s}: not an icon kind; left out", .{ file, ke.key_ptr.* });
+                        continue;
+                    };
+                    if (ip.at(ke.key_ptr.*).color(ke.value_ptr.*, &palette)) |c| t.icons.set(kind, c);
+                }
+                continue;
+            }
             inline for (comptime std.meta.fieldNames(zui.Theme.Colors)) |f_name| if (std.mem.eql(u8, field, f_name)) {
                 if (p.at(field).color(e.value_ptr.*, &palette)) |c| @field(t.ui.colors, f_name) = c;
                 continue :next;
@@ -1316,4 +1333,24 @@ test "theme (#332 review): whether a name is there follows its slot: the dark sl
     try testing.expect(Pair.there(testing.io, &dirs, &.{}, "lake", .dark));
     try testing.expect(!Pair.there(testing.io, &dirs, &.{}, "lake", .light));
     try testing.expect(Pair.there(testing.io, &dirs, &.{}, "sea", .light));
+}
+
+test "ui.icons (#356): a theme's icon colors by kind, from the palette too; an unknown kind or a bad color left out" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFiles(tmp.dir, &.{.{
+        "icons.json",
+        \\{
+        \\  "palette": { "blue": "#3178c6" },
+        \\  "ui": { "icons": { "typescript": "blue", "json": "#cbcb41", "cobol": "#ffffff", "zig": "nope" } }
+        \\}
+    }});
+    const was = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = was;
+    var t = try Theme.load(testing.allocator, testing.io, tmp.dir, "icons");
+    defer t.deinit();
+    try testing.expectEqual(zui.Color.hex(0x3178c6), t.icons.get(.typescript).?);
+    try testing.expectEqual(zui.Color.hex(0xcbcb41), t.icons.get(.json).?);
+    try testing.expectEqual(null, t.icons.get(.zig));
 }
