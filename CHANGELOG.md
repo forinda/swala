@@ -10,6 +10,12 @@ at the top of the next one.
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-18
+
+### Fixed
+
+- **cli:** swala --help prints the usage instead of opening a file named --help; unknown options refused ([#389](https://github.com/forinda/swala/pull/389))
+
 ## [0.6.1] - 2026-12-18
 
 ### Fixed
@@ -222,7 +228,8 @@ at the top of the next one.
 - **build:** read-only agents held to commands that read ([#42](https://github.com/forinda/swala/pull/42))
 - **build:** stacked pull requests each get a changelog line ([#40](https://github.com/forinda/swala/pull/40))
 
-[Unreleased]: https://github.com/forinda/swala/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/forinda/swala/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/forinda/swala/releases/tag/v0.6.2
 [0.6.1]: https://github.com/forinda/swala/releases/tag/v0.6.1
 [0.6.0]: https://github.com/forinda/swala/releases/tag/v0.6.0
 [0.5.0]: https://github.com/forinda/swala/releases/tag/v0.5.0
