@@ -230,6 +230,11 @@ pub fn main(init: std.process.Init) !u8 {
         if (args.len == 3) std.debug.print("usage: swala --plugin check <folder>...\n", .{});
         return if (bad == 0 and args.len > 3) 0 else 1;
     }
+    // `swala --plugin probe <library> <symbol>` (#362): a grammar tried,
+    // its queries on stdin; what swala runs before it loads one.
+    if (args.len == 5 and std.mem.eql(u8, std.mem.span(args[1]), "--plugin") and std.mem.eql(u8, std.mem.span(args[2]), "probe")) {
+        return @import("syntax/probe.zig").childMain(gpa, io, std.mem.span(args[3]), std.mem.span(args[4]));
+    }
     // `swala --plugin install|update|remove <id>`, `--plugin list` (#98).
     if (args.len >= 3 and args.len <= 4 and std.mem.eql(u8, std.mem.span(args[1]), "--plugin")) {
         log.init(io, env, null);
@@ -263,6 +268,17 @@ pub fn main(init: std.process.Init) !u8 {
     // Settings, fonts, theme, syntax, the file, the view and its keys
     // (startup.zig); config.json and keymap.json are watched for changes
     // while swala runs.
+    // #362: a plugin's grammar library tried in a child (this program,
+    // `--plugin probe`) before it's loaded here; answers kept in the cache
+    // folder. Set before anything opens a file.
+    var probe_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (comptime builtin.os.tag == .linux and languages.Library.loads_grammars) {
+        const cache: ?[]const u8 = if (startup.cacheDir(&probe_buf, env.get("XDG_CACHE_HOME"), env.get("HOME"))) |d|
+            std.fmt.bufPrint(probe_buf[d.len..], "{s}/grammars.txt", .{d}) catch null
+        else
+            null;
+        languages.prober = .{ .io = io, .argv = &.{ "/proc/self/exe", "--plugin", "probe" }, .cache = cache };
+    }
     var s: Startup = undefined;
     s.init(gpa, io, env, &ui, path, phases, true) catch |e| switch (e) {
         error.CannotOpen => {
@@ -512,8 +528,6 @@ const App = struct {
     files: ?*Files = null,
     /// What the fonts are loaded into (`Startup.setFont`).
     startup: ?*Startup = null,
-    /// `View.reportCrashes` has run (#361).
-    crashes_reported: bool = false,
     /// Their language servers: polled before the view, sent the
     /// frame's edits after it.
     servers: ?*Servers = null,
@@ -893,11 +907,8 @@ const App = struct {
             if (app.settings.id == f.window_id) try app.buildSettings(f, null);
             return;
         }
-        // #361: grammars that crashed swala last time, said once.
-        if (!app.crashes_reported) if (app.startup) |st| {
-            app.crashes_reported = true;
-            app.view.reportCrashes(&st.set);
-        };
+        // #361, #362: grammars that can't be used, each said once.
+        if (app.startup) |st| app.view.reportCrashes(&st.set);
         app.timeStartup(f);
         if (app.followContrast()) f.redraw_in = 0;
         app.followScheme(f);
@@ -2140,6 +2151,7 @@ test {
     _ = @import("find_bar.zig");
     _ = @import("syntax/lexer.zig");
     _ = @import("syntax/crash.zig");
+    _ = @import("syntax/probe.zig");
     _ = @import("lines.zig");
     _ = @import("view.zig");
     _ = @import("rope.zig");

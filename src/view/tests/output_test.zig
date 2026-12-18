@@ -115,3 +115,37 @@ test "output (#361): a grammar that crashed swala last time: said once in a warn
     try h.frame();
     try std.testing.expect(harness.nodeWith(&h.ui, .alert, "python's grammar") == null);
 }
+
+test "output (#362): a plugin's grammar its probe refused or that crashed its probe: said once, why in Output's Grammars channel" {
+    const level = std.testing.log_level;
+    defer std.testing.log_level = level;
+    std.testing.log_level = .err;
+    const highlight = @import("../../syntax/highlight.zig");
+    const languages = @import("../../syntax/languages.zig");
+    var h: Harness = undefined;
+    try h.init("x\n");
+    defer h.deinit();
+    var out: Output = .init(std.testing.allocator);
+    defer out.deinit();
+    h.view.output = &out;
+    var lib: languages.Library = .{ .path = "/p/ruby/ruby.so", .symbol = "tree_sitter_ruby" };
+    lib.probed = .{ .crashed = 11 };
+    const rb: languages.Language = .{ .names = &.{"ruby"}, .extensions = &.{".rb"}, .library = &lib, .highlights = "", .injections = "" };
+    const list = [_]*const languages.Language{&rb};
+    languages.plugins = &list;
+    defer languages.plugins = &.{};
+    var set = highlight.Set.init(std.testing.allocator, &@import("../../theme.zig").Theme.dark);
+    defer set.deinit();
+    h.view.reportCrashes(&set);
+    try h.w.resize(800, 500, 1);
+    try h.frame();
+    try h.frame();
+    _ = harness.nodeWith(&h.ui, .alert, "ruby's grammar crashed its check") orelse return error.TestNotSaid;
+    const got = (try out.read(std.testing.allocator, "Grammars")) orelse return error.TestNoChannel;
+    defer std.testing.allocator.free(got.text);
+    try std.testing.expectEqualStrings("ruby: /p/ruby/ruby.so: it crashed its probe (signal 11); colored by a lexer, never loaded into swala.\n", got.text);
+    h.view.reportCrashes(&set);
+    const again = (try out.read(std.testing.allocator, "Grammars")).?;
+    defer std.testing.allocator.free(again.text);
+    try std.testing.expectEqual(got.text.len, again.text.len);
+}

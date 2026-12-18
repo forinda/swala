@@ -18,4 +18,6 @@ and your system in a few lines.
 - **No syntax colors for a language:** a grammar that crashed swala (loading its library, compiling its queries or
   parsing) is turned off, for its files and where other files embed it; delete its flag (`crashed-<language>-*`) in
   `~/.local/state/swala` to try it again. swala says so when it starts, and Output's `Grammars` channel names the flag
-  and the grammar's library.
+  and the grammar's library. A grammar whose check failed before it was loaded (it crashed or hung its probe, or isn't a
+  grammar swala takes) is said the same way, with why; a new version of its library is checked again, or delete
+  `~/.cache/swala/grammars.txt` to check them all again.

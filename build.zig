@@ -45,6 +45,14 @@ pub fn build(b: *std.Build) void {
     test_grammar.root_module.addIncludePath(b.path("vendor/tree-sitter-json/src"));
     test_grammar.root_module.addCMacro("tree_sitter_json", "tree_sitter_testgrammar");
     options.addOptionPath("test_grammar", test_grammar.getEmittedBin());
+    // The grammar probe's tests (#362): grammar functions that fault, hang
+    // or are too old, and the probe's child side as a program of its own.
+    const faults = b.addLibrary(.{ .name = "test-grammar-faults", .linkage = .dynamic, .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }) });
+    faults.root_module.addCSourceFile(.{ .file = b.path("src/testdata/grammar/faults.c"), .flags = &.{"-std=c11"} });
+    options.addOptionPath("test_grammar_faults", faults.getEmittedBin());
+    const probe_host = b.addExecutable(.{ .name = "grammar-probe", .root_module = b.createModule(.{ .root_source_file = b.path("src/probe_host.zig"), .target = target, .optimize = optimize }) });
+    addTreeSitter(b, probe_host.root_module, target, optimize);
+    options.addOptionPath("probe_host", probe_host.getEmittedBin());
     // The desktop entry, for main.zig's test of it.
     swala.root_module.addAnonymousImport("desktop_entry", .{ .root_source_file = b.path("assets/io.github.forinda.swala.desktop") });
     // The shipped settings, for config.zig's test that they're the defaults.
@@ -165,6 +173,23 @@ pub fn build(b: *std.Build) void {
         plugins_run.expectStdErrMatch("assets/plugins/emmet: ok");
         plugins_run.expectStdErrMatch("assets/plugins/zig: ok");
         test_step.dependOn(&plugins_run.step);
+        // `swala --plugin probe` (#362): swala itself as the grammar
+        // probe's child: a grammar that works, one too old (refused).
+        const probe_ok = b.addRunArtifact(swala);
+        probe_ok.addArgs(&.{ "--plugin", "probe" });
+        probe_ok.addFileArg(test_grammar.getEmittedBin());
+        probe_ok.addArg("tree_sitter_testgrammar");
+        probe_ok.setStdIn(.{ .bytes = "(string) @string\x00" });
+        probe_ok.expectExitCode(0);
+        test_step.dependOn(&probe_ok.step);
+        const probe_old = b.addRunArtifact(swala);
+        probe_old.addArgs(&.{ "--plugin", "probe" });
+        probe_old.addFileArg(faults.getEmittedBin());
+        probe_old.addArg("tree_sitter_old");
+        probe_old.setStdIn(.{ .bytes = "" });
+        probe_old.expectExitCode(2);
+        probe_old.expectStdErrMatch("ABI 1");
+        test_step.dependOn(&probe_old.step);
     }
     // The changelog generator's own tests (tools/release.sh runs it).
     const changelog = b.createModule(.{ .root_source_file = b.path("tools/changelog.zig"), .target = target, .optimize = optimize });
