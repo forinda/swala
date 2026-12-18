@@ -48,7 +48,81 @@ pub const Download = struct {
     /// Not pinned but asked of a catalog when it's offered (#263): `url`,
     /// `sha256` and `size` come from its answer (`lsp/catalog.zig`).
     catalog: ?@import("catalog.zig").Kind = null,
+    /// `"unpack": "all"` (#359): the package unpacked whole into
+    /// `bin/<name>.pkg/` (an npm tarball's top folder, `package/`, left
+    /// out), `bin/<name>` a link to `program` in it: a Node server
+    /// whose script imports the files beside it. `tar.gz` only.
+    whole: bool = false,
+    /// Packages the server needs beside its own (`with`, #359), each
+    /// unpacked whole into `bin/<name>.with/<package>/` before the
+    /// program is put in place, so a program there means they are too.
+    with: []const Package = &.{},
 };
+
+/// A package a server's download brings with it (#359): TypeScript for
+/// typescript-language-server. Its folder is `${download:<name>}` in the
+/// server's settings. A gzipped tar, unpacked whole.
+pub const Package = struct {
+    /// `a-z`, `0-9`, `-`, `_`, `.`: a folder's name.
+    name: []const u8,
+    url: []const u8,
+    sha256: [32]u8,
+    size: u64,
+};
+
+/// At most this many packages with a server.
+pub const max_with = 4;
+
+/// `d` with its own copies of its strings, for `free`.
+pub fn copy(gpa: std.mem.Allocator, d: Download) error{OutOfMemory}!Download {
+    var out = d;
+    out.url = try gpa.dupe(u8, d.url);
+    errdefer gpa.free(out.url);
+    out.program = try gpa.dupe(u8, d.program);
+    errdefer gpa.free(out.program);
+    const with = try gpa.alloc(Package, d.with.len);
+    var n: usize = 0;
+    errdefer {
+        for (with[0..n]) |p| {
+            gpa.free(p.name);
+            gpa.free(p.url);
+        }
+        gpa.free(with);
+    }
+    for (d.with, with) |p, *w| {
+        const name = try gpa.dupe(u8, p.name);
+        errdefer gpa.free(name);
+        w.* = .{ .name = name, .url = try gpa.dupe(u8, p.url), .sha256 = p.sha256, .size = p.size };
+        n += 1;
+    }
+    out.with = with;
+    return out;
+}
+
+/// Frees what `copy` made.
+pub fn free(gpa: std.mem.Allocator, d: Download) void {
+    for (d.with) |p| {
+        gpa.free(p.name);
+        gpa.free(p.url);
+    }
+    gpa.free(d.with);
+    gpa.free(d.program);
+    gpa.free(d.url);
+}
+
+test "download (#359): copied whole, its packages too; out of memory at any point leaks nothing" {
+    const with = [_]Package{ .{ .name = "typescript", .url = "https://e.org/t.tgz", .sha256 = @splat(1), .size = 2 }, .{ .name = "b", .url = "https://e.org/b", .sha256 = @splat(2), .size = 3 } };
+    const d: Download = .{ .url = "https://e.org/p.tgz", .sha256 = @splat(3), .size = 4, .format = .tar_gz, .program = "lib/cli.mjs", .whole = true, .with = &with };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
+        fn run(gpa: std.mem.Allocator, x: Download) !void {
+            const c = try copy(gpa, x);
+            defer free(gpa, c);
+            try std.testing.expect(c.whole);
+            try std.testing.expectEqualStrings("typescript", c.with[0].name);
+            try std.testing.expect(c.with[1].url.ptr != x.with[1].url.ptr);
+        }
+    }.run, .{d});
+}
 
 /// This system's name in a manifest's `download`, or null where swala
 /// downloads nothing.
@@ -137,6 +211,7 @@ pub fn installFrom(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []
     var sum: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &sum, .{});
     if (!std.mem.eql(u8, &sum, &dl.sha256)) return error.Checksum;
+    if (dl.whole) return installWhole(gpa, io, bin, name, dl.program, bytes);
     const program = try unpack(gpa, bytes, dl.format, dl.program);
     defer gpa.free(program);
     var new_buf: [std.fs.max_name_bytes + 16]u8 = undefined;
@@ -145,6 +220,119 @@ pub fn installFrom(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []
     errdefer bin.deleteFile(io, new) catch {};
     try bin.writeFile(io, .{ .sub_path = new, .data = program, .flags = .{ .exclusive = true, .permissions = .executable_file } });
     try bin.rename(new, bin, name, io);
+}
+
+/// `"unpack": "all"`: the package in `bin/<name>.pkg/`, then `bin/<name>`
+/// a link to its program there (relative, so the folder can move).
+fn installWhole(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []const u8, program: []const u8, gz: []const u8) !void {
+    var pkg_buf: [std.fs.max_name_bytes + 8]u8 = undefined;
+    const pkg = try std.fmt.bufPrint(&pkg_buf, "{s}.pkg", .{name});
+    try putTree(gpa, io, bin, pkg, gz, program);
+    var target_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const target = try std.fmt.bufPrint(&target_buf, "{s}/{s}", .{ pkg, program });
+    var new_buf: [std.fs.max_name_bytes + 16]u8 = undefined;
+    const new = try std.fmt.bufPrint(&new_buf, ".{s}.new", .{name});
+    bin.deleteFile(io, new) catch {};
+    try bin.symLink(io, target, new, .{});
+    errdefer bin.deleteFile(io, new) catch {};
+    try bin.rename(new, bin, name, io);
+}
+
+/// `gz`'s package unpacked whole as `dir/<sub>`: written beside it as
+/// `.<sub>.new`, then renamed over the one there (moved aside first, and
+/// deleted). `program`, when given, must be a file in it, and is made
+/// executable. Paths and sizes as `plugin_archive.server_limits` allow.
+fn putTree(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sub: []const u8, gz: []const u8, program: []const u8) !void {
+    var a = try archive.readWith(gpa, gz, archive.server_limits);
+    defer a.deinit(gpa);
+    if (program.len > 0) for (a.entries) |e| {
+        if (e.kind == .file and std.mem.eql(u8, e.path, program)) break;
+    } else return error.NotInArchive;
+    var tmp_buf: [std.fs.max_name_bytes + 8]u8 = undefined;
+    const tmp = try std.fmt.bufPrint(&tmp_buf, ".{s}.new", .{sub});
+    var old_buf: [std.fs.max_name_bytes + 8]u8 = undefined;
+    const old = try std.fmt.bufPrint(&old_buf, ".{s}.old", .{sub});
+    dir.deleteTree(io, tmp) catch {};
+    try dir.createDir(io, tmp, .default_dir);
+    errdefer dir.deleteTree(io, tmp) catch {};
+    {
+        var d = try dir.openDir(io, tmp, .{});
+        defer d.close(io);
+        try archive.unpackWith(&a, io, d, .{ .executables = .anywhere, .program = program });
+    }
+    dir.deleteTree(io, old) catch {};
+    dir.rename(sub, dir, old, io) catch |e| switch (e) {
+        error.FileNotFound => {},
+        else => return e,
+    };
+    try dir.rename(tmp, dir, sub, io);
+    dir.deleteTree(io, old) catch {};
+}
+
+/// Takes `pkg` out of `bin/.<server>.with-<name>.download` into
+/// `bin/<server>.with/<name>/` when its SHA-256 is the one pinned; the
+/// download deleted either way.
+pub fn installPackage(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, server: []const u8, pkg: Package) !void {
+    var dl_buf: [2 * std.fs.max_name_bytes + 32]u8 = undefined;
+    const got = try std.fmt.bufPrint(&dl_buf, ".{s}.with-{s}.download", .{ server, pkg.name });
+    defer bin.deleteFile(io, got) catch {};
+    const bytes = try bin.readFileAlloc(io, got, gpa, .limited(max_size));
+    defer gpa.free(bytes);
+    var sum: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &sum, .{});
+    if (!std.mem.eql(u8, &sum, &pkg.sha256)) return error.Checksum;
+    var with_buf: [std.fs.max_name_bytes + 8]u8 = undefined;
+    const with = try std.fmt.bufPrint(&with_buf, "{s}.with", .{server});
+    try bin.createDirPath(io, with);
+    var d = try bin.openDir(io, with, .{});
+    defer d.close(io);
+    try putTree(gpa, io, d, pkg.name, bytes, "");
+}
+
+/// `${download:<name>}` in `v`'s strings (a server's settings) made the
+/// folder of the package `name` it brings with it (#359), under `bin`
+/// for the program `server`; in `a`. Keys, other variables and names it
+/// doesn't bring are left as written.
+pub fn fillPackages(a: std.mem.Allocator, v: *std.json.Value, bin: []const u8, server: []const u8, with: []const Package) error{OutOfMemory}!void {
+    switch (v.*) {
+        .string => |text| {
+            if (std.mem.indexOf(u8, text, "${download:") == null) return;
+            var out: std.ArrayList(u8) = .empty;
+            var i: usize = 0;
+            while (i < text.len) {
+                const open = "${download:";
+                const end = if (std.mem.startsWith(u8, text[i..], open)) std.mem.indexOfScalarPos(u8, text, i, '}') else null;
+                if (end) |e| {
+                    const name = text[i + open.len .. e];
+                    const known = for (with) |p| {
+                        if (std.mem.eql(u8, p.name, name)) break true;
+                    } else false;
+                    if (known) try out.print(a, "{s}/{s}.with/{s}", .{ bin, server, name }) else try out.appendSlice(a, text[i .. e + 1]);
+                    i = e + 1;
+                } else {
+                    try out.append(a, text[i]);
+                    i += 1;
+                }
+            }
+            v.* = .{ .string = out.items };
+        },
+        .array => |*arr| for (arr.items) |*x| try fillPackages(a, x, bin, server, with),
+        .object => |*o| {
+            var it = o.iterator();
+            while (it.next()) |e| try fillPackages(a, e.value_ptr, bin, server, with);
+        },
+        else => {},
+    }
+}
+
+/// Where `pkg`'s download goes: `<bin>/.<server>.with-<name>.download`.
+pub fn packagePartPath(buf: []u8, bin: []const u8, server: []const u8, name: []const u8) error{NoSpaceLeft}![]const u8 {
+    return std.fmt.bufPrint(buf, "{s}/.{s}.with-{s}.download", .{ bin, server, name });
+}
+
+/// A package's folder once installed: `<bin>/<server>.with/<name>`.
+pub fn packageDir(buf: []u8, bin: []const u8, server: []const u8, name: []const u8) error{NoSpaceLeft}![]const u8 {
+    return std.fmt.bufPrint(buf, "{s}/{s}.with/{s}", .{ bin, server, name });
 }
 
 /// The path the download goes to before `install`: `<bin>/.<name>.download`.
@@ -302,12 +490,12 @@ test "server downloads (#99): every prefix and byte flip of a gz, tar.gz and zip
     defer gpa.free(zip);
     for ([_]struct { Format, []const u8, []const u8 }{ .{ .gz, gz, "" }, .{ .tar_gz, tgz, "ra/bin/ra" }, .{ .zip, zip, "bin/ra" } }) |c| {
         for (0..c[1].len) |n| tryUnpack(c[1][0..n], c[0], c[2]);
-        const copy = try gpa.dupe(u8, c[1]);
-        defer gpa.free(copy);
-        for (0..copy.len) |i| {
-            copy[i] ^= 0xff;
-            tryUnpack(copy, c[0], c[2]);
-            copy[i] ^= 0xff;
+        const flipped = try gpa.dupe(u8, c[1]);
+        defer gpa.free(flipped);
+        for (0..flipped.len) |i| {
+            flipped[i] ^= 0xff;
+            tryUnpack(flipped, c[0], c[2]);
+            flipped[i] ^= 0xff;
         }
     }
 }
@@ -406,4 +594,92 @@ test "download (#332 review): a download that can't be read (past its limit) is 
     try tmp.dir.writeFile(testing.io, .{ .sub_path = ".srv.download", .data = "0123456789" });
     try testing.expectError(error.StreamTooLong, readLimited(testing.allocator, testing.io, tmp.dir, "srv", 4));
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, ".srv.download", .{}));
+}
+
+fn testDownload(gz: []const u8, program: []const u8) Download {
+    var sum: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(gz, &sum, .{});
+    return .{ .url = "https://example.org/p.tgz", .sha256 = sum, .size = gz.len, .format = .tar_gz, .program = program, .whole = true };
+}
+
+test "download (#359): a package unpacked whole, bin/<name> its program; installed again, the old one gone" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const v1 = try archive.testArchive(gpa, &.{
+        .{ .name = "package/lib/cli.mjs", .data = "import('./server.js')" },
+        .{ .name = "package/lib/server.js", .data = "one" },
+        .{ .name = "package/lib/old.js", .data = "old" },
+    });
+    defer gpa.free(v1);
+    try tmp.dir.writeFile(io, .{ .sub_path = ".ls.download", .data = v1 });
+    try install(gpa, io, tmp.dir, "ls", testDownload(v1, "lib/cli.mjs"));
+    // The program through bin/ls; what it imports beside it.
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("import('./server.js')", try tmp.dir.readFile(io, "ls", &buf));
+    try std.testing.expectEqualStrings("one", try tmp.dir.readFile(io, "ls.pkg/lib/server.js", &buf));
+    // Runnable as a program is (the launch checks the execute bit).
+    try std.testing.expect((try tmp.dir.statFile(io, "ls", .{})).permissions.toMode() & 0o111 != 0);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, ".ls.download", .{}));
+    // A newer one replaces it whole.
+    const v2 = try archive.testArchive(gpa, &.{
+        .{ .name = "package/lib/cli.mjs", .data = "two" },
+        .{ .name = "package/lib/server.js", .data = "two" },
+    });
+    defer gpa.free(v2);
+    try tmp.dir.writeFile(io, .{ .sub_path = ".ls.download", .data = v2 });
+    try install(gpa, io, tmp.dir, "ls", testDownload(v2, "lib/cli.mjs"));
+    try std.testing.expectEqualStrings("two", try tmp.dir.readFile(io, "ls", &buf));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "ls.pkg/lib/old.js", .{}));
+    // One without its program: refused, the install there kept.
+    const v3 = try archive.testArchive(gpa, &.{.{ .name = "package/lib/other.js", .data = "3" }});
+    defer gpa.free(v3);
+    try tmp.dir.writeFile(io, .{ .sub_path = ".ls.download", .data = v3 });
+    try std.testing.expectError(error.NotInArchive, install(gpa, io, tmp.dir, "ls", testDownload(v3, "lib/cli.mjs")));
+    try std.testing.expectEqualStrings("two", try tmp.dir.readFile(io, "ls", &buf));
+}
+
+test "download (#359): a package a server brings with it, in <server>.with/<name>" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const gz = try archive.testArchive(gpa, &.{.{ .name = "package/lib/tsserver.js", .data = "ts" }});
+    defer gpa.free(gz);
+    var sum: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(gz, &sum, .{});
+    const pkg: Package = .{ .name = "typescript", .url = "https://example.org/t.tgz", .sha256 = sum, .size = gz.len };
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.testing.expectEqualStrings("/b/.tsls.with-typescript.download", try packagePartPath(&pbuf, "/b", "tsls", "typescript"));
+    try std.testing.expectEqualStrings("/b/tsls.with/typescript", try packageDir(&pbuf, "/b", "tsls", "typescript"));
+    try tmp.dir.writeFile(io, .{ .sub_path = ".tsls.with-typescript.download", .data = gz });
+    try installPackage(gpa, io, tmp.dir, "tsls", pkg);
+    var buf: [8]u8 = undefined;
+    try std.testing.expectEqualStrings("ts", try tmp.dir.readFile(io, "tsls.with/typescript/lib/tsserver.js", &buf));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, ".tsls.with-typescript.download", .{}));
+    // Not the bytes pinned: refused, nothing written.
+    var other = pkg;
+    other.sha256[0] ^= 1;
+    try tmp.dir.writeFile(io, .{ .sub_path = ".tsls.with-typescript.download", .data = gz });
+    try std.testing.expectError(error.Checksum, installPackage(gpa, io, tmp.dir, "tsls", other));
+}
+
+test "download (#359): ${download:<name>} in a server's settings is its package's folder" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var v = try std.json.parseFromSliceLeaky(std.json.Value, a,
+        \\{ "tsserver": { "fallbackPath": "${download:typescript}/lib", "args": ["--x", "${download:nope}", "${env:HOME}"] }, "n": 1 }
+    , .{});
+    const with = [_]Package{.{ .name = "typescript", .url = "https://e.org/t", .sha256 = @splat(0), .size = 1 }};
+    try fillPackages(a, &v, "/data/servers/ts/bin", "tsls", &with);
+    const ts = v.object.get("tsserver").?.object;
+    try std.testing.expectEqualStrings("/data/servers/ts/bin/tsls.with/typescript/lib", ts.get("fallbackPath").?.string);
+    // A package it doesn't bring, and other variables: as written.
+    try std.testing.expectEqualStrings("${download:nope}", ts.get("args").?.array.items[1].string);
+    try std.testing.expectEqualStrings("${env:HOME}", ts.get("args").?.array.items[2].string);
+    try std.testing.expectEqual(1, v.object.get("n").?.integer);
 }
