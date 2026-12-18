@@ -267,7 +267,9 @@ pub const Context = struct {
 };
 
 /// A text field's text and the value it was set from (#268).
-const Text = struct { buf: std.ArrayList(u8) = .empty, from: u64 = 0 };
+/// A plugin setting's text being typed: `of` the setting it's for (its
+/// plugin and key hashed), `from` the value it was filled from.
+const Text = struct { buf: std.ArrayList(u8) = .empty, from: u64 = 0, of: u64 = 0 };
 
 /// A plugin setting's row title (#268): its key past the first dot, each
 /// part's words split at capitals, the first capitalized, parts joined
@@ -630,7 +632,9 @@ pub const Window = struct {
     /// The sidebar's rows (#344): the sections, then Plugins and each
     /// plugin with settings under it (while open); while searching, those
     /// with a match, each with its count. In `a`.
-    fn sideEntries(w: *const Window, a: std.mem.Allocator, ctx: Context, q: []const u8) ![]const Entry {
+    /// `all`: the plugins listed though Plugins is folded (the narrow
+    /// dropdown has no fold, #353 review).
+    fn sideEntries(w: *const Window, a: std.mem.Allocator, ctx: Context, q: []const u8, all: bool) ![]const Entry {
         var out: std.ArrayList(Entry) = .empty;
         for (sections, 0..) |sec, k| {
             const n = found(q, k);
@@ -648,7 +652,7 @@ pub const Window = struct {
             try kids.append(a, .{ .label = if (q.len > 0) try std.fmt.allocPrint(a, "{s} ({d})", .{ p.settings.title, n }) else p.settings.title, .depth = 1, .go = .{ .plugin = p }, .found = if (q.len > 0) n else 0 });
         }
         if (q.len > 0 and total == 0) return out.items;
-        const unfolded = w.plugins_open or q.len > 0;
+        const unfolded = w.plugins_open or q.len > 0 or all;
         try out.append(a, .{
             .label = if (q.len > 0) try std.fmt.allocPrint(a, "Plugins ({d})", .{total}) else "Plugins",
             .node = if (kids.items.len == 0) .leaf else if (unfolded) .open else .closed,
@@ -775,6 +779,9 @@ pub const Window = struct {
         defer f.add(.pop_clip) catch {};
         const full = @max(0, area.w - 2 * pad);
         // The search over every setting (#344), and the move button.
+        // ponytail: rows scrolled up under them still take their clicks
+        // (zui registers a widget's whole rect, not the part its scroll
+        // shows: forinda/z-ui#831); fixed with that zui release.
         {
             const move = if (place == .tab) "Move into New Window" else "Move into Main Window";
             const bw = @min(full, @ceil(zui.text.width(f.faces, move, f.theme.text.body * s)) + 2 * @round(f.theme.spacing.lg * s));
@@ -784,7 +791,7 @@ pub const Window = struct {
             if (sw > 0) _ = try ws.searchField(f, @src(), .{ .x = area.x + pad, .y = y, .w = sw, .h = bh }, ctx.gpa, &w.search, .{ .label = "Search settings", .placeholder = "Search settings" });
             y += bh + gap;
         }
-        const q = std.mem.trim(u8, w.search.items, " ");
+        var q = std.mem.trim(u8, w.search.items, " ");
         // A write that failed, said on every page.
         if (w.failed.len > 0) {
             var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = area.x + pad, .y = y, .w = full, .h = 0 }, "Not saved", w.failed, .{});
@@ -792,9 +799,9 @@ pub const Window = struct {
         }
         // The sections (#344): a tree beside the rows, or a dropdown
         // above them in a narrow window.
-        const side = try w.sideEntries(a, ctx, q);
-        const current = w.shownEntry(ctx, side, q);
         const narrow = area.w < @round(600 * s);
+        const side = try w.sideEntries(a, ctx, q, narrow);
+        const current = w.shownEntry(ctx, side, q);
         var body: zui.DrawList.Rect = .{ .x = area.x, .y = y, .w = area.w, .h = @max(0, area.y + area.h - y) };
         if (!narrow) {
             const side_w = @round(180 * s);
@@ -813,6 +820,9 @@ pub const Window = struct {
             if (try g.comboRow(@src(), "Section", names, &k, .{}) and k < side.len) w.go(side[k].go);
             y += try g.end() + gap;
         }
+        // A plugin's page picked ended the search: its page shows now
+        // (#353 review).
+        q = std.mem.trim(u8, w.search.items, " ");
         // While searching: how many settings match.
         if (q.len > 0) {
             var n: usize = 0;
@@ -1081,8 +1091,11 @@ pub const Window = struct {
                 } else prof_names.items.len;
                 if (pick == prof_names.items.len) try prof_names.append(a, want);
             }
-            const prof_sub = if (c.terminal_default_profile == null) "Ctrl+` and Ctrl+Shift+` open it" else sourceText(c.from.terminal_default_profile);
-            if (hit(q, "Default profile", "terminal.default_profile") and try tg.comboRow(@src(), "Default profile", prof_names.items, &pick, .{ .subtitle = prof_sub, .disabled = locked }))
+            // A folder's own is in force over the user's (#353 review): a
+            // pick here wouldn't change it, so none is offered.
+            const by_folder = c.from.terminal_default_profile == .project;
+            const prof_sub = if (by_folder) "Set by this folder's .swala/config.json: change it there" else if (c.terminal_default_profile == null) "Ctrl+` and Ctrl+Shift+` open it" else sourceText(c.from.terminal_default_profile);
+            if (hit(q, "Default profile", "terminal.default_profile") and try tg.comboRow(@src(), "Default profile", prof_names.items, &pick, .{ .subtitle = prof_sub, .disabled = locked or by_folder }))
                 out.wrote = w.write(ctx, "terminal.default_profile", if (pick == 0) "null" else try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(prof_names.items[pick], .{})})) or out.wrote;
             if (c.from.terminal_default_profile == .user and !locked and hit(q, "Default profile", "terminal.default_profile") and try tg.buttonRow(@src(), "Reset default profile", .{}))
                 out.wrote = w.write(ctx, "terminal.default_profile", null) or out.wrote;
@@ -1185,7 +1198,7 @@ pub const Window = struct {
                     if (try g.comboRow(@src(), title, st.titles, &k, .{ .key = i, .subtitle = sub, .disabled = locked }))
                         out.wrote = w.write(ctx, st.key, try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(st.choices[k], .{})})) or out.wrote;
                 } else {
-                    const field = try w.textField(ctx.gpa, text_k.*, t);
+                    const field = try w.textField(ctx.gpa, text_k.*, p.id, st.key, t);
                     text_k.* += 1;
                     const r = try g.entryRow(@src(), title, ctx.gpa, &field.buf, .{ .key = i, .subtitle = sub, .disabled = locked });
                     if (r.submitted and !locked) {
@@ -1197,7 +1210,7 @@ pub const Window = struct {
                     // ponytail: a list edited as one line, comma-separated;
                     // a list row when settings need items with commas.
                     const joined = try std.mem.join(a, ", ", l);
-                    const field = try w.textField(ctx.gpa, text_k.*, joined);
+                    const field = try w.textField(ctx.gpa, text_k.*, p.id, st.key, joined);
                     text_k.* += 1;
                     const r = try g.entryRow(@src(), title, ctx.gpa, &field.buf, .{ .key = i, .subtitle = sub, .disabled = locked });
                     if (r.submitted and !locked) {
@@ -1216,16 +1229,24 @@ pub const Window = struct {
         }
     }
 
-    /// Text field `k` of a plugin's settings page, set to `value` when
-    /// that changed since it was last set.
-    fn textField(w: *Window, gpa: std.mem.Allocator, k: usize, value: []const u8) !*Text {
+    /// Text field `k` of a plugin's settings page, for plugin `id`'s
+    /// setting `key`: set to `value` when that changed since it was last
+    /// set, or when the field was another setting's (a search filtering
+    /// the rows, #353 review).
+    fn textField(w: *Window, gpa: std.mem.Allocator, k: usize, id: []const u8, key: []const u8, value: []const u8) !*Text {
         while (w.texts.items.len <= k) try w.texts.append(gpa, .{});
         const t = &w.texts.items[k];
+        var hs: std.hash.Wyhash = .init(2);
+        hs.update(id);
+        hs.update(&.{0});
+        hs.update(key);
+        const of = hs.final();
         const h = std.hash.Wyhash.hash(1, value);
-        if (t.from != h) {
+        if (t.from != h or t.of != of) {
             t.buf.clearRetainingCapacity();
             try t.buf.appendSlice(gpa, value);
             t.from = h;
+            t.of = of;
         }
         return t;
     }
@@ -2167,6 +2188,104 @@ test "search (#344): every setting by title and key, plugins' too; sections with
     try h.frame();
     try h.frame();
     try testing.expect(h.node(.status, "No settings found") != null);
+}
+
+test "search (#353 review): a plugin picked from the search's sections opens its page" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    var set: plugin.Set = .{ .arena = .init(testing.allocator), .plugins = &settings_installed };
+    defer set.arena.deinit();
+    h.set = &set;
+    h.config.deinit();
+    h.config = try h.load();
+    h.page = .{ .installed = &settings_installed, .root = "/u", .version = "0.4.0" };
+    try h.frame();
+    try h.click(.search_input, "Search settings");
+    h.w.inject(.{ .text = .init("pets.speed") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try h.click(.treeitem, "Pet panel (1)");
+    try h.frame();
+    try h.frame();
+    // Its page, every row: not the General page.
+    try testing.expect(h.node(.combobox, "Kind") != null);
+    try testing.expectEqual(2, h.win.page);
+}
+
+test "narrow (#353 review): the Section dropdown lists plugins' settings though Plugins was folded in the sidebar" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    var set: plugin.Set = .{ .arena = .init(testing.allocator), .plugins = &settings_installed };
+    defer set.arena.deinit();
+    h.set = &set;
+    h.config.deinit();
+    h.config = try h.load();
+    h.page = .{ .installed = &settings_installed, .root = "/u", .version = "0.4.0" };
+    h.win.plugins_open = false;
+    try h.w.resize(480, 400, 1);
+    try h.frame();
+    try h.frame();
+    try h.click(.combobox, "Section");
+    try h.click(.menuitem, "Pet panel");
+    try h.frame();
+    try h.frame();
+    try testing.expect(h.node(.combobox, "Kind") != null);
+    // The sidebar's fold kept for when it's wide again.
+    try testing.expect(!h.win.plugins_open);
+}
+
+test "terminal (#353 review): a default profile the folder sets is shown, not offered to change in the user's file" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    h.config.terminal_default_profile = "fish";
+    h.config.from.terminal_default_profile = .project;
+    try h.frame();
+    try h.frame();
+    const row = h.node(.combobox, "Default profile").?;
+    try testing.expect(row.state.disabled);
+    try testing.expect(std.mem.indexOf(u8, row.description, "change it there") != null);
+}
+
+const two_names = [_]plugin.Setting{
+    .{ .key = "pets.catName", .default = .{ .string = "Rex" } },
+    .{ .key = "pets.dogName", .default = .{ .string = "Rex" } },
+};
+const two_names_installed = [_]plugin.Plugin{
+    .{ .id = "pets", .name = "Pets", .version = "1.0.0", .path = "/u/pets", .source = .user, .settings = .{ .title = "Pet panel", .properties = &two_names } },
+};
+
+test "search (#353 review): text typed into one plugin setting isn't carried to another the search puts in its place" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    var set: plugin.Set = .{ .arena = .init(testing.allocator), .plugins = &two_names_installed };
+    defer set.arena.deinit();
+    h.set = &set;
+    h.config.deinit();
+    h.config = try h.load();
+    h.page = .{ .installed = &two_names_installed, .root = "/u", .version = "0.4.0" };
+    try h.frame();
+    try h.click(.search_input, "Search settings");
+    h.w.inject(.{ .text = .init("catName") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try h.click(.text_input, "Cat name");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Tom") });
+    try h.frame();
+    try testing.expectEqualStrings("Tom", h.node(.text_input, "Cat name").?.value);
+    try h.click(.search_input, "Search settings");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("dogName") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("Rex", h.node(.text_input, "Dog name").?.value);
 }
 
 test "narrow (#344): the sidebar folds into a Section dropdown above the rows" {

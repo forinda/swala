@@ -49,8 +49,12 @@ pub const Reader = struct {
             r.taken = 0;
         }
         // `next` refuses a header or body past the limits before reading
-        // more; this bounds what a caller feeding without `next` keeps.
-        if (r.buf.items.len + bytes.len > max_header + max_body) return error.TooLarge;
+        // more; this bounds what a caller feeding without `next` keeps:
+        // one message in the making, and the piece fed after it. What
+        // was buffered is counted, not what comes: a whole message at the
+        // limit followed by the next's start in one read is good (#353
+        // review).
+        if (r.buf.items.len > max_header + max_body) return error.TooLarge;
         try r.buf.appendSlice(gpa, bytes);
     }
 
@@ -128,6 +132,31 @@ fn freeAll(gpa: std.mem.Allocator, list: *std.ArrayList([]u8)) void {
 const good = "Content-Length: 7\r\n\r\n{\"a\":1}" ++
     "content-type: application/vscode-jsonrpc; charset=utf-8\r\nCONTENT-LENGTH:2\r\nX-Other: y\r\n\r\n[]" ++
     "Content-Length: 0\r\n\r\n";
+
+test "a message at the limit and the next one's start in the same read: both bodies" {
+    const gpa = testing.allocator;
+    var stream: std.ArrayList(u8) = .empty;
+    defer stream.deinit(gpa);
+    const big = try gpa.alloc(u8, max_body);
+    defer gpa.free(big);
+    @memset(big, ' ');
+    big[0] = '[';
+    big[big.len - 1] = ']';
+    try write(gpa, &stream, big);
+    // The next one 8 KiB: past `max_header` beyond the first.
+    const next = try gpa.alloc(u8, 8 << 10);
+    defer gpa.free(next);
+    @memset(next, ' ');
+    next[0] = '[';
+    next[next.len - 1] = ']';
+    try write(gpa, &stream, next);
+    var got: std.ArrayList([]u8) = .empty;
+    defer freeAll(gpa, &got);
+    try bodies(gpa, stream.items, 64 << 10, &got);
+    try testing.expectEqual(2, got.items.len);
+    try testing.expectEqual(max_body, got.items[0].len);
+    try testing.expectEqual(next.len, got.items[1].len);
+}
 
 test "two messages in one feed, then byte by byte: the same bodies; header names in any case" {
     const gpa = testing.allocator;

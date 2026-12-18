@@ -1272,9 +1272,12 @@ fn mib(n: u64) f64 {
     return @as(f64, @floatFromInt(n)) / (1024 * 1024);
 }
 
-/// Warns when the plugin folder `dir` is more than an install unpacks
-/// (#318: `plugin_archive.max_unpacked` bytes, `max_entries` entries):
-/// packaged, swala would refuse it.
+/// Warns when the plugin folder `dir` is more than an install takes
+/// (#318): more than `plugin_archive.max_entries` files and folders
+/// below it, or a tar of it (headers, padding and GNU long names
+/// counted, as `tools/package.sh` makes it) past `max_unpacked`, the
+/// limit on what an install decompresses. A file that can't be read
+/// is warned of too.
 fn installable(a: std.mem.Allocator, io: Io, dir: []const u8) error{OutOfMemory}!void {
     var d = Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch |e| {
         warn("{s}: {t}", .{ dir, e });
@@ -1283,20 +1286,33 @@ fn installable(a: std.mem.Allocator, io: Io, dir: []const u8) error{OutOfMemory}
     defer d.close(io);
     var w = try d.walk(a);
     defer w.deinit();
-    var bytes: u64 = 0;
+    const block = 512;
+    const top = std.fs.path.basename(dir).len + 1; // "<id>/"
+    // The top folder's header, and the two blocks ending the archive.
+    var tar: u64 = block + 2 * block;
     var entries: usize = 0;
     while (w.next(io) catch |e| {
         warn("{s}: {t}", .{ dir, e });
         return;
     }) |e| {
         entries += 1;
+        tar += block;
+        // A name past 100 bytes: GNU tar's long name entry before it.
+        const name_len = top + e.path.len + @intFromBool(e.kind == .directory);
+        if (name_len > 100) tar += block + std.mem.alignForward(u64, name_len + 1, block);
         if (e.kind != .file) continue;
-        const st = e.dir.statFile(io, e.basename, .{ .follow_symlinks = false }) catch continue;
-        bytes += st.size;
+        const st = e.dir.statFile(io, e.basename, .{ .follow_symlinks = false }) catch |err| {
+            warn("{s}/{s}: {t}; its size not known", .{ dir, e.path, err });
+            continue;
+        };
+        tar += std.mem.alignForward(u64, st.size, block);
     }
-    // The archive holds the folder too.
-    if (entries + 1 > plugin_archive.max_entries) warn("{s}: {d} files and folders, over the {d} an install takes", .{ dir, entries + 1, plugin_archive.max_entries });
-    if (bytes > plugin_archive.max_unpacked) warn("{s}: {d:.1} MiB, over the {d} MiB an install unpacks", .{ dir, mib(bytes), plugin_archive.max_unpacked >> 20 });
+    // GNU tar writes whole records of 20 blocks.
+    const record = 20 * block;
+    tar = (tar + record - 1) / record * record;
+    // The top folder isn't counted (`plugin_archive.untar`).
+    if (entries > plugin_archive.max_entries) warn("{s}: {d} files and folders, over the {d} an install takes", .{ dir, entries, plugin_archive.max_entries });
+    if (tar > plugin_archive.max_unpacked) warn("{s}: {d:.1} MiB as a tar, over the {d} MiB an install unpacks", .{ dir, mib(tar), plugin_archive.max_unpacked >> 20 });
 }
 
 /// The targets the plugins repo builds grammars for (#97): a grammar
@@ -2634,10 +2650,15 @@ test "check (#318): a grammar's library over its budget, a plugin over what an i
         .{ .lib = 1, .over = 0 },
         .{ .lib = max_library, .over = 0 },
         .{ .lib = max_library + 1, .over = 1 },
-        // Past what an install unpacks, by bytes, then by entries.
+        // Past what an install unpacks, by bytes (the tar's headers
+        // counted: a file a little under the limit still past it), then
+        // by entries: 6 below the folder before these, at the limit
+        // and one past it.
         .{ .lib = 1, .extra = plugin_archive.max_unpacked, .over = 1 },
-        .{ .lib = 1, .files = plugin_archive.max_entries, .over = 1 },
-        .{ .lib = 1, .files = plugin_archive.max_entries - 8, .over = 0 },
+        .{ .lib = 1, .extra = plugin_archive.max_unpacked - 4096, .over = 1 },
+        .{ .lib = 1, .extra = plugin_archive.max_unpacked - 64 * 1024, .over = 0 },
+        .{ .lib = 1, .files = plugin_archive.max_entries - 6, .over = 0 },
+        .{ .lib = 1, .files = plugin_archive.max_entries - 5, .over = 1 },
     };
     var base: ?usize = null;
     for (cases, 0..) |c, i| {
@@ -2666,6 +2687,34 @@ test "check (#318): a grammar's library over its budget, a plugin over what an i
         };
         try testing.expectEqual(b + c.over, n);
     }
+}
+
+test "check (#353 review): a file whose size can't be read is a problem, not a pass" {
+    if (builtin.os.tag != .linux or std.os.linux.geteuid() == 0) return error.SkipZigTest; // root reads anything
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    var counts: [2]usize = undefined;
+    for (&counts, 0..) |*n, i| {
+        const dir = try std.fmt.allocPrint(a, "{s}/locked{d}", .{ root, i });
+        try Io.Dir.cwd().createDirPath(testing.io, try std.fmt.allocPrint(a, "{s}/data", .{dir}));
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/plugin.json", .{dir}), .data = try std.fmt.allocPrint(a,
+            \\{{ "schema": 1, "id": "locked{d}", "name": "L", "version": "1.0.0", "swala": ">=0.1.0", "authors": ["A"], "tags": ["l"] }}
+        , .{i}) });
+        const data = try std.fmt.allocPrintSentinel(a, "{s}/data", .{dir}, 0);
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/blob", .{data}), .data = "x" });
+        // The second's folder listed but not entered: its file's size unknown.
+        if (i == 1) _ = std.os.linux.chmod(data, 0o600);
+        defer _ = std.os.linux.chmod(data, 0o755);
+        n.* = try check(testing.allocator, testing.io, dir, "1.0.0", &.{});
+    }
+    try testing.expectEqual(counts[0] + 1, counts[1]);
 }
 
 test "a server's download (#99): this system's entry read and checked; the command made bin/<name>; bad entries left out" {

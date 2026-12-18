@@ -100,10 +100,29 @@ pub const Term = struct {
     /// "1: zsh", or the title the program set.
     pub fn label(t: *Term, buf: []u8) []const u8 {
         const title = t.screen.title();
-        if (t.profiled and title.len > 0) return std.fmt.bufPrint(buf, "{d}: {s} — {s}", .{ t.number, t.shell, title }) catch buf[0..0];
-        return std.fmt.bufPrint(buf, "{d}: {s}", .{ t.number, if (title.len > 0) title else t.shell }) catch buf[0..0];
+        // Too long for `buf`: cut at a character, not left empty (#353
+        // review).
+        var w: std.Io.Writer = .fixed(buf);
+        if (t.profiled and title.len > 0)
+            w.print("{d}: {s} — {s}", .{ t.number, t.shell, title }) catch {}
+        else
+            w.print("{d}: {s}", .{ t.number, if (title.len > 0) title else t.shell }) catch {};
+        return cutAt(w.buffered());
     }
 };
+
+/// `s` without a character cut short at its end.
+fn cutAt(s: []const u8) []const u8 {
+    var end = s.len;
+    var i = s.len;
+    // Back to the last character's first byte; drop it if it's whole no more.
+    while (i > 0 and s[i - 1] & 0xc0 == 0x80) i -= 1;
+    if (i > 0 and s[i - 1] >= 0xc0) {
+        const need = std.unicode.utf8ByteSequenceLength(s[i - 1]) catch 1;
+        if (s.len - (i - 1) < need) end = i - 1;
+    }
+    return s[0..end];
+}
 
 /// The dock's terminals, owned: opened by `toggle` and `new_terminal`,
 /// pumped each frame, closed by `close` or `deinit`.
@@ -131,8 +150,10 @@ pub const Terminals = struct {
     /// app: the profiles offered while config.json sets none.
     shells: ?std.heap.ArenaAllocator = null,
     shell_profiles: []const Profile = &.{},
-    /// A profile picked for the next new terminal, by index.
-    want_profile: ?usize = null,
+    /// The profile picked, by name (#353 review: a reload may reorder
+    /// the list before it opens).
+    want_profile: ?[]const u8 = null,
+    want_profile_buf: [128]u8 = undefined,
     /// `failed`'s words when made here.
     failed_buf: [256]u8 = undefined,
     /// The colors terminals are drawn in (the theme's, #94).
@@ -214,7 +235,10 @@ pub const Terminals = struct {
     /// `i`, shown and given the keys.
     pub fn openProfile(p: *Terminals, i: usize) void {
         if (i >= p.profiles.len) return;
-        p.want_profile = i;
+        const name = p.profiles[i].name;
+        const n = @min(name.len, p.want_profile_buf.len);
+        @memcpy(p.want_profile_buf[0..n], name[0..n]);
+        p.want_profile = p.want_profile_buf[0..n];
         p.openNew();
     }
 
@@ -234,19 +258,26 @@ pub const Terminals = struct {
     fn spawn(p: *Terminals, rows: u16, cols: u16) !void {
         const gpa = p.gpa.?;
         const io = p.io.?;
+        // The profile picked, taken whatever happens next: a later
+        // new_terminal opens the default (#353 review).
+        const picked = p.want_profile;
+        p.want_profile = null;
         if (p.list.items.len >= max_terms) {
             p.failed = "At most 8 terminals are open at once.";
             return;
         }
         var env = if (p.env) |e| try e.merged(gpa, p.root, p.config_env) else std.process.Environ.Map.init(gpa);
         defer env.deinit();
-        // The profile picked, else the default one, else $SHELL (#311).
-        const picked = p.want_profile;
-        p.want_profile = null;
-        const prof: ?*const Profile = if (picked) |i| (if (i < p.profiles.len) &p.profiles[i] else null) else if (p.default_profile) |name| for (p.profiles) |*x| {
+        // The profile picked, else the default one, else $SHELL (#311);
+        // one gone since it was picked said, nothing run.
+        const wanted = picked orelse p.default_profile;
+        const prof: ?*const Profile = if (wanted) |name| for (p.profiles) |*x| {
             if (std.mem.eql(u8, x.name, name)) break x;
         } else {
-            p.failed = std.fmt.bufPrint(&p.failed_buf, "No terminal profile is named {s} (terminal.default_profile); no terminal opened.", .{name}) catch "No such terminal profile.";
+            p.failed = if (picked != null)
+                std.fmt.bufPrint(&p.failed_buf, "The terminal profile {s} is gone; no terminal opened.", .{name}) catch "No such terminal profile."
+            else
+                std.fmt.bufPrint(&p.failed_buf, "No terminal profile is named {s} (terminal.default_profile); no terminal opened.", .{name}) catch "No such terminal profile.";
             return;
         } else null;
         var prog_buf: [std.fs.max_path_bytes]u8 = undefined;

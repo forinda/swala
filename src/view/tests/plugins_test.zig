@@ -93,3 +93,53 @@ test "plugins (#348): a plugin's details as a page tab, a preview until kept; an
     try h.frame();
     try std.testing.expect(!h.view.plugin_tab and nodeOf(&h.ui, .tab, "Plugin: Cats") == null);
 }
+
+test "plugins (#353 review): F6 reaches the Plugins list in the side bar's place" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    try harness.runJsonForTest(&h.view, "{\"show_plugins\": {}}");
+    try h.frame();
+    // The app draws the list (main.zig): its id as it would be.
+    h.view.plugins_state.list_id = @fromBackingInt(@intCast(4242));
+    const input = @import("../input.zig");
+    const text: zui.Id = @fromBackingInt(@intCast(7));
+    const f: *const zui.Ui.Frame = undefined;
+    try std.testing.expectEqual(h.view.plugins_state.list_id, input.nextRegion(&h.view, f, text, text, true).?);
+    h.view.plugins_shown = false;
+    try std.testing.expect(input.nextRegion(&h.view, f, text, text, true) != h.view.plugins_state.list_id);
+}
+
+test "plugins (#353 review): a plugin's details in one group: the other still shows its file, and the details stay in theirs" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer {
+        h.view.show(&h.editor, null, null) catch {};
+        p.deinit();
+    }
+    try p.withFiles(&h);
+    try h.w.resize(900, 600, 1);
+    var b: [512]u8 = undefined;
+    try std.testing.expect(try h.view.openFile(try std.fmt.bufPrint(&b, "{s}/a.txt", .{h.view.project.root})));
+    try h.frame();
+    h.key(.backslash, .{ .ctrl = true }); // split
+    try h.frame();
+    h.view.showPluginDetails("pets", "Pets", true);
+    try h.frame();
+    try std.testing.expect(h.view.plugin_tab_shown);
+    // The first group's file is still drawn: its text node there.
+    var texts: usize = 0;
+    for (h.ui.semantics) |n| texts += @intFromBool(n.role == .document and std.mem.eql(u8, n.label, "text"));
+    try std.testing.expect(texts >= 1);
+    // The first group made active: the details don't follow it.
+    h.key(.@"1", .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.plugin_tab_shown);
+    h.key(.@"2", .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(h.view.plugin_tab_shown);
+}

@@ -30,7 +30,7 @@ opens the tab again. Ctrl+W, or the tab's ×, closes the tab.
 ### A folder's own settings
 
 A folder can carry settings of its own in `.swala/config.json`, read over yours while it's open (a row from it
-says "Set by this folder"). Those that run programs, `language_servers`, `plugins`, `env`, `terminal.profiles` and plugins' own settings
+says "Set by this folder"). Those that run programs, `language_servers`, `plugins`, `env`, `terminal.profiles`, `terminal.default_profile` and plugins' own settings
 (dotted keys like `python.pythonPath`, which a server may run), are that folder's code
 running on your machine: they apply only once you trust the folder, as VS Code's workspace trust does. Until then a
 bar names them and offers Trust Folder; closing it leaves them off, and the bar asks again the next time the folder
@@ -98,7 +98,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `terminal.font` | `null` | The integrated terminal's fonts, as `font`; `null` draws it in the editor's font, following it when that changes. A family that isn't installed: the editor's, warned of in the log |
 | `terminal.font_size` | `null` | The terminal's text size, 6 to 72; `null`, the editor's. Ctrl+= and Ctrl+- zoom it with the text |
 | `terminal.profiles` | `{}` | Programs a terminal can run, by name: `path` (absolute, or a name found on `PATH`), `args`, `env` (a `null` value unsets), `cwd`. A higher layer's profile of the same name replaces one below; `null` takes it out. None set: the shells in `/etc/shells` that are installed. A folder's own apply once it's trusted |
-| `terminal.default_profile` | `null` | The profile Ctrl+\` and Ctrl+Shift+\` open; `null`, `$SHELL` (else `/bin/sh`) |
+| `terminal.default_profile` | `null` | The profile Ctrl+\` and Ctrl+Shift+\` open; `null`, `$SHELL` (else `/bin/sh`). A folder's own applies once it's trusted |
 | `window_zoom` | `100` | The whole window's zoom in percent, 50 to 300; Ctrl+Shift+= and Ctrl+Shift+- zoom it for the run |
 | `icon_set` | `""` | File icons: `""` for swala's own, or a plugin's icon set, `"<plugin>:<set>"` or the set's name alone while one plugin has it ([Plugins](plugins.md)); where the set has no icon for a file, swala's is drawn |
 | `keymap_preset` | `"vscode"` | Which editor's keys swala starts from: `vscode`, `jetbrains` or `sublime` ([Keymap presets](keys.md#keymap-presets)); keymap.json goes over them |

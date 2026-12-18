@@ -48,7 +48,9 @@ fn isProgram(io: std.Io, path: []const u8) bool {
     const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch return false;
     if (st.kind != .file) return false;
     if (comptime !std.Io.File.Permissions.has_executable_bit) return true;
-    return st.permissions.toMode() & 0o111 != 0;
+    // This user may run it (#353 review): any execute bit isn't enough.
+    std.Io.Dir.cwd().access(io, path, .{ .execute = true }) catch return false;
+    return true;
 }
 
 /// The profiles to offer: config.json's (those not taken out) when it
@@ -81,6 +83,31 @@ fn tmpPath(buf: []u8, tmp: *testing.TmpDir, name: []const u8) ![]const u8 {
 fn makeProgram(tmp: *testing.TmpDir, name: []const u8) !void {
     try tmp.dir.createDirPath(testing.io, std.fs.path.dirname(name) orelse ".");
     try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = "#!/bin/sh\n", .flags = .{ .permissions = .fromMode(0o755) } });
+}
+
+test "program (#353 review): a file on PATH this user can't run skipped for the next; an absolute one refused" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    if (std.os.linux.geteuid() == 0) return error.SkipZigTest; // root runs anything with an x bit
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "a");
+    // Executable by others only: not by its owner, this user.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a/shx", .data = "#!/bin/sh\n", .flags = .{ .permissions = .fromMode(0o601) } });
+    try makeProgram(&tmp, "b/shx");
+    var pa: [std.fs.max_path_bytes]u8 = undefined;
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const a = try tmpPath(&pa, &tmp, "a");
+    const b = try tmpPath(&pb, &tmp, "b");
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    const path = try std.fmt.allocPrint(testing.allocator, "{s}:{s}", .{ a, b });
+    defer testing.allocator.free(path);
+    try env.put("PATH", path);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const got = program(&buf, testing.io, &env, &.{ .name = "x", .path = "shx" }).?;
+    try testing.expect(std.mem.startsWith(u8, got, b));
+    var abs: [std.fs.max_path_bytes]u8 = undefined;
+    try testing.expectEqual(null, program(&buf, testing.io, &env, &.{ .name = "x", .path = try tmpPath(&abs, &tmp, "a/shx") }));
 }
 
 test "detect (#311): the shells /etc/shells lists that are programs, one per name, nologin and false left out" {

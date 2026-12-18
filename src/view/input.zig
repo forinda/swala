@@ -612,7 +612,13 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
         .toggle_terminal => if (!k.repeat) try v.toggleTerminal(),
         .new_terminal => if (!k.repeat) try v.newTerminal(),
-        .new_terminal_with_profile => if (!k.repeat) try v.newTerminalWithProfile(),
+        .new_terminal_with_profile => if (!k.repeat) {
+            if (!v.palette_open) v.palette_return = f.input.?.focused;
+            try v.newTerminalWithProfile();
+            // Text typed in this frame goes to the palette (#353 review);
+            // no profiles, no palette.
+            if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
+        },
         .toggle_source_control => if (!k.repeat) try v.toggleSourceControl(),
         .show_plugins => if (!k.repeat) try v.showPlugins(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
@@ -1306,11 +1312,16 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
 /// The region after (or before) the one holding `at`, in VS Code's
 /// order: side bar, editor, panel, status bar; null with only one.
 // ponytail: a region gets its main control, not the one focused last in it.
-fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
-    var ids: [7]zui.Id = undefined;
+pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
+    var ids: [8]zui.Id = undefined;
     var n: usize = 0;
     if (v.explorer.shown and v.explorer.list_id != .none) {
         ids[n] = v.explorer.list_id;
+        n += 1;
+    }
+    // The Plugins view in the side bar's place (#353 review).
+    if (v.plugins_shown and v.plugins_state.list_id != .none) {
+        ids[n] = v.plugins_state.list_id;
         n += 1;
     }
     ids[n] = text_id;
@@ -1343,9 +1354,9 @@ fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, bac
 /// The keymap's actions that work over the terminal (#93), as VS Code's
 /// `terminal.integrated.commandsToSkipShell`: the window's own, not
 /// editing (Ctrl+C, Ctrl+W, Ctrl+K are the shell's).
-fn terminalPasses(a: @import("../keymap.zig").Action) bool {
+pub fn terminalPasses(a: @import("../keymap.zig").Action) bool {
     return switch (a) {
-        .open_palette, .quick_open, .toggle_terminal, .new_terminal, .new_terminal_with_profile, .toggle_problems, .toggle_maximized_panel, .open_settings, .next_tab, .previous_tab, .switch_tab, .switch_tab_back, .focus_explorer, .focus_problems, .open_project_search, .select_theme => true,
+        .open_palette, .quick_open, .toggle_terminal, .new_terminal, .new_terminal_with_profile, .toggle_problems, .toggle_maximized_panel, .open_settings, .next_tab, .previous_tab, .switch_tab, .switch_tab_back, .focus_explorer, .focus_problems, .open_project_search, .select_theme, .show_plugins => true,
         else => false,
     };
 }

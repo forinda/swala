@@ -88,7 +88,7 @@ pub const Filter = struct {
 };
 
 /// What a plugin can contribute, for `@contributes:`.
-pub const Kind = enum { language_servers, formatters, linters, themes, icons, settings, panels, grammars, file_types };
+pub const Kind = enum { language_servers, formatters, linters, themes, icon_sets, settings, panels, grammars, file_types };
 
 /// The filter menu's words, as typed into the search.
 pub const filter_words = [_][]const u8{ "@installed", "@enabled", "@disabled", "@updates", "@builtin", "@contributes:language_servers", "@contributes:formatters", "@contributes:themes" };
@@ -154,7 +154,7 @@ fn contributes(p: *const plugin.Plugin, k: Kind) bool {
         .formatters => p.formatters.len > 0,
         .linters => p.linters.len > 0,
         .themes => p.themes.len > 0,
-        .icons => p.icon_sets.len > 0,
+        .icon_sets => p.icon_sets.len > 0,
         .settings => p.settings.properties.len > 0,
         .panels => if (p.code) |code| code.panels.len > 0 else false,
         .grammars => p.grammars.len > 0,
@@ -876,4 +876,12 @@ test "goldens (#348): the list and a plugin's details" {
     try h.frame();
     try h.frame();
     try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/plugins_details.png");
+}
+
+test "parseQuery (#353 review): @contributes:icon_sets, as docs/plugins.md names it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const f = try parseQuery(arena.allocator(), "@contributes:icon_sets");
+    try std.testing.expectEqual(Kind.icon_sets, f.contributes.?);
+    try std.testing.expectEqualStrings("", f.text);
 }

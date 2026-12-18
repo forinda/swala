@@ -235,6 +235,7 @@ fn reset(c: *Client) void {
     c.caps = .{};
     c.connect_since = null;
     c.told = null;
+    c.why_len = 0;
 }
 
 fn initialize(c: *Client, adapter_id: []const u8) error{OutOfMemory}!void {
@@ -388,6 +389,11 @@ pub fn take(c: *Client, arena: std.mem.Allocator, bytes: []const u8, out: *std.A
 /// `out_limit` waits, ends the session.
 pub fn writable(c: *Client) void {
     if (c.state == .connecting) {
+        // Linux says no error while the connection is still being made:
+        // it's made once the socket is writable (#353 review).
+        var pfd = [_]linux.pollfd{.{ .fd = c.to, .events = linux.POLL.OUT, .revents = 0 }};
+        const ready = linux.poll(&pfd, 1, 0);
+        if (linux.errno(ready) != .SUCCESS or ready == 0) return;
         var err: i32 = 0;
         var len: linux.socklen_t = @sizeOf(i32);
         if (linux.errno(linux.getsockopt(c.to, linux.SOL.SOCKET, linux.SO.ERROR, @ptrCast(&err), &len)) != .SUCCESS) return c.finish(.gone, "the adapter's connection failed");
@@ -478,6 +484,7 @@ fn send(c: *Client, command: []const u8, arguments: anytype, timeout_ms: u32) Re
         std.json.Stringify.value(.{ .seq = seq, .type = "request", .command = command }, opts, w)
     else
         std.json.Stringify.value(.{ .seq = seq, .type = "request", .command = command, .arguments = arguments }, opts, w)) catch return error.OutOfMemory;
+    c.compact();
     try framing.write(c.gpa, &c.out, body.written());
     c.next_seq += 1;
     var p: Pending = .{ .command_buf = undefined, .command_len = @intCast(command.len), .timeout_ms = timeout_ms };
@@ -499,9 +506,21 @@ fn refuse(c: *Client, seq: i64, command: []const u8) error{OutOfMemory}!void {
         .command = command,
         .message = "swala doesn't do this yet",
     }, .{}, &body.writer) catch return error.OutOfMemory;
+    c.compact();
     try framing.write(c.gpa, &c.out, body.written());
     c.next_seq += 1;
     c.writable();
+}
+
+/// Drops what was written from the front of `out`: an adapter that reads
+/// slowly but never catches up doesn't keep every message ever sent
+/// (#353 review).
+fn compact(c: *Client) void {
+    if (c.written == 0) return;
+    const left = c.out.items.len - c.written;
+    std.mem.copyForwards(u8, c.out.items[0..left], c.out.items[c.written..]);
+    c.out.shrinkRetainingCapacity(left);
+    c.written = 0;
 }
 
 // --- what comes in
@@ -969,6 +988,69 @@ test "dap (#323): over TCP: connected without blocking, initialize sent; a port 
         try testing.expectEqual(.dead, n.c.state);
         try testing.expect(std.mem.startsWith(u8, n.last().gone, "couldn't connect to the adapter"));
     } else |e| try testing.expectEqual(error.Refused, e);
+}
+
+test "dap (#353 review): a restarted session says no old failure; what was written dropped before more is queued" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.ready("{}");
+    r.f.closeOut();
+    try r.pump();
+    try testing.expect(r.c.why().len > 0);
+    try r.ready("{}");
+    try testing.expectEqualStrings("", r.c.why());
+    // The adapter not reading: the pipe fills, a message half written.
+    r.f.deaf = true;
+    while (r.c.written == 0) _ = try r.c.request("evaluate", .{ .expression = @as([]const u8, &@as([512]u8, @splat('x'))) }, request_ms);
+    const total = r.c.out.items.len;
+    // The next one queued after what's left, the written part dropped:
+    // the buffer holds less than before, not all of it and more.
+    _ = try r.c.request("threads", null, request_ms);
+    try testing.expect(r.c.out.items.len < total);
+}
+
+test "dap (#353 review): a TCP connection still being made stays connecting, and ends at connect_ms" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    // A listener whose backlog is full: its next connection waits, the
+    // handshake never answered.
+    const sock = linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
+    try testing.expectEqual(.SUCCESS, linux.errno(sock));
+    const listener: i32 = @intCast(sock);
+    defer _ = linux.close(listener);
+    var sa: linux.sockaddr.in = .{ .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    try testing.expectEqual(.SUCCESS, linux.errno(linux.bind(listener, @ptrCast(&sa), @sizeOf(linux.sockaddr.in))));
+    try testing.expectEqual(.SUCCESS, linux.errno(linux.listen(listener, 0)));
+    var len: linux.socklen_t = @sizeOf(linux.sockaddr.in);
+    try testing.expectEqual(.SUCCESS, linux.errno(linux.getsockname(listener, @ptrCast(&sa), &len)));
+    const port = std.mem.bigToNative(u16, sa.port);
+    var fillers: [4]i32 = @splat(-1);
+    defer for (fillers) |fd| if (fd >= 0) {
+        _ = linux.close(fd);
+    };
+    for (&fillers) |*fd| {
+        fd.* = @intCast(linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0));
+        _ = linux.connect(fd.*, @ptrCast(&sa), @sizeOf(linux.sockaddr.in));
+    }
+    try r.c.connect(.{ .ip4 = .loopback(port) }, "x");
+    // Sending initialize tried writing already: still connecting.
+    try testing.expectEqual(.connecting, r.c.state);
+    r.c.writable();
+    try testing.expectEqual(.connecting, r.c.state);
+    try r.c.tick(0, &r.heard, r.a());
+    try r.c.tick(connect_ms + 1, &r.heard, r.a());
+    try testing.expectEqual(.dead, r.c.state);
+    try testing.expectEqualStrings("the adapter didn't accept the connection in time", r.last().gone);
 }
 
 test "dap (#323): a connection that doesn't come in time ends the session" {

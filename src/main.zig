@@ -976,6 +976,17 @@ const App = struct {
         }
     }
 
+    /// The profiles a new terminal can run (#311), by name, for Settings:
+    /// from the config in force now, not the dock's list, which was made
+    /// from one a reload may have freed since, in another frame's arena
+    /// (#353 review).
+    fn profileNames(app: *const App, a: std.mem.Allocator) error{OutOfMemory}![]const []const u8 {
+        const profs = try profiles.offered(a, app.config.terminal_profiles, app.view.terminals.shell_profiles);
+        const names = try a.alloc([]const u8, profs.len);
+        for (profs, names) |p, *o| o.* = p.name;
+        return names;
+    }
+
     fn buildSettings(app: *App, f: *zui.Ui.Frame, area: ?zui.DrawList.Rect) !void {
         const user_broken = app.userBroken();
         // The Plugins page (#100), with the plugins found at startup or since.
@@ -983,10 +994,7 @@ const App = struct {
         if (app.families == null) if (app.startup) |s| if (s.catalog) |*cat| {
             app.families = try @import("settings_window.zig").familiesOf(app.gpa, cat.entries.items);
         };
-        // The profiles a new terminal can run (#311), as the dock has them.
-        const profs = app.view.terminals.profiles;
-        const prof_names = try f.arena.alloc([]const u8, profs.len);
-        for (profs, prof_names) |p, *o| o.* = p.name;
+        const prof_names = try app.profileNames(f.arena);
         const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken, .plugins = page, .fonts = app.families orelse &.{}, .preview_faces = app.view.faces, .font_env = if (app.startup) |s| s.env.get("SWALA_FONT") != null else false, .profiles = prof_names };
         const out = if (area) |r| try app.settings.build(f, r, ctx, .tab) else try app.settings.buildWindow(f, ctx);
         if (out.move) {
@@ -1528,6 +1536,28 @@ test "the app applies config.json's options for the document's language" {
     app.language = null;
     try app.apply();
     try std.testing.expectEqual(8, view.options.tab_width);
+}
+
+test "Settings' terminal profiles (#353 review): the config's in force, not the dock's list from before a reload" {
+    const gpa = std.testing.allocator;
+    var view: View = undefined;
+    view.terminals = .{};
+    view.terminals.profiles = &.{.{ .name = "stale", .path = "/bin/sh" }};
+    view.terminals.shell_profiles = &.{.{ .name = "bash", .path = "/bin/bash" }};
+    var config = try configMod.Config.parse(gpa, "{}", "config.json");
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    // None configured: the shells detected.
+    try std.testing.expectEqualStrings("bash", (try app.profileNames(arena.allocator()))[0]);
+    // Reloaded with a profile; the dock not synced since.
+    var next = try configMod.Config.parse(gpa, "{ \"terminal.profiles\": { \"fish\": { \"path\": \"/usr/bin/fish\" } } }", "config.json");
+    defer next.deinit();
+    app.config = &next;
+    const got = try app.profileNames(arena.allocator());
+    try std.testing.expectEqual(1, got.len);
+    try std.testing.expectEqualStrings("fish", got[0]);
 }
 
 test "a reload of a broken config.json keeps the settings in use" {

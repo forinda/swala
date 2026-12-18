@@ -243,7 +243,10 @@ pub fn which(buf: []u8, io: std.Io, map: *const Map, name: []const u8) []const u
         const st = std.Io.Dir.cwd().statFile(io, full, .{}) catch continue;
         if (st.kind != .file) continue;
         if (comptime !std.Io.File.Permissions.has_executable_bit) return full;
-        if (st.permissions.toMode() & 0o111 != 0) return full;
+        // One this user may run, as a shell's search does: an execute bit
+        // for others alone doesn't do (#353 review).
+        std.Io.Dir.cwd().access(io, full, .{ .execute = true }) catch continue;
+        return full;
     }
     return name;
 }

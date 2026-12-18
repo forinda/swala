@@ -714,7 +714,13 @@ pub const Config = struct {
             }
             if (pv.object.get("env")) |env| p.env = try parseEnv(a, env, file);
             if (pv.object.get("cwd")) |cwd| switch (cwd) {
-                .string => |d| p.cwd = if (d.len > 0) d else null,
+                // A NUL would cut the path the child enters (#353 review).
+                .string => |d| if (std.mem.indexOfScalar(u8, d, 0) != null) {
+                    log.warn("{s}: terminal.profiles.{s}.cwd: not a folder's path; profile left out", .{ file, name });
+                    continue;
+                } else {
+                    p.cwd = if (d.len > 0) d else null;
+                },
                 .null => {},
                 else => log.warn("{s}: terminal.profiles.{s}.cwd: not a folder's path; left out", .{ file, name }),
             };
@@ -1293,10 +1299,10 @@ pub const Layer = layersMod.Layer;
 /// apply only once its folder is trusted (#152, `trust.zig`).
 // ponytail: swala's own keys; plugins' settings join when plugins
 // declare settings of their own, by a `trust` mark in their schema.
-pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles" };
+pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles", "terminal.default_profile" };
 
 /// swala's own dotted keys, not a plugin's.
-const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "terminal.default_profile" };
+const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size" };
 
 fn isGated(key: []const u8) bool {
     for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
@@ -2073,7 +2079,8 @@ test "terminal.profiles and terminal.default_profile (#311): by name across laye
         \\{ "terminal.profiles": {
         \\    "fish": { "path": "fish", "args": ["-l"], "env": { "A": "1", "B": null }, "cwd": "/tmp" },
         \\    "zsh": { "path": "/bin/zsh" },
-        \\    "nopath": { "args": [] }, "badargs": { "path": "x", "args": [3] }, "notobj": 3
+        \\    "nopath": { "args": [] }, "badargs": { "path": "x", "args": [3] }, "notobj": 3,
+        \\    "nulcwd": { "path": "sh", "cwd": "/tmp\u0000/missing" }
         \\  },
         \\  "terminal.default_profile": "fish" }
     , "user");
@@ -2096,7 +2103,9 @@ test "terminal.profiles and terminal.default_profile (#311): by name across laye
     try c.apply(testing.allocator, "{ \"terminal.profiles\": { \"evil\": { \"path\": \"./evil\" } }, \"terminal.default_profile\": \"zsh\" }", "project");
     try testing.expectEqual(null, c.profile("evil"));
     try testing.expectEqualStrings("terminal.profiles", c.gated[0]);
-    try testing.expectEqualStrings("zsh", c.terminal_default_profile.?);
+    // Its default too: it could keep the user's from opening (#353 review).
+    try testing.expectEqualStrings("terminal.default_profile", c.gated[1]);
+    try testing.expectEqualStrings("fish", c.terminal_default_profile.?);
 }
 
 test "terminal.font and terminal.font_size (#310): unset by default, the editor's; bad values left out" {
