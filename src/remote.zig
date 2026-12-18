@@ -270,6 +270,10 @@ pub const Server = struct {
 /// Sends one request to the swala at `path` and returns its reply line
 /// (in `gpa`).
 pub fn call(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8, params: ?std.json.Value) ![]u8 {
+    return request(gpa, io, path, method, params, null);
+}
+
+fn request(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8, params: ?std.json.Value, timeout_ms: ?u32) ![]u8 {
     const address = try net.UnixAddress.init(path);
     // Never connect to what isn't a socket (see `Server.start`).
     if (Io.Dir.cwd().statFile(io, path, .{})) |st| {
@@ -283,11 +287,44 @@ pub fn call(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8
     if (params) |p| try writer.interface.print(",\"params\":{f}", .{std.json.fmt(p, .{})});
     try writer.interface.writeAll("}\n");
     try writer.interface.flush();
+    if (timeout_ms) |ms| if (builtin.os.tag == .linux) return lineWithin(gpa, io, stream, ms);
     const buf = try gpa.alloc(u8, 16 << 20);
     defer gpa.free(buf);
     var reader = net.Stream.Reader.init(stream, io, buf);
     const line = (try reader.interface.takeDelimiter('\n')) orelse return error.NoReply;
     return gpa.dupe(u8, line);
+}
+
+/// `call`, given up on (`error.Timeout`) when the reply hasn't come
+/// within `timeout_ms` of sending: a swala stopped or busy doesn't hold
+/// the caller. Elsewhere than Linux, `call`.
+pub fn callWithin(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8, params: ?std.json.Value, timeout_ms: u32) ![]u8 {
+    return request(gpa, io, path, method, params, timeout_ms);
+}
+
+/// The reply line read from `stream` by `poll` and `read`, at most
+/// `timeout_ms` after now (a timed-out blocking read would be EAGAIN,
+/// which std's reader takes for a bug).
+fn lineWithin(gpa: std.mem.Allocator, io: Io, stream: net.Stream, timeout_ms: u32) ![]u8 {
+    const posix = std.posix;
+    const deadline = Io.Clock.awake.now(io).nanoseconds + @as(i96, timeout_ms) * std.time.ns_per_ms;
+    var line: std.ArrayList(u8) = .empty;
+    errdefer line.deinit(gpa);
+    var buf: [4096]u8 = undefined;
+    while (true) {
+        const left = deadline - Io.Clock.awake.now(io).nanoseconds;
+        if (left <= 0) return error.Timeout;
+        var fds = [_]posix.pollfd{.{ .fd = stream.socket.handle, .events = posix.POLL.IN, .revents = 0 }};
+        if (try posix.poll(&fds, @intCast(@divTrunc(left + std.time.ns_per_ms - 1, std.time.ns_per_ms))) == 0) return error.Timeout;
+        const n = try posix.read(stream.socket.handle, &buf);
+        if (n == 0) return error.NoReply;
+        if (std.mem.indexOfScalar(u8, buf[0..n], '\n')) |i| {
+            try line.appendSlice(gpa, buf[0..i]);
+            return line.toOwnedSlice(gpa);
+        }
+        if (line.items.len + n > 16 << 20) return error.StreamTooLong;
+        try line.appendSlice(gpa, buf[0..n]);
+    }
 }
 
 /// Whether the peer of `stream` runs as this process's user (Linux:
@@ -484,4 +521,32 @@ test "call refuses a path that isn't a socket without connecting to it" {
     const path = try std.fmt.bufPrint(&path_buf, "{s}/notes.txt", .{dir});
     if (path.len > net.UnixAddress.max_len) return error.SkipZigTest;
     try testing.expectError(error.NotASocket, call(testing.allocator, testing.io, path, "list_commands", null));
+}
+
+test "callWithin (#317): a swala that never answers is given up on in time" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = dir_buf[0..try tmp.dir.realPath(testing.io, &dir_buf)];
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "{s}/s", .{dir});
+    if (path.len > net.UnixAddress.max_len) return error.SkipZigTest;
+    // Listening, never accepting: a connect and a write go through.
+    const address = try net.UnixAddress.init(path);
+    var server = try address.listen(testing.io, .{});
+    defer server.deinit(testing.io);
+    const t0 = std.Io.Clock.awake.now(testing.io).nanoseconds;
+    try testing.expectError(error.Timeout, callWithin(testing.allocator, testing.io, path, "info", null, 100));
+    const ms = @divTrunc(std.Io.Clock.awake.now(testing.io).nanoseconds - t0, std.time.ns_per_ms);
+    try testing.expect(ms >= 100 and ms < 2000);
+    // One that answers: its reply.
+    var t: TestHandler = .{};
+    defer t.ran.deinit(testing.allocator);
+    const live_path = try std.fmt.bufPrint(&path_buf, "{s}/live", .{dir});
+    const live = try Server.start(testing.allocator, testing.io, live_path, t.handler());
+    defer live.stop();
+    const reply = try callWithin(testing.allocator, testing.io, live_path, "list_commands", null, 2000);
+    defer testing.allocator.free(reply);
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[{\"name\":\"x\"}]}", reply);
 }

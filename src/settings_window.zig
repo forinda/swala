@@ -435,6 +435,8 @@ pub const Window = struct {
     plugins_h: f32 = 0,
     /// A plugin's settings page's height last frame: what it scrolls.
     settings_h: f32 = 0,
+    /// The General page's height last frame: what it scrolls.
+    general_h: f32 = 0,
     /// A plugin to install once confirmed: not reviewed, or from another
     /// source than the one installed.
     confirm_buf: [64]u8 = undefined,
@@ -622,6 +624,17 @@ pub const Window = struct {
             try w.pluginsPage(f, ctx, pp, .{ .x = area.x, .y = y, .w = area.w, .h = area.y + area.h - y }, x, width, locked, &out);
             return out;
         };
+        // Scrolled as the Plugins page is: rows past the window's height
+        // reachable.
+        const view: zui.DrawList.Rect = .{ .x = area.x, .y = y, .w = area.w, .h = @max(0, area.y + area.h - y) };
+        const sid = f.id(@src(), 0);
+        const sc = try f.state(zui.Scroll, sid);
+        const bar = @round(8 * s);
+        const bounds: zui.Scroll.Bounds = .{ .hit = view, .view = view, .content_w = view.w, .content_h = w.general_h, .step = @round(48 * s), .bar = bar };
+        try sc.update(f, sid, bounds);
+        try sc.begin(f, view);
+        const top = view.y - @as(f32, @floatCast(sc.y));
+        y = top;
 
         if (ctx.user_broken) {
             var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Your config.json can't be read", "swala won't write over it: fix it, then change settings here.", .{});
@@ -788,8 +801,9 @@ pub const Window = struct {
         const tf = try tg.comboboxRow(@src(), "Terminal font", ctx.gpa, &w.term_font, terms.items, .{ .subtitle = term_sub, .disabled = locked }, .{ .allow_custom = true });
         if (tf.changes.len > 0 and !locked) {
             const v = std.mem.trim(u8, w.term_font.items, " ");
+            // null, not taken out: a lower layer's font would come back.
             if (v.len == 0 or std.mem.eql(u8, v, same)) {
-                out.wrote = w.write(ctx, "terminal.font", null) or out.wrote;
+                out.wrote = w.write(ctx, "terminal.font", "null") or out.wrote;
             } else out.wrote = w.write(ctx, "terminal.font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(v, .{})})) or out.wrote;
             w.term_font_from = 1; // shown again from what's written
         }
@@ -812,6 +826,11 @@ pub const Window = struct {
         defer f.faces = ui_faces;
         if (ctx.preview_faces.len > 0) f.faces = ctx.preview_faces;
         for (font_preview, 0..) |line, k| try ws.label(f, .{ .x = pr.x + gap, .y = pr.y + gap + line_h * @as(f32, @floatFromInt(k)), .w = pr.w - 2 * gap, .h = line_h }, line, .{ .size = text_size / f.scale });
+        f.faces = ui_faces;
+        y = pr.y + pr.h + pad;
+        try sc.end(f);
+        w.general_h = y - top + bar;
+        try sc.bars(f, sid, bounds, f.theme.scrollbar());
         return out;
     }
 
@@ -1557,6 +1576,26 @@ test "terminal font (#310): Same as the editor by default; a family picked or a 
     try testing.expectEqual(null, h.config.terminal_font);
 }
 
+test "terminal font (#310): Same as the editor over a lower layer's font is written as null; Reset brings that font back" {
+    var h: Harness = undefined;
+    try h.init("{ \"terminal.font\": \"Inter\" }", null);
+    defer h.deinit();
+    h.fonts = &test_fonts;
+    try h.frame();
+    try testing.expectEqualStrings("Inter", h.config.terminal_font.?);
+    try h.click(.combobox, "Terminal font");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Same as the editor") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(null, h.config.terminal_font);
+    try h.click(.button, "Reset terminal font");
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("Inter", h.config.terminal_font.?);
+}
+
 test "font picker (#267): the fallback written second, any family; None takes it out; a third family kept" {
     var h: Harness = undefined;
     try h.init("{}", "{ \"font\": \"Fira Code, Noto Sans, Symbola\" }");
@@ -1707,6 +1746,26 @@ const pet_settings = [_]plugin.Setting{
 const settings_installed = [_]plugin.Plugin{
     .{ .id = "pets", .name = "Pets", .version = "1.0.0", .path = "/u/pets", .source = .user, .settings = .{ .title = "Pet panel", .properties = &pet_settings } },
 };
+
+test "General (#310 review): rows past the window's height, the terminal's and their Reset, scroll into view" {
+    var h: Harness = undefined;
+    try h.init("{}", "{ \"terminal.font_size\": 16 }");
+    defer h.deinit();
+    try h.w.resize(560, 300, 1);
+    try h.frame();
+    try h.frame();
+    const below = h.node(.button, "Reset terminal font size").?.bounds;
+    try testing.expect(below.y + below.h > 300);
+    // Over the margin: a spin field under the pointer takes the wheel.
+    h.w.inject(.{ .pointer_motion = .{ .x = 6, .y = 200 } });
+    for (0..20) |_| {
+        h.w.inject(.{ .scroll = .{ .x = 6, .y = 200, .steps_y = 3 } });
+        try h.frame();
+    }
+    const now = h.node(.button, "Reset terminal font size").?.bounds;
+    try testing.expect(now.y + now.h <= 300);
+    try testing.expect(h.node(.spinbutton, "Terminal font size").?.bounds.y >= 0);
+}
 
 test "a plugin's settings page (#298 review): rows past the window's height scroll into view" {
     var h: Harness = undefined;

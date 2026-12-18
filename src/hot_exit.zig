@@ -62,6 +62,9 @@ pub const Backups = struct {
     changed_at: i64 = 0,
     /// Rounds of backups written (tests).
     rounds: usize = 0,
+    /// A sweep put off while a job ran (it may have renamed a backup
+    /// not yet named), done at the next sync.
+    sweep_due: bool = false,
 
     pub fn deinit(b: *Backups, gpa: std.mem.Allocator) void {
         if (b.job) |j| j.finish();
@@ -278,6 +281,12 @@ pub fn adopt(v: *View, o: *const Files.Open, n: u32) void {
 
 /// After the session's written: the backups it doesn't name deleted.
 pub fn sweep(v: *View) void {
+    // A job may have written a backup that isn't kept yet: later.
+    if (v.backups.job != null) {
+        v.backups.sweep_due = true;
+        return;
+    }
+    v.backups.sweep_due = false;
     const store = v.recent_store orelse return;
     var dir_buf: [32]u8 = undefined;
     const name = dirOf(&dir_buf, v.project.root);
@@ -296,6 +305,15 @@ pub fn sweep(v: *View) void {
         // A temporary file being written is the job's, not ours.
         if (!named and n != null) d.deleteFile(store.io, e.name) catch |er| log.warn("{s}/{s}: {t}; old backup left", .{ name, e.name, er });
     }
+}
+
+/// The folder's being left with its changes discarded: its backups no
+/// longer kept, so the session about to be written names none and the
+/// sweep after it deletes them.
+pub fn discard(v: *View) void {
+    take(v);
+    v.backups.kept.clearRetainingCapacity();
+    v.backups.sweep_due = true;
 }
 
 /// At a quit: every tab's unsaved text backed up as it is now and the
@@ -327,14 +345,15 @@ pub fn keep(v: *View, arena: std.mem.Allocator) !bool {
     // Every changed tab backed up as it is, else ask.
     for (fs.list.items) |o| if (wanted(b, o) != null) return false;
     if (!session.syncNow(v)) return false;
-    // Every changed tab named: past `session.max_files` some aren't.
+    // Every backup named: past `session.max_files` some aren't. A tab
+    // in two groups names its backup twice.
     var s: session.Session = undefined;
     _ = session.current(v, &s);
-    var named: usize = 0;
-    for (s.items()) |t| if (t.backup != null) {
-        named += 1;
-    };
-    if (named != b.kept.items.len) return false;
+    for (b.kept.items) |k| {
+        for (s.items()) |t| {
+            if (t.backup) |x| if (x.n == k.n) break;
+        } else return false;
+    }
     // This run's last `sync` leaves it as kept.
     v.session_held = true;
     return true;

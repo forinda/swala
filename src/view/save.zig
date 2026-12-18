@@ -200,7 +200,9 @@ fn switchFolderNow(v: *View, f: *zui.Ui.Frame, path: []const u8) !void {
         dir.close(fs.io);
     }
     // The departing folder's session as it is now: a file just saved
-    // from Untitled on the way out included (#182).
+    // from Untitled on the way out included (#182); changes left were
+    // discarded, so their backups go (#330).
+    @import("../hot_exit.zig").discard(v);
     @import("../session.zig").sync(v);
     if (v.files) |fs| {
         // One editor group again, holding every file (#188).

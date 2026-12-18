@@ -40,7 +40,9 @@ and a row per fact (Build, Built (the build's date and the Zig it was built with
 Desktop, Terminal, Shell, CPU, Memory), then the terminal's 16 colors as swatches. When a swala is running, its own
 rows follow, asked over the `--remote` socket: its memory, files open and time up, Font, Theme, Keymap, the language
 Servers running and their versions, Plugins, the Settings folders found and the Folder open (trusted or not, its git
-branch). A fact swala can't find is left out. Nothing private: no user or host names, `~` for your home folder.
+branch). A fact swala can't find is left out, and a swala that doesn't answer within a second is too. It has no user
+or host names and writes `~` for your home folder, but the folder's path and its git branch are there as they are:
+read it over before you post it.
 
 ```sh
 swala --info                  # in color on a terminal (24-bit when COLORTERM says truecolor, else 16 colors)
@@ -205,10 +207,11 @@ instead. A grammar that crashed swala isn't run again until you delete its flag 
   opens with a warning that editing it may damage it.
 - **Large files** open at once, whatever their size: they're mapped, not read, and their lines counted in the
   background (until then the line numbers are hidden and scrolling is by estimate).
-- **Closing with unsaved changes** asks nothing while `hot_exit` is on (the default): they come back with the folder
-  next time, and they're backed up two seconds after you stop typing, so a crash or a kill keeps them too. With it
-  off, it asks "Save Changes?": Cancel keeps the window, Discard closes it, Save saves every changed file and then
-  closes.
+- **Quitting with unsaved changes** asks nothing while `hot_exit` is on (the default) and a folder is open: they come
+  back with the folder next time, and they're backed up two seconds after you stop typing, so a crash or a kill keeps
+  them too. With it off, or with no folder open (a file opened on its own has no session to keep it), quitting asks
+  "Save Changes?": Cancel keeps the window, Discard closes it, Save saves every changed file and then closes. Closing
+  one changed tab always asks, `hot_exit` or not.
 - **Tabs:** a file opened gets its tab right of the one shown. A file clicked in the explorer opens in the preview
   tab (its description says "Preview"), which the next file clicked there takes over, until you edit it, click it
   twice or open it with Enter. Closing the file shown shows the one you used before it. Ctrl+Tab goes back to the

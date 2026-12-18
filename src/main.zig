@@ -147,7 +147,8 @@ fn gather(a: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map,
     });
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = remote.socketPath(&path_buf, env.get("SWALA_SOCKET"), env.get("XDG_RUNTIME_DIR")) orelse return;
-    const reply = remote.call(a, io, path, "info", null) catch return;
+    // A swala stopped or busy: its rows left out, the rest printed.
+    const reply = remote.callWithin(a, io, path, "info", null, info_ms) catch return;
     const value = std.json.parseFromSliceLeaky(std.json.Value, a, reply, .{}) catch return;
     if (value != .object) return;
     const result = value.object.get("result") orelse return;
@@ -161,6 +162,9 @@ fn gather(a: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map,
         try rows.append(a, .{ .key = k.string, .label = l.string, .value = v.string });
     }
 }
+
+/// How long `--info` waits for the running swala's rows.
+const info_ms = 1000;
 
 /// `$SHELL --version`'s version, in at most half a second.
 fn shellVersion(a: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map) ?[]const u8 {
@@ -759,11 +763,14 @@ const App = struct {
         r.plugins = ids.items;
         var layers: std.ArrayList(info.Layer) = .empty;
         // The most specific first, as people look for theirs.
-        var i = app.layers.len;
+        // The folder open's own (`.swala/`) too, named under it.
+        const all = app.layersNow();
+        var i = all.len;
         while (i > 0) {
             i -= 1;
-            const l = app.layers[i];
-            try layers.append(a, .{ .path = l.path, .kind = @tagName(l.kind) });
+            const l = all[i];
+            const path = if (l.kind == .project) if (app.view.project_root) |folder| try std.fs.path.join(a, &.{ folder, l.path }) else l.path else l.path;
+            try layers.append(a, .{ .path = path, .kind = @tagName(l.kind) });
         }
         r.layers = layers.items;
         if (app.view.project_root) |folder| {
@@ -1509,6 +1516,15 @@ test "a folder's own settings: those that run programs wait for its trust (#152)
     try std.testing.expectEqual(6, view.options.tab_width);
     try std.testing.expectEqual(1, config.gated.len);
     try std.testing.expect(view.trust_ask.revealed);
+    // About and --info name its settings folder, first (#317).
+    {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const r = try app.running(arena.allocator());
+        try std.testing.expect(r.layers.len > 0);
+        try std.testing.expectEqualStrings("project", r.layers[0].kind);
+        try std.testing.expect(std.mem.endsWith(u8, r.layers[0].path, "project/.swala"));
+    }
     try std.testing.expect(serverNamed(&config, "./run-me") == false);
     // Trusted: asked no more, and kept.
     try view.trustFolder();

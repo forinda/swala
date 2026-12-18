@@ -647,7 +647,7 @@ pub fn runningRows(a: std.mem.Allocator, out: *std.ArrayList(Row), r: Running) !
         var b: [64]u8 = undefined;
         try line.print(a, ", up {s}", .{duration(&b, u)});
     }
-    try out.append(a, .{ .key = "swala", .label = "swala", .value = line.items });
+    try out.append(a, .{ .key = "running", .label = "swala", .value = line.items });
     var fams = std.mem.tokenizeScalar(u8, r.font, ',');
     if (fams.next()) |first_raw| {
         const first = std.mem.trim(u8, first_raw, " ");
@@ -884,7 +884,7 @@ test "info (#317): the running swala's rows: memory, files and time up; font and
         .branch = "main",
         .home = "/home/u",
     });
-    try testing.expectEqualStrings("142 MiB, 6 files open, up 41 mins", valueOf(rows.items, "swala").?);
+    try testing.expectEqualStrings("142 MiB, 6 files open, up 41 mins", valueOf(rows.items, "running").?);
     try testing.expectEqualStrings("JetBrains Mono 13 (fallback Noto Sans)", valueOf(rows.items, "font").?);
     try testing.expectEqualStrings("Default (dark), high contrast off", valueOf(rows.items, "theme").?);
     try testing.expectEqualStrings("vscode", valueOf(rows.items, "keymap").?);
@@ -895,7 +895,15 @@ test "info (#317): the running swala's rows: memory, files and time up; font and
     // Little known: those rows only.
     rows.clearRetainingCapacity();
     try runningRows(a, &rows, .{ .files = 1 });
-    try testing.expectEqualStrings("1 file open", valueOf(rows.items, "swala").?);
+    try testing.expectEqualStrings("1 file open", valueOf(rows.items, "running").?);
+    // In the JSON, apart from the title.
+    var buf: [512]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try json(&w, "swala 0.5.0", rows.items);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, w.buffered(), .{ .duplicate_field_behavior = .@"error" });
+    defer parsed.deinit();
+    try testing.expectEqualStrings("swala 0.5.0", parsed.value.object.get("swala").?.string);
+    try testing.expectEqualStrings("1 file open", parsed.value.object.get("running").?.string);
     try testing.expectEqual(null, valueOf(rows.items, "font"));
     try testing.expectEqual(null, valueOf(rows.items, "folder"));
     try testing.expectEqualStrings("none", valueOf(rows.items, "plugins").?);

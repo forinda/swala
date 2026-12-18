@@ -68,6 +68,27 @@ test "about (#317): Copy puts the plain --info text on the clipboard, art and ro
     try std.testing.expect(std.mem.startsWith(u8, got, std.mem.trimEnd(u8, info.art[0], " ")));
 }
 
+test "about (#317 review): in a short window the rows and Copy scroll into view" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try about(&h, &p);
+    defer done(&h, &p);
+    try h.w.resize(420, 300, 1);
+    try h.frame();
+    try h.frame();
+    const below = nodeOf(&h.ui, .button, "Copy").?.bounds;
+    try std.testing.expect(below.y + below.h > 300);
+    h.w.inject(.{ .pointer_motion = .{ .x = 200, .y = 150 } });
+    for (0..30) |_| {
+        h.w.inject(.{ .scroll = .{ .x = 200, .y = 150, .steps_y = 3 } });
+        try h.frame();
+    }
+    const now = nodeOf(&h.ui, .button, "Copy").?.bounds;
+    try std.testing.expect(now.y + now.h <= 300);
+}
+
 test "about (#317): Ctrl+W closes the tab, not the file behind it; opening a file hides it" {
     var h: Harness = undefined;
     try h.init("");

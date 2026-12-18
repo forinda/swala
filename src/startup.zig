@@ -477,6 +477,12 @@ pub const Startup = struct {
         }
         var loaded = try d.load(gpa, s.io, sources.items, s.env.get("HOME"));
         errdefer loaded.deinit();
+        // Named but unreadable (a path gone, a cached file removed since).
+        if (!loadedAny(loaded.fonts.items.len, want)) {
+            std.log.warn("terminal.font: {s}: can't be read; the editor's font instead", .{want});
+            loaded.deinit();
+            return;
+        }
         const faces = try gpa.alloc(zui.text.Face, loaded.fonts.items.len);
         errdefer gpa.free(faces);
         for (faces, loaded.fonts.items) |*face, *font| face.* = .{ .font = font, .id = try ui.glyphs.addFont(font.*) };
@@ -863,8 +869,13 @@ test "config.json's file_types name a plugin's language (review of #221)" {
 /// path, no `monospace`.
 pub fn terminalSources(gpa: std.mem.Allocator, catalog: ?*const d.Catalog, setting: []const u8, out: *std.ArrayList(d.Source)) !bool {
     try d.resolve(gpa, catalog, setting, .bundled_mono, out);
-    if (out.items.len > 1) return true;
-    // Only the bundled mono: named, or added for lack of anything else.
+    return loadedAny(out.items.len, setting);
+}
+
+/// Whether `n` fonts from `setting` (the bundled mono last) hold one it
+/// asked for: more than that mono, or the mono named (`monospace`).
+pub fn loadedAny(n: usize, setting: []const u8) bool {
+    if (n > 1) return true;
     var it = std.mem.splitScalar(u8, setting, ',');
     while (it.next()) |raw| {
         const entry = std.mem.trim(u8, std.mem.trim(u8, raw, " \t"), "'\"");
@@ -884,4 +895,13 @@ test "terminal.font (#310): a family that isn't installed resolves to nothing, s
     out.clearRetainingCapacity();
     try testing.expect(try terminalSources(testing.allocator, null, "/opt/fonts/Mine.ttf", &out));
     try testing.expectEqual(2, out.items.len);
+    // A path whose file isn't there: found by name, nothing loaded from
+    // it (zui warns of it).
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    var loaded = try d.load(testing.allocator, testing.io, out.items, null);
+    defer loaded.deinit();
+    try testing.expect(!loadedAny(loaded.fonts.items.len, "/opt/fonts/Mine.ttf"));
+    try testing.expect(loadedAny(loaded.fonts.items.len, "/opt/fonts/Mine.ttf, monospace"));
 }

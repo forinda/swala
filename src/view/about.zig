@@ -71,8 +71,17 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, faces: []const zui.text.
     const col_h = title_h + line * @as(f32, @floatFromInt(rows.len)) + 16 * s + 2 * swatch + 16 * s + zui.widgets.controlHeight(f);
     const total_w = if (side) art_w + gap + col_w else @max(art_w, col_w);
     const total_h = if (side) @max(art_h, col_h) else art_h + gap + col_h;
-    const x0 = rect.x + @max(32 * s, (rect.w - total_w) / 2);
-    const y0 = rect.y + @max(32 * s, (rect.h - total_h) / 2);
+    // Scrolled when it's taller than the page: the rows and Copy
+    // reachable in a short window or a narrow group.
+    const margin = 32 * s;
+    const sid = f.id(@src(), 0);
+    const sc = try f.state(zui.Scroll, sid);
+    const bar = @round(8 * s);
+    const bounds: zui.Scroll.Bounds = .{ .hit = rect, .view = rect, .content_w = rect.w, .content_h = total_h + 2 * margin, .step = @round(48 * s), .bar = bar };
+    try sc.update(f, sid, bounds);
+    try sc.begin(f, rect);
+    const x0 = rect.x + @max(margin, (rect.w - total_w) / 2);
+    const y0 = rect.y + @max(margin, (rect.h - total_h) / 2) - @as(f32, @floatCast(sc.y));
 
     // The art, a run of one color at a time.
     try f.describe(.{ .role = .image, .label = "swala's impala", .bounds = .{ .x = x0, .y = y0, .w = art_w, .h = art_h } });
@@ -111,6 +120,8 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, faces: []const zui.text.
         y += 2 * swatch + 16 * s;
     }
     const bw = zui.text.width(f.faces, "Copy", body) + 32 * s;
-    if (try zui.widgets.button(f, @src(), .{ .x = cx, .y = y, .w = bw, .h = zui.widgets.controlHeight(f) }, "Copy", .{})) return .copy;
-    return null;
+    const copy = try zui.widgets.button(f, @src(), .{ .x = cx, .y = y, .w = bw, .h = zui.widgets.controlHeight(f) }, "Copy", .{});
+    try sc.end(f);
+    try sc.bars(f, sid, bounds, f.theme.scrollbar());
+    return if (copy) .copy else null;
 }

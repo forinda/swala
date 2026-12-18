@@ -307,3 +307,70 @@ test "hot exit (#330): turned off, the backups go and nothing is backed up" {
     try settle(&h);
     try std.testing.expectEqual(0, try backupCount(&h, &p));
 }
+
+test "hot exit (#330): an untitled file split into two groups is one backup: quit keeps it, the next run has one file in both" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try withStore(&h, &p);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.view.newFile();
+    try h.frame();
+    try typeText(&h, "scratch");
+    h.key(.backslash, .{ .ctrl = true }); // split right
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(2, h.view.groups.items.len);
+    // Quit: asks nothing, though the session names the backup twice.
+    h.askClose();
+    try h.frame();
+    try std.testing.expect(h.view.closing);
+    try std.testing.expect(!h.view.close_dialog);
+    var h2: Harness = undefined;
+    try h2.init("");
+    defer h2.deinit();
+    var p2: ProjectFixture = undefined;
+    try secondRun(&h2, &p2, &h);
+    defer p2.deinit();
+    defer h2.view.show(&h2.editor, null, null) catch {};
+    var untitled: usize = 0;
+    for (h2.view.files.?.list.items) |o| {
+        if (o.doc.isUntitled()) untitled += 1;
+    }
+    try std.testing.expectEqual(1, untitled);
+    try std.testing.expectEqual(2, h2.view.groups.items.len);
+    try std.testing.expectEqual(h2.view.document.?, h2.view.groups.items[0].saved.?.document.?);
+}
+
+test "hot exit (#330): a sweep while a backup is being written leaves it; the next sync sweeps" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try withStore(&h, &p);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var b: [512]u8 = undefined;
+    try std.testing.expect(try h.view.openFile(try abs(&b, &h, "a.txt")));
+    try h.frame();
+    try settle(&h);
+    // A backup the job has just renamed into place, not yet taken in.
+    var dbuf: [32]u8 = undefined;
+    var nbuf: [48]u8 = undefined;
+    const dir = hot_exit.dirOf(&dbuf, h.view.project.root);
+    try p.tmp.dir.createDirPath(std.testing.io, dir);
+    const name = try std.fmt.bufPrint(&nbuf, "{s}/7", .{dir});
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = name, .data = "x" });
+    const j = try std.testing.allocator.create(hot_exit.Job);
+    j.* = .{ .gpa = std.testing.allocator, .io = std.testing.io, .dir = p.tmp.dir, .items = &.{} };
+    h.view.backups.job = j;
+    hot_exit.sweep(&h.view);
+    try std.testing.expectEqual(1, try backupCount(&h, &p));
+    // Done: taken in, and swept though the session is the same.
+    j.done.store(true, .release);
+    try settle(&h);
+    try h.frame();
+    try std.testing.expectEqual(0, try backupCount(&h, &p));
+}

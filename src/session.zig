@@ -235,7 +235,10 @@ pub fn syncNow(v: *View) bool {
     s.write(&w) catch return false;
     const text = w.buffered();
     const hash = std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, v.project.root), text);
-    if (v.session_hash == hash) return true;
+    if (v.session_hash == hash) {
+        if (v.backups.sweep_due) hot_exit.sweep(v);
+        return true;
+    }
     var name_buf: [64]u8 = undefined;
     const name = nameOf(&name_buf, v.project.root);
     store.dir.createDirPath(store.io, "sessions") catch |e| {
@@ -290,7 +293,9 @@ pub fn restore(v: *View) !bool {
     // The untitled tab left in their place, untouched, goes.
     const blank = if (fs.list.items.len == 1 and fs.list.items[0].doc.isUntitled() and !fs.list.items[0].doc.modified()) fs.list.items[0] else null;
     var opened: [max_files]?*Open = @splat(null);
-    for (s.items(), opened[0..s.len]) |t, *o| o.* = if (t.backup) |b| r: {
+    for (s.items(), opened[0..s.len], 0..) |t, *o, i| o.* = if (t.backup) |b| r: {
+        // Named again (a tab in two groups): the same file.
+        for (s.items()[0..i], opened[0..i]) |e, x| if (e.backup) |eb| if (eb.n == b.n) break :r x;
         // Numbers past those named, read or not: none written over.
         v.backups.next_n = @max(v.backups.next_n, b.n +| 1);
         const back = try hot_exit.restore(v, t.path, b);
