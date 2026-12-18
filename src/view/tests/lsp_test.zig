@@ -19,6 +19,36 @@ fn says(r: *LspRig, text: []const u8) bool {
     return false;
 }
 
+test "lsp (#379 review): a card too tall for either side stays in the window; Ctrl+C on it keeps it (its text copied)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("a\nb\nc\nd\ne\nconst abc = 1;\nf\ng\n");
+    defer r.deinit();
+    r.w.inject(.{ .pointer_motion = r.at(5, 7.5) });
+    try r.frame();
+    r.w.advance(View.hover_rest_ms + 10);
+    try r.frame();
+    var long: std.ArrayList(u8) = .empty;
+    defer long.deinit(std.testing.allocator);
+    try long.appendSlice(std.testing.allocator, "{\"contents\":{\"kind\":\"markdown\",\"value\":\"");
+    for (0..60) |k| try long.print(std.testing.allocator, "Line {d}.\\n\\n", .{k});
+    try long.appendSlice(std.testing.allocator, "\"}}");
+    try r.answer("textDocument/hover", long.items);
+    const card = nodeOf(&r.ui, .tooltip, "Documentation") orelse return error.TestExpectedCard;
+    try std.testing.expect(card.bounds.y >= 0);
+    try std.testing.expect(card.bounds.y + card.bounds.h <= @as(f32, @floatFromInt(r.w.height)) + 0.5);
+    // Ctrl+C with the pointer on it: kept, for the copy.
+    r.w.inject(.{ .pointer_motion = .{ .x = card.bounds.x + 10, .y = card.bounds.y + 10 } });
+    try r.frame();
+    r.w.inject(.{ .key = .{ .key = .c, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    try r.frame();
+    _ = nodeOf(&r.ui, .tooltip, "Documentation") orelse return error.TestExpectedCard;
+    // Another key: gone.
+    r.w.inject(.{ .key = .{ .key = .x, .code = 0, .mods = .{}, .pressed = true } });
+    try r.frame();
+    try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "Documentation"));
+}
+
 test "lsp: the pointer resting on a name asks the server; the whole answer is a card until the pointer leaves it and the name (#367)" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;

@@ -258,10 +258,18 @@ pub const Cache = struct {
         const at = c.fetching orelse return;
         for (downloaded) |d| if (d.id == at.id) {
             c.fetching = null;
-            _ = d.result catch |e| {
+            const saved = d.result catch |e| {
                 log.info("a plugin's icon wasn't fetched ({t}); drawn with the fallback", .{e});
                 _ = c.keep(gpa, &at.sha256, null);
+                return;
             };
+            // Answered but not with the file (a 404): the same, not asked
+            // again every frame (#379 review).
+            if (!saved.ok()) {
+                log.info("a plugin's icon wasn't fetched (HTTP {d}); drawn with the fallback", .{saved.status});
+                _ = c.keep(gpa, &at.sha256, null);
+            }
+            return;
         };
     }
 };
@@ -419,4 +427,16 @@ test "plugin icon (#360): kept once per plugin, a failure too; an index icon rea
     try testing.expectEqual(null, c.fetching);
     try testing.expect(!c.wants(third));
     try testing.expect(c.wants(other));
+}
+
+test "plugin icon (#379 review): an answer that isn't 2xx (a 404) is kept as no icon, the fetch slot freed" {
+    const gpa = std.testing.allocator;
+    var c: Cache = .{};
+    defer c.deinit(gpa);
+    const sum: [64]u8 = @splat('a');
+    c.fetching = .{ .id = 7, .sha256 = sum };
+    const got = [_]zui.Ui.Downloaded{.{ .id = 7, .result = .{ .status = 404, .size = 0, .sha256 = @splat(0), .resumed = 0, .url = "" } }};
+    c.took(gpa, &got);
+    try std.testing.expect(c.fetching == null);
+    try std.testing.expect(!c.wants(&sum)); // not asked again every frame
 }

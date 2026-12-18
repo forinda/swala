@@ -29,10 +29,12 @@ Before writing, read what's true today:
 
 - `README.md`, `docs/*.md` (what swala does), `AGENTS.md` (how it's built, the from-scratch rules), `CHANGELOG.md`,
   `build.zig.zon` (version, zui release).
-- What's happening: `git log --oneline -20`, `gh issue list --milestone "<current>"`, `gh issue view <N>`,
+- What's happening: `git log --oneline -20`, `gh issue list --milestone "<current>" --state open --limit 200`, `gh issue view <N>`,
   `gh pr list`.
-- zui's side: https://zui.forinda.org/ and ../z-ui when present (the `zui-content` agent there covers zui's own
-  streams).
+- zui's side: ../z-ui when present, else its files through
+  `curl -fsSL https://raw.githubusercontent.com/forinda/z-ui/main/<path>` (`README.md`, `CHANGELOG.md`, `docs/`): the
+  same facts as https://zui.forinda.org/, which is only linked, never fetched (the `zui-content` agent there covers
+  zui's own streams).
 
 What's true and strong: no Electron, no browser engine; zui draws its own pixels, reads its own fonts and speaks
 Wayland itself; swala has its own regex engine, git reader (packs, deltas, index), WebAssembly runtime for plugins,
@@ -83,7 +85,7 @@ language server protocol, webassembly…), and the names (swala, zui, swala edit
 
 When asked for a plan: a table-free list, one line per day — day number, title (safe option), the issue(s), the Zig or
 zui idea it teaches, and the provocative angle if there is one. Build it from the open milestone's stories in their
-order (`gh issue list --milestone`), small stories paired, epics split over days. Mark days that are risky to do live
+order (`gh issue list --milestone "<current>" --state open --limit 200`), small stories paired, epics split over days. Mark days that are risky to do live
 (long builds, releases) and suggest an offline prep step.
 
 ## Output

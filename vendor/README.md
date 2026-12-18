@@ -13,8 +13,8 @@ decision made in an issue first ([#251](https://github.com/forinda/z-ui/issues/2
 | `tree-sitter-markdown/` | Markdown, two grammars: `tree-sitter-markdown` (blocks) and `tree-sitter-markdown-inline` (inline text), each `src/parser.c`, `src/scanner.c`, headers and `queries/` | [tree-sitter-grammars/tree-sitter-markdown](https://github.com/tree-sitter-grammars/tree-sitter-markdown) | v0.5.4 (`41ff24a`) | MIT |
 
 Building it links libc into swala: on Linux swala uses the system's glibc, dynamically, where it was a static binary
-before, and its release builds allocate with malloc. The release archives are built for musl instead, statically,
-so they carry musl too (its license joins the others there, `tools/release.sh`).
+before, and its release builds allocate with malloc. The release builds link glibc too, dynamically (2.31 and
+later), so dlopen can load grammar plugins; glibc's license joins the others in their files (`tools/release.sh`).
 
 Every directory's license is installed with swala, into `share/licenses/swala/` (`build.zig`).
 

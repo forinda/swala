@@ -391,6 +391,31 @@ test "explorer (#355): New File in the selected folder makes a nested path and o
     try std.testing.expect(says(&h, "New file in the folder's root"));
 }
 
+test "explorer (#379 review): an agent's New File leaves the keys where they are; another folder opened drops a name being typed" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    _ = try @import("../../commands.zig").run(&h.view, arena.allocator(), 7, "new_file_in_explorer", .{ .object = .empty });
+    try std.testing.expect(h.view.explorer.naming != null and !h.view.explorer.naming.?.focus);
+    try h.frame();
+    try h.frame();
+    for (h.ui.semantics) |n| if (n.role == .text_input and std.mem.startsWith(u8, n.label, "New file in")) try std.testing.expect(!n.state.focused);
+    // A folder opened while it waits: the name typed for the old one
+    // isn't made in the new one.
+    try h.view.setProject(null, h.view.project.root);
+    try std.testing.expect(h.view.explorer.naming == null);
+}
+
 test "explorer (#356): file and folder icons colored by kind, readable in dark, light and high contrast" {
     const names = [_][]const u8{ "explorer_icons_dark", "explorer_icons_light", "explorer_icons_dark_high_contrast" };
     const themes = [_]zui.Theme{ zui.Theme.dark, zui.Theme.light, zui.Theme.dark.highContrast() };

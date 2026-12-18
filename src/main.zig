@@ -928,6 +928,7 @@ const App = struct {
         const s = app.startup orelse return;
         if (s.catalog == null and !std.mem.eql(u8, s.env.get("SWALA_FONT_DISCOVERY") orelse "on", "off"))
             s.catalog = try startup.catalogFor(app.gpa, app.io, s.env);
+        if (app.ui) |ui| s.catchUpUiFonts(ui);
         const cat = &(s.catalog orelse return);
         app.families = try @import("settings_window.zig").familiesOf(app.gpa, cat.entries.items);
     }
@@ -1017,6 +1018,9 @@ const App = struct {
     /// left room; what they ask done. The updates badge counted.
     fn buildPlugins(app: *App, f: *zui.Ui.Frame) !void {
         const v = app.view;
+        // Every frame, the view shown or not: zui says a download's end
+        // once, and the icon slot waits on it (#379 review).
+        v.plugins_state.icons.took(app.gpa, f.downloaded);
         const page = app.pluginsPage() orelse {
             v.plugin_updates = 0;
             return;
@@ -3101,6 +3105,7 @@ test "the font pickers (#366): the installed families listed though startup read
     try s.init(gpa, io, &env, &ui, null, .begin(io), false);
     defer s.deinit();
     try std.testing.expect(s.catalog == null); // "monospace" needs none
+    try std.testing.expect(!s.ui_with_catalog);
     var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .language = null, .ui = &ui, .phases = &s.phases, .themes = &s.themes, .theme = &s.theme, .files = &s.files, .startup = &s, .user_path = s.layers.user_path };
     defer app.settings.deinit(gpa);
     defer if (app.families) |fs| gpa.free(fs);
@@ -3108,6 +3113,9 @@ test "the font pickers (#366): the installed families listed though startup read
     var found = false;
     for (app.families.?) |f| found = found or std.mem.eql(u8, f.name, "Inter");
     try std.testing.expect(found);
+    // #379 review: the interface's fonts made again with the system's
+    // fallbacks, now that the catalog is read.
+    try std.testing.expect(s.ui_with_catalog);
 }
 
 test "the interface's fonts (#366): Inter, never the editor's font; ui_font and ui_font_size apply while swala runs" {

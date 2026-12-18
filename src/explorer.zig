@@ -351,6 +351,7 @@ pub const Explorer = struct {
                     if (kind == .file) made.* = .{ .path = try f.arena.dupe(u8, path), .pin = true } else e.focus_list = true;
                 } else |err| n.why = switch (err) {
                     error.Exists => "Something by that name is there already.",
+                    error.Link => "A folder on the way is a link: make it where the link points.",
                     error.OutOfMemory => return error.OutOfMemory,
                     else => "It couldn't be made there.",
                 };
@@ -475,7 +476,7 @@ pub const Explorer = struct {
         return null;
     }
 
-    pub const MakeError = error{ OutOfMemory, Exists, Refused, Failed };
+    pub const MakeError = error{ OutOfMemory, Exists, Refused, Link, Failed };
 
     /// Makes `name` under `parent` (from `root`): a file (its folders
     /// first) or a folder (and those above it). Its path from the root,
@@ -487,6 +488,18 @@ pub const Explorer = struct {
         errdefer gpa.free(path);
         var dir = std.Io.Dir.cwd().openDir(io, root, .{}) catch return error.Failed;
         defer dir.close(io);
+        // Never through a link (#379 review): a folder on the way that is
+        // one would put it outside the folder open (a cloned tree's link).
+        // ponytail: checked, then made: a link put there in between is
+        // followed; openat with O_NOFOLLOW per part when that matters.
+        var end: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, path, end, '/')) |slash| : (end = slash + 1) {
+            const st = dir.statFile(io, path[0..slash], .{ .follow_symlinks = false }) catch |err| switch (err) {
+                error.FileNotFound => break,
+                else => return error.Failed,
+            };
+            if (st.kind == .sym_link) return error.Link;
+        }
         if (dir.statFile(io, path, .{ .follow_symlinks = false })) |_| return error.Exists else |err| switch (err) {
             error.FileNotFound => {},
             else => return error.Failed,
@@ -702,6 +715,22 @@ test "new file and folder (#355): names refused with why; nested paths make thei
     // An empty folder made is listed (the walk's folders too).
     try fx.e.refresh(a, io, fx.root);
     try std.testing.expectEqualStrings("empty/inner", fx.row(0)[0]);
+}
+
+test "new file and folder (#379 review): never through a link: a folder on the way that's a link is refused, nothing made where it points" {
+    var fx: Fixture = undefined;
+    try fx.init(&.{ "src/main.zig", "outside/keep.txt" });
+    defer fx.deinit();
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    // "lib" in the project points elsewhere (as a cloned tree can).
+    try fx.tmp.dir.symLink(io, "outside", "src/lib", .{ .is_directory = true });
+    try std.testing.expectError(error.Link, Explorer.make(a, io, fx.root, "src", "lib/evil.txt", .file));
+    try std.testing.expectError(error.Link, Explorer.make(a, io, fx.root, "", "src/lib/deep/x", .folder));
+    try std.testing.expectError(error.FileNotFound, fx.tmp.dir.statFile(io, "outside/evil.txt", .{}));
+    try std.testing.expectError(error.FileNotFound, fx.tmp.dir.statFile(io, "outside/deep", .{}));
+    // The parent itself a link: refused too.
+    try std.testing.expectError(error.Link, Explorer.make(a, io, fx.root, "src/lib", "x.txt", .file));
 }
 
 test "new file (#355): under the selected folder, a selected file's folder, else the root; collapse all closes every folder" {

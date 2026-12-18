@@ -288,7 +288,6 @@ pub const State = struct {
     /// The view in `rect`: the search and its filter menu over the list.
     pub fn build(s: *State, f: *zui.Ui.Frame, rect: Rect, ctx: Context) !Outcome {
         const ws = zui.widgets;
-        s.icons.took(ctx.gpa, f.downloaded);
         const a = f.arena;
         var out: Outcome = .{};
         try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
@@ -465,8 +464,12 @@ pub const State = struct {
                 try ws.label(f, .{ .x = tx, .y = ty, .w = tw, .h = line_h }, desc, .{});
                 ty += line_h;
             }
+            // "Reviewed" by where the copy installed came from, not the
+            // entry offered now (#379 review).
+            var src_buf: [suggest.max_url]u8 = undefined;
+            const came = if (installed != null and pp.io != null and pp.root != null) plugin_install.sourceOf(pp.io.?, pp.root.?, installed.?.id, &src_buf) else null;
             const from: []const u8 = if (installed) |p| switch (p.source) {
-                .user => if (offered) |e| (if (plugin_index.reviewed(e)) "Reviewed · Installed by you" else "Installed by you") else "Installed by you",
+                .user => if (offered) |e| (if (plugin_index.reviewed(e) and came != null and std.mem.eql(u8, came.?, e.source)) "Reviewed · Installed by you" else "Installed by you") else "Installed by you",
                 .distribution => "Comes with your system: it can only be turned off",
             } else if (plugin_index.reviewed(offered.?)) "swala's plugins (reviewed)" else try std.fmt.allocPrint(a, "{s} (not reviewed)", .{plugin_index.hostOf(offered.?.source)});
             const works: []const u8 = if (offered) |e| (if (e.swala.len > 0) try std.fmt.allocPrint(a, " · swala {s}", .{e.swala}) else "") else "";
@@ -1034,7 +1037,8 @@ test "the details tab (#348): the manifest; Use, Update asked first from another
     // The header (#360 design): who makes it, what it does, facts.
     try testing.expect(h.node(.label, "Ada · Ada Lovelace") != null);
     try testing.expect(h.node(.label, "A pet in a panel.") != null);
-    try testing.expect(h.node(.label, "Reviewed · Installed by you · swala >=0.1.0") != null);
+    // No source said for the copy installed (#379 review): not "Reviewed".
+    try testing.expect(h.node(.label, "Installed by you · swala >=0.1.0") != null);
     try testing.expect(h.node(.label, "fun") != null); // its tag
     // General: what it adds; its settings in their own tab.
     try testing.expect(h.node(.group, "Formatters") != null);
@@ -1108,8 +1112,17 @@ test "the details tab (#348): one offered; Install asks first for one not review
     defer testing.allocator.free(with_readme[0].path);
     h.page.installed = &with_readme;
     h.page.io = testing.io;
+    h.page.root = root;
     h.details = "pets";
     try h.frame();
+    // #379 review: "Reviewed" only when the copy installed came from the
+    // reviewed index; another source, not.
+    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "pets/.source", .data = "https://example.org/other.json" });
+    try h.frame();
+    try testing.expect(h.node(.label, "Installed by you · swala >=0.1.0") != null);
+    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "pets/.source", .data = plugin_index.default_source });
+    try h.frame();
+    try testing.expect(h.node(.label, "Reviewed · Installed by you · swala >=0.1.0") != null);
     // Shown in General (#360 design), and opened in the preview.
     try testing.expect(h.has("A cat walks in a panel."));
     try h.pick("More for Pets", "Open README");

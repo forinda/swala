@@ -89,6 +89,9 @@ pub const Pipes = struct { to_server: i32, from_server: i32, errors: i32 = -1, p
 /// At most this much of a server's stderr waits to be taken (`errors`);
 /// past it, what comes is dropped until it's taken.
 pub const max_errors = 64 << 10;
+/// The most `readErrors` reads in one call (#379 review): a server
+/// writing stderr without pause can't hold a frame.
+pub const max_err_read = 128 << 10;
 
 pub const LaunchError = error{ OutOfMemory, NotFound, Failed, NotThere };
 
@@ -122,7 +125,9 @@ pub const Heard = union(enum) {
     definition: Definition,
     /// A hover request's reply as plain text ("" for none), and the
     /// range it's about, if it says.
-    hover: struct { id: u64, text: []const u8, range: ?Range = null },
+    /// `plain`: the server said it's plain text (#379 review), shown as
+    /// written; else Markdown.
+    hover: struct { id: u64, text: []const u8, range: ?Range = null, plain: bool = false },
     /// A completion request's reply (none for an error).
     completion: struct { id: u64, incomplete: bool = false, items: []const CompletionItem = &.{} },
     /// A references request's reply: none for an error (`refused`).
@@ -406,13 +411,14 @@ pub fn init(gpa: std.mem.Allocator) Client {
 }
 
 /// Reads what the server wrote to its stderr, when piped, into `errors`
-/// (at most `max_errors` waiting), to where it would block; at its end
-/// the pipe is closed. Never fails: what can't be kept is dropped.
+/// (at most `max_errors` waiting), to where it would block or
+/// `max_err_read` was read; at its end the pipe is closed. Never fails: what can't be kept is dropped.
 pub fn readErrors(c: *Client) void {
     if (c.err < 0) return;
     var buf: [16 << 10]u8 = undefined;
-    while (true) {
-        const rc = linux.read(c.err, &buf, buf.len);
+    var total: usize = 0;
+    while (total < max_err_read) {
+        const rc = linux.read(c.err, &buf, @min(buf.len, max_err_read - total));
         switch (linux.errno(rc)) {
             .SUCCESS => {},
             .INTR => continue,
@@ -424,6 +430,7 @@ pub fn readErrors(c: *Client) void {
             c.err = -1;
             return;
         }
+        total += rc;
         const room = max_errors -| c.errors.items.len;
         c.errors.appendSlice(c.gpa, buf[0..@min(rc, room)]) catch {};
     }
@@ -1020,6 +1027,7 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
         .hover => try out.append(arena, .{ .hover = .{
             .id = kind.key,
             .text = try hoverText(arena, get(result, "contents") orelse .null),
+            .plain = plainKind(get(result, "contents") orelse .null),
             .range = if (get(result, "range")) |r| rangeOf(r) else null,
         } }),
         .completion => try out.append(arena, .{ .completion = try completionOf(arena, kind.key, result) }),
@@ -1258,12 +1266,38 @@ fn hoverText(arena: std.mem.Allocator, contents: std.json.Value) error{OutOfMemo
         };
         if (text.len == 0) continue;
         if (out.items.len > 0) try out.appendSlice(arena, "\n\n");
-        try out.appendSlice(arena, text);
+        // A MarkedString's `{language, value}`: code in that language, as
+        // the spec shows it (#379 review), fenced past any ``` inside.
+        const lang = if (p == .object) get(p, "language") else null;
+        if (lang != null and lang.? == .string and std.mem.indexOfAny(u8, lang.?.string, "`\n") == null) {
+            const ticks = @max(3, longestTicks(text) + 1);
+            try out.appendNTimes(arena, '`', ticks);
+            try out.print(arena, "{s}\n{s}\n", .{ lang.?.string, text });
+            try out.appendNTimes(arena, '`', ticks);
+        } else try out.appendSlice(arena, text);
         if (out.items.len >= max_hover) break;
     }
     var n = @min(out.items.len, max_hover);
     while (n > 0 and n < out.items.len and out.items[n] & 0xC0 == 0x80) n -= 1;
     return sanitize(arena, out.items[0..n]);
+}
+
+/// Whether a hover's contents are MarkupContent of kind `plaintext`.
+fn plainKind(contents: std.json.Value) bool {
+    if (contents != .object) return false;
+    const k = get(contents, "kind") orelse return false;
+    return k == .string and std.mem.eql(u8, k.string, "plaintext");
+}
+
+/// The longest run of backticks in `text`.
+pub fn longestTicks(text: []const u8) usize {
+    var best: usize = 0;
+    var run: usize = 0;
+    for (text) |c| {
+        run = if (c == '`') run + 1 else 0;
+        best = @max(best, run);
+    }
+    return best;
 }
 
 /// A references reply's places: a list of `Location`s (null: none).
@@ -1976,7 +2010,17 @@ test "replies out of order are each matched; unknown ids and string ids are igno
     try testing.expectEqualStrings("file:///p/b.zig", r.heard.items[0].definition.uri.?);
     try testing.expectEqual(2, r.heard.items[0].definition.range.start.line);
     try testing.expectEqual(hover, r.heard.items[1].hover.id);
-    try testing.expectEqualStrings("const a\n\ncomptime_int", r.heard.items[1].hover.text);
+    // #379 review: a MarkedString's code fenced in its language, as the
+    // spec shows it; the whole Markdown (not plain).
+    try testing.expectEqualStrings("const a\n\n```zig\ncomptime_int\n```", r.heard.items[1].hover.text);
+    try testing.expect(!r.heard.items[1].hover.plain);
+    // Plain text said so: shown as written, never read as Markdown.
+    const plain = (try r.c.ask(.hover, &doc, 6)).?;
+    try r.pump();
+    r.heard.clearRetainingCapacity();
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"contents\":{{\"kind\":\"plaintext\",\"value\":\"**literal**\"}}}}}}", .{plain});
+    try testing.expectEqualStrings("**literal**", r.heard.items[0].hover.text);
+    try testing.expect(r.heard.items[0].hover.plain);
     try testing.expectEqual(.ready, r.c.state);
     // A cancelled request's reply is dropped; the server is told.
     const again = (try r.c.ask(.definition, &doc, 0)).?;
@@ -2292,6 +2336,28 @@ test "a real process's stderr (#361): piped, kept in `errors` (its last words to
     _ = linux.write(fds[1], "y\n", 2);
     c.readErrors();
     try testing.expectEqualStrings("y\n", c.errors.items);
+}
+
+test "readErrors (#379 review): a server writing stderr without pause doesn't hold the frame: at most max_err_read a call" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var c: Client = .init(testing.allocator);
+    defer c.errors.deinit(testing.allocator);
+    var fds: [2]i32 = undefined;
+    try testing.expectEqual(.SUCCESS, linux.errno(linux.pipe2(&fds, .{ .NONBLOCK = true })));
+    defer _ = linux.close(fds[0]);
+    defer _ = linux.close(fds[1]);
+    // A pipe holding more than a call reads (F_SETPIPE_SZ).
+    if (linux.errno(linux.fcntl(fds[1], 1031, 4 * max_err_read)) != .SUCCESS) return error.SkipZigTest;
+    c.err = fds[0];
+    const chunk: [4096]u8 = @splat('x');
+    var put: usize = 0;
+    while (put < 2 * max_err_read) : (put += chunk.len) _ = linux.write(fds[1], &chunk, chunk.len);
+    c.readErrors();
+    // Half still waits: the next call (the next frame) takes it.
+    var left: c_int = 0;
+    _ = linux.ioctl(fds[0], linux.T.FIONREAD, @intFromPtr(&left));
+    try testing.expectEqual(max_err_read, @as(usize, @intCast(left)));
+    try testing.expect(c.err >= 0);
 }
 
 test "a real process: its exit is heard through a Sources watch and it is reaped; a missing one says so" {

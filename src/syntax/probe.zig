@@ -12,9 +12,10 @@
 //! loaded into swala.
 //!
 //! The answer is kept per library in the cache folder (`grammars.txt`,
-//! by path, size and modification time), so later starts don't probe
-//! again; a library changed is probed again. A timeout isn't kept (a
-//! busy machine), nor an answer for a path with a tab or newline.
+//! by path, size, modification time, and a hash of the symbol and
+//! queries), so later starts don't probe again; a library changed is
+//! probed again. A timeout isn't kept (a busy machine), nor a probe
+//! swala couldn't run, nor an answer for a path with a tab or newline.
 //!
 //! dlopen: https://pubs.opengroup.org/onlinepubs/9799919799/functions/dlopen.html
 // ponytail: the probe runs on the window's thread and is waited for (at
@@ -104,7 +105,15 @@ fn refuse(w: *std.Io.Writer, comptime fmt: []const u8, args: anytype) u8 {
 /// Runs `p` on `lib`'s `symbol` with `highlights` and `injections`,
 /// waiting at most `p.timeout_ms`; a reason in `why`.
 pub fn run(gpa: std.mem.Allocator, io: std.Io, p: Prober, lib: []const u8, symbol: []const u8, highlights: []const u8, injections: []const u8, why: *[max_why]u8) Verdict {
+    var keepable = true;
+    return runKept(gpa, io, p, lib, symbol, highlights, injections, why, &keepable);
+}
+
+/// `run`, `keepable` false when the answer says nothing of the grammar
+/// (#379 review): swala couldn't run or wait for the probe.
+fn runKept(gpa: std.mem.Allocator, io: std.Io, p: Prober, lib: []const u8, symbol: []const u8, highlights: []const u8, injections: []const u8, why: *[max_why]u8, keepable: *bool) Verdict {
     if (builtin.os.tag != .linux) return .works;
+    keepable.* = false;
     const linux = std.os.linux;
     var argv_buf: [8][]const u8 = undefined;
     if (p.argv.len + 2 > argv_buf.len) return refused(why, "too many arguments", .{});
@@ -135,11 +144,9 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, p: Prober, lib: []const u8, symbo
     var waited: u32 = 0;
     const step_ms = 5;
     while (true) {
-        // Its stderr read as it comes, so it never blocks on a full pipe.
-        if (said < why.len) {
-            const rc = linux.read(err_fd, why[said..].ptr, why.len - said);
-            if (linux.errno(rc) == .SUCCESS) said += rc;
-        }
+        // Its stderr read as it comes, so it never blocks on a full pipe;
+        // past `why`, read and dropped (#379 review).
+        said = drain(err_fd, why, said);
         var st: i32 = 0;
         const rc = linux.wait4(pid, &st, linux.W.NOHANG, null);
         if (linux.errno(rc) == .SUCCESS and rc == pid) {
@@ -147,6 +154,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, p: Prober, lib: []const u8, symbo
             break;
         }
         if (linux.errno(rc) != .SUCCESS and linux.errno(rc) != .INTR) return refused(why, "the probe couldn't be waited for", .{});
+        keepable.* = true;
         if (waited >= p.timeout_ms) {
             _ = linux.kill(pid, .KILL);
             var gone: i32 = 0;
@@ -157,16 +165,28 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, p: Prober, lib: []const u8, symbo
         _ = linux.nanosleep(&ts_, null);
         waited += step_ms;
     }
-    if (said < why.len) {
-        const rc = linux.read(err_fd, why[said..].ptr, why.len - said);
-        if (linux.errno(rc) == .SUCCESS) said += rc;
-    }
+    keepable.* = true;
+    said = drain(err_fd, why, said);
     const raw: u32 = @bitCast(status);
     if (linux.W.IFSIGNALED(raw)) return .{ .crashed = @backingInt(linux.W.TERMSIG(raw)) };
     const code = linux.W.EXITSTATUS(raw);
     if (code == 0) return .works;
     if (code == 2) return .{ .refused = oneLine(why[0..said]) };
     return refused(why, "the probe ended with {d}", .{code});
+}
+
+/// What `fd` has now: into `why` past `said` while it has room, the rest
+/// read and dropped. The new `said`.
+fn drain(fd: std.os.linux.fd_t, why: *[max_why]u8, said: usize) usize {
+    const linux = std.os.linux;
+    var n = said;
+    var spill: [4096]u8 = undefined;
+    while (true) {
+        const room = n < why.len;
+        const rc = if (room) linux.read(fd, why[n..].ptr, why.len - n) else linux.read(fd, &spill, spill.len);
+        if (linux.errno(rc) != .SUCCESS or rc == 0) return n;
+        if (room) n += rc;
+    }
 }
 
 fn refused(why: *[max_why]u8, comptime fmt: []const u8, args: anytype) Verdict {
@@ -200,9 +220,10 @@ pub fn check(gpa: std.mem.Allocator, io: std.Io, p: Prober, lib: []const u8, sym
     const mtime: i128 = st.mtime.toNanoseconds();
     const cache = p.cache orelse return run(gpa, io, p, lib, symbol, highlights, injections, why);
     const keepable = std.mem.indexOfAny(u8, lib, "\t\n\r") == null;
+    const key = keyOf(symbol, highlights, injections);
     const text = std.Io.Dir.cwd().readFileAlloc(io, cache, gpa, .limited(max_cached * 512)) catch "";
     defer if (text.len > 0) gpa.free(text);
-    if (keepable) if (find(text, lib, size, mtime)) |line| {
+    if (keepable) if (find(text, lib, size, mtime, key)) |line| {
         if (std.mem.eql(u8, line.verdict, "works")) return .works;
         if (std.mem.eql(u8, line.verdict, "crashed")) return .{ .crashed = std.fmt.parseInt(u32, line.detail, 10) catch 0 };
         if (std.mem.eql(u8, line.verdict, "refused")) {
@@ -211,47 +232,62 @@ pub fn check(gpa: std.mem.Allocator, io: std.Io, p: Prober, lib: []const u8, sym
             return .{ .refused = why[0..n] };
         }
     };
-    const v = run(gpa, io, p, lib, symbol, highlights, injections, why);
-    if (keepable and v != .timed_out) keep(gpa, io, cache, text, lib, size, mtime, v) catch |e| log.info("{s}: its probe's answer not kept: {t}", .{ lib, e });
+    var ran = true;
+    const v = runKept(gpa, io, p, lib, symbol, highlights, injections, why, &ran);
+    if (keepable and ran and v != .timed_out) keep(gpa, io, cache, text, lib, size, mtime, key, v) catch |e| log.info("{s}: its probe's answer not kept: {t}", .{ lib, e });
     return v;
 }
 
 const log = std.log.scoped(.swala);
 
-const Line = struct { size: u64, mtime: i128, verdict: []const u8, detail: []const u8, path: []const u8 };
+const Line = struct { size: u64, mtime: i128, key: u64, verdict: []const u8, detail: []const u8, path: []const u8 };
 
-/// A cache line: `v1 \t size \t mtime \t verdict \t detail \t path`.
+/// What else an answer depends on (#379 review): the symbol and both
+/// queries, hashed.
+fn keyOf(symbol: []const u8, highlights: []const u8, injections: []const u8) u64 {
+    var h = std.hash.Wyhash.init(0);
+    for ([_][]const u8{ symbol, highlights, injections }) |part| {
+        h.update(std.mem.asBytes(&part.len));
+        h.update(part);
+    }
+    return h.final();
+}
+
+/// A cache line: `v2 \t size \t mtime \t key \t verdict \t detail \t
+/// path` (`key` in hex; v1's lines, keyless, read as none).
 fn parseLine(text: []const u8) ?Line {
     var it = std.mem.splitScalar(u8, text, '\t');
-    if (!std.mem.eql(u8, it.next() orelse return null, "v1")) return null;
+    if (!std.mem.eql(u8, it.next() orelse return null, "v2")) return null;
     const size = std.fmt.parseInt(u64, it.next() orelse return null, 10) catch return null;
     const mtime = std.fmt.parseInt(i128, it.next() orelse return null, 10) catch return null;
+    const key = std.fmt.parseInt(u64, it.next() orelse return null, 16) catch return null;
     const verdict = it.next() orelse return null;
     const detail = it.next() orelse return null;
     const path = it.rest();
     if (path.len == 0) return null;
-    return .{ .size = size, .mtime = mtime, .verdict = verdict, .detail = detail, .path = path };
+    return .{ .size = size, .mtime = mtime, .key = key, .verdict = verdict, .detail = detail, .path = path };
 }
 
-fn find(text: []const u8, lib: []const u8, size: u64, mtime: i128) ?Line {
+fn find(text: []const u8, lib: []const u8, size: u64, mtime: i128, key: u64) ?Line {
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
         const l = parseLine(raw) orelse continue;
-        if (std.mem.eql(u8, l.path, lib) and l.size == size and l.mtime == mtime) return l;
+        if (std.mem.eql(u8, l.path, lib) and l.size == size and l.mtime == mtime and l.key == key) return l;
     }
     return null;
 }
 
 /// `old`'s lines for other libraries (at most `max_cached` - 1) and
 /// this one's answer, written through a temporary file and renamed.
-fn keep(gpa: std.mem.Allocator, io: std.Io, cache: []const u8, old: []const u8, lib: []const u8, size: u64, mtime: i128, v: Verdict) !void {
+fn keep(gpa: std.mem.Allocator, io: std.Io, cache: []const u8, old: []const u8, lib: []const u8, size: u64, mtime: i128, key: u64, v: Verdict) !void {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(gpa);
     var n: usize = 0;
     var lines = std.mem.splitScalar(u8, old, '\n');
     while (lines.next()) |raw| {
         const l = parseLine(raw) orelse continue;
-        if (std.mem.eql(u8, l.path, lib) or n + 1 >= max_cached) continue;
+        // This answer's old line, and the library's lines from before it changed.
+        if ((std.mem.eql(u8, l.path, lib) and (l.key == key or l.size != size or l.mtime != mtime)) or n + 1 >= max_cached) continue;
         try out.appendSlice(gpa, raw);
         try out.append(gpa, '\n');
         n += 1;
@@ -268,7 +304,7 @@ fn keep(gpa: std.mem.Allocator, io: std.Io, cache: []const u8, old: []const u8, 
         },
         .timed_out => return,
     };
-    try out.print(gpa, "v1\t{d}\t{d}\t{s}\t{s}\t{s}\n", .{ size, mtime, verdict, detail, lib });
+    try out.print(gpa, "v2\t{d}\t{d}\t{x}\t{s}\t{s}\t{s}\n", .{ size, mtime, key, verdict, detail, lib });
     if (std.fs.path.dirname(cache)) |dir| std.Io.Dir.cwd().createDirPath(io, dir) catch {};
     var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
     const tmp = try std.fmt.bufPrint(&tmp_buf, "{s}.new", .{cache});
@@ -352,4 +388,35 @@ test "probe (#362): answers kept per library; not probed again until it changes;
     const text = try tmp.dir.readFileAlloc(testing.io, "grammars.txt", a, .limited(1 << 20));
     defer a.free(text);
     try testing.expect(std.mem.indexOf(u8, text, "tree_sitter_hang") == null and std.mem.indexOf(u8, text, "faults") == null);
+}
+
+test "probe (#379 review): a probe that couldn't run isn't kept; another symbol or other queries probed again" {
+    if (!supported()) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = testing.allocator;
+    const lib = try std.fmt.allocPrint(a, "{s}/grammar.so", .{root});
+    defer a.free(lib);
+    const cache = try std.fmt.allocPrint(a, "{s}/grammars.txt", .{root});
+    defer a.free(cache);
+    try std.Io.Dir.cwd().copyFile(build_options.test_grammar, std.Io.Dir.cwd(), lib, testing.io, .{});
+    var p = probeHost();
+    p.cache = cache;
+    var gone = p;
+    gone.argv = &.{"/nonexistent/swala-probe"};
+    var why: [max_why]u8 = undefined;
+    // Swala's side failed, not the grammar: asked again next time.
+    try testing.expect(check(a, testing.io, gone, lib, "tree_sitter_testgrammar", ts.highlights_json, "", &why) == .refused);
+    try testing.expectEqual(.works, std.meta.activeTag(check(a, testing.io, p, lib, "tree_sitter_testgrammar", ts.highlights_json, "", &why)));
+    // Kept for that symbol and those queries only.
+    try testing.expectEqual(.works, std.meta.activeTag(check(a, testing.io, gone, lib, "tree_sitter_testgrammar", ts.highlights_json, "", &why)));
+    const other = check(a, testing.io, p, lib, "tree_sitter_nothing", ts.highlights_json, "", &why);
+    try testing.expect(other == .refused and std.mem.indexOf(u8, other.refused, "tree_sitter_nothing") != null);
+    const bad = check(a, testing.io, p, lib, "tree_sitter_testgrammar", "(no_such_node) @x", "", &why);
+    try testing.expect(bad == .refused and std.mem.indexOf(u8, bad.refused, "highlights") != null);
+    // Both answers kept side by side.
+    try testing.expectEqual(.works, std.meta.activeTag(check(a, testing.io, gone, lib, "tree_sitter_testgrammar", ts.highlights_json, "", &why)));
+    try testing.expect(check(a, testing.io, gone, lib, "tree_sitter_testgrammar", "(no_such_node) @x", "", &why) == .refused);
 }

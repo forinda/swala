@@ -1115,6 +1115,8 @@ pub const Window = struct {
             const ui_size_sub = if (c.options.ui_font_size == null) "Default" else try keyed(a, c.from.ui_font_size, "ui_font_size");
             if (hit(q, "Interface font size", "ui_font_size") and try fg.spinRow(@src(), "Interface font size", &ui_size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = ui_size_sub, .disabled = locked }))
                 out.wrote = w.write(ctx, "ui_font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(ui_size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
+            if (c.from.ui_font == .user and !locked and hit(q, "Interface font", "ui_font") and try fg.buttonRow(@src(), "Reset interface font", .{}))
+                out.wrote = w.write(ctx, "ui_font", null) or out.wrote;
             if (c.from.ui_font_size == .user and !locked and hit(q, "Interface font size", "ui_font_size") and try fg.buttonRow(@src(), "Reset interface font size", .{}))
                 out.wrote = w.write(ctx, "ui_font_size", null) or out.wrote;
             if (c.from.font == .user and !locked and hit(q, "Editor font", "font") and try fg.buttonRow(@src(), "Reset font", .{})) {
@@ -1914,6 +1916,11 @@ test "interface font (#366): Default (Inter) by default; a family picked or a si
     try h.frame();
     try h.frame();
     try testing.expectEqual(null, h.config.ui_font);
+    // #379 review: Reset takes the key out (the layer below shows again).
+    try h.click(.button, "Reset interface font");
+    try h.frame();
+    try h.frame();
+    try testing.expect(h.config.from.ui_font != .user);
     try h.click(.button, "Reset interface font size");
     try h.frame();
     try h.frame();

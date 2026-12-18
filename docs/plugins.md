@@ -149,7 +149,9 @@ plugins in the folders above are loaded, never a project's own. On Linux each gr
 child process of its own, `swala --plugin probe <library> <symbol>` with its queries on stdin: loaded, its language
 function called, its ABI checked, its queries compiled and a sample parsed, within 2 seconds. Only one that passes is
 loaded into swala; one that fails, crashes or hangs is colored by its `lexer` rules, said once in the window and in
-Output's `Grammars` channel, and never brought into swala, so a broken grammar can't take your unsaved work with it.
+Output's `Grammars` channel, and never brought into swala. The probe catches a library that fails or crashes while
+loading, compiling its queries or parsing its sample; one that passes is parsed in swala from then on, so a grammar
+that crashes only on some later text still takes swala down (and is turned off at the next start).
 The answer is kept in `~/.cache/swala/grammars.txt` by the library's path, size and time, so a library is tried once
 per version; a probe that ran out of time is tried again at the next start. A grammar with `lexer` rules and no
 `highlights` (`.env`'s) has no library: its files are colored by those rules alone.

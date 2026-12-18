@@ -75,6 +75,30 @@ test "output (#361): Problems' tabs offer Output; toggle_problems from Output go
     try std.testing.expect(h.view.problems.open and h.view.problems.tab == .problems);
 }
 
+test "output (#379 review): leaving Output for Problems keeps the focus for the problems' list; focus_problems shows Problems" {
+    var h: Harness = undefined;
+    try h.init("x\n");
+    defer h.deinit();
+    var out: Output = .init(std.testing.allocator);
+    defer out.deinit();
+    h.view.output = &out;
+    out.append("swala", "hello\n");
+    try h.w.resize(800, 500, 1);
+    try harness.runJsonForTest(&h.view, "{\"toggle_output\": {}}");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.tab, "Problems");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.problemsList(&h.ui).?.state.focused);
+    // From Output again, focus_problems (F6's region, the palette).
+    h.clickNode(.tab, "Output");
+    try h.frame();
+    try harness.runJsonForTest(&h.view, "{\"focus_problems\": {}}");
+    try h.frame();
+    try std.testing.expect(h.view.problems.tab == .problems);
+}
+
 test "output (#361): a grammar that crashed swala last time: said once in a warning, its report in Output's Grammars channel, Show Output opens it" {
     const crash = @import("../../syntax/crash.zig");
     if (!crash.Flags.supported) return error.SkipZigTest;
@@ -152,4 +176,41 @@ test "output (#362): a plugin's grammar its probe refused or that crashed its pr
     const again = (try out.read(std.testing.allocator, "Grammars")).?;
     defer std.testing.allocator.free(again.text);
     try std.testing.expectEqual(got.text.len, again.text.len);
+}
+
+test "output (#379 review): a grammar said once by its name, not its place in the plugins' list; a reason too long for the line cut, not left out" {
+    const level = std.testing.log_level;
+    defer std.testing.log_level = level;
+    std.testing.log_level = .err;
+    const highlight = @import("../../syntax/highlight.zig");
+    const languages = @import("../../syntax/languages.zig");
+    var h: Harness = undefined;
+    try h.init("x\n");
+    defer h.deinit();
+    var out: Output = .init(std.testing.allocator);
+    defer out.deinit();
+    h.view.output = &out;
+    var lib: languages.Library = .{ .path = "/p/ruby/ruby.so", .symbol = "tree_sitter_ruby" };
+    lib.probed = .{ .crashed = 11 };
+    const rb: languages.Language = .{ .names = &.{"ruby"}, .extensions = &.{".rb"}, .library = &lib, .highlights = "", .injections = "" };
+    var lib2: languages.Library = .{ .path = "/p/lua/lua.so", .symbol = "tree_sitter_lua" };
+    const long: [2000]u8 = @splat('w');
+    lib2.probed = .{ .refused = &long };
+    const lua: languages.Language = .{ .names = &.{"lua"}, .extensions = &.{".lua"}, .library = &lib2, .highlights = "", .injections = "" };
+    var set = highlight.Set.init(std.testing.allocator, &@import("../../theme.zig").Theme.dark);
+    defer set.deinit();
+    const one = [_]*const languages.Language{&rb};
+    languages.plugins = &one;
+    defer languages.plugins = &.{};
+    h.view.reportCrashes(&set);
+    // Plugins reloaded: lua comes first, ruby moves. Ruby isn't said again;
+    // lua is, its reason cut.
+    const two = [_]*const languages.Language{ &lua, &rb };
+    languages.plugins = &two;
+    h.view.reportCrashes(&set);
+    const got = (try out.read(std.testing.allocator, "Grammars")) orelse return error.TestNoChannel;
+    defer std.testing.allocator.free(got.text);
+    try std.testing.expectEqual(1, std.mem.count(u8, got.text, "ruby:"));
+    try std.testing.expectEqual(1, std.mem.count(u8, got.text, "lua: /p/lua/lua.so: www"));
+    try std.testing.expect(std.mem.endsWith(u8, got.text, "…\n"));
 }

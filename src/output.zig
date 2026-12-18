@@ -95,8 +95,11 @@ pub const Output = struct {
         const c = o.find(name) orelse (o.make(name) catch return) orelse return;
         const before = c.text.items.len;
         o.feed(c, bytes) catch {};
+        // Grown is changed, though trimming brings it back to the same
+        // length (#379 review).
+        const grew = c.text.items.len != before;
         if (c.text.items.len > max_bytes) trim(c);
-        if (c.text.items.len != before) c.generation +%= 1;
+        if (grew) c.generation +%= 1;
     }
 
     fn feed(o: *Output, c: *Channel, bytes: []const u8) error{OutOfMemory}!void {
@@ -312,4 +315,30 @@ test "output (#361): at most max_channels, the rest dropped; nothing leaks out o
         p.append("b", "two\n");
         p.append("a", "three\n");
     }
+}
+
+test "output (#379 review): text that changed though trimming left its length as it was is a new generation" {
+    const gpa = std.testing.allocator;
+    var o: Output = .init(gpa);
+    defer o.deinit();
+    // 100-byte lines to just under three quarters, then as many bytes
+    // in one go as the trim then takes off the front: the same length.
+    var line: [100]u8 = @splat('x');
+    line[99] = '\n';
+    for (0..1966) |_| o.append("c", &line);
+    const got = (try o.read(gpa, "c")).?;
+    defer gpa.free(got.text);
+    try std.testing.expectEqual(196600, got.text.len);
+    const more = try gpa.alloc(u8, 65600);
+    defer gpa.free(more);
+    for (0..656) |k| {
+        @memset(more[k * 100 ..][0..99], 'y');
+        more[k * 100 + 99] = '\n';
+    }
+    o.append("c", more);
+    const now = (try o.read(gpa, "c")).?;
+    defer gpa.free(now.text);
+    try std.testing.expectEqual(got.text.len, now.text.len);
+    try std.testing.expect(!std.mem.eql(u8, got.text, now.text));
+    try std.testing.expect(now.generation != got.generation);
 }
