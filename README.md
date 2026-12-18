@@ -35,6 +35,8 @@ Debian package and an archive. How to install each, checksums first: [docs/insta
 
 ## Documentation
 
+On the website: **https://swala.forinda.org/** (made from the files below).
+
 | | |
 |---|---|
 | [Installing](docs/install.md) | AppImage, Debian and Ubuntu, the archive |
