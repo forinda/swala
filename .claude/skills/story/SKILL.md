@@ -70,9 +70,11 @@ Fix each finding with a test first, or say in the PR why it stands. Decisions th
 
 ## 7. Docs
 
-Behaviour or what's built changed: a pull request in forinda/z-ui-website (read its
-`src/pages/guide/writing-docs.md`): Editor core, Regex or Performance, and the Features row. Run `pnpm test`,
-`pnpm format:check`, `pnpm check` and `pnpm build`. Commit as `docs: <what> (swala story #N)`.
+Behaviour or what's built changed: a pull request in forinda/swala-website (read its `AGENTS.md`), cloned beside
+this repo (`../swala-website`): the same change made to `docs/` made to its `src/pages/guide/` pages (frontmatter on
+top; links by route, `/guide/keys`, not `.md` files). Run `pnpm test`, `pnpm format:check`, `pnpm check` and
+`pnpm build`. Commit as `docs: <what> (swala story #N)`, no AI attribution lines. The UI checklist the reviewers read
+stays on zui's site (forinda/z-ui-website).
 
 ## 8. Commit and pull request
 
