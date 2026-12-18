@@ -4,7 +4,7 @@
 //! and whether the explorer showed, kept in swala's state folder (never
 //! in the project) as `sessions/<hash of the folder's path>.txt`, one
 //! line each: `file /abs/path` (then `backup <n> <size> <mtime> <inode>`
-//! when a quit kept its unsaved text, #141), `untitled <n>`,
+//! when its unsaved text is backed up, #141, #330), `untitled <n>`,
 //! `shown <index>`, `explorer`; editor groups (#188): `group` starts
 //! the next group's tabs, `shown` is within its group, `active <n>`
 //! the group with the keys. Written when
@@ -40,7 +40,7 @@ pub const max_groups = @import("view/groups.zig").max;
 /// A tab's unsaved text, `backups/<folder hash>/<n>` in the state
 /// folder (`hot_exit.zig`); for a file, the file as it was on disk then.
 pub const Backup = struct {
-    n: u16,
+    n: u32,
     disk: ?Disk = null,
 };
 
@@ -81,7 +81,7 @@ pub const Session = struct {
                     s.len += 1;
                 }
             } else if (std.mem.startsWith(u8, line, "untitled ")) {
-                const n = std.fmt.parseInt(u16, line[9..], 10) catch continue;
+                const n = std.fmt.parseInt(u32, line[9..], 10) catch continue;
                 if (s.len < max_files) {
                     s.tabs[s.len] = .{ .path = "", .backup = .{ .n = n }, .group = group };
                     s.len += 1;
@@ -92,7 +92,7 @@ pub const Session = struct {
                 const t = &s.tabs[s.len - 1];
                 if (t.path.len == 0 or t.backup != null) continue;
                 var f = std.mem.splitScalar(u8, line[7..], ' ');
-                const n = std.fmt.parseInt(u16, f.next() orelse continue, 10) catch continue;
+                const n = std.fmt.parseInt(u32, f.next() orelse continue, 10) catch continue;
                 const size = std.fmt.parseInt(u64, f.next() orelse continue, 10) catch continue;
                 const mtime = std.fmt.parseInt(i96, f.next() orelse continue, 10) catch continue;
                 const inode = std.fmt.parseInt(std.Io.File.INode, f.next() orelse continue, 10) catch continue;
@@ -181,7 +181,9 @@ pub fn nameOf(buf: []u8, root: []const u8) []const u8 {
 
 /// The view's session now, its paths in `arena`; null without a
 /// project or tabs.
-fn current(v: *View, buf: *Session) bool {
+/// The session as it is now: each group's tabs, and the backups of
+/// their unsaved text (`hot_exit.zig`).
+pub fn current(v: *View, buf: *Session) bool {
     if (v.files == null) return false;
     buf.* = .{ .explorer = v.explorer.shown, .groups = 0 };
     buf.sizes[0] = fraction(v.explorer.fraction);
@@ -194,9 +196,16 @@ fn current(v: *View, buf: *Session) bool {
         const g = buf.groups;
         var n: usize = 0;
         for (list) |o| {
-            if (o.doc.isUntitled() or !std.fs.path.isAbsolute(o.doc.path) or buf.len == max_files) continue;
+            const kept = v.backups.of(o.serial);
+            const untitled = o.doc.isUntitled();
+            // An untitled file is kept only with its backup.
+            if ((untitled and kept == null) or (!untitled and !std.fs.path.isAbsolute(o.doc.path)) or buf.len == max_files) continue;
             if (shown == &o.doc) buf.shown[g] = n;
-            buf.tabs[buf.len] = .{ .path = o.doc.path, .group = g };
+            buf.tabs[buf.len] = .{
+                .path = if (untitled) "" else o.doc.path,
+                .group = g,
+                .backup = if (kept) |b| .{ .n = b.n, .disk = b.disk } else null,
+            };
             buf.len += 1;
             n += 1;
         }
@@ -209,31 +218,47 @@ fn current(v: *View, buf: *Session) bool {
     return true;
 }
 
+/// Whether `v`'s folder keeps a session (`syncNow` writes one).
+pub fn keeps(v: *const View) bool {
+    return v.recent_store != null and v.files != null and v.project.root.len > 0 and !v.session_held;
+}
+
 /// Writes the project's session when it changed since last written.
 pub fn sync(v: *View) void {
-    const store = v.recent_store orelse return;
-    if (v.project.root.len == 0 or v.session_held) return;
+    _ = syncNow(v);
+}
+
+/// `sync`: whether the session on disk is as it is now. Once written,
+/// the backups it no longer names are deleted (`hot_exit.sweep`).
+pub fn syncNow(v: *View) bool {
+    const store = v.recent_store orelse return false;
+    if (v.project.root.len == 0 or v.session_held) return false;
     var s: Session = undefined;
-    if (!current(v, &s)) return;
+    if (!current(v, &s)) return false;
     var text_buf: [max_file]u8 = undefined;
     var w: std.Io.Writer = .fixed(&text_buf);
-    s.write(&w) catch return;
+    s.write(&w) catch return false;
     const text = w.buffered();
     const hash = std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, v.project.root), text);
-    if (v.session_hash == hash) return;
+    if (v.session_hash == hash) {
+        if (v.backups.sweep_due) hot_exit.sweep(v);
+        return true;
+    }
     var name_buf: [64]u8 = undefined;
     const name = nameOf(&name_buf, v.project.root);
     store.dir.createDirPath(store.io, "sessions") catch |e| {
         log.warn("sessions: {t}; session not kept", .{e});
-        return;
+        return false;
     };
     // A temporary file of its own (another swala may be saving its
     // folder's session meanwhile), renamed over the session.
     write(store.dir, store.io, name, text) catch |e| {
         log.warn("{s}: {t}; session not kept", .{ name, e });
-        return;
+        return false;
     };
     v.session_hash = hash;
+    hot_exit.sweep(v);
+    return true;
 }
 
 pub fn write(dir: std.Io.Dir, io: std.Io, name: []const u8, text: []const u8) !void {
@@ -273,10 +298,15 @@ pub fn restore(v: *View) !bool {
     // The untitled tab left in their place, untouched, goes.
     const blank = if (fs.list.items.len == 1 and fs.list.items[0].doc.isUntitled() and !fs.list.items[0].doc.modified()) fs.list.items[0] else null;
     var opened: [max_files]?*Open = @splat(null);
-    for (s.items(), opened[0..s.len]) |t, *o| o.* = if (t.backup) |b|
-        try hot_exit.restore(v, t.path, b)
-    else
-        fs.open(t.path) catch null; // gone since: left out
+    for (s.items(), opened[0..s.len], 0..) |t, *o, i| o.* = if (t.backup) |b| r: {
+        // Named again (a tab in two groups): the same file.
+        for (s.items()[0..i], opened[0..i]) |e, x| if (e.backup) |eb| if (eb.n == b.n) break :r x;
+        // Numbers past those named, read or not: none written over.
+        v.backups.next_n = @max(v.backups.next_n, b.n +| 1);
+        const back = try hot_exit.restore(v, t.path, b);
+        if (back) |x| if (x.doc.modified()) hot_exit.adopt(v, x, b.n);
+        break :r back;
+    } else fs.open(t.path) catch null; // gone since: left out
     if (s.explorer and !v.explorer.shown) try v.toggleExplorer();
     if (s.sizes[0]) |x| v.explorer.fraction = x;
     for (s.sizes[1..], &v.pane_sizes) |x, *o| o.* = x orelse std.math.nan(f32);

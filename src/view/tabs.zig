@@ -30,7 +30,7 @@ const log = std.log.scoped(.swala);
 
 /// The strip's height: none without open files to show, or fonts.
 /// The tabs that aren't files, before them in the strip.
-const Page = enum { welcome, settings };
+const Page = enum { welcome, about, settings };
 
 pub fn height(v: *const View, f: *const zui.Ui.Frame) f32 {
     if (v.files == null or f.faces.len == 0) return 0;
@@ -64,11 +64,16 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     // the app's, else it shows through.
     try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
     const list = if (placeholder(v)) v.tabs.items[0..0] else v.tabs.items;
-    // The pages first: Welcome, Settings (#123), then the files.
-    var pages: [2]Page = undefined;
+    // The pages first: Welcome, About (#317), Settings (#123), then the
+    // files.
+    var pages: [3]Page = undefined;
     var off: usize = 0;
     if (v.welcome) {
         pages[off] = .welcome;
+        off += 1;
+    }
+    if (v.about) {
+        pages[off] = .about;
         off += 1;
     }
     if (v.settings_tab) {
@@ -80,7 +85,11 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     const tab_icons = try f.arena.alloc(?zui.icons.Icon, list.len + off);
     @memset(tab_icons[0..off], null);
     for (list, tab_icons[off..]) |o, *ic| ic.* = icons.file(if (o.doc.isUntitled()) "" else std.fs.path.basename(o.doc.path), false, false);
-    for (pages[0..off], labels[0..off]) |p, *l| l.* = if (p == .welcome) "Welcome" else "Settings";
+    for (pages[0..off], labels[0..off]) |p, *l| l.* = switch (p) {
+        .welcome => "Welcome",
+        .about => "About swala",
+        .settings => "Settings",
+    };
     for (list, labels[off..]) |o, *l| {
         const name = if (o.doc.isUntitled()) "Untitled" else std.fs.path.basename(o.doc.path);
         l.* = if (o.doc.modified()) try std.fmt.allocPrint(f.arena, "● {s}", .{name}) else name;
@@ -90,7 +99,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     if (v.preview) |p| if (p.doc.modified()) {
         v.preview = null;
     };
-    const before: ?usize = if (v.welcome_shown) 0 else if (v.settings_shown) off - 1 else if (shownIndex(v)) |i| i + off else null;
+    const before: ?usize = if (v.welcome_shown) 0 else if (v.about_shown) @intFromBool(v.welcome) else if (v.settings_shown) off - 1 else if (shownIndex(v)) |i| i + off else null;
     var sel = before orelse 0;
     const first_node = f.semantics.nodes.items.len;
     const r = try zui.widgets.tabBar(f, @src(), rect, labels, &sel, .{ .label = "Open Files", .closable = true, .reorder = true, .icons = tab_icons });
@@ -154,6 +163,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
                     v.welcome = false;
                     v.welcome_shown = false;
                 },
+                .about => v.closeAbout(),
                 .settings => v.closeSettings(),
             } else try asked.append(f.arena, list[i - off]);
         }
@@ -164,6 +174,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         if (sel < off) {
             switch (pages[sel]) {
                 .welcome => try v.showWelcome(),
+                .about => try v.showAbout(),
                 .settings => v.showSettings(),
             }
             return true;
@@ -178,7 +189,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
 /// or Settings tab: there only because the view always has a document, so the strip
 /// leaves it out.
 fn placeholder(v: *const View) bool {
-    if (!(v.welcome or v.settings_tab) or v.tabs.items.len != 1) return false;
+    if (!(v.welcome or v.about or v.settings_tab) or v.tabs.items.len != 1) return false;
     const d = &v.tabs.items[0].doc;
     return d.isUntitled() and !d.modified();
 }
@@ -205,6 +216,7 @@ pub fn previousTab(v: *View) !void {
 pub fn closeShownTab(v: *View) !void {
     // A page shown: it closes, not the file behind it.
     if (v.settings_shown) return v.closeSettings();
+    if (v.about_shown) return v.closeAbout();
     if (v.welcome_shown) {
         v.welcome = false;
         v.welcome_shown = false;

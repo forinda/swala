@@ -20,6 +20,13 @@ pub fn build(b: *std.Build) void {
     const options = b.addOptions();
     options.addOption([]const u8, "version", zon.version);
     options.addOption(bool, "debug_server", b.option(bool, "debug-server", "swala listens for debug requests (screenshot, tree, input) on a Unix socket") orelse false);
+    // What `swala --info` says of the build (#317): when, from which
+    // commit, and on what.
+    options.addOption([]const u8, "build_date", buildDate(b));
+    options.addOption([]const u8, "commit", commitOf(b));
+    options.addOption([]const u8, "zui_version", refOf(zon.dependencies.z_ui.url, "v"));
+    options.addOption([]const u8, "ghostty_version", refOf(zon.dependencies.ghostty.url, ""));
+    options.addOption([]const u8, "tree_sitter_version", treeSitterVersion(b));
 
     const swala = b.addExecutable(.{
         .name = "swala",
@@ -219,4 +226,48 @@ fn addTreeSitter(b: *std.Build, m: *std.Build.Module, target: std.Build.Resolved
         .{ "markdown_inline_highlights", "vendor/tree-sitter-markdown/tree-sitter-markdown-inline/queries/highlights.scm" },
         .{ "markdown_inline_injections", "vendor/tree-sitter-markdown/tree-sitter-markdown-inline/queries/injections.scm" },
     }) |q| m.addAnonymousImport(q[0], .{ .root_source_file = b.path(q[1]) });
+}
+
+/// The build's date, `YYYY-MM-DD`: `SOURCE_DATE_EPOCH`'s when set (a
+/// reproducible build's), else today's (UTC).
+fn buildDate(b: *std.Build) []const u8 {
+    const secs: u64 = if (b.graph.environ_map.get("SOURCE_DATE_EPOCH")) |e|
+        std.fmt.parseInt(u64, e, 10) catch 0
+    else
+        @intCast(@max(0, std.Io.Clock.real.now(b.graph.io).toSeconds()));
+    const day = (std.time.epoch.EpochSeconds{ .secs = secs }).getEpochDay();
+    const yd = day.calculateYearDay();
+    const md = yd.calculateMonthDay();
+    return b.fmt("{d:0>4}-{d:0>2}-{d:0>2}", .{ yd.year, md.month.numeric(), md.day_index + 1 });
+}
+
+/// The commit built, short; empty outside a git checkout.
+fn commitOf(b: *std.Build) []const u8 {
+    var code: u8 = 0;
+    const out = b.runAllowFail(&.{ "git", "-C", b.root.root_dir.path orelse ".", "rev-parse", "--short", "HEAD" }, &code, .ignore) catch return "";
+    return std.mem.trim(u8, out, " \n");
+}
+
+/// A dependency's `?ref=` in its URL, `prefix` taken off: its release.
+fn refOf(comptime url: []const u8, comptime prefix: []const u8) []const u8 {
+    const at = comptime std.mem.indexOf(u8, url, "?ref=") orelse return "";
+    const rest = url[at + 5 ..];
+    const end = comptime std.mem.indexOfAny(u8, rest, "#&") orelse rest.len;
+    const ref = rest[0..end];
+    return if (comptime std.mem.startsWith(u8, ref, prefix)) ref[prefix.len..] else ref;
+}
+
+/// The vendored tree-sitter runtime's version, from vendor/README.md's
+/// row for it; empty when it can't be read.
+fn treeSitterVersion(b: *std.Build) []const u8 {
+    const text = b.root.root_dir.handle.readFileAlloc(b.graph.io, "vendor/README.md", b.allocator, .limited(1 << 20)) catch return "";
+    const row = std.mem.indexOf(u8, text, "| `tree-sitter/` |") orelse return "";
+    var cells = std.mem.splitScalar(u8, text[row..][0 .. std.mem.indexOfScalar(u8, text[row..], '\n') orelse text.len - row], '|');
+    var i: usize = 0;
+    while (cells.next()) |cell| : (i += 1) if (i == 4) {
+        const v = std.mem.trim(u8, cell, " ");
+        const end = std.mem.indexOfScalar(u8, v, ' ') orelse v.len;
+        return std.mem.trimStart(u8, v[0..end], "v");
+    };
+    return "";
 }

@@ -19,6 +19,7 @@
   tree-sitter is the one third-party library, for syntax trees.
 - **Built for agents and collaboration:** every action is a named command with JSON arguments, edits are operations
   with an author, the core runs headless, and `swala --remote` drives a running editor over a socket.
+- `swala --info` (`--json`, `--color`): the version, build and system beside the impala, for bug reports.
 - Project search and replace across files, a command palette, multiple cursors, find with our own regex engine,
   syntax highlighting for JSON, Zig and Markdown, themes and keymaps as JSON files.
 

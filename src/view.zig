@@ -145,6 +145,18 @@ pub const View = struct {
     welcome_shown: bool = false,
     /// The folders and files opened lately, for the Welcome tab.
     recent: Recent = .{},
+    /// The About swala tab is open (#317): after Welcome in the strip.
+    about: bool = false,
+    /// It's the tab shown.
+    about_shown: bool = false,
+    /// Its rows, the app's (`about_arena` holds them), made again when
+    /// `about_stale` or a second after `about_at`.
+    about_rows: []const @import("info.zig").Row = &.{},
+    about_arena: ?std.heap.ArenaAllocator = null,
+    about_at: i64 = 0,
+    about_stale: bool = true,
+    /// Its title: "swala" and the version.
+    about_title: []const u8 = "swala " ++ @import("build_options").version,
     /// The bottom panes' heights (#266) as fractions of the room under the
     /// tabs: a plugin's panel, Problems, Project Search; NaN until moved.
     pane_sizes: [4]f32 = @splat(std.math.nan(f32)),
@@ -184,6 +196,10 @@ pub const View = struct {
     /// The project's session is there but couldn't be read: not
     /// replaced (`session.sync`) while the project is open (#182).
     session_held: bool = false,
+    /// The terminal's own fonts (`terminal.font`, #310); empty: the text's.
+    terminal_faces: []const zui.text.Face = &.{},
+    /// Unsaved text backed up as it changes (#330).
+    backups: @import("hot_exit.zig").Backups = .{},
     /// A menu bar item chosen, run in the next frame (`buildChrome`).
     menu_action: ?keymap.Action = null,
     /// A menu showed in the last frame (the menu bar's, a context
@@ -574,6 +590,17 @@ pub const View = struct {
     pub fn textSize(v: *const View) f32 {
         return v.options.font_size * @as(f32, @floatFromInt(v.zoom)) / 100;
     }
+
+    /// The terminal's faces (#310): `terminal.font`'s, else the text's.
+    pub fn terminalFaces(v: *const View) []const zui.text.Face {
+        return if (v.terminal_faces.len > 0) v.terminal_faces else v.faces;
+    }
+
+    /// The terminal's text size, zoomed as the text is: `terminal.font_size`,
+    /// else the text's.
+    pub fn terminalSize(v: *const View) f32 {
+        return (v.options.terminal_font_size orelse v.options.font_size) * @as(f32, @floatFromInt(v.zoom)) / 100;
+    }
     pub const focusProblems = input.focusProblems;
     pub const trustFolder = trust_bar.trustFolder;
     pub const restrictFolder = trust_bar.restrictFolder;
@@ -641,6 +668,7 @@ pub const View = struct {
         if (v.shown) |h| h.call(h.ctx, o);
         v.welcome_shown = false;
         v.settings_shown = false;
+        v.about_shown = false;
         if (!o.doc.isUntitled()) v.noteRecent(.file, o.doc.path);
         try tabs.noteUsed(v, o);
     }
@@ -658,6 +686,11 @@ pub const View = struct {
         if (v.welcome_shown) {
             const page: zui.DrawList.Rect = .{ .x = col.x, .y = col.y + notice_h, .w = col.w, .h = @max(0, col.h - notice_h) };
             _ = try welcome.build(f, page, &v.keymap, &v.recent);
+            return;
+        }
+        if (v.about_shown) {
+            const page: zui.DrawList.Rect = .{ .x = col.x, .y = col.y + notice_h, .w = col.w, .h = @max(0, col.h - notice_h) };
+            _ = try v.buildAbout(f, page);
             return;
         }
         if (v.md_preview_shown) {
@@ -738,6 +771,41 @@ pub const View = struct {
         v.welcome = true;
         v.welcome_shown = true;
         v.settings_shown = false;
+        v.about_shown = false;
+    }
+
+    /// The About swala tab, opened and shown (Help › About swala, #317),
+    /// its rows made afresh.
+    pub fn showAbout(v: *View) Editor.Error!void {
+        v.about = true;
+        v.about_shown = true;
+        v.about_stale = true;
+        v.welcome_shown = false;
+        v.settings_shown = false;
+    }
+
+    /// Closes the About tab; the file behind it shows.
+    pub fn closeAbout(v: *View) void {
+        v.about = false;
+        v.about_shown = false;
+    }
+
+    /// The About page in `page`; Copy puts `--info`'s plain text on the
+    /// clipboard.
+    fn buildAbout(v: *View, f: *zui.Ui.Frame, page: zui.DrawList.Rect) !void {
+        const info = @import("info.zig");
+        var palette: ?[16]zui.Color = null;
+        if (v.terminals.colors) |c| palette = c.ansi;
+        const title = v.about_title;
+        const choice = try @import("view/about.zig").build(f, page, v.faces, v.options.font_size, title, v.about_rows, palette) orelse return;
+        switch (choice) {
+            .copy => {
+                var out: std.Io.Writer.Allocating = .init(f.arena);
+                try info.render(&out.writer, title, v.about_rows, .none, 1000);
+                _ = try f.copy(out.written());
+                v.say(.info, "Copied swala's info.", .{});
+            },
+        }
     }
 
     /// The panes along the bottom, top first: a plugin's, Problems,
@@ -831,8 +899,16 @@ pub const View = struct {
         return v.options.conceal and !v.pageShown() and sy.highlights.language.lexer.conceal;
     }
 
+    /// Whether the About tab shows in any group (#317): its rows are
+    /// refreshed while it does.
+    pub fn aboutShownAnywhere(v: *const View) bool {
+        if (v.about_shown) return true;
+        for (v.groups.items) |g| if (g.saved) |s| if (s.about_shown) return true;
+        return false;
+    }
+
     pub fn pageShown(v: *const View) bool {
-        return v.welcome_shown or v.settings_shown;
+        return v.welcome_shown or v.settings_shown or v.about_shown;
     }
 
     /// The Settings tab, opened and shown (#123).
@@ -840,6 +916,7 @@ pub const View = struct {
         v.settings_tab = true;
         v.settings_shown = true;
         v.welcome_shown = false;
+        v.about_shown = false;
     }
 
     /// Closes the Settings tab; the file behind it shows.
@@ -929,6 +1006,8 @@ pub const View = struct {
     }
 
     pub fn deinit(v: *View) void {
+        v.backups.deinit(v.editor.gpa);
+        if (v.about_arena) |*a| a.deinit();
         if (v.formatting) |r| if (r.job) |j| j.deinit();
         v.linting.deinit(v.editor.gpa);
         v.server_download.deinit();
@@ -1102,6 +1181,9 @@ pub const View = struct {
         if (v.welcome_shown) {
             const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
             if (try welcome.build(f, page, &v.keymap, &v.recent)) |c| try v.followWelcome(f, c);
+        } else if (v.about_shown) {
+            const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            try v.buildAbout(f, page);
         } else if (v.settings_shown) {
             // The app draws the rows there, after the view (main.zig).
             v.settings_area = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
@@ -1161,6 +1243,7 @@ pub const View = struct {
             if (focused != .none and n.id == focused) if (n.parent) |p| if (nodes[p].role == .menubar) break true;
         } else false;
         if (!v.menu_up) v.text_keys = focused == click_id or focused == .none;
+        try @import("hot_exit.zig").tick(v, f);
         @import("session.zig").sync(v);
     }
 
@@ -1366,6 +1449,7 @@ test {
     _ = @import("view/tests/linting_test.zig");
     _ = @import("view/tests/tabs_test.zig");
     _ = @import("view/tests/welcome_test.zig");
+    _ = @import("view/tests/about_test.zig");
     _ = @import("view/tests/panels_test.zig");
     _ = @import("view/tests/theme_pick_test.zig");
     _ = @import("view/tests/notices_test.zig");

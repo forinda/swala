@@ -22,6 +22,7 @@ swala notes.md        # a file (several: the first, the rest named in the window
 swala ~/code/app      # a folder: the project (File › Open Folder… changes it while swala runs)
 swala .               # the folder you're in, as the project
 swala --version
+swala --info          # swala, its build and your system, beside the impala (see below)
 ```
 
 Only a folder you name (or open with File › Open Folder…) is the project: project search, quick open and the explorer
@@ -31,6 +32,26 @@ Palette, then the folders and files you opened lately (the last 10, kept in `$XD
 that's gone is dropped). A file you open inside the folder open isn't listed: the folder is, as other editors list a
 workspace and not its files; a file opened on its own, or from outside the folder, is. Tab moves through them and Enter opens one; a folder opens as the project. swala needs a Wayland desktop session; without one it says what's missing and exits (see
 [Troubleshooting](troubleshooting.md)).
+
+## swala --info
+
+`swala --info` prints what a bug report wants, neofetch-style: swala's impala in ASCII art beside a title, a rule
+and a row per fact (Build, Built (the build's date and the Zig it was built with), zui, Libraries, OS, Kernel, Uptime,
+Desktop, Terminal, Shell, CPU, Memory), then the terminal's 16 colors as swatches. When a swala is running, its own
+rows follow, asked over the `--remote` socket: its memory, files open and time up, Font, Theme, Keymap, the language
+Servers running and their versions, Plugins, the Settings folders found and the Folder open (trusted or not, its git
+branch). A fact swala can't find is left out, and a swala that doesn't answer within a second is too. It has no user
+or host names and writes `~` for your home folder, but the folder's path and its git branch are there as they are:
+read it over before you post it.
+
+```sh
+swala --info                  # in color on a terminal (24-bit when COLORTERM says truecolor, else 16 colors)
+swala --info --color never    # plain; also when piped or NO_COLOR is set; --color always forces it
+swala --info --json           # the same facts as JSON, for scripts and bug templates
+```
+
+The rows go below the art when the terminal is too narrow for both. Help › About swala (`show_about`) shows the same
+in the window, with the window's size (Display) too, and a **Copy** button that puts the plain text on the clipboard.
 
 ## Editing
 
@@ -186,8 +207,11 @@ instead. A grammar that crashed swala isn't run again until you delete its flag 
   opens with a warning that editing it may damage it.
 - **Large files** open at once, whatever their size: they're mapped, not read, and their lines counted in the
   background (until then the line numbers are hidden and scrolling is by estimate).
-- **Closing with unsaved changes** asks "Save Changes?": Cancel keeps the window, Discard closes it, Save saves every
-  changed file and then closes.
+- **Quitting with unsaved changes** asks nothing while `hot_exit` is on (the default) and a folder is open: they come
+  back with the folder next time, and they're backed up two seconds after you stop typing, so a crash or a kill keeps
+  them too. With it off, or with no folder open (a file opened on its own has no session to keep it), quitting asks
+  "Save Changes?": Cancel keeps the window, Discard closes it, Save saves every changed file and then closes. Closing
+  one changed tab always asks, `hot_exit` or not.
 - **Tabs:** a file opened gets its tab right of the one shown. A file clicked in the explorer opens in the preview
   tab (its description says "Preview"), which the next file clicked there takes over, until you edit it, click it
   twice or open it with Enter. Closing the file shown shows the one you used before it. Ctrl+Tab goes back to the

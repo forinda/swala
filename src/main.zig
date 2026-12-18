@@ -11,6 +11,7 @@
 //! says; with several, the first, the rest named in the window.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const zui = @import("zui");
 const build_options = @import("build_options");
 const suggest_bar = @import("view/suggest_bar.zig");
@@ -32,6 +33,7 @@ const layersMod = @import("layers.zig");
 const Watch = watchMod.Watch;
 const Keymap = @import("keymap.zig").Keymap;
 const remote = @import("remote.zig");
+const info = @import("info.zig");
 const commands = @import("commands.zig");
 const Buffer = @import("Buffer.zig");
 const Files = @import("files.zig").Files;
@@ -89,6 +91,103 @@ fn remoteMain(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Enviro
     return 0;
 }
 
+/// What the build says of itself (build.zig's options).
+pub const build_info: info.Build = .{
+    .version = build_options.version,
+    .commit = build_options.commit,
+    .date = build_options.build_date,
+    .zui = build_options.zui_version,
+    .tree_sitter = build_options.tree_sitter_version,
+    .ghostty = build_options.ghostty_version,
+};
+
+/// `swala --info [--json] [--color always|never|auto]` (#317): swala,
+/// its build and the system, with the art; the running swala's rows when
+/// one answers over `--remote`.
+fn infoMain(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, rest: []const [*:0]const u8) u8 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const flags = blk: {
+        var list: std.ArrayList([]const u8) = .empty;
+        for (rest) |r| list.append(a, std.mem.span(r)) catch return 1;
+        break :blk info.parseFlags(list.items) orelse {
+            std.debug.print("usage: swala --info [--json] [--color always|never|auto]\n", .{});
+            return 2;
+        };
+    };
+    var rows: std.ArrayList(info.Row) = .empty;
+    gather(a, io, env, &rows) catch return 1;
+    const stdout = std.Io.File.stdout();
+    var buf: [4096]u8 = undefined;
+    var w = stdout.writer(io, &buf);
+    const title = "swala " ++ build_options.version;
+    if (flags.json) {
+        info.json(&w.interface, title, rows.items) catch return 1;
+    } else {
+        const tty = stdout.isTty(io) catch false;
+        info.render(&w.interface, title, rows.items, info.pickColor(flags, tty, env), columns(stdout, env)) catch return 1;
+    }
+    w.interface.flush() catch return 1;
+    return 0;
+}
+
+/// Every row `--info` prints: the build's, the system's, and the
+/// running swala's when one answers.
+fn gather(a: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, rows: *std.ArrayList(info.Row)) !void {
+    try info.buildRows(a, rows, build_info);
+    var root = std.Io.Dir.cwd().openDir(io, "/", .{}) catch null;
+    defer if (root) |*r| r.close(io);
+    const linux = builtin.os.tag == .linux;
+    if (root) |r| try info.systemRows(a, io, rows, .{
+        .root = r,
+        .env = env,
+        .parent = if (linux) std.os.linux.getppid() else null,
+        .shell_version = if (linux) shellVersion(a, io, env) else null,
+    });
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = remote.socketPath(&path_buf, env.get("SWALA_SOCKET"), env.get("XDG_RUNTIME_DIR")) orelse return;
+    // A swala stopped or busy: its rows left out, the rest printed.
+    const reply = remote.callWithin(a, io, path, "info", null, info_ms) catch return;
+    const value = std.json.parseFromSliceLeaky(std.json.Value, a, reply, .{}) catch return;
+    if (value != .object) return;
+    const result = value.object.get("result") orelse return;
+    if (result != .array) return;
+    for (result.array.items) |item| {
+        if (item != .object) continue;
+        const k = item.object.get("key") orelse continue;
+        const l = item.object.get("label") orelse continue;
+        const v = item.object.get("value") orelse continue;
+        if (k != .string or l != .string or v != .string) continue;
+        try rows.append(a, .{ .key = k.string, .label = l.string, .value = v.string });
+    }
+}
+
+/// How long `--info` waits for the running swala's rows.
+const info_ms = 1000;
+
+/// `$SHELL --version`'s version, in at most half a second.
+fn shellVersion(a: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map) ?[]const u8 {
+    const sh = env.get("SHELL") orelse return null;
+    if (!std.fs.path.isAbsolute(sh)) return null;
+    const out = @import("format.zig").probe(a, io, &.{ sh, "--version" }, 500) orelse return null;
+    return info.versionIn(out);
+}
+
+/// The terminal's width: `TIOCGWINSZ` on stdout, else `$COLUMNS`, else 80.
+fn columns(stdout: std.Io.File, env: *const std.process.Environ.Map) usize {
+    if (builtin.os.tag == .linux) {
+        var ws: std.posix.winsize = undefined;
+        const linux = std.os.linux;
+        if (linux.errno(linux.ioctl(stdout.handle, linux.T.IOCGWINSZ, @intFromPtr(&ws))) == .SUCCESS and ws.col > 0) return ws.col;
+    }
+    if (env.get("COLUMNS")) |c| {
+        const n = std.fmt.parseInt(usize, c, 10) catch 0;
+        if (n > 0) return n;
+    }
+    return 80;
+}
+
 /// swala's app id (reverse DNS, as the Desktop Entry spec names
 /// `.desktop` files): set on the window, so desktops show the icon and
 /// name of `share/applications/io.github.forinda.swala.desktop` and group
@@ -105,6 +204,9 @@ pub fn main(init: std.process.Init) !u8 {
     const args = init.minimal.args.vector;
     if (args.len >= 2 and std.mem.eql(u8, std.mem.span(args[1]), "--remote")) {
         std.process.exit(remoteMain(gpa, io, env, args[2..]));
+    }
+    if (args.len >= 2 and std.mem.eql(u8, std.mem.span(args[1]), "--info")) {
+        return infoMain(gpa, io, env, args[2..]);
     }
     if (args.len == 2 and std.mem.eql(u8, std.mem.span(args[1]), "--version")) {
         try std.Io.File.stdout().writeStreamingAll(io, "swala " ++ build_options.version ++ "\n");
@@ -288,7 +390,7 @@ pub fn main(init: std.process.Init) !u8 {
         std.log.info("debug server listening on {s}", .{p});
     }
     defer if (build_options.debug_server) debug.deinit();
-    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = if (shown) |o| o.languageName() else null, .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path, .penv = &penv, .probe = probe, .spawner = &spawner, .shell = env_probe.projectShell(env) };
+    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = if (shown) |o| o.languageName() else null, .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path, .penv = &penv, .probe = probe, .spawner = &spawner, .shell = env_probe.projectShell(env), .env = env };
     defer app.settings.deinit(gpa);
     defer if (app.families) |fs| gpa.free(fs);
     probe_owned = null; // the app's now
@@ -428,6 +530,11 @@ const App = struct {
     spawner: ?*Servers.Spawner = null,
     /// The shell asked (`$SHELL`), for the project probes.
     shell: ?[]const u8 = null,
+    /// swala's environment, for what About says (#317).
+    env: ?*const std.process.Environ.Map = null,
+    /// `$SHELL --version`'s version, asked once for About; "" for none.
+    about_shell: ?[]const u8 = null,
+    about_shell_buf: [32]u8 = undefined,
 
     const ProjectLayer = struct {
         /// The folder last seen open (the view's `project_root`).
@@ -615,7 +722,79 @@ const App = struct {
 
     fn handler(app: *App, ui: *zui.Ui) remote.Handler {
         app.ui = ui;
-        return .{ .ctx = app, .list = commands.list_json, .run = runRemote };
+        return .{ .ctx = app, .list = commands.list_json, .run = runRemote, .info = remoteInfo };
+    }
+
+    /// The running swala's facts (#317), for About and `swala --info`.
+    fn running(app: *App, a: std.mem.Allocator) error{OutOfMemory}!info.Running {
+        const root = std.Io.Dir.cwd();
+        var r: info.Running = .{
+            .font = app.config.font,
+            .font_size = app.config.options.font_size,
+            .theme = switch (app.scheme orelse .dark) {
+                .light => app.config.theme.light,
+                .dark => app.config.theme.dark,
+            },
+            .dark = (app.scheme orelse .dark) == .dark,
+            .high_contrast = app.contrast,
+            .keymap = @tagName(app.config.keymap_preset),
+            .home = if (app.env) |e| e.get("HOME") else null,
+        };
+        if (if (app.env) |e| e.get("SWALA_FONT") else null) |f| if (f.len > 0) {
+            r.font = f;
+        };
+        if (try info.read(a, app.io, root, "/proc/self/status")) |t| r.rss_kib = info.residentKib(t);
+        const up = if (try info.read(a, app.io, root, "/proc/uptime")) |t| info.uptime(t) else null;
+        if (up) |u| if (try info.read(a, app.io, root, "/proc/self/stat")) |t| {
+            r.up_secs = info.processUp(t, u);
+        };
+        if (app.view.files) |fs| r.files = fs.list.items.len;
+        if (app.servers) |svs| {
+            var names: std.ArrayList([]const u8) = .empty;
+            for (svs.servers.items) |sv| {
+                if (sv.client.state != .ready) continue;
+                const said = sv.client.serverInfo();
+                try names.append(a, if (said.len > 0) try a.dupe(u8, said) else std.fs.path.basename(sv.argv[0]));
+            }
+            r.servers = names.items;
+        }
+        var ids: std.ArrayList([]const u8) = .empty;
+        for (app.config.enabled) |pl| try ids.append(a, pl.id);
+        r.plugins = ids.items;
+        var layers: std.ArrayList(info.Layer) = .empty;
+        // The most specific first, as people look for theirs.
+        // The folder open's own (`.swala/`) too, named under it.
+        const all = app.layersNow();
+        var i = all.len;
+        while (i > 0) {
+            i -= 1;
+            const l = all[i];
+            const path = if (l.kind == .project) if (app.view.project_root) |folder| try std.fs.path.join(a, &.{ folder, l.path }) else l.path else l.path;
+            try layers.append(a, .{ .path = path, .kind = @tagName(l.kind) });
+        }
+        r.layers = layers.items;
+        if (app.view.project_root) |folder| {
+            r.folder = folder;
+            r.trusted = app.view.trust.trusts(folder);
+            var repo_opt = @import("git/Repo.zig").discover(app.gpa, app.io, folder, .{}) catch null;
+            if (repo_opt) |*repo| {
+                defer repo.deinit();
+                var buf: [512]u8 = undefined;
+                if (repo.head(&buf)) |h| {
+                    if (h.branch) |b| r.branch = try a.dupe(u8, b);
+                } else |_| {}
+            }
+        }
+        return r;
+    }
+
+    fn remoteInfo(ctx: *anyopaque, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        app.lock.lockUncancelable(app.io);
+        defer app.lock.unlock(app.io);
+        var rows: std.ArrayList(info.Row) = .empty;
+        try info.runningRows(arena, &rows, try app.running(arena));
+        return std.json.Stringify.valueAlloc(arena, rows.items, .{});
     }
 
     fn runRemote(ctx: *anyopaque, arena: std.mem.Allocator, author: Buffer.Author, name: []const u8, args: ?std.json.Value) remote.Reply {
@@ -813,7 +992,45 @@ const App = struct {
         };
         try app.takePluginReload();
         app.syncTerminals(f);
+        if (app.view.aboutShownAnywhere()) try app.fillAbout(f);
         try app.view.build(f);
+    }
+
+    /// The About tab's rows (#317): the build's, the system's (the
+    /// window's size for Display), the running swala's; made when it's
+    /// shown and again each second while it is.
+    fn fillAbout(app: *App, f: *zui.Ui.Frame) !void {
+        const v = app.view;
+        f.redraw_in = @min(f.redraw_in orelse 1000, 1000);
+        if (!v.about_stale and f.time_ms -| v.about_at < 1000) return;
+        if (v.about_arena) |*ar| _ = ar.reset(.retain_capacity) else v.about_arena = .init(app.gpa);
+        const a = v.about_arena.?.allocator();
+        var rows: std.ArrayList(info.Row) = .empty;
+        try info.buildRows(a, &rows, build_info);
+        var empty: std.process.Environ.Map = .init(a);
+        if (std.Io.Dir.cwd().openDir(app.io, "/", .{})) |root_| {
+            var root = root_;
+            defer root.close(app.io);
+            // ponytail: the shell's version once a run (a program run);
+            // the terminal isn't looked for up the parents: the window's
+            // was started by a desktop, not from one.
+            if (app.about_shell == null and builtin.os.tag == .linux) if (app.env) |e| {
+                const got = shellVersion(a, app.io, e) orelse "";
+                const n = @min(got.len, app.about_shell_buf.len);
+                @memcpy(app.about_shell_buf[0..n], got[0..n]);
+                app.about_shell = app.about_shell_buf[0..n];
+            };
+            try info.systemRows(a, app.io, &rows, .{ .root = root, .env = app.env orelse &empty, .shell_version = if (app.about_shell) |sh| if (sh.len > 0) sh else null else null });
+        } else |_| {}
+        const at = for (rows.items, 0..) |r, i| {
+            if (std.mem.eql(u8, r.key, "desktop")) break i + 1;
+        } else rows.items.len;
+        const zoom = if (f.zoom > 0) f.zoom else 1;
+        try rows.insert(a, at, .{ .key = "display", .label = "Display", .value = try std.fmt.allocPrint(a, "{d}x{d} @ {d}x", .{ @as(u32, @intFromFloat(f.width)), @as(u32, @intFromFloat(f.height)), f.scale / zoom }) });
+        try info.runningRows(a, &rows, try app.running(a));
+        v.about_rows = rows.items;
+        v.about_at = f.time_ms;
+        v.about_stale = false;
     }
 
     /// The terminal dock's set-up (#93): where shells start, in what
@@ -996,6 +1213,19 @@ const App = struct {
         std.log.info("{s}: font {s}", .{ configMod.file_name, app.config.font });
     }
 
+    /// The terminal's font after config.json's `terminal.font` changed
+    /// (#310): measured and drawn in it from the next frame, the grid
+    /// reflowed and the shells told the new size.
+    fn reloadTerminalFont(app: *App) void {
+        const s = app.startup orelse return;
+        const ui = app.ui orelse return;
+        s.setTerminalFont(ui, app.config.terminal_font) catch |e| {
+            std.log.warn("{s}: terminal.font: {t}; keeping the one in use", .{ configMod.file_name, e });
+            return;
+        };
+        std.log.info("{s}: terminal.font {s}", .{ configMod.file_name, app.config.terminal_font orelse "the editor's" });
+    }
+
     /// Reads keymap.json again, over the preset config.json names; a
     /// file broken since keeps the keys in use.
     fn reloadKeys(app: *App) !void {
@@ -1134,6 +1364,13 @@ const App = struct {
         return true;
     }
 
+    /// Whether two optional strings are the same.
+    fn sameOptional(a: ?[]const u8, b: ?[]const u8) bool {
+        const x = a orelse return b == null;
+        const y = b orelse return false;
+        return std.mem.eql(u8, x, y);
+    }
+
     /// Whether two optional theme pairs name the same themes.
     fn sameThemes(a: ?configMod.Themes, b: ?configMod.Themes) bool {
         const x = a orelse return b == null;
@@ -1175,6 +1412,7 @@ const App = struct {
             return false;
         }
         const new_font = !std.mem.eql(u8, fresh.font, app.config.font);
+        const new_terminal_font = !sameOptional(fresh.terminal_font, app.config.terminal_font);
         // Plugins turned on or off, or scanned again, may bring or take
         // the theme (#86).
         const new_theme = anew or !std.mem.eql(u8, fresh.theme.light, app.config.theme.light) or !std.mem.eql(u8, fresh.theme.dark, app.config.theme.dark) or
@@ -1194,6 +1432,7 @@ const App = struct {
         if (new_theme) app.reloadTheme();
         if (new_icons) app.useIcons();
         if (new_font) app.reloadFont();
+        if (new_terminal_font) app.reloadTerminalFont();
         if (new_keys) try app.reloadKeys();
         try app.setPanels();
         try app.apply();
@@ -1277,6 +1516,15 @@ test "a folder's own settings: those that run programs wait for its trust (#152)
     try std.testing.expectEqual(6, view.options.tab_width);
     try std.testing.expectEqual(1, config.gated.len);
     try std.testing.expect(view.trust_ask.revealed);
+    // About and --info name its settings folder, first (#317).
+    {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const r = try app.running(arena.allocator());
+        try std.testing.expect(r.layers.len > 0);
+        try std.testing.expectEqualStrings("project", r.layers[0].kind);
+        try std.testing.expect(std.mem.endsWith(u8, r.layers[0].path, "project" ++ std.fs.path.sep_str ++ ".swala"));
+    }
     try std.testing.expect(serverNamed(&config, "./run-me") == false);
     // Trusted: asked no more, and kept.
     try view.trustFolder();
@@ -1703,6 +1951,7 @@ fn sayNotOpened(view: *View, rest: []const [*:0]const u8) void {
 }
 
 test {
+    _ = @import("info.zig");
     _ = @import("recent.zig");
     _ = @import("session.zig");
     _ = @import("explorer.zig");

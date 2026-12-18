@@ -628,6 +628,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .open_file => if (!k.repeat) try v.openFile_(),
         .open_folder => if (!k.repeat) try v.openFolder(),
         .show_welcome => if (!k.repeat) try v.showWelcome(),
+        .show_about => if (!k.repeat) try v.showAbout(),
         .open_settings => if (!k.repeat) try v.openSettings(),
         .open_palette, .quick_open => {
             if (!v.palette_open) v.palette_return = f.input.?.focused;
@@ -1224,7 +1225,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // The terminal dock (#93), lowest; under a page not built.
     v.terminals.pump(f);
-    if (v.pageShown()) v.terminals.grid_id = .none else try v.terminals.build(f, panes[3], v.faces, v.textSize() * f.scale);
+    if (v.pageShown()) v.terminals.grid_id = .none else try v.terminals.build(f, panes[3], v.terminalFaces(), v.terminalSize() * f.scale);
     if (v.terminals.give_back) {
         v.terminals.give_back = false;
         f.focus(click_id);

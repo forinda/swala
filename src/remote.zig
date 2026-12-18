@@ -15,6 +15,9 @@
 //! - `run_command {name, args?, author?}`: runs it as `author` (a
 //!   number; the local user, 0, by default) → `null`, or an error with
 //!   a message.
+//! - `info` (#317) → `[{"key", "label", "value"}]`: the running swala's
+//!   rows of `swala --info` (memory, files open, font, theme, servers,
+//!   plugins, settings, folder); `[]` from a handler without them.
 //!
 //! What clients send is untrusted: bad JSON, params and methods get
 //! JSON-RPC errors; a line over `max_line` closes the connection.
@@ -42,6 +45,8 @@ pub const Handler = struct {
     list: []const u8,
     /// Runs a command: its result, or what went wrong.
     run: *const fn (ctx: *anyopaque, arena: std.mem.Allocator, author: Buffer.Author, name: []const u8, args: ?std.json.Value) Reply,
+    /// The `info` result, as JSON (in `arena`); null: `[]`.
+    info: ?*const fn (ctx: *anyopaque, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 = null,
 };
 
 /// What running a command came to.
@@ -82,6 +87,11 @@ pub fn handle(arena: std.mem.Allocator, h: Handler, line: []const u8) error{OutO
         const i = id orelse return null;
         return try std.fmt.allocPrint(arena, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{s}}}", .{ std.json.fmt(i, .{}), h.list });
     }
+    if (std.mem.eql(u8, method.string, "info")) {
+        const i = id orelse return null;
+        const rows = if (h.info) |f| try f(h.ctx, arena) else "[]";
+        return try std.fmt.allocPrint(arena, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{s}}}", .{ std.json.fmt(i, .{}), rows });
+    }
     if (std.mem.eql(u8, method.string, "run_command")) {
         const p = params orelse return try failure(arena, id orelse return null, -32602, "params: {name, args?, author?}");
         if (p != .object) return try failure(arena, id orelse return null, -32602, "params: {name, args?, author?}");
@@ -100,7 +110,7 @@ pub fn handle(arena: std.mem.Allocator, h: Handler, line: []const u8) error{OutO
         const i = id orelse return null;
         return try std.fmt.allocPrint(arena, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{s}}}", .{ std.json.fmt(i, .{}), result });
     }
-    return try failure(arena, id orelse return null, -32601, "no such method (list_commands, run_command)");
+    return try failure(arena, id orelse return null, -32601, "no such method (list_commands, run_command, info)");
 }
 
 fn failure(arena: std.mem.Allocator, id: std.json.Value, code: i32, message: []const u8) error{OutOfMemory}![]const u8 {
@@ -260,6 +270,10 @@ pub const Server = struct {
 /// Sends one request to the swala at `path` and returns its reply line
 /// (in `gpa`).
 pub fn call(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8, params: ?std.json.Value) ![]u8 {
+    return request(gpa, io, path, method, params, null);
+}
+
+fn request(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8, params: ?std.json.Value, timeout_ms: ?u32) ![]u8 {
     const address = try net.UnixAddress.init(path);
     // Never connect to what isn't a socket (see `Server.start`).
     if (Io.Dir.cwd().statFile(io, path, .{})) |st| {
@@ -273,11 +287,55 @@ pub fn call(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8
     if (params) |p| try writer.interface.print(",\"params\":{f}", .{std.json.fmt(p, .{})});
     try writer.interface.writeAll("}\n");
     try writer.interface.flush();
+    if (timeout_ms) |ms| if (builtin.os.tag == .linux) return lineWithin(gpa, io, stream, ms);
     const buf = try gpa.alloc(u8, 16 << 20);
     defer gpa.free(buf);
     var reader = net.Stream.Reader.init(stream, io, buf);
     const line = (try reader.interface.takeDelimiter('\n')) orelse return error.NoReply;
     return gpa.dupe(u8, line);
+}
+
+/// `call`, given up on (`error.Timeout`) when the reply hasn't come
+/// within `timeout_ms` of sending: a swala stopped or busy doesn't hold
+/// the caller. Elsewhere than Linux, `call`.
+pub fn callWithin(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8, params: ?std.json.Value, timeout_ms: u32) ![]u8 {
+    return request(gpa, io, path, method, params, timeout_ms);
+}
+
+/// The reply line read from `stream` by `poll` and `read`, at most
+/// `timeout_ms` after now (a timed-out blocking read would be EAGAIN,
+/// which std's reader takes for a bug).
+fn lineWithin(gpa: std.mem.Allocator, io: Io, stream: net.Stream, timeout_ms: u32) ![]u8 {
+    const posix = std.posix;
+    const deadline = Io.Clock.awake.now(io).nanoseconds + @as(i96, timeout_ms) * std.time.ns_per_ms;
+    var line: std.ArrayList(u8) = .empty;
+    errdefer line.deinit(gpa);
+    var buf: [4096]u8 = undefined;
+    while (true) {
+        const left = deadline - Io.Clock.awake.now(io).nanoseconds;
+        if (left <= 0) return error.Timeout;
+        var fds = [_]posix.pollfd{.{ .fd = stream.socket.handle, .events = posix.POLL.IN, .revents = 0 }};
+        if (try posix.poll(&fds, @intCast(@divTrunc(left + std.time.ns_per_ms - 1, std.time.ns_per_ms))) == 0) return error.Timeout;
+        const n = try posix.read(stream.socket.handle, &buf);
+        if (n == 0) return error.NoReply;
+        if (try appendLine(gpa, &line, buf[0..n], max_reply)) |_| return line.toOwnedSlice(gpa);
+    }
+}
+
+/// The most bytes of a reply line.
+const max_reply = 16 << 20;
+
+/// `chunk` added to the reply `line`, up to its newline: the line when
+/// that ends it, null when more is to come; past `max` bytes refused.
+fn appendLine(gpa: std.mem.Allocator, line: *std.ArrayList(u8), chunk: []const u8, max: usize) !?[]const u8 {
+    if (std.mem.indexOfScalar(u8, chunk, '\n')) |i| {
+        if (line.items.len + i > max) return error.StreamTooLong;
+        try line.appendSlice(gpa, chunk[0..i]);
+        return line.items;
+    }
+    if (line.items.len + chunk.len > max) return error.StreamTooLong;
+    try line.appendSlice(gpa, chunk);
+    return null;
 }
 
 /// Whether the peer of `stream` runs as this process's user (Linux:
@@ -309,7 +367,22 @@ const TestHandler = struct {
     fn handler(t: *TestHandler) Handler {
         return .{ .ctx = t, .list = "[{\"name\":\"x\"}]", .run = run };
     }
+    fn info(ctx: *anyopaque, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
+        _ = ctx;
+        return arena.dupe(u8, "[{\"key\":\"keymap\",\"label\":\"Keymap\",\"value\":\"vscode\"}]");
+    }
 };
+
+test "requests (#317): info, the running swala's rows; [] from a handler without them" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var t: TestHandler = .{};
+    var h = t.handler();
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[]}", (try handle(a, h, "{\"id\":1,\"method\":\"info\"}")).?);
+    h.info = TestHandler.info;
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"key\":\"keymap\",\"label\":\"Keymap\",\"value\":\"vscode\"}]}", (try handle(a, h, "{\"id\":2,\"method\":\"info\"}")).?);
+}
 
 test "requests: list_commands, run_command with an author; errors as JSON-RPC errors" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -459,4 +532,42 @@ test "call refuses a path that isn't a socket without connecting to it" {
     const path = try std.fmt.bufPrint(&path_buf, "{s}/notes.txt", .{dir});
     if (path.len > net.UnixAddress.max_len) return error.SkipZigTest;
     try testing.expectError(error.NotASocket, call(testing.allocator, testing.io, path, "list_commands", null));
+}
+
+test "callWithin (#317): a swala that never answers is given up on in time" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = dir_buf[0..try tmp.dir.realPath(testing.io, &dir_buf)];
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "{s}/s", .{dir});
+    if (path.len > net.UnixAddress.max_len) return error.SkipZigTest;
+    // Listening, never accepting: a connect and a write go through.
+    const address = try net.UnixAddress.init(path);
+    var server = try address.listen(testing.io, .{});
+    defer server.deinit(testing.io);
+    const t0 = std.Io.Clock.awake.now(testing.io).nanoseconds;
+    try testing.expectError(error.Timeout, callWithin(testing.allocator, testing.io, path, "info", null, 100));
+    const ms = @divTrunc(std.Io.Clock.awake.now(testing.io).nanoseconds - t0, std.time.ns_per_ms);
+    try testing.expect(ms >= 100 and ms < 2000);
+    // One that answers: its reply.
+    var t: TestHandler = .{};
+    defer t.ran.deinit(testing.allocator);
+    const live_path = try std.fmt.bufPrint(&path_buf, "{s}/live", .{dir});
+    const live = try Server.start(testing.allocator, testing.io, live_path, t.handler());
+    defer live.stop();
+    const reply = try callWithin(testing.allocator, testing.io, live_path, "list_commands", null, 2000);
+    defer testing.allocator.free(reply);
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[{\"name\":\"x\"}]}", reply);
+}
+
+test "a reply's line (#317 review): its limit holds for the piece with the newline too" {
+    var line: std.ArrayList(u8) = .empty;
+    defer line.deinit(testing.allocator);
+    try testing.expectEqual(null, try appendLine(testing.allocator, &line, "abc", 4));
+    try testing.expectError(error.StreamTooLong, appendLine(testing.allocator, &line, "de\n", 4));
+    line.clearRetainingCapacity();
+    try testing.expectEqual(null, try appendLine(testing.allocator, &line, "ab", 4));
+    try testing.expectEqualStrings("abcd", (try appendLine(testing.allocator, &line, "cd\nrest", 4)).?);
 }

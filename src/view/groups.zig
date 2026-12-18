@@ -42,6 +42,8 @@ pub const Saved = struct {
     git_marks: @import("../git_marks.zig").Marks,
     welcome: bool,
     welcome_shown: bool,
+    about: bool,
+    about_shown: bool,
     settings_tab: bool,
     settings_shown: bool,
     md_preview_shown: bool,
@@ -100,6 +102,8 @@ fn save(v: *View) Saved {
         .git_marks = v.git_marks,
         .welcome = v.welcome,
         .welcome_shown = v.welcome_shown,
+        .about = v.about,
+        .about_shown = v.about_shown,
         .settings_tab = v.settings_tab,
         .settings_shown = v.settings_shown,
         .md_preview_shown = v.md_preview_shown,
@@ -118,6 +122,8 @@ fn load(v: *View, s: Saved) void {
     v.git_marks = s.git_marks;
     v.welcome = s.welcome;
     v.welcome_shown = s.welcome_shown;
+    v.about = s.about;
+    v.about_shown = s.about_shown;
     v.settings_tab = s.settings_tab;
     v.settings_shown = s.settings_shown;
     v.md_preview_shown = s.md_preview_shown;
@@ -174,6 +180,8 @@ pub fn split(v: *View) !bool {
     s.tabs = tabs;
     s.git_marks = .{};
     s.welcome = false;
+    s.about = false;
+    s.about_shown = false;
     s.settings_tab = false;
     s.md_preview_shown = false;
     v.groups.insertAssumeCapacity(at, .{ .key = v.group_key, .saved = s });
@@ -193,6 +201,8 @@ pub fn addRight(v: *View) error{OutOfMemory}!void {
     s.git_marks = .{};
     s.welcome = false;
     s.welcome_shown = false;
+    s.about = false;
+    s.about_shown = false;
     s.settings_tab = false;
     s.settings_shown = false;
     s.md_preview_shown = false;

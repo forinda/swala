@@ -11,6 +11,8 @@
 //!   "font": "JetBrains Mono, monospace", // as $SWALA_FONT
 //!   "theme": "light",                   // dark, light, or a theme file
 //!   "font_size": 14,                     // logical pixels, 6 to 72 (#88)
+//!   "terminal.font": "Fira Code",       // the terminal's; unset, the editor's (#310)
+//!   "terminal.font_size": 13,            // likewise
 //!   "window_zoom": 100,                  // the whole window, 50 to 300% (#191)
 //!   "keymap_preset": "vscode",           // vscode, jetbrains or sublime (#143)
 //!   "tab_width": 4,                      // 1 to 16
@@ -61,6 +63,9 @@ pub const Options = struct {
     font_size: f32 = 14,
     /// The whole window's zoom in percent, 50 to 300 (#191).
     window_zoom: u16 = 100,
+    /// The integrated terminal's text size (`terminal.font_size`, #310);
+    /// null: the text's.
+    terminal_font_size: ?f32 = null,
     /// Values a language conceals (.env's) drawn as bullets until shown
     /// (#220).
     conceal: bool = true,
@@ -136,6 +141,8 @@ pub const From = struct {
     font_size: ?layersMod.Kind = null,
     keymap_preset: ?layersMod.Kind = null,
     icon_set: ?layersMod.Kind = null,
+    terminal_font: ?layersMod.Kind = null,
+    terminal_font_size: ?layersMod.Kind = null,
 };
 
 /// A plugin setting's value in config.json (#268).
@@ -273,6 +280,9 @@ pub const Config = struct {
     arena: ?std.heap.ArenaAllocator = null,
     /// Fonts, as `$SWALA_FONT` (which wins over it).
     font: []const u8 = "monospace",
+    /// The integrated terminal's fonts (`terminal.font`, #310), as `font`;
+    /// null: the text's.
+    terminal_font: ?[]const u8 = null,
     /// The theme for each of the desktop's color schemes (#81).
     theme: Themes = .{},
     /// Values of settings plugins declare (#268): dotted keys, each from
@@ -515,6 +525,23 @@ pub const Config = struct {
                         },
                     };
                 }
+            } else if (std.mem.eql(u8, key, "terminal.font")) {
+                // null: the text's, over a layer below that set one.
+                if (v == .null) {
+                    c.terminal_font = null;
+                    c.from.terminal_font = c.kind;
+                } else if (v == .string and std.mem.trim(u8, v.string, " \t").len > 0) {
+                    c.terminal_font = v.string;
+                    c.from.terminal_font = c.kind;
+                } else log.warn("{s}: terminal.font: not a font's name; left out", .{file});
+            } else if (std.mem.eql(u8, key, "terminal.font_size")) {
+                if (v == .null) {
+                    c.options.terminal_font_size = null;
+                    c.from.terminal_font_size = c.kind;
+                } else if (Options.fontSize(v)) |x| {
+                    c.options.terminal_font_size = x;
+                    c.from.terminal_font_size = c.kind;
+                } else log.warn("{s}: terminal.font_size: not a size from {d} to {d}; left out", .{ file, Options.min_font_size, Options.max_font_size });
             } else if (std.mem.indexOfScalar(u8, key, '.') != null) {
                 // A plugin's setting (#268), checked once plugins are known.
                 var list: std.ArrayList(PluginValue) = .fromOwnedSlice(@constCast(c.plugin_values));
@@ -1171,7 +1198,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "terminal.font", "terminal.font_size", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1184,7 +1211,11 @@ pub const Layer = layersMod.Layer;
 // declare settings of their own, by a `trust` mark in their schema.
 pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env" };
 
+/// swala's own dotted keys, not a plugin's.
+const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size" };
+
 fn isGated(key: []const u8) bool {
+    for (own_dotted) |k| if (std.mem.eql(u8, k, key)) return false;
     // A plugin's setting (dotted, #268): a server may run what it names.
     if (std.mem.indexOfScalar(u8, key, '.') != null) return true;
     for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
@@ -1946,6 +1977,35 @@ test "font_size (#88): logical pixels from 6 to 72, whole or not; others left ou
         defer c.deinit();
         try testing.expectEqual(case[1], c.options.font_size);
     }
+}
+
+test "terminal.font and terminal.font_size (#310): unset by default, the editor's; bad values left out" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    var d = try Config.parse(testing.allocator, "{}", "config.json");
+    defer d.deinit();
+    try testing.expectEqual(null, d.terminal_font);
+    try testing.expectEqual(null, d.options.terminal_font_size);
+    var c = try Config.parse(testing.allocator, "{ \"terminal.font\": \"Fira Code, monospace\", \"terminal.font_size\": 12.5 }", "config.json");
+    defer c.deinit();
+    try testing.expectEqualStrings("Fira Code, monospace", c.terminal_font.?);
+    try testing.expectEqual(12.5, c.options.terminal_font_size.?);
+    try testing.expectEqual(0, c.plugin_values.len);
+    // null: the editor's.
+    var n = try Config.parse(testing.allocator, "{ \"terminal.font\": null, \"terminal.font_size\": null }", "config.json");
+    defer n.deinit();
+    try testing.expectEqual(null, n.terminal_font);
+    try testing.expectEqual(null, n.options.terminal_font_size);
+    for ([_][]const u8{ "{ \"terminal.font\": 3, \"terminal.font_size\": 80 }", "{ \"terminal.font\": \"  \", \"terminal.font_size\": \"big\" }" }) |text| {
+        var b = try Config.parse(testing.allocator, text, "config.json");
+        defer b.deinit();
+        try testing.expectEqual(null, b.terminal_font);
+        try testing.expectEqual(null, b.options.terminal_font_size);
+    }
+    // swala's own, not a plugin's: not held back in an untrusted folder.
+    try testing.expect(!isGated("terminal.font"));
+    try testing.expect(!isGated("terminal.font_size"));
 }
 
 test "icon_set (#103): a plugin's icon set by name, \"\" for swala's own; another type left out" {
