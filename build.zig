@@ -147,6 +147,30 @@ pub fn build(b: *std.Build) void {
         version_run.addArg("--version");
         version_run.expectStdOutEqual("swala " ++ zon.version ++ "\n");
         test_step.dependOn(&version_run.step);
+        // `swala --help` and `-h` (#388): the usage on stdout; an unknown
+        // option: what to do, on stderr, exit 2.
+        for ([_][]const u8{ "--help", "-h" }) |flag| {
+            const help_run = b.addRunArtifact(swala);
+            help_run.clearEnvironment();
+            help_run.addArg(flag);
+            help_run.expectExitCode(0);
+            help_run.expectStdOutMatch("usage: swala [options] [file | folder]...");
+            test_step.dependOn(&help_run.step);
+        }
+        const unknown_run = b.addRunArtifact(swala);
+        unknown_run.clearEnvironment();
+        unknown_run.addArg("--nope");
+        unknown_run.expectExitCode(2);
+        unknown_run.expectStdErrMatch("swala: unknown option --nope; swala --help lists them");
+        test_step.dependOn(&unknown_run.step);
+        // After `--`, a name starting with `-` is a file, read as one
+        // (there's none: exit 1, saying so).
+        const dashed_run = b.addRunArtifact(swala);
+        dashed_run.clearEnvironment();
+        dashed_run.addArgs(&.{ "--", "-notes.md" });
+        dashed_run.expectExitCode(1);
+        dashed_run.expectStdErrMatch("swala: cannot read -notes.md");
+        test_step.dependOn(&dashed_run.step);
         // Several files (a launcher's `Exec=swala %F`) are taken, the
         // first opened: with no display, swala gets as far as the window
         // (exit 1), not the usage (exit 2)...

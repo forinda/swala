@@ -200,47 +200,115 @@ pub const app_id = "io.github.forinda.swala";
 /// Every message is compiled in; `log.logFn` filters at run time.
 pub const std_options: std.Options = .{ .log_level = .debug, .logFn = log.logFn };
 
+/// `swala --help` (#388).
+pub const usage =
+    \\usage: swala [options] [file | folder]...
+    \\
+    \\  swala                     the Welcome tab, or the folder's tabs from last time
+    \\  swala <folder>            that folder as the project
+    \\  swala <file>...           each file in a tab, the first shown
+    \\  swala -- <file>...        files whose names start with -
+    \\
+    \\options:
+    \\  -h, --help                this text
+    \\  --version                 swala's version
+    \\  --info [--json] [--color always|never|auto]
+    \\                            the build, the system and a running swala's state
+    \\  --remote <command> [json] run a command in the running swala
+    \\  --remote list_commands    the commands it takes
+    \\  --plugin check <folder>...           check plugins as swala reads them
+    \\  --plugin install|update|remove <id>  plugins from the index
+    \\  --plugin list                        the plugins installed
+    \\
+    \\environment:
+    \\  SWALA_LOG=<scope>=<level>,...  log levels (err, warn, info, debug)
+    \\  SWALA_LOG_FILE=<path>          where log lines go
+    \\  SWALA_FONT=<family>            the editor's font, over config.json
+    \\
+    \\docs: https://swala.forinda.org/
+    \\
+;
+
+/// What the command line asks for, once the modes before it are past.
+const Arg = union(enum) {
+    help,
+    /// An option swala doesn't have.
+    unknown: []const u8,
+    /// Files or a folder to open (`--` left out).
+    files: []const [*:0]const u8,
+};
+
+/// Reads `args` (the program's name left out): only the first can be an
+/// option; `--` makes the rest names, a lone `-` is one.
+fn firstArg(args: []const [*:0]const u8) Arg {
+    if (args.len == 0) return .{ .files = args };
+    const first = std.mem.span(args[0]);
+    if (std.mem.eql(u8, first, "--")) return .{ .files = args[1..] };
+    if (std.mem.eql(u8, first, "--help") or std.mem.eql(u8, first, "-h")) return .help;
+    if (first.len > 1 and first[0] == '-') return .{ .unknown = first };
+    return .{ .files = args };
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const gpa = init.gpa;
     const io = init.io;
     const env = init.environ_map;
-    const args = init.minimal.args.vector;
-    if (args.len >= 2 and std.mem.eql(u8, std.mem.span(args[1]), "--remote")) {
-        std.process.exit(remoteMain(gpa, io, env, args[2..]));
+    const argv = init.minimal.args.vector;
+    if (argv.len >= 2 and std.mem.eql(u8, std.mem.span(argv[1]), "--remote")) {
+        std.process.exit(remoteMain(gpa, io, env, argv[2..]));
     }
-    if (args.len >= 2 and std.mem.eql(u8, std.mem.span(args[1]), "--info")) {
-        return infoMain(gpa, io, env, args[2..]);
+    if (argv.len >= 2 and std.mem.eql(u8, std.mem.span(argv[1]), "--info")) {
+        return infoMain(gpa, io, env, argv[2..]);
     }
-    if (args.len == 2 and std.mem.eql(u8, std.mem.span(args[1]), "--version")) {
+    if (argv.len == 2 and std.mem.eql(u8, std.mem.span(argv[1]), "--version")) {
         try std.Io.File.stdout().writeStreamingAll(io, "swala " ++ build_options.version ++ "\n");
         return 0;
     }
     // `swala --plugin check <folder>...` (#97): each plugin checked as
     // swala reads it and as the plugins repo takes it; 1 on any problem.
-    if (args.len >= 3 and std.mem.eql(u8, std.mem.span(args[1]), "--plugin") and std.mem.eql(u8, std.mem.span(args[2]), "check")) {
+    if (argv.len >= 3 and std.mem.eql(u8, std.mem.span(argv[1]), "--plugin") and std.mem.eql(u8, std.mem.span(argv[2]), "check")) {
         log.init(io, env, null);
         defer log.deinit();
         var bad: usize = 0;
-        for (args[3..]) |arg| {
+        for (argv[3..]) |arg| {
             const folder = std.mem.trimEnd(u8, std.mem.span(arg), "/");
             const n = try plugin.check(gpa, io, folder, build_options.version, &plugin.targets);
             std.debug.print("{s}: {s}\n", .{ folder, if (n == 0) "ok" else "problems above" });
             bad += n;
         }
-        if (args.len == 3) std.debug.print("usage: swala --plugin check <folder>...\n", .{});
-        return if (bad == 0 and args.len > 3) 0 else 1;
+        if (argv.len == 3) std.debug.print("usage: swala --plugin check <folder>...\n", .{});
+        return if (bad == 0 and argv.len > 3) 0 else 1;
     }
     // `swala --plugin probe <library> <symbol>` (#362): a grammar tried,
     // its queries on stdin; what swala runs before it loads one.
-    if (args.len == 5 and std.mem.eql(u8, std.mem.span(args[1]), "--plugin") and std.mem.eql(u8, std.mem.span(args[2]), "probe")) {
-        return @import("syntax/probe.zig").childMain(gpa, io, std.mem.span(args[3]), std.mem.span(args[4]));
+    if (argv.len == 5 and std.mem.eql(u8, std.mem.span(argv[1]), "--plugin") and std.mem.eql(u8, std.mem.span(argv[2]), "probe")) {
+        return @import("syntax/probe.zig").childMain(gpa, io, std.mem.span(argv[3]), std.mem.span(argv[4]));
     }
     // `swala --plugin install|update|remove <id>`, `--plugin list` (#98).
-    if (args.len >= 3 and args.len <= 4 and std.mem.eql(u8, std.mem.span(args[1]), "--plugin")) {
+    if (argv.len >= 3 and argv.len <= 4 and std.mem.eql(u8, std.mem.span(argv[1]), "--plugin")) {
         log.init(io, env, null);
         defer log.deinit();
-        return if (try pluginCommand(gpa, io, env, std.mem.span(args[2]), if (args.len == 4) std.mem.span(args[3]) else null)) 0 else 1;
+        return if (try pluginCommand(gpa, io, env, std.mem.span(argv[2]), if (argv.len == 4) std.mem.span(argv[3]) else null)) 0 else 1;
     }
+    const args_all = argv;
+    const args: []const [*:0]const u8 = switch (firstArg(args_all[1..])) {
+        .help => {
+            try std.Io.File.stdout().writeStreamingAll(io, usage);
+            return 0;
+        },
+        .unknown => |opt| {
+            std.debug.print("swala: unknown option {s}; swala --help lists them\n", .{opt});
+            return 2;
+        },
+        // The program's name kept in front, as below reads it.
+        .files => |names| if (names.len + 1 == args_all.len) args_all else blk: {
+            const kept = try gpa.alloc([*:0]const u8, names.len + 1);
+            kept[0] = args_all[0];
+            @memcpy(kept[1..], names);
+            break :blk kept;
+        },
+    };
+    defer if (args.ptr != args_all.ptr) gpa.free(args);
     // Each part of the start timed from here (startup.zig).
     const phases: startup.Phases = .begin(io);
     log.init(io, env, if (args.len >= 2) std.mem.span(args[1]) else null);
@@ -1623,6 +1691,25 @@ const App = struct {
         return true;
     }
 };
+
+test "the command line (#388): --help and -h; an unknown option refused; -- ends options; files otherwise" {
+    const A = Arg;
+    try std.testing.expectEqual(A.help, firstArg(&.{"--help"}));
+    try std.testing.expectEqual(A.help, firstArg(&.{"-h"}));
+    try std.testing.expectEqualStrings("--nope", firstArg(&.{"--nope"}).unknown);
+    try std.testing.expectEqualStrings("-x", firstArg(&.{ "-x", "a.zig" }).unknown);
+    // A lone `-` is a name, as other tools read it.
+    try std.testing.expectEqual(1, firstArg(&.{"-"}).files.len);
+    try std.testing.expectEqual(0, firstArg(&.{}).files.len);
+    const two = firstArg(&.{ "a.zig", "-b.md" }).files; // only the first can be an option
+    try std.testing.expectEqual(2, two.len);
+    const dashed = firstArg(&.{ "--", "-notes.md", "--help" }).files;
+    try std.testing.expectEqual(2, dashed.len);
+    try std.testing.expectEqualStrings("-notes.md", std.mem.span(dashed[0]));
+    // The usage names every mode.
+    for ([_][]const u8{ "--version", "--info", "--remote", "--plugin check", "--plugin install", "--help", "SWALA_LOG" }) |w|
+        try std.testing.expect(std.mem.indexOf(u8, usage, w) != null);
+}
 
 test "the app applies config.json's options for the document's language" {
     const gpa = std.testing.allocator;
