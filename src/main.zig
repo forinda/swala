@@ -909,6 +909,21 @@ const App = struct {
     // ponytail: a cold scan runs on the frame that first shows the
     // pickers (the cache makes later runs quick); a thread of its own
     // when that's measured to matter.
+    /// Open config.json (#372): the user's file in a tab, made with
+    /// `{}` first when there's none (its folder too); never a system
+    /// layer's.
+    fn openUserConfig(app: *App) !void {
+        const dir = app.user_path orelse return;
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, configMod.file_name }) catch return;
+        std.Io.Dir.cwd().createDirPath(app.io, dir) catch {};
+        if (std.Io.Dir.cwd().createFile(app.io, path, .{ .exclusive = true })) |file| {
+            defer file.close(app.io);
+            file.writeStreamingAll(app.io, "{}\n") catch {};
+        } else |_| {}
+        _ = try app.view.openPath(path);
+    }
+
     fn listFamilies(app: *App) !void {
         const s = app.startup orelse return;
         if (s.catalog == null and !std.mem.eql(u8, s.env.get("SWALA_FONT_DISCOVERY") orelse "on", "off"))
@@ -1067,7 +1082,7 @@ const App = struct {
         const page = app.pluginsPage();
         if (app.families == null) try app.listFamilies();
         const prof_names = try app.profileNames(f.arena);
-        const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken, .plugins = page, .fonts = app.families orelse &.{}, .preview_faces = app.view.faces, .font_env = if (app.startup) |s| s.env.get("SWALA_FONT") != null else false, .profiles = prof_names };
+        const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken, .plugins = page, .fonts = app.families orelse &.{}, .preview_faces = app.view.faces, .font_env = if (app.startup) |s| s.env.get("SWALA_FONT") != null else false, .profiles = prof_names, .icons = &app.view.plugins_state.icons };
         const out = if (area) |r| try app.settings.build(f, r, ctx, .tab) else try app.settings.buildWindow(f, ctx);
         if (out.move) {
             if (area != null) {
@@ -1085,10 +1100,9 @@ const App = struct {
         if (out.wrote) try app.reload();
         if (out.install) |id| try suggest_bar.installById(app.view, f, id);
         if (out.remove) |id| try app.removePlugin(id);
-        if (out.open_file) if (app.user_path) |p| {
-            var buf: [std.fs.max_path_bytes]u8 = undefined;
-            const path = std.fmt.bufPrint(&buf, "{s}/{s}", .{ p, configMod.file_name }) catch return;
-            _ = try app.view.openPath(path);
+        if (out.open_file) try app.openUserConfig();
+        if (out.details) |id| if (app.plugins) |set| for (set.plugins) |*p| {
+            if (std.mem.eql(u8, p.id, id)) app.view.showPluginDetails(p.id, p.name, true);
         };
     }
 
@@ -3031,6 +3045,38 @@ test "a new theme in config.json applies while swala runs: colors and syntax, st
     w.advance(50);
     try ui.run(io, &w, &app, App.build);
     try std.testing.expectEqual(zui.Color.hex(0xf0f0f0), ui.theme.colors.surface);
+}
+
+test "Open config.json (#372): the user's file, made with {} when there's none yet" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("HOME", root);
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .language = null, .ui = &ui, .phases = &s.phases, .themes = &s.themes, .theme = &s.theme, .files = &s.files, .startup = &s, .user_path = s.layers.user_path };
+    defer app.settings.deinit(gpa);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "config/swala/config.json", .{}));
+    try app.openUserConfig();
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("{}\n", try tmp.dir.readFile(io, "config/swala/config.json", &buf));
+    try std.testing.expect(std.mem.endsWith(u8, s.view.document.?.path, "config/swala/config.json"));
+    // There already: opened as it is.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"tab_width\": 2 }\n" });
+    try app.openUserConfig();
+    try std.testing.expectEqualStrings("{ \"tab_width\": 2 }\n", try tmp.dir.readFile(io, "config/swala/config.json", &buf));
 }
 
 test "the font pickers (#366): the installed families listed though startup read no catalog (the default font)" {
