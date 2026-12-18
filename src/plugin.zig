@@ -1373,11 +1373,13 @@ pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []
             // Within the budget (#318).
             if (st.size > max_library) warn("{s}: grammar {s}: {d:.1} MiB, over swala's {d} MiB for a grammar's library", .{ lib, name, mib(st.size), max_library >> 20 });
         }
-        // This system's library, whatever the repo builds; a build that
-        // loads none (Windows) can't check it.
+        // This system's library, whatever the repo builds. A build that
+        // loads none (Windows, a static musl build) can't check it: a
+        // problem, so a check there is never taken for a pass (review of
+        // #354).
         const host = try std.fmt.allocPrint(a, "{t}-{t}", .{ builtin.cpu.arch, builtin.os.tag });
         if (!languages.Library.loads_grammars) {
-            std.log.info("{s}: grammar {s}: this build loads no grammars; its library and queries not checked", .{ manifest, name });
+            warn("{s}: grammar {s}: this swala can't load grammar libraries (Windows, or a static build), so its library and queries weren't checked: check it with a release build", .{ manifest, name });
             continue;
         }
         if (l.tsLanguage() == null) {
@@ -2498,9 +2500,11 @@ test "plugin check (#97): every problem counted" {
     const a = arena.allocator();
     const host = try std.fmt.allocPrint(a, "{t}-{t}", .{ builtin.cpu.arch, builtin.os.tag });
     // No authors, no tags, an unknown key, another target's library
-    // missing, a query that doesn't compile: five (the query unchecked
-    // where no grammar loads: Windows).
-    const loads: usize = @intFromBool(languages.Library.loads_grammars);
+    // missing, a query that doesn't compile: five. Where no grammar
+    // loads (Windows, a static musl build) the fifth is that its library
+    // and queries couldn't be checked: a problem too, never a pass
+    // (review of #354).
+    const loads: usize = 1;
     const path = try putGrammarPlugin(a, &tmp, "bad", try grammarManifest(a, "bad", ", \"colour\": 1", ""), "((((");
     try testing.expectEqual(4 + loads, try check(testing.allocator, testing.io, path, "1.0.0", &.{ host, "riscv64-plan9" }));
     // A symbol the library doesn't have; a source that isn't pinned.

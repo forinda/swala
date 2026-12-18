@@ -192,7 +192,7 @@ pub const Files = struct {
         const l = o.language orelse return;
         const h = &(o.highlights orelse return);
         if (fs.parsing == null or fs.set.isCrashed(l)) return;
-        const grammar = l.tsLanguage() orelse return h.useLexer();
+        const grammar = fs.set.grammar(l) orelse return h.useLexer();
         var opts = fs.parsing.?;
         opts.name = l.names[0];
         o.background = Background.startOptions(fs.gpa, fs.io, grammar, &o.doc.editor.buffer, .{ .ctx = fs.wake.ctx, .call = fs.wake.call }, opts) catch |e| switch (e) {

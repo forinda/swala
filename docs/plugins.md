@@ -141,7 +141,9 @@ repo builds (`x86_64-linux`, `aarch64-linux`), each at most 32 MiB, the one for 
 queries compiling; and the folder no more than an install takes (128 MiB unpacked, 4096 files and folders). The
 largest grammars fit well: SQL's library is 13.6 MB, C++'s, C#'s and Kotlin's 5–6 MB, each built in seconds. A
 grammar's `source` (`{ "repository": "https://…", "rev": "<40 hex>", "path": "src" }`) is what the repo builds it
-from. Loading a grammar runs its code: check only plugins you would install.
+from. Loading a grammar runs its code: check only plugins you would install. A swala that can't load grammar
+libraries (Windows, a static musl build) says so as a problem for each grammar, so its check never passes: check with
+a release build.
 
 Plugins sit between the machine's settings and yours: a plugin's server replaces the shipped or machine one for its
 language, and yours replaces the plugin's. Two plugins with a server for one language: the first by id is used, and
