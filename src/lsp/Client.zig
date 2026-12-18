@@ -82,7 +82,13 @@ pub const Capabilities = struct {
 };
 
 /// The client's ends of the server's stdin and stdout, and its process.
-pub const Pipes = struct { to_server: i32, from_server: i32, pid: ?linux.pid_t = null };
+/// A started server's ends: its stdin, stdout, its stderr when piped
+/// (#361: `spawnWith` `.pipe`; -1 when it's swala's), its process.
+pub const Pipes = struct { to_server: i32, from_server: i32, errors: i32 = -1, pid: ?linux.pid_t = null };
+
+/// At most this much of a server's stderr waits to be taken (`errors`);
+/// past it, what comes is dropped until it's taken.
+pub const max_errors = 64 << 10;
 
 pub const LaunchError = error{ OutOfMemory, NotFound, Failed, NotThere };
 
@@ -386,12 +392,41 @@ server_info_buf: [96]u8 = undefined,
 server_info_len: usize = 0,
 /// `max_out`; less in tests.
 out_limit: usize = max_out,
+/// Its stderr's read end when piped (#361), else -1.
+err: i32 = -1,
+/// What it wrote to stderr, not yet taken (`readErrors`; the owner
+/// takes and clears it).
+errors: std.ArrayList(u8) = .empty,
 /// The settings it's given (#268), answering `workspace/configuration`;
 /// owned.
 configuration: ?std.json.Parsed(std.json.Value) = null,
 
 pub fn init(gpa: std.mem.Allocator) Client {
     return .{ .gpa = gpa };
+}
+
+/// Reads what the server wrote to its stderr, when piped, into `errors`
+/// (at most `max_errors` waiting), to where it would block; at its end
+/// the pipe is closed. Never fails: what can't be kept is dropped.
+pub fn readErrors(c: *Client) void {
+    if (c.err < 0) return;
+    var buf: [16 << 10]u8 = undefined;
+    while (true) {
+        const rc = linux.read(c.err, &buf, buf.len);
+        switch (linux.errno(rc)) {
+            .SUCCESS => {},
+            .INTR => continue,
+            .AGAIN => return,
+            else => {},
+        }
+        if (linux.errno(rc) != .SUCCESS or rc == 0) {
+            _ = linux.close(c.err);
+            c.err = -1;
+            return;
+        }
+        const room = max_errors -| c.errors.items.len;
+        c.errors.appendSlice(c.gpa, buf[0..@min(rc, room)]) catch {};
+    }
 }
 
 /// Starts the server and sends `initialize` for the folder `root_uri`.
@@ -407,6 +442,8 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
     c.pid = p.pid;
     c.to = p.to_server;
     c.from = p.from_server;
+    if (c.err >= 0) _ = linux.close(c.err);
+    c.err = p.errors;
     c.reader.buf.clearRetainingCapacity();
     c.reader.taken = 0;
     c.out.clearRetainingCapacity();
@@ -467,6 +504,7 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
 /// asks it to go first).
 pub fn deinit(c: *Client) void {
     c.kill();
+    c.errors.deinit(c.gpa);
     c.reader.deinit(c.gpa);
     c.out.deinit(c.gpa);
     c.pending.deinit(c.gpa);
@@ -881,6 +919,12 @@ pub fn shutdown(c: *Client, wait_ms: u32) void {
 
 /// Ends the server now: pipes closed, the process killed and reaped.
 pub fn kill(c: *Client) void {
+    // Its last words (a crash's) are read before its stderr closes.
+    if (c.err >= 0) {
+        c.readErrors();
+        if (c.err >= 0) _ = linux.close(c.err);
+        c.err = -1;
+    }
     if (c.to >= 0) _ = linux.close(c.to);
     if (c.from >= 0) _ = linux.close(c.from);
     c.to = -1;
@@ -1576,7 +1620,13 @@ fn ignoreSigpipe() void {
 /// Starts `argv` as a process with piped stdin and stdout (stderr is
 /// swala's), its pipes nonblocking.
 pub fn spawn(io: std.Io, argv: []const []const u8, env: ?*const std.process.Environ.Map) LaunchError!Pipes {
-    const child = std.process.spawn(io, .{ .argv = argv, .environ_map = env, .stdin = .pipe, .stdout = .pipe, .stderr = .inherit }) catch |e| return switch (e) {
+    return spawnWith(io, argv, env, .inherit);
+}
+
+/// `spawn`, its stderr swala's (`inherit`) or piped (`pipe`, #361: the
+/// Output panel's channel), nonblocking too.
+pub fn spawnWith(io: std.Io, argv: []const []const u8, env: ?*const std.process.Environ.Map, errors: enum { inherit, pipe }) LaunchError!Pipes {
+    const child = std.process.spawn(io, .{ .argv = argv, .environ_map = env, .stdin = .pipe, .stdout = .pipe, .stderr = if (errors == .pipe) .pipe else .inherit }) catch |e| return switch (e) {
         error.FileNotFound => error.NotFound,
         error.OutOfMemory => error.OutOfMemory,
         else => {
@@ -1584,8 +1634,9 @@ pub fn spawn(io: std.Io, argv: []const []const u8, env: ?*const std.process.Envi
             return error.Failed;
         },
     };
-    const p: Pipes = .{ .to_server = child.stdin.?.handle, .from_server = child.stdout.?.handle, .pid = child.id.? };
-    for ([_]i32{ p.to_server, p.from_server }) |fd| {
+    const p: Pipes = .{ .to_server = child.stdin.?.handle, .from_server = child.stdout.?.handle, .errors = if (child.stderr) |e| e.handle else -1, .pid = child.id.? };
+    for ([_]i32{ p.to_server, p.from_server, p.errors }) |fd| {
+        if (fd < 0) continue;
         const flags = linux.fcntl(fd, linux.F.GETFL, 0);
         _ = linux.fcntl(fd, linux.F.SETFL, flags | @as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
     }
@@ -2191,6 +2242,56 @@ fn takeAll(gpa: std.mem.Allocator) !void {
 test "out of memory anywhere while taking messages in: an error, nothing leaked" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     try testing.checkAllAllocationFailures(testing.allocator, takeAll, .{});
+}
+
+test "a real process's stderr (#361): piped, kept in `errors` (its last words too, read as it dies), at most `max_errors`" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    std.Io.Dir.cwd().access(testing.io, "/bin/sh", .{}) catch return error.SkipZigTest;
+    var c: Client = .init(testing.allocator);
+    defer c.deinit();
+    const Spawned = struct {
+        io: std.Io,
+        fn call(ctx: *anyopaque, argv: []const []const u8, _: ?*Tool) LaunchError!Pipes {
+            const sp: *@This() = @ptrCast(@alignCast(ctx));
+            return spawnWith(sp.io, argv, null, .pipe);
+        }
+    };
+    var spawned: Spawned = .{ .io = testing.io };
+    const launch: Launch = .{ .ctx = &spawned, .call = Spawned.call };
+    // It reads `initialize`'s first line, says oops and ends.
+    try c.start(launch, &.{ "/bin/sh", "-c", "echo starting >&2; read x; echo oops >&2; exit 3" }, "file:///p", null);
+    try testing.expect(c.err >= 0);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var heard: std.ArrayList(Heard) = .empty;
+    var waited: usize = 0;
+    while (c.state != .dead and waited < 500) : (waited += 1) {
+        c.writable();
+        try c.readable(arena.allocator(), &heard);
+        var ts: linux.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
+        _ = linux.nanosleep(&ts, null);
+    }
+    try testing.expectEqual(.dead, c.state);
+    try testing.expectEqualStrings("starting\noops\n", c.errors.items);
+    try testing.expectEqual(-1, c.err);
+
+    // More than `max_errors` waiting: the rest dropped until taken.
+    var fds: [2]i32 = undefined;
+    try testing.expectEqual(.SUCCESS, linux.errno(linux.pipe2(&fds, .{ .NONBLOCK = true })));
+    defer _ = linux.close(fds[1]);
+    c.errors.clearRetainingCapacity();
+    c.err = fds[0];
+    const chunk: [4096]u8 = @splat('x');
+    var put: usize = 0;
+    while (put < max_errors + 8192) : (put += chunk.len) {
+        _ = linux.write(fds[1], &chunk, chunk.len);
+        c.readErrors();
+    }
+    try testing.expectEqual(max_errors, c.errors.items.len);
+    c.errors.clearRetainingCapacity();
+    _ = linux.write(fds[1], "y\n", 2);
+    c.readErrors();
+    try testing.expectEqualStrings("y\n", c.errors.items);
 }
 
 test "a real process: its exit is heard through a Sources watch and it is reaped; a missing one says so" {

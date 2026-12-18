@@ -6,10 +6,14 @@
 //! message, source. Enter or a click opens the file there. `problems`
 //! (the command) lists the same as JSON. Its second list (#261): the
 //! places a language server's find references named, by file and line,
-//! switched to with a segmented control in its title row.
+//! switched to with a segmented control in its title row. Its third
+//! (#361): Output, what swala and the programs it runs said
+//! (`output.zig`'s channels), one channel at a time.
 // ponytail: rows are gathered every frame the panel shows, at most
 // `max_rows`; a column is counted in code points up to `max_column`
-// bytes into its line (further: the byte count).
+// bytes into its line (further: the byte count). Output's channel is
+// copied and split into lines each frame it shows (at most
+// `output.max_bytes`); the wheel and the scrollbar move it, not keys.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -22,6 +26,7 @@ const position = @import("lsp/position.zig");
 const Rope = @import("rope.zig").Rope;
 const icons = @import("icons.zig");
 const Reference = @import("lsp/Servers.zig").Reference;
+const output = @import("output.zig");
 
 /// At most this many rows.
 pub const max_rows = 10_000;
@@ -39,18 +44,56 @@ pub const ProblemsPanel = struct {
     /// Which list it shows (#261).
     tab: Tab = .problems,
     ref_selected: usize = 0,
+    /// Output's channel shown (#361), by its place among them.
+    out_channel: usize = 0,
+    /// A channel asked for by name (`showOutput`), found next build.
+    want_buf: [output.max_name]u8 = undefined,
+    want_len: usize = 0,
+    /// Output's view at its end last frame: kept there as lines come.
+    out_follow: bool = true,
 
-    pub const Tab = enum { problems, references };
+    pub const Tab = enum { problems, references, output };
 
-    /// Problems | References, at the title row's right.
-    fn tabs(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, ch: f32) !void {
-        const sw = @round(@min(rect.w / 2, 220 * f.scale));
-        var cur: usize = @backingInt(p.tab);
-        const labels = [_][]const u8{ "Problems", "References" };
-        if (sw > 0 and try w.segmented(f, @src(), .{ .x = rect.x + rect.w - sw - @round(4 * f.scale), .y = rect.y + @round(2 * f.scale), .w = sw, .h = ch - @round(4 * f.scale) }, &labels, &cur, .{})) {
-            p.tab = @fromBackingInt(@intCast(cur));
+    /// Problems | References | Output at the title row's right;
+    /// References only while there are some. Its width.
+    fn tabs(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, ch: f32, has_refs: bool) !f32 {
+        const all = [_]Tab{ .problems, .references, .output };
+        const shown: []const Tab = if (has_refs) &all else &.{ .problems, .output };
+        const all_labels = [_][]const u8{ "Problems", "References", "Output" };
+        var labels: [3][]const u8 = undefined;
+        var cur: usize = 0;
+        for (shown, 0..) |t, i| {
+            labels[i] = all_labels[@backingInt(t)];
+            if (t == p.tab) cur = i;
+        }
+        const sw = @round(@min(rect.w / 2, @as(f32, @floatFromInt(shown.len)) * 105 * f.scale));
+        if (sw > 0 and try w.segmented(f, @src(), .{ .x = rect.x + rect.w - sw - @round(4 * f.scale), .y = rect.y + @round(2 * f.scale), .w = sw, .h = ch - @round(4 * f.scale) }, labels[0..shown.len], &cur, .{})) {
+            p.tab = shown[cur];
             p.focus_list = true;
         }
+        return sw;
+    }
+
+    /// Opens on Output (#361), on the channel `name` when given.
+    pub fn showOutput(p: *ProblemsPanel, name: ?[]const u8) void {
+        p.open = true;
+        p.tab = .output;
+        p.focus_list = true;
+        p.out_follow = true;
+        if (name) |n| {
+            p.want_len = @min(n.len, p.want_buf.len);
+            @memcpy(p.want_buf[0..p.want_len], n[0..p.want_len]);
+        }
+    }
+
+    /// `toggle_output`: Output shown, or the panel closed when it is.
+    pub fn toggleOutput(p: *ProblemsPanel) void {
+        if (p.open and p.tab == .output) {
+            p.open = false;
+            p.give_back = true;
+            return;
+        }
+        p.showOutput(null);
     }
 
     /// Opens on the references found (`find_references` answered).
@@ -68,8 +111,8 @@ pub const ProblemsPanel = struct {
     }
 
     pub fn toggle(p: *ProblemsPanel) void {
-        // Showing the references: to the problems, still open.
-        if (p.open and p.tab == .references) {
+        // Showing the references or Output: to the problems, still open.
+        if (p.open and p.tab != .problems) {
             p.tab = .problems;
             p.focus_list = true;
             return;
@@ -87,9 +130,13 @@ pub const ProblemsPanel = struct {
     /// Draws the panel over `rect`, listing `rows`, or `refs` (paths
     /// shown relative to `root`); the row chosen (Enter or a press), if
     /// any.
-    pub fn build(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, rows: []const Problem, refs: []const Reference, root: []const u8) !?Choice {
-        if (refs.len == 0) p.tab = .problems;
+    pub fn build(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, rows: []const Problem, refs: []const Reference, root: []const u8, out: ?*output.Output) !?Choice {
+        if (refs.len == 0 and p.tab == .references) p.tab = .problems;
         if (p.tab == .references) return buildReferences(p, f, rect, refs, root);
+        if (p.tab == .output) {
+            try buildOutput(p, f, rect, out, refs.len > 0);
+            return null;
+        }
         const s = f.scale;
         const c = f.theme.colors;
         try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
@@ -105,7 +152,7 @@ pub const ProblemsPanel = struct {
             counts[2], "info",
         });
         try w.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = @max(0, rect.w - 2 * pad), .h = ch }, title, .{ .color = c.text_muted, .size = f.theme.text.small });
-        if (refs.len > 0) try p.tabs(f, rect, ch);
+        _ = try p.tabs(f, rect, ch, refs.len > 0);
         const list_rect: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, rect.h - ch) };
         p.selected = if (rows.len == 0) 0 else @min(p.selected, rows.len - 1);
         var sel = p.selected;
@@ -164,7 +211,7 @@ fn buildReferences(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect,
     for (refs, 0..) |r, i| files += @intFromBool(i == 0 or !std.mem.eql(u8, r.path, refs[i - 1].path));
     const title = try std.fmt.allocPrint(f.arena, "References: {d} in {d} {s}", .{ refs.len, files, if (files == 1) "file" else "files" });
     try w.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = @max(0, rect.w - 2 * pad), .h = ch }, title, .{ .color = c.text_muted, .size = f.theme.text.small });
-    try p.tabs(f, rect, ch);
+    _ = try p.tabs(f, rect, ch, true);
     const list_rect: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, rect.h - ch) };
     p.ref_selected = @min(p.ref_selected, refs.len - 1);
     var sel = p.ref_selected;
@@ -187,6 +234,83 @@ fn buildReferences(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect,
     const k = res.pressed orelse res.activated orelse return null;
     if (k >= refs.len) return null;
     return .{ .path = refs[k].path, .ref = k };
+}
+
+/// Output (#361): a channel picker, Copy All and Clear in the title row,
+/// the channel's text below as a read-only document, kept at its end
+/// while it was there.
+fn buildOutput(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, out: ?*output.Output, has_refs: bool) !void {
+    const s = f.scale;
+    const c = f.theme.colors;
+    try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
+    try f.beginNode(.{ .role = .group, .label = "Output", .bounds = rect });
+    defer f.endNode();
+    const pad = @round(8 * s);
+    const ch = w.controlHeight(f);
+    const sw = try p.tabs(f, rect, ch, has_refs);
+    const names = if (out) |o| try o.names(f.arena) else &.{};
+    if (p.want_len > 0) {
+        const want = p.want_buf[0..p.want_len];
+        for (names, 0..) |n, i| if (std.mem.eql(u8, n, want)) {
+            p.out_channel = i;
+        };
+        p.want_len = 0;
+    }
+    const body: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, rect.h - ch) };
+    if (names.len == 0) {
+        try w.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = @max(0, rect.w - 2 * pad - sw), .h = ch }, "Output: nothing said yet", .{ .color = c.text_muted, .size = f.theme.text.small });
+        return;
+    }
+    if (p.out_channel >= names.len) p.out_channel = 0;
+    // The title row: the channel, then Copy All and Clear.
+    var x = rect.x + pad;
+    const row_y = rect.y + @round(2 * s);
+    const bh = ch - @round(4 * s);
+    const room = @max(0, rect.w - 2 * pad - sw);
+    const dw = @round(@min(room * 0.5, 280 * s));
+    const before = p.out_channel;
+    if (dw > 0) _ = try w.dropdown(f, @src(), .{ .x = x, .y = row_y, .w = dw, .h = bh }, @ptrCast(names), &p.out_channel, .{ .label = "Output channel" });
+    if (p.out_channel != before) p.out_follow = true;
+    x += dw + pad / 2;
+    const name = names[p.out_channel];
+    const got = (try out.?.read(f.arena, name)) orelse return;
+    const bw = @round(@min(96 * s, @max(0, (room - dw - pad) / 2)));
+    if (bw > 0) {
+        if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Copy All", .{})) _ = try f.copy(got.text);
+        x += bw + pad / 2;
+        if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Clear", .{})) out.?.clear(name);
+    }
+    // The lines.
+    var count: usize = std.mem.count(u8, got.text, "\n");
+    if (got.text.len > 0 and got.text[got.text.len - 1] != '\n') count += 1;
+    const lines = try f.arena.alloc([]const u8, count);
+    var it = std.mem.splitScalar(u8, got.text, '\n');
+    for (lines) |*l| l.* = it.next() orelse "";
+    const lh = @round(20 * s);
+    const sid = f.id(@src(), 0);
+    const sc = try f.state(zui.Scroll, sid);
+    const bounds: zui.Scroll.Bounds = .{ .hit = body, .view = body, .content_w = body.w, .content_h = @as(f32, @floatFromInt(count)) * lh + pad, .step = 3 * lh, .bar = @round(8 * s) };
+    if (p.out_follow) sc.y = @max(0, bounds.content_h - body.h);
+    try sc.update(f, sid, bounds);
+    _ = try f.interact(sid, body, .{ .focus = true, .click = true });
+    if (p.focus_list) {
+        f.focus(sid);
+        p.focus_list = false;
+    }
+    p.list_id = sid;
+    const label = try std.fmt.allocPrint(f.arena, "Output: {s}, {d} {s}", .{ name, count, if (count == 1) "line" else "lines" });
+    try f.describe(.{ .id = sid, .role = .document, .label = label, .value = got.text, .bounds = body, .multiline = true, .read_only = true });
+    try sc.begin(f, body);
+    const first: usize = @intFromFloat(@max(0, @floor(sc.y / lh)));
+    var i = first;
+    while (i < count) : (i += 1) {
+        const y = body.y + @as(f32, @floatFromInt(i)) * lh - @as(f32, @floatCast(sc.y));
+        if (y > body.y + body.h) break;
+        try w.label(f, .{ .x = body.x + pad, .y = y, .w = @max(0, body.w - 2 * pad), .h = lh }, lines[i], .{ .size = f.theme.text.small });
+    }
+    try sc.end(f);
+    try sc.bars(f, sid, bounds, f.theme.scrollbar());
+    p.out_follow = sc.y + body.h >= bounds.content_h - 1;
 }
 
 /// "src/a.zig:3:7  const x = foo;": its path under `root` (else
@@ -324,7 +448,7 @@ test "problems: a row's file icon after its tone's, in the muted text color; the
     const rows = [_]Problem{.{ .path = "src/a.zig", .text_of = &text, .severity = .@"error", .message = "m", .source = "s", .start = 0, .end = 1 }};
     var p: ProblemsPanel = .{ .open = true };
     var f = try ui.begin(600, 200, 1);
-    _ = try p.build(&f, .{ .x = 0, .y = 0, .w = 600, .h = 200 }, &rows, &.{}, "");
+    _ = try p.build(&f, .{ .x = 0, .y = 0, .w = 600, .h = 200 }, &rows, &.{}, "", null);
     try f.end();
     const row = for (f.semantics.nodes.items) |n| {
         if (n.role == .label and std.mem.startsWith(u8, n.label, "src/a.zig:1:1")) break n;

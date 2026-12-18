@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: MIT
+
+//! The Output panel (#361): `toggle_output` shows the bottom panel on
+//! Output, a channel's text as a read-only document, a picker of the
+//! channels, Copy All and Clear; `showOutput` by a channel's name.
+
+const std = @import("std");
+const zui = @import("zui");
+const harness = @import("../test_harness.zig");
+const Harness = harness.Harness;
+const nodeOf = harness.nodeOf;
+const Output = @import("../../output.zig").Output;
+
+fn documentWith(h: *Harness, prefix: []const u8) ?zui.semantics.Node {
+    for (h.ui.semantics) |n| if (n.role == .document and std.mem.startsWith(u8, n.label, prefix)) return n;
+    return null;
+}
+
+test "output (#361): toggle_output shows a channel's text as a document; Copy All, Clear; toggled again it closes" {
+    var h: Harness = undefined;
+    try h.init("x\n");
+    defer h.deinit();
+    var out: Output = .init(std.testing.allocator);
+    defer out.deinit();
+    h.view.output = &out;
+    try h.w.resize(800, 500, 1);
+    // Nothing yet: said.
+    try harness.runJsonForTest(&h.view, "{\"toggle_output\": {}}");
+    try h.frame();
+    _ = harness.nodeWith(&h.ui, .label, "Output: nothing said yet") orelse return error.TestNotSaid;
+    out.append("swala", "   0.001 info(swala): started\n");
+    out.append("zls (zig)", "info: ready\nwarning: slow\n");
+    try h.frame();
+    const doc = documentWith(&h, "Output: swala, 1 line") orelse return error.TestNoDocument;
+    try std.testing.expectEqualStrings("   0.001 info(swala): started\n", doc.value);
+    // The other channel, picked by name.
+    h.view.problems.showOutput("zls (zig)");
+    try h.frame();
+    const zls = documentWith(&h, "Output: zls (zig), 2 lines") orelse return error.TestNoDocument;
+    try std.testing.expectEqualStrings("info: ready\nwarning: slow\n", zls.value);
+    h.clickNode(.button, "Copy All");
+    try h.frame();
+    try std.testing.expectEqualStrings("info: ready\nwarning: slow\n", h.w.clipboard() orelse return error.TestNothingCopied);
+    h.clickNode(.button, "Clear");
+    try h.frame();
+    try h.frame();
+    _ = documentWith(&h, "Output: zls (zig), 0 lines") orelse return error.TestNotCleared;
+    try harness.runJsonForTest(&h.view, "{\"toggle_output\": {}}");
+    try h.frame();
+    try std.testing.expect(documentWith(&h, "Output:") == null);
+    try std.testing.expect(!h.view.problems.open);
+}
+
+test "output (#361): Problems' tabs offer Output; toggle_problems from Output goes back to the problems" {
+    var h: Harness = undefined;
+    try h.init("x\n");
+    defer h.deinit();
+    var out: Output = .init(std.testing.allocator);
+    defer out.deinit();
+    h.view.output = &out;
+    out.append("swala", "hello\n");
+    try h.w.resize(800, 500, 1);
+    try harness.runJsonForTest(&h.view, "{\"toggle_problems\": {}}");
+    try h.frame();
+    h.clickNode(.radio, "Output");
+    try h.frame();
+    try h.frame();
+    _ = documentWith(&h, "Output: swala") orelse return error.TestNotShown;
+    try harness.runJsonForTest(&h.view, "{\"toggle_problems\": {}}");
+    try h.frame();
+    try std.testing.expect(h.view.problems.open and h.view.problems.tab == .problems);
+}
+
+test "output (#361): a grammar that crashed swala last time: said once in a warning, its report in Output's Grammars channel, Show Output opens it" {
+    const crash = @import("../../syntax/crash.zig");
+    if (!crash.Flags.supported) return error.SkipZigTest;
+    const level = std.testing.log_level;
+    defer std.testing.log_level = level;
+    std.testing.log_level = .err;
+    const highlight = @import("../../syntax/highlight.zig");
+    const languages = @import("../../syntax/languages.zig");
+    var h: Harness = undefined;
+    try h.init("x\n");
+    defer h.deinit();
+    var out: Output = .init(std.testing.allocator);
+    defer out.deinit();
+    h.view.output = &out;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "crashed-python-99999999", .data = "" });
+    const py: languages.Language = .{ .names = &.{"python"}, .extensions = &.{".py"}, .highlights = "", .injections = "" };
+    const list = [_]*const languages.Language{&py};
+    languages.plugins = &list;
+    defer languages.plugins = &.{};
+    var flags: crash.Flags = .init(std.testing.io, tmp.dir);
+    flags.path = "/state/swala";
+    var set = highlight.Set.init(std.testing.allocator, &@import("../../theme.zig").Theme.dark);
+    set.flags = &flags;
+    defer set.deinit();
+    h.view.reportCrashes(&set);
+    try h.w.resize(800, 500, 1);
+    try h.frame();
+    try h.frame();
+    _ = harness.nodeWith(&h.ui, .alert, "python's grammar crashed swala last time") orelse return error.TestNotSaid;
+    const got = (try out.read(std.testing.allocator, "Grammars")) orelse return error.TestNoChannel;
+    defer std.testing.allocator.free(got.text);
+    try std.testing.expect(std.mem.indexOf(u8, got.text, "python: its grammar crashed swala last time") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got.text, "/state/swala/crashed-python-*") != null);
+    h.clickNode(.button, "Show Output");
+    try h.frame();
+    try h.frame();
+    _ = documentWith(&h, "Output: Grammars") orelse return error.TestNotShown;
+    // Reported once.
+    h.view.reportCrashes(&set);
+    try h.frame();
+    try std.testing.expect(harness.nodeWith(&h.ui, .alert, "python's grammar") == null);
+}

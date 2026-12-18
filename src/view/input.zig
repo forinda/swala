@@ -541,6 +541,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .format_document => if (!k.repeat) try formatting.formatDocument(v),
         .format_selection => if (!k.repeat) try formatting.formatSelection(v),
         .toggle_problems, .toggle_panel => if (!k.repeat) try v.toggleProblems(),
+        .toggle_output => if (!k.repeat) try v.toggleOutput(),
         .toggle_maximized_panel => if (!k.repeat) try v.toggleMaximizedPanel(),
         .select_theme => if (!k.repeat) try v.selectTheme(),
         .reload_plugins => if (!k.repeat) try v.reloadPlugins(),
@@ -1166,7 +1167,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // The shown file's server's: Go's language items follow it.
     const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
-    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown })) |entry| switch (entry) {
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab != .output, .output_shown = v.problems.open and v.problems.tab == .output, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown })) |entry| switch (entry) {
         .action => |a| {
             v.menu_action = a;
             f.redraw_in = 0;
@@ -1228,7 +1229,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     if (v.problems.open) {
         const rows = try problems_panel.collect(f.arena, try problems_panel.docsOf(f.arena, v.files, v.document));
         const refs = if (v.servers) |sv| sv.refs.places else &.{};
-        if (try v.problems.build(f, panes[1], rows, refs, v.project_root orelse "")) |c| {
+        if (try v.problems.build(f, panes[1], rows, refs, v.project_root orelse "", v.output)) |c| {
             const opened = if (c.ref) |k| try @import("lsp_actions.zig").openReference(v, k) else try v.openAt(c.path, if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false, c.start, c.end);
             if (opened) {
                 f.focus(click_id);
@@ -1356,7 +1357,7 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
 /// editing (Ctrl+C, Ctrl+W, Ctrl+K are the shell's).
 pub fn terminalPasses(a: @import("../keymap.zig").Action) bool {
     return switch (a) {
-        .open_palette, .quick_open, .toggle_terminal, .new_terminal, .new_terminal_with_profile, .toggle_problems, .toggle_maximized_panel, .open_settings, .next_tab, .previous_tab, .switch_tab, .switch_tab_back, .focus_explorer, .focus_problems, .open_project_search, .select_theme, .show_plugins => true,
+        .open_palette, .quick_open, .toggle_terminal, .new_terminal, .new_terminal_with_profile, .toggle_problems, .toggle_output, .toggle_maximized_panel, .open_settings, .next_tab, .previous_tab, .switch_tab, .switch_tab_back, .focus_explorer, .focus_problems, .open_project_search, .select_theme, .show_plugins => true,
         else => false,
     };
 }
