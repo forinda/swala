@@ -856,7 +856,9 @@ test "the details tab (#348): one offered; Install asks first for one not review
     h.details = "pets";
     try h.frame();
     try h.click(.button, "Show README");
-    try testing.expect(std.mem.endsWith(u8, h.out.readme.?, "pets/README.md"));
+    // Joined with the system's separator.
+    try testing.expectEqualStrings("README.md", std.fs.path.basename(h.out.readme.?));
+    try testing.expectEqualStrings("pets", std.fs.path.basename(std.fs.path.dirname(h.out.readme.?).?));
     // Gone from both: said.
     h.details = "nothing";
     try h.frame();
