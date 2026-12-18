@@ -481,10 +481,7 @@ fn freeServer(s: *Servers, sv: *Server) void {
     s.gpa.free(sv.source);
     s.gpa.free(sv.inlay_source);
     s.gpa.free(sv.install_hint);
-    if (sv.download) |d| {
-        s.gpa.free(d.url);
-        s.gpa.free(d.program);
-    }
+    if (sv.download) |d| download.free(s.gpa, d);
     s.gpa.destroy(sv);
 }
 
@@ -1134,17 +1131,16 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     errdefer freeVars(s.gpa, vars);
     var init_options = if (set.settings) |v| try copyValue(s.gpa, v) else null;
     errdefer if (init_options) |*o| o.deinit();
+    // #359: `${download:<name>}` the folder of a package the download
+    // brings, beside the program it puts in place (the command's).
+    if (init_options) |*o| if (set.download) |d| if (d.with.len > 0 and argv.len > 0) {
+        const program = argv[0];
+        try download.fillPackages(o.arena.allocator(), &o.value, std.fs.path.dirname(program) orelse ".", std.fs.path.basename(program), d.with);
+    };
     const hint = try s.gpa.dupe(u8, set.install_hint);
     errdefer s.gpa.free(hint);
-    const dl: ?Download = if (set.download) |d| blk: {
-        const url = try s.gpa.dupe(u8, d.url);
-        errdefer s.gpa.free(url);
-        break :blk .{ .url = url, .sha256 = d.sha256, .size = d.size, .format = d.format, .program = try s.gpa.dupe(u8, d.program), .catalog = d.catalog };
-    } else null;
-    errdefer if (dl) |d| {
-        s.gpa.free(d.url);
-        s.gpa.free(d.program);
-    };
+    const dl: ?Download = if (set.download) |d| try download.copy(s.gpa, d) else null;
+    errdefer if (dl) |d| download.free(s.gpa, d);
     sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .install_hint = hint, .download = dl, .runtime = set.runtime, .init_options = init_options, .source = source, .inlay_source = inlay_source, .client = .init(s.gpa), .tool = .{
         .env = vars,
         .explicit = b.path != null,
@@ -1212,6 +1208,21 @@ fn start(s: *Servers, sv: *Server) void {
     // Only when the copy is what runs: `tool_path.resolve` prefers a
     // binary.path, then a program of its name on PATH.
     sv.tool.node = null;
+    // #359: its own copy runs, but a package it brings isn't there (put
+    // in before it brought one): offered again, as a whole.
+    if (sv.download) |d| if (d.with.len > 0 and sv.tool.bundled and !sv.tool.explicit and std.fs.path.isAbsolute(sv.argv[0]) and s.regularFile(sv.argv[0]) and !s.onPath(sv)) {
+        var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+        for (d.with) |p| {
+            const dir = download.packageDir(&dir_buf, std.fs.path.dirname(sv.argv[0]).?, std.fs.path.basename(sv.argv[0]), p.name) catch continue;
+            const there = if (s.files.dir.statFile(s.files.io, dir, .{})) |st| st.kind == .directory else |_| false;
+            if (!there) {
+                log.info("{s}: {s} it brings isn't installed; its plugin can download it", .{ sv.argv[0], p.name });
+                sv.wants_download = true;
+                sv.gave_up = true;
+                return;
+            }
+        }
+    };
     if (sv.runtime != null and sv.tool.bundled and !sv.tool.explicit and std.fs.path.isAbsolute(sv.argv[0]) and s.regularFile(sv.argv[0]) and !s.onPath(sv)) {
         if (s.nodePath()) |n| sv.tool.node = n else if (s.node_download != null and s.runtimes != null and !runtime_.nodeRunsHere(s.files.io)) {
             // swala's Node is glibc's: on another libc, the system's.
@@ -1848,6 +1859,7 @@ pub const Set = struct {
 const Binary = @import("../config.zig").Binary;
 const runtime_ = @import("runtime.zig");
 pub const Download = @import("download.zig").Download;
+const download = @import("download.zig");
 
 /// Where a `binary` came from, as the status bar says it.
 fn fromText(b: ?Binary) []const u8 {
@@ -3352,6 +3364,61 @@ test "built-in plugins (#105): one program for several languages, downloaded onc
     try r.frame(0);
     try testing.expectEqual(2, r.f.launches);
     try testing.expect(r.s.offer() == null);
+}
+
+test "a server's packages (#359): ${download:<name>} in its settings is that package's folder beside its program" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const with = [_]download.Package{.{ .name = "typescript", .url = "https://example.org/t.tgz", .sha256 = @splat(2), .size = 5 }};
+    const dl: Download = .{ .url = "https://example.org/ts.tgz", .sha256 = @splat(1), .size = 10, .format = .tar_gz, .program = "lib/cli.mjs", .whole = true, .with = &with };
+    const settings = try std.json.parseFromSliceLeaky(std.json.Value, r.arena.allocator(),
+        \\{ "tsserver": { "fallbackPath": "${download:typescript}/lib" } }
+    , .{});
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "typescript", .command = &.{"/u/servers/typescript/bin/tsls"}, .file_types = &.{".ts"}, .plugin = "typescript", .download = dl, .settings = settings },
+    };
+    r.config.language_servers = &servers;
+    r.f.fail = error.NotFound;
+    _ = try r.open("a.ts", "let a = 1;\n");
+    try r.frame(0);
+    const sv = r.s.offer().?;
+    try testing.expectEqualStrings("/u/servers/typescript/bin/tsls.with/typescript/lib", sv.init_options.?.value.object.get("tsserver").?.object.get("fallbackPath").?.string);
+}
+
+test "a server's packages (#359): its own copy there but a package not (installed before it had one): offered again" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    try r.tmp.dir.createDirPath(testing.io, "ts/bin");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "ts/bin/tsls", .data = "#!/bin/sh\n" });
+    const program = try std.fmt.allocPrint(a, "{s}/ts/bin/tsls", .{root});
+    const with = [_]download.Package{.{ .name = "typescript", .url = "https://example.org/t.tgz", .sha256 = @splat(2), .size = 5 }};
+    const dl: Download = .{ .url = "https://example.org/ts.tgz", .sha256 = @splat(1), .size = 10, .format = .tar_gz, .program = "package/lib/cli.mjs", .with = &with };
+    const cmd = try a.dupe([]const u8, &.{program});
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "typescript", .command = cmd, .file_types = &.{".ts"}, .plugin = "typescript", .download = dl },
+    };
+    r.config.language_servers = &servers;
+    _ = try r.open("a.ts", "let a = 1;\n");
+    try r.frame(0);
+    try testing.expectEqual(0, r.f.launches);
+    const sv = r.s.offer() orelse return error.TestNotOffered;
+    // Once it's there, it runs.
+    try r.tmp.dir.createDirPath(testing.io, "ts/bin/tsls.with/typescript");
+    try testing.expect(r.s.installed(sv));
+    try testing.expectEqual(1, r.f.launches);
 }
 
 test "node runtime (#259): a plugin's own copy with no Node to run it is offered swala's; once in place it runs the server" {

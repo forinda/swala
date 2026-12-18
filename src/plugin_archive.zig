@@ -55,6 +55,9 @@ pub const Archive = struct {
     /// The folder at the top (the plugin's id, as packed).
     top: []const u8,
     entries: []const Entry,
+    /// Names joined from a POSIX `prefix` and `name`; entries point into
+    /// them.
+    names: []const []u8 = &.{},
 
     /// Whether it brings a `bin/` of its own.
     pub fn hasBin(a: *const Archive) bool {
@@ -63,19 +66,47 @@ pub const Archive = struct {
     }
 
     pub fn deinit(a: *Archive, gpa: std.mem.Allocator) void {
+        for (a.names) |n| gpa.free(n);
+        gpa.free(a.names);
         gpa.free(a.entries);
         gpa.free(a.tar);
     }
 };
 
+/// How much an archive may hold: a plugin's (`read`), or a language
+/// server's package (`server_limits`, #359).
+pub const Limits = struct {
+    /// The archive's bytes.
+    archive: usize = max_archive,
+    /// Its files' bytes, unpacked.
+    unpacked: u64 = max_unpacked,
+    /// Its files and folders.
+    entries: usize = max_entries,
+};
+
+/// A language server's package (an npm tarball, #359): a download as
+/// large as a manifest may pin, pyright's 5,400 files with room over.
+pub const server_limits: Limits = .{ .archive = 512 << 20, .unpacked = 1 << 30, .entries = 1 << 16 };
+
 /// The archive in `gz`, read and checked; nothing is written.
 pub fn read(gpa: std.mem.Allocator, gz: []const u8) Error!Archive {
-    if (gz.len > max_archive) return error.TooLarge;
-    const tar = try gunzip(gpa, gz);
+    return readWith(gpa, gz, .{});
+}
+
+/// `read` within `limits`.
+pub fn readWith(gpa: std.mem.Allocator, gz: []const u8, limits: Limits) Error!Archive {
+    if (gz.len > limits.archive) return error.TooLarge;
+    const tar = try gunzipAtMost(gpa, gz, @intCast(@min(limits.unpacked + (limits.entries + 2) * 1024, std.math.maxInt(usize))));
     errdefer gpa.free(tar);
     var top: ?[]const u8 = null;
-    const entries = try parse(gpa, tar, &top);
-    return .{ .tar = tar, .top = top orelse "", .entries = entries };
+    var names: std.ArrayList([]u8) = .empty;
+    errdefer {
+        for (names.items) |n| gpa.free(n);
+        names.deinit(gpa);
+    }
+    const entries = try parse(gpa, tar, &top, limits, &names);
+    errdefer gpa.free(entries);
+    return .{ .tar = tar, .top = top orelse "", .entries = entries, .names = try names.toOwnedSlice(gpa) };
 }
 
 /// Writes the archive's entries into `dir`, which should be new and empty:
@@ -83,11 +114,27 @@ pub fn read(gpa: std.mem.Allocator, gz: []const u8) Error!Archive {
 /// gets the defaults. The paths were checked by `read`; nothing in an
 /// archive is a link, so nothing written lands outside `dir`.
 pub fn unpack(a: *const Archive, io: std.Io, dir: std.Io.Dir) !void {
+    return unpackWith(a, io, dir, .{});
+}
+
+pub const UnpackOptions = struct {
+    /// Which files keep an execute bit the archive gives them: a
+    /// plugin's in `bin/` only; a server's package (#359) anywhere, as
+    /// its own programs may be deep in it.
+    executables: enum { bin, anywhere } = .bin,
+    /// A file made executable whatever the archive says: a server's
+    /// program, a script `bin/<name>` links to.
+    program: []const u8 = "",
+};
+
+/// `unpack`, with `o`.
+pub fn unpackWith(a: *const Archive, io: std.Io, dir: std.Io.Dir, o: UnpackOptions) !void {
     for (a.entries) |e| switch (e.kind) {
         .dir => try dir.createDirPath(io, e.path),
         .file => {
             if (std.fs.path.dirname(e.path)) |parent| try dir.createDirPath(io, parent);
-            const exec = e.executable and std.mem.startsWith(u8, e.path, "bin/");
+            const exec = (e.executable and (o.executables == .anywhere or std.mem.startsWith(u8, e.path, "bin/"))) or
+                (o.program.len > 0 and std.mem.eql(u8, e.path, o.program));
             try dir.writeFile(io, .{
                 .sub_path = e.path,
                 .data = e.data,
@@ -95,11 +142,6 @@ pub fn unpack(a: *const Archive, io: std.Io, dir: std.Io.Dir) !void {
             });
         },
     };
-}
-
-/// RFC 1952: one member; its header, DEFLATE data and trailer.
-fn gunzip(gpa: std.mem.Allocator, gz: []const u8) Error![]u8 {
-    return gunzipAtMost(gpa, gz, max_unpacked);
 }
 
 /// `gunzip` with its own limit on the bytes unpacked (#99's downloads).
@@ -133,7 +175,7 @@ pub fn gunzipAtMost(gpa: std.mem.Allocator, gz: []const u8, limit: usize) Error!
 }
 
 /// The tar's entries, checked; `top` the folder they're all under.
-fn parse(gpa: std.mem.Allocator, tar: []const u8, top: *?[]const u8) Error![]Entry {
+fn parse(gpa: std.mem.Allocator, tar: []const u8, top: *?[]const u8, limits: Limits, names: *std.ArrayList([]u8)) Error![]Entry {
     var out: std.ArrayList(Entry) = .empty;
     errdefer out.deinit(gpa);
     var long: ?[]const u8 = null;
@@ -147,7 +189,7 @@ fn parse(gpa: std.mem.Allocator, tar: []const u8, top: *?[]const u8) Error![]Ent
         if (std.mem.allEqual(u8, h, 0)) break;
         if (!checksumOk(h)) return error.Malformed;
         const size = try octal(h[124..136]);
-        if (size > max_unpacked) return error.TooLarge;
+        if (size > limits.unpacked) return error.TooLarge;
         const padded = std.mem.alignForward(u64, size, 512);
         if (padded > tar.len - at) return error.Truncated;
         const data = tar[at..][0..@intCast(size)];
@@ -158,16 +200,16 @@ fn parse(gpa: std.mem.Allocator, tar: []const u8, top: *?[]const u8) Error![]Ent
             long = std.mem.sliceTo(data, 0);
             continue;
         }
-        const name = long orelse try headerName(h);
+        const name = long orelse try headerName(gpa, h, names);
         long = null;
         const entry_kind: @FieldType(Entry, "kind") = switch (kind) {
             '0', 0 => .file,
             '5' => .dir,
             else => return error.Unsupported,
         };
-        if (out.items.len == max_entries) return error.TooLarge;
+        if (out.items.len == limits.entries) return error.TooLarge;
         total += size;
-        if (total > max_unpacked) return error.TooLarge;
+        if (total > limits.unpacked) return error.TooLarge;
         const rel = try within(name, top);
         if (rel.len == 0) {
             if (entry_kind != .dir) return error.Outside;
@@ -225,15 +267,20 @@ pub fn tarFile(tar: []const u8, want: []const u8) Error!?[]const u8 {
     }
 }
 
-/// A ustar header's name: `prefix/name`, the prefix only with the magic.
-fn headerName(h: *const [512]u8) Error![]const u8 {
+/// A ustar header's name: `prefix/name`, the prefix only with the magic
+/// (POSIX's, as npm writes paths past 100 bytes, #359); a joined one is
+/// made in `names`.
+fn headerName(gpa: std.mem.Allocator, h: *const [512]u8, names: *std.ArrayList([]u8)) Error![]const u8 {
     const name = std.mem.sliceTo(h[0..100], 0);
     if (!std.mem.eql(u8, h[257..263], "ustar\x00")) return name;
     const prefix = std.mem.sliceTo(h[345..500], 0);
     if (prefix.len == 0) return name;
-    // ponytail: a prefixed name is only valid in place; GNU tar writes `L`
-    // entries instead, so archives using the prefix are refused.
-    return error.Unsupported;
+    const joined = try std.mem.concat(gpa, u8, &.{ prefix, "/", name });
+    names.append(gpa, joined) catch |e| {
+        gpa.free(joined);
+        return e;
+    };
+    return joined;
 }
 
 /// `name` under the one top folder: the path after it ("" for the top
@@ -290,14 +337,23 @@ fn octal(field: []const u8) Error!u64 {
 const testing = std.testing;
 
 /// What a test archive holds: name, type flag, mode, bytes.
-pub const TestEntry = struct { name: []const u8, kind: u8 = '0', mode: u32 = 0o644, data: []const u8 = "" };
+pub const TestEntry = struct {
+    name: []const u8,
+    kind: u8 = '0',
+    mode: u32 = 0o644,
+    data: []const u8 = "",
+    /// A name past 100 bytes as a POSIX writer stores it (npm's tarballs):
+    /// its folders in `prefix`, the rest in `name`, the magic "ustar\0";
+    /// else a GNU `L` entry before it.
+    posix: bool = false,
+};
 
 /// A tar of `entries` as GNU tar writes it (long names as `L` entries).
 pub fn testTar(gpa: std.mem.Allocator, entries: []const TestEntry) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     for (entries) |e| {
-        if (e.name.len > 100) try header(gpa, &out, .{ .name = "././@LongLink", .kind = 'L', .data = e.name }, e.name.len + 1, e.name);
+        if (e.name.len > 100 and !e.posix) try header(gpa, &out, .{ .name = "././@LongLink", .kind = 'L', .data = e.name }, e.name.len + 1, e.name);
         try header(gpa, &out, e, e.data.len, e.data);
     }
     try out.appendNTimes(gpa, 0, 1024);
@@ -306,15 +362,22 @@ pub fn testTar(gpa: std.mem.Allocator, entries: []const TestEntry) ![]u8 {
 
 fn header(gpa: std.mem.Allocator, out: *std.ArrayList(u8), e: TestEntry, size: usize, data: []const u8) !void {
     var h: [512]u8 = @splat(0);
-    const n = @min(e.name.len, 100);
-    @memcpy(h[0..n], e.name[0..n]);
+    if (e.posix and e.name.len > 100) {
+        // The last `/` that leaves at most 100 bytes of name.
+        const cut = std.mem.lastIndexOfScalar(u8, e.name[0 .. e.name.len - @min(e.name.len, 100) + 100], '/') orelse unreachable;
+        @memcpy(h[345..][0..cut], e.name[0..cut]);
+        @memcpy(h[0 .. e.name.len - cut - 1], e.name[cut + 1 ..]);
+    } else {
+        const n = @min(e.name.len, 100);
+        @memcpy(h[0..n], e.name[0..n]);
+    }
     _ = std.fmt.bufPrint(h[100..108], "{o:0>7}", .{e.mode}) catch unreachable;
     _ = std.fmt.bufPrint(h[108..116], "0000000", .{}) catch unreachable;
     _ = std.fmt.bufPrint(h[116..124], "0000000", .{}) catch unreachable;
     _ = std.fmt.bufPrint(h[124..136], "{o:0>11}", .{size}) catch unreachable;
     _ = std.fmt.bufPrint(h[136..148], "{o:0>11}", .{0}) catch unreachable;
     h[156] = e.kind;
-    @memcpy(h[257..265], "ustar  \x00");
+    @memcpy(h[257..265], if (e.posix) "ustar\x0000" else "ustar  \x00");
     @memset(h[148..156], ' ');
     var sum: u32 = 0;
     for (h) |b| sum += b;
@@ -532,4 +595,63 @@ test "plugin archive (#298 review): tarFile finds a POSIX ustar entry stored as 
     try testing.expectEqualStrings("ok", (try tarFile(&tar, &folder ++ "/server")).?);
     try testing.expectEqual(null, try tarFile(&tar, "server"));
     try testing.expectEqual(null, try tarFile(&tar, &folder ++ "server"));
+}
+
+test "plugin archive (#359): a POSIX name past 100 bytes, prefix and name, read whole and checked" {
+    const gpa = testing.allocator;
+    const folder = "dist/typeshed-fallback/stubs/" ++ comptime repeat("a", 70);
+    const long = "package/" ++ folder ++ "/__init__.pyi";
+    const gz = try testArchive(gpa, &.{
+        .{ .name = "package/package.json", .data = "{}", .posix = true },
+        .{ .name = long, .data = "x", .posix = true },
+    });
+    defer gpa.free(gz);
+    var a = try read(gpa, gz);
+    defer a.deinit(gpa);
+    try testing.expectEqual(2, a.entries.len);
+    try testing.expectEqualStrings(folder ++ "/__init__.pyi", a.entries[1].path);
+    try testing.expectEqualStrings("x", a.entries[1].data);
+    // Its prefix checked as any path is.
+    try expectRead(error.Outside, &.{.{ .name = "package/../" ++ comptime repeat("b", 100) ++ "/f", .posix = true }});
+}
+
+test "plugin archive (#359): a server's package has room a plugin hasn't" {
+    const gpa = testing.allocator;
+    var entries: std.ArrayList(TestEntry) = .empty;
+    defer entries.deinit(gpa);
+    var names: std.ArrayList([]u8) = .empty;
+    defer {
+        for (names.items) |n| gpa.free(n);
+        names.deinit(gpa);
+    }
+    for (0..max_entries + 10) |i| {
+        const n = try std.fmt.allocPrint(gpa, "package/f{d}", .{i});
+        try names.append(gpa, n);
+        try entries.append(gpa, .{ .name = n, .data = "x" });
+    }
+    const gz = try testArchive(gpa, entries.items);
+    defer gpa.free(gz);
+    try testing.expectError(error.TooLarge, read(gpa, gz));
+    var a = try readWith(gpa, gz, server_limits);
+    defer a.deinit(gpa);
+    try testing.expectEqual(max_entries + 10, a.entries.len);
+}
+
+test "plugin archive (#359): a server's package keeps its execute bits anywhere" {
+    const gpa = testing.allocator;
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const gz = try testArchive(gpa, &.{
+        .{ .name = "package/node_modules/x/bin/tool", .mode = 0o755, .data = "#!/bin/sh" },
+        .{ .name = "package/lib/a.js", .data = "1" },
+    });
+    defer gpa.free(gz);
+    var a = try readWith(gpa, gz, server_limits);
+    defer a.deinit(gpa);
+    try unpackWith(&a, testing.io, tmp.dir, .{ .executables = .anywhere });
+    const st = try tmp.dir.statFile(testing.io, "node_modules/x/bin/tool", .{});
+    try testing.expect(st.permissions.toMode() & 0o111 != 0);
+    const lib = try tmp.dir.statFile(testing.io, "lib/a.js", .{});
+    try testing.expect(lib.permissions.toMode() & 0o111 == 0);
 }

@@ -895,7 +895,7 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
             const ok = e.value_ptr.* == .string and e.value_ptr.string.len <= max_install_hint and oneLine(e.value_ptr.string);
             if (ok) s.install_hint = e.value_ptr.string else warn("{s}/plugin.json: language_servers.{s}.install_hint: not one line of text up to {d} bytes; left out", .{ path, name, max_install_hint });
         } else if (std.mem.eql(u8, k, "download")) {
-            if (s.download == null) s.download = downloadOf(path, name, e.value_ptr.*) else warn("{s}/plugin.json: language_servers.{s}: both download and catalog; the first kept", .{ path, name });
+            if (s.download == null) s.download = try downloadOf(a, path, name, e.value_ptr.*) else warn("{s}/plugin.json: language_servers.{s}: both download and catalog; the first kept", .{ path, name });
         } else if (std.mem.eql(u8, k, "runtime")) {
             s.runtime = if (e.value_ptr.* == .string) @import("lsp/runtime.zig").Kind.parse(e.value_ptr.string) else null;
             if (s.runtime == null) warn("{s}/plugin.json: language_servers.{s}.runtime: not a runtime swala knows (node); left out", .{ path, name });
@@ -1043,7 +1043,7 @@ fn toolOf(a: std.mem.Allocator, path: []const u8, kind: []const u8, i: usize, v:
 /// format and, for an archive, the program's relative path in it. Other
 /// systems' entries are passed over; a bad one is warned of and left out
 /// (the server stays, as found on `PATH` or in `bin/`).
-fn downloadOf(path: []const u8, name: []const u8, v: std.json.Value) ?Download {
+fn downloadOf(a: std.mem.Allocator, path: []const u8, name: []const u8, v: std.json.Value) error{OutOfMemory}!?Download {
     const sys = @import("lsp/download.zig").system orelse return null;
     if (v != .object) {
         warn("{s}/plugin.json: language_servers.{s}.download: not an object; left out", .{ path, name });
@@ -1091,7 +1091,53 @@ fn downloadOf(path: []const u8, name: []const u8, v: std.json.Value) ?Download {
             return null;
         }
     }
-    return .{ .url = url, .sha256 = sha, .size = @intCast(size.integer), .format = format, .program = program };
+    // #359: the package unpacked whole, and packages with it.
+    var whole = false;
+    if (o.get("unpack")) |u| {
+        if (u != .string or !std.mem.eql(u8, u.string, "all")) {
+            warn(bad, .{ path, name, sys, "unpack isn't \"all\"" });
+            return null;
+        }
+        if (format != .tar_gz) {
+            warn(bad, .{ path, name, sys, "unpack \"all\" takes a tar.gz" });
+            return null;
+        }
+        whole = true;
+    }
+    var with: []const @import("lsp/download.zig").Package = &.{};
+    if (o.get("with")) |w| {
+        const max_with = @import("lsp/download.zig").max_with;
+        if (w != .array or w.array.items.len > max_with) {
+            warn(bad, .{ path, name, sys, "with isn't a list of up to 4 packages" });
+            return null;
+        }
+        const list = try a.alloc(@import("lsp/download.zig").Package, w.array.items.len);
+        for (w.array.items, list) |item, *out| {
+            out.* = packageOf(item) orelse {
+                warn(bad, .{ path, name, sys, "a package in with isn't { name (a-z, 0-9, -, _, .), an https:// url, sha256, size }" });
+                return null;
+            };
+        }
+        with = list;
+    }
+    return .{ .url = url, .sha256 = sha, .size = @intCast(size.integer), .format = format, .program = program, .whole = whole, .with = with };
+}
+
+/// One of a download's `with` (#359), checked; null when it isn't one.
+fn packageOf(v: std.json.Value) ?@import("lsp/download.zig").Package {
+    if (v != .object) return null;
+    const o = v.object;
+    const name = str(o, "name") orelse return null;
+    if (name.len == 0 or name.len > 64 or name[0] == '.') return null;
+    for (name) |c| if (!std.ascii.isLower(c) and !std.ascii.isDigit(c) and c != '-' and c != '_' and c != '.') return null;
+    const url = str(o, "url") orelse return null;
+    if (!std.mem.startsWith(u8, url, "https://") or url.len > 2048 or !oneLine(url)) return null;
+    var sha: [32]u8 = undefined;
+    const hex = str(o, "sha256") orelse return null;
+    if (hex.len != 64 or (std.fmt.hexToBytes(&sha, hex) catch null) == null) return null;
+    const size = o.get("size") orelse return null;
+    if (size != .integer or size.integer < 1 or size.integer > @import("lsp/download.zig").max_size) return null;
+    return .{ .name = name, .url = url, .sha256 = sha, .size = @intCast(size.integer) };
 }
 
 fn grammar(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?Grammar {
@@ -2768,6 +2814,52 @@ test "a server's download (#99): this system's entry read and checked; the comma
     }
 }
 
+test "a server's download (#359): a package unpacked whole, packages with it; bad ones left out" {
+    const sys = @import("lsp/download.zig").system orelse return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const hash = "abababababababababababababababababababababababababababababababab";
+    const pkg = "\"url\": \"https://registry.npmjs.org/p.tgz\", \"sha256\": \"" ++ hash ++ "\", \"size\": 10, \"format\": \"tar.gz\", \"program\": \"lib/cli.mjs\"";
+    const with_ts = "{ \"name\": \"typescript\", \"url\": \"https://registry.npmjs.org/typescript.tgz\", \"sha256\": \"" ++ hash ++ "\", \"size\": 20 }";
+    const manifest =
+        \\{{ "schema": 1, "id": "ts", "name": "TS", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "tsls", "language": "typescript", "command": ["tsls", "--stdio"],
+        \\    "download": {{ "{s}": {{ {s} }} }} }} ] }} }}
+    ;
+    const ok = try std.fmt.allocPrint(a, manifest, .{ sys, pkg ++ ", \"unpack\": \"all\", \"with\": [" ++ with_ts ++ "]" });
+    const d = (try parseTest(a, ok, "ts")).?.language_servers[0].download.?;
+    try testing.expect(d.whole);
+    try testing.expectEqual(1, d.with.len);
+    try testing.expectEqualStrings("typescript", d.with[0].name);
+    try testing.expectEqualStrings("https://registry.npmjs.org/typescript.tgz", d.with[0].url);
+    try testing.expectEqual(20, d.with[0].size);
+    // Without "unpack": only the program, as before.
+    const plain = try std.fmt.allocPrint(a, manifest, .{ sys, pkg });
+    try testing.expect(!(try parseTest(a, plain, "ts")).?.language_servers[0].download.?.whole);
+
+    const was = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = was;
+    for ([_][]const u8{
+        // Whole but not a tar.gz; an unknown unpack.
+        "\"url\": \"https://e.org/p\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1, \"format\": \"zip\", \"program\": \"p\", \"unpack\": \"all\"",
+        pkg ++ ", \"unpack\": \"some\"",
+        // A package named as a path, not https, too many, not a list.
+        pkg ++ ", \"with\": [{ \"name\": \"../x\", \"url\": \"https://e.org/x\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1 }]",
+        pkg ++ ", \"with\": [{ \"name\": \"x\", \"url\": \"http://e.org/x\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1 }]",
+        pkg ++ ", \"with\": [" ++ with_ts ++ "," ++ with_ts ++ "," ++ with_ts ++ "," ++ with_ts ++ "," ++ with_ts ++ "]",
+        pkg ++ ", \"with\": {}",
+    }) |entry| {
+        const text = try std.fmt.allocPrint(a, manifest, .{ sys, entry });
+        const q = (try parseTest(a, text, "ts")).?;
+        testing.expect(q.language_servers[0].download == null) catch |e| {
+            std.debug.print("taken: {s}\n", .{entry});
+            return e;
+        };
+    }
+}
+
 test "a server's catalog (#263): zigtools read; the command made bin/<name> as a download's; an unknown catalog left out" {
     if (@import("lsp/download.zig").system == null) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -2881,6 +2973,11 @@ test "built-in plugins (#105): a distribution's plugin downloads its servers int
     const want = try std.fmt.allocPrint(testing.allocator, "{s}/swala/servers/typescript/bin/typescript-language-server", .{home});
     defer testing.allocator.free(want);
     if (@import("lsp/download.zig").system != null) try testing.expectEqualStrings(want, p.language_servers[0].command[0]);
+    // #359: TypeScript downloaded with it, every server its fallback.
+    if (@import("lsp/download.zig").system != null) for (p.language_servers) |s| {
+        try testing.expectEqualStrings("typescript", s.download.?.with[0].name);
+        try testing.expectEqualStrings("${download:typescript}/lib/tsserver.js", s.settings.?.object.get("tsserver").?.object.get("fallbackPath").?.string);
+    };
 }
 
 test "a manifest's settings (#298 review): a setting's warning names its plugin's folder; an integer's bounds compared as integers" {

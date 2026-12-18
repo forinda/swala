@@ -71,6 +71,26 @@ larger than `size`. The program is taken out of it by `format` and put in the pl
 - `zip`: the entry named `program`, stored or deflated.
 - `none`: the download is the program.
 
+A Node.js server published on npm whose script needs the files beside it says `"unpack": "all"` with a `tar.gz`:
+the whole package is unpacked into `bin/<name>.pkg/`, without its top folder (npm's `package/`), and `bin/<name>` is
+a link to `program` in it (`"program": "langserver.index.js"`). A package installed again replaces the old one whole.
+An archive of up to 512 MiB, 1 GiB unpacked and 65,536 entries is taken; paths that leave the folder are refused.
+
+A server that needs other packages beside it lists them in `with` (at most 4), each a gzipped tar with its own
+`name`, `url`, `sha256` and `size`:
+
+```jsonc
+"with": [ { "name": "typescript", "url": "https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz",
+            "sha256": "<64 hex digits>", "size": 4377468 } ]
+```
+
+They're downloaded first, one after another ("Downloading typescript-language-server (1 of 2, typescript)…"), each unpacked whole into
+`bin/<name>.with/<package>/`, and then the program. The offer counts all of them in its size. In the server's
+`settings`, `${download:<package>}` is that package's folder, so a server can be told where it is:
+`"settings": { "tsserver": { "fallbackPath": "${download:typescript}/lib/tsserver.js" } }`. When the plugin's own copy
+is what would run and a package isn't there (it was installed before the plugin brought one), the download is offered
+again. Packages with dependencies of their own aren't resolved: each is taken as it is published.
+
 The bar shows progress with Cancel. Not Now holds until swala restarts. A failed download says why and offers Try Again.
 The file is checked against its SHA-256 again as it's unpacked. Once it's installed, the bar's notice says whether the
 server is running; one that didn't start (a folder mounted `noexec`, say) is said apart, with the log saying why.
@@ -189,14 +209,16 @@ hasn't), and its optional `settings_changed` export is called when they change.
 swala comes with three plugins, installed with it in `share/swala/plugins/`:
 
 - **TypeScript** (`typescript`): `typescript-language-server` for `.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.mjs`,
-  `.cjs` and `.jsx` files. It uses the project's own TypeScript from `node_modules`.
+  `.cjs` and `.jsx` files. It uses the project's own TypeScript from `node_modules`, else TypeScript 5.9.3 downloaded
+  with it.
 - **Emmet** (`emmet`): `emmet-language-server`, its abbreviations offered as completions in HTML, CSS, SCSS and Less.
 - **Zig** (`zig`): ZLS for `.zig` and `.zon` files. The `zls` on `PATH` is used first. Otherwise swala offers to
   download the ZLS build that matches your Zig from zigtools, checked by its signature, into
   `~/.local/share/swala/servers/zig/bin/`. Zig itself isn't downloaded yet.
 
 Each server is found on `PATH` first. If typescript-language-server isn't there, swala offers to download its pinned
-release from npm into `~/.local/share/swala/servers/typescript/bin/`, and then Node.js too if there's none on `PATH`
+release from npm, with TypeScript 5.9.3 for projects that have none, into
+`~/.local/share/swala/servers/typescript/bin/`, and then Node.js too if there's none on `PATH`
 (version 22.22.2 or later). Emmet's server comes with libraries of its own, so it is installed
 with npm (`npm install -g @olrtg/emmet-language-server`), as its install hint says, and needs Node.js and npm on `PATH`.
 
