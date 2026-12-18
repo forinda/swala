@@ -21,14 +21,14 @@ at the top of the next one.
 - **explorer:** new file and new folder, nested paths, refresh and collapse all ([#373](https://github.com/forinda/swala/pull/373))
 - **lsp:** the hover shows the whole answer in a card, its Markdown drawn ([#371](https://github.com/forinda/swala/pull/371))
 - **plugins:** each plugin's own icon, and its details as a header, actions and tabs ([#370](https://github.com/forinda/swala/pull/370))
-- **syntax:** a plugin's grammar tried in a child process first, so one that crashes never takes swala down ([#365](https://github.com/forinda/swala/pull/365))
+- **syntax:** a plugin's grammar checked in a child process first, so one that fails to load is turned off instead of crashing swala ([#365](https://github.com/forinda/swala/pull/365))
 - **view:** the Output panel: swala's log, each language server's stderr, plugins' log lines, grammar crashes ([#364](https://github.com/forinda/swala/pull/364))
 - **plugins:** a server's npm package unpacked whole, and packages downloaded with it ([#363](https://github.com/forinda/swala/pull/363))
 
 ### Fixed
 
-- CodeRabbit's review of the v0.5.1 batch ([#381](https://github.com/forinda/swala/pull/381))
-- **syntax:** no grammar probed in a build that loads none; a terminal test independent of where the prompt lands ([#380](https://github.com/forinda/swala/pull/380))
+- **lsp:** the hover card stays in the window and shows plain text as written; long Markdown no longer slows swala; New File and New Folder refuse a path through a linked folder ([#381](https://github.com/forinda/swala/pull/381))
+- **syntax:** no grammar probed in a build that loads none ([#380](https://github.com/forinda/swala/pull/380))
 - **problems:** the panel's Problems, References and Output as tabs, not buttons ([#376](https://github.com/forinda/swala/pull/376))
 - grammar plugins load in the released binaries, and never crash a static build ([#354](https://github.com/forinda/swala/pull/354))
 
