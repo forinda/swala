@@ -298,7 +298,9 @@ fn buildOutput(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, out
     if (p.out_follow) sc.y = @max(0, bounds.content_h - body.h);
     try sc.update(f, sid, bounds);
     _ = try f.interact(sid, body, .{ .focus = true, .click = true });
-    if (p.focus_list) {
+    // Only while Output is the tab: a switch away this frame keeps the
+    // request for the list it goes to (#379 review).
+    if (p.focus_list and p.tab == .output) {
         f.focus(sid);
         p.focus_list = false;
     }

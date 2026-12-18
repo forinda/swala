@@ -413,7 +413,8 @@ pub const View = struct {
     /// don't make one.
     output: ?*@import("output.zig").Output = null,
     /// Languages whose crash `reportCrashes` said (#361).
-    crashes_said: std.StaticBitSet(@import("syntax/languages.zig").max) = .empty,
+    /// By name (#379 review): a plugins reload moves their places. Owned keys.
+    crashes_said: std.StringHashMapUnmanaged(void) = .empty,
     /// The problems panel (Ctrl+Shift+M), below the text.
     problems: problems_panel.ProblemsPanel = .{},
     /// #261: the servers' answers last taken (`refs`, `rename`,
@@ -1128,22 +1129,26 @@ pub const View = struct {
         var first_flag = false;
         var n: usize = 0;
         for ([2][]const *const languages.Language{ &languages.all, languages.plugins }) |list| for (list) |l| {
-            const i = languages.indexOf(l);
-            if (v.crashes_said.isSet(i)) continue;
+            if (v.crashes_said.contains(l.names[0])) continue;
             var buf: [1024]u8 = undefined;
             var why_buf: [64]u8 = undefined;
             const lib = if (l.library) |b| b.path else "built in";
             const flagged = set.flags != null and set.isCrashed(l);
             const probed: ?@import("syntax/probe.zig").Verdict = if (l.library) |b| b.probed else null;
             const text = if (flagged)
-                std.fmt.bufPrint(&buf, "{s}: its grammar crashed swala last time; colored by a lexer until {s}/crashed-{s}-* is deleted. Its library: {s}.\n", .{ l.names[0], set.flags.?.path, l.names[0], lib }) catch continue
+                clipped(&buf, "{s}: its grammar crashed swala last time; colored by a lexer until {s}/crashed-{s}-* is deleted. Its library: {s}.\n", .{ l.names[0], set.flags.?.path, l.names[0], lib })
             else if (probed) |pv| switch (pv) {
                 .works => continue,
-                .refused => |why| std.fmt.bufPrint(&buf, "{s}: {s}: {s}; colored by a lexer, never loaded into swala.\n", .{ l.names[0], lib, why }) catch continue,
-                .crashed => |sig| std.fmt.bufPrint(&buf, "{s}: {s}: {s}; colored by a lexer, never loaded into swala.\n", .{ l.names[0], lib, std.fmt.bufPrint(&why_buf, "it crashed its probe (signal {d})", .{sig}) catch "it crashed its probe" }) catch continue,
-                .timed_out => std.fmt.bufPrint(&buf, "{s}: {s}: its probe didn't finish in time; colored by a lexer, never loaded into swala.\n", .{ l.names[0], lib }) catch continue,
+                .refused => |why| clipped(&buf, "{s}: {s}: {s}; colored by a lexer, never loaded into swala.\n", .{ l.names[0], lib, why }),
+                .crashed => |sig| clipped(&buf, "{s}: {s}: {s}; colored by a lexer, never loaded into swala.\n", .{ l.names[0], lib, std.fmt.bufPrint(&why_buf, "it crashed its probe (signal {d})", .{sig}) catch "it crashed its probe" }),
+                .timed_out => clipped(&buf, "{s}: {s}: its probe didn't finish in time; colored by a lexer, never loaded into swala.\n", .{ l.names[0], lib }),
             } else continue;
-            v.crashes_said.set(i);
+            // Out of memory: said again next frame, harmless.
+            const key = v.editor.gpa.dupe(u8, l.names[0]) catch continue;
+            v.crashes_said.put(v.editor.gpa, key, {}) catch {
+                v.editor.gpa.free(key);
+                continue;
+            };
             if (first == null) {
                 first = l;
                 first_flag = flagged;
@@ -1165,6 +1170,20 @@ pub const View = struct {
         v.notice.output = crash_channel;
     }
 
+    /// `fmt` into `buf`; too long, cut at a character's edge and ended
+    /// "…\n" (#379 review: a long reason was left out whole).
+    fn clipped(buf: *[1024]u8, comptime fmt: []const u8, args: anytype) []const u8 {
+        var w: std.Io.Writer = .fixed(buf);
+        w.print(fmt, args) catch {
+            const tail = "…\n";
+            var n = buf.len - tail.len;
+            while (n > 0 and buf[n] & 0xC0 == 0x80) n -= 1;
+            @memcpy(buf[n..][0..tail.len], tail);
+            return buf[0 .. n + tail.len];
+        };
+        return w.buffered();
+    }
+
     /// Output's channel for grammar crashes (#361).
     pub const crash_channel = "Grammars";
 
@@ -1182,6 +1201,11 @@ pub const View = struct {
 
     pub fn deinit(v: *View) void {
         v.plugins_state.deinit(v.editor.gpa);
+        {
+            var it = v.crashes_said.keyIterator();
+            while (it.next()) |k| v.editor.gpa.free(k.*);
+            v.crashes_said.deinit(v.editor.gpa);
+        }
         v.backups.deinit(v.editor.gpa);
         if (v.about_arena) |*a| a.deinit();
         if (v.formatting) |r| if (r.job) |j| j.deinit();

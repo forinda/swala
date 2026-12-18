@@ -977,6 +977,7 @@ fn setZoom(v: *View, percent: u16) void {
 
 pub fn focusProblems(v: *View) Editor.Error!void {
     v.problems.open = true;
+    v.problems.tab = .problems;
     v.problems.focus_list = true;
     v.problems.give_back = false;
 }
@@ -1061,6 +1062,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     };
     v.project.stop(gpa);
     v.palette_open = false; // quick open lists the old folder's files
+    v.explorer.cancelNew(gpa); // its parent was the old folder's (#379 review)
     if (v.project_root) |r| gpa.free(r);
     v.project_root = owned;
     v.project.root = owned;

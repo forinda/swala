@@ -480,6 +480,7 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
             v.problems.focus_list = false;
             v.problems.give_back = false;
             v.explorer.focus_list = false;
+            if (v.explorer.naming) |*n| n.focus = false;
         }
         return null;
     };

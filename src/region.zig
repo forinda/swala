@@ -47,10 +47,15 @@ pub fn themed(base: zui.Theme, c: Colors) zui.Theme {
         const white = zui.Color.hex(0xffffff);
         const black = zui.Color.hex(0x000000);
         t.colors.on_accent = if (zui.Theme.contrast(white, a) >= zui.Theme.contrast(black, a)) white else black;
+        // A badge's or button's text on it reads (#379 review): the
+        // color moved away from that text when too close.
+        const need: f32 = if (base.level == .aaa) 7 else 4.5;
+        t.colors.accent = @import("theme.zig").raised(a, t.colors.on_accent, need);
     }
     if (c.background == null and c.foreground == null) return t;
     const raised = @import("theme.zig").raised;
-    const bg = c.background orelse base.colors.surface;
+    // See-through: what shows is it over the window (#379 review).
+    const bg = @import("theme.zig").over(c.background orelse base.colors.surface, base.colors.background);
     const min: f32 = if (base.level == .aaa) 7 else 4.5;
     t.colors.surface = bg;
     t.colors.control = bg;
@@ -104,4 +109,22 @@ test "themed (#357): border and active in as given" {
     const t = themed(zui.Theme.dark, .{ .border = .hex(0x123456), .active = .hex(0xff8800) });
     try std.testing.expectEqual(zui.Color.hex(0x123456), t.colors.border);
     try std.testing.expectEqual(zui.Color.hex(0xff8800), t.colors.accent);
+}
+
+test "themed (#379 review): a see-through background read as it shows over the window's; text raised against that" {
+    var base = zui.Theme.dark;
+    base.colors.background = .hex(0x000000);
+    const t = themed(base, .{ .background = .hexa(0xffffff00), .foreground = .hex(0x000000) });
+    try std.testing.expectEqual(@as(u8, 255), t.colors.surface.a);
+    try std.testing.expect(zui.Theme.contrast(t.colors.text, t.colors.surface) >= 4.5);
+}
+
+test "themed (#379 review): a badge or accent too faint for its text raised: 4.5:1, 7:1 under high contrast" {
+    var base = zui.Theme.dark;
+    base.level = .aaa;
+    const t = themed(base, .{ .active = .hex(0x777777) });
+    try std.testing.expect(zui.Theme.contrast(t.colors.accent, t.colors.on_accent) >= 7);
+    base.level = .aa;
+    const u = themed(base, .{ .active = .hex(0x777777) });
+    try std.testing.expect(zui.Theme.contrast(u.colors.accent, u.colors.on_accent) >= 4.5);
 }

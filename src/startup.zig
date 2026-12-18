@@ -177,6 +177,9 @@ pub const Startup = struct {
     /// then fallbacks; never the text's unless `ui_font` names them.
     ui_loaded: d.Loaded,
     ui_faces: []zui.text.Face,
+    /// The interface's fonts were made with the catalog (its system
+    /// fallbacks in); else made again once it's read (#379 review).
+    ui_with_catalog: bool = false,
     /// Fonts replaced while swala ran (`setFont`), kept until `deinit`.
     retired: std.ArrayList(Retired),
     /// What startup read; fonts read it again (`setFont`).
@@ -472,7 +475,16 @@ pub const Startup = struct {
         for (faces, loaded.fonts.items) |*face, *font| face.* = .{ .font = font, .id = try ui.glyphs.addFont(font.*) };
         s.ui_loaded = loaded;
         s.ui_faces = faces;
+        s.ui_with_catalog = cat != null;
         ui.faces = faces;
+    }
+
+    /// The interface's fonts made again when the catalog came after them
+    /// (the font pickers, a `font` naming a family), so the system's
+    /// fallbacks are in (#379 review). Kept as they are on an error.
+    pub fn catchUpUiFonts(s: *Startup, ui: *zui.Ui) void {
+        if (s.ui_with_catalog or s.catalog == null) return;
+        s.setUiFont(ui, s.config.ui_font) catch |e| std.log.warn("interface fonts: {t}; kept as they are", .{e});
     }
 
     /// Another interface font while swala runs (`ui_font` changed), as
@@ -498,6 +510,7 @@ pub const Startup = struct {
         s.retired.appendAssumeCapacity(old);
         s.view.faces = s.faces;
         ui.glyphs.clear();
+        s.catchUpUiFonts(ui);
     }
 
     /// The terminal's fonts (`terminal.font`, #310) into `term_faces`:
@@ -553,6 +566,7 @@ pub const Startup = struct {
         if (old_loaded) |l| s.retired.appendAssumeCapacity(.{ .loaded = l, .faces = old_faces });
         s.view.terminal_faces = s.term_faces;
         ui.glyphs.clear();
+        s.catchUpUiFonts(ui);
     }
 
     pub fn deinit(s: *Startup) void {

@@ -13,7 +13,8 @@
 //! https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/
 // ponytail: one workspace folder, the working folder. At most
 // `max_servers` (zui's `Sources.max_fds` is 16: a server's stdout is
-// always watched, its stdin while output waits; stderr is swala's).
+// always watched, its stdin while output waits, its stderr when there's
+// room: `watchIn`).
 // Files past `max_file` aren't sent. Diagnostics for files that aren't open are dropped. A
 // definition in a file with edits not yet sent is placed in its text as
 // it is now. Config changes start servers for languages newly set but
@@ -231,6 +232,8 @@ pub const Hover = struct {
     keyboard: bool = false,
     /// Owned; null until the reply.
     text: ?[]u8 = null,
+    /// Plain text, not Markdown (#379 review).
+    plain: bool = false,
     /// What the reply says it is about, else `at`..`at`.
     start: usize = 0,
     end: usize = 0,
@@ -1157,9 +1160,10 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     var init_options = if (set.settings) |v| try copyValue(s.gpa, v) else null;
     errdefer if (init_options) |*o| o.deinit();
     // #359: `${download:<name>}` the folder of a package the download
-    // brings, beside the program it puts in place (the command's).
-    if (init_options) |*o| if (set.download) |d| if (d.with.len > 0 and argv.len > 0) {
-        const program = argv[0];
+    // brings, beside the program it puts in place: the command's, never
+    // `binary.path`'s (#379 review: the packages stay where it put them).
+    if (init_options) |*o| if (set.download) |d| if (d.with.len > 0 and set.command.len > 0) {
+        const program = set.command[0];
         try download.fillPackages(o.arena.allocator(), &o.value, std.fs.path.dirname(program) orelse ".", std.fs.path.basename(program), d.with);
     };
     const hint = try s.gpa.dupe(u8, set.install_hint);
@@ -1378,25 +1382,44 @@ fn mourn(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
 
 fn watch(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
     _ = s;
-    const sources = f.sources orelse return;
+    watchIn(f.sources orelse return, sv);
+}
+
+/// Its pipes watched in `sources` (#379 review): stdout always, stdin
+/// while output waits, stderr when there's room. zui watches at most
+/// `Sources.max_fds`: stdin taking stderr's place when full (stderr is
+/// still read each frame, it only wakes no frame then). A watch that
+/// failed isn't recorded, so the next frame tries again.
+fn watchIn(sources: *zui.Sources, sv: *Server) void {
     if (sv.client.state == .dead) return;
     if (sv.watched_from != sv.client.from) {
-        sources.watchFd(sv.client.from, .{ .readable = true }) catch |e| log.warn("{s}: its output isn't watched: {t}", .{ sv.argv[0], e });
-        sv.watched_from = sv.client.from;
-    }
-    // Its stderr wakes the window too (#361).
-    if (sv.watched_err != sv.client.err and sv.client.err >= 0) {
-        sources.watchFd(sv.client.err, .{ .readable = true }) catch |e| log.warn("{s}: its stderr isn't watched: {t}", .{ sv.argv[0], e });
-        sv.watched_err = sv.client.err;
+        if (sources.watchFd(sv.client.from, .{ .readable = true })) |_| {
+            sv.watched_from = sv.client.from;
+        } else |e| log.warn("{s}: its output isn't watched: {t}", .{ sv.argv[0], e });
     }
     if (sv.client.wantsWrite()) {
         if (sv.watched_to != sv.client.to) {
-            sources.watchFd(sv.client.to, .{ .writable = true }) catch |e| log.warn("{s}: its input isn't watched: {t}", .{ sv.argv[0], e });
-            sv.watched_to = sv.client.to;
+            if (sources.watchFd(sv.client.to, .{ .writable = true })) |_| {
+                sv.watched_to = sv.client.to;
+            } else |e| if (sv.watched_err >= 0) {
+                // stderr gives its place to stdin, which can't wait.
+                sources.unwatchFd(sv.watched_err);
+                sv.watched_err = -1;
+                if (sources.watchFd(sv.client.to, .{ .writable = true })) |_| {
+                    sv.watched_to = sv.client.to;
+                } else |e2| log.warn("{s}: its input isn't watched: {t}", .{ sv.argv[0], e2 });
+            } else log.warn("{s}: its input isn't watched: {t}", .{ sv.argv[0], e });
         }
     } else if (sv.watched_to >= 0) {
         sources.unwatchFd(sv.watched_to);
         sv.watched_to = -1;
+    }
+    // Its stderr wakes the window too (#361), when there's room; none:
+    // read each frame all the same, quietly tried again later.
+    if (sv.watched_err != sv.client.err and sv.client.err >= 0 and !sv.client.wantsWrite()) {
+        if (sources.watchFd(sv.client.err, .{ .readable = true })) |_| {
+            sv.watched_err = sv.client.err;
+        } else |_| {}
     }
 }
 
@@ -1787,6 +1810,7 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             if (hs.server != sv or hs.id != hv.id) return;
             hs.id = null;
             hs.text = try s.gpa.dupe(u8, hv.text);
+            hs.plain = hv.plain;
             if (hv.range) |r| if (s.entryOf(hs.doc.?)) |found| if (found[0] == sv) {
                 const m = &(found[1].lsp.mirror orelse return);
                 const b = &hs.doc.?.editor.buffer;
@@ -3451,6 +3475,32 @@ test "a server's packages (#359): ${download:<name>} in its settings is that pac
     try testing.expectEqualStrings("/u/servers/typescript/bin/tsls.with/typescript/lib", sv.init_options.?.value.object.get("tsserver").?.object.get("fallbackPath").?.string);
 }
 
+test "a server's packages (#379 review): binary.path set: ${download:<name>} is still beside the plugin's own copy, where the download put it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const with = [_]download.Package{.{ .name = "typescript", .url = "https://example.org/t.tgz", .sha256 = @splat(2), .size = 5 }};
+    const dl: Download = .{ .url = "https://example.org/ts.tgz", .sha256 = @splat(1), .size = 10, .format = .tar_gz, .program = "lib/cli.mjs", .whole = true, .with = &with };
+    const settings = try std.json.parseFromSliceLeaky(std.json.Value, r.arena.allocator(),
+        \\{ "tsserver": { "fallbackPath": "${download:typescript}/lib" } }
+    , .{});
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "typescript", .command = &.{"/u/servers/typescript/bin/tsls"}, .file_types = &.{".ts"}, .plugin = "typescript", .download = dl, .settings = settings, .binary = .{ .path = "/opt/tools/custom-tsls" } },
+    };
+    r.config.language_servers = &servers;
+    r.f.fail = error.NotFound;
+    _ = try r.open("a.ts", "let a = 1;\n");
+    try r.frame(0);
+    const sv = for (r.s.servers.items) |x| {
+        if (std.mem.eql(u8, x.language, "typescript")) break x;
+    } else return error.TestNoServer;
+    try testing.expectEqualStrings("/u/servers/typescript/bin/tsls.with/typescript/lib", sv.init_options.?.value.object.get("tsserver").?.object.get("fallbackPath").?.string);
+}
+
 test "a server's packages (#359): its own copy there but a package not (installed before it had one): offered again" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
@@ -3630,4 +3680,53 @@ const NoResize = struct {
 
 test "out of memory anywhere making a server (#298 review): an error, no half-made server listed, nothing leaked" {
     try testing.checkAllAllocationFailures(NoResize.allocator(), newServerOnce, .{});
+}
+
+test "watchIn (#379 review): with zui's watches full, a server's stdin takes its stderr's place; a failed watch is tried again" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const linux = std.os.linux;
+    var sources = zui.Sources.init(std.testing.allocator);
+    defer sources.deinit();
+    var pipes: [3][2]i32 = undefined;
+    for (&pipes) |*p| try std.testing.expectEqual(.SUCCESS, linux.errno(linux.pipe2(p, .{ .NONBLOCK = true })));
+    defer for (pipes) |p| {
+        _ = linux.close(p[0]);
+        _ = linux.close(p[1]);
+    };
+    var argv0 = "fake".*;
+    var argv = [_][]u8{&argv0};
+    var sv: Server = undefined;
+    sv.argv = &argv;
+    sv.watched_from = -1;
+    sv.watched_err = -1;
+    sv.watched_to = -1;
+    sv.client = .init(std.testing.allocator);
+    defer sv.client.out.deinit(std.testing.allocator);
+    sv.client.state = .ready;
+    sv.client.from = pipes[0][0];
+    sv.client.err = pipes[1][0];
+    sv.client.to = pipes[2][1];
+    // Others hold all but two of zui's watches.
+    var dummy: [zui.Sources.max_fds - 2]i32 = undefined;
+    for (&dummy) |*d| {
+        d.* = @intCast(linux.eventfd(0, linux.EFD.NONBLOCK));
+        try sources.watchFd(d.*, .{ .readable = true });
+    }
+    defer for (dummy) |d| {
+        sources.unwatchFd(d);
+        _ = linux.close(d);
+    };
+    watchIn(&sources, &sv);
+    try std.testing.expectEqual(pipes[0][0], sv.watched_from);
+    try std.testing.expectEqual(pipes[1][0], sv.watched_err);
+    // Output waits: stdin can't wait for room, stderr gives way.
+    try sv.client.out.appendSlice(std.testing.allocator, "x");
+    watchIn(&sources, &sv);
+    try std.testing.expectEqual(pipes[2][1], sv.watched_to);
+    try std.testing.expectEqual(-1, sv.watched_err);
+    // Written: stdin unwatched, stderr watched again.
+    sv.client.written = 1;
+    watchIn(&sources, &sv);
+    try std.testing.expectEqual(-1, sv.watched_to);
+    try std.testing.expectEqual(pipes[1][0], sv.watched_err);
 }

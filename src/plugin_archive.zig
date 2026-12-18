@@ -298,12 +298,13 @@ fn within(name: []const u8, top: *?[]const u8) Error![]const u8 {
 }
 
 /// A path part that means the same file everywhere: letters, digits,
-/// `.`, `_`, `-` and `+` only (no drive, stream, separator or control),
+/// `.`, `_`, `-`, `+` and `@` (npm's scoped packages, #379 review) only
+/// (no drive, stream, separator or control),
 /// not `.` or `..`, not ending in a dot (Windows drops it), not a Windows
 /// device name (`CON`, `nul.txt`).
 fn safePart(p: []const u8) bool {
     if (p.len == 0 or p[p.len - 1] == '.') return false;
-    for (p) |c| if (!std.ascii.isAlphanumeric(c) and c != '.' and c != '_' and c != '-' and c != '+') return false;
+    for (p) |c| if (!std.ascii.isAlphanumeric(c) and c != '.' and c != '_' and c != '-' and c != '+' and c != '@') return false;
     const stem = p[0 .. std.mem.indexOfScalar(u8, p, '.') orelse p.len];
     const devices = [_][]const u8{ "con", "prn", "aux", "nul", "conin$", "conout$" };
     for (devices) |d| if (std.ascii.eqlIgnoreCase(stem, d)) return false;
@@ -654,4 +655,15 @@ test "plugin archive (#359): a server's package keeps its execute bits anywhere"
     try testing.expect(st.permissions.toMode() & 0o111 != 0);
     const lib = try tmp.dir.statFile(testing.io, "lib/a.js", .{});
     try testing.expect(lib.permissions.toMode() & 0o111 == 0);
+}
+
+test "plugin archive (#379 review): npm's names with @ (scoped packages, pyright's @tests) are read" {
+    const gpa = testing.allocator;
+    const gz = try testArchive(gpa, &.{
+        .{ .name = "package/node_modules/@types/node/index.d.ts", .data = "x" },
+        .{ .name = "package/dist/typeshed-fallback/stubs/vobject/@tests/stubtest_allowlist.txt", .data = "y" },
+    });
+    defer gpa.free(gz);
+    var a = try readWith(gpa, gz, server_limits);
+    defer a.deinit(gpa);
 }

@@ -24,7 +24,7 @@ pub fn hoverPopup(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, care
         sv.hover.popup = false;
         return;
     };
-    const c = try Card.of(v, f, h.text.?);
+    const c = try Card.of(v, f, h.text.?, h.plain);
     if (try zui.widgets.beginPopup(f, @src(), &sv.hover.popup, anchor, c.w, c.h, .{ .role = .tooltip, .label = "Documentation" })) |r| {
         // The popup's own padding is the card's.
         const pad = @round(f.theme.spacing.sm * f.scale);
@@ -49,11 +49,21 @@ pub const Card = struct {
     w: f32,
     h: f32,
 
-    pub fn of(v: *const View, f: *zui.Ui.Frame, text: []const u8) !Card {
+    pub fn of(v: *const View, f: *zui.Ui.Frame, text: []const u8, plain: bool) !Card {
         const s = f.scale;
         const pad = @round(f.theme.spacing.md * s);
         const bar = @round(8 * s);
-        const blocks = try md.parse(f.arena, text);
+        // Plain text as written (#379 review): one fenced block, never
+        // read as Markdown.
+        const source = if (plain) blk: {
+            const ticks = @max(3, @import("../lsp/Client.zig").longestTicks(text) + 1);
+            var b: std.ArrayList(u8) = .empty;
+            try b.appendNTimes(f.arena, '`', ticks);
+            try b.print(f.arena, "\n{s}\n", .{text});
+            try b.appendNTimes(f.arena, '`', ticks);
+            break :blk b.items;
+        } else text;
+        const blocks = try md.parse(f.arena, source);
         const opts: md_blocks.Options = .{ .code_faces = v.faces, .signature = true };
         const w = @round(@min(f.width * 0.8, 80 * v.geometry.column_w + 2 * pad + bar));
         const content_h = try md_blocks.height(f, blocks, w - 2 * pad - bar, opts);
@@ -184,6 +194,8 @@ pub fn hoverOpen(v: *const View) bool {
 pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_view: zui.DrawList.Rect) !void {
     for (f.events) |e| switch (e) {
         .key, .text => {
+            // Copying the card's text (#379 review): it stays for that.
+            if (e == .key and e.key.mods.ctrl and (e.key.key == .c or e.key.key == .insert) and onCard(v, f)) continue;
             v.resting = false;
             v.hover_tip = null;
             v.tip_hushed = true;
@@ -260,11 +272,22 @@ fn drawTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document) !void {
         v.hover_card = null;
         return;
     };
-    const c = try Card.of(v, f, h.text.?);
+    var c = try Card.of(v, f, h.text.?, h.plain);
     const s = f.scale;
     const gap = @round(f.theme.spacing.xs * s);
+    // Below the name, else above; too tall for either, on the side with
+    // more room, cut to it (scrolled): always in the window (#379 review).
+    const below = f.height - (t.rect.y + t.rect.h + gap);
+    const above = t.rect.y - gap;
     var y = t.rect.y + t.rect.h + gap;
-    if (y + c.h > f.height and t.rect.y - gap - c.h >= 0) y = t.rect.y - gap - c.h;
+    if (c.h > below) {
+        if (c.h <= above) {
+            y = above - c.h;
+        } else if (above > below) {
+            c.h = @max(0, above);
+            y = 0;
+        } else c.h = @max(0, below);
+    }
     const r: zui.DrawList.Rect = .{ .x = @max(0, @min(t.rect.x, f.width - c.w)), .y = @max(0, y), .w = c.w, .h = c.h };
     v.hover_card = r;
     try f.pushLayer(.popup);
@@ -279,6 +302,13 @@ fn drawTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document) !void {
     try f.beginNode(.{ .id = id, .role = .tooltip, .label = "Documentation", .bounds = r });
     defer f.endNode();
     _ = try c.draw(v, f, r, t.key);
+}
+
+/// The pointer on the card shown.
+fn onCard(v: *const View, f: *const zui.Ui.Frame) bool {
+    const r = v.hover_card orelse return false;
+    const p = f.pointer orelse return false;
+    return p.x >= r.x and p.x < r.x + r.w and p.y >= r.y and p.y < r.y + r.h;
 }
 
 /// What the servers have to say, in the window.

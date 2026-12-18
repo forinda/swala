@@ -477,7 +477,8 @@ pub const Pair = struct {
 
 /// `c` as drawn over `bg`: its alpha blended (in linear light, as the
 /// renderer does), opaque.
-fn over(c: zui.Color, bg: zui.Color) zui.Color {
+/// `c` as it shows over `bg`: opaque.
+pub fn over(c: zui.Color, bg: zui.Color) zui.Color {
     var o = c;
     o.a = 255;
     var b = bg;
@@ -739,18 +740,30 @@ fn loadFile(a: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, name: []
 const Place = struct {
     file: []const u8,
     parent: []const u8 = "",
+    /// The level between, in `ui.side_bar.border` (#379 review).
+    mid: []const u8 = "",
     key: []const u8 = "",
 
-    /// Two levels are all a theme file has: `syntax`, `syntax.string`.
+    /// Three levels are all a theme file has: `syntax`, `syntax.string`,
+    /// `ui.side_bar.border`.
     fn at(p: Place, key: []const u8) Place {
         if (p.parent.len == 0) return .{ .file = p.file, .parent = key };
-        return .{ .file = p.file, .parent = p.parent, .key = key };
+        if (p.key.len == 0) return .{ .file = p.file, .parent = p.parent, .key = key };
+        return .{ .file = p.file, .parent = p.parent, .mid = p.key, .key = key };
+    }
+
+    /// Its dotted name in `buf`, cut to fit.
+    fn name(p: Place, buf: []u8) []const u8 {
+        var w: std.Io.Writer = .fixed(buf);
+        w.writeAll(p.parent) catch {};
+        if (p.mid.len > 0) w.print(".{s}", .{p.mid}) catch {};
+        if (p.key.len > 0) w.print(".{s}", .{p.key}) catch {};
+        return w.buffered();
     }
 
     fn warn(p: Place, comptime what: []const u8, args: anytype) void {
-        if (p.key.len == 0) {
-            log.warn("theme {s}: {s}: " ++ what ++ "; left out", .{ p.file, p.parent } ++ args);
-        } else log.warn("theme {s}: {s}.{s}: " ++ what ++ "; left out", .{ p.file, p.parent, p.key } ++ args);
+        var buf: [256]u8 = undefined;
+        log.warn("theme {s}: {s}: " ++ what ++ "; left out", .{ p.file, p.name(&buf) } ++ args);
     }
 
     fn object(p: Place, v: std.json.Value) ?std.json.ObjectMap {
@@ -991,6 +1004,11 @@ test "a value's place in a theme file, for messages" {
     try testing.expectEqualStrings("", p.at("syntax").key);
     try testing.expectEqualStrings("syntax", p.at("syntax").at("string").parent);
     try testing.expectEqualStrings("string", p.at("syntax").at("string").key);
+    // #379 review: three levels named whole.
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("ui.side_bar.border", p.at("ui").at("side_bar").at("border").name(&buf));
+    try testing.expectEqualStrings("ui.icons.zig", p.at("ui").at("icons").at("zig").name(&buf));
+    try testing.expectEqualStrings("syntax.string", p.at("syntax").at("string").name(&buf));
 }
 
 test "the example in this file's doc (and the website's) loads as described" {
