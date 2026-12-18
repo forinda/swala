@@ -196,6 +196,8 @@ pub const View = struct {
     /// The project's session is there but couldn't be read: not
     /// replaced (`session.sync`) while the project is open (#182).
     session_held: bool = false,
+    /// Unsaved text backed up as it changes (#330).
+    backups: @import("hot_exit.zig").Backups = .{},
     /// A menu bar item chosen, run in the next frame (`buildChrome`).
     menu_action: ?keymap.Action = null,
     /// A menu showed in the last frame (the menu bar's, a context
@@ -983,6 +985,7 @@ pub const View = struct {
     }
 
     pub fn deinit(v: *View) void {
+        v.backups.deinit(v.editor.gpa);
         if (v.about_arena) |*a| a.deinit();
         if (v.formatting) |r| if (r.job) |j| j.deinit();
         v.linting.deinit(v.editor.gpa);
@@ -1219,6 +1222,7 @@ pub const View = struct {
             if (focused != .none and n.id == focused) if (n.parent) |p| if (nodes[p].role == .menubar) break true;
         } else false;
         if (!v.menu_up) v.text_keys = focused == click_id or focused == .none;
+        try @import("hot_exit.zig").tick(v, f);
         @import("session.zig").sync(v);
     }
 
