@@ -952,6 +952,7 @@ const App = struct {
         // #356: the shown theme's file icon colors, for the explorer.
         if (app.theme) |t| {
             @import("icons.zig").colors = t.icons;
+            @import("icons.zig").light = f.theme.scheme == .light; // #383
             app.view.regions = t.regions; // #357
             // The interface's text size (#366): the theme's in
             // proportion to `ui_font_size`.

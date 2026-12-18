@@ -44,7 +44,13 @@ sets for now (formatters and linters come later):
       { "name": "seti", "title": "Seti",          // "icon_set": "rust:seti"
         "set": "icons/seti.json",                 // an Iconify JSON set in the plugin's folder
         "files": { "types": { ".rs": "rust" }, "names": { "Cargo.toml": "cargo" },
-                   "folders": { "src": "folder-src" }, "file": "file", "folder": "folder" } }
+                   "folders": { "src": "folder-src" }, "file": "file", "folder": "folder",
+                   "globs": [ { "glob": ".github/workflows/*.yml", "icon": "github-actions" },
+                              { "glob": "*.test.ts", "icon": "test-ts" },
+                              { "glob": "/docs/", "icon": "folder-docs", "kind": "folder" } ],
+                   "folders_open": { "src": "folder-src-open" }, "folder_open": "folder-open",
+                   "light": { "cargo": "cargo-light" },        // an icon's light-theme variant
+                   "languages": { "rust": "rust" } } }         // by swala's language name
     ],
     "grammars": [
       { "name": "rust", "names": ["rs"], "file_types": [".rs"], "files": [],
@@ -61,6 +67,12 @@ sets for now (formatters and linters come later):
   }
 }
 ```
+
+An icon set's `globs` are rules tried in order before its maps. Each is gitignore-style over the path from the folder
+open: `*`, `?`, `[a-z]`, `**` for any number of folders. A rule without a `/` matches the name at any depth, a leading
+`/` anchors it to the folder's root, and a trailing `/` (or `"kind": "folder"`) takes folders only; `"kind": "file"`
+files only. A rule with a `/` inside matches at any depth too (`src/components` is `**/src/components`). A set takes at
+most 1,024 rules and 4,096 entries in each map; the rest are left out, warned.
 
 A language server is found on `PATH` first, then as `bin/<name>` in the plugin's folder. With a `download` for this
 system (`linux-x86_64`, `linux-aarch64`), a bar over the editor offers it the first time a file of its language opens:

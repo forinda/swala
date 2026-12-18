@@ -17,9 +17,11 @@ their `"title"` and `"author"` (optional in any theme file) and plugins' with th
 Enter writes it to your config.json (comments kept, the style kept), Escape puts the one before back.
 
 An icon set gives files their icons in the tabs, the explorer, source control, project search and the problems
-panel: a file's whole name
-first, then its type (the longest, `.d.ts` before `.ts`), then the set's default; a folder's name, then its
-default. Icons take the theme's text color unless the set gives them colors of their own, and screen readers read
+panel. A file's icon is the first of the set's rules (`globs`) that matches its path in the folder open (the explorer
+knows the path; elsewhere only rules without a `/` apply), then its whole name's, its type's (the longest, `.d.ts`
+before `.ts`), its language's (by its name, as swala detects it), then the set's default. A folder's is a rule's, then
+its name's, then the default; an open folder's own icon (`folders_open`, `folder_open`) when the set has one. Under a
+light theme an icon with a light variant (`light`) is drawn as that. Icons take the theme's text color unless the set gives them colors of their own, and screen readers read
 the file's name. The set is untrusted: read once (at most 8 MiB), each icon loaded the first time a file needs it
 and kept; one that won't load (text, masks, filters and other things zui doesn't draw) is warned about once and
 swala's icon drawn in its place. Pick a set with `icon_set` or in the settings window (Appearance › File icons).

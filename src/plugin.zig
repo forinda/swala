@@ -312,20 +312,46 @@ pub const IconSet = struct {
 
 /// Icon names by file type (`.zig`, without case), whole file name and
 /// folder name, with a default for files and one for folders ("": none).
+/// #383: rules over paths first (`globs`), open folders' own, light
+/// variants, and icons by language.
 pub const FileIcons = struct {
     types: []const NamedIcon = &.{},
     names: []const NamedIcon = &.{},
     folders: []const NamedIcon = &.{},
+    /// Folder names to their icon while open.
+    folders_open: []const NamedIcon = &.{},
+    /// Icon names to their light-theme variant.
+    light: []const NamedIcon = &.{},
+    /// swala language names to an icon, for files no type or name has.
+    languages: []const NamedIcon = &.{},
+    /// Tried first, in order.
+    globs: []const GlobIcon = &.{},
     file: []const u8 = "",
     folder: []const u8 = "",
+    folder_open: []const u8 = "",
 };
 
 pub const NamedIcon = struct { key: []const u8, icon: []const u8 };
 
+/// A gitignore-style pattern over a path from the project's root, and its
+/// icon (#383).
+pub const GlobIcon = struct {
+    glob: []const u8,
+    icon: []const u8,
+    kind: Kind = .any,
+
+    pub const Kind = enum { any, file, folder };
+};
+
+/// The longest glob a set's rule takes.
+pub const max_glob = 256;
+
 /// Icon sets read from one manifest, and entries per map; the rest are
 /// left out.
 pub const max_icon_sets = 8;
-pub const max_icon_entries = 1024;
+pub const max_icon_entries = 4096;
+/// Glob rules per icon set (#383).
+pub const max_icon_globs = 1024;
 
 /// Themes read from one manifest; the rest are left out.
 pub const max_themes = 32;
@@ -371,8 +397,9 @@ pub const max_library = 32 * 1024 * 1024;
 /// A query file's size limit, in bytes.
 pub const max_query = 1024 * 1024;
 
-/// A manifest's size limit, in bytes.
-pub const max_manifest = 256 * 1024;
+/// A manifest's size limit, in bytes: room for an icon set with every map
+/// full (#383), about 1.7 MB written out.
+pub const max_manifest = 2 * 1024 * 1024;
 /// Language servers read from one manifest; the rest are left out.
 pub const max_servers = 16;
 /// An install hint's bytes, at most (#212).
@@ -756,8 +783,13 @@ fn iconSetOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value
         files.types = try iconMap(a, path, name, m, "types", true);
         files.names = try iconMap(a, path, name, m, "names", false);
         files.folders = try iconMap(a, path, name, m, "folders", false);
+        files.folders_open = try iconMap(a, path, name, m, "folders_open", false);
+        files.light = try iconMap(a, path, name, m, "light", false);
+        files.languages = try iconMap(a, path, name, m, "languages", false);
+        files.globs = try globRules(a, path, name, m);
         files.file = iconName(path, name, m, "file");
         files.folder = iconName(path, name, m, "folder");
+        files.folder_open = iconName(path, name, m, "folder_open");
     } else warn("{s}/plugin.json: icon set {s}: files: not an object; left out", .{ path, name });
     return .{ .name = name, .title = title, .set = set, .files = files };
 }
@@ -785,6 +817,37 @@ fn iconMap(a: std.mem.Allocator, path: []const u8, set: []const u8, m: std.json.
             continue;
         }
         try out.append(a, .{ .key = if (types) try std.ascii.allocLowerString(a, k) else k, .icon = icon });
+    }
+    return out.items;
+}
+
+/// `files.globs`: `{ "glob", "icon", "kind" }` rules in order, at most
+/// `max_icon_globs`; a wrong one left out alone.
+fn globRules(a: std.mem.Allocator, path: []const u8, set: []const u8, m: std.json.ObjectMap) error{OutOfMemory}![]const GlobIcon {
+    const v = m.get("globs") orelse return &.{};
+    if (v != .array) {
+        warn("{s}/plugin.json: icon set {s}: files.globs: not a list; left out", .{ path, set });
+        return &.{};
+    }
+    var out: std.ArrayList(GlobIcon) = .empty;
+    for (v.array.items, 0..) |r, i| {
+        if (out.items.len == max_icon_globs) {
+            warn("{s}/plugin.json: icon set {s}: files.globs: over {d}; the rest left out", .{ path, set, max_icon_globs });
+            break;
+        }
+        const o = if (r == .object) r.object else {
+            warn("{s}/plugin.json: icon set {s}: files.globs[{d}]: not an object; left out", .{ path, set, i });
+            continue;
+        };
+        const glob = str(o, "glob") orelse "";
+        const icon = str(o, "icon") orelse "";
+        const kind: ?GlobIcon.Kind = if (o.get("kind")) |k| (if (k == .string) std.meta.stringToEnum(GlobIcon.Kind, k.string) else null) else .any;
+        const glob_ok = glob.len > 0 and glob.len <= max_glob and pathText(glob);
+        if (!glob_ok or !validId(icon) or kind == null) {
+            warn("{s}/plugin.json: icon set {s}: files.globs[{d}]: not a glob, an icon's name and a kind (file, folder); left out", .{ path, set, i });
+            continue;
+        }
+        try out.append(a, .{ .glob = glob, .icon = icon, .kind = kind.? });
     }
     return out.items;
 }
@@ -1500,6 +1563,13 @@ pub fn fits(range: []const u8, version: []const u8) ?bool {
 }
 
 /// A plugin's or a server's name: `[a-z0-9][a-z0-9-]*`, up to `max_id`.
+/// Text a path can hold: valid UTF-8, spaces too, no control characters.
+fn pathText(s: []const u8) bool {
+    if (!std.unicode.utf8ValidateSlice(s)) return false;
+    for (s) |ch| if (ch < ' ' or ch == 0x7f) return false;
+    return true;
+}
+
 pub fn validId(s: []const u8) bool {
     if (s.len == 0 or s.len > max_id or s[0] == '-') return false;
     for (s) |ch| if (!std.ascii.isLower(ch) and !std.ascii.isDigit(ch) and ch != '-') return false;
@@ -1982,6 +2052,99 @@ test "a manifest's icon sets (#103): an Iconify file inside its folder, and a ma
     try testing.expectEqualStrings("nomap", p.icon_sets[1].title);
     try testing.expectEqualStrings("", p.icon_sets[1].files.file);
     try testing.expectEqual(before + 7, problems);
+}
+
+test "an icon set's further maps (#383): globs, open folders, light variants, languages; wrong entries left out alone; 4,096 per map" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // the warnings are what's tested
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const before = problems;
+    const p = (try parseTest(a,
+        \\{ "schema": 1, "id": "vivid", "name": "V", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "icon_sets": [ { "name": "v", "set": "i.json", "files": {
+        \\    "globs": [ { "glob": ".github/workflows/*.yml", "icon": "actions" },
+        \\               { "glob": "tests", "icon": "folder-test", "kind": "folder" },
+        \\               { "glob": "", "icon": "x" }, { "glob": "a", "icon": "Not An Id" }, { "glob": "b", "icon": "b", "kind": "link" }, 5 ],
+        \\    "folders_open": { "src": "folder-src-open", "a/b": "bad" },
+        \\    "light": { "toml": "toml-light", "x": "Bad Id" },
+        \\    "languages": { "zig": "zig", "": "bad" },
+        \\    "folder_open": "folder-open" } } ] } }
+    , "vivid")).?;
+    const f = p.icon_sets[0].files;
+    try testing.expectEqual(2, f.globs.len);
+    try testing.expectEqualStrings(".github/workflows/*.yml", f.globs[0].glob);
+    try testing.expectEqual(GlobIcon.Kind.any, f.globs[0].kind);
+    try testing.expectEqual(GlobIcon.Kind.folder, f.globs[1].kind);
+    try testing.expectEqual(1, f.folders_open.len);
+    try testing.expectEqual(1, f.light.len);
+    try testing.expectEqualStrings("toml-light", f.light[0].icon);
+    try testing.expectEqual(1, f.languages.len);
+    try testing.expectEqualStrings("folder-open", f.folder_open);
+    try testing.expectEqual(before + 7, problems);
+    // 4,096 types taken, the rest left out (warned once).
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(a, "{ \"schema\": 1, \"id\": \"big\", \"name\": \"B\", \"version\": \"1.0.0\", \"swala\": \">=0.1.0\", \"contributes\": { \"icon_sets\": [ { \"name\": \"b\", \"set\": \"i.json\", \"files\": { \"types\": {");
+    for (0..max_icon_entries + 10) |i| try text.print(a, "{s}\".t{d}\": \"i\"", .{ if (i == 0) "" else ",", i });
+    try text.appendSlice(a, "} } } ] } }");
+    const big = (try parseTest(a, text.items, "big")).?;
+    try testing.expectEqual(4096, max_icon_entries);
+    try testing.expectEqual(max_icon_entries, big.icon_sets[0].files.types.len);
+}
+
+test "an icon set's glob rules take spaces and UTF-8; not control characters or broken UTF-8 (review of #385)" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // the warnings are what's tested
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const before = problems;
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "g", "name": "G", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "icon_sets": [ { "name": "g", "set": "i.json", "files": { "globs": [
+        \\    { "glob": "My Documents/*.txt", "icon": "a" }, { "glob": "Café/*.md", "icon": "b" },
+        \\    { "glob": "a\tb", "icon": "c" }, { "glob": "x\u007fy", "icon": "d" }, { "glob": "\u0000", "icon": "e" } ] } } ] } }
+    , "g")).?;
+    const g = p.icon_sets[0].files.globs;
+    try testing.expectEqual(2, g.len);
+    try testing.expectEqualStrings("My Documents/*.txt", g[0].glob);
+    try testing.expectEqualStrings("Café/*.md", g[1].glob);
+    try testing.expectEqual(before + 3, problems);
+}
+
+test "a manifest holding a full icon set is one swala reads (#383)" {
+    // Every map at max_icon_entries and every rule, names as long as
+    // Material Icon Theme's longest common ones, an entry a line indented
+    // as a formatter writes it.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(a, "{ \"schema\": 1, \"id\": \"full\", \"name\": \"F\", \"version\": \"1.0.0\", \"swala\": \">=0.1.0\",\n  \"contributes\": { \"icon_sets\": [ { \"name\": \"f\", \"set\": \"i.json\", \"files\": {\n");
+    const maps = [_]struct { []const u8, []const u8 }{
+        .{ "types", ".types-{d:0>5}.config.json" },   .{ "names", "file-name-{d:0>5}.config.json" },
+        .{ "folders", "folder-name-{d:0>5}-folder" }, .{ "folders_open", "folder-name-{d:0>5}-folder" },
+        .{ "light", "file-icon-name-{d:0>5}-icon" },  .{ "languages", "language-name-{d:0>5}-lang" },
+    };
+    const before = problems;
+    inline for (maps) |m| {
+        try text.print(a, "        \"{s}\": {{\n", .{m[0]});
+        for (0..max_icon_entries) |i| try text.print(a, "          \"" ++ m[1] ++ "\": \"folder-icon-name-{d:0>5}-open\",\n", .{ i, i });
+        text.items.len -= 2;
+        try text.appendSlice(a, "\n        },\n");
+    }
+    try text.appendSlice(a, "        \"globs\": [\n");
+    for (0..max_icon_globs) |i| try text.print(a, "          {{ \"glob\": \"**/some/folder/path-{d:0>5}/*.config.json\", \"icon\": \"icon-name-{d:0>5}\", \"kind\": \"file\" }},\n", .{ i, i });
+    text.items.len -= 2;
+    try text.appendSlice(a, "\n        ] } } ] } }\n");
+    try testing.expect(text.items.len <= max_manifest);
+    const p = (try parseTest(a, text.items, "full")).?;
+    const f = p.icon_sets[0].files;
+    inline for (maps) |m| try testing.expectEqual(max_icon_entries, @field(f, m[0]).len);
+    try testing.expectEqual(max_icon_globs, f.globs.len);
+    try testing.expectEqual(before, problems);
 }
 
 test "a manifest gives its servers and file types" {

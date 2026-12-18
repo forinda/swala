@@ -18,6 +18,9 @@
 //! - `type_1MB_lsp`: `type_1MB` with a language server (#46) taking the
 //!   edits: each frame also sends its edit (`Client.didChange`) into a
 //!   pipe nothing reads.
+//! - `icon_lookup_1k` (#383): 1,000 explorer rows' icons asked of a set
+//!   with 4,096 types, names and folders and 1,024 glob rules, none kept
+//!   (`icon_set.Index.lookup`, ms).
 //! - `lsp_offset_1MB_line`: a UTF-16 position at the end of a 1 MB line
 //!   made a byte offset and back (`lsp/position.zig`, ms).
 //! - `lsp_diagnose_10k_1MB_line`: 20,000 positions in order on that line
@@ -147,6 +150,54 @@ pub const Bench = struct {
         try b.diffs();
         try b.quickOpen();
         try b.wasm();
+        try b.iconLookup();
+    }
+
+    /// `icon_lookup_1k`: the worst a big icon set asks per row (#383).
+    fn iconLookup(b: *Bench) !void {
+        const name = "icon_lookup_1k";
+        if (!b.wants(name)) return;
+        const plugin = @import("../plugin.zig");
+        const icon_set = @import("../icon_set.zig");
+        var arena: std.heap.ArenaAllocator = .init(b.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const n = plugin.max_icon_entries;
+        const types = try a.alloc(plugin.NamedIcon, n);
+        const names = try a.alloc(plugin.NamedIcon, n);
+        const folders = try a.alloc(plugin.NamedIcon, n);
+        for (0..n) |i| {
+            types[i] = .{ .key = try std.fmt.allocPrint(a, ".t{d}", .{i}), .icon = "t" };
+            names[i] = .{ .key = try std.fmt.allocPrint(a, "name{d}.json", .{i}), .icon = "n" };
+            folders[i] = .{ .key = try std.fmt.allocPrint(a, "dir{d}", .{i}), .icon = "d" };
+        }
+        // Rules of every form, none matching the rows: each row tries all.
+        const globs = try a.alloc(plugin.GlobIcon, plugin.max_icon_globs);
+        for (globs, 0..) |*g, i| g.* = .{ .icon = "g", .glob = switch (i % 4) {
+            0 => try std.fmt.allocPrint(a, "*.rule{d}", .{i}),
+            1 => try std.fmt.allocPrint(a, "**/rules{d}/*.yml", .{i}),
+            2 => try std.fmt.allocPrint(a, "/top{d}/", .{i}),
+            else => try std.fmt.allocPrint(a, "src/r{d}/*", .{i}),
+        } };
+        var x = try icon_set.Index.init(b.gpa, .{ .types = types, .names = names, .folders = folders, .globs = globs, .file = "f", .folder = "d" });
+        defer x.deinit();
+        const rows = 1000;
+        const paths = try a.alloc([]const u8, rows);
+        for (paths, 0..) |*p, i| p.* = try std.fmt.allocPrint(a, "src/deep/folder{d}/file{d}.t{d}", .{ i % 37, i, (i * 7) % (n + 100) });
+        const samples = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(samples);
+        b.begin(b.warmup + b.samples);
+        for (0..b.warmup + b.samples) |s| {
+            const t = b.now();
+            var found: usize = 0;
+            for (paths, 0..) |p, i| {
+                const icon = x.lookup(.{ .name = std.fs.path.basename(p), .path = p, .folder = i % 5 == 0 });
+                found += @intFromBool(icon.len > 0);
+            }
+            if (found != rows) return error.WrongIcon;
+            if (s >= b.warmup) samples[s - b.warmup] = b.ms(t);
+        }
+        try b.record(name, "time", "ms", samples);
     }
 
     /// Line diffs (#22), histogram: a file of 100,000 lines (tiny: 1,000)
