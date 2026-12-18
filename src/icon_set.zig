@@ -99,8 +99,9 @@ pub const Set = struct {
     pub const max_answers = 8192;
 
     fn answer(s: *Set, q: Query) []const u8 {
-        var buf: [512]u8 = undefined;
-        const key = q.key(&buf) orelse return s.index.lookup(q);
+        var small: [512]u8 = undefined;
+        const key = q.key(&small, s.gpa) orelse return s.index.lookup(q);
+        defer if (key.ptr != &small) s.gpa.free(key);
         if (s.answers.get(key)) |icon| return icon;
         const icon = s.index.lookup(q);
         if (s.answers.count() >= max_answers) s.dropAnswers();
@@ -129,11 +130,12 @@ pub const Query = struct {
     /// The theme's variant is light.
     light: bool = false,
 
-    /// Flags and the path (else the name) as one key, in `buf`; null when
-    /// it doesn't fit (then it isn't kept).
-    fn key(q: Query, buf: []u8) ?[]const u8 {
+    /// Flags and the path (else the name) as one key, in `buf` when it
+    /// fits, else allocated (`buf` then holds none of it); null when out of
+    /// memory (then it isn't kept).
+    fn key(q: Query, small: []u8, gpa: std.mem.Allocator) ?[]u8 {
         const text = if (q.path.len > 0) q.path else q.name;
-        if (text.len + 2 > buf.len) return null;
+        const buf = if (text.len + 2 <= small.len) small[0 .. text.len + 2] else gpa.alloc(u8, text.len + 2) catch return null;
         buf[0] = @as(u8, '0') + @as(u8, @intFromBool(q.folder)) + 2 * @as(u8, @intFromBool(q.open)) + 4 * @as(u8, @intFromBool(q.light));
         buf[1] = if (q.path.len > 0) '/' else ':';
         @memcpy(buf[2..][0..text.len], text);
@@ -519,6 +521,26 @@ test "an icon set's icons: loaded the first time, kept; one that won't load (hos
     try testing.expect(s.iconFor("a.gone", false) == null); // not in the set
     try testing.expectEqual(4, s.loads);
     try testing.expect(s.iconFor("src", true) == null); // no folder icons: swala's own
+}
+
+test "a long path's answer is kept too (review of #385)" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var def: plugin.IconSet = undefined;
+    var p: plugin.Plugin = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var s = try testSet(&tmp, set_json, &def, &p, &buf);
+    defer testing.allocator.free(def.set);
+    defer s.deinit();
+    const long = comptime blk: {
+        var b: []const u8 = "";
+        for (0..200) |_| b = b ++ "deep/";
+        break :blk b ++ "main.zig";
+    };
+    _ = s.iconAt(.{ .name = "main.zig", .path = long });
+    _ = s.iconAt(.{ .name = "main.zig", .path = long });
+    try testing.expectEqual(1, s.answers.count());
+    try testing.expect(s.answers.contains("0/" ++ long));
 }
 
 test "an icon set that isn't one: no icons, never a panic; too big: not read" {

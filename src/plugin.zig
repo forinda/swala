@@ -842,7 +842,7 @@ fn globRules(a: std.mem.Allocator, path: []const u8, set: []const u8, m: std.jso
         const glob = str(o, "glob") orelse "";
         const icon = str(o, "icon") orelse "";
         const kind: ?GlobIcon.Kind = if (o.get("kind")) |k| (if (k == .string) std.meta.stringToEnum(GlobIcon.Kind, k.string) else null) else .any;
-        const glob_ok = glob.len > 0 and glob.len <= max_glob and printable(glob);
+        const glob_ok = glob.len > 0 and glob.len <= max_glob and pathText(glob);
         if (!glob_ok or !validId(icon) or kind == null) {
             warn("{s}/plugin.json: icon set {s}: files.globs[{d}]: not a glob, an icon's name and a kind (file, folder); left out", .{ path, set, i });
             continue;
@@ -1563,6 +1563,13 @@ pub fn fits(range: []const u8, version: []const u8) ?bool {
 }
 
 /// A plugin's or a server's name: `[a-z0-9][a-z0-9-]*`, up to `max_id`.
+/// Text a path can hold: valid UTF-8, spaces too, no control characters.
+fn pathText(s: []const u8) bool {
+    if (!std.unicode.utf8ValidateSlice(s)) return false;
+    for (s) |ch| if (ch < ' ' or ch == 0x7f) return false;
+    return true;
+}
+
 pub fn validId(s: []const u8) bool {
     if (s.len == 0 or s.len > max_id or s[0] == '-') return false;
     for (s) |ch| if (!std.ascii.isLower(ch) and !std.ascii.isDigit(ch) and ch != '-') return false;
@@ -2085,6 +2092,26 @@ test "an icon set's further maps (#383): globs, open folders, light variants, la
     const big = (try parseTest(a, text.items, "big")).?;
     try testing.expectEqual(4096, max_icon_entries);
     try testing.expectEqual(max_icon_entries, big.icon_sets[0].files.types.len);
+}
+
+test "an icon set's glob rules take spaces and UTF-8; not control characters or broken UTF-8 (review of #385)" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // the warnings are what's tested
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const before = problems;
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "g", "name": "G", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "icon_sets": [ { "name": "g", "set": "i.json", "files": { "globs": [
+        \\    { "glob": "My Documents/*.txt", "icon": "a" }, { "glob": "Café/*.md", "icon": "b" },
+        \\    { "glob": "a\tb", "icon": "c" }, { "glob": "x\u007fy", "icon": "d" }, { "glob": "\u0000", "icon": "e" } ] } } ] } }
+    , "g")).?;
+    const g = p.icon_sets[0].files.globs;
+    try testing.expectEqual(2, g.len);
+    try testing.expectEqualStrings("My Documents/*.txt", g[0].glob);
+    try testing.expectEqualStrings("Café/*.md", g[1].glob);
+    try testing.expectEqual(before + 3, problems);
 }
 
 test "a manifest holding a full icon set is one swala reads (#383)" {
