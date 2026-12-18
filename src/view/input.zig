@@ -614,6 +614,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .new_terminal => if (!k.repeat) try v.newTerminal(),
         .new_terminal_with_profile => if (!k.repeat) try v.newTerminalWithProfile(),
         .toggle_source_control => if (!k.repeat) try v.toggleSourceControl(),
+        .show_plugins => if (!k.repeat) try v.showPlugins(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
         .restrict_folder => if (!k.repeat) try v.restrictFolder(),
         .next_tab => try v.nextTab(),
@@ -706,6 +707,11 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
         v.outline_shown = false;
         if (v.explorer.shown) return;
     }
+    // The Plugins view (#348) too.
+    if (v.plugins_shown) {
+        v.plugins_shown = false;
+        if (v.explorer.shown) return;
+    }
     const io = if (v.project.background) |bg| bg.io else null;
     v.explorer.toggle(v.editor.gpa, io, v.project.root) catch return error.OutOfMemory;
 }
@@ -716,6 +722,7 @@ pub fn focusExplorer(v: *View) Editor.Error!void {
     if (!v.hasProject()) return;
     v.scm.shown = false;
     v.outline_shown = false;
+    v.plugins_shown = false;
     if (!v.explorer.shown) try toggleExplorer(v);
     v.explorer.focus_list = true;
 }
@@ -942,6 +949,7 @@ pub fn toggleSourceControl(v: *View) Editor.Error!void {
     if (!v.hasProject()) return;
     v.explorer.shown = false;
     v.outline_shown = false;
+    v.plugins_shown = false;
     v.scm.shown = true;
     v.scm.stale = true;
 }
@@ -1016,6 +1024,9 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     v.noteRecent(.folder, owned);
     // Its tree shown, read again (#164: a folder opened is plain to see).
     v.explorer.shown = false;
+    v.scm.shown = false;
+    v.outline_shown = false;
+    v.plugins_shown = false;
     const io = if (v.project.background) |bg| bg.io else null;
     try v.explorer.toggle(gpa, io, owned);
 }
