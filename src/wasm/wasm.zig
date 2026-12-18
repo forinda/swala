@@ -16,4 +16,6 @@ test {
     _ = Instance;
     _ = @import("interp.zig");
     _ = @import("spec_test.zig");
+    _ = @import("gen_test.zig");
+    _ = @import("verify.zig");
 }

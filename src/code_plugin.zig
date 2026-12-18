@@ -247,6 +247,7 @@ pub const Runner = struct {
             why.* = switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.Unlinked => "not linked",
+                error.Invalid => "its code compiled wrong",
                 else => |t| Instance.trapMessage(t),
             };
             return error.NotAPlugin;
