@@ -37,6 +37,7 @@ const plugin_index = @import("plugin_index.zig");
 const plugin_install = @import("plugin_install.zig");
 const sw = @import("settings_window.zig");
 const plugin_icon = @import("plugin_icon.zig");
+const md = @import("markdown.zig");
 
 const Io = std.Io;
 const Rect = zui.DrawList.Rect;
@@ -225,10 +226,17 @@ pub const State = struct {
     failed: []const u8 = "",
     /// Plugins' icons (#360), loaded once.
     icons: plugin_icon.Cache = .{},
+    /// The details' tab: 0 General, 1 Settings.
+    tab: usize = 0,
+    /// The README shown, read once per plugin (#360 design).
+    readme_id: std.ArrayList(u8) = .empty,
+    readme_text: ?[]u8 = null,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.query.deinit(gpa);
         s.icons.deinit(gpa);
+        s.readme_id.deinit(gpa);
+        if (s.readme_text) |t| gpa.free(t);
         s.* = undefined;
     }
 
@@ -425,67 +433,143 @@ pub const State = struct {
             var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, id, "This plugin isn't installed any more, and the plugins index doesn't offer it.", .{});
             y += try g.end() + gap;
         }
-        // The header: what it is, who makes it, where it comes from.
+        // The header (#360 design: A + B + E): its icon, then its name
+        // and version, who makes it, what it does, and facts in a line.
         const name = if (installed) |p| p.name else if (offered) |e| e.name else id;
         const version = if (installed) |p| p.version else if (offered) |e| e.version else "";
         const desc = if (installed) |p| p.description else if (offered) |e| e.description else "";
+        const muted = f.theme.colors.text_muted;
+        const line_h = @round(f.theme.text.body * 1.5 * sc);
         if (installed != null or offered != null) {
-            // #360: its icon, larger, left of the header.
             const it: Item = if (installed) |p| .{ .installed = p } else .{ .offered = offered.? };
             const side = @round(64 * sc);
-            const hx = if (width > 3 * side) x + side + gap else x;
-            if (hx > x) try plugin_icon.draw(f, .{ .x = x, .y = y, .w = side, .h = side }, s.iconOf(f, ctx, it), it.fallback());
-            var head = try ws.beginPreferencesGroup(f, @src(), .{ .x = hx, .y = y, .w = width - (hx - x), .h = 0 }, try std.fmt.allocPrint(a, "{s} {s}", .{ name, version }), desc, .{});
+            try plugin_icon.draw(f, .{ .x = x, .y = y, .w = side, .h = side }, s.iconOf(f, ctx, it), it.fallback());
+            const tx = x + side + gap;
+            const tw = @max(0, width - side - gap);
+            try f.beginNode(.{ .role = .group, .label = try std.fmt.allocPrint(a, "{s} {s}", .{ name, version }), .bounds = .{ .x = x, .y = y, .w = width, .h = side } });
+            var ty = y;
+            const title_h = @round(f.theme.text.title * 1.4 * sc);
+            const name_w = @min(tw, @ceil(zui.text.width(f.faces, name, f.theme.text.title * sc)) + gap);
+            try ws.label(f, .{ .x = tx, .y = ty, .w = name_w, .h = title_h }, name, .{ .role = .title });
+            try ws.label(f, .{ .x = tx + name_w, .y = ty, .w = @max(0, tw - name_w), .h = title_h }, version, .{ .color = muted, .size = f.theme.text.small });
+            ty += title_h;
             const publisher = if (installed) |p| p.publisher else offered.?.publisher;
-            if (publisher.len > 0) _ = try head.actionRow(@src(), "Publisher", .{ .value = publisher, .activatable = false });
-            if (installed) |p| if (p.authors.len > 0) {
-                _ = try head.actionRow(@src(), "Authors", .{ .value = try std.mem.join(a, ", ", p.authors), .activatable = false });
-            };
+            const authors = if (installed) |p| try std.mem.join(a, ", ", p.authors) else "";
+            const who = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ publisher, if (publisher.len > 0 and authors.len > 0) " · " else "", authors });
+            if (who.len > 0) {
+                try ws.label(f, .{ .x = tx, .y = ty, .w = tw, .h = line_h }, who, .{ .color = muted });
+                ty += line_h;
+            }
+            if (desc.len > 0) {
+                try ws.label(f, .{ .x = tx, .y = ty, .w = tw, .h = line_h }, desc, .{});
+                ty += line_h;
+            }
             const from: []const u8 = if (installed) |p| switch (p.source) {
-                .user => "Installed by you",
-                .distribution => "Comes with your system",
+                .user => if (offered) |e| (if (plugin_index.reviewed(e)) "Reviewed · Installed by you" else "Installed by you") else "Installed by you",
+                .distribution => "Comes with your system: it can only be turned off",
             } else if (plugin_index.reviewed(offered.?)) "swala's plugins (reviewed)" else try std.fmt.allocPrint(a, "{s} (not reviewed)", .{plugin_index.hostOf(offered.?.source)});
-            _ = try head.actionRow(@src(), "Source", .{ .value = from, .activatable = false });
-            const tags = if (installed) |p| p.tags else offered.?.tags;
-            if (tags.len > 0) _ = try head.actionRow(@src(), "Tags", .{ .value = try std.mem.join(a, ", ", tags), .activatable = false });
-            if (offered) |e| if (e.swala.len > 0) {
-                _ = try head.actionRow(@src(), "Works with swala", .{ .value = e.swala, .activatable = false });
-            };
-            y += try head.end() + gap;
+            const works: []const u8 = if (offered) |e| (if (e.swala.len > 0) try std.fmt.allocPrint(a, " · swala {s}", .{e.swala}) else "") else "";
+            try ws.label(f, .{ .x = tx, .y = ty, .w = tw, .h = line_h }, try std.fmt.allocPrint(a, "{s}{s}", .{ from, works }), .{ .color = muted, .size = f.theme.text.small });
+            ty += line_h;
+            f.endNode();
+            y = @max(y + side, ty) + gap;
         }
-        // What can be done with it.
+        // What can be done with it, in a row: the main action, the rest
+        // in a menu, its tags, and the switch turning it on or off.
+        const status: []const u8 = if (pp.installing) |i| try std.fmt.allocPrint(a, "Installing {s}…", .{sw.nameOf(pp, i)}) else pp.status;
+        const bh = ws.controlHeight(f);
+        var readme_path: ?[]const u8 = null;
+        if (installed) |p| {
+            const readme = try std.fs.path.join(a, &.{ p.path, "README.md" });
+            const there = if (pp.io) |io| (if (Io.Dir.cwd().statFile(io, readme, .{})) |st| st.kind == .file else |_| false) else false;
+            if (there) readme_path = readme;
+        }
+        if (installed != null or offered != null) {
+            var ax = x;
+            const pad_b = @round(f.theme.spacing.lg * sc);
+            if (installed) |p| {
+                const mine = p.source == .user and pp.root != null;
+                if (newerOf(pp, p)) |e| {
+                    const t = try std.fmt.allocPrint(a, "Update {s} to {s}", .{ p.name, e.version });
+                    const bw = @ceil(zui.text.width(f.faces, t, f.theme.text.body * sc)) + 2 * pad_b;
+                    if (try ws.button(f, @src(), .{ .x = ax, .y = y, .w = bw, .h = bh }, t, .{ .kind = .primary, .disabled = busy or !mine })) {
+                        var buf: [suggest.max_url]u8 = undefined;
+                        const was = if (pp.io) |io| plugin_install.sourceOf(io, pp.root.?, p.id, &buf) else null;
+                        s.ask(e, if (was) |src| std.mem.eql(u8, src, e.source) else false, &out);
+                    }
+                    ax += bw + @round(8 * sc);
+                }
+                // The rest in a menu: Remove, the README in the preview, settings.
+                var items: [3]ws.MenuItem = undefined;
+                var acts: [3]enum { remove, readme, settings } = undefined;
+                var n: usize = 0;
+                if (mine) {
+                    items[n] = .{ .label = try std.fmt.allocPrint(a, "Remove {s}", .{p.name}), .disabled = busy };
+                    acts[n] = .remove;
+                    n += 1;
+                }
+                if (readme_path != null) {
+                    items[n] = .{ .label = "Open README" };
+                    acts[n] = .readme;
+                    n += 1;
+                }
+                if (p.settings.properties.len > 0) {
+                    items[n] = .{ .label = try std.fmt.allocPrint(a, "{s} settings", .{p.settings.title}) };
+                    acts[n] = .settings;
+                    n += 1;
+                }
+                if (n > 0) {
+                    if (try ws.menuButton(f, @src(), .{ .x = ax, .y = y, .w = @round(bh * 1.7), .h = bh }, "", items[0..n], .{ .icon = zui.icons.lucide.ellipsis, .label = try std.fmt.allocPrint(a, "More for {s}", .{p.name}) })) |pk| switch (acts[pk.item]) {
+                        .remove => out.remove = p.id,
+                        .readme => out.readme = readme_path,
+                        .settings => out.settings = p.id,
+                    };
+                    ax += @round(bh * 1.7) + @round(8 * sc);
+                }
+                // The switch at the row's end; on a line of its own when
+                // the row has no room for it.
+                var on = !off(c, p.id);
+                const use = try std.fmt.allocPrint(a, "Use {s}", .{p.name});
+                const sw_w = @ceil(zui.text.width(f.faces, use, f.theme.text.body * sc)) + @round(56 * sc);
+                var sw_x = x + width - sw_w;
+                if (sw_x < ax) {
+                    if (ax > x) y += bh + @round(8 * sc);
+                    sw_x = x;
+                }
+                if (try ws.toggle(f, @src(), .{ .x = sw_x, .y = y, .w = sw_w, .h = bh }, use, &on, .{ .disabled = locked }))
+                    out.wrote = s.writeDisabled(ctx, try sw.disabledWith(a, c.disabled, p.id, !on)) or out.wrote;
+            } else if (offered) |e| {
+                const t = try std.fmt.allocPrint(a, "Install {s}", .{e.name});
+                const bw = @ceil(zui.text.width(f.faces, t, f.theme.text.body * sc)) + 2 * pad_b;
+                if (try ws.button(f, @src(), .{ .x = ax, .y = y, .w = bw, .h = bh }, t, .{ .kind = .primary, .disabled = busy or pp.root == null or e.sha256.len != 64 }))
+                    s.ask(e, true, &out);
+                ax += bw + @round(8 * sc);
+                if (e.size > 0) try ws.label(f, .{ .x = ax, .y = y, .w = @max(0, x + width - ax), .h = bh }, try std.fmt.allocPrint(a, "{Bi:.1}", .{e.size}), .{ .color = muted, .size = f.theme.text.small });
+            }
+            y += bh + @round(8 * sc);
+            // Its tags, as chips.
+            const tags = if (installed) |p| p.tags else offered.?.tags;
+            if (tags.len > 0) {
+                var cx = x;
+                const ch = @round(f.theme.text.small * 1.8 * sc);
+                for (tags) |t| {
+                    const cw = @ceil(zui.text.width(f.faces, t, f.theme.text.small * sc)) + @round(18 * sc);
+                    if (cx + cw > x + width) break;
+                    try f.add(.{ .rect = .{ .rect = .{ .x = cx, .y = y, .w = cw, .h = ch }, .color = f.theme.colors.surface, .radius = .all(ch / 2) } });
+                    try ws.label(f, .{ .x = cx, .y = y, .w = cw, .h = ch }, t, .{ .color = muted, .size = f.theme.text.small, .@"align" = .center });
+                    cx += cw + @round(6 * sc);
+                }
+                y += ch + @round(8 * sc);
+            }
+            if (status.len > 0) {
+                try ws.label(f, .{ .x = x, .y = y, .w = width, .h = line_h }, status, .{ .color = muted });
+                y += line_h;
+            }
+            y += gap - @round(8 * sc);
+        }
         if (s.failed.len > 0) {
             var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Not saved", s.failed, .{});
             y += try g.end() + gap;
-        }
-        const status: []const u8 = if (pp.installing) |i| try std.fmt.allocPrint(a, "Installing {s}…", .{sw.nameOf(pp, i)}) else pp.status;
-        if (installed != null or offered != null) {
-            var acts = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "", status, .{});
-            if (installed) |p| {
-                var on = !off(c, p.id);
-                if (try acts.switchRow(@src(), try std.fmt.allocPrint(a, "Use {s}", .{p.name}), &on, .{ .disabled = locked }))
-                    out.wrote = s.writeDisabled(ctx, try sw.disabledWith(a, c.disabled, p.id, !on)) or out.wrote;
-                if (p.settings.properties.len > 0 and on and try acts.actionRow(@src(), try std.fmt.allocPrint(a, "{s} settings", .{p.settings.title}), .{ .end_icon = zui.icons.lucide.chevron_right }))
-                    out.settings = p.id;
-                const mine = p.source == .user and pp.root != null;
-                if (newerOf(pp, p)) |e| if (try acts.buttonRow(@src(), try std.fmt.allocPrint(a, "Update {s} to {s}", .{ p.name, e.version }), .{ .disabled = busy or !mine })) {
-                    var buf: [suggest.max_url]u8 = undefined;
-                    const was = if (pp.io) |io| plugin_install.sourceOf(io, pp.root.?, p.id, &buf) else null;
-                    s.ask(e, if (was) |src| std.mem.eql(u8, src, e.source) else false, &out);
-                };
-                if (mine) {
-                    if (try acts.buttonRow(@src(), try std.fmt.allocPrint(a, "Remove {s}", .{p.name}), .{ .disabled = busy })) out.remove = p.id;
-                } else _ = try acts.actionRow(@src(), try std.fmt.allocPrint(a, "{s} comes with your system: it can only be turned off", .{p.name}), .{ .activatable = false });
-                // Its README, opened in the Markdown preview.
-                const readme = try std.fs.path.join(a, &.{ p.path, "README.md" });
-                const there = if (pp.io) |io| (if (Io.Dir.cwd().statFile(io, readme, .{})) |st| st.kind == .file else |_| false) else false;
-                if (there and try acts.actionRow(@src(), "Show README", .{ .end_icon = zui.icons.lucide.chevron_right })) out.readme = readme;
-            } else if (offered) |e| {
-                if (try acts.buttonRow(@src(), try std.fmt.allocPrint(a, "Install {s}", .{e.name}), .{ .disabled = busy or pp.root == null or e.sha256.len != 64, .suggested = true }))
-                    s.ask(e, true, &out);
-                if (e.size > 0) _ = try acts.actionRow(@src(), "Download", .{ .value = try std.fmt.allocPrint(a, "{Bi:.1}", .{e.size}), .activatable = false });
-            }
-            y += try acts.end() + gap;
         }
         // Asked first: not reviewed, or from another source.
         if (s.confirm_len > 0) if (pp.index) |ix| if (plugin_index.find(ix, s.confirm_buf[0..s.confirm_len])) |e| {
@@ -503,20 +587,62 @@ pub const State = struct {
             if (try asking.buttonRow(@src(), "Cancel", .{})) s.confirm_len = 0;
             y += try asking.end() + gap;
         };
-        // What it contributes: a list per kind.
-        if (installed) |p| {
-            y = try contributionsOf(f, p, x, y, width, gap);
-        } else if (offered) |e| if (e.kinds.len > 0 or e.languages.len > 0) {
-            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Contributes", "", .{});
-            for (e.kinds, 0..) |k, i| _ = try g.actionRow(@src(), k, .{ .key = i, .activatable = false });
-            if (e.languages.len > 0) _ = try g.actionRow(@src(), "Languages", .{ .value = try std.mem.join(a, ", ", e.languages), .activatable = false });
-            y += try g.end() + gap;
-        };
+        // Two tabs: General (its README, what it adds) and Settings.
+        if (installed != null or offered != null) {
+            const has_settings = if (installed) |p| p.settings.properties.len > 0 else false;
+            const names: []const []const u8 = if (has_settings) &.{ "General", "Settings" } else &.{"General"};
+            if (s.tab >= names.len) s.tab = 0;
+            _ = try ws.tabs(f, @src(), .{ .x = x, .y = y, .w = width, .h = bh }, names, &s.tab, .{ .label = try std.fmt.allocPrint(a, "{s} details", .{name}) });
+            y += bh + gap;
+            if (s.tab == 0) {
+                if (installed) |p| {
+                    if (readme_path) |rp| if (s.readmeOf(ctx, p.id, rp)) |text| {
+                        y = try drawReadme(f, try md.parse(a, text), x, y, width) + gap;
+                    };
+                    y = try contributionsOf(f, p, x, y, width, gap, false);
+                } else if (offered) |e| if (e.kinds.len > 0 or e.languages.len > 0) {
+                    var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Contributes", "", .{});
+                    for (e.kinds, 0..) |k, i| _ = try g.actionRow(@src(), k, .{ .key = i, .activatable = false });
+                    if (e.languages.len > 0) _ = try g.actionRow(@src(), "Languages", .{ .value = try std.mem.join(a, ", ", e.languages), .activatable = false });
+                    y += try g.end() + gap;
+                };
+            } else if (installed) |p| {
+                var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, p.settings.title, "", .{});
+                for (p.settings.properties, 0..) |*st, i| {
+                    const from: []const u8 = if (c.settingFrom(st)) |k| switch (k) {
+                        .user => "set by you",
+                        .machine => "set for this machine",
+                        .shipped => "set by your system",
+                        else => "set by this folder",
+                    } else "default";
+                    _ = try g.actionRow(@src(), st.key, .{ .key = i, .subtitle = if (st.description.len > 0) try std.fmt.allocPrint(a, "{s} ({s})", .{ st.description, from }) else from, .value = try valueText(a, c.setting(st)), .activatable = false });
+                }
+                if (try g.actionRow(@src(), "Change these settings", .{ .end_icon = zui.icons.lucide.chevron_right })) out.settings = p.id;
+                y += try g.end() + gap;
+            }
+        }
         y += pad - gap;
         try scr.end(f);
         s.details_h = y - top + bar;
         try scr.bars(f, sid, bounds, f.theme.scrollbar());
         return out;
+    }
+
+    /// Plugin `id`'s README at `path`, read once while it's the one
+    /// shown: a regular file, at most `max_readme`; null when it can't
+    /// be read.
+    fn readmeOf(s: *State, ctx: Context, id: []const u8, path: []const u8) ?[]const u8 {
+        if (!std.mem.eql(u8, s.readme_id.items, id)) {
+            if (s.readme_text) |t| ctx.gpa.free(t);
+            s.readme_text = null;
+            s.readme_id.clearRetainingCapacity();
+            s.readme_id.appendSlice(ctx.gpa, id) catch return null;
+            var why: []const u8 = "";
+            const dir = std.fs.path.dirname(path) orelse return null;
+            plugin.regularInside(ctx.io, path, dir.len + 1, &why) catch return null;
+            s.readme_text = Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.gpa, .limited(max_readme)) catch null;
+        }
+        return s.readme_text;
     }
 
     /// Installs `e` at once when it's reviewed and from the source
@@ -547,9 +673,86 @@ pub const State = struct {
     }
 };
 
+/// The longest README shown in a plugin's details.
+pub const max_readme = 256 << 10;
+
+/// A plugin setting's value in words.
+fn valueText(a: std.mem.Allocator, v: plugin.Value) ![]const u8 {
+    return switch (v) {
+        .boolean => |b| if (b) "on" else "off",
+        .number => |n| try std.fmt.allocPrint(a, "{d}", .{n}),
+        .integer => |n| try std.fmt.allocPrint(a, "{d}", .{n}),
+        .string => |t| t,
+        .strings => |l| try std.mem.join(a, ", ", l),
+    };
+}
+
+/// A README's `blocks` from `y_in`, `width` wide: headings, paragraphs,
+/// items, code, rules; an image its alt text, a table's rows a line
+/// each; http and https links opened by the desktop. Where the next
+/// goes.
+// ponytail: a plain rendering of the Markdown preview's blocks (that
+// one is tied to a document's view): no images or table grid, links to
+// other files not followed; the preview has them ("Open README").
+fn drawReadme(f: *zui.Ui.Frame, blocks: []const md.Block, x: f32, y_in: f32, width: f32) !f32 {
+    const ws = zui.widgets;
+    const sc = f.scale;
+    const c = f.theme.colors;
+    var y = y_in;
+    const indent = @round(18 * sc);
+    for (blocks, 0..) |b, i| {
+        const size: f32 = switch (b.kind) {
+            .heading => if (b.level <= 1) f.theme.text.title else if (b.level == 2) f.theme.text.heading * 1.1 else f.theme.text.heading,
+            else => f.theme.text.body,
+        };
+        const left: f32 = if (b.kind == .item) indent * @as(f32, @floatFromInt(b.level + 1)) else 0;
+        const tw = @max(8, width - left);
+        const text: []const u8, const spans = switch (b.kind) {
+            .image => .{ b.body.text, &[_]ws.RichSpan{} },
+            .table_row => blk: {
+                var cells: std.ArrayList(u8) = .empty;
+                for (b.cells, 0..) |cell, k| {
+                    if (k > 0) try cells.appendSlice(f.arena, " · ");
+                    try cells.appendSlice(f.arena, cell.text);
+                }
+                break :blk .{ cells.items, &[_]ws.RichSpan{} };
+            },
+            .rule => {
+                try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = y + @round(6 * sc), .w = width, .h = @max(1, @round(sc)) }, .color = c.border } });
+                y += @round(14 * sc);
+                continue;
+            },
+            else => .{ b.body.text, try readmeSpans(f, b.body, b.kind == .heading) },
+        };
+        const content = try ws.richLabelContent(f, text, spans, .{ .size = size });
+        const pad: f32 = if (b.kind == .code) @round(8 * sc) else 0;
+        const h = @max(content.height(content.ctx, tw - 2 * pad), 1) + 2 * pad;
+        if (b.kind == .code) try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = y, .w = width, .h = h }, .color = c.surface, .radius = .all(@round(4 * sc)) } });
+        if (b.kind == .item) try ws.label(f, .{ .x = x + left - indent, .y = y, .w = indent, .h = @round(size * 1.5 * sc) }, b.marker, .{ .color = c.text_muted });
+        const r = try ws.richLabel(f, @src(), .{ .x = x + left + pad, .y = y + pad, .w = tw - 2 * pad, .h = h - 2 * pad }, text, spans, .{ .size = size, .key = i });
+        for (r.activated) |k| if (k < spans.len) if (spans[k].link) |target| {
+            if (std.ascii.startsWithIgnoreCase(target, "https://") or std.ascii.startsWithIgnoreCase(target, "http://")) _ = f.openUri(target) catch {};
+        };
+        y += h + @round((if (b.kind == .item) @as(f32, 4) else 10) * sc);
+    }
+    return y;
+}
+
+fn readmeSpans(f: *zui.Ui.Frame, in: md.Inline, all_bold: bool) ![]zui.widgets.RichSpan {
+    const out = try f.arena.alloc(zui.widgets.RichSpan, in.spans.len + @intFromBool(all_bold));
+    if (all_bold) out[0] = .{ .start = 0, .end = @intCast(in.text.len), .style = .{ .bold = true } };
+    const off_ = @intFromBool(all_bold);
+    for (in.spans, out[off_..]) |sp, *o| {
+        o.* = .{ .start = sp.start, .end = sp.end, .style = .{ .bold = sp.style.bold or all_bold, .italic = sp.style.italic }, .link = sp.link };
+        if (sp.style.code) o.color = f.theme.syntax.get(.literal).color;
+        if (sp.style.strike) o.color = f.theme.colors.text_muted;
+    }
+    return out;
+}
+
 /// Installed `p`'s contributions, a group per kind it has, from `y`;
 /// where the next goes.
-fn contributionsOf(f: *zui.Ui.Frame, p: *const plugin.Plugin, x: f32, y_in: f32, width: f32, gap: f32) !f32 {
+fn contributionsOf(f: *zui.Ui.Frame, p: *const plugin.Plugin, x: f32, y_in: f32, width: f32, gap: f32, with_settings: bool) !f32 {
     const ws = zui.widgets;
     const a = f.arena;
     var y = y_in;
@@ -579,7 +782,7 @@ fn contributionsOf(f: *zui.Ui.Frame, p: *const plugin.Plugin, x: f32, y_in: f32,
         for (p.icon_sets, 0..) |t, i| _ = try g.actionRow(@src(), t.title, .{ .key = 1000 + i, .value = "File icons", .activatable = false });
         y += try g.end() + gap;
     }
-    if (p.settings.properties.len > 0) {
+    if (with_settings and p.settings.properties.len > 0) {
         var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Settings", "", .{});
         for (p.settings.properties, 0..) |st, i| _ = try g.actionRow(@src(), st.key, .{ .key = i, .subtitle = st.description, .value = @tagName(st.default), .activatable = false });
         y += try g.end() + gap;
@@ -759,6 +962,25 @@ const Harness = struct {
         return null;
     }
 
+    /// Whether any node's label is `label`.
+    fn has(h: *Harness, label: []const u8) bool {
+        for (h.ui.semantics) |n| if (std.mem.eql(u8, n.label, label)) return true;
+        return false;
+    }
+
+    /// `item` chosen from the menu button `menu`.
+    fn pick(h: *Harness, menu: []const u8, item: []const u8) !void {
+        const m = for (h.ui.semantics) |n| {
+            if (std.mem.eql(u8, n.label, menu)) break n;
+        } else return error.NoMenu;
+        try h.click(m.role, menu);
+        try h.frame(); // the popup, laid out
+        const it = for (h.ui.semantics) |n| {
+            if (std.mem.eql(u8, n.label, item)) break n;
+        } else return error.NoItem;
+        try h.click(it.role, item);
+    }
+
     fn click(h: *Harness, role: zui.semantics.Role, label: []const u8) !void {
         const b = h.node(role, label).?.bounds;
         const p: zui.Event.Point = .{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 };
@@ -871,17 +1093,29 @@ test "the details tab (#348): the manifest; Use, Update asked first from another
     h.details = "pets";
     try h.frame();
     try testing.expect(h.node(.group, "Pets 1.0.0") != null);
-    try testing.expect(h.node(.label, "Authors") != null and h.node(.label, "Ada Lovelace") != null);
-    try testing.expect(h.node(.label, "Installed by you") != null);
+    // The header (#360 design): who makes it, what it does, facts.
+    try testing.expect(h.node(.label, "Ada · Ada Lovelace") != null);
+    try testing.expect(h.node(.label, "A pet in a panel.") != null);
+    try testing.expect(h.node(.label, "Reviewed · Installed by you · swala >=0.1.0") != null);
+    try testing.expect(h.node(.label, "fun") != null); // its tag
+    // General: what it adds; its settings in their own tab.
     try testing.expect(h.node(.group, "Formatters") != null);
-    try testing.expect(h.node(.group, "Settings") != null);
+    try testing.expect(h.node(.group, "Settings") == null);
+    try h.click(.tab, "Settings");
+    try testing.expect(h.node(.group, "Pet panel") != null);
+    try testing.expect(h.node(.button, "pets.kind") != null or h.node(.label, "pets.kind") != null or h.has("pets.kind"));
+    try h.click(.button, "Change these settings");
+    try testing.expectEqualStrings("pets", h.out.settings.?);
+    h.out.settings = null;
+    try h.click(.tab, "General");
+    try testing.expect(h.node(.group, "Formatters") != null);
     // Turned off: plugins.disabled.
     try h.click(.@"switch", "Use Pets");
     try testing.expect(h.out.wrote);
     try testing.expectEqualStrings("pets", h.config.disabled[0]);
     try h.click(.@"switch", "Use Pets");
     try testing.expectEqual(0, h.config.disabled.len);
-    try h.click(.button, "Pet panel settings");
+    try h.pick("More for Pets", "Pet panel settings");
     try testing.expectEqualStrings("pets", h.out.settings.?);
     // No source said for the one installed: asked first.
     try h.click(.button, "Update Pets to 2.0.0");
@@ -889,22 +1123,22 @@ test "the details tab (#348): the manifest; Use, Update asked first from another
     try h.click(.button, "Install Pets anyway");
     try testing.expectEqualStrings("pets", h.out.install.?);
     try testing.expect(h.node(.button, "Install Pets anyway") == null);
-    try h.click(.button, "Remove Pets");
+    try h.pick("More for Pets", "Remove Pets");
     try testing.expectEqualStrings("pets", h.out.remove.?);
     // While a download runs: nothing else starts.
     h.out.remove = null;
     h.page.installing = "cats";
     try h.frame();
-    try testing.expect(h.node(.group, "Pets 1.0.0").?.description.len > 0); // "Installing Cats…" said
-    try h.click(.button, "Remove Pets");
+    try testing.expect(h.node(.label, "Installing Cats…") != null);
+    try h.pick("More for Pets", "Remove Pets");
     try testing.expectEqual(null, h.out.remove);
     h.page.installing = null;
     // A distribution's: turned off only.
     h.details = "rust";
     try h.frame();
-    try testing.expect(h.node(.button, "Remove Rust") == null);
+    try testing.expect(!h.has("More for Rust")); // nothing to remove
     try testing.expect(h.node(.button, "Update Rust to 0.9.0") == null); // older
-    try testing.expect(h.node(.label, "Rust comes with your system: it can only be turned off") != null);
+    try testing.expect(h.node(.label, "Comes with your system: it can only be turned off · swala >=0.1.0") != null);
 }
 
 test "the details tab (#348): one offered; Install asks first for one not reviewed; its README" {
@@ -914,7 +1148,7 @@ test "the details tab (#348): one offered; Install asks first for one not review
     h.details = "cats";
     try h.frame();
     try testing.expect(h.node(.group, "Cats 1.0.0") != null);
-    try testing.expect(h.node(.label, "o.example (not reviewed)") != null);
+    try testing.expect(h.node(.label, "o.example (not reviewed) · swala >=0.1.0") != null);
     try h.click(.button, "Install Cats");
     try testing.expectEqual(null, h.out.install);
     try testing.expect(h.node(.label, "Cats isn't reviewed: it comes from o.example, not swala's plugins. A plugin runs with your permissions.") != null);
@@ -930,7 +1164,7 @@ test "the details tab (#348): one offered; Install asks first for one not review
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
     const root = dir_buf[0..try h.tmp.dir.realPath(testing.io, &dir_buf)];
     try h.tmp.dir.createDirPath(testing.io, "pets");
-    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "pets/README.md", .data = "# Pets\n" });
+    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "pets/README.md", .data = "# Pets\n\nA cat walks in a panel.\n" });
     var with_readme = test_installed;
     with_readme[0].path = try std.fmt.allocPrint(testing.allocator, "{s}/pets", .{root});
     defer testing.allocator.free(with_readme[0].path);
@@ -938,7 +1172,9 @@ test "the details tab (#348): one offered; Install asks first for one not review
     h.page.io = testing.io;
     h.details = "pets";
     try h.frame();
-    try h.click(.button, "Show README");
+    // Shown in General (#360 design), and opened in the preview.
+    try testing.expect(h.has("A cat walks in a panel."));
+    try h.pick("More for Pets", "Open README");
     // Joined with the system's separator.
     try testing.expectEqualStrings("README.md", std.fs.path.basename(h.out.readme.?));
     try testing.expectEqualStrings("pets", std.fs.path.basename(std.fs.path.dirname(h.out.readme.?).?));

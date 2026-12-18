@@ -246,11 +246,12 @@ marketplace, in the side bar in the explorer's place:
   `language_servers`, `formatters`, `linters`, `themes`, `icon_sets`, `file_types`, `settings`, `panels`). The filter
   button beside it adds them.
 - A plugin pressed opens its details in a tab, a preview the next one replaces; a double press or Enter keeps it.
-  The tab shows who made it, where it comes from, its tags and the swala versions it works with; a switch turning it
-  on or off (`plugins.disabled`); its settings (the settings window at its page); Update, Remove (a distribution's
-  can only be turned off) or Install; Show README when the plugin has a `README.md` (opened in the Markdown
-  preview); and everything it contributes. A plugin from an index other than swala's own is asked about before it
-  installs.
+  The tab's top row is its icon, name and version, who made it, what it does, where it comes from and the swala
+  versions it works with. Below it: Update or Install, a **…** menu (Remove (a distribution's can only be turned
+  off), Open README in the Markdown preview, its settings in the settings window), its tags, and a switch turning it
+  on or off (`plugins.disabled`). Then two tabs: **General**, its `README.md` and everything it contributes, and
+  **Settings**, its settings with their values and where each is set. A plugin from an index other than swala's own
+  is asked about before it installs.
 
 Settings' sidebar lists the plugins with settings; its **Plugins** row shows this view.
 
