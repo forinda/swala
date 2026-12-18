@@ -25,9 +25,13 @@ swala                 # the Welcome tab, no folder open
 swala notes.md        # a file (several: the first, the rest named in the window)
 swala ~/code/app      # a folder: the project (File › Open Folder… changes it while swala runs)
 swala .               # the folder you're in, as the project
+swala -- -notes.md    # a file whose name starts with -
 swala --version
 swala --info          # swala, its build and your system, beside the impala (see below)
+swala --help          # every option and environment variable (also -h)
 ```
+
+An option swala doesn't have is an error naming it, exit status 2.
 
 Only a folder you name (or open with File › Open Folder…) is the project: project search, quick open and the explorer
 work on it, and say so when there's none. The folder you start swala in isn't taken for one. With no arguments swala
