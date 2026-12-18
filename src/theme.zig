@@ -68,6 +68,7 @@
 
 const std = @import("std");
 const icons_mod = @import("icons.zig");
+const region = @import("region.zig");
 const term_colors = @import("terminal/colors.zig");
 const plugin = @import("plugin.zig");
 const zui = @import("zui");
@@ -131,6 +132,9 @@ pub const Theme = struct {
     /// File icons' colors by kind a theme file set (#356, `ui.icons`);
     /// null: the defaults (`icons.colorOf`).
     icons: std.EnumArray(icons_mod.Kind, ?zui.Color) = .initFill(null),
+    /// The title bar's, activity bar's, side bar's, panel's and status
+    /// bar's own colors a theme file set (#357, `ui.<region>`).
+    regions: region.Regions = .initFill(.{}),
     /// Owns `rules` and their names, for a loaded theme.
     arena: ?*std.heap.ArenaAllocator = null,
 
@@ -632,6 +636,22 @@ fn loadFile(a: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, name: []
         var uit = entries.iterator();
         next: while (uit.next()) |e| {
             const field = e.key_ptr.*;
+            if (std.meta.stringToEnum(region.Region, field)) |which| {
+                const rp = p.at(field);
+                const keys = rp.object(e.value_ptr.*) orelse continue;
+                var c = t.regions.get(which);
+                var rit = keys.iterator();
+                inner: while (rit.next()) |re| {
+                    const k = re.key_ptr.*;
+                    inline for (region.Colors.keys) |key_name| if (std.mem.eql(u8, k, key_name)) {
+                        if (rp.at(k).color(re.value_ptr.*, &palette)) |col| @field(c, key_name) = col;
+                        continue :inner;
+                    };
+                    log.warn("theme {s}: ui.{s}.{s}: not a region color; left out", .{ file, field, k });
+                }
+                t.regions.set(which, c);
+                continue;
+            }
             if (std.mem.eql(u8, field, "icons")) {
                 const ip = p.at("icons");
                 const kinds = ip.object(e.value_ptr.*) orelse continue;
@@ -1353,4 +1373,32 @@ test "ui.icons (#356): a theme's icon colors by kind, from the palette too; an u
     try testing.expectEqual(zui.Color.hex(0x3178c6), t.icons.get(.typescript).?);
     try testing.expectEqual(zui.Color.hex(0xcbcb41), t.icons.get(.json).?);
     try testing.expectEqual(null, t.icons.get(.zig));
+}
+
+test "ui regions (#357): a region's background, foreground, border, the activity bar's active and badge; unknown keys and bad colors left out" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFiles(tmp.dir, &.{.{
+        "regions.json",
+        \\{
+        \\  "palette": { "navy": "#1e1e5a" },
+        \\  "ui": {
+        \\    "status_bar": { "background": "navy", "foreground": "#ffffff" },
+        \\    "activity_bar": { "active": "#ff8800", "badge": "#00ff00", "glow": "#ffffff" },
+        \\    "side_bar": { "border": "nope" },
+        \\    "panel": 3
+        \\  }
+        \\}
+    }});
+    const was = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = was;
+    var t = try Theme.load(testing.allocator, testing.io, tmp.dir, "regions");
+    defer t.deinit();
+    try testing.expectEqual(zui.Color.hex(0x1e1e5a), t.regions.get(.status_bar).background.?);
+    try testing.expectEqual(zui.Color.hex(0xffffff), t.regions.get(.status_bar).foreground.?);
+    try testing.expectEqual(zui.Color.hex(0xff8800), t.regions.get(.activity_bar).active.?);
+    try testing.expectEqual(zui.Color.hex(0x00ff00), t.regions.get(.activity_bar).badge.?);
+    try testing.expectEqual(null, t.regions.get(.side_bar).border);
+    try testing.expectEqual(@as(?zui.Color, null), t.regions.get(.panel).background);
 }

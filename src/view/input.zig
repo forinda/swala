@@ -1252,8 +1252,16 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     // References found (#261) open the problems panel on them: before
     // the panes are laid out, so it has its room in this frame.
     @import("lsp_actions.zig").takeReferences(v);
+    // The panes in the panel's colors (#357), to the terminal's end.
+    var panel_scope: @import("../region.zig").Scope = undefined;
+    panel_scope.begin(f, v.regions.get(.panel));
+    errdefer panel_scope.end(f);
     try v.layoutBottom(f, .{ .x = area.x, .y = area.y + top_h, .w = area.w, .h = @max(0, area.h - top_h) }, area.h);
     const panes = v.bottom_rects;
+    // A theme's own background behind them: they draw none of theirs.
+    if (v.regions.get(.panel).background) |bg| for (panes) |r| if (r.h > 0) {
+        try f.add(.{ .rect = .{ .rect = r, .color = bg } });
+    };
     if (v.pageShown()) v.plugin_panels.cover() else {
         try v.plugin_panels.build(f, panes[0], v.faces, v.textSize() * f.scale);
         if (v.plugin_panels.give_back) {
@@ -1293,6 +1301,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         v.terminals.give_back = false;
         f.focus(click_id);
     }
+    panel_scope.end(f);
     if (v.terminals.failed) |why| {
         v.terminals.failed = null;
         v.say(.warning, "{s}", .{why});

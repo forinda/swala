@@ -45,6 +45,14 @@ fn isOpen(v: *const View, a: keymap.Action) ?bool {
     };
 }
 
+/// A count in the theme's badge color (#357), else the accent.
+fn countBadge(v: *const View, f: *zui.Ui.Frame, r: zui.DrawList.Rect, count: usize, label: []const u8) !void {
+    var scope: @import("../region.zig").Scope = undefined;
+    scope.begin(f, .{ .active = v.regions.get(.activity_bar).badge });
+    defer scope.end(f);
+    _ = try zui.widgets.badge(f, r, .{ .count = @intCast(@min(count, std.math.maxInt(u32))) }, .{ .label = label });
+}
+
 /// The strip in `rect`; the action of the button clicked, if any.
 pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Action {
     if (rect.w == 0) return null;
@@ -112,12 +120,12 @@ fn button(v: *const View, f: *zui.Ui.Frame, r: zui.DrawList.Rect, it: Item, key:
     // right, read with the button.
     if (it.action == .toggle_source_control and v.scm.changed() > 0) {
         const pad = @round(2 * s);
-        _ = try zui.widgets.badge(f, .{ .x = r.x, .y = r.y + r.h / 2, .w = r.w - pad, .h = r.h / 2 - pad }, .{ .count = @intCast(@min(v.scm.changed(), std.math.maxInt(u32))) }, .{ .label = "changed" });
+        try countBadge(v, f, .{ .x = r.x, .y = r.y + r.h / 2, .w = r.w - pad, .h = r.h / 2 - pad }, v.scm.changed(), "changed");
     }
     // Plugins with an update offered (#348).
     if (it.action == .show_plugins and v.plugin_updates > 0) {
         const pad = @round(2 * s);
-        _ = try zui.widgets.badge(f, .{ .x = r.x, .y = r.y + r.h / 2, .w = r.w - pad, .h = r.h / 2 - pad }, .{ .count = @intCast(@min(v.plugin_updates, std.math.maxInt(u32))) }, .{ .label = "updates" });
+        try countBadge(v, f, .{ .x = r.x, .y = r.y + r.h / 2, .w = r.w - pad, .h = r.h / 2 - pad }, v.plugin_updates, "updates");
     }
     return clicked;
 }
