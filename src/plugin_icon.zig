@@ -73,8 +73,13 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Loaded {
     return .{ .vector = v };
 }
 
-/// Reads and decodes the file at `path`.
-pub fn load(gpa: std.mem.Allocator, io: std.Io, path: []const u8) (Error || error{Unreadable})!Loaded {
+/// Reads and decodes the file at `path` in plugin folder `folder`: a
+/// regular file reached without links (`plugin.regularInside`), so a
+/// link can't lead out of the folder and a FIFO can't stall the window.
+pub fn load(gpa: std.mem.Allocator, io: std.Io, folder: []const u8, path: []const u8) (Error || error{Unreadable})!Loaded {
+    if (!std.mem.startsWith(u8, path, folder) or path.len <= folder.len + 1 or path[folder.len] != '/') return error.Unreadable;
+    var why: []const u8 = "";
+    plugin.regularInside(io, path, folder.len + 1, &why) catch return error.Unreadable;
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_bytes + 1)) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.StreamTooLong => error.TooLarge,
@@ -200,7 +205,7 @@ pub const Cache = struct {
     pub fn installed(c: *Cache, gpa: std.mem.Allocator, io: std.Io, p: *const plugin.Plugin) ?*const Loaded {
         if (p.icon.len == 0) return null;
         if (c.map.getPtr(p.icon)) |got| return if (got.*) |*x| x else null;
-        const l = load(gpa, io, p.icon) catch |e| blk: {
+        const l = load(gpa, io, p.path, p.icon) catch |e| blk: {
             log.warn("{s}: its icon {s}: {t}; drawn with the fallback", .{ p.id, p.icon, e });
             break :blk null;
         };
@@ -367,6 +372,23 @@ test "plugin icon (#360): kept once per plugin, a failure too; an index icon rea
     // Kept: the file gone, still drawn.
     try tmp.dir.deleteFile(testing.io, "icon.svg");
     try testing.expect(c.installed(a, testing.io, &p) != null);
+    // A link (it may lead out of the folder) or a FIFO (opening it would
+    // wait for a writer): refused, never read.
+    {
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "real.svg", .data = svg_icon });
+        try tmp.dir.symLink(testing.io, "real.svg", "linked.svg", .{});
+        const linked = try std.fmt.allocPrint(a, "{s}/linked.svg", .{root});
+        defer a.free(linked);
+        const lp: plugin.Plugin = .{ .id = "l", .name = "L", .version = "1.0.0", .path = root, .source = .user, .icon = linked };
+        try testing.expectEqual(null, c.installed(a, testing.io, &lp));
+        if (@import("builtin").os.tag == .linux) {
+            const fifo = try std.fmt.allocPrintSentinel(a, "{s}/fifo.svg", .{root}, 0);
+            defer a.free(fifo);
+            try testing.expectEqual(.SUCCESS, std.os.linux.errno(std.os.linux.mknodat(std.os.linux.AT.FDCWD, fifo, std.os.linux.S.IFIFO | 0o600, 0)));
+            const fp: plugin.Plugin = .{ .id = "f", .name = "F", .version = "1.0.0", .path = root, .source = .user, .icon = fifo };
+            try testing.expectEqual(null, c.installed(a, testing.io, &fp));
+        }
+    }
     const none: plugin.Plugin = .{ .id = "x", .name = "X", .version = "1.0.0", .path = root, .source = .user, .icon = "/nonexistent/icon.svg" };
     try testing.expectEqual(null, c.installed(a, testing.io, &none));
     try testing.expectEqual(null, c.installed(a, testing.io, &.{ .id = "y", .name = "Y", .version = "1.0.0", .path = root, .source = .user }));

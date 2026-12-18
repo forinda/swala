@@ -1408,12 +1408,12 @@ pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []
     if (p.tags.len == 0) warn("{s}: tags: none; the plugins repo needs one at least", .{manifest});
     // #360: its icon, read as the Plugins view would.
     if (p.icon.len > 0) {
-        var icon = plugin_icon.load(gpa, io, p.icon) catch |e| blk: {
+        var icon = plugin_icon.load(gpa, io, p.path, p.icon) catch |e| blk: {
             warn("{s}: icon: {s}", .{ manifest, switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.TooLarge => "over 64 KiB, or a PNG over 256×256",
                 error.NotAnImage => "not an SVG or PNG swala can draw (no text, masks, filters, gradients or images in an SVG)",
-                error.Unreadable => "can't be read",
+                error.Unreadable => "can't be read, or isn't a regular file in the plugin's folder (a link on its way is refused)",
             } });
             break :blk null;
         };
@@ -1698,6 +1698,17 @@ fn moduleOf(a: std.mem.Allocator, io: Io, c: Code) error{OutOfMemory}!?[]const u
 /// bytes, at `path`, whose part from `from` on lies inside the plugin's
 /// folder: no link on it, so nothing leads out. Why not, in `why`.
 pub fn readModule(gpa: std.mem.Allocator, io: Io, path: []const u8, from: usize, why: *[]const u8) ![]u8 {
+    try regularInside(io, path, from, why);
+    return Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_module)) catch |e| {
+        why.* = @errorName(e);
+        return e;
+    };
+}
+
+/// Whether `path`, from byte `from` (past its plugin's folder), is a
+/// regular file reached through folders only: a link on the way (it may
+/// lead out of the folder) or a FIFO (opening it would wait) refused.
+pub fn regularInside(io: Io, path: []const u8, from: usize, why: *[]const u8) !void {
     // Each folder on the way, then the file, as itself: a link is refused.
     var end = from;
     while (true) {
@@ -1725,10 +1736,6 @@ pub fn readModule(gpa: std.mem.Allocator, io: Io, path: []const u8, from: usize,
             break;
         }
     }
-    return Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_module)) catch |e| {
-        why.* = @errorName(e);
-        return e;
-    };
 }
 
 fn readQuery(a: std.mem.Allocator, io: Io, path: []const u8) error{OutOfMemory}!?[]const u8 {

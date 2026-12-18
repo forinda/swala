@@ -694,6 +694,7 @@ const Harness = struct {
         h.icon_path = try std.fmt.allocPrint(testing.allocator, "{s}/pets.svg", .{root});
         h.installed = test_installed;
         h.installed[0].icon = h.icon_path;
+        h.installed[0].path = h.icon_path[0 .. h.icon_path.len - "/pets.svg".len];
         try h.tmp.dir.createDirPath(io, "icons");
         h.icon_dir = try std.fmt.allocPrint(testing.allocator, "{s}/icons", .{root});
         const px = try testing.allocator.alloc(u32, 32 * 32);
