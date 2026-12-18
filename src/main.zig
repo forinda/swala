@@ -992,7 +992,7 @@ const App = struct {
         };
         try app.takePluginReload();
         app.syncTerminals(f);
-        if (app.view.about_shown) try app.fillAbout(f);
+        if (app.view.aboutShownAnywhere()) try app.fillAbout(f);
         try app.view.build(f);
     }
 

@@ -48,6 +48,8 @@ pub const Kept = struct {
     ops: usize,
     /// The file on disk then; null for an untitled file.
     disk: ?Disk,
+    /// The document's last save then: a save since makes it stale.
+    saved: Buffer.Mark,
 };
 
 /// The backups of this run (`View.backups`).
@@ -87,7 +89,7 @@ pub const Job = struct {
     thread: ?std.Thread = null,
     done: std.atomic.Value(bool) = .init(false),
 
-    const Item = struct {
+    pub const Item = struct {
         kept: Kept,
         text: Rope,
         name_buf: [48]u8 = undefined,
@@ -218,7 +220,8 @@ fn drop(v: *View) void {
     var i: usize = 0;
     while (i < b.kept.items.len) {
         const o = fs.bySerial(b.kept.items[i].serial);
-        if (o == null or !o.?.doc.modified()) {
+        // Saved since it was made (and edited again): older than the file.
+        if (o == null or !o.?.doc.modified() or !std.meta.eql(o.?.doc.saved, b.kept.items[i].saved)) {
             _ = b.kept.swapRemove(i);
         } else i += 1;
     }
@@ -241,7 +244,7 @@ fn start(v: *View, stale: usize) !*Job {
         };
         const d = &o.doc;
         items[at] = .{
-            .kept = .{ .serial = o.serial, .n = n, .ops = ops, .disk = if (d.isUntitled()) null else d.disk },
+            .kept = .{ .serial = o.serial, .n = n, .ops = ops, .disk = if (d.isUntitled()) null else d.disk, .saved = d.saved },
             .text = d.editor.buffer.text.clone(),
         };
         items[at].name_len = nameOf(&items[at].name_buf, v.project.root, n).len;
@@ -259,6 +262,7 @@ fn take(v: *View) void {
     b.job = null;
     if (j.thread) |t| t.join();
     j.thread = null;
+    // One saved since its snapshot is taken out by the `drop` after.
     for (j.items) |*i| if (i.ok) {
         if (b.of(i.kept.serial)) |k| k.* = i.kept else b.kept.append(v.editor.gpa, i.kept) catch {};
     };
@@ -276,6 +280,7 @@ pub fn adopt(v: *View, o: *const Files.Open, n: u32) void {
         .n = n,
         .ops = o.doc.editor.buffer.log.items.len,
         .disk = if (o.doc.isUntitled()) null else o.doc.disk,
+        .saved = o.doc.saved,
     }) catch {};
 }
 
@@ -344,6 +349,9 @@ pub fn keep(v: *View, arena: std.mem.Allocator) !bool {
     }
     // Every changed tab backed up as it is, else ask.
     for (fs.list.items) |o| if (wanted(b, o) != null) return false;
+    // Written though this run wrote it last: another swala on the
+    // folder may have written its own since.
+    v.session_hash = null;
     if (!session.syncNow(v)) return false;
     // Every backup named: past `session.max_files` some aren't. A tab
     // in two groups names its backup twice.

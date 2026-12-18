@@ -265,6 +265,40 @@ test "Open Folder, Discard (#330): the departing folder's backups go, its sessio
     try std.testing.expect(std.mem.indexOf(u8, s, "backup ") == null);
 }
 
+test "Open Folder, Discard (#330 review): when the session can't be written, the folder stays and says why" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.view.recent_store = .{ .io = std.testing.io, .dir = p.tmp.dir };
+    // Where sessions go, a file: none can be written.
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "sessions", .data = "" });
+    var portal: FakePortal = try .init(&h.ui);
+    defer portal.deinit();
+    const root = h.view.project.root;
+    try h.view.newFile();
+    try h.frame();
+    h.w.inject(.{ .text = .init("changed ") });
+    try h.frame();
+    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var uri_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    _ = try chooseOther(&h, &p, &portal, &abs_buf, &uri_buf);
+    h.clickNode(.button, "Discard");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings(root, h.view.project.root);
+    try std.testing.expect(h.view.document.?.modified());
+    try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "session") != null);
+}
+
 test "Open Folder with unsaved changes, Save: saved, then the switch" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var h: Harness = undefined;

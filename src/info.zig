@@ -443,10 +443,35 @@ pub fn json(w: *std.Io.Writer, title: []const u8, rows: []const Row) !void {
     try s.write(title);
     for (rows) |r| {
         try s.objectField(r.key);
-        try s.write(r.value);
+        // A row read from the system (a shell's --version, a file) may
+        // not be UTF-8: JSON must be.
+        try s.beginWriteRaw();
+        try jsonString(w, r.value);
+        s.endWriteRaw();
     }
     try s.endObject();
     try w.writeByte('\n');
+}
+
+/// `text` as a JSON string, each byte that isn't part of UTF-8 as
+/// U+FFFD.
+fn jsonString(w: *std.Io.Writer, text: []const u8) !void {
+    try w.writeByte('"');
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        const n = std.unicode.utf8ByteSequenceLength(text[i]) catch 0;
+        if (n > 0 and i + n <= text.len and std.unicode.utf8ValidateSlice(text[i .. i + n])) {
+            i += n;
+            continue;
+        }
+        try std.json.Stringify.encodeJsonStringChars(text[start..i], .{}, w);
+        try w.writeAll("\\ufffd");
+        i += 1;
+        start = i;
+    }
+    try std.json.Stringify.encodeJsonStringChars(text[start..], .{}, w);
+    try w.writeByte('"');
 }
 
 // --- the rows
@@ -775,6 +800,16 @@ test "info (#317): in color, the labels and title in amber (24-bit or its neares
     const a16 = w.buffered();
     try testing.expect(std.mem.indexOf(u8, a16, "38;2") == null);
     try testing.expect(std.mem.indexOf(u8, a16, "\x1b[33mBuild:\x1b[0m") != null);
+}
+
+test "info (#317 review): the JSON is valid UTF-8 whatever a row holds" {
+    var buf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try json(&w, "swala", &.{.{ .key = "shell", .label = "Shell", .value = "zsh \xff\xfe 5.9 \"q\" é" }});
+    try testing.expect(std.unicode.utf8ValidateSlice(w.buffered()));
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, w.buffered(), .{});
+    defer parsed.deinit();
+    try testing.expectEqualStrings("zsh \u{fffd}\u{fffd} 5.9 \"q\" é", parsed.value.object.get("shell").?.string);
 }
 
 test "info (#317): the JSON: swala's title and each row by its key" {

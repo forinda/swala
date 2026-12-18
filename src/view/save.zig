@@ -202,8 +202,14 @@ fn switchFolderNow(v: *View, f: *zui.Ui.Frame, path: []const u8) !void {
     // The departing folder's session as it is now: a file just saved
     // from Untitled on the way out included (#182); changes left were
     // discarded, so their backups go (#330).
+    // Not written: the old session still names them, so they'd come
+    // back with the folder; it stays open instead.
+    const session = @import("../session.zig");
     @import("../hot_exit.zig").discard(v);
-    @import("../session.zig").sync(v);
+    if (!session.syncNow(v) and session.keeps(v)) {
+        v.say(.warning, "This folder's session can't be saved, so the changes discarded would come back with it; it stays open. The log says why.", .{});
+        return;
+    }
     if (v.files) |fs| {
         // One editor group again, holding every file (#188).
         try @import("groups.zig").joinAll(v);

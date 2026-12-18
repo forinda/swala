@@ -218,6 +218,11 @@ pub fn current(v: *View, buf: *Session) bool {
     return true;
 }
 
+/// Whether `v`'s folder keeps a session (`syncNow` writes one).
+pub fn keeps(v: *const View) bool {
+    return v.recent_store != null and v.files != null and v.project.root.len > 0 and !v.session_held;
+}
+
 /// Writes the project's session when it changed since last written.
 pub fn sync(v: *View) void {
     _ = syncNow(v);

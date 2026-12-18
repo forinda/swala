@@ -50,6 +50,12 @@ fn secondRun(h2: *Harness, p2: *ProjectFixture, h: *const Harness) !void {
     try std.testing.expect(try session.restore(&h2.view));
 }
 
+/// The session's text, as `sessionText` reads it.
+fn sessionOf(buf: []u8, p: *ProjectFixture, root: []const u8) ![]const u8 {
+    var nbuf: [64]u8 = undefined;
+    return p.tmp.dir.readFile(std.testing.io, session.nameOf(&nbuf, root), buf);
+}
+
 fn untitledText(h2: *Harness) ![]const u8 {
     for (h2.view.files.?.list.items) |o| if (o.doc.isUntitled()) return o.doc.editor.text(std.testing.allocator);
     return error.TestNoUntitled;
@@ -373,4 +379,56 @@ test "hot exit (#330): a sweep while a backup is being written leaves it; the ne
     try settle(&h);
     try h.frame();
     try std.testing.expectEqual(0, try backupCount(&h, &p));
+}
+
+test "hot exit (#330 review): quit writes the session though this run wrote it last (another swala may have since)" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try withStore(&h, &p);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.view.newFile();
+    try h.frame();
+    try typeText(&h, "scratch");
+    h.w.advance(hot_exit.delay_ms * 2);
+    try settle(&h);
+    var sbuf: [4096]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try sessionOf(&sbuf, &p, h.view.project.root), "untitled ") != null);
+    // Another swala on the folder writes its own session.
+    var nbuf: [64]u8 = undefined;
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = session.nameOf(&nbuf, h.view.project.root), .data = "" });
+    h.askClose();
+    try h.frame();
+    try std.testing.expect(h.view.closing);
+    try std.testing.expect(std.mem.indexOf(u8, try sessionOf(&sbuf, &p, h.view.project.root), "untitled ") != null);
+}
+
+test "hot exit (#330 review): a backup made before a save isn't kept after it" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try withStore(&h, &p);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var b: [512]u8 = undefined;
+    try std.testing.expect(try h.view.openFile(try abs(&b, &h, "a.txt")));
+    try h.frame();
+    try typeText(&h, "A");
+    // A job's snapshot of the text as it is, not taken in yet.
+    const o = h.view.files.?.list.items[h.view.files.?.list.items.len - 1];
+    try std.testing.expect(o.doc.modified());
+    const items = try std.testing.allocator.alloc(hot_exit.Job.Item, 1);
+    items[0] = .{ .kept = .{ .serial = o.serial, .n = 9, .ops = o.doc.editor.buffer.log.items.len, .disk = o.doc.disk, .saved = o.doc.saved }, .text = o.doc.editor.buffer.text.clone(), .ok = true };
+    const j = try std.testing.allocator.create(hot_exit.Job);
+    j.* = .{ .gpa = std.testing.allocator, .io = std.testing.io, .dir = p.tmp.dir, .items = items };
+    h.view.backups.job = j;
+    // Saved, then edited again, before it's taken in.
+    h.view.save();
+    try typeText(&h, "C");
+    j.done.store(true, .release);
+    try h.frame();
+    try std.testing.expect(h.view.backups.of(o.serial) == null or h.view.backups.of(o.serial).?.n != 9);
 }

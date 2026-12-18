@@ -899,6 +899,14 @@ pub const View = struct {
         return v.options.conceal and !v.pageShown() and sy.highlights.language.lexer.conceal;
     }
 
+    /// Whether the About tab shows in any group (#317): its rows are
+    /// refreshed while it does.
+    pub fn aboutShownAnywhere(v: *const View) bool {
+        if (v.about_shown) return true;
+        for (v.groups.items) |g| if (g.saved) |s| if (s.about_shown) return true;
+        return false;
+    }
+
     pub fn pageShown(v: *const View) bool {
         return v.welcome_shown or v.settings_shown or v.about_shown;
     }

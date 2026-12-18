@@ -318,13 +318,24 @@ fn lineWithin(gpa: std.mem.Allocator, io: Io, stream: net.Stream, timeout_ms: u3
         if (try posix.poll(&fds, @intCast(@divTrunc(left + std.time.ns_per_ms - 1, std.time.ns_per_ms))) == 0) return error.Timeout;
         const n = try posix.read(stream.socket.handle, &buf);
         if (n == 0) return error.NoReply;
-        if (std.mem.indexOfScalar(u8, buf[0..n], '\n')) |i| {
-            try line.appendSlice(gpa, buf[0..i]);
-            return line.toOwnedSlice(gpa);
-        }
-        if (line.items.len + n > 16 << 20) return error.StreamTooLong;
-        try line.appendSlice(gpa, buf[0..n]);
+        if (try appendLine(gpa, &line, buf[0..n], max_reply)) |_| return line.toOwnedSlice(gpa);
     }
+}
+
+/// The most bytes of a reply line.
+const max_reply = 16 << 20;
+
+/// `chunk` added to the reply `line`, up to its newline: the line when
+/// that ends it, null when more is to come; past `max` bytes refused.
+fn appendLine(gpa: std.mem.Allocator, line: *std.ArrayList(u8), chunk: []const u8, max: usize) !?[]const u8 {
+    if (std.mem.indexOfScalar(u8, chunk, '\n')) |i| {
+        if (line.items.len + i > max) return error.StreamTooLong;
+        try line.appendSlice(gpa, chunk[0..i]);
+        return line.items;
+    }
+    if (line.items.len + chunk.len > max) return error.StreamTooLong;
+    try line.appendSlice(gpa, chunk);
+    return null;
 }
 
 /// Whether the peer of `stream` runs as this process's user (Linux:
@@ -549,4 +560,14 @@ test "callWithin (#317): a swala that never answers is given up on in time" {
     const reply = try callWithin(testing.allocator, testing.io, live_path, "list_commands", null, 2000);
     defer testing.allocator.free(reply);
     try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[{\"name\":\"x\"}]}", reply);
+}
+
+test "a reply's line (#317 review): its limit holds for the piece with the newline too" {
+    var line: std.ArrayList(u8) = .empty;
+    defer line.deinit(testing.allocator);
+    try testing.expectEqual(null, try appendLine(testing.allocator, &line, "abc", 4));
+    try testing.expectError(error.StreamTooLong, appendLine(testing.allocator, &line, "de\n", 4));
+    line.clearRetainingCapacity();
+    try testing.expectEqual(null, try appendLine(testing.allocator, &line, "ab", 4));
+    try testing.expectEqualStrings("abcd", (try appendLine(testing.allocator, &line, "cd\nrest", 4)).?);
 }

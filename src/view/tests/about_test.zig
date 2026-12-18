@@ -89,6 +89,32 @@ test "about (#317 review): in a short window the rows and Copy scroll into view"
     try std.testing.expect(now.y + now.h <= 300);
 }
 
+test "about (#317 review): shown in a group that isn't the active one, it's still shown (its rows kept fresh)" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try about(&h, &p);
+    defer done(&h, &p);
+    h.key(.w, .{ .ctrl = true });
+    try h.frame();
+    // A file shown, to split.
+    var b: [512]u8 = undefined;
+    try std.testing.expect(try h.view.openFile(try std.fmt.bufPrint(&b, "{s}/a.txt", .{h.view.project.root})));
+    try h.frame();
+    try std.testing.expect(!h.view.aboutShownAnywhere());
+    h.key(.backslash, .{ .ctrl = true });
+    try h.frame();
+    try harness.runJsonForTest(&h.view, "{\"show_about\": {}}");
+    try h.frame();
+    try std.testing.expect(h.view.about_shown);
+    h.key(.@"1", .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.about_shown);
+    try std.testing.expect(h.view.aboutShownAnywhere());
+}
+
 test "about (#317): Ctrl+W closes the tab, not the file behind it; opening a file hides it" {
     var h: Harness = undefined;
     try h.init("");
