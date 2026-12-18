@@ -112,7 +112,7 @@ pub const View = struct {
     formatting: ?@import("view/formatting.zig").Running = null,
     /// Linters running (#102).
     linting: @import("view/linting.zig").State = .{},
-    palette_mode: enum { commands, files, themes, symbols, workspace_symbols } = .commands,
+    palette_mode: enum { commands, files, themes, symbols, workspace_symbols, profiles } = .commands,
     /// Signature help (#262): the text and caret when last asked, so a
     /// change asks again.
     sig_asked_ops: usize = 0,
@@ -992,6 +992,16 @@ pub const View = struct {
     /// `new_terminal` (#93): another terminal in the dock.
     pub fn newTerminal(v: *View) Editor.Error!void {
         v.terminals.openNew();
+    }
+
+    /// `new_terminal_with_profile` (#311): the profiles in the palette;
+    /// the one picked opens in a new terminal.
+    pub fn newTerminalWithProfile(v: *View) Editor.Error!void {
+        if (v.terminals.profiles.len == 0) {
+            v.say(.info, "No terminal profiles: set terminal.profiles in config.json (none of /etc/shells' shells were found).", .{});
+            return;
+        }
+        v.openPalette(.profiles) catch return error.OutOfMemory;
     }
 
     pub fn toggleProblems(v: *View) Editor.Error!void {

@@ -612,6 +612,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
         .toggle_terminal => if (!k.repeat) try v.toggleTerminal(),
         .new_terminal => if (!k.repeat) try v.newTerminal(),
+        .new_terminal_with_profile => if (!k.repeat) try v.newTerminalWithProfile(),
         .toggle_source_control => if (!k.repeat) try v.toggleSourceControl(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
         .restrict_folder => if (!k.repeat) try v.restrictFolder(),
@@ -1088,6 +1089,14 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         v.theme_pick.event = .cancel;
     }
     if (v.palette_mode == .symbols or v.palette_mode == .workspace_symbols) return lsp_info.buildPalette(v, f);
+    if (v.palette_mode == .profiles) {
+        const ps = v.terminals.profiles;
+        const items = try f.arena.alloc(zui.widgets.PaletteItem, ps.len);
+        for (ps, items) |p, *it| it.* = .{ .label = p.name, .detail = p.path };
+        const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .label = "Terminal profile", .placeholder = "Select a profile for the new terminal", .return_focus = v.palette_return }) orelse return false;
+        v.terminals.openProfile(chosen);
+        return false;
+    }
     if (v.palette_mode == .files) {
         const items = try f.arena.alloc(zui.widgets.PaletteItem, v.project_files.len);
         for (v.project_files, items) |p, *it| it.* = .{ .label = p };
@@ -1325,7 +1334,7 @@ fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, bac
 /// editing (Ctrl+C, Ctrl+W, Ctrl+K are the shell's).
 fn terminalPasses(a: @import("../keymap.zig").Action) bool {
     return switch (a) {
-        .open_palette, .quick_open, .toggle_terminal, .new_terminal, .toggle_problems, .toggle_maximized_panel, .open_settings, .next_tab, .previous_tab, .switch_tab, .switch_tab_back, .focus_explorer, .focus_problems, .open_project_search, .select_theme => true,
+        .open_palette, .quick_open, .toggle_terminal, .new_terminal, .new_terminal_with_profile, .toggle_problems, .toggle_maximized_panel, .open_settings, .next_tab, .previous_tab, .switch_tab, .switch_tab_back, .focus_explorer, .focus_problems, .open_project_search, .select_theme => true,
         else => false,
     };
 }

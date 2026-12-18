@@ -33,6 +33,14 @@
   "terminal.font": null,
   "terminal.font_size": null,
 
+  // Terminal profiles: programs a new terminal can run, by name, each a
+  // "path" (absolute or found on PATH), "args", "env" (null unsets) and
+  // "cwd". None set: the shells in /etc/shells are offered. A folder's
+  // own profiles apply once it's trusted.
+  "terminal.profiles": {},
+  // The profile Ctrl+` and Ctrl+Shift+` open; null: $SHELL.
+  "terminal.default_profile": null,
+
   // The whole window's zoom in percent, 50 to 300. Ctrl+Shift+= and
   // Ctrl+Shift+- zoom it for the run.
   "window_zoom": 100,
