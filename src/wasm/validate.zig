@@ -292,7 +292,7 @@ pub const Instr = struct {
 
 /// The op `<t>.const` and the binary op `b` after it fuse into, if any:
 /// the constant becomes `b`'s second operand.
-fn fusedImm(c: Op, b: Op) ?Op {
+pub fn fusedImm(c: Op, b: Op) ?Op {
     const n = @backingInt(b);
     const ok = switch (c) {
         .@"i32.const" => (n >= 0x46 and n <= 0x4f) or (n >= 0x6a and n <= 0x78),
@@ -973,10 +973,10 @@ const V = struct {
     }
 };
 
-const Sig = struct { a: ValType, b: ?ValType = null, out: ValType };
+pub const Sig = struct { a: ValType, b: ?ValType = null, out: ValType };
 
-/// A numeric instruction's operand and result types.
-fn numSig(op: u8) Sig {
+/// A numeric instruction's operand and result types (0x45 to 0xc4).
+pub fn numSig(op: u8) Sig {
     const i: ValType = .i32;
     const I: ValType = .i64;
     const f: ValType = .f32;

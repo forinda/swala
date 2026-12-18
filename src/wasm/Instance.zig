@@ -20,6 +20,7 @@ const std = @import("std");
 const reader = @import("reader.zig");
 const validate = @import("validate.zig");
 const interp = @import("interp.zig");
+const verify = @import("verify.zig");
 const Module = reader.Module;
 const FuncType = reader.FuncType;
 const ValType = reader.ValType;
@@ -92,6 +93,9 @@ pub const InitError = Trap || error{
     /// An import with nothing given for it, or something of another kind
     /// or type; `Diagnostics.message` says which.
     Unlinked,
+    /// The module's compiled code would take the interpreter out of its
+    /// stack or its tables (`verify.zig`, #291): a validator bug.
+    Invalid,
 };
 
 pub const CallError = Trap || error{
@@ -149,6 +153,7 @@ pub fn init(gpa: std.mem.Allocator, m: *const Module, imports: []const Extern, o
     inst.hosts = try hosts.toOwnedSlice(gpa);
     inst.globals = try globals.toOwnedSlice(gpa);
     inst.func_types = try func_types.toOwnedSlice(gpa);
+    try verify.check(gpa, m, inst.func_types, inst.globals.len, diag);
     if (m.memories.len == 1) {
         const l = m.memories[0];
         inst.has_memory = true;
