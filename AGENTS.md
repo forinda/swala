@@ -119,7 +119,9 @@ Claude Code setup in `.claude/`:
 
 - **Agents** (`agents/`): `planner` (read-only; returns a story's plan, decisions for the maintainer first) and
   read-only reviewers: `ui-reviewer`, `a11y-reviewer`, `editor-reviewer` (commands, keymaps, undo, large files),
-  `zui-boundary` (editor code stays here; zui needs become zui issues).
+  `zui-boundary` (editor code stays here; zui needs become zui issues); `swala-content` (the live series' YouTube
+  titles, descriptions, tags, content plan and SVG posters, from the repo's facts; drafts only; zui's is `zui-content`
+  in z-ui).
 - **Skill** `skills/story/SKILL.md`: a story from issue to PR, and which reviewers run for which changes.
 - **Hooks** (`settings.json`, scripts in `hooks/`): `zig fmt --check` on each edited `.zig` file; a refusal of
   `git commit` and `gh` text naming projects outside this work; for the planner and reviewers (in their frontmatter),
