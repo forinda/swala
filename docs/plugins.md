@@ -136,7 +136,9 @@ was.
 `swala --plugin check <folder>...` checks plugins as swala reads them and as the
 [plugins repo](https://github.com/forinda/swala-plugins) takes them: every problem is printed with its place and the
 exit status is 1 on any. Beyond the manifest, it wants `authors` and `tags`, a grammar library for each target the
-repo builds (`x86_64-linux`, `aarch64-linux`), the one for this system loading, and the queries compiling. A
+repo builds (`x86_64-linux`, `aarch64-linux`), each at most 32 MiB, the one for this system loading, and the
+queries compiling; and the folder no more than an install takes (128 MiB unpacked, 4096 files and folders). The
+largest grammars fit well: SQL's library is 13.6 MB, C++'s, C#'s and Kotlin's 5–6 MB, each built in seconds. A
 grammar's `source` (`{ "repository": "https://…", "rev": "<40 hex>", "path": "src" }`) is what the repo builds it
 from. Loading a grammar runs its code: check only plugins you would install.
 

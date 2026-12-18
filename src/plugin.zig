@@ -41,6 +41,7 @@ const lexer = @import("syntax/lexer.zig");
 const highlight = @import("syntax/highlight.zig");
 const ColorTheme = @import("theme.zig").Theme;
 const code_plugin = @import("code_plugin.zig");
+const plugin_archive = @import("plugin_archive.zig");
 
 const log = std.log.scoped(.swala);
 
@@ -359,6 +360,10 @@ pub fn languagesOf(a: std.mem.Allocator, enabled: []const *const Plugin) error{O
 
 /// Grammars read from one manifest; the rest are left out.
 pub const max_grammars = 16;
+/// A grammar's library for one system, at most (#318): the largest the
+/// plugins repo builds (SQL's, 13.6 MB; C++, C#, Kotlin's 5–6 MB) with
+/// room to grow. `--plugin check` refuses one over it.
+pub const max_library = 32 * 1024 * 1024;
 /// A query file's size limit, in bytes.
 pub const max_query = 1024 * 1024;
 
@@ -1263,6 +1268,37 @@ fn symbolOk(s: []const u8) bool {
     return true;
 }
 
+fn mib(n: u64) f64 {
+    return @as(f64, @floatFromInt(n)) / (1024 * 1024);
+}
+
+/// Warns when the plugin folder `dir` is more than an install unpacks
+/// (#318: `plugin_archive.max_unpacked` bytes, `max_entries` entries):
+/// packaged, swala would refuse it.
+fn installable(a: std.mem.Allocator, io: Io, dir: []const u8) error{OutOfMemory}!void {
+    var d = Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch |e| {
+        warn("{s}: {t}", .{ dir, e });
+        return;
+    };
+    defer d.close(io);
+    var w = try d.walk(a);
+    defer w.deinit();
+    var bytes: u64 = 0;
+    var entries: usize = 0;
+    while (w.next(io) catch |e| {
+        warn("{s}: {t}", .{ dir, e });
+        return;
+    }) |e| {
+        entries += 1;
+        if (e.kind != .file) continue;
+        const st = e.dir.statFile(io, e.basename, .{ .follow_symlinks = false }) catch continue;
+        bytes += st.size;
+    }
+    // The archive holds the folder too.
+    if (entries + 1 > plugin_archive.max_entries) warn("{s}: {d} files and folders, over the {d} an install takes", .{ dir, entries + 1, plugin_archive.max_entries });
+    if (bytes > plugin_archive.max_unpacked) warn("{s}: {d:.1} MiB, over the {d} MiB an install unpacks", .{ dir, mib(bytes), plugin_archive.max_unpacked >> 20 });
+}
+
 /// The targets the plugins repo builds grammars for (#97): a grammar
 /// plugin ships a library for each.
 pub const targets = [_][]const u8{ "x86_64-linux", "aarch64-linux" };
@@ -1294,6 +1330,7 @@ pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []
     const text = try readFile(a, io, manifest, max_manifest) orelse return problems - before;
     var p = try parse(a, text, std.fs.path.basename(dir), dir, .user, swala_version) orelse return problems - before;
     p.grammars = try readQueries(a, io, p.grammars);
+    try installable(a, io, dir);
     if (p.authors.len == 0) warn("{s}: authors: none; the plugins repo needs one at least", .{manifest});
     if (p.tags.len == 0) warn("{s}: tags: none; the plugins repo needs one at least", .{manifest});
     if (p.code) |c| if (try moduleOf(a, io, c)) |bytes| {
@@ -1313,7 +1350,12 @@ pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []
         for (need) |t| {
             const os = std.meta.stringToEnum(std.Target.Os.Tag, t[(std.mem.indexOfScalar(u8, t, '-') orelse 0) + 1 ..]) orelse .linux;
             const lib = try std.fmt.allocPrint(a, "{s}/grammars/{s}/{s}{s}", .{ dir, name, t, os.dynamicLibSuffix() });
-            Io.Dir.cwd().access(io, lib, .{}) catch warn("{s}: grammar {s}: no library for {s}", .{ lib, name, t });
+            const st = Io.Dir.cwd().statFile(io, lib, .{}) catch {
+                warn("{s}: grammar {s}: no library for {s}", .{ lib, name, t });
+                continue;
+            };
+            // Within the budget (#318).
+            if (st.size > max_library) warn("{s}: grammar {s}: {d:.1} MiB, over swala's {d} MiB for a grammar's library", .{ lib, name, mib(st.size), max_library >> 20 });
         }
         // This system's library, whatever the repo builds; a build that
         // loads none (Windows) can't check it.
@@ -2570,6 +2612,59 @@ test "check (#234): a plugin's code is read and checked" {
         , .{i}) });
         if (c.module) |m| try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/p.wasm", .{dir}), .data = m });
         try testing.expectEqual(c.problems, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
+    }
+}
+
+test "check (#318): a grammar's library over its budget, a plugin over what an install takes, refused" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // refusals warn
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    // Each case a plugin with a grammar, its library for another system
+    // `lib` bytes (sparse: nothing written), `extra` bytes and `files`
+    // files more; this system's library missing, so each case has that
+    // problem and the budgets' on top.
+    const other = if (builtin.cpu.arch == .aarch64) "x86_64-linux" else "aarch64-linux";
+    const cases = [_]struct { lib: u64, extra: u64 = 0, files: usize = 0, over: usize }{
+        .{ .lib = 1, .over = 0 },
+        .{ .lib = max_library, .over = 0 },
+        .{ .lib = max_library + 1, .over = 1 },
+        // Past what an install unpacks, by bytes, then by entries.
+        .{ .lib = 1, .extra = plugin_archive.max_unpacked, .over = 1 },
+        .{ .lib = 1, .files = plugin_archive.max_entries, .over = 1 },
+        .{ .lib = 1, .files = plugin_archive.max_entries - 8, .over = 0 },
+    };
+    var base: ?usize = null;
+    for (cases, 0..) |c, i| {
+        const dir = try std.fmt.allocPrint(a, "{s}/big{d}", .{ root, i });
+        try Io.Dir.cwd().createDirPath(testing.io, try std.fmt.allocPrint(a, "{s}/grammars/big", .{dir}));
+        try Io.Dir.cwd().createDirPath(testing.io, try std.fmt.allocPrint(a, "{s}/queries", .{dir}));
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/plugin.json", .{dir}), .data = try std.fmt.allocPrint(a,
+            \\{{ "schema": 1, "id": "big{d}", "name": "B", "version": "1.0.0", "swala": ">=0.1.0", "authors": ["A"], "tags": ["big"],
+            \\  "contributes": {{ "grammars": [ {{ "name": "big", "file_types": [".big"], "highlights": "queries/highlights.scm" }} ] }} }}
+        , .{i}) });
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/queries/highlights.scm", .{dir}), .data = "(identifier) @variable\n" });
+        const sparse = struct {
+            fn make(path: []const u8, len: u64) !void {
+                const f = try Io.Dir.cwd().createFile(testing.io, path, .{});
+                defer f.close(testing.io);
+                try f.setLength(testing.io, len);
+            }
+        };
+        try sparse.make(try std.fmt.allocPrint(a, "{s}/grammars/big/{s}.so", .{ dir, other }), c.lib);
+        if (c.extra > 0) try sparse.make(try std.fmt.allocPrint(a, "{s}/data.bin", .{dir}), c.extra);
+        for (0..c.files) |k| try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/queries/q{d}.scm", .{ dir, k }), .data = "" });
+        const n = try check(testing.allocator, testing.io, dir, "1.0.0", &.{other});
+        const b = base orelse blk: {
+            base = n;
+            break :blk n;
+        };
+        try testing.expectEqual(b + c.over, n);
     }
 }
 
