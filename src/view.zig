@@ -609,6 +609,10 @@ pub const View = struct {
     pub const toggleExplorer = input.toggleExplorer;
     pub const toggleSourceControl = input.toggleSourceControl;
     pub const focusExplorer = input.focusExplorer;
+    pub const newFileInExplorer = input.newFileInExplorer;
+    pub const newFolderInExplorer = input.newFolderInExplorer;
+    pub const refreshExplorer = input.refreshExplorer;
+    pub const collapseExplorer = input.collapseExplorer;
     pub const zoomIn = input.zoomIn;
     pub const zoomOut = input.zoomOut;
     pub const zoomReset = input.zoomReset;
@@ -1284,7 +1288,10 @@ pub const View = struct {
             const inset = 12 * f.scale;
             try f.add(.{ .rect = .{ .rect = .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, .color = f.theme.colors.surface } });
             const heading = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else std.fs.path.basename(v.project.root);
-            if (sr.w > 2 * inset) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
+            // The explorer's tools at the header's end (#355).
+            const tools = v.explorer.shown and !v.scm.shown and !v.outline_shown and !v.plugins_shown;
+            const tools_w = if (tools) try explorerTools(v, f, .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }) else 0;
+            if (sr.w > 2 * inset + tools_w) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset - tools_w, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
             side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
         }
         // The window's focus back: the repository and the files may have
@@ -1325,7 +1332,7 @@ pub const View = struct {
                 if (try v.openFile(path)) moved = true;
                 v.diff_view.open(null);
             };
-        } else if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r)) |pick| {
+        } else if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r, if (v.project.background) |bg| bg.io else null, v.project.root)) |pick| {
             if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
         };
         v.settings_area = null;
@@ -1776,4 +1783,38 @@ test "Ctrl+W on the Welcome tab closes it, not the file behind it" {
     try h.frame();
     try std.testing.expect(!h.view.welcome);
     try @import("view/test_harness.zig").expectContents(&h, "cat");
+}
+
+/// The explorer header's buttons (#355), right to left from `head`'s
+/// end: Collapse All, Refresh, New Folder, New File, each its command
+/// and its keys in the tooltip. The width they take; none when the bar
+/// is too narrow for them (the folder's name is cut short first).
+fn explorerTools(v: *View, f: *zui.Ui.Frame, head: zui.DrawList.Rect) !f32 {
+    const lucide = zui.icons.lucide;
+    const s = f.scale;
+    const b = @round(@min(head.h, 26 * s));
+    const gap = @round(2 * s);
+    const tools = [_]struct { icon: zui.icons.Icon, name: []const u8, action: @import("keymap.zig").Action }{
+        .{ .icon = lucide.file_plus, .name = "New File", .action = .new_file_in_explorer },
+        .{ .icon = lucide.folder_plus, .name = "New Folder", .action = .new_folder_in_explorer },
+        .{ .icon = lucide.refresh_cw, .name = "Refresh", .action = .refresh_explorer },
+        .{ .icon = lucide.chevrons_down_up, .name = "Collapse All", .action = .collapse_explorer },
+    };
+    const w = tools.len * (b + gap) + @round(8 * s);
+    if (head.w < w + 24 * s) return 0;
+    var x = head.x + head.w - w;
+    for (tools, 0..) |t, i| {
+        var buf: [64]u8 = undefined;
+        const keys = v.keymap.shortcut(&buf, @tagName(t.action));
+        const tip = if (keys) |k| try std.fmt.allocPrint(f.arena, "{s} ({s})", .{ t.name, k }) else t.name;
+        if (try zui.widgets.iconButton(f, @src(), .{ .x = x, .y = head.y + @round((head.h - b) / 2), .w = b, .h = b }, t.icon, tip, .{ .variant = .flat, .key = i })) switch (t.action) {
+            .new_file_in_explorer => try v.newFileInExplorer(),
+            .new_folder_in_explorer => try v.newFolderInExplorer(),
+            .refresh_explorer => try v.refreshExplorer(),
+            .collapse_explorer => try v.collapseExplorer(),
+            else => {},
+        };
+        x += b + gap;
+    }
+    return w;
 }

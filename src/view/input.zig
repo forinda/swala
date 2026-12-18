@@ -611,6 +611,10 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .focus_explorer => if (!k.repeat) try v.focusExplorer(),
         .focus_problems => if (!k.repeat) try v.focusProblems(),
         .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
+        .new_file_in_explorer => if (!k.repeat) try v.newFileInExplorer(),
+        .new_folder_in_explorer => if (!k.repeat) try v.newFolderInExplorer(),
+        .refresh_explorer => if (!k.repeat) try v.refreshExplorer(),
+        .collapse_explorer => if (!k.repeat) try v.collapseExplorer(),
         .toggle_terminal => if (!k.repeat) try v.toggleTerminal(),
         .new_terminal => if (!k.repeat) try v.newTerminal(),
         .new_terminal_with_profile => if (!k.repeat) {
@@ -725,6 +729,38 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
 
 /// Ctrl+Shift+E (#145): the explorer shown (in Source Control's place)
 /// and given the keys; shown already, only the keys.
+/// The explorer shown in the side bar (the views in its place hidden).
+fn showExplorer(v: *View) Editor.Error!bool {
+    if (!v.hasProject()) return false;
+    v.scm.shown = false;
+    v.outline_shown = false;
+    v.plugins_shown = false;
+    if (!v.explorer.shown) try toggleExplorer(v);
+    return v.explorer.shown;
+}
+
+/// New File in the explorer (#355): a name field under the selected
+/// folder; slashes make folders.
+pub fn newFileInExplorer(v: *View) Editor.Error!void {
+    if (try showExplorer(v)) try v.explorer.startNew(v.editor.gpa, .file);
+}
+
+/// New Folder in the explorer (#355).
+pub fn newFolderInExplorer(v: *View) Editor.Error!void {
+    if (try showExplorer(v)) try v.explorer.startNew(v.editor.gpa, .folder);
+}
+
+/// The explorer's tree read again from the disk (#355).
+pub fn refreshExplorer(v: *View) Editor.Error!void {
+    if (!try showExplorer(v)) return;
+    try v.explorer.refresh(v.editor.gpa, if (v.project.background) |bg| bg.io else null, v.project.root);
+}
+
+/// Every folder of the explorer closed (#355).
+pub fn collapseExplorer(v: *View) Editor.Error!void {
+    if (try showExplorer(v)) try v.explorer.collapseAll(v.editor.gpa);
+}
+
 pub fn focusExplorer(v: *View) Editor.Error!void {
     if (!v.hasProject()) return;
     v.scm.shown = false;
