@@ -13,7 +13,13 @@ const View = view_mod.View;
 const nodeOf = harness.nodeOf;
 const problemsList = harness.problemsList;
 
-test "lsp: the pointer resting on a name asks the server; the answer's first line is a tooltip until the pointer moves on" {
+/// Whether a node of the window says `text`.
+fn says(r: *LspRig, text: []const u8) bool {
+    for (r.ui.semantics) |n| if (std.mem.eql(u8, n.label, text)) return true;
+    return false;
+}
+
+test "lsp: the pointer resting on a name asks the server; the whole answer is a card until the pointer leaves it and the name (#367)" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;
     try r.init("const abc = 1;\nconst d = abc;\n");
@@ -25,24 +31,31 @@ test "lsp: the pointer resting on a name asks the server; the answer's first lin
     try r.frame();
     try std.testing.expectEqual(1, r.count("textDocument/hover"));
     try std.testing.expectEqual(7, (try r.last("textDocument/hover")).object.get("params").?.object.get("position").?.object.get("character").?.integer);
-    try r.answer("textDocument/hover", "{\"contents\":{\"kind\":\"markdown\",\"value\":\"```zig\\nconst abc: comptime_int\\n```\\nA number.\"},\"range\":{\"start\":{\"line\":0,\"character\":6},\"end\":{\"line\":0,\"character\":9}}}");
-    _ = nodeOf(&r.ui, .tooltip, "const abc: comptime_int…") orelse return error.TestExpectedTooltip;
+    try r.answer("textDocument/hover", "{\"contents\":{\"kind\":\"markdown\",\"value\":\"```zig\\nconst abc: comptime_int\\n```\\nA **number**, see `abc`.\"},\"range\":{\"start\":{\"line\":0,\"character\":6},\"end\":{\"line\":0,\"character\":9}}}");
+    _ = nodeOf(&r.ui, .tooltip, "Documentation") orelse return error.TestExpectedCard;
+    // Whole: the signature and the words, Markdown's marks drawn.
+    try std.testing.expect(says(&r, "const abc: comptime_int"));
+    try std.testing.expect(says(&r, "A number, see abc."));
+    try @import("zui").testing.golden.expectMatchesFile(r.w.bitmap(), "src/testdata/golden/hover_card.png");
     // Along the name: the same answer, nothing asked again.
     r.w.inject(.{ .pointer_motion = r.at(0, 8.5) });
     try r.frame();
-    _ = nodeOf(&r.ui, .tooltip, "const abc: comptime_int…") orelse return error.TestExpectedTooltip;
+    _ = nodeOf(&r.ui, .tooltip, "Documentation") orelse return error.TestExpectedCard;
     try std.testing.expectEqual(1, r.count("textDocument/hover"));
-    // By the name, not the row's start.
-    const tip = nodeOf(&r.ui, .tooltip, "const abc: comptime_int…").?;
-    try std.testing.expect(@abs(tip.bounds.x - r.at(0, 6).x) < r.view.geometry.column_w);
-    // Onto the tooltip, below the name (WCAG 1.4.13): it stays.
-    r.w.inject(.{ .pointer_motion = .{ .x = tip.bounds.x + tip.bounds.w / 2, .y = tip.bounds.y + tip.bounds.h / 2 } });
+    // By the name (moved left only to stay in the window), below it.
+    const card = nodeOf(&r.ui, .tooltip, "Documentation").?;
+    try std.testing.expect(card.bounds.x <= r.at(0, 6).x + r.view.geometry.column_w);
+    try std.testing.expect(card.bounds.x >= 0 and card.bounds.x + card.bounds.w <= @as(f32, @floatFromInt(r.w.width)) + 1);
+    try std.testing.expect(card.bounds.y >= r.at(0, 6).y);
+    // Onto the card (WCAG 1.4.13): it stays.
+    r.w.inject(.{ .pointer_motion = .{ .x = card.bounds.x + card.bounds.w / 2, .y = card.bounds.y + card.bounds.h / 2 } });
     try r.frame();
-    _ = nodeOf(&r.ui, .tooltip, "const abc: comptime_int…") orelse return error.TestExpectedTooltip;
-    r.w.inject(.{ .pointer_motion = r.at(1, 1) });
+    _ = nodeOf(&r.ui, .tooltip, "Documentation") orelse return error.TestExpectedCard;
+    // Off both (the row's start, left of the name, above the card): gone.
+    r.w.inject(.{ .pointer_motion = r.at(0, 1) });
     try r.frame();
     try r.frame();
-    try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "const abc: comptime_int…"));
+    try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "Documentation"));
     // Past a line's end, nothing is asked.
     r.w.inject(.{ .pointer_motion = r.at(0, 30) });
     try r.frame();
@@ -51,7 +64,7 @@ test "lsp: the pointer resting on a name asks the server; the answer's first lin
     try std.testing.expectEqual(1, r.count("textDocument/hover"));
 }
 
-test "lsp: typing with the pointer still asks nothing and shows no tooltip; show_hover isn't undone by a resting pointer" {
+test "lsp: typing with the pointer still asks nothing and hides the card; show_hover isn't undone by a resting pointer" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;
     try r.init("const abc = 1;\nconst d = abc;\n");
@@ -61,7 +74,7 @@ test "lsp: typing with the pointer still asks nothing and shows no tooltip; show
     r.w.advance(View.hover_rest_ms + 10);
     try r.frame();
     try r.answer("textDocument/hover", "{\"contents\":\"abc: comptime_int\",\"range\":{\"start\":{\"line\":0,\"character\":6},\"end\":{\"line\":0,\"character\":9}}}");
-    _ = nodeOf(&r.ui, .tooltip, "abc: comptime_int") orelse return error.TestExpectedTooltip;
+    _ = nodeOf(&r.ui, .tooltip, "Documentation") orelse return error.TestExpectedCard;
     try r.view.runLocal(.{ .select = .{ .tail = 29, .head = 29 } });
     for (0..3) |_| {
         r.w.inject(.{ .text = .init("x") });
@@ -70,7 +83,7 @@ test "lsp: typing with the pointer still asks nothing and shows no tooltip; show
         try r.frame();
     }
     try std.testing.expectEqual(1, r.count("textDocument/hover"));
-    try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "abc: comptime_int"));
+    try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "Documentation"));
     // Ctrl+K Ctrl+I with the pointer resting elsewhere: the caret's.
     try r.view.runLocal(.{ .select = .{ .tail = 7, .head = 7 } });
     r.key(.k, .{ .ctrl = true });

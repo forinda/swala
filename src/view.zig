@@ -442,6 +442,11 @@ pub const View = struct {
     /// is off its row (on the tooltip, WCAG 1.4.13; zui hides it once
     /// the pointer leaves both).
     hover_tip: ?struct { rect: zui.DrawList.Rect, key: u64 } = null,
+    /// Where the pointer's hover card was drawn last (#367): the pointer
+    /// on it keeps it.
+    hover_card: ?zui.DrawList.Rect = null,
+    /// A key hid the card: none until the pointer moves.
+    tip_hushed: bool = false,
     /// The `show_hover` popup's text (its id), and whether a second
     /// Ctrl+K Ctrl+I asked for the keys to go into it.
     hover_label: zui.Id = .none,
