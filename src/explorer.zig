@@ -14,14 +14,18 @@
 // ponytail: the whole tree is walked when the bar is shown (48 ms on
 // angular's 11,729 files), not each folder as it opens; nothing watches
 // the disk: the tree is read again when the window gets the focus back
-// and after Save As (`refresh`). Empty folders aren't listed (the walk
-// lists files).
+// and after Save As (`refresh`).
 
 const std = @import("std");
 const zui = @import("zui");
 const walk = @import("project/walk.zig");
 
 const log = std.log.scoped(.swala);
+
+const naming_src = namingSrc();
+fn namingSrc() std.builtin.SourceLocation {
+    return @src();
+}
 
 /// A file or folder of the tree.
 const Node = struct {
@@ -70,8 +74,13 @@ pub const Explorer = struct {
     /// The file pressed last and when (frame clock): a second press on
     /// it soon after is a double click (#142).
     last_press: ?struct { node: usize, ms: i64 } = null,
+    naming: ?Naming = null,
+    /// The last press below the rows, for a double click there.
+    last_empty_ms: i64 = std.math.minInt(i64) / 2,
+    label_buf: [256]u8 = undefined,
 
     pub fn deinit(e: *Explorer, gpa: std.mem.Allocator) void {
+        e.cancelNew(gpa);
         e.nodes.deinit(gpa);
         e.rows.deinit(gpa);
         e.row_info.deinit(gpa);
@@ -104,7 +113,7 @@ pub const Explorer = struct {
             return e.flatten(gpa);
         };
         defer dir.close(io);
-        const paths = try walk.files(a, io, dir, .{ .hidden = true }, null);
+        const paths = try walk.files(a, io, dir, .{ .hidden = true, .folders = true }, null);
         // Each folder's node by its path, then its children as found.
         var folders: std.StringHashMapUnmanaged(u32) = .empty;
         var kids: std.ArrayList(std.ArrayList(u32)) = .empty;
@@ -126,6 +135,8 @@ pub const Explorer = struct {
                 parent = got.value_ptr.*;
                 start = slash + 1;
             }
+            // A folder listed alone (empty, #355): its node made above.
+            if (start == path.len) continue;
             const k: u32 = @intCast(e.nodes.items.len);
             try e.nodes.append(gpa, .{ .name = path[start..], .path = path, .folder = false, .depth = depth });
             try kids.append(a, .empty);
@@ -216,8 +227,17 @@ pub const Explorer = struct {
     /// for the preview tab (#142).
     pub const Pick = struct { path: []const u8, pin: bool };
 
-    pub fn build(e: *Explorer, f: *zui.Ui.Frame, gpa: std.mem.Allocator, rect: zui.DrawList.Rect) !?Pick {
-        try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
+    pub fn build(e: *Explorer, f: *zui.Ui.Frame, gpa: std.mem.Allocator, rect_in: zui.DrawList.Rect, io: ?std.Io, root: []const u8) !?Pick {
+        try f.add(.{ .rect = .{ .rect = rect_in, .color = f.theme.colors.surface } });
+        var rect = rect_in;
+        var made: ?Pick = null;
+        // New File / New Folder's field above the tree (#355).
+        // ponytail: above the tree, not a row in it at its folder.
+        if (e.naming != null) {
+            const used = try e.buildNaming(f, gpa, rect, io, root, &made);
+            rect.y += used;
+            rect.h = @max(0, rect.h - used);
+        }
         // Letters typed in the tree: type to find (#147).
         if (e.list_id != .none) for (f.events, 0..) |ev, i| {
             if (ev == .text and f.targets[i] == e.list_id) e.typeAhead(ev.text.slice(), f.time_ms);
@@ -228,10 +248,12 @@ pub const Explorer = struct {
             f.focus(l.id);
             e.focus_list = false;
         }
+        var rows_end = rect.y;
         while (l.next() catch |err| {
             _ = try l.end();
             return err;
         }) |row| {
+            rows_end = @max(rows_end, row.rect.y + row.rect.h);
             const n = e.nodes.items[e.rows.items[row.index]];
             const name = e.labelOf(row.index);
             f.semantics.nodes.items[row.node].label = name;
@@ -248,6 +270,15 @@ pub const Explorer = struct {
             try zui.widgets.label(f, .{ .x = x, .y = content.y, .w = @max(0, content.x + content.w - x), .h = content.h }, name, .{});
         }
         const r = try l.end();
+        // A double click below the rows: New File at the root (#355).
+        for (f.events) |ev| if (ev == .pointer_button and ev.pointer_button.pressed and ev.pointer_button.button == .left) {
+            const b = ev.pointer_button;
+            if (b.x < rect.x or b.x >= rect.x + rect.w or b.y < rows_end or b.y >= rect.y + rect.h) continue;
+            if (f.time_ms - e.last_empty_ms <= (f.system.double_click_ms orelse 400)) {
+                e.last_empty_ms = std.math.minInt(i64) / 2;
+                try e.startNewIn(gpa, .file, "");
+            } else e.last_empty_ms = f.time_ms;
+        };
         // The result names rows as built; each becomes its node before
         // any of them changes the rows (an arrow click closing a folder
         // and Right in one frame: Right's row may be gone).
@@ -272,7 +303,55 @@ pub const Explorer = struct {
                 chosen = .{ .path = try f.arena.dupe(u8, n.path), .pin = r.pressed == null or double };
             }
         }
-        return chosen;
+        return made orelse chosen;
+    }
+
+    /// The name field: Enter makes it (a file then opens, in `made`),
+    /// Escape closes; why it can't be made said under it. Its height.
+    fn buildNaming(e: *Explorer, f: *zui.Ui.Frame, gpa: std.mem.Allocator, rect: zui.DrawList.Rect, io: ?std.Io, root: []const u8, made: *?Pick) !f32 {
+        const ws = zui.widgets;
+        const n = &e.naming.?;
+        const s = f.scale;
+        const pad = @round(8 * s);
+        const label = n.label(&e.label_buf);
+        const opts: ws.FieldOptions = .{ .hint = "Enter makes it, Escape cancels. Slashes make folders.", .@"error" = n.why };
+        const w = @max(0, rect.w - 2 * pad);
+        const fc = try ws.fieldContent(f, label, try ws.fixedContent(f, w, ws.controlHeight(f)), opts);
+        const h = @ceil(fc.height(fc.ctx, w));
+        const fr = try ws.beginField(f, @src(), .{ .x = rect.x + pad, .y = rect.y + pad, .w = w, .h = h }, label, opts);
+        const field_id = f.id(naming_src, 0);
+        if (n.focus) {
+            f.focus(field_id);
+            n.focus = false;
+        }
+        var escape = false;
+        for (f.events, 0..) |ev, i| if (ev == .key and ev.key.pressed and ev.key.key == .escape and f.targets[i] == field_id) {
+            escape = true;
+        };
+        const res = try ws.textInput(f, naming_src, fr.control, gpa, &n.text, .{});
+        try ws.endField(f, fr);
+        if (res.changed) n.why = null;
+        if (escape) {
+            e.cancelNew(gpa);
+            e.focus_list = true;
+        } else if (res.submitted) {
+            n.why = refusal(n.text.items);
+            if (n.why == null) if (io) |io_| {
+                const kind = n.kind;
+                if (make(gpa, io_, root, n.parent.items, n.text.items, kind)) |path| {
+                    defer gpa.free(path);
+                    e.cancelNew(gpa);
+                    try e.refresh(gpa, io_, root);
+                    try e.revealPath(gpa, path);
+                    if (kind == .file) made.* = .{ .path = try f.arena.dupe(u8, path), .pin = true } else e.focus_list = true;
+                } else |err| n.why = switch (err) {
+                    error.Exists => "Something by that name is there already.",
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => "It couldn't be made there.",
+                };
+            };
+        }
+        return h + 2 * pad;
     }
 
     /// Row `r`'s label: its name, or a compact chain's names (`a/b/c`).
@@ -348,6 +427,124 @@ pub const Explorer = struct {
         if (selected) |p| for (e.rows.items, 0..) |k, row| {
             if (std.mem.eql(u8, e.nodes.items[k].path, p)) e.selected = row;
         };
+    }
+
+    /// What New File and New Folder make (#355).
+    pub const Kind = enum { file, folder };
+
+    /// New File's or New Folder's name being typed: where it goes (a
+    /// folder's path from the root, "" the root), what's typed, and why
+    /// it was refused, said under the field.
+    pub const Naming = struct {
+        kind: Kind,
+        parent: std.ArrayList(u8) = .empty,
+        text: std.ArrayList(u8) = .empty,
+        why: ?[]const u8 = null,
+        /// The field takes the keys in its first frame.
+        focus: bool = true,
+
+        fn deinit(n: *Naming, gpa: std.mem.Allocator) void {
+            n.parent.deinit(gpa);
+            n.text.deinit(gpa);
+        }
+
+        /// The field's label: "New file in src", in `buf`.
+        pub fn label(n: *const Naming, buf: []u8) []const u8 {
+            const what = if (n.kind == .file) "New file in " else "New folder in ";
+            const where = if (n.parent.items.len == 0) "the folder's root" else n.parent.items;
+            return std.fmt.bufPrint(buf, "{s}{s}", .{ what, where }) catch what;
+        }
+    };
+
+    /// Why `name` (typed: slashes make folders) can't be made, in words;
+    /// null when it can.
+    pub fn refusal(name_in: []const u8) ?[]const u8 {
+        const name = std.mem.trim(u8, name_in, " \t");
+        if (name.len == 0) return "Type a name.";
+        if (name[0] == '/' or std.fs.path.isAbsolute(name)) return "A name inside the folder, not an absolute path.";
+        if (std.mem.indexOfAny(u8, name, "\\\x00") != null) return "A name can't have a backslash or a NUL.";
+        var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, name, "/"), '/');
+        while (it.next()) |part| {
+            if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return "A name can't be . or .., or have an empty part.";
+        }
+        return null;
+    }
+
+    pub const MakeError = error{ OutOfMemory, Exists, Refused, Failed };
+
+    /// Makes `name` under `parent` (from `root`): a file (its folders
+    /// first) or a folder (and those above it). Its path from the root,
+    /// owned by `gpa`. `error.Exists` when it's there already.
+    pub fn make(gpa: std.mem.Allocator, io: std.Io, root: []const u8, parent: []const u8, name_in: []const u8, kind: Kind) MakeError![]const u8 {
+        if (refusal(name_in) != null) return error.Refused;
+        const name = std.mem.trimEnd(u8, std.mem.trim(u8, name_in, " \t"), "/");
+        const path = if (parent.len == 0) try gpa.dupe(u8, name) else try std.fmt.allocPrint(gpa, "{s}/{s}", .{ parent, name });
+        errdefer gpa.free(path);
+        var dir = std.Io.Dir.cwd().openDir(io, root, .{}) catch return error.Failed;
+        defer dir.close(io);
+        if (dir.statFile(io, path, .{ .follow_symlinks = false })) |_| return error.Exists else |err| switch (err) {
+            error.FileNotFound => {},
+            else => return error.Failed,
+        }
+        switch (kind) {
+            .folder => dir.createDirPath(io, path) catch return error.Failed,
+            .file => {
+                if (std.fs.path.dirname(path)) |d| dir.createDirPath(io, d) catch return error.Failed;
+                const file = dir.createFile(io, path, .{ .exclusive = true }) catch |err| return switch (err) {
+                    error.PathAlreadyExists => error.Exists,
+                    else => error.Failed,
+                };
+                file.close(io);
+            },
+        }
+        return path;
+    }
+
+    /// Where New File and New Folder put what they make: the selected
+    /// folder, a selected file's folder, else the root.
+    pub fn parentForNew(e: *const Explorer) []const u8 {
+        const k = e.nodeAt(e.selected) orelse return "";
+        const n = e.nodes.items[k];
+        if (n.folder) return n.path;
+        return std.fs.path.dirname(n.path) orelse "";
+    }
+
+    /// Every folder closed, the first row selected.
+    pub fn collapseAll(e: *Explorer, gpa: std.mem.Allocator) error{OutOfMemory}!void {
+        for (e.nodes.items[@min(1, e.nodes.items.len)..]) |*n| n.open = false;
+        e.selected = 0;
+        try e.flatten(gpa);
+    }
+
+    /// New File or New Folder started: its field shown where it goes.
+    pub fn startNew(e: *Explorer, gpa: std.mem.Allocator, kind: Kind) error{OutOfMemory}!void {
+        try e.startNewIn(gpa, kind, e.parentForNew());
+    }
+
+    /// New File or New Folder started in `parent` ("" the root).
+    pub fn startNewIn(e: *Explorer, gpa: std.mem.Allocator, kind: Kind, parent: []const u8) error{OutOfMemory}!void {
+        var n: Naming = .{ .kind = kind };
+        errdefer n.deinit(gpa);
+        try n.parent.appendSlice(gpa, parent);
+        e.cancelNew(gpa);
+        e.naming = n;
+    }
+
+    /// A file or folder made, its folders opened and its row selected.
+    fn revealPath(e: *Explorer, gpa: std.mem.Allocator, path: []const u8) error{OutOfMemory}!void {
+        for (e.nodes.items) |*n| {
+            if (n.folder and n.path.len > 0 and n.path.len < path.len and path[n.path.len] == '/' and std.mem.startsWith(u8, path, n.path)) n.open = true;
+        }
+        try e.flatten(gpa);
+        for (e.rows.items, 0..) |k, row| if (std.mem.eql(u8, e.nodes.items[k].path, path)) {
+            e.selected = row;
+        };
+    }
+
+    /// The field closed, nothing made.
+    pub fn cancelNew(e: *Explorer, gpa: std.mem.Allocator) void {
+        if (e.naming) |*n| n.deinit(gpa);
+        e.naming = null;
     }
 
     fn selectParent(e: *Explorer, r: usize) void {
@@ -473,4 +670,55 @@ test "refresh (#147): files added since show; open folders and the selection kep
     }
     try std.testing.expect(found);
     try std.testing.expectEqualStrings("z.txt", fx.e.labelOf(fx.e.selected));
+}
+
+test "new file and folder (#355): names refused with why; nested paths make their folders; one there already refused" {
+    try std.testing.expectEqualStrings("Type a name.", Explorer.refusal("  ").?);
+    try std.testing.expectEqualStrings("A name inside the folder, not an absolute path.", Explorer.refusal("/etc/x").?);
+    try std.testing.expectEqualStrings("A name can't be . or .., or have an empty part.", Explorer.refusal("a/../b").?);
+    try std.testing.expectEqualStrings("A name can't be . or .., or have an empty part.", Explorer.refusal("a//b").?);
+    try std.testing.expectEqualStrings("A name can't have a backslash or a NUL.", Explorer.refusal("a\\b").?);
+    try std.testing.expectEqual(null, Explorer.refusal("src/lib/util.ts"));
+    try std.testing.expectEqual(null, Explorer.refusal("dir/")); // a folder's trailing slash
+    var fx: Fixture = undefined;
+    try fx.init(&.{ "src/main.zig", "z.txt" });
+    defer fx.deinit();
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const made = try Explorer.make(a, io, fx.root, "src", "lib/util.ts", .file);
+    defer a.free(made);
+    try std.testing.expectEqualStrings("src/lib/util.ts", made);
+    _ = try fx.tmp.dir.statFile(io, "src/lib/util.ts", .{});
+    try std.testing.expectError(error.Exists, Explorer.make(a, io, fx.root, "", "z.txt", .file));
+    try std.testing.expectError(error.Exists, Explorer.make(a, io, fx.root, "", "src", .folder));
+    const dir = try Explorer.make(a, io, fx.root, "", "empty/inner", .folder);
+    defer a.free(dir);
+    try std.testing.expectEqualStrings("empty/inner", dir);
+    // An empty folder made is listed (the walk's folders too).
+    try fx.e.refresh(a, io, fx.root);
+    try std.testing.expectEqualStrings("empty/inner", fx.row(0)[0]);
+}
+
+test "new file (#355): under the selected folder, a selected file's folder, else the root; collapse all closes every folder" {
+    var fx: Fixture = undefined;
+    try fx.init(&.{ "a/x.txt", "b/c/y.txt", "b/d.txt", "z.txt" });
+    defer fx.deinit();
+    const a = std.testing.allocator;
+    try std.testing.expectEqualStrings("a", fx.e.parentForNew()); // row 0, folder a
+    try fx.e.setOpen(a, 0, true);
+    fx.e.selected = 1; // a/x.txt
+    try std.testing.expectEqualStrings("a", fx.e.parentForNew());
+    fx.e.selected = fx.e.rows.items.len - 1; // z.txt
+    try std.testing.expectEqualStrings("", fx.e.parentForNew());
+    try fx.e.reveal(a, "b/c/y.txt");
+    try std.testing.expect(fx.e.rows.items.len > 4);
+    try fx.e.collapseAll(a);
+    try std.testing.expectEqual(3, fx.e.rows.items.len); // a, b, z.txt
+    try std.testing.expectEqual(0, fx.e.selected);
+    // Started: the field names where it goes.
+    try fx.e.startNew(a, .file);
+    try std.testing.expectEqualStrings("New file in a", fx.e.naming.?.label(&fx.e.label_buf));
+    fx.e.selected = 2;
+    try fx.e.startNew(a, .folder);
+    try std.testing.expectEqualStrings("New folder in the folder's root", fx.e.naming.?.label(&fx.e.label_buf));
 }

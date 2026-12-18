@@ -314,3 +314,79 @@ test "explorer (#147): the file shown is revealed, its folders opened; letters t
     try h.frame();
     try std.testing.expectEqualStrings("a.txt", selectedRow(&h).?);
 }
+
+/// Whether a node's label or description says `text`.
+fn says(h: *Harness, text: []const u8) bool {
+    for (h.ui.semantics) |n| if (std.mem.indexOf(u8, n.label, text) != null or std.mem.indexOf(u8, n.description, text) != null) return true;
+    return false;
+}
+
+test "explorer (#355): New File in the selected folder makes a nested path and opens it; a name there already is refused; Escape cancels; a double click below the rows starts one at the root; Collapse All" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.clickNode(.treeitem, "src"); // opened and selected
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "New File");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(says(&h, "New file in src"));
+    h.w.inject(.{ .text = .init("lib/util.ts") });
+    try h.frame();
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    _ = try p.tmp.dir.statFile(std.testing.io, "src/lib/util.ts", .{});
+    try std.testing.expectEqualStrings("util.ts", shown(&h));
+    try std.testing.expect(!says(&h, "New file in"));
+    var buf: [256]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try rows(&h, &buf), "util.ts") != null); // revealed
+    // A folder by a name there already: said, the field kept.
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "Collapse All");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("src/ .gitignore a.txt ", try rows(&h, &buf));
+    h.clickNode(.treeitem, "a.txt"); // a file at the root: the root
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "New Folder");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(says(&h, "New folder in the folder's root"));
+    h.w.inject(.{ .text = .init("src") });
+    try h.frame();
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(says(&h, "Something by that name is there already."));
+    // Escape: closed, nothing made.
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!says(&h, "New folder in"));
+    // A double click below the rows: New File at the root.
+    const tree = nodeOf(&h.ui, .tree, "Explorer").?.bounds;
+    const pt: zui.Event.Point = .{ .x = tree.x + tree.w / 2, .y = tree.y + tree.h - 10 };
+    for (0..2) |_| {
+        h.w.inject(.{ .pointer_motion = pt });
+        h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = pt.x, .y = pt.y } });
+        h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = pt.x, .y = pt.y } });
+        try h.frame();
+    }
+    try h.frame();
+    try std.testing.expect(says(&h, "New file in the folder's root"));
+}
