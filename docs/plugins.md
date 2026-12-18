@@ -15,6 +15,7 @@ sets for now (formatters and linters come later):
   "authors": ["Ada Lovelace <ada@example.org>"],
   "tags": ["rust", "language-server"],
   "swala": ">=0.3.0",                  // the swala versions it works with
+  "icon": "icon.svg",                  // an SVG or PNG in its folder, shown in the Plugins view
   "contributes": {
     "file_types": { ".ron": "json" },
     "language_servers": [
@@ -236,21 +237,31 @@ folder replaces the built-in one.
 The **Plugins** view (`Ctrl+Shift+X`, View › Plugins, or its button in the activity bar) is swala's plugin
 marketplace, in the side bar in the explorer's place:
 
-- **Installed** lists your plugins and the distribution's, each with its version and what it says it does; "Off"
-  when it's turned off, "Update" when the index has a newer version.
-- **Browse** lists what the indexes offer that isn't installed.
+- **Installed** lists your plugins and the distribution's, each with its icon, its version and what it says it does;
+  "Off" when it's turned off, "Update" when the index has a newer version.
+- **Browse** lists what the indexes offer that isn't installed, with the icons the index names (fetched once into
+  `~/.cache/swala/plugin-icons/`, each checked against its SHA-256).
 - The search field matches name, id, description, tags and publisher, and takes filters: `@installed`, `@enabled`,
   `@disabled`, `@updates`, `@builtin` (the distribution's), `@tag:<tag>` and `@contributes:<kind>` (`grammars`,
   `language_servers`, `formatters`, `linters`, `themes`, `icon_sets`, `file_types`, `settings`, `panels`). The filter
   button beside it adds them.
 - A plugin pressed opens its details in a tab, a preview the next one replaces; a double press or Enter keeps it.
-  The tab shows who made it, where it comes from, its tags and the swala versions it works with; a switch turning it
-  on or off (`plugins.disabled`); its settings (the settings window at its page); Update, Remove (a distribution's
-  can only be turned off) or Install; Show README when the plugin has a `README.md` (opened in the Markdown
-  preview); and everything it contributes. A plugin from an index other than swala's own is asked about before it
-  installs.
+  The tab's top row is its icon, name and version, who made it, what it does, where it comes from and the swala
+  versions it works with. Below it: Update or Install, a **…** menu (Remove (a distribution's can only be turned
+  off), Open README in the Markdown preview, its settings in the settings window), its tags, and a switch turning it
+  on or off (`plugins.disabled`). Then two tabs: **General**, its `README.md` and everything it contributes, and
+  **Settings**, its settings with their values and where each is set. A plugin from an index other than swala's own
+  is asked about before it installs.
 
 Settings' sidebar lists the plugins with settings; its **Plugins** row shows this view.
+
+A plugin's **icon** (`"icon"` in `plugin.json`) is a path in its folder to an SVG or a PNG of at most 256×256, at most
+64 KiB. An SVG keeps its own colors (`currentColor` is the theme's text color) and draws what swala's icons draw:
+paths and shapes, solid fills and strokes, no text, images, gradients, masks or filters. It's shown in the list, larger
+at the top of the details tab, and in the tab itself (an SVG; a PNG's tab shows the fallback). A plugin without one,
+or whose icon doesn't load, is drawn by what it contributes: a theme a palette, a language its files' icon, an icon
+set a file tree, others a puzzle piece. `swala --plugin check` reads the icon as the view does and says what's wrong.
+An index offers a plugin's icon as `"icon": { "url": "https://…", "sha256": "<64 hex digits>" }`.
 
 An install takes effect at once: no restart. So does one from the command line (`swala --plugin install`, `update`,
 `remove`) while swala runs: it watches the plugins folders and says what changed ("Plugins: installed gruvbox-theme

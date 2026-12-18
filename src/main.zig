@@ -978,7 +978,14 @@ const App = struct {
         };
         v.plugin_updates = updates;
         const pv = @import("plugins_view.zig");
-        const ctx: pv.Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = app.userBroken(), .page = page };
+        // #360: the index's icons fetched into the cache folder.
+        var icon_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const icon_dir: ?[]const u8 = if (app.env) |e| if (startup.cacheDir(&icon_buf, e.get("XDG_CACHE_HOME"), e.get("HOME"))) |d|
+            std.fmt.bufPrint(icon_buf[d.len..], "{s}/plugin-icons", .{d}) catch null
+        else
+            null else null;
+        const ctx: pv.Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = app.userBroken(), .page = page, .icon_dir = icon_dir };
+        v.plugin_tab_icon = if (v.plugin_tab) v.plugins_state.tabIcon(f, ctx, v.pluginTabId()) else null;
         var outs: [2]pv.Outcome = .{ .{}, .{} };
         if (v.plugins_area) |r| outs[0] = try v.plugins_state.build(f, r, ctx);
         if (v.plugin_tab_area) |r| outs[1] = try v.plugins_state.buildDetails(f, r, ctx, v.pluginTabId());
@@ -2152,6 +2159,7 @@ test {
     _ = @import("syntax/lexer.zig");
     _ = @import("syntax/crash.zig");
     _ = @import("syntax/probe.zig");
+    _ = @import("plugin_icon.zig");
     _ = @import("lines.zig");
     _ = @import("view.zig");
     _ = @import("rope.zig");

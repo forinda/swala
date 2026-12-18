@@ -173,6 +173,8 @@ pub const View = struct {
     plugin_tab_id_len: usize = 0,
     plugin_tab_name_buf: [128]u8 = undefined,
     plugin_tab_name_len: usize = 0,
+    /// The plugin tab's icon (#360), set by the app each frame.
+    plugin_tab_icon: ?zui.icons.Icon = null,
     plugin_tab_area: ?zui.DrawList.Rect = null,
     /// The Plugins view's own state: its search, sections, a confirm.
     plugins_state: @import("plugins_view.zig").State = .{},

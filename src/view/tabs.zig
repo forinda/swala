@@ -89,6 +89,9 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     // Each file's icon (the icon set's, else swala's), none for the pages.
     const tab_icons = try f.arena.alloc(?zui.icons.Icon, list.len + off);
     @memset(tab_icons[0..off], null);
+    for (pages[0..off], tab_icons[0..off]) |p, *ic| if (p == .plugin) {
+        ic.* = v.plugin_tab_icon;
+    };
     for (list, tab_icons[off..]) |o, *ic| ic.* = icons.file(if (o.doc.isUntitled()) "" else std.fs.path.basename(o.doc.path), false, false);
     for (pages[0..off], labels[0..off]) |p, *l| l.* = switch (p) {
         .welcome => "Welcome",
