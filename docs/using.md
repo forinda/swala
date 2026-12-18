@@ -88,7 +88,8 @@ what it did, and each is one undo step.
 
 swala runs a language server for the files you open and shows what it says: errors and warnings underlined and in
 the gutter (F8 and Shift+F8 go to the next and previous), go to definition (F12), what a name is when the pointer rests
-on it (Ctrl+K Ctrl+I shows all of it at the caret), and the problems of every open file in a panel (Ctrl+Shift+M focuses it, Ctrl+J shows or hides the bottom panel).
+on it (a card with its signature and documentation, kept open while the pointer is on the name or the card, scrolled
+when long; a key hides it; Ctrl+K Ctrl+I shows the same at the caret), and the problems of every open file in a panel (Ctrl+Shift+M focuses it, Ctrl+J shows or hides the bottom panel).
 
 Where the server offers them (Go's items are disabled where it doesn't):
 

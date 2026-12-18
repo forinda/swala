@@ -38,6 +38,7 @@ const plugin_install = @import("plugin_install.zig");
 const sw = @import("settings_window.zig");
 const plugin_icon = @import("plugin_icon.zig");
 const md = @import("markdown.zig");
+const md_blocks = @import("markdown_blocks.zig");
 
 const Io = std.Io;
 const Rect = zui.DrawList.Rect;
@@ -597,7 +598,7 @@ pub const State = struct {
             if (s.tab == 0) {
                 if (installed) |p| {
                     if (readme_path) |rp| if (s.readmeOf(ctx, p.id, rp)) |text| {
-                        y = try drawReadme(f, try md.parse(a, text), x, y, width) + gap;
+                        y = try md_blocks.draw(f, try md.parse(a, text), x, y, width, .{}) + gap;
                     };
                     y = try contributionsOf(f, p, x, y, width, gap, false);
                 } else if (offered) |e| if (e.kinds.len > 0 or e.languages.len > 0) {
@@ -685,69 +686,6 @@ fn valueText(a: std.mem.Allocator, v: plugin.Value) ![]const u8 {
         .string => |t| t,
         .strings => |l| try std.mem.join(a, ", ", l),
     };
-}
-
-/// A README's `blocks` from `y_in`, `width` wide: headings, paragraphs,
-/// items, code, rules; an image its alt text, a table's rows a line
-/// each; http and https links opened by the desktop. Where the next
-/// goes.
-// ponytail: a plain rendering of the Markdown preview's blocks (that
-// one is tied to a document's view): no images or table grid, links to
-// other files not followed; the preview has them ("Open README").
-fn drawReadme(f: *zui.Ui.Frame, blocks: []const md.Block, x: f32, y_in: f32, width: f32) !f32 {
-    const ws = zui.widgets;
-    const sc = f.scale;
-    const c = f.theme.colors;
-    var y = y_in;
-    const indent = @round(18 * sc);
-    for (blocks, 0..) |b, i| {
-        const size: f32 = switch (b.kind) {
-            .heading => if (b.level <= 1) f.theme.text.title else if (b.level == 2) f.theme.text.heading * 1.1 else f.theme.text.heading,
-            else => f.theme.text.body,
-        };
-        const left: f32 = if (b.kind == .item) indent * @as(f32, @floatFromInt(b.level + 1)) else 0;
-        const tw = @max(8, width - left);
-        const text: []const u8, const spans = switch (b.kind) {
-            .image => .{ b.body.text, &[_]ws.RichSpan{} },
-            .table_row => blk: {
-                var cells: std.ArrayList(u8) = .empty;
-                for (b.cells, 0..) |cell, k| {
-                    if (k > 0) try cells.appendSlice(f.arena, " · ");
-                    try cells.appendSlice(f.arena, cell.text);
-                }
-                break :blk .{ cells.items, &[_]ws.RichSpan{} };
-            },
-            .rule => {
-                try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = y + @round(6 * sc), .w = width, .h = @max(1, @round(sc)) }, .color = c.border } });
-                y += @round(14 * sc);
-                continue;
-            },
-            else => .{ b.body.text, try readmeSpans(f, b.body, b.kind == .heading) },
-        };
-        const content = try ws.richLabelContent(f, text, spans, .{ .size = size });
-        const pad: f32 = if (b.kind == .code) @round(8 * sc) else 0;
-        const h = @max(content.height(content.ctx, tw - 2 * pad), 1) + 2 * pad;
-        if (b.kind == .code) try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = y, .w = width, .h = h }, .color = c.surface, .radius = .all(@round(4 * sc)) } });
-        if (b.kind == .item) try ws.label(f, .{ .x = x + left - indent, .y = y, .w = indent, .h = @round(size * 1.5 * sc) }, b.marker, .{ .color = c.text_muted });
-        const r = try ws.richLabel(f, @src(), .{ .x = x + left + pad, .y = y + pad, .w = tw - 2 * pad, .h = h - 2 * pad }, text, spans, .{ .size = size, .key = i });
-        for (r.activated) |k| if (k < spans.len) if (spans[k].link) |target| {
-            if (std.ascii.startsWithIgnoreCase(target, "https://") or std.ascii.startsWithIgnoreCase(target, "http://")) _ = f.openUri(target) catch {};
-        };
-        y += h + @round((if (b.kind == .item) @as(f32, 4) else 10) * sc);
-    }
-    return y;
-}
-
-fn readmeSpans(f: *zui.Ui.Frame, in: md.Inline, all_bold: bool) ![]zui.widgets.RichSpan {
-    const out = try f.arena.alloc(zui.widgets.RichSpan, in.spans.len + @intFromBool(all_bold));
-    if (all_bold) out[0] = .{ .start = 0, .end = @intCast(in.text.len), .style = .{ .bold = true } };
-    const off_ = @intFromBool(all_bold);
-    for (in.spans, out[off_..]) |sp, *o| {
-        o.* = .{ .start = sp.start, .end = sp.end, .style = .{ .bold = sp.style.bold or all_bold, .italic = sp.style.italic }, .link = sp.link };
-        if (sp.style.code) o.color = f.theme.syntax.get(.literal).color;
-        if (sp.style.strike) o.color = f.theme.colors.text_muted;
-    }
-    return out;
 }
 
 /// Installed `p`'s contributions, a group per kind it has, from `y`;
