@@ -397,8 +397,9 @@ pub const max_library = 32 * 1024 * 1024;
 /// A query file's size limit, in bytes.
 pub const max_query = 1024 * 1024;
 
-/// A manifest's size limit, in bytes.
-pub const max_manifest = 256 * 1024;
+/// A manifest's size limit, in bytes: room for an icon set with every map
+/// full (#383), about 1.7 MB written out.
+pub const max_manifest = 2 * 1024 * 1024;
 /// Language servers read from one manifest; the rest are left out.
 pub const max_servers = 16;
 /// An install hint's bytes, at most (#212).
@@ -2084,6 +2085,39 @@ test "an icon set's further maps (#383): globs, open folders, light variants, la
     const big = (try parseTest(a, text.items, "big")).?;
     try testing.expectEqual(4096, max_icon_entries);
     try testing.expectEqual(max_icon_entries, big.icon_sets[0].files.types.len);
+}
+
+test "a manifest holding a full icon set is one swala reads (#383)" {
+    // Every map at max_icon_entries and every rule, names as long as
+    // Material Icon Theme's longest common ones, an entry a line indented
+    // as a formatter writes it.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(a, "{ \"schema\": 1, \"id\": \"full\", \"name\": \"F\", \"version\": \"1.0.0\", \"swala\": \">=0.1.0\",\n  \"contributes\": { \"icon_sets\": [ { \"name\": \"f\", \"set\": \"i.json\", \"files\": {\n");
+    const maps = [_]struct { []const u8, []const u8 }{
+        .{ "types", ".types-{d:0>5}.config.json" },   .{ "names", "file-name-{d:0>5}.config.json" },
+        .{ "folders", "folder-name-{d:0>5}-folder" }, .{ "folders_open", "folder-name-{d:0>5}-folder" },
+        .{ "light", "file-icon-name-{d:0>5}-icon" },  .{ "languages", "language-name-{d:0>5}-lang" },
+    };
+    const before = problems;
+    inline for (maps) |m| {
+        try text.print(a, "        \"{s}\": {{\n", .{m[0]});
+        for (0..max_icon_entries) |i| try text.print(a, "          \"" ++ m[1] ++ "\": \"folder-icon-name-{d:0>5}-open\",\n", .{ i, i });
+        text.items.len -= 2;
+        try text.appendSlice(a, "\n        },\n");
+    }
+    try text.appendSlice(a, "        \"globs\": [\n");
+    for (0..max_icon_globs) |i| try text.print(a, "          {{ \"glob\": \"**/some/folder/path-{d:0>5}/*.config.json\", \"icon\": \"icon-name-{d:0>5}\", \"kind\": \"file\" }},\n", .{ i, i });
+    text.items.len -= 2;
+    try text.appendSlice(a, "\n        ] } } ] } }\n");
+    try testing.expect(text.items.len <= max_manifest);
+    const p = (try parseTest(a, text.items, "full")).?;
+    const f = p.icon_sets[0].files;
+    inline for (maps) |m| try testing.expectEqual(max_icon_entries, @field(f, m[0]).len);
+    try testing.expectEqual(max_icon_globs, f.globs.len);
+    try testing.expectEqual(before, problems);
 }
 
 test "a manifest gives its servers and file types" {
