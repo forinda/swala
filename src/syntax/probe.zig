@@ -70,6 +70,9 @@ pub fn childMain(gpa: std.mem.Allocator, io: std.Io, lib: []const u8, symbol: []
     const cut = std.mem.indexOfScalar(u8, queries, 0) orelse queries.len;
     const highlights = queries[0..cut];
     const injections = if (cut < queries.len) queries[cut + 1 ..] else "";
+    // As `languages.Library.get`: a build whose loader can't run a
+    // library's relocations (static musl) never loads one, here too.
+    if (comptime !@import("languages.zig").Library.loads_grammars) return refuse(&err.interface, "there are no grammar plugins in this build", .{});
     var dl = std.DynLib.open(lib) catch |e| return refuse(&err.interface, "it can't be loaded ({t})", .{e});
     defer dl.close();
     var name_buf: [256]u8 = undefined;

@@ -684,9 +684,12 @@ test "terminal (#332 review): a chord that starts with a key typing text isn't h
         h.w.inject(.{ .text = .init(kt[1]) });
         h.w.inject(.{ .key = .{ .key = kt[0], .code = 0, .mods = .{}, .pressed = false } });
     }
-    h.w.inject(.{ .text = .init("ZZ") });
+    // Upper-cased by the shell: its output, told apart from the line
+    // typed, wherever the prompt lands (on CI the typed line can echo
+    // before the prompt, putting the output after a "$ ").
+    h.w.inject(.{ .text = .init("ZZ | tr a-z A-Z") });
     h.key(.enter, .{});
-    try waitFor(&h, "\naxZZ");
+    try waitFor(&h, "AXZZ");
 }
 
 test "terminal (#310): the editor's font and size unless terminal.font and terminal.font_size say; the grid follows" {
