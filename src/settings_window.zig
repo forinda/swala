@@ -103,21 +103,21 @@ const Open = struct { on: bool = false };
 
 /// A plugin's name by id: an installed one's, else the index's, else
 /// the id.
-fn nameOf(pp: PluginsPage, id: []const u8) []const u8 {
+pub fn nameOf(pp: PluginsPage, id: []const u8) []const u8 {
     for (pp.installed) |p| if (std.mem.eql(u8, p.id, id)) return p.name;
     if (pp.index) |ix| if (plugin_index.find(ix, id)) |e| return e.name;
     return id;
 }
 
 /// `a` is a later version than `b`; neither a version: no.
-fn isNewer(a: []const u8, b: []const u8) bool {
+pub fn isNewer(a: []const u8, b: []const u8) bool {
     const va = std.SemanticVersion.parse(a) catch return false;
     const vb = std.SemanticVersion.parse(b) catch return false;
     return va.order(vb) == .gt;
 }
 
 /// An installed plugin's line: who made it, what it brings.
-fn aboutOf(a: std.mem.Allocator, p: *const plugin.Plugin) ![]const u8 {
+pub fn aboutOf(a: std.mem.Allocator, p: *const plugin.Plugin) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
     const who = if (p.publisher.len > 0) p.publisher else if (p.authors.len > 0) p.authors[0] else "";
@@ -142,7 +142,7 @@ fn aboutOf(a: std.mem.Allocator, p: *const plugin.Plugin) ![]const u8 {
 }
 
 /// An index entry's line: what it is, what it brings, where it's from.
-fn offerOf(a: std.mem.Allocator, e: *const suggest.Entry) ![]const u8 {
+pub fn offerOf(a: std.mem.Allocator, e: *const suggest.Entry) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
     if (e.description.len > 0) try w.print("{s} ", .{e.description});
@@ -158,7 +158,7 @@ fn offerOf(a: std.mem.Allocator, e: *const suggest.Entry) ![]const u8 {
 
 /// What a search matches an entry by: its name, id, tags, kinds,
 /// languages and description.
-fn wordsOf(a: std.mem.Allocator, e: *const suggest.Entry) ![]const u8 {
+pub fn wordsOf(a: std.mem.Allocator, e: *const suggest.Entry) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
     try w.print("{s} {s}", .{ e.name, e.id });
@@ -170,7 +170,7 @@ fn wordsOf(a: std.mem.Allocator, e: *const suggest.Entry) ![]const u8 {
 }
 
 /// `plugins.disabled` with `id` in it (`off`) or not, as JSON.
-fn disabledWith(a: std.mem.Allocator, now: []const []const u8, id: []const u8, off: bool) ![]const u8 {
+pub fn disabledWith(a: std.mem.Allocator, now: []const []const u8, id: []const u8, off: bool) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
     try w.writeAll("[");
@@ -258,6 +258,8 @@ pub const Context = struct {
     plugins: ?PluginsPage = null,
     /// The installed font families (#267), sorted (`familiesOf`).
     fonts: []const Family = &.{},
+    /// The terminal profiles offered, by name (#311).
+    profiles: []const []const u8 = &.{},
     /// The text's faces, for the font preview; none: the window's.
     preview_faces: []const zui.text.Face = &.{},
     /// $SWALA_FONT is set: the font written isn't used in this run.
@@ -265,7 +267,9 @@ pub const Context = struct {
 };
 
 /// A text field's text and the value it was set from (#268).
-const Text = struct { buf: std.ArrayList(u8) = .empty, from: u64 = 0 };
+/// A plugin setting's text being typed: `of` the setting it's for (its
+/// plugin and key hashed), `from` the value it was filled from.
+const Text = struct { buf: std.ArrayList(u8) = .empty, from: u64 = 0, of: u64 = 0 };
 
 /// A plugin setting's row title (#268): its key past the first dot, each
 /// part's words split at capitals, the first capitalized, parts joined
@@ -381,6 +385,8 @@ pub const Outcome = struct {
     install: ?[]const u8 = null,
     /// Remove was pressed: this plugin of the user's folder goes.
     remove: ?[]const u8 = null,
+    /// The Plugins view asked for (#348): the sidebar's Plugins row.
+    show_plugins: bool = false,
 };
 
 /// Where the settings are shown: a tab (the default) or a window.
@@ -400,6 +406,60 @@ const styles = [_][]const u8{ "Follow the desktop", "Always light", "Always dark
 
 /// The settings window: open or not, and what its rows keep between
 /// frames.
+/// A setting's row on the General page, for search (#344): its title
+/// and its key in config.json.
+const RowName = struct { title: []const u8, key: []const u8 };
+
+/// The General page's sections (#344), in order, with their rows.
+const Section = struct { title: []const u8, rows: []const RowName };
+const sections = [_]Section{
+    .{ .title = "Editor", .rows = &.{ .{ .title = "Font size", .key = "font_size" }, .{ .title = "Tab width", .key = "tab_width" }, .{ .title = "Line numbers", .key = "line_numbers" }, .{ .title = "Keymap", .key = "keymap_preset" } } },
+    .{ .title = "Appearance", .rows = &.{ .{ .title = "Theme", .key = "theme" }, .{ .title = "Style", .key = "theme" }, .{ .title = "High contrast theme", .key = "theme_high_contrast" }, .{ .title = "File icons", .key = "icon_set" } } },
+    .{ .title = "Font", .rows = &.{ .{ .title = "Font", .key = "font" }, .{ .title = "Show only monospaced fonts", .key = "font" }, .{ .title = "Fallback font", .key = "font" } } },
+    .{ .title = "Terminal", .rows = &.{ .{ .title = "Terminal font", .key = "terminal.font" }, .{ .title = "Terminal font size", .key = "terminal.font_size" }, .{ .title = "Default profile", .key = "terminal.default_profile" } } },
+};
+
+/// Whether a row titled `title`, for `key`, shows while searching `q`:
+/// either holds it, any case; everything shows with no search.
+fn hit(q: []const u8, title: []const u8, key: []const u8) bool {
+    return q.len == 0 or std.ascii.findIgnoreCase(title, q) != null or std.ascii.findIgnoreCase(key, q) != null;
+}
+
+/// How many of section `k`'s rows match `q`.
+fn found(q: []const u8, k: usize) usize {
+    var n: usize = 0;
+    for (sections[k].rows) |r| n += @intFromBool(hit(q, r.title, r.key));
+    return n;
+}
+
+/// How many of plugin `p`'s settings match `q`; none for a plugin
+/// turned off or without settings.
+fn pluginFound(c: *const config.Config, p: *const plugin.Plugin, q: []const u8) usize {
+    if (p.settings.properties.len == 0 or config.Config.contains(c.disabled, p.id)) return 0;
+    var n: usize = 0;
+    var buf: [256]u8 = undefined;
+    for (p.settings.properties) |*st| {
+        var fba: std.heap.FixedBufferAllocator = .init(&buf);
+        const title = settingTitle(fba.allocator(), st.key) catch st.key;
+        n += @intFromBool(hit(q, title, st.key));
+    }
+    return n;
+}
+
+/// Where a sidebar row goes (#344): a section of the General page, the
+/// Plugins page, a plugin's settings.
+const Go = union(enum) { section: usize, plugins, plugin: *const plugin.Plugin };
+
+/// A row of the sidebar.
+const Entry = struct {
+    label: []const u8,
+    depth: usize = 0,
+    node: zui.widgets.ListRow.Node = .leaf,
+    go: Go,
+    /// Its settings matching the search.
+    found: usize = 0,
+};
+
 pub const Window = struct {
     /// The window, once asked for (`open`).
     id: ?zui.Ui.WindowId = null,
@@ -437,6 +497,25 @@ pub const Window = struct {
     settings_h: f32 = 0,
     /// The General page's height last frame: what it scrolls.
     general_h: f32 = 0,
+    /// The search over every setting (#344), above the sidebar and rows.
+    search: std.ArrayList(u8) = .empty,
+    /// Where each section's group started on the General page last
+    /// frame, from the page's top; null: not drawn.
+    section_y: [sections.len]?f32 = @splat(null),
+    /// The section at the General page's top: the sidebar's selection.
+    section_at: usize = 0,
+    /// A section picked in the sidebar, scrolled to when the page draws.
+    go_section: ?usize = null,
+    /// The section picked, kept selected until the page is scrolled
+    /// (one near the end can't scroll to the top), and where it scrolled.
+    pin: ?usize = null,
+    pin_y: f64 = 0,
+    /// The sidebar's Plugins row open, its plugins under it.
+    plugins_open: bool = true,
+    /// The sidebar's selected row.
+    side_sel: usize = 0,
+    /// Plugins picked in the sidebar: the Plugins view asked for (#348).
+    want_plugins: bool = false,
     /// A plugin to install once confirmed: not reviewed, or from another
     /// source than the one installed.
     confirm_buf: [64]u8 = undefined,
@@ -453,6 +532,7 @@ pub const Window = struct {
         w.labels.deinit(gpa);
         w.font.deinit(gpa);
         w.query.deinit(gpa);
+        w.search.deinit(gpa);
         w.* = undefined;
     }
 
@@ -465,7 +545,7 @@ pub const Window = struct {
         try w.listThemes(gpa, io, dirs);
         w.failed = "";
         w.font_from = 0;
-        w.id = try f.openWindow(.{ .title = "Settings", .width = 560, .height = 760, .limits = .{ .min_width = 400, .min_height = 300 } });
+        w.id = try f.openWindow(.{ .title = "Settings", .width = 820, .height = 760, .limits = .{ .min_width = 400, .min_height = 300 } });
     }
 
     /// The names that have `<name>-light.json` and `<name>-dark.json` in
@@ -549,6 +629,113 @@ pub const Window = struct {
         return if (line.of(root.object, "author")) |by| std.fmt.allocPrint(gpa, "{s} (by {s})", .{ title, by }) else gpa.dupe(u8, title);
     }
 
+    /// The sidebar's rows (#344): the sections, then Plugins and each
+    /// plugin with settings under it (while open); while searching, those
+    /// with a match, each with its count. In `a`.
+    /// `all`: the plugins listed though Plugins is folded (the narrow
+    /// dropdown has no fold, #353 review).
+    fn sideEntries(w: *const Window, a: std.mem.Allocator, ctx: Context, q: []const u8, all: bool) ![]const Entry {
+        var out: std.ArrayList(Entry) = .empty;
+        for (sections, 0..) |sec, k| {
+            const n = found(q, k);
+            if (q.len > 0 and n == 0) continue;
+            try out.append(a, .{ .label = if (q.len > 0) try std.fmt.allocPrint(a, "{s} ({d})", .{ sec.title, n }) else sec.title, .go = .{ .section = k }, .found = if (q.len > 0) n else 0 });
+        }
+        const pp = ctx.plugins orelse return out.items;
+        var kids: std.ArrayList(Entry) = .empty;
+        var total: usize = 0;
+        for (pp.installed) |*p| {
+            if (p.settings.properties.len == 0 or config.Config.contains(ctx.config.disabled, p.id)) continue;
+            const n = pluginFound(ctx.config, p, q);
+            if (q.len > 0 and n == 0) continue;
+            total += n;
+            try kids.append(a, .{ .label = if (q.len > 0) try std.fmt.allocPrint(a, "{s} ({d})", .{ p.settings.title, n }) else p.settings.title, .depth = 1, .go = .{ .plugin = p }, .found = if (q.len > 0) n else 0 });
+        }
+        if (q.len > 0 and total == 0) return out.items;
+        const unfolded = w.plugins_open or q.len > 0 or all;
+        try out.append(a, .{
+            .label = if (q.len > 0) try std.fmt.allocPrint(a, "Plugins ({d})", .{total}) else "Plugins",
+            .node = if (kids.items.len == 0) .leaf else if (unfolded) .open else .closed,
+            .go = .plugins,
+        });
+        if (unfolded) try out.appendSlice(a, kids.items);
+        return out.items;
+    }
+
+    /// The sidebar row for what shows: the section at the General page's
+    /// top, Plugins, or the plugin whose settings show.
+    fn shownEntry(w: *const Window, ctx: Context, list: []const Entry, q: []const u8) ?usize {
+        _ = ctx;
+        const general = q.len > 0 or w.page == 0;
+        for (list, 0..) |e, i| switch (e.go) {
+            .section => |k| if (general and k == w.section_at) return i,
+            .plugins => {},
+            .plugin => |p| if (!general and w.page == 2 and std.mem.eql(u8, p.id, w.settings_of_buf[0..w.settings_of_len])) return i,
+        };
+        return if (list.len > 0) 0 else null;
+    }
+
+    /// The sidebar, a tree list "Settings sections"; where a row picked
+    /// goes.
+    fn sidebar(w: *Window, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, list: []const Entry, now: ?usize) !?Go {
+        w.side_sel = now orelse 0;
+        var l = try zui.widgets.beginList(f, @src(), rect, list.len, &w.side_sel, .{ .label = "Settings sections", .tree = true, .none_selected = now == null });
+        while (l.next() catch |err| {
+            _ = try l.end();
+            return err;
+        }) |row| {
+            const e = list[row.index];
+            f.semantics.nodes.items[row.node].label = e.label;
+            const content = try row.disclosure(e.depth, e.node);
+            const inset = @round(4 * f.scale);
+            try zui.widgets.label(f, .{ .x = content.x + inset, .y = content.y, .w = @max(0, content.w - inset), .h = content.h }, e.label, .{});
+        }
+        const r = try l.end();
+        // Plugins opened and closed: its arrow, Right, Left.
+        if (r.toggle) |i| if (i < list.len and list[i].go == .plugins) {
+            w.plugins_open = !w.plugins_open;
+            return null;
+        };
+        if (r.expand) |i| if (i < list.len and list[i].go == .plugins) {
+            w.plugins_open = true;
+        };
+        if (r.collapse) |i| if (i < list.len and list[i].go == .plugins) {
+            w.plugins_open = false;
+        };
+        if ((r.changed or r.pressed != null or r.activated != null) and w.side_sel < list.len) return list[w.side_sel].go;
+        return null;
+    }
+
+    /// Shows plugin `id`'s settings page (#348: from its details tab).
+    pub fn openPluginSettings(w: *Window, id: []const u8) void {
+        const n = @min(id.len, w.settings_of_buf.len);
+        @memcpy(w.settings_of_buf[0..n], id[0..n]);
+        w.settings_of_len = n;
+        w.page = 2;
+        for (w.texts.items) |*t| t.from = 0; // read again
+        w.search.clearRetainingCapacity();
+    }
+
+    /// Shows what a sidebar row names; a plugin's page or the Plugins
+    /// page ends the search.
+    fn go(w: *Window, g: Go) void {
+        switch (g) {
+            .section => |k| {
+                w.page = 0;
+                w.go_section = k;
+            },
+            .plugins => w.want_plugins = true,
+            .plugin => |p| {
+                const n = @min(p.id.len, w.settings_of_buf.len);
+                @memcpy(w.settings_of_buf[0..n], p.id[0..n]);
+                w.settings_of_len = n;
+                w.page = 2;
+                for (w.texts.items) |*t| t.from = 0; // read again
+                w.search.clearRetainingCapacity();
+            },
+        }
+    }
+
     fn has(w: *const Window, name: []const u8) bool {
         for (w.themes.items) |n| if (std.mem.eql(u8, n, name)) return true;
         return false;
@@ -580,61 +767,121 @@ pub const Window = struct {
     /// top moves them to the other place.
     pub fn build(w: *Window, f: *zui.Ui.Frame, area: zui.DrawList.Rect, ctx: Context, place: Place) !Outcome {
         const ws = zui.widgets;
-        const c = ctx.config;
         const a = f.arena;
         var out: Outcome = .{};
         const s = f.scale;
         const pad = @round(f.theme.spacing.xl * s);
         const gap = @round(f.theme.spacing.lg * s);
-        const width = @min(area.w - 2 * pad, @round(600 * s));
-        const x = area.x + @round((area.w - width) / 2);
         var y = area.y + pad;
         const locked = ctx.user_broken or ctx.user_path == null;
         try f.add(.{ .rect = .{ .rect = area, .color = f.theme.colors.background } });
         try f.add(.{ .push_clip = area });
         defer f.add(.pop_clip) catch {};
+        const full = @max(0, area.w - 2 * pad);
+        // The search over every setting (#344), and the move button.
+        // ponytail: rows scrolled up under them still take their clicks
+        // (zui registers a widget's whole rect, not the part its scroll
+        // shows: forinda/z-ui#831); fixed with that zui release.
         {
             const move = if (place == .tab) "Move into New Window" else "Move into Main Window";
-            const bw = @min(width, @ceil(zui.text.width(f.faces, move, f.theme.text.body * s)) + 2 * @round(f.theme.spacing.lg * s));
+            const bw = @min(full, @ceil(zui.text.width(f.faces, move, f.theme.text.body * s)) + 2 * @round(f.theme.spacing.lg * s));
             const bh = ws.controlHeight(f);
-            if (try ws.button(f, @src(), .{ .x = x + width - bw, .y = y, .w = bw, .h = bh }, move, .{})) out.move = true;
-            // General or Plugins (#100), beside it.
-            if (ctx.plugins != null) {
-                const pages = [_][]const u8{ "General", "Plugins" };
-                const sw = @min(width - bw - gap, @round(240 * s));
-                // A plugin's settings page (2) is under Plugins.
-                var seg: usize = @min(w.page, 1);
-                if (sw > 0 and try ws.segmented(f, @src(), .{ .x = x, .y = y, .w = sw, .h = bh }, &pages, &seg, .{})) w.page = seg;
-            } else w.page = 0;
+            if (try ws.button(f, @src(), .{ .x = area.x + pad + full - bw, .y = y, .w = bw, .h = bh }, move, .{})) out.move = true;
+            const sw = full - bw - gap;
+            if (sw > 0) _ = try ws.searchField(f, @src(), .{ .x = area.x + pad, .y = y, .w = sw, .h = bh }, ctx.gpa, &w.search, .{ .label = "Search settings", .placeholder = "Search settings" });
             y += bh + gap;
         }
+        var q = std.mem.trim(u8, w.search.items, " ");
         // A write that failed, said on every page.
         if (w.failed.len > 0) {
-            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Not saved", w.failed, .{});
+            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = area.x + pad, .y = y, .w = full, .h = 0 }, "Not saved", w.failed, .{});
             y += try g.end() + gap;
         }
-        if (w.page == 2) if (ctx.plugins) |pp| {
+        // The sections (#344): a tree beside the rows, or a dropdown
+        // above them in a narrow window.
+        const narrow = area.w < @round(600 * s);
+        const side = try w.sideEntries(a, ctx, q, narrow);
+        const current = w.shownEntry(ctx, side, q);
+        var body: zui.DrawList.Rect = .{ .x = area.x, .y = y, .w = area.w, .h = @max(0, area.y + area.h - y) };
+        if (!narrow) {
+            const side_w = @round(180 * s);
+            const side_r: zui.DrawList.Rect = .{ .x = area.x + pad, .y = y, .w = side_w, .h = @max(0, body.h - pad) };
+            if (try w.sidebar(f, side_r, side, current)) |g| w.go(g);
+            body.x = side_r.x + side_w + gap;
+            body.w = @max(0, area.x + area.w - body.x);
+        }
+        const width = @max(0, @min(body.w - 2 * pad, @round(600 * s)));
+        const x = if (narrow) body.x + @round((body.w - width) / 2) else body.x + pad;
+        if (narrow and side.len > 0) {
+            const names = try a.alloc([]const u8, side.len);
+            for (side, names) |e, *n| n.* = e.label;
+            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "", "", .{});
+            var k = current orelse 0;
+            if (try g.comboRow(@src(), "Section", names, &k, .{}) and k < side.len) w.go(side[k].go);
+            y += try g.end() + gap;
+        }
+        // A plugin's page picked ended the search: its page shows now
+        // (#353 review).
+        q = std.mem.trim(u8, w.search.items, " ");
+        // While searching: how many settings match.
+        if (q.len > 0) {
+            var n: usize = 0;
+            for (side) |e| n += e.found;
+            const lh = ws.controlHeight(f);
+            const said = if (n == 0) "No settings found" else if (n == 1) "1 setting found" else try std.fmt.allocPrint(a, "{d} settings found", .{n});
+            const r: zui.DrawList.Rect = .{ .x = x, .y = y, .w = width, .h = lh };
+            try f.describe(.{ .role = .status, .label = said, .bounds = r });
+            try ws.label(f, r, said, .{ .color = f.theme.colors.text_muted });
+            y += lh;
+        }
+        const view: zui.DrawList.Rect = .{ .x = body.x, .y = y, .w = body.w, .h = @max(0, area.y + area.h - y) };
+        if (w.want_plugins) {
+            w.want_plugins = false;
+            out.show_plugins = true;
+        }
+        if (q.len == 0 and w.page == 2) if (ctx.plugins) |pp| {
             for (pp.installed) |*p| if (std.mem.eql(u8, p.id, w.settings_of_buf[0..w.settings_of_len])) {
-                try w.pluginSettingsPage(f, ctx, p, .{ .x = area.x, .y = y, .w = area.w, .h = area.y + area.h - y }, x, width, locked, &out);
+                try w.pluginSettingsPage(f, ctx, p, view, x, width, locked, &out);
                 return out;
             };
-            w.page = 1; // gone (removed, rescanned): back to the list
         };
-        if (w.page == 1 or w.page == 2) if (ctx.plugins) |pp| {
-            try w.pluginsPage(f, ctx, pp, .{ .x = area.x, .y = y, .w = area.w, .h = area.y + area.h - y }, x, width, locked, &out);
-            return out;
-        };
+        w.page = 0; // none, or gone (removed, rescanned)
+        try w.generalPage(f, ctx, view, x, width, locked, q, &out);
+        return out;
+    }
+
+    /// The General page: every section's rows, those matching `q` while
+    /// searching, plugins' settings after them; scrolled.
+    fn generalPage(w: *Window, f: *zui.Ui.Frame, ctx: Context, view: zui.DrawList.Rect, x: f32, width: f32, locked: bool, q: []const u8, out_: *Outcome) !void {
+        const ws = zui.widgets;
+        const c = ctx.config;
+        const a = f.arena;
+        const s = f.scale;
+        const pad = @round(f.theme.spacing.xl * s);
+        const gap = @round(f.theme.spacing.lg * s);
+        var out = out_.*;
+        defer out_.* = out;
         // Scrolled as the Plugins page is: rows past the window's height
         // reachable.
-        const view: zui.DrawList.Rect = .{ .x = area.x, .y = y, .w = area.w, .h = @max(0, area.y + area.h - y) };
         const sid = f.id(@src(), 0);
         const sc = try f.state(zui.Scroll, sid);
         const bar = @round(8 * s);
         const bounds: zui.Scroll.Bounds = .{ .hit = view, .view = view, .content_w = view.w, .content_h = w.general_h, .step = @round(48 * s), .bar = bar };
+        // A section picked: scrolled to (once the page has drawn it).
+        const jumped = w.go_section;
+        if (jumped) |k| if (w.section_y[k]) |sy| {
+            sc.y = sy;
+            w.go_section = null;
+        };
         try sc.update(f, sid, bounds);
+        if (jumped != null and w.go_section == null) {
+            w.pin = jumped;
+            w.pin_y = sc.y;
+        } else if (w.pin != null and sc.y != w.pin_y) w.pin = null;
         try sc.begin(f, view);
         const top = view.y - @as(f32, @floatCast(sc.y));
-        y = top;
+        var y = top;
+        w.section_y = @splat(null);
 
         if (ctx.user_broken) {
             var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Your config.json can't be read", "swala won't write over it: fix it, then change settings here.", .{});
@@ -646,104 +893,110 @@ pub const Window = struct {
         }
 
         // Editor.
-        var ed = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Editor", "", .{});
-        var size: f64 = c.options.font_size;
-        if (try ed.spinRow(@src(), "Font size", &size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = sourceText(c.from.font_size), .disabled = locked }))
-            out.wrote = w.write(ctx, "font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
-        var tab: f64 = @floatFromInt(c.options.tab_width);
-        if (try ed.spinRow(@src(), "Tab width", &tab, .{ .min = 1, .max = 16 }, .{ .subtitle = sourceText(c.from.tab_width), .disabled = locked }))
-            out.wrote = w.write(ctx, "tab_width", try std.fmt.allocPrint(a, "{d}", .{@as(u8, @intFromFloat(std.math.clamp(@round(tab), 1, 16)))})) or out.wrote;
-        var lines = c.options.line_numbers;
-        if (try ed.switchRow(@src(), "Line numbers", &lines, .{ .subtitle = sourceText(c.from.line_numbers), .disabled = locked }))
-            out.wrote = w.write(ctx, "line_numbers", if (lines) "true" else "false") or out.wrote;
-        // Keys (#143): which editor's keys swala starts from.
-        const presets = [_][]const u8{ "VS Code", "JetBrains", "Sublime Text" };
-        var preset: usize = @backingInt(c.keymap_preset);
-        if (try ed.comboRow(@src(), "Keymap", &presets, &preset, .{ .subtitle = sourceText(c.from.keymap_preset), .disabled = locked }))
-            out.wrote = w.write(ctx, "keymap_preset", try std.fmt.allocPrint(a, "\"{t}\"", .{@as(config.KeymapPreset, @fromBackingInt(@intCast(preset)))})) or out.wrote;
-        if (c.from.keymap_preset == .user and !locked and try ed.buttonRow(@src(), "Reset keymap", .{}))
-            out.wrote = w.write(ctx, "keymap_preset", null) or out.wrote;
-        if (c.from.font_size == .user and !locked and try ed.buttonRow(@src(), "Reset font size", .{}))
-            out.wrote = w.write(ctx, "font_size", null) or out.wrote;
-        if (c.from.tab_width == .user and !locked and try ed.buttonRow(@src(), "Reset tab width", .{}))
-            out.wrote = w.write(ctx, "tab_width", null) or out.wrote;
-        if (c.from.line_numbers == .user and !locked and try ed.buttonRow(@src(), "Reset line numbers", .{}))
-            out.wrote = w.write(ctx, "line_numbers", null) or out.wrote;
-        y += try ed.end() + gap;
+        if (found(q, 0) > 0) {
+            w.section_y[0] = y - top;
+            var ed = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Editor", "", .{});
+            var size: f64 = c.options.font_size;
+            if (hit(q, "Font size", "font_size") and try ed.spinRow(@src(), "Font size", &size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = sourceText(c.from.font_size), .disabled = locked }))
+                out.wrote = w.write(ctx, "font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
+            var tab: f64 = @floatFromInt(c.options.tab_width);
+            if (hit(q, "Tab width", "tab_width") and try ed.spinRow(@src(), "Tab width", &tab, .{ .min = 1, .max = 16 }, .{ .subtitle = sourceText(c.from.tab_width), .disabled = locked }))
+                out.wrote = w.write(ctx, "tab_width", try std.fmt.allocPrint(a, "{d}", .{@as(u8, @intFromFloat(std.math.clamp(@round(tab), 1, 16)))})) or out.wrote;
+            var lines = c.options.line_numbers;
+            if (hit(q, "Line numbers", "line_numbers") and try ed.switchRow(@src(), "Line numbers", &lines, .{ .subtitle = sourceText(c.from.line_numbers), .disabled = locked }))
+                out.wrote = w.write(ctx, "line_numbers", if (lines) "true" else "false") or out.wrote;
+            // Keys (#143): which editor's keys swala starts from.
+            const presets = [_][]const u8{ "VS Code", "JetBrains", "Sublime Text" };
+            var preset: usize = @backingInt(c.keymap_preset);
+            if (hit(q, "Keymap", "keymap_preset") and try ed.comboRow(@src(), "Keymap", &presets, &preset, .{ .subtitle = sourceText(c.from.keymap_preset), .disabled = locked }))
+                out.wrote = w.write(ctx, "keymap_preset", try std.fmt.allocPrint(a, "\"{t}\"", .{@as(config.KeymapPreset, @fromBackingInt(@intCast(preset)))})) or out.wrote;
+            if (c.from.keymap_preset == .user and !locked and hit(q, "Keymap", "keymap_preset") and try ed.buttonRow(@src(), "Reset keymap", .{}))
+                out.wrote = w.write(ctx, "keymap_preset", null) or out.wrote;
+            if (c.from.font_size == .user and !locked and hit(q, "Font size", "font_size") and try ed.buttonRow(@src(), "Reset font size", .{}))
+                out.wrote = w.write(ctx, "font_size", null) or out.wrote;
+            if (c.from.tab_width == .user and !locked and hit(q, "Tab width", "tab_width") and try ed.buttonRow(@src(), "Reset tab width", .{}))
+                out.wrote = w.write(ctx, "tab_width", null) or out.wrote;
+            if (c.from.line_numbers == .user and !locked and hit(q, "Line numbers", "line_numbers") and try ed.buttonRow(@src(), "Reset line numbers", .{}))
+                out.wrote = w.write(ctx, "line_numbers", null) or out.wrote;
+            y += try ed.end() + gap;
+        }
 
         // Appearance: the theme, and which of its variants shows.
-        var look = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Appearance", "", .{});
-        const choice = themeChoice(c.theme);
-        const listed_themes = try w.themeList(a, c);
-        const values = listed_themes.values;
-        var names: std.ArrayList([]const u8) = .fromOwnedSlice(@constCast(listed_themes.names));
-        const listed = values.len;
-        const picked = listed_themes.current orelse listed;
-        // A theme the window doesn't list (a pair picked by hand, one
-        // file for both) shows as it's written; a plugin's no plugin
-        // gives, as missing.
-        if (picked == listed) try names.append(a, if (choice.name) |n|
-            (if (std.mem.indexOfScalar(u8, n, ':') != null) try std.fmt.allocPrint(a, "{s} (missing)", .{n}) else n)
-        else
-            try std.fmt.allocPrint(a, "{s} / {s}", .{ c.theme.light, c.theme.dark }));
-        const theme_sub = sourceText(c.from.theme);
-        var now = picked;
-        if (try look.comboRow(@src(), "Theme", names.items, &now, .{ .subtitle = theme_sub, .disabled = locked }) and now < listed) {
-            const name = values[now];
-            out.wrote = w.write(ctx, "theme", try themeValue(a, name, if (choice.name != null) choice.style else .follow)) or out.wrote;
-        }
-        var style: usize = @backingInt(choice.style);
-        if (try look.comboRow(@src(), "Style", &styles, &style, .{ .subtitle = "Light, dark, or as the desktop says", .disabled = locked or choice.name == null }) and choice.name != null)
-            out.wrote = w.write(ctx, "theme", try themeValue(a, choice.name.?, @fromBackingInt(@intCast(style)))) or out.wrote;
-        if (c.from.theme == .user and !locked and try look.buttonRow(@src(), "Reset theme", .{}))
-            out.wrote = w.write(ctx, "theme", null) or out.wrote;
-        // The theme while the desktop asks for high contrast (#269): none,
-        // the theme raised; else one of the themes, with its light and
-        // dark variants following the desktop as the theme's do.
-        {
-            var hc_names: std.ArrayList([]const u8) = .empty;
-            try hc_names.append(a, "Raise the current theme");
-            try hc_names.appendSlice(a, names.items[0..listed]);
-            var hc_now: usize = 0;
-            if (c.theme_high_contrast) |t| {
-                hc_now = hc_names.items.len;
-                if (themeChoice(t).name) |n| for (values, 0..) |v, i| {
-                    if (std.mem.eql(u8, v, n)) hc_now = i + 1;
-                };
-                if (hc_now == hc_names.items.len) try hc_names.append(a, try std.fmt.allocPrint(a, "{s} / {s}", .{ t.light, t.dark }));
-            }
-            var hc_pick = hc_now;
-            if (try look.comboRow(@src(), "High contrast theme", hc_names.items, &hc_pick, .{ .subtitle = sourceText(c.from.theme_high_contrast), .disabled = locked }) and hc_pick != hc_now and hc_pick <= values.len)
-                // "Raise" written as null: a lower layer's theme doesn't
-                // come back; Reset takes the key out.
-                out.wrote = w.write(ctx, "theme_high_contrast", if (hc_pick == 0) "null" else try themeValue(a, values[hc_pick - 1], .follow)) or out.wrote;
-            if (c.from.theme_high_contrast == .user and !locked and try look.buttonRow(@src(), "Reset high contrast theme", .{}))
-                out.wrote = w.write(ctx, "theme_high_contrast", null) or out.wrote;
-        }
-        // File icons: swala's own, or an enabled plugin's set (#103).
-        var sets: std.ArrayList([]const u8) = .empty;
-        var set_names: std.ArrayList([]const u8) = .empty;
-        try sets.append(a, "");
-        try set_names.append(a, "Swala");
-        for (c.enabled) |p| for (p.icon_sets) |t| {
-            try sets.append(a, try std.fmt.allocPrint(a, "{s}:{s}", .{ p.id, t.name }));
-            try set_names.append(a, if (p.authors.len > 0)
-                try std.fmt.allocPrint(a, "{s} ({s}, by {s})", .{ t.title, p.name, p.authors[0] })
+        if (found(q, 1) > 0) {
+            w.section_y[1] = y - top;
+            var look = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Appearance", "", .{});
+            const choice = themeChoice(c.theme);
+            const listed_themes = try w.themeList(a, c);
+            const values = listed_themes.values;
+            var names: std.ArrayList([]const u8) = .fromOwnedSlice(@constCast(listed_themes.names));
+            const listed = values.len;
+            const picked = listed_themes.current orelse listed;
+            // A theme the window doesn't list (a pair picked by hand, one
+            // file for both) shows as it's written; a plugin's no plugin
+            // gives, as missing.
+            if (picked == listed) try names.append(a, if (choice.name) |n|
+                (if (std.mem.indexOfScalar(u8, n, ':') != null) try std.fmt.allocPrint(a, "{s} (missing)", .{n}) else n)
             else
-                try std.fmt.allocPrint(a, "{s} ({s})", .{ t.title, p.name }));
-        };
-        const sets_listed = sets.items.len;
-        var set_now: usize = sets_listed;
-        for (sets.items, 0..) |v, i| if (std.mem.eql(u8, v, c.icon_set) or (i > 0 and std.mem.endsWith(u8, v, c.icon_set) and v[v.len - c.icon_set.len - 1] == ':')) {
-            set_now = i;
-            break;
-        };
-        if (set_now == sets_listed) try set_names.append(a, try std.fmt.allocPrint(a, "{s} (missing)", .{c.icon_set}));
-        if (try look.comboRow(@src(), "File icons", set_names.items, &set_now, .{ .subtitle = sourceText(c.from.icon_set), .disabled = locked }) and set_now < sets_listed)
-            out.wrote = w.write(ctx, "icon_set", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(sets.items[set_now], .{})})) or out.wrote;
-        if (c.from.icon_set == .user and !locked and try look.buttonRow(@src(), "Reset file icons", .{}))
-            out.wrote = w.write(ctx, "icon_set", null) or out.wrote;
-        y += try look.end() + gap;
+                try std.fmt.allocPrint(a, "{s} / {s}", .{ c.theme.light, c.theme.dark }));
+            const theme_sub = sourceText(c.from.theme);
+            var now = picked;
+            if (hit(q, "Theme", "theme") and try look.comboRow(@src(), "Theme", names.items, &now, .{ .subtitle = theme_sub, .disabled = locked }) and now < listed) {
+                const name = values[now];
+                out.wrote = w.write(ctx, "theme", try themeValue(a, name, if (choice.name != null) choice.style else .follow)) or out.wrote;
+            }
+            var style: usize = @backingInt(choice.style);
+            if (hit(q, "Style", "theme") and try look.comboRow(@src(), "Style", &styles, &style, .{ .subtitle = "Light, dark, or as the desktop says", .disabled = locked or choice.name == null }) and choice.name != null)
+                out.wrote = w.write(ctx, "theme", try themeValue(a, choice.name.?, @fromBackingInt(@intCast(style)))) or out.wrote;
+            if (c.from.theme == .user and !locked and hit(q, "Theme", "theme") and try look.buttonRow(@src(), "Reset theme", .{}))
+                out.wrote = w.write(ctx, "theme", null) or out.wrote;
+            // The theme while the desktop asks for high contrast (#269): none,
+            // the theme raised; else one of the themes, with its light and
+            // dark variants following the desktop as the theme's do.
+            if (hit(q, "High contrast theme", "theme_high_contrast")) {
+                var hc_names: std.ArrayList([]const u8) = .empty;
+                try hc_names.append(a, "Raise the current theme");
+                try hc_names.appendSlice(a, names.items[0..listed]);
+                var hc_now: usize = 0;
+                if (c.theme_high_contrast) |t| {
+                    hc_now = hc_names.items.len;
+                    if (themeChoice(t).name) |n| for (values, 0..) |v, i| {
+                        if (std.mem.eql(u8, v, n)) hc_now = i + 1;
+                    };
+                    if (hc_now == hc_names.items.len) try hc_names.append(a, try std.fmt.allocPrint(a, "{s} / {s}", .{ t.light, t.dark }));
+                }
+                var hc_pick = hc_now;
+                if (try look.comboRow(@src(), "High contrast theme", hc_names.items, &hc_pick, .{ .subtitle = sourceText(c.from.theme_high_contrast), .disabled = locked }) and hc_pick != hc_now and hc_pick <= values.len)
+                    // "Raise" written as null: a lower layer's theme doesn't
+                    // come back; Reset takes the key out.
+                    out.wrote = w.write(ctx, "theme_high_contrast", if (hc_pick == 0) "null" else try themeValue(a, values[hc_pick - 1], .follow)) or out.wrote;
+                if (c.from.theme_high_contrast == .user and !locked and try look.buttonRow(@src(), "Reset high contrast theme", .{}))
+                    out.wrote = w.write(ctx, "theme_high_contrast", null) or out.wrote;
+            }
+            // File icons: swala's own, or an enabled plugin's set (#103).
+            var sets: std.ArrayList([]const u8) = .empty;
+            var set_names: std.ArrayList([]const u8) = .empty;
+            try sets.append(a, "");
+            try set_names.append(a, "Swala");
+            for (c.enabled) |p| for (p.icon_sets) |t| {
+                try sets.append(a, try std.fmt.allocPrint(a, "{s}:{s}", .{ p.id, t.name }));
+                try set_names.append(a, if (p.authors.len > 0)
+                    try std.fmt.allocPrint(a, "{s} ({s}, by {s})", .{ t.title, p.name, p.authors[0] })
+                else
+                    try std.fmt.allocPrint(a, "{s} ({s})", .{ t.title, p.name }));
+            };
+            const sets_listed = sets.items.len;
+            var set_now: usize = sets_listed;
+            for (sets.items, 0..) |v, i| if (std.mem.eql(u8, v, c.icon_set) or (i > 0 and std.mem.endsWith(u8, v, c.icon_set) and v[v.len - c.icon_set.len - 1] == ':')) {
+                set_now = i;
+                break;
+            };
+            if (set_now == sets_listed) try set_names.append(a, try std.fmt.allocPrint(a, "{s} (missing)", .{c.icon_set}));
+            if (hit(q, "File icons", "icon_set") and try look.comboRow(@src(), "File icons", set_names.items, &set_now, .{ .subtitle = sourceText(c.from.icon_set), .disabled = locked }) and set_now < sets_listed)
+                out.wrote = w.write(ctx, "icon_set", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(sets.items[set_now], .{})})) or out.wrote;
+            if (c.from.icon_set == .user and !locked and hit(q, "File icons", "icon_set") and try look.buttonRow(@src(), "Reset file icons", .{}))
+                out.wrote = w.write(ctx, "icon_set", null) or out.wrote;
+            y += try look.end() + gap;
+        }
 
         // Font (#267): the family and a fallback, from those installed.
         const parts = fontParts(c.font);
@@ -765,25 +1018,32 @@ pub const Window = struct {
             try all.append(a, fam.name);
             if (std.ascii.eqlIgnoreCase(fam.name, parts[0])) installed = true;
         }
-        var fg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Font", "The fallback draws the characters the font lacks", .{});
-        const font_sub = if (ctx.font_env) "SWALA_FONT is set for this run" else if (installed) sourceText(c.from.font) else try std.fmt.allocPrint(a, "{s}; not installed", .{sourceText(c.from.font)});
-        const main = try fg.comboboxRow(@src(), "Font", ctx.gpa, &w.font, mains.items, .{ .subtitle = font_sub, .disabled = locked }, .{ .allow_custom = true });
-        if (main.changes.len > 0 and !locked) {
-            const v = std.mem.trim(u8, w.font.items, " ");
-            if (v.len > 0) out.wrote = w.write(ctx, "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(try fontJoined(a, .{ v, parts[1], parts[2] }), .{})})) or out.wrote;
+        if (found(q, 2) > 0) {
+            w.section_y[2] = y - top;
+            var fg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Font", "The fallback draws the characters the font lacks", .{});
+            const font_sub = if (ctx.font_env) "SWALA_FONT is set for this run" else if (installed) sourceText(c.from.font) else try std.fmt.allocPrint(a, "{s}; not installed", .{sourceText(c.from.font)});
+            if (hit(q, "Font", "font")) {
+                const main = try fg.comboboxRow(@src(), "Font", ctx.gpa, &w.font, mains.items, .{ .subtitle = font_sub, .disabled = locked }, .{ .allow_custom = true });
+                if (main.changes.len > 0 and !locked) {
+                    const v = std.mem.trim(u8, w.font.items, " ");
+                    if (v.len > 0) out.wrote = w.write(ctx, "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(try fontJoined(a, .{ v, parts[1], parts[2] }), .{})})) or out.wrote;
+                }
+            }
+            if (hit(q, "Show only monospaced fonts", "font")) _ = try fg.switchRow(@src(), "Show only monospaced fonts", &w.mono_only, .{ .disabled = locked });
+            if (hit(q, "Fallback font", "font")) {
+                const back = try fg.comboboxRow(@src(), "Fallback font", ctx.gpa, &w.fallback, all.items, .{ .disabled = locked }, .{ .allow_custom = true });
+                if (back.changes.len > 0 and !locked and parts[0].len > 0) {
+                    const t = std.mem.trim(u8, w.fallback.items, " ");
+                    const v = if (std.mem.eql(u8, t, "None")) "" else t;
+                    out.wrote = w.write(ctx, "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(try fontJoined(a, .{ parts[0], v, parts[2] }), .{})})) or out.wrote;
+                }
+            }
+            if (c.from.font == .user and !locked and hit(q, "Font", "font") and try fg.buttonRow(@src(), "Reset font", .{})) {
+                out.wrote = w.write(ctx, "font", null) or out.wrote;
+                w.font_from = 0; // the font below shows in the fields
+            }
+            y += try fg.end() + gap;
         }
-        _ = try fg.switchRow(@src(), "Show only monospaced fonts", &w.mono_only, .{ .disabled = locked });
-        const back = try fg.comboboxRow(@src(), "Fallback font", ctx.gpa, &w.fallback, all.items, .{ .disabled = locked }, .{ .allow_custom = true });
-        if (back.changes.len > 0 and !locked and parts[0].len > 0) {
-            const t = std.mem.trim(u8, w.fallback.items, " ");
-            const v = if (std.mem.eql(u8, t, "None")) "" else t;
-            out.wrote = w.write(ctx, "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(try fontJoined(a, .{ parts[0], v, parts[2] }), .{})})) or out.wrote;
-        }
-        if (c.from.font == .user and !locked and try fg.buttonRow(@src(), "Reset font", .{})) {
-            out.wrote = w.write(ctx, "font", null) or out.wrote;
-            w.font_from = 0; // the font below shows in the fields
-        }
-        y += try fg.end() + gap;
 
         // The terminal's font and size (#310), the editor's unless set.
         const same = "Same as the editor";
@@ -796,42 +1056,87 @@ pub const Window = struct {
         var terms: std.ArrayList([]const u8) = .empty;
         try terms.append(a, same);
         try terms.appendSlice(a, mains.items);
-        var tg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Terminal", "", .{});
-        const term_sub = if (c.terminal_font == null) same else sourceText(c.from.terminal_font);
-        const tf = try tg.comboboxRow(@src(), "Terminal font", ctx.gpa, &w.term_font, terms.items, .{ .subtitle = term_sub, .disabled = locked }, .{ .allow_custom = true });
-        if (tf.changes.len > 0 and !locked) {
-            const v = std.mem.trim(u8, w.term_font.items, " ");
-            // null, not taken out: a lower layer's font would come back.
-            if (v.len == 0 or std.mem.eql(u8, v, same)) {
-                out.wrote = w.write(ctx, "terminal.font", "null") or out.wrote;
-            } else out.wrote = w.write(ctx, "terminal.font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(v, .{})})) or out.wrote;
-            w.term_font_from = 1; // shown again from what's written
+        if (found(q, 3) > 0) {
+            w.section_y[3] = y - top;
+            var tg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Terminal", "", .{});
+            const term_sub = if (c.terminal_font == null) same else sourceText(c.from.terminal_font);
+            if (hit(q, "Terminal font", "terminal.font")) {
+                const tf = try tg.comboboxRow(@src(), "Terminal font", ctx.gpa, &w.term_font, terms.items, .{ .subtitle = term_sub, .disabled = locked }, .{ .allow_custom = true });
+                if (tf.changes.len > 0 and !locked) {
+                    const v = std.mem.trim(u8, w.term_font.items, " ");
+                    // null, not taken out: a lower layer's font would come back.
+                    if (v.len == 0 or std.mem.eql(u8, v, same)) {
+                        out.wrote = w.write(ctx, "terminal.font", "null") or out.wrote;
+                    } else out.wrote = w.write(ctx, "terminal.font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(v, .{})})) or out.wrote;
+                    w.term_font_from = 1; // shown again from what's written
+                }
+            }
+            var term_size: f64 = c.options.terminal_font_size orelse c.options.font_size;
+            const size_sub = if (c.options.terminal_font_size == null) same else sourceText(c.from.terminal_font_size);
+            if (hit(q, "Terminal font size", "terminal.font_size") and try tg.spinRow(@src(), "Terminal font size", &term_size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = size_sub, .disabled = locked }))
+                out.wrote = w.write(ctx, "terminal.font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(term_size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
+            if (c.from.terminal_font == .user and !locked and hit(q, "Terminal font", "terminal.font") and try tg.buttonRow(@src(), "Reset terminal font", .{}))
+                out.wrote = w.write(ctx, "terminal.font", null) or out.wrote;
+            if (c.from.terminal_font_size == .user and !locked and hit(q, "Terminal font size", "terminal.font_size") and try tg.buttonRow(@src(), "Reset terminal font size", .{}))
+                out.wrote = w.write(ctx, "terminal.font_size", null) or out.wrote;
+            // The profile a new terminal runs (#311): $SHELL, or one offered
+            // (one config.json prof_names that isn't, listed too).
+            var prof_names: std.ArrayList([]const u8) = .empty;
+            try prof_names.append(a, "Default shell ($SHELL)");
+            try prof_names.appendSlice(a, ctx.profiles);
+            var pick: usize = 0;
+            if (c.terminal_default_profile) |want| {
+                pick = for (ctx.profiles, 1..) |n, i| {
+                    if (std.mem.eql(u8, n, want)) break i;
+                } else prof_names.items.len;
+                if (pick == prof_names.items.len) try prof_names.append(a, want);
+            }
+            // A folder's own is in force over the user's (#353 review): a
+            // pick here wouldn't change it, so none is offered.
+            const by_folder = c.from.terminal_default_profile == .project;
+            const prof_sub = if (by_folder) "Set by this folder's .swala/config.json: change it there" else if (c.terminal_default_profile == null) "Ctrl+` and Ctrl+Shift+` open it" else sourceText(c.from.terminal_default_profile);
+            if (hit(q, "Default profile", "terminal.default_profile") and try tg.comboRow(@src(), "Default profile", prof_names.items, &pick, .{ .subtitle = prof_sub, .disabled = locked or by_folder }))
+                out.wrote = w.write(ctx, "terminal.default_profile", if (pick == 0) "null" else try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(prof_names.items[pick], .{})})) or out.wrote;
+            if (c.from.terminal_default_profile == .user and !locked and hit(q, "Default profile", "terminal.default_profile") and try tg.buttonRow(@src(), "Reset default profile", .{}))
+                out.wrote = w.write(ctx, "terminal.default_profile", null) or out.wrote;
+            y += try tg.end() + gap;
         }
-        var term_size: f64 = c.options.terminal_font_size orelse c.options.font_size;
-        const size_sub = if (c.options.terminal_font_size == null) same else sourceText(c.from.terminal_font_size);
-        if (try tg.spinRow(@src(), "Terminal font size", &term_size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = size_sub, .disabled = locked }))
-            out.wrote = w.write(ctx, "terminal.font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(term_size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
-        if (c.from.terminal_font == .user and !locked and try tg.buttonRow(@src(), "Reset terminal font", .{}))
-            out.wrote = w.write(ctx, "terminal.font", null) or out.wrote;
-        if (c.from.terminal_font_size == .user and !locked and try tg.buttonRow(@src(), "Reset terminal font size", .{}))
-            out.wrote = w.write(ctx, "terminal.font_size", null) or out.wrote;
-        y += try tg.end() + gap;
         // The preview, in the font applied (a pick is applied at once).
-        const text_size = c.options.font_size * f.scale;
-        const line_h = @ceil(text_size * 1.5);
-        const pr: zui.DrawList.Rect = .{ .x = x, .y = y, .w = width, .h = line_h * @as(f32, @floatFromInt(font_preview.len)) + 2 * gap };
-        try f.describe(.{ .role = .document, .label = "Font preview", .bounds = pr });
-        try f.add(.{ .rect = .{ .rect = pr, .color = f.theme.colors.surface, .radius = .all(f.theme.radii.md * f.scale) } });
-        const ui_faces = f.faces;
-        defer f.faces = ui_faces;
-        if (ctx.preview_faces.len > 0) f.faces = ctx.preview_faces;
-        for (font_preview, 0..) |line, k| try ws.label(f, .{ .x = pr.x + gap, .y = pr.y + gap + line_h * @as(f32, @floatFromInt(k)), .w = pr.w - 2 * gap, .h = line_h }, line, .{ .size = text_size / f.scale });
-        f.faces = ui_faces;
-        y = pr.y + pr.h + pad;
+        if (q.len == 0) {
+            const text_size = c.options.font_size * f.scale;
+            const line_h = @ceil(text_size * 1.5);
+            const pr: zui.DrawList.Rect = .{ .x = x, .y = y, .w = width, .h = line_h * @as(f32, @floatFromInt(font_preview.len)) + 2 * gap };
+            try f.describe(.{ .role = .document, .label = "Font preview", .bounds = pr });
+            try f.add(.{ .rect = .{ .rect = pr, .color = f.theme.colors.surface, .radius = .all(f.theme.radii.md * f.scale) } });
+            const ui_faces = f.faces;
+            defer f.faces = ui_faces;
+            if (ctx.preview_faces.len > 0) f.faces = ctx.preview_faces;
+            for (font_preview, 0..) |line, k| try ws.label(f, .{ .x = pr.x + gap, .y = pr.y + gap + line_h * @as(f32, @floatFromInt(k)), .w = pr.w - 2 * gap, .h = line_h }, line, .{ .size = text_size / f.scale });
+            f.faces = ui_faces;
+            y = pr.y + pr.h + gap;
+        }
+        // Plugins' settings that match, under their plugin's title.
+        if (q.len > 0) if (ctx.plugins) |pp| {
+            var text_k: usize = 0;
+            for (pp.installed, 0..) |*p, i| {
+                if (pluginFound(c, p, q) == 0) continue;
+                var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, p.settings.title, "", .{ .key = i });
+                try w.pluginRows(f, ctx, &g, p, q, &text_k, locked, &out);
+                y += try g.end() + gap;
+            }
+        };
+        y += pad - gap;
         try sc.end(f);
         w.general_h = y - top + bar;
         try sc.bars(f, sid, bounds, f.theme.scrollbar());
-        return out;
+        // The section at the top, or the one picked until scrolled.
+        if (w.pin) |k| w.section_at = k else {
+            var at: ?usize = null;
+            for (w.section_y, 0..) |sy, k| if (sy) |v| {
+                if (at == null or v <= sc.y + 1) at = k;
+            };
+            w.section_at = at orelse 0;
+        }
     }
 
     /// A plugin's settings page (#268): a row per setting by its type,
@@ -839,8 +1144,6 @@ pub const Window = struct {
     /// user's values.
     fn pluginSettingsPage(w: *Window, f: *zui.Ui.Frame, ctx: Context, p: *const plugin.Plugin, view: zui.DrawList.Rect, x: f32, width: f32, locked: bool, out: *Outcome) !void {
         const ws = zui.widgets;
-        const a = f.arena;
-        const c = ctx.config;
         const gap = @round(f.theme.spacing.lg * f.scale);
         // Scrolled as the Plugins page is: rows past the window's
         // height reachable.
@@ -852,13 +1155,24 @@ pub const Window = struct {
         try sc.begin(f, view);
         const top = view.y - @as(f32, @floatCast(sc.y));
         var y = top;
-        var nav = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "", "", .{});
-        if (try nav.actionRow(@src(), "All plugins", .{ .icon = zui.icons.lucide.chevron_left })) w.page = 1;
-        y += try nav.end() + gap;
         var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, p.settings.title, "", .{});
         var text_k: usize = 0;
+        try w.pluginRows(f, ctx, &g, p, "", &text_k, locked, out);
+        y += try g.end() + gap;
+        try sc.end(f);
+        w.settings_h = y - top + bar;
+        try sc.bars(f, sid, bounds, f.theme.scrollbar());
+    }
+
+    /// A plugin's settings as rows of `g`, those matching `q`; text
+    /// fields counted from `text_k`.
+    fn pluginRows(w: *Window, f: *zui.Ui.Frame, ctx: Context, g: *zui.widgets.PreferencesGroup, p: *const plugin.Plugin, q: []const u8, text_k: *usize, locked: bool, out: *Outcome) !void {
+        const ws = zui.widgets;
+        const a = f.arena;
+        const c = ctx.config;
         for (p.settings.properties, 0..) |*st, i| {
             const title = try settingTitle(a, st.key);
+            if (!hit(q, title, st.key)) continue;
             const v = c.setting(st);
             const sub = st.description;
             switch (v) {
@@ -884,8 +1198,8 @@ pub const Window = struct {
                     if (try g.comboRow(@src(), title, st.titles, &k, .{ .key = i, .subtitle = sub, .disabled = locked }))
                         out.wrote = w.write(ctx, st.key, try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(st.choices[k], .{})})) or out.wrote;
                 } else {
-                    const field = try w.textField(ctx.gpa, text_k, t);
-                    text_k += 1;
+                    const field = try w.textField(ctx.gpa, text_k.*, p.id, st.key, t);
+                    text_k.* += 1;
                     const r = try g.entryRow(@src(), title, ctx.gpa, &field.buf, .{ .key = i, .subtitle = sub, .disabled = locked });
                     if (r.submitted and !locked) {
                         const typed = field.buf.items[0..@min(field.buf.items.len, st.max_length)];
@@ -896,8 +1210,8 @@ pub const Window = struct {
                     // ponytail: a list edited as one line, comma-separated;
                     // a list row when settings need items with commas.
                     const joined = try std.mem.join(a, ", ", l);
-                    const field = try w.textField(ctx.gpa, text_k, joined);
-                    text_k += 1;
+                    const field = try w.textField(ctx.gpa, text_k.*, p.id, st.key, joined);
+                    text_k.* += 1;
                     const r = try g.entryRow(@src(), title, ctx.gpa, &field.buf, .{ .key = i, .subtitle = sub, .disabled = locked });
                     if (r.submitted and !locked) {
                         var items: std.ArrayList([]const u8) = .empty;
@@ -913,148 +1227,28 @@ pub const Window = struct {
             if (c.settingFrom(st) == .user and !locked and try g.buttonRow(@src(), try std.fmt.allocPrint(a, "Reset {s}", .{title}), .{ .key = i }))
                 out.wrote = w.write(ctx, st.key, null) or out.wrote;
         }
-        y += try g.end() + gap;
-        try sc.end(f);
-        w.settings_h = y - top + bar;
-        try sc.bars(f, sid, bounds, f.theme.scrollbar());
     }
 
-    /// Text field `k` of a plugin's settings page, set to `value` when
-    /// that changed since it was last set.
-    fn textField(w: *Window, gpa: std.mem.Allocator, k: usize, value: []const u8) !*Text {
+    /// Text field `k` of a plugin's settings page, for plugin `id`'s
+    /// setting `key`: set to `value` when that changed since it was last
+    /// set, or when the field was another setting's (a search filtering
+    /// the rows, #353 review).
+    fn textField(w: *Window, gpa: std.mem.Allocator, k: usize, id: []const u8, key: []const u8, value: []const u8) !*Text {
         while (w.texts.items.len <= k) try w.texts.append(gpa, .{});
         const t = &w.texts.items[k];
+        var hs: std.hash.Wyhash = .init(2);
+        hs.update(id);
+        hs.update(&.{0});
+        hs.update(key);
+        const of = hs.final();
         const h = std.hash.Wyhash.hash(1, value);
-        if (t.from != h) {
+        if (t.from != h or t.of != of) {
             t.buf.clearRetainingCapacity();
             try t.buf.appendSlice(gpa, value);
             t.from = h;
+            t.of = of;
         }
         return t;
-    }
-
-    /// The Plugins page (#100): what's installed, each turned on or off,
-    /// updated or removed, over what the index offers, searched.
-    fn pluginsPage(w: *Window, f: *zui.Ui.Frame, ctx: Context, pp: PluginsPage, view: zui.DrawList.Rect, x: f32, width: f32, locked: bool, out: *Outcome) !void {
-        const ws = zui.widgets;
-        const a = f.arena;
-        const s = f.scale;
-        const gap = @round(f.theme.spacing.lg * s);
-        const sid = f.id(@src(), 0);
-        const sc = try f.state(zui.Scroll, sid);
-        const bar = @round(8 * s);
-        const bounds: zui.Scroll.Bounds = .{ .hit = view, .view = view, .content_w = view.w, .content_h = w.plugins_h, .step = @round(48 * s), .bar = bar };
-        try sc.update(f, sid, bounds);
-        try sc.begin(f, view);
-        const top = view.y - @as(f32, @floatCast(sc.y));
-        var y = top;
-        const busy = pp.installing != null;
-
-        // What the last install did, or the one under way.
-        const status: []const u8 = if (pp.installing) |id| try std.fmt.allocPrint(a, "Installing {s}…", .{nameOf(pp, id)}) else pp.status;
-        if (status.len > 0) {
-            const lh = ws.controlHeight(f);
-            try ws.label(f, .{ .x = x, .y = y, .w = width, .h = lh }, status, .{});
-            y += lh + gap;
-        }
-
-        // Asked first: what's not reviewed, or from another source.
-        if (w.confirm_len > 0) if (pp.index) |ix| if (plugin_index.find(ix, w.confirm_buf[0..w.confirm_len])) |e| {
-            const host = plugin_index.hostOf(e.source);
-            const why = if (!plugin_index.reviewed(e))
-                try std.fmt.allocPrint(a, "{s} isn't reviewed: it comes from {s}, not swala's plugins. A plugin runs with your permissions.", .{ e.name, if (host.len > 0) host else "elsewhere" })
-            else
-                try std.fmt.allocPrint(a, "This {s} comes from swala's plugins, not where the one installed came from. A plugin runs with your permissions.", .{e.name});
-            var asking = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, try std.fmt.allocPrint(a, "Install {s}?", .{e.name}), "", .{});
-            _ = try asking.actionRow(@src(), why, .{ .activatable = false });
-            if (try asking.buttonRow(@src(), try std.fmt.allocPrint(a, "Install {s} anyway", .{e.name}), .{ .disabled = busy, .suggested = true })) {
-                out.install = e.id;
-                w.confirm_len = 0;
-            }
-            if (try asking.buttonRow(@src(), "Cancel", .{})) w.confirm_len = 0;
-            y += try asking.end() + gap;
-        };
-
-        // Installed.
-        var inst = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Installed", if (pp.installed.len == 0) "No plugins yet: find some below." else "", .{});
-        for (pp.installed, 0..) |*p, i| {
-            const newer = if (pp.index) |ix| (if (plugin_index.find(ix, p.id)) |e| (if (isNewer(e.version, p.version)) e else null) else null) else null;
-            const mine = p.source == .user and pp.root != null;
-            const has_settings = p.settings.properties.len > 0 and !config.Config.contains(ctx.config.disabled, p.id);
-            const rows: usize = 1 + @as(usize, @intFromBool(newer != null)) + 1 + @as(usize, @intFromBool(has_settings));
-            const shown = try f.state(Open, f.id(@src(), i));
-            const title = try std.fmt.allocPrint(a, "{s} {s}", .{ p.name, p.version });
-            if (try inst.beginExpanderRow(@src(), title, &shown.on, rows, .{ .key = i, .subtitle = try aboutOf(a, p) })) {
-                var on = for (ctx.config.disabled) |d| {
-                    if (std.mem.eql(u8, d, p.id)) break false;
-                } else true;
-                if (try inst.switchRow(@src(), try std.fmt.allocPrint(a, "Use {s}", .{p.name}), &on, .{ .key = i, .disabled = locked }))
-                    out.wrote = w.writeIn(ctx, "plugins", "disabled", try disabledWith(a, ctx.config.disabled, p.id, !on)) or out.wrote;
-                if (has_settings and try inst.actionRow(@src(), try std.fmt.allocPrint(a, "{s} settings", .{p.settings.title}), .{ .key = i, .end_icon = zui.icons.lucide.chevron_right })) {
-                    const n = @min(p.id.len, w.settings_of_buf.len);
-                    @memcpy(w.settings_of_buf[0..n], p.id[0..n]);
-                    w.settings_of_len = n;
-                    w.page = 2;
-                    for (w.texts.items) |*t| t.from = 0; // read again
-                }
-                if (newer) |e| if (try inst.buttonRow(@src(), try std.fmt.allocPrint(a, "Update {s} to {s}", .{ p.name, e.version }), .{ .key = i, .disabled = busy or !mine })) {
-                    var buf: [suggest.max_url]u8 = undefined;
-                    const was = if (pp.io) |io| plugin_install.sourceOf(io, pp.root.?, p.id, &buf) else null;
-                    const same = if (was) |src| std.mem.eql(u8, src, e.source) else false;
-                    w.ask(e, same, out);
-                };
-                if (mine) {
-                    if (try inst.buttonRow(@src(), try std.fmt.allocPrint(a, "Remove {s}", .{p.name}), .{ .key = i, .disabled = busy })) out.remove = p.id;
-                } else _ = try inst.actionRow(@src(), try std.fmt.allocPrint(a, "{s} comes with your system: it can only be turned off", .{p.name}), .{ .key = i, .activatable = false });
-            }
-            try inst.endExpanderRow();
-        }
-        y += try inst.end() + gap;
-
-        // Browse: what the index offers that isn't installed.
-        if (pp.index) |ix| {
-            const fh = ws.controlHeight(f);
-            _ = try ws.searchField(f, @src(), .{ .x = x, .y = y, .w = width, .h = fh }, ctx.gpa, &w.query, .{ .label = "Search plugins", .placeholder = "Search plugins" });
-            y += fh + gap;
-            var offered: std.ArrayList(*const suggest.Entry) = .empty;
-            for (ix.entries) |*e| {
-                if (for (pp.installed) |p| {
-                    if (std.mem.eql(u8, p.id, e.id)) break true;
-                } else false) continue;
-                try offered.append(a, e);
-            }
-            const Words = struct {
-                list: []const *const suggest.Entry,
-                a: std.mem.Allocator,
-                pub fn label(c: @This(), k: usize) ?[]const u8 {
-                    return wordsOf(c.a, c.list[k]) catch null;
-                }
-            };
-            const q = std.mem.trim(u8, w.query.items, " ");
-            const order = try f.rank(sid, q, offered.items.len, Words{ .list = offered.items, .a = a });
-            var browse = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Browse", if (order.len == 0) "Nothing found." else "", .{});
-            for (order) |k| {
-                const e = offered.items[k];
-                if (try browse.actionRow(@src(), e.name, .{ .key = k, .subtitle = try offerOf(a, e), .disabled = busy or pp.root == null or e.sha256.len != 64, .value = "Install" }))
-                    w.ask(e, true, out);
-            }
-            y += try browse.end() + gap;
-        }
-        try sc.end(f);
-        w.plugins_h = y - top + bar;
-        try sc.bars(f, sid, bounds, f.theme.scrollbar());
-    }
-
-    /// Installs `e` at once when it's reviewed and from the source
-    /// already used (`same`); else asks first.
-    fn ask(w: *Window, e: *const suggest.Entry, same: bool, out: *Outcome) void {
-        if (plugin_index.reviewed(e) and same) {
-            out.install = e.id;
-            return;
-        }
-        const n = @min(e.id.len, w.confirm_buf.len);
-        @memcpy(w.confirm_buf[0..n], e.id[0..n]);
-        w.confirm_len = n;
     }
 
     /// `writeSettingIn`, as `write`.
@@ -1191,6 +1385,8 @@ const Harness = struct {
     page: ?PluginsPage = null,
     /// The installed font families (#267).
     fonts: []const Family = &.{},
+    /// The terminal profiles offered (#311).
+    profiles: []const []const u8 = &.{},
     /// The plugins config.json is checked against (#268).
     set: ?*const plugin.Set = null,
     /// A frame closed the window (`Frame.closeWindow`).
@@ -1211,11 +1407,12 @@ const Harness = struct {
         h.faces = .{.{ .font = &h.font, .id = try h.ui.glyphs.addFont(h.font) }};
         h.ui.faces = &h.faces;
         h.ui.reduced_motion = true;
-        h.w = try .open(testing.allocator, 560, 760, 1);
+        h.w = try .open(testing.allocator, 820, 760, 1);
         h.win = .{};
         h.closed = false;
         h.page = null;
         h.fonts = &.{};
+        h.profiles = &.{};
         h.out = .{};
         try h.frame();
     }
@@ -1238,11 +1435,12 @@ const Harness = struct {
     }
 
     fn build(h: *Harness, f: *zui.Ui.Frame) !void {
-        const out = try h.win.buildWindow(f, .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .user_broken = h.config.broken & 4 != 0, .plugins = h.page, .fonts = h.fonts });
+        const out = try h.win.buildWindow(f, .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .user_broken = h.config.broken & 4 != 0, .plugins = h.page, .fonts = h.fonts, .profiles = h.profiles });
         if (out.open_file) h.out.open_file = true;
         if (out.install) |x| h.out.install = x;
         if (out.remove) |x| h.out.remove = x;
         if (out.move) h.out.move = true;
+        if (out.show_plugins) h.out.show_plugins = true;
         if (f.close_window) h.closed = true;
         if (out.wrote) {
             h.out.wrote = true;
@@ -1576,6 +1774,32 @@ test "terminal font (#310): Same as the editor by default; a family picked or a 
     try testing.expectEqual(null, h.config.terminal_font);
 }
 
+test "default profile (#311): $SHELL by default; a profile picked is written; Reset takes it out" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    h.profiles = &.{ "bash", "fish" };
+    try h.frame();
+    try testing.expectEqualStrings("Default shell ($SHELL)", h.node(.combobox, "Default profile").?.value);
+    try h.click(.combobox, "Default profile");
+    try h.click(.menuitem, "fish");
+    try h.frame();
+    try testing.expectEqualStrings("fish", h.config.terminal_default_profile.?);
+    try testing.expectEqualStrings("Set by you", h.node(.combobox, "Default profile").?.description);
+    // The default shell picked writes null: none, over a lower layer's.
+    try h.click(.combobox, "Default profile");
+    try h.click(.menuitem, "Default shell ($SHELL)");
+    try h.frame();
+    try testing.expectEqual(null, h.config.terminal_default_profile);
+    try h.click(.combobox, "Default profile");
+    try h.click(.menuitem, "fish");
+    try h.frame();
+    try h.click(.button, "Reset default profile");
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(null, h.config.terminal_default_profile);
+}
+
 test "terminal font (#310): Same as the editor over a lower layer's font is written as null; Reset brings that font back" {
     var h: Harness = undefined;
     try h.init("{ \"terminal.font\": \"Inter\" }", null);
@@ -1778,10 +2002,7 @@ test "a plugin's settings page (#298 review): rows past the window's height scro
     h.config = try h.load();
     h.page = .{ .installed = &settings_installed, .root = "/u", .version = "0.4.0" };
     try h.frame();
-    try openPlugins(&h);
-    try h.click(.button, "Pets 1.0.0");
-    try h.frame();
-    try h.click(.button, "Pet panel settings");
+    try h.click(.treeitem, "Pet panel");
     try h.frame();
     try h.w.resize(560, 240, 1);
     try h.frame();
@@ -1807,10 +2028,7 @@ test "a plugin's settings page (#268): rows by type writing config.json, their s
     h.config = try h.load();
     h.page = .{ .installed = &settings_installed, .root = "/u", .version = "0.4.0" };
     try h.frame();
-    try openPlugins(&h);
-    try h.click(.button, "Pets 1.0.0");
-    try h.frame();
-    try h.click(.button, "Pet panel settings");
+    try h.click(.treeitem, "Pet panel");
     try h.frame();
     // Titles from the keys; a choice by its title; descriptions.
     const kind = h.node(.combobox, "Kind").?;
@@ -1846,111 +2064,241 @@ test "a plugin's settings page (#268): rows by type writing config.json, their s
     try h.click(.button, "Reset Sleepy");
     try h.frame();
     try testing.expect(h.config.setting(&pet_settings[2]).boolean);
-    try h.click(.button, "All plugins");
+    try h.click(.treeitem, "Plugins");
     try h.frame();
-    try testing.expect(h.node(.button, "Pets 1.0.0") != null);
+    try testing.expect(h.out.show_plugins);
 }
 
-/// Opens the Plugins page.
-fn openPlugins(h: *Harness) !void {
-    try h.click(.radio, "Plugins");
-    try h.frame();
+fn selectedItem(h: *Harness) ?[]const u8 {
+    for (h.ui.semantics) |n| if (n.role == .treeitem and n.state.selected) return n.label;
+    return null;
 }
 
-test "the Plugins page (#100): installed plugins turned on and off, updated, removed; a distribution's only turned off" {
+/// Whether node (role, label) is within the window's height.
+fn inView(h: *Harness, role: zui.semantics.Role, label: []const u8, height: f32) bool {
+    const b = (h.node(role, label) orelse return false).bounds;
+    return b.y >= 0 and b.y + b.h <= height;
+}
+
+test "sidebar (#344): the sections beside the rows; one picked scrolls to it, the selection follows the scroll" {
     var h: Harness = undefined;
     try h.init("{}", null);
     defer h.deinit();
-    var index = try suggest.parse(testing.allocator, page_index);
-    defer index.deinit();
-    h.page = .{ .installed = &page_installed, .index = &index, .root = "/u", .version = "0.4.0" };
+    try h.w.resize(800, 400, 1);
     try h.frame();
-    try openPlugins(&h);
-    try testing.expect(h.node(.button, "Pets 1.0.0") != null);
-    try h.click(.button, "Pets 1.0.0");
     try h.frame();
-    // Turned off: plugins.disabled.
-    try h.click(.@"switch", "Use Pets");
-    try testing.expect(h.out.wrote);
-    try testing.expectEqualStrings("pets", h.config.disabled[0]);
+    for ([_][]const u8{ "Editor", "Appearance", "Font", "Terminal" }) |s| try testing.expect(h.node(.treeitem, s) != null);
+    try testing.expect(h.node(.tree, "Settings sections") != null);
+    try testing.expectEqualStrings("Editor", selectedItem(&h).?);
+    try testing.expect(!inView(&h, .combobox, "Default profile", 400));
+    try h.click(.treeitem, "Terminal");
     try h.frame();
-    try h.click(.@"switch", "Use Pets");
-    try testing.expectEqual(0, h.config.disabled.len);
-    // A newer version in the index, from another source than the one
-    // installed (none said): asked first, nothing started.
-    try h.click(.button, "Update Pets to 2.0.0");
-    try testing.expectEqual(null, h.out.install);
-    try testing.expect(h.node(.button, "Install Pets anyway") != null);
-    try h.click(.button, "Cancel");
-    try testing.expect(h.node(.button, "Install Pets anyway") == null);
-    // From the source it came from: at once.
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    try h.tmp.dir.createDirPath(testing.io, "plugins/pets");
-    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/pets/.source", .data = plugin_index.default_source });
-    const root = try std.fmt.bufPrint(&root_buf, "{s}/plugins", .{h.user_path[0 .. h.user_path.len - "/user".len]});
-    h.page.?.root = root;
-    h.page.?.io = testing.io;
+    try testing.expect(inView(&h, .combobox, "Default profile", 400));
+    try testing.expectEqualStrings("Terminal", selectedItem(&h).?);
+    // Scrolled back to the top over the rows: Editor selected again.
+    const rows = h.node(.combobox, "Default profile").?.bounds;
+    h.w.inject(.{ .pointer_motion = .{ .x = 790, .y = rows.y } });
+    for (0..20) |_| {
+        h.w.inject(.{ .scroll = .{ .x = 790, .y = rows.y, .steps_y = -3 } });
+        try h.frame();
+    }
+    try testing.expectEqualStrings("Editor", selectedItem(&h).?);
+    // Scrolled down by hand: the next section comes to the top.
+    for (0..20) |_| {
+        if (!std.mem.eql(u8, selectedItem(&h).?, "Editor")) break;
+        h.w.inject(.{ .scroll = .{ .x = 790, .y = rows.y, .steps_y = 1 } });
+        try h.frame();
+    }
+    try testing.expectEqualStrings("Appearance", selectedItem(&h).?);
+    // Keys: Down in the sidebar goes to the next section.
+    try h.click(.treeitem, "Editor");
+    press(&h, .down, .{});
     try h.frame();
-    try h.click(.button, "Update Pets to 2.0.0");
-    try testing.expectEqualStrings("pets", h.out.install.?);
-    try h.click(.button, "Remove Pets");
-    try testing.expectEqualStrings("pets", h.out.remove.?);
-    // A distribution's: no Remove.
-    try h.click(.button, "Rust 1.0.0");
     try h.frame();
-    try testing.expect(h.node(.button, "Remove Rust") == null);
-    try testing.expect(h.node(.button, "Update Rust to 0.9.0") == null); // older
-    // While a download runs: nothing else starts.
-    h.out.remove = null;
-    h.page.?.installing = "cats";
-    try h.frame();
-    try h.click(.button, "Remove Pets");
-    try testing.expectEqual(null, h.out.remove);
-    try testing.expect(h.node(.label, "Rust comes with your system: it can only be turned off") != null);
+    try testing.expectEqualStrings("Appearance", selectedItem(&h).?);
+    try testing.expect(inView(&h, .combobox, "Theme", 400));
 }
 
-test "the Plugins page (#100): the index searched, Install, another source said, an install under way and a failure shown" {
+test "sidebar (#344): Plugins and each plugin with settings under it open their pages" {
     var h: Harness = undefined;
     try h.init("{}", null);
     defer h.deinit();
-    var index = try suggest.parse(testing.allocator, page_index);
-    defer index.deinit();
-    h.page = .{ .installed = &page_installed, .index = &index, .root = "/u", .version = "0.4.0" };
+    var set: plugin.Set = .{ .arena = .init(testing.allocator), .plugins = &settings_installed };
+    defer set.arena.deinit();
+    h.set = &set;
+    h.config.deinit();
+    h.config = try h.load();
+    h.page = .{ .installed = &settings_installed, .root = "/u", .version = "0.4.0" };
     try h.frame();
-    try openPlugins(&h);
-    // Not installed ones, with what they bring; another source's said.
-    try testing.expect(h.node(.button, "Cats") != null);
-    try testing.expect(h.node(.button, "Zig Extra") != null);
-    try testing.expect(h.node(.button, "Pets") == null); // installed
-    var found = false;
-    for (h.ui.semantics) |n| if (std.mem.indexOf(u8, n.description, "Not reviewed: from o.example") != null) {
-        found = true;
-    };
-    try testing.expect(found);
-    // Search by tag.
-    try h.click(.search_input, "Search plugins");
-    h.w.inject(.{ .text = .init("felines") });
+    try testing.expect(h.node(.radio, "Plugins") == null); // the switch is gone
+    try h.click(.treeitem, "Pet panel");
+    try h.frame();
+    try testing.expect(h.node(.combobox, "Kind") != null);
+    try testing.expectEqualStrings("Pet panel", selectedItem(&h).?);
+    try h.click(.treeitem, "Plugins");
+    try h.frame();
+    try testing.expect(h.out.show_plugins);
+    try h.click(.treeitem, "Font");
+    try h.frame();
+    try testing.expect(h.node(.combobox, "Font") != null);
+}
+
+test "search (#344): every setting by title and key, plugins' too; sections without a match left out, counts said" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    var set: plugin.Set = .{ .arena = .init(testing.allocator), .plugins = &settings_installed };
+    defer set.arena.deinit();
+    h.set = &set;
+    h.config.deinit();
+    h.config = try h.load();
+    h.page = .{ .installed = &settings_installed, .root = "/u", .version = "0.4.0" };
+    try h.frame();
+    try h.click(.search_input, "Search settings");
+    h.w.inject(.{ .text = .init("size") });
+    press(&h, .enter, .{});
     try h.frame();
     try h.frame();
-    try testing.expect(h.node(.button, "Cats") != null);
-    try testing.expect(h.node(.button, "Zig Extra") == null);
-    // Not reviewed: asked first, saying where it's from.
-    try h.click(.button, "Cats");
-    try testing.expectEqual(null, h.out.install);
-    try testing.expect(h.node(.label, "Cats isn't reviewed: it comes from o.example, not swala's plugins. A plugin runs with your permissions.") != null);
-    try h.click(.button, "Install Cats anyway");
-    try testing.expectEqualStrings("cats", h.out.install.?);
-    try testing.expect(h.node(.button, "Install Cats anyway") == null);
-    // Under way: said, and nothing else starts.
-    h.out.install = null;
-    h.page.?.installing = "cats";
+    try testing.expect(h.node(.spinbutton, "Font size") != null);
+    try testing.expect(h.node(.spinbutton, "Terminal font size") != null);
+    try testing.expect(h.node(.spinbutton, "Tab width") == null);
+    try testing.expect(h.node(.treeitem, "Editor (1)") != null);
+    try testing.expect(h.node(.treeitem, "Terminal (1)") != null);
+    try testing.expect(h.node(.treeitem, "Appearance") == null and h.node(.treeitem, "Appearance (0)") == null);
+    try testing.expect(h.node(.status, "2 settings found") != null);
+    try testing.expect(h.node(.group, "Pet panel") == null);
+    // By key, and a plugin's setting.
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("pets.speed") });
+    press(&h, .enter, .{});
     try h.frame();
-    try testing.expect(h.node(.label, "Installing Cats…") != null);
-    try h.click(.button, "Cats");
-    try testing.expectEqual(null, h.out.install);
-    // A failure, said on the page.
-    h.page.?.installing = null;
-    h.page.?.status = "Cats couldn't be downloaded: Network.";
     try h.frame();
-    try testing.expect(h.node(.label, "Cats couldn't be downloaded: Network.") != null);
+    try testing.expect(h.node(.spinbutton, "Speed") != null);
+    try testing.expect(h.node(.treeitem, "Pet panel (1)") != null);
+    // Groups without a match aren't drawn, not even their headings.
+    try testing.expect(h.node(.group, "Terminal") == null);
+    try testing.expect(h.node(.combobox, "Kind") == null); // the plugin's other rows
+    try testing.expect(h.node(.group, "Editor") == null);
+    try testing.expect(h.node(.spinbutton, "Font size") == null);
+    try testing.expect(h.node(.status, "1 setting found") != null);
+    // Nothing: said.
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("zzzz") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expect(h.node(.status, "No settings found") != null);
+}
+
+test "search (#353 review): a plugin picked from the search's sections opens its page" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    var set: plugin.Set = .{ .arena = .init(testing.allocator), .plugins = &settings_installed };
+    defer set.arena.deinit();
+    h.set = &set;
+    h.config.deinit();
+    h.config = try h.load();
+    h.page = .{ .installed = &settings_installed, .root = "/u", .version = "0.4.0" };
+    try h.frame();
+    try h.click(.search_input, "Search settings");
+    h.w.inject(.{ .text = .init("pets.speed") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try h.click(.treeitem, "Pet panel (1)");
+    try h.frame();
+    try h.frame();
+    // Its page, every row: not the General page.
+    try testing.expect(h.node(.combobox, "Kind") != null);
+    try testing.expectEqual(2, h.win.page);
+}
+
+test "narrow (#353 review): the Section dropdown lists plugins' settings though Plugins was folded in the sidebar" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    var set: plugin.Set = .{ .arena = .init(testing.allocator), .plugins = &settings_installed };
+    defer set.arena.deinit();
+    h.set = &set;
+    h.config.deinit();
+    h.config = try h.load();
+    h.page = .{ .installed = &settings_installed, .root = "/u", .version = "0.4.0" };
+    h.win.plugins_open = false;
+    try h.w.resize(480, 400, 1);
+    try h.frame();
+    try h.frame();
+    try h.click(.combobox, "Section");
+    try h.click(.menuitem, "Pet panel");
+    try h.frame();
+    try h.frame();
+    try testing.expect(h.node(.combobox, "Kind") != null);
+    // The sidebar's fold kept for when it's wide again.
+    try testing.expect(!h.win.plugins_open);
+}
+
+test "terminal (#353 review): a default profile the folder sets is shown, not offered to change in the user's file" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    h.config.terminal_default_profile = "fish";
+    h.config.from.terminal_default_profile = .project;
+    try h.frame();
+    try h.frame();
+    const row = h.node(.combobox, "Default profile").?;
+    try testing.expect(row.state.disabled);
+    try testing.expect(std.mem.indexOf(u8, row.description, "change it there") != null);
+}
+
+const two_names = [_]plugin.Setting{
+    .{ .key = "pets.catName", .default = .{ .string = "Rex" } },
+    .{ .key = "pets.dogName", .default = .{ .string = "Rex" } },
+};
+const two_names_installed = [_]plugin.Plugin{
+    .{ .id = "pets", .name = "Pets", .version = "1.0.0", .path = "/u/pets", .source = .user, .settings = .{ .title = "Pet panel", .properties = &two_names } },
+};
+
+test "search (#353 review): text typed into one plugin setting isn't carried to another the search puts in its place" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    var set: plugin.Set = .{ .arena = .init(testing.allocator), .plugins = &two_names_installed };
+    defer set.arena.deinit();
+    h.set = &set;
+    h.config.deinit();
+    h.config = try h.load();
+    h.page = .{ .installed = &two_names_installed, .root = "/u", .version = "0.4.0" };
+    try h.frame();
+    try h.click(.search_input, "Search settings");
+    h.w.inject(.{ .text = .init("catName") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try h.click(.text_input, "Cat name");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Tom") });
+    try h.frame();
+    try testing.expectEqualStrings("Tom", h.node(.text_input, "Cat name").?.value);
+    try h.click(.search_input, "Search settings");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("dogName") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("Rex", h.node(.text_input, "Dog name").?.value);
+}
+
+test "narrow (#344): the sidebar folds into a Section dropdown above the rows" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    try h.w.resize(480, 400, 1);
+    try h.frame();
+    try h.frame();
+    try testing.expect(h.node(.treeitem, "Editor") == null);
+    try testing.expectEqualStrings("Editor", h.node(.combobox, "Section").?.value);
+    try h.click(.combobox, "Section");
+    try h.click(.menuitem, "Terminal");
+    try h.frame();
+    try testing.expect(inView(&h, .combobox, "Default profile", 400));
 }

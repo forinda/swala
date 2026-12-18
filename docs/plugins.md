@@ -2,7 +2,7 @@
 
 A plugin is a folder holding a `plugin.json`, named for its id: `~/.local/share/swala/plugins/<id>/`
 (`$XDG_DATA_HOME/swala/plugins/` when that's set), or a distribution's in `swala/plugins/` in each of
-`$XDG_DATA_DIRS`; the same id in both, yours is used. Install them from the Plugins page ([Installing
+`$XDG_DATA_DIRS`; the same id in both, yours is used. Install them from the Plugins view ([Installing
 plugins](#installing-plugins)), or add the folder yourself and start swala again. A plugin brings language servers, grammars, file types, themes and icon
 sets for now (formatters and linters come later):
 
@@ -136,7 +136,9 @@ was.
 `swala --plugin check <folder>...` checks plugins as swala reads them and as the
 [plugins repo](https://github.com/forinda/swala-plugins) takes them: every problem is printed with its place and the
 exit status is 1 on any. Beyond the manifest, it wants `authors` and `tags`, a grammar library for each target the
-repo builds (`x86_64-linux`, `aarch64-linux`), the one for this system loading, and the queries compiling. A
+repo builds (`x86_64-linux`, `aarch64-linux`), each at most 32 MiB, the one for this system loading, and the
+queries compiling; and the folder no more than an install takes (128 MiB unpacked, 4096 files and folders). The
+largest grammars fit well: SQL's library is 13.6 MB, C++'s, C#'s and Kotlin's 5–6 MB, each built in seconds. A
 grammar's `source` (`{ "repository": "https://…", "rev": "<40 hex>", "path": "src" }`) is what the repo builds it
 from. Loading a grammar runs its code: check only plugins you would install.
 
@@ -169,8 +171,8 @@ setting has a `default`; a `description` is one line of plain text; at most 64 a
 and the log says why.
 
 Their values go in config.json like any setting (`"pets.kind": "dog"`), so layers, Reset and "Set by you" work as for
-the rest; a value that doesn't fit its setting is warned of and the default used. In the settings window, Plugins ›
-the plugin › "<title> settings" opens a page of them: a switch, a number field within its bounds, a list of the
+the rest; a value that doesn't fit its setting is warned of and the default used. In the settings window, the plugin's
+entry under Plugins in the sidebar (or Plugins › the plugin › "<title> settings") opens a page of them: a switch, a number field within its bounds, a list of the
 choices, or a text field. A folder's own `.swala/config.json` can set them only once the folder is trusted (a server
 may run what they name). A plugin turned off keeps its values in config.json.
 
@@ -200,14 +202,24 @@ folder replaces the built-in one.
 
 ## Installing plugins
 
-Settings (`Ctrl+,`) › **Plugins** is swala's plugin marketplace:
+The **Plugins** view (`Ctrl+Shift+X`, View › Plugins, or its button in the activity bar) is swala's plugin
+marketplace, in the side bar in the explorer's place:
 
-- **Browse** lists what the indexes offer that isn't installed. The search field matches name, id, tags, kind
-  (what `contributes` has: `grammars`, `language_servers`, `themes`, `icon_sets`, `wasm`) and language, fuzzily. Each row says what the plugin
-  brings; pressing it installs it.
-- **Installed** has a row per plugin: its version, who made it, what it brings. Opened, it has a switch (on or off,
-  `plugins.disabled`), Update when the index has a newer version, and Remove for your own plugins (a distribution's
-  can only be turned off).
+- **Installed** lists your plugins and the distribution's, each with its version and what it says it does; "Off"
+  when it's turned off, "Update" when the index has a newer version.
+- **Browse** lists what the indexes offer that isn't installed.
+- The search field matches name, id, description, tags and publisher, and takes filters: `@installed`, `@enabled`,
+  `@disabled`, `@updates`, `@builtin` (the distribution's), `@tag:<tag>` and `@contributes:<kind>` (`grammars`,
+  `language_servers`, `formatters`, `linters`, `themes`, `icon_sets`, `file_types`, `settings`, `panels`). The filter
+  button beside it adds them.
+- A plugin pressed opens its details in a tab, a preview the next one replaces; a double press or Enter keeps it.
+  The tab shows who made it, where it comes from, its tags and the swala versions it works with; a switch turning it
+  on or off (`plugins.disabled`); its settings (the settings window at its page); Update, Remove (a distribution's
+  can only be turned off) or Install; Show README when the plugin has a `README.md` (opened in the Markdown
+  preview); and everything it contributes. A plugin from an index other than swala's own is asked about before it
+  installs.
+
+Settings' sidebar lists the plugins with settings; its **Plugins** row shows this view.
 
 An install takes effect at once: no restart. So does one from the command line (`swala --plugin install`, `update`,
 `remove`) while swala runs: it watches the plugins folders and says what changed ("Plugins: installed gruvbox-theme

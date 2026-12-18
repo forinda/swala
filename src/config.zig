@@ -13,6 +13,8 @@
 //!   "font_size": 14,                     // logical pixels, 6 to 72 (#88)
 //!   "terminal.font": "Fira Code",       // the terminal's; unset, the editor's (#310)
 //!   "terminal.font_size": 13,            // likewise
+//!   "terminal.profiles": { "fish": { "path": "fish", "args": ["-l"] } }, // #311
+//!   "terminal.default_profile": "fish",  // unset: $SHELL
 //!   "window_zoom": 100,                  // the whole window, 50 to 300% (#191)
 //!   "keymap_preset": "vscode",           // vscode, jetbrains or sublime (#143)
 //!   "tab_width": 4,                      // 1 to 16
@@ -143,6 +145,20 @@ pub const From = struct {
     icon_set: ?layersMod.Kind = null,
     terminal_font: ?layersMod.Kind = null,
     terminal_font_size: ?layersMod.Kind = null,
+    terminal_default_profile: ?layersMod.Kind = null,
+};
+
+/// A terminal profile (#311): a program a new terminal can run.
+pub const Profile = struct {
+    name: []const u8,
+    /// The program: absolute, or a name found on the environment's
+    /// `PATH`; empty when a layer took the profile out (null).
+    path: []const u8,
+    args: []const []const u8 = &.{},
+    /// Over the terminals' environment; a null value unsets.
+    env: []const env_probe.Var = &.{},
+    /// Its working folder; null: the folder open's, else home.
+    cwd: ?[]const u8 = null,
 };
 
 /// A plugin setting's value in config.json (#268).
@@ -280,6 +296,12 @@ pub const Config = struct {
     arena: ?std.heap.ArenaAllocator = null,
     /// Fonts, as `$SWALA_FONT` (which wins over it).
     font: []const u8 = "monospace",
+    /// `terminal.profiles` (#311), by name, the higher layer's first
+    /// (taken out ones too: `profile` skips them).
+    terminal_profiles: []const Profile = &.{},
+    /// `terminal.default_profile`: the one a new terminal runs; null:
+    /// `$SHELL`.
+    terminal_default_profile: ?[]const u8 = null,
     /// The integrated terminal's fonts (`terminal.font`, #310), as `font`;
     /// null: the text's.
     terminal_font: ?[]const u8 = null,
@@ -525,6 +547,13 @@ pub const Config = struct {
                         },
                     };
                 }
+            } else if (std.mem.eql(u8, key, "terminal.profiles")) {
+                c.terminal_profiles = try merge(Profile, "name", a, c.terminal_profiles, try parseProfiles(a, v, file));
+            } else if (std.mem.eql(u8, key, "terminal.default_profile")) {
+                if (v == .null or (v == .string and v.string.len > 0)) {
+                    c.terminal_default_profile = if (v == .null) null else v.string;
+                    c.from.terminal_default_profile = c.kind;
+                } else log.warn("{s}: terminal.default_profile: not a profile's name; left out", .{file});
             } else if (std.mem.eql(u8, key, "terminal.font")) {
                 // null: the text's, over a layer below that set one.
                 if (v == .null) {
@@ -643,6 +672,67 @@ pub const Config = struct {
             try out.append(a, .{ .language = e.key_ptr.*, .name = name });
         }
         return out.items;
+    }
+
+    /// `terminal.profiles`: each a `path`, `args`, `env`, `cwd`; null
+    /// takes one a layer below set out.
+    fn parseProfiles(a: std.mem.Allocator, v: std.json.Value, file: []const u8) error{OutOfMemory}![]const Profile {
+        if (v != .object) {
+            log.warn("{s}: terminal.profiles: not an object; left out", .{file});
+            return &.{};
+        }
+        var out: std.ArrayList(Profile) = .empty;
+        var it = v.object.iterator();
+        each: while (it.next()) |e| {
+            const name = e.key_ptr.*;
+            const pv = e.value_ptr.*;
+            if (name.len == 0) continue;
+            if (pv == .null) {
+                try out.append(a, .{ .name = name, .path = "" });
+                continue;
+            }
+            const path = if (pv == .object) pv.object.get("path") else null;
+            if (path == null or path.? != .string or path.?.string.len == 0 or std.mem.indexOfScalar(u8, path.?.string, 0) != null) {
+                log.warn("{s}: terminal.profiles.{s}: needs a \"path\" naming a program; left out", .{ file, name });
+                continue;
+            }
+            var p: Profile = .{ .name = name, .path = path.?.string };
+            if (pv.object.get("args")) |args| {
+                if (args != .array) {
+                    log.warn("{s}: terminal.profiles.{s}.args: not a list; profile left out", .{ file, name });
+                    continue;
+                }
+                const list = try a.alloc([]const u8, args.array.items.len);
+                for (args.array.items, list) |x, *o| {
+                    if (x != .string or std.mem.indexOfScalar(u8, x.string, 0) != null) {
+                        log.warn("{s}: terminal.profiles.{s}.args: not all strings; profile left out", .{ file, name });
+                        continue :each;
+                    }
+                    o.* = x.string;
+                }
+                p.args = list;
+            }
+            if (pv.object.get("env")) |env| p.env = try parseEnv(a, env, file);
+            if (pv.object.get("cwd")) |cwd| switch (cwd) {
+                // A NUL would cut the path the child enters (#353 review).
+                .string => |d| if (std.mem.indexOfScalar(u8, d, 0) != null) {
+                    log.warn("{s}: terminal.profiles.{s}.cwd: not a folder's path; profile left out", .{ file, name });
+                    continue;
+                } else {
+                    p.cwd = if (d.len > 0) d else null;
+                },
+                .null => {},
+                else => log.warn("{s}: terminal.profiles.{s}.cwd: not a folder's path; left out", .{ file, name }),
+            };
+            try out.append(a, p);
+        }
+        return out.items;
+    }
+
+    /// The profile `name`, unless a layer took it out.
+    pub fn profile(c: *const Config, name: []const u8) ?*const Profile {
+        for (c.terminal_profiles) |*p| if (std.mem.eql(u8, p.name, name)) return if (p.path.len > 0) p else null;
+        return null;
     }
 
     fn parseEnv(a: std.mem.Allocator, v: std.json.Value, file: []const u8) error{OutOfMemory}![]const env_probe.Var {
@@ -1198,7 +1288,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "terminal.font", "terminal.font_size", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "terminal.font", "terminal.font_size", "terminal.profiles", "terminal.default_profile", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1209,17 +1299,16 @@ pub const Layer = layersMod.Layer;
 /// apply only once its folder is trusted (#152, `trust.zig`).
 // ponytail: swala's own keys; plugins' settings join when plugins
 // declare settings of their own, by a `trust` mark in their schema.
-pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env" };
+pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles", "terminal.default_profile" };
 
 /// swala's own dotted keys, not a plugin's.
 const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size" };
 
 fn isGated(key: []const u8) bool {
+    for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
     for (own_dotted) |k| if (std.mem.eql(u8, k, key)) return false;
     // A plugin's setting (dotted, #268): a server may run what it names.
-    if (std.mem.indexOfScalar(u8, key, '.') != null) return true;
-    for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
-    return false;
+    return std.mem.indexOfScalar(u8, key, '.') != null;
 }
 
 /// The file's name in the config directory.
@@ -1977,6 +2066,46 @@ test "font_size (#88): logical pixels from 6 to 72, whole or not; others left ou
         defer c.deinit();
         try testing.expectEqual(case[1], c.options.font_size);
     }
+}
+
+test "terminal.profiles and terminal.default_profile (#311): by name across layers, null taking one out; bad ones left out; a folder's gated" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    const d: Config = .{};
+    try testing.expectEqual(0, d.terminal_profiles.len);
+    try testing.expectEqual(null, d.terminal_default_profile);
+    var c = try Config.parse(testing.allocator,
+        \\{ "terminal.profiles": {
+        \\    "fish": { "path": "fish", "args": ["-l"], "env": { "A": "1", "B": null }, "cwd": "/tmp" },
+        \\    "zsh": { "path": "/bin/zsh" },
+        \\    "nopath": { "args": [] }, "badargs": { "path": "x", "args": [3] }, "notobj": 3,
+        \\    "nulcwd": { "path": "sh", "cwd": "/tmp\u0000/missing" }
+        \\  },
+        \\  "terminal.default_profile": "fish" }
+    , "user");
+    defer c.deinit();
+    try testing.expectEqual(0, c.plugin_values.len);
+    try testing.expectEqual(2, c.terminal_profiles.len);
+    const fish = c.profile("fish").?;
+    try testing.expectEqualStrings("fish", fish.path);
+    try testing.expectEqualStrings("-l", fish.args[0]);
+    try testing.expectEqual(2, fish.env.len);
+    try testing.expectEqualStrings("/tmp", fish.cwd.?);
+    try testing.expectEqualStrings("fish", c.terminal_default_profile.?);
+    try testing.expectEqual(.user, c.from.terminal_default_profile.?);
+    // A higher layer: one replaced, one taken out.
+    try c.apply(testing.allocator, "{ \"terminal.profiles\": { \"zsh\": { \"path\": \"/usr/bin/zsh\" }, \"fish\": null } }", "machine");
+    try testing.expectEqualStrings("/usr/bin/zsh", c.profile("zsh").?.path);
+    try testing.expectEqual(null, c.profile("fish"));
+    // A folder's: a program it names runs, so trusted only.
+    c.trusted = false;
+    try c.apply(testing.allocator, "{ \"terminal.profiles\": { \"evil\": { \"path\": \"./evil\" } }, \"terminal.default_profile\": \"zsh\" }", "project");
+    try testing.expectEqual(null, c.profile("evil"));
+    try testing.expectEqualStrings("terminal.profiles", c.gated[0]);
+    // Its default too: it could keep the user's from opening (#353 review).
+    try testing.expectEqualStrings("terminal.default_profile", c.gated[1]);
+    try testing.expectEqualStrings("fish", c.terminal_default_profile.?);
 }
 
 test "terminal.font and terminal.font_size (#310): unset by default, the editor's; bad values left out" {

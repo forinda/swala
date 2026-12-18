@@ -112,7 +112,7 @@ pub const View = struct {
     formatting: ?@import("view/formatting.zig").Running = null,
     /// Linters running (#102).
     linting: @import("view/linting.zig").State = .{},
-    palette_mode: enum { commands, files, themes, symbols, workspace_symbols } = .commands,
+    palette_mode: enum { commands, files, themes, symbols, workspace_symbols, profiles } = .commands,
     /// Signature help (#262): the text and caret when last asked, so a
     /// change asks again.
     sig_asked_ops: usize = 0,
@@ -157,6 +157,25 @@ pub const View = struct {
     about_stale: bool = true,
     /// Its title: "swala" and the version.
     about_title: []const u8 = "swala " ++ @import("build_options").version,
+    /// The Plugins view shows in the side bar (#348), in the explorer's
+    /// place; the app draws it in `plugins_area` after the view.
+    plugins_shown: bool = false,
+    plugins_area: ?zui.DrawList.Rect = null,
+    /// Plugins with an update offered: the activity bar's badge.
+    plugin_updates: usize = 0,
+    /// A plugin's details tab (#348): open, shown, its plugin by id and
+    /// name, kept (else a preview the next replaces); the app draws it
+    /// in `plugin_tab_area`.
+    plugin_tab: bool = false,
+    plugin_tab_shown: bool = false,
+    plugin_tab_pinned: bool = false,
+    plugin_tab_id_buf: [64]u8 = undefined,
+    plugin_tab_id_len: usize = 0,
+    plugin_tab_name_buf: [128]u8 = undefined,
+    plugin_tab_name_len: usize = 0,
+    plugin_tab_area: ?zui.DrawList.Rect = null,
+    /// The Plugins view's own state: its search, sections, a confirm.
+    plugins_state: @import("plugins_view.zig").State = .{},
     /// The bottom panes' heights (#266) as fractions of the room under the
     /// tabs: a plugin's panel, Problems, Project Search; NaN until moved.
     pane_sizes: [4]f32 = @splat(std.math.nan(f32)),
@@ -669,6 +688,7 @@ pub const View = struct {
         v.welcome_shown = false;
         v.settings_shown = false;
         v.about_shown = false;
+        v.plugin_tab_shown = false;
         if (!o.doc.isUntitled()) v.noteRecent(.file, o.doc.path);
         try tabs.noteUsed(v, o);
     }
@@ -682,7 +702,7 @@ pub const View = struct {
         defer f.popId();
         v.drawing_other = true;
         defer v.drawing_other = false;
-        if (v.settings_shown) return;
+        if (v.settings_shown or v.plugin_tab_shown) return;
         if (v.welcome_shown) {
             const page: zui.DrawList.Rect = .{ .x = col.x, .y = col.y + notice_h, .w = col.w, .h = @max(0, col.h - notice_h) };
             _ = try welcome.build(f, page, &v.keymap, &v.recent);
@@ -772,6 +792,7 @@ pub const View = struct {
         v.welcome_shown = true;
         v.settings_shown = false;
         v.about_shown = false;
+        v.plugin_tab_shown = false;
     }
 
     /// The About swala tab, opened and shown (Help › About swala, #317),
@@ -782,6 +803,57 @@ pub const View = struct {
         v.about_stale = true;
         v.welcome_shown = false;
         v.settings_shown = false;
+        v.plugin_tab_shown = false;
+    }
+
+    /// The Plugins view (`show_plugins`, Ctrl+Shift+X, #348): shown in
+    /// the side bar, in the explorer's place, or hidden.
+    pub fn showPlugins(v: *View) Editor.Error!void {
+        if (v.plugins_shown) {
+            v.plugins_shown = false;
+            return;
+        }
+        v.explorer.shown = false;
+        v.scm.shown = false;
+        v.outline_shown = false;
+        v.plugins_shown = true;
+    }
+
+    /// Plugin `id`'s details in the tab, shown; `pin` keeps the tab,
+    /// else it's a preview the next replaces (a kept one is replaced
+    /// too: one tab for a plugin's details).
+    pub fn showPluginDetails(v: *View, id: []const u8, name: []const u8, pin: bool) void {
+        const same = v.plugin_tab and std.mem.eql(u8, v.pluginTabId(), id);
+        const n = @min(id.len, v.plugin_tab_id_buf.len);
+        @memcpy(v.plugin_tab_id_buf[0..n], id[0..n]);
+        v.plugin_tab_id_len = n;
+        const m = @min(name.len, v.plugin_tab_name_buf.len);
+        @memcpy(v.plugin_tab_name_buf[0..m], name[0..m]);
+        v.plugin_tab_name_len = m;
+        v.plugin_tab_pinned = pin or (same and v.plugin_tab_pinned);
+        v.showPluginTab();
+    }
+
+    pub fn showPluginTab(v: *View) void {
+        v.plugin_tab = true;
+        v.plugin_tab_shown = true;
+        v.welcome_shown = false;
+        v.settings_shown = false;
+        v.about_shown = false;
+    }
+
+    /// Closes the plugin's details tab; the file behind it shows.
+    pub fn closePluginTab(v: *View) void {
+        v.plugin_tab = false;
+        v.plugin_tab_shown = false;
+    }
+
+    pub fn pluginTabId(v: *const View) []const u8 {
+        return v.plugin_tab_id_buf[0..v.plugin_tab_id_len];
+    }
+
+    pub fn pluginTabTitle(v: *const View) []const u8 {
+        return v.plugin_tab_name_buf[0..v.plugin_tab_name_len];
     }
 
     /// Closes the About tab; the file behind it shows.
@@ -908,7 +980,7 @@ pub const View = struct {
     }
 
     pub fn pageShown(v: *const View) bool {
-        return v.welcome_shown or v.settings_shown or v.about_shown;
+        return v.welcome_shown or v.settings_shown or v.about_shown or v.plugin_tab_shown;
     }
 
     /// The Settings tab, opened and shown (#123).
@@ -917,6 +989,7 @@ pub const View = struct {
         v.settings_shown = true;
         v.welcome_shown = false;
         v.about_shown = false;
+        v.plugin_tab_shown = false;
     }
 
     /// Closes the Settings tab; the file behind it shows.
@@ -994,6 +1067,16 @@ pub const View = struct {
         v.terminals.openNew();
     }
 
+    /// `new_terminal_with_profile` (#311): the profiles in the palette;
+    /// the one picked opens in a new terminal.
+    pub fn newTerminalWithProfile(v: *View) Editor.Error!void {
+        if (v.terminals.profiles.len == 0) {
+            v.say(.info, "No terminal profiles: set terminal.profiles in config.json (none of /etc/shells' shells were found).", .{});
+            return;
+        }
+        v.openPalette(.profiles) catch return error.OutOfMemory;
+    }
+
     pub fn toggleProblems(v: *View) Editor.Error!void {
         v.problems.toggle();
     }
@@ -1006,6 +1089,7 @@ pub const View = struct {
     }
 
     pub fn deinit(v: *View) void {
+        v.plugins_state.deinit(v.editor.gpa);
         v.backups.deinit(v.editor.gpa);
         if (v.about_arena) |*a| a.deinit();
         if (v.formatting) |r| if (r.job) |j| j.deinit();
@@ -1095,9 +1179,9 @@ pub const View = struct {
         main.x += bar_w;
         main.w -= bar_w;
         var side: ?zui.DrawList.Rect = null;
-        if (v.explorer.shown or v.scm.shown or v.outline_shown) {
+        if (v.explorer.shown or v.scm.shown or v.outline_shown or v.plugins_shown) {
             // One side bar: its width the explorer's, whichever shows.
-            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else "Explorer" });
+            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else "Explorer" });
             side = parts[0];
             main = parts[1];
         }
@@ -1121,7 +1205,7 @@ pub const View = struct {
             const head = @min(sr.h, zui.widgets.controlHeight(f));
             const inset = 12 * f.scale;
             try f.add(.{ .rect = .{ .rect = .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, .color = f.theme.colors.surface } });
-            const heading = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else std.fs.path.basename(v.project.root);
+            const heading = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else std.fs.path.basename(v.project.root);
             if (sr.w > 2 * inset) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
             side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
         }
@@ -1148,7 +1232,11 @@ pub const View = struct {
             try v.explorer.revealed.appendSlice(v.editor.gpa, d.path);
             try v.explorer.reveal(v.editor.gpa, d.path);
         };
-        if (v.outline_shown) {
+        v.plugins_area = null;
+        if (v.plugins_shown) {
+            // The app draws it there, after the view (main.zig).
+            v.plugins_area = side;
+        } else if (v.outline_shown) {
             if (side) |r| if (try @import("view/lsp_info.zig").buildOutline(v, f, r)) {
                 moved = true;
             };
@@ -1163,6 +1251,7 @@ pub const View = struct {
             if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
         };
         v.settings_area = null;
+        v.plugin_tab_area = null;
         // The editor groups side by side (#188): the others first, as
         // they were; then the active one, its id taken now (a key may
         // have changed which it is).
@@ -1187,6 +1276,9 @@ pub const View = struct {
         } else if (v.settings_shown) {
             // The app draws the rows there, after the view (main.zig).
             v.settings_area = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+        } else if (v.plugin_tab_shown) {
+            // A plugin's details (#348): the app's too.
+            v.plugin_tab_area = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
         } else if (v.review.shown) {
             const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
             // Filled, as the text is: only what changed is drawn again.
@@ -1450,6 +1542,7 @@ test {
     _ = @import("view/tests/tabs_test.zig");
     _ = @import("view/tests/welcome_test.zig");
     _ = @import("view/tests/about_test.zig");
+    _ = @import("view/tests/plugins_test.zig");
     _ = @import("view/tests/panels_test.zig");
     _ = @import("view/tests/theme_pick_test.zig");
     _ = @import("view/tests/notices_test.zig");

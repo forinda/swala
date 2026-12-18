@@ -7,7 +7,7 @@ maximize and close buttons share one row; drag its blank space to move the windo
 right-click it for the window menu. Where the desktop draws the frame (KDE), the menus are a row of their own under it.
 Down the left edge, the activity bar's buttons open the Explorer, project Search and the Problems panel (the open ones
 marked), and Settings at the bottom; hover one for its shortcut. Opening a folder shows the explorer, its name at
-the top. Source Control (Ctrl+Shift+G, or its button in the activity bar, which counts the changed files) takes the explorer's place: the repository's changes under "Staged Changes" and "Changes", each with its letter (M modified, A added, D deleted, U untracked, C conflict) and folder; a file chosen opens. It's read again when it opens, after a save and when the window gets the focus back, never holding up a frame. Ctrl+Alt+A stages the change at the caret (or Review Changes' selected row) and Ctrl+Shift+Alt+A unstages it; Ctrl+K Alt+A and Ctrl+K Shift+Alt+A do a whole file. swala writes git's index itself, under `index.lock` as git does, and stages the file as saved (a file with unsaved edits is refused until it's saved). Review Changes' headers say how many of a file's changes are staged. Each file in the explorer has an icon for its kind (code, text, config, image, script, archive…), folders open or closed. F6 and Shift+F6 move between the explorer, the text, the open panels and the status bar; Escape in the
+the top. Source Control (Ctrl+Shift+G, or its button in the activity bar, which counts the changed files) takes the explorer's place: the repository's changes under "Staged Changes" and "Changes", each with its letter (M modified, A added, D deleted, U untracked, C conflict) and folder; a file chosen opens. The Plugins view (Ctrl+Shift+X, its button counting the updates offered) takes it too: plugins installed and offered, a plugin's details opening in a tab ([Plugins](plugins.md#installing-plugins)). It's read again when it opens, after a save and when the window gets the focus back, never holding up a frame. Ctrl+Alt+A stages the change at the caret (or Review Changes' selected row) and Ctrl+Shift+Alt+A unstages it; Ctrl+K Alt+A and Ctrl+K Shift+Alt+A do a whole file. swala writes git's index itself, under `index.lock` as git does, and stages the file as saved (a file with unsaved edits is refused until it's saved). Review Changes' headers say how many of a file's changes are staged. Each file in the explorer has an icon for its kind (code, text, config, image, script, archive…), folders open or closed. F6 and Shift+F6 move between the explorer, the text, the open panels and the status bar; Escape in the
 explorer goes back to the text. Along the bottom, the status bar shows the problems' count (click it for the panel) and, on the right, the
 caret's line and column, the tab size, the line ending and the language. The title reads `● file — folder — swala` (the dot while the file has unsaved changes).
 What swala tells you (a save that failed, a plugin installed, a file that couldn't open) shows in a card in the
@@ -165,7 +165,14 @@ is open; pressed again, it hides the terminal and the text has the keys back. Ct
 button) opens another, each in a tab named by its number and the shell or the title the program set. A terminal runs
 your `$SHELL` (else `/bin/sh`) in the folder open, or your home folder, in the environment language servers get (your
 login shell's, the folder's, then `env` from config.json), with `TERM=xterm-256color`, `COLORTERM=truecolor` and
-`TERM_PROGRAM=swala`. It's drawn in the editor's font and the theme's terminal colors (see [themes](themes.md)), bold and
+`TERM_PROGRAM=swala`.
+
+**Profiles:** `terminal.profiles` in config.json names other programs a terminal can run (fish, a `nix develop`
+shell, a container's), and `terminal.default_profile` the one Ctrl+\` and Ctrl+Shift+\` open. With none set, the shells
+`/etc/shells` lists that are installed are offered (never written into config.json). Terminal: Create New Terminal
+(With Profile)… (`new_terminal_with_profile`) picks one in the palette; its tab shows the profile's name beside the
+title the program sets. A profile whose program isn't there is said, and nothing runs in its place. A folder's own
+profiles (`.swala/config.json`) apply once the folder is trusted, as language servers do. It's drawn in the editor's font and the theme's terminal colors (see [themes](themes.md)), bold and
 italic text drawn heavier and slanted from that font. The cursor takes the shape the program sets (block, bar or
 underline) and blinks when it asks, at your desktop's caret blink pace (not at all when blinking is off).
 

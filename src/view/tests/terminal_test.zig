@@ -723,3 +723,148 @@ test "terminal (#310): the editor's font and size unless terminal.font and termi
     try h.frame();
     try std.testing.expectEqual(@max(1, zui.text.width(&faces, "0", 30)), p.cell.w);
 }
+
+const Profile = @import("../../config.zig").Profile;
+
+test "terminal (#311): the default profile's program, args and env reach the pty; its tab says the profile" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    const profiles = [_]Profile{.{ .name = "probe", .path = "/bin/sh", .args = &.{ "-c", "printf '\\033]0;ttl\\007'; echo \"ENV=$PROBE ARG=$0\"; exec /bin/sh", "zero" }, .env = &.{.{ .name = "PROBE", .value = "hi" }} }};
+    h.view.terminals.profiles = &profiles;
+    h.view.terminals.default_profile = "probe";
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try waitFor(&h, "ENV=hi ARG=zero");
+    try h.frame();
+    try std.testing.expectEqualStrings("Terminal 1: probe — ttl", termNode(&h).?.label);
+}
+
+test "terminal (#311): a profile whose program isn't there is said; no shell starts in its place" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    const profiles = [_]Profile{.{ .name = "gone", .path = "no-such-shell-311" }};
+    h.view.terminals.profiles = &profiles;
+    h.view.terminals.default_profile = "gone";
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.terminals.list.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "gone") != null);
+    try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "no-such-shell-311") != null);
+}
+
+test "terminal (#311): Create New Terminal (With Profile) lists the profiles; the one picked opens" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    const profiles = [_]Profile{ .{ .name = "first", .path = "/bin/sh" }, .{ .name = "second", .path = "/bin/sh", .args = &.{ "-c", "echo picked-second; exec /bin/sh" } } };
+    h.view.terminals.profiles = &profiles;
+    try harness.runJsonForTest(&h.view, "{\"new_terminal_with_profile\": {}}");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.palette_open);
+    h.w.inject(.{ .text = .init("second") });
+    try h.frame();
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    try waitFor(&h, "picked-second");
+    try std.testing.expect(std.mem.startsWith(u8, termNode(&h).?.label, "Terminal 1: second"));
+}
+
+test "terminal (#353 review): the profile palette takes the text typed in the shortcut's frame, not the find bar" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    const profiles = [_]Profile{ .{ .name = "first", .path = "/bin/sh" }, .{ .name = "second", .path = "/bin/sh" } };
+    h.view.terminals.profiles = &profiles;
+    try h.view.keymap.bind("ctrl+alt+p", .new_terminal_with_profile);
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.find_bar.find.revealed);
+    // The shortcut and text in one frame.
+    h.key(.p, .{ .ctrl = true, .alt = true });
+    h.w.inject(.{ .text = .init("sec") });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.palette_open);
+    try std.testing.expectEqualStrings("sec", h.view.palette_query.items);
+    try std.testing.expectEqualStrings("", h.view.find_bar.find.query.items);
+}
+
+test "terminal (#353 review): the Plugins view's key passes the shell" {
+    try std.testing.expect(@import("../input.zig").terminalPasses(.show_plugins));
+}
+
+test "terminal (#353 review): a long profile name and a title: the tab's label cut, not empty" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    const long = "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"; // 60 bytes
+    const profiles = [_]Profile{.{ .name = long, .path = "/bin/sh", .args = &.{ "-c", "printf '\\033]0;ttl\\007'; echo ready-353; exec /bin/sh" } }};
+    h.view.terminals.profiles = &profiles;
+    h.view.terminals.default_profile = long;
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try waitFor(&h, "ready-353");
+    try h.frame();
+    const label = termNode(&h).?.label;
+    try std.testing.expect(std.mem.startsWith(u8, label, "Terminal 1: ppppp"));
+    try std.testing.expect(std.unicode.utf8ValidateSlice(label));
+}
+
+test "terminal (#353 review): the profile picked is opened by name, though the list was reordered; one gone said; the limit takes the pick" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    const before = [_]Profile{ .{ .name = "bash", .path = "/bin/sh", .args = &.{ "-c", "echo was-bash; exec /bin/sh" } }, .{ .name = "fish", .path = "/bin/sh", .args = &.{ "-c", "echo was-fish; exec /bin/sh" } } };
+    const after = [_]Profile{ before[1], before[0] };
+    h.view.terminals.profiles = &before;
+    h.view.terminals.openProfile(1); // fish
+    h.view.terminals.profiles = &after; // a reload, before it opens
+    try h.frame();
+    try h.frame();
+    try waitFor(&h, "was-fish");
+    // Gone by then: said, nothing run.
+    const only = [_]Profile{before[0]};
+    h.view.terminals.profiles = &before;
+    h.view.terminals.openProfile(1);
+    h.view.terminals.profiles = &only;
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.terminals.list.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "fish is gone") != null);
+}
+
+test "terminal (#353 review): a profile picked at the terminals' limit is dropped, not opened by the next new terminal" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    const profiles = [_]Profile{.{ .name = "fish", .path = "/bin/sh" }};
+    h.view.terminals.profiles = &profiles;
+    for (0..8) |_| {
+        h.view.terminals.openNew();
+        try h.frame();
+    }
+    try std.testing.expectEqual(8, h.view.terminals.list.items.len);
+    h.view.terminals.openProfile(0);
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(8, h.view.terminals.list.items.len);
+    try std.testing.expectEqual(null, h.view.terminals.want_profile);
+}

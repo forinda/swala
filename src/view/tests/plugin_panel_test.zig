@@ -187,6 +187,8 @@ test "plugin panels (#235): a button in the activity bar" {
     try open(&h, &.{&pets});
     defer h.deinit();
     h.view.activity_bar_shown = true;
+    // Room for every view's button and the panel's (#348: Plugins too).
+    try h.w.resize(480, 400, 1);
     try h.frame();
     h.clickNode(.toggle_button, "Pets");
     try h.frame();

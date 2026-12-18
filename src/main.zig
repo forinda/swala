@@ -16,6 +16,7 @@ const zui = @import("zui");
 const build_options = @import("build_options");
 const suggest_bar = @import("view/suggest_bar.zig");
 const plugin_install = @import("plugin_install.zig");
+const plugin_index = @import("plugin_index.zig");
 const log = @import("log.zig");
 const plugin = @import("plugin.zig");
 const plugin_cli = @import("plugin_cli.zig");
@@ -33,6 +34,7 @@ const layersMod = @import("layers.zig");
 const Watch = watchMod.Watch;
 const Keymap = @import("keymap.zig").Keymap;
 const remote = @import("remote.zig");
+const profiles = @import("terminal/profiles.zig");
 const info = @import("info.zig");
 const commands = @import("commands.zig");
 const Buffer = @import("Buffer.zig");
@@ -805,7 +807,7 @@ const App = struct {
         // Trust is given at swala's window only (#152), and a terminal
         // (a shell with the keys) opened there only: a remote client
         // names whatever author it likes, the local one too.
-        for ([_][]const u8{ "trust_folder", "new_terminal", "toggle_terminal" }) |own|
+        for ([_][]const u8{ "trust_folder", "new_terminal", "new_terminal_with_profile", "toggle_terminal" }) |own|
             if (std.mem.eql(u8, name, own)) return .{ .failure = "only the person at swala's window may do that" };
         const result = commands.run(app.view, arena, author, name, args) catch |e| return .{ .failure = switch (e) {
             error.UnknownCommand => "no such command (list_commands lists them)",
@@ -895,6 +897,8 @@ const App = struct {
         }
         // The Settings tab's rows (#123), where the view left room.
         if (app.view.settings_area) |r| try app.buildSettings(f, r);
+        // The Plugins view and a plugin's details (#348).
+        try app.buildPlugins(f);
         // The settings window closed (its close button, the desktop's).
         if (app.view.settings_window) if (app.settings.id) |id| if (!f.windowOpen(id)) {
             app.view.settings_window = false;
@@ -910,12 +914,18 @@ const App = struct {
     /// window. A change written reads config.json again; "Open
     /// config.json" opens it in the main window; the move button moves
     /// them into their window or back into a tab.
-    fn buildSettings(app: *App, f: *zui.Ui.Frame, area: ?zui.DrawList.Rect) !void {
+    /// The user's config.json was left out as unreadable.
+    fn userBroken(app: *const App) bool {
         const n = app.layers.len;
-        const user_broken = n > 0 and app.layers[n - 1].kind == .user and app.config.broken & (@as(u16, 1) << @intCast(@min(n - 1, 15))) != 0;
+        return n > 0 and app.layers[n - 1].kind == .user and app.config.broken & (@as(u16, 1) << @intCast(@min(n - 1, 15))) != 0;
+    }
+
+    /// The plugins installed (found at startup or since), the index,
+    /// what's installing: the Plugins view's and the settings' data.
+    fn pluginsPage(app: *App) ?@import("settings_window.zig").PluginsPage {
+        const s = app.startup orelse return null;
         const sg = &app.view.suggestion;
-        // The Plugins page (#100), with the plugins found at startup or since.
-        const page: ?@import("settings_window.zig").PluginsPage = if (app.startup) |s| .{
+        return .{
             .installed = s.plugins.plugins,
             .index = if (sg.index) |*i| i else null,
             .root = if (sg.plugins) |p| p.root else null,
@@ -923,11 +933,69 @@ const App = struct {
             .version = build_options.version,
             .installing = if (sg.installing) |i| i.plugin else null,
             .status = sg.status(),
-        } else null;
+        };
+    }
+
+    /// The Plugins view and a plugin's details tab (#348), where the view
+    /// left room; what they ask done. The updates badge counted.
+    fn buildPlugins(app: *App, f: *zui.Ui.Frame) !void {
+        const v = app.view;
+        const page = app.pluginsPage() orelse {
+            v.plugin_updates = 0;
+            return;
+        };
+        var updates: usize = 0;
+        if (page.index) |ix| for (page.installed) |p| if (plugin_index.find(ix, p.id)) |e| {
+            if (@import("settings_window.zig").isNewer(e.version, p.version)) updates += 1;
+        };
+        v.plugin_updates = updates;
+        const pv = @import("plugins_view.zig");
+        const ctx: pv.Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = app.userBroken(), .page = page };
+        var outs: [2]pv.Outcome = .{ .{}, .{} };
+        if (v.plugins_area) |r| outs[0] = try v.plugins_state.build(f, r, ctx);
+        if (v.plugin_tab_area) |r| outs[1] = try v.plugins_state.buildDetails(f, r, ctx, v.pluginTabId());
+        for (outs) |out| {
+            if (out.details) |d| {
+                const name = for (page.installed) |p| {
+                    if (std.mem.eql(u8, p.id, d.id)) break p.name;
+                } else if (page.index) |ix| (if (plugin_index.find(ix, d.id)) |e| e.name else d.id) else d.id;
+                v.showPluginDetails(d.id, name, d.pin);
+                f.redraw_in = 0;
+            }
+            if (out.settings) |id| {
+                app.settings.openPluginSettings(id);
+                try v.openSettings();
+            }
+            if (out.readme) |path| if (try v.openPath(path)) {
+                v.md_preview_shown = false;
+                try v.toggleMarkdownPreview();
+            };
+            if (out.install) |id| try suggest_bar.installById(v, f, id);
+            if (out.remove) |id| try app.removePlugin(id);
+            if (out.wrote) try app.reload();
+        }
+    }
+
+    /// The profiles a new terminal can run (#311), by name, for Settings:
+    /// from the config in force now, not the dock's list, which was made
+    /// from one a reload may have freed since, in another frame's arena
+    /// (#353 review).
+    fn profileNames(app: *const App, a: std.mem.Allocator) error{OutOfMemory}![]const []const u8 {
+        const profs = try profiles.offered(a, app.config.terminal_profiles, app.view.terminals.shell_profiles);
+        const names = try a.alloc([]const u8, profs.len);
+        for (profs, names) |p, *o| o.* = p.name;
+        return names;
+    }
+
+    fn buildSettings(app: *App, f: *zui.Ui.Frame, area: ?zui.DrawList.Rect) !void {
+        const user_broken = app.userBroken();
+        // The Plugins page (#100), with the plugins found at startup or since.
+        const page = app.pluginsPage();
         if (app.families == null) if (app.startup) |s| if (s.catalog) |*cat| {
             app.families = try @import("settings_window.zig").familiesOf(app.gpa, cat.entries.items);
         };
-        const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken, .plugins = page, .fonts = app.families orelse &.{}, .preview_faces = app.view.faces, .font_env = if (app.startup) |s| s.env.get("SWALA_FONT") != null else false };
+        const prof_names = try app.profileNames(f.arena);
+        const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken, .plugins = page, .fonts = app.families orelse &.{}, .preview_faces = app.view.faces, .font_env = if (app.startup) |s| s.env.get("SWALA_FONT") != null else false, .profiles = prof_names };
         const out = if (area) |r| try app.settings.build(f, r, ctx, .tab) else try app.settings.buildWindow(f, ctx);
         if (out.move) {
             if (area != null) {
@@ -941,6 +1009,7 @@ const App = struct {
                 app.view.showSettings();
             }
         }
+        if (out.show_plugins and !app.view.plugins_shown) try app.view.showPlugins();
         if (out.wrote) try app.reload();
         if (out.install) |id| try suggest_bar.installById(app.view, f, id);
         if (out.remove) |id| try app.removePlugin(id);
@@ -1047,6 +1116,15 @@ const App = struct {
             t.config_env = sp.config.env;
         }
         t.root = app.project.root;
+        // Profiles (#311): config.json's, else the shells there are.
+        if (t.shells == null) {
+            t.shells = .init(app.gpa);
+            var root = std.Io.Dir.cwd().openDir(app.io, "/", .{}) catch null;
+            defer if (root) |*r| r.close(app.io);
+            if (root) |r| t.shell_profiles = profiles.detect(t.shells.?.allocator(), app.io, r) catch &.{};
+        }
+        t.profiles = profiles.offered(f.arena, app.config.terminal_profiles, t.shell_profiles) catch t.shell_profiles;
+        t.default_profile = app.config.terminal_default_profile;
         const theme = app.theme orelse return;
         var c = theme.terminalColors();
         if (f.high_contrast and !theme.high_contrast) c = c.raise(7);
@@ -1460,6 +1538,28 @@ test "the app applies config.json's options for the document's language" {
     try std.testing.expectEqual(8, view.options.tab_width);
 }
 
+test "Settings' terminal profiles (#353 review): the config's in force, not the dock's list from before a reload" {
+    const gpa = std.testing.allocator;
+    var view: View = undefined;
+    view.terminals = .{};
+    view.terminals.profiles = &.{.{ .name = "stale", .path = "/bin/sh" }};
+    view.terminals.shell_profiles = &.{.{ .name = "bash", .path = "/bin/bash" }};
+    var config = try configMod.Config.parse(gpa, "{}", "config.json");
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    // None configured: the shells detected.
+    try std.testing.expectEqualStrings("bash", (try app.profileNames(arena.allocator()))[0]);
+    // Reloaded with a profile; the dock not synced since.
+    var next = try configMod.Config.parse(gpa, "{ \"terminal.profiles\": { \"fish\": { \"path\": \"/usr/bin/fish\" } } }", "config.json");
+    defer next.deinit();
+    app.config = &next;
+    const got = try app.profileNames(arena.allocator());
+    try std.testing.expectEqual(1, got.len);
+    try std.testing.expectEqualStrings("fish", got[0]);
+}
+
 test "a reload of a broken config.json keeps the settings in use" {
     const log_level = std.testing.log_level;
     defer std.testing.log_level = log_level;
@@ -1636,7 +1736,7 @@ test "a remote client can't open a terminal, whatever author it names (#298 revi
     var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .language = null };
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    for ([_][]const u8{ "new_terminal", "toggle_terminal" }) |name| {
+    for ([_][]const u8{ "new_terminal", "new_terminal_with_profile", "toggle_terminal" }) |name| {
         const reply = App.runRemote(&app, arena.allocator(), Buffer.local, name, null);
         try std.testing.expect(reply == .failure);
         try std.testing.expect(!view.terminals.shown and !view.terminals.want_new);
@@ -2011,6 +2111,9 @@ test {
     _ = @import("terminal/colors.zig");
     _ = @import("terminal/vt.zig");
     _ = @import("terminal/keys.zig");
+    _ = @import("terminal/profiles.zig");
+    _ = @import("plugins_view.zig");
+    _ = @import("dap/Client.zig");
     // Language servers run on Linux only (pipes and processes by syscall).
     if (@import("builtin").os.tag == .linux) {
         _ = @import("lsp/Client.zig");

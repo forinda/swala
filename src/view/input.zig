@@ -612,7 +612,15 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
         .toggle_terminal => if (!k.repeat) try v.toggleTerminal(),
         .new_terminal => if (!k.repeat) try v.newTerminal(),
+        .new_terminal_with_profile => if (!k.repeat) {
+            if (!v.palette_open) v.palette_return = f.input.?.focused;
+            try v.newTerminalWithProfile();
+            // Text typed in this frame goes to the palette (#353 review);
+            // no profiles, no palette.
+            if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
+        },
         .toggle_source_control => if (!k.repeat) try v.toggleSourceControl(),
+        .show_plugins => if (!k.repeat) try v.showPlugins(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
         .restrict_folder => if (!k.repeat) try v.restrictFolder(),
         .next_tab => try v.nextTab(),
@@ -705,6 +713,11 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
         v.outline_shown = false;
         if (v.explorer.shown) return;
     }
+    // The Plugins view (#348) too.
+    if (v.plugins_shown) {
+        v.plugins_shown = false;
+        if (v.explorer.shown) return;
+    }
     const io = if (v.project.background) |bg| bg.io else null;
     v.explorer.toggle(v.editor.gpa, io, v.project.root) catch return error.OutOfMemory;
 }
@@ -715,6 +728,7 @@ pub fn focusExplorer(v: *View) Editor.Error!void {
     if (!v.hasProject()) return;
     v.scm.shown = false;
     v.outline_shown = false;
+    v.plugins_shown = false;
     if (!v.explorer.shown) try toggleExplorer(v);
     v.explorer.focus_list = true;
 }
@@ -941,6 +955,7 @@ pub fn toggleSourceControl(v: *View) Editor.Error!void {
     if (!v.hasProject()) return;
     v.explorer.shown = false;
     v.outline_shown = false;
+    v.plugins_shown = false;
     v.scm.shown = true;
     v.scm.stale = true;
 }
@@ -1015,6 +1030,9 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     v.noteRecent(.folder, owned);
     // Its tree shown, read again (#164: a folder opened is plain to see).
     v.explorer.shown = false;
+    v.scm.shown = false;
+    v.outline_shown = false;
+    v.plugins_shown = false;
     const io = if (v.project.background) |bg| bg.io else null;
     try v.explorer.toggle(gpa, io, owned);
 }
@@ -1088,6 +1106,14 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         v.theme_pick.event = .cancel;
     }
     if (v.palette_mode == .symbols or v.palette_mode == .workspace_symbols) return lsp_info.buildPalette(v, f);
+    if (v.palette_mode == .profiles) {
+        const ps = v.terminals.profiles;
+        const items = try f.arena.alloc(zui.widgets.PaletteItem, ps.len);
+        for (ps, items) |p, *it| it.* = .{ .label = p.name, .detail = p.path };
+        const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .label = "Terminal profile", .placeholder = "Select a profile for the new terminal", .return_focus = v.palette_return }) orelse return false;
+        v.terminals.openProfile(chosen);
+        return false;
+    }
     if (v.palette_mode == .files) {
         const items = try f.arena.alloc(zui.widgets.PaletteItem, v.project_files.len);
         for (v.project_files, items) |p, *it| it.* = .{ .label = p };
@@ -1286,11 +1312,16 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
 /// The region after (or before) the one holding `at`, in VS Code's
 /// order: side bar, editor, panel, status bar; null with only one.
 // ponytail: a region gets its main control, not the one focused last in it.
-fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
-    var ids: [7]zui.Id = undefined;
+pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
+    var ids: [8]zui.Id = undefined;
     var n: usize = 0;
     if (v.explorer.shown and v.explorer.list_id != .none) {
         ids[n] = v.explorer.list_id;
+        n += 1;
+    }
+    // The Plugins view in the side bar's place (#353 review).
+    if (v.plugins_shown and v.plugins_state.list_id != .none) {
+        ids[n] = v.plugins_state.list_id;
         n += 1;
     }
     ids[n] = text_id;
@@ -1323,9 +1354,9 @@ fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, bac
 /// The keymap's actions that work over the terminal (#93), as VS Code's
 /// `terminal.integrated.commandsToSkipShell`: the window's own, not
 /// editing (Ctrl+C, Ctrl+W, Ctrl+K are the shell's).
-fn terminalPasses(a: @import("../keymap.zig").Action) bool {
+pub fn terminalPasses(a: @import("../keymap.zig").Action) bool {
     return switch (a) {
-        .open_palette, .quick_open, .toggle_terminal, .new_terminal, .toggle_problems, .toggle_maximized_panel, .open_settings, .next_tab, .previous_tab, .switch_tab, .switch_tab_back, .focus_explorer, .focus_problems, .open_project_search, .select_theme => true,
+        .open_palette, .quick_open, .toggle_terminal, .new_terminal, .new_terminal_with_profile, .toggle_problems, .toggle_maximized_panel, .open_settings, .next_tab, .previous_tab, .switch_tab, .switch_tab_back, .focus_explorer, .focus_problems, .open_project_search, .select_theme, .show_plugins => true,
         else => false,
     };
 }

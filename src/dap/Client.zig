@@ -1,0 +1,1080 @@
+// SPDX-License-Identifier: MIT
+
+//! One debug adapter session (#323, E44 #260): swala is the client of a
+//! Debug Adapter Protocol adapter (lldb-dap, debugpy, js-debug, delve),
+//! spoken to over the adapter's stdin and stdout or a TCP connection to
+//! one that listens. Messages are framed as the Language Server
+//! Protocol's are (`Content-Length`, `lsp/framing.zig`, bounded); each
+//! carries a `seq`, and a response names the request it answers by
+//! `request_seq`.
+//! https://microsoft.github.io/debug-adapter-protocol/specification
+//!
+//! The session: `start` (stdio) or `connect` (TCP) sends `initialize`;
+//! its answer gives the adapter's capabilities (`Heard.capabilities`);
+//! then `launch` or `attach`; the adapter's `initialized` event is when
+//! breakpoints go (#324) and `configurationDone` follows; `disconnect`
+//! ends it. Any other request goes through `request` and comes back as a
+//! `Heard.response`; events as their own `Heard`s.
+//!
+//! Never blocks: the fds are nonblocking; the caller reads when the
+//! adapter's output is readable (`readable`), writes while output waits
+//! (`wantsWrite`, `writable`), and calls `tick` each frame: a request not
+//! answered within its time is given up (`Heard.timed_out`), an
+//! `initialize` or a connection that doesn't come ends the session
+//! (`Heard.gone`), a `disconnect` not answered closes it anyway
+//! (`Heard.ended`). Everything the adapter sends is untrusted: a stream
+//! that can't be framed, a body that isn't a DAP message, or output it
+//! stops reading (`max_out`) ends the session: never the editor.
+// ponytail: Linux only, as the language servers' client (pipes and
+// sockets read with Linux's syscalls); the adapter's reverse requests
+// (`runInTerminal`, `startDebugging`) are refused until the terminal
+// takes them (E41).
+
+const Client = @This();
+const std = @import("std");
+const builtin = @import("builtin");
+const linux = std.os.linux;
+const framing = @import("../lsp/framing.zig");
+const lsp = @import("../lsp/Client.zig");
+
+const log = std.log.scoped(.dap);
+
+/// Starting an adapter: as language servers are started.
+pub const Launch = lsp.Launch;
+pub const Pipes = lsp.Pipes;
+pub const LaunchError = lsp.LaunchError;
+/// Starts an adapter's program with its stdin and stdout piped.
+pub const spawn = lsp.spawn;
+
+pub const State = enum {
+    /// Not started, or over: `start` or `connect` again.
+    dead,
+    /// A TCP connection being made; `initialize` waits.
+    connecting,
+    /// `initialize` sent, its answer awaited.
+    initializing,
+    /// `initialize` answered: requests go.
+    ready,
+    /// `disconnect` sent: closed once it's answered or its time is up.
+    disconnecting,
+};
+
+/// What the adapter says it does (`initialize`'s answer), as far as
+/// swala asks.
+pub const Capabilities = struct {
+    configuration_done: bool = false,
+    terminate: bool = false,
+    terminate_debuggee: bool = false,
+    restart: bool = false,
+    conditional_breakpoints: bool = false,
+    hit_conditional_breakpoints: bool = false,
+    log_points: bool = false,
+    function_breakpoints: bool = false,
+    evaluate_for_hovers: bool = false,
+    set_variable: bool = false,
+};
+
+/// Why a session ended badly, in words (`Heard.gone`).
+pub const max_why = 160;
+/// Most requests waiting for an answer.
+pub const max_pending = 1024;
+/// Longest command name a request may have.
+pub const max_command = 48;
+/// Most bytes waiting to be written: an adapter that stops reading past
+/// it is given up.
+pub const max_out = 64 << 20;
+/// Most bytes read in one `readable`: an adapter that never stops
+/// writing still lets frames be drawn.
+pub const max_read = 4 << 20;
+/// Longest `output` event's text kept, in bytes (cut at a character).
+pub const max_output = 64 << 10;
+/// How long `initialize`, a TCP connection, `launch`/`attach`, any other
+/// request and `disconnect` may take, in milliseconds.
+pub const initialize_ms = 10_000;
+pub const connect_ms = 5_000;
+pub const launch_ms = 30_000;
+pub const request_ms = 10_000;
+pub const disconnect_ms = 2_000;
+
+/// What came in, in the caller's arena.
+pub const Heard = union(enum) {
+    /// `initialize` answered: requests go; `launch` or `attach` next.
+    capabilities: Capabilities,
+    /// The adapter's `initialized` event: breakpoints, then
+    /// `configurationDone`.
+    initialized,
+    /// A request's answer. `body` is null when it sent none.
+    response: struct { seq: u64, command: []const u8, success: bool, message: []const u8 = "", body: ?std.json.Value = null },
+    /// A request with no answer in its time: given up, its answer dropped
+    /// if it comes later.
+    timed_out: struct { seq: u64, command: []const u8 },
+    stopped: struct { reason: []const u8, thread_id: ?i64 = null, all_threads: bool = false, description: []const u8 = "", text: []const u8 = "" },
+    output: struct { category: []const u8, text: []const u8 },
+    exited: struct { code: ?i64 },
+    terminated,
+    /// Any other event, its body as sent.
+    event: struct { name: []const u8, body: ?std.json.Value = null },
+    /// Closed as asked (`disconnect`).
+    ended,
+    /// Closed otherwise: the adapter went away, broke the protocol or
+    /// didn't answer `initialize`; why, in words.
+    gone: []const u8,
+};
+
+const Pending = struct {
+    command_buf: [max_command]u8,
+    command_len: u8,
+    timeout_ms: u32,
+    /// When `tick` first saw it: its time counts from there.
+    since: ?i64 = null,
+
+    fn command(p: *const Pending) []const u8 {
+        return p.command_buf[0..p.command_len];
+    }
+};
+
+gpa: std.mem.Allocator,
+state: State = .dead,
+pid: ?linux.pid_t = null,
+/// The adapter's input and output: one socket for TCP.
+to: i32 = -1,
+from: i32 = -1,
+reader: framing.Reader = .{},
+out: std.ArrayList(u8) = .empty,
+/// Bytes of `out` already written.
+written: usize = 0,
+next_seq: u64 = 1,
+pending: std.AutoArrayHashMapUnmanaged(u64, Pending) = .empty,
+caps: Capabilities = .{},
+/// A connection's start, as `tick` first saw it.
+connect_since: ?i64 = null,
+/// How the session ended, to be told by the next `readable` or `tick`.
+told: ?enum { ended, gone } = null,
+why_buf: [max_why]u8 = undefined,
+why_len: usize = 0,
+/// `max_out`; less in tests.
+out_limit: usize = max_out,
+
+pub fn init(gpa: std.mem.Allocator) Client {
+    return .{ .gpa = gpa };
+}
+
+/// Frees everything; the adapter is killed if it still runs.
+pub fn deinit(c: *Client) void {
+    c.close();
+    c.reader.deinit(c.gpa);
+    c.out.deinit(c.gpa);
+    c.pending.deinit(c.gpa);
+    c.* = undefined;
+}
+
+/// Starts the adapter `argv` through `launch` and sends `initialize` for
+/// `adapter_id` (the adapter's type: "lldb-dap", "debugpy").
+pub fn start(c: *Client, launcher: Launch, argv: []const []const u8, adapter_id: []const u8) (LaunchError || error{OutOfMemory})!void {
+    std.debug.assert(c.state == .dead);
+    ignoreSigpipe();
+    const p = try launcher.call(launcher.ctx, argv, launcher.tool);
+    c.reset();
+    c.pid = p.pid;
+    c.to = p.to_server;
+    c.from = p.from_server;
+    c.state = .initializing;
+    try c.initialize(adapter_id);
+}
+
+pub const ConnectError = error{ OutOfMemory, Refused, Failed };
+
+/// Connects to an adapter listening at `addr` (an IP address: no name
+/// looked up, which could block) and sends `initialize` once connected.
+pub fn connect(c: *Client, addr: std.Io.net.IpAddress, adapter_id: []const u8) ConnectError!void {
+    std.debug.assert(c.state == .dead);
+    ignoreSigpipe();
+    const family: u32 = switch (addr) {
+        .ip4 => linux.AF.INET,
+        .ip6 => linux.AF.INET6,
+    };
+    const rc = linux.socket(family, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0);
+    if (linux.errno(rc) != .SUCCESS) return error.Failed;
+    const fd: i32 = @intCast(rc);
+    const result = switch (addr) {
+        .ip4 => |a| blk: {
+            const sa: linux.sockaddr.in = .{ .port = std.mem.nativeToBig(u16, a.port), .addr = @bitCast(a.bytes) };
+            break :blk linux.connect(fd, @ptrCast(&sa), @sizeOf(linux.sockaddr.in));
+        },
+        .ip6 => |a| blk: {
+            const sa: linux.sockaddr.in6 = .{ .port = std.mem.nativeToBig(u16, a.port), .flowinfo = a.flow, .addr = a.bytes, .scope_id = 0 };
+            break :blk linux.connect(fd, @ptrCast(&sa), @sizeOf(linux.sockaddr.in6));
+        },
+    };
+    const connected = switch (linux.errno(result)) {
+        .SUCCESS => true,
+        .INPROGRESS => false,
+        .CONNREFUSED => {
+            _ = linux.close(fd);
+            return error.Refused;
+        },
+        else => |e| {
+            log.info("adapter's address: {t}", .{e});
+            _ = linux.close(fd);
+            return error.Failed;
+        },
+    };
+    c.reset();
+    c.to = fd;
+    c.from = fd;
+    c.state = if (connected) .initializing else .connecting;
+    try c.initialize(adapter_id);
+}
+
+fn reset(c: *Client) void {
+    c.reader.buf.clearRetainingCapacity();
+    c.reader.taken = 0;
+    c.out.clearRetainingCapacity();
+    c.written = 0;
+    c.pending.clearRetainingCapacity();
+    c.caps = .{};
+    c.connect_since = null;
+    c.told = null;
+    c.why_len = 0;
+}
+
+fn initialize(c: *Client, adapter_id: []const u8) error{OutOfMemory}!void {
+    _ = c.send("initialize", .{
+        .clientID = "swala",
+        .clientName = "swala",
+        .adapterID = adapter_id,
+        .locale = "en",
+        .linesStartAt1 = true,
+        .columnsStartAt1 = true,
+        .pathFormat = "path",
+        .supportsVariableType = true,
+        .supportsRunInTerminalRequest = false,
+        .supportsStartDebuggingRequest = false,
+    }, initialize_ms) catch |e| switch (e) {
+        error.OutOfMemory => {
+            c.close();
+            return error.OutOfMemory;
+        },
+        // The first request: never past these.
+        error.TooMany, error.NotReady => unreachable,
+    };
+}
+
+pub const RequestError = error{
+    OutOfMemory,
+    /// `max_pending` requests wait already.
+    TooMany,
+    /// No session, or one that isn't past `initialize` (or is closing).
+    NotReady,
+};
+
+/// Sends `command` with `arguments` (any JSON-able value, null for none),
+/// answered by a `Heard.response` with its seq, or `Heard.timed_out`
+/// after `timeout_ms`. Returns the request's seq.
+pub fn request(c: *Client, command: []const u8, arguments: anytype, timeout_ms: u32) RequestError!u64 {
+    if (c.state != .ready) return error.NotReady;
+    return c.send(command, arguments, timeout_ms);
+}
+
+/// `launch` with the configuration's arguments (#325 makes them).
+pub fn launch(c: *Client, arguments: std.json.Value) RequestError!u64 {
+    return c.request("launch", arguments, launch_ms);
+}
+
+/// `attach` with the configuration's arguments.
+pub fn attach(c: *Client, arguments: std.json.Value) RequestError!u64 {
+    return c.request("attach", arguments, launch_ms);
+}
+
+/// `configurationDone`, when the adapter does it: after `initialized`
+/// and the breakpoints. Null when it doesn't.
+pub fn configurationDone(c: *Client) RequestError!?u64 {
+    if (!c.caps.configuration_done) return null;
+    return try c.request("configurationDone", null, request_ms);
+}
+
+/// Ends the session: `disconnect` sent (the debuggee ended too when
+/// `terminate_debuggee` and the adapter can), then closed once it's
+/// answered or `disconnect_ms` pass (`Heard.ended`). Before `initialize`
+/// is answered, closed at once.
+pub fn disconnect(c: *Client, terminate_debuggee: bool) error{OutOfMemory}!void {
+    switch (c.state) {
+        .dead, .disconnecting => return,
+        .connecting, .initializing => return c.finish(.ended, ""),
+        .ready => {},
+    }
+    const sent = if (c.caps.terminate_debuggee)
+        c.send("disconnect", .{ .terminateDebuggee = terminate_debuggee }, disconnect_ms)
+    else
+        c.send("disconnect", null, disconnect_ms);
+    _ = sent catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.TooMany, error.NotReady => return c.finish(.ended, ""),
+    };
+    if (c.state == .ready) c.state = .disconnecting;
+}
+
+/// Whether output waits to be written (or a connection to be made):
+/// watch the adapter's input.
+pub fn wantsWrite(c: *const Client) bool {
+    return c.state == .connecting or (c.state != .dead and c.written < c.out.items.len);
+}
+
+/// Each frame, with the time in milliseconds: requests past their time
+/// given up, and how the session ended told.
+pub fn tick(c: *Client, now_ms: i64, out: *std.ArrayList(Heard), arena: std.mem.Allocator) error{OutOfMemory}!void {
+    defer c.tell(arena, out) catch {};
+    if (c.state == .connecting) {
+        const since = c.connect_since orelse now_ms;
+        c.connect_since = since;
+        if (now_ms - since > connect_ms) return c.finish(.gone, "the adapter didn't accept the connection in time");
+    }
+    var i: usize = 0;
+    while (i < c.pending.count()) {
+        const seq = c.pending.keys()[i];
+        const p = &c.pending.values()[i];
+        const since = p.since orelse now_ms;
+        p.since = since;
+        if (now_ms - since <= p.timeout_ms) {
+            i += 1;
+            continue;
+        }
+        const command = try arena.dupe(u8, p.command());
+        c.pending.orderedRemoveAt(i);
+        if (std.mem.eql(u8, command, "initialize")) return c.finish(.gone, "the adapter didn't answer initialize in time");
+        if (std.mem.eql(u8, command, "disconnect")) return c.finish(.ended, "");
+        log.info("{s} ({d}) not answered in {d} ms; given up", .{ command, seq, p.timeout_ms });
+        try out.append(arena, .{ .timed_out = .{ .seq = seq, .command = command } });
+    }
+    try c.tell(arena, out);
+}
+
+/// Reads what the adapter wrote, to where it would block (at most
+/// `max_read`), and adds what it means to `out` (in `arena`).
+pub fn readable(c: *Client, arena: std.mem.Allocator, out: *std.ArrayList(Heard)) error{OutOfMemory}!void {
+    defer c.tell(arena, out) catch {};
+    if (c.state == .dead or c.state == .connecting) return;
+    var buf: [64 << 10]u8 = undefined;
+    var total: usize = 0;
+    while (total < max_read) {
+        const rc = linux.read(c.from, &buf, buf.len);
+        switch (linux.errno(rc)) {
+            .SUCCESS => {},
+            .AGAIN => break,
+            .INTR => continue,
+            else => |e| return c.finishFmt(.gone, "reading the adapter: {t}", .{e}),
+        }
+        if (rc == 0) return c.finish(if (c.state == .disconnecting) .ended else .gone, "the adapter closed its output");
+        total += rc;
+        try c.take(arena, buf[0..rc], out);
+        if (c.state == .dead) return;
+    }
+    try c.tell(arena, out);
+}
+
+/// `bytes` as read from the adapter: framed, each message handled.
+pub fn take(c: *Client, arena: std.mem.Allocator, bytes: []const u8, out: *std.ArrayList(Heard)) error{OutOfMemory}!void {
+    c.reader.feed(c.gpa, bytes) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return c.finishFmt(.gone, "the adapter sent a message too big ({t})", .{e}),
+    };
+    while (c.state != .dead) {
+        const body = (c.reader.next() catch |e| return c.finishFmt(.gone, "the adapter sent what isn't a message ({t})", .{e})) orelse break;
+        try c.handle(arena, body, out);
+    }
+}
+
+/// Writes what waits, to where it would block; a connection being made
+/// is checked first. An adapter gone, or one not reading while
+/// `out_limit` waits, ends the session.
+pub fn writable(c: *Client) void {
+    if (c.state == .connecting) {
+        // Linux says no error while the connection is still being made:
+        // it's made once the socket is writable (#353 review).
+        var pfd = [_]linux.pollfd{.{ .fd = c.to, .events = linux.POLL.OUT, .revents = 0 }};
+        const ready = linux.poll(&pfd, 1, 0);
+        if (linux.errno(ready) != .SUCCESS or ready == 0) return;
+        var err: i32 = 0;
+        var len: linux.socklen_t = @sizeOf(i32);
+        if (linux.errno(linux.getsockopt(c.to, linux.SOL.SOCKET, linux.SO.ERROR, @ptrCast(&err), &len)) != .SUCCESS) return c.finish(.gone, "the adapter's connection failed");
+        if (err == @backingInt(linux.E.INPROGRESS)) return;
+        if (err != 0) return c.finishFmt(.gone, "couldn't connect to the adapter: {t}", .{@as(linux.E, @fromBackingInt(@intCast(err)))});
+        c.state = .initializing;
+    }
+    while (c.state != .dead and c.written < c.out.items.len) {
+        const left = c.out.items[c.written..];
+        const rc = linux.write(c.to, left.ptr, left.len);
+        switch (linux.errno(rc)) {
+            .SUCCESS => c.written += rc,
+            .AGAIN => break,
+            .INTR => continue,
+            else => |e| return c.finishFmt(.gone, "writing to the adapter: {t}", .{e}),
+        }
+    }
+    if (c.written == c.out.items.len) {
+        c.out.clearRetainingCapacity();
+        c.written = 0;
+    } else if (c.out.items.len - c.written > c.out_limit) {
+        c.finishFmt(.gone, "the adapter stopped reading ({d} bytes waiting)", .{c.out.items.len - c.written});
+    }
+}
+
+/// Closes the session without a word: the adapter killed if it's
+/// swala's, the connection closed. Nothing is told.
+pub fn close(c: *Client) void {
+    if (c.to >= 0) _ = linux.close(c.to);
+    if (c.from >= 0 and c.from != c.to) _ = linux.close(c.from);
+    c.to = -1;
+    c.from = -1;
+    if (c.pid) |pid| {
+        _ = linux.kill(pid, .KILL);
+        var status: i32 = 0;
+        while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {}
+    }
+    c.pid = null;
+    c.state = .dead;
+    c.pending.clearRetainingCapacity();
+    c.out.clearRetainingCapacity();
+    c.written = 0;
+}
+
+/// Why the session ended badly ("" while it runs or when it ended as
+/// asked).
+pub fn why(c: *const Client) []const u8 {
+    return c.why_buf[0..c.why_len];
+}
+
+fn finish(c: *Client, how: @TypeOf(c.told), text: []const u8) void {
+    const n = @min(text.len, max_why);
+    @memcpy(c.why_buf[0..n], text[0..n]);
+    c.why_len = n;
+    if (how == .gone) log.warn("debug adapter: {s}; stopped", .{text});
+    c.close();
+    c.told = how;
+}
+
+fn finishFmt(c: *Client, how: @TypeOf(c.told), comptime fmt: []const u8, args: anytype) void {
+    var buf: [max_why]u8 = undefined;
+    c.finish(how, std.fmt.bufPrint(&buf, fmt, args) catch buf[0..]);
+}
+
+/// Tells how the session ended, once.
+fn tell(c: *Client, arena: std.mem.Allocator, out: *std.ArrayList(Heard)) error{OutOfMemory}!void {
+    const how = c.told orelse return;
+    try out.append(arena, switch (how) {
+        .ended => .ended,
+        .gone => .{ .gone = try arena.dupe(u8, c.why()) },
+    });
+    c.told = null;
+}
+
+// --- what goes out
+
+fn send(c: *Client, command: []const u8, arguments: anytype, timeout_ms: u32) RequestError!u64 {
+    if (c.state == .dead) return error.NotReady;
+    if (command.len > max_command) unreachable; // swala's own names
+    if (c.pending.count() >= max_pending) return error.TooMany;
+    try c.pending.ensureUnusedCapacity(c.gpa, 1);
+    const seq = c.next_seq;
+    var body: std.Io.Writer.Allocating = .init(c.gpa);
+    defer body.deinit();
+    const w = &body.writer;
+    const opts: std.json.Stringify.Options = .{ .emit_null_optional_fields = false };
+    (if (@TypeOf(arguments) == @TypeOf(null))
+        std.json.Stringify.value(.{ .seq = seq, .type = "request", .command = command }, opts, w)
+    else
+        std.json.Stringify.value(.{ .seq = seq, .type = "request", .command = command, .arguments = arguments }, opts, w)) catch return error.OutOfMemory;
+    c.compact();
+    try framing.write(c.gpa, &c.out, body.written());
+    c.next_seq += 1;
+    var p: Pending = .{ .command_buf = undefined, .command_len = @intCast(command.len), .timeout_ms = timeout_ms };
+    @memcpy(p.command_buf[0..command.len], command);
+    c.pending.putAssumeCapacity(seq, p);
+    c.writable();
+    return seq;
+}
+
+/// Answers the adapter's request `seq` (`command`) with a refusal.
+fn refuse(c: *Client, seq: i64, command: []const u8) error{OutOfMemory}!void {
+    var body: std.Io.Writer.Allocating = .init(c.gpa);
+    defer body.deinit();
+    std.json.Stringify.value(.{
+        .seq = c.next_seq,
+        .type = "response",
+        .request_seq = seq,
+        .success = false,
+        .command = command,
+        .message = "swala doesn't do this yet",
+    }, .{}, &body.writer) catch return error.OutOfMemory;
+    c.compact();
+    try framing.write(c.gpa, &c.out, body.written());
+    c.next_seq += 1;
+    c.writable();
+}
+
+/// Drops what was written from the front of `out`: an adapter that reads
+/// slowly but never catches up doesn't keep every message ever sent
+/// (#353 review).
+fn compact(c: *Client) void {
+    if (c.written == 0) return;
+    const left = c.out.items.len - c.written;
+    std.mem.copyForwards(u8, c.out.items[0..left], c.out.items[c.written..]);
+    c.out.shrinkRetainingCapacity(left);
+    c.written = 0;
+}
+
+// --- what comes in
+
+fn get(v: std.json.Value, key: []const u8) ?std.json.Value {
+    if (v != .object) return null;
+    return v.object.get(key);
+}
+
+fn str(v: std.json.Value, key: []const u8) ?[]const u8 {
+    const x = get(v, key) orelse return null;
+    return if (x == .string) x.string else null;
+}
+
+fn int(v: std.json.Value, key: []const u8) ?i64 {
+    const x = get(v, key) orelse return null;
+    return if (x == .integer) x.integer else null;
+}
+
+fn flag(v: std.json.Value, key: []const u8) bool {
+    const x = get(v, key) orelse return false;
+    return x == .bool and x.bool;
+}
+
+/// `s` cut to at most `n` bytes, at a character's start.
+fn cut(s: []const u8, n: usize) []const u8 {
+    if (s.len <= n) return s;
+    var end = n;
+    while (end > 0 and s[end] & 0xc0 == 0x80) end -= 1;
+    return s[0..end];
+}
+
+fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.ArrayList(Heard)) error{OutOfMemory}!void {
+    const msg = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{ .duplicate_field_behavior = .use_last }) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return c.finish(.gone, "the adapter sent what isn't JSON"),
+    };
+    const kind = str(msg, "type") orelse return c.finish(.gone, "the adapter sent what isn't a DAP message");
+    if (std.mem.eql(u8, kind, "response")) return c.response(arena, msg, out);
+    if (std.mem.eql(u8, kind, "event")) return c.event(arena, msg, out);
+    if (std.mem.eql(u8, kind, "request")) {
+        // ponytail: runInTerminal and startDebugging refused until the
+        // terminal takes them (E41).
+        const seq = int(msg, "seq") orelse return c.finish(.gone, "the adapter sent a request without a seq");
+        const command = str(msg, "command") orelse "";
+        log.info("the adapter asked for {s}; refused", .{cut(command, max_command)});
+        return c.refuse(seq, cut(command, max_command));
+    }
+    log.debug("the adapter sent a {s}; left alone", .{cut(kind, 32)});
+}
+
+fn response(c: *Client, arena: std.mem.Allocator, msg: std.json.Value, out: *std.ArrayList(Heard)) error{OutOfMemory}!void {
+    const at = int(msg, "request_seq") orelse return c.finish(.gone, "the adapter answered without a request_seq");
+    if (at < 1) return; // none of ours
+    const seq: u64 = @intCast(at);
+    // Not waited for: given up already, or never asked.
+    const kv = c.pending.fetchOrderedRemove(seq) orelse return log.debug("an answer to {d}, not waited for; dropped", .{seq});
+    const command = try arena.dupe(u8, kv.value.command());
+    const success = flag(msg, "success");
+    const message = cut(str(msg, "message") orelse "", max_output);
+    const b = get(msg, "body");
+    if (std.mem.eql(u8, command, "initialize")) {
+        if (!success) {
+            var buf: [max_why]u8 = undefined;
+            return c.finish(.gone, std.fmt.bufPrint(&buf, "the adapter refused initialize: {s}", .{cut(message, 100)}) catch buf[0..]);
+        }
+        const caps = b orelse .null;
+        c.caps = .{
+            .configuration_done = flag(caps, "supportsConfigurationDoneRequest"),
+            .terminate = flag(caps, "supportsTerminateRequest"),
+            .terminate_debuggee = flag(caps, "supportTerminateDebuggee"),
+            .restart = flag(caps, "supportsRestartRequest"),
+            .conditional_breakpoints = flag(caps, "supportsConditionalBreakpoints"),
+            .hit_conditional_breakpoints = flag(caps, "supportsHitConditionalBreakpoints"),
+            .log_points = flag(caps, "supportsLogPoints"),
+            .function_breakpoints = flag(caps, "supportsFunctionBreakpoints"),
+            .evaluate_for_hovers = flag(caps, "supportsEvaluateForHovers"),
+            .set_variable = flag(caps, "supportsSetVariable"),
+        };
+        if (c.state == .initializing) c.state = .ready;
+        return out.append(arena, .{ .capabilities = c.caps });
+    }
+    if (std.mem.eql(u8, command, "disconnect")) return c.finish(.ended, "");
+    try out.append(arena, .{ .response = .{ .seq = seq, .command = command, .success = success, .message = message, .body = b } });
+}
+
+fn event(c: *Client, arena: std.mem.Allocator, msg: std.json.Value, out: *std.ArrayList(Heard)) error{OutOfMemory}!void {
+    _ = c;
+    const name = str(msg, "event") orelse return log.debug("an event without a name; dropped", .{});
+    const b = get(msg, "body") orelse .null;
+    const h: Heard = if (std.mem.eql(u8, name, "initialized"))
+        .initialized
+    else if (std.mem.eql(u8, name, "stopped"))
+        .{ .stopped = .{
+            .reason = cut(str(b, "reason") orelse "", 64),
+            .thread_id = int(b, "threadId"),
+            .all_threads = flag(b, "allThreadsStopped"),
+            .description = cut(str(b, "description") orelse "", max_output),
+            .text = cut(str(b, "text") orelse "", max_output),
+        } }
+    else if (std.mem.eql(u8, name, "output"))
+        .{ .output = .{ .category = cut(str(b, "category") orelse "console", 64), .text = cut(str(b, "output") orelse "", max_output) } }
+    else if (std.mem.eql(u8, name, "exited"))
+        .{ .exited = .{ .code = int(b, "exitCode") } }
+    else if (std.mem.eql(u8, name, "terminated"))
+        .terminated
+    else
+        .{ .event = .{ .name = cut(name, 64), .body = get(msg, "body") } };
+    try out.append(arena, h);
+}
+
+var old: linux.Sigaction = undefined;
+
+/// A write to an adapter gone is EPIPE, not a signal ending swala.
+fn ignoreSigpipe() void {
+    _ = linux.sigaction(.PIPE, null, &old);
+    if (old.handler.handler != linux.SIG.DFL) return;
+    const ign: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
+    _ = linux.sigaction(.PIPE, &ign, null);
+}
+
+// --- tests
+
+const testing = std.testing;
+const Fake = @import("../lsp/test_server.zig").Fake;
+
+/// What a test's client and fake adapter share.
+const Rig = struct {
+    arena: std.heap.ArenaAllocator,
+    f: Fake,
+    c: Client,
+    heard: std.ArrayList(Heard) = .empty,
+    now: i64 = 1000,
+
+    fn init(r: *Rig) void {
+        r.* = .{ .arena = .init(testing.allocator), .f = .init(testing.allocator), .c = .init(testing.allocator) };
+    }
+
+    fn deinit(r: *Rig) void {
+        r.c.deinit();
+        r.f.deinit();
+        r.arena.deinit();
+    }
+
+    fn a(r: *Rig) std.mem.Allocator {
+        return r.arena.allocator();
+    }
+
+    /// Bytes moved both ways until nothing moves.
+    fn pump(r: *Rig) !void {
+        var rounds: usize = 0;
+        while (rounds < 10_000) : (rounds += 1) {
+            r.f.flush();
+            const before = .{ r.heard.items.len, r.f.queued.items.len, r.c.out.items.len - r.c.written, r.c.state };
+            try r.c.readable(r.a(), &r.heard);
+            r.c.writable();
+            try r.c.tick(r.now, &r.heard, r.a());
+            r.f.flush();
+            const after = .{ r.heard.items.len, r.f.queued.items.len, r.c.out.items.len - r.c.written, r.c.state };
+            if (std.meta.eql(before, after)) break;
+        }
+    }
+
+    /// Time passes by `ms`, then a frame.
+    fn wait(r: *Rig, ms: i64) !void {
+        r.now += ms;
+        try r.pump();
+    }
+
+    fn send(r: *Rig, comptime fmt: []const u8, args: anytype) !void {
+        try r.f.send(try std.fmt.allocPrint(r.a(), fmt, args));
+        try r.pump();
+    }
+
+    /// The requests the client sent since last asked, `command`'s.
+    fn asked(r: *Rig, command: []const u8) ![]std.json.Value {
+        var out: std.ArrayList(std.json.Value) = .empty;
+        for (try r.f.received()) |m| if (str(m, "command")) |n| if (std.mem.eql(u8, n, command)) try out.append(r.a(), m);
+        return out.items;
+    }
+
+    /// Answers `msg` (a request) with `body` (JSON).
+    fn answer(r: *Rig, msg: std.json.Value, success: bool, body: []const u8) !void {
+        try r.send("{{\"seq\":100,\"type\":\"response\",\"request_seq\":{d},\"success\":{},\"command\":\"{s}\",\"body\":{s}}}", .{ int(msg, "seq").?, success, str(msg, "command").?, body });
+    }
+
+    /// Started and `initialize` answered with `caps`.
+    fn ready(r: *Rig, caps: []const u8) !void {
+        try r.c.start(r.f.launch(), &.{"fake-dap"}, "fake");
+        try r.pump();
+        const init_ = (try r.asked("initialize"))[0];
+        try r.answer(init_, true, caps);
+        if (r.c.state != .ready) return error.NotReady;
+    }
+
+    fn last(r: *Rig) Heard {
+        return r.heard.items[r.heard.items.len - 1];
+    }
+};
+
+const full_caps = "{\"supportsConfigurationDoneRequest\":true,\"supportTerminateDebuggee\":true,\"supportsConditionalBreakpoints\":true}";
+
+test "dap (#323): initialize, then the adapter's capabilities; launch, initialized, configurationDone, events, disconnect" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.c.start(r.f.launch(), &.{"fake-dap"}, "lldb-dap");
+    try r.pump();
+    try testing.expectEqual(.initializing, r.c.state);
+    const init_ = (try r.asked("initialize"))[0];
+    try testing.expectEqual(1, int(init_, "seq").?);
+    try testing.expectEqualStrings("request", str(init_, "type").?);
+    const args = get(init_, "arguments").?;
+    try testing.expectEqualStrings("lldb-dap", str(args, "adapterID").?);
+    try testing.expectEqualStrings("swala", str(args, "clientID").?);
+    try testing.expect(flag(args, "linesStartAt1") and flag(args, "columnsStartAt1"));
+    try testing.expectEqualStrings("path", str(args, "pathFormat").?);
+    // Before initialize is answered: nothing else goes.
+    try testing.expectError(error.NotReady, r.c.request("threads", null, request_ms));
+    try r.answer(init_, true, full_caps);
+    try testing.expectEqual(.ready, r.c.state);
+    const caps = r.last().capabilities;
+    try testing.expect(caps.configuration_done and caps.terminate_debuggee and caps.conditional_breakpoints);
+    try testing.expect(!caps.log_points);
+
+    const program = try std.json.parseFromSliceLeaky(std.json.Value, r.a(), "{\"program\":\"/bin/true\",\"stopOnEntry\":true}", .{});
+    const launch_seq = try r.c.launch(program);
+    try r.pump();
+    const l = (try r.asked("launch"))[0];
+    try testing.expectEqual(launch_seq, @as(u64, @intCast(int(l, "seq").?)));
+    try testing.expectEqualStrings("/bin/true", str(get(l, "arguments").?, "program").?);
+    try r.send("{{\"seq\":2,\"type\":\"event\",\"event\":\"initialized\"}}", .{});
+    try testing.expectEqual(Heard.initialized, r.last());
+    const done = (try r.c.configurationDone()).?;
+    try r.pump();
+    const cd = (try r.asked("configurationDone"))[0];
+    try testing.expect(get(cd, "arguments") == null);
+    // Answered out of order: each matched by request_seq.
+    try r.answer(cd, true, "{}");
+    try testing.expectEqual(done, r.last().response.seq);
+    try testing.expectEqualStrings("configurationDone", r.last().response.command);
+    try r.answer(l, true, "null");
+    try testing.expectEqual(launch_seq, r.last().response.seq);
+    try testing.expectEqualStrings("launch", r.last().response.command);
+    try testing.expect(r.last().response.success);
+
+    // Events.
+    try r.send("{{\"seq\":3,\"type\":\"event\",\"event\":\"output\",\"body\":{{\"category\":\"stdout\",\"output\":\"hi\\n\"}}}}", .{});
+    try testing.expectEqualStrings("stdout", r.last().output.category);
+    try testing.expectEqualStrings("hi\n", r.last().output.text);
+    try r.send("{{\"seq\":4,\"type\":\"event\",\"event\":\"stopped\",\"body\":{{\"reason\":\"breakpoint\",\"threadId\":7,\"allThreadsStopped\":true}}}}", .{});
+    try testing.expectEqualStrings("breakpoint", r.last().stopped.reason);
+    try testing.expectEqual(7, r.last().stopped.thread_id.?);
+    try testing.expect(r.last().stopped.all_threads);
+    try r.send("{{\"seq\":5,\"type\":\"event\",\"event\":\"thread\",\"body\":{{\"reason\":\"started\",\"threadId\":8}}}}", .{});
+    try testing.expectEqualStrings("thread", r.last().event.name);
+    try testing.expectEqual(8, int(r.last().event.body.?, "threadId").?);
+    try r.send("{{\"seq\":6,\"type\":\"event\",\"event\":\"exited\",\"body\":{{\"exitCode\":3}}}}", .{});
+    try testing.expectEqual(3, r.last().exited.code.?);
+    try r.send("{{\"seq\":7,\"type\":\"event\",\"event\":\"terminated\"}}", .{});
+    try testing.expectEqual(Heard.terminated, r.last());
+
+    // A request of any other kind, answered with its body.
+    const t = try r.c.request("threads", null, request_ms);
+    try r.pump();
+    const th = (try r.asked("threads"))[0];
+    try r.answer(th, true, "{\"threads\":[{\"id\":7,\"name\":\"main\"}]}");
+    try testing.expectEqual(t, r.last().response.seq);
+    try testing.expectEqual(1, get(r.last().response.body.?, "threads").?.array.items.len);
+
+    // Disconnect: the debuggee asked to end too; closed once answered.
+    try r.c.disconnect(true);
+    try r.pump();
+    try testing.expectEqual(.disconnecting, r.c.state);
+    const d = (try r.asked("disconnect"))[0];
+    try testing.expect(flag(get(d, "arguments").?, "terminateDebuggee"));
+    try r.answer(d, true, "{}");
+    try testing.expectEqual(.dead, r.c.state);
+    try testing.expectEqual(Heard.ended, r.last());
+    try testing.expectEqualStrings("", r.c.why());
+}
+
+test "dap (#323): an adapter that never answers never holds the frames: requests given up, initialize and disconnect end it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // given up: warned
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    // initialize unanswered: gone after its time, not before.
+    try r.c.start(r.f.launch(), &.{"fake-dap"}, "fake");
+    try r.pump();
+    try r.wait(initialize_ms);
+    try testing.expectEqual(.initializing, r.c.state);
+    try r.wait(1);
+    try testing.expectEqual(.dead, r.c.state);
+    try testing.expectEqualStrings("the adapter didn't answer initialize in time", r.last().gone);
+
+    // A request unanswered: given up, the session kept; its late answer
+    // dropped.
+    var s: Rig = undefined;
+    s.init();
+    defer s.deinit();
+    try s.ready("{}");
+    const seq = try s.c.request("threads", null, 500);
+    try s.pump();
+    const th = (try s.asked("threads"))[0];
+    try s.wait(501);
+    try testing.expectEqual(seq, s.last().timed_out.seq);
+    try testing.expectEqualStrings("threads", s.last().timed_out.command);
+    try testing.expectEqual(.ready, s.c.state);
+    const n = s.heard.items.len;
+    try s.answer(th, true, "{}");
+    try testing.expectEqual(n, s.heard.items.len);
+    // An answer to nothing asked: dropped too.
+    try s.send("{{\"seq\":9,\"type\":\"response\",\"request_seq\":4242,\"success\":true,\"command\":\"x\"}}", .{});
+    try testing.expectEqual(n, s.heard.items.len);
+    // configurationDone: not sent when the adapter doesn't do it.
+    try testing.expectEqual(null, try s.c.configurationDone());
+    // disconnect unanswered: closed anyway.
+    try s.c.disconnect(false);
+    try s.pump();
+    const d = (try s.asked("disconnect"))[0];
+    try testing.expect(get(d, "arguments") == null); // no terminateDebuggee without the capability
+    try s.wait(disconnect_ms + 1);
+    try testing.expectEqual(.dead, s.c.state);
+    try testing.expectEqual(Heard.ended, s.last());
+}
+
+test "dap (#323): what isn't DAP ends the session, said; the adapter going away too" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    // Bodies framed by the fake; raw bytes as they are.
+    const cases = [_]struct { body: ?[]const u8 = null, raw: []const u8 = "", why: []const u8 }{
+        .{ .body = "not", .why = "the adapter sent what isn't JSON" },
+        .{ .body = "{}", .why = "the adapter sent what isn't a DAP message" },
+        .{ .body = "[]", .why = "the adapter sent what isn't a DAP message" },
+        .{ .body = "{\"type\":3}", .why = "the adapter sent what isn't a DAP message" },
+        .{ .raw = "Content-Length: x\r\n\r\n", .why = "the adapter sent what isn't a message (Malformed)" },
+        .{ .raw = "Content-Length: 99999999999\r\n\r\n", .why = "the adapter sent what isn't a message (TooLarge)" },
+        .{ .body = "{\"type\":\"response\",\"success\":true}", .why = "the adapter answered without a request_seq" },
+        .{ .body = "{\"type\":\"request\",\"command\":\"runInTerminal\"}", .why = "the adapter sent a request without a seq" },
+    };
+    for (cases) |cs| {
+        var r: Rig = undefined;
+        r.init();
+        defer r.deinit();
+        try r.ready("{}");
+        if (cs.body) |b| try r.f.send(b) else try r.f.sendRaw(cs.raw);
+        try r.pump();
+        try testing.expectEqual(.dead, r.c.state);
+        try testing.expectEqualStrings(cs.why, r.last().gone);
+        try testing.expectEqualStrings(cs.why, r.c.why());
+    }
+    // initialize refused.
+    var q: Rig = undefined;
+    q.init();
+    defer q.deinit();
+    try q.c.start(q.f.launch(), &.{"fake-dap"}, "fake");
+    try q.pump();
+    try q.answer((try q.asked("initialize"))[0], false, "null");
+    try testing.expectEqual(.dead, q.c.state);
+    try testing.expect(std.mem.startsWith(u8, q.last().gone, "the adapter refused initialize"));
+    // Gone: its output closed.
+    var g: Rig = undefined;
+    g.init();
+    defer g.deinit();
+    try g.ready("{}");
+    g.f.closeOut();
+    try g.pump();
+    try testing.expectEqual(.dead, g.c.state);
+    try testing.expectEqualStrings("the adapter closed its output", g.last().gone);
+    // Not reading: past the limit, given up.
+    var d: Rig = undefined;
+    d.init();
+    defer d.deinit();
+    try d.ready("{}");
+    d.c.out_limit = 1024;
+    d.f.deaf = true;
+    while (d.c.state == .ready) _ = try d.c.request("evaluate", .{ .expression = @as([]const u8, &@as([512]u8, @splat('x'))) }, request_ms);
+    try d.pump();
+    try testing.expect(std.mem.startsWith(u8, d.last().gone, "the adapter stopped reading"));
+}
+
+test "dap (#323): the adapter's own requests refused; output cut at a character; too many requests refused" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.ready("{}");
+    try r.send("{{\"seq\":40,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"args\":[\"x\"]}}}}", .{});
+    try r.pump();
+    var got: ?std.json.Value = null;
+    for (try r.f.received()) |m| if (std.mem.eql(u8, str(m, "type").?, "response")) {
+        got = m;
+    };
+    const ans = got.?;
+    try testing.expectEqual(40, int(ans, "request_seq").?);
+    try testing.expect(!flag(ans, "success"));
+    try testing.expectEqualStrings("runInTerminal", str(ans, "command").?);
+    try testing.expectEqual(.ready, r.c.state);
+    // Output past max_output: cut before a character it would split.
+    const text = try r.a().alloc(u8, max_output + 1);
+    @memset(text, 'a');
+    @memcpy(text[max_output - 1 ..][0..2], "é");
+    try r.send("{{\"seq\":41,\"type\":\"event\",\"event\":\"output\",\"body\":{{\"output\":\"{s}\"}}}}", .{text});
+    try testing.expectEqual(max_output - 1, r.last().output.text.len);
+    try testing.expectEqualStrings("console", r.last().output.category);
+    // Too many waiting.
+    r.c.out_limit = std.math.maxInt(usize);
+    r.f.deaf = true;
+    for (0..max_pending) |_| _ = try r.c.request("threads", null, request_ms);
+    try testing.expectError(error.TooMany, r.c.request("threads", null, request_ms));
+}
+
+test "dap (#323): over TCP: connected without blocking, initialize sent; a port nobody listens on refused" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const sock = linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
+    try testing.expectEqual(.SUCCESS, linux.errno(sock));
+    const listener: i32 = @intCast(sock);
+    defer _ = linux.close(listener);
+    var sa: linux.sockaddr.in = .{ .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    try testing.expectEqual(.SUCCESS, linux.errno(linux.bind(listener, @ptrCast(&sa), @sizeOf(linux.sockaddr.in))));
+    try testing.expectEqual(.SUCCESS, linux.errno(linux.listen(listener, 1)));
+    var len: linux.socklen_t = @sizeOf(linux.sockaddr.in);
+    try testing.expectEqual(.SUCCESS, linux.errno(linux.getsockname(listener, @ptrCast(&sa), &len)));
+    const port = std.mem.bigToNative(u16, sa.port);
+
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.c.connect(.{ .ip4 = .loopback(port) }, "debugpy");
+    try testing.expect(r.c.state == .connecting or r.c.state == .initializing);
+    if (r.c.state == .connecting) try testing.expect(r.c.wantsWrite());
+    const accepted = linux.accept4(listener, null, null, linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC);
+    try testing.expectEqual(.SUCCESS, linux.errno(accepted));
+    // The fake's ends: one socket, twice.
+    r.f.in = @intCast(accepted);
+    r.f.out = @intCast(linux.dup(r.f.in));
+    try r.pump();
+    try testing.expectEqual(.initializing, r.c.state);
+    const init_ = (try r.asked("initialize"))[0];
+    try testing.expectEqualStrings("debugpy", str(get(init_, "arguments").?, "adapterID").?);
+    try r.answer(init_, true, "{}");
+    try testing.expectEqual(.ready, r.c.state);
+    try r.c.disconnect(false);
+    try r.pump();
+    try r.answer((try r.asked("disconnect"))[0], true, "{}");
+    try testing.expectEqual(Heard.ended, r.last());
+
+    // Nobody there: refused at once or when the connection fails.
+    var n: Rig = undefined;
+    n.init();
+    defer n.deinit();
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    _ = linux.close(listener);
+    if (n.c.connect(.{ .ip4 = .loopback(port) }, "debugpy")) {
+        try n.pump();
+        try testing.expectEqual(.dead, n.c.state);
+        try testing.expect(std.mem.startsWith(u8, n.last().gone, "couldn't connect to the adapter"));
+    } else |e| try testing.expectEqual(error.Refused, e);
+}
+
+test "dap (#353 review): a restarted session says no old failure; what was written dropped before more is queued" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.ready("{}");
+    r.f.closeOut();
+    try r.pump();
+    try testing.expect(r.c.why().len > 0);
+    try r.ready("{}");
+    try testing.expectEqualStrings("", r.c.why());
+    // The adapter not reading: the pipe fills, a message half written.
+    r.f.deaf = true;
+    while (r.c.written == 0) _ = try r.c.request("evaluate", .{ .expression = @as([]const u8, &@as([512]u8, @splat('x'))) }, request_ms);
+    const total = r.c.out.items.len;
+    // The next one queued after what's left, the written part dropped:
+    // the buffer holds less than before, not all of it and more.
+    _ = try r.c.request("threads", null, request_ms);
+    try testing.expect(r.c.out.items.len < total);
+}
+
+test "dap (#353 review): a TCP connection still being made stays connecting, and ends at connect_ms" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    // A listener whose backlog is full: its next connection waits, the
+    // handshake never answered.
+    const sock = linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
+    try testing.expectEqual(.SUCCESS, linux.errno(sock));
+    const listener: i32 = @intCast(sock);
+    defer _ = linux.close(listener);
+    var sa: linux.sockaddr.in = .{ .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    try testing.expectEqual(.SUCCESS, linux.errno(linux.bind(listener, @ptrCast(&sa), @sizeOf(linux.sockaddr.in))));
+    try testing.expectEqual(.SUCCESS, linux.errno(linux.listen(listener, 0)));
+    var len: linux.socklen_t = @sizeOf(linux.sockaddr.in);
+    try testing.expectEqual(.SUCCESS, linux.errno(linux.getsockname(listener, @ptrCast(&sa), &len)));
+    const port = std.mem.bigToNative(u16, sa.port);
+    var fillers: [4]i32 = @splat(-1);
+    defer for (fillers) |fd| if (fd >= 0) {
+        _ = linux.close(fd);
+    };
+    for (&fillers) |*fd| {
+        fd.* = @intCast(linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0));
+        _ = linux.connect(fd.*, @ptrCast(&sa), @sizeOf(linux.sockaddr.in));
+    }
+    try r.c.connect(.{ .ip4 = .loopback(port) }, "x");
+    // Sending initialize tried writing already: still connecting.
+    try testing.expectEqual(.connecting, r.c.state);
+    r.c.writable();
+    try testing.expectEqual(.connecting, r.c.state);
+    try r.c.tick(0, &r.heard, r.a());
+    try r.c.tick(connect_ms + 1, &r.heard, r.a());
+    try testing.expectEqual(.dead, r.c.state);
+    try testing.expectEqualStrings("the adapter didn't accept the connection in time", r.last().gone);
+}
+
+test "dap (#323): a connection that doesn't come in time ends the session" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    // As connecting stays while the other end says nothing.
+    const fds = blk: {
+        var p: [2]i32 = undefined;
+        try testing.expectEqual(.SUCCESS, linux.errno(linux.pipe2(&p, .{ .NONBLOCK = true, .CLOEXEC = true })));
+        break :blk p;
+    };
+    defer _ = linux.close(fds[1]);
+    r.c.state = .connecting;
+    r.c.to = fds[0];
+    r.c.from = fds[0];
+    try r.c.tick(0, &r.heard, r.a());
+    try r.c.tick(connect_ms, &r.heard, r.a());
+    try testing.expectEqual(.connecting, r.c.state);
+    try r.c.tick(connect_ms + 1, &r.heard, r.a());
+    try testing.expectEqual(.dead, r.c.state);
+    try testing.expectEqualStrings("the adapter didn't accept the connection in time", r.last().gone);
+}

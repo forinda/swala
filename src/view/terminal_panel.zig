@@ -41,6 +41,8 @@ const vt = @import("../terminal/vt.zig");
 const keys = @import("../terminal/keys.zig");
 const Colors = @import("../terminal/colors.zig").Colors;
 const env_probe = @import("../env_probe.zig");
+const profiles_mod = @import("../terminal/profiles.zig");
+const Profile = profiles_mod.Profile;
 const log = std.log.scoped(.swala);
 
 /// Bytes read from a shell per frame, at most: a program writing without
@@ -66,8 +68,10 @@ pub const Term = struct {
     screen: *vt.Screen,
     /// "1", "2"…: its number, for its label.
     number: u32,
-    /// The shell's name (`zsh`), for its label when no title is set.
+    /// The shell's name (`zsh`), or its profile's (#311), for its label.
     shell: []const u8,
+    /// `shell` is a profile's name: the label has it beside the title.
+    profiled: bool = false,
     rows: u16,
     cols: u16,
     /// What was typed and the shell hasn't taken yet.
@@ -96,9 +100,29 @@ pub const Term = struct {
     /// "1: zsh", or the title the program set.
     pub fn label(t: *Term, buf: []u8) []const u8 {
         const title = t.screen.title();
-        return std.fmt.bufPrint(buf, "{d}: {s}", .{ t.number, if (title.len > 0) title else t.shell }) catch buf[0..0];
+        // Too long for `buf`: cut at a character, not left empty (#353
+        // review).
+        var w: std.Io.Writer = .fixed(buf);
+        if (t.profiled and title.len > 0)
+            w.print("{d}: {s} — {s}", .{ t.number, t.shell, title }) catch {}
+        else
+            w.print("{d}: {s}", .{ t.number, if (title.len > 0) title else t.shell }) catch {};
+        return cutAt(w.buffered());
     }
 };
+
+/// `s` without a character cut short at its end.
+fn cutAt(s: []const u8) []const u8 {
+    var end = s.len;
+    var i = s.len;
+    // Back to the last character's first byte; drop it if it's whole no more.
+    while (i > 0 and s[i - 1] & 0xc0 == 0x80) i -= 1;
+    if (i > 0 and s[i - 1] >= 0xc0) {
+        const need = std.unicode.utf8ByteSequenceLength(s[i - 1]) catch 1;
+        if (s.len - (i - 1) < need) end = i - 1;
+    }
+    return s[0..end];
+}
 
 /// The dock's terminals, owned: opened by `toggle` and `new_terminal`,
 /// pumped each frame, closed by `close` or `deinit`.
@@ -117,6 +141,21 @@ pub const Terminals = struct {
     config_env: []const env_probe.Var = &.{},
     /// The folder shells start in; null: the home folder.
     root: ?[]const u8 = null,
+    /// The profiles offered (#311, `terminal/profiles.zig`'s `offered`)
+    /// and the one a new terminal runs (`terminal.default_profile`; null:
+    /// `$SHELL`): set by the app.
+    profiles: []const Profile = &.{},
+    default_profile: ?[]const u8 = null,
+    /// The shells `/etc/shells` lists that are there, read once by the
+    /// app: the profiles offered while config.json sets none.
+    shells: ?std.heap.ArenaAllocator = null,
+    shell_profiles: []const Profile = &.{},
+    /// The profile picked, by name (#353 review: a reload may reorder
+    /// the list before it opens).
+    want_profile: ?[]const u8 = null,
+    want_profile_buf: [128]u8 = undefined,
+    /// `failed`'s words when made here.
+    failed_buf: [256]u8 = undefined,
     /// The colors terminals are drawn in (the theme's, #94).
     colors: ?Colors = null,
     next_number: u32 = 1,
@@ -163,6 +202,8 @@ pub const Terminals = struct {
     /// Every terminal closed: its shell hung up, fds unwatched, screens
     /// freed.
     pub fn deinit(p: *Terminals, sources: ?*zui.Sources) void {
+        if (p.shells) |*a| a.deinit();
+        p.shells = null;
         const gpa = p.gpa orelse return;
         for (p.list.items) |t| {
             t.deinit(gpa, sources);
@@ -190,6 +231,17 @@ pub const Terminals = struct {
         if (p.list.items.len == 0) p.want_new = true;
     }
 
+    /// `new_terminal_with_profile`: another terminal running profile
+    /// `i`, shown and given the keys.
+    pub fn openProfile(p: *Terminals, i: usize) void {
+        if (i >= p.profiles.len) return;
+        const name = p.profiles[i].name;
+        const n = @min(name.len, p.want_profile_buf.len);
+        @memcpy(p.want_profile_buf[0..n], name[0..n]);
+        p.want_profile = p.want_profile_buf[0..n];
+        p.openNew();
+    }
+
     /// `new_terminal`: another terminal, shown and given the keys.
     pub fn openNew(p: *Terminals) void {
         p.shown = true;
@@ -206,23 +258,54 @@ pub const Terminals = struct {
     fn spawn(p: *Terminals, rows: u16, cols: u16) !void {
         const gpa = p.gpa.?;
         const io = p.io.?;
+        // The profile picked, taken whatever happens next: a later
+        // new_terminal opens the default (#353 review).
+        const picked = p.want_profile;
+        p.want_profile = null;
         if (p.list.items.len >= max_terms) {
             p.failed = "At most 8 terminals are open at once.";
             return;
         }
         var env = if (p.env) |e| try e.merged(gpa, p.root, p.config_env) else std.process.Environ.Map.init(gpa);
         defer env.deinit();
-        const sh = pty_mod.shell(&env);
-        const cwd = p.root orelse env.get("HOME");
+        // The profile picked, else the default one, else $SHELL (#311);
+        // one gone since it was picked said, nothing run.
+        const wanted = picked orelse p.default_profile;
+        const prof: ?*const Profile = if (wanted) |name| for (p.profiles) |*x| {
+            if (std.mem.eql(u8, x.name, name)) break x;
+        } else {
+            p.failed = if (picked != null)
+                std.fmt.bufPrint(&p.failed_buf, "The terminal profile {s} is gone; no terminal opened.", .{name}) catch "No such terminal profile."
+            else
+                std.fmt.bufPrint(&p.failed_buf, "No terminal profile is named {s} (terminal.default_profile); no terminal opened.", .{name}) catch "No such terminal profile.";
+            return;
+        } else null;
+        var prog_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var argv: std.ArrayList([]const u8) = .empty;
+        defer argv.deinit(gpa);
+        if (prof) |x| {
+            for (x.env) |v| if (v.value) |val| try env.put(v.name, val) else {
+                _ = env.orderedRemove(v.name);
+            };
+            const prog = profiles_mod.program(&prog_buf, io, &env, x) orelse {
+                // Not the default shell in its place: said, nothing run.
+                p.failed = std.fmt.bufPrint(&p.failed_buf, "The terminal profile {s} runs {s}, which isn't there; no terminal opened.", .{ x.name, x.path }) catch "A terminal profile's program isn't there.";
+                return;
+            };
+            try argv.append(gpa, prog);
+            try argv.appendSlice(gpa, x.args);
+        } else try argv.append(gpa, pty_mod.shell(&env));
+        const sh = argv.items[0];
+        const cwd = (if (prof) |x| x.cwd else null) orelse p.root orelse env.get("HOME");
         const colors = p.colors orelse @import("../terminal/colors.zig").forUi(&zui.Theme.dark);
         const screen = try vt.Screen.create(gpa, io, rows, cols, colors);
         errdefer screen.destroy();
-        const name = try gpa.dupe(u8, std.fs.path.basename(sh));
+        const name = try gpa.dupe(u8, if (prof) |x| x.name else std.fs.path.basename(sh));
         errdefer gpa.free(name);
         const t = try gpa.create(Term);
         errdefer gpa.destroy(t);
         try p.list.ensureUnusedCapacity(gpa, 1);
-        const pt = pty_mod.Pty.spawn(gpa, .{ .argv = &.{sh}, .env = &env, .cwd = cwd, .size = .{ .rows = rows, .cols = cols } }) catch |e| switch (e) {
+        const pt = pty_mod.Pty.spawn(gpa, .{ .argv = argv.items, .env = &env, .cwd = cwd, .size = .{ .rows = rows, .cols = cols } }) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
                 log.warn("{s}: no terminal: {t}", .{ sh, e });
@@ -233,7 +316,7 @@ pub const Terminals = struct {
                 return;
             },
         };
-        t.* = .{ .pty = pt, .screen = screen, .number = p.next_number, .shell = name, .rows = rows, .cols = cols };
+        t.* = .{ .pty = pt, .screen = screen, .number = p.next_number, .shell = name, .profiled = prof != null, .rows = rows, .cols = cols };
         p.next_number += 1;
         p.list.insertAssumeCapacity(@min(p.active + 1, p.list.items.len), t);
         p.active = @min(p.active + 1, p.list.items.len - 1);

@@ -46,6 +46,14 @@ pub const Saved = struct {
     about_shown: bool,
     settings_tab: bool,
     settings_shown: bool,
+    /// A plugin's details tab (#348), as Settings' (#353 review).
+    plugin_tab: bool,
+    plugin_tab_shown: bool,
+    plugin_tab_pinned: bool,
+    plugin_tab_id_buf: [64]u8,
+    plugin_tab_id_len: usize,
+    plugin_tab_name_buf: [128]u8,
+    plugin_tab_name_len: usize,
     md_preview_shown: bool,
     top_line: u32,
 };
@@ -106,6 +114,13 @@ fn save(v: *View) Saved {
         .about_shown = v.about_shown,
         .settings_tab = v.settings_tab,
         .settings_shown = v.settings_shown,
+        .plugin_tab = v.plugin_tab,
+        .plugin_tab_shown = v.plugin_tab_shown,
+        .plugin_tab_pinned = v.plugin_tab_pinned,
+        .plugin_tab_id_buf = v.plugin_tab_id_buf,
+        .plugin_tab_id_len = v.plugin_tab_id_len,
+        .plugin_tab_name_buf = v.plugin_tab_name_buf,
+        .plugin_tab_name_len = v.plugin_tab_name_len,
         .md_preview_shown = v.md_preview_shown,
         .top_line = v.top_line,
     };
@@ -126,6 +141,13 @@ fn load(v: *View, s: Saved) void {
     v.about_shown = s.about_shown;
     v.settings_tab = s.settings_tab;
     v.settings_shown = s.settings_shown;
+    v.plugin_tab = s.plugin_tab;
+    v.plugin_tab_shown = s.plugin_tab_shown;
+    v.plugin_tab_pinned = s.plugin_tab_pinned;
+    v.plugin_tab_id_buf = s.plugin_tab_id_buf;
+    v.plugin_tab_id_len = s.plugin_tab_id_len;
+    v.plugin_tab_name_buf = s.plugin_tab_name_buf;
+    v.plugin_tab_name_len = s.plugin_tab_name_len;
     v.md_preview_shown = s.md_preview_shown;
     v.top_line = s.top_line;
     // What was worked out for the text shown before.
@@ -183,6 +205,8 @@ pub fn split(v: *View) !bool {
     s.about = false;
     s.about_shown = false;
     s.settings_tab = false;
+    s.plugin_tab = false;
+    s.plugin_tab_shown = false;
     s.md_preview_shown = false;
     v.groups.insertAssumeCapacity(at, .{ .key = v.group_key, .saved = s });
     v.group_key += 1;
@@ -205,6 +229,8 @@ pub fn addRight(v: *View) error{OutOfMemory}!void {
     s.about_shown = false;
     s.settings_tab = false;
     s.settings_shown = false;
+    s.plugin_tab = false;
+    s.plugin_tab_shown = false;
     s.md_preview_shown = false;
     v.groups.appendAssumeCapacity(.{ .key = v.group_key, .saved = s });
     v.group_key += 1;
