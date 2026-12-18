@@ -10,6 +10,13 @@ at the top of the next one.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-18
+
+### Fixed
+
+- **icons:** icon sets match paths, open folders, light variants and languages, 4,096 entries a map ([#384](https://github.com/forinda/swala/pull/384))
+- **icons:** glob rules take spaces and UTF-8; a long path's icon kept too
+
 ## [0.6.0] - 2026-12-18
 
 ### Added
@@ -215,7 +222,8 @@ at the top of the next one.
 - **build:** read-only agents held to commands that read ([#42](https://github.com/forinda/swala/pull/42))
 - **build:** stacked pull requests each get a changelog line ([#40](https://github.com/forinda/swala/pull/40))
 
-[Unreleased]: https://github.com/forinda/swala/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/forinda/swala/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/forinda/swala/releases/tag/v0.6.1
 [0.6.0]: https://github.com/forinda/swala/releases/tag/v0.6.0
 [0.5.0]: https://github.com/forinda/swala/releases/tag/v0.5.0
 [0.4.0]: https://github.com/forinda/swala/releases/tag/v0.4.0
