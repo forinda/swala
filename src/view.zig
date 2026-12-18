@@ -175,6 +175,8 @@ pub const View = struct {
     plugin_tab_name_len: usize = 0,
     /// The plugin tab's icon (#360), set by the app each frame.
     plugin_tab_icon: ?zui.icons.Icon = null,
+    /// The theme's colors per region (#357), set by the app each frame.
+    regions: @import("region.zig").Regions = .initFill(.{}),
     plugin_tab_area: ?zui.DrawList.Rect = null,
     /// The Plugins view's own state: its search, sections, a confirm.
     plugins_state: @import("plugins_view.zig").State = .{},
@@ -913,6 +915,14 @@ pub const View = struct {
     /// pane not resized yet takes its own height (`height`); one resized
     /// keeps its fraction of the room in `pane_sizes`. Maximised, the
     /// text folds away; a divider dragged down opens it again.
+    /// `build` in `rect` under `which`'s colors (#357).
+    fn regionBuild(v: *View, f: *zui.Ui.Frame, which: @import("region.zig").Region, comptime build_fn: anytype, rect: zui.DrawList.Rect) !?keymap.Action {
+        var scope: @import("region.zig").Scope = undefined;
+        scope.begin(f, v.regions.get(which));
+        defer scope.end(f);
+        return build_fn(v, f, rect);
+    }
+
     pub fn layoutBottom(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, whole: f32) !void {
         const wanted: [4]f32 = .{ v.plugin_panels.height(f), v.problems.height(f), v.project.height(f), v.terminals.height(f) };
         v.bottom_rects = @splat(.{ .x = 0, .y = 0, .w = 0, .h = 0 });
@@ -1284,8 +1294,14 @@ pub const View = struct {
         if (try v.buildChrome(f, menu_rect, area, notice_h, click_id)) moved = true;
         // The explorer under the folder's name: what's open (#164).
         if (side) |sr| {
+            var scope: @import("region.zig").Scope = undefined;
+            scope.begin(f, v.regions.get(.side_bar));
+            defer scope.end(f);
             const head = @min(sr.h, zui.widgets.controlHeight(f));
             const inset = 12 * f.scale;
+            // The whole bar in a theme's own background: the views
+            // below may draw none.
+            if (v.regions.get(.side_bar).background) |bg| try f.add(.{ .rect = .{ .rect = sr, .color = bg } });
             try f.add(.{ .rect = .{ .rect = .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, .color = f.theme.colors.surface } });
             const heading = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else std.fs.path.basename(v.project.root);
             // The explorer's tools at the header's end (#355).
@@ -1318,6 +1334,9 @@ pub const View = struct {
             try v.explorer.reveal(v.editor.gpa, d.path);
         };
         v.plugins_area = null;
+        var side_scope: @import("region.zig").Scope = undefined;
+        side_scope.begin(f, v.regions.get(.side_bar));
+        errdefer side_scope.end(f);
         if (v.plugins_shown) {
             // The app draws it there, after the view (main.zig).
             v.plugins_area = side;
@@ -1335,6 +1354,7 @@ pub const View = struct {
         } else if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r, if (v.project.background) |bg| bg.io else null, v.project.root)) |pick| {
             if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
         };
+        side_scope.end(f);
         v.settings_area = null;
         v.plugin_tab_area = null;
         // The editor groups side by side (#188): the others first, as
@@ -1394,11 +1414,11 @@ pub const View = struct {
         } else try v.drawText(f, metrics, here, notice_h, here_id, moved);
         f.popId();
         // After the text: it comes first in the Tab order.
-        if (try @import("view/status_bar.zig").build(v, f, status_rect)) |a| {
+        if (try regionBuild(v, f, .status_bar, @import("view/status_bar.zig").build, status_rect)) |a| {
             v.menu_action = a;
             f.redraw_in = 0;
         }
-        if (try @import("view/activity_bar.zig").build(v, f, bar_rect)) |a| {
+        if (try regionBuild(v, f, .activity_bar, @import("view/activity_bar.zig").build, bar_rect)) |a| {
             v.menu_action = a;
             f.redraw_in = 0;
         }

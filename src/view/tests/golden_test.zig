@@ -61,3 +61,24 @@ fn mainWindow(theme: *const @import("../../theme.zig").Theme, golden: []const u8
     try h.frame();
     try zui.testing.golden.expectMatchesFile(h.w.bitmap(), golden);
 }
+
+test "golden (#357): a theme coloring the title bar, activity bar, side bar, panel and status bar apart" {
+    var h: Harness = undefined;
+    try h.init(source);
+    defer h.deinit();
+    h.ui.theme = zui.Theme.dark;
+    h.ui.follow_system = false;
+    h.view.status_bar_shown = true;
+    h.view.activity_bar_shown = true;
+    h.view.outline_shown = true;
+    h.view.problems.open = true;
+    h.view.regions.set(.title_bar, .{ .background = .hex(0x3b2a5c), .foreground = .hex(0xf0e8ff) });
+    h.view.regions.set(.activity_bar, .{ .background = .hex(0x10141c), .active = .hex(0xffb000) });
+    h.view.regions.set(.side_bar, .{ .background = .hex(0x15212b), .border = .hex(0x2f6f8f) });
+    h.view.regions.set(.panel, .{ .background = .hex(0x1f1a12) });
+    h.view.regions.set(.status_bar, .{ .background = .hex(0x007acc), .foreground = .hex(0xffffff) });
+    try h.w.resize(640, 360, 1);
+    try h.frame();
+    try h.frame();
+    try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/regions_dark.png");
+}

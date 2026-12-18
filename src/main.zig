@@ -908,7 +908,10 @@ const App = struct {
             return;
         }
         // #356: the shown theme's file icon colors, for the explorer.
-        if (app.theme) |t| @import("icons.zig").colors = t.icons;
+        if (app.theme) |t| {
+            @import("icons.zig").colors = t.icons;
+            app.view.regions = t.regions; // #357
+        }
         // #361, #362: grammars that can't be used, each said once.
         if (app.startup) |st| app.view.reportCrashes(&st.set);
         app.timeStartup(f);
@@ -989,7 +992,12 @@ const App = struct {
         const ctx: pv.Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = app.userBroken(), .page = page, .icon_dir = icon_dir };
         v.plugin_tab_icon = if (v.plugin_tab) v.plugins_state.tabIcon(f, ctx, v.pluginTabId()) else null;
         var outs: [2]pv.Outcome = .{ .{}, .{} };
-        if (v.plugins_area) |r| outs[0] = try v.plugins_state.build(f, r, ctx);
+        if (v.plugins_area) |r| {
+            var scope: @import("region.zig").Scope = undefined;
+            scope.begin(f, v.regions.get(.side_bar)); // #357
+            defer scope.end(f);
+            outs[0] = try v.plugins_state.build(f, r, ctx);
+        }
         if (v.plugin_tab_area) |r| outs[1] = try v.plugins_state.buildDetails(f, r, ctx, v.pluginTabId());
         for (outs) |out| {
             if (out.details) |d| {
@@ -2093,6 +2101,7 @@ test {
     _ = @import("session.zig");
     _ = @import("explorer.zig");
     _ = @import("icons.zig");
+    _ = @import("region.zig");
     _ = @import("trust.zig");
     _ = @import("env_probe.zig");
     _ = @import("format.zig");
