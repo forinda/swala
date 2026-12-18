@@ -170,7 +170,7 @@ fn oldOf(v: *View, base: []const u8) !*DiffView.Old {
         if (parsing) |shared| if (!sy.highlights.set.isCrashed(l)) {
             var opts = shared;
             opts.name = l.names[0];
-            if (v.project.background) |bg| if (l.tsLanguage()) |g| {
+            if (v.project.background) |bg| if (sy.highlights.set.grammar(l)) |g| {
                 o.background = Background.startOptions(gpa, bg.io, g, &o.buffer, .{ .ctx = bg.wake.ctx, .call = bg.wake.call }, opts) catch null;
             };
         };

@@ -551,10 +551,32 @@ pub const Set = struct {
         set.generation +%= 1;
     }
 
-    pub fn highlighter(set: *Set, l: *const languages.Language) error{ OutOfMemory, InvalidQuery, TooBig, NoGrammar }!*Highlighter {
+    /// `l`'s highlighter, made on first use with `l`'s crash flag up (its
+    /// library loaded, its queries compiled: both run the grammar's code);
+    /// `Crashed` when it crashed swala last time, for a file or embedded
+    /// in another (#358).
+    pub fn highlighter(set: *Set, l: *const languages.Language) error{ OutOfMemory, InvalidQuery, TooBig, NoGrammar, Crashed }!*Highlighter {
         const slot = &set.highlighters[index(l)];
-        if (slot.* == null) slot.* = try Highlighter.of(set.gpa, l, set.theme);
+        if (slot.* == null) {
+            if (set.isCrashed(l)) return error.Crashed;
+            const name = l.names[0];
+            if (set.flags) |f| f.enter(name);
+            defer if (set.flags) |f| f.leave(name);
+            slot.* = try Highlighter.of(set.gpa, l, set.theme);
+        }
         return &slot.*.?;
+    }
+
+    /// `l`'s grammar, for a parser: null when it crashed swala last time,
+    /// or won't load. A plugin's library is loaded with `l`'s crash flag
+    /// up: loading runs its code (its initializers, then its language
+    /// function), which can crash swala as a parse can.
+    pub fn grammar(set: *Set, l: *const languages.Language) ?ts.Language {
+        if (set.isCrashed(l)) return null;
+        const name = l.names[0];
+        if (set.flags) |f| f.enter(name);
+        defer if (set.flags) |f| f.leave(name);
+        return l.tsLanguage();
     }
 
     /// Whether `l`'s grammar crashed swala last time it ran (asked once).
@@ -569,7 +591,7 @@ pub const Set = struct {
 
     fn parser(set: *Set, l: *const languages.Language) error{IncompatibleLanguage}!*ts.Parser {
         const slot = &set.parsers[index(l)];
-        if (slot.* == null) slot.* = try ts.Parser.init(l.tsLanguage() orelse return error.IncompatibleLanguage);
+        if (slot.* == null) slot.* = try ts.Parser.init(set.grammar(l) orelse return error.IncompatibleLanguage);
         return &slot.*.?;
     }
 };
@@ -1259,6 +1281,79 @@ test "an embedded language whose grammar crashed swala isn't parsed; one that's 
     defer set2.deinit();
     try expectSpansIn(&set2, &languages.markdown, doc, "```:punctuation json\n:literal \"a\":property 1:number ```:punctuation \n:literal");
     try testing.expect(!flags2.crashed("json"));
+}
+
+/// The flags folder `spyGrammar` looks in, and whether a flag of `spy`
+/// was up when it ran (null: it didn't run).
+var spy_dir: ?std.Io.Dir = null;
+var spy_up: ?bool = null;
+
+/// A grammar standing for a plugin's library: loading one runs its code
+/// (initializers, then its language function), which can crash swala.
+fn spyGrammar() ts.Language {
+    var up = false;
+    if (spy_dir) |d| {
+        var it = d.iterate();
+        while (it.next(testing.io) catch null) |e| {
+            if (std.mem.startsWith(u8, e.name, "crashed-spy-")) up = true;
+        }
+    }
+    spy_up = up;
+    return ts.Language.json();
+}
+
+test "a grammar's library loads, and its queries compile, with its crash flag up (review of #354)" {
+    if (!@import("crash.zig").Flags.supported) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    spy_dir = tmp.dir;
+    spy_up = null;
+    defer spy_dir = null;
+    const spy: languages.Language = .{ .names = &.{"spy"}, .extensions = &.{}, .grammar = spyGrammar, .highlights = ts.highlights_json, .injections = "" };
+    const list = [_]*const languages.Language{&spy};
+    languages.plugins = &list;
+    defer languages.plugins = &.{};
+    var flags: crash.Flags = .init(testing.io, tmp.dir);
+    var set = Set.init(testing.allocator, &Theme.dark);
+    set.flags = &flags;
+    defer set.deinit();
+    // A file of it: its grammar for the parse.
+    try testing.expect(set.grammar(&spy) != null);
+    try testing.expectEqual(true, spy_up);
+    spy_up = null;
+    // Its highlighter: the grammar again, and its queries compiled.
+    _ = try set.highlighter(&spy);
+    try testing.expectEqual(true, spy_up);
+    // Down after.
+    try testing.expect(!flags.crashed("spy"));
+    var it = tmp.dir.iterate();
+    try testing.expectEqual(null, try it.next(testing.io));
+}
+
+test "a grammar that crashed swala last time isn't loaded, for a file or embedded (#358)" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warning is expected (#62)
+    if (!@import("crash.zig").Flags.supported) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "crashed-spy-99999999", .data = "" });
+    spy_dir = tmp.dir;
+    spy_up = null;
+    defer spy_dir = null;
+    const spy: languages.Language = .{ .names = &.{"spy"}, .extensions = &.{}, .grammar = spyGrammar, .highlights = ts.highlights_json, .injections = "" };
+    const list = [_]*const languages.Language{&spy};
+    languages.plugins = &list;
+    defer languages.plugins = &.{};
+    var flags: crash.Flags = .init(testing.io, tmp.dir);
+    var set = Set.init(testing.allocator, &Theme.dark);
+    set.flags = &flags;
+    defer set.deinit();
+    try testing.expectEqual(null, set.grammar(&spy));
+    try testing.expectError(error.Crashed, set.highlighter(&spy));
+    // A Markdown fence naming it: plain, and it never ran.
+    try expectSpansIn(&set, &languages.markdown, "```spy\n{\"a\": 1}\n```\n", "```:punctuation spy\n:literal ```:punctuation \n:literal");
+    try testing.expectEqual(null, spy_up);
 }
 
 test "lexing part of a line (scrolled right) starts from the line's start" {

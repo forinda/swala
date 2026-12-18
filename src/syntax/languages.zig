@@ -57,8 +57,16 @@ pub const Library = struct {
 
     const Fn = *const fn () callconv(.c) @FieldType(ts.Language, "raw");
 
-    /// Whether this build loads grammar libraries at all.
-    pub const loads_grammars = !(builtin.os.tag == .windows or (builtin.os.tag == .linux and !builtin.link_libc));
+    /// Whether this build loads grammar libraries at all: only through
+    /// libc's `dlopen`. Without libc, and in a static musl build (the
+    /// released binaries), std's `DynLib` is its own ELF loader, which
+    /// doesn't run a library's relocations: a grammar loaded by it has
+    /// null pointers, and compiling its queries crashes.
+    pub const loads_grammars = switch (builtin.os.tag) {
+        .windows => false,
+        .linux => builtin.link_libc and !(builtin.abi.isMusl() and builtin.link_mode == .static),
+        else => true,
+    };
 
     fn get(lib: *Library, name: []const u8) ?ts.Language {
         switch (lib.state) {
@@ -68,8 +76,9 @@ pub const Library = struct {
         }
         lib.state = .failed;
         // ponytail: std has no Windows loader yet; LoadLibraryW when
-        // swala runs there. Without libc, std's loader can't run a
-        // library's relocations.
+        // swala runs there. Without libc, or statically linked to musl,
+        // std's loader can't run a library's relocations: a loader of
+        // swala's own that runs them, or a dynamically linked release.
         if (comptime !loads_grammars) {
             log.info("{s}: no grammar plugins in this build; colored by the lexer", .{name});
             return null;
@@ -249,6 +258,18 @@ test "plugin languages (#215): after the built-ins, by name, extension, file nam
     try testing.expectEqual(&toml, detect("x", "# vim: ft=toml").?);
     try testing.expectEqual(all.len, indexOf(&toml));
     try testing.expectEqual(2, indexOf(&markdown));
+}
+
+test "a plugin's grammar in a build that can't load one (the static release): never opened, the lexer colors" {
+    if (Library.loads_grammars) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    const options = @import("build_options");
+    var lib: Library = .{ .path = options.test_grammar, .symbol = "tree_sitter_testgrammar" };
+    const l: Language = .{ .names = &.{"testgrammar"}, .extensions = &.{}, .library = &lib, .highlights = ts.highlights_json, .injections = "" };
+    try testing.expectEqual(null, l.tsLanguage());
+    try testing.expect(lib.state == .failed);
 }
 
 test "a plugin's grammar (#215): loaded from its library once; one that won't load is null, once" {

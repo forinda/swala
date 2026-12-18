@@ -14,5 +14,6 @@ and your system in a few lines.
 - **Fonts:** swala uses the fonts `font` (or `SWALA_FONT`) names, `monospace` by default (the system's), then its
   bundled JetBrains Mono. A font it can't read is named in the log.
 - **Logs** go to stderr, or to `SWALA_LOG_FILE`. `SWALA_LOG=debug` shows everything but the terminal's screen, whose scopes (`stream`, `osc`, `screen`, …) show errors only unless named (`SWALA_LOG=stream:debug`).
-- **No syntax colors for a language:** a grammar that crashed swala is turned off; delete its flag in
+- **No syntax colors for a language:** a grammar that crashed swala (loading its library, compiling its queries or
+  parsing) is turned off, for its files and where other files embed it; delete its flag (`crashed-<language>-*`) in
   `~/.local/state/swala` to try it again.

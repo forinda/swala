@@ -99,8 +99,8 @@ fetch() {
 }
 
 # appimage PREFIX ARCH FILE: the install prefix as an AppImage.
-# The AppDir: the prefix as usr/, AppRun a link to the binary (static: it
-# needs nothing the AppDir would set up), the desktop entry and icon at
+# The AppDir: the prefix as usr/, AppRun a link to the binary (it needs
+# only the system's glibc, nothing the AppDir would set up), the desktop entry and icon at
 # the top, where appimagetool and desktops look, and .DirIcon.
 appimage() {
     host=$(uname -m)
@@ -141,7 +141,7 @@ maintainer="Felix Orinda <forinda82@gmail.com>"
 # DIR/swala_<version>_<amd64|arm64>.deb, for `apt install`: the prefix under usr/,
 # the licenses in usr/share/doc/swala/copyright (Debian's place for them,
 # so not also in usr/share/licenses), the changelog beside them, and
-# DEBIAN/control. No Depends: the binary is static. Native version (no
+# DEBIAN/control. Depends on glibc 2.31 (libc6), all the binary links to. Native version (no
 # Debian revision): swala packages itself.
 # ponytail: no apt repository (signed Release file, hosting, a key), so
 # `apt update` doesn't bring new versions; that's its own story.
@@ -183,16 +183,17 @@ deb() {
         echo
         echo " -- $maintainer  $(git -C "$tree" log -1 --format=%cD)"
     } | gzip -9n >"$doc/changelog.gz"
-    # Static and with its debug info on purpose: musl, and ReleaseSafe's
-    # stack traces for bug reports.
+    # With its debug info on purpose: ReleaseSafe's stack traces for bug
+    # reports.
     mkdir -p "$pkg/usr/share/lintian/overrides"
-    printf '%s\n' "swala: statically-linked-binary" "swala: unstripped-binary-or-object" \
+    printf '%s\n' "swala: unstripped-binary-or-object" \
         >"$pkg/usr/share/lintian/overrides/swala"
     cat >"$pkg/DEBIAN/control" <<CONTROL
 Package: swala
 Version: $3
 Architecture: $debarch
 Maintainer: $maintainer
+Depends: libc6 (>= 2.31)
 Installed-Size: $(du -sk --apparent-size "$pkg/usr" | cut -f1)
 Section: editors
 Priority: optional
@@ -214,11 +215,14 @@ CONTROL
 # swala-v<version>-<arch>.AppImage, swala_<version>_<amd64|arm64>.deb,
 # and SHA256SUMS over them. Each archive is a folder of that name: the
 # install prefix (bin/swala, the third-party licenses in
-# share/licenses/swala/), LICENSE and README.md. Static (musl) binaries,
-# so they run on any distribution, which puts musl in them, and Zig's
-# runtime (its standard library, compiler-rt) as in every Zig program:
-# musl's COPYRIGHT and Zig's LICENSE, from the Zig that builds them, join
-# the licenses. ReleaseSafe
+# share/licenses/swala/), LICENSE and README.md. Linked to the system's
+# glibc, 2.31 or later (Ubuntu 20.04, Debian 11, Fedora 32 and since), so
+# dlopen loads grammar plugins (built for that glibc too): a static musl
+# binary can't run a library's relocations (std's own loader), and v0.5.0
+# crashed on them. glibc's start files and Zig's runtime (its standard
+# library, compiler-rt) are in it, as in every Zig program: glibc's
+# LICENSES and Zig's LICENSE, from the Zig that builds it, join the
+# licenses. ReleaseSafe
 # keeps safety checks and debug info, for stack traces in bug reports. Built in a worktree at that commit: the release
 # PR's merge, whatever this run checked out.
 # ponytail: Linux only until zui has Windows and macOS windows (zui v1.0);
@@ -232,8 +236,8 @@ build_dist() {
     for arch in x86_64 aarch64; do
         name="swala-v$2-$arch-linux"
         out="$scratch/stage/$name"
-        (cd "$tree" && zig build -Doptimize=ReleaseSafe -Dtarget="$arch-linux-musl" --prefix "$out")
-        cp "$zig_lib/libc/musl/COPYRIGHT" "$out/share/licenses/swala/musl.txt"
+        (cd "$tree" && zig build -Doptimize=ReleaseSafe -Dtarget="$arch-linux-gnu.2.31" --prefix "$out")
+        cp "$zig_lib/libc/glibc/LICENSES" "$out/share/licenses/swala/glibc.txt"
         cp "$zig_lib/../LICENSE" "$out/share/licenses/swala/zig.txt"
         cp "$tree/LICENSE" "$tree/README.md" "$out/"
         tar -C "$scratch/stage" --owner=0 --group=0 --numeric-owner -czf "$dist/$name.tar.gz" "$name"
