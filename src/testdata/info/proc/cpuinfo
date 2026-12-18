@@ -1,0 +1,32 @@
+processor	: 0
+vendor_id	: AuthenticAMD
+cpu family	: 25
+model name	: AMD Ryzen 7 7840U w/ Radeon  780M Graphics
+cpu MHz		: 1400.000
+cache size	: 1024 KB
+flags		: fpu vme de pse
+
+processor	: 1
+vendor_id	: AuthenticAMD
+cpu family	: 25
+model name	: AMD Ryzen 7 7840U w/ Radeon  780M Graphics
+cpu MHz		: 2400.000
+cache size	: 1024 KB
+flags		: fpu vme de pse
+
+processor	: 2
+vendor_id	: AuthenticAMD
+cpu family	: 25
+model name	: AMD Ryzen 7 7840U w/ Radeon  780M Graphics
+cpu MHz		: 3400.000
+cache size	: 1024 KB
+flags		: fpu vme de pse
+
+processor	: 3
+vendor_id	: AuthenticAMD
+cpu family	: 25
+model name	: AMD Ryzen 7 7840U w/ Radeon  780M Graphics
+cpu MHz		: 4400.000
+cache size	: 1024 KB
+flags		: fpu vme de pse
+

@@ -15,6 +15,9 @@
 //! - `run_command {name, args?, author?}`: runs it as `author` (a
 //!   number; the local user, 0, by default) → `null`, or an error with
 //!   a message.
+//! - `info` (#317) → `[{"key", "label", "value"}]`: the running swala's
+//!   rows of `swala --info` (memory, files open, font, theme, servers,
+//!   plugins, settings, folder); `[]` from a handler without them.
 //!
 //! What clients send is untrusted: bad JSON, params and methods get
 //! JSON-RPC errors; a line over `max_line` closes the connection.
@@ -42,6 +45,8 @@ pub const Handler = struct {
     list: []const u8,
     /// Runs a command: its result, or what went wrong.
     run: *const fn (ctx: *anyopaque, arena: std.mem.Allocator, author: Buffer.Author, name: []const u8, args: ?std.json.Value) Reply,
+    /// The `info` result, as JSON (in `arena`); null: `[]`.
+    info: ?*const fn (ctx: *anyopaque, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 = null,
 };
 
 /// What running a command came to.
@@ -82,6 +87,11 @@ pub fn handle(arena: std.mem.Allocator, h: Handler, line: []const u8) error{OutO
         const i = id orelse return null;
         return try std.fmt.allocPrint(arena, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{s}}}", .{ std.json.fmt(i, .{}), h.list });
     }
+    if (std.mem.eql(u8, method.string, "info")) {
+        const i = id orelse return null;
+        const rows = if (h.info) |f| try f(h.ctx, arena) else "[]";
+        return try std.fmt.allocPrint(arena, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{s}}}", .{ std.json.fmt(i, .{}), rows });
+    }
     if (std.mem.eql(u8, method.string, "run_command")) {
         const p = params orelse return try failure(arena, id orelse return null, -32602, "params: {name, args?, author?}");
         if (p != .object) return try failure(arena, id orelse return null, -32602, "params: {name, args?, author?}");
@@ -100,7 +110,7 @@ pub fn handle(arena: std.mem.Allocator, h: Handler, line: []const u8) error{OutO
         const i = id orelse return null;
         return try std.fmt.allocPrint(arena, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{s}}}", .{ std.json.fmt(i, .{}), result });
     }
-    return try failure(arena, id orelse return null, -32601, "no such method (list_commands, run_command)");
+    return try failure(arena, id orelse return null, -32601, "no such method (list_commands, run_command, info)");
 }
 
 fn failure(arena: std.mem.Allocator, id: std.json.Value, code: i32, message: []const u8) error{OutOfMemory}![]const u8 {
@@ -309,7 +319,22 @@ const TestHandler = struct {
     fn handler(t: *TestHandler) Handler {
         return .{ .ctx = t, .list = "[{\"name\":\"x\"}]", .run = run };
     }
+    fn info(ctx: *anyopaque, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
+        _ = ctx;
+        return arena.dupe(u8, "[{\"key\":\"keymap\",\"label\":\"Keymap\",\"value\":\"vscode\"}]");
+    }
 };
+
+test "requests (#317): info, the running swala's rows; [] from a handler without them" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var t: TestHandler = .{};
+    var h = t.handler();
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[]}", (try handle(a, h, "{\"id\":1,\"method\":\"info\"}")).?);
+    h.info = TestHandler.info;
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"key\":\"keymap\",\"label\":\"Keymap\",\"value\":\"vscode\"}]}", (try handle(a, h, "{\"id\":2,\"method\":\"info\"}")).?);
+}
 
 test "requests: list_commands, run_command with an author; errors as JSON-RPC errors" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

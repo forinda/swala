@@ -54,6 +54,7 @@ with its description and a JSON Schema of its arguments.
 | `reload_plugins` | Scans the plugins folders again and uses what's there, though nothing changed (a plugin's files edited by hand) |
 | `select_theme` | The color themes in the palette, the current one highlighted: each previewed as it's highlighted, Enter writes it to the user's config.json, Escape puts the one before back |
 | `show_welcome` | The Welcome tab: ways to start, the folders and files opened lately |
+| `show_about` | The About swala tab: swala, its build and the system as `swala --info` prints them, with Copy |
 | `next_tab`, `previous_tab` | The next or previous open file's tab, wrapping |
 | `close_tab` | Close the file shown (with changes, the window asks first) |
 | `close_other_tabs` | Close every tab of the editor group but the one shown |
@@ -86,6 +87,7 @@ swala --remote project_results
 
 It prints the reply, and exits with status 1 when the command failed (the message on stderr) and 2 on wrong usage.
 The protocol is JSON-RPC 2.0, one message per line: `list_commands`, and `run_command` with `name`, `args` and
-`author` (a number: an agent's edits are its own, undone separately from yours). Any program can speak it. A few
+`author` (a number: an agent's edits are its own, undone separately from yours), and `info`: the running swala's rows
+of `swala --info`, each `{"key", "label", "value"}`. Any program can speak it. A few
 commands are only for the person at the window and refused here, whatever author is named: `trust_folder`,
 `toggle_terminal` and `new_terminal` (a terminal is a shell taking the keys).

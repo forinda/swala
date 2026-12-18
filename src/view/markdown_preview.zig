@@ -391,7 +391,7 @@ fn firstAt(tops: []const f32, y: f32) usize {
 /// the same file's text.
 fn textTop(v: *const View) ?u32 {
     for (v.groups.items) |g| if (g.saved) |s| {
-        if (s.editor == v.editor and !s.md_preview_shown and !s.welcome_shown and !s.settings_shown) return s.top_line;
+        if (s.editor == v.editor and !s.md_preview_shown and !s.welcome_shown and !s.about_shown and !s.settings_shown) return s.top_line;
     };
     return null;
 }

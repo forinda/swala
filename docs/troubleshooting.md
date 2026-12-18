@@ -1,5 +1,8 @@
 # Troubleshooting
 
+When reporting a problem, paste what `swala --info` prints (or Help › About swala's **Copy**): the version, the build
+and your system in a few lines.
+
 - **"XDG_RUNTIME_DIR is not set" or "WAYLAND_DISPLAY is not set"**: there's no Wayland session where you ran it (SSH,
   a TTY, a container, an X11 session). Run it in your desktop session. The second line of each message says what to
   do.

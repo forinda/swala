@@ -147,6 +147,8 @@ pub const Action = union(enum) {
     open_settings,
     /// Help › Welcome: the Welcome tab (#122).
     show_welcome,
+    /// Help › About swala: the About tab (#317).
+    show_about,
     /// Show the next open file's tab (#117), wrapping.
     next_tab,
     /// Show the previous open file's tab, wrapping.
@@ -434,7 +436,7 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "find_references", "rename_symbol", "code_actions", "trigger_signature_help", "go_to_symbol", "go_to_workspace_symbol", "toggle_outline", "format_document", "format_selection", "toggle_problems", "toggle_terminal", "new_terminal", "toggle_panel", "toggle_maximized_panel", "select_theme", "reload_plugins", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "window_zoom_in", "window_zoom_out", "window_zoom_reset", "next_change", "previous_change", "show_change", "open_diff", "revert_change", "review_changes", "stage_change", "unstage_change", "stage_file", "unstage_file", "split_editor", "markdown_preview", "markdown_preview_toggle", "trigger_completion", "focus_group_1", "focus_group_2", "focus_group_3", "focus_group_4", "toggle_tab_moves_focus", "toggle_conceal", "show_accessibility_help", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "close_other_tabs", "close_tabs_to_right", "close_all_tabs", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "find_references", "rename_symbol", "code_actions", "trigger_signature_help", "go_to_symbol", "go_to_workspace_symbol", "toggle_outline", "format_document", "format_selection", "toggle_problems", "toggle_terminal", "new_terminal", "toggle_panel", "toggle_maximized_panel", "select_theme", "reload_plugins", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "window_zoom_in", "window_zoom_out", "window_zoom_reset", "next_change", "previous_change", "show_change", "open_diff", "revert_change", "review_changes", "stage_change", "unstage_change", "stage_file", "unstage_file", "split_editor", "markdown_preview", "markdown_preview_toggle", "trigger_completion", "focus_group_1", "focus_group_2", "focus_group_3", "focus_group_4", "toggle_tab_moves_focus", "toggle_conceal", "show_accessibility_help", "toggle_explorer", "toggle_source_control", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "close_other_tabs", "close_tabs_to_right", "close_all_tabs", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome", "show_about" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 return error.UnknownCommand;
             },
             .object => |o| {
