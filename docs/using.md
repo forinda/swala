@@ -205,8 +205,10 @@ instead. A grammar that crashed swala isn't run again until you delete its flag 
   opens with a warning that editing it may damage it.
 - **Large files** open at once, whatever their size: they're mapped, not read, and their lines counted in the
   background (until then the line numbers are hidden and scrolling is by estimate).
-- **Closing with unsaved changes** asks "Save Changes?": Cancel keeps the window, Discard closes it, Save saves every
-  changed file and then closes.
+- **Closing with unsaved changes** asks nothing while `hot_exit` is on (the default): they come back with the folder
+  next time, and they're backed up two seconds after you stop typing, so a crash or a kill keeps them too. With it
+  off, it asks "Save Changes?": Cancel keeps the window, Discard closes it, Save saves every changed file and then
+  closes.
 - **Tabs:** a file opened gets its tab right of the one shown. A file clicked in the explorer opens in the preview
   tab (its description says "Preview"), which the next file clicked there takes over, until you edit it, click it
   twice or open it with Enter. Closing the file shown shows the one you used before it. Ctrl+Tab goes back to the

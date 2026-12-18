@@ -142,3 +142,168 @@ test "hot exit (#141): off in the settings, quit asks as before" {
     try std.testing.expect(h.view.close_dialog);
     h.view.show(&h.editor, null, null) catch {};
 }
+
+/// Frames until the backups written in the background are taken in.
+fn settle(h: *Harness) !void {
+    for (0..500) |_| {
+        try h.frame();
+        if (h.view.backups.job == null) return;
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake);
+    }
+    return error.TestBackupsNeverDone;
+}
+
+/// The session file's text.
+fn sessionText(buf: []u8, h: *Harness, p: *ProjectFixture) ![]const u8 {
+    var nbuf: [64]u8 = undefined;
+    return p.tmp.dir.readFile(std.testing.io, session.nameOf(&nbuf, h.view.project.root), buf);
+}
+
+/// The backups folder's files.
+fn backupCount(h: *Harness, p: *ProjectFixture) !usize {
+    var dbuf: [32]u8 = undefined;
+    var d = p.tmp.dir.openDir(std.testing.io, hot_exit.dirOf(&dbuf, h.view.project.root), .{ .iterate = true }) catch |e| switch (e) {
+        error.FileNotFound => return 0,
+        else => return e,
+    };
+    defer d.close(std.testing.io);
+    var n: usize = 0;
+    var it = d.iterate();
+    while (try it.next(std.testing.io)) |_| n += 1;
+    return n;
+}
+
+test "hot exit (#330): unsaved text backed up a while after the last edit, so a crash keeps it" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try withStore(&h, &p);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var b: [512]u8 = undefined;
+    try std.testing.expect(try h.view.openFile(try abs(&b, &h, "a.txt")));
+    try h.frame();
+    try typeText(&h, "edited ");
+    try h.view.newFile();
+    try h.frame();
+    try typeText(&h, "scratch");
+    // Not while typing.
+    h.w.advance(hot_exit.delay_ms / 2);
+    try settle(&h);
+    try std.testing.expectEqual(0, try backupCount(&h, &p));
+    try std.testing.expectEqual(0, h.view.backups.rounds);
+    h.w.advance(hot_exit.delay_ms);
+    try settle(&h);
+    try std.testing.expectEqual(1, h.view.backups.rounds);
+    try std.testing.expectEqual(2, try backupCount(&h, &p));
+    var sbuf: [4096]u8 = undefined;
+    const s = try sessionText(&sbuf, &h, &p);
+    try std.testing.expect(std.mem.indexOf(u8, s, "backup ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s, "untitled ") != null);
+    // Nothing more written while nothing changes.
+    for (0..3) |_| {
+        h.w.advance(hot_exit.delay_ms * 2);
+        try settle(&h);
+    }
+    try std.testing.expectEqual(1, h.view.backups.rounds);
+    // A crash: no quit, the next run reads what's on disk.
+    var h2: Harness = undefined;
+    try h2.init("");
+    defer h2.deinit();
+    var p2: ProjectFixture = undefined;
+    try secondRun(&h2, &p2, &h);
+    defer p2.deinit();
+    defer h2.view.show(&h2.editor, null, null) catch {};
+    for (h2.view.files.?.list.items) |o| if (std.mem.eql(u8, std.fs.path.basename(o.doc.path), "a.txt")) {
+        const text = try o.doc.editor.text(std.testing.allocator);
+        defer std.testing.allocator.free(text);
+        try std.testing.expect(std.mem.indexOf(u8, text, "edited ") != null);
+    };
+    const u = try untitledText(&h2);
+    defer std.testing.allocator.free(u);
+    try std.testing.expectEqualStrings("scratch", u);
+    // Its first frames keep naming the backups: a second crash keeps them.
+    try settle(&h2);
+    try std.testing.expectEqual(0, h2.view.backups.rounds);
+    var s2buf: [4096]u8 = undefined;
+    const s2 = try sessionText(&s2buf, &h2, &p);
+    try std.testing.expect(std.mem.indexOf(u8, s2, "untitled ") != null);
+    try std.testing.expectEqual(2, try backupCount(&h2, &p));
+    // A new file's backup takes a number of its own, past theirs.
+    try h2.view.newFile();
+    try h2.frame();
+    try typeText(&h2, "third");
+    h2.w.advance(hot_exit.delay_ms * 2);
+    try settle(&h2);
+    try std.testing.expectEqual(3, try backupCount(&h2, &p));
+}
+
+test "hot exit (#330): a later edit rewrites the backup; a save or a closed tab clears it" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try withStore(&h, &p);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var b: [512]u8 = undefined;
+    try std.testing.expect(try h.view.openFile(try abs(&b, &h, "a.txt")));
+    try h.frame();
+    try typeText(&h, "one ");
+    h.w.advance(hot_exit.delay_ms * 2);
+    try settle(&h);
+    try std.testing.expectEqual(1, try backupCount(&h, &p));
+    try typeText(&h, "two ");
+    h.w.advance(hot_exit.delay_ms * 2);
+    try settle(&h);
+    try std.testing.expectEqual(2, h.view.backups.rounds);
+    var dbuf: [32]u8 = undefined;
+    var nbuf: [48]u8 = undefined;
+    var tbuf: [256]u8 = undefined;
+    const name = try std.fmt.bufPrint(&nbuf, "{s}/0", .{hot_exit.dirOf(&dbuf, h.view.project.root)});
+    try std.testing.expect(std.mem.indexOf(u8, try p.tmp.dir.readFile(std.testing.io, name, &tbuf), "one two ") != null);
+    // Saved: the backup goes, and the session stops naming it.
+    h.view.save();
+    try settle(&h);
+    try std.testing.expectEqual(0, try backupCount(&h, &p));
+    var sbuf: [4096]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try sessionText(&sbuf, &h, &p), "backup ") == null);
+    // a.txt edited again and an untitled file typed in, both backed up;
+    // the untitled file's tab closed unsaved: its backup alone goes.
+    try typeText(&h, "three ");
+    try h.view.newFile();
+    try h.frame();
+    try typeText(&h, "scratch");
+    h.w.advance(hot_exit.delay_ms * 2);
+    try settle(&h);
+    try std.testing.expectEqual(2, try backupCount(&h, &p));
+    try h.view.closeTabNow(h.view.files.?.list.items[h.view.files.?.list.items.len - 1]);
+    try settle(&h);
+    try std.testing.expectEqual(1, try backupCount(&h, &p));
+}
+
+test "hot exit (#330): turned off, the backups go and nothing is backed up" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try withStore(&h, &p);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var b: [512]u8 = undefined;
+    try std.testing.expect(try h.view.openFile(try abs(&b, &h, "a.txt")));
+    try h.frame();
+    try typeText(&h, "one ");
+    h.w.advance(hot_exit.delay_ms * 2);
+    try settle(&h);
+    try std.testing.expectEqual(1, try backupCount(&h, &p));
+    // Turned off: the backup there goes, and no other is written.
+    h.view.options.hot_exit = false;
+    try settle(&h);
+    try std.testing.expectEqual(0, try backupCount(&h, &p));
+    try typeText(&h, "two ");
+    h.w.advance(hot_exit.delay_ms * 2);
+    try settle(&h);
+    try std.testing.expectEqual(0, try backupCount(&h, &p));
+}

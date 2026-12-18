@@ -89,7 +89,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `keymap_preset` | `"vscode"` | Which editor's keys swala starts from: `vscode`, `jetbrains` or `sublime` ([Keymap presets](keys.md#keymap-presets)); keymap.json goes over them |
 | `tab_width` | `4` | Columns between tab stops, 1 to 16 |
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
-| `hot_exit` | `true` | Quitting asks nothing: unsaved changes and untitled files are kept (in swala's state folder, `backups/`) and come back with the folder's tabs next time; a file changed on disk since is flagged and not overwritten. `false` asks to save them instead |
+| `hot_exit` | `true` | Quitting asks nothing: unsaved changes and untitled files are kept (in swala's state folder, `backups/`) and come back with the folder's tabs next time; a file changed on disk since is flagged and not overwritten. They're backed up two seconds after you stop typing too, so a crash keeps them; a backup goes when its file is saved or its tab closed. `false` asks to save them instead, and keeps no backups |
 | `vim_mode` | `false` | Vim's modal editing over the keymap preset ([Vim mode](keys.md#vim-mode)) |
 | `completion` | `true` | Suggestions at the caret as you type ([Completion](using.md#completion)) |
 | `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width`, and `format_on_save` (`false`) |

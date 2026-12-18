@@ -47,7 +47,8 @@
   "line_numbers": true,
 
   // Quitting keeps unsaved changes and untitled files, and the next run
-  // brings them back; false asks to save them instead.
+  // brings them back; they're backed up as you type too, so a crash
+  // keeps them. false asks to save them instead.
   "hot_exit": true,
 
   // Vim's modal editing (normal, insert, visual) over the keymap preset.
