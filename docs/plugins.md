@@ -169,8 +169,8 @@ setting has a `default`; a `description` is one line of plain text; at most 64 a
 and the log says why.
 
 Their values go in config.json like any setting (`"pets.kind": "dog"`), so layers, Reset and "Set by you" work as for
-the rest; a value that doesn't fit its setting is warned of and the default used. In the settings window, Plugins ›
-the plugin › "<title> settings" opens a page of them: a switch, a number field within its bounds, a list of the
+the rest; a value that doesn't fit its setting is warned of and the default used. In the settings window, the plugin's
+entry under Plugins in the sidebar (or Plugins › the plugin › "<title> settings") opens a page of them: a switch, a number field within its bounds, a list of the
 choices, or a text field. A folder's own `.swala/config.json` can set them only once the folder is trusted (a server
 may run what they name). A plugin turned off keeps its values in config.json.
 

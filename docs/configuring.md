@@ -9,6 +9,13 @@ row says where its value comes from (built in, shipped with swala, set for this 
 of yours has a Reset row, which takes it out of your file so the one below shows again. The theme and font apply
 at once.
 
+A sidebar on the left lists the sections: Editor, Appearance, Font, Terminal, then Plugins with each plugin that has
+settings under it. Picking a section scrolls the page to it, and the sidebar follows as you scroll; Up and Down in it
+move between sections. The search above both finds settings by their title or their key in config.json (`tab_width`,
+`terminal.font`), plugins' too: only the rows that match show, the sidebar keeps the sections that have any, each
+with how many, and the count is said above the rows. In a narrow window the sidebar folds into a Section list above
+the rows.
+
 The Font rows pick from the fonts installed: type to search, Enter to pick (a family that isn't installed can be
 typed too, and its row says so). "Show only monospaced fonts", on by default, keeps proportional families out of
 the Font list. The Fallback font draws the characters the font lacks (CJK, Greek, symbols); any family, or None.
