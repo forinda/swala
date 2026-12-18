@@ -1225,7 +1225,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // The terminal dock (#93), lowest; under a page not built.
     v.terminals.pump(f);
-    if (v.pageShown()) v.terminals.grid_id = .none else try v.terminals.build(f, panes[3], v.faces, v.textSize() * f.scale);
+    if (v.pageShown()) v.terminals.grid_id = .none else try v.terminals.build(f, panes[3], v.terminalFaces(), v.terminalSize() * f.scale);
     if (v.terminals.give_back) {
         v.terminals.give_back = false;
         f.focus(click_id);

@@ -169,6 +169,10 @@ pub const Startup = struct {
     loaded: d.Loaded,
     /// The text's fonts, and the bundled sans for widgets before them.
     faces: []zui.text.Face,
+    /// The terminal's own fonts (`terminal.font`, #310); none: the
+    /// text's.
+    term_loaded: ?d.Loaded = null,
+    term_faces: []zui.text.Face = &.{},
     ui_faces: []zui.text.Face,
     sans: zui.Font,
     sans_id: u16,
@@ -288,6 +292,10 @@ pub const Startup = struct {
             gpa.free(s.faces);
             s.loaded.deinit();
         }
+        s.term_loaded = null;
+        s.term_faces = &.{};
+        s.loadTerminalFonts(ui, s.config.terminal_font) catch |e| std.log.warn("terminal.font: {t}; the editor's font instead", .{e});
+        errdefer s.freeTerminalFonts();
         if (s.catalog) |c| s.phases.catalog = if (c.cached) .cached else .scanned;
         errdefer ui.faces = &.{};
         s.phases.mark(io, .fonts);
@@ -357,6 +365,7 @@ pub const Startup = struct {
         s.phases.mark(io, .file);
 
         s.view = try View.init(gpa, s.faces, &s.opened.doc.editor);
+        s.view.terminal_faces = s.term_faces;
         errdefer s.view.deinit();
         try s.view.show(&s.opened.doc.editor, &s.opened.doc, s.opened.syntax());
         // Project search (Ctrl+Shift+F) in the working folder, on threads.
@@ -452,6 +461,55 @@ pub const Startup = struct {
         ui.glyphs.clear();
     }
 
+    /// The terminal's fonts (`terminal.font`, #310) into `term_faces`:
+    /// none for null, or when none of the families it names is installed
+    /// (warned): the text's are drawn. Nothing changes on an error.
+    fn loadTerminalFonts(s: *Startup, ui: *zui.Ui, setting: ?[]const u8) !void {
+        const gpa = s.gpa;
+        const want = setting orelse return;
+        const discover = !std.mem.eql(u8, s.env.get("SWALA_FONT_DISCOVERY") orelse "on", "off") and d.wantsCatalog(want);
+        if (discover and s.catalog == null) s.catalog = try catalogFor(gpa, s.io, s.env);
+        var sources: std.ArrayList(d.Source) = .empty;
+        defer sources.deinit(gpa);
+        if (!try terminalSources(gpa, if (discover) &s.catalog.? else null, want, &sources)) {
+            std.log.warn("terminal.font: {s}: not installed; the editor's font instead", .{want});
+            return;
+        }
+        var loaded = try d.load(gpa, s.io, sources.items, s.env.get("HOME"));
+        errdefer loaded.deinit();
+        const faces = try gpa.alloc(zui.text.Face, loaded.fonts.items.len);
+        errdefer gpa.free(faces);
+        for (faces, loaded.fonts.items) |*face, *font| face.* = .{ .font = font, .id = try ui.glyphs.addFont(font.*) };
+        s.term_loaded = loaded;
+        s.term_faces = faces;
+    }
+
+    fn freeTerminalFonts(s: *Startup) void {
+        s.gpa.free(s.term_faces);
+        s.term_faces = &.{};
+        if (s.term_loaded) |*l| l.deinit();
+        s.term_loaded = null;
+    }
+
+    /// Another terminal font while swala runs (config.json's
+    /// `terminal.font` changed), as `setFont`: the grid measured and drawn
+    /// in it from the next frame; the old fonts kept until `deinit`.
+    pub fn setTerminalFont(s: *Startup, ui: *zui.Ui, setting: ?[]const u8) !void {
+        try s.retired.ensureUnusedCapacity(s.gpa, 1);
+        const old_loaded = s.term_loaded;
+        const old_faces = s.term_faces;
+        s.term_loaded = null;
+        s.term_faces = &.{};
+        s.loadTerminalFonts(ui, setting) catch |e| {
+            s.term_loaded = old_loaded;
+            s.term_faces = old_faces;
+            return e;
+        };
+        if (old_loaded) |l| s.retired.appendAssumeCapacity(.{ .loaded = l, .faces = old_faces, .ui_faces = &.{} });
+        s.view.terminal_faces = s.term_faces;
+        ui.glyphs.clear();
+    }
+
     pub fn deinit(s: *Startup) void {
         const io = s.io;
         s.view.deinit();
@@ -462,6 +520,7 @@ pub const Startup = struct {
         s.gpa.free(s.ui_faces);
         s.gpa.free(s.faces);
         s.loaded.deinit();
+        s.freeTerminalFonts();
         for (s.retired.items) |*r| {
             s.gpa.free(r.ui_faces);
             s.gpa.free(r.faces);
@@ -797,4 +856,32 @@ test "config.json's file_types name a plugin's language (review of #221)" {
     // Registered once: no "the language ron is there already".
     try testing.expectEqual(problems, plugin.problems);
     try testing.expectEqual(1, languages.plugins.len);
+}
+
+/// `setting`'s sources into `out` (the bundled mono last, for what they
+/// lack); false when it names nothing there is: no family installed, no
+/// path, no `monospace`.
+pub fn terminalSources(gpa: std.mem.Allocator, catalog: ?*const d.Catalog, setting: []const u8, out: *std.ArrayList(d.Source)) !bool {
+    try d.resolve(gpa, catalog, setting, .bundled_mono, out);
+    if (out.items.len > 1) return true;
+    // Only the bundled mono: named, or added for lack of anything else.
+    var it = std.mem.splitScalar(u8, setting, ',');
+    while (it.next()) |raw| {
+        const entry = std.mem.trim(u8, std.mem.trim(u8, raw, " \t"), "'\"");
+        if (std.ascii.eqlIgnoreCase(entry, "monospace")) return true;
+    }
+    return false;
+}
+
+test "terminal.font (#310): a family that isn't installed resolves to nothing, so the editor's is drawn" {
+    var out: std.ArrayList(d.Source) = .empty;
+    defer out.deinit(testing.allocator);
+    // No catalog: no family is found.
+    try testing.expect(!try terminalSources(testing.allocator, null, "No Such Font", &out));
+    out.clearRetainingCapacity();
+    try testing.expect(try terminalSources(testing.allocator, null, "No Such Font, monospace", &out));
+    try testing.expectEqual(d.Source.bundled_mono, out.items[0]);
+    out.clearRetainingCapacity();
+    try testing.expect(try terminalSources(testing.allocator, null, "/opt/fonts/Mine.ttf", &out));
+    try testing.expectEqual(2, out.items.len);
 }

@@ -59,6 +59,8 @@ isn't JSON is left out whole, and the layers below it still apply.
   "font": "JetBrains Mono, monospace", // fonts in order, the bundled JetBrains Mono always last
   "theme": "dark",                     // dark, light, or a theme file's name
   "font_size": 14,                     // logical pixels, 6 to 72
+  "terminal.font": null,               // the terminal's; null: the editor's
+  "terminal.font_size": null,
   "window_zoom": 100,                  // the whole window, 50 to 300%
   "keymap_preset": "vscode",           // vscode, jetbrains or sublime
   "icon_set": "",                      // file icons: "" swala's, or a plugin's set
@@ -84,6 +86,8 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `font` | `"monospace"` | Font families in order, comma-separated (`SWALA_FONT` wins over it) |
 | `theme` | `"default"` | a theme, drawn light or dark as your desktop's color scheme says: `default` (swala's pair: `vscode`, VS Code's Dark Modern and Light Modern colors, raised where they don't read at 4.5:1; swala isn't VS Code), `zui` (the toolkit's own pair, the default before 0.3.0), `dark` or `light` (always that one of `zui`), or a theme's `<name>` (one may inherit `vscode-dark` or `vscode-light`); `{ "light": "<name>", "dark": "<name>" }` picks one for each |
 | `font_size` | `14` | The text's size in logical pixels, 6 to 72; Ctrl+= and Ctrl+- zoom it for the run |
+| `terminal.font` | `null` | The integrated terminal's fonts, as `font`; `null` draws it in the editor's font, following it when that changes. A family that isn't installed: the editor's, warned of in the log |
+| `terminal.font_size` | `null` | The terminal's text size, 6 to 72; `null`, the editor's. Ctrl+= and Ctrl+- zoom it with the text |
 | `window_zoom` | `100` | The whole window's zoom in percent, 50 to 300; Ctrl+Shift+= and Ctrl+Shift+- zoom it for the run |
 | `icon_set` | `""` | File icons: `""` for swala's own, or a plugin's icon set, `"<plugin>:<set>"` or the set's name alone while one plugin has it ([Plugins](plugins.md)); where the set has no icon for a file, swala's is drawn |
 | `keymap_preset` | `"vscode"` | Which editor's keys swala starts from: `vscode`, `jetbrains` or `sublime` ([Keymap presets](keys.md#keymap-presets)); keymap.json goes over them |

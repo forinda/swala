@@ -412,6 +412,10 @@ pub const Window = struct {
     font: std.ArrayList(u8) = .empty,
     fallback: std.ArrayList(u8) = .empty,
     font_from: u64 = 0,
+    /// The Terminal font field's text (#310), and the setting it was last
+    /// set from.
+    term_font: std.ArrayList(u8) = .empty,
+    term_font_from: u64 = 1,
     /// Show only monospaced fonts (#267).
     mono_only: bool = true,
     /// Why the last change wasn't saved; empty when it was.
@@ -440,6 +444,7 @@ pub const Window = struct {
         for (w.themes.items) |n| gpa.free(n);
         w.themes.deinit(gpa);
         w.fallback.deinit(gpa);
+        w.term_font.deinit(gpa);
         for (w.texts.items) |*t| t.buf.deinit(gpa);
         w.texts.deinit(gpa);
         for (w.labels.items) |n| gpa.free(n);
@@ -766,6 +771,37 @@ pub const Window = struct {
             w.font_from = 0; // the font below shows in the fields
         }
         y += try fg.end() + gap;
+
+        // The terminal's font and size (#310), the editor's unless set.
+        const same = "Same as the editor";
+        const term_hash = if (c.terminal_font) |t| std.hash.Wyhash.hash(0, t) else 0;
+        if (term_hash != w.term_font_from) {
+            w.term_font.clearRetainingCapacity();
+            try w.term_font.appendSlice(ctx.gpa, if (c.terminal_font) |t| t else same);
+            w.term_font_from = term_hash;
+        }
+        var terms: std.ArrayList([]const u8) = .empty;
+        try terms.append(a, same);
+        try terms.appendSlice(a, mains.items);
+        var tg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Terminal", "", .{});
+        const term_sub = if (c.terminal_font == null) same else sourceText(c.from.terminal_font);
+        const tf = try tg.comboboxRow(@src(), "Terminal font", ctx.gpa, &w.term_font, terms.items, .{ .subtitle = term_sub, .disabled = locked }, .{ .allow_custom = true });
+        if (tf.changes.len > 0 and !locked) {
+            const v = std.mem.trim(u8, w.term_font.items, " ");
+            if (v.len == 0 or std.mem.eql(u8, v, same)) {
+                out.wrote = w.write(ctx, "terminal.font", null) or out.wrote;
+            } else out.wrote = w.write(ctx, "terminal.font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(v, .{})})) or out.wrote;
+            w.term_font_from = 1; // shown again from what's written
+        }
+        var term_size: f64 = c.options.terminal_font_size orelse c.options.font_size;
+        const size_sub = if (c.options.terminal_font_size == null) same else sourceText(c.from.terminal_font_size);
+        if (try tg.spinRow(@src(), "Terminal font size", &term_size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = size_sub, .disabled = locked }))
+            out.wrote = w.write(ctx, "terminal.font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(term_size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
+        if (c.from.terminal_font == .user and !locked and try tg.buttonRow(@src(), "Reset terminal font", .{}))
+            out.wrote = w.write(ctx, "terminal.font", null) or out.wrote;
+        if (c.from.terminal_font_size == .user and !locked and try tg.buttonRow(@src(), "Reset terminal font size", .{}))
+            out.wrote = w.write(ctx, "terminal.font_size", null) or out.wrote;
+        y += try tg.end() + gap;
         // The preview, in the font applied (a pick is applied at once).
         const text_size = c.options.font_size * f.scale;
         const line_h = @ceil(text_size * 1.5);
@@ -1469,6 +1505,56 @@ test "font picker (#267): the installed families, monospaced only by default, mo
     try h.frame();
     try h.frame();
     try testing.expectEqualStrings("JetBrains Mono", h.config.font);
+}
+
+test "terminal font (#310): Same as the editor by default; a family picked or a size set is written; Reset takes them out" {
+    var h: Harness = undefined;
+    try h.init("{ \"font_size\": 15 }", null);
+    defer h.deinit();
+    h.fonts = &test_fonts;
+    try h.frame();
+    try testing.expectEqualStrings("Same as the editor", h.node(.combobox, "Terminal font").?.value);
+    try testing.expectEqualStrings("Same as the editor", h.node(.spinbutton, "Terminal font size").?.description);
+    try h.click(.combobox, "Terminal font");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Fira") });
+    try h.frame();
+    press(&h, .down, .{});
+    try h.frame();
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("Fira Code", h.config.terminal_font.?);
+    try testing.expectEqualStrings("Set by you", h.node(.combobox, "Terminal font").?.description);
+    // The size: one step up from the editor's.
+    try h.click(.spinbutton, "Terminal font size");
+    press(&h, .up, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(16, h.config.options.terminal_font_size.?);
+    try h.click(.button, "Reset terminal font");
+    try h.frame();
+    try h.click(.button, "Reset terminal font size");
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(null, h.config.terminal_font);
+    try testing.expectEqual(null, h.config.options.terminal_font_size);
+    try testing.expectEqualStrings("Same as the editor", h.node(.combobox, "Terminal font").?.value);
+    // Same as the editor picked: the key taken out.
+    try h.click(.combobox, "Terminal font");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Inter") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("Inter", h.config.terminal_font.?);
+    try h.click(.combobox, "Terminal font");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Same as the editor") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(null, h.config.terminal_font);
 }
 
 test "font picker (#267): the fallback written second, any family; None takes it out; a third family kept" {
