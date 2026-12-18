@@ -344,7 +344,7 @@ fn columnLine(w: *std.Io.Writer, title: []const u8, rows: []const Row, color: Co
     if (i == 0) {
         if (color != .none) try w.writeAll("\x1b[1m");
         try fg(w, color, amber);
-        try w.writeAll(title);
+        try clean(w, title);
         return reset(w, color);
     }
     if (i == 1) {
@@ -354,9 +354,11 @@ fn columnLine(w: *std.Io.Writer, title: []const u8, rows: []const Row, color: Co
     if (i < 2 + rows.len) {
         const r = rows[i - 2];
         try fg(w, color, amber);
-        try w.print("{s}:", .{r.label});
+        try clean(w, r.label);
+        try w.writeByte(':');
         try reset(w, color);
-        return w.print(" {s}", .{r.value});
+        try w.writeByte(' ');
+        return clean(w, r.value);
     }
     const k = i - 2 - rows.len;
     if (k == 0) return;
@@ -366,6 +368,30 @@ fn columnLine(w: *std.Io.Writer, title: []const u8, rows: []const Row, color: Co
         if (c < 7) try w.writeByte(' ');
     }
     try w.writeAll("\x1b[0m");
+}
+
+/// `text` as the terminal may be given it: control characters (C0, DEL,
+/// C1) and bytes that aren't UTF-8 as `?`. Rows hold what files, the
+/// environment and a running swala said (a folder's name, a branch, a
+/// server's): an escape among them would move the cursor, retitle the
+/// window or worse.
+fn clean(w: *std.Io.Writer, text: []const u8) !void {
+    var i: usize = 0;
+    while (i < text.len) {
+        const len = std.unicode.utf8ByteSequenceLength(text[i]) catch {
+            try w.writeByte('?');
+            i += 1;
+            continue;
+        };
+        const cp = if (i + len <= text.len) std.unicode.utf8Decode(text[i .. i + len]) catch null else null;
+        const c = cp orelse {
+            try w.writeByte('?');
+            i += 1;
+            continue;
+        };
+        if (c < 0x20 or (c >= 0x7f and c < 0xa0)) try w.writeByte('?') else try w.writeAll(text[i .. i + len]);
+        i += len;
+    }
 }
 
 /// Its widest line, in columns (labels and values as code points).
@@ -907,4 +933,15 @@ test "info (#317): files that say they're empty, as /proc's do, read whole" {
     defer arena.deinit();
     const t = (try read(arena.allocator(), testing.io, std.Io.Dir.cwd(), "/proc/self/status")).?;
     try testing.expect(residentKib(t) != null);
+}
+
+test "info (#317): a row's control characters (a folder named with an escape) aren't sent to the terminal" {
+    const evil = [_]Row{.{ .key = "folder", .label = "Fol\x1bder", .value = "~/x\x1b]0;pwned\x07\x1b[2J\xc2\x9b31m\nnext \xff ok" }};
+    var buf: [4096]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try render(&w, "swala", &evil, .none, 120);
+    const out = w.buffered();
+    try testing.expect(std.mem.indexOfAny(u8, out, "\x1b\x07") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "\xc2\x9b") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "Fol?der: ~/x?]0;pwned??[2J?31m?next ? ok") != null);
 }
