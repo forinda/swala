@@ -907,6 +907,8 @@ const App = struct {
             if (app.settings.id == f.window_id) try app.buildSettings(f, null);
             return;
         }
+        // #356: the shown theme's file icon colors, for the explorer.
+        if (app.theme) |t| @import("icons.zig").colors = t.icons;
         // #361, #362: grammars that can't be used, each said once.
         if (app.startup) |st| app.view.reportCrashes(&st.set);
         app.timeStartup(f);

@@ -264,7 +264,12 @@ pub const Explorer = struct {
             const size = @round(16 * f.scale);
             var x = content.x + pad;
             if (content.w > size + 2 * pad) {
-                try zui.widgets.icon(f, .{ .x = x, .y = content.y + @round((content.h - size) / 2), .w = size, .h = size }, @import("icons.zig").file(n.name, n.folder, n.open), .{ .color = f.theme.colors.text_muted });
+                // Colored by what it is (#356); a plugin's icon set's
+                // icons and the unknown muted.
+                const icons = @import("icons.zig");
+                const from_set = if (icons.set) |st| st.iconFor(n.name, n.folder) != null else false;
+                const color = if (from_set) f.theme.colors.text_muted else icons.colorOf(f.theme, icons.kindOf(n.name, n.folder));
+                try zui.widgets.icon(f, .{ .x = x, .y = content.y + @round((content.h - size) / 2), .w = size, .h = size }, icons.file(n.name, n.folder, n.open), .{ .color = color });
                 x += size + pad;
             }
             try zui.widgets.label(f, .{ .x = x, .y = content.y, .w = @max(0, content.x + content.w - x), .h = content.h }, name, .{});

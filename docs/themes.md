@@ -56,6 +56,17 @@ which is used for dim text. A file's own terminal color under 4.5:1 is logged wh
 "terminal": { "background": "#11111b", "red": "#f38ba8", "bright_black": "#585b70" }
 ```
 
+The explorer colors each file's and folder's icon by what it is; files swala doesn't know are muted. `ui.icons` sets
+those colors by kind, each a color or a palette name: `javascript`, `typescript`, `json`, `markdown`, `zig`, `python`,
+`rust`, `go`, `c`, `html`, `css`, `shell`, `git`, `node`, `prettier`, `eslint`, `docker`, `env`, `image`, `archive`,
+and the folders `folder_src`, `folder_test`, `folder_github`, `folder_node_modules`, `folder_docs`. A kind left out
+takes the language's or tool's own color. Each is raised, keeping its hue, to read at 3:1 on the side bar (4.5:1 under
+high contrast). A plugin's icon set draws its own icons in the muted color.
+
+```jsonc
+"ui": { "icons": { "typescript": "blue", "folder_src": "#42a5f5" } }
+```
+
 ## High contrast
 
 When the desktop asks for high contrast, swala raises the theme's colors to 7:1, keeping their hues. A theme made for

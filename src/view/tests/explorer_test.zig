@@ -390,3 +390,35 @@ test "explorer (#355): New File in the selected folder makes a nested path and o
     try h.frame();
     try std.testing.expect(says(&h, "New file in the folder's root"));
 }
+
+test "explorer (#356): file and folder icons colored by kind, readable in dark, light and high contrast" {
+    const names = [_][]const u8{ "explorer_icons_dark", "explorer_icons_light", "explorer_icons_dark_high_contrast" };
+    const themes = [_]zui.Theme{ zui.Theme.dark, zui.Theme.light, zui.Theme.dark.highContrast() };
+    for (names, themes) |name, theme| {
+        var h: Harness = undefined;
+        try h.init("");
+        defer h.deinit();
+        var p: ProjectFixture = undefined;
+        try p.init(&h);
+        defer p.deinit();
+        defer h.view.show(&h.editor, null, null) catch {};
+        h.ui.theme = theme;
+        h.ui.follow_system = false;
+        for ([_][]const u8{ "package.json", ".gitignore", ".prettierrc", ".env", "src/main.ts", "src/app.tsx", "docs/README.md", "node_modules/x/index.js", "build.zig", "logo.svg", "notes.txt" }) |f| {
+            if (std.fs.path.dirname(f)) |d| try p.tmp.dir.createDirPath(std.testing.io, d);
+            try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = f, .data = "" });
+        }
+        try h.w.resize(900, 320, 1);
+        h.key(.b, .{ .ctrl = true });
+        try h.frame();
+        try h.frame();
+        h.clickNode(.treeitem, "src");
+        try h.frame();
+        try h.frame();
+        // The tree alone: the header names the temporary folder.
+        const t = nodeOf(&h.ui, .tree, "Explorer").?.bounds;
+        const view = h.w.bitmap().view(@intFromFloat(t.x), @intFromFloat(t.y), @intFromFloat(t.x + t.w), @intFromFloat(t.y + t.h));
+        var path_buf: [96]u8 = undefined;
+        try zui.testing.golden.expectMatchesFile(view, try std.fmt.bufPrint(&path_buf, "src/testdata/golden/{s}.png", .{name}));
+    }
+}
