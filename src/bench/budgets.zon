@@ -74,4 +74,7 @@
     .{ .name = "wasm_calls", .best = 66, .allocs = 0, .kb = 2048 },
     .{ .name = "wasm_memory", .best = 1500, .allocs = 0, .kb = 2048 },
     .{ .name = "wasm_start", .best = 0.39, .allocs = 22, .kb = 2048 },
+    // #383: a row's icon from a set with 4,096 entries per map and 1,024
+    // glob rules, 1,000 rows, nothing kept.
+    .{ .name = "icon_lookup_1k", .best = 4.2, .allocs = 0, .kb = 2240 },
 }

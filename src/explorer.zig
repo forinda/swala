@@ -267,9 +267,9 @@ pub const Explorer = struct {
                 // Colored by what it is (#356); a plugin's icon set's
                 // icons and the unknown muted.
                 const icons = @import("icons.zig");
-                const from_set = if (icons.set) |st| st.iconFor(n.name, n.folder) != null else false;
+                const from_set = if (icons.set) |st| st.iconAt(.{ .name = n.name, .path = n.path, .folder = n.folder, .open = n.open, .light = icons.light }) != null else false;
                 const color = if (from_set) f.theme.colors.text_muted else icons.colorOf(f.theme, icons.kindOf(n.name, n.folder));
-                try zui.widgets.icon(f, .{ .x = x, .y = content.y + @round((content.h - size) / 2), .w = size, .h = size }, icons.file(n.name, n.folder, n.open), .{ .color = color });
+                try zui.widgets.icon(f, .{ .x = x, .y = content.y + @round((content.h - size) / 2), .w = size, .h = size }, icons.fileAt(n.name, n.path, n.folder, n.open), .{ .color = color });
                 x += size + pad;
             }
             try zui.widgets.label(f, .{ .x = x, .y = content.y, .w = @max(0, content.x + content.w - x), .h = content.h }, name, .{});
