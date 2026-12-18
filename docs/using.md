@@ -22,6 +22,7 @@ swala notes.md        # a file (several: the first, the rest named in the window
 swala ~/code/app      # a folder: the project (File › Open Folder… changes it while swala runs)
 swala .               # the folder you're in, as the project
 swala --version
+swala --info          # swala, its build and your system, beside the impala (see below)
 ```
 
 Only a folder you name (or open with File › Open Folder…) is the project: project search, quick open and the explorer
@@ -31,6 +32,24 @@ Palette, then the folders and files you opened lately (the last 10, kept in `$XD
 that's gone is dropped). A file you open inside the folder open isn't listed: the folder is, as other editors list a
 workspace and not its files; a file opened on its own, or from outside the folder, is. Tab moves through them and Enter opens one; a folder opens as the project. swala needs a Wayland desktop session; without one it says what's missing and exits (see
 [Troubleshooting](troubleshooting.md)).
+
+## swala --info
+
+`swala --info` prints what a bug report wants, neofetch-style: swala's impala in ASCII art beside a title, a rule
+and a row per fact (Build, Built (the build's date and the Zig it was built with), zui, Libraries, OS, Kernel, Uptime,
+Desktop, Terminal, Shell, CPU, Memory), then the terminal's 16 colors as swatches. When a swala is running, its own
+rows follow, asked over the `--remote` socket: its memory, files open and time up, Font, Theme, Keymap, the language
+Servers running and their versions, Plugins, the Settings folders found and the Folder open (trusted or not, its git
+branch). A fact swala can't find is left out. Nothing private: no user or host names, `~` for your home folder.
+
+```sh
+swala --info                  # in color on a terminal (24-bit when COLORTERM says truecolor, else 16 colors)
+swala --info --color never    # plain; also when piped or NO_COLOR is set; --color always forces it
+swala --info --json           # the same facts as JSON, for scripts and bug templates
+```
+
+The rows go below the art when the terminal is too narrow for both. Help › About swala (`show_about`) shows the same
+in the window, with the window's size (Display) too, and a **Copy** button that puts the plain text on the clipboard.
 
 ## Editing
 

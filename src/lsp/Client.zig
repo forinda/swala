@@ -380,6 +380,10 @@ written: usize = 0,
 next_id: u64 = 1,
 pending: std.AutoHashMapUnmanaged(u64, Kind) = .empty,
 caps: Capabilities = .{},
+/// The server's `serverInfo` from `initialize` (#317): "name version",
+/// cut at its length; empty when it gave none.
+server_info_buf: [96]u8 = undefined,
+server_info_len: usize = 0,
 /// `max_out`; less in tests.
 out_limit: usize = max_out,
 /// The settings it's given (#268), answering `workspace/configuration`;
@@ -955,6 +959,15 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
         .initialize => {
             c.caps = capabilities(get(result, "capabilities") orelse .null, get(result, "positionEncoding") orelse
                 get(get(result, "capabilities") orelse .null, "positionEncoding") orelse .null);
+            c.server_info_len = 0;
+            const si = get(result, "serverInfo") orelse .null;
+            if (get(si, "name")) |n| if (n == .string and n.string.len > 0) {
+                var w: std.Io.Writer = .fixed(&c.server_info_buf);
+                const v = get(si, "version") orelse .null;
+                if (v == .string and v.string.len > 0) w.print("{s} {s}", .{ n.string, v.string }) catch {} else w.writeAll(n.string) catch {};
+                // Whole characters, one line: a server's text is untrusted.
+                c.server_info_len = lineOf(w.buffered());
+            };
             try c.notify("initialized", struct {}{});
             c.state = .ready;
             try out.append(arena, .ready);
@@ -1075,6 +1088,24 @@ fn notified(c: *Client, arena: std.mem.Allocator, method: []const u8, params: ?s
         const text = if (m == .string) m.string[0..@min(m.string.len, 1024)] else "";
         if (serious) log.info("server: {s}", .{text}) else log.debug("server: {s}", .{text});
     }
+}
+
+/// What the server said it is, "zls 0.15.0"; empty when it didn't.
+pub fn serverInfo(c: *const Client) []const u8 {
+    return c.server_info_buf[0..c.server_info_len];
+}
+
+/// How much of `text` is whole UTF-8 characters before any control
+/// character.
+fn lineOf(text: []const u8) usize {
+    var i: usize = 0;
+    while (i < text.len) {
+        const len = std.unicode.utf8ByteSequenceLength(text[i]) catch break;
+        if (i + len > text.len or text[i] < 0x20 or text[i] == 0x7f) break;
+        _ = std.unicode.utf8Decode(text[i .. i + len]) catch break;
+        i += len;
+    }
+    return i;
 }
 
 fn capabilities(caps: std.json.Value, encoding: std.json.Value) Capabilities {
@@ -1634,6 +1665,7 @@ test "initialize offers UTF-8 and UTF-16; the server's pick is used, UTF-16 with
     try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"capabilities\":{{\"positionEncoding\":\"utf-8\",\"textDocumentSync\":1}}}}}}", .{init_.object.get("id").?.integer});
     try testing.expectEqual(.ready, r.c.state);
     try testing.expectEqual(.utf8, r.c.caps.encoding);
+    try testing.expectEqualStrings("", r.c.serverInfo());
     try testing.expectEqual(.full, r.c.caps.sync);
     try testing.expect(r.c.caps.open_close);
     try testing.expectEqual(Heard.ready, r.heard.items[0]);
@@ -2246,4 +2278,16 @@ test "inlay hints (#298 review): a long label is cut before a character, not in 
     try testing.expectEqualStrings(&as, hints[0].label);
     const fits = try std.json.parseFromSliceLeaky(std.json.Value, a, "[{\"position\":{\"line\":0,\"character\":0},\"label\":\"é: u8\"}]", .{});
     try testing.expectEqualStrings("é: u8", (try inlayHintsOf(a, fits))[0].label);
+}
+
+test "initialize (#317): the server's name and version from serverInfo, whole characters on one line" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.c.start(r.f.launch(), &.{"fake"}, "file:///project", null);
+    try r.pump();
+    const init_ = (try r.f.named(try r.f.received(), "initialize"))[0];
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"capabilities\":{{}},\"serverInfo\":{{\"name\":\"zls\",\"version\":\"0.15.0\\nx\"}}}}}}", .{init_.object.get("id").?.integer});
+    try testing.expectEqualStrings("zls 0.15.0", r.c.serverInfo());
 }
