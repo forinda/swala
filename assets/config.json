@@ -6,9 +6,16 @@
 // one here, and removing it brings this one back. A machine's
 // /etc/xdg/swala/config.json ($XDG_CONFIG_DIRS) sits between the two.
 {
-  // Fonts, tried left to right per character: family names, .ttf or
-  // .ttc paths, or "monospace". $SWALA_FONT wins over it for one run.
+  // The text's fonts, tried left to right per character: family names,
+  // .ttf or .ttc paths, or "monospace". $SWALA_FONT wins over it for one
+  // run. The interface doesn't use them.
   "font": "monospace",
+
+  // The interface's fonts (menus, panels, dialogs), as "font"; null: the
+  // bundled Inter, on every system. Its size in logical pixels, 6 to 72;
+  // null: 14.
+  "ui_font": null,
+  "ui_font_size": null,
 
   // The theme, following the desktop's light or dark color scheme:
   // "default" (VS Code's Dark Modern and Light Modern colors), "zui" (the

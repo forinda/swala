@@ -900,6 +900,32 @@ const App = struct {
         std.log.scoped(.startup).info("{f}", .{p.*});
     }
 
+    /// `text`'s sizes with the body at `size` (#366), the others in
+    /// proportion; null: as they are.
+    /// The installed families for the font pickers (#267), once: the
+    /// catalog read first (cached, `startup.catalogFor`) when startup
+    /// had no need of it, as with the default `"font": "monospace"`;
+    /// none with `SWALA_FONT_DISCOVERY=off`.
+    // ponytail: a cold scan runs on the frame that first shows the
+    // pickers (the cache makes later runs quick); a thread of its own
+    // when that's measured to matter.
+    fn listFamilies(app: *App) !void {
+        const s = app.startup orelse return;
+        if (s.catalog == null and !std.mem.eql(u8, s.env.get("SWALA_FONT_DISCOVERY") orelse "on", "off"))
+            s.catalog = try startup.catalogFor(app.gpa, app.io, s.env);
+        const cat = &(s.catalog orelse return);
+        app.families = try @import("settings_window.zig").familiesOf(app.gpa, cat.entries.items);
+    }
+
+    fn uiText(text: zui.Theme.TextSizes, size: ?f32) zui.Theme.TextSizes {
+        const want = size orelse return text;
+        const k = want / text.body;
+        var out = text;
+        inline for (.{ "small", "body", "heading", "title" }) |name|
+            @field(out, name) = @round(@field(text, name) * k * 2) / 2;
+        return out;
+    }
+
     fn build(app: *App, f: *zui.Ui.Frame) !void {
         app.lock.lockUncancelable(app.io);
         defer app.lock.unlock(app.io);
@@ -911,6 +937,9 @@ const App = struct {
         if (app.theme) |t| {
             @import("icons.zig").colors = t.icons;
             app.view.regions = t.regions; // #357
+            // The interface's text size (#366): the theme's in
+            // proportion to `ui_font_size`.
+            if (app.ui) |ui| ui.theme.text = uiText(t.ui.text, app.config.options.ui_font_size);
         }
         // #361, #362: grammars that can't be used, each said once.
         if (app.startup) |st| app.view.reportCrashes(&st.set);
@@ -1036,9 +1065,7 @@ const App = struct {
         const user_broken = app.userBroken();
         // The Plugins page (#100), with the plugins found at startup or since.
         const page = app.pluginsPage();
-        if (app.families == null) if (app.startup) |s| if (s.catalog) |*cat| {
-            app.families = try @import("settings_window.zig").familiesOf(app.gpa, cat.entries.items);
-        };
+        if (app.families == null) try app.listFamilies();
         const prof_names = try app.profileNames(f.arena);
         const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken, .plugins = page, .fonts = app.families orelse &.{}, .preview_faces = app.view.faces, .font_env = if (app.startup) |s| s.env.get("SWALA_FONT") != null else false, .profiles = prof_names };
         const out = if (area) |r| try app.settings.build(f, r, ctx, .tab) else try app.settings.buildWindow(f, ctx);
@@ -1336,6 +1363,17 @@ const App = struct {
         std.log.info("{s}: font {s}", .{ configMod.file_name, app.config.font });
     }
 
+    /// The interface's font after config.json's `ui_font` changed (#366).
+    fn reloadUiFont(app: *App) void {
+        const s = app.startup orelse return;
+        const ui = app.ui orelse return;
+        s.setUiFont(ui, app.config.ui_font) catch |e| {
+            std.log.warn("{s}: ui_font: {t}; keeping the one in use", .{ configMod.file_name, e });
+            return;
+        };
+        std.log.info("{s}: ui_font {s}", .{ configMod.file_name, app.config.ui_font orelse "Inter" });
+    }
+
     /// The terminal's font after config.json's `terminal.font` changed
     /// (#310): measured and drawn in it from the next frame, the grid
     /// reflowed and the shells told the new size.
@@ -1536,6 +1574,7 @@ const App = struct {
         }
         const new_font = !std.mem.eql(u8, fresh.font, app.config.font);
         const new_terminal_font = !sameOptional(fresh.terminal_font, app.config.terminal_font);
+        const new_ui_font = !sameOptional(fresh.ui_font, app.config.ui_font);
         // Plugins turned on or off, or scanned again, may bring or take
         // the theme (#86).
         const new_theme = anew or !std.mem.eql(u8, fresh.theme.light, app.config.theme.light) or !std.mem.eql(u8, fresh.theme.dark, app.config.theme.dark) or
@@ -1556,6 +1595,7 @@ const App = struct {
         if (new_icons) app.useIcons();
         if (new_font) app.reloadFont();
         if (new_terminal_font) app.reloadTerminalFont();
+        if (new_ui_font) app.reloadUiFont();
         if (new_keys) try app.reloadKeys();
         try app.setPanels();
         try app.apply();
@@ -2993,6 +3033,91 @@ test "a new theme in config.json applies while swala runs: colors and syntax, st
     try std.testing.expectEqual(zui.Color.hex(0xf0f0f0), ui.theme.colors.surface);
 }
 
+test "the font pickers (#366): the installed families listed though startup read no catalog (the default font)" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("HOME", root);
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    // One installed font: Inter, in the user's fonts folder.
+    try tmp.dir.createDirPath(io, "data/fonts");
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/fonts/Inter.ttf", .data = zui.fonts.sans });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    try std.testing.expect(s.catalog == null); // "monospace" needs none
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .language = null, .ui = &ui, .phases = &s.phases, .themes = &s.themes, .theme = &s.theme, .files = &s.files, .startup = &s, .user_path = s.layers.user_path };
+    defer app.settings.deinit(gpa);
+    defer if (app.families) |fs| gpa.free(fs);
+    try app.listFamilies();
+    var found = false;
+    for (app.families.?) |f| found = found or std.mem.eql(u8, f.name, "Inter");
+    try std.testing.expect(found);
+}
+
+test "the interface's fonts (#366): Inter, never the editor's font; ui_font and ui_font_size apply while swala runs" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("HOME", root);
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    // The editor's font: a file of its own (the bundled bold mono).
+    try tmp.dir.writeFile(io, .{ .sub_path = "text.ttf", .data = zui.fonts.mono_bold });
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "{s}/text.ttf", .{root});
+    var value_buf: [std.fs.max_path_bytes + 8]u8 = undefined;
+    const value = try std.fmt.bufPrint(&value_buf, "{f}", .{std.json.fmt(path, .{})});
+    try tmp.dir.createDirPath(io, "config/swala");
+    var cfg_buf: [std.fs.max_path_bytes + 32]u8 = undefined;
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = try std.fmt.bufPrint(&cfg_buf, "{{ \"font\": {s} }}", .{value}) });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .language = null, .ui = &ui, .phases = &s.phases, .themes = &s.themes, .theme = &s.theme, .files = &s.files, .startup = &s, .user_path = s.layers.user_path };
+    defer app.settings.deinit(gpa);
+    try std.testing.expectEqual(zui.fonts.mono_bold.len, s.view.faces[0].font.data.len); // the text's
+    try std.testing.expectEqual(zui.fonts.sans.len, ui.faces[0].font.data.len); // the interface's: Inter
+    for (ui.faces) |face| try std.testing.expect(face.font.data.len != zui.fonts.mono_bold.len); // never the text's
+    // ui_font names it: then it is the interface's, first; and a size.
+    try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "ui_font", value);
+    try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "ui_font_size", "16");
+    try app.reload();
+    try std.testing.expectEqual(zui.fonts.mono_bold.len, ui.faces[0].font.data.len);
+    try std.testing.expectEqual(zui.fonts.sans.len, ui.faces[1].font.data.len);
+    var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
+    defer w.close();
+    w.advance(50);
+    try ui.run(io, &w, &app, App.build);
+    try std.testing.expectEqual(16, ui.theme.text.body);
+    // Taken out: Inter and the theme's sizes again.
+    try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "ui_font", null);
+    try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "ui_font_size", null);
+    try app.reload();
+    try std.testing.expectEqual(zui.fonts.sans.len, ui.faces[0].font.data.len);
+    w.advance(50);
+    try ui.run(io, &w, &app, App.build);
+    try std.testing.expectEqual(zui.Theme.dark.text.body, ui.theme.text.body);
+}
+
 test "a new font in config.json applies while swala runs: the view's and widgets' faces, glyphs drawn anew" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
@@ -3029,7 +3154,7 @@ test "a new font in config.json applies while swala runs: the view's and widgets
     try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "font", value);
     try app.reload();
     try std.testing.expectEqual(zui.fonts.sans.len, s.view.faces[0].font.data.len);
-    try std.testing.expectEqual(zui.fonts.sans.len, ui.faces[1].font.data.len); // widgets': the bundled sans, then the text's
+    try std.testing.expectEqual(zui.fonts.sans.len, ui.faces[0].font.data.len); // widgets': the bundled sans (#366)
     try std.testing.expect(ui.glyphs.clears > clears);
     // Drawn with it.
     w.advance(50);
