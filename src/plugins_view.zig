@@ -36,6 +36,7 @@ const suggest = @import("suggest.zig");
 const plugin_index = @import("plugin_index.zig");
 const plugin_install = @import("plugin_install.zig");
 const sw = @import("settings_window.zig");
+const plugin_icon = @import("plugin_icon.zig");
 
 const Io = std.Io;
 const Rect = zui.DrawList.Rect;
@@ -52,6 +53,9 @@ pub const Context = struct {
     /// The user's config.json can't be read: nothing is written.
     user_broken: bool = false,
     page: sw.PluginsPage,
+    /// Where the index's plugin icons are fetched to (#360):
+    /// `<cache>/plugin-icons`; null: Browse draws fallbacks.
+    icon_dir: ?[]const u8 = null,
 };
 
 /// What a frame asks of the app.
@@ -133,6 +137,14 @@ pub const Item = union(enum) {
             inline else => |p| p.id,
         };
     }
+
+    /// What it's drawn with when its own icon isn't there (#360).
+    fn fallback(it: Item) zui.icons.Icon {
+        return switch (it) {
+            .installed => |p| plugin_icon.fallbackOf(p),
+            .offered => |e| plugin_icon.fallback(e.kinds, if (e.file_types.len > 0) e.file_types else e.files),
+        };
+    }
 };
 
 /// Whether an installed plugin is turned off (`plugins.disabled`).
@@ -211,9 +223,12 @@ pub const State = struct {
     /// Why the last change wasn't saved; empty when it was.
     failed_buf: [160]u8 = undefined,
     failed: []const u8 = "",
+    /// Plugins' icons (#360), loaded once.
+    icons: plugin_icon.Cache = .{},
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.query.deinit(gpa);
+        s.icons.deinit(gpa);
         s.* = undefined;
     }
 
@@ -239,9 +254,32 @@ pub const State = struct {
         return out.items;
     }
 
+    /// `it`'s own icon (#360), loaded or fetched the first time it's
+    /// drawn; null: the fallback.
+    fn iconOf(s: *State, f: *zui.Ui.Frame, ctx: Context, it: Item) ?*const plugin_icon.Loaded {
+        switch (it) {
+            .installed => |p| return s.icons.installed(ctx.gpa, ctx.io, p),
+            .offered => |e| {
+                const dir = ctx.icon_dir orelse return null;
+                if (e.icon_sha256.len == 0) return null;
+                if (s.icons.offered(ctx.gpa, ctx.io, dir, e.icon_sha256)) |l| return l;
+                s.icons.fetch(f, ctx.io, dir, e.icon_url, e.icon_sha256);
+                return null;
+            },
+        }
+    }
+
+    /// Plugin `id`'s icon for its tab: its own when it's a vector one,
+    /// else its fallback.
+    pub fn tabIcon(s: *State, f: *zui.Ui.Frame, ctx: Context, id: []const u8) zui.icons.Icon {
+        const it = itemOf(ctx, id) orelse return zui.icons.lucide.puzzle;
+        return plugin_icon.tabIcon(s.iconOf(f, ctx, it), it.fallback());
+    }
+
     /// The view in `rect`: the search and its filter menu over the list.
     pub fn build(s: *State, f: *zui.Ui.Frame, rect: Rect, ctx: Context) !Outcome {
         const ws = zui.widgets;
+        s.icons.took(ctx.gpa, f.downloaded);
         const a = f.arena;
         var out: Outcome = .{};
         try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
@@ -343,10 +381,14 @@ pub const State = struct {
                 };
                 node.label = name;
                 node.description = try std.fmt.allocPrint(a, "{s}{s}{s}{s}{s}", .{ version, if (mark.len > 0) ", " else "", mark, if (line.len > 0) ": " else "", line });
+                // #360: its icon, left of its name (decorative: the row says it).
+                const side = @max(0, @min(content.h - 2 * inset, @round(32 * f.scale)));
+                try plugin_icon.draw(f, .{ .x = content.x + inset, .y = content.y + (content.h - side) / 2, .w = side, .h = side }, s.iconOf(f, ctx, item), item.fallback());
+                const tx = content.x + 3 * inset + side;
                 const mw = if (mark.len > 0) @ceil(zui.text.width(f.faces, mark, f.theme.text.small * f.scale)) + 2 * inset else 0;
-                const tw = @max(0, content.w - 2 * inset - mw);
-                try zui.widgets.label(f, .{ .x = content.x + inset, .y = content.y, .w = tw, .h = half }, try std.fmt.allocPrint(a, "{s}  {s}", .{ name, version }), .{});
-                try zui.widgets.label(f, .{ .x = content.x + inset, .y = content.y + half, .w = tw, .h = half }, line, .{ .color = c.text_muted, .size = f.theme.text.small });
+                const tw = @max(0, content.x + content.w - tx - inset - mw);
+                try zui.widgets.label(f, .{ .x = tx, .y = content.y, .w = tw, .h = half }, try std.fmt.allocPrint(a, "{s}  {s}", .{ name, version }), .{});
+                try zui.widgets.label(f, .{ .x = tx, .y = content.y + half, .w = tw, .h = half }, line, .{ .color = c.text_muted, .size = f.theme.text.small });
                 if (mark.len > 0) try zui.widgets.label(f, .{ .x = content.x + content.w - mw, .y = content.y, .w = mw - inset, .h = half }, mark, .{ .color = c.accent, .size = f.theme.text.small });
             },
         }
@@ -388,7 +430,12 @@ pub const State = struct {
         const version = if (installed) |p| p.version else if (offered) |e| e.version else "";
         const desc = if (installed) |p| p.description else if (offered) |e| e.description else "";
         if (installed != null or offered != null) {
-            var head = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, try std.fmt.allocPrint(a, "{s} {s}", .{ name, version }), desc, .{});
+            // #360: its icon, larger, left of the header.
+            const it: Item = if (installed) |p| .{ .installed = p } else .{ .offered = offered.? };
+            const side = @round(64 * sc);
+            const hx = if (width > 3 * side) x + side + gap else x;
+            if (hx > x) try plugin_icon.draw(f, .{ .x = x, .y = y, .w = side, .h = side }, s.iconOf(f, ctx, it), it.fallback());
+            var head = try ws.beginPreferencesGroup(f, @src(), .{ .x = hx, .y = y, .w = width - (hx - x), .h = 0 }, try std.fmt.allocPrint(a, "{s} {s}", .{ name, version }), desc, .{});
             const publisher = if (installed) |p| p.publisher else offered.?.publisher;
             if (publisher.len > 0) _ = try head.actionRow(@src(), "Publisher", .{ .value = publisher, .activatable = false });
             if (installed) |p| if (p.authors.len > 0) {
@@ -561,21 +608,30 @@ const test_index =
     \\    "source": "https://github.com/forinda/swala-plugins/releases/download/index/index.json" },
     \\  { "id": "cats", "name": "Cats", "version": "1.0.0", "swala": ">=0.1.0", "url": "https://x/cats.tar.gz",
     \\    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "kinds": ["grammars"],
-    \\    "description": "Meows.", "tags": ["felines"], "source": "https://o.example/i.json" },
+    \\    "description": "Meows.", "tags": ["felines"], "source": "https://o.example/i.json",
+    \\    "icon": { "url": "https://o.example/cats.png", "sha256": "CATS_ICON_SHA256_CATS_ICON_SHA256_CATS_ICON_SHA256_CATS_ICON_SHA2" } },
     \\  { "id": "rust", "name": "Rust", "version": "0.9.0", "swala": ">=0.1.0", "url": "https://x/r.tar.gz",
     \\    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "kinds": ["grammars"],
     \\    "source": "https://github.com/forinda/swala-plugins/releases/download/index/index.json" },
     \\  { "id": "zig-extra", "name": "Zig Extra", "version": "1.0.0", "swala": ">=0.1.0", "url": "https://x/z.tar.gz",
     \\    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "kinds": ["language_servers"],
-    \\    "source": "https://github.com/forinda/swala-plugins/releases/download/index/index.json" } ] }
+    \\    "file_types": [".zig"], "source": "https://github.com/forinda/swala-plugins/releases/download/index/index.json" } ] }
 ;
 
 const test_settings = [_]plugin.Setting{.{ .key = "pets.kind", .default = .{ .string = "cat" }, .choices = &.{ "cat", "dog" }, .titles = &.{ "Cat", "Dog" } }};
 const test_formatters = [_]plugin.Formatter{.{ .name = "petfmt", .languages = &.{"pet"}, .command = &.{ "petfmt", "-" } }};
 const test_installed = [_]plugin.Plugin{
     .{ .id = "pets", .name = "Pets", .version = "1.0.0", .path = "/u/pets", .source = .user, .publisher = "Ada", .authors = &.{"Ada Lovelace"}, .description = "A pet in a panel.", .tags = &.{"fun"}, .formatters = &test_formatters, .settings = .{ .title = "Pet panel", .properties = &test_settings } },
-    .{ .id = "rust", .name = "Rust", .version = "1.0.0", .path = "/s/rust", .source = .distribution, .description = "Rust support." },
+    .{ .id = "rust", .name = "Rust", .version = "1.0.0", .path = "/s/rust", .source = .distribution, .description = "Rust support.", .file_types = &.{.{ .pattern = ".rs", .language = "rust" }} },
 };
+
+/// Pets' own icon (#360): an SVG in its colors.
+const test_svg =
+    \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+    \\<path fill="#e8833a" d="M4 2h16a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/>
+    \\<path fill="#ffffff" d="M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z"/>
+    \\</svg>
+;
 
 test "parseQuery (#348): @ words and the text left" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -604,6 +660,11 @@ const Harness = struct {
     state: State = .{},
     index: suggest.Index,
     page: sw.PluginsPage = undefined,
+    /// Pets with its icon in the test's folder (#360).
+    installed: [test_installed.len]plugin.Plugin = test_installed,
+    icon_path: []u8 = &.{},
+    icon_dir: []u8 = &.{},
+    index_text: []u8 = &.{},
     /// The details tab's plugin; null: the list.
     details: ?[]const u8 = null,
     out: Outcome = .{},
@@ -627,8 +688,26 @@ const Harness = struct {
         h.state = .{};
         h.details = null;
         h.out = .{};
-        h.index = try suggest.parse(testing.allocator, test_index);
-        h.page = .{ .installed = &test_installed, .index = &h.index, .root = "/u", .version = "0.4.0" };
+        // #360: Pets' icon an SVG in its folder; Cats' a PNG the index
+        // names, fetched already into the cache.
+        try h.tmp.dir.writeFile(io, .{ .sub_path = "pets.svg", .data = test_svg });
+        h.icon_path = try std.fmt.allocPrint(testing.allocator, "{s}/pets.svg", .{root});
+        h.installed = test_installed;
+        h.installed[0].icon = h.icon_path;
+        try h.tmp.dir.createDirPath(io, "icons");
+        h.icon_dir = try std.fmt.allocPrint(testing.allocator, "{s}/icons", .{root});
+        const px = try testing.allocator.alloc(u32, 32 * 32);
+        defer testing.allocator.free(px);
+        for (px, 0..) |*p, i| p.* = if ((i / 32 + i % 32) % 8 < 4) 0xffd08770 else 0xff5e81ac;
+        const png = try zui.png.encode(testing.allocator, .{ .pixels = px, .width = 32, .height = 32, .stride = 32 });
+        defer testing.allocator.free(png);
+        var sum: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(png, &sum, .{});
+        const hex = std.fmt.bytesToHex(sum, .lower);
+        try h.tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&dir_buf, "icons/{s}", .{&hex}), .data = png });
+        h.index_text = try std.mem.replaceOwned(u8, testing.allocator, test_index, "CATS_ICON_SHA256_CATS_ICON_SHA256_CATS_ICON_SHA256_CATS_ICON_SHA2", &hex);
+        h.index = try suggest.parse(testing.allocator, h.index_text);
+        h.page = .{ .installed = &h.installed, .index = &h.index, .root = "/u", .version = "0.4.0" };
         try h.frame();
     }
 
@@ -637,6 +716,9 @@ const Harness = struct {
         h.ui.deinit();
         h.state.deinit(testing.allocator);
         h.index.deinit();
+        testing.allocator.free(h.index_text);
+        testing.allocator.free(h.icon_path);
+        testing.allocator.free(h.icon_dir);
         h.config.deinit();
         h.dir.close(testing.io);
         h.tmp.cleanup();
@@ -647,7 +729,7 @@ const Harness = struct {
     }
 
     fn build(h: *Harness, f: *zui.Ui.Frame) !void {
-        const ctx: Context = .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .page = h.page };
+        const ctx: Context = .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .page = h.page, .icon_dir = h.icon_dir };
         const out = if (h.details) |id| try h.state.buildDetails(f, f.content, ctx, id) else try h.state.build(f, f.content, ctx);
         if (out.install) |x| h.out.install = x;
         if (out.remove) |x| h.out.remove = x;
@@ -865,6 +947,24 @@ test "the details tab (#348): one offered; Install asks first for one not review
     try testing.expect(h.node(.group, "nothing") != null);
 }
 
+test "plugin icons (#360): a tab shows a plugin's own vector icon, else its fallback; an unknown id a puzzle" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const T = struct {
+        var got: [3]zui.icons.Icon = undefined;
+        fn build(hh: *Harness, f: *zui.Ui.Frame) !void {
+            const ctx: Context = .{ .gpa = testing.allocator, .io = testing.io, .config = &hh.config, .user_path = hh.user_path, .page = hh.page, .icon_dir = hh.icon_dir };
+            got = .{ hh.state.tabIcon(f, ctx, "pets"), hh.state.tabIcon(f, ctx, "cats"), hh.state.tabIcon(f, ctx, "nothing") };
+        }
+    };
+    h.w.advance(50);
+    try h.ui.run(testing.io, &h.w, &h, T.build);
+    try testing.expectEqual(2, T.got[0].shapes.len); // Pets' SVG
+    try testing.expectEqual(plugin_icon.fallback(&.{"grammars"}, &.{}), T.got[1]); // a PNG: not a tab's
+    try testing.expectEqual(zui.icons.lucide.puzzle, T.got[2]);
+}
+
 test "goldens (#348): the list and a plugin's details" {
     var h: Harness = undefined;
     try h.init();
@@ -884,4 +984,11 @@ test "parseQuery (#353 review): @contributes:icon_sets, as docs/plugins.md names
     const f = try parseQuery(arena.allocator(), "@contributes:icon_sets");
     try std.testing.expectEqual(Kind.icon_sets, f.contributes.?);
     try std.testing.expectEqualStrings("", f.text);
+}
+
+/// The installed plugin or index entry `id` names.
+fn itemOf(ctx: Context, id: []const u8) ?Item {
+    for (ctx.page.installed) |*p| if (std.mem.eql(u8, p.id, id)) return .{ .installed = p };
+    if (ctx.page.index) |ix| if (plugin_index.find(ix, id)) |e| return .{ .offered = e };
+    return null;
 }

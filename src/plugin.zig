@@ -37,6 +37,7 @@ const jsonc = @import("jsonc.zig");
 const config = @import("config.zig");
 const layers = @import("layers.zig");
 const languages = @import("syntax/languages.zig");
+const plugin_icon = @import("plugin_icon.zig");
 const lexer = @import("syntax/lexer.zig");
 const highlight = @import("syntax/highlight.zig");
 const ColorTheme = @import("theme.zig").Theme;
@@ -158,6 +159,9 @@ pub const Plugin = struct {
     code: ?Code = null,
     /// The settings it declares (#268), shown on its page.
     settings: Settings = .{},
+    /// Its own icon (#360): an SVG or PNG in its folder, absolute; ""
+    /// when it names none (`plugin_icon.fallbackOf` is drawn).
+    icon: []const u8 = "",
 };
 
 /// Settings a plugin declares (#268): `contributes.settings`, a bounded
@@ -444,6 +448,13 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, id: []const u8, path: []con
                 continue;
             };
             if (k[0] == 'p') p.publisher = line else p.description = line;
+        } else if (std.mem.eql(u8, k, "icon")) {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const there = if (e.value_ptr.* == .string) plugin_icon.pathIn(&buf, path, e.value_ptr.string) else null;
+            p.icon = try a.dupe(u8, there orelse {
+                warn("{s}/plugin.json: icon: not a path to an .svg or .png in its folder; left out", .{path});
+                continue;
+            });
         } else if (!known(k, &.{ "schema", "id", "name", "version", "swala", "license", "homepage" }))
             warn("{s}/plugin.json: {s}: not a setting; left out", .{ path, k });
     }
@@ -1395,6 +1406,19 @@ pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []
     try installable(a, io, dir);
     if (p.authors.len == 0) warn("{s}: authors: none; the plugins repo needs one at least", .{manifest});
     if (p.tags.len == 0) warn("{s}: tags: none; the plugins repo needs one at least", .{manifest});
+    // #360: its icon, read as the Plugins view would.
+    if (p.icon.len > 0) {
+        var icon = plugin_icon.load(gpa, io, p.icon) catch |e| blk: {
+            warn("{s}: icon: {s}", .{ manifest, switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.TooLarge => "over 64 KiB, or a PNG over 256×256",
+                error.NotAnImage => "not an SVG or PNG swala can draw (no text, masks, filters, gradients or images in an SVG)",
+                error.Unreadable => "can't be read",
+            } });
+            break :blk null;
+        };
+        if (icon) |*l| l.deinit(gpa);
+    }
     if (p.code) |c| if (try moduleOf(a, io, c)) |bytes| {
         var why: []const u8 = "";
         if (code_plugin.load(gpa, bytes, &why)) |m| {
@@ -3037,4 +3061,52 @@ test "a manifest's settings (#332 review): a key left out (not the plugin's) doe
     , "python")).?;
     try testing.expectEqual(1, p.settings.properties.len);
     try testing.expectEqualStrings("python.analysis", p.settings.properties[0].key);
+}
+
+test "plugin icon (#360): plugin.json's icon a path in its folder; check reads it: missing, too large, not an image are problems" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    const dir = try std.fmt.allocPrint(a, "{s}/iconed", .{root});
+    try Io.Dir.cwd().createDirPath(testing.io, dir);
+    const manifest = try std.fmt.allocPrint(a, "{s}/plugin.json", .{dir});
+    const write = struct {
+        fn f(m: []const u8, icon: []const u8) !void {
+            var b: [512]u8 = undefined;
+            try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = m, .data = try std.fmt.bufPrint(&b,
+                \\{{ "schema": 1, "id": "iconed", "name": "I", "version": "1.0.0", "swala": ">=0.1.0", "authors": ["A"], "tags": ["i"], "icon": {s},
+                \\  "contributes": {{ "grammars": [ {{ "name": "i", "file_types": [".i"], "lexer": {{ "line_comments": ["#"] }} }} ] }} }}
+            , .{icon}) });
+        }
+    }.f;
+    const svg = try std.fmt.allocPrint(a, "{s}/icon.svg", .{dir});
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = svg, .data = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"#f00\" d=\"M2 2h20v20H2z\"/></svg>" });
+    try write(manifest, "\"icon.svg\"");
+    const text = try Io.Dir.cwd().readFileAlloc(testing.io, manifest, a, .limited(4096));
+    const p = (try parse(a, text, "iconed", dir, .user, "1.0.0")).?;
+    try testing.expectEqualStrings(svg, p.icon);
+    try testing.expectEqual(0, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
+    // Outside its folder, not a string, not an image's name: left out, a problem.
+    for ([_][]const u8{ "\"../icon.svg\"", "\"/etc/icon.svg\"", "3", "\"icon.gif\"" }) |bad| {
+        try write(manifest, bad);
+        const t = try Io.Dir.cwd().readFileAlloc(testing.io, manifest, a, .limited(4096));
+        try testing.expectEqualStrings("", (try parse(a, t, "iconed", dir, .user, "1.0.0")).?.icon);
+        try testing.expectEqual(1, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
+    }
+    // Missing, not an image, too large.
+    try write(manifest, "\"none.svg\"");
+    try testing.expectEqual(1, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = svg, .data = "not an icon" });
+    try write(manifest, "\"icon.svg\"");
+    try testing.expectEqual(1, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
+    const big = try a.alloc(u8, plugin_icon.max_bytes + 10);
+    @memset(big, ' ');
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = svg, .data = big });
+    try testing.expectEqual(1, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
 }
