@@ -7,7 +7,8 @@ Guidance for AI agents (and humans) working in this repo.
 swala is a code editor written in Zig on [zui](https://github.com/forinda/z-ui), the UI kit built from scratch
 alongside it (window system protocols, renderer, fonts, text layout and widgets, all our own). swala grew up inside
 the z-ui repository and moved here (forinda/z-ui#322); its history came with it. Docs live on the website,
-https://forinda.github.io/z-ui-website/ (editor pages: Editor core, Regex, Performance). Status: pre-alpha, nothing
+https://swala.forinda.org/ ([forinda/swala-website](https://github.com/forinda/swala-website): the guide's pages
+mirror `docs/`). Status: pre-alpha, nothing
 stable.
 
 ## Commands
@@ -93,7 +94,8 @@ it).
   plugins, themes, building, troubleshooting; #276), the README a short page linking them; `src/readme.zig` checks
   that the README and docs together name every command, setting, environment variable and default key (a new doc
   file goes in `build.zig`'s `docs` too). A change to behavior or what is built comes with a website pull request
-  ([forinda/z-ui-website](https://github.com/forinda/z-ui-website)); the two link each other.
+  ([forinda/swala-website](https://github.com/forinda/swala-website): the same change to its `src/pages/guide/`
+  pages); the two link each other.
 - **Explain as you go.** Every file starts with the license header (`// SPDX-License-Identifier: MIT`) and a `//!` header saying what it does and linking the
   spec it follows. Public declarations get `///` docs.
 - **Logging.** `SWALA_LOG` picks levels per scope, `SWALA_LOG_FILE` where they go (`src/log.zig`).
