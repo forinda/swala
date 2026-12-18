@@ -3415,7 +3415,8 @@ test "a server's stderr (#361): taken each frame into its Output channel, \"<pro
     try testing.expectEqual(.SUCCESS, std.os.linux.errno(std.os.linux.pipe2(&fds, .{ .NONBLOCK = true })));
     defer _ = std.os.linux.close(fds[1]);
     sv.client.err = fds[0];
-    _ = std.os.linux.write(fds[1], "info: \x1b[1mready\x1b[0m\n", 22);
+    const said = "info: \x1b[1mready\x1b[0m\n";
+    _ = std.os.linux.write(fds[1], said, said.len);
     try r.frame(0);
     var buf: [output_.max_name]u8 = undefined;
     const name = channelOf(sv, &buf);
