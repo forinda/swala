@@ -32,8 +32,9 @@ test "the README names every command" {
 }
 
 test "the README names every config.json setting" {
-    for (std.meta.fieldNames(config.Options)) |name| try expectNamed(name, "setting");
-    for ([_][]const u8{ "font", "theme", "languages", "file_types", "language_servers" }) |name| try expectNamed(name, "setting");
+    // The terminal's size is the dotted key `terminal.font_size` (#310).
+    for (std.meta.fieldNames(config.Options)) |name| try expectNamed(if (std.mem.eql(u8, name, "terminal_font_size")) "terminal.font_size" else name, "setting");
+    for ([_][]const u8{ "font", "theme", "terminal.font", "languages", "file_types", "language_servers" }) |name| try expectNamed(name, "setting");
 }
 
 test "the README names every environment variable swala reads" {

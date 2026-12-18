@@ -688,3 +688,38 @@ test "terminal (#332 review): a chord that starts with a key typing text isn't h
     h.key(.enter, .{});
     try waitFor(&h, "\naxZZ");
 }
+
+test "terminal (#310): the editor's font and size unless terminal.font and terminal.font_size say; the grid follows" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    const p = &h.view.terminals;
+    const t = p.current().?;
+    // Unset: the editor's cell, following the editor's size.
+    const editor_w = @max(1, zui.text.width(h.view.faces, "0", h.view.textSize()));
+    try std.testing.expectEqual(editor_w, p.cell.w);
+    h.view.options.font_size = 20;
+    try h.frame();
+    try std.testing.expectEqual(@max(1, zui.text.width(h.view.faces, "0", h.view.textSize())), p.cell.w);
+    const cols_editor = t.cols;
+    // Its own size: a bigger cell, fewer columns, the pty told.
+    h.view.options.terminal_font_size = 30;
+    try h.frame();
+    try std.testing.expectEqual(@max(1, zui.text.width(h.view.faces, "0", 30)), p.cell.w);
+    try std.testing.expect(t.cols < cols_editor);
+    h.w.inject(.{ .text = .init("stty size") });
+    h.key(.enter, .{});
+    var want: [32]u8 = undefined;
+    try waitFor(&h, try std.fmt.bufPrint(&want, "{d} {d}", .{ t.rows, t.cols }));
+    // Its own font: measured in it.
+    var sans = try zui.Font.parse(zui.fonts.sans);
+    const faces = [_]zui.text.Face{.{ .font = &sans, .id = try h.ui.glyphs.addFont(sans) }};
+    h.view.terminal_faces = &faces;
+    defer h.view.terminal_faces = &.{};
+    try h.frame();
+    try std.testing.expectEqual(@max(1, zui.text.width(&faces, "0", 30)), p.cell.w);
+}

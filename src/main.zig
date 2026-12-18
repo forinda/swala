@@ -1206,6 +1206,19 @@ const App = struct {
         std.log.info("{s}: font {s}", .{ configMod.file_name, app.config.font });
     }
 
+    /// The terminal's font after config.json's `terminal.font` changed
+    /// (#310): measured and drawn in it from the next frame, the grid
+    /// reflowed and the shells told the new size.
+    fn reloadTerminalFont(app: *App) void {
+        const s = app.startup orelse return;
+        const ui = app.ui orelse return;
+        s.setTerminalFont(ui, app.config.terminal_font) catch |e| {
+            std.log.warn("{s}: terminal.font: {t}; keeping the one in use", .{ configMod.file_name, e });
+            return;
+        };
+        std.log.info("{s}: terminal.font {s}", .{ configMod.file_name, app.config.terminal_font orelse "the editor's" });
+    }
+
     /// Reads keymap.json again, over the preset config.json names; a
     /// file broken since keeps the keys in use.
     fn reloadKeys(app: *App) !void {
@@ -1344,6 +1357,13 @@ const App = struct {
         return true;
     }
 
+    /// Whether two optional strings are the same.
+    fn sameOptional(a: ?[]const u8, b: ?[]const u8) bool {
+        const x = a orelse return b == null;
+        const y = b orelse return false;
+        return std.mem.eql(u8, x, y);
+    }
+
     /// Whether two optional theme pairs name the same themes.
     fn sameThemes(a: ?configMod.Themes, b: ?configMod.Themes) bool {
         const x = a orelse return b == null;
@@ -1385,6 +1405,7 @@ const App = struct {
             return false;
         }
         const new_font = !std.mem.eql(u8, fresh.font, app.config.font);
+        const new_terminal_font = !sameOptional(fresh.terminal_font, app.config.terminal_font);
         // Plugins turned on or off, or scanned again, may bring or take
         // the theme (#86).
         const new_theme = anew or !std.mem.eql(u8, fresh.theme.light, app.config.theme.light) or !std.mem.eql(u8, fresh.theme.dark, app.config.theme.dark) or
@@ -1404,6 +1425,7 @@ const App = struct {
         if (new_theme) app.reloadTheme();
         if (new_icons) app.useIcons();
         if (new_font) app.reloadFont();
+        if (new_terminal_font) app.reloadTerminalFont();
         if (new_keys) try app.reloadKeys();
         try app.setPanels();
         try app.apply();

@@ -196,6 +196,8 @@ pub const View = struct {
     /// The project's session is there but couldn't be read: not
     /// replaced (`session.sync`) while the project is open (#182).
     session_held: bool = false,
+    /// The terminal's own fonts (`terminal.font`, #310); empty: the text's.
+    terminal_faces: []const zui.text.Face = &.{},
     /// Unsaved text backed up as it changes (#330).
     backups: @import("hot_exit.zig").Backups = .{},
     /// A menu bar item chosen, run in the next frame (`buildChrome`).
@@ -587,6 +589,17 @@ pub const View = struct {
     /// The text's size in logical pixels: `font_size` at the zoom.
     pub fn textSize(v: *const View) f32 {
         return v.options.font_size * @as(f32, @floatFromInt(v.zoom)) / 100;
+    }
+
+    /// The terminal's faces (#310): `terminal.font`'s, else the text's.
+    pub fn terminalFaces(v: *const View) []const zui.text.Face {
+        return if (v.terminal_faces.len > 0) v.terminal_faces else v.faces;
+    }
+
+    /// The terminal's text size, zoomed as the text is: `terminal.font_size`,
+    /// else the text's.
+    pub fn terminalSize(v: *const View) f32 {
+        return (v.options.terminal_font_size orelse v.options.font_size) * @as(f32, @floatFromInt(v.zoom)) / 100;
     }
     pub const focusProblems = input.focusProblems;
     pub const trustFolder = trust_bar.trustFolder;
