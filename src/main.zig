@@ -2083,6 +2083,7 @@ test {
     _ = @import("terminal/keys.zig");
     _ = @import("terminal/profiles.zig");
     _ = @import("plugins_view.zig");
+    _ = @import("dap/Client.zig");
     // Language servers run on Linux only (pipes and processes by syscall).
     if (@import("builtin").os.tag == .linux) {
         _ = @import("lsp/Client.zig");
