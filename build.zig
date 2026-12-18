@@ -180,7 +180,13 @@ pub fn build(b: *std.Build) void {
         probe_ok.addFileArg(test_grammar.getEmittedBin());
         probe_ok.addArg("tree_sitter_testgrammar");
         probe_ok.setStdIn(.{ .bytes = "(string) @string\x00" });
-        probe_ok.expectExitCode(0);
+        // A static musl build loads no grammar (std's loader runs no
+        // relocations: `languages.Library.loads_grammars`): refused, never
+        // loaded (it crashed CI's musl run).
+        if (target.result.abi.isMusl()) {
+            probe_ok.expectExitCode(2);
+            probe_ok.expectStdErrMatch("no grammar plugins in this build");
+        } else probe_ok.expectExitCode(0);
         test_step.dependOn(&probe_ok.step);
         const probe_old = b.addRunArtifact(swala);
         probe_old.addArgs(&.{ "--plugin", "probe" });
@@ -188,7 +194,7 @@ pub fn build(b: *std.Build) void {
         probe_old.addArg("tree_sitter_old");
         probe_old.setStdIn(.{ .bytes = "" });
         probe_old.expectExitCode(2);
-        probe_old.expectStdErrMatch("ABI 1");
+        probe_old.expectStdErrMatch(if (target.result.abi.isMusl()) "no grammar plugins in this build" else "ABI 1");
         test_step.dependOn(&probe_old.step);
     }
     // The changelog generator's own tests (tools/release.sh runs it).
