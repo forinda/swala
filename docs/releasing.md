@@ -28,18 +28,17 @@ notes by hand. zui releases the same way (its `docs/releasing.md`); `tools/chang
 3. **Merging it.** On that push, `tools/release.sh publish` sees a version in `build.zig.zon` with no release. From
    the commit that set the version (the release pull request's merge, even if the run is for a later push), it builds
    the release's files:
-   - `swala-vX.Y.Z-x86_64-linux.tar.gz` and `swala-vX.Y.Z-aarch64-linux.tar.gz`: static (musl) `ReleaseSafe`
-     binaries, as install prefixes (`bin/swala`, third-party licenses in `share/licenses/swala/`: those `build.zig`
-     installs, plus musl's and Zig's), with `LICENSE` and
+   - `swala-vX.Y.Z-x86_64-linux.tar.gz` and `swala-vX.Y.Z-aarch64-linux.tar.gz`: `ReleaseSafe`
+     binaries linked to glibc 2.31 or later (`<arch>-linux-gnu.2.31`, so grammar plugins load), as install prefixes (`bin/swala`, third-party licenses in `share/licenses/swala/`: those `build.zig`
+     installs, plus glibc's and Zig's), with `LICENSE` and
      `README.md`;
    - `swala-vX.Y.Z-x86_64.AppImage` and `swala-vX.Y.Z-aarch64.AppImage`: the same prefix as an AppDir (`usr/`, `AppRun`
      a link to `usr/bin/swala`, the desktop entry and icon at the top, `.DirIcon`), packed by `appimagetool` with the
      type-2 runtime for its architecture, both downloaded at pinned versions and checked against pinned SHA-256s
      (`tools/release.sh`; to move to newer ones, change the URLs and sums together);
-   - `swala_X.Y.Z_amd64.deb` and `swala_X.Y.Z_arm64.deb`: the prefix under `usr/` with `DEBIAN/control` (no `Depends`:
-     the binary is static), the licenses in `usr/share/doc/swala/copyright` (Debian's place; Apache 2.0 pointed to in
-     `/usr/share/common-licenses`), a one-entry Debian changelog pointing to the release, lintian overrides for the
-     static, unstripped binary on purpose; built by `dpkg-deb -Zxz --root-owner-group`;
+   - `swala_X.Y.Z_amd64.deb` and `swala_X.Y.Z_arm64.deb`: the prefix under `usr/` with `DEBIAN/control` (`Depends: libc6 (>= 2.31)`), the licenses in `usr/share/doc/swala/copyright` (Debian's place; Apache 2.0 pointed to in
+     `/usr/share/common-licenses`), a one-entry Debian changelog pointing to the release, a lintian override for the
+     unstripped binary on purpose; built by `dpkg-deb -Zxz --root-owner-group`;
    - `SHA256SUMS` over them all.
 
    The binary for the runner's architecture (x86_64 on GitHub's runners) must print `swala X.Y.Z` for `--version`,

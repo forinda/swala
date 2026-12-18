@@ -30,8 +30,8 @@ Linux (Wayland) today; Windows and macOS come with zui v1.0.
 
 ## Installing
 
-Each [release](https://github.com/forinda/swala/releases) has static Linux builds for x86_64 and aarch64: an AppImage, a
-Debian package and an archive. How to install each, checksums first: [docs/install.md](docs/install.md).
+Each [release](https://github.com/forinda/swala/releases) has Linux builds for x86_64 and aarch64 (glibc 2.31 or later):
+an AppImage, a Debian package and an archive. How to install each, checksums first: [docs/install.md](docs/install.md).
 
 ## Documentation
 
@@ -52,7 +52,7 @@ On the website: **https://swala.forinda.org/** (made from the files below).
 
 ## Releases
 
-Versions follow semver: before 1.0, a breaking change bumps the minor version. Each release ships static Linux builds
+Versions follow semver: before 1.0, a breaking change bumps the minor version. Each release ships Linux builds (glibc 2.31 or later)
 for x86_64 and aarch64 as an AppImage, a `.deb` and an archive, with `SHA256SUMS`; the zui release it's built on is the one
 `build.zig.zon` pins at its tag. What changed is in [CHANGELOG.md](CHANGELOG.md). How a release is made:
 [docs/releasing.md](docs/releasing.md).

@@ -121,7 +121,8 @@ elsewhere), with its queries. swala comes with JSON, Zig and Markdown; other lan
 stays small and only the languages you use are loaded: a grammar is loaded the first time a file in its language
 opens, and Markdown fences and other languages' injections find it by name. One that won't load (a missing library,
 a missing symbol, an ABI the runtime doesn't take), or whose highlights query doesn't compile, is colored by its
-`lexer` rules instead, and the log says why; so is one that crashed swala last time. A grammar with a language's
+`lexer` rules instead, and the log says why; so is one that crashed swala last time, and every one in a static
+musl build of swala, which can't load libraries (the releases link glibc and load them). A grammar with a language's
 name swala or an earlier plugin has already is left out. Grammars are native code running inside swala: only
 plugins in the folders above are loaded, never a project's own. A grammar with `lexer` rules and no `highlights`
 (`.env`'s) has no library: its files are colored by those rules alone.

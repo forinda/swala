@@ -9,15 +9,17 @@ git clone https://github.com/forinda/swala
 cd swala
 zig build run -- [file]                                  # a debug build
 zig build -Doptimize=ReleaseSafe --prefix ~/.local       # install for yourself: bin, desktop entry, icon, licenses
-zig build -Doptimize=ReleaseSafe -Dtarget=aarch64-linux-musl  # a static aarch64 build, from any machine
+zig build -Doptimize=ReleaseSafe -Dtarget=aarch64-linux-gnu.2.31  # an aarch64 build, from any machine
 zig build test                                           # every test
 zig build bench                                          # the benchmarks (a release build); --check src/bench/budgets.zon
 zig build -Ddebug-server run                             # with zui's debug server (screenshots, the widget tree, input)
 zig build --fork=../z-ui run                             # against a local zui checkout instead of the pinned release
 ```
 
-The releases are built as `zig build -Doptimize=ReleaseSafe -Dtarget=<arch>-linux-musl`: static, so they run on any
-distribution.
+The releases are built as `zig build -Doptimize=ReleaseSafe -Dtarget=<arch>-linux-gnu.2.31`: linked to the system's
+glibc, 2.31 or later, so they run on any glibc distribution since 2020 and load grammar plugins with `dlopen`. A static
+musl build (`-Dtarget=<arch>-linux-musl`) runs anywhere but loads no grammar plugins: those languages are colored by
+their lexer rules.
 
 ## Testing on Windows
 

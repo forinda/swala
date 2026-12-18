@@ -53,6 +53,15 @@ jobs:
             echo "::error::the tests passed but printed output (see above)"
             exit 1
           fi
+      # Grammar plugins as the release builds swala (glibc 2.31, dynamic:
+      # loaded by dlopen), and in a static musl build, where std's loader
+      # can't run a library's relocations: left to their lexers there,
+      # never loaded (v0.5.0's released binaries were static and crashed).
+      - name: grammar plugins in release builds
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          zig build test -Doptimize=ReleaseSafe -Dtarget=x86_64-linux-gnu.2.31 -Dtest-filter="plugin's grammar"
+          zig build test -Doptimize=ReleaseSafe -Dtarget=x86_64-linux-musl -Dtest-filter="plugin's grammar"
 
   # The release's files as tools/release.sh publish builds them, nothing
   # published: the archives, the AppImages (the x86_64 one unpacked and

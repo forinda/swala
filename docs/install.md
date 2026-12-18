@@ -1,7 +1,8 @@
 # Installing
 
-Each [release](https://github.com/forinda/swala/releases) has static Linux builds for x86_64 and aarch64 (no
-libraries needed, any distribution with a Wayland desktop), as an AppImage, a Debian package and an archive. The
+Each [release](https://github.com/forinda/swala/releases) has Linux builds for x86_64 and aarch64 (glibc 2.31 or later,
+no other libraries: Ubuntu 20.04, Debian 11, Fedora 32 and since, with a Wayland desktop; not musl systems such as
+Alpine, where you [build it](building.md)), as an AppImage, a Debian package and an archive. The
 examples are for x86_64 (for aarch64, write `aarch64` in its place, and `arm64` for `amd64`):
 
 ```sh
@@ -46,7 +47,7 @@ swala-v$v-x86_64-linux/bin/swala [file]
 ```
 
 The archive is an install prefix: `bin/swala`, the desktop entry and icon, and the licenses of what's compiled in with it (tree-sitter, its
-grammars and queries, libghostty-vt and uucode, Unicode and X11 data, the fonts, musl, Zig's runtime) in `share/licenses/swala/`. To install
+grammars and queries, libghostty-vt and uucode, Unicode and X11 data, the fonts, glibc's start files, Zig's runtime) in `share/licenses/swala/`. To install
 it for yourself, with `~/.local/bin` on your `PATH`:
 
 ```sh
