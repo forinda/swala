@@ -212,9 +212,19 @@ const folder_names = [_]struct { []const u8, Icon }{
     .{ ".github", lucide.folder_git },
 };
 
+/// The theme shown is light: a set's light variants are drawn (#383). Set
+/// by the app each frame.
+pub var light: bool = false;
+
 /// The icon for a file or folder called `name` (its last path part).
 pub fn file(name: []const u8, folder: bool, open: bool) Icon {
-    if (set) |s| if (s.iconFor(name, folder)) |i| return i;
+    return fileAt(name, "", folder, open);
+}
+
+/// `file`, with its path from the project's root ("" unknown), so a set's
+/// rules over paths apply (#383).
+pub fn fileAt(name: []const u8, path: []const u8, folder: bool, open: bool) Icon {
+    if (set) |s| if (s.iconAt(.{ .name = name, .path = path, .folder = folder, .open = open, .light = light })) |i| return i;
     if (folder) {
         for (folder_names) |e| if (std.ascii.eqlIgnoreCase(name, e[0])) return e[1];
         return if (open) lucide.folder_open else lucide.folder;
@@ -262,6 +272,40 @@ test "a plugin's icon set first, swala's where it has none (#103)" {
     try std.testing.expect(same(file("main.zig", false, false), s.iconFor("main.zig", false).?));
     try std.testing.expect(same(file("README.md", false, false), lucide.book_open)); // none in the set
     try std.testing.expect(same(file("src", true, false), lucide.folder));
+}
+
+test "a set's rules over paths, open folders and light variants reach the explorer (#383)" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "set.json", .data =
+        \\{ "prefix": "t", "icons": { "a": { "body": "<path d=\"M0 0h16v16H0z\" fill=\"#f00\"/>" },
+        \\  "b": { "body": "<path d=\"M0 0h8v8H0z\" fill=\"#0f0\"/>" }, "c": { "body": "<path d=\"M0 0h4v4H0z\" fill=\"#00f\"/>" } } }
+    });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(std.testing.io, &buf)];
+    const path = try std.fmt.allocPrint(std.testing.allocator, "{s}/set.json", .{root});
+    defer std.testing.allocator.free(path);
+    const def: @import("plugin.zig").IconSet = .{ .name = "t", .title = "T", .set = path, .files = .{
+        .globs = &.{.{ .glob = ".github/workflows/*.yml", .icon = "a" }},
+        .folders = &.{.{ .key = "src", .icon = "b" }},
+        .folders_open = &.{.{ .key = "src", .icon = "c" }},
+        .light = &.{.{ .key = "b", .icon = "a" }},
+    } };
+    const p: @import("plugin.zig").Plugin = .{ .id = "p", .name = "P", .version = "1.0.0", .path = root, .source = .user };
+    var s = try icon_set.Set.open(std.testing.allocator, std.testing.io, &p, &def);
+    defer s.deinit();
+    set = &s;
+    defer set = null;
+    defer light = false;
+    const a = s.iconAt(.{ .name = "x.yml", .path = ".github/workflows/x.yml" }).?;
+    const b = s.iconAt(.{ .name = "src", .folder = true }).?;
+    const c = s.iconAt(.{ .name = "src", .folder = true, .open = true }).?;
+    try std.testing.expect(same(fileAt("ci.yml", ".github/workflows/ci.yml", false, false), a));
+    try std.testing.expect(!same(file("ci.yml", false, false), a)); // no path: the rule can't apply
+    try std.testing.expect(same(fileAt("src", "src", true, false), b));
+    try std.testing.expect(same(fileAt("src", "src", true, true), c));
+    light = true;
+    try std.testing.expect(same(fileAt("src", "src", true, false), a));
 }
 
 test "folder icons: open or closed; .git its own" {
