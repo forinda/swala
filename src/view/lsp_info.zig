@@ -180,6 +180,7 @@ pub fn toggleOutline(v: *View) Editor.Error!void {
     }
     v.explorer.shown = false;
     v.scm.shown = false;
+    v.plugins_shown = false;
     v.outline_shown = true;
     v.outline_for = null;
 }

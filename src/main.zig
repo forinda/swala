@@ -16,6 +16,7 @@ const zui = @import("zui");
 const build_options = @import("build_options");
 const suggest_bar = @import("view/suggest_bar.zig");
 const plugin_install = @import("plugin_install.zig");
+const plugin_index = @import("plugin_index.zig");
 const log = @import("log.zig");
 const plugin = @import("plugin.zig");
 const plugin_cli = @import("plugin_cli.zig");
@@ -896,6 +897,8 @@ const App = struct {
         }
         // The Settings tab's rows (#123), where the view left room.
         if (app.view.settings_area) |r| try app.buildSettings(f, r);
+        // The Plugins view and a plugin's details (#348).
+        try app.buildPlugins(f);
         // The settings window closed (its close button, the desktop's).
         if (app.view.settings_window) if (app.settings.id) |id| if (!f.windowOpen(id)) {
             app.view.settings_window = false;
@@ -911,12 +914,18 @@ const App = struct {
     /// window. A change written reads config.json again; "Open
     /// config.json" opens it in the main window; the move button moves
     /// them into their window or back into a tab.
-    fn buildSettings(app: *App, f: *zui.Ui.Frame, area: ?zui.DrawList.Rect) !void {
+    /// The user's config.json was left out as unreadable.
+    fn userBroken(app: *const App) bool {
         const n = app.layers.len;
-        const user_broken = n > 0 and app.layers[n - 1].kind == .user and app.config.broken & (@as(u16, 1) << @intCast(@min(n - 1, 15))) != 0;
+        return n > 0 and app.layers[n - 1].kind == .user and app.config.broken & (@as(u16, 1) << @intCast(@min(n - 1, 15))) != 0;
+    }
+
+    /// The plugins installed (found at startup or since), the index,
+    /// what's installing: the Plugins view's and the settings' data.
+    fn pluginsPage(app: *App) ?@import("settings_window.zig").PluginsPage {
+        const s = app.startup orelse return null;
         const sg = &app.view.suggestion;
-        // The Plugins page (#100), with the plugins found at startup or since.
-        const page: ?@import("settings_window.zig").PluginsPage = if (app.startup) |s| .{
+        return .{
             .installed = s.plugins.plugins,
             .index = if (sg.index) |*i| i else null,
             .root = if (sg.plugins) |p| p.root else null,
@@ -924,7 +933,53 @@ const App = struct {
             .version = build_options.version,
             .installing = if (sg.installing) |i| i.plugin else null,
             .status = sg.status(),
-        } else null;
+        };
+    }
+
+    /// The Plugins view and a plugin's details tab (#348), where the view
+    /// left room; what they ask done. The updates badge counted.
+    fn buildPlugins(app: *App, f: *zui.Ui.Frame) !void {
+        const v = app.view;
+        const page = app.pluginsPage() orelse {
+            v.plugin_updates = 0;
+            return;
+        };
+        var updates: usize = 0;
+        if (page.index) |ix| for (page.installed) |p| if (plugin_index.find(ix, p.id)) |e| {
+            if (@import("settings_window.zig").isNewer(e.version, p.version)) updates += 1;
+        };
+        v.plugin_updates = updates;
+        const pv = @import("plugins_view.zig");
+        const ctx: pv.Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = app.userBroken(), .page = page };
+        var outs: [2]pv.Outcome = .{ .{}, .{} };
+        if (v.plugins_area) |r| outs[0] = try v.plugins_state.build(f, r, ctx);
+        if (v.plugin_tab_area) |r| outs[1] = try v.plugins_state.buildDetails(f, r, ctx, v.pluginTabId());
+        for (outs) |out| {
+            if (out.details) |d| {
+                const name = for (page.installed) |p| {
+                    if (std.mem.eql(u8, p.id, d.id)) break p.name;
+                } else if (page.index) |ix| (if (plugin_index.find(ix, d.id)) |e| e.name else d.id) else d.id;
+                v.showPluginDetails(d.id, name, d.pin);
+                f.redraw_in = 0;
+            }
+            if (out.settings) |id| {
+                app.settings.openPluginSettings(id);
+                try v.openSettings();
+            }
+            if (out.readme) |path| if (try v.openPath(path)) {
+                v.md_preview_shown = false;
+                try v.toggleMarkdownPreview();
+            };
+            if (out.install) |id| try suggest_bar.installById(v, f, id);
+            if (out.remove) |id| try app.removePlugin(id);
+            if (out.wrote) try app.reload();
+        }
+    }
+
+    fn buildSettings(app: *App, f: *zui.Ui.Frame, area: ?zui.DrawList.Rect) !void {
+        const user_broken = app.userBroken();
+        // The Plugins page (#100), with the plugins found at startup or since.
+        const page = app.pluginsPage();
         if (app.families == null) if (app.startup) |s| if (s.catalog) |*cat| {
             app.families = try @import("settings_window.zig").familiesOf(app.gpa, cat.entries.items);
         };
@@ -946,6 +1001,7 @@ const App = struct {
                 app.view.showSettings();
             }
         }
+        if (out.show_plugins and !app.view.plugins_shown) try app.view.showPlugins();
         if (out.wrote) try app.reload();
         if (out.install) |id| try suggest_bar.installById(app.view, f, id);
         if (out.remove) |id| try app.removePlugin(id);
@@ -2026,6 +2082,7 @@ test {
     _ = @import("terminal/vt.zig");
     _ = @import("terminal/keys.zig");
     _ = @import("terminal/profiles.zig");
+    _ = @import("plugins_view.zig");
     // Language servers run on Linux only (pipes and processes by syscall).
     if (@import("builtin").os.tag == .linux) {
         _ = @import("lsp/Client.zig");

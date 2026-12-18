@@ -2,7 +2,7 @@
 
 //! The activity bar (#164): a strip down the window's left edge, as VS
 //! Code, Zed and JetBrains IDEs have, with a button per view: Explorer,
-//! Search and Problems at the top, Settings at the bottom. A click runs
+//! Search, Source Control, Plugins (#348) and Problems at the top, Settings at the bottom. A click runs
 //! the view's action as its shortcut would; each has a tooltip naming
 //! the shortcut. An open view's button is marked by an accent bar on its
 //! left and read as a pressed toggle button. The buttons are flat on
@@ -20,6 +20,7 @@ const top = [_]Item{
     .{ .label = "Explorer", .icon = icons.ui(.explorer), .action = .toggle_explorer },
     .{ .label = "Search", .icon = icons.ui(.search), .action = .open_project_search },
     .{ .label = "Source Control", .icon = icons.ui(.source_control), .action = .toggle_source_control },
+    .{ .label = "Plugins", .icon = zui.icons.lucide.blocks, .action = .show_plugins },
     .{ .label = "Problems", .icon = icons.ui(.problems), .action = .toggle_problems },
 };
 const bottom = [_]Item{
@@ -36,6 +37,7 @@ fn isOpen(v: *const View, a: keymap.Action) ?bool {
     return switch (a) {
         .toggle_explorer => v.explorer.shown,
         .toggle_source_control => v.scm.shown,
+        .show_plugins => v.plugins_shown,
         .open_project_search => v.project.open,
         .toggle_problems => v.problems.open,
         .open_settings => v.settings_shown,
@@ -111,6 +113,11 @@ fn button(v: *const View, f: *zui.Ui.Frame, r: zui.DrawList.Rect, it: Item, key:
     if (it.action == .toggle_source_control and v.scm.changed() > 0) {
         const pad = @round(2 * s);
         _ = try zui.widgets.badge(f, .{ .x = r.x, .y = r.y + r.h / 2, .w = r.w - pad, .h = r.h / 2 - pad }, .{ .count = @intCast(@min(v.scm.changed(), std.math.maxInt(u32))) }, .{ .label = "changed" });
+    }
+    // Plugins with an update offered (#348).
+    if (it.action == .show_plugins and v.plugin_updates > 0) {
+        const pad = @round(2 * s);
+        _ = try zui.widgets.badge(f, .{ .x = r.x, .y = r.y + r.h / 2, .w = r.w - pad, .h = r.h / 2 - pad }, .{ .count = @intCast(@min(v.plugin_updates, std.math.maxInt(u32))) }, .{ .label = "updates" });
     }
     return clicked;
 }

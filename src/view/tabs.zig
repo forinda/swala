@@ -30,7 +30,7 @@ const log = std.log.scoped(.swala);
 
 /// The strip's height: none without open files to show, or fonts.
 /// The tabs that aren't files, before them in the strip.
-const Page = enum { welcome, about, settings };
+const Page = enum { welcome, about, settings, plugin };
 
 pub fn height(v: *const View, f: *const zui.Ui.Frame) f32 {
     if (v.files == null or f.faces.len == 0) return 0;
@@ -66,7 +66,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     const list = if (placeholder(v)) v.tabs.items[0..0] else v.tabs.items;
     // The pages first: Welcome, About (#317), Settings (#123), then the
     // files.
-    var pages: [3]Page = undefined;
+    var pages: [4]Page = undefined;
     var off: usize = 0;
     if (v.welcome) {
         pages[off] = .welcome;
@@ -80,6 +80,11 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         pages[off] = .settings;
         off += 1;
     }
+    // A plugin's details (#348).
+    if (v.plugin_tab) {
+        pages[off] = .plugin;
+        off += 1;
+    }
     const labels = try f.arena.alloc([]const u8, list.len + off);
     // Each file's icon (the icon set's, else swala's), none for the pages.
     const tab_icons = try f.arena.alloc(?zui.icons.Icon, list.len + off);
@@ -89,6 +94,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         .welcome => "Welcome",
         .about => "About swala",
         .settings => "Settings",
+        .plugin => try std.fmt.allocPrint(f.arena, "Plugin: {s}", .{v.pluginTabTitle()}),
     };
     for (list, labels[off..]) |o, *l| {
         const name = if (o.doc.isUntitled()) "Untitled" else std.fs.path.basename(o.doc.path);
@@ -99,7 +105,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     if (v.preview) |p| if (p.doc.modified()) {
         v.preview = null;
     };
-    const before: ?usize = if (v.welcome_shown) 0 else if (v.about_shown) @intFromBool(v.welcome) else if (v.settings_shown) off - 1 else if (shownIndex(v)) |i| i + off else null;
+    const before: ?usize = if (v.welcome_shown) 0 else if (v.about_shown) @intFromBool(v.welcome) else if (v.settings_shown) @as(usize, @intFromBool(v.welcome)) + @intFromBool(v.about) else if (v.plugin_tab_shown) off - 1 else if (shownIndex(v)) |i| i + off else null;
     var sel = before orelse 0;
     const first_node = f.semantics.nodes.items.len;
     const r = try zui.widgets.tabBar(f, @src(), rect, labels, &sel, .{ .label = "Open Files", .closable = true, .reorder = true, .icons = tab_icons });
@@ -113,6 +119,14 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
             k += 1;
         };
     };
+    // A plugin's details not kept yet: a preview too (#348).
+    if (v.plugin_tab and !v.plugin_tab_pinned) {
+        var k: usize = 0;
+        for (f.semantics.nodes.items[first_node..]) |*n| if (n.role == .tab) {
+            if (k == off - 1) n.description = "Preview";
+            k += 1;
+        };
+    }
     // Each file's tab's menu (a right click on it).
     {
         var key_buf: [64]u8 = undefined;
@@ -165,6 +179,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
                 },
                 .about => v.closeAbout(),
                 .settings => v.closeSettings(),
+                .plugin => v.closePluginTab(),
             } else try asked.append(f.arena, list[i - off]);
         }
         for (asked.items) |o| if (!try v.closeTab(o)) break; // asking: the rest wait
@@ -176,6 +191,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
                 .welcome => try v.showWelcome(),
                 .about => try v.showAbout(),
                 .settings => v.showSettings(),
+                .plugin => v.showPluginTab(),
             }
             return true;
         }
@@ -189,7 +205,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
 /// or Settings tab: there only because the view always has a document, so the strip
 /// leaves it out.
 fn placeholder(v: *const View) bool {
-    if (!(v.welcome or v.about or v.settings_tab) or v.tabs.items.len != 1) return false;
+    if (!(v.welcome or v.about or v.settings_tab or v.plugin_tab) or v.tabs.items.len != 1) return false;
     const d = &v.tabs.items[0].doc;
     return d.isUntitled() and !d.modified();
 }
@@ -217,6 +233,7 @@ pub fn closeShownTab(v: *View) !void {
     // A page shown: it closes, not the file behind it.
     if (v.settings_shown) return v.closeSettings();
     if (v.about_shown) return v.closeAbout();
+    if (v.plugin_tab_shown) return v.closePluginTab();
     if (v.welcome_shown) {
         v.welcome = false;
         v.welcome_shown = false;

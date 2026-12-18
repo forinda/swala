@@ -89,6 +89,7 @@ pub const menus = [_]Menu{
         act("Command Palette", .open_palette),
         act("Explorer", .toggle_explorer),
         act("Source Control", .toggle_source_control),
+        act("Plugins", .show_plugins),
         act("Outline", .toggle_outline),
         act("Problems", .toggle_problems),
         act("Terminal", .toggle_terminal),
