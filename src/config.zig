@@ -13,6 +13,8 @@
 //!   "font_size": 14,                     // logical pixels, 6 to 72 (#88)
 //!   "terminal.font": "Fira Code",       // the terminal's; unset, the editor's (#310)
 //!   "terminal.font_size": 13,            // likewise
+//!   "ui_font": "Cantarell, sans-serif",  // the interface's (#366); unset: Inter
+//!   "ui_font_size": 13,                  // likewise
 //!   "terminal.profiles": { "fish": { "path": "fish", "args": ["-l"] } }, // #311
 //!   "terminal.default_profile": "fish",  // unset: $SHELL
 //!   "window_zoom": 100,                  // the whole window, 50 to 300% (#191)
@@ -68,6 +70,9 @@ pub const Options = struct {
     /// The integrated terminal's text size (`terminal.font_size`, #310);
     /// null: the text's.
     terminal_font_size: ?f32 = null,
+    /// The interface's text size (`ui_font_size`, #366); null: the
+    /// theme's (14).
+    ui_font_size: ?f32 = null,
     /// Values a language conceals (.env's) drawn as bullets until shown
     /// (#220).
     conceal: bool = true,
@@ -145,6 +150,8 @@ pub const From = struct {
     icon_set: ?layersMod.Kind = null,
     terminal_font: ?layersMod.Kind = null,
     terminal_font_size: ?layersMod.Kind = null,
+    ui_font: ?layersMod.Kind = null,
+    ui_font_size: ?layersMod.Kind = null,
     terminal_default_profile: ?layersMod.Kind = null,
 };
 
@@ -305,6 +312,9 @@ pub const Config = struct {
     /// The integrated terminal's fonts (`terminal.font`, #310), as `font`;
     /// null: the text's.
     terminal_font: ?[]const u8 = null,
+    /// The interface's fonts (`ui_font`, #366), as `font`, before the
+    /// bundled Inter; null: Inter.
+    ui_font: ?[]const u8 = null,
     /// The theme for each of the desktop's color schemes (#81).
     theme: Themes = .{},
     /// Values of settings plugins declare (#268): dotted keys, each from
@@ -563,6 +573,22 @@ pub const Config = struct {
                     c.terminal_font = v.string;
                     c.from.terminal_font = c.kind;
                 } else log.warn("{s}: terminal.font: not a font's name; left out", .{file});
+            } else if (std.mem.eql(u8, key, "ui_font")) {
+                if (v == .null) {
+                    c.ui_font = null;
+                    c.from.ui_font = c.kind;
+                } else if (v == .string and std.mem.trim(u8, v.string, " \t").len > 0) {
+                    c.ui_font = v.string;
+                    c.from.ui_font = c.kind;
+                } else log.warn("{s}: ui_font: not a font's name; left out", .{file});
+            } else if (std.mem.eql(u8, key, "ui_font_size")) {
+                if (v == .null) {
+                    c.options.ui_font_size = null;
+                    c.from.ui_font_size = c.kind;
+                } else if (Options.fontSize(v)) |x| {
+                    c.options.ui_font_size = x;
+                    c.from.ui_font_size = c.kind;
+                } else log.warn("{s}: ui_font_size: not a size from {d} to {d}; left out", .{ file, Options.min_font_size, Options.max_font_size });
             } else if (std.mem.eql(u8, key, "terminal.font_size")) {
                 if (v == .null) {
                     c.options.terminal_font_size = null;
@@ -1288,7 +1314,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "terminal.font", "terminal.font_size", "terminal.profiles", "terminal.default_profile", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.profiles", "terminal.default_profile", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -2255,4 +2281,26 @@ test "config (#332 review): a plugin's setting declared again (plugins scanned a
     // Its schema changed: not this value's.
     try testing.expectEqual(false, c.setting(&changed).boolean);
     try testing.expectEqual(null, c.settingFrom(&changed));
+}
+
+test "ui_font and ui_font_size (#366): unset by default, Inter at the theme's sizes; bad values left out" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    var d = try Config.parse(testing.allocator, "{}", "config.json");
+    defer d.deinit();
+    try testing.expectEqual(null, d.ui_font);
+    try testing.expectEqual(null, d.options.ui_font_size);
+    var c = try Config.parse(testing.allocator, "{ \"ui_font\": \"Cantarell, sans-serif\", \"ui_font_size\": 13 }", "config.json");
+    defer c.deinit();
+    try testing.expectEqualStrings("Cantarell, sans-serif", c.ui_font.?);
+    try testing.expectEqual(13, c.options.ui_font_size.?);
+    try testing.expectEqual(0, c.plugin_values.len);
+    for ([_][]const u8{ "{ \"ui_font\": 3, \"ui_font_size\": 80 }", "{ \"ui_font\": \" \", \"ui_font_size\": \"big\" }" }) |text| {
+        var b = try Config.parse(testing.allocator, text, "config.json");
+        defer b.deinit();
+        try testing.expectEqual(null, b.ui_font);
+        try testing.expectEqual(null, b.options.ui_font_size);
+    }
+    try testing.expect(!isGated("ui_font"));
 }
