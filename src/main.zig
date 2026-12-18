@@ -33,6 +33,7 @@ const layersMod = @import("layers.zig");
 const Watch = watchMod.Watch;
 const Keymap = @import("keymap.zig").Keymap;
 const remote = @import("remote.zig");
+const profiles = @import("terminal/profiles.zig");
 const info = @import("info.zig");
 const commands = @import("commands.zig");
 const Buffer = @import("Buffer.zig");
@@ -805,7 +806,7 @@ const App = struct {
         // Trust is given at swala's window only (#152), and a terminal
         // (a shell with the keys) opened there only: a remote client
         // names whatever author it likes, the local one too.
-        for ([_][]const u8{ "trust_folder", "new_terminal", "toggle_terminal" }) |own|
+        for ([_][]const u8{ "trust_folder", "new_terminal", "new_terminal_with_profile", "toggle_terminal" }) |own|
             if (std.mem.eql(u8, name, own)) return .{ .failure = "only the person at swala's window may do that" };
         const result = commands.run(app.view, arena, author, name, args) catch |e| return .{ .failure = switch (e) {
             error.UnknownCommand => "no such command (list_commands lists them)",
@@ -927,7 +928,11 @@ const App = struct {
         if (app.families == null) if (app.startup) |s| if (s.catalog) |*cat| {
             app.families = try @import("settings_window.zig").familiesOf(app.gpa, cat.entries.items);
         };
-        const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken, .plugins = page, .fonts = app.families orelse &.{}, .preview_faces = app.view.faces, .font_env = if (app.startup) |s| s.env.get("SWALA_FONT") != null else false };
+        // The profiles a new terminal can run (#311), as the dock has them.
+        const profs = app.view.terminals.profiles;
+        const prof_names = try f.arena.alloc([]const u8, profs.len);
+        for (profs, prof_names) |p, *o| o.* = p.name;
+        const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken, .plugins = page, .fonts = app.families orelse &.{}, .preview_faces = app.view.faces, .font_env = if (app.startup) |s| s.env.get("SWALA_FONT") != null else false, .profiles = prof_names };
         const out = if (area) |r| try app.settings.build(f, r, ctx, .tab) else try app.settings.buildWindow(f, ctx);
         if (out.move) {
             if (area != null) {
@@ -1047,6 +1052,15 @@ const App = struct {
             t.config_env = sp.config.env;
         }
         t.root = app.project.root;
+        // Profiles (#311): config.json's, else the shells there are.
+        if (t.shells == null) {
+            t.shells = .init(app.gpa);
+            var root = std.Io.Dir.cwd().openDir(app.io, "/", .{}) catch null;
+            defer if (root) |*r| r.close(app.io);
+            if (root) |r| t.shell_profiles = profiles.detect(t.shells.?.allocator(), app.io, r) catch &.{};
+        }
+        t.profiles = profiles.offered(f.arena, app.config.terminal_profiles, t.shell_profiles) catch t.shell_profiles;
+        t.default_profile = app.config.terminal_default_profile;
         const theme = app.theme orelse return;
         var c = theme.terminalColors();
         if (f.high_contrast and !theme.high_contrast) c = c.raise(7);
@@ -1636,7 +1650,7 @@ test "a remote client can't open a terminal, whatever author it names (#298 revi
     var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .language = null };
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    for ([_][]const u8{ "new_terminal", "toggle_terminal" }) |name| {
+    for ([_][]const u8{ "new_terminal", "new_terminal_with_profile", "toggle_terminal" }) |name| {
         const reply = App.runRemote(&app, arena.allocator(), Buffer.local, name, null);
         try std.testing.expect(reply == .failure);
         try std.testing.expect(!view.terminals.shown and !view.terminals.want_new);
@@ -2011,6 +2025,7 @@ test {
     _ = @import("terminal/colors.zig");
     _ = @import("terminal/vt.zig");
     _ = @import("terminal/keys.zig");
+    _ = @import("terminal/profiles.zig");
     // Language servers run on Linux only (pipes and processes by syscall).
     if (@import("builtin").os.tag == .linux) {
         _ = @import("lsp/Client.zig");

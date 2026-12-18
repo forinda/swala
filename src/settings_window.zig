@@ -258,6 +258,8 @@ pub const Context = struct {
     plugins: ?PluginsPage = null,
     /// The installed font families (#267), sorted (`familiesOf`).
     fonts: []const Family = &.{},
+    /// The terminal profiles offered, by name (#311).
+    profiles: []const []const u8 = &.{},
     /// The text's faces, for the font preview; none: the window's.
     preview_faces: []const zui.text.Face = &.{},
     /// $SWALA_FONT is set: the font written isn't used in this run.
@@ -815,6 +817,23 @@ pub const Window = struct {
             out.wrote = w.write(ctx, "terminal.font", null) or out.wrote;
         if (c.from.terminal_font_size == .user and !locked and try tg.buttonRow(@src(), "Reset terminal font size", .{}))
             out.wrote = w.write(ctx, "terminal.font_size", null) or out.wrote;
+        // The profile a new terminal runs (#311): $SHELL, or one offered
+        // (one config.json prof_names that isn't, listed too).
+        var prof_names: std.ArrayList([]const u8) = .empty;
+        try prof_names.append(a, "Default shell ($SHELL)");
+        try prof_names.appendSlice(a, ctx.profiles);
+        var pick: usize = 0;
+        if (c.terminal_default_profile) |want| {
+            pick = for (ctx.profiles, 1..) |n, i| {
+                if (std.mem.eql(u8, n, want)) break i;
+            } else prof_names.items.len;
+            if (pick == prof_names.items.len) try prof_names.append(a, want);
+        }
+        const prof_sub = if (c.terminal_default_profile == null) "Ctrl+` and Ctrl+Shift+` open it" else sourceText(c.from.terminal_default_profile);
+        if (try tg.comboRow(@src(), "Default profile", prof_names.items, &pick, .{ .subtitle = prof_sub, .disabled = locked }))
+            out.wrote = w.write(ctx, "terminal.default_profile", if (pick == 0) "null" else try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(prof_names.items[pick], .{})})) or out.wrote;
+        if (c.from.terminal_default_profile == .user and !locked and try tg.buttonRow(@src(), "Reset default profile", .{}))
+            out.wrote = w.write(ctx, "terminal.default_profile", null) or out.wrote;
         y += try tg.end() + gap;
         // The preview, in the font applied (a pick is applied at once).
         const text_size = c.options.font_size * f.scale;
@@ -1191,6 +1210,8 @@ const Harness = struct {
     page: ?PluginsPage = null,
     /// The installed font families (#267).
     fonts: []const Family = &.{},
+    /// The terminal profiles offered (#311).
+    profiles: []const []const u8 = &.{},
     /// The plugins config.json is checked against (#268).
     set: ?*const plugin.Set = null,
     /// A frame closed the window (`Frame.closeWindow`).
@@ -1216,6 +1237,7 @@ const Harness = struct {
         h.closed = false;
         h.page = null;
         h.fonts = &.{};
+        h.profiles = &.{};
         h.out = .{};
         try h.frame();
     }
@@ -1238,7 +1260,7 @@ const Harness = struct {
     }
 
     fn build(h: *Harness, f: *zui.Ui.Frame) !void {
-        const out = try h.win.buildWindow(f, .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .user_broken = h.config.broken & 4 != 0, .plugins = h.page, .fonts = h.fonts });
+        const out = try h.win.buildWindow(f, .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .user_broken = h.config.broken & 4 != 0, .plugins = h.page, .fonts = h.fonts, .profiles = h.profiles });
         if (out.open_file) h.out.open_file = true;
         if (out.install) |x| h.out.install = x;
         if (out.remove) |x| h.out.remove = x;
@@ -1574,6 +1596,32 @@ test "terminal font (#310): Same as the editor by default; a family picked or a 
     try h.frame();
     try h.frame();
     try testing.expectEqual(null, h.config.terminal_font);
+}
+
+test "default profile (#311): $SHELL by default; a profile picked is written; Reset takes it out" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    h.profiles = &.{ "bash", "fish" };
+    try h.frame();
+    try testing.expectEqualStrings("Default shell ($SHELL)", h.node(.combobox, "Default profile").?.value);
+    try h.click(.combobox, "Default profile");
+    try h.click(.menuitem, "fish");
+    try h.frame();
+    try testing.expectEqualStrings("fish", h.config.terminal_default_profile.?);
+    try testing.expectEqualStrings("Set by you", h.node(.combobox, "Default profile").?.description);
+    // The default shell picked writes null: none, over a lower layer's.
+    try h.click(.combobox, "Default profile");
+    try h.click(.menuitem, "Default shell ($SHELL)");
+    try h.frame();
+    try testing.expectEqual(null, h.config.terminal_default_profile);
+    try h.click(.combobox, "Default profile");
+    try h.click(.menuitem, "fish");
+    try h.frame();
+    try h.click(.button, "Reset default profile");
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(null, h.config.terminal_default_profile);
 }
 
 test "terminal font (#310): Same as the editor over a lower layer's font is written as null; Reset brings that font back" {

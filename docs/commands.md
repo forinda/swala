@@ -34,6 +34,7 @@ with its description and a JSON Schema of its arguments.
 | `trigger_completion`, `complete`, `accept_completion` | Open suggestions at the caret, read the rows shown, put row `index` in |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
 | `toggle_terminal`, `new_terminal` | The terminal dock shown (a terminal opened if none is) or hidden; another terminal |
+| `new_terminal_with_profile` | A terminal profile picked in the palette, then a terminal running it |
 | `open_diff` | The file's changes since HEAD in the text's place, inline or side by side (a change bar clicked, a file chosen in Source Control, too); Escape closes them, Enter on a line goes there |
 | `revert_change` | The change against HEAD at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back |
 | `markdown_preview` | The shown Markdown file's preview in a new editor group right of the text: it follows the text's edits and scroll; a click on a block puts the caret on its line; links open (web and mail through the desktop, `#heading` scrolls, other paths open beside the document in swala); images only from local files beside the document, so nothing is fetched; HTML shown as text. In the palette as "Open Markdown Preview to the Side" |
@@ -90,4 +91,4 @@ The protocol is JSON-RPC 2.0, one message per line: `list_commands`, and `run_co
 `author` (a number: an agent's edits are its own, undone separately from yours), and `info`: the running swala's rows
 of `swala --info`, each `{"key", "label", "value"}`. Any program can speak it. A few
 commands are only for the person at the window and refused here, whatever author is named: `trust_folder`,
-`toggle_terminal` and `new_terminal` (a terminal is a shell taking the keys).
+`toggle_terminal`, `new_terminal` and `new_terminal_with_profile` (a terminal is a shell taking the keys).

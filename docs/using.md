@@ -165,7 +165,14 @@ is open; pressed again, it hides the terminal and the text has the keys back. Ct
 button) opens another, each in a tab named by its number and the shell or the title the program set. A terminal runs
 your `$SHELL` (else `/bin/sh`) in the folder open, or your home folder, in the environment language servers get (your
 login shell's, the folder's, then `env` from config.json), with `TERM=xterm-256color`, `COLORTERM=truecolor` and
-`TERM_PROGRAM=swala`. It's drawn in the editor's font and the theme's terminal colors (see [themes](themes.md)), bold and
+`TERM_PROGRAM=swala`.
+
+**Profiles:** `terminal.profiles` in config.json names other programs a terminal can run (fish, a `nix develop`
+shell, a container's), and `terminal.default_profile` the one Ctrl+\` and Ctrl+Shift+\` open. With none set, the shells
+`/etc/shells` lists that are installed are offered (never written into config.json). Terminal: Create New Terminal
+(With Profile)… (`new_terminal_with_profile`) picks one in the palette; its tab shows the profile's name beside the
+title the program sets. A profile whose program isn't there is said, and nothing runs in its place. A folder's own
+profiles (`.swala/config.json`) apply once the folder is trusted, as language servers do. It's drawn in the editor's font and the theme's terminal colors (see [themes](themes.md)), bold and
 italic text drawn heavier and slanted from that font. The cursor takes the shape the program sets (block, bar or
 underline) and blinks when it asks, at your desktop's caret blink pace (not at all when blinking is off).
 
