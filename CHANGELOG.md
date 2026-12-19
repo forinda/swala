@@ -10,6 +10,19 @@ at the top of the next one.
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-19
+
+### Fixed
+
+- **tabs:** closing the last tab leaves the editor empty, not Welcome and an untitled file swala made itself ([#412](https://github.com/forinda/swala/pull/412))
+- **editor:** a binary file opens as a page saying it isn't shown, with Open Anyway, not a screen of stray bytes ([#410](https://github.com/forinda/swala/pull/410))
+- **hover:** the hover card stays within the text, never over the panel below it or the tabs above ([#409](https://github.com/forinda/swala/pull/409))
+- **plugins:** a built-in plugin is offered the index's version, installed as your copy, so TypeScript's grammars can replace the built-in server-only plugin ([#408](https://github.com/forinda/swala/pull/408))
+- **markdown:** the preview stays with its file: another file in the group shows as text, and only Markdown files have one ([#406](https://github.com/forinda/swala/pull/406))
+- **plugins:** reload_plugins fetches the plugins index again, so new versions show without waiting a day ([#393](https://github.com/forinda/swala/pull/393))
+- **terminal:** the dock's tabs end a gap before New Terminal and Hide, with a divider between them ([#392](https://github.com/forinda/swala/pull/392))
+- review of v0.6.3: stand-in initialised, no edits or saves with no text shown, files opened beside the empty group shown, binary page fits, hover card leaves a shrunk text, Install needs a checksum
+
 ## [0.6.2] - 2026-12-18
 
 ### Fixed
@@ -228,7 +241,8 @@ at the top of the next one.
 - **build:** read-only agents held to commands that read ([#42](https://github.com/forinda/swala/pull/42))
 - **build:** stacked pull requests each get a changelog line ([#40](https://github.com/forinda/swala/pull/40))
 
-[Unreleased]: https://github.com/forinda/swala/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/forinda/swala/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/forinda/swala/releases/tag/v0.6.3
 [0.6.2]: https://github.com/forinda/swala/releases/tag/v0.6.2
 [0.6.1]: https://github.com/forinda/swala/releases/tag/v0.6.1
 [0.6.0]: https://github.com/forinda/swala/releases/tag/v0.6.0
