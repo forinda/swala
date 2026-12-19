@@ -12,7 +12,7 @@ mirror `docs/`); zui's are at https://zui.forinda.org/. Status: pre-alpha, nothi
 
 ## Commands
 
-Zig 0.17. zui is a package dependency pinned to a release (`build.zig.zon`, zui v0.5.0): a change on zui's main
+Zig 0.17. zui is a package dependency pinned to a release (`build.zig.zon`, zui v0.11.0): a change on zui's main
 never breaks swala; swala moves to a new zui release when it chooses to.
 
 - **A new zui release:** `zig fetch --save=z_ui git+https://github.com/forinda/z-ui#vX.Y.Z`, then follow zui's
