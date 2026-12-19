@@ -75,7 +75,7 @@ test "diff view (#24): open_diff shows the change inline, unchanged runs folded;
     try h.frame();
     _ = nodeOf(&h.ui, .list_item, "Line 1: l0") orelse return error.TestFoldNotOpened;
     try std.testing.expectEqual(null, nodeOf(&h.ui, .list_item, "12 unchanged lines, folded"));
-    h.clickNode(.radio, "Side by Side");
+    h.clickNode(.radio, "Split");
     try h.frame();
     try h.frame();
     _ = nodeOf(&h.ui, .list_item, "Line 16 removed: l15; Line 16 added: changed 15") orelse return error.TestNoPair;
@@ -266,4 +266,48 @@ test "diff view (#414): an added line's fill is green, not the accent; a theme's
 /// An opaque pixel's red, green and blue.
 fn rgb(p: u32) [3]u8 {
     return .{ @truncate(p >> 16), @truncate(p >> 8), @truncate(p) };
+}
+
+test "diff view (#415): the header says what the file is, its counts, whether it's staged; Roll back file and Stage file act on it whole" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(900, 500, 1);
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .label, "Modified") orelse return error.TestNoStatus;
+    _ = nodeOf(&h.ui, .label, "same.txt") orelse return error.TestNoName;
+    _ = nodeOf(&h.ui, .label, "1 added, 1 removed") orelse return error.TestNoCounts;
+    _ = nodeOf(&h.ui, .label, "Not staged") orelse return error.TestNoChip;
+    _ = nodeOf(&h.ui, .radio, "Unified") orelse return error.TestNoUnified;
+    _ = nodeOf(&h.ui, .radio, "Split") orelse return error.TestNoSplit;
+    _ = nodeOf(&h.ui, .label, "1 change") orelse return error.TestNoFooter;
+    // Roll back file: HEAD's text, unsaved, one undo step.
+    h.clickNode(.button, "Roll back file");
+    try h.frame();
+    try settle(&h);
+    const all = try std.testing.allocator.alloc(u8, h.view.editor.buffer.len());
+    defer std.testing.allocator.free(all);
+    _ = h.view.editor.buffer.text.copy(0, all);
+    try std.testing.expectEqualStrings(h.view.git_marks.base.?, all);
+    try h.view.run(.{ .undo = .{} });
+    try settle(&h);
+    try std.testing.expect(h.view.git_marks.hunks.len == 1);
+    // Stage file, once saved: the chip says so.
+    try h.view.document.?.save();
+    try h.frame();
+    h.clickNode(.button, "Stage file");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .label, "Staged") orelse return error.TestNotStaged;
+    _ = nodeOf(&h.ui, .button, "Unstage file") orelse return error.TestNoUnstage;
 }

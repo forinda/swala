@@ -36,7 +36,7 @@ with its description and a JSON Schema of its arguments.
 | `toggle_output` | The bottom panel on Output (what swala, its language servers and its grammars said), or closed when it shows Output |
 | `toggle_terminal`, `new_terminal` | The terminal dock shown (a terminal opened if none is) or hidden; another terminal |
 | `new_terminal_with_profile` | A terminal profile picked in the palette, then a terminal running it |
-| `open_diff` | The file's changes since HEAD in the text's place, inline or side by side (a change bar clicked, a file chosen in Source Control, too); Escape closes them, Enter on a line goes there |
+| `open_diff` | The file's changes since HEAD in the text's place, Unified or Split (a change bar clicked, a file chosen in Source Control, too): a header with the file's status, its folder and name, its added and removed counts, how much is staged (Not staged, Staged, Partly staged), Roll back file and Stage file (Unstage file once all is staged); a footer counting the changes. Escape closes them, Enter on a line goes there |
 | `revert_change` | The change against HEAD at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back |
 | `markdown_preview` | The shown Markdown file's preview in a new editor group right of the text: it follows the text's edits and scroll; a click on a block puts the caret on its line; links open (web and mail through the desktop, `#heading` scrolls, other paths open beside the document in swala); images only from local files beside the document, so nothing is fetched; HTML shown as text. In the palette as "Open Markdown Preview to the Side" |
 | `markdown_preview_toggle` | The shown Markdown file's preview in the text's place, its tab named "Preview <file>", or the text again |
@@ -44,6 +44,7 @@ with its description and a JSON Schema of its arguments.
 | `focus_group_1` … `focus_group_4` | The keys to that editor group, if there is one |
 | `stage_change`, `unstage_change` | The change at the caret (in Review Changes, the selected row's) put in git's index as the saved file has it, or taken back out to HEAD's lines |
 | `stage_file`, `unstage_file` | The whole file (in Review Changes, the selected row's) staged as saved, or its index entry put back to HEAD's |
+| `revert_file` | The whole file shown back to HEAD's text, unsaved; undo brings it back (the diff view's Roll back file) |
 | `review_changes` | Every changed file's changes since HEAD in one list, a header per file: Enter on a line opens its file there, `revert_change` reverts a change in its file; Escape closes it |
 | `next_change`, `previous_change`, `show_change` | The caret to the next or previous change against HEAD (wrapping); what the lines of the change at the caret were |
 | `toggle_tab_moves_focus`, `show_accessibility_help` | Tab moves the focus between regions, or types a tab again; the keys a keyboard or screen reader user needs, said |

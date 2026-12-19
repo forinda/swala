@@ -557,6 +557,10 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             try revertChange(v);
             return true;
         },
+        .revert_file => if (!k.repeat) {
+            try revertFile(v);
+            return true;
+        },
         .review_changes => if (!k.repeat) reviewChanges(v),
         .stage_change => if (!k.repeat) {
             try stage.stageChange(v);
@@ -828,6 +832,27 @@ pub fn revertChange(v: *View) !void {
     }
     const h = m.hunks[k];
     try revertHunk(v, m.baseLines(h.a, h.a_len), h);
+}
+
+/// Roll back file (#415, `revert_file`): the whole text back to HEAD's,
+/// one undo step, unsaved.
+pub fn revertFile(v: *View) !void {
+    const m = &v.git_marks;
+    if (!m.current(v.editor.buffer.changes)) {
+        v.say(.info, "Still comparing with HEAD; try again in a moment.", .{});
+        return;
+    }
+    const base = m.base orelse {
+        v.say(.info, "Not in the repository's HEAD: nothing to roll back to.", .{});
+        return;
+    };
+    if (m.hunks.len == 0) {
+        v.say(.info, "No changes against HEAD.", .{});
+        return;
+    }
+    try v.run(.{ .select = .{ .tail = 0, .head = v.editor.buffer.len() } });
+    try v.run(.{ .insert = .{ .text = base } });
+    try v.run(.{ .select = .{ .tail = 0, .head = 0 } });
 }
 
 /// The change against HEAD on the caret's line.

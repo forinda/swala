@@ -68,6 +68,48 @@ fn unsaved(v: *View, t: Target) bool {
     return false;
 }
 
+/// How much of a file's change since HEAD is staged (#415).
+pub const Staged = enum {
+    /// The index has HEAD's (nothing staged).
+    none,
+    /// The index has the file as it is (all staged).
+    all,
+    /// Some of it.
+    part,
+    /// Not a file in Git, or its index couldn't be read.
+    unknown,
+
+    pub fn words(s: Staged) []const u8 {
+        return switch (s) {
+            .none => "Not staged",
+            .all => "Staged",
+            .part => "Partly staged",
+            .unknown => "",
+        };
+    }
+};
+
+/// How much of the shown file's change is staged: its index entry
+/// against HEAD's, and against the text (as saved: one with unsaved
+/// edits is never all staged).
+pub fn stagedOf(v: *View) Staged {
+    const doc = v.document orelse return .unknown;
+    if (doc.isUntitled()) return .unknown;
+    const io = if (v.files) |fs| fs.io else return .unknown;
+    var c = (staging.Ctx.open(v.editor.gpa, io, doc.path) catch return .unknown) orelse return .unknown;
+    defer c.deinit();
+    const head = c.headEntry() catch return .unknown;
+    const index = (c.indexEntry() catch return .unknown) orelse return .unknown;
+    if (head) |hd| if (std.meta.eql(hd.oid, index.oid)) return .none;
+    if (doc.modified()) return .part;
+    const len = v.editor.buffer.len();
+    const text = v.editor.gpa.alloc(u8, len) catch return .unknown;
+    defer v.editor.gpa.free(text);
+    _ = v.editor.buffer.text.copy(0, text);
+    const object = @import("../git/object.zig");
+    return if (std.meta.eql(object.hash(.blob, text), index.oid)) .all else .part;
+}
+
 const Op = enum { stage_change, unstage_change, stage_file, unstage_file };
 
 fn run(v: *View, op: Op) !void {
@@ -106,6 +148,7 @@ fn run(v: *View, op: Op) !void {
     }, c.rel });
     v.scm.stale = true;
     v.review.stale = true;
+    v.diff_view.staged = null; // #415: read again
 }
 
 fn say(v: *View, t: Target, e: anyerror) void {

@@ -110,6 +110,10 @@ pub const DiffView = struct {
     selected_hunk: ?u32 = null,
     /// HEAD's text as a buffer of its own, for its colors.
     old: ?*Old = null,
+    /// How much of the file is staged (#415), and the text it was read
+    /// for (`Buffer.changes`); null: read it again.
+    staged: ?@import("stage.zig").Staged = null,
+    staged_at: u64 = 0,
 
     const Old = struct {
         /// `Marks.generation` of the base it was made from.
@@ -203,25 +207,12 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     const marks = &v.git_marks;
     try f.beginNode(.{ .role = .group, .label = "Changes", .bounds = rect });
     defer f.endNode();
-    // The header: what's compared, inline or side by side, close.
-    const close_w = ch;
-    const seg_w = @min(@round(220 * f.scale), @max(0, rect.w - close_w - 2 * pad));
-    const title_w = @max(0, rect.w - seg_w - close_w - 3 * pad);
-    var hunk_added: u32 = 0;
-    var hunk_removed: u32 = 0;
-    for (marks.hunks) |h| {
-        hunk_added += h.b_len;
-        hunk_removed += h.a_len;
-    }
-    const title = try std.fmt.allocPrint(f.arena, "{s}: changes since HEAD, {d} added, {d} removed", .{ name, hunk_added, hunk_removed });
-    try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = title_w, .h = ch }, title, .{});
-    var mode: usize = @backingInt(d.mode);
-    if (try zui.widgets.segmented(f, @src(), .{ .x = rect.x + rect.w - close_w - pad - seg_w, .y = rect.y, .w = seg_w, .h = ch }, &.{ "Inline", "Side by Side" }, &mode, .{ .label = "Layout" })) d.mode = @fromBackingInt(@intCast(mode));
-    if (try zui.widgets.iconButton(f, @src(), .{ .x = rect.x + rect.w - close_w, .y = rect.y, .w = close_w, .h = ch }, zui.icons.lucide.x, "Close Changes", .{})) {
-        d.shown = false;
-        return null;
-    }
-    const body: Rect = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, rect.h - ch) };
+    // The header (#415): the file, its counts, how much is staged; the
+    // layout; Roll back file, Stage file; close. A footer under the rows.
+    if (try header(v, f, rect, name)) return null;
+    const foot_h = ch;
+    const body: Rect = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, rect.h - ch - foot_h) };
+    try footer(v, f, .{ .x = rect.x, .y = body.y + body.h, .w = rect.w, .h = @min(foot_h, @max(0, rect.h - ch)) });
     if (!marks.base_read) {
         try zui.widgets.label(f, .{ .x = body.x + pad, .y = body.y, .w = @max(0, body.w - 2 * pad), .h = ch }, "Reading HEAD…", .{ .color = c.text_muted });
         return null;
@@ -452,4 +443,132 @@ test "layout (#24): unchanged runs fold past the context, a change's lines inlin
     const near = [_]diff.Hunk{ .{ .a = 0, .a_len = 1, .b = 0, .b_len = 1 }, .{ .a = 8, .a_len = 1, .b = 8, .b_len = 1 } };
     const n = try layout(arena, &near, 9, 9, .@"inline", &opened);
     for (n) |r| try std.testing.expectEqual(0, r.fold);
+}
+
+/// The header across `rect`'s top (#415), as the design's source control
+/// boards: the status letter, the file's folder (muted) and name, its
+/// +added −removed, how much is staged; the layout; Roll back file and
+/// Stage (or Unstage) file; close. True when closed. A narrow view drops
+/// the folder, then the counts, then the chip.
+fn header(v: *View, f: *zui.Ui.Frame, rect: Rect, name: []const u8) !bool {
+    const d = &v.diff_view;
+    const c = f.theme.colors;
+    const s = f.scale;
+    const ch = zui.widgets.controlHeight(f);
+    const pad = @round(8 * s);
+    const gap = @round(12 * s);
+    const body = f.theme.text.body * s;
+    const dc = @import("../diff_colors.zig").resolve(v.diff_colors, f.theme);
+    const stage = @import("stage.zig");
+    // How much is staged: read again when the text moved or a stage ran.
+    if (d.staged == null or d.staged_at != v.editor.buffer.changes) {
+        d.staged = stage.stagedOf(v);
+        d.staged_at = v.editor.buffer.changes;
+    }
+    const staged = d.staged.?;
+    var added: u32 = 0;
+    var removed: u32 = 0;
+    for (v.git_marks.hunks) |h| {
+        added += h.b_len;
+        removed += h.a_len;
+    }
+    // Right to left: close, Stage file, Roll back file, the layout.
+    var right = rect.x + rect.w;
+    right -= ch;
+    if (try zui.widgets.iconButton(f, @src(), .{ .x = right, .y = rect.y, .w = ch, .h = ch }, zui.icons.lucide.x, "Close Changes", .{})) {
+        d.shown = false;
+        return true;
+    }
+    const btn = struct {
+        fn w(fr: *zui.Ui.Frame, text: []const u8) f32 {
+            return @ceil(zui.text.width(fr.faces, text, fr.theme.text.body * fr.scale)) + 2 * @round(fr.theme.spacing.lg * fr.scale);
+        }
+    };
+    const stage_text = if (staged == .all) "Unstage file" else "Stage file";
+    const sw = btn.w(f, stage_text);
+    right -= pad + sw;
+    if (try zui.widgets.button(f, @src(), .{ .x = right, .y = rect.y, .w = sw, .h = ch }, stage_text, .{ .kind = .primary, .disabled = staged == .unknown })) {
+        if (staged == .all) try stage.unstageFile(v) else try stage.stageFile(v);
+    }
+    const rw = btn.w(f, "Roll back file");
+    right -= pad + rw;
+    if (try zui.widgets.button(f, @src(), .{ .x = right, .y = rect.y, .w = rw, .h = ch }, "Roll back file", .{ .variant = .outline, .disabled = v.git_marks.hunks.len == 0 })) {
+        try @import("input.zig").revertFile(v);
+    }
+    const seg_w = @min(@round(170 * s), @max(0, right - rect.x - pad));
+    right -= pad + seg_w;
+    var mode: usize = @backingInt(d.mode);
+    if (try zui.widgets.segmented(f, @src(), .{ .x = right, .y = rect.y, .w = seg_w, .h = ch }, &.{ "Unified", "Split" }, &mode, .{ .label = "Layout" })) d.mode = @fromBackingInt(@intCast(mode));
+    // Left to right in what's left: M, folder, name, counts, chip.
+    var x = rect.x + pad;
+    const end = right - gap;
+    const line: Rect = .{ .x = x, .y = rect.y, .w = 0, .h = ch };
+    const m_w = @ceil(zui.text.width(f.faces, "M", body));
+    if (x + m_w > end) return false;
+    try zui.widgets.labelDraw(f, .{ .x = x, .y = line.y, .w = m_w, .h = ch }, "M", .{ .color = c.warningColor(), .weight = .bold });
+    try f.describe(.{ .role = .label, .label = "Modified", .bounds = .{ .x = x, .y = line.y, .w = m_w, .h = ch } });
+    x += m_w + pad;
+    const counts = try std.fmt.allocPrint(f.arena, "+{d} \u{2212}{d}", .{ added, removed });
+    const counts_w = @ceil(zui.text.width(f.faces, counts, body));
+    const chip_text = staged.words();
+    const chip_w = if (chip_text.len == 0) 0 else @ceil(zui.text.width(f.faces, chip_text, f.theme.text.small * s)) + 2 * @round(9 * s);
+    const name_w = @min(@ceil(zui.text.width(f.faces, name, body)), @max(0, end - x));
+    // The folder, when everything else fits beside it.
+    const folder = folderOf(v);
+    const folder_w = if (folder.len == 0) 0 else @ceil(zui.text.width(f.faces, folder, body));
+    if (folder.len > 0 and x + folder_w + name_w + gap + counts_w + gap + chip_w <= end) {
+        try zui.widgets.labelDraw(f, .{ .x = x, .y = line.y, .w = folder_w, .h = ch }, folder, .{ .color = c.text_muted });
+        x += folder_w;
+    }
+    try zui.widgets.label(f, .{ .x = x, .y = line.y, .w = name_w, .h = ch }, name, .{ .weight = .bold });
+    x += name_w + gap;
+    if (x + counts_w <= end) {
+        const plus = try std.fmt.allocPrint(f.arena, "+{d}", .{added});
+        const plus_w = @ceil(zui.text.width(f.faces, plus, body));
+        try zui.widgets.labelDraw(f, .{ .x = x, .y = line.y, .w = plus_w, .h = ch }, plus, .{ .color = dc.added });
+        try zui.widgets.labelDraw(f, .{ .x = x + plus_w, .y = line.y, .w = counts_w - plus_w, .h = ch }, counts[plus.len..], .{ .color = dc.removed });
+        try f.describe(.{ .role = .label, .label = try std.fmt.allocPrint(f.arena, "{d} added, {d} removed", .{ added, removed }), .bounds = .{ .x = x, .y = line.y, .w = counts_w, .h = ch } });
+        x += counts_w + gap;
+    }
+    if (chip_w > 0 and x + chip_w <= end) {
+        const h = @round(f.theme.text.small * s * 1.6);
+        const pill: Rect = .{ .x = x, .y = @round(line.y + (ch - h) / 2), .w = chip_w, .h = h };
+        try f.add(.{ .rect = .{ .rect = pill, .color = c.surface, .radius = .all(h / 2) } });
+        try zui.widgets.labelDraw(f, pill, chip_text, .{ .size = f.theme.text.small, .@"align" = .center, .color = c.text_muted });
+        try f.describe(.{ .role = .label, .label = chip_text, .bounds = pill });
+    }
+    return false;
+}
+
+/// The shown file's folder from the project's root, with a trailing
+/// `/` ("src/ui/"); empty at the root or outside it.
+fn folderOf(v: *const View) []const u8 {
+    const doc = v.document orelse return "";
+    const root = std.mem.trimEnd(u8, v.project.root, "/");
+    const name = std.fs.path.basename(doc.path);
+    // "<root>/<folder>/<name>": the part between.
+    if (root.len == 0 or !std.mem.startsWith(u8, doc.path, root) or doc.path.len <= root.len + 1 + name.len or doc.path[root.len] != '/') return "";
+    return doc.path[root.len + 1 .. doc.path.len - name.len];
+}
+
+/// The footer (#415): how many changes, and what can be done with them.
+fn footer(v: *View, f: *zui.Ui.Frame, rect: Rect) !void {
+    if (rect.h <= 0) return;
+    const c = f.theme.colors;
+    const pad = @round(8 * f.scale);
+    try f.add(.{ .rect = .{ .rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = @max(1, @round(f.scale)) }, .color = c.border } });
+    const n = v.git_marks.hunks.len;
+    const count = try std.fmt.allocPrint(f.arena, "{d} change{s}", .{ n, if (n == 1) "" else "s" });
+    const small = f.theme.text.small;
+    const count_w = @ceil(zui.text.width(f.faces, count, small * f.scale));
+    try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = count_w, .h = rect.h }, count, .{ .size = small, .color = c.text_muted });
+    var kb: [2][64]u8 = undefined;
+    const revert = v.keymap.shortcut(&kb[0], "revert_change");
+    const stage = v.keymap.shortcut(&kb[1], "stage_change");
+    const hint = if (revert != null and stage != null)
+        try std.fmt.allocPrint(f.arena, "\u{00b7}  Stage or roll back the whole file above; the change selected: {s} rolls it back, {s} stages it.", .{ revert.?, stage.? })
+    else
+        "\u{00b7}  Stage or roll back the whole file above.";
+    const x = rect.x + pad + count_w + pad;
+    try zui.widgets.label(f, .{ .x = x, .y = rect.y, .w = @max(0, rect.x + rect.w - pad - x), .h = rect.h }, hint, .{ .size = small, .color = c.text_muted });
 }
