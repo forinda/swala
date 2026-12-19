@@ -75,7 +75,7 @@ test "diff view (#24): open_diff shows the change inline, unchanged runs folded;
     try h.frame();
     _ = nodeOf(&h.ui, .list_item, "Line 1: l0") orelse return error.TestFoldNotOpened;
     try std.testing.expectEqual(null, nodeOf(&h.ui, .list_item, "12 unchanged lines, folded"));
-    h.clickNode(.radio, "Split");
+    h.clickNode(.tab, "Split");
     try h.frame();
     try h.frame();
     _ = nodeOf(&h.ui, .list_item, "Line 16 removed: l15; Line 16 added: changed 15") orelse return error.TestNoPair;
@@ -288,8 +288,8 @@ test "diff view (#415): the header says what the file is, its counts, whether it
     _ = nodeOf(&h.ui, .label, "same.txt") orelse return error.TestNoName;
     _ = nodeOf(&h.ui, .label, "1 added, 1 removed") orelse return error.TestNoCounts;
     _ = nodeOf(&h.ui, .label, "Not staged") orelse return error.TestNoChip;
-    _ = nodeOf(&h.ui, .radio, "Unified") orelse return error.TestNoUnified;
-    _ = nodeOf(&h.ui, .radio, "Split") orelse return error.TestNoSplit;
+    _ = nodeOf(&h.ui, .tab, "Unified") orelse return error.TestNoUnified;
+    _ = nodeOf(&h.ui, .tab, "Split") orelse return error.TestNoSplit;
     _ = nodeOf(&h.ui, .label, "1 change") orelse return error.TestNoFooter;
     // Roll back file: HEAD's text, unsaved, one undo step.
     h.clickNode(.button, "Roll back file");

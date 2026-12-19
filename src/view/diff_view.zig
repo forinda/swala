@@ -487,18 +487,18 @@ fn header(v: *View, f: *zui.Ui.Frame, rect: Rect, name: []const u8) !bool {
     const stage_text = if (staged == .all) "Unstage file" else "Stage file";
     const sw = btn.w(f, stage_text);
     right -= pad + sw;
-    if (try zui.widgets.button(f, @src(), .{ .x = right, .y = rect.y, .w = sw, .h = ch }, stage_text, .{ .variant = .flat, .style = .{ .colors = .{ .text = c.accent } }, .disabled = staged == .unknown })) {
+    if (try zui.widgets.button(f, @src(), .{ .x = right, .y = rect.y, .w = sw, .h = ch }, stage_text, .{ .variant = .flat, .style = .{ .colors = .{ .text = flatInk(f.theme, c.accent) } }, .disabled = staged == .unknown })) {
         if (staged == .all) try stage.unstageFile(v) else try stage.stageFile(v);
     }
     const rw = btn.w(f, "Roll back file");
     right -= pad + rw;
-    if (try zui.widgets.button(f, @src(), .{ .x = right, .y = rect.y, .w = rw, .h = ch }, "Roll back file", .{ .variant = .flat, .style = .{ .colors = .{ .text = dc.removed } }, .disabled = v.git_marks.hunks.len == 0 })) {
+    if (try zui.widgets.button(f, @src(), .{ .x = right, .y = rect.y, .w = rw, .h = ch }, "Roll back file", .{ .variant = .flat, .style = .{ .colors = .{ .text = flatInk(f.theme, dc.removed) } }, .disabled = v.git_marks.hunks.len == 0 })) {
         try @import("input.zig").revertFile(v);
     }
     const seg_w = @min(@round(170 * s), @max(0, right - rect.x - pad));
     right -= pad + seg_w;
     var mode: usize = @backingInt(d.mode);
-    if (try zui.widgets.segmented(f, @src(), .{ .x = right, .y = rect.y, .w = seg_w, .h = ch }, &.{ "Unified", "Split" }, &mode, .{ .label = "Layout", .style = quiet(f.theme) })) d.mode = @fromBackingInt(@intCast(mode));
+    if (try zui.widgets.tabs(f, @src(), .{ .x = right, .y = rect.y, .w = seg_w, .h = ch }, &.{ "Unified", "Split" }, &mode, .{ .label = "Layout" })) d.mode = @fromBackingInt(@intCast(mode));
     // Left to right in what's left: M, folder, name, counts, chip.
     var x = rect.x + pad;
     const end = right - gap;
@@ -540,12 +540,12 @@ fn header(v: *View, f: *zui.Ui.Frame, rect: Rect, name: []const u8) !bool {
     return false;
 }
 
-/// A segmented control that sits in the header rather than standing out
-/// as buttons (the design's): its track the surface, the chosen segment
-/// a control's quiet fill with the text color, the others muted.
-fn quiet(t: *const zui.Theme) zui.Ui.Style {
-    const c = t.colors;
-    return .{ .colors = .{ .control = c.surface, .accent = c.control_hover, .on_accent = c.text, .text = c.text_muted } };
+/// A flat button's colored text, readable on what's under it: its hover
+/// fill and a selected row's (4.5:1, 7:1 under high contrast).
+fn flatInk(t: *const zui.Theme, color: zui.Color) zui.Color {
+    const theme = @import("../theme.zig");
+    const min: f32 = if (t.level == .aaa) 7 else 4.5;
+    return theme.raised(theme.raised(color, t.colors.control_hover, min), t.colors.selection, min);
 }
 
 /// The shown file's folder from the project's root, with a trailing
