@@ -2315,6 +2315,10 @@ test {
     _ = @import("git/protocol.zig");
     _ = @import("git/credential.zig");
     _ = @import("git/http.zig");
+    _ = @import("git/ssh.zig");
+    _ = @import("git/fetch.zig");
+    _ = @import("git/pack_write.zig");
+    _ = @import("git/push.zig");
     _ = @import("git/diff.zig");
     _ = @import("git_marks.zig");
     _ = @import("vim.zig");
