@@ -324,6 +324,13 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     took = true;
                     continue;
                 }
+                // A change's old lines shown in place (#419).
+                if (k.pressed and k.key == .escape and v.change_block != null and !v.palette_open and !f.escape_taken) {
+                    v.change_block = null;
+                    f.escape_taken = true;
+                    took = true;
+                    continue;
+                }
                 if (k.pressed and k.key == .escape and v.notice.revealed and !v.palette_open and !f.escape_taken) {
                     v.notice.revealed = false;
                     f.escape_taken = true;
@@ -562,6 +569,10 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             try revertChange(v);
             return true;
         },
+        .revert_file => if (!k.repeat) {
+            try revertFile(v);
+            return true;
+        },
         .review_changes => if (!k.repeat) reviewChanges(v),
         .stage_change => if (!k.repeat) {
             try stage.stageChange(v);
@@ -634,6 +645,10 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
         },
         .toggle_source_control => if (!k.repeat) try v.toggleSourceControl(),
+        .switch_branch => if (!k.repeat) try @import("branches.zig").request(v),
+        .fetch => if (!k.repeat) try @import("fetching.zig").request(v),
+        .push => if (!k.repeat) try @import("fetching.zig").requestPush(v),
+        .force_push => if (!k.repeat) try @import("fetching.zig").requestForcePush(v),
         .show_plugins => if (!k.repeat) try v.showPlugins(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
         .restrict_folder => if (!k.repeat) try v.restrictFolder(),
@@ -835,6 +850,53 @@ pub fn revertChange(v: *View) !void {
     try revertHunk(v, m.baseLines(h.a, h.a_len), h);
 }
 
+/// Roll back lines (#417): in the change `h` (HEAD→text), HEAD's removed
+/// lines in `head` back and the text's added lines in `work` gone, the
+/// others kept as they are; one undo step.
+pub fn revertLines(v: *View, h: @import("../git/diff.zig").Hunk, head: []const u32, work: []const u32) !void {
+    const m = &v.git_marks;
+    if (!m.current(v.editor.buffer.changes)) {
+        v.say(.info, "Still comparing with HEAD; try again in a moment.", .{});
+        return;
+    }
+    const gpa = v.editor.gpa;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    for (head) |n| try out.appendSlice(gpa, m.baseLines(n, 1));
+    const count = v.lines.count();
+    const len = v.editor.buffer.len();
+    for (h.b..h.b + h.b_len) |i| {
+        if (std.mem.indexOfScalar(u32, work, @intCast(i)) != null) continue;
+        const from = v.lines.start(@intCast(i));
+        const to = if (i + 1 < count) v.lines.start(@intCast(i + 1)) else len;
+        const piece = try gpa.alloc(u8, to - from);
+        defer gpa.free(piece);
+        try out.appendSlice(gpa, v.editor.buffer.text.copy(from, piece));
+    }
+    try revertHunk(v, out.items, h);
+}
+
+/// Roll back file (#415, `revert_file`): the whole text back to HEAD's,
+/// one undo step, unsaved.
+pub fn revertFile(v: *View) !void {
+    const m = &v.git_marks;
+    if (!m.current(v.editor.buffer.changes)) {
+        v.say(.info, "Still comparing with HEAD; try again in a moment.", .{});
+        return;
+    }
+    const base = m.base orelse {
+        v.say(.info, "Not in the repository's HEAD: nothing to roll back to.", .{});
+        return;
+    };
+    if (m.hunks.len == 0) {
+        v.say(.info, "No changes against HEAD.", .{});
+        return;
+    }
+    try v.run(.{ .select = .{ .tail = 0, .head = v.editor.buffer.len() } });
+    try v.run(.{ .insert = .{ .text = base } });
+    try v.run(.{ .select = .{ .tail = 0, .head = 0 } });
+}
+
 /// The change against HEAD on the caret's line.
 fn hunkAtCaret(v: *View) ?u32 {
     const b = &v.editor.buffer;
@@ -870,7 +932,11 @@ pub fn showChange(v: *View) void {
     for (v.git_marks.hunks, 0..) |h, k| {
         const first = if (h.b_len == 0) @min(h.b, count -| 1) else h.b;
         const last = if (h.b_len == 0) first + 1 else h.b + h.b_len;
-        if (line >= first and line < last) return showChangeAt(v, @intCast(k));
+        if (line >= first and line < last) {
+            // In place (#419), and said, as before.
+            @import("change_block.zig").open(v, @intCast(k));
+            return showChangeAt(v, @intCast(k));
+        }
     }
     v.say(.info, "No change against HEAD on line {d}.", .{line + 1});
 }
@@ -1359,6 +1425,8 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         if ((try v.changedDocs(f.arena)).len == 0 or try hot_exit.keep(v, f.arena)) v.close(f) else v.close_dialog = true;
     }
     try v.saveChangesDialog(f);
+    try @import("scm_actions.zig").dialog(v, f);
+    try @import("branches.zig").build(v, f);
     // Where to save an untitled document: asked, then answered.
     try v.saveAs(f);
     // What to open (File › Open…): asked, then answered.

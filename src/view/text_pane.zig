@@ -6,6 +6,7 @@
 //! preedit drawn, a line's colors from the syntax and its find matches,
 //! the gutter's markers, and keeping the caret in view.
 
+const change_block = @import("change_block.zig");
 const std = @import("std");
 const zui = @import("zui");
 const Editor = @import("../Editor.zig");
@@ -107,8 +108,7 @@ pub fn shownLineStart(v: *View, line: usize) usize {
 pub fn offsetAt(v: *View, f: *zui.Ui.Frame, p: zui.Event.Point) !zui.text.hit.Place {
     const g = v.geometry;
     if (!(g.line_h > 0) or !(g.column_w > 0)) return .{ .at = 0 };
-    const count: f64 = @floatFromInt(v.lines.count());
-    const line: usize = @intFromFloat(std.math.clamp(@floor((@as(f64, p.y) - g.line0_y) / g.line_h), 0, count - 1));
+    const line = g.lineAt(@as(f64, p.y) - g.line0_y, v.lines.count());
     const col: usize = @intFromFloat(std.math.clamp(@round((@as(f64, p.x) - g.text_x) / g.column_w), 0, 1 << 24));
     const start = v.shownLineStart(line);
     if (try v.laidLine(f, start, v.textSize() * g.scale, g.column_w)) |laid| {
@@ -270,7 +270,7 @@ pub fn reveal(v: *View, f: *zui.Ui.Frame, scroll: *zui.Scroll, bounds: *zui.Scro
     // ponytail: vertically only once lines are counted (the caret's
     // line number is needed).
     if (b.text.lineOf(caret)) |line| {
-        const y = pad + @as(f64, @floatFromInt(line)) * g.line_h;
+        const y = pad + g.below(line);
         if (y < scroll.y) scroll.y = y - pad;
         if (y + g.line_h > scroll.y + view.h - bounds.bar) scroll.y = y + g.line_h + pad + bounds.bar - view.h;
     }
@@ -465,6 +465,7 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
     // Changes against HEAD (#23): a bar on each line; the first line's a
     // button saying what changed, the rest decoration.
     const count = v.lines.count();
+    const dc = @import("../diff_colors.zig").resolve(v.diff_colors, &theme);
     for (v.git_marks.hunks, 0..) |hk, k| {
         const deleted = hk.b_len == 0;
         const first: usize = if (deleted) @min(hk.b, count -| 1) else hk.b;
@@ -477,7 +478,14 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
                 try std.fmt.allocPrint(arena, "{s} line {d}", .{ if (hk.a_len == 0) "Added" else "Changed", first + 1 })
             else
                 try std.fmt.allocPrint(arena, "{s} lines {d} to {d}", .{ if (hk.a_len == 0) "Added" else "Changed", first + 1, last });
-            try list.append(arena, .{ .line = i, .mark = .{ .bar = if (deleted) .deleted else if (hk.a_len == 0) .added else .changed }, .label = label });
+            const bar: zui.widgets.GutterChange = if (deleted) .deleted else if (hk.a_len == 0) .added else .changed;
+            // The theme's diff colors (#414): green added, not the accent.
+            const color = switch (bar) {
+                .added => dc.added,
+                .changed => dc.changed,
+                .deleted => dc.removed,
+            };
+            try list.append(arena, .{ .line = i, .mark = .{ .bar = bar }, .color = color, .label = label });
             try ranges.append(arena, .{ 0, 0 });
             try hunks.append(arena, @intCast(k));
         }
@@ -545,6 +553,10 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     // (Document.openCounted), and the next frame shows the numbers.
     const known = v.lines.known();
     const count = v.lines.count();
+    // A change's old lines in place (#419): a gap under its first line.
+    const block_hunk = change_block.sync(v);
+    const gap_h: f64 = if (block_hunk) |hk| change_block.height(f, line_h, hk) else 0;
+    const gap_after: ?usize = if (block_hunk) |hk| change_block.lineOf(hk, count) else null;
     // The icon column holds decorations' markers; always there, so the
     // text doesn't move when they come and go.
     // The bar column only for a file in a repository (#23).
@@ -568,7 +580,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     const text_view = l.rect(text);
     // Room for the scrollbars after the last column and line.
     const bar = @round(10 * s);
-    const content_h = @as(f64, @floatFromInt(count)) * line_h + 2 * pad + bar;
+    const content_h = @as(f64, @floatFromInt(count)) * line_h + gap_h + 2 * pad + bar;
     // The gutter scrolls the text too, as in every editor.
     // The scroll offset is the text view's state, kept by zui.
     const text_id = f.id(@src(), 0);
@@ -618,6 +630,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         .line_h = line_h,
         .scale = s,
         .zoom = f.zoom,
+        .gap_after = gap_after,
+        .gap_h = gap_h,
     };
 
     // Clicks on the text, registered before the scrollbars (which stay
@@ -659,7 +673,10 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     try f.add(.{ .rect = .{ .rect = l.rect(body), .color = f.theme.colors.background } });
 
     // Only the visible lines: line i spans pad + i * line_h, scrolled.
-    const range = lines.visible(scroll.y, text_view.h, pad, line_h, count);
+    const range: lines.Range = if (gap_after == null) lines.visible(scroll.y, text_view.h, pad, line_h, count) else if (count == 0) .{ .first = 0, .end = 0 } else .{
+        .first = v.geometry.lineAt(scroll.y - pad, count),
+        .end = @min(count, v.geometry.lineAt(scroll.y + text_view.h - pad, count) + 1),
+    };
     // The preview beside it follows its top line (#211): a frame to show it.
     const top_line: u32 = @intCast(@min(range.first, std.math.maxInt(u32)));
     if (top_line != v.top_line and previewOpen(v)) f.redraw_in = 0;
@@ -710,7 +727,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         const numbered = if (known) range.end -| range.first else 0;
         const shown_lines = try f.arena.alloc(zui.widgets.VisibleLine, numbered);
         // The gutter reads each line's index and place, not its bytes.
-        for (shown_lines, range.first..) |*ln, i| ln.* = .{ .index = i, .start = 0, .end = 0, .y = @floatCast(line0 + @as(f64, @floatFromInt(i)) * line_h), .rows = 1 };
+        for (shown_lines, range.first..) |*ln, i| ln.* = .{ .index = i, .start = 0, .end = 0, .y = @floatCast(line0 + v.geometry.below(i)), .rows = 1 };
         const marks = try v.markers(f.arena, f.theme.*, range, known);
         var opts = gutter_opts;
         opts.markers = marks.markers;
@@ -725,9 +742,10 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             .clip = text_view,
         }, opts);
         for (g.clicks) |c| {
-            // A change bar opens the diff view at its change (#24).
+            // A change bar shows its old lines in place (#419; the
+            // block's Open diff opens the diff view there, #24).
             if (c.on == .marker) if (marks.hunks[c.on.marker]) |k| {
-                if (k < v.git_marks.hunks.len) v.diff_view.open(v.git_marks.hunks[k].b);
+                if (k < v.git_marks.hunks.len) change_block.open(v, @intCast(k));
                 continue;
             };
             // A marker selects its decoration (where it is now); a
@@ -788,8 +806,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             v.rows_len += 1;
         }
         const next = v.lines.next(start);
-        const line_top: f32 = @floatCast(line0 + @as(f64, @floatFromInt(i)) * line_h);
-        const baseline: f32 = @floatCast(top + @as(f64, @floatFromInt(i)) * line_h);
+        const line_top: f32 = @floatCast(line0 + v.geometry.below(i));
+        const baseline: f32 = @floatCast(top + v.geometry.below(i));
         const from_mark = v.walkTo(start, first_column, std.math.maxInt(usize), .view);
         const s0 = start + from_mark.at; // where `line` starts: column from_mark.col
         const line = try v.lines.text(f.arena, s0, visible_columns -| from_mark.col);
@@ -997,6 +1015,16 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         }
     }
     f.endNode(); // document
+    if (block_hunk) |hk| if (gap_after) |after| {
+        const gy = line0 + v.geometry.below(after) + line_h;
+        if (gy < text_view.y + text_view.h and gy + gap_h > text_view.y) {
+            const r: zui.DrawList.Rect = .{ .x = text_view.x, .y = @floatCast(gy), .w = text_view.w, .h = @floatCast(gap_h) };
+            try f.add(.{ .push_clip = text_view });
+            const act = try change_block.draw(v, f, metrics, r, text_x, hk);
+            try f.add(.pop_clip);
+            if (act) |a| try change_block.act(v, a);
+        }
+    };
     f.endNode(); // window
 }
 
