@@ -132,6 +132,10 @@ pub const View = struct {
     scm: @import("scm_panel.zig").SourceControl = .{},
     /// Source Control's Roll back, asked (#420).
     scm_ask: ?@import("view/scm_actions.zig").Ask = null,
+    /// The branch picker (#421).
+    branches: @import("view/branches.zig").Picker = .{},
+    /// The fetch under way and `git.autofetch`'s timer (#451).
+    fetcher: @import("view/fetching.zig").Fetcher = .{},
     scm_ask_open: bool = false,
     /// The window had the focus last frame: getting it back reads the
     /// repository's status again.
@@ -1295,8 +1299,10 @@ pub const View = struct {
         v.review.deinit();
         @import("view/groups.zig").deinit(v);
         v.tabs.deinit(v.editor.gpa);
+        v.fetcher.deinit();
         v.scm.deinit();
         if (v.scm_ask) |*a| a.deinit(v.editor.gpa);
+        v.branches.deinit(v.editor.gpa);
         v.trust.deinit(v.editor.gpa);
         v.mru.deinit(v.editor.gpa);
         for (v.closed.items) |p| v.editor.gpa.free(p);
@@ -1311,6 +1317,7 @@ pub const View = struct {
         // The file shown may have changed by any path (a tab closed, a
         // link followed): the preview only for its own file (#394).
         v.syncPreview();
+        @import("view/fetching.zig").poll(v, f);
         // The window's zoom (#191): this frame at the last one's, the
         // next at a new one.
         const want = @as(f32, @floatFromInt(v.window_zoom)) / 100;
@@ -1438,6 +1445,12 @@ pub const View = struct {
             };
         } else if (v.scm.shown) {
             if (v.project.background) |bg| v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
+            v.scm.fetching = v.fetcher.busy();
+            v.scm.now_s = if (v.project.background) |bg| @intCast(@divFloor(std.Io.Clock.real.now(bg.io).nanoseconds, std.time.ns_per_s)) else 0;
+            if (v.scm.status) |st| if (st.fetched_s != null) {
+                // "Fetched 3 min ago" kept current.
+                f.redraw_in = @min(f.redraw_in orelse 60_000, 60_000);
+            };
             if (side) |r| if (try v.scm.build(f, r, @import("diff_colors.zig").resolve(v.diff_colors, f.theme))) |o| {
                 if (try @import("view/scm_actions.zig").take(v, o)) moved = true;
             };
@@ -1771,6 +1784,10 @@ test {
     _ = @import("view/tests/dividers_test.zig");
     _ = @import("view/tests/icons_test.zig");
     _ = @import("view/tests/scm_test.zig");
+    _ = @import("view/tests/branches_test.zig");
+    _ = @import("view/tests/fetch_test.zig");
+    _ = @import("view/tests/push_test.zig");
+    _ = @import("view/fetching.zig");
     _ = @import("view/tests/trust_test.zig");
     _ = @import("view/tests/conceal_test.zig");
     _ = @import("view/tests/suggest_test.zig");
