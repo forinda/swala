@@ -58,7 +58,8 @@ Update the `AGENTS.md` rows for what changed.
 ## 6. Review
 
 Run the reviewers for what the branch touches, committed or not (`git diff --stat main...HEAD`, `git diff --stat HEAD`,
-`git status --short`), in parallel:
+`git status --short`), in parallel (or inline, one after another, through the skill of the same name when no
+agents are to be spawned):
 
 | Change | Reviewers |
 |---|---|
