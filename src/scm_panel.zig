@@ -593,9 +593,9 @@ fn object_hex(o: @import("git/object.zig").Oid) [40]u8 {
 /// red, untracked the accent; raised for contrast as the diff's colors.
 fn letterColor(t: *const zui.Theme, dc: @import("diff_colors.zig").Colors, code: u8) zui.Color {
     return switch (code) {
-        'M', 'T', 'R' => dc.changed,
-        'A' => dc.added,
-        'D' => dc.removed,
+        'M', 'T', 'R' => @import("theme.zig").raised(dc.changed, t.colors.surface, if (t.level == .aaa) 7 else 4.5),
+        'A' => dc.added_text,
+        'D' => dc.removed_text,
         'U' => @import("theme.zig").raised(t.colors.accent, t.colors.surface, 4.5),
         else => t.colors.text_muted,
     };

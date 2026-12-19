@@ -99,8 +99,10 @@ pub fn stagedOf(v: *View) Staged {
     var c = (staging.Ctx.open(v.editor.gpa, io, doc.path) catch return .unknown) orelse return .unknown;
     defer c.deinit();
     const head = c.headEntry() catch return .unknown;
-    const index = (c.indexEntry() catch return .unknown) orelse return .unknown;
-    if (head) |hd| if (std.meta.eql(hd.oid, index.oid)) return .none;
+    // In neither HEAD nor the index: untracked, nothing staged (Stage
+    // file adds it). Gone from the index only: a deletion, not this.
+    const index = (c.indexEntry() catch return .unknown) orelse return if (head == null) .none else .unknown;
+    if (head) |hd| if (std.meta.eql(hd.oid, index.oid) and hd.mode == index.mode) return .none;
     if (doc.modified()) return .part;
     const len = v.editor.buffer.len();
     const text = v.editor.gpa.alloc(u8, len) catch return .unknown;

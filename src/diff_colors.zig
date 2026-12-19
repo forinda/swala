@@ -31,10 +31,13 @@ pub const Own = struct {
 
 /// The colors to draw with.
 pub const Colors = struct {
-    /// Bars, signs and counts: raised to be seen on the background.
+    /// Bars and signs: raised to be seen on the background.
     added: zui.Color,
     removed: zui.Color,
     changed: zui.Color,
+    /// Counts and status letters: text, raised as text is.
+    added_text: zui.Color,
+    removed_text: zui.Color,
     /// A changed line's fill.
     added_line: zui.Color,
     removed_line: zui.Color,
@@ -51,6 +54,7 @@ const green_light: zui.Color = .hex(0x1a7f37);
 pub fn resolve(own: Own, t: *const zui.Theme) Colors {
     const bg = t.colors.background;
     const min: f32 = if (t.level == .aaa) 4.5 else 3;
+    const text_min: f32 = if (t.level == .aaa) 7 else 4.5;
     const light = zui.Theme.contrast(bg, .hex(0x000000)) > zui.Theme.contrast(bg, .hex(0xffffff));
     const added = theme.raised(own.added orelse (if (light) green_light else green_dark), bg, min);
     const removed = theme.raised(own.removed orelse t.colors.invalid, bg, min);
@@ -59,6 +63,8 @@ pub fn resolve(own: Own, t: *const zui.Theme) Colors {
         .added = added,
         .removed = removed,
         .changed = changed,
+        .added_text = theme.raised(added, bg, text_min),
+        .removed_text = theme.raised(removed, bg, text_min),
         .added_line = added.fade(0.18),
         .removed_line = removed.fade(0.18),
         .added_word = own.added_word orelse added.fade(0.45),
@@ -88,4 +94,17 @@ test "diff colors (#414): green and red by default in dark and light, not the ac
     hc.level = .aaa;
     const r = resolve(.{ .added = .hex(0x204020) }, &hc);
     try testing.expect(zui.Theme.contrast(r.added, hc.colors.background) >= 4.5);
+}
+
+test "diff colors (#469): the counts' and letters' colors are text's, 4.5:1 (7:1 under high contrast); the bars' stay at 3:1" {
+    const testing = std.testing;
+    var t = zui.Theme.light;
+    const grey: zui.Color = .hex(0x8a8a8a);
+    const c = resolve(.{ .added = grey, .removed = grey }, &t);
+    try testing.expect(zui.Theme.contrast(c.added_text, t.colors.background) >= 4.5);
+    try testing.expect(zui.Theme.contrast(c.removed_text, t.colors.background) >= 4.5);
+    try testing.expect(zui.Theme.contrast(c.added, t.colors.background) < 4.5);
+    t.level = .aaa;
+    const h = resolve(.{ .added = grey, .removed = grey }, &t);
+    try testing.expect(zui.Theme.contrast(h.added_text, t.colors.background) >= 7);
 }

@@ -131,6 +131,8 @@ pub const DiffView = struct {
     /// for (`Buffer.changes`); null: read it again.
     staged: ?@import("stage.zig").Staged = null,
     staged_at: u64 = 0,
+    /// The document it was read for.
+    staged_doc: ?*const anyopaque = null,
 
     const Old = struct {
         /// `Marks.generation` of the base it was made from.
@@ -688,9 +690,11 @@ fn header(v: *View, f: *zui.Ui.Frame, rect: Rect, name: []const u8) !bool {
     const dc = @import("../diff_colors.zig").resolve(v.diff_colors, f.theme);
     const stage = @import("stage.zig");
     // How much is staged: read again when the text moved or a stage ran.
-    if (d.staged == null or d.staged_at != v.editor.buffer.changes) {
+    const shown_doc: ?*const anyopaque = if (v.document) |doc| doc else null;
+    if (d.staged == null or d.staged_at != v.editor.buffer.changes or d.staged_doc != shown_doc) {
         d.staged = stage.stagedOf(v);
         d.staged_at = v.editor.buffer.changes;
+        d.staged_doc = shown_doc;
     }
     const staged = d.staged.?;
     var added: u32 = 0;
@@ -755,8 +759,8 @@ fn header(v: *View, f: *zui.Ui.Frame, rect: Rect, name: []const u8) !bool {
     if (x + counts_w <= end) {
         const plus = try std.fmt.allocPrint(f.arena, "+{d}", .{added});
         const plus_w = @ceil(zui.text.width(f.faces, plus, body));
-        try zui.widgets.labelDraw(f, .{ .x = x, .y = line.y, .w = plus_w, .h = ch }, plus, .{ .color = dc.added });
-        try zui.widgets.labelDraw(f, .{ .x = x + plus_w, .y = line.y, .w = counts_w - plus_w, .h = ch }, counts[plus.len..], .{ .color = dc.removed });
+        try zui.widgets.labelDraw(f, .{ .x = x, .y = line.y, .w = plus_w, .h = ch }, plus, .{ .color = dc.added_text });
+        try zui.widgets.labelDraw(f, .{ .x = x + plus_w, .y = line.y, .w = counts_w - plus_w, .h = ch }, counts[plus.len..], .{ .color = dc.removed_text });
         try f.describe(.{ .role = .label, .label = try std.fmt.allocPrint(f.arena, "{d} added, {d} removed", .{ added, removed }), .bounds = .{ .x = x, .y = line.y, .w = counts_w, .h = ch } });
         x += counts_w + gap;
     }

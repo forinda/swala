@@ -455,3 +455,44 @@ test "diff view (#418): Guided: the two sides titled, a band per change with » 
     try settle(&h);
     try std.testing.expectEqual(@as(usize, 0), h.view.git_marks.hunks.len);
 }
+
+test "diff view (#469): staged counts the mode; an untracked file can be staged; the staged state is the shown file's, read again on the focus back" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const stage = @import("../stage.zig");
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    // untracked.txt: in neither HEAD nor the index.
+    var ub: [std.fs.max_path_bytes]u8 = undefined;
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&ub, "{s}/untracked.txt", .{root})));
+    try std.testing.expectEqual(stage.Staged.none, stage.stagedOf(&h.view));
+    // script.sh: the index's mode changed, its blob not: staged.
+    var sb: [std.fs.max_path_bytes]u8 = undefined;
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&sb, "{s}/script.sh", .{root})));
+    const res = try std.process.run(std.testing.allocator, std.testing.io, .{ .argv = &.{ "git", "update-index", "--chmod=+x", "script.sh" }, .cwd = .{ .path = root } });
+    std.testing.allocator.free(res.stdout);
+    std.testing.allocator.free(res.stderr);
+    try std.testing.expect(stage.stagedOf(&h.view) != .none);
+    // The header's state is per file: read for the one shown.
+    h.view.diff_view.staged = .all;
+    h.view.diff_view.staged_at = h.view.editor.buffer.changes;
+    h.view.diff_view.staged_doc = null;
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.diff_view.staged.? != .all or stage.stagedOf(&h.view) == .all);
+    // The focus back reads it again.
+    h.view.diff_view.staged = .all;
+    h.view.was_focused = false;
+    try h.frame();
+    try std.testing.expect(h.view.diff_view.staged == null or h.view.diff_view.staged.? == stage.stagedOf(&h.view));
+}
