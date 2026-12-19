@@ -31,6 +31,19 @@ saved: Buffer.Mark,
 eol: attributes.Eol = .lf,
 /// `.gitattributes` says it isn't text (`binary`, `-text`).
 marked_binary: bool = false,
+/// A NUL in its first `binary_probe` bytes, as git decides (#396).
+looks_binary: bool = false,
+/// Shown as text though it's binary: Open Anyway (#396).
+shown_anyway: bool = false,
+
+/// How much of a file's start is read to tell binary from text (git's
+/// `buffer_is_binary` reads as much).
+pub const binary_probe = 8000;
+
+/// Binary, by its attributes or a NUL near its start (#396).
+pub fn binary(d: *const Document) bool {
+    return d.marked_binary or d.looks_binary;
+}
 
 /// What tells a file apart from what it was: another program writing it
 /// changes size or mtime; one renaming a file over it (`cp -p`, rsync)
@@ -88,9 +101,12 @@ pub fn openCounted(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, path: []
     errdefer editor.deinit();
     const saved = try editor.buffer.mark(Buffer.local);
     const attrs = try attributes.forFile(gpa, io, target);
+    var head: [binary_probe]u8 = undefined;
+    const start = editor.buffer.text.copy(0, head[0..@min(head.len, editor.buffer.text.len())]);
     return .{
         .eol = attrs.eol orelse .lf,
         .marked_binary = attrs.binary(),
+        .looks_binary = std.mem.indexOfScalar(u8, start, 0) != null,
         .gpa = gpa,
         .io = io,
         .dir = dir,
