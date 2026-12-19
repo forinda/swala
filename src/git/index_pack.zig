@@ -64,17 +64,22 @@ pub const Indexed = struct {
 pub fn index(gpa: std.mem.Allocator, repo: ?*Repo, bytes: []const u8, limits: Limits) Error!Indexed {
     const count = try checkFrame(bytes, limits);
     const own = try gpa.dupe(u8, bytes);
-    errdefer gpa.free(own);
+    // Owned until the thin pack replaces it.
+    var own_live = true;
+    errdefer if (own_live) gpa.free(own);
     const entries = try scan(gpa, own, count, limits);
     defer gpa.free(entries);
     var r = try resolveAll(gpa, own, entries, limits);
     defer r.deinit(gpa);
     if (r.missing.items.len == 0) return finish(gpa, own, entries);
-    // Thin: the bases appended whole, the pack scanned and resolved again.
+    // Thin: the bases appended whole, the pack scanned and resolved again;
+    // the bases count against the limit as entries do.
     const rp = repo orelse return error.MissingBase;
+    if (r.missing.items.len > limits.max_objects - count) return error.TooLarge;
     const fixed = try fixThin(gpa, rp, own, count, r.missing.items, limits);
     errdefer gpa.free(fixed);
     gpa.free(own);
+    own_live = false;
     const all = try scan(gpa, fixed, count + @as(u32, @intCast(r.missing.items.len)), limits);
     defer gpa.free(all);
     var again = try resolveAll(gpa, fixed, all, limits);
@@ -269,11 +274,18 @@ fn resolveAll(gpa: std.mem.Allocator, bytes: []const u8, entries: []Entry, limit
             .whole => |k| k,
             else => continue,
         };
+        if (w.header.size > limits.max_held) return error.TooLarge;
         const data = pack.inflate(gpa, bytes, w.header, limits.max_object) catch |err| return mapErr(err);
         w.kind = kind;
         w.oid = object.hash(kind, data);
-        try resolved.put(gpa, w.oid.?, {});
-        try stack.append(gpa, .{ .kind = kind, .data = data, .cur = ofs_head[wi], .on_refs = false, .oid = w.oid.? });
+        resolved.put(gpa, w.oid.?, {}) catch |err| {
+            gpa.free(data);
+            return err;
+        };
+        stack.append(gpa, .{ .kind = kind, .data = data, .cur = ofs_head[wi], .on_refs = false, .oid = w.oid.? }) catch |err| {
+            gpa.free(data);
+            return err;
+        };
         held = data.len;
         while (stack.items.len > 0) {
             const top = &stack.items[stack.items.len - 1];
@@ -293,10 +305,17 @@ fn resolveAll(gpa: std.mem.Allocator, bytes: []const u8, entries: []Entry, limit
             if (child.oid != null) continue; // a base twice: done once
             const d = pack.inflate(gpa, bytes, child.header, limits.max_object) catch |err| return mapErr(err);
             defer gpa.free(d);
+            // Its result held beside its bases while it's hashed: within
+            // `max_held` before it's made.
+            const size = delta.resultSize(d) catch |err| return mapErr(err);
+            if (held + size > limits.max_held) return error.TooLarge;
             const res = delta.apply(gpa, top.data, d, limits.max_object) catch |err| return mapErr(err);
             child.kind = top.kind;
             child.oid = object.hash(top.kind, res);
-            try resolved.put(gpa, child.oid.?, {});
+            resolved.put(gpa, child.oid.?, {}) catch |err| {
+                gpa.free(res);
+                return err;
+            };
             if (ofs_head[c] == none and !ref_head.contains(child.oid.?)) {
                 gpa.free(res);
                 continue;
@@ -304,10 +323,6 @@ fn resolveAll(gpa: std.mem.Allocator, bytes: []const u8, entries: []Entry, limit
             if (stack.items.len >= limits.max_chain) {
                 gpa.free(res);
                 return error.Malformed;
-            }
-            if (held + res.len > limits.max_held) {
-                gpa.free(res);
-                return error.TooLarge;
             }
             held += res.len;
             stack.append(gpa, .{ .kind = top.kind, .data = res, .cur = ofs_head[c], .on_refs = false, .oid = child.oid.? }) catch |err| {
@@ -505,6 +520,43 @@ test "a thin pack's bases taken from the repository: the pack stands alone, git 
     testing.allocator.free(verify);
 }
 
+test "a thin pack failing after its bases are appended frees each buffer once; its bases count against the limit (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try tmpRoot(&tmp, &buf);
+    try writeHistory(tmp.dir, root);
+    const bytes = try git(root, &.{ "pack-objects", "--stdout", "--revs", "--thin" }, "main\n^base\n");
+    defer testing.allocator.free(bytes);
+    var r = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+    defer r.deinit();
+    const count = std.mem.readInt(u32, bytes[8..12], .big);
+    try testing.expectError(error.TooLarge, index(testing.allocator, &r, bytes, .{ .max_objects = count }));
+    // Every allocation failing in turn: an error, never a double free.
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        var fail: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = i });
+        if (index(fail.allocator(), &r, bytes, .{})) |got| {
+            var g = got;
+            g.deinit(fail.allocator());
+            break;
+        } else |e| try testing.expect(e == error.OutOfMemory or e == error.MissingBase);
+    }
+}
+
+test "objects past max_held are refused, a whole one too (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try tmpRoot(&tmp, &buf);
+    try writeHistory(tmp.dir, root);
+    const bytes = try git(root, &.{ "pack-objects", "--stdout", "--revs", "--window=0" }, "main\n");
+    defer testing.allocator.free(bytes);
+    try testing.expectError(error.TooLarge, index(testing.allocator, null, bytes, .{ .max_held = 8 }));
+}
+
 test "a pack stored in the repository is read through it" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var src_tmp = testing.tmpDir(.{});
@@ -578,6 +630,13 @@ test "every prefix of a small pack is refused, every byte flip (re-signed) refus
 /// `pack-<checksum>.pack` and `.idx`: each written to a name of its own,
 /// synced, renamed; the index last, so a reader never finds an index
 /// without its pack. A pack already there is kept.
+fn writeSynced(io: std.Io, dir: std.Io.Dir, path: []const u8, data: []const u8, perm: std.Io.File.Permissions) !void {
+    const file = try dir.createFile(io, path, .{ .exclusive = true, .permissions = perm });
+    defer file.close(io);
+    try file.writeStreamingAll(io, data);
+    try file.sync(io);
+}
+
 pub fn store(repo: *Repo, x: *const Indexed) Error!void {
     const io = repo.io;
     const cwd = std.Io.Dir.cwd();
@@ -594,7 +653,9 @@ pub fn store(repo: *Repo, x: *const Indexed) Error!void {
         var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
         const tmp = std.fmt.bufPrint(&tmp_buf, "{s}/tmp_pack_{x}", .{ dir, rand }) catch return error.Unwritable;
         const ro: std.Io.File.Permissions = if (comptime std.Io.File.Permissions.has_executable_bit) .fromMode(0o444) else .default_file;
-        cwd.writeFile(io, .{ .sub_path = tmp, .data = f.data, .flags = .{ .exclusive = true, .permissions = ro } }) catch {
+        // Written and synced before the rename, so a crash never leaves
+        // a pack or index under its name that isn't whole.
+        writeSynced(io, cwd, tmp, f.data, ro) catch {
             cwd.deleteFile(io, tmp) catch {};
             return error.Unwritable;
         };

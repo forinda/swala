@@ -30,6 +30,7 @@
 // (`protocol.Session` says so).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const http = @import("http.zig");
 
 pub const max_err = 4096;
@@ -236,11 +237,29 @@ pub const Conn = struct {
 
     /// Its stdin closed, the process waited for, freed.
     pub fn close(c: *Conn) void {
+        c.closeThen(null);
+    }
+
+    /// Closed, `cancel`'s pid forgotten between ssh's exit and its reap:
+    /// until then a cancel can still end an ssh that doesn't exit, and
+    /// after it no signal reaches a pid used again (on Linux, the exit
+    /// waited for without reaping, `WNOWAIT`).
+    // ponytail: elsewhere the pid is forgotten after the reap: a cancel in
+    // that moment could signal a reused pid; pidfds or kqueue would close it.
+    pub fn closeThen(c: *Conn, cancel: anytype) void {
         if (!c.waited) {
             if (c.child.stdin) |f| f.close(c.io);
             c.child.stdin = null;
+            if (comptime builtin.os.tag == .linux) if (c.child.id) |pid| {
+                var info: std.os.linux.siginfo_t = undefined;
+                while (true) {
+                    const rc = std.os.linux.waitid(.PID, pid, &info, std.os.linux.W.EXITED | std.os.linux.W.NOWAIT, null);
+                    if (std.os.linux.errno(rc) != .INTR) break;
+                }
+            };
+            if (@TypeOf(cancel) != @TypeOf(null)) if (cancel) |x| x.forget();
             _ = c.child.wait(c.io) catch {};
-        }
+        } else if (@TypeOf(cancel) != @TypeOf(null)) if (cancel) |x| x.forget();
         c.gpa.destroy(c);
     }
 };

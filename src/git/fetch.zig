@@ -15,7 +15,7 @@
 //! `Unsupported`: its other side is git's own `upload-pack`.
 // ponytail: tags aren't followed (`include-tag`, `--tags`), deleted
 // branches aren't pruned, a refspec without `*` or with a negative
-// pattern isn't read, `remote.<name>.pushurl` is #452's; local remotes
+// pattern isn't read, `remote.<name>.pushurl` is where pushes go; local remotes
 // come when swala reads another repository's objects straight.
 
 const std = @import("std");
@@ -119,7 +119,7 @@ pub fn remotes(arena: std.mem.Allocator, repo: *Repo) Error![]const Remote {
             var specs: std.ArrayList(Refspec) = .empty;
             for (try git_config.all(arena, text, section, "fetch")) |f| if (Refspec.parse(f)) |spec| try specs.append(arena, spec);
             const push = try git_config.all(arena, text, section, "pushurl");
-            try out.append(arena, .{ .name = name, .url = urls[urls.len - 1], .push_url = if (push.len > 0) push[push.len - 1] else null, .fetch = specs.items });
+            try out.append(arena, .{ .name = name, .url = urls[0], .push_url = if (push.len > 0) push[0] else null, .fetch = specs.items });
         }
     }
     std.mem.sort(Remote, out.items, {}, struct {
@@ -160,11 +160,29 @@ pub const Cancel = struct {
     // ponytail: Windows has no pid to signal; TerminateProcess on the
     // child's handle would stop ssh there too.
     pid: std.atomic.Value(i32) = .init(0),
+    /// Held while the pid is signalled or cleared, so a signal never
+    /// reaches a pid reused after ssh is reaped (it's cleared before).
+    lock: std.atomic.Mutex = .unlocked,
 
     pub fn cancel(c: *Cancel) void {
         c.asked.store(true, .release);
-        const pid = c.pid.load(.acquire);
-        if (comptime posix) if (pid > 0) std.posix.kill(pid, std.posix.SIG.TERM) catch {};
+        if (comptime posix) {
+            c.hold();
+            defer c.lock.unlock();
+            const pid = c.pid.load(.acquire);
+            if (pid > 0) std.posix.kill(pid, std.posix.SIG.TERM) catch {};
+        }
+    }
+
+    /// The pid forgotten: ssh has exited (and isn't reaped yet).
+    pub fn forget(c: *Cancel) void {
+        c.hold();
+        defer c.lock.unlock();
+        c.pid.store(0, .release);
+    }
+
+    fn hold(c: *Cancel) void {
+        while (!c.lock.tryLock()) std.atomic.spinLoopHint();
     }
 
     pub fn stopped(c: ?*Cancel) bool {
@@ -258,38 +276,84 @@ pub fn fetch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: Remote, op
         index_pack.store(repo, &x) catch return out.fail("the pack couldn't be written into .git/objects/pack", .{});
         out.objects = x.count;
     }
-    if (Cancel.stopped(opts.cancel)) return error.Cancelled;
-    // The branch checked out isn't fetched into (git refuses too: its
-    // files would no longer match it).
-    var hb: [512]u8 = undefined;
-    const current: ?[]const u8 = if (repo.work_tree != null) (if (repo.head(&hb)) |h| h.branch else |_| null) else null;
     // A fresh look at the repository: the new pack in it.
     var fresh = Repo.open(gpa, io, repo.git_dir, repo.work_tree, repo.options) catch return out.fail("the repository couldn't be read again", .{});
     defer fresh.deinit();
-    for (updates.items, forced.items) |*u, force| {
-        if (current) |b| if (std.mem.startsWith(u8, u.name, "refs/heads/") and std.mem.eql(u8, b, u.name["refs/heads/".len..])) {
-            if (u.old == null or !std.mem.eql(u8, &u.old.?, &u.new)) u.how = .refused;
-            continue;
-        };
-        if (u.old) |old| {
-            if (std.mem.eql(u8, &old, &u.new)) continue; // unchanged
-            const ff = (refs.isAncestor(gpa, &fresh, old, u.new) catch null) orelse false;
-            u.how = if (ff) .fast_forward else if (force) .forced else .refused;
-            if (u.how == .refused) continue;
-            refs.writeRef(&fresh, u.name, u.new, .{ .is = old }) catch |e| return out.fail("{s} couldn't be moved ({t})", .{ u.name, e });
-        } else {
-            u.how = .created;
-            refs.writeRef(&fresh, u.name, u.new, .absent) catch |e| return out.fail("{s} couldn't be made ({t})", .{ u.name, e });
-        }
-    }
+    try publish(gpa, &fresh, updates.items, forced.items, opts.cancel, out);
     out.updates = updates.items;
-    try writeFetchHead(gpa, &fresh, remote, updates.items);
+    writeFetchHead(gpa, &fresh, remote, updates.items) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.Unwritable => out.fail("the refs were updated, but .git/FETCH_HEAD couldn't be written", .{}),
+    };
+}
+
+/// Each update decided (created, fast-forward, forced, refused), then
+/// written through its ref's lock expecting what it was.
+fn publish(gpa: std.mem.Allocator, fresh: *Repo, updates: []Update, forced: []const bool, cancel: ?*Cancel, out: *Fetch) Error!void {
+    // The branches checked out, here or in any worktree, aren't fetched
+    // into (git refuses too: their files would no longer match them).
+    const current = checkedOut(out.arena.allocator(), fresh) catch return error.OutOfMemory;
+    // Decided first, nothing written: each target there (the pack may not
+    // have brought what was asked), each move a fast-forward, forced or
+    // refused.
+    for (updates, forced) |*u, force| {
+        u.how = .unchanged;
+        if (std.mem.startsWith(u8, u.name, "refs/heads/")) for (current) |b| if (std.mem.eql(u8, b, u.name["refs/heads/".len..])) {
+            if (u.old == null or !std.mem.eql(u8, &u.old.?, &u.new)) u.how = .refused;
+            break;
+        };
+        if (u.how == .refused) continue;
+        if (u.old) |old| if (std.mem.eql(u8, &old, &u.new)) continue;
+        if (!(fresh.has(u.new) catch false)) return out.fail("the remote didn't send {s}'s commit; nothing was updated", .{u.name});
+        if (u.old) |old| {
+            const ff = (refs.isAncestor(gpa, fresh, old, u.new) catch null) orelse false;
+            u.how = if (ff) .fast_forward else if (force) .forced else .refused;
+        } else u.how = .created;
+    }
+    // The last point a cancel stops it; from here the refs are written.
+    if (Cancel.stopped(cancel)) return error.Cancelled;
+    for (updates) |u| switch (u.how) {
+        .fast_forward, .forced => refs.writeRef(fresh, u.name, u.new, .{ .is = u.old.? }) catch |e| return out.fail("{s} couldn't be moved ({t})", .{ u.name, e }),
+        .created => refs.writeRef(fresh, u.name, u.new, .absent) catch |e| return out.fail("{s} couldn't be made ({t})", .{ u.name, e }),
+        .refused, .unchanged => {},
+    };
+}
+
+/// The branches checked out (short names): this work tree's HEAD and
+/// each linked worktree's (`<common>/worktrees/<id>/HEAD`), detached
+/// ones left out. At most 1024 worktrees read.
+fn checkedOut(a: std.mem.Allocator, repo: *Repo) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var hb: [512]u8 = undefined;
+    if (repo.work_tree != null) {
+        if (repo.head(&hb)) |h| {
+            if (h.branch) |b| try out.append(a, try a.dupe(u8, b));
+        } else |_| {}
+    }
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_path = std.fmt.bufPrint(&buf, "{s}/worktrees", .{repo.common_dir}) catch return out.items;
+    var dir = std.Io.Dir.cwd().openDir(repo.io, dir_path, .{ .iterate = true }) catch return out.items;
+    defer dir.close(repo.io);
+    var it = dir.iterate();
+    var n: usize = 0;
+    while (it.next(repo.io) catch null) |e| : (n += 1) {
+        if (n >= 1024) break;
+        if (e.kind != .directory) continue;
+        var hp: [std.fs.max_path_bytes]u8 = undefined;
+        const head_path = std.fmt.bufPrint(&hp, "{s}/HEAD", .{e.name}) catch continue;
+        var text_buf: [512]u8 = undefined;
+        const text = dir.readFile(repo.io, head_path, &text_buf) catch continue;
+        const line = std.mem.trim(u8, text, " \t\r\n");
+        const prefix = "ref: refs/heads/";
+        if (std.mem.startsWith(u8, line, prefix)) try out.append(a, try a.dupe(u8, line[prefix.len..]));
+    }
+    return out.items;
 }
 
 /// `FETCH_HEAD`: a line a ref, `<oid>\t[not-for-merge]\tbranch '<name>'
 /// of <url>`; for merging only the current branch's upstream from this
 /// remote (none when it has none, as git does with configured refspecs).
-fn writeFetchHead(gpa: std.mem.Allocator, repo: *Repo, remote: Remote, updates: []const Update) Error!void {
+fn writeFetchHead(gpa: std.mem.Allocator, repo: *Repo, remote: Remote, updates: []const Update) error{ OutOfMemory, Unwritable }!void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -300,8 +364,8 @@ fn writeFetchHead(gpa: std.mem.Allocator, repo: *Repo, remote: Remote, updates: 
         const short = b;
         const config = refs.readConfig(a, repo) catch "";
         const section = try std.fmt.allocPrint(a, "branch \"{s}\"", .{short});
-        if (git_config.find(config, section, "remote")) |r| if (std.mem.eql(u8, r, remote.name)) {
-            merge = git_config.find(config, section, "merge");
+        if (try git_config.get(a, config, section, "remote")) |r| if (std.mem.eql(u8, r, remote.name)) {
+            merge = try git_config.get(a, config, section, "merge");
         };
     }
     const url = displayUrl(remote.url);
@@ -318,14 +382,20 @@ fn writeFetchHead(gpa: std.mem.Allocator, repo: *Repo, remote: Remote, updates: 
         if (kind.len > 0) try text.print(a, "{s} '{s}' of {f}\n", .{ kind, short, url }) else try text.print(a, "'{s}' of {f}\n", .{ short, url });
     }
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = std.fmt.bufPrint(&path_buf, "{s}/FETCH_HEAD", .{repo.git_dir}) catch return;
+    const path = std.fmt.bufPrint(&path_buf, "{s}/FETCH_HEAD", .{repo.git_dir}) catch return error.Unwritable;
     var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
     var rand: [8]u8 = undefined;
     repo.io.random(&rand);
-    const tmp = std.fmt.bufPrint(&tmp_buf, "{s}/FETCH_HEAD.{x}", .{ repo.git_dir, rand }) catch return;
+    const tmp = std.fmt.bufPrint(&tmp_buf, "{s}/FETCH_HEAD.{x}", .{ repo.git_dir, rand }) catch return error.Unwritable;
     const cwd = std.Io.Dir.cwd();
-    cwd.writeFile(repo.io, .{ .sub_path = tmp, .data = text.items, .flags = .{ .exclusive = true } }) catch return;
-    cwd.rename(tmp, cwd, path, repo.io) catch cwd.deleteFile(repo.io, tmp) catch {};
+    cwd.writeFile(repo.io, .{ .sub_path = tmp, .data = text.items, .flags = .{ .exclusive = true } }) catch {
+        cwd.deleteFile(repo.io, tmp) catch {};
+        return error.Unwritable;
+    };
+    cwd.rename(tmp, cwd, path, repo.io) catch {
+        cwd.deleteFile(repo.io, tmp) catch {};
+        return error.Unwritable;
+    };
 }
 
 /// The URL as git writes it into FETCH_HEAD: no user or password, no
@@ -372,14 +442,22 @@ pub const Link = union(enum) {
     ssh: *ssh.Conn,
 
     pub fn open(gpa: std.mem.Allocator, io: std.Io, url: []const u8, service: http.Service, opts: Options, out: anytype) Error!Link {
-        if (ssh.parseUrl(url) catch return out.fail("the remote's SSH URL isn't one swala takes: {s}", .{url})) |u| {
+        if (Cancel.stopped(opts.cancel)) return error.Cancelled;
+        // The URL isn't repeated: it may hold a password.
+        if (ssh.parseUrl(url) catch return out.fail("the remote's SSH URL isn't one swala takes (its user, host or path starts with - or holds a control character)", .{})) |u| {
             const o = opts.ssh orelse return out.fail("SSH isn't set up here", .{});
             const c = ssh.Conn.open(gpa, io, u, service, o) catch |e| return out.fail("ssh couldn't be started ({t})", .{e});
-            if (comptime posix) if (opts.cancel) |x| x.pid.store(if (c.child.id) |id| id else 0, .release);
+            if (comptime posix) if (opts.cancel) |x| {
+                x.pid.store(if (c.child.id) |id| id else 0, .release);
+                // A cancel before the pid was known: it ends ssh now.
+                if (Cancel.stopped(x)) x.cancel();
+            };
             return .{ .ssh = c };
         }
         if (std.ascii.startsWithIgnoreCase(url, "https://") or std.ascii.startsWithIgnoreCase(url, "http://")) {
-            const r = http.Remote.open(gpa, io, url, opts.http) catch |e| return out.fail("the remote's URL doesn't read ({t})", .{e});
+            var ho = opts.http;
+            if (opts.cancel) |c| ho.stop = &c.asked;
+            const r = http.Remote.open(gpa, io, url, ho) catch |e| return out.fail("the remote's URL doesn't read ({t})", .{e});
             return .{ .http = .{ .remote = r } };
         }
         out.say("the remote is on this machine (a path or file://): swala doesn't reach those yet; git does", .{});
@@ -392,10 +470,7 @@ pub const Link = union(enum) {
                 if (h.answer) |*a| a.deinit();
                 h.remote.deinit();
             },
-            .ssh => |c| {
-                if (cancel) |x| x.pid.store(0, .release);
-                c.close();
-            },
+            .ssh => |c| c.closeThen(if (cancel) |x| x else null),
         }
     }
 
@@ -671,6 +746,107 @@ test "the branch checked out isn't fetched into; pushurl read; a cancelled fetch
     var f: Fetch = .{ .arena = .init(testing.allocator) };
     defer f.deinit();
     try testing.expectError(error.Cancelled, fetch(testing.allocator, testing.io, &repo, list[0], o, &f));
+}
+
+test "the first url is the remote's, as git remote get-url says (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var rig: Rig = .{ .tmp = undefined };
+    try rig.init();
+    defer rig.deinit();
+    try git(rig.dst, &.{ "config", "--add", "remote.origin.url", "example.org:/second" });
+    var repo = (try Repo.discover(testing.allocator, testing.io, rig.dst, .{})).?;
+    defer repo.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const list = try remotes(arena.allocator(), &repo);
+    const want = try runOut(rig.dst, &.{ "remote", "get-url", "origin" });
+    defer testing.allocator.free(want);
+    try testing.expectEqualStrings(std.mem.trimEnd(u8, want, "\n"), list[0].url);
+}
+
+test "publishing: a tip the pack didn't bring is refused before any ref moves; a cancel then moves nothing (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var rig: Rig = .{ .tmp = undefined };
+    try rig.init();
+    defer rig.deinit();
+    var repo = (try Repo.discover(testing.allocator, testing.io, rig.dst, .{})).?;
+    defer repo.deinit();
+    var f: Fetch = .{ .arena = .init(testing.allocator) };
+    defer f.deinit();
+    var updates = [_]Update{
+        .{ .name = "refs/remotes/origin/a", .from = "refs/heads/a", .old = null, .new = @splat(0x11), .how = .unchanged },
+    };
+    try testing.expectError(error.Failed, publish(testing.allocator, &repo, &updates, &.{false}, null, &f));
+    try testing.expect((try repo.resolve("refs/remotes/origin/a")) == null);
+    try testing.expect(std.mem.indexOf(u8, f.why(), "refs/remotes/origin/a") != null);
+}
+
+test "a branch checked out in another worktree isn't fetched into (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var rig: Rig = .{ .tmp = undefined };
+    try rig.init();
+    defer rig.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(testing.allocator);
+    _ = try rig.run(&out);
+    try git(rig.dst, &.{ "branch", "side", "origin/side" });
+    var wt_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try git(rig.dst, &.{ "worktree", "add", "-q", try std.fmt.bufPrint(&wt_buf, "{s}/wt", .{rig.root}), "side" });
+    try git(rig.srv, &.{ "checkout", "-q", "side" });
+    try rig.commit("b", "4");
+    try git(rig.dst, &.{ "config", "--unset-all", "remote.origin.fetch" });
+    try git(rig.dst, &.{ "config", "remote.origin.fetch", "+refs/heads/side:refs/heads/side" });
+    _ = try rig.run(&out);
+    try testing.expectEqualStrings("refused refs/heads/side\n", out.items);
+}
+
+test "FETCH_HEAD not written: said, not a success (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var rig: Rig = .{ .tmp = undefined };
+    try rig.init();
+    defer rig.deinit();
+    try rig.tmp.dir.createDirPath(testing.io, "dst/.git/FETCH_HEAD/x");
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(testing.allocator);
+    try testing.expectError(error.Failed, rig.run(&out));
+}
+
+test "a cancel ends an ssh that won't exit while the link closes; HTTP links carry the cancel; a bad URL isn't repeated (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var rig: Rig = .{ .tmp = undefined };
+    try rig.init();
+    defer rig.deinit();
+    try rig.tmp.dir.writeFile(testing.io, .{ .sub_path = "slow-ssh", .data = "#!/bin/sh\nexec sleep 30\n", .flags = .{ .permissions = .executable_file } });
+    var prog: [std.fs.max_path_bytes]u8 = undefined;
+    var o = rig.opts();
+    o.ssh.?.program = try std.fmt.bufPrint(&prog, "{s}/slow-ssh", .{rig.root});
+    var cancel: Cancel = .{};
+    o.cancel = &cancel;
+    var f: Fetch = .{ .arena = .init(testing.allocator) };
+    defer f.deinit();
+    var link = try Link.open(testing.allocator, testing.io, "example.org:/x", .upload_pack, o, &f);
+    const t = try std.Thread.spawn(.{}, struct {
+        fn run(c: *Cancel) void {
+            std.Io.sleep(testing.io, .fromMilliseconds(200), .awake) catch {};
+            c.cancel();
+        }
+    }.run, .{&cancel});
+    const start = std.Io.Clock.awake.now(testing.io);
+    link.close(&cancel);
+    t.join();
+    const took = start.durationTo(std.Io.Clock.awake.now(testing.io));
+    try testing.expect(took.toMilliseconds() < 10_000);
+    // HTTPS: the cancel reaches the request.
+    var c2: Cancel = .{};
+    var o2 = rig.opts();
+    o2.cancel = &c2;
+    var l2 = try Link.open(testing.allocator, testing.io, "https://example.org/x.git", .receive_pack, o2, &f);
+    try testing.expect(l2.http.remote.opts.stop == &c2.asked);
+    l2.close(&c2);
+    // A URL that doesn't read is left out of what's said: it may hold a
+    // password.
+    try testing.expectError(error.Failed, Link.open(testing.allocator, testing.io, "ssh://me:secret@-host/x", .upload_pack, o2, &f));
+    try testing.expect(std.mem.indexOf(u8, f.why(), "secret") == null);
 }
 
 test "a remote on this machine: Unsupported, said" {

@@ -34,10 +34,10 @@ pub fn apply(gpa: std.mem.Allocator, base: []const u8, delta: []const u8, limit:
     if (try varint(delta, &pos) != base.len) return error.Malformed;
     const size64 = try varint(delta, &pos);
     if (size64 > limit) return error.TooLarge;
-    // No op makes more than 64 KiB a byte (a copy's one byte, 0x80, takes
-    // 0x10000), so a size past that is a lie: refused before it's
-    // allocated.
-    if (size64 / 0x10000 > delta.len - pos) return error.Malformed;
+    // No op makes more than 8 MiB a byte (a copy of opcode and its third
+    // size byte alone makes 0xff0000 from two), so a size past that is a
+    // lie: refused before it's allocated.
+    if (size64 / 0x800000 > delta.len - pos) return error.Malformed;
     const size: usize = @intCast(size64);
     const out = try gpa.alloc(u8, size);
     errdefer gpa.free(out);
@@ -144,6 +144,17 @@ test "every prefix and byte flip of a delta: an error or a result, never a crash
         buf[i] ^= @as(u8, 1) << @intCast(bit);
         if (apply(testing.allocator, base, &buf, 1 << 20)) |o| testing.allocator.free(o) else |_| {}
     };
+}
+
+test "a copy of 256 KiB in two bytes, its third size byte alone, is taken (#469)" {
+    const base = try testing.allocator.alloc(u8, 0x40000);
+    defer testing.allocator.free(base);
+    for (base, 0..) |*b, i| b.* = @truncate(i *% 7);
+    // Base and result 0x40000 (varints 80 80 10), then copy offset 0, size 0x04 << 16.
+    const delta = "\x80\x80\x10" ++ "\x80\x80\x10" ++ "\xc0\x04";
+    const out = try apply(testing.allocator, base, delta, 1 << 20);
+    defer testing.allocator.free(out);
+    try testing.expectEqualSlices(u8, base, out);
 }
 
 test "a result size more than the ops could make is refused before anything is allocated" {

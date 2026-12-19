@@ -237,7 +237,9 @@ pub const Session = struct {
 
     fn command(s: *Session, w: *std.Io.Writer, name: []const u8) Error!void {
         try line(w, "command={s}", .{name});
-        try line(w, "agent=swala", .{});
+        // Protocol v2: a client says its agent only to a server that said
+        // its own.
+        if (s.cap("agent") != null) try line(w, "agent=swala", .{});
         if (s.cap("object-format") != null) try line(w, "object-format=sha1", .{});
         try pkt.delim(w);
     }
@@ -317,9 +319,12 @@ pub fn localHaves(gpa: std.mem.Allocator, repo: *Repo, limit: usize) Error![]Oid
     errdefer out.deinit(gpa);
     // Breadth first from the tips: each round's commits, then their
     // parents.
+    // Only what's stored: a have the server trusts us with that we lack
+    // (a shallow clone's parents) would leave its objects out of the pack.
     for ([_][]refs.Branch{ branches.local, branches.remote }) |list| for (list) |b| {
         if (out.items.len >= limit) break;
         if ((try seen.getOrPut(gpa, b.oid)).found_existing) continue;
+        if (!(repo.has(b.oid) catch false)) continue;
         try out.append(gpa, b.oid);
     };
     var k: usize = 0;
@@ -331,6 +336,7 @@ pub fn localHaves(gpa: std.mem.Allocator, repo: *Repo, limit: usize) Error![]Oid
         while (commit.parents.next()) |p| {
             if (out.items.len >= limit) break;
             if ((try seen.getOrPut(gpa, p)).found_existing) continue;
+            if (!(repo.has(p) catch false)) continue;
             try out.append(gpa, p);
         }
     }
@@ -507,6 +513,47 @@ test "fetch: a whole history into an empty repository; then what's new, thin, ag
     var hex_buf: [40]u8 = object.hex(main);
     try git(dst, &.{ "update-ref", "refs/heads/main", &hex_buf });
     try git(dst, &.{ "fsck", "--no-progress" });
+}
+
+test "agent is sent only when the server advertises it (#469)" {
+    for ([_]bool{ false, true }) |offered| {
+        var adv: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer adv.deinit();
+        try pkt.writeLine(&adv.writer, "version 2", .{});
+        if (offered) try pkt.writeLine(&adv.writer, "agent=git/2", .{});
+        try pkt.writeLine(&adv.writer, "ls-refs", .{});
+        try pkt.flush(&adv.writer);
+        var s = try Session.init(testing.allocator);
+        defer s.deinit();
+        var r: std.Io.Reader = .fixed(adv.written());
+        try s.readCaps(&r);
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        try s.writeLsRefs(&out.writer, &.{});
+        try testing.expectEqual(offered, std.mem.indexOf(u8, out.written(), "agent=") != null);
+    }
+}
+
+test "haves are only commits the repository stores: a shallow clone's missing parents are left out (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var srv_tmp = testing.tmpDir(.{});
+    defer srv_tmp.cleanup();
+    var dst_tmp = testing.tmpDir(.{});
+    defer dst_tmp.cleanup();
+    var sb: [std.fs.max_path_bytes]u8 = undefined;
+    var db: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try rootOf(&srv_tmp, &sb);
+    const dst = try rootOf(&dst_tmp, &db);
+    try writeServer(srv_tmp.dir, root);
+    var url_buf: [std.fs.max_path_bytes + 8]u8 = undefined;
+    const url = try std.fmt.bufPrint(&url_buf, "file://{s}", .{root});
+    try git(dst, &.{ "clone", "-q", "--depth", "1", url, "." });
+    var repo = (try Repo.discover(testing.allocator, testing.io, dst, .{})).?;
+    defer repo.deinit();
+    const haves = try localHaves(testing.allocator, &repo, max_haves);
+    defer testing.allocator.free(haves);
+    try testing.expect(haves.len >= 1);
+    for (haves) |h| try testing.expect(try repo.has(h));
 }
 
 test "a want the server doesn't have: its error said, Remote" {

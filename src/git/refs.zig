@@ -165,8 +165,8 @@ pub fn readConfig(a: std.mem.Allocator, repo: *Repo) ![]u8 {
 /// The ref `branch` tracks, from `branch.<name>.remote` and `.merge`.
 fn upstreamOf(a: std.mem.Allocator, config: []const u8, branch: []const u8) ?[]const u8 {
     const section = std.fmt.allocPrint(a, "branch \"{s}\"", .{branch}) catch return null;
-    const remote = git_config.find(config, section, "remote") orelse return null;
-    const merge = git_config.find(config, section, "merge") orelse return null;
+    const remote = (git_config.get(a, config, section, "remote") catch return null) orelse return null;
+    const merge = (git_config.get(a, config, section, "merge") catch return null) orelse return null;
     const up = if (std.mem.eql(u8, remote, "."))
         merge
     else if (std.mem.startsWith(u8, merge, "refs/heads/"))
@@ -502,6 +502,7 @@ fn edited(gpa: std.mem.Allocator, text: []const u8, edit: ConfigEdit) error{OutO
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     var in_target = false;
+    var tracked = false;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
         if (line.len == 0 and lines.index == null) break;
@@ -510,30 +511,82 @@ fn edited(gpa: std.mem.Allocator, text: []const u8, edit: ConfigEdit) error{OutO
             in_target = isBranchHeader(t, target);
             if (in_target) switch (edit) {
                 .rename => |r| {
-                    try out.print(gpa, "[branch \"{s}\"]\n", .{r[1]});
+                    try writeHeader(gpa, &out, r[1]);
                     continue;
                 },
-                else => continue,
+                .drop => continue,
+                .track => |tr| {
+                    // The section kept, its other keys too; the upstream
+                    // written under its first header.
+                    try out.appendSlice(gpa, line);
+                    try out.append(gpa, '\n');
+                    if (!tracked) try writeTracking(gpa, &out, tr.remote, tr.branch);
+                    tracked = true;
+                    continue;
+                },
             };
-        } else if (in_target and edit != .rename) continue;
+        } else if (in_target) switch (edit) {
+            .rename => {},
+            .drop => continue,
+            .track => if (keyIs(t, "remote") or keyIs(t, "merge")) continue,
+        };
         try out.appendSlice(gpa, line);
         try out.append(gpa, '\n');
     }
     switch (edit) {
-        .track => |t| try out.print(gpa, "[branch \"{s}\"]\n\tremote = {s}\n\tmerge = refs/heads/{s}\n", .{ t.name, t.remote, t.branch }),
+        .track => |tr| if (!tracked) {
+            try writeHeader(gpa, &out, tr.name);
+            try writeTracking(gpa, &out, tr.remote, tr.branch);
+        },
         else => {},
     }
     return out.toOwnedSlice(gpa);
 }
 
-/// `[branch "<name>"]`, nothing after it on the line.
+/// `[branch "<name>"]`, the name's `"` and `\\` escaped as git writes them.
+fn writeHeader(gpa: std.mem.Allocator, out: *std.ArrayList(u8), name: []const u8) !void {
+    try out.appendSlice(gpa, "[branch \"");
+    for (name) |c| {
+        if (c == '"' or c == '\\') try out.append(gpa, '\\');
+        try out.append(gpa, c);
+    }
+    try out.appendSlice(gpa, "\"]\n");
+}
+
+fn writeTracking(gpa: std.mem.Allocator, out: *std.ArrayList(u8), remote: []const u8, branch: []const u8) !void {
+    try out.appendSlice(gpa, "\tremote = ");
+    try writeValue(gpa, out, remote);
+    try out.appendSlice(gpa, "\n\tmerge = ");
+    const merge = try std.fmt.allocPrint(gpa, "refs/heads/{s}", .{branch});
+    defer gpa.free(merge);
+    try writeValue(gpa, out, merge);
+    try out.append(gpa, '\n');
+}
+
+/// A value as git writes it: quoted when a `#` or `;` would start a
+/// comment, `"` and `\\` escaped.
+fn writeValue(gpa: std.mem.Allocator, out: *std.ArrayList(u8), v: []const u8) !void {
+    const quote = std.mem.indexOfAny(u8, v, "#;\"\\") != null;
+    if (quote) try out.append(gpa, '"');
+    for (v) |c| {
+        if (c == '"' or c == '\\') try out.append(gpa, '\\');
+        try out.append(gpa, c);
+    }
+    if (quote) try out.append(gpa, '"');
+}
+
+/// A `key = value` line for `key`, case aside.
+fn keyIs(line: []const u8, key: []const u8) bool {
+    const end = std.mem.indexOfAny(u8, line, "= \t") orelse line.len;
+    return std.ascii.eqlIgnoreCase(line[0..end], key);
+}
+
+/// `[branch "<name>"]`, nothing after it on the line; the name's quotes
+/// read as git reads them (a `]` inside them the name's).
 fn isBranchHeader(t: []const u8, name: []const u8) bool {
-    const end = std.mem.indexOfScalar(u8, t, ']') orelse return false;
+    const end = git_config.headerEnd(t) orelse return false;
     if (std.mem.trim(u8, t[end + 1 ..], " \t").len != 0) return false;
-    const inner = std.mem.trim(u8, t[1..end], " \t");
-    if (!std.ascii.startsWithIgnoreCase(inner, "branch")) return false;
-    const rest = std.mem.trimStart(u8, inner["branch".len..], " \t");
-    return rest.len == name.len + 2 and rest[0] == '"' and rest[rest.len - 1] == '"' and std.mem.eql(u8, rest[1 .. rest.len - 1], name);
+    return git_config.headerIs(t[1..end], "branch", name);
 }
 
 /// `<path>.lock` held: created exclusively, renamed over `path` to
@@ -786,6 +839,27 @@ test "branches made, renamed and deleted as git sees them: packed ones too, HEAD
     try testing.expectEqualStrings("refs/heads/side\n", head2);
 }
 
+test "config edits keep a section's other keys, quote what git would, find quoted headers (#469)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Tracking keeps `rebase`, and a `#` in a name survives the round trip.
+    const text = "[branch \"topic#1\"]\n\trebase = true\n\tremote = old\n";
+    const tracked = try edited(a, text, .{ .track = .{ .name = "topic#1", .remote = "origin", .branch = "topic#1" } });
+    try testing.expectEqualStrings("true", (try git_config.get(a, tracked, "branch \"topic#1\"", "rebase")).?);
+    try testing.expectEqualStrings("origin", (try git_config.get(a, tracked, "branch \"topic#1\"", "remote")).?);
+    try testing.expectEqualStrings("refs/heads/topic#1", (try git_config.get(a, tracked, "branch \"topic#1\"", "merge")).?);
+    try testing.expectEqualStrings("refs/remotes/origin/topic#1", upstreamOf(a, tracked, "topic#1").?);
+    // A quoted merge value names the branch it says.
+    try testing.expectEqualStrings("refs/remotes/origin/release", upstreamOf(a, "[branch \"main\"]\n\tremote = \"origin\"\n\tmerge = \"refs/heads/release\"\n", "main").?);
+    // A `]` inside the quotes is the name's: renamed and dropped.
+    const odd = "[branch \"part]1\"]\n\tremote = origin\n";
+    const renamed = try edited(a, odd, .{ .rename = .{ "part]1", "whole" } });
+    try testing.expectEqualStrings("origin", (try git_config.get(a, renamed, "branch \"whole\"", "remote")).?);
+    const dropped = try edited(a, odd, .{ .drop = "part]1" });
+    try testing.expect((try git_config.get(a, dropped, "branch \"part]1\"", "remote")) == null);
+}
+
 test "config edits: a branch's section renamed, dropped, written anew; other sections kept" {
     const text = "[core]\n\tbare = false\n[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n[branch \"mainline\"]\n\tremote = x\n";
     const renamed = try edited(testing.allocator, text, .{ .rename = .{ "main", "trunk" } });
@@ -796,5 +870,5 @@ test "config edits: a branch's section renamed, dropped, written anew; other sec
     try testing.expectEqualStrings("[core]\n\tbare = false\n[branch \"mainline\"]\n\tremote = x\n", dropped);
     const tracked = try edited(testing.allocator, text, .{ .track = .{ .name = "main", .remote = "up", .branch = "dev" } });
     defer testing.allocator.free(tracked);
-    try testing.expectEqualStrings("[core]\n\tbare = false\n[branch \"mainline\"]\n\tremote = x\n[branch \"main\"]\n\tremote = up\n\tmerge = refs/heads/dev\n", tracked);
+    try testing.expectEqualStrings("[core]\n\tbare = false\n[branch \"main\"]\n\tremote = up\n\tmerge = refs/heads/dev\n[branch \"mainline\"]\n\tremote = x\n", tracked);
 }

@@ -103,8 +103,8 @@ pub fn pushBranch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fetch
     // Where it goes: its upstream on this remote, else its own name there.
     const config = refs.readConfig(a, repo) catch "";
     const section = try std.fmt.allocPrint(a, "branch \"{s}\"", .{branch});
-    const up_remote = git_config.find(config, section, "remote");
-    const up_merge = git_config.find(config, section, "merge");
+    const up_remote = try git_config.get(a, config, section, "remote");
+    const up_merge = try git_config.get(a, config, section, "merge");
     const publishing = up_remote == null;
     out.dst = if (up_remote != null and up_merge != null and std.mem.eql(u8, up_remote.?, remote.name) and std.mem.startsWith(u8, up_merge.?, "refs/heads/") and Repo.validRefName(up_merge.?))
         try a.dupe(u8, up_merge.?)
@@ -117,7 +117,8 @@ pub fn pushBranch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fetch
     } else null;
     const lease: ?Oid = if (tracking) |t| repo.resolve(t) catch null else null;
 
-    var link = try fetch.Link.open(gpa, io, remote.url, .receive_pack, opts.transport, out);
+    // To its push URL when it has one, as git pushes.
+    var link = try fetch.Link.open(gpa, io, remote.push_url orelse remote.url, .receive_pack, opts.transport, out);
     defer link.close(opts.transport.cancel);
     const adv = readAdvert(a, try link.advertisement(.receive_pack, out)) catch |e| return link.failed(e, "", out, opts.transport.cancel);
     if (!adv.has("report-status")) return out.fail("the remote doesn't say what a push did (no report-status): swala doesn't push to it", .{});
@@ -404,6 +405,35 @@ test "not a fast-forward: refused, pull first; forced: over what we fetched only
     try testing.expectEqual(How.pushed, f.how);
     try expectSame(r.me, "main", r.srv, "main");
     try git(r.srv, &.{ "fsck", "--strict", "--no-progress" });
+}
+
+test "a push goes to the remote's pushurl when it has one; a quoted upstream names where (#469)" {
+    var r: Rig = .{ .tmp = undefined };
+    try r.init();
+    defer r.deinit();
+    var b2: [std.fs.max_path_bytes]u8 = undefined;
+    const srv2 = try std.fmt.bufPrint(&b2, "{s}/srv2.git", .{r.root});
+    try git(r.root, &.{ "clone", "-q", "--bare", r.srv, srv2 });
+    var ub: [std.fs.max_path_bytes]u8 = undefined;
+    try git(r.me, &.{ "config", "remote.origin.pushurl", try std.fmt.bufPrint(&ub, "example.org:{s}", .{srv2}) });
+    // Its upstream written quoted, as another tool might: main → release.
+    try git(r.me, &.{ "config", "branch.main.merge", "refs/heads/release" });
+    var cfg_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cfg = try std.fmt.bufPrint(&cfg_buf, "{s}/.git/config", .{r.me});
+    const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, cfg, testing.allocator, .limited(1 << 16));
+    defer testing.allocator.free(text);
+    const quoted = try std.mem.replaceOwned(u8, testing.allocator, text, "merge = refs/heads/release", "merge = \"refs/heads/release\"");
+    defer testing.allocator.free(quoted);
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = cfg, .data = quoted });
+    try r.commitIn(r.me, "mine");
+    var p: Push = .{ .arena = .init(testing.allocator) };
+    defer p.deinit();
+    try r.push("main", false, &p);
+    try testing.expectEqualStrings("refs/heads/release", p.dst);
+    try expectSame(r.me, "main", srv2, "release");
+    const there = try runOut(r.srv, &.{ "for-each-ref", "refs/heads/release" });
+    defer testing.allocator.free(there);
+    try testing.expectEqualStrings("", there);
 }
 
 test "a hook's refusal is said in its own words" {

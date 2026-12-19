@@ -151,7 +151,7 @@ const Job = struct {
         if (remotes.len == 0) return j.say(.warning, "Nowhere to push: this repository has no remotes.", .{});
         const config = @import("../git/refs.zig").readConfig(a, &repo) catch "";
         const section = try std.fmt.allocPrint(a, "branch \"{s}\"", .{branch});
-        const want = git_config.find(config, section, "remote") orelse "origin";
+        const want = (try git_config.get(a, config, section, "remote")) orelse "origin";
         const remote = for (remotes) |r| {
             if (std.mem.eql(u8, r.name, want)) break r;
         } else if (remotes.len == 1) remotes[0] else return j.say(.warning, "Not pushed: {s} has no upstream and there's no remote named origin; set its upstream first.", .{branch});
