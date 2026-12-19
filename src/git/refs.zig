@@ -156,7 +156,8 @@ fn packed_(a: std.mem.Allocator, repo: *Repo, local: *std.ArrayList(Branch), rem
     }
 }
 
-fn readConfig(a: std.mem.Allocator, repo: *Repo) ![]u8 {
+/// The repository's `config`, at most `max_config` bytes.
+pub fn readConfig(a: std.mem.Allocator, repo: *Repo) ![]u8 {
     const path = try std.fmt.allocPrint(a, "{s}/config", .{repo.common_dir});
     return std.Io.Dir.cwd().readFileAlloc(repo.io, path, a, .limited(max_config));
 }
