@@ -397,11 +397,16 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 v.keymap.reset(); // a chord doesn't wait across focus changes
             },
             .pointer_button => |p| if (p.pressed and p.button == .left) {
+                // The click's own modifiers too (#441): Alt's key events
+                // may have gone elsewhere (the menu bar takes Alt).
                 press_mods = v.mods;
+                press_mods.alt = press_mods.alt or p.mods.alt;
+                press_mods.shift = press_mods.shift or p.mods.shift;
+                press_mods.ctrl = press_mods.ctrl or p.mods.ctrl;
                 if (ei < f.targets.len and f.targets[ei] == click_id) {
                     // Into last frame's pixels, where the text was drawn.
                     const k = if (pointer_scale > 0) v.geometry.outputScale() / pointer_scale else 1;
-                    try v.press(f, .{ .x = p.x * k, .y = p.y * k }, press_mods);
+                    try v.press(f, .{ .x = p.x * k, .y = p.y * k }, press_mods, p.time);
                     moved = true;
                 }
             },

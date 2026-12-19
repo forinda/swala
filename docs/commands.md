@@ -10,6 +10,7 @@ with its description and a JSON Schema of its arguments.
 | `insert` | Type `text` at every selection |
 | `delete` | Delete the selection, else the character before each caret (`forward`: after) |
 | `add_cursor`, `add_cursor_at` | A cursor below the last caret (`up`: above the first), or at byte offset `at` |
+| `add_next_match`, `skip_match` | With one empty selection, the word at the caret selected; else the next occurrence of the last selection's text added as a selection (case-sensitive, wrapping, ones selected skipped); `skip_match` moves the last one added on instead |
 | `collapse` | Keep only the first selection |
 | `select`, `select_all` | One selection from `tail` to `head`; the whole text |
 | `undo`, `redo` | This author's last change |
