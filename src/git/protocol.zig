@@ -305,9 +305,23 @@ pub const Progress = struct {
     say: *const fn (ctx: *anyopaque, text: []const u8) void,
 };
 
+/// Whether `repo` has a `shallow` file with any boundary in it.
+fn isShallow(repo: *Repo) bool {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "{s}/shallow", .{repo.common_dir}) catch return true;
+    const st = std.Io.Dir.cwd().statFile(repo.io, path, .{}) catch |e| return e != error.FileNotFound;
+    return st.size > 0;
+}
+
 /// What to say we have: the commits of local and remote branches, newest
 /// tips first then their parents, each once, at most `limit`.
 pub fn localHaves(gpa: std.mem.Allocator, repo: *Repo, limit: usize) Error![]Oid {
+    // A shallow repository's commits stand for history it doesn't hold:
+    // none sent without its `shallow` lines (the server would leave out
+    // what the clone lacks).
+    // ponytail: no shallow negotiation; a fetch into a shallow clone
+    // gets the history again whole.
+    if (isShallow(repo)) return gpa.alloc(Oid, 0);
     var branches = refs.list(gpa, repo) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.Malformed,
@@ -550,10 +564,11 @@ test "haves are only commits the repository stores: a shallow clone's missing pa
     try git(dst, &.{ "clone", "-q", "--depth", "1", url, "." });
     var repo = (try Repo.discover(testing.allocator, testing.io, dst, .{})).?;
     defer repo.deinit();
+    // Shallow: a have would claim history the clone doesn't hold (#469),
+    // so none are sent until the shallow lines are.
     const haves = try localHaves(testing.allocator, &repo, max_haves);
     defer testing.allocator.free(haves);
-    try testing.expect(haves.len >= 1);
-    for (haves) |h| try testing.expect(try repo.has(h));
+    try testing.expectEqual(0, haves.len);
 }
 
 test "a want the server doesn't have: its error said, Remote" {

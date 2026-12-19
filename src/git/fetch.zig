@@ -165,13 +165,24 @@ pub const Cancel = struct {
     lock: std.atomic.Mutex = .unlocked,
 
     pub fn cancel(c: *Cancel) void {
-        c.asked.store(true, .release);
         if (comptime posix) {
             c.hold();
             defer c.lock.unlock();
+            c.asked.store(true, .release);
             const pid = c.pid.load(.acquire);
             if (pid > 0) std.posix.kill(pid, std.posix.SIG.TERM) catch {};
-        }
+        } else c.asked.store(true, .release);
+    }
+
+    /// The running ssh's pid made known; one asked to stop before it was
+    /// is signalled now. Under the lock, so a `cancel` either sees the
+    /// pid or is seen here (a store then a load on each side orders
+    /// nothing without it, #469).
+    pub fn publish(c: *Cancel, pid: i32) void {
+        c.hold();
+        defer c.lock.unlock();
+        c.pid.store(pid, .release);
+        if (comptime posix) if (pid > 0 and c.asked.load(.acquire)) std.posix.kill(pid, std.posix.SIG.TERM) catch {};
     }
 
     /// The pid forgotten: ssh has exited (and isn't reaped yet).
@@ -447,11 +458,7 @@ pub const Link = union(enum) {
         if (ssh.parseUrl(url) catch return out.fail("the remote's SSH URL isn't one swala takes (its user, host or path starts with - or holds a control character)", .{})) |u| {
             const o = opts.ssh orelse return out.fail("SSH isn't set up here", .{});
             const c = ssh.Conn.open(gpa, io, u, service, o) catch |e| return out.fail("ssh couldn't be started ({t})", .{e});
-            if (comptime posix) if (opts.cancel) |x| {
-                x.pid.store(if (c.child.id) |id| id else 0, .release);
-                // A cancel before the pid was known: it ends ssh now.
-                if (Cancel.stopped(x)) x.cancel();
-            };
+            if (comptime posix) if (opts.cancel) |x| x.publish(if (c.child.id) |id| id else 0);
             return .{ .ssh = c };
         }
         if (std.ascii.startsWithIgnoreCase(url, "https://") or std.ascii.startsWithIgnoreCase(url, "http://")) {
@@ -870,4 +877,14 @@ test "a remote on this machine: Unsupported, said" {
     defer f.deinit();
     try testing.expectError(error.Unsupported, fetch(testing.allocator, testing.io, &repo, list[0], rig.opts(), &f));
     try testing.expect(std.mem.indexOf(u8, f.why(), "this machine") != null);
+}
+
+test "a cancel before ssh's pid is known ends it once published (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var child = try std.process.spawn(testing.io, .{ .argv = &.{ "sleep", "30" } });
+    var c: Cancel = .{};
+    c.cancel();
+    c.publish(child.id.?);
+    const term = try child.wait(testing.io);
+    try testing.expect(term == .signal);
 }

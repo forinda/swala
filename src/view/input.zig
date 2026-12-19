@@ -1171,6 +1171,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     v.explorer.shown = false;
     v.scm.shown = false;
     v.scm.forget();
+    v.branches.close(gpa); // its rows were the old folder's (#469)
     v.outline_shown = false;
     v.plugins_shown = false;
     const io = if (v.project.background) |bg| bg.io else null;

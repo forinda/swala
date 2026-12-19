@@ -55,6 +55,9 @@ pub const Picker = struct {
     /// Enter came in the frame the query changed: picked next frame,
     /// from the list for the new query (#469).
     submit_next: bool = false,
+    /// The repository the list was read from (its git folder): an action
+    /// on another is refused (#469).
+    git_dir: []u8 = &.{},
     /// "Delete Branch?" waits on this.
     ask: ?Ask = null,
     ask_open: bool = false,
@@ -83,6 +86,17 @@ pub const Picker = struct {
         p.current = null;
         if (p.renaming) |r| gpa.free(r);
         p.renaming = null;
+        gpa.free(p.git_dir);
+        p.git_dir = &.{};
+    }
+
+    /// Closed and its list dropped: another folder opened (#469).
+    pub fn close(p: *Picker, gpa: std.mem.Allocator) void {
+        p.forget(gpa);
+        p.open = false;
+        p.submit_next = false;
+        p.wanted = false;
+        p.dropAsk(gpa);
     }
 
     fn dropAsk(p: *Picker, gpa: std.mem.Allocator) void {
@@ -113,6 +127,7 @@ pub fn show(v: *View, at: zui.DrawList.Rect) !void {
     p.forget(gpa);
     var repo = openRepo(v) orelse return;
     defer repo.deinit();
+    p.git_dir = try gpa.dupe(u8, repo.git_dir);
     p.list = refs.list(gpa, &repo) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return v.say(.warning, "The branches couldn't be read ({t}).", .{e}),
@@ -134,6 +149,7 @@ pub fn show(v: *View, at: zui.DrawList.Rect) !void {
     p.query.clearRetainingCapacity();
     p.anchor = at;
     p.open = true;
+    p.submit_next = false;
     p.focus_field = true;
     p.selected = 0;
 }
@@ -249,7 +265,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame) !void {
         if (fr.changed) p.selected = 0;
         if (p.submit_next and p.renaming == null) {
             p.submit_next = false;
-            if (rows.len > 0) asked = pick(p, rows[p.selected]);
+            // Typed again since the Enter: the rows are of what was
+            // submitted, the field isn't; nothing picked.
+            if (rows.len > 0 and !fr.changed) asked = pick(p, rows[p.selected]);
         }
         if (fr.submitted) {
             if (p.renaming) |old| {
@@ -402,8 +420,15 @@ fn act(v: *View, a: Asked) !void {
         else => {},
     }
     p.open = false;
+    // A fetch or push decided its ref updates against the branches as they
+    // were: none moved, switched to or renamed under it.
+    switch (a) {
+        .create => {},
+        else => if (v.fetcher.busy()) return v.say(.info, "A {s} is under way: try again once it's done (its progress is in the status bar).", .{v.fetcher.doing()}),
+    }
     var repo = openRepo(v) orelse return;
     defer repo.deinit();
+    if (!std.mem.eql(u8, repo.git_dir, p.git_dir)) return v.say(.info, "Another folder is open now: open the branches again.", .{});
     defer changed(v);
     switch (a) {
         .switch_local => |name| try switchTo(v, &repo, name),

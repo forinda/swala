@@ -396,3 +396,64 @@ test "branches (#469): HEAD locked by another git: the switch is refused before 
     _ = try r.tmp.dir.statFile(std.testing.io, "c", .{}); // main's file, not side's
     try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "lock") != null);
 }
+
+test "branches (#469): a switch while a fetch runs is refused (the fetch would move the branch under it)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const l = quiet();
+    defer std.testing.log_level = l;
+    // A fetch under way, as far as the view can tell: never done.
+    const J = std.meta.Child(std.meta.Child(@TypeOf(r.h.view.fetcher.job)));
+    var j: J = .{ .gpa = std.testing.allocator, .io = std.testing.io, .root = &.{}, .env = undefined, .places = undefined, .home = null, .xdg = null, .trusted = false, .quiet = true, .ssh_program = &.{}, .wake = undefined };
+    r.h.view.fetcher.job = &j;
+    defer r.h.view.fetcher.job = null;
+    try r.openPicker();
+    r.h.w.inject(.{ .text = .init("side") });
+    try r.h.frame();
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    _ = try r.tmp.dir.statFile(std.testing.io, "c", .{}); // main's file, not side's
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "fetch") != null);
+}
+
+test "branches (#469): text typed after a deferred Enter isn't taken into what it submitted" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const l = quiet();
+    defer std.testing.log_level = l;
+    try r.openPicker();
+    r.h.w.inject(.{ .text = .init("fresh") });
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    r.h.w.inject(.{ .text = .init("x") });
+    try r.h.frame();
+    try r.h.frame();
+    try expectGit(r.root, &.{ "branch", "--list", "freshx" }, "");
+}
+
+test "branches (#469): another folder opened closes the picker; nothing it showed acts on the new folder" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const l = quiet();
+    defer std.testing.log_level = l;
+    var other = std.testing.tmpDir(.{});
+    defer other.cleanup();
+    var ob: [std.fs.max_path_bytes]u8 = undefined;
+    const oroot = ob[0..try other.dir.realPathFile(std.testing.io, ".", &ob)];
+    std.testing.allocator.free(try git(oroot, &.{ "clone", "-q", r.root, "." }));
+    std.testing.allocator.free(try git(oroot, &.{ "branch", "side", "origin/side" }));
+    try r.openPicker();
+    r.h.w.inject(.{ .text = .init("side") });
+    try r.h.frame();
+    try r.h.view.setProject(null, oroot);
+    try std.testing.expect(!r.h.view.branches.open);
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    try expectGit(oroot, &.{ "symbolic-ref", "HEAD" }, "refs/heads/main\n");
+}
