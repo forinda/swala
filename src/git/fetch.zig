@@ -15,8 +15,8 @@
 //! `Unsupported`: its other side is git's own `upload-pack`.
 // ponytail: tags aren't followed (`include-tag`, `--tags`), deleted
 // branches aren't pruned, a refspec without `*` or with a negative
-// pattern isn't read, `remote.<name>.pushurl` is where pushes go; local remotes
-// come when swala reads another repository's objects straight.
+// pattern isn't read (#463); local remotes come when swala reads another
+// repository's objects straight.
 
 const std = @import("std");
 const posix = @import("builtin").os.tag != .windows;

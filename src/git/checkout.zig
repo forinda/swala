@@ -119,6 +119,11 @@ pub fn plan(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, from: ?Oid, to: Oid
     const root = repo.work_tree orelse return error.NoWorkTree;
     var dir = std.Io.Dir.cwd().openDir(io, root, .{}) catch return error.Unreadable;
     defer dir.close(io);
+    // Entries status trusts without looking (assume-unchanged,
+    // skip-worktree): their files read and hashed, as git switch does.
+    for (entries) |e| if (e.stage == 0 and (e.assume_valid or e.skip_worktree)) {
+        if (try differsOnDisk(a, io, dir, e)) try local.put(a, e.path, {});
+    };
     // Paths out of the work tree, from either tree: refused before
     // anything else is looked at.
     for (changes.items) |c| {
@@ -137,6 +142,18 @@ pub fn plan(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, from: ?Oid, to: Oid
         }
     }
     return .{ .arena = arena, .changes = changes.items, .blocked = blocked.items, .index_version = version, .entries = entries };
+}
+
+/// Whether `e`'s file differs from its entry (a skip-worktree file not
+/// there doesn't: git leaves those out of the work tree).
+fn differsOnDisk(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, e: index.Entry) !bool {
+    const st = dir.statFile(io, e.path, .{ .follow_symlinks = false }) catch return !e.skip_worktree;
+    const data = if (st.kind == .sym_link) blk: {
+        var lb: [std.fs.max_path_bytes]u8 = undefined;
+        const n = dir.readLink(io, e.path, &lb) catch return true;
+        break :blk try a.dupe(u8, lb[0..n]);
+    } else dir.readFileAlloc(io, e.path, a, .limited(1 << 30)) catch return true;
+    return !std.mem.eql(u8, &object.hash(.blob, data), &e.oid);
 }
 
 /// A path a checkout may write or delete: one git would (`index.validPath`),
@@ -288,6 +305,23 @@ pub fn apply(io: std.Io, repo: *Repo, p: *const Plan) Error!void {
     const root = repo.work_tree orelse return error.NoWorkTree;
     var dir = std.Io.Dir.cwd().openDir(io, root, .{}) catch return error.Unreadable;
     defer dir.close(io);
+    // The index locked first, and still the one planned against: another
+    // writer holding it, or one that wrote since, stops this before any
+    // file changes.
+    var lock = try write.Lock.take(repo);
+    defer lock.drop(repo);
+    {
+        var now = (repo.readIndex(gpa) catch return error.Unreadable) orelse index.Index{ .version = p.index_version, .entries = &.{}, .arena = .init(gpa) };
+        defer now.arena.deinit();
+        if (!sameEntries(now.entries, p.entries)) return error.Changed;
+    }
+    // Every blob the new tree needs read once before anything is deleted:
+    // one missing stops it with the work tree untouched.
+    for (p.changes) |c| if (c.to) |t| {
+        const blob = (try repo.read(gpa, t.oid)) orelse return error.Malformed;
+        defer blob.deinit(gpa);
+        if (blob.kind != .blob) return error.Malformed;
+    };
     for (p.changes) |c| if (c.from != null and c.to == null) {
         if (!plainParents(io, dir, c.path)) return error.Unwritable;
         dir.deleteFile(io, c.path) catch |e| switch (e) {
@@ -336,7 +370,15 @@ pub fn apply(io: std.Io, repo: *Repo, p: *const Plan) Error!void {
             return std.mem.order(u8, x.path, y.path) == .lt;
         }
     }.lt);
-    try write.writeIndex(repo, p.index_version, entries.items);
+    try lock.commit(repo, p.index_version, entries.items);
+}
+
+fn sameEntries(a: []const index.Entry, b: []const index.Entry) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| {
+        if (!std.mem.eql(u8, x.path, y.path) or !std.mem.eql(u8, &x.oid, &y.oid) or x.mode != y.mode or x.stage != y.stage) return false;
+    }
+    return true;
 }
 
 /// `data` put at `path` as `mode` has it (a file, executable or not, or a
@@ -361,7 +403,7 @@ fn place(io: std.Io, dir: std.Io.Dir, path: []const u8, data: []const u8, mode: 
             return error.Unwritable;
         };
     }
-    dir.deleteDir(io, path) catch {}; // an empty folder in its place
+    removeEmptyFolders(io, dir, path); // empty folders in its place
     dir.rename(tmp, dir, path, io) catch {
         dir.deleteFile(io, tmp) catch {};
         return error.Unwritable;
@@ -369,6 +411,39 @@ fn place(io: std.Io, dir: std.Io.Dir, path: []const u8, data: []const u8, mode: 
 }
 
 /// The folders `path` leaves empty removed, up to the work tree.
+/// `path` taken away when it's a folder of empty folders, the deepest
+/// first (one with a file in it stays: the plan found it in the way).
+fn removeEmptyFolders(io: std.Io, dir: std.Io.Dir, path: []const u8) void {
+    var top = dir.openDir(io, path, .{ .iterate = true }) catch return;
+    var folders: std.ArrayList([]u8) = .empty;
+    defer {
+        for (folders.items) |f| std.heap.page_allocator.free(f);
+        folders.deinit(std.heap.page_allocator);
+    }
+    {
+        defer top.close(io);
+        var walker = top.walk(std.heap.page_allocator) catch return;
+        defer walker.deinit();
+        var seen: usize = 0;
+        while (walker.next(io) catch return) |e| {
+            seen += 1;
+            if (seen > max_in_the_way or e.kind != .directory) return;
+            const copy = std.heap.page_allocator.dupe(u8, e.path) catch return;
+            folders.append(std.heap.page_allocator, copy) catch {
+                std.heap.page_allocator.free(copy);
+                return;
+            };
+        }
+        std.mem.sort([]u8, folders.items, {}, struct {
+            fn deeper(_: void, x: []u8, y: []u8) bool {
+                return x.len > y.len;
+            }
+        }.deeper);
+        for (folders.items) |f| top.deleteDir(io, f) catch return;
+    }
+    dir.deleteDir(io, path) catch {};
+}
+
 fn prune(io: std.Io, dir: std.Io.Dir, path: []const u8) void {
     var d = std.fs.path.dirname(path);
     while (d) |folder| : (d = std.fs.path.dirname(folder)) {
@@ -525,6 +600,66 @@ test "a folder of the old tree's files where the new tree puts a file isn't in t
     try testing.expectEqual(1, p.blocked.len);
     try testing.expectEqualStrings("dir", p.blocked[0].path);
     try testing.expectEqual(Why.in_the_way, p.blocked[0].why);
+}
+
+test "nothing touched when index.lock is held or a blob is missing; an empty folder where a file goes; status's skips checked (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeTwoBranches(tmp.dir, root);
+    var r = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+    defer r.deinit();
+    const main = try oidOf(&r, "refs/heads/main");
+    const side = try oidOf(&r, "refs/heads/side");
+    {
+        // index.lock held: Locked, every file as it was.
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = ".git/index.lock", .data = "" });
+        defer tmp.dir.deleteFile(testing.io, ".git/index.lock") catch {};
+        var p = try plan(testing.allocator, testing.io, &r, main, side);
+        defer p.deinit();
+        try testing.expectError(error.Locked, apply(testing.io, &r, &p));
+        _ = try tmp.dir.statFile(testing.io, "gone", .{});
+    }
+    {
+        // A blob the new tree needs isn't there: refused before a deletion.
+        const new_blob = (try git(root, &.{ "rev-parse", "side:new" })).?;
+        defer testing.allocator.free(new_blob);
+        var ob: [64]u8 = undefined;
+        const hex = std.mem.trimEnd(u8, new_blob, "\n");
+        const obj = try std.fmt.bufPrint(&ob, ".git/objects/{s}/{s}", .{ hex[0..2], hex[2..] });
+        const saved = try tmp.dir.readFileAlloc(testing.io, obj, testing.allocator, .limited(1 << 20));
+        defer testing.allocator.free(saved);
+        try tmp.dir.deleteFile(testing.io, obj);
+        var r2 = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+        defer r2.deinit();
+        var p = try plan(testing.allocator, testing.io, &r2, main, side);
+        defer p.deinit();
+        try testing.expect(std.meta.isError(apply(testing.io, &r2, &p)));
+        _ = try tmp.dir.statFile(testing.io, "gone", .{});
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = obj, .data = saved });
+    }
+    {
+        // assume-unchanged hides an edit from status; checked all the same.
+        try gitDo(root, &.{ "update-index", "--assume-unchanged", "edit" });
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "edit", .data = "mine\n" });
+        var p = try plan(testing.allocator, testing.io, &r, main, side);
+        defer p.deinit();
+        try testing.expectEqual(1, p.blocked.len);
+        try testing.expectEqualStrings("edit", p.blocked[0].path);
+        try testing.expectEqual(Why.changed, p.blocked[0].why);
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "edit", .data = "one\n" });
+        try gitDo(root, &.{ "update-index", "--no-assume-unchanged", "edit" });
+    }
+    // An empty folder inside the folder a file replaces: taken away too.
+    try tmp.dir.createDirPath(testing.io, "dir/empty/deeper");
+    var p = try plan(testing.allocator, testing.io, &r, main, side);
+    defer p.deinit();
+    try testing.expectEqual(0, p.blocked.len);
+    try apply(testing.io, &r, &p);
+    const st = try tmp.dir.statFile(testing.io, "dir", .{});
+    try testing.expectEqual(std.Io.File.Kind.file, st.kind);
 }
 
 /// A loose object written as git would (the tests' crafted trees).

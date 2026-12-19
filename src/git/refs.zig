@@ -228,6 +228,19 @@ pub fn apart(gpa: std.mem.Allocator, repo: *Repo, a: Oid, b: Oid) Error!?Apart {
         const flags = m.flags;
         for (m.parents) |p| try w.add(p, flags);
     }
+    // The cut-off may leave a mark short of ancestors walked earlier
+    // (their child dated before them): each mark carried down to every
+    // ancestor seen until none changes, bounded by what was walked.
+    var stack: std.ArrayList(Oid) = .empty;
+    var all = w.marks.keyIterator();
+    while (all.next()) |k| try stack.append(w.a, k.*);
+    while (stack.pop()) |oid| {
+        const m = w.marks.get(oid).?;
+        for (m.parents) |p| if (w.marks.getPtr(p)) |pm| if (pm.flags | m.flags != pm.flags) {
+            pm.flags |= m.flags;
+            try stack.append(w.a, p);
+        };
+    }
     var out: Apart = .{ .ahead = 0, .behind = 0 };
     var it = w.marks.valueIterator();
     while (it.next()) |m| switch (m.flags) {
@@ -319,11 +332,15 @@ pub fn deleteRef(repo: *Repo, name: []const u8, expect: Expect) Error!void {
     const cwd = std.Io.Dir.cwd();
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = std.fmt.bufPrint(&buf, "{s}/{s}", .{ repo.common_dir, name }) catch return error.Unwritable;
+    // The packed line first: while the loose file is there it's what the
+    // ref reads, so a packed-refs lock held leaves the ref as it was.
+    try unpack(repo, name);
     cwd.deleteFile(repo.io, path) catch |e| switch (e) {
         error.FileNotFound => {},
         else => return error.Unwritable,
     };
-    try unpack(repo, name);
+    // Its lock gone before its folders are pruned (it sits in them).
+    lock.drop(repo);
     var log_buf: [std.fs.max_path_bytes]u8 = undefined;
     if (std.fmt.bufPrint(&log_buf, "{s}/logs/{s}", .{ repo.common_dir, name })) |log| {
         cwd.deleteFile(repo.io, log) catch {};
@@ -406,13 +423,18 @@ pub fn createBranch(gpa: std.mem.Allocator, repo: *Repo, name: []const u8, oid: 
 /// "a/b" can't both be: one is a file, the other a folder). `except`: the
 /// branch being renamed, which goes.
 fn clashCheck(gpa: std.mem.Allocator, repo: *Repo, name: []const u8, except: ?[]const u8) Error!void {
-    var b = try list(gpa, repo);
-    defer b.deinit();
-    for (b.local) |x| {
-        if (except) |e| if (std.mem.eql(u8, x.name, e)) continue;
-        if (std.mem.eql(u8, x.name, name)) return error.Exists;
-        if (under(x.name, name) or under(name, x.name)) return error.Exists;
+    // Every branch looked at, not the listing's first `max_refs`: each
+    // folder above the name as a branch, then anything under it.
+    var rb: [300]u8 = undefined;
+    var k: usize = 0;
+    while (k <= name.len) : (k += 1) {
+        if (k < name.len and name[k] != '/') continue;
+        const at = name[0..k];
+        if (except) |e| if (std.mem.eql(u8, at, e)) continue;
+        const ref = std.fmt.bufPrint(&rb, "refs/heads/{s}", .{at}) catch return error.BadName;
+        if ((repo.resolve(ref) catch null) != null) return error.Exists;
     }
+    if (try anyUnder(gpa, repo, name, except)) return error.Exists;
     // A folder left of refs with none in it isn't a clash.
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = std.fmt.bufPrint(&buf, "{s}/refs/heads/{s}", .{ repo.common_dir, name }) catch return error.BadName;
@@ -440,24 +462,110 @@ pub fn renameBranch(gpa: std.mem.Allocator, repo: *Repo, old: []const u8, new: [
     const new_ref = std.fmt.bufPrint(&nb, "refs/heads/{s}", .{new}) catch return error.BadName;
     const oid = (try repo.resolve(old_ref)) orelse return error.Changed;
     try clashCheck(gpa, repo, new, old);
-    try writeRef(repo, new_ref, oid, .absent);
-    deleteRef(repo, old_ref, .{ .is = oid }) catch |e| {
-        deleteRef(repo, new_ref, .{ .is = oid }) catch {};
-        return e;
-    };
+    // The config's and HEAD's locks taken first: one held stops it before
+    // any ref moves.
+    var config = try takeConfig(repo);
+    defer config.drop(repo);
     var hb: [512]u8 = undefined;
     const head = repo.head(&hb) catch null;
-    if (head) |h| if (h.branch) |b| if (std.mem.eql(u8, b, old)) try setHead(repo, new, null);
-    editConfig(repo, .{ .rename = .{ old, new } }) catch {};
+    const checked_out = if (head) |h| (if (h.branch) |b| std.mem.eql(u8, b, old) else false) else false;
+    var head_lock: ?FileLock = if (checked_out) try takeHead(repo) else null;
+    defer if (head_lock) |*l| l.drop(repo);
+    if (under(new, old) or under(old, new)) {
+        // `old` → `old/sub` (or back): one's file is the other's folder,
+        // so the old goes first and comes back if the new can't be made.
+        try deleteRef(repo, old_ref, .{ .is = oid });
+        writeRef(repo, new_ref, oid, .absent) catch |e| {
+            writeRef(repo, old_ref, oid, .absent) catch {};
+            return e;
+        };
+    } else {
+        try writeRef(repo, new_ref, oid, .absent);
+        deleteRef(repo, old_ref, .{ .is = oid }) catch |e| {
+            deleteRef(repo, new_ref, .{ .is = oid }) catch {};
+            return e;
+        };
+    }
+    if (head_lock) |*l| {
+        var tb: [300]u8 = undefined;
+        l.commit(repo, std.fmt.bufPrint(&tb, "ref: refs/heads/{s}\n", .{new}) catch unreachable) catch |e| {
+            // HEAD can't follow: the branch put back where HEAD names it.
+            writeRef(repo, old_ref, oid, .absent) catch {};
+            deleteRef(repo, new_ref, .{ .is = oid }) catch {};
+            return e;
+        };
+    }
+    try editConfigHeld(repo, &config, .{ .rename = .{ old, new } });
+}
+
+/// Whether any branch sits under `name/` (loose or packed), but `except`.
+fn anyUnder(gpa: std.mem.Allocator, repo: *Repo, name: []const u8, except: ?[]const u8) Error!bool {
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const prefix = std.fmt.bufPrint(&pb, "refs/heads/{s}/", .{name}) catch return error.BadName;
+    // Packed: every line read.
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const packed_path = std.fmt.bufPrint(&path_buf, "{s}/packed-refs", .{repo.common_dir}) catch return error.Unreadable;
+    if (std.Io.Dir.cwd().readFileAlloc(repo.io, packed_path, gpa, .limited(256 << 20))) |text| {
+        defer gpa.free(text);
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            if (line.len <= 41 or line[40] != ' ') continue;
+            const ref = std.mem.trimEnd(u8, line[41..], "\r");
+            if (!std.mem.startsWith(u8, ref, prefix)) continue;
+            if (except) |e| if (std.mem.eql(u8, ref["refs/heads/".len..], e)) continue;
+            return true;
+        }
+    } else |e| switch (e) {
+        error.FileNotFound => {},
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.Unreadable,
+    }
+    // Loose: a file anywhere in the folder, at most `max_refs` looked at.
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_path = std.fmt.bufPrint(&dir_buf, "{s}/{s}", .{ repo.common_dir, prefix[0 .. prefix.len - 1] }) catch return error.BadName;
+    var dir = std.Io.Dir.cwd().openDir(repo.io, dir_path, .{ .iterate = true }) catch return false;
+    defer dir.close(repo.io);
+    var walker = dir.walk(gpa) catch return error.OutOfMemory;
+    defer walker.deinit();
+    var n: usize = 0;
+    while (walker.next(repo.io) catch null) |e| : (n += 1) {
+        if (n > max_refs) return true; // too many to look through: taken as a clash
+        if (e.kind != .file) continue;
+        if (std.mem.endsWith(u8, e.basename, ".lock")) continue;
+        if (except) |x| {
+            var eb: [std.fs.max_path_bytes]u8 = undefined;
+            const full = std.fmt.bufPrint(&eb, "{s}/{s}", .{ name, e.path }) catch continue;
+            if (std.mem.eql(u8, full, x)) continue;
+        }
+        return true;
+    }
+    return false;
 }
 
 /// Branch `name` deleted (`expect` as it was listed), its config section
 /// with it.
 pub fn deleteBranch(repo: *Repo, name: []const u8, expect: Oid) Error!void {
     if (!validBranchName(name)) return error.BadName;
+    // The config's lock first: held, nothing is deleted.
+    var config = try takeConfig(repo);
+    defer config.drop(repo);
+    // Never the branch checked out, as it is now (HEAD read again here).
+    var hb: [512]u8 = undefined;
+    const head = repo.head(&hb) catch null;
+    if (head) |h| if (h.branch) |b| if (std.mem.eql(u8, b, name)) return error.Changed;
     var buf: [256]u8 = undefined;
     try deleteRef(repo, std.fmt.bufPrint(&buf, "refs/heads/{s}", .{name}) catch return error.BadName, .{ .is = expect });
-    editConfig(repo, .{ .drop = name }) catch {};
+    try editConfigHeld(repo, &config, .{ .drop = name });
+}
+
+fn takeConfig(repo: *Repo) Error!FileLock {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    return FileLock.take(repo, std.fmt.bufPrint(&buf, "{s}/config", .{repo.common_dir}) catch return error.Unwritable);
+}
+
+fn takeHead(repo: *Repo) Error!FileLock {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    return FileLock.take(repo, std.fmt.bufPrint(&buf, "{s}/HEAD", .{repo.git_dir}) catch return error.Unwritable);
 }
 
 /// Branch `name` set to track `upstream` (a remote's "origin/main").
@@ -474,11 +582,15 @@ const ConfigEdit = union(enum) {
 
 /// The config rewritten through `config.lock`.
 fn editConfig(repo: *Repo, edit: ConfigEdit) Error!void {
-    const gpa = repo.gpa;
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = std.fmt.bufPrint(&buf, "{s}/config", .{repo.common_dir}) catch return error.Unwritable;
-    var lock = try FileLock.take(repo, path);
+    var lock = try takeConfig(repo);
     defer lock.drop(repo);
+    try editConfigHeld(repo, &lock, edit);
+}
+
+/// The config rewritten through `lock`, its `config.lock` already held.
+fn editConfigHeld(repo: *Repo, lock: *FileLock, edit: ConfigEdit) Error!void {
+    const gpa = repo.gpa;
+    const path = lock.path[0..lock.path_len];
     const text = std.Io.Dir.cwd().readFileAlloc(repo.io, path, gpa, .limited(max_config)) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.FileNotFound => error.Unreadable,
@@ -753,6 +865,28 @@ test "branches listed as git lists them: loose over packed, a remote's HEAD left
     try testing.expect(b.findLocal("side").?.upstream == null);
 }
 
+test "a child dated before its parent's history: the common mark reaches every ancestor walked (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try gitDo(root, &.{ "init", "-q" });
+    var t: u32 = 1_700_000_000;
+    for ([_][]const u8{ "a0", "a1", "a2", "a3", "a4", "a5", "a6" }) |f| try commitAt(root, f, &t);
+    try gitDo(root, &.{ "branch", "a" });
+    var early: u32 = 1_600_000_000;
+    try commitAt(root, "b", &early);
+    var r = try openRepo(root);
+    defer r.deinit();
+    const a = (try r.resolve("refs/heads/a")).?;
+    const b = (try r.resolve("refs/heads/main")).?;
+    const got = (try apart(testing.allocator, &r, a, b)).?;
+    try testing.expectEqual(@as(u32, 0), got.ahead);
+    try testing.expectEqual(@as(u32, 1), got.behind);
+    try testing.expect((try isAncestor(testing.allocator, &r, a, b)).?);
+}
+
 test "ahead and behind as git rev-list --left-right --count counts them; ancestors" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
@@ -837,6 +971,69 @@ test "branches made, renamed and deleted as git sees them: packed ones too, HEAD
     const head2 = (try git(root, &.{ "symbolic-ref", "HEAD" })).?;
     defer testing.allocator.free(head2);
     try testing.expectEqualStrings("refs/heads/side\n", head2);
+}
+
+test "a held lock stops a branch edit before anything moves; deleting keeps the ref whole; nested renames; folders pruned (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeBranchRepo(root);
+    var r = try openRepo(root);
+    defer r.deinit();
+    const main = (try r.resolve("refs/heads/main")).?;
+    const side = (try r.resolve("refs/heads/side")).?;
+    // HEAD.lock held: renaming the branch checked out changes nothing.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".git/HEAD.lock", .data = "" });
+    try testing.expectError(error.Locked, renameBranch(testing.allocator, &r, "main", "trunk"));
+    try tmp.dir.deleteFile(testing.io, ".git/HEAD.lock");
+    try testing.expect((try r.resolve("refs/heads/main")) != null);
+    try testing.expect((try r.resolve("refs/heads/trunk")) == null);
+    // config.lock held: neither a rename nor a delete happens.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".git/config.lock", .data = "" });
+    try testing.expectError(error.Locked, renameBranch(testing.allocator, &r, "side", "other"));
+    try testing.expectError(error.Locked, deleteBranch(&r, "side", side));
+    try tmp.dir.deleteFile(testing.io, ".git/config.lock");
+    try testing.expect((try r.resolve("refs/heads/side")) != null);
+    // A ref loose over a packed one, packed-refs locked: still the loose one.
+    try gitDo(root, &.{ "pack-refs", "--all" });
+    try gitDo(root, &.{ "update-ref", "refs/heads/side", "main" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".git/packed-refs.lock", .data = "" });
+    try testing.expectError(error.Locked, deleteRef(&r, "refs/heads/side", .{ .is = main }));
+    try tmp.dir.deleteFile(testing.io, ".git/packed-refs.lock");
+    try testing.expectEqualSlices(u8, &main, &(try r.resolve("refs/heads/side")).?);
+    // A branch renamed under its own name and back, as git does.
+    try renameBranch(testing.allocator, &r, "side", "side/sub");
+    try testing.expectEqualSlices(u8, &main, &(try r.resolve("refs/heads/side/sub")).?);
+    try renameBranch(testing.allocator, &r, "side/sub", "side");
+    try testing.expectEqualSlices(u8, &main, &(try r.resolve("refs/heads/side")).?);
+    // Deleting a/b/c prunes a/b and a.
+    try createBranch(testing.allocator, &r, "a/b/c", main);
+    try deleteBranch(&r, "a/b/c", main);
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, ".git/refs/heads/a", .{}));
+    // The branch checked out isn't deleted.
+    try testing.expectError(error.Changed, deleteBranch(&r, "main", main));
+}
+
+test "a clash is found past the listing's cap: packed branches all read (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeBranchRepo(root);
+    var r = try openRepo(root);
+    defer r.deinit();
+    const main = (try r.resolve("refs/heads/main")).?;
+    // A packed-refs file with more branches than the list keeps, `zz` last.
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    try text.appendSlice(testing.allocator, "# pack-refs with: peeled fully-peeled sorted \n");
+    for (0..max_refs + 1) |i| try text.print(testing.allocator, "{s} refs/heads/b{d:0>6}\n", .{ &object.hex(main), i });
+    try text.print(testing.allocator, "{s} refs/heads/zz\n", .{&object.hex(main)});
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".git/packed-refs", .data = text.items });
+    try testing.expectError(error.Exists, createBranch(testing.allocator, &r, "zz/child", main));
 }
 
 test "config edits keep a section's other keys, quote what git would, find quoted headers (#469)" {

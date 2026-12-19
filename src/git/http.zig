@@ -239,6 +239,14 @@ pub const Remote = struct {
     fn send(r: *Remote, method: Net.Method, url: []const u8, body: ?[]const u8, service: Service, limits: Net.Limits) Error!Got {
         var got = try r.exchange(method, url, body, service, limits);
         if (got.response.status == 401) {
+            // A 401 from where a redirect went: another server's question,
+            // not one the first's credentials answer (and they were never
+            // sent there).
+            if (!sameOrigin(url, got.response.url)) {
+                got.answer.deinit();
+                r.say("the server redirected to another that wants a password: set the remote's URL to where it went", .{});
+                return error.AuthNeeded;
+            }
             got.answer.deinit();
             if (r.auth != null) return r.refused();
             if (!sendsCredentials(r.https, r.loopback, r.proxied(r.https))) {
@@ -248,7 +256,13 @@ pub const Remote = struct {
             try r.askHelpers();
             got = try r.exchange(method, url, body, service, limits);
             if (got.response.status == 401) {
+                const here = sameOrigin(url, got.response.url);
                 got.answer.deinit();
+                // Erased only when the server they were sent to refused them.
+                if (!here) {
+                    r.say("the server redirected to another that wants a password: set the remote's URL to where it went", .{});
+                    return error.AuthNeeded;
+                }
                 return r.refused();
             }
         }
@@ -259,7 +273,8 @@ pub const Remote = struct {
             r.say("HTTP {d}: {f}", .{ got.response.status, printable(first) });
             return error.Remote;
         }
-        if (r.cred) |*c| if (!r.approved) {
+        // Stored only when the answer came from where they were sent.
+        if (r.cred) |*c| if (!r.approved and r.auth_origin != null and sameOrigin(r.auth_origin.?, got.response.url)) {
             r.approved = true;
             credential.approve(r.io, r.opts.helpers, c) catch {};
         };
@@ -505,6 +520,10 @@ const Server = struct {
                 return true;
             }
             try w.print("HTTP/1.1 301 Moved\r\nLocation: http://127.0.0.1:{d}/repo.git/info/refs?service=git-upload-pack\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{s.other});
+            return true;
+        }
+        if (std.mem.startsWith(u8, target, "/jump.git/")) {
+            try w.print("HTTP/1.1 301 Moved\r\nLocation: http://127.0.0.1:{d}/private.git/info/refs?service=git-upload-pack\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{s.other});
             return true;
         }
         if (std.mem.startsWith(u8, target, "/moved.git/")) {
@@ -772,6 +791,32 @@ test "a credential goes only to the origin it was given for: none after a redire
     try testing.expect(!sameOrigin("http://a.org/x", "https://a.org/x"));
     try testing.expect(!sameOrigin("http://a.org/x", "http://b.org/x"));
     try testing.expect(!sameOrigin("http://a.org:8080/x", "http://a.org/x"));
+}
+
+test "a 401 from where a redirect went isn't the first server's: no helper asked for it, none told to erase (#469)" {
+    if (@import("builtin").os.tag != .linux or @import("builtin").single_threaded) return error.SkipZigTest;
+    var rig: Rig = .{ .tmp = undefined };
+    try rig.init();
+    defer rig.deinit();
+    var far: Rig = .{ .tmp = undefined };
+    try far.init();
+    defer far.deinit();
+    rig.server.other = far.server.listener.socket.address.getPort();
+    try rig.tmp.dir.writeFile(testing.io, .{ .sub_path = "good", .data = "#!/bin/sh\necho \"$1\" >> \"$(dirname \"$0\")/log\"\n[ \"$1\" = get ] && printf 'username=u\\npassword=p w\\n'\nexit 0\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    var hb: [std.fs.max_path_bytes]u8 = undefined;
+    const helper = try std.fmt.bufPrint(&hb, "{s}/good", .{rig.root});
+    var ubuf: [128]u8 = undefined;
+    var remote = try Remote.open(testing.allocator, testing.io, rig.url(&ubuf, "/jump.git"), .{ .helpers = &.{helper} });
+    defer remote.deinit();
+    try testing.expectError(error.AuthNeeded, remote.advertise(.upload_pack));
+    try testing.expect(std.mem.indexOf(u8, remote.why(), "redirected") != null);
+    const log = rig.tmp.dir.readFileAlloc(testing.io, "log", testing.allocator, .limited(4096)) catch |e| switch (e) {
+        error.FileNotFound => try testing.allocator.dupe(u8, ""),
+        else => return e,
+    };
+    defer testing.allocator.free(log);
+    try testing.expectEqualStrings("", log);
+    try testing.expectEqual(@as(usize, 0), far.server.saw_auth);
 }
 
 test "loopback is an address, not a prefix; plain-http credentials only to loopback and never through a proxy" {

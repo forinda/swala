@@ -97,18 +97,24 @@ pub fn fill(io: std.Io, list: []const []const u8, c: *Credential) Error!bool {
         var quit = false;
         var lines = std.mem.splitScalar(u8, answer.items, '\n');
         while (lines.next()) |line| {
+            // A blank line ends the answer, as git reads it.
+            if (line.len == 0 and lines.index != null) break;
             const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
             const key = line[0..eq];
             const value = line[eq + 1 ..];
+            // Each new value copied before the old one goes: a failed
+            // copy leaves the field as it was.
             if (std.mem.eql(u8, key, "username")) {
+                const v = try c.gpa.dupe(u8, value);
                 if (c.username) |u| c.gpa.free(u);
-                c.username = try c.gpa.dupe(u8, value);
+                c.username = v;
             } else if (std.mem.eql(u8, key, "password")) {
+                const v = try c.gpa.dupe(u8, value);
                 if (c.password) |p| {
                     std.crypto.secureZero(u8, p);
                     c.gpa.free(p);
                 }
-                c.password = try c.gpa.dupe(u8, value);
+                c.password = v;
             } else if (std.mem.eql(u8, key, "quit")) {
                 quit = std.mem.eql(u8, value, "1") or std.mem.eql(u8, value, "true");
             }
@@ -181,10 +187,11 @@ fn runHelper(gpa: std.mem.Allocator, io: std.Io, h: []const u8, action: []const 
     child.stdin.?.writeStreamingAll(io, input.items) catch {};
     child.stdin.?.close(io);
     child.stdin = null;
-    const read = readAll(gpa, io, child.stdout.?, out);
-    if (read) |_| {} else |_| child.kill(io);
+    readAll(gpa, io, child.stdout.?, out) catch |e| {
+        child.kill(io); // reaps it too: no wait after
+        return e;
+    };
     const term = child.wait(io) catch return error.HelperFailed;
-    try read;
     if (term != .exited or term.exited != 0) return error.HelperFailed;
 }
 
@@ -311,4 +318,32 @@ test "a helper's quit=1 stops the search; one that fails is passed over" {
     const failing = [_][]const u8{ "!exit 3", "/nonexistent/helper", quitting[1] };
     try testing.expect(try fill(testing.io, &failing, &c));
     try testing.expectEqualStrings("u", c.username.?);
+}
+
+test "an answer ends at its blank line; a failed copy leaves no freed field behind (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeHelper(tmp.dir, "ends", "username=u\\npassword=p\\n\\npassword=evil\\n");
+    var a_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const list = [_][]const u8{try std.fmt.bufPrint(&a_buf, "{s}/ends", .{root})};
+    {
+        var c: Credential = .{ .gpa = testing.allocator, .protocol = "https", .host = "x.org" };
+        defer c.deinit();
+        try testing.expect(try fill(testing.io, &list, &c));
+        try testing.expectEqualStrings("p", c.password.?);
+    }
+    var i: usize = 0;
+    while (i < 64) : (i += 1) {
+        var fail: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = i });
+        var c: Credential = .{ .gpa = fail.allocator(), .protocol = "https", .host = "x.org" };
+        defer c.deinit();
+        c.username = fail.allocator().dupe(u8, "hint") catch continue;
+        _ = fill(testing.io, &list, &c) catch |e| {
+            try testing.expectEqual(error.OutOfMemory, e);
+            continue;
+        };
+    }
 }
