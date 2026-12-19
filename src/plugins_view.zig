@@ -154,10 +154,18 @@ fn off(c: *const config.Config, id: []const u8) bool {
     return config.Config.contains(c.disabled, id);
 }
 
-/// The newer version the index offers for installed `p`, if any.
-fn newerOf(pp: sw.PluginsPage, p: *const plugin.Plugin) ?*const suggest.Entry {
+/// What the index offers for installed `p`: a newer version; for a
+/// distribution's plugin (#400) any other, as the copy installed for the
+/// user is used over the built-in one whatever their versions.
+pub fn newerOf(pp: sw.PluginsPage, p: *const plugin.Plugin) ?*const suggest.Entry {
     const ix = pp.index orelse return null;
+    return offerFor(ix, p);
+}
+
+/// `newerOf` over an index (the app counts the updates badge by it).
+pub fn offerFor(ix: *const suggest.Index, p: *const plugin.Plugin) ?*const suggest.Entry {
     const e = plugin_index.find(ix, p.id) orelse return null;
+    if (p.source == .distribution) return if (std.mem.eql(u8, e.version, p.version)) null else e;
     return if (sw.isNewer(e.version, p.version)) e else null;
 }
 
@@ -494,12 +502,17 @@ pub const State = struct {
             if (installed) |p| {
                 const mine = p.source == .user and pp.root != null;
                 if (newerOf(pp, p)) |e| {
-                    const t = try std.fmt.allocPrint(a, "Update {s} to {s}", .{ p.name, e.version });
+                    // A distribution's: the index's installed as the user's copy (#400).
+                    const over = p.source == .distribution;
+                    const t = if (over)
+                        try std.fmt.allocPrint(a, "Install {s} {s} over the built-in", .{ p.name, e.version })
+                    else
+                        try std.fmt.allocPrint(a, "Update {s} to {s}", .{ p.name, e.version });
                     const bw = @ceil(zui.text.width(f.faces, t, f.theme.text.body * sc)) + 2 * pad_b;
-                    if (try ws.button(f, @src(), .{ .x = ax, .y = y, .w = bw, .h = bh }, t, .{ .kind = .primary, .disabled = busy or !mine })) {
+                    if (try ws.button(f, @src(), .{ .x = ax, .y = y, .w = bw, .h = bh }, t, .{ .kind = .primary, .disabled = busy or pp.root == null or e.sha256.len != 64 or e.url.len == 0 })) {
                         var buf: [suggest.max_url]u8 = undefined;
-                        const was = if (pp.io) |io| plugin_install.sourceOf(io, pp.root.?, p.id, &buf) else null;
-                        s.ask(e, if (was) |src| std.mem.eql(u8, src, e.source) else false, &out);
+                        const was = if (over) null else if (pp.io) |io| plugin_install.sourceOf(io, pp.root.?, p.id, &buf) else null;
+                        s.ask(e, over or (if (was) |src| std.mem.eql(u8, src, e.source) else false), &out);
                     }
                     ax += bw + @round(8 * sc);
                 }
@@ -999,7 +1012,8 @@ test "the list (#348): searched by text and @ words; the filter menu adds its wo
     try h.search("@builtin");
     try testing.expect(h.node(.treeitem, "Rust") != null and h.node(.treeitem, "Pets") == null);
     try h.search("@updates");
-    try testing.expect(h.node(.treeitem, "Pets") != null and h.node(.treeitem, "Rust") == null);
+    // Rust is a distribution's, the index's version another (#400): offered too.
+    try testing.expect(h.node(.treeitem, "Pets") != null and h.node(.treeitem, "Rust") != null);
     try h.search("@contributes:formatters");
     try testing.expect(h.node(.treeitem, "Pets") != null and h.node(.treeitem, "Rust") == null);
     try h.search("@contributes:language_servers");
@@ -1079,8 +1093,20 @@ test "the details tab (#348): the manifest; Use, Update asked first from another
     h.details = "rust";
     try h.frame();
     try testing.expect(!h.has("More for Rust")); // nothing to remove
-    try testing.expect(h.node(.button, "Update Rust to 0.9.0") == null); // older
     try testing.expect(h.node(.label, "Comes with your system: it can only be turned off · swala >=0.1.0") != null);
+}
+
+test "the details tab (#400): a distribution's plugin is offered the index's version, older or newer, installed as the user's copy" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.details = "rust";
+    try h.frame();
+    // The built-in 1.0.0, the index's 0.9.0: still offered, as the user's copy wins.
+    try h.click(.button, "Install Rust 0.9.0 over the built-in");
+    try testing.expectEqualStrings("rust", h.out.install.?);
+    // @updates lists it.
+    try testing.expect(matches(.{ .updates = true }, &h.config, h.page, .{ .installed = &h.installed[1] }));
 }
 
 test "the details tab (#348): one offered; Install asks first for one not reviewed; its README" {

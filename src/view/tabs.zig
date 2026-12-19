@@ -60,6 +60,16 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     if (rect.h == 0) return false;
     if (v.files == null) return false;
     try adopt(v);
+    // Files opened beside the stand-in without being shown (Replace all):
+    // the first shows in its place, a page over it kept (review of #413).
+    var changed_here = false;
+    if (v.tabs.items.len > 1) if (shownIndex(v)) |i| if (v.tabs.items[i].stand_in) {
+        const other = v.tabs.items[if (i == 0) 1 else 0];
+        const w, const a, const st, const pl = .{ v.welcome_shown, v.about_shown, v.settings_shown, v.plugin_tab_shown };
+        try v.showOpen(other);
+        v.welcome_shown, v.about_shown, v.settings_shown, v.plugin_tab_shown = .{ w, a, st, pl };
+        changed_here = true;
+    };
     // zui's strip paints only tabs lit (hovered, chosen): the row is
     // the app's, else it shows through.
     try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
@@ -165,10 +175,10 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         try divider.vertical(f, @round(n.bounds.x + n.bounds.w), rect.y, rect.h);
     };
     if (r.moved) |m| {
-        if (m.from < off or m.to < off) return false; // the pages stay first
+        if (m.from < off or m.to < off) return changed_here; // the pages stay first
         const o = v.tabs.orderedRemove(m.from - off);
         v.tabs.insertAssumeCapacity(m.to - off, o);
-        return false;
+        return changed_here;
     }
     if (r.closed.len > 0) {
         // Each asked once; by file, as closing one moves the others'
@@ -201,16 +211,41 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         try v.showOpen(list[sel - off]);
         return true;
     }
-    return false;
+    return changed_here;
 }
 
-/// The only file is an untitled one nobody typed in, under the Welcome
-/// or Settings tab: there only because the view always has a document, so the strip
-/// leaves it out.
+/// The only file is the view's stand-in (#411), or an untitled one nobody
+/// typed in under a page tab: there only because the view always has a
+/// document, so the strip leaves it out.
 fn placeholder(v: *const View) bool {
-    if (!(v.welcome or v.about or v.settings_tab or v.plugin_tab) or v.tabs.items.len != 1) return false;
-    const d = &v.tabs.items[0].doc;
-    return d.isUntitled() and !d.modified();
+    if (v.tabs.items.len != 1) return false;
+    const o = v.tabs.items[0];
+    if (o.stand_in) return true;
+    if (!(v.welcome or v.about or v.settings_tab or v.plugin_tab)) return false;
+    return o.doc.isUntitled() and !o.doc.modified();
+}
+
+/// The stand-in shows (#411): no file open in the group, no page over it.
+pub fn emptyShown(v: *const View) bool {
+    if (v.pageShown() or v.files == null) return false;
+    const i = shownIndex(v) orelse return false;
+    return v.tabs.items[i].stand_in;
+}
+
+/// The stand-in dropped once `shown` (another file) shows in its place.
+pub fn dropStandIn(v: *View, shown: *Files.Open) void {
+    const fs = v.files orelse return;
+    var k: usize = 0;
+    while (k < v.tabs.items.len) {
+        const o = v.tabs.items[k];
+        if (o == shown or !o.stand_in) {
+            k += 1;
+            continue;
+        }
+        _ = v.tabs.orderedRemove(k);
+        if (std.mem.indexOfScalar(*Files.Open, v.mru.items, o)) |m| _ = v.mru.orderedRemove(m);
+        if (!groups.elsewhere(v, o)) fs.close(o);
+    }
 }
 
 /// Shows the next file (`by` 1) or the previous (-1), wrapping.
@@ -244,6 +279,8 @@ pub fn closeShownTab(v: *View) !void {
     }
     if (v.files == null) return;
     const i = shownIndex(v) orelse return;
+    // Nothing open (#411): nothing to close.
+    if (v.tabs.items[i].stand_in) return;
     _ = try v.closeTab(v.tabs.items[i]);
 }
 
@@ -301,11 +338,13 @@ pub fn closeTabNow(v: *View, o: *Files.Open) !void {
         groups.closeActive(v);
         v.group_focus = true;
     } else if (n == 1) {
-        // Never none behind the view: an untitled one in its place,
-        // kept out of the strip under the Welcome tab (`placeholder`).
+        // Never none behind the view: a stand-in in its place (#411),
+        // never a tab, the empty page over it; Welcome isn't opened for it.
         const u = try fs.untitled();
+        u.stand_in = true;
         try v.showOpen(u);
-        try v.showWelcome();
+        // A Welcome tab still open is the neighbour shown.
+        if (v.welcome) try v.showWelcome();
     } else if (was_shown) {
         // The one used last, else its neighbour (#142).
         const next = for (v.mru.items) |m| {

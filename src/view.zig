@@ -320,8 +320,12 @@ pub const View = struct {
     completion: @import("view/completion.zig").State = .{},
     /// A plugin suggested for the file shown (#217).
     suggestion: @import("view/suggest_bar.zig").State = .{},
-    /// The Markdown preview in this group's text's place (#211).
+    /// The Markdown preview in this group's text's place (#211): kept
+    /// by `syncPreview` from `md_preview_of` and the file shown.
     md_preview_shown: bool = false,
+    /// The file whose preview this group shows when it's shown (#394):
+    /// its `Files.Open.serial` (`previewKey`), 0 for none.
+    md_preview_of: u64 = 0,
     /// What the Markdown preview parsed and measured (#211).
     md_preview: @import("view/markdown_preview.zig").Preview = .{},
     /// The first line of text in view, as last drawn (the preview follows it).
@@ -676,8 +680,6 @@ pub const View = struct {
         v.editor = editor;
         v.document = document;
         v.syntax = colors;
-        if (document) |d| if (d.marked_binary)
-            v.say(.warning, "{f} is marked binary in .gitattributes: editing it may damage it.", .{std.unicode.fmtUtf8(std.fs.path.basename(d.path))});
         v.lines = .init(text);
         v.preedit = .{};
         v.drag_from = null;
@@ -710,6 +712,8 @@ pub const View = struct {
         v.settings_shown = false;
         v.about_shown = false;
         v.plugin_tab_shown = false;
+        v.syncPreview();
+        tabs.dropStandIn(v, o);
         if (!o.doc.isUntitled()) v.noteRecent(.file, o.doc.path);
         try tabs.noteUsed(v, o);
     }
@@ -732,6 +736,11 @@ pub const View = struct {
         if (v.about_shown) {
             const page: zui.DrawList.Rect = .{ .x = col.x, .y = col.y + notice_h, .w = col.w, .h = @max(0, col.h - notice_h) };
             _ = try v.buildAbout(f, page);
+            return;
+        }
+        if (@import("view/binary_page.zig").shown(v)) {
+            const page: zui.DrawList.Rect = .{ .x = col.x, .y = col.y + notice_h, .w = col.w, .h = @max(0, col.h - notice_h) };
+            try @import("view/binary_page.zig").build(v, f, page);
             return;
         }
         if (v.md_preview_shown) {
@@ -772,10 +781,11 @@ pub const View = struct {
     /// `markdown_preview` (#211): the shown Markdown file's preview in a
     /// new group right of this one; the keys stay with the text.
     pub fn markdownPreview(v: *View) !void {
-        if (!v.markdownShown()) return v.say(.info, "Show a Markdown file to preview it.", .{});
+        if (!v.markdownShown()) return v.say(.info, "Only Markdown files have a preview.", .{});
         const was = v.group;
         if (!try @import("view/groups.zig").split(v)) return;
-        v.md_preview_shown = true;
+        v.md_preview_of = v.previewKey();
+        v.syncPreview();
         @import("view/groups.zig").focus(v, was);
     }
 
@@ -783,12 +793,29 @@ pub const View = struct {
     /// or the text again.
     pub fn toggleMarkdownPreview(v: *View) Editor.Error!void {
         if (v.md_preview_shown) {
+            v.md_preview_of = 0;
             v.md_preview_shown = false;
             v.group_focus = true;
             return;
         }
-        if (!v.markdownShown()) return v.say(.info, "Show a Markdown file to preview it.", .{});
-        v.md_preview_shown = true;
+        if (!v.markdownShown()) return v.say(.info, "Only Markdown files have a preview.", .{});
+        v.md_preview_of = v.previewKey();
+        v.syncPreview();
+    }
+
+    /// The file shown, as `md_preview_of` names it: its serial among the
+    /// files open, or, with no `files` (one document), any key but 0.
+    fn previewKey(v: *const View) u64 {
+        if (v.document == null) return 0;
+        if (tabs.shownIndex(v)) |i| return v.tabs.items[i].serial;
+        return if (v.files == null) std.math.maxInt(u64) else 0;
+    }
+
+    /// The preview shows only for the file it was asked for (#394), and
+    /// only while that file is Markdown: another file shown in the group
+    /// is its text, the preview's file shown again its preview.
+    pub fn syncPreview(v: *View) void {
+        v.md_preview_shown = v.md_preview_of != 0 and v.md_preview_of == v.previewKey() and v.markdownShown();
     }
 
     /// Puts `path` first in the recent list, kept at once; a file inside
@@ -971,9 +998,11 @@ pub const View = struct {
         }
     }
 
-    /// `reload_plugins` (#275): the app scans the plugins folders again.
+    /// `reload_plugins` (#275): the app scans the plugins folders again,
+    /// and the plugins index is fetched again.
     pub fn reloadPlugins(v: *View) Editor.Error!void {
         v.plugins_reload = true;
+        @import("view/suggest_bar.zig").refetch(v);
     }
 
     /// The bottom panes take the text's room, or give it back; with none
@@ -1243,6 +1272,9 @@ pub const View = struct {
     }
 
     pub fn build(v: *View, f: *zui.Ui.Frame) !void {
+        // The file shown may have changed by any path (a tab closed, a
+        // link followed): the preview only for its own file (#394).
+        v.syncPreview();
         // The window's zoom (#191): this frame at the last one's, the
         // next at a new one.
         const want = @as(f32, @floatFromInt(v.window_zoom)) / 100;
@@ -1422,6 +1454,15 @@ pub const View = struct {
                 f.focus(here_id);
                 f.redraw_in = 0;
             } else if (!v.review.shown) f.focus(here_id);
+        } else if (tabs.emptyShown(v) and !v.diff_view.shown) {
+            const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            if (try @import("view/empty_page.zig").build(f, page, &v.keymap)) |a| {
+                v.menu_action = a;
+                f.redraw_in = 0;
+            }
+        } else if (@import("view/binary_page.zig").shown(v) and !v.diff_view.shown) {
+            const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            try @import("view/binary_page.zig").build(v, f, page);
         } else if (v.md_preview_shown and !v.diff_view.shown) {
             const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
             if (try @import("view/markdown_preview.zig").build(v, f, page)) |a| try v.followPreview(f, a);
@@ -1780,11 +1821,49 @@ test "#17: Enter gives a line the document's line ending; a file marked binary s
     defer bin.deinit();
     try h.view.show(&bin.editor, &bin, null);
     try h.frame();
+    // Its page first (#396); opened anyway, said.
+    h.clickNode(.button, "Open Anyway");
+    try h.frame();
+    try h.frame();
     try std.testing.expect(h.view.notice.revealed);
     try std.testing.expectEqualStrings("x.bin is marked binary in .gitattributes: editing it may damage it.", h.view.notice.text());
     h.key(.enter, .{});
     try h.frame();
     try std.testing.expectEqualStrings("\nx", bin.editor.buffer.text.copy(0, buf[0..bin.editor.buffer.text.len()]));
+}
+
+test "#396: a binary file shows a page saying so, not its bytes; typing changes nothing; Open Anyway shows the text" {
+    const harness = @import("view/test_harness.zig");
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "logo.png", .data = "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "notes.txt", .data = "plain words, caf\xc3\xa9\n" });
+    var bin = try Document.open(std.testing.allocator, io, tmp.dir, "logo.png");
+    defer bin.deinit();
+    var txt = try Document.open(std.testing.allocator, io, tmp.dir, "notes.txt");
+    defer txt.deinit();
+    defer h.view.show(&h.editor, null, null) catch {}; // before the documents go
+    try h.view.show(&bin.editor, &bin, null);
+    try h.frame();
+    _ = harness.nodeOf(&h.ui, .region, "logo.png: binary file") orelse return error.TestNoPage;
+    _ = harness.nodeOf(&h.ui, .label, "This file is binary and isn't shown.") orelse return error.TestNoWords;
+    h.w.inject(.{ .text = .init("x") });
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.expect(!bin.modified());
+    h.clickNode(.button, "Open Anyway");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(null, harness.nodeOf(&h.ui, .region, "logo.png: binary file"));
+    _ = harness.docNode(&h.ui);
+    // Text without a NUL: its text at once.
+    try h.view.show(&txt.editor, &txt, null);
+    try h.frame();
+    try std.testing.expectEqual(null, harness.nodeOf(&h.ui, .region, "notes.txt: binary file"));
 }
 
 test "Ctrl+, and the palette's open_settings open the Settings tab (#123); Ctrl+W closes it, not the file" {

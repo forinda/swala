@@ -366,7 +366,11 @@ pub const Startup = struct {
         s.opened = if (path) |p| s.files.open(p) catch |e| {
             s.open_error = e;
             return error.CannotOpen;
-        } else try s.files.untitled();
+        } else blk: {
+            const u = try s.files.untitled();
+            u.stand_in = true;
+            break :blk u;
+        };
         try s.files.parse(s.opened);
         s.phases.mark(io, .file);
 

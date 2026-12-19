@@ -129,7 +129,7 @@ fn beginSection(f: *zui.Ui.Frame, x: f32, y: *f32, w: f32, line: f32, n: usize, 
 
 /// A link `name` on the left of `rect`, `detail` (keys, a folder)
 /// muted on the right in what's left; true when followed.
-fn entry(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, name: []const u8, detail: []const u8, key: usize) !bool {
+pub fn entry(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, name: []const u8, detail: []const u8, key: usize) !bool {
     const size = f.theme.text.body * f.scale;
     const name_w = @min(rect.w, zui.text.width(f.faces, name, size) + 2 * f.scale);
     const spans = [_]zui.widgets.RichSpan{.{ .start = 0, .end = @intCast(name.len), .link = name }};

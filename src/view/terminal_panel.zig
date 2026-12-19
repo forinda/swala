@@ -42,6 +42,7 @@ const keys = @import("../terminal/keys.zig");
 const Colors = @import("../terminal/colors.zig").Colors;
 const env_probe = @import("../env_probe.zig");
 const profiles_mod = @import("../terminal/profiles.zig");
+const divider = @import("../divider.zig");
 const Profile = profiles_mod.Profile;
 const log = std.log.scoped(.swala);
 
@@ -600,7 +601,11 @@ pub const Terminals = struct {
         var names: [max_terms][64]u8 = undefined;
         for (p.list.items, 0..) |t, i| labels_buf[i] = t.label(&names[i]);
         var sel = p.active;
-        const strip: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = @max(0, rect.w - buttons - pad), .h = ch };
+        // The tabs end a gap before the buttons, a divider in its middle:
+        // the last tab's close button isn't read as one of them.
+        const bx = rect.x + rect.w - buttons - pad / 2;
+        const gap = 2 * pad;
+        const strip: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = @max(0, bx - gap - rect.x), .h = ch };
         const r = try zui.widgets.tabBar(f, @src(), strip, labels_buf[0..p.list.items.len], &sel, .{ .label = "Terminals", .closable = true, .reorder = true });
         if (r.moved) |mv| {
             const t = p.list.orderedRemove(mv.from);
@@ -612,7 +617,7 @@ pub const Terminals = struct {
             k -= 1;
             p.close(r.closed[k], f.sources);
         }
-        const bx = rect.x + rect.w - buttons - pad / 2;
+        try divider.vertical(f, @round(bx - gap / 2), rect.y + pad / 2, ch - pad);
         if (try zui.widgets.iconButton(f, @src(), .{ .x = bx, .y = rect.y, .w = ch, .h = ch }, zui.icons.lucide.plus, "New Terminal", .{ .variant = .flat })) p.openNew();
         if (try zui.widgets.iconButton(f, @src(), .{ .x = bx + ch, .y = rect.y, .w = ch, .h = ch }, zui.icons.lucide.x, "Hide Terminal", .{ .variant = .flat })) p.toggle();
 

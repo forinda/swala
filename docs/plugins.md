@@ -265,7 +265,9 @@ marketplace, in the side bar in the explorer's place:
   off), Open README in the Markdown preview, its settings in the settings window), its tags, and a switch turning it
   on or off (`plugins.disabled`). Then two tabs: **General**, its `README.md` and everything it contributes, and
   **Settings**, its settings with their values and where each is set. A plugin from an index other than swala's own
-  is asked about before it installs.
+  is asked about before it installs. A distribution's plugin is offered the index's version whenever the two differ
+  ("Install <name> <version> over the built-in", also under `@updates`): it installs as your copy, which is used
+  over the built-in one.
 
 Settings' sidebar lists the plugins with settings; its **Plugins** row shows this view.
 
@@ -290,7 +292,7 @@ From a terminal: `swala --plugin install <id>`, `swala --plugin update <id>`, `s
 
 The index is `plugins.sources` in config.json, the [plugins repo](https://github.com/forinda/swala-plugins)'s by
 default, fetched over HTTPS at most once a day and kept in `~/.cache/swala/plugins/index.json`;
-`swala --plugin update` always fetches it, and `swala --plugin install <id>` fetches it again when the id isn't in
+`reload_plugins` and `swala --plugin update` always fetch it, and `swala --plugin install <id>` fetches it again when the id isn't in
 the kept one (a plugin published since). Add your own index
 (`https` only) to `sources`; a plugin whose id the plugins repo also has comes from the plugins repo. Plugins from any
 other source are marked "Not reviewed: from <host>" and install only once you confirm. A plugin's grammars and

@@ -49,6 +49,30 @@ test "lsp (#379 review): a card too tall for either side stays in the window; Ct
     try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "Documentation"));
 }
 
+test "lsp (#397): the card stays within the text, not over the panel below it" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("a\nb\nc\nd\ne\nconst abc = 1;\nf\ng\n");
+    defer r.deinit();
+    // The problems panel below the text.
+    try r.view.toggleProblems();
+    try r.frame();
+    const text = harness.docNode(&r.ui).bounds;
+    r.w.inject(.{ .pointer_motion = r.at(5, 7.5) });
+    try r.frame();
+    r.w.advance(View.hover_rest_ms + 10);
+    try r.frame();
+    var long: std.ArrayList(u8) = .empty;
+    defer long.deinit(std.testing.allocator);
+    try long.appendSlice(std.testing.allocator, "{\"contents\":{\"kind\":\"markdown\",\"value\":\"");
+    for (0..60) |k| try long.print(std.testing.allocator, "Line {d}.\\n\\n", .{k});
+    try long.appendSlice(std.testing.allocator, "\"}}");
+    try r.answer("textDocument/hover", long.items);
+    const card = nodeOf(&r.ui, .tooltip, "Documentation") orelse return error.TestExpectedCard;
+    try std.testing.expect(card.bounds.y >= text.y - 0.5);
+    try std.testing.expect(card.bounds.y + card.bounds.h <= text.y + text.h + 0.5);
+}
+
 test "lsp: the pointer resting on a name asks the server; the whole answer is a card until the pointer leaves it and the name (#367)" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;
