@@ -376,6 +376,23 @@ fn checkWorkTree(io: std.Io, root: std.Io.Dir, entries: []const index.Entry, ind
     for (spawned[0..k]) |t| t.join();
 }
 
+/// Whether `e`'s file differs from its entry, looked at whatever its
+/// flags say and without trusting its stat data (a checkout about to
+/// replace it, #469): a FIFO, socket or device is a change, never
+/// opened; the executable bit as `core.fileMode` says.
+pub fn changedOnDisk(io: std.Io, root: std.Io.Dir, e: index.Entry, config: Config) bool {
+    if (e.mode & 0o170000 == 0o160000) return false; // a submodule
+    const st = root.statFile(io, e.path, .{ .follow_symlinks = false }) catch return true;
+    switch (st.kind) {
+        .sym_link => if (!isLink(e.mode)) return true,
+        .file => if (isLink(e.mode) and config.symlinks) return true,
+        else => return true,
+    }
+    var buf: [64 << 10]u8 = undefined;
+    const oid = hashFile(io, root, e.path, st, &buf) catch return true;
+    return !std.mem.eql(u8, &oid, &e.oid) or execChanged(e, st, config);
+}
+
 /// One entry's file against the index: its unstaged change.
 fn check(io: std.Io, root: std.Io.Dir, e: index.Entry, index_mtime: ?i128, config: Config, buf: []u8) Code {
     if (e.stage != 0 or e.skip_worktree or e.assume_valid) return .none;

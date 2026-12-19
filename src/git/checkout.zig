@@ -121,8 +121,9 @@ pub fn plan(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, from: ?Oid, to: Oid
     defer dir.close(io);
     // Entries status trusts without looking (assume-unchanged,
     // skip-worktree): their files read and hashed, as git switch does.
+    const config = status_.Config.read(gpa, io, repo);
     for (entries) |e| if (e.stage == 0 and (e.assume_valid or e.skip_worktree)) {
-        if (try differsOnDisk(a, io, dir, e)) try local.put(a, e.path, {});
+        if (differsOnDisk(io, dir, e, config)) try local.put(a, e.path, {});
     };
     // Paths out of the work tree, from either tree: refused before
     // anything else is looked at.
@@ -146,14 +147,11 @@ pub fn plan(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, from: ?Oid, to: Oid
 
 /// Whether `e`'s file differs from its entry (a skip-worktree file not
 /// there doesn't: git leaves those out of the work tree).
-fn differsOnDisk(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, e: index.Entry) !bool {
-    const st = dir.statFile(io, e.path, .{ .follow_symlinks = false }) catch return !e.skip_worktree;
-    const data = if (st.kind == .sym_link) blk: {
-        var lb: [std.fs.max_path_bytes]u8 = undefined;
-        const n = dir.readLink(io, e.path, &lb) catch return true;
-        break :blk try a.dupe(u8, lb[0..n]);
-    } else dir.readFileAlloc(io, e.path, a, .limited(1 << 30)) catch return true;
-    return !std.mem.eql(u8, &object.hash(.blob, data), &e.oid);
+fn differsOnDisk(io: std.Io, dir: std.Io.Dir, e: index.Entry, config: status_.Config) bool {
+    if (e.skip_worktree) {
+        _ = dir.statFile(io, e.path, .{ .follow_symlinks = false }) catch return false;
+    }
+    return status_.changedOnDisk(io, dir, e, config);
 }
 
 /// A path a checkout may write or delete: one git would (`index.validPath`),
@@ -313,7 +311,7 @@ pub fn apply(io: std.Io, repo: *Repo, p: *const Plan) Error!void {
     {
         var now = (repo.readIndex(gpa) catch return error.Unreadable) orelse index.Index{ .version = p.index_version, .entries = &.{}, .arena = .init(gpa) };
         defer now.arena.deinit();
-        if (!sameEntries(now.entries, p.entries)) return error.Changed;
+        if (now.version != p.index_version or !sameEntries(now.entries, p.entries)) return error.Changed;
     }
     // Every blob the new tree needs read once before anything is deleted:
     // one missing stops it with the work tree untouched.
@@ -376,7 +374,10 @@ pub fn apply(io: std.Io, repo: *Repo, p: *const Plan) Error!void {
 fn sameEntries(a: []const index.Entry, b: []const index.Entry) bool {
     if (a.len != b.len) return false;
     for (a, b) |x, y| {
-        if (!std.mem.eql(u8, x.path, y.path) or !std.mem.eql(u8, &x.oid, &y.oid) or x.mode != y.mode or x.stage != y.stage) return false;
+        // Every field the new index carries over: a flag set since (by
+        // `git update-index`) isn't lost by writing the old entry back.
+        if (!std.mem.eql(u8, x.path, y.path) or !std.mem.eql(u8, &x.oid, &y.oid) or x.mode != y.mode or x.stage != y.stage or
+            x.assume_valid != y.assume_valid or x.skip_worktree != y.skip_worktree or x.intent_to_add != y.intent_to_add) return false;
     }
     return true;
 }
@@ -389,11 +390,12 @@ fn place(io: std.Io, dir: std.Io.Dir, path: []const u8, data: []const u8, mode: 
     var rand: [8]u8 = undefined;
     io.random(&rand);
     var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const base = std.fs.path.basename(path);
+    // A short name of its own: the file's name may already be as long
+    // as a name can be.
     const tmp = if (std.fs.path.dirname(path)) |d|
-        std.fmt.bufPrint(&tmp_buf, "{s}/.{s}.swala-{x}", .{ d, base, rand }) catch return error.Unwritable
+        std.fmt.bufPrint(&tmp_buf, "{s}/.swala-{x}", .{ d, rand }) catch return error.Unwritable
     else
-        std.fmt.bufPrint(&tmp_buf, ".{s}.swala-{x}", .{ base, rand }) catch return error.Unwritable;
+        std.fmt.bufPrint(&tmp_buf, ".swala-{x}", .{rand}) catch return error.Unwritable;
     if (mode & 0o170000 == 0o120000) {
         dir.symLink(io, data, tmp, .{}) catch return error.Unwritable;
     } else {
@@ -666,6 +668,72 @@ test "nothing touched when index.lock is held or a blob is missing; an empty fol
     try apply(testing.io, &r, &p);
     const st = try tmp.dir.statFile(testing.io, "dir", .{});
     try testing.expectEqual(std.Io.File.Kind.file, st.kind);
+}
+
+test "assume-unchanged checked as status would: a FIFO not opened, the executable bit counted (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeTwoBranches(tmp.dir, root);
+    var r = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+    defer r.deinit();
+    const main = try oidOf(&r, "refs/heads/main");
+    const side = try oidOf(&r, "refs/heads/side");
+    try gitDo(root, &.{ "update-index", "--assume-unchanged", "edit" });
+    {
+        // Only the mode changed.
+        try tmp.dir.setFilePermissions(testing.io, "edit", .fromMode(0o755), .{});
+        var p = try plan(testing.allocator, testing.io, &r, main, side);
+        defer p.deinit();
+        try testing.expectEqual(1, p.blocked.len);
+        try testing.expectEqualStrings("edit", p.blocked[0].path);
+        try tmp.dir.setFilePermissions(testing.io, "edit", .fromMode(0o644), .{});
+    }
+    {
+        // A FIFO in its place: blocked, never opened (it'd wait forever).
+        try tmp.dir.deleteFile(testing.io, "edit");
+        var fb: [std.fs.max_path_bytes]u8 = undefined;
+        const fifo = try std.fmt.bufPrintSentinel(&fb, "{s}/edit", .{root}, 0);
+        try testing.expectEqual(0, std.os.linux.mknodat(std.os.linux.AT.FDCWD, fifo, std.os.linux.S.IFIFO | 0o644, 0));
+        var p = try plan(testing.allocator, testing.io, &r, main, side);
+        defer p.deinit();
+        try testing.expectEqual(1, p.blocked.len);
+        try testing.expectEqualStrings("edit", p.blocked[0].path);
+    }
+}
+
+test "an index written since the plan with only a flag changed is refused; a 255-byte name is written (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeTwoBranches(tmp.dir, root);
+    // side gets a file with a 255-byte name.
+    const long_buf: [255]u8 = @splat('n');
+    const long: []const u8 = &long_buf;
+    try gitDo(root, &.{ "checkout", "-q", "side" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = long, .data = "long\n" });
+    try gitDo(root, &.{ "add", long });
+    try gitDo(root, &.{ "commit", "-q", "-m", "long" });
+    try gitDo(root, &.{ "checkout", "-q", "main" });
+    var r = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+    defer r.deinit();
+    const main = try oidOf(&r, "refs/heads/main");
+    const side = try oidOf(&r, "refs/heads/side");
+    {
+        var p = try plan(testing.allocator, testing.io, &r, main, side);
+        defer p.deinit();
+        try gitDo(root, &.{ "update-index", "--assume-unchanged", "keep" });
+        try testing.expectError(error.Changed, apply(testing.io, &r, &p));
+        try gitDo(root, &.{ "update-index", "--no-assume-unchanged", "keep" });
+    }
+    var p = try plan(testing.allocator, testing.io, &r, main, side);
+    defer p.deinit();
+    try apply(testing.io, &r, &p);
+    _ = try tmp.dir.statFile(testing.io, long, .{});
 }
 
 test "a link where a file goes isn't followed when empty folders are taken away (#469)" {

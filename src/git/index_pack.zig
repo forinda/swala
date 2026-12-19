@@ -308,7 +308,7 @@ fn resolveAll(gpa: std.mem.Allocator, bytes: []const u8, entries: []Entry, limit
             // Its result held beside its bases while it's hashed: within
             // `max_held` before it's made.
             const size = delta.resultSize(d) catch |err| return mapErr(err);
-            if (held + size > limits.max_held) return error.TooLarge;
+            if (held > limits.max_held or size > limits.max_held - held) return error.TooLarge;
             const res = delta.apply(gpa, top.data, d, limits.max_object) catch |err| return mapErr(err);
             child.kind = top.kind;
             child.oid = object.hash(top.kind, res);
@@ -772,4 +772,38 @@ test "reference deltas before their bases, a long chain backwards: each resolved
     try testing.expectEqualSlices(u8, want, got.idx);
     // Linear: a few allocations an object, not one per object per round.
     try testing.expect(counting.allocations < 20 * n);
+}
+
+test "a delta claiming a result of 2^64-1 bytes is refused, not an overflow (#469)" {
+    const gpa = testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try out.appendSlice(gpa, "PACK\x00\x00\x00\x02\x00\x00\x00\x02");
+    // A one-byte blob.
+    const base_at = out.items.len;
+    try appendHeader(gpa, &out, 3, 1);
+    const zb = try write.zlibStored(gpa, "x");
+    defer gpa.free(zb);
+    try out.appendSlice(gpa, zb);
+    // An offset delta from it: base size 1, result size 2^64-1, no ops.
+    const delta_at = out.items.len;
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(gpa);
+    try body.append(gpa, 1);
+    var big: u64 = std.math.maxInt(u64);
+    while (big >= 0x80) : (big >>= 7) try body.append(gpa, @as(u8, @intCast(big & 0x7f)) | 0x80);
+    try body.append(gpa, @intCast(big));
+    try appendHeader(gpa, &out, 6, body.items.len);
+    try out.append(gpa, @intCast(delta_at - base_at)); // < 128: one byte
+    const zd = try write.zlibStored(gpa, body.items);
+    defer gpa.free(zd);
+    try out.appendSlice(gpa, zd);
+    var sum: [20]u8 = undefined;
+    std.crypto.hash.Sha1.hash(out.items, &sum, .{});
+    try out.appendSlice(gpa, &sum);
+    if (index(gpa, null, out.items, .{})) |got| {
+        var g = got;
+        g.deinit(gpa);
+        return error.TestUnexpectedResult;
+    } else |e| try testing.expect(e == error.TooLarge or e == error.Malformed);
 }

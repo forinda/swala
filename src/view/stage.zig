@@ -190,6 +190,7 @@ fn say(v: *View, t: Target, e: anyerror) void {
         error.NotTracked => "Only regular files can be staged here.",
         error.Changed => "Git's index changed while staging (another program staged this file); look again and retry.",
         error.Conflicted => "The file is in conflict: settle it, then stage the whole file.",
+        error.Ambiguous => "Part of a change that's partly staged already: pick all of its removed lines, or stage the whole change.",
         else => "Git's index couldn't be written.",
     }});
     std.log.scoped(.swala).warn("staging {s}: {t}", .{ t.path, e });

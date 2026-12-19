@@ -35,6 +35,9 @@ pub const Error = error{
     NoChange,
     /// The file is in conflict (a merge's stages, none settled).
     Conflicted,
+    /// Lines picked from part of a replacement already staged: which of
+    /// its new lines they stand for can't be told.
+    Ambiguous,
 } || write.Error;
 
 /// A file in its repository.
@@ -331,7 +334,10 @@ pub fn stageLines(c: *Ctx, head_lines: []const u32, work_lines: []const u32) Err
                 try removed.put(a, y, {});
             } else if (replacedBy(staged, x)) |h| {
                 // Replaced in the index already: what replaced it goes
-                // in its place (only where the file differs from it).
+                // in its place (only where the file differs from it),
+                // when every line it replaced is picked; part of it is
+                // refused before anything's written.
+                for (h.a..h.a + h.a_len) |k| if (std.mem.indexOfScalar(u32, head_lines, @intCast(k)) == null) return error.Ambiguous;
                 for (h.b..h.b + h.b_len) |y| try removed.put(a, @intCast(y), {});
             }
         }
@@ -864,4 +870,21 @@ test "linesBack (#469): a line brought back without a newline stays apart from a
     try std.testing.expectEqualStrings("old\nmore\n", try linesBack(a, &.{"old"}, &.{"more\n"}));
     try std.testing.expectEqualStrings("old", try linesBack(a, &.{"old"}, &.{}));
     try std.testing.expectEqualStrings("a\nb", try linesBack(a, &.{"a\n"}, &.{"b"}));
+}
+
+test "staging (#469): part of a staged replacement picked is refused, nothing written; all of it takes its replacement" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // HEAD "a b", the index "A B", the file "X".
+    const paths = try repoWith(&tmp, "a\nb\n", "A\nB\n") orelse return error.SkipZigTest;
+    defer for (paths) |p| testing.allocator.free(p);
+    testing.allocator.free((try git(paths[0], &.{ "add", "a.txt" })).?);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "X\n" });
+    var c = (try Ctx.open(testing.allocator, testing.io, paths[1])).?;
+    defer c.deinit();
+    try testing.expectError(error.Ambiguous, stageLines(&c, &.{0}, &.{0}));
+    try testing.expectEqualStrings("A\nB\n", try c.indexText());
+    try stageLines(&c, &.{ 0, 1 }, &.{0});
+    try testing.expectEqualStrings("X\n", try c.indexText());
 }
