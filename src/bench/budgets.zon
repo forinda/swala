@@ -60,6 +60,10 @@
     // its tree has doubled again.
     .{ .name = "git_read_head", .best = 180, .allocs = 3000, .kb = 36864 },
     .{ .name = "git_status", .best = 20, .allocs = 60, .kb = 512 },
+    // #455: the repository's biggest pack indexed, 9.9 MB/s on swala's
+    // 2.7 MB pack; `git index-pack --threads=1` 8 MB/s (0.33 s), 13 with
+    // its threads. Allocations and peak grow with the pack: room left.
+    .{ .name = "index_pack", .best = 0.98, .allocs = 10000, .kb = 16384 },
     // Line diffs (#22): a 100,000-line file, a line in a hundred edited;
     // 1,000 files of 50 lines. Set loosely before the batch's bench run;
     // tightened to what it measures.

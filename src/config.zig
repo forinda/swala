@@ -79,6 +79,11 @@ pub const Options = struct {
     /// Language servers' inlay hints (types, parameter names) drawn
     /// muted after their line (#262).
     inlay_hints: bool = true,
+    /// The diff view's layout (`diff.layout`, #418).
+    diff_layout: DiffLayout = .unified,
+    /// Every remote fetched every 3 minutes while a repository's folder is
+    /// open (`git.autofetch`, #451).
+    git_autofetch: bool = false,
 
     pub const SetError = error{ UnknownOption, BadValue };
 
@@ -95,6 +100,11 @@ pub const Options = struct {
             o.conceal = if (value == .bool) value.bool else return error.BadValue;
         } else if (std.mem.eql(u8, name, "inlay_hints")) {
             o.inlay_hints = if (value == .bool) value.bool else return error.BadValue;
+        } else if (std.mem.eql(u8, name, "git.autofetch")) {
+            o.git_autofetch = if (value == .bool) value.bool else return error.BadValue;
+        } else if (std.mem.eql(u8, name, "diff.layout")) {
+            if (value != .string) return error.BadValue;
+            o.diff_layout = std.meta.stringToEnum(DiffLayout, value.string) orelse return error.BadValue;
         } else if (std.mem.eql(u8, name, "line_numbers") or std.mem.eql(u8, name, "hot_exit") or std.mem.eql(u8, name, "vim_mode") or std.mem.eql(u8, name, "completion")) {
             if (value != .bool) return error.BadValue;
             switch (name[0]) {
@@ -139,6 +149,10 @@ pub const Options = struct {
 pub const KeymapPreset = enum { vscode, jetbrains, sublime };
 
 /// Where the settings the settings window shows come from.
+/// The diff view's layouts (#418): changes inline, the two sides beside
+/// each other, or beside each other with bands joining each change.
+pub const DiffLayout = enum { unified, split, guided };
+
 pub const From = struct {
     font: ?layersMod.Kind = null,
     theme: ?layersMod.Kind = null,
@@ -483,13 +497,14 @@ pub const Config = struct {
                     c.keymap_preset = got;
                     c.from.keymap_preset = c.kind;
                 } else log.warn("{s}: keymap_preset: not vscode, jetbrains or sublime; left out", .{file});
-            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "inlay_hints") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
+            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "inlay_hints") or std.mem.eql(u8, key, "diff.layout") or std.mem.eql(u8, key, "git.autofetch") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
                 if (c.options.set(key, v)) {
                     if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind;
                 } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, switch (key[0]) {
                     't' => "not a whole number from 1 to 16",
                     'f' => "not a number from 6 to 72",
                     'w' => "not a whole number from 50 to 300",
+                    'd' => "not unified, split or guided",
                     else => "not true or false",
                 } });
             } else if (std.mem.eql(u8, key, "languages")) {
@@ -1314,7 +1329,7 @@ pub const Config = struct {
 };
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.profiles", "terminal.default_profile", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.profiles", "terminal.default_profile", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "git.autofetch", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1328,7 +1343,7 @@ pub const Layer = layersMod.Layer;
 pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles", "terminal.default_profile" };
 
 /// swala's own dotted keys, not a plugin's.
-const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size" };
+const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "diff.layout", "git.autofetch" };
 
 fn isGated(key: []const u8) bool {
     for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
@@ -2303,4 +2318,29 @@ test "ui_font and ui_font_size (#366): unset by default, Inter at the theme's si
         try testing.expectEqual(null, b.options.ui_font_size);
     }
     try testing.expect(!isGated("ui_font"));
+}
+
+test "git.autofetch (#451): a bool, off by default" {
+    const gpa = std.testing.allocator;
+    var c = try Config.parse(gpa, "{ \"git.autofetch\": true }", "config.json");
+    defer c.deinit();
+    try std.testing.expect(c.options.git_autofetch);
+    const level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = level;
+    var d = try Config.parse(gpa, "{ \"git.autofetch\": 3 }", "config.json");
+    defer d.deinit();
+    try std.testing.expect(!d.options.git_autofetch);
+}
+
+test "diff.layout (#418): unified, split or guided; anything else left out" {
+    const gpa = std.testing.allocator;
+    var c = try Config.parse(gpa, "{ \"diff.layout\": \"guided\" }", "config.json");
+    defer c.deinit();
+    try std.testing.expectEqual(DiffLayout.guided, c.options.diff_layout);
+    std.testing.log_level = .err;
+    defer std.testing.log_level = .warn;
+    var d = try Config.parse(gpa, "{ \"diff.layout\": \"sideways\" }", "config.json");
+    defer d.deinit();
+    try std.testing.expectEqual(DiffLayout.unified, d.options.diff_layout);
 }
