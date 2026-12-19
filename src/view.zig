@@ -713,6 +713,7 @@ pub const View = struct {
         v.about_shown = false;
         v.plugin_tab_shown = false;
         v.syncPreview();
+        tabs.dropStandIn(v, o);
         if (!o.doc.isUntitled()) v.noteRecent(.file, o.doc.path);
         try tabs.noteUsed(v, o);
     }
@@ -1453,6 +1454,12 @@ pub const View = struct {
                 f.focus(here_id);
                 f.redraw_in = 0;
             } else if (!v.review.shown) f.focus(here_id);
+        } else if (tabs.emptyShown(v) and !v.diff_view.shown) {
+            const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            if (try @import("view/empty_page.zig").build(f, page, &v.keymap)) |a| {
+                v.menu_action = a;
+                f.redraw_in = 0;
+            }
         } else if (@import("view/binary_page.zig").shown(v) and !v.diff_view.shown) {
             const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
             try @import("view/binary_page.zig").build(v, f, page);
