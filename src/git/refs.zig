@@ -1,0 +1,800 @@
+// SPDX-License-Identifier: MIT
+
+//! Branches (#421): listed with their upstreams, made, renamed, deleted;
+//! HEAD pointed at one; how far two commits are apart. A ref is a file
+//! under the git folder or a line of `packed-refs`
+//! (https://git-scm.com/docs/gitrepository-layout,
+//! https://git-scm.com/docs/git-pack-refs), written as git writes one: to
+//! `<name>.lock`, created exclusively, then renamed over it
+//! (https://git-scm.com/docs/api-lockfile; a lock held is `Locked`). A
+//! branch's upstream is `branch.<name>.remote` and `.merge` in the
+//! repository's config
+//! (https://git-scm.com/docs/git-config#Documentation/git-config.txt-branchltnamegtremote).
+//! Ahead and behind are counted as git's `rev-list --left-right --count`
+//! does, walking both histories newest first until what's left is
+//! reachable from both (https://git-scm.com/docs/git-rev-list).
+// ponytail: no reflog written (a branch's `logs/` file is moved or
+// deleted with it); a remote's fetch refspec isn't read (its branches are
+// `refs/remotes/<remote>/<branch>`); config subsections are matched case
+// aside, and a branch name with `"` is refused (it would need quoting).
+
+const std = @import("std");
+const Repo = @import("Repo.zig");
+const object = @import("object.zig");
+const git_config = @import("../project/git_config.zig");
+
+const Oid = object.Oid;
+
+/// At most this many branches are listed (local and remote apart).
+pub const max_refs = 10_000;
+/// At most this many commits are walked counting ahead and behind.
+pub const max_walk = 20_000;
+/// The config file read and rewritten at most this big.
+pub const max_config = 1 << 20;
+
+pub const Error = Repo.Error || error{
+    /// Another process holds the ref's (or config's, or HEAD's) lock.
+    Locked,
+    /// Not a name a branch can have.
+    BadName,
+    /// A branch of that name is there (or a folder of branches, or one
+    /// it would sit under).
+    Exists,
+    /// The ref moved since it was read.
+    Changed,
+    Unwritable,
+};
+
+pub const Branch = struct {
+    /// "main", "feature/x"; a remote's "origin/main".
+    name: []const u8,
+    oid: Oid,
+    /// The ref it tracks ("refs/remotes/origin/main"), when it has one.
+    upstream: ?[]const u8 = null,
+    /// Where the upstream is, when it's there.
+    upstream_oid: ?Oid = null,
+};
+
+pub const Branches = struct {
+    arena: std.heap.ArenaAllocator,
+    /// By name.
+    local: []Branch,
+    /// By name ("origin/main"); a remote's `HEAD` left out.
+    remote: []Branch,
+
+    pub fn deinit(b: *Branches) void {
+        b.arena.deinit();
+    }
+
+    pub fn findLocal(b: Branches, name: []const u8) ?Branch {
+        for (b.local) |x| if (std.mem.eql(u8, x.name, name)) return x;
+        return null;
+    }
+};
+
+/// The repository's branches, local and remote, each local one with its
+/// upstream from the config.
+pub fn list(gpa: std.mem.Allocator, repo: *Repo) Error!Branches {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+    var local: std.ArrayList(Branch) = .empty;
+    var remote: std.ArrayList(Branch) = .empty;
+    try loose(a, repo, "refs/heads", &local);
+    try loose(a, repo, "refs/remotes", &remote);
+    try packed_(a, repo, &local, &remote);
+    for ([_]*std.ArrayList(Branch){ &local, &remote }) |l| std.mem.sort(Branch, l.items, {}, byName);
+    const config = readConfig(a, repo) catch "";
+    for (local.items) |*b| {
+        const up = upstreamOf(a, config, b.name) orelse continue;
+        b.upstream = up;
+        b.upstream_oid = repo.resolve(up) catch null;
+    }
+    return .{ .arena = arena, .local = local.items, .remote = remote.items };
+}
+
+fn byName(_: void, x: Branch, y: Branch) bool {
+    return std.mem.order(u8, x.name, y.name) == .lt;
+}
+
+/// Loose refs under `prefix`, their names without it, each folder in
+/// turn; a ref that doesn't read is left out.
+fn loose(a: std.mem.Allocator, repo: *Repo, prefix: []const u8, out: *std.ArrayList(Branch)) Error!void {
+    var todo: std.ArrayList([]const u8) = .empty;
+    try todo.append(a, prefix);
+    while (todo.pop()) |folder| {
+        const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ repo.common_dir, folder });
+        var dir = std.Io.Dir.cwd().openDir(repo.io, path, .{ .iterate = true }) catch continue;
+        defer dir.close(repo.io);
+        var it = dir.iterate();
+        while (it.next(repo.io) catch null) |e| {
+            const name = try std.fmt.allocPrint(a, "{s}/{s}", .{ folder, e.name });
+            switch (e.kind) {
+                .directory => try todo.append(a, name),
+                .file => {
+                    if (out.items.len >= max_refs) return;
+                    if (!Repo.validRefName(name)) continue;
+                    var buf: [512]u8 = undefined;
+                    const text = dir.readFile(repo.io, e.name, &buf) catch continue;
+                    const oid = object.parseHex(std.mem.trimEnd(u8, text, " \t\r\n")) orelse continue; // a symbolic ref: origin/HEAD
+                    try out.append(a, .{ .name = name[prefix.len + 1 ..], .oid = oid });
+                },
+                else => {},
+            }
+        }
+    }
+}
+
+/// `packed-refs`' branches a loose ref doesn't shadow.
+fn packed_(a: std.mem.Allocator, repo: *Repo, local: *std.ArrayList(Branch), remote: *std.ArrayList(Branch)) Error!void {
+    const path = try std.fmt.allocPrint(a, "{s}/packed-refs", .{repo.common_dir});
+    const text = std.Io.Dir.cwd().readFileAlloc(repo.io, path, a, .limited(256 << 20)) catch |e| return switch (e) {
+        error.FileNotFound => {},
+        error.OutOfMemory => error.OutOfMemory,
+        error.StreamTooLong => error.TooLarge,
+        else => error.Unreadable,
+    };
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        if (line.len == 0 or line[0] == '#' or line[0] == '^') continue;
+        if (line.len < 42 or line[40] != ' ') return error.Malformed;
+        const name = line[41..];
+        const oid = object.parseHex(line[0..40]) orelse return error.Malformed;
+        if (!Repo.validRefName(name)) continue;
+        const into, const short = if (std.mem.startsWith(u8, name, "refs/heads/"))
+            .{ local, name["refs/heads/".len..] }
+        else if (std.mem.startsWith(u8, name, "refs/remotes/"))
+            .{ remote, name["refs/remotes/".len..] }
+        else
+            continue;
+        if (into.items.len >= max_refs) continue;
+        const shadowed = for (into.items) |b| {
+            if (std.mem.eql(u8, b.name, short)) break true;
+        } else false;
+        if (!shadowed) try into.append(a, .{ .name = short, .oid = oid });
+    }
+}
+
+/// The repository's `config`, at most `max_config` bytes.
+pub fn readConfig(a: std.mem.Allocator, repo: *Repo) ![]u8 {
+    const path = try std.fmt.allocPrint(a, "{s}/config", .{repo.common_dir});
+    return std.Io.Dir.cwd().readFileAlloc(repo.io, path, a, .limited(max_config));
+}
+
+/// The ref `branch` tracks, from `branch.<name>.remote` and `.merge`.
+fn upstreamOf(a: std.mem.Allocator, config: []const u8, branch: []const u8) ?[]const u8 {
+    const section = std.fmt.allocPrint(a, "branch \"{s}\"", .{branch}) catch return null;
+    const remote = git_config.find(config, section, "remote") orelse return null;
+    const merge = git_config.find(config, section, "merge") orelse return null;
+    const up = if (std.mem.eql(u8, remote, "."))
+        merge
+    else if (std.mem.startsWith(u8, merge, "refs/heads/"))
+        std.fmt.allocPrint(a, "refs/remotes/{s}/{s}", .{ remote, merge["refs/heads/".len..] }) catch return null
+    else
+        return null;
+    return if (Repo.validRefName(up)) up else null;
+}
+
+/// A name `git branch` would take (and that needs no quoting in the
+/// config).
+pub fn validBranchName(name: []const u8) bool {
+    if (name.len == 0 or name.len > 200 or name[0] == '-' or std.mem.eql(u8, name, "HEAD")) return false;
+    if (std.mem.indexOfScalar(u8, name, '"') != null) return false;
+    var buf: [256]u8 = undefined;
+    const full = std.fmt.bufPrint(&buf, "refs/heads/{s}", .{name}) catch return false;
+    return Repo.validRefName(full);
+}
+
+// Counting.
+
+pub const Apart = struct {
+    /// Commits reachable from the first, not from the second.
+    ahead: u32,
+    /// From the second, not the first.
+    behind: u32,
+};
+
+/// How far `a` and `b` are apart; null past `max_walk` commits.
+pub fn apart(gpa: std.mem.Allocator, repo: *Repo, a: Oid, b: Oid) Error!?Apart {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var w: Walk = .{ .a = arena.allocator(), .repo = repo };
+    try w.add(a, 1);
+    try w.add(b, 2);
+    var walked: usize = 0;
+    // Done once what's left is reachable from both, and a few after
+    // that, as git does (`SLOP`): a commit dated before its parent may
+    // still be marked from the other side.
+    var slop: u32 = 5;
+    while (w.queue.items.len > 0) {
+        var newest: usize = 0;
+        var live = false;
+        for (w.queue.items, 0..) |q, i| {
+            const m = w.marks.get(q).?;
+            if (m.flags != 3) live = true;
+            if (m.time > w.marks.get(w.queue.items[newest]).?.time) newest = i;
+        }
+        if (!live) {
+            if (slop == 0) break;
+            slop -= 1;
+        }
+        const oid = w.queue.swapRemove(newest);
+        const m = w.marks.getPtr(oid).?;
+        if (m.done) continue;
+        m.done = true;
+        walked += 1;
+        if (walked > max_walk) return null;
+        const flags = m.flags;
+        for (m.parents) |p| try w.add(p, flags);
+    }
+    var out: Apart = .{ .ahead = 0, .behind = 0 };
+    var it = w.marks.valueIterator();
+    while (it.next()) |m| switch (m.flags) {
+        1 => out.ahead += 1,
+        2 => out.behind += 1,
+        else => {},
+    };
+    return out;
+}
+
+/// Whether `ancestor` is `of` or reachable from it; null past
+/// `max_walk` commits.
+pub fn isAncestor(gpa: std.mem.Allocator, repo: *Repo, ancestor: Oid, of: Oid) Error!?bool {
+    const ap = (try apart(gpa, repo, ancestor, of)) orelse return null;
+    return ap.ahead == 0;
+}
+
+const Walk = struct {
+    a: std.mem.Allocator,
+    repo: *Repo,
+    marks: std.AutoHashMapUnmanaged(Oid, Mark) = .empty,
+    queue: std.ArrayList(Oid) = .empty,
+
+    const Mark = struct { flags: u2, done: bool, time: i64, parents: []const Oid };
+
+    /// `oid` marked reachable from `flag`'s side; queued when that's new
+    /// to it (again when walked already, so its parents learn it too).
+    fn add(w: *Walk, oid: Oid, flag: u2) Error!void {
+        if (w.marks.getPtr(oid)) |m| {
+            if (m.flags | flag == m.flags) return;
+            m.flags |= flag;
+            if (m.done) {
+                m.done = false;
+                try w.queue.append(w.a, oid);
+            }
+            return;
+        }
+        // A commit not there (a shallow clone's edge) ends its line.
+        const c = (try w.repo.read(w.a, oid)) orelse {
+            try w.marks.put(w.a, oid, .{ .flags = flag, .done = true, .time = 0, .parents = &.{} });
+            return;
+        };
+        if (c.kind != .commit) return error.Malformed;
+        const parsed = try object.Commit.parse(c.data);
+        var parents: std.ArrayList(Oid) = .empty;
+        var it = parsed.parents;
+        while (it.next()) |p| try parents.append(w.a, p);
+        try w.marks.put(w.a, oid, .{ .flags = flag, .done = false, .time = object.Commit.time(c.data) orelse 0, .parents = parents.items });
+        try w.queue.append(w.a, oid);
+    }
+};
+
+// Writing.
+
+/// What the ref must hold for a write to go ahead.
+pub const Expect = union(enum) {
+    any,
+    /// No such ref yet.
+    absent,
+    is: Oid,
+};
+
+/// `name` ("refs/heads/x") set to `oid`, through its lock.
+pub fn writeRef(repo: *Repo, name: []const u8, oid: Oid, expect: Expect) Error!void {
+    if (!Repo.validRefName(name) or !std.mem.startsWith(u8, name, "refs/")) return error.BadName;
+    var lock = try RefLock.take(repo, name);
+    defer lock.drop(repo);
+    try check(repo, name, expect);
+    const hex = object.hex(oid);
+    try lock.commit(repo, &(hex ++ "\n".*));
+}
+
+fn check(repo: *Repo, name: []const u8, expect: Expect) Error!void {
+    const now = try repo.resolve(name);
+    switch (expect) {
+        .any => {},
+        .absent => if (now != null) return error.Exists,
+        .is => |want| if (now == null or !std.mem.eql(u8, &now.?, &want)) return error.Changed,
+    }
+}
+
+/// `name` deleted, loose and packed, with its reflog; folders it leaves
+/// empty under `refs/` removed.
+pub fn deleteRef(repo: *Repo, name: []const u8, expect: Expect) Error!void {
+    if (!Repo.validRefName(name) or !std.mem.startsWith(u8, name, "refs/")) return error.BadName;
+    var lock = try RefLock.take(repo, name);
+    defer lock.drop(repo);
+    try check(repo, name, expect);
+    const cwd = std.Io.Dir.cwd();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "{s}/{s}", .{ repo.common_dir, name }) catch return error.Unwritable;
+    cwd.deleteFile(repo.io, path) catch |e| switch (e) {
+        error.FileNotFound => {},
+        else => return error.Unwritable,
+    };
+    try unpack(repo, name);
+    var log_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (std.fmt.bufPrint(&log_buf, "{s}/logs/{s}", .{ repo.common_dir, name })) |log| {
+        cwd.deleteFile(repo.io, log) catch {};
+        pruneFolders(repo, log, "logs/refs");
+    } else |_| {}
+    pruneFolders(repo, path, "refs");
+}
+
+/// Empty folders from `path`'s up to (not including) `<common>/<stop>`
+/// removed.
+fn pruneFolders(repo: *Repo, path: []const u8, stop: []const u8) void {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const top = std.fmt.bufPrint(&buf, "{s}/{s}", .{ repo.common_dir, stop }) catch return;
+    var dir = std.fs.path.dirname(path) orelse return;
+    while (dir.len > top.len and std.mem.startsWith(u8, dir, top)) {
+        std.Io.Dir.cwd().deleteDir(repo.io, dir) catch return; // not empty
+        dir = std.fs.path.dirname(dir) orelse return;
+    }
+}
+
+/// `name`'s line (and its peeled line) taken out of `packed-refs`,
+/// through `packed-refs.lock`.
+fn unpack(repo: *Repo, name: []const u8) Error!void {
+    const gpa = repo.gpa;
+    const cwd = std.Io.Dir.cwd();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "{s}/packed-refs", .{repo.common_dir}) catch return error.Unwritable;
+    var lock = try FileLock.take(repo, path);
+    defer lock.drop(repo);
+    const text = cwd.readFileAlloc(repo.io, path, gpa, .limited(256 << 20)) catch |e| return switch (e) {
+        error.FileNotFound => {},
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.Unreadable,
+    };
+    defer gpa.free(text);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    var found = false;
+    var skip_peel = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0 and lines.index == null) break;
+        if (skip_peel and line.len > 0 and line[0] == '^') continue;
+        skip_peel = false;
+        if (line.len > 41 and line[40] == ' ' and std.mem.eql(u8, std.mem.trimEnd(u8, line[41..], "\r"), name)) {
+            found = true;
+            skip_peel = true;
+            continue;
+        }
+        try out.appendSlice(gpa, line);
+        try out.append(gpa, '\n');
+    }
+    if (found) try lock.commit(repo, out.items);
+}
+
+/// HEAD pointed at `branch` (`ref: refs/heads/<branch>`), or at a commit
+/// when null.
+pub fn setHead(repo: *Repo, branch: ?[]const u8, oid: ?Oid) Error!void {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "{s}/HEAD", .{repo.git_dir}) catch return error.Unwritable;
+    var lock = try FileLock.take(repo, path);
+    defer lock.drop(repo);
+    var text_buf: [300]u8 = undefined;
+    const text = if (branch) |b| blk: {
+        if (!validBranchName(b)) return error.BadName;
+        break :blk std.fmt.bufPrint(&text_buf, "ref: refs/heads/{s}\n", .{b}) catch return error.BadName;
+    } else std.fmt.bufPrint(&text_buf, "{s}\n", .{&object.hex(oid orelse return error.BadName)}) catch unreachable;
+    try lock.commit(repo, text);
+}
+
+/// A new branch `name` at `oid`.
+pub fn createBranch(gpa: std.mem.Allocator, repo: *Repo, name: []const u8, oid: Oid) Error!void {
+    if (!validBranchName(name)) return error.BadName;
+    try clashCheck(gpa, repo, name, null);
+    var buf: [256]u8 = undefined;
+    try writeRef(repo, std.fmt.bufPrint(&buf, "refs/heads/{s}", .{name}) catch return error.BadName, oid, .absent);
+}
+
+/// A branch named `name` or one it would sit under or over ("a" and
+/// "a/b" can't both be: one is a file, the other a folder). `except`: the
+/// branch being renamed, which goes.
+fn clashCheck(gpa: std.mem.Allocator, repo: *Repo, name: []const u8, except: ?[]const u8) Error!void {
+    var b = try list(gpa, repo);
+    defer b.deinit();
+    for (b.local) |x| {
+        if (except) |e| if (std.mem.eql(u8, x.name, e)) continue;
+        if (std.mem.eql(u8, x.name, name)) return error.Exists;
+        if (under(x.name, name) or under(name, x.name)) return error.Exists;
+    }
+    // A folder left of refs with none in it isn't a clash.
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "{s}/refs/heads/{s}", .{ repo.common_dir, name }) catch return error.BadName;
+    pruneEmpty(repo, path);
+}
+
+fn under(child: []const u8, parent: []const u8) bool {
+    return child.len > parent.len and std.mem.startsWith(u8, child, parent) and child[parent.len] == '/';
+}
+
+/// An empty folder tree at `path` removed (a branch deleted by another
+/// tool may leave one).
+fn pruneEmpty(repo: *Repo, path: []const u8) void {
+    std.Io.Dir.cwd().deleteDir(repo.io, path) catch {};
+}
+
+/// Branch `old` renamed `new`: the ref, its upstream's section in the
+/// config, HEAD when it named `old`.
+pub fn renameBranch(gpa: std.mem.Allocator, repo: *Repo, old: []const u8, new: []const u8) Error!void {
+    if (!validBranchName(old) or !validBranchName(new)) return error.BadName;
+    if (std.mem.eql(u8, old, new)) return;
+    var ob: [256]u8 = undefined;
+    var nb: [256]u8 = undefined;
+    const old_ref = std.fmt.bufPrint(&ob, "refs/heads/{s}", .{old}) catch return error.BadName;
+    const new_ref = std.fmt.bufPrint(&nb, "refs/heads/{s}", .{new}) catch return error.BadName;
+    const oid = (try repo.resolve(old_ref)) orelse return error.Changed;
+    try clashCheck(gpa, repo, new, old);
+    try writeRef(repo, new_ref, oid, .absent);
+    deleteRef(repo, old_ref, .{ .is = oid }) catch |e| {
+        deleteRef(repo, new_ref, .{ .is = oid }) catch {};
+        return e;
+    };
+    var hb: [512]u8 = undefined;
+    const head = repo.head(&hb) catch null;
+    if (head) |h| if (h.branch) |b| if (std.mem.eql(u8, b, old)) try setHead(repo, new, null);
+    editConfig(repo, .{ .rename = .{ old, new } }) catch {};
+}
+
+/// Branch `name` deleted (`expect` as it was listed), its config section
+/// with it.
+pub fn deleteBranch(repo: *Repo, name: []const u8, expect: Oid) Error!void {
+    if (!validBranchName(name)) return error.BadName;
+    var buf: [256]u8 = undefined;
+    try deleteRef(repo, std.fmt.bufPrint(&buf, "refs/heads/{s}", .{name}) catch return error.BadName, .{ .is = expect });
+    editConfig(repo, .{ .drop = name }) catch {};
+}
+
+/// Branch `name` set to track `upstream` (a remote's "origin/main").
+pub fn setUpstream(repo: *Repo, name: []const u8, remote: []const u8, branch: []const u8) Error!void {
+    if (!validBranchName(name) or !validBranchName(branch) or remote.len == 0 or std.mem.indexOfAny(u8, remote, "\"\n\\ ") != null) return error.BadName;
+    try editConfig(repo, .{ .track = .{ .name = name, .remote = remote, .branch = branch } });
+}
+
+const ConfigEdit = union(enum) {
+    rename: [2][]const u8,
+    drop: []const u8,
+    track: struct { name: []const u8, remote: []const u8, branch: []const u8 },
+};
+
+/// The config rewritten through `config.lock`.
+fn editConfig(repo: *Repo, edit: ConfigEdit) Error!void {
+    const gpa = repo.gpa;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "{s}/config", .{repo.common_dir}) catch return error.Unwritable;
+    var lock = try FileLock.take(repo, path);
+    defer lock.drop(repo);
+    const text = std.Io.Dir.cwd().readFileAlloc(repo.io, path, gpa, .limited(max_config)) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.FileNotFound => error.Unreadable,
+        else => error.Unreadable,
+    };
+    defer gpa.free(text);
+    const out = try edited(gpa, text, edit);
+    defer gpa.free(out);
+    try lock.commit(repo, out);
+}
+
+/// `text` with the edit made: a `[branch "<name>"]` section's header
+/// renamed, or each such section dropped, or the branch's section
+/// written anew at the end.
+fn edited(gpa: std.mem.Allocator, text: []const u8, edit: ConfigEdit) error{OutOfMemory}![]u8 {
+    const target = switch (edit) {
+        .rename => |r| r[0],
+        .drop => |d| d,
+        .track => |t| t.name,
+    };
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var in_target = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0 and lines.index == null) break;
+        const t = std.mem.trim(u8, line, " \t\r");
+        if (t.len > 0 and t[0] == '[') {
+            in_target = isBranchHeader(t, target);
+            if (in_target) switch (edit) {
+                .rename => |r| {
+                    try out.print(gpa, "[branch \"{s}\"]\n", .{r[1]});
+                    continue;
+                },
+                else => continue,
+            };
+        } else if (in_target and edit != .rename) continue;
+        try out.appendSlice(gpa, line);
+        try out.append(gpa, '\n');
+    }
+    switch (edit) {
+        .track => |t| try out.print(gpa, "[branch \"{s}\"]\n\tremote = {s}\n\tmerge = refs/heads/{s}\n", .{ t.name, t.remote, t.branch }),
+        else => {},
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+/// `[branch "<name>"]`, nothing after it on the line.
+fn isBranchHeader(t: []const u8, name: []const u8) bool {
+    const end = std.mem.indexOfScalar(u8, t, ']') orelse return false;
+    if (std.mem.trim(u8, t[end + 1 ..], " \t").len != 0) return false;
+    const inner = std.mem.trim(u8, t[1..end], " \t");
+    if (!std.ascii.startsWithIgnoreCase(inner, "branch")) return false;
+    const rest = std.mem.trimStart(u8, inner["branch".len..], " \t");
+    return rest.len == name.len + 2 and rest[0] == '"' and rest[rest.len - 1] == '"' and std.mem.eql(u8, rest[1 .. rest.len - 1], name);
+}
+
+/// `<path>.lock` held: created exclusively, renamed over `path` to
+/// commit, deleted when dropped uncommitted.
+const FileLock = struct {
+    path: [std.fs.max_path_bytes]u8 = undefined,
+    path_len: usize = 0,
+    lock: [std.fs.max_path_bytes]u8 = undefined,
+    lock_len: usize = 0,
+    held: bool = false,
+
+    fn take(repo: *Repo, path: []const u8) Error!FileLock {
+        var l: FileLock = .{};
+        if (path.len + 5 > l.lock.len) return error.Unwritable;
+        @memcpy(l.path[0..path.len], path);
+        l.path_len = path.len;
+        const lp = std.fmt.bufPrint(&l.lock, "{s}.lock", .{path}) catch return error.Unwritable;
+        l.lock_len = lp.len;
+        const cwd = std.Io.Dir.cwd();
+        if (std.fs.path.dirname(path)) |d| cwd.createDirPath(repo.io, d) catch return error.Unwritable;
+        const file = cwd.createFile(repo.io, lp, .{ .exclusive = true }) catch |e| return switch (e) {
+            error.PathAlreadyExists => error.Locked,
+            else => error.Unwritable,
+        };
+        file.close(repo.io);
+        l.held = true;
+        return l;
+    }
+
+    fn commit(l: *FileLock, repo: *Repo, data: []const u8) Error!void {
+        const cwd = std.Io.Dir.cwd();
+        const lp = l.lock[0..l.lock_len];
+        cwd.writeFile(repo.io, .{ .sub_path = lp, .data = data }) catch return error.Unwritable;
+        cwd.rename(lp, cwd, l.path[0..l.path_len], repo.io) catch return error.Unwritable;
+        l.held = false;
+    }
+
+    fn drop(l: *FileLock, repo: *Repo) void {
+        if (l.held) std.Io.Dir.cwd().deleteFile(repo.io, l.lock[0..l.lock_len]) catch {};
+        l.held = false;
+    }
+};
+
+const RefLock = struct {
+    file: FileLock,
+
+    fn take(repo: *Repo, name: []const u8) Error!RefLock {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = std.fmt.bufPrint(&buf, "{s}/{s}", .{ repo.common_dir, name }) catch return error.Unwritable;
+        return .{ .file = try FileLock.take(repo, path) };
+    }
+
+    fn commit(l: *RefLock, repo: *Repo, data: []const u8) Error!void {
+        return l.file.commit(repo, data);
+    }
+
+    fn drop(l: *RefLock, repo: *Repo) void {
+        l.file.drop(repo);
+    }
+};
+
+// Tests: each against git itself.
+
+const testing = std.testing;
+
+/// Runs git in `dir` (null: not installed, the test skipped); its stdout.
+fn git(dir: []const u8, args: []const []const u8) !?[]u8 {
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(testing.allocator);
+    try argv.appendSlice(testing.allocator, &.{ "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", "-c", "init.defaultBranch=main" });
+    try argv.appendSlice(testing.allocator, args);
+    const res = std.process.run(testing.allocator, testing.io, .{ .argv = argv.items, .cwd = .{ .path = dir } }) catch |e| switch (e) {
+        error.FileNotFound => return null,
+        else => return e,
+    };
+    defer testing.allocator.free(res.stderr);
+    if (res.term != .exited or res.term.exited != 0) {
+        std.debug.print("git {s}: {s}\n", .{ args[0], res.stderr });
+        testing.allocator.free(res.stdout);
+        return error.GitFailed;
+    }
+    return res.stdout;
+}
+
+fn gitDo(dir: []const u8, args: []const []const u8) !void {
+    testing.allocator.free((try git(dir, args)) orelse return error.SkipZigTest);
+}
+
+/// A repository: main with three commits, `side` off the first with two
+/// of its own, `topic/a` at main, a remote's branches (one packed),
+/// `main` tracking origin/main one commit behind it; committed at fixed
+/// times one apart so the walk's order is git's.
+pub fn writeBranchRepo(root: []const u8) !void {
+    try gitDo(root, &.{ "init", "-q" });
+    var t: u32 = 1_700_000_000;
+    for ([_][]const u8{ "a", "b", "c" }, 0..) |file, i| {
+        if (i == 1) try gitDo(root, &.{ "branch", "side" });
+        try commitAt(root, file, &t);
+    }
+    try gitDo(root, &.{ "checkout", "-q", "side" });
+    try commitAt(root, "s1", &t);
+    try commitAt(root, "s2", &t);
+    try gitDo(root, &.{ "checkout", "-q", "main" });
+    try gitDo(root, &.{ "branch", "topic/a" });
+    try gitDo(root, &.{ "update-ref", "refs/remotes/origin/main", "main~1" });
+    try gitDo(root, &.{ "update-ref", "refs/remotes/origin/old", "side" });
+    try gitDo(root, &.{ "pack-refs", "--all" });
+    try gitDo(root, &.{ "update-ref", "refs/remotes/origin/main", "main~1" }); // loose too
+    try gitDo(root, &.{ "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main" });
+    try gitDo(root, &.{ "config", "remote.origin.url", "/nowhere" });
+    try gitDo(root, &.{ "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*" });
+    try gitDo(root, &.{ "config", "branch.main.remote", "origin" });
+    try gitDo(root, &.{ "config", "branch.main.merge", "refs/heads/main" });
+}
+
+fn commitAt(root: []const u8, file: []const u8, t: *u32) !void {
+    var dir = try std.Io.Dir.cwd().openDir(testing.io, root, .{});
+    defer dir.close(testing.io);
+    try dir.writeFile(testing.io, .{ .sub_path = file, .data = file });
+    try gitDo(root, &.{ "add", file });
+    var c_buf: [64]u8 = undefined;
+    var a_buf: [64]u8 = undefined;
+    const c = try std.fmt.bufPrint(&c_buf, "GIT_COMMITTER_DATE={d} +0000", .{t.*});
+    const au = try std.fmt.bufPrint(&a_buf, "GIT_AUTHOR_DATE={d} +0000", .{t.*});
+    t.* += 1;
+    const res = try std.process.run(testing.allocator, testing.io, .{ .argv = &.{ "env", c, au, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", file }, .cwd = .{ .path = root } });
+    testing.allocator.free(res.stdout);
+    testing.allocator.free(res.stderr);
+    if (res.term != .exited or res.term.exited != 0) return error.GitFailed;
+}
+
+fn openRepo(root: []const u8) !Repo {
+    return (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+}
+
+test "branches listed as git lists them: loose over packed, a remote's HEAD left out, main's upstream" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeBranchRepo(root);
+    var r = try openRepo(root);
+    defer r.deinit();
+    var b = try list(testing.allocator, &r);
+    defer b.deinit();
+    const want = (try git(root, &.{ "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads", "refs/remotes" })).?;
+    defer testing.allocator.free(want);
+    var got: std.ArrayList(u8) = .empty;
+    defer got.deinit(testing.allocator);
+    for (b.local) |x| try got.print(testing.allocator, "{s} {s}\n", .{ x.name, &object.hex(x.oid) });
+    for (b.remote) |x| try got.print(testing.allocator, "{s} {s}\n", .{ x.name, &object.hex(x.oid) });
+    // git lists origin/HEAD as "origin": a symbolic ref, left out here.
+    var want_lines: std.ArrayList(u8) = .empty;
+    defer want_lines.deinit(testing.allocator);
+    var lines = std.mem.splitScalar(u8, want, '\n');
+    while (lines.next()) |l| if (l.len > 0 and !std.mem.startsWith(u8, l, "origin ")) {
+        try want_lines.appendSlice(testing.allocator, l);
+        try want_lines.append(testing.allocator, '\n');
+    };
+    try testing.expectEqualStrings(want_lines.items, got.items);
+    const main = b.findLocal("main").?;
+    try testing.expectEqualStrings("refs/remotes/origin/main", main.upstream.?);
+    try testing.expect(b.findLocal("side").?.upstream == null);
+}
+
+test "ahead and behind as git rev-list --left-right --count counts them; ancestors" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeBranchRepo(root);
+    var r = try openRepo(root);
+    defer r.deinit();
+    const pairs = [_][2][]const u8{ .{ "main", "side" }, .{ "side", "main" }, .{ "main", "origin/main" }, .{ "topic/a", "main" }, .{ "origin/old", "main" } };
+    for (pairs) |p| {
+        var spec_buf: [64]u8 = undefined;
+        const spec = try std.fmt.bufPrint(&spec_buf, "{s}...{s}", .{ p[0], p[1] });
+        const want = (try git(root, &.{ "rev-list", "--left-right", "--count", spec })).?;
+        defer testing.allocator.free(want);
+        const a = try resolveShort(&r, p[0]);
+        const b = try resolveShort(&r, p[1]);
+        const got = (try apart(testing.allocator, &r, a, b)).?;
+        var got_buf: [32]u8 = undefined;
+        try testing.expectEqualStrings(std.mem.trimEnd(u8, want, "\n"), try std.fmt.bufPrint(&got_buf, "{d}\t{d}", .{ got.ahead, got.behind }));
+    }
+    try testing.expect((try isAncestor(testing.allocator, &r, try resolveShort(&r, "origin/main"), try resolveShort(&r, "main"))).?);
+    try testing.expect(!(try isAncestor(testing.allocator, &r, try resolveShort(&r, "side"), try resolveShort(&r, "main"))).?);
+}
+
+fn resolveShort(r: *Repo, short: []const u8) !Oid {
+    var buf: [128]u8 = undefined;
+    const name = if (std.mem.indexOfScalar(u8, short, '/') != null and std.mem.startsWith(u8, short, "origin/"))
+        try std.fmt.bufPrint(&buf, "refs/remotes/{s}", .{short})
+    else
+        try std.fmt.bufPrint(&buf, "refs/heads/{s}", .{short});
+    return (try r.resolve(name)).?;
+}
+
+test "branches made, renamed and deleted as git sees them: packed ones too, HEAD and the config following" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeBranchRepo(root);
+    var r = try openRepo(root);
+    defer r.deinit();
+    const main_oid = try resolveShort(&r, "main");
+    try createBranch(testing.allocator, &r, "new/one", main_oid);
+    try testing.expectError(error.Exists, createBranch(testing.allocator, &r, "new/one", main_oid));
+    try testing.expectError(error.Exists, createBranch(testing.allocator, &r, "new", main_oid)); // a folder of branches
+    try testing.expectError(error.Exists, createBranch(testing.allocator, &r, "topic/a/b", main_oid)); // under a branch
+    try testing.expectError(error.BadName, createBranch(testing.allocator, &r, "bad..name", main_oid));
+    try testing.expectError(error.BadName, createBranch(testing.allocator, &r, "-x", main_oid));
+    // main renamed while checked out: HEAD and its upstream follow. main
+    // is packed (pack-refs --all) and has no loose file.
+    try renameBranch(testing.allocator, &r, "main", "trunk");
+    try deleteBranch(&r, "topic/a", main_oid); // packed only
+    // side deleted, then a branch where its folder would be.
+    try testing.expectError(error.Changed, deleteBranch(&r, "side", main_oid));
+    try deleteBranch(&r, "new/one", main_oid);
+    try createBranch(testing.allocator, &r, "new", main_oid);
+    const refs = (try git(root, &.{ "for-each-ref", "--format=%(refname)", "refs/heads" })).?;
+    defer testing.allocator.free(refs);
+    try testing.expectEqualStrings("refs/heads/new\nrefs/heads/side\nrefs/heads/trunk\n", refs);
+    const head = (try git(root, &.{ "symbolic-ref", "HEAD" })).?;
+    defer testing.allocator.free(head);
+    try testing.expectEqualStrings("refs/heads/trunk\n", head);
+    const up = (try git(root, &.{ "rev-parse", "--abbrev-ref", "trunk@{upstream}" })).?;
+    defer testing.allocator.free(up);
+    try testing.expectEqualStrings("origin/main\n", up);
+    const fsck = (try git(root, &.{ "fsck", "--no-progress" })).?;
+    testing.allocator.free(fsck);
+    // A lock held: refused, nothing changed.
+    var lock_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const lock = try std.fmt.bufPrint(&lock_buf, "{s}/.git/refs/heads/side.lock", .{root});
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = lock, .data = "" });
+    try testing.expectError(error.Locked, deleteBranch(&r, "side", try resolveShort(&r, "side")));
+    try std.Io.Dir.cwd().deleteFile(testing.io, lock);
+    // Tracking a remote's branch.
+    try setUpstream(&r, "side", "origin", "old");
+    const side_up = (try git(root, &.{ "rev-parse", "--abbrev-ref", "side@{upstream}" })).?;
+    defer testing.allocator.free(side_up);
+    try testing.expectEqualStrings("origin/old\n", side_up);
+    try setHead(&r, "side", null);
+    const head2 = (try git(root, &.{ "symbolic-ref", "HEAD" })).?;
+    defer testing.allocator.free(head2);
+    try testing.expectEqualStrings("refs/heads/side\n", head2);
+}
+
+test "config edits: a branch's section renamed, dropped, written anew; other sections kept" {
+    const text = "[core]\n\tbare = false\n[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n[branch \"mainline\"]\n\tremote = x\n";
+    const renamed = try edited(testing.allocator, text, .{ .rename = .{ "main", "trunk" } });
+    defer testing.allocator.free(renamed);
+    try testing.expectEqualStrings("[core]\n\tbare = false\n[branch \"trunk\"]\n\tremote = origin\n\tmerge = refs/heads/main\n[branch \"mainline\"]\n\tremote = x\n", renamed);
+    const dropped = try edited(testing.allocator, text, .{ .drop = "main" });
+    defer testing.allocator.free(dropped);
+    try testing.expectEqualStrings("[core]\n\tbare = false\n[branch \"mainline\"]\n\tremote = x\n", dropped);
+    const tracked = try edited(testing.allocator, text, .{ .track = .{ .name = "main", .remote = "up", .branch = "dev" } });
+    defer testing.allocator.free(tracked);
+    try testing.expectEqualStrings("[core]\n\tbare = false\n[branch \"mainline\"]\n\tremote = x\n[branch \"main\"]\n\tremote = up\n\tmerge = refs/heads/dev\n", tracked);
+}

@@ -83,6 +83,13 @@
   // Language servers' inlay hints (types, parameter names), muted after
   // their line.
   "inlay_hints": true,
+  // The diff view's layout: "unified" (changes inline), "split" (the two
+  // sides beside each other) or "guided" (beside each other, a band
+  // joining each change); the layout switch writes it.
+  "diff.layout": "unified",
+  // Fetch every remote of a trusted folder's Git repository every 3 minutes
+  // (the `fetch` command does it once).
+  "git.autofetch": false,
 
   // Settings per language, by name: { "markdown": { "tab_width": 2 } };
   // "format_on_save": true formats a file before it is saved.

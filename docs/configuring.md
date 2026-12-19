@@ -85,6 +85,8 @@ isn't JSON is left out whole, and the layers below it still apply.
   "completion": true,                  // suggestions as you type
   "conceal": true,                     // .env values as bullets until shown
   "inlay_hints": true,                 // language servers' type and parameter hints
+  "diff.layout": "unified",            // the diff view's: unified, split or guided (its switch writes it)
+  "git.autofetch": false,              // fetch every remote every 3 minutes while a trusted repository folder is open
   "languages": { "markdown": { "tab_width": 2 } },
   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
   "language_servers": {                // by LSP language id

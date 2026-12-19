@@ -117,6 +117,21 @@ pub const Commit = struct {
         }
     };
 
+    /// The committer's time, in seconds since the epoch: the number
+    /// before the time zone on the `committer` line of the header; null
+    /// when there's none that reads.
+    pub fn time(data: []const u8) ?i64 {
+        const head_end = std.mem.indexOf(u8, data, "\n\n") orelse data.len;
+        var lines = std.mem.splitScalar(u8, data[0..head_end], '\n');
+        while (lines.next()) |line| {
+            if (!std.mem.startsWith(u8, line, "committer ")) continue;
+            const close = std.mem.lastIndexOfScalar(u8, line, '>') orelse return null;
+            var it = std.mem.tokenizeScalar(u8, line[close + 1 ..], ' ');
+            return std.fmt.parseInt(i64, it.next() orelse return null, 10) catch null;
+        }
+        return null;
+    }
+
     pub fn parse(data: []const u8) Error!Commit {
         if (data.len < 46 or !std.mem.startsWith(u8, data, "tree ") or data[45] != '\n') return error.Malformed;
         const tree = parseHex(data[5..45]) orelse return error.Malformed;
@@ -235,6 +250,15 @@ test "a loose object: its kind, its content, and a size that must match" {
         try testing.expectError(error.Malformed, parseLoose(testing.allocator, zb, 1 << 20));
     }
     try testing.expectError(error.Malformed, parseLoose(testing.allocator, "not zlib", 1 << 20));
+}
+
+test "a commit's time: the committer's, not the author's; none when it doesn't read" {
+    const t = "tree 0123456789012345678901234567890123456789\n" ++
+        "author A <a@x> 100 +0000\n" ++
+        "committer C D <c@x> 1700000000 -0130\n\nmessage\ncommitter X <x> 5 +0000\n";
+    try testing.expectEqual(@as(?i64, 1700000000), Commit.time(t));
+    try testing.expectEqual(@as(?i64, null), Commit.time("tree 0123456789012345678901234567890123456789\n\ncommitter X <x> 5 +0000\n"));
+    try testing.expectEqual(@as(?i64, null), Commit.time("committer X <x> soon +0000\n"));
 }
 
 test "a commit's tree and parents; a tag's target" {

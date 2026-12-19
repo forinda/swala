@@ -34,6 +34,10 @@ pub fn apply(gpa: std.mem.Allocator, base: []const u8, delta: []const u8, limit:
     if (try varint(delta, &pos) != base.len) return error.Malformed;
     const size64 = try varint(delta, &pos);
     if (size64 > limit) return error.TooLarge;
+    // No op makes more than 64 KiB a byte (a copy's one byte, 0x80, takes
+    // 0x10000), so a size past that is a lie: refused before it's
+    // allocated.
+    if (size64 / 0x10000 > delta.len - pos) return error.Malformed;
     const size: usize = @intCast(size64);
     const out = try gpa.alloc(u8, size);
     errdefer gpa.free(out);
@@ -140,4 +144,11 @@ test "every prefix and byte flip of a delta: an error or a result, never a crash
         buf[i] ^= @as(u8, 1) << @intCast(bit);
         if (apply(testing.allocator, base, &buf, 1 << 20)) |o| testing.allocator.free(o) else |_| {}
     };
+}
+
+test "a result size more than the ops could make is refused before anything is allocated" {
+    // Base 0 bytes; result stated as 512 MiB; one insert op.
+    const d = [_]u8{ 0x00, 0x80, 0x80, 0x80, 0x80, 0x02, 0x01, 'x' };
+    var fail: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = 0 });
+    try std.testing.expectError(error.Malformed, apply(fail.allocator(), "", &d, 1 << 30));
 }
