@@ -794,8 +794,18 @@ pub const Bench = struct {
         else
             (try git.Repo.discover(b.gpa, b.io, from, .{})) orelse return error.NoRepository;
         defer repo.deinit();
+        // A repository of loose objects only (a first commit, before any
+        // gc): the fixture's packs indexed instead, said, so the rest of
+        // the run goes on (#469).
+        var fixture: ?git.Repo = null;
+        defer if (fixture) |*f| f.deinit();
+        if (repo.packs.len == 0) {
+            std.log.scoped(.bench).warn("index_pack: {s} has no pack: the fixture's indexed", .{from});
+            fixture = try git.Repo.open(b.gpa, b.io, "src/git/testdata/fixture.git", null, .{});
+        }
+        const packs = if (fixture) |f| f.packs else repo.packs;
         var biggest: []const u8 = &.{};
-        for (repo.packs) |p| if (p.pack_bytes.bytes.len > biggest.len) {
+        for (packs) |p| if (p.pack_bytes.bytes.len > biggest.len) {
             biggest = p.pack_bytes.bytes;
         };
         if (biggest.len == 0) return error.NoPack;
@@ -1411,4 +1421,29 @@ test "budgets.zon budgets every benchmark of a full run, and nothing else" {
         else => {},
     };
     try testing.expectEqual(0, wrong);
+}
+
+test "index_pack runs on a repository with loose objects only: the fixture's pack in its place (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buf.deinit();
+    const dir_path = tmpPath(&tmp);
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const root = rb[0..try tmp.dir.realPathFile(testing.io, ".", &rb)];
+    for ([_][]const []const u8{
+        &.{ "git", "init", "-q", root },
+        &.{ "git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one" },
+    }) |argv| {
+        var child = try std.process.spawn(testing.io, .{ .argv = argv, .stdout = .ignore, .stderr = .ignore });
+        _ = try child.wait(testing.io);
+    }
+    const l = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = l;
+    var b: Bench = .{ .gpa = testing.allocator, .io = testing.io, .dir = tmp.dir, .dir_path = &dir_path, .scale = .tiny, .samples = 3, .warmup = 0, .out = &buf.writer, .filter = "index_pack", .git_repo = root };
+    defer b.deinit();
+    try b.all();
+    try testing.expectEqual(1, b.count);
 }

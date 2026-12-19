@@ -221,3 +221,21 @@ test "push (#469): the status bar's button says it cancels the push" {
     r.h.view.fetcher.cancel();
     try r.settle();
 }
+
+test "fetch (#469): an autofetch due while a push runs asks for no frames till that ends" {
+    var r: Rig = undefined;
+    try r.init(fake_ssh);
+    defer r.deinit();
+    try r.h.view.trust.set(std.testing.allocator, r.dst, true);
+    r.h.view.options.git_autofetch = true;
+    try r.h.frame(); // the status read, the autofetch started
+    try r.settle();
+    const J = std.meta.Child(std.meta.Child(@TypeOf(r.h.view.fetcher.job)));
+    var j: J = .{ .gpa = std.testing.allocator, .io = std.testing.io, .root = &.{}, .env = undefined, .places = undefined, .home = null, .xdg = null, .trusted = false, .quiet = true, .ssh_program = &.{}, .wake = undefined, .op = .push };
+    r.h.view.fetcher.job = &j;
+    defer r.h.view.fetcher.job = null;
+    r.h.view.fetcher.last_auto_ms = -1_000_000_000; // long due
+    var f = try r.h.built();
+    _ = &f;
+    if (f.redraw_in) |ms| try std.testing.expect(ms > 0);
+}

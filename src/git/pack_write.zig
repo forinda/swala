@@ -111,7 +111,10 @@ fn walkTree(a: std.mem.Allocator, repo: *Repo, root: Oid, seen: *std.AutoHashMap
     var stack: std.ArrayList(Oid) = .empty;
     try stack.append(a, root);
     while (stack.pop()) |t| {
-        const tree = (try repo.read(a, t)) orelse return error.Missing;
+        // Each tree let go once its entries are seen: the ids are kept,
+        // not every listing read (#469).
+        const tree = (try repo.read(gpa, t)) orelse return error.Missing;
+        defer tree.deinit(gpa);
         if (tree.kind != .tree) return error.Malformed;
         var it: object.TreeIterator = .init(tree.data);
         while (try it.next()) |e| {

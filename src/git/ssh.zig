@@ -60,8 +60,11 @@ pub fn parseUrl(url: []const u8) error{InvalidUrl}!?Url {
     } else {
         // scp-like: a colon before any slash, the host more than a drive
         // letter.
-        const colon = (if (url.len > 0 and url[0] == '[') blk: {
-            const close = std.mem.indexOfScalar(u8, url, ']') orelse return null;
+        // A bracketed host may follow a user (`git@[::1]:repo`, #469):
+        // the path's colon is the first after its `]`.
+        const at_end = if (std.mem.indexOfScalar(u8, url, '@')) |at| (if (std.mem.indexOfScalar(u8, url[0..at], ':') == null) at + 1 else 0) else 0;
+        const colon = (if (at_end < url.len and url[at_end] == '[') blk: {
+            const close = std.mem.indexOfScalarPos(u8, url, at_end, ']') orelse return null;
             break :blk std.mem.indexOfScalarPos(u8, url, close, ':');
         } else std.mem.indexOfScalar(u8, url, ':')) orelse return null;
         if (std.mem.indexOfScalar(u8, url[0..colon], '/') != null) return null;
@@ -453,4 +456,14 @@ fn remoteCommand(buf: []u8, service: http.Service, path: []const u8) error{NoSpa
     };
     w.writeByte('\'') catch return error.NoSpaceLeft;
     return w.buffered();
+}
+
+test "scp-like with a user before a bracketed IPv6 host (#469)" {
+    const u = (try parseUrl("git@[::1]:repo.git")).?;
+    try testing.expectEqualStrings("git", u.user.?);
+    try testing.expectEqualStrings("::1", u.host);
+    try testing.expectEqualStrings("repo.git", u.path);
+    const v = (try parseUrl("[::1]:r.git")).?;
+    try testing.expectEqualStrings("::1", v.host);
+    try testing.expect(try parseUrl("C:/x/y") == null);
 }

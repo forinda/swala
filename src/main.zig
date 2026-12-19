@@ -1243,7 +1243,23 @@ const App = struct {
             .guided => "\"guided\"",
         };
         @import("settings_window.zig").writeSetting(app.gpa, app.io, app.user_path, "diff.layout", value) catch |e|
-            std.log.scoped(.swala).warn("diff.layout not written: {t}", .{e});
+            return std.log.scoped(.swala).warn("diff.layout not written: {t}", .{e});
+        // In force now, before the watch reads it again (#469): unless a
+        // layer over the user's (a folder's own) sets it.
+        if (!layoutAbove(app.config.from.diff_layout)) {
+            const l: configMod.DiffLayout = switch (d.mode) {
+                .@"inline" => .unified,
+                .side_by_side => .split,
+                .guided => .guided,
+            };
+            app.config.options.diff_layout = l;
+            app.view.options.diff_layout = l;
+        }
+    }
+
+    fn layoutAbove(k: ?@import("layers.zig").Kind) bool {
+        const kind = k orelse return false;
+        return @backingInt(kind) > @backingInt(@import("layers.zig").Kind.user);
     }
 
     /// The About tab's rows (#317): the build's, the system's (the
@@ -1749,6 +1765,26 @@ test "the app applies config.json's options for the document's language" {
     app.language = null;
     try app.apply();
     try std.testing.expectEqual(8, view.options.tab_width);
+}
+
+test "the diff layout picked is in force at once, before config.json is read again (#469)" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const user = pb[0..try tmp.dir.realPathFile(std.testing.io, ".", &pb)];
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config = try configMod.Config.parse(gpa, "{}", "config.json");
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .user_path = user, .language = null };
+    view.diff_view.mode = .guided;
+    view.diff_view.layout_changed = true;
+    app.saveDiffLayout();
+    try std.testing.expectEqual(configMod.DiffLayout.guided, view.options.diff_layout);
+    try std.testing.expectEqual(configMod.DiffLayout.guided, config.options.diff_layout);
 }
 
 test "Settings' terminal profiles (#353 review): the config's in force, not the dock's list from before a reload" {

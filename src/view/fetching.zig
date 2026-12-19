@@ -280,9 +280,9 @@ fn sshCommand(a: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.
     if (env.get("GIT_SSH_COMMAND")) |c| if (c.len > 0) return c;
     var files: std.ArrayList([]const u8) = .empty;
     if (places.home) |home| if (std.fs.path.isAbsolute(home)) {
-        if (places.xdg_config_home) |x| if (x.len > 0 and std.fs.path.isAbsolute(x)) {
-            try files.append(a, try std.fs.path.join(a, &.{ x, "git", "config" }));
-        } else {} else try files.append(a, try std.fs.path.join(a, &.{ home, ".config", "git", "config" }));
+        // An empty or relative XDG_CONFIG_HOME is as if unset (#469).
+        const xdg = if (places.xdg_config_home) |x| if (x.len > 0 and std.fs.path.isAbsolute(x)) x else null else null;
+        try files.append(a, if (xdg) |x| try std.fs.path.join(a, &.{ x, "git", "config" }) else try std.fs.path.join(a, &.{ home, ".config", "git", "config" }));
         try files.append(a, try std.fs.path.join(a, &.{ home, ".gitconfig" }));
     };
     if (repo_config) |r| try files.append(a, r);
@@ -402,7 +402,10 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) void {
     const st = v.scm.status orelse return;
     if (st.no_repo) return;
     const due = if (v.fetcher.last_auto_ms) |t| t + autofetch_ms else f.time_ms;
-    if (f.time_ms >= due and !v.fetcher.busy()) {
+    if (f.time_ms >= due) {
+        // Due while a fetch or push runs: its end wakes the window, and
+        // that frame starts this one; no frames asked for till then.
+        if (v.fetcher.busy()) return;
         v.fetcher.last_auto_ms = f.time_ms;
         start(v, true) catch |e| log.info("autofetch: not started: {t}", .{e});
     }
@@ -435,4 +438,21 @@ test "ago: just now, minutes, hours, days" {
     try std.testing.expectEqualStrings("2 h ago", ago(&buf, 7300));
     try std.testing.expectEqualStrings("1 day ago", ago(&buf, 90000));
     try std.testing.expectEqualStrings("4 days ago", ago(&buf, 4 * 86400));
+}
+
+test "sshCommand: an empty or relative XDG_CONFIG_HOME reads ~/.config/git/config (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const home = rb[0..try tmp.dir.realPathFile(std.testing.io, ".", &rb)];
+    try tmp.dir.createDirPath(std.testing.io, ".config/git");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".config/git/config", .data = "[core]\n\tsshCommand = wrap-ssh\n" });
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var env: std.process.Environ.Map = .init(arena.allocator());
+    for ([_][]const u8{ "", "relative" }) |x| {
+        const got = try sshCommand(arena.allocator(), std.testing.io, &env, .{ .home = home, .xdg_config_home = x }, null);
+        try std.testing.expectEqualStrings("wrap-ssh", got orelse "");
+    }
 }

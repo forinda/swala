@@ -256,7 +256,7 @@ pub const Remote = struct {
             try r.askHelpers();
             got = try r.exchange(method, url, body, service, limits);
             if (got.response.status == 401) {
-                const here = sameOrigin(url, got.response.url);
+                const here = carried(url, got.response.url);
                 got.answer.deinit();
                 // Erased only when the server they were sent to refused them.
                 if (!here) {
@@ -274,7 +274,7 @@ pub const Remote = struct {
             return error.Remote;
         }
         // Stored only when the answer came from where they were sent.
-        if (r.cred) |*c| if (!r.approved and r.auth_origin != null and sameOrigin(r.auth_origin.?, got.response.url)) {
+        if (r.cred) |*c| if (!r.approved and r.auth_origin != null and sameOrigin(r.auth_origin.?, got.response.url) and carried(url, got.response.url)) {
             r.approved = true;
             credential.approve(r.io, r.opts.helpers, c) catch {};
         };
@@ -430,6 +430,16 @@ fn sendsCredentials(https: bool, loopback: bool, through_proxy: bool) bool {
     return https or (loopback and !through_proxy);
 }
 
+/// Whether the answer from `answered` came to the request for `asked`
+/// with its credentials still on: only when no redirect came between.
+/// Net drops them on a hop to another origin and doesn't put them back
+/// on the way home (A→B→A), and says only where it ended (#469).
+// ponytail: a redirect within the origin counts as dropping them too:
+// no store, and its 401 said as needing a login rather than erased.
+fn carried(asked: []const u8, answered: []const u8) bool {
+    return std.mem.eql(u8, asked, answered);
+}
+
 /// A redirect stays a web URL, and never goes from https down to http.
 fn redirectAllowed(from_https: bool, to: []const u8) bool {
     if (std.ascii.startsWithIgnoreCase(to, "https://")) return true;
@@ -520,6 +530,28 @@ const Server = struct {
                 return true;
             }
             try w.print("HTTP/1.1 301 Moved\r\nLocation: http://127.0.0.1:{d}/repo.git/info/refs?service=git-upload-pack\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{s.other});
+            return true;
+        }
+        // A→B→A (#469): /bounce401.git and /bounceok.git ask for a login,
+        // then send it on to the other server, which sends it back to
+        // /bounced401.git or /bouncedok.git here, the login dropped on
+        // the way.
+        inline for (.{ "401", "ok" }) |kind| {
+            if (std.mem.startsWith(u8, target, "/bounce" ++ kind ++ ".git/")) {
+                if (header(head, "authorization") == null) {
+                    try w.writeAll("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return true;
+                }
+                try w.print("HTTP/1.1 301 Moved\r\nLocation: http://127.0.0.1:{d}/back" ++ kind ++ "/info/refs?service=git-upload-pack\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{s.other});
+                return true;
+            }
+            if (std.mem.startsWith(u8, target, "/back" ++ kind ++ "/")) {
+                try w.print("HTTP/1.1 301 Moved\r\nLocation: http://127.0.0.1:{d}/bounced" ++ kind ++ ".git/info/refs?service=git-upload-pack\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{s.other});
+                return true;
+            }
+        }
+        if (std.mem.startsWith(u8, target, "/bounced401.git/")) {
+            try w.writeAll("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             return true;
         }
         if (std.mem.startsWith(u8, target, "/jump.git/")) {
@@ -817,6 +849,34 @@ test "a 401 from where a redirect went isn't the first server's: no helper asked
     defer testing.allocator.free(log);
     try testing.expectEqualStrings("", log);
     try testing.expectEqual(@as(usize, 0), far.server.saw_auth);
+}
+
+test "a login dropped on a redirect there and back isn't erased by the 401 that follows, nor stored by a 200 (#469)" {
+    if (@import("builtin").os.tag != .linux or @import("builtin").single_threaded) return error.SkipZigTest;
+    var rig: Rig = .{ .tmp = undefined };
+    try rig.init();
+    defer rig.deinit();
+    var far: Rig = .{ .tmp = undefined };
+    try far.init();
+    defer far.deinit();
+    rig.server.other = far.server.listener.socket.address.getPort();
+    far.server.other = rig.server.listener.socket.address.getPort();
+    try rig.tmp.dir.writeFile(testing.io, .{ .sub_path = "good", .data = "#!/bin/sh\necho \"$1\" >> \"$(dirname \"$0\")/log\"\n[ \"$1\" = get ] && printf 'username=u\\npassword=p w\\n'\nexit 0\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    var hb: [std.fs.max_path_bytes]u8 = undefined;
+    const helper = try std.fmt.bufPrint(&hb, "{s}/good", .{rig.root});
+    for ([_][]const u8{ "/bounce401.git", "/bounceok.git" }) |path| {
+        rig.tmp.dir.deleteFile(testing.io, "log") catch {};
+        var ubuf: [128]u8 = undefined;
+        var remote = try Remote.open(testing.allocator, testing.io, rig.url(&ubuf, path), .{ .helpers = &.{helper} });
+        defer remote.deinit();
+        if (remote.advertise(.upload_pack)) |a| {
+            var x = a;
+            x.deinit();
+        } else |e| try testing.expect(e != error.AuthFailed);
+        const log = try rig.tmp.dir.readFileAlloc(testing.io, "log", testing.allocator, .limited(4096));
+        defer testing.allocator.free(log);
+        try testing.expectEqualStrings("get\n", log);
+    }
 }
 
 test "loopback is an address, not a prefix; plain-http credentials only to loopback and never through a proxy" {

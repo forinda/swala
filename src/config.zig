@@ -167,6 +167,7 @@ pub const From = struct {
     ui_font: ?layersMod.Kind = null,
     ui_font_size: ?layersMod.Kind = null,
     terminal_default_profile: ?layersMod.Kind = null,
+    diff_layout: ?layersMod.Kind = null,
 };
 
 /// A terminal profile (#311): a program a new terminal can run.
@@ -499,7 +500,7 @@ pub const Config = struct {
                 } else log.warn("{s}: keymap_preset: not vscode, jetbrains or sublime; left out", .{file});
             } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "inlay_hints") or std.mem.eql(u8, key, "diff.layout") or std.mem.eql(u8, key, "git.autofetch") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
                 if (c.options.set(key, v)) {
-                    if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind;
+                    if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind else if (key[0] == 'd') c.from.diff_layout = c.kind;
                 } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, switch (key[0]) {
                     't' => "not a whole number from 1 to 16",
                     'f' => "not a number from 6 to 72",

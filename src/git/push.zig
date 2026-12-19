@@ -23,6 +23,7 @@
 // `.have` lines count as haves only when we have them.
 
 const std = @import("std");
+const log = std.log.scoped(.git);
 const Repo = @import("Repo.zig");
 const object = @import("object.zig");
 const refs = @import("refs.zig");
@@ -126,7 +127,7 @@ pub fn pushBranch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fetch
 
     if (old != null and std.mem.eql(u8, &old.?, &local)) {
         out.how = .up_to_date;
-        return after(repo, remote, branch, out, tracking, local, publishing);
+        return after(repo, remote, branch, out, tracking, local, lease, publishing);
     }
     if (opts.force) {
         const same = if (old) |o| (if (lease) |l| std.mem.eql(u8, &o, &l) else false) else lease == null;
@@ -156,19 +157,32 @@ pub fn pushBranch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fetch
     pack_write.write(gpa, repo, list, &pack) catch |e| return out.fail("the pack couldn't be written ({t})", .{e});
     body.writer.writeAll(pack.items) catch return error.OutOfMemory;
     if (fetch.Cancel.stopped(opts.transport.cancel)) return error.Cancelled;
-    const answer = try link.command(.receive_pack, body.written(), out);
+    const answer = link.command(.receive_pack, body.written(), out) catch |e| return interrupted(e, opts.transport.cancel, out);
     const ok = readReportWith(answer, sideband, out.dst, out, opts.transport.progress) catch |e| switch (e) {
-        error.Failed, error.OutOfMemory, error.Cancelled, error.Unsupported => return e,
+        error.Failed, error.Cancelled, error.Unsupported => return interrupted(e, opts.transport.cancel, out),
+        error.OutOfMemory => return e,
     };
     if (!ok) return;
     out.how = .pushed;
-    return after(repo, remote, branch, out, tracking, local, publishing);
+    return after(repo, remote, branch, out, tracking, local, lease, publishing);
+}
+
+/// A push stopped (Cancel) once its request went: whether the remote took
+/// it can't be told, said so rather than as a failure (#469).
+fn interrupted(e: Error, cancel: ?*fetch.Cancel, out: *Push) Error {
+    if (e == error.OutOfMemory or !fetch.Cancel.stopped(cancel)) return e;
+    return out.fail("stopped while the remote answered: it may have taken the push; fetch to see", .{});
 }
 
 /// Once the remote has it: our remote-tracking ref there, and Publish's
 /// upstream.
-fn after(repo: *Repo, remote: fetch.Remote, branch: []const u8, out: *Push, tracking: ?[]const u8, local: Oid, publishing: bool) Error!void {
-    if (tracking) |t| refs.writeRef(repo, t, local, .any) catch |e| return out.fail("pushed, but {s} couldn't be moved ({t})", .{ t, e });
+fn after(repo: *Repo, remote: fetch.Remote, branch: []const u8, out: *Push, tracking: ?[]const u8, local: Oid, lease: ?Oid, publishing: bool) Error!void {
+    // Only from what it was when the push read it: a fetch since saw the
+    // remote later than this push did, and its answer stands (#469).
+    if (tracking) |t| refs.writeRef(repo, t, local, if (lease) |l| .{ .is = l } else .absent) catch |e| switch (e) {
+        error.Changed => log.info("pushed; {s} moved meanwhile (a fetch), left as it is", .{t}),
+        else => return out.fail("pushed, but {s} couldn't be moved ({t})", .{ t, e }),
+    };
     if (publishing and std.mem.startsWith(u8, out.dst, "refs/heads/")) {
         refs.setUpstream(repo, branch, remote.name, out.dst["refs/heads/".len..]) catch |e| return out.fail("pushed, but {s} couldn't be set to track it ({t})", .{ branch, e });
         out.published = true;
@@ -571,4 +585,24 @@ const Printable = struct {
 
 fn printable(text: []const u8) Printable {
     return .{ .text = text };
+}
+
+test "the remote-tracking ref moved by a fetch since the push read it is kept, not set back (#469)" {
+    var r: Rig = .{ .tmp = undefined };
+    try r.init();
+    defer r.deinit();
+    var repo = (try Repo.discover(testing.allocator, testing.io, r.me, .{})).?;
+    defer repo.deinit();
+    const t = "refs/remotes/origin/main";
+    const lease = (try repo.resolve(t)).?;
+    try r.commitIn(r.me, "later");
+    const later = (try repo.resolve("refs/heads/main")).?;
+    try r.commitIn(r.me, "pushed");
+    const pushed = (try repo.resolve("refs/heads/main")).?;
+    // Another git fetched `later` meanwhile.
+    try git(r.me, &.{ "update-ref", t, &object.hex(later) });
+    var p: Push = .{ .arena = .init(testing.allocator) };
+    defer p.deinit();
+    try after(&repo, .{ .name = "origin", .url = "", .fetch = &.{} }, "main", &p, t, pushed, lease, false);
+    try testing.expectEqualSlices(u8, &later, &(try repo.resolve(t)).?);
 }
