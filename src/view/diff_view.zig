@@ -609,6 +609,20 @@ fn number(f: *zui.Ui.Frame, metrics: view_mod.Metrics, x: f32, baseline: f32, w:
 }
 
 /// HEAD's line `i` (empty past its end).
+/// HEAD's line `i` drawn as the diff view draws it, syntax colored, at
+/// `x` on `baseline`, cut to `left`..`right` (#419: the change block in
+/// the text); its text without the line break.
+pub fn drawOldLine(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, base: []const u8, i: u32, x: f32, baseline: f32, left: f32, right: f32) ![]const u8 {
+    const old = try oldOf(v, base);
+    if (old.highlights) |*h| if (old.background) |bg| h.follow(bg, &old.buffer);
+    const line = std.mem.trimEnd(u8, oldLine(base, old, i), "\r\n");
+    const colored = if (old.highlights) |*h| if (i < old.starts.len) try colorsFrom(v, f, h, &old.buffer, old.starts[i], line.len) else &.{} else &.{};
+    try f.add(.{ .push_clip = .{ .x = left, .y = baseline - metrics.line_h, .w = @max(0, right - left), .h = 2 * metrics.line_h } });
+    try v.drawLine(f, line, 0, x, baseline, metrics.size, metrics.digit, left, right, colored);
+    try f.add(.pop_clip);
+    return line;
+}
+
 fn oldLine(base: []const u8, old: *const DiffView.Old, i: u32) []const u8 {
     if (i + 1 >= old.starts.len) return "";
     return base[@min(old.starts[i], base.len)..@min(old.starts[i + 1], base.len)];
@@ -758,7 +772,7 @@ fn header(v: *View, f: *zui.Ui.Frame, rect: Rect, name: []const u8) !bool {
 
 /// A flat button's colored text, readable on what's under it: its hover
 /// fill and a selected row's (4.5:1, 7:1 under high contrast).
-fn flatInk(t: *const zui.Theme, color: zui.Color) zui.Color {
+pub fn flatInk(t: *const zui.Theme, color: zui.Color) zui.Color {
     const theme = @import("../theme.zig");
     const min: f32 = if (t.level == .aaa) 7 else 4.5;
     return theme.raised(theme.raised(color, t.colors.control_hover, min), t.colors.selection, min);

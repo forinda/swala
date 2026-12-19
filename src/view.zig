@@ -301,6 +301,8 @@ pub const View = struct {
     window_zoom: u16 = 100,
     /// The file shown against HEAD, for the gutter's change bars (#23).
     git_marks: @import("git_marks.zig").Marks = .{},
+    /// A change's old lines shown in place in the text (#419).
+    change_block: ?@import("view/change_block.zig").Block = null,
     /// Vim's modes, while `options.vim_mode` (#144).
     vim: @import("vim.zig").Vim,
     /// Every changed file against HEAD in the text's place (#156).
@@ -532,6 +534,33 @@ pub const View = struct {
         scale: f32 = 1,
         /// The window's zoom in that scale (#191).
         zoom: f32 = 1,
+        /// A block between lines (#419: a change's old lines): `gap_h`
+        /// pixels after line `gap_after`, the lines below moved down.
+        gap_after: ?usize = null,
+        gap_h: f64 = 0,
+
+        /// Line `line`'s top below line 0's (pixels), past the gap.
+        pub fn below(g: Geometry, line: usize) f64 {
+            const gap = if (g.gap_after) |a| (if (line > a) g.gap_h else 0) else 0;
+            return @as(f64, @floatFromInt(line)) * g.line_h + gap;
+        }
+
+        /// Line `line`'s top, scrolled (pixels).
+        pub fn y(g: Geometry, line: usize) f64 {
+            return g.line0_y + g.below(line);
+        }
+
+        /// The line at `dy` below line 0's top (in the gap: the line
+        /// above it), within `count` lines.
+        pub fn lineAt(g: Geometry, dy: f64, count: usize) usize {
+            if (count == 0 or !(g.line_h > 0)) return 0;
+            var d = dy;
+            if (g.gap_after) |a| {
+                const gap_top = @as(f64, @floatFromInt(a + 1)) * g.line_h;
+                if (d >= gap_top + g.gap_h) d -= g.gap_h else if (d >= gap_top) return @min(a, count - 1);
+            }
+            return @intFromFloat(std.math.clamp(@floor(d / g.line_h), 0, @as(f64, @floatFromInt(count - 1))));
+        }
 
         /// The output's scale alone, as a resize event gives it.
         pub fn outputScale(g: Geometry) f32 {
@@ -687,6 +716,7 @@ pub const View = struct {
         v.drag_from = null;
         v.trailing = null;
         v.caret_column = null;
+        v.change_block = null;
         v.rows_len = 0;
         v.rows_ops = 0;
         v.marks_len = 0;

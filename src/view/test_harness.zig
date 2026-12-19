@@ -122,7 +122,7 @@ pub const Harness = struct {
         const g = h.view.geometry;
         return .{
             .x = g.text_x + @as(f32, @floatFromInt(col)) * g.column_w,
-            .y = @floatCast(g.line0_y + (@as(f64, @floatFromInt(line)) + 0.5) * g.line_h),
+            .y = @floatCast(g.y(line) + 0.5 * g.line_h),
         };
     }
 
@@ -174,7 +174,7 @@ pub const Harness = struct {
         const line = b.text.lineOf(head).?;
         const col = head - b.text.lineStartAt(head);
         const x: i32 = @intFromFloat(@round(g.text_x + @as(f32, @floatFromInt(col)) * g.column_w));
-        const y: i32 = @intFromFloat(g.line0_y + (@as(f64, @floatFromInt(line)) + 0.5) * g.line_h);
+        const y: i32 = @intFromFloat(g.y(line) + 0.5 * g.line_h);
         return h.w.bitmap().get(x, y) == zui.Bitmap.pack(zui.Theme.dark.colors.caret);
     }
 
@@ -620,7 +620,7 @@ pub const LspRig = struct {
 
     pub fn at(r: *LspRig, line: usize, col: f32) zui.Event.Point {
         const g = r.view.geometry;
-        return .{ .x = g.text_x + col * g.column_w, .y = @floatCast(g.line0_y + (@as(f64, @floatFromInt(line)) + 0.5) * g.line_h) };
+        return .{ .x = g.text_x + col * g.column_w, .y = @floatCast(g.y(line) + 0.5 * g.line_h) };
     }
 
     /// A click in the middle of the node `role` `label`.

@@ -100,7 +100,7 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "focus_problems", .description = "Show the problems panel and give it the keys.", .args = schemaOf(struct {}) },
     .{ .name = "next_change", .description = "Go to the next change against HEAD (the gutter's bars), wrapping round.", .args = schemaOf(struct {}) },
     .{ .name = "previous_change", .description = "Go to the change against HEAD before the caret, wrapping round.", .args = schemaOf(struct {}) },
-    .{ .name = "show_change", .description = "Say what the lines of the change against HEAD at the caret were.", .args = schemaOf(struct {}) },
+    .{ .name = "show_change", .description = "Show HEAD's lines of the change at the caret in place, under its first line, with Roll back, Stage and Open diff; Escape closes them.", .args = schemaOf(struct {}) },
     .{ .name = "open_diff", .description = "Show the file's changes since HEAD in the text's place, inline or side by side; Escape closes them.", .args = schemaOf(struct {}) },
     .{ .name = "revert_file", .description = "Put the whole file shown back to HEAD's text, unsaved; undo brings it back.", .args = schemaOf(struct {}) },
     .{ .name = "revert_change", .description = "Put the change at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back.", .args = schemaOf(struct {}) },

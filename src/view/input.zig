@@ -324,6 +324,13 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     took = true;
                     continue;
                 }
+                // A change's old lines shown in place (#419).
+                if (k.pressed and k.key == .escape and v.change_block != null and !v.palette_open and !f.escape_taken) {
+                    v.change_block = null;
+                    f.escape_taken = true;
+                    took = true;
+                    continue;
+                }
                 if (k.pressed and k.key == .escape and v.notice.revealed and !v.palette_open and !f.escape_taken) {
                     v.notice.revealed = false;
                     f.escape_taken = true;
@@ -916,7 +923,11 @@ pub fn showChange(v: *View) void {
     for (v.git_marks.hunks, 0..) |h, k| {
         const first = if (h.b_len == 0) @min(h.b, count -| 1) else h.b;
         const last = if (h.b_len == 0) first + 1 else h.b + h.b_len;
-        if (line >= first and line < last) return showChangeAt(v, @intCast(k));
+        if (line >= first and line < last) {
+            // In place (#419), and said, as before.
+            @import("change_block.zig").open(v, @intCast(k));
+            return showChangeAt(v, @intCast(k));
+        }
     }
     v.say(.info, "No change against HEAD on line {d}.", .{line + 1});
 }
