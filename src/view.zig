@@ -364,6 +364,9 @@ pub const View = struct {
     /// double or triple click selected (`drag_span`, kept selected).
     drag_unit: enum { char, word, line } = .char,
     drag_span: [2]usize = .{ 0, 0 },
+    /// A Shift+double or triple click's anchor (#469): the drag extends
+    /// from it by words or lines, never flipping to the span's start.
+    drag_anchor: ?usize = null,
     /// The last press on the text: a second within the desktop's
     /// double-click time, near it, is a double click (#441).
     last_click: ?struct { ms: u32, x: f32, y: f32, count: u8 } = null,

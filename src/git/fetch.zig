@@ -806,9 +806,15 @@ test "FETCH_HEAD not written: said, not a success (#469)" {
     try rig.init();
     defer rig.deinit();
     try rig.tmp.dir.createDirPath(testing.io, "dst/.git/FETCH_HEAD/x");
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(testing.allocator);
-    try testing.expectError(error.Failed, rig.run(&out));
+    var repo = (try Repo.discover(testing.allocator, testing.io, rig.dst, .{})).?;
+    defer repo.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const list = try remotes(arena.allocator(), &repo);
+    var f: Fetch = .{ .arena = .init(testing.allocator) };
+    defer f.deinit();
+    try testing.expectError(error.Failed, fetch(testing.allocator, testing.io, &repo, list[0], rig.opts(), &f));
+    try testing.expectEqualStrings("the refs were updated, but .git/FETCH_HEAD couldn't be written", f.why());
 }
 
 test "a cancel ends an ssh that won't exit while the link closes; HTTP links carry the cancel; a bad URL isn't repeated (#469)" {

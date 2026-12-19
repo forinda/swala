@@ -58,6 +58,7 @@ pub fn press(v: *View, f: *zui.Ui.Frame, p: zui.Event.Point, mods: zui.Mods, tim
         1;
     v.last_click = .{ .ms = time, .x = p.x, .y = p.y, .count = count };
     v.drag_unit = .char;
+    v.drag_anchor = null;
     if (count > 1 and !mods.alt) {
         const span = if (count == 2) @import("../selection.zig").wordAt(&v.editor.buffer, at) else lineSpan(v, at);
         const tail = if (mods.shift) v.editor.buffer.offset(sel.list.items[0].tail) else span[0];
@@ -65,6 +66,7 @@ pub fn press(v: *View, f: *zui.Ui.Frame, p: zui.Event.Point, mods: zui.Mods, tim
         try v.run(.{ .select = .{ .tail = tail, .head = head } });
         v.drag_unit = if (count == 2) .word else .line;
         v.drag_span = if (mods.shift) .{ @min(tail, head), @max(tail, head) } else span;
+        v.drag_anchor = if (mods.shift) tail else null;
         v.drag_from = tail;
         return;
     }
@@ -654,7 +656,9 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
                 const at = place.at;
                 const unit = if (v.drag_unit == .word) @import("../selection.zig").wordAt(&v.editor.buffer, at) else lineSpan(v, at);
                 const span = v.drag_span;
-                if (at < span[0])
+                if (v.drag_anchor) |anchor| {
+                    try v.run(.{ .select = .{ .tail = anchor, .head = if (at < anchor) unit[0] else unit[1] } });
+                } else if (at < span[0])
                     try v.run(.{ .select = .{ .tail = span[1], .head = unit[0] } })
                 else
                     try v.run(.{ .select = .{ .tail = span[0], .head = @max(span[1], unit[1]) } });

@@ -813,6 +813,28 @@ test "#441: a double click selects the word, a triple click the line; a drag aft
     try std.testing.expectEqual(.{ 0, 15 }, h.range(0));
 }
 
+test "#469: Shift+double click keeps the caret's end as the anchor while held" {
+    var h: Harness = undefined;
+    try h.init("one two three");
+    defer h.deinit();
+    h.click(h.at(0, 13));
+    try h.frame();
+    const p = h.at(0, 1);
+    h.w.inject(.{ .pointer_motion = p });
+    h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = p.x, .y = p.y, .time = 20000, .mods = .{ .shift = true } } });
+    h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = p.x, .y = p.y, .time = 20050, .mods = .{ .shift = true } } });
+    h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = p.x, .y = p.y, .time = 20100, .mods = .{ .shift = true } } });
+    try h.frame();
+    try h.frame();
+    try h.frame();
+    const s = try h.view.editor.selectionsOf(@import("../../Buffer.zig").local);
+    const b = &h.view.editor.buffer;
+    try std.testing.expectEqual(13, b.offset(s.list.items[0].tail));
+    try std.testing.expectEqual(0, b.offset(s.list.items[0].head));
+    h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = p.x, .y = p.y, .time = 20300, .mods = .{ .shift = true } } });
+    try h.frame();
+}
+
 test "#441: Alt+click takes the click's own modifiers; Shift+Alt+Down adds a cursor below" {
     var h: Harness = undefined;
     try h.init("hello\nworld\nthird");
