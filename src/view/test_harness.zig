@@ -61,9 +61,12 @@ pub const Harness = struct {
     editor: Editor,
     view: View,
     w: zui.headless.Window,
+    /// The last click's time (`click`, `clickAt`).
+    click_ms: u32,
 
     pub fn init(h: *Harness, text: []const u8) !void {
         const gpa = std.testing.allocator;
+        h.click_ms = 0;
         h.font = try zui.Font.parse(zui.fonts.mono);
         h.ui = zui.Ui.init(gpa);
         h.faces = .{.{ .font = &h.font, .id = try h.ui.glyphs.addFont(h.font) }};
@@ -139,10 +142,19 @@ pub const Harness = struct {
         h.w.inject(.{ .pointer_motion = .{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 } });
     }
 
+    /// A click, a second after the last one (never a double click).
     pub fn click(h: *Harness, p: zui.Event.Point) void {
+        h.click_ms +%= 1000;
+        h.clickAt(p, h.click_ms);
+    }
+
+    /// A click at time `ms` (the compositor's clock): within the
+    /// double-click time of the one before, a double click (#441).
+    pub fn clickAt(h: *Harness, p: zui.Event.Point, ms: u32) void {
+        h.click_ms = ms;
         h.w.inject(.{ .pointer_motion = p });
-        h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = p.x, .y = p.y } });
-        h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = p.x, .y = p.y } });
+        h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = p.x, .y = p.y, .time = ms } });
+        h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = p.x, .y = p.y, .time = ms } });
     }
 
     /// A frame built with no events, for looking at what it draws.

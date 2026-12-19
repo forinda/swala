@@ -19,7 +19,11 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+A` | Select all (`select_all`) |
 | `Ctrl+Z` | Undo (`undo`) |
 | `Ctrl+Shift+Z`, `Ctrl+Y` | Redo (`redo`) |
-| `Ctrl+Alt+Up`, `Ctrl+Alt+Down` | A cursor above or below (`add_cursor`) |
+| `Ctrl+Alt+Up`, `Ctrl+Alt+Down`, `Shift+Alt+Up`, `Shift+Alt+Down` | A cursor above or below (`add_cursor`; GNOME takes Ctrl+Alt+Up/Down for workspaces) |
+| `Ctrl+D` | The word at the caret, then each next occurrence added as a selection (`add_next_match`) |
+| `Ctrl+K Ctrl+D` | The last occurrence added moves on to the next (`skip_match`) |
+| Double click, triple click | The word, the line; a drag after a double click extends by words |
+| `Alt`+click | A cursor added there |
 | `Ctrl+C`, `Ctrl+Insert` | Copy |
 | `Ctrl+X`, `Shift+Delete` | Cut |
 | `Ctrl+V`, `Shift+Insert` | Paste |

@@ -360,6 +360,13 @@ pub const View = struct {
     // ponytail: an offset, not an anchor: an edit during a drag (another
     // author's) shifts what it points at.
     drag_from: ?usize = null,
+    /// What a drag extends by (#441): characters, or the words or lines a
+    /// double or triple click selected (`drag_span`, kept selected).
+    drag_unit: enum { char, word, line } = .char,
+    drag_span: [2]usize = .{ 0, 0 },
+    /// The last press on the text: a second within the desktop's
+    /// double-click time, near it, is a double click (#441).
+    last_click: ?struct { ms: u32, x: f32, y: f32, count: u8 } = null,
     /// A caret, put by a click at the trailing edge of the
     /// cluster before it (`zui.text.hit.Place.trailing`): where the direction
     /// changes, one offset has two places on screen, and the caret shows

@@ -636,6 +636,12 @@ pub const Keymap = struct {
             .{ "ctrl+y", .{ .command = .{ .redo = .{} } } },
             .{ "ctrl+alt+up", .{ .command = .{ .add_cursor = .{ .up = true } } } },
             .{ "ctrl+alt+down", .{ .command = .{ .add_cursor = .{} } } },
+            // #441: VS Code's Linux keys too (GNOME switches workspaces on
+            // Ctrl+Alt+Up/Down), and Ctrl+D.
+            .{ "shift+alt+up", .{ .command = .{ .add_cursor = .{ .up = true } } } },
+            .{ "shift+alt+down", .{ .command = .{ .add_cursor = .{} } } },
+            .{ "ctrl+d", .{ .command = .{ .add_next_match = .{} } } },
+            .{ "ctrl+k ctrl+d", .{ .command = .{ .skip_match = .{} } } },
             .{ "ctrl+s", .save },
             .{ "ctrl+f", .open_find },
             .{ "ctrl+h", .open_replace },
@@ -1067,7 +1073,7 @@ test "a plain Ctrl+K binding works again once the default Ctrl+K chords are unbo
     const json =
         \\{ "ctrl+k ctrl+i": null, "ctrl+k s": null, "ctrl+k shift+s": null, "ctrl+k k": null,
         \\  "ctrl+k shift+k": null, "ctrl+k r": null, "ctrl+k u": null, "ctrl+k l": null,
-        \\  "ctrl+k t": null, "ctrl+k ctrl+o": null, "ctrl+k ctrl+t": null, "ctrl+k ctrl+w": null, "ctrl+k v": null, "ctrl+k ctrl+f": null, "ctrl+k ctrl+h": null, "ctrl+k alt+a": null, "ctrl+k alt+shift+a": null, "ctrl+k": "save" }
+        \\  "ctrl+k t": null, "ctrl+k ctrl+o": null, "ctrl+k ctrl+t": null, "ctrl+k ctrl+w": null, "ctrl+k v": null, "ctrl+k ctrl+f": null, "ctrl+k ctrl+h": null, "ctrl+k alt+a": null, "ctrl+k alt+shift+a": null, "ctrl+k ctrl+d": null, "ctrl+k": "save" }
     ;
     try testing.expectEqual(0, try km.apply(json, "keymap.json"));
     try testing.expectEqual(Keymap.Result{ .action = .save }, km.press(stroke(.k, .{ .ctrl = true })));

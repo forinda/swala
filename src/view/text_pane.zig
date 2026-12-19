@@ -46,11 +46,28 @@ pub fn trackMods(v: *View, k: zui.Event.Key) void {
 }
 
 /// A press on the text at `p`: places the caret (Shift: extends, Alt:
-/// adds a cursor) and starts a drag.
-pub fn press(v: *View, f: *zui.Ui.Frame, p: zui.Event.Point, mods: zui.Mods) !void {
+/// adds a cursor) and starts a drag; a double click selects the word, a
+/// triple click the line (#441), a drag after them extending by those.
+pub fn press(v: *View, f: *zui.Ui.Frame, p: zui.Event.Point, mods: zui.Mods, time: u32) !void {
     const place = try v.offsetAt(f, p);
     const at = place.at;
     const sel = try v.editor.selectionsOf(Buffer.local);
+    const count: u8 = if (v.last_click) |c|
+        (if (time -% c.ms <= (f.system.double_click_ms orelse 400) and @abs(c.x - p.x) <= 4 * f.scale and @abs(c.y - p.y) <= 4 * f.scale) c.count % 3 + 1 else 1)
+    else
+        1;
+    v.last_click = .{ .ms = time, .x = p.x, .y = p.y, .count = count };
+    v.drag_unit = .char;
+    if (count > 1 and !mods.alt) {
+        const span = if (count == 2) @import("../selection.zig").wordAt(&v.editor.buffer, at) else lineSpan(v, at);
+        const tail = if (mods.shift) v.editor.buffer.offset(sel.list.items[0].tail) else span[0];
+        const head = if (mods.shift and at < tail) span[0] else span[1];
+        try v.run(.{ .select = .{ .tail = tail, .head = head } });
+        v.drag_unit = if (count == 2) .word else .line;
+        v.drag_span = if (mods.shift) .{ @min(tail, head), @max(tail, head) } else span;
+        v.drag_from = tail;
+        return;
+    }
     if (mods.alt) {
         try v.run(.{ .add_cursor_at = .{ .at = at } });
         v.keepEdge(place);
@@ -61,6 +78,14 @@ pub fn press(v: *View, f: *zui.Ui.Frame, p: zui.Event.Point, mods: zui.Mods) !vo
         v.keepEdge(place);
         v.drag_from = tail;
     }
+}
+
+/// The line at `at`, with its line break.
+fn lineSpan(v: *View, at: usize) [2]usize {
+    const b = &v.editor.buffer;
+    const line = b.text.lineOf(at) orelse return .{ at, at };
+    const next = if (line + 1 < v.lines.count()) v.lines.start(line + 1) else b.len();
+    return .{ v.lines.start(line), next };
 }
 
 /// Shows the first caret, just put at `place`, on the edge `place`
@@ -622,7 +647,18 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     if (click.active and !click.pressed) {
         if (v.drag_from) |from| if (f.pointer) |p| {
             const place = try v.offsetAt(f, p);
-            try v.run(.{ .select = .{ .tail = from, .head = place.at } });
+            if (v.drag_unit == .char) {
+                try v.run(.{ .select = .{ .tail = from, .head = place.at } });
+            } else {
+                // By whole words or lines, the first kept selected.
+                const at = place.at;
+                const unit = if (v.drag_unit == .word) @import("../selection.zig").wordAt(&v.editor.buffer, at) else lineSpan(v, at);
+                const span = v.drag_span;
+                if (at < span[0])
+                    try v.run(.{ .select = .{ .tail = span[1], .head = unit[0] } })
+                else
+                    try v.run(.{ .select = .{ .tail = span[0], .head = @max(span[1], unit[1]) } });
+            }
             v.keepEdge(place);
             moved = true;
         };
