@@ -291,6 +291,66 @@ pub fn stageChange(c: *Ctx, line: u32, len: u32) Error!void {
     try write.stageOver(&c.repo, c.rel, text, try c.executable(), base);
 }
 
+/// Stages only some lines of the index→work tree changes (#417): the
+/// lines removed since HEAD in `head_lines` (HEAD's numbers, mapped to
+/// the index's through what's staged already; a line not in the index
+/// any more is staged already) and the work tree's added lines in
+/// `work_lines`. Inside a change, a removed line not picked stays and an
+/// added one not picked is left out. Refused (`Changed`) when the index
+/// changed since it was read; `NoChange` when the lines picked change
+/// nothing.
+pub fn stageLines(c: *Ctx, head_lines: []const u32, work_lines: []const u32) Error!void {
+    const a = c.arena.allocator();
+    const entry = try c.indexEntry();
+    const base: write.Base = .{ .entry = if (entry) |e| .{ .oid = e.oid, .mode = e.mode } else null };
+    const now = try diskText(c) orelse return error.NoChange;
+    const index_text = if (entry) |e| try c.blob(e.oid) else "";
+    // HEAD's lines as the index's.
+    var removed: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    if (head_lines.len > 0) {
+        const head = try c.headEntry();
+        const same = if (head) |h| if (entry) |e| std.meta.eql(h.oid, e.oid) else false else false;
+        const staged: []const diff.Hunk = if (same) &.{} else try diff.lines(a, if (head) |h| try c.blob(h.oid) else "", index_text, .{});
+        for (head_lines) |x| if (indexOf(staged, x)) |y| try removed.put(a, y, {});
+    }
+    var added: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    for (work_lines) |x| try added.put(a, x, {});
+    const is = try starts(a, index_text);
+    const ns = try starts(a, now);
+    var out: std.ArrayList(u8) = .empty;
+    var from: u32 = 0; // the index's next line to copy
+    var changed = false;
+    for (try diff.lines(a, index_text, now, .{})) |h| {
+        try out.appendSlice(a, index_text[is[@min(from, is.len - 1)]..is[@min(h.a, is.len - 1)]]);
+        for (h.a..h.a + h.a_len) |i| {
+            if (removed.contains(@intCast(i))) {
+                changed = true;
+                continue;
+            }
+            try out.appendSlice(a, index_text[is[i]..is[i + 1]]);
+        }
+        for (h.b..h.b + h.b_len) |i| if (added.contains(@intCast(i))) {
+            changed = true;
+            try out.appendSlice(a, now[ns[i]..ns[i + 1]]);
+        };
+        from = h.a + h.a_len;
+    }
+    if (!changed) return error.NoChange;
+    try out.appendSlice(a, index_text[is[@min(from, is.len - 1)]..]);
+    try write.stageOver(&c.repo, c.rel, out.items, try c.executable(), base);
+}
+
+/// HEAD's line `x` in the index, through the changes `staged` (HEAD to
+/// the index); null when `x` is in one of them (changed in the index).
+fn indexOf(staged: []const diff.Hunk, x: u32) ?u32 {
+    var shift: i64 = 0;
+    for (staged) |h| {
+        if (x >= h.a and x < h.a + h.a_len) return null;
+        if (h.a + h.a_len <= x) shift += @as(i64, h.b_len) - @as(i64, h.a_len) else break;
+    }
+    return @intCast(@as(i64, x) + shift);
+}
+
 /// Unstages the HEAD→index change at the index's `line`. Refused
 /// (`Changed`) when the index changed since it was read.
 pub fn unstageChange(c: *Ctx, line: u32) Error!void {
@@ -685,4 +745,39 @@ test "staging (#332 review): only the mode changed in the index since it was rea
     const staged = (try git(root, &.{ "ls-files", "-s", "a.txt" })).?;
     defer testing.allocator.free(staged);
     try testing.expect(std.mem.startsWith(u8, staged, "100755 "));
+}
+
+test "staging (#417): only the lines picked staged: a removed one not picked kept, an added one not picked left out; git agrees" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Lines 2–3 (HEAD's 1, 2) replaced by three new ones.
+    const paths = try repoWith(&tmp, "1\n2\n3\n4\n", "1\nA\nB\nC\n4\n") orelse return error.SkipZigTest;
+    defer for (paths) |p| testing.allocator.free(p);
+    const root, const abs = paths;
+    var c = (try Ctx.open(testing.allocator, testing.io, abs)).?;
+    defer c.deinit();
+    // "2" removed and "B" added picked; "3" kept, "A" and "C" left out.
+    try stageLines(&c, &.{1}, &.{2});
+    try testing.expectEqualStrings("1\n3\nB\n4\n", try c.indexText());
+    try expectHunks(root, &.{ "diff", "--cached", "--no-color", "-U0" }, "@@ -2 +1,0 @@\n-2\n@@ -3,0 +3 @@\n+B\n");
+    // Nothing picked inside a change: nothing to stage.
+    try testing.expectError(error.NoChange, stageLines(&c, &.{}, &.{0}));
+}
+
+test "staging (#417): HEAD's lines picked map to the index's through what's staged already" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const paths = try repoWith(&tmp, "a\nb\nc\nd\n", "new\nb\nc\n") orelse return error.SkipZigTest;
+    defer for (paths) |p| testing.allocator.free(p);
+    var c = (try Ctx.open(testing.allocator, testing.io, paths[1])).?;
+    defer c.deinit();
+    // "a" → "new" staged first: the index is "new\nb\nc\nd\n".
+    try stageChange(&c, 0, 1);
+    // HEAD's line 3 ("d") is the index's line 3 still: its removal staged.
+    try stageLines(&c, &.{3}, &.{});
+    try testing.expectEqualStrings("new\nb\nc\n", try c.indexText());
+    // HEAD's line 0 ("a") is staged already (not in the index): nothing.
+    try testing.expectError(error.NoChange, stageLines(&c, &.{0}, &.{}));
 }

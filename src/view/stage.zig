@@ -110,7 +110,13 @@ pub fn stagedOf(v: *View) Staged {
     return if (std.meta.eql(object.hash(.blob, text), index.oid)) .all else .part;
 }
 
-const Op = enum { stage_change, unstage_change, stage_file, unstage_file };
+const Op = union(enum) {
+    stage_change,
+    unstage_change,
+    stage_file,
+    unstage_file,
+    stage_lines: struct { head: []const u32, work: []const u32 },
+};
 
 fn run(v: *View, op: Op) !void {
     const change = op == .stage_change or op == .unstage_change;
@@ -127,13 +133,14 @@ fn run(v: *View, op: Op) !void {
         .stage_change => staging.stageChange(&c, t.line.?, t.len),
         .unstage_change => if (staging.indexLine(&c, t.line.?)) |l| staging.unstageChange(&c, l) else |e| e,
         .stage_file => staging.stageFile(&c),
+        .stage_lines => |p| staging.stageLines(&c, p.head, p.work),
         .unstage_file => staging.unstageFile(&c),
     };
     result catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoChange => {
             v.say(.info, "{s}", .{switch (op) {
-                .stage_change => "Nothing to stage here: the change is staged already.",
+                .stage_change, .stage_lines => "Nothing to stage here: the change is staged already.",
                 else => "Nothing staged here.",
             }});
             return;
@@ -142,6 +149,7 @@ fn run(v: *View, op: Op) !void {
     };
     v.say(.info, "{s} {s}.", .{ switch (op) {
         .stage_change => "Staged a change in",
+        .stage_lines => "Staged lines in",
         .unstage_change => "Unstaged a change in",
         .stage_file => "Staged",
         .unstage_file => "Unstaged",
@@ -168,6 +176,12 @@ pub fn stageChange(v: *View) !void {
 pub fn unstageChange(v: *View) !void {
     return run(v, .unstage_change);
 }
+/// Stage lines (#417): HEAD's removed lines `head` and the text's added
+/// lines `work`, through `staging.stageLines`.
+pub fn stageLines(v: *View, head: []const u32, work: []const u32) !void {
+    return run(v, .{ .stage_lines = .{ .head = head, .work = work } });
+}
+
 pub fn stageFile(v: *View) !void {
     return run(v, .stage_file);
 }

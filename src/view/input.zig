@@ -834,6 +834,32 @@ pub fn revertChange(v: *View) !void {
     try revertHunk(v, m.baseLines(h.a, h.a_len), h);
 }
 
+/// Roll back lines (#417): in the change `h` (HEAD→text), HEAD's removed
+/// lines in `head` back and the text's added lines in `work` gone, the
+/// others kept as they are; one undo step.
+pub fn revertLines(v: *View, h: @import("../git/diff.zig").Hunk, head: []const u32, work: []const u32) !void {
+    const m = &v.git_marks;
+    if (!m.current(v.editor.buffer.changes)) {
+        v.say(.info, "Still comparing with HEAD; try again in a moment.", .{});
+        return;
+    }
+    const gpa = v.editor.gpa;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    for (head) |n| try out.appendSlice(gpa, m.baseLines(n, 1));
+    const count = v.lines.count();
+    const len = v.editor.buffer.len();
+    for (h.b..h.b + h.b_len) |i| {
+        if (std.mem.indexOfScalar(u32, work, @intCast(i)) != null) continue;
+        const from = v.lines.start(@intCast(i));
+        const to = if (i + 1 < count) v.lines.start(@intCast(i + 1)) else len;
+        const piece = try gpa.alloc(u8, to - from);
+        defer gpa.free(piece);
+        try out.appendSlice(gpa, v.editor.buffer.text.copy(from, piece));
+    }
+    try revertHunk(v, out.items, h);
+}
+
 /// Roll back file (#415, `revert_file`): the whole text back to HEAD's,
 /// one undo step, unsaved.
 pub fn revertFile(v: *View) !void {

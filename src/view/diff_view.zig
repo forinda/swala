@@ -105,6 +105,8 @@ pub const DiffView = struct {
     shown: bool = false,
     mode: Mode = .@"inline",
     selected: usize = 0,
+    /// The other end of a Shift range of rows (#417; `selected` when none).
+    anchor: usize = 0,
     /// Folds opened, by their first new line.
     opened: std.AutoHashMapUnmanaged(u32, void) = .empty,
     /// Give the rows the keys next frame.
@@ -259,7 +261,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     // Each change's first row: which it is, and how to revert it.
     var keys_buf: [64]u8 = undefined;
     const revert_keys = v.keymap.shortcut(&keys_buf, "revert_change");
-    var l = try zui.widgets.beginList(f, @src(), body, rows.len, &sel, .{ .label = "Changes since HEAD", .row_h = metrics.line_h / f.scale });
+    // Lines picked by a Shift range in one change (#417): its card acts on them.
+    const lines = try picked(f.arena, rows, marks.hunks, d.anchor, sel);
+    var l = try zui.widgets.beginList(f, @src(), body, rows.len, &sel, .{ .label = "Changes since HEAD", .row_h = metrics.line_h / f.scale, .anchor = &d.anchor });
     d.list_id = l.id;
     if (d.focus_list) {
         f.focus(l.id);
@@ -289,7 +293,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         const baseline = area.y + @round((area.h - (metrics.m.ascent + metrics.m.descent)) / 2) + metrics.m.ascent;
         if (row.head > 0) {
             const k = row.head - 1;
-            if (k < marks.hunks.len) if (try hunkHead(v, f, area, node, marks.hunks[k], k, marks.hunks.len, metrics, baseline)) |act| {
+            if (k < marks.hunks.len) if (try hunkHead(v, f, area, node, marks.hunks[k], k, marks.hunks.len, metrics, baseline, if (lines.hunk == k) lines.count() else 0)) |act| {
                 pending = .{ .hunk = k, .act = act };
             };
             continue;
@@ -383,7 +387,10 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         switch (p.act) {
             .roll_back => try @import("input.zig").revertChange(v),
             .stage => try @import("stage.zig").stageChange(v),
+            .roll_back_lines => try @import("input.zig").revertLines(v, marks.hunks[p.hunk], lines.head, lines.work),
+            .stage_lines => try @import("stage.zig").stageLines(v, lines.head, lines.work),
         }
+        d.anchor = d.selected;
         f.redraw_in = 0;
         return null;
     }
@@ -406,12 +413,39 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     };
 }
 
-const HeadAct = enum { roll_back, stage };
+const HeadAct = enum { roll_back, stage, roll_back_lines, stage_lines };
+
+/// The changed lines a Shift range of rows picks (#417): only in the
+/// change of the row the selection is on, HEAD's removed lines and the
+/// text's added ones. None for a single row: the card acts on the whole
+/// change.
+const Picked = struct {
+    hunk: ?u32 = null,
+    head: []const u32 = &.{},
+    work: []const u32 = &.{},
+    fn count(p: Picked) usize {
+        return p.head.len + p.work.len;
+    }
+};
+
+fn picked(arena: std.mem.Allocator, rows: []const Line, hunks: []const diff.Hunk, anchor: usize, sel: usize) !Picked {
+    if (anchor == sel or sel >= rows.len) return .{};
+    const k = (if (rows[sel].head > 0) rows[sel].head - 1 else if (rows[sel].changed) hunkOf(hunks, rows[sel]) else null) orelse return .{};
+    var head: std.ArrayList(u32) = .empty;
+    var work: std.ArrayList(u32) = .empty;
+    for (rows[@min(anchor, sel)..@min(@max(anchor, sel) + 1, rows.len)]) |r| {
+        if (!r.changed or hunkOf(hunks, r) != k) continue;
+        if (r.a) |n| if (n >= hunks[k].a and n < hunks[k].a + hunks[k].a_len) try head.append(arena, n);
+        if (r.b) |n| if (n >= hunks[k].b and n < hunks[k].b + hunks[k].b_len) try work.append(arena, n);
+    }
+    if (head.items.len + work.items.len == 0) return .{};
+    return .{ .hunk = k, .head = head.items, .work = work.items };
+}
 
 /// A change's header (#416), its card's first row: git's `@@ -a,n +b,m @@`
 /// muted on a quiet band, Roll back and Stage as flat text buttons at its
 /// right. What was pressed, if anything.
-fn hunkHead(v: *View, f: *zui.Ui.Frame, area: Rect, node: anytype, h: diff.Hunk, k: u32, n: usize, metrics: view_mod.Metrics, baseline: f32) !?HeadAct {
+fn hunkHead(v: *View, f: *zui.Ui.Frame, area: Rect, node: anytype, h: diff.Hunk, k: u32, n: usize, metrics: view_mod.Metrics, baseline: f32, lines: usize) !?HeadAct {
     const c = f.theme.colors;
     const s = f.scale;
     try f.add(.{ .rect = .{ .rect = area, .color = c.surface } });
@@ -420,14 +454,23 @@ fn hunkHead(v: *View, f: *zui.Ui.Frame, area: Rect, node: anytype, h: diff.Hunk,
     var buf: [96]u8 = undefined;
     const range = try std.fmt.bufPrint(&buf, "@@ -{f} +{f} @@", .{ Range{ .at = h.a, .len = h.a_len }, Range{ .at = h.b, .len = h.b_len } });
     node.label = try std.fmt.allocPrint(f.arena, "Change {d} of {d}: {s}", .{ k + 1, n, range });
-    try zui.text.run.draw(&f.list, f.arena, try f.textRun(v.faces, range, metrics.size, .ltr), area.x + metrics.digit, baseline, c.text_muted);
+    const range_run = try f.textRun(v.faces, range, metrics.size, .ltr);
+    try zui.text.run.draw(&f.list, f.arena, range_run, area.x + metrics.digit, baseline, c.text_muted);
+    if (lines > 0) {
+        const say = try std.fmt.allocPrint(f.arena, "{d} line{s} selected", .{ lines, if (lines == 1) "" else "s" });
+        const x = area.x + metrics.digit * 3 + range_run.width;
+        try zui.widgets.label(f, .{ .x = x, .y = area.y, .w = @max(0, area.w / 2 - (x - area.x)), .h = area.h }, say, .{ .size = f.theme.text.small, .color = c.text });
+    }
     const dc = @import("../diff_colors.zig").resolve(v.diff_colors, f.theme);
     const pad = @round(f.theme.spacing.lg * s);
     const body = f.theme.text.small * s;
     var right = area.x + area.w - pad;
     var act: ?HeadAct = null;
     const Btn = struct { text: []const u8, label: []const u8, color: zui.Color, act: HeadAct };
-    const btns = [_]Btn{
+    const btns: [2]Btn = if (lines > 0) .{
+        .{ .text = "Stage lines", .label = "Stage lines", .color = c.accent, .act = .stage_lines },
+        .{ .text = "Roll back lines", .label = "Roll back lines", .color = dc.removed, .act = .roll_back_lines },
+    } else .{
         .{ .text = "Stage", .label = "Stage change", .color = c.accent, .act = .stage },
         .{ .text = "Roll back", .label = "Roll back change", .color = dc.removed, .act = .roll_back },
     };
@@ -439,7 +482,7 @@ fn hunkHead(v: *View, f: *zui.Ui.Frame, area: Rect, node: anytype, h: diff.Hunk,
         if (try zui.widgets.button(f, @src(), r, b.text, .{ .key = key, .variant = .flat, .style = .{ .text_size = f.theme.text.small, .colors = .{ .text = flatInk(f.theme, b.color) } } })) act = b.act;
         // Its name says which change (its text alone, "Stage", doesn't).
         const nodes = f.semantics.nodes.items;
-        if (nodes.len > 0 and nodes[nodes.len - 1].role == .button) nodes[nodes.len - 1].label = try std.fmt.allocPrint(f.arena, "{s} {d}", .{ b.label, k + 1 });
+        if (nodes.len > 0 and nodes[nodes.len - 1].role == .button) nodes[nodes.len - 1].label = if (lines > 0) b.label else try std.fmt.allocPrint(f.arena, "{s} {d}", .{ b.label, k + 1 });
     }
     return act;
 }

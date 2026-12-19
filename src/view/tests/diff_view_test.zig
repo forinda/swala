@@ -352,3 +352,64 @@ test "diff view (#416): each change a card under its @@ header, its Roll back an
     try h.frame();
     try std.testing.expect(@import("../stage.zig").stagedOf(&h.view) == .all);
 }
+
+test "diff view (#417): Shift selects lines in a change; the card stages or rolls back only those" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(900, 500, 1);
+    // HEAD's "l15" replaced by "x" and "y".
+    const v = &h.view;
+    const at = v.lines.start(15);
+    try v.run(.{ .select = .{ .tail = at, .head = v.lines.start(16) } });
+    try v.run(.{ .insert = .{ .text = "x\ny\n" } });
+    try settle(&h);
+    try harness.runJsonForTest(v, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    // The removed line, then Shift+Down: it and "x".
+    h.clickNode(.list_item, "Line 16 removed: l15");
+    try h.frame();
+    h.key(.down, .{ .shift = true });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .label, "2 lines selected") orelse return error.TestNoCount;
+    // Roll back lines: "l15" back, "x" gone, "y" kept; one undo step.
+    h.clickNode(.button, "Roll back lines");
+    try h.frame();
+    try settle(&h);
+    const got = try std.testing.allocator.alloc(u8, v.lines.start(17) - v.lines.start(14));
+    defer std.testing.allocator.free(got);
+    _ = v.editor.buffer.text.copy(v.lines.start(14), got);
+    try std.testing.expectEqualStrings("l14\nl15\ny\n", got);
+    try v.run(.{ .undo = .{} });
+    try settle(&h);
+    // Stage lines, saved: the index has "l15" removed and "x" added, not "y".
+    try v.document.?.save();
+    try h.frame();
+    try h.frame();
+    h.clickNode(.list_item, "Line 16 removed: l15");
+    try h.frame();
+    h.key(.down, .{ .shift = true });
+    try h.frame();
+    try h.frame();
+    var before = (try @import("../../staging.zig").Ctx.open(std.testing.allocator, std.testing.io, v.document.?.path)).?;
+    defer before.deinit();
+    const was = try before.indexText();
+    h.clickNode(.button, "Stage lines");
+    try h.frame();
+    // The lines staged (which ones git agrees with: staging.zig's tests;
+    // this fixture's HEAD isn't the base the view was given).
+    try std.testing.expect(std.mem.startsWith(u8, &v.notice.buf, "Staged lines in same.txt."));
+    var c = (try @import("../../staging.zig").Ctx.open(std.testing.allocator, std.testing.io, v.document.?.path)).?;
+    defer c.deinit();
+    try std.testing.expect(!std.mem.eql(u8, was, try c.indexText()));
+}
