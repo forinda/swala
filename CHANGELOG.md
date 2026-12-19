@@ -10,6 +10,61 @@ at the top of the next one.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-19
+
+### Added
+
+- **diff:** changes drawn green and red, or in a theme's ui.diff colors ([#425](https://github.com/forinda/swala/pull/425))
+- **diff:** a header with the file's status, counts and staged state, Roll back file and Stage file ([#426](https://github.com/forinda/swala/pull/426))
+- **diff:** each change a card under git's @​@​ header, with its own Roll back and Stage ([#432](https://github.com/forinda/swala/pull/432))
+- **diff:** stage or roll back only the lines selected in a change ([#440](https://github.com/forinda/swala/pull/440))
+- **diff:** a Guided layout, bands joining each change to the lines it replaces, » rolls back and + stages ([#443](https://github.com/forinda/swala/pull/443))
+- **diff:** a change bar opens HEAD's lines in place in the file, with Roll back, Stage and Open diff ([#445](https://github.com/forinda/swala/pull/445))
+- **scm:** each file's +/− counts, Stage, Unstage and Roll back on its row and on each group ([#446](https://github.com/forinda/swala/pull/446))
+- **scm:** a branch button and picker: switch, make, rename, delete and fast-forward branches ([#447](https://github.com/forinda/swala/pull/447))
+- **git:** receive a pack and index it, from scratch, as git index-pack ([#456](https://github.com/forinda/swala/pull/456))
+- **git:** the smart protocol v2 client: pkt-lines, capabilities, ls-refs, fetch ([#457](https://github.com/forinda/swala/pull/457))
+- **git:** fetch and push over HTTPS, with git's credential helpers ([#458](https://github.com/forinda/swala/pull/458))
+- **git:** fetch and push over SSH, through the system's ssh ([#459](https://github.com/forinda/swala/pull/459))
+- **git:** fetch from Source Control, with progress, cancel and autofetch ([#460](https://github.com/forinda/swala/pull/460))
+- **git:** push and publish a branch, with a pack written from scratch ([#461](https://github.com/forinda/swala/pull/461))
+
+### Fixed
+
+- **editor:** double and triple click select a word and a line; Ctrl+D adds the next occurrence; Alt+click and add cursor keys that reach swala on GNOME ([#442](https://github.com/forinda/swala/pull/442))
+- **scm:** staged lines held to the text they were picked in; Roll back lines linear in the change; an untracked file deleted only when the index read under the lock finds it absent, its open tab closed, as a file's made a link; Roll back all says when its one file changed since it asked
+- **git:** one redirect budget for a login's request, and a reused Remote's 401 after a dropped login erases nothing; ssh's stderr reader looks at its stop flag between batches; a sparse file that can't be looked at isn't taken as absent; branch edits refused when the worktree list can't be read; Source Control's paths compared byte for byte off Windows; Roll back all acts on the rows it asked about, an untracked file deleted only under index.lock, a restored file with a stale tab counted as restored; an autofetch says a checked-out branch wasn't updated; Roll back acts on the opening shown, never on hidden text; a switch's stale-tab note comes first and nothing after the checkout fails it; a branch made for a refused switch is kept when another worktree has it out
+- **git:** a login's redirects followed by swala, so one dropped on the way (A→B→A) is neither stored nor erased; ssh's stderr reader joined before ssh is reaped, a cancel's pid forgotten first, and a reader that can't start refuses the connection; a sparse file deleted after the switch was planned refuses it; a branch the main worktree has out isn't renamed or deleted from a linked one, whose own branch is
+- **branches:** the notice ending a switch keeps what it left stale; a refused switch to a remote branch takes its new local branch back without the config's lock; the view draws in the theme it has this frame
+- **scm:** a push goes only to the remote its branch names; a fetch says a checked-out branch isn't updated for that reason; rename refuses a branch another worktree has out; Staged counts the disk's executable bit; revert_file acts only on marks read for the file shown; Source Control's roll back and stage refuse a row whose folder became a link to another
+- **git:** ssh's stderr read on a thread while it runs and its end bounded (stopped past a grace, a background holder of stderr not waited for); a sparse file left out and deleted by a switch doesn't refuse it; a deletion staged already doesn't make picked lines ambiguous, each staged replacement checked once; a tracking ref a fetch made during Publish is kept; Create is refused while a push runs
+- **git:** a switch checks each path it replaces, deletes or makes is still as planned, under the index lock and before the first write
+- **git:** an ssh that says more than a pipe holds still ends: its stderr drained (its last words kept for why) and our end of its output closed before it's waited for
+- **git:** a login dropped on a redirect there and back isn't erased or stored; a push Cancel stopped mid-answer is said as unknown, and the tracking ref a fetch moved meanwhile is kept; scp-like URLs with a user before a bracketed IPv6 host; push reads each tree once and lets it go; bench indexes the fixture's pack when the repository has none; an empty XDG_CONFIG_HOME reads ~/.config/git/config for core.sshCommand; an autofetch due during a push doesn't redraw every frame; the diff layout picked is in force at once
+- **git:** a branch's config edit is worked out before its ref moves and put back with it on failure; a nested rename's rollback goes in the order the names allow; a branch another worktree has checked out isn't deleted; branch headers with a comment or key after them are found
+- **git:** no haves from a shallow repository; a cancel before ssh's pid is known can't be missed; branches: no switch, merge, rename or delete while a fetch or push runs, text typed after a deferred Enter isn't taken in, and another folder opened closes the picker
+- **git:** a delta's claimed size can't overflow index-pack's budget; part of a staged replacement picked is refused; a switch checks skipped entries as status does (a FIFO never opened, the executable bit counted), refuses an index whose flags changed since, and writes names as long as a name can be
+- **scm:** Roll back all says what it left as it was; hover stays off a change block's lines
+- **branches:** Enter right after typing picks from the new list; a branch is made from HEAD as it is; Merge takes the ref chosen and refuses once HEAD moved; a conflict or a held lock stops a switch before files change; a remote branch's name is checked first; tracking not set, tabs left stale and a Delete after another folder opened are said
+- **scm:** another folder opened drops the old one's rows and any read made for it; no line counts when the index can't be read; docs say where Publish Branch pushes
+- **diff:** an agent's revert_file is its own undo step and leaves the person's selection where it is
+- **view:** Shift+double click keeps its anchor while held; a fetch test no longer prints
+- **diff:** the staged chip counts the mode and is the shown file's, read again on the focus back; an untracked file can be staged from the header; counts and status letters raised to text contrast
+- **staging:** staging lines takes a HEAD line's replacement in the index with it, and a line put after an unterminated last one is a line of its own, as rolling back lines does
+- **editor:** Ctrl+D follows its own author's last match while the text is unchanged, never adds a match overlapping a selection, and stops at max_selections
+- **scm:** Roll back writes a link as a link and an open file with the index's mode, finds an open file that's gone, never deletes a file staged since it was listed, and touches only the folder open's repository
+- **git:** a remote client can't force-push or sync an untrusted folder whatever author it names; trust taken back stops a running fetch or push; a switch never follows a link to take folders away; the status bar's cancel names what it cancels and keeps clear of the server button
+- **git:** review of v0.7.0's branches and credentials: a helper's answer ends at its blank line, a redirect's 401 never erases the first server's login, ahead and behind exact, branch edits take their locks first and keep the ref whole, a switch locks the index and reads every blob before it deletes
+- **git:** review of v0.7.0's sync: large delta copies read, index-pack's limits and frees, haves only what's stored, agent when offered, quoted config read and written, first url and pushurl, fetch checks before it writes, cancel reaches ssh and HTTPS
+- **tabs:** closing the last tab leaves the editor empty, not Welcome and an untitled file swala made itself ([#412](https://github.com/forinda/swala/pull/412))
+- **editor:** a binary file opens as a page saying it isn't shown, with Open Anyway, not a screen of stray bytes ([#410](https://github.com/forinda/swala/pull/410))
+- **hover:** the hover card stays within the text, never over the panel below it or the tabs above ([#409](https://github.com/forinda/swala/pull/409))
+- **plugins:** a built-in plugin is offered the index's version, installed as your copy, so TypeScript's grammars can replace the built-in server-only plugin ([#408](https://github.com/forinda/swala/pull/408))
+- **markdown:** the preview stays with its file: another file in the group shows as text, and only Markdown files have one ([#406](https://github.com/forinda/swala/pull/406))
+- **plugins:** reload_plugins fetches the plugins index again, so new versions show without waiting a day ([#393](https://github.com/forinda/swala/pull/393))
+- **terminal:** the dock's tabs end a gap before New Terminal and Hide, with a divider between them ([#392](https://github.com/forinda/swala/pull/392))
+- review of v0.6.3: stand-in initialised, no edits or saves with no text shown, files opened beside the empty group shown, binary page fits, hover card leaves a shrunk text, Install needs a checksum
+
 ## [0.6.2] - 2026-12-18
 
 ### Fixed
@@ -228,7 +283,8 @@ at the top of the next one.
 - **build:** read-only agents held to commands that read ([#42](https://github.com/forinda/swala/pull/42))
 - **build:** stacked pull requests each get a changelog line ([#40](https://github.com/forinda/swala/pull/40))
 
-[Unreleased]: https://github.com/forinda/swala/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/forinda/swala/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/forinda/swala/releases/tag/v0.7.0
 [0.6.2]: https://github.com/forinda/swala/releases/tag/v0.6.2
 [0.6.1]: https://github.com/forinda/swala/releases/tag/v0.6.1
 [0.6.0]: https://github.com/forinda/swala/releases/tag/v0.6.0
