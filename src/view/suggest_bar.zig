@@ -103,6 +103,8 @@ pub const State = struct {
     bodies: std.ArrayList(plugin_index.Body) = .empty,
     /// Whether the indexes were asked for this run.
     refreshed: bool = false,
+    /// `reload_plugins` asked: fetched though the cache is fresh.
+    force: bool = false,
     /// How many index requests were sent this run.
     asked: usize = 0,
     /// The fetched index, waiting for no bar to borrow `index`.
@@ -291,15 +293,26 @@ pub fn retarget(v: *View, sources: []const []const u8) error{OutOfMemory}!void {
     }
 }
 
+/// The indexes fetched again at the next frame, however fresh the cache
+/// (`reload_plugins`); not while a fetch is on its way.
+pub fn refetch(v: *View) void {
+    const s = &v.suggestion;
+    if (s.refresh == null or s.fetching.items.len > 0) return;
+    s.refreshed = false;
+    s.force = true;
+}
+
 /// The indexes asked for once a run, when the cache is a day old or
-/// missing.
+/// missing, or when `refetch` asks.
 fn startRefresh(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
     const s = &v.suggestion;
     const r = s.refresh orelse return;
     if (s.refreshed) return;
     s.refreshed = true;
+    const force = s.force;
+    s.force = false;
     // Fresh, and for these sources.
-    if (plugin_index.fresh(r.io, r.path, std.Io.Clock.real.now(r.io))) if (try plugin_index.cachedFor(v.editor.gpa, r.io, r.path, r.sources)) |bytes| {
+    if (!force and plugin_index.fresh(r.io, r.path, std.Io.Clock.real.now(r.io))) if (try plugin_index.cachedFor(v.editor.gpa, r.io, r.path, r.sources)) |bytes| {
         v.editor.gpa.free(bytes);
         return;
     };

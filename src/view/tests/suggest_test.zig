@@ -271,6 +271,30 @@ test "suggestions (#98): a fresh cache is not fetched again" {
     try std.testing.expectEqual(1, s.asked);
 }
 
+test "suggestions: reload_plugins fetches the index again though the cache is fresh" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const kept = try std.mem.replaceOwned(u8, std.testing.allocator, index, "\"schema\": 1,", "\"schema\": 1, \"sources\": [\"https://127.0.0.1:1/a.json\"],");
+    defer std.testing.allocator.free(kept);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "index.json", .data = kept });
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    var index_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const s = &h.view.suggestion;
+    s.refresh = .{ .io = std.testing.io, .path = try std.fmt.bufPrint(&index_buf, "{s}/index.json", .{dir}), .sources = &.{"https://127.0.0.1:1/a.json"} };
+    try h.frame();
+    try std.testing.expectEqual(0, s.asked);
+    try harness.runJsonForTest(&h.view, "{\"reload_plugins\": {}}");
+    try h.frame();
+    try std.testing.expectEqual(1, s.asked);
+    // Once: the frames after don't ask again.
+    try h.frame();
+    try std.testing.expectEqual(1, s.asked);
+}
+
 test "suggestions (#104): a plugin from another source says it isn't reviewed" {
     const gpa = std.testing.allocator;
     var h: Harness = undefined;
