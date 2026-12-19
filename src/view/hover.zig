@@ -239,7 +239,10 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
     const at = (try v.offsetAt(f, .{ .x = p.x - g.column_w / 2, .y = p.y })).at;
     const ls = text.lineStartAt(at);
     const le = text.lineEndAt(at);
-    const on_row = if (text.lineOf(at)) |l| l == row_line else true;
+    // Within the line's own height: a change block's gap (#419) maps to
+    // the line above it, and HEAD's lines drawn there aren't its text.
+    const in_line = p.y >= row_y and p.y < row_y + g.line_h;
+    const on_row = in_line and if (text.lineOf(at)) |l| l == row_line else true;
     const x_of = struct {
         fn x(vv: *View, o: usize) f32 {
             return vv.geometry.text_x + @as(f32, @floatFromInt(vv.columnOf(undefined, o) catch 0)) * vv.geometry.column_w;

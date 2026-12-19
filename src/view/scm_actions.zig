@@ -134,10 +134,15 @@ pub fn dialog(v: *View, f: *zui.Ui.Frame) !void {
     }
     if (a.all) {
         var done: usize = 0;
+        var left: usize = 0;
         for (v.scm.rows()) |row| if (row.code != 0 and row.group == .unstaged) {
-            if (try rollBack(v, row.full, row.text, row.code)) done += 1;
+            if (try rollBack(v, row.full, row.text, row.code)) done += 1 else left += 1;
         };
-        v.say(.info, "Rolled back {d} file{s}.", .{ done, if (done == 1) "" else "s" });
+        // One refused alone: its reason (said by rollBack) stays.
+        if (left == 0)
+            v.say(.info, "Rolled back {d} file{s}.", .{ done, if (done == 1) "" else "s" })
+        else if (done > 0 or left > 1)
+            v.say(.warning, "Rolled back {d} file{s}; {d} left as {s} (unsaved edits, or see the log).", .{ done, if (done == 1) "" else "s", left, if (left == 1) "it was" else "they were" });
     } else if (try rollBack(v, a.full.items, a.rel(), a.code)) {
         v.say(.info, "{s} {s}.", .{ if (a.code == 'U') "Deleted" else "Rolled back", name });
     }
