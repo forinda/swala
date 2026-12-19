@@ -26,6 +26,20 @@ const diff = @import("git/diff.zig");
 /// A repository's index, read.
 pub const Index = @import("git/index.zig").Index;
 
+/// The file's bytes `disk` and a document's text the same: as they are,
+/// or with the file's CRLF line ends read as LF.
+fn sameText(disk: []const u8, text: []const u8) bool {
+    if (std.mem.eql(u8, disk, text)) return true;
+    var i: usize = 0;
+    var j: usize = 0;
+    while (i < disk.len) : (i += 1) {
+        if (disk[i] == '\r' and i + 1 < disk.len and disk[i + 1] == '\n') continue;
+        if (j >= text.len or text[j] != disk[i]) return false;
+        j += 1;
+    }
+    return j == text.len;
+}
+
 /// Two repository-relative paths the same: on Windows a backslash and
 /// `/` alike (its paths come both ways), elsewhere byte for byte.
 pub fn samePath(x: []const u8, y: []const u8) bool {
@@ -52,6 +66,8 @@ pub const Error = error{
     /// Lines picked from part of a replacement already staged: which of
     /// its new lines they stand for can't be told.
     Ambiguous,
+    /// The file on disk isn't the text the lines were picked in.
+    Stale,
 } || write.Error;
 
 /// A file in its repository.
@@ -331,11 +347,14 @@ pub fn stageChange(c: *Ctx, line: u32, len: u32) Error!void {
 /// added one not picked is left out. Refused (`Changed`) when the index
 /// changed since it was read; `NoChange` when the lines picked change
 /// nothing.
-pub fn stageLines(c: *Ctx, head_lines: []const u32, work_lines: []const u32) Error!void {
+/// `reviewed`: the text the line numbers were picked in; the file on
+/// disk must still be it (another program may have replaced it, #469).
+pub fn stageLines(c: *Ctx, head_lines: []const u32, work_lines: []const u32, reviewed: ?[]const u8) Error!void {
     const a = c.arena.allocator();
     const entry = try c.indexEntry();
     const base: write.Base = .{ .entry = if (entry) |e| .{ .oid = e.oid, .mode = e.mode } else null };
     const now = try diskText(c) orelse return error.NoChange;
+    if (reviewed) |r| if (!sameText(now, r)) return error.Stale;
     const index_text = if (entry) |e| try c.blob(e.oid) else "";
     // HEAD's lines as the index's.
     var removed: std.AutoHashMapUnmanaged(u32, void) = .empty;
@@ -822,11 +841,16 @@ test "staging (#417): only the lines picked staged: a removed one not picked kep
     var c = (try Ctx.open(testing.allocator, testing.io, abs)).?;
     defer c.deinit();
     // "2" removed and "B" added picked; "3" kept, "A" and "C" left out.
-    try stageLines(&c, &.{1}, &.{2});
+    try stageLines(&c, &.{1}, &.{2}, null);
     try testing.expectEqualStrings("1\n3\nB\n4\n", try c.indexText());
     try expectHunks(root, &.{ "diff", "--cached", "--no-color", "-U0" }, "@@ -2 +1,0 @@\n-2\n@@ -3,0 +3 @@\n+B\n");
     // Nothing picked inside a change: nothing to stage.
-    try testing.expectError(error.NoChange, stageLines(&c, &.{}, &.{0}));
+    try testing.expectError(error.NoChange, stageLines(&c, &.{}, &.{0}, null));
+    // Picked in a text the file isn't now: refused, the index as it was.
+    try testing.expectError(error.Stale, stageLines(&c, &.{2}, &.{3}, "1\nA\nX\nC\n4\n"));
+    try testing.expectEqualStrings("1\n3\nB\n4\n", try c.indexText());
+    try testing.expect(sameText("a\r\nb\r\n", "a\nb\n"));
+    try testing.expect(!sameText("a\r\nb\r\n", "a\nc\n"));
 }
 
 test "staging (#417): HEAD's lines picked map to the index's through what's staged already" {
@@ -840,10 +864,10 @@ test "staging (#417): HEAD's lines picked map to the index's through what's stag
     // "a" → "new" staged first: the index is "new\nb\nc\nd\n".
     try stageChange(&c, 0, 1);
     // HEAD's line 3 ("d") is the index's line 3 still: its removal staged.
-    try stageLines(&c, &.{3}, &.{});
+    try stageLines(&c, &.{3}, &.{}, null);
     try testing.expectEqualStrings("new\nb\nc\n", try c.indexText());
     // HEAD's line 0 ("a") is staged already (not in the index): nothing.
-    try testing.expectError(error.NoChange, stageLines(&c, &.{0}, &.{}));
+    try testing.expectError(error.NoChange, stageLines(&c, &.{0}, &.{}, null));
 }
 
 test "staging (#469): a HEAD line the index replaced already goes with its replacement; a line added after an unterminated last one is a line of its own" {
@@ -858,7 +882,7 @@ test "staging (#469): a HEAD line the index replaced already goes with its repla
         try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "B\n" });
         var c = (try Ctx.open(testing.allocator, testing.io, paths[1])).?;
         defer c.deinit();
-        try stageLines(&c, &.{0}, &.{0});
+        try stageLines(&c, &.{0}, &.{0}, null);
         try testing.expectEqualStrings("B\n", try c.indexText());
     }
     {
@@ -869,7 +893,7 @@ test "staging (#469): a HEAD line the index replaced already goes with its repla
         var c = (try Ctx.open(testing.allocator, testing.io, paths[1])).?;
         defer c.deinit();
         // The added lines picked, "old" (no newline) kept.
-        try stageLines(&c, &.{}, &.{ 0, 1 });
+        try stageLines(&c, &.{}, &.{ 0, 1 }, null);
         try testing.expectEqualStrings("old\na\nb\n", try c.indexText());
     }
 }
@@ -904,9 +928,9 @@ test "staging (#469): part of a staged replacement picked is refused, nothing wr
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "X\n" });
     var c = (try Ctx.open(testing.allocator, testing.io, paths[1])).?;
     defer c.deinit();
-    try testing.expectError(error.Ambiguous, stageLines(&c, &.{0}, &.{0}));
+    try testing.expectError(error.Ambiguous, stageLines(&c, &.{0}, &.{0}, null));
     try testing.expectEqualStrings("A\nB\n", try c.indexText());
-    try stageLines(&c, &.{ 0, 1 }, &.{0});
+    try stageLines(&c, &.{ 0, 1 }, &.{0}, null);
     try testing.expectEqualStrings("X\n", try c.indexText());
 }
 
@@ -920,7 +944,7 @@ test "staging (#469): a line beside a deletion staged already stages, the deleti
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "X\nb\nc\n" });
     var c = (try Ctx.open(testing.allocator, testing.io, paths[1])).?;
     defer c.deinit();
-    try stageLines(&c, &.{0}, &.{0});
+    try stageLines(&c, &.{0}, &.{0}, null);
     try testing.expectEqualStrings("X\nc\n", try c.indexText());
 }
 

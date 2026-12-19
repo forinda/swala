@@ -865,13 +865,28 @@ pub fn revertLines(v: *View, h: @import("../git/diff.zig").Hunk, head: []const u
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
+    // HEAD's lines of the change split once, then picked in the order
+    // given; the work lines picked through a set: linear in the change
+    // (#469).
+    var old: std.ArrayList([]const u8) = .empty;
+    {
+        const span = m.baseLines(h.a, h.a_len);
+        var at: usize = 0;
+        while (at < span.len) {
+            const end = if (std.mem.indexOfScalarPos(u8, span, at, '\n')) |e| e + 1 else span.len;
+            try old.append(a, span[at..end]);
+            at = end;
+        }
+    }
     var base: std.ArrayList([]const u8) = .empty;
-    for (head) |n| try base.append(a, m.baseLines(n, 1));
+    for (head) |n| try base.append(a, if (n >= h.a and n - h.a < old.items.len) old.items[n - h.a] else m.baseLines(n, 1));
+    var picked: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    for (work) |n| try picked.put(a, n, {});
     var kept: std.ArrayList([]const u8) = .empty;
     const count = v.lines.count();
     const len = v.editor.buffer.len();
     for (h.b..h.b + h.b_len) |i| {
-        if (std.mem.indexOfScalar(u32, work, @intCast(i)) != null) continue;
+        if (picked.contains(@intCast(i))) continue;
         const from = v.lines.start(@intCast(i));
         const to = if (i + 1 < count) v.lines.start(@intCast(i + 1)) else len;
         try kept.append(a, v.editor.buffer.text.copy(from, try a.alloc(u8, to - from)));

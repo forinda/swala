@@ -166,10 +166,12 @@ pub fn dialog(v: *View, f: *zui.Ui.Frame) !void {
         var done: usize = 0;
         var left: usize = 0;
         var stale: usize = 0;
+        var skipped: usize = 0;
         for (a.rows.items) |row| {
             // Gone from the list, or changed in kind, since it was asked.
             if (!stillListed(v, row)) {
                 left += 1;
+                skipped += 1;
                 continue;
             }
             switch (try rollBack(v, row.full, row.full[row.full.len - row.rel_len ..], row.code)) {
@@ -184,7 +186,11 @@ pub fn dialog(v: *View, f: *zui.Ui.Frame) !void {
         const s_ = if (done == 1) "" else "s";
         // One refused alone: its reason (said by rollBack) stays; so does
         // a lone tab that couldn't read its file again.
-        if (left == 0 and stale == 0)
+        // Left only for changing since the question: nothing said that
+        // yet (#469).
+        if (done == 0 and left == 1 and skipped == 1)
+            v.say(.info, "Nothing rolled back: the file changed in Git since you were asked.", .{})
+        else if (left == 0 and stale == 0)
             v.say(.info, "Rolled back {d} file{s}.", .{ done, s_ })
         else if (left == 0 and stale > 0) {
             if (done > 1) v.say(.warning, "Rolled back {d} files; {d} of their tabs couldn't read them again: close and reopen them.", .{ done, stale });
@@ -267,7 +273,13 @@ pub fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !Rolled {
             return .refused;
         };
         defer lock.drop(&c.repo);
-        if ((indexEntryOf(&c) catch null) != null) {
+        // Only an index read under it that finds no entry lets it go: a
+        // read that fails (a split index, a conflict) refuses (#469).
+        const again = indexEntryOf(&c) catch |e| {
+            v.say(.warning, "{s}: Git's index couldn't be read ({t}): not deleted.", .{ rel, e });
+            return .refused;
+        };
+        if (again != null) {
             v.say(.info, "{s} is in Git's index now: not deleted.", .{rel});
             return .refused;
         }
@@ -275,6 +287,8 @@ pub fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !Rolled {
             v.say(.warning, "{s} couldn't be deleted ({t}).", .{ rel, e });
             return .refused;
         };
+        // Its tab (no unsaved edits: refused above) has no file now.
+        if (open) |o| try @import("tabs.zig").closeTabNow(v, o);
         return .done;
     }
     const e = entry orelse {
@@ -289,6 +303,8 @@ pub fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !Rolled {
     };
     // Open: its document takes the file's text back as one undo step,
     // marked saved (a link's target isn't text to show).
+    // Now a link: a tab of the file's text has nothing to show.
+    if (open) |o| if (link) try @import("tabs.zig").closeTabNow(v, o);
     if (open) |o| if (!link) o.doc.reload() catch |err| {
         v.say(.warning, "{s} was rolled back, but its tab couldn't read it again ({t}).", .{ rel, err });
         return .stale;

@@ -608,3 +608,30 @@ test "source control (#469): Roll back all acts on the rows it asked about; an u
     try h.frame();
     _ = try tmp.dir.statFile(std.testing.io, "late.txt", .{});
 }
+
+test "source control (#469): an untracked file's open tab closes when the file is deleted" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const actions = @import("../scm_actions.zig");
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer {
+        h.view.show(&h.editor, null, null) catch {};
+        p.deinit();
+    }
+    try p.withFiles(&h);
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try repoFixture(&h, &tmp);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "loose.txt", .data = "mine\n" });
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const full = try std.fmt.bufPrint(&pb, "{s}/loose.txt", .{root});
+    _ = try h.view.openFile(full);
+    try std.testing.expect(h.view.files.?.find(full) != null);
+    try std.testing.expect(try actions.rollBack(&h.view, full, "loose.txt", 'U') == .done);
+    try std.testing.expect(h.view.files.?.find(full) == null);
+}

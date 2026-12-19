@@ -125,7 +125,7 @@ const Op = union(enum) {
     unstage_change,
     stage_file,
     unstage_file,
-    stage_lines: struct { head: []const u32, work: []const u32 },
+    stage_lines: struct { head: []const u32, work: []const u32, reviewed: ?[]const u8 = null },
 };
 
 fn run(v: *View, op: Op) !void {
@@ -165,7 +165,7 @@ fn runOn(v: *View, op: Op, t: Target, quiet: bool) !bool {
         .stage_change => staging.stageChange(&c, t.line.?, t.len),
         .unstage_change => if (staging.indexLine(&c, t.line.?)) |l| staging.unstageChange(&c, l) else |e| e,
         .stage_file => staging.stageFile(&c),
-        .stage_lines => |p| staging.stageLines(&c, p.head, p.work),
+        .stage_lines => |p| staging.stageLines(&c, p.head, p.work, p.reviewed),
         .unstage_file => staging.unstageFile(&c),
     };
     result catch |e| switch (e) {
@@ -203,6 +203,7 @@ fn say(v: *View, t: Target, e: anyerror) void {
         error.Changed => "Git's index changed while staging (another program staged this file); look again and retry.",
         error.Conflicted => "The file is in conflict: settle it, then stage the whole file.",
         error.Ambiguous => "Part of a change that's partly staged already: pick all of its removed lines, or stage the whole change.",
+        error.Stale => "The file changed on disk since it was shown: look at it again, then pick the lines.",
         else => "Git's index couldn't be written.",
     }});
     std.log.scoped(.swala).warn("staging {s}: {t}", .{ t.path, e });
@@ -217,7 +218,12 @@ pub fn unstageChange(v: *View) !void {
 /// Stage lines (#417): HEAD's removed lines `head` and the text's added
 /// lines `work`, through `staging.stageLines`.
 pub fn stageLines(v: *View, head: []const u32, work: []const u32) !void {
-    return run(v, .{ .stage_lines = .{ .head = head, .work = work } });
+    // The text the lines were picked in, to hold the file to (#469).
+    const gpa = v.editor.gpa;
+    const text = try gpa.alloc(u8, v.editor.buffer.len());
+    defer gpa.free(text);
+    _ = v.editor.buffer.text.copy(0, text);
+    return run(v, .{ .stage_lines = .{ .head = head, .work = work, .reviewed = text } });
 }
 
 pub fn stageFile(v: *View) !void {
