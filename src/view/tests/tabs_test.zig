@@ -744,3 +744,52 @@ test "groups (#188, #112): a toast once, above the status bar, with two groups" 
     const bar = nodeOf(&h.ui, .group, "Status Bar").?.bounds;
     try std.testing.expect(toast.bounds.y + toast.bounds.h <= bar.y);
 }
+
+/// Every tab closed: the empty group, its stand-in behind it (#411).
+fn emptied(h: *Harness, t: *Tabs) !void {
+    for (0..3) |_| {
+        h.key(.w, .{ .ctrl = true });
+        try h.frame();
+    }
+    try h.frame();
+    try std.testing.expectEqual(@as(usize, 1), t.files().list.items.len);
+    _ = nodeOf(&h.ui, .region, "No file open") orelse return error.TestNoEmptyPage;
+}
+
+test "tabs (#411, review of #413): on the empty group a menu's edit does nothing, and Ctrl+S asks nowhere to save" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try emptied(&h, &t);
+    // As a menu item runs it: through `act`, not the keys' path.
+    h.view.menu_action = .{ .command = .{ .insert = .{ .text = "x" } } };
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.document.?.modified());
+    _ = nodeOf(&h.ui, .region, "No file open") orelse return error.TestNoEmptyPage;
+    h.key(.s, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(!h.view.save_wanted);
+}
+
+test "tabs (#411, review of #413): a file opened beside the empty group's stand-in without being shown (Replace all) shows; no Untitled tab" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try emptied(&h, &t);
+    // As Replace all opens a file it changes: in the list, not shown.
+    var buf: [256]u8 = undefined;
+    _ = try t.files().open(try std.fmt.bufPrint(&buf, "{s}/b.txt", .{h.view.project.root}));
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .tab, "Untitled"));
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .region, "No file open"));
+    try std.testing.expectEqualStrings("b.txt", shown(&h));
+    try std.testing.expectEqual(@as(usize, 1), t.files().list.items.len);
+}

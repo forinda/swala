@@ -504,6 +504,9 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
         if (std.mem.eql(u8, f, name)) break true;
     } else false;
     if (!known) return error.UnknownCommand;
+    // The palette's, with no text showing (a page, the empty group, a
+    // binary file): nothing to do (review of #413). An agent's still runs.
+    if (author == Buffer.local and @import("view/input.zig").textHidden(v) and !std.mem.eql(u8, name, "find") and !std.mem.eql(u8, name, "next_problem") and !std.mem.eql(u8, name, "previous_problem")) return null;
     var named: std.json.ObjectMap = .empty;
     try named.put(arena, name, given);
     const cmd = Editor.commandFrom(arena, .{ .object = named }) catch |e| return switch (e) {

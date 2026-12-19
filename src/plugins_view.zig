@@ -509,7 +509,7 @@ pub const State = struct {
                     else
                         try std.fmt.allocPrint(a, "Update {s} to {s}", .{ p.name, e.version });
                     const bw = @ceil(zui.text.width(f.faces, t, f.theme.text.body * sc)) + 2 * pad_b;
-                    if (try ws.button(f, @src(), .{ .x = ax, .y = y, .w = bw, .h = bh }, t, .{ .kind = .primary, .disabled = busy or pp.root == null })) {
+                    if (try ws.button(f, @src(), .{ .x = ax, .y = y, .w = bw, .h = bh }, t, .{ .kind = .primary, .disabled = busy or pp.root == null or e.sha256.len != 64 or e.url.len == 0 })) {
                         var buf: [suggest.max_url]u8 = undefined;
                         const was = if (over) null else if (pp.io) |io| plugin_install.sourceOf(io, pp.root.?, p.id, &buf) else null;
                         s.ask(e, over or (if (was) |src| std.mem.eql(u8, src, e.source) else false), &out);

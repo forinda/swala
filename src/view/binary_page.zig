@@ -30,11 +30,16 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !void {
     const label = try std.fmt.allocPrint(f.arena, "{f}: binary file", .{std.unicode.fmtUtf8(name)});
     try f.beginNode(.{ .role = .region, .label = label, .bounds = rect });
     defer f.endNode();
+    try f.add(.{ .push_clip = rect });
+    defer f.add(.pop_clip) catch {};
     const ch = zui.widgets.controlHeight(f);
     const pad = @round(f.theme.spacing.xl * s);
     const w = @max(0, @min(rect.w - 2 * pad, 520 * s));
     const x = rect.x + @max(pad, (rect.w - w) / 2);
-    var y = rect.y + @max(pad, rect.h / 4);
+    // A quarter down, else as high as fits Open Anyway (review of #413):
+    // name, size, words, the button and their gaps.
+    const total = 4 * ch + @round(28 * s);
+    var y = rect.y + @max(0, @min(@max(pad, rect.h / 4), rect.h - total));
     const title = try std.fmt.allocPrint(f.arena, "{f}", .{std.unicode.fmtUtf8(name)});
     try zui.widgets.label(f, .{ .x = x, .y = y, .w = w, .h = ch }, title, .{ .size = f.theme.text.title * s });
     y += ch + @round(4 * s);

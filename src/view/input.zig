@@ -354,7 +354,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                         // Insert mode's Enter and Backspace, kept for `.`.
                         if (v.options.vim_mode and (k.key == .enter or k.key == .backspace) and @as(u8, @bitCast(k.mods)) == 0) try v.vim.typedKey(if (k.key == .enter) .enter else .backspace);
                         // The Welcome page shows: no text to edit.
-                        if ((v.pageShown() or tabs.emptyShown(v) or binary_page.shown(v)) and editsText(a)) continue;
+                        if (textHidden(v) and editsText(a)) continue;
                         // Escape did something here (collapsed the
                         // carets): a toast over it stays.
                         if (k.key == .escape) f.escape_taken = true;
@@ -365,7 +365,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 };
             },
             .text => |t| {
-                if (drop_text or v.pageShown() or tabs.emptyShown(v) or binary_page.shown(v)) continue;
+                if (drop_text or textHidden(v)) continue;
                 // Vim's normal and visual modes: characters are commands.
                 if (v.options.vim_mode and (v.vim.mode != .insert or v.vim.line_kind != 0)) {
                     var it = (std.unicode.Utf8View.init(t.slice()) catch continue).iterator();
@@ -462,6 +462,8 @@ fn vimQuit(v: *View, f: *zui.Ui.Frame) !void {
 /// selection moved.
 /// `ei`: the key's event.
 pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: usize) !bool {
+    // Menus come here too, not only keys (review of #413).
+    if (textHidden(v) and editsText(a)) return false;
     switch (a) {
         .command => |bound| {
             // A line break bound to a key is the document's (#17).
@@ -1031,6 +1033,12 @@ pub fn hasProject(v: *View) bool {
 
 /// Whether `a` acts on the text shown (typing, selections, the
 /// clipboard), not the window.
+/// No text shows to act on (a page, the empty group, a binary file's
+/// page): editing commands do nothing, from keys, menus or the palette.
+pub fn textHidden(v: *const View) bool {
+    return v.pageShown() or tabs.emptyShown(v) or binary_page.shown(v);
+}
+
 fn editsText(a: keymap.Action) bool {
     return switch (a) {
         .command => |c| c != .find and c != .next_problem and c != .previous_problem,

@@ -27,6 +27,8 @@ pub fn saveNow(v: *View) bool {
 /// Saves `d`, shown or not (a format-on-save done after another file
 /// was shown); false (and logged) when that failed.
 pub fn saveDoc(v: *View, d: *Document) bool {
+    // The empty group's stand-in (#411): nothing to save.
+    if (@import("tabs.zig").emptyShown(v) and v.document == d) return true;
     if (d.isUntitled()) {
         v.save_wanted = true; // the window asks where
         return false;
@@ -346,6 +348,10 @@ pub fn saveTo(v: *View, doc: *Document, path: []const u8) void {
         return;
     };
     if (v.notice.about_save) v.notice.revealed = false;
+    // A stand-in saved (an agent typed in it): a file now, a tab.
+    if (v.files) |fs| for (fs.list.items) |o| if (&o.doc == doc) {
+        o.stand_in = false;
+    };
     // A new file: in the explorer (#147). Out of memory, it shows at the
     // next refresh.
     v.explorer.refresh(v.editor.gpa, if (v.project.background) |bg| bg.io else null, v.project.root) catch {};

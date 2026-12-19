@@ -60,6 +60,16 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     if (rect.h == 0) return false;
     if (v.files == null) return false;
     try adopt(v);
+    // Files opened beside the stand-in without being shown (Replace all):
+    // the first shows in its place, a page over it kept (review of #413).
+    var changed_here = false;
+    if (v.tabs.items.len > 1) if (shownIndex(v)) |i| if (v.tabs.items[i].stand_in) {
+        const other = v.tabs.items[if (i == 0) 1 else 0];
+        const w, const a, const st, const pl = .{ v.welcome_shown, v.about_shown, v.settings_shown, v.plugin_tab_shown };
+        try v.showOpen(other);
+        v.welcome_shown, v.about_shown, v.settings_shown, v.plugin_tab_shown = .{ w, a, st, pl };
+        changed_here = true;
+    };
     // zui's strip paints only tabs lit (hovered, chosen): the row is
     // the app's, else it shows through.
     try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
@@ -165,10 +175,10 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         try divider.vertical(f, @round(n.bounds.x + n.bounds.w), rect.y, rect.h);
     };
     if (r.moved) |m| {
-        if (m.from < off or m.to < off) return false; // the pages stay first
+        if (m.from < off or m.to < off) return changed_here; // the pages stay first
         const o = v.tabs.orderedRemove(m.from - off);
         v.tabs.insertAssumeCapacity(m.to - off, o);
-        return false;
+        return changed_here;
     }
     if (r.closed.len > 0) {
         // Each asked once; by file, as closing one moves the others'
@@ -201,7 +211,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         try v.showOpen(list[sel - off]);
         return true;
     }
-    return false;
+    return changed_here;
 }
 
 /// The only file is the view's stand-in (#411), or an untitled one nobody

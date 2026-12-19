@@ -215,6 +215,12 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
     }
     // On the card: kept.
     const s = f.scale;
+    // Its name scrolled or the text shrunk (a panel opened): no longer
+    // in the text, the card goes (review of #413).
+    if (v.hover_tip) |t| if (clipTo(t.rect, text_view) == null) {
+        v.hover_tip = null;
+        v.hover_card = null;
+    };
     if (v.hover_tip != null) if (v.hover_card) |cr| {
         const m = @round(6 * s);
         if (p.x >= cr.x - m and p.x < cr.x + cr.w + m and p.y >= cr.y - m and p.y < cr.y + cr.h + m) return try drawTip(v, f, sv, doc, text_view);

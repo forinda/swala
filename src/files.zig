@@ -156,6 +156,7 @@ pub const Files = struct {
         o.highlights = null;
         o.background = null;
         o.serial = fs.next_serial;
+        o.stand_in = false; // `create` leaves fields undefined
         fs.next_serial += 1;
         fs.list.appendAssumeCapacity(o);
         return o;
@@ -184,6 +185,7 @@ pub const Files = struct {
         o.background = null;
         if (o.language) |l| if (fs.parsing == null or fs.set.isCrashed(l)) o.highlights.?.useLexer();
         o.serial = fs.next_serial;
+        o.stand_in = false; // `create` leaves fields undefined
         fs.next_serial += 1;
         fs.list.appendAssumeCapacity(o);
         return o;
