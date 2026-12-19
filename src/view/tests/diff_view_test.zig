@@ -416,3 +416,36 @@ test "diff view (#417): Shift selects lines in a change; the card stages or roll
     defer c.deinit();
     try std.testing.expect(!std.mem.eql(u8, was, try c.indexText()));
 }
+
+test "diff view (#418): Guided: the two sides titled, a band per change with » rolling back and + staging" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(1000, 500, 1);
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.tab, "Guided");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.diff_view.mode == .guided);
+    // Kept for next time: the app writes it as diff.layout.
+    try std.testing.expect(h.view.diff_view.layout_changed);
+    _ = nodeOf(&h.ui, .label, "HEAD · the last commit") orelse return error.TestNoOld;
+    _ = nodeOf(&h.ui, .label, "Working tree · your file") orelse return error.TestNoNew;
+    _ = nodeOf(&h.ui, .button, "Stage change 1") orelse return error.TestNoStage;
+    // Each side its own line: HEAD's "l15" left, "changed 15" right.
+    _ = nodeOf(&h.ui, .list_item, "Line 16 removed: l15; Line 16 added: changed 15") orelse return error.TestNoRow;
+    h.clickNode(.button, "Roll back change 1: put the committed lines back");
+    try h.frame();
+    try settle(&h);
+    try std.testing.expectEqual(@as(usize, 0), h.view.git_marks.hunks.len);
+}
