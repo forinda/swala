@@ -50,6 +50,8 @@ pub fn take(v: *View, o: SourceControl.Outcome) !bool {
             try @import("branches.zig").show(v, at);
             return false;
         },
+        .fetch => try @import("fetching.zig").request(v),
+        .cancel_fetch => v.fetcher.cancel(),
         .stage => |file| try stage.stageAt(v, file.full, file.rel, true),
         .unstage => |file| try stage.stageAt(v, file.full, file.rel, false),
         .stage_all, .unstage_all => {
