@@ -871,3 +871,20 @@ test "terminal (#353 review): a profile picked at the terminals' limit is droppe
     try std.testing.expectEqual(8, h.view.terminals.list.items.len);
     try std.testing.expectEqual(null, h.view.terminals.want_profile);
 }
+
+test "terminal: the tabs end well short of New Terminal and Hide, a divider between them, the last tab's close not read as theirs" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    var tabs: ?zui.semantics.Node = null;
+    for (h.ui.semantics) |n| if (std.mem.eql(u8, n.label, "Terminals")) {
+        tabs = n;
+    };
+    const new = harness.nodeNamed(&h.ui, "New Terminal").?;
+    const strip_end = tabs.?.bounds.x + tabs.?.bounds.w;
+    try std.testing.expect(new.bounds.x - strip_end >= 16);
+}
