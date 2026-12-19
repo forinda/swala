@@ -477,3 +477,43 @@ test "branches (#469): Create while a push runs is refused (the push would publi
     try expectGit(r.root, &.{ "branch", "--list", "fresh" }, "");
     try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "push") != null);
 }
+
+test "branches (#469): a tab the switch left stale is said in the notice that ends it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const l = quiet();
+    defer std.testing.log_level = l;
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    _ = try r.h.view.openFile(try std.fmt.bufPrint(&pb, "{s}/c", .{r.root}));
+    defer r.h.view.show(&r.h.editor, null, null) catch {};
+    try r.openPicker();
+    r.h.w.inject(.{ .text = .init("side") });
+    try r.h.frame();
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    try expectGit(r.root, &.{ "symbolic-ref", "HEAD" }, "refs/heads/side\n");
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "Switched to side") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "isn't the branch's") != null);
+}
+
+test "branches (#469): a refused switch to a remote branch takes the local one it made back, the config locked or not" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const l = quiet();
+    defer std.testing.log_level = l;
+    std.testing.allocator.free(try git(r.root, &.{ "update-ref", "refs/remotes/origin/far", "refs/heads/side" }));
+    // A change of main's file c (side has none): the switch would lose it.
+    try r.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "c", .data = "mine\n" });
+    try r.tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".git/config.lock", .data = "" });
+    defer r.tmp.dir.deleteFile(std.testing.io, ".git/config.lock") catch {};
+    try r.openPicker();
+    r.h.w.inject(.{ .text = .init("origin/far") });
+    try r.h.frame();
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    try expectGit(r.root, &.{ "branch", "--list", "far" }, "");
+}

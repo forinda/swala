@@ -1022,16 +1022,6 @@ const App = struct {
             if (app.settings.id == f.window_id) try app.buildSettings(f, null);
             return;
         }
-        // #356: the shown theme's file icon colors, for the explorer.
-        if (app.theme) |t| {
-            @import("icons.zig").colors = t.icons;
-            @import("icons.zig").light = f.theme.scheme == .light; // #383
-            app.view.regions = t.regions; // #357
-            app.view.diff_colors = t.diff; // #414
-            // The interface's text size (#366): the theme's in
-            // proportion to `ui_font_size`.
-            if (app.ui) |ui| ui.theme.text = uiText(t.ui.text, app.config.options.ui_font_size);
-        }
         // #361, #362: grammars that can't be used, each said once.
         if (app.startup) |st| app.view.reportCrashes(&st.set);
         app.timeStartup(f);
@@ -1041,6 +1031,19 @@ const App = struct {
         if (try app.pollProbe(nowMs(app.io))) |ms| f.redraw_in = @min(f.redraw_in orelse ms, ms);
         if (app.servers) |s| try s.poll(f);
         try app.listThemePick();
+        // #356: the shown theme's file icon colors, for the explorer;
+        // copied once the scheme, contrast and folder have had their say
+        // (each may swap the theme in), so the view draws in the theme
+        // it has this frame (#469).
+        if (app.theme) |t| {
+            @import("icons.zig").colors = t.icons;
+            @import("icons.zig").light = f.theme.scheme == .light; // #383
+            app.view.regions = t.regions; // #357
+            app.view.diff_colors = t.diff; // #414
+            // The interface's text size (#366): the theme's in
+            // proportion to `ui_font_size`.
+            if (app.ui) |ui| ui.theme.text = uiText(t.ui.text, app.config.options.ui_font_size);
+        }
         try app.buildView(f);
         try app.takeThemePick();
         // A plugin installed from the suggestion bar: used at once (#100).

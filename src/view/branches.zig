@@ -58,6 +58,10 @@ pub const Picker = struct {
     /// The repository the list was read from (its git folder): an action
     /// on another is refused (#469).
     git_dir: []u8 = &.{},
+    /// What the last switch left stale (open tabs not the branch's now),
+    /// said with the notice that ends it (#469).
+    stale_buf: [320]u8 = undefined,
+    stale_len: usize = 0,
     /// "Delete Branch?" waits on this.
     ask: ?Ask = null,
     ask_open: bool = false,
@@ -474,6 +478,7 @@ fn refusal(e: anyerror) []const u8 {
 /// The work tree, index and open files moved to `to`; false (said)
 /// when that would lose work.
 fn moveTo(v: *View, repo: *Repo, to: Oid, what: []const u8) !bool {
+    v.branches.stale_len = 0;
     const gpa = v.editor.gpa;
     const io = repo.io;
     var buf: [512]u8 = undefined;
@@ -547,8 +552,25 @@ fn moveTo(v: *View, repo: *Repo, to: Oid, what: []const u8) !bool {
             if (first == null) first = c.path;
         }
     };
-    if (stale > 0) v.say(.warning, "Switched to {s}; {s}{s} open in a tab isn't the branch's now (gone, or not read again): close it or reopen it.", .{ what, first.?, if (stale > 1) " and others" else "" });
+    if (stale > 0) {
+        const note = std.fmt.bufPrint(&v.branches.stale_buf, "{s}{s} open in a tab isn't the branch's now (gone, or not read again): close it or reopen it.", .{ first.?, if (stale > 1) " and others" else "" }) catch v.branches.stale_buf[0..0];
+        v.branches.stale_len = note.len;
+    }
     return true;
+}
+
+/// The notice that ends a switch, with what it left stale when it did
+/// (then a warning).
+fn done(v: *View, tone: enum { info, warning }, comptime fmt: []const u8, args: anytype) void {
+    const p = &v.branches;
+    defer p.stale_len = 0;
+    var buf: [600]u8 = undefined;
+    const text = std.fmt.bufPrint(&buf, fmt, args) catch buf[0..0];
+    if (p.stale_len > 0) return v.say(.warning, "{s} {s}", .{ text, p.stale_buf[0..p.stale_len] });
+    switch (tone) {
+        .info => v.say(.info, "{s}", .{text}),
+        .warning => v.say(.warning, "{s}", .{text}),
+    }
 }
 
 /// Whether another git holds `<git dir>/<name>.lock` (a ref it's
@@ -571,8 +593,8 @@ fn switchTo(v: *View, repo: *Repo, name: []const u8) !void {
     const ref = std.fmt.bufPrint(&buf, "refs/heads/{s}", .{name}) catch return;
     const oid = (repo.resolve(ref) catch null) orelse return v.say(.warning, "{s} is gone.", .{name});
     if (!try moveTo(v, repo, oid, name)) return;
-    refs.setHead(repo, name, null) catch |e| return v.say(.warning, "HEAD couldn't be set to {s}: {s}.", .{ name, refusal(e) });
-    v.say(.info, "Switched to {s}.", .{name});
+    refs.setHead(repo, name, null) catch |e| return done(v, .warning, "HEAD couldn't be set to {s}: {s}.", .{ name, refusal(e) });
+    done(v, .info, "Switched to {s}.", .{name});
 }
 
 /// A remote's branch: its local namesake switched to, made to track it
@@ -592,14 +614,28 @@ fn switchRemote(v: *View, repo: *Repo, name: []const u8) !void {
         error.OutOfMemory => return error.OutOfMemory,
         else => return v.say(.warning, "{s} couldn't be made: {s}.", .{ branch, refusal(e) }),
     };
-    if (!try moveTo(v, repo, oid, name)) {
-        refs.deleteBranch(repo, branch, oid) catch {};
-        return;
-    }
-    refs.setHead(repo, branch, null) catch |e| return v.say(.warning, "HEAD couldn't be set to {s}: {s}.", .{ branch, refusal(e) });
+    // Refused or failed: the ref made here taken back (only as made; it
+    // has no config yet, so the config's lock isn't needed), said when
+    // it can't be (#469).
+    const moved = moveTo(v, repo, oid, name) catch |e| {
+        unmake(v, repo, branch, oid);
+        return e;
+    };
+    if (!moved) return unmake(v, repo, branch, oid);
+    refs.setHead(repo, branch, null) catch |e| return done(v, .warning, "HEAD couldn't be set to {s}: {s}.", .{ branch, refusal(e) });
     refs.setUpstream(repo, branch, remote, branch) catch |e|
-        return v.say(.warning, "Switched to {s}, a new branch; it isn't tracking {s}: {s}.", .{ branch, name, refusal(e) });
-    v.say(.info, "Switched to {s}, a new branch tracking {s}.", .{ branch, name });
+        return done(v, .warning, "Switched to {s}, a new branch; it isn't tracking {s}: {s}.", .{ branch, name, refusal(e) });
+    done(v, .info, "Switched to {s}, a new branch tracking {s}.", .{ branch, name });
+}
+
+/// The branch `switchRemote` made, deleted again while it's at `oid`.
+fn unmake(v: *View, repo: *Repo, branch: []const u8, oid: Oid) void {
+    var buf: [256]u8 = undefined;
+    const ref = std.fmt.bufPrint(&buf, "refs/heads/{s}", .{branch}) catch return;
+    refs.deleteRef(repo, ref, .{ .is = oid }) catch |e| {
+        log.warn("branches: {s} made for the switch couldn't be taken back: {t}", .{ branch, e });
+        v.say(.warning, "Not switched; the branch {s} made for it is still there ({s}): delete it if you don't want it.", .{ branch, refusal(e) });
+    };
 }
 
 fn create(v: *View, repo: *Repo, name: []const u8) !void {
@@ -642,8 +678,8 @@ fn merge(v: *View, repo: *Repo, name: []const u8, remote: bool) !void {
     if (!try moveTo(v, repo, theirs, name)) return;
     var buf: [256]u8 = undefined;
     const ref = std.fmt.bufPrint(&buf, "refs/heads/{s}", .{current}) catch return;
-    refs.writeRef(repo, ref, theirs, .{ .is = head }) catch |e| return v.say(.warning, "{s} couldn't be moved: {s}.", .{ current, refusal(e) });
-    v.say(.info, "Fast-forwarded {s} to {s}.", .{ current, name });
+    refs.writeRef(repo, ref, theirs, .{ .is = head }) catch |e| return done(v, .warning, "{s} couldn't be moved: {s}.", .{ current, refusal(e) });
+    done(v, .info, "Fast-forwarded {s} to {s}.", .{ current, name });
 }
 
 /// "Delete Branch?" while one is asked about.

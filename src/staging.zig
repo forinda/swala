@@ -26,7 +26,7 @@ const diff = @import("git/diff.zig");
 /// A repository's index, read.
 pub const Index = @import("git/index.zig").Index;
 
-/// Two repository-relative paths the same, `\\` and `/` alike (Windows
+/// Two repository-relative paths the same, a backslash and `/` alike (Windows
 /// paths come both ways).
 pub fn samePath(x: []const u8, y: []const u8) bool {
     if (x.len != y.len) return false;
