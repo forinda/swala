@@ -471,6 +471,10 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     if (std.mem.eql(u8, name, "trust_folder") and author != Buffer.local) return error.NotAllowed;
     // A terminal runs a shell with the keys (#93): the person's to open,
     // not an agent's or a remote client's.
+    // A fetch reaches the host the folder's config names, through the
+    // user's ssh agent and credential helpers (#451): an agent's or a
+    // remote client's only in a trusted folder.
+    if (std.mem.eql(u8, name, "fetch") and author != Buffer.local and !v.trust.trusts(v.project.root)) return error.NotAllowed;
     if ((std.mem.eql(u8, name, "toggle_terminal") or std.mem.eql(u8, name, "new_terminal") or std.mem.eql(u8, name, "new_terminal_with_profile")) and author != Buffer.local) return error.NotAllowed;
     // Formatting: its edit in the asker's undo history.
     if (std.mem.eql(u8, name, "format_document") or std.mem.eql(u8, name, "format_selection")) {

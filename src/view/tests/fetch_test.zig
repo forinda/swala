@@ -134,6 +134,21 @@ test "fetch (#451): the command fetches origin, says so, and Source Control says
     try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "up to date") != null);
 }
 
+test "fetch (#451): an agent or remote client fetches only in a trusted folder" {
+    var r: Rig = undefined;
+    try r.init(fake_ssh);
+    defer r.deinit();
+    const commands = @import("../../commands.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.NotAllowed, commands.run(&r.h.view, arena.allocator(), 7, "fetch", null));
+    try std.testing.expect(!r.h.view.fetcher.busy());
+    try r.h.view.trust.set(std.testing.allocator, r.dst, true);
+    _ = try commands.run(&r.h.view, arena.allocator(), 7, "fetch", null);
+    try std.testing.expect(r.h.view.fetcher.busy());
+    try r.settle();
+}
+
 test "fetch (#451): progress in the status bar, a button that cancels it" {
     var r: Rig = undefined;
     try r.init(slow_ssh);

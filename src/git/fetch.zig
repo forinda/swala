@@ -59,6 +59,7 @@ pub const Refspec = struct {
         // Each side a ref name once its star is a name.
         for ([_][]const u8{ src, dst }) |side| {
             var buf: [512]u8 = undefined;
+            if (side.len > buf.len) return null;
             const filled = std.mem.replace(u8, side, "*", "x", buf[0..side.len]);
             _ = filled;
             if (!Repo.validRefName(buf[0..side.len])) return null;
@@ -554,6 +555,10 @@ test "refspecs: parsed, mapped by their one star, forced with +" {
     try testing.expect(!plain.force);
     try testing.expectEqualStrings("refs/remotes/origin/main", plain.map(&buf, "refs/heads/main").?);
     try testing.expect(plain.map(&buf, "refs/heads/mainx") == null);
+    // A side longer than any ref name: refused, not copied.
+    const long = "refs/heads/" ++ @as([600]u8, @splat('a'));
+    try testing.expect(Refspec.parse(long ++ ":refs/x") == null);
+    try testing.expect(Refspec.parse("refs/x:" ++ long) == null);
     for ([_][]const u8{ "", "refs/heads/*", ":refs/x", "refs/*/a/*:refs/x/*", "refs/heads/*:refs/remotes/o/x", "^refs/heads/x", "refs/heads/*:refs/../*" }) |bad|
         try testing.expect(Refspec.parse(bad) == null);
 }
