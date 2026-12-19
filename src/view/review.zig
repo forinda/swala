@@ -405,7 +405,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         const a_count = File.lineCount(file.a_starts);
         const b_count = File.lineCount(file.b_starts);
         widest = @max(widest, @max(a_count, b_count));
-        for (try diff_view.layout(f.arena, file.hunks, a_count, b_count, .@"inline", &none)) |line| try rows.append(f.arena, .{ .file = @intCast(fi), .line = line });
+        for (try diff_view.layout(f.arena, file.hunks, a_count, b_count, .@"inline", &none, false)) |line| try rows.append(f.arena, .{ .file = @intCast(fi), .line = line });
     }
     var sel = @min(r.selected, rows.items.len - 1);
     var l = try zui.widgets.beginList(f, @src(), body, rows.items.len, &sel, .{ .label = "Changes since HEAD in the repository", .row_h = metrics.line_h / f.scale });

@@ -49,11 +49,15 @@ pub const Line = struct {
     /// Inline: the line on the other side whose words this one's are
     /// compared with (a removed line with the added one in its place).
     pair: ?u32 = null,
+    /// A change's header (#416), its card's first row: the change's
+    /// number from 1 (0: not a header).
+    head: u32 = 0,
 };
 
 /// The rows of `hunks` (old text `a_count` lines, new `b_count`), unchanged
-/// runs folded unless `opened` holds their first new line.
-pub fn layout(arena: std.mem.Allocator, hunks: []const diff.Hunk, a_count: u32, b_count: u32, mode: Mode, opened: *const std.AutoHashMapUnmanaged(u32, void)) error{OutOfMemory}![]Line {
+/// runs folded unless `opened` holds their first new line; with `heads`,
+/// a header row before each change and its leading context (#416).
+pub fn layout(arena: std.mem.Allocator, hunks: []const diff.Hunk, a_count: u32, b_count: u32, mode: Mode, opened: *const std.AutoHashMapUnmanaged(u32, void), heads: bool) error{OutOfMemory}![]Line {
     var out: std.ArrayList(Line) = .empty;
     var a: u32 = 0;
     var b: u32 = 0;
@@ -68,6 +72,7 @@ pub fn layout(arena: std.mem.Allocator, hunks: []const diff.Hunk, a_count: u32, 
         const folded = run > lead + trail + 1 and !opened.contains(b + lead);
         var i: u32 = 0;
         while (i < run) : (i += 1) {
+            if (heads and !last and trail > 0 and i == run - trail) try out.append(arena, .{ .head = @intCast(k + 1) });
             if (folded and i == lead) {
                 const n = run - lead - trail;
                 try out.append(arena, .{ .a = a + i, .b = b + i, .fold = n });
@@ -76,6 +81,7 @@ pub fn layout(arena: std.mem.Allocator, hunks: []const diff.Hunk, a_count: u32, 
             }
             try out.append(arena, .{ .a = a + i, .b = b + i });
         }
+        if (heads and !last and trail == 0) try out.append(arena, .{ .head = @intCast(k + 1) });
         if (last) break;
         switch (mode) {
             .@"inline" => {
@@ -237,7 +243,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     const b_len = v.editor.buffer.len();
     const ends_nl = b_len > 0 and v.editor.buffer.text.byteAt(b_len - 1) == '\n';
     const b_count: u32 = @intCast(v.lines.count() - @intFromBool(ends_nl));
-    const rows = try layout(f.arena, marks.hunks, a_count, b_count, d.mode, &d.opened);
+    const rows = try layout(f.arena, marks.hunks, a_count, b_count, d.mode, &d.opened, true);
     // A change to show (a gutter click): its first row selected, and
     // scrolled to below.
     var scroll_to: ?usize = null;
@@ -274,11 +280,20 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     const removed_bg = dc.removed_line;
     const added_word = dc.added_word;
     const removed_word = dc.removed_word;
+    // A card's button pressed: done once the list ends.
+    var pending: ?struct { hunk: u32, act: HeadAct } = null;
     while (try l.next()) |r| {
         const row = rows[r.index];
         const node = &f.semantics.nodes.items[r.node];
         const area = r.inner();
         const baseline = area.y + @round((area.h - (metrics.m.ascent + metrics.m.descent)) / 2) + metrics.m.ascent;
+        if (row.head > 0) {
+            const k = row.head - 1;
+            if (k < marks.hunks.len) if (try hunkHead(v, f, area, node, marks.hunks[k], k, marks.hunks.len, metrics, baseline)) |act| {
+                pending = .{ .hunk = k, .act = act };
+            };
+            continue;
+        }
         if (row.fold > 0) {
             node.label = try std.fmt.allocPrint(f.arena, "{d} unchanged lines, folded", .{row.fold});
             try zui.widgets.label(f, .{ .x = area.x + num_w * 2 + sign_w, .y = area.y, .w = @max(0, area.w - num_w * 2 - sign_w), .h = area.h }, try std.fmt.allocPrint(f.arena, "⋯ {d} unchanged lines", .{row.fold}), .{ .color = c.text_muted });
@@ -361,11 +376,22 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     }
     const res = try l.end();
     d.selected = sel;
-    d.selected_hunk = if (sel < rows.len and rows[sel].changed) hunkOf(marks.hunks, rows[sel]) else null;
+    d.selected_hunk = if (sel < rows.len and rows[sel].head > 0) rows[sel].head - 1 else if (sel < rows.len and rows[sel].changed) hunkOf(marks.hunks, rows[sel]) else null;
+    if (pending) |p| {
+        // The change acted on as if selected: what the keys do.
+        d.selected_hunk = p.hunk;
+        switch (p.act) {
+            .roll_back => try @import("input.zig").revertChange(v),
+            .stage => try @import("stage.zig").stageChange(v),
+        }
+        f.redraw_in = 0;
+        return null;
+    }
     // A fold clicked or Enter on it opens it; Enter on a line goes there.
     const k = res.activated orelse res.pressed orelse return null;
     if (k >= rows.len) return null;
     const row = rows[k];
+    if (row.head > 0) return null;
     if (row.fold > 0) {
         try d.opened.put(v.editor.gpa, row.b.?, {});
         f.redraw_in = 0;
@@ -379,6 +405,55 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         break :blk 0;
     };
 }
+
+const HeadAct = enum { roll_back, stage };
+
+/// A change's header (#416), its card's first row: git's `@@ -a,n +b,m @@`
+/// muted on a quiet band, Roll back and Stage as flat text buttons at its
+/// right. What was pressed, if anything.
+fn hunkHead(v: *View, f: *zui.Ui.Frame, area: Rect, node: anytype, h: diff.Hunk, k: u32, n: usize, metrics: view_mod.Metrics, baseline: f32) !?HeadAct {
+    const c = f.theme.colors;
+    const s = f.scale;
+    try f.add(.{ .rect = .{ .rect = area, .color = c.surface } });
+    try f.add(.{ .rect = .{ .rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = @max(1, @round(s)) }, .color = c.border } });
+    // Git's ranges: a count of 1 left out, an empty side at the line before.
+    var buf: [96]u8 = undefined;
+    const range = try std.fmt.bufPrint(&buf, "@@ -{f} +{f} @@", .{ Range{ .at = h.a, .len = h.a_len }, Range{ .at = h.b, .len = h.b_len } });
+    node.label = try std.fmt.allocPrint(f.arena, "Change {d} of {d}: {s}", .{ k + 1, n, range });
+    try zui.text.run.draw(&f.list, f.arena, try f.textRun(v.faces, range, metrics.size, .ltr), area.x + metrics.digit, baseline, c.text_muted);
+    const dc = @import("../diff_colors.zig").resolve(v.diff_colors, f.theme);
+    const pad = @round(f.theme.spacing.lg * s);
+    const body = f.theme.text.small * s;
+    var right = area.x + area.w - pad;
+    var act: ?HeadAct = null;
+    const Btn = struct { text: []const u8, label: []const u8, color: zui.Color, act: HeadAct };
+    const btns = [_]Btn{
+        .{ .text = "Stage", .label = "Stage change", .color = c.accent, .act = .stage },
+        .{ .text = "Roll back", .label = "Roll back change", .color = dc.removed, .act = .roll_back },
+    };
+    for (btns, 0..) |b, i| {
+        const w = @ceil(zui.text.width(f.faces, b.text, body)) + 2 * pad;
+        right -= w;
+        const r: Rect = .{ .x = right, .y = area.y, .w = w, .h = area.h };
+        const key = @as(u64, k) * 2 + i;
+        if (try zui.widgets.button(f, @src(), r, b.text, .{ .key = key, .variant = .flat, .style = .{ .text_size = f.theme.text.small, .colors = .{ .text = flatInk(f.theme, b.color) } } })) act = b.act;
+        // Its name says which change (its text alone, "Stage", doesn't).
+        const nodes = f.semantics.nodes.items;
+        if (nodes.len > 0 and nodes[nodes.len - 1].role == .button) nodes[nodes.len - 1].label = try std.fmt.allocPrint(f.arena, "{s} {d}", .{ b.label, k + 1 });
+    }
+    return act;
+}
+
+/// One side of a `@@` range, as git writes it.
+const Range = struct {
+    at: u32,
+    len: u32,
+    pub fn format(r: Range, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (r.len == 0) return w.print("{d},0", .{r.at});
+        try w.print("{d}", .{r.at + 1});
+        if (r.len != 1) try w.print(",{d}", .{r.len});
+    }
+};
 
 /// The change a changed row is in.
 pub fn hunkOf(hunks: []const diff.Hunk, row: Line) ?u32 {
@@ -418,7 +493,7 @@ test "layout (#24): unchanged runs fold past the context, a change's lines inlin
     defer opened.deinit(std.testing.allocator);
     // 20 lines; line 10 changed into two.
     const hunks = [_]diff.Hunk{.{ .a = 10, .a_len = 1, .b = 10, .b_len = 2 }};
-    const in = try layout(arena, &hunks, 20, 21, .@"inline", &opened);
+    const in = try layout(arena, &hunks, 20, 21, .@"inline", &opened, false);
     // A fold of lines 0..6, 3 lines of context, -10, +10, +11, 3 lines,
     // a fold of the last 6.
     try std.testing.expectEqual(11, in.len);
@@ -429,19 +504,19 @@ test "layout (#24): unchanged runs fold past the context, a change's lines inlin
     try std.testing.expectEqualDeep(Line{ .b = 11, .changed = true }, in[6]);
     try std.testing.expectEqualDeep(Line{ .a = 11, .b = 12 }, in[7]);
     try std.testing.expectEqual(6, in[10].fold);
-    const side = try layout(arena, &hunks, 20, 21, .side_by_side, &opened);
+    const side = try layout(arena, &hunks, 20, 21, .side_by_side, &opened, false);
     try std.testing.expectEqual(10, side.len);
     try std.testing.expectEqualDeep(Line{ .a = 10, .b = 10, .changed = true }, side[4]);
     try std.testing.expectEqualDeep(Line{ .b = 11, .changed = true }, side[5]);
     // The first fold opened: its lines all shown.
     try opened.put(std.testing.allocator, 0, {});
-    const open = try layout(arena, &hunks, 20, 21, .@"inline", &opened);
+    const open = try layout(arena, &hunks, 20, 21, .@"inline", &opened, false);
     try std.testing.expectEqual(17, open.len);
     try std.testing.expectEqualDeep(Line{ .a = 0, .b = 0 }, open[0]);
     // A run one longer than the context each side isn't folded: a fold
     // of one line hides nothing.
     const near = [_]diff.Hunk{ .{ .a = 0, .a_len = 1, .b = 0, .b_len = 1 }, .{ .a = 8, .a_len = 1, .b = 8, .b_len = 1 } };
-    const n = try layout(arena, &near, 9, 9, .@"inline", &opened);
+    const n = try layout(arena, &near, 9, 9, .@"inline", &opened, false);
     for (n) |r| try std.testing.expectEqual(0, r.fold);
 }
 
@@ -574,9 +649,38 @@ fn footer(v: *View, f: *zui.Ui.Frame, rect: Rect) !void {
     const revert = v.keymap.shortcut(&kb[0], "revert_change");
     const stage = v.keymap.shortcut(&kb[1], "stage_change");
     const hint = if (revert != null and stage != null)
-        try std.fmt.allocPrint(f.arena, "\u{00b7}  Stage or roll back the whole file above; the change selected: {s} rolls it back, {s} stages it.", .{ revert.?, stage.? })
+        try std.fmt.allocPrint(f.arena, "\u{00b7}  Each change's card rolls it back or stages it; the change selected: {s} rolls it back, {s} stages it.", .{ revert.?, stage.? })
     else
-        "\u{00b7}  Stage or roll back the whole file above.";
+        "\u{00b7}  Each change's card rolls it back or stages it.";
     const x = rect.x + pad + count_w + pad;
     try zui.widgets.label(f, .{ .x = x, .y = rect.y, .w = @max(0, rect.x + rect.w - pad - x), .h = rect.h }, hint, .{ .size = small, .color = c.text_muted });
+}
+
+test "layout (#416): with heads, each change's header before its leading context, after a fold" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var opened: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    // A change at the first line (no leading context), another at line 10.
+    const hunks = [_]diff.Hunk{ .{ .a = 0, .a_len = 1, .b = 0, .b_len = 1 }, .{ .a = 10, .a_len = 1, .b = 10, .b_len = 1 } };
+    const rows = try layout(arena, &hunks, 20, 20, .@"inline", &opened, true);
+    try std.testing.expectEqualDeep(Line{ .head = 1 }, rows[0]);
+    try std.testing.expect(rows[1].changed);
+    // -0 +0, 3 lines of context, a fold of 3, then the second header and
+    // its 3 lines of context.
+    try std.testing.expectEqual(3, rows[6].fold);
+    try std.testing.expectEqualDeep(Line{ .head = 2 }, rows[7]);
+    try std.testing.expectEqualDeep(Line{ .a = 7, .b = 7 }, rows[8]);
+    var heads: usize = 0;
+    for (rows) |r| heads += @intFromBool(r.head > 0);
+    try std.testing.expectEqual(2, heads);
+    // Without heads, none.
+    for (try layout(arena, &hunks, 20, 20, .@"inline", &opened, false)) |r| try std.testing.expectEqual(0, r.head);
+}
+
+test "Range (#416): git's way of writing a side" {
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("16", try std.fmt.bufPrint(&buf, "{f}", .{Range{ .at = 15, .len = 1 }}));
+    try std.testing.expectEqualStrings("3,2", try std.fmt.bufPrint(&buf, "{f}", .{Range{ .at = 2, .len = 2 }}));
+    try std.testing.expectEqualStrings("5,0", try std.fmt.bufPrint(&buf, "{f}", .{Range{ .at = 5, .len = 0 }}));
 }

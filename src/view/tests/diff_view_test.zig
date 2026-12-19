@@ -311,3 +311,44 @@ test "diff view (#415): the header says what the file is, its counts, whether it
     _ = nodeOf(&h.ui, .label, "Staged") orelse return error.TestNotStaged;
     _ = nodeOf(&h.ui, .button, "Unstage file") orelse return error.TestNoUnstage;
 }
+
+test "diff view (#416): each change a card under its @@ header, its Roll back and Stage acting on it alone" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(900, 500, 1);
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    // The header row, read with its place; git's line ranges and the
+    // line above the change starting a name (git's default funcname).
+    const head = for (h.ui.semantics) |n| {
+        if (n.role == .list_item and std.mem.startsWith(u8, n.label, "Change 1 of 1")) break n;
+    } else return error.TestNoHeader;
+    try std.testing.expectEqualStrings("Change 1 of 1: @@ -16 +16 @@", head.label);
+    _ = nodeOf(&h.ui, .button, "Stage change 1") orelse return error.TestNoStage;
+    // Roll back: the change gone, one undo step.
+    h.clickNode(.button, "Roll back change 1");
+    try h.frame();
+    try settle(&h);
+    try std.testing.expectEqual(@as(usize, 0), h.view.git_marks.hunks.len);
+    try h.view.run(.{ .undo = .{} });
+    try settle(&h);
+    try std.testing.expectEqual(@as(usize, 1), h.view.git_marks.hunks.len);
+    // Stage, once saved: the index has it.
+    try h.view.document.?.save();
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "Stage change 1");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(@import("../stage.zig").stagedOf(&h.view) == .all);
+}
