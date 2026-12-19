@@ -239,3 +239,20 @@ test "fetch (#469): an autofetch due while a push runs asks for no frames till t
     _ = &f;
     if (f.redraw_in) |ms| try std.testing.expect(ms > 0);
 }
+
+test "push (#469): an upstream remote that isn't configured stops the push; origin isn't taken in its place" {
+    var r: Rig = undefined;
+    try r.init(fake_ssh);
+    defer r.deinit();
+    try gitDo(r.dst, &.{ "config", "branch.main.remote", "private" });
+    try gitDo(r.dst, &.{ "config", "branch.main.merge", "refs/heads/main" });
+    try gitDo(r.dst, &.{ "commit", "-q", "--allow-empty", "-m", "local" });
+    try harness.runJsonForTest(&r.h.view, "{\"push\": {}}");
+    try r.settle();
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "private") != null);
+    const theirs = try git(r.srv, &.{ "rev-parse", "main" });
+    defer std.testing.allocator.free(theirs);
+    const ours = try git(r.dst, &.{ "rev-parse", "main" });
+    defer std.testing.allocator.free(ours);
+    try std.testing.expect(!std.mem.eql(u8, theirs, ours));
+}

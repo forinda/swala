@@ -402,6 +402,12 @@ test "source control (#420): a FIFO and a file past max_counted aren't read for 
     try std.testing.expectEqual(std.Io.File.Kind.file, st.kind);
 }
 
+fn gitOut(root: []const u8, args: []const []const u8) ![]u8 {
+    const res = try std.process.run(std.testing.allocator, std.testing.io, .{ .argv = args, .cwd = .{ .path = root } });
+    std.testing.allocator.free(res.stderr);
+    return res.stdout;
+}
+
 fn gitIn(root: []const u8, args: []const []const u8) !void {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(std.testing.allocator);
@@ -508,4 +514,49 @@ test "source control (#469): another folder opened drops the old one's rows, and
     // The rows are the new folder's (its repository, if any), never the
     // fixture's.
     for (h.view.scm.rows()) |r| try std.testing.expect(std.mem.indexOf(u8, r.full, "untracked.txt") == null);
+}
+
+test "source control (#469): a row's folder made a link to another folder in the repository: roll back and stage refused, the other file untouched" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const actions = @import("../scm_actions.zig");
+    const stage = @import("../stage.zig");
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer {
+        h.view.show(&h.editor, null, null) catch {};
+        p.deinit();
+    }
+    try p.withFiles(&h);
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try repoFixture(&h, &tmp);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    const log_level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = log_level;
+    try tmp.dir.createDirPath(std.testing.io, "a");
+    try tmp.dir.createDirPath(std.testing.io, "b");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a/f.txt", .data = "a\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "b/f.txt", .data = "b\n" });
+    try gitIn(root, &.{ "add", "a", "b" });
+    try gitIn(root, &.{ "commit", "-q", "-m", "ab" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "b/f.txt", .data = "b edited\n" });
+    // The row listed a/f.txt; then a became a link to b.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a/f.txt", .data = "a edited\n" });
+    try tmp.dir.deleteTree(std.testing.io, "a");
+    try tmp.dir.symLink(std.testing.io, "b", "a", .{});
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const full = try std.fmt.bufPrint(&pb, "{s}/a/f.txt", .{root});
+    try std.testing.expect(!try actions.rollBack(&h.view, full, "a/f.txt", 'M'));
+    try std.testing.expect(!try stage.stageQuiet(&h.view, full, "a/f.txt", true));
+    const b = try tmp.dir.readFileAlloc(std.testing.io, "b/f.txt", std.testing.allocator, .limited(64));
+    defer std.testing.allocator.free(b);
+    try std.testing.expectEqualStrings("b edited\n", b);
+    const staged = try gitOut(root, &.{ "git", "diff", "--cached", "--name-only" });
+    defer std.testing.allocator.free(staged);
+    try std.testing.expectEqualStrings("", staged);
 }

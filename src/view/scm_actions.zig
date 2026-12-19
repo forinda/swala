@@ -189,6 +189,12 @@ pub fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !bool {
         v.say(.info, "{s} isn't in the folder open's repository: left as it is.", .{rel});
         return false;
     }
+    // Still the file the row named: a folder made a link to another
+    // folder of the repository resolves to another file (#469).
+    if (!staging.samePath(c.rel, rel)) {
+        v.say(.info, "{s} is now {s} (a folder became a link): left as it is.", .{ rel, c.rel });
+        return false;
+    }
     var wt = std.Io.Dir.cwd().openDir(io, tree, .{}) catch |e| {
         v.say(.warning, "{s} couldn't be reached ({t}).", .{ rel, e });
         return false;

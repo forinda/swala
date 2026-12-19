@@ -837,7 +837,7 @@ pub fn reviewChanges(v: *View) void {
 pub fn revertChange(v: *View) !void {
     if (v.review.shown) return @import("review.zig").revertSelected(v);
     const m = &v.git_marks;
-    if (!m.current(v.editor.buffer.changes)) {
+    if (!marksShown(v)) {
         v.say(.info, "Still comparing with HEAD; try again in a moment.", .{});
         return;
     }
@@ -855,7 +855,7 @@ pub fn revertChange(v: *View) !void {
 /// others kept as they are; one undo step.
 pub fn revertLines(v: *View, h: @import("../git/diff.zig").Hunk, head: []const u32, work: []const u32) !void {
     const m = &v.git_marks;
-    if (!m.current(v.editor.buffer.changes)) {
+    if (!marksShown(v)) {
         v.say(.info, "Still comparing with HEAD; try again in a moment.", .{});
         return;
     }
@@ -877,6 +877,16 @@ pub fn revertLines(v: *View, h: @import("../git/diff.zig").Hunk, head: []const u
     try revertHunk(v, try @import("../staging.zig").linesBack(a, base.items, kept.items), h);
 }
 
+/// Whether the HEAD marks are for the document shown as it is: its
+/// path as well as its count of changes (another file shown in the same
+/// frame can have the same count, #469).
+fn marksShown(v: *View) bool {
+    const m = &v.git_marks;
+    if (!m.current(v.editor.buffer.changes)) return false;
+    const d = v.document orelse return false;
+    return !d.isUntitled() and std.mem.eql(u8, m.path.items, d.path);
+}
+
 /// Roll back file (#415, `revert_file`): the whole text back to HEAD's,
 /// one undo step, unsaved.
 pub fn revertFile(v: *View) !void {
@@ -887,7 +897,7 @@ pub fn revertFile(v: *View) !void {
 /// person's (#469).
 pub fn revertFileAs(v: *View, author: Buffer.Author) !void {
     const m = &v.git_marks;
-    if (!m.current(v.editor.buffer.changes)) {
+    if (!marksShown(v)) {
         v.say(.info, "Still comparing with HEAD; try again in a moment.", .{});
         return;
     }

@@ -159,10 +159,16 @@ const Job = struct {
         if (remotes.len == 0) return j.say(.warning, "Nowhere to push: this repository has no remotes.", .{});
         const config = @import("../git/refs.zig").readConfig(a, &repo) catch "";
         const section = try std.fmt.allocPrint(a, "branch \"{s}\"", .{branch});
-        const want = (try git_config.get(a, config, section, "remote")) orelse "origin";
+        // The branch's own remote when it names one, and only that one:
+        // origin or the only remote stand in only when it names none
+        // (#469).
+        const named = try git_config.get(a, config, section, "remote");
+        const want = named orelse "origin";
         const remote = for (remotes) |r| {
             if (std.mem.eql(u8, r.name, want)) break r;
-        } else if (remotes.len == 1) remotes[0] else return j.say(.warning, "Not pushed: {s} has no upstream and there's no remote named origin; set its upstream first.", .{branch});
+        } else if (named != null)
+            return j.say(.warning, "Not pushed: {s}'s upstream is on {s}, which isn't one of this repository's remotes.", .{ branch, want })
+        else if (remotes.len == 1) remotes[0] else return j.say(.warning, "Not pushed: {s} has no upstream and there's no remote named origin; set its upstream first.", .{branch});
         const repo_config = if (j.trusted) try std.fmt.allocPrint(a, "{s}/config", .{repo.common_dir}) else null;
         const helpers = try credential.helpers(a, j.io, j.places, repo_config);
         const command = try sshCommand(a, j.io, &j.env, j.places, repo_config);
@@ -205,6 +211,7 @@ const Job = struct {
         var made: usize = 0;
         var moved: usize = 0;
         var refused: std.ArrayList([]const u8) = .empty;
+        var held: std.ArrayList([]const u8) = .empty;
         var failed: std.ArrayList(u8) = .empty;
         var fetched: usize = 0;
         for (remotes) |remote| {
@@ -232,11 +239,12 @@ const Job = struct {
                 .created => made += 1,
                 .fast_forward, .forced => moved += 1,
                 .refused => try refused.append(a, try a.dupe(u8, @import("../scm_panel.zig").shortRef(u.name))),
+                .checked_out => try held.append(a, try a.dupe(u8, @import("../scm_panel.zig").shortRef(u.name))),
                 .unchanged => {},
             };
         }
         var w: std.Io.Writer = .fixed(&j.said_buf);
-        if (made + moved == 0 and refused.items.len == 0 and failed.items.len == 0) {
+        if (made + moved == 0 and refused.items.len == 0 and held.items.len == 0 and failed.items.len == 0) {
             w.writeAll("Fetched: everything was up to date.") catch {};
         } else if (fetched > 0) {
             w.writeAll("Fetched:") catch {};
@@ -255,6 +263,11 @@ const Job = struct {
         if (refused.items.len > 0) {
             w.print(" Not updated, as it isn't a fast-forward and its refspec has no +: {s}", .{refused.items[0]}) catch {};
             if (refused.items.len > 1) w.print(" and {d} more", .{refused.items.len - 1}) catch {};
+            w.writeAll(".") catch {};
+        }
+        if (held.items.len > 0) {
+            w.print(" Not updated, as it's checked out: {s}", .{held.items[0]}) catch {};
+            if (held.items.len > 1) w.print(" and {d} more", .{held.items.len - 1}) catch {};
             w.writeAll(".") catch {};
         }
         if (failed.items.len > 0) w.print("{s}Couldn't fetch {s}.", .{ if (w.buffered().len > 0) " " else "", failed.items }) catch {};

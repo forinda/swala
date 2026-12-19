@@ -471,6 +471,8 @@ pub fn renameBranch(gpa: std.mem.Allocator, repo: *Repo, old: []const u8, new: [
     var hb: [512]u8 = undefined;
     const head = repo.head(&hb) catch null;
     const checked_out = if (head) |h| (if (h.branch) |b| std.mem.eql(u8, b, old) else false) else false;
+    // Another worktree's HEAD would be left naming a branch gone (#469).
+    if (try outElsewhere(repo, old)) return error.CheckedOut;
     var head_lock: ?FileLock = if (checked_out) try takeHead(repo) else null;
     defer if (head_lock) |*l| l.drop(repo);
     const config_text = try prepareConfig(repo, &config, .{ .rename = .{ old, new } });
@@ -1194,5 +1196,6 @@ test "a config that can't be edited stops a rename or delete before any ref move
     const wt = try std.fmt.bufPrint(&wb, "{s}/wt", .{root});
     try gitDo(root, &.{ "worktree", "add", "-q", wt, "spare" });
     try testing.expectError(error.CheckedOut, deleteBranch(&r, "spare", main_oid));
+    try testing.expectError(error.CheckedOut, renameBranch(testing.allocator, &r, "spare", "spare3"));
     try testing.expect(try r.resolve("refs/heads/spare") != null);
 }

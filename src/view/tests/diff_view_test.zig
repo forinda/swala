@@ -482,6 +482,11 @@ test "diff view (#469): staged counts the mode; an untracked file can be staged;
     std.testing.allocator.free(res.stdout);
     std.testing.allocator.free(res.stderr);
     try std.testing.expect(stage.stagedOf(&h.view) != .none);
+    // The disk's file not executable: the bit's reversal is unstaged.
+    try tmp.dir.setFilePermissions(std.testing.io, "script.sh", .fromMode(0o644), .{});
+    try std.testing.expectEqual(stage.Staged.part, stage.stagedOf(&h.view));
+    try tmp.dir.setFilePermissions(std.testing.io, "script.sh", .fromMode(0o755), .{});
+    try std.testing.expectEqual(stage.Staged.all, stage.stagedOf(&h.view));
     // The header's state is per file: read for the one shown.
     h.view.diff_view.staged = .all;
     h.view.diff_view.staged_at = h.view.editor.buffer.changes;
@@ -524,4 +529,30 @@ test "revert_file (#469): an agent's roll back is its own undo step; the person'
     defer std.testing.allocator.free(again);
     try std.testing.expect(std.mem.indexOf(u8, again, "changed 15") != null);
     _ = Buffer;
+}
+
+test "revert_file (#469): marks read for the file shown before don't roll back the one shown now" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    var ub: [std.fs.max_path_bytes]u8 = undefined;
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&ub, "{s}/untracked.txt", .{root})));
+    const before = try h.view.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(before);
+    // The same frame: same.txt's marks, their count as this one's.
+    h.view.git_marks.changes = h.view.editor.buffer.changes;
+    try harness.runJsonForTest(&h.view, "{\"revert_file\": {}}");
+    const after = try h.view.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(after);
+    try std.testing.expectEqualStrings(before, after);
 }

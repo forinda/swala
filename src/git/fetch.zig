@@ -139,7 +139,10 @@ pub const Update = struct {
     new: Oid,
     how: How,
 
-    pub const How = enum { created, fast_forward, forced, refused, unchanged };
+    /// `refused`: not a fast-forward and its refspec has no `+`;
+    /// `checked_out`: the branch checked out here or in a worktree,
+    /// never fetched into.
+    pub const How = enum { created, fast_forward, forced, refused, checked_out, unchanged };
 };
 
 pub const Options = struct {
@@ -310,10 +313,10 @@ fn publish(gpa: std.mem.Allocator, fresh: *Repo, updates: []Update, forced: []co
     for (updates, forced) |*u, force| {
         u.how = .unchanged;
         if (std.mem.startsWith(u8, u.name, "refs/heads/")) for (current) |b| if (std.mem.eql(u8, b, u.name["refs/heads/".len..])) {
-            if (u.old == null or !std.mem.eql(u8, &u.old.?, &u.new)) u.how = .refused;
+            if (u.old == null or !std.mem.eql(u8, &u.old.?, &u.new)) u.how = .checked_out;
             break;
         };
-        if (u.how == .refused) continue;
+        if (u.how == .checked_out) continue;
         if (u.old) |old| if (std.mem.eql(u8, &old, &u.new)) continue;
         if (!(fresh.has(u.new) catch false)) return out.fail("the remote didn't send {s}'s commit; nothing was updated", .{u.name});
         if (u.old) |old| {
@@ -326,7 +329,7 @@ fn publish(gpa: std.mem.Allocator, fresh: *Repo, updates: []Update, forced: []co
     for (updates) |u| switch (u.how) {
         .fast_forward, .forced => refs.writeRef(fresh, u.name, u.new, .{ .is = u.old.? }) catch |e| return out.fail("{s} couldn't be moved ({t})", .{ u.name, e }),
         .created => refs.writeRef(fresh, u.name, u.new, .absent) catch |e| return out.fail("{s} couldn't be made ({t})", .{ u.name, e }),
-        .refused, .unchanged => {},
+        .refused, .checked_out, .unchanged => {},
     };
 }
 
@@ -738,7 +741,7 @@ test "the branch checked out isn't fetched into; pushurl read; a cancelled fetch
     try git(rig.dst, &.{ "config", "--unset-all", "remote.origin.fetch" });
     try git(rig.dst, &.{ "config", "remote.origin.fetch", "+refs/heads/side:refs/heads/main" });
     _ = try rig.run(&out);
-    try testing.expectEqualStrings("refused refs/heads/main\n", out.items);
+    try testing.expectEqualStrings("checked_out refs/heads/main\n", out.items);
     var repo = (try Repo.discover(testing.allocator, testing.io, rig.dst, .{})).?;
     defer repo.deinit();
     try testing.expect((try repo.resolve("refs/heads/main")) == null);
@@ -804,7 +807,7 @@ test "a branch checked out in another worktree isn't fetched into (#469)" {
     try git(rig.dst, &.{ "config", "--unset-all", "remote.origin.fetch" });
     try git(rig.dst, &.{ "config", "remote.origin.fetch", "+refs/heads/side:refs/heads/side" });
     _ = try rig.run(&out);
-    try testing.expectEqualStrings("refused refs/heads/side\n", out.items);
+    try testing.expectEqualStrings("checked_out refs/heads/side\n", out.items);
 }
 
 test "FETCH_HEAD not written: said, not a success (#469)" {

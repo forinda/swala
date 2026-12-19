@@ -17,7 +17,9 @@ const staging = @import("../staging.zig");
 /// A file, and for a change the work tree's lines it covers: a change's
 /// own, or none past the caret's line (`len` 0: the change on that line,
 /// or a deletion just before it; not one after it).
-const Target = struct { path: []const u8, rel: []const u8, line: ?u32, len: u32 = 0 };
+/// `exact`: `rel` is a Source Control row's path, which the file must
+/// still resolve to (#469).
+const Target = struct { path: []const u8, rel: []const u8, line: ?u32, len: u32 = 0, exact: bool = false };
 
 /// The file and line the commands act on, or null (said why).
 fn target(v: *View, change: bool) ?Target {
@@ -109,7 +111,13 @@ pub fn stagedOf(v: *View) Staged {
     defer v.editor.gpa.free(text);
     _ = v.editor.buffer.text.copy(0, text);
     const object = @import("../git/object.zig");
-    return if (std.meta.eql(object.hash(.blob, text), index.oid)) .all else .part;
+    if (!std.meta.eql(object.hash(.blob, text), index.oid)) return .part;
+    // The bytes staged; the executable bit too (#469)?
+    if (index.mode == 0o100644 or index.mode == 0o100755) {
+        const exec = c.diskExecutable() catch return .unknown;
+        if (exec != (index.mode == 0o100755)) return .part;
+    }
+    return .all;
 }
 
 const Op = union(enum) {
@@ -129,12 +137,12 @@ fn run(v: *View, op: Op) !void {
 /// Stages (or unstages) the file at `full` (`rel` in its work tree, as
 /// said): Source Control's row buttons (#420).
 pub fn stageAt(v: *View, full: []const u8, rel: []const u8, on: bool) !void {
-    _ = try runOn(v, if (on) .stage_file else .unstage_file, .{ .path = full, .rel = rel, .line = null }, false);
+    _ = try runOn(v, if (on) .stage_file else .unstage_file, .{ .path = full, .rel = rel, .line = null, .exact = true }, false);
 }
 
 /// `stageAt` saying only what went wrong; true when done (Stage all).
 pub fn stageQuiet(v: *View, full: []const u8, rel: []const u8, on: bool) !bool {
-    return runOn(v, if (on) .stage_file else .unstage_file, .{ .path = full, .rel = rel, .line = null }, true);
+    return runOn(v, if (on) .stage_file else .unstage_file, .{ .path = full, .rel = rel, .line = null, .exact = true }, true);
 }
 
 fn runOn(v: *View, op: Op, t: Target, quiet: bool) !bool {
@@ -149,6 +157,10 @@ fn runOn(v: *View, op: Op, t: Target, quiet: bool) !bool {
         return false;
     };
     defer c.deinit();
+    if (t.exact and !staging.samePath(c.rel, t.rel)) {
+        v.say(.info, "{s} is now {s} (a folder became a link): left as it is.", .{ t.rel, c.rel });
+        return false;
+    }
     const result = switch (op) {
         .stage_change => staging.stageChange(&c, t.line.?, t.len),
         .unstage_change => if (staging.indexLine(&c, t.line.?)) |l| staging.unstageChange(&c, l) else |e| e,

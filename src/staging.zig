@@ -26,6 +26,18 @@ const diff = @import("git/diff.zig");
 /// A repository's index, read.
 pub const Index = @import("git/index.zig").Index;
 
+/// Two repository-relative paths the same, `\\` and `/` alike (Windows
+/// paths come both ways).
+pub fn samePath(x: []const u8, y: []const u8) bool {
+    if (x.len != y.len) return false;
+    for (x, y) |a, b| {
+        const na: u8 = if (a == '\\') '/' else a;
+        const nb: u8 = if (b == '\\') '/' else b;
+        if (na != nb) return false;
+    }
+    return true;
+}
+
 pub const Error = error{
     /// Not in a repository's work tree, or not a file git would take.
     NotTracked,
@@ -113,7 +125,7 @@ pub const Ctx = struct {
 
     /// The executable bit a whole file is staged with: the file's own
     /// where `core.fileMode` says it counts, else `executable`'s.
-    fn diskExecutable(c: *Ctx) Error!bool {
+    pub fn diskExecutable(c: *Ctx) Error!bool {
         if (comptime !std.Io.File.Permissions.has_executable_bit) return c.wholeExecutable();
         if (!@import("git/status.zig").Config.read(c.repo.gpa, c.repo.io, &c.repo).file_mode) return c.wholeExecutable();
         const st = std.Io.Dir.cwd().statFile(c.repo.io, c.abs, .{}) catch return c.wholeExecutable();
