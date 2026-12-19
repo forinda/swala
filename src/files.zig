@@ -118,7 +118,13 @@ pub const Files = struct {
     /// `path`, if it's open (by its real path: `./a`, `b/../a` and
     /// `/home/you/a` are one file).
     pub fn find(fs: *const Files, path: []const u8) ?*Open {
-        const real = fs.dir.realPathFileAlloc(fs.io, path, fs.gpa) catch return null;
+        // A file gone from disk (deleted under its tab): by its folder's
+        // real path and its name.
+        const real = fs.dir.realPathFileAlloc(fs.io, path, fs.gpa) catch blk: {
+            const folder = fs.dir.realPathFileAlloc(fs.io, std.fs.path.dirname(path) orelse ".", fs.gpa) catch return null;
+            defer fs.gpa.free(folder);
+            break :blk std.fs.path.joinZ(fs.gpa, &.{ folder, std.fs.path.basename(path) }) catch return null;
+        };
         defer fs.gpa.free(real);
         for (fs.list.items) |o| if (std.mem.eql(u8, o.doc.target, real)) return o;
         return null;

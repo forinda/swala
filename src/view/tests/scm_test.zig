@@ -401,3 +401,79 @@ test "source control (#420): a FIFO and a file past max_counted aren't read for 
     const st = try tmp.dir.statFile(std.testing.io, "staged.txt", .{ .follow_symlinks = false });
     try std.testing.expectEqual(std.Io.File.Kind.file, st.kind);
 }
+
+fn gitIn(root: []const u8, args: []const []const u8) !void {
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(std.testing.allocator);
+    try argv.appendSlice(std.testing.allocator, &.{ "git", "-c", "user.name=t", "-c", "user.email=t@t" });
+    try argv.appendSlice(std.testing.allocator, args);
+    const res = std.process.run(std.testing.allocator, std.testing.io, .{ .argv = argv.items, .cwd = .{ .path = root } }) catch |e|
+        return if (e == error.FileNotFound) error.SkipZigTest else e;
+    std.testing.allocator.free(res.stdout);
+    std.testing.allocator.free(res.stderr);
+    if (res.term != .exited or res.term.exited != 0) return error.GitFailed;
+}
+
+test "source control (#469): a roll back makes a link a link, an open file executable as the index has it, finds an open file that's gone; keeps a file staged since, and one of another repository" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const actions = @import("../scm_actions.zig");
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    // The view shows the harness's text again before the files go.
+    defer {
+        h.view.show(&h.editor, null, null) catch {};
+        p.deinit();
+    }
+    try p.withFiles(&h);
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try repoFixture(&h, &tmp);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    const log_level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = log_level;
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    // The tracked link made a file: back as the link.
+    try tmp.dir.deleteFile(std.testing.io, "link");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "link", .data = "x\n" });
+    try std.testing.expect(try actions.rollBack(&h.view, try std.fmt.bufPrint(&pb, "{s}/link", .{root}), "link", 'T'));
+    var lb: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("target.txt", lb[0..try tmp.dir.readLink(std.testing.io, "link", &lb)]);
+    // The script, executable in the index, open, edited on disk without
+    // its bit: back with it.
+    try gitIn(root, &.{ "update-index", "--chmod=+x", "script.sh" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "script.sh", .data = "echo changed\n", .flags = .{ .permissions = .fromMode(0o644) } });
+    try tmp.dir.setFilePermissions(std.testing.io, "script.sh", .fromMode(0o644), .{});
+    const script = try std.fmt.bufPrint(&pb, "{s}/script.sh", .{root});
+    _ = try h.view.openFile(script);
+    try std.testing.expect(try actions.rollBack(&h.view, script, "script.sh", 'M'));
+    const st = try tmp.dir.statFile(std.testing.io, "script.sh", .{});
+    try std.testing.expect(st.permissions.toMode() & 0o111 != 0);
+    // An open file deleted: its document takes the text back, and saves
+    // after without "changed on disk".
+    var sb: [std.fs.max_path_bytes]u8 = undefined;
+    const same = try std.fmt.bufPrint(&sb, "{s}/same.txt", .{root});
+    _ = try h.view.openFile(same);
+    const doc = &h.view.files.?.find(same).?.doc;
+    try tmp.dir.deleteFile(std.testing.io, "same.txt");
+    try std.testing.expect(try actions.rollBack(&h.view, same, "same.txt", 'D'));
+    try doc.editor.buffer.edit(@import("../../Buffer.zig").local, &.{.{ .from = 0, .to = 0, .text = "more " }});
+    try doc.save();
+    // An untracked file staged since it was listed: not deleted.
+    try gitIn(root, &.{ "add", "untracked.txt" });
+    try std.testing.expect(!try actions.rollBack(&h.view, try std.fmt.bufPrint(&pb, "{s}/untracked.txt", .{root}), "untracked.txt", 'U'));
+    _ = try tmp.dir.statFile(std.testing.io, "untracked.txt", .{});
+    // A file of a repository not the folder open's: left alone.
+    var other = std.testing.tmpDir(.{});
+    defer other.cleanup();
+    var ob: [std.fs.max_path_bytes]u8 = undefined;
+    const oroot = ob[0..try other.dir.realPathFile(std.testing.io, ".", &ob)];
+    try gitIn(oroot, &.{ "init", "-q" });
+    try other.dir.writeFile(std.testing.io, .{ .sub_path = "u.txt", .data = "keep\n" });
+    try std.testing.expect(!try actions.rollBack(&h.view, try std.fmt.bufPrint(&pb, "{s}/u.txt", .{oroot}), "u.txt", 'U'));
+    _ = try other.dir.statFile(std.testing.io, "u.txt", .{});
+}

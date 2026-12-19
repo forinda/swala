@@ -151,8 +151,11 @@ fn drop(v: *View) void {
 }
 
 /// File `full` (`rel` in its work tree) as Git's index has it, or gone
-/// when untracked; true when done (else said why).
-fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !bool {
+/// when untracked; true when done (else said why). Only a file of the
+/// folder open's repository, its folder within the work tree (no link
+/// out of it), and an untracked one only while the index still hasn't
+/// it.
+pub fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !bool {
     const gpa = v.editor.gpa;
     const fs = v.files orelse return false;
     const io = fs.io;
@@ -166,13 +169,6 @@ fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !bool {
         v.review.stale = true;
         v.diff_view.staged = null;
     }
-    if (code == 'U') {
-        std.Io.Dir.cwd().deleteFile(io, full) catch |e| {
-            v.say(.warning, "{s} couldn't be deleted ({t}).", .{ rel, e });
-            return false;
-        };
-        return true;
-    }
     // Its folder resolved within the work tree (a folder that's a link
     // out of it isn't): `Ctx.open`.
     var c = (staging.Ctx.open(gpa, io, full) catch |e| {
@@ -183,47 +179,104 @@ fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !bool {
         return false;
     };
     defer c.deinit();
-    const entry = (c.indexEntry() catch |e| {
-        v.say(.warning, "{s}: Git's index couldn't be read ({t}).", .{ rel, e });
+    const tree = c.repo.work_tree orelse return false;
+    if (!try sameRepo(gpa, io, v.project.root, tree)) {
+        v.say(.info, "{s} isn't in the folder open's repository: left as it is.", .{rel});
         return false;
-    }) orelse {
-        v.say(.info, "{s} isn't in Git's index.", .{rel});
+    }
+    var wt = std.Io.Dir.cwd().openDir(io, tree, .{}) catch |e| {
+        v.say(.warning, "{s} couldn't be reached ({t}).", .{ rel, e });
         return false;
     };
-    const text = try c.blob(entry.oid);
-    // Open: through its document, one undo step, saved.
-    if (open) |o| {
-        try o.doc.setText(text);
-        o.doc.save() catch |err| {
-            v.say(.warning, "{s} couldn't be saved ({t}).", .{ rel, err });
+    defer wt.close(io);
+    const entry = (indexEntryOf(&c) catch |e| {
+        v.say(.warning, "{s}: Git's index couldn't be read ({t}).", .{ rel, e });
+        return false;
+    });
+    if (code == 'U') {
+        if (entry != null) {
+            v.say(.info, "{s} is in Git's index now: not deleted.", .{rel});
+            return false;
+        }
+        wt.deleteFile(io, c.rel) catch |e| {
+            v.say(.warning, "{s} couldn't be deleted ({t}).", .{ rel, e });
             return false;
         };
         return true;
     }
-    writeReplacing(io, full, text, entry.mode == 0o100755) catch |e| {
-        v.say(.warning, "{s} couldn't be written ({t}).", .{ rel, e });
+    const e = entry orelse {
+        v.say(.info, "{s} isn't in Git's index.", .{rel});
+        return false;
+    };
+    const text = try c.blob(e.oid);
+    const link = e.mode == 0o120000;
+    writeReplacing(io, wt, c.rel, text, if (link) .link else if (e.mode == 0o100755) .executable else .plain) catch |err| {
+        v.say(.warning, "{s} couldn't be written ({t}).", .{ rel, err });
+        return false;
+    };
+    // Open: its document takes the file's text back as one undo step,
+    // marked saved (a link's target isn't text to show).
+    if (open) |o| if (!link) o.doc.reload() catch |err| {
+        v.say(.warning, "{s} was rolled back, but its tab couldn't read it again ({t}).", .{ rel, err });
         return false;
     };
     return true;
 }
 
-/// `text` written to `path` as a new file (`executable` or not) renamed
-/// over what's there: a link at `path` is replaced, never written
-/// through; a write that stops leaves the old file.
-fn writeReplacing(io: std.Io, path: []const u8, text: []const u8, executable: bool) !void {
-    const cwd = std.Io.Dir.cwd();
-    const dir = std.fs.path.dirname(path) orelse ".";
+/// Whether `tree` is the work tree of the repository the folder `root`
+/// is in.
+fn sameRepo(gpa: std.mem.Allocator, io: std.Io, root: []const u8, tree: []const u8) !bool {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const abs = buf[0 .. std.Io.Dir.cwd().realPathFile(io, root, &buf) catch return false];
+    var repo = (@import("../git/Repo.zig").discover(gpa, io, abs, .{}) catch return false) orelse return false;
+    defer repo.deinit();
+    return std.mem.eql(u8, repo.work_tree orelse return false, tree);
+}
+
+const Kind = enum { plain, executable, link };
+
+/// The index's stage-0 entry for the file, a link's too (staging's
+/// `indexEntry` takes text only); a submodule or a file in conflict
+/// refused.
+fn indexEntryOf(c: *staging.Ctx) !?staging.Entry {
+    var x = (c.repo.readIndex(c.repo.gpa) catch return error.Unreadable) orelse return null;
+    defer x.deinit();
+    var conflicted = false;
+    for (x.entries) |e| if (std.mem.eql(u8, e.path, c.rel)) {
+        if (e.stage != 0) {
+            conflicted = true;
+            continue;
+        }
+        if (e.mode != 0o100644 and e.mode != 0o100755 and e.mode != 0o120000) return error.NotTracked;
+        return .{ .oid = e.oid, .mode = e.mode };
+    };
+    if (conflicted) return error.Conflicted;
+    return null;
+}
+
+/// `text` written to `path` (in `dir`) as a new file, or a link to
+/// `text`, renamed over what's there: a link at `path` is replaced,
+/// never written through; a write that stops leaves the old file.
+fn writeReplacing(io: std.Io, dir: std.Io.Dir, path: []const u8, text: []const u8, kind: Kind) !void {
+    const folder = std.fs.path.dirname(path);
     var rand: [8]u8 = undefined;
     io.random(&rand);
     var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const tmp = try std.fmt.bufPrint(&tmp_buf, "{s}/.{s}.swala-{x}", .{ dir, std.fs.path.basename(path), rand });
-    const mode: std.Io.File.Permissions = if (comptime std.Io.File.Permissions.has_executable_bit) .fromMode(if (executable) 0o755 else 0o644) else .default_file;
-    cwd.writeFile(io, .{ .sub_path = tmp, .data = text, .flags = .{ .exclusive = true, .permissions = mode } }) catch |e| {
-        cwd.deleteFile(io, tmp) catch {};
-        return e;
-    };
-    cwd.rename(tmp, cwd, path, io) catch |e| {
-        cwd.deleteFile(io, tmp) catch {};
+    const tmp = if (folder) |d|
+        try std.fmt.bufPrint(&tmp_buf, "{s}/.{s}.swala-{x}", .{ d, std.fs.path.basename(path), rand })
+    else
+        try std.fmt.bufPrint(&tmp_buf, ".{s}.swala-{x}", .{ std.fs.path.basename(path), rand });
+    if (kind == .link) {
+        try dir.symLink(io, text, tmp, .{});
+    } else {
+        const mode: std.Io.File.Permissions = if (comptime std.Io.File.Permissions.has_executable_bit) .fromMode(if (kind == .executable) 0o755 else 0o644) else .default_file;
+        dir.writeFile(io, .{ .sub_path = tmp, .data = text, .flags = .{ .exclusive = true, .permissions = mode } }) catch |e| {
+            dir.deleteFile(io, tmp) catch {};
+            return e;
+        };
+    }
+    dir.rename(tmp, dir, path, io) catch |e| {
+        dir.deleteFile(io, tmp) catch {};
         return e;
     };
 }
