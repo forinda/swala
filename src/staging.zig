@@ -326,7 +326,15 @@ pub fn stageLines(c: *Ctx, head_lines: []const u32, work_lines: []const u32) Err
         const head = try c.headEntry();
         const same = if (head) |h| if (entry) |e| std.meta.eql(h.oid, e.oid) else false else false;
         const staged: []const diff.Hunk = if (same) &.{} else try diff.lines(a, if (head) |h| try c.blob(h.oid) else "", index_text, .{});
-        for (head_lines) |x| if (indexOf(staged, x)) |y| try removed.put(a, y, {});
+        for (head_lines) |x| {
+            if (indexOf(staged, x)) |y| {
+                try removed.put(a, y, {});
+            } else if (replacedBy(staged, x)) |h| {
+                // Replaced in the index already: what replaced it goes
+                // in its place (only where the file differs from it).
+                for (h.b..h.b + h.b_len) |y| try removed.put(a, @intCast(y), {});
+            }
+        }
     }
     var added: std.AutoHashMapUnmanaged(u32, void) = .empty;
     for (work_lines) |x| try added.put(a, x, {});
@@ -336,27 +344,41 @@ pub fn stageLines(c: *Ctx, head_lines: []const u32, work_lines: []const u32) Err
     var from: u32 = 0; // the index's next line to copy
     var changed = false;
     for (try diff.lines(a, index_text, now, .{})) |h| {
-        try out.appendSlice(a, index_text[is[@min(from, is.len - 1)]..is[@min(h.a, is.len - 1)]]);
+        try appendLine(a, &out, index_text[is[@min(from, is.len - 1)]..is[@min(h.a, is.len - 1)]]);
         for (h.a..h.a + h.a_len) |i| {
             if (removed.contains(@intCast(i))) {
                 changed = true;
                 continue;
             }
-            try out.appendSlice(a, index_text[is[i]..is[i + 1]]);
+            try appendLine(a, &out, index_text[is[i]..is[i + 1]]);
         }
         for (h.b..h.b + h.b_len) |i| if (added.contains(@intCast(i))) {
             changed = true;
-            try out.appendSlice(a, now[ns[i]..ns[i + 1]]);
+            try appendLine(a, &out, now[ns[i]..ns[i + 1]]);
         };
         from = h.a + h.a_len;
     }
     if (!changed) return error.NoChange;
-    try out.appendSlice(a, index_text[is[@min(from, is.len - 1)]..]);
+    try appendLine(a, &out, index_text[is[@min(from, is.len - 1)]..]);
     try write.stageOver(&c.repo, c.rel, out.items, try c.executable(), base);
 }
 
 /// HEAD's line `x` in the index, through the changes `staged` (HEAD to
 /// the index); null when `x` is in one of them (changed in the index).
+/// Lines put after `out`: a newline first when what's there ends in a
+/// line without one (the old last line, no longer last).
+pub fn appendLine(a: std.mem.Allocator, out: *std.ArrayList(u8), line: []const u8) !void {
+    if (line.len == 0) return;
+    if (out.items.len > 0 and out.items[out.items.len - 1] != '\n') try out.append(a, '\n');
+    try out.appendSlice(a, line);
+}
+
+/// The staged hunk that replaced HEAD's line `x`, when one did.
+fn replacedBy(staged: []const diff.Hunk, x: u32) ?diff.Hunk {
+    for (staged) |h| if (x >= h.a and x < h.a + h.a_len) return h;
+    return null;
+}
+
 fn indexOf(staged: []const diff.Hunk, x: u32) ?u32 {
     var shift: i64 = 0;
     for (staged) |h| {
@@ -795,4 +817,51 @@ test "staging (#417): HEAD's lines picked map to the index's through what's stag
     try testing.expectEqualStrings("new\nb\nc\n", try c.indexText());
     // HEAD's line 0 ("a") is staged already (not in the index): nothing.
     try testing.expectError(error.NoChange, stageLines(&c, &.{0}, &.{}));
+}
+
+test "staging (#469): a HEAD line the index replaced already goes with its replacement; a line added after an unterminated last one is a line of its own" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        // HEAD "a", the index "A", the file "B".
+        const paths = try repoWith(&tmp, "a\n", "A\n") orelse return error.SkipZigTest;
+        defer for (paths) |p| testing.allocator.free(p);
+        testing.allocator.free((try git(paths[0], &.{ "add", "a.txt" })).?);
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "B\n" });
+        var c = (try Ctx.open(testing.allocator, testing.io, paths[1])).?;
+        defer c.deinit();
+        try stageLines(&c, &.{0}, &.{0});
+        try testing.expectEqualStrings("B\n", try c.indexText());
+    }
+    {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const paths = try repoWith(&tmp, "old", "a\nb\n") orelse return error.SkipZigTest;
+        defer for (paths) |p| testing.allocator.free(p);
+        var c = (try Ctx.open(testing.allocator, testing.io, paths[1])).?;
+        defer c.deinit();
+        // The added lines picked, "old" (no newline) kept.
+        try stageLines(&c, &.{}, &.{ 0, 1 });
+        try testing.expectEqualStrings("old\na\nb\n", try c.indexText());
+    }
+}
+
+/// HEAD's lines brought back, then the work tree's lines kept, each a
+/// line of its own: one that ended the file without a newline gets one
+/// when another follows it.
+pub fn linesBack(a: std.mem.Allocator, base: []const []const u8, kept: []const []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (base) |l| try appendLine(a, &out, l);
+    for (kept) |l| try appendLine(a, &out, l);
+    return out.items;
+}
+
+test "linesBack (#469): a line brought back without a newline stays apart from a kept one; the file's last form kept when none follows" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("old\nmore\n", try linesBack(a, &.{"old"}, &.{"more\n"}));
+    try std.testing.expectEqualStrings("old", try linesBack(a, &.{"old"}, &.{}));
+    try std.testing.expectEqualStrings("a\nb", try linesBack(a, &.{"a\n"}, &.{"b"}));
 }

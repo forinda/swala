@@ -860,20 +860,21 @@ pub fn revertLines(v: *View, h: @import("../git/diff.zig").Hunk, head: []const u
         return;
     }
     const gpa = v.editor.gpa;
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(gpa);
-    for (head) |n| try out.appendSlice(gpa, m.baseLines(n, 1));
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var base: std.ArrayList([]const u8) = .empty;
+    for (head) |n| try base.append(a, m.baseLines(n, 1));
+    var kept: std.ArrayList([]const u8) = .empty;
     const count = v.lines.count();
     const len = v.editor.buffer.len();
     for (h.b..h.b + h.b_len) |i| {
         if (std.mem.indexOfScalar(u32, work, @intCast(i)) != null) continue;
         const from = v.lines.start(@intCast(i));
         const to = if (i + 1 < count) v.lines.start(@intCast(i + 1)) else len;
-        const piece = try gpa.alloc(u8, to - from);
-        defer gpa.free(piece);
-        try out.appendSlice(gpa, v.editor.buffer.text.copy(from, piece));
+        try kept.append(a, v.editor.buffer.text.copy(from, try a.alloc(u8, to - from)));
     }
-    try revertHunk(v, out.items, h);
+    try revertHunk(v, try @import("../staging.zig").linesBack(a, base.items, kept.items), h);
 }
 
 /// Roll back file (#415, `revert_file`): the whole text back to HEAD's,
