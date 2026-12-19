@@ -109,8 +109,10 @@ pub const Remote = struct {
     user: ?[]u8 = null,
     opts: Options,
     cred: ?credential.Credential = null,
-    /// `Basic …` once a helper answered.
+    /// `Basic …` once a helper answered, sent only to `auth_origin`.
     auth: ?[]u8 = null,
+    /// The base the credential was given for: its origin alone gets it.
+    auth_origin: ?[]u8 = null,
     approved: bool = false,
     why_buf: [256]u8 = undefined,
     why_len: usize = 0,
@@ -148,11 +150,28 @@ pub const Remote = struct {
         if (r.base.len > 0) r.gpa.free(r.base);
         if (r.user) |u| r.gpa.free(u);
         if (r.cred) |*c| c.deinit();
+        r.dropCredential();
+        r.* = undefined;
+    }
+
+    /// The credential forgotten (zeroed): a new origin asks again.
+    fn dropCredential(r: *Remote) void {
         if (r.auth) |a| {
             std.crypto.secureZero(u8, a);
             r.gpa.free(a);
         }
-        r.* = undefined;
+        if (r.auth_origin) |o| r.gpa.free(o);
+        if (r.cred) |*c| c.deinit();
+        r.auth = null;
+        r.auth_origin = null;
+        r.cred = null;
+        r.approved = false;
+    }
+
+    /// Whether the client sends through a proxy for this scheme.
+    fn proxied(r: *const Remote, https: bool) bool {
+        const c = r.net.client orelse return false;
+        return (if (https) c.https_proxy else c.http_proxy) != null;
     }
 
     pub fn why(r: *const Remote) []const u8 {
@@ -177,6 +196,9 @@ pub const Remote = struct {
                 return error.Unsupported;
             };
             const base = try r.gpa.dupe(u8, res.url[0..q]);
+            // Another origin is another server: what the first was told
+            // isn't for it.
+            if (!sameOrigin(r.base, base)) r.dropCredential();
             r.gpa.free(r.base);
             r.base = base;
             const uri = std.Uri.parse(base) catch return error.Malformed;
@@ -219,7 +241,7 @@ pub const Remote = struct {
         if (got.response.status == 401) {
             got.answer.deinit();
             if (r.auth != null) return r.refused();
-            if (!sendsCredentials(r.https, r.loopback)) {
+            if (!sendsCredentials(r.https, r.loopback, r.proxied(r.https))) {
                 r.say("the server wants a password, and swala sends none over plain http", .{});
                 return error.Insecure;
             }
@@ -276,6 +298,7 @@ pub const Remote = struct {
         @memcpy(auth[0.."Basic ".len], "Basic ");
         _ = enc.encode(auth["Basic ".len..], pair);
         r.auth = auth;
+        r.auth_origin = try r.gpa.dupe(u8, r.base);
     }
 
     /// One request through `Net`, waited for here.
@@ -294,10 +317,11 @@ pub const Remote = struct {
             headers[n] = .{ .name = "Accept", .value = std.fmt.bufPrint(&accept_buf, "application/x-{s}-result", .{service.name()}) catch unreachable };
             n += 1;
         }
-        if (r.auth) |a| {
+        // Only to the origin it was given for, and only where it may go.
+        if (r.auth) |a| if (sameOrigin(r.auth_origin.?, url) and sendsCredentials(r.https, r.loopback, r.proxied(r.https))) {
             headers[n] = .{ .name = "Authorization", .value = a };
             n += 1;
-        }
+        };
         const id = r.net.fetch(.{ .url = url, .method = method, .headers = headers[0..n], .body = body, .timeouts = r.opts.timeouts, .limits = limits }, r.nowMs()) catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.InvalidUrl,
@@ -334,8 +358,14 @@ pub const Remote = struct {
     }
 };
 
+/// An address of this machine: `localhost` exactly, a literal in
+/// 127.0.0.0/8, or `::1`; never a name that only starts like one.
 fn isLoopback(host: []const u8) bool {
-    return std.mem.startsWith(u8, host, "127.") or std.ascii.eqlIgnoreCase(host, "localhost") or std.mem.eql(u8, host, "::1") or std.mem.eql(u8, host, "[::1]");
+    if (std.ascii.eqlIgnoreCase(host, "localhost")) return true;
+    if (std.Io.net.Ip4Address.parse(host, 0)) |a| return a.bytes[0] == 127 else |_| {}
+    const bare = if (host.len >= 2 and host[0] == '[' and host[host.len - 1] == ']') host[1 .. host.len - 1] else host;
+    if (std.Io.net.Ip6Address.parse(bare, 0)) |a| return std.mem.eql(u8, &a.bytes, &(@as([15]u8, @splat(0)) ++ [_]u8{1})) else |_| {}
+    return false;
 }
 
 /// Whether a content type is `want`, parameters aside.
@@ -365,9 +395,24 @@ const Printable = struct {
     }
 };
 
-/// Credentials go over https, or http to this machine.
-fn sendsCredentials(https: bool, loopback: bool) bool {
-    return https or loopback;
+/// Scheme, host and port the same (case aside for the scheme and host).
+fn sameOrigin(a: []const u8, b: []const u8) bool {
+    const ua = std.Uri.parse(a) catch return false;
+    const ub = std.Uri.parse(b) catch return false;
+    if (!std.ascii.eqlIgnoreCase(ua.scheme, ub.scheme)) return false;
+    var ba: [1024]u8 = undefined;
+    var bb: [1024]u8 = undefined;
+    const ha = (ua.host orelse return false).toRaw(&ba) catch return false;
+    const hb = (ub.host orelse return false).toRaw(&bb) catch return false;
+    if (!std.ascii.eqlIgnoreCase(ha, hb)) return false;
+    const default: u16 = if (std.ascii.eqlIgnoreCase(ua.scheme, "https")) 443 else 80;
+    return (ua.port orelse default) == (ub.port orelse default);
+}
+
+/// Credentials go over https, or plain http to this machine with no
+/// proxy between (a proxy would see them).
+fn sendsCredentials(https: bool, loopback: bool, through_proxy: bool) bool {
+    return https or (loopback and !through_proxy);
 }
 
 /// A redirect stays a web URL, and never goes from https down to http.
@@ -393,6 +438,10 @@ const Server = struct {
     /// What /private.git wants after `Basic `.
     secret: []const u8 = "dTpwIHc=", // u:p w
     requests: usize = 0,
+    /// Requests that came with an `Authorization` header.
+    saw_auth: usize = 0,
+    /// Where /hop.git redirects: another server's port (another origin).
+    other: u16 = 0,
 
     fn start(io: std.Io, repo: []const u8) !Server {
         const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
@@ -432,6 +481,7 @@ const Server = struct {
         defer testing.allocator.free(body);
         try r.readSliceAll(body);
         s.requests += 1;
+        if (header(head, "authorization") != null) s.saw_auth += 1;
         const line_end = std.mem.indexOf(u8, head, "\r\n").?;
         var parts = std.mem.splitScalar(u8, head[0..line_end], ' ');
         const method = parts.next().?;
@@ -447,6 +497,15 @@ const Server = struct {
                 try w.writeAll("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 return true;
             }
+        }
+        if (std.mem.startsWith(u8, target, "/hop.git/")) {
+            const auth = header(head, "authorization") orelse "";
+            if (!std.mem.eql(u8, auth, "Basic dTpwIHc=")) {
+                try w.writeAll("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return true;
+            }
+            try w.print("HTTP/1.1 301 Moved\r\nLocation: http://127.0.0.1:{d}/repo.git/info/refs?service=git-upload-pack\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{s.other});
+            return true;
         }
         if (std.mem.startsWith(u8, target, "/moved.git/")) {
             try w.writeAll("HTTP/1.1 301 Moved\r\nLocation: /repo.git/info/refs?service=git-upload-pack\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -677,9 +736,9 @@ test "credentials never over plain http but to loopback; https down to http refu
     try testing.expectError(error.InvalidUrl, Remote.open(testing.allocator, testing.io, "ftp://x.org/r.git", .{}));
     try testing.expectError(error.InvalidUrl, Remote.open(testing.allocator, testing.io, "ext::sh -c evil", .{}));
     // The rules alone.
-    try testing.expect(!sendsCredentials(false, false));
-    try testing.expect(sendsCredentials(false, true));
-    try testing.expect(sendsCredentials(true, false));
+    try testing.expect(!sendsCredentials(false, false, false));
+    try testing.expect(sendsCredentials(false, true, false));
+    try testing.expect(sendsCredentials(true, false, false));
     try testing.expect(!redirectAllowed(true, "http://x.org/r.git/info/refs?service=git-upload-pack"));
     try testing.expect(redirectAllowed(false, "https://x.org/r.git/info/refs?service=git-upload-pack"));
     // The URL's user kept as the helpers' hint, its password dropped.
@@ -687,4 +746,39 @@ test "credentials never over plain http but to loopback; https down to http refu
     defer remote.deinit();
     try testing.expectEqualStrings("https://example.org/r.git", remote.base);
     try testing.expectEqualStrings("me", remote.user.?);
+}
+
+test "a credential goes only to the origin it was given for: none after a redirect to another" {
+    if (@import("builtin").os.tag != .linux or @import("builtin").single_threaded) return error.SkipZigTest;
+    var rig: Rig = .{ .tmp = undefined };
+    try rig.init();
+    defer rig.deinit();
+    var far: Rig = .{ .tmp = undefined };
+    try far.init();
+    defer far.deinit();
+    rig.server.other = far.server.listener.socket.address.getPort();
+    try rig.tmp.dir.writeFile(testing.io, .{ .sub_path = "good", .data = "#!/bin/sh\n[ \"$1\" = get ] && printf 'username=u\\npassword=p w\\n'\nexit 0\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    var hb: [std.fs.max_path_bytes]u8 = undefined;
+    const helper = try std.fmt.bufPrint(&hb, "{s}/good", .{rig.root});
+    var ubuf: [128]u8 = undefined;
+    var remote = try Remote.open(testing.allocator, testing.io, rig.url(&ubuf, "/hop.git"), .{ .helpers = &.{helper} });
+    defer remote.deinit();
+    _ = try lsRefs(&remote);
+    try testing.expect(std.mem.indexOf(u8, remote.base, "127.0.0.1") != null);
+    try testing.expect(far.server.requests >= 2);
+    try testing.expectEqual(@as(usize, 0), far.server.saw_auth);
+    try testing.expect(sameOrigin("https://a.org/x", "HTTPS://A.org:443/y")); // the default port written
+    try testing.expect(sameOrigin("http://a.org:80/x", "http://a.org:80/z"));
+    try testing.expect(!sameOrigin("http://a.org/x", "https://a.org/x"));
+    try testing.expect(!sameOrigin("http://a.org/x", "http://b.org/x"));
+    try testing.expect(!sameOrigin("http://a.org:8080/x", "http://a.org/x"));
+}
+
+test "loopback is an address, not a prefix; plain-http credentials only to loopback and never through a proxy" {
+    for ([_][]const u8{ "127.0.0.1", "127.8.9.10", "localhost", "LocalHost", "::1", "[::1]" }) |h| try testing.expect(isLoopback(h));
+    for ([_][]const u8{ "127.evil.com", "127.0.0.1.evil.com", "localhost.evil.com", "128.0.0.1", "::2", "evil.com" }) |h| try testing.expect(!isLoopback(h));
+    try testing.expect(sendsCredentials(true, false, true));
+    try testing.expect(sendsCredentials(false, true, false));
+    try testing.expect(!sendsCredentials(false, true, true));
+    try testing.expect(!sendsCredentials(false, false, false));
 }
