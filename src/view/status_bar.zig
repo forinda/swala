@@ -92,6 +92,18 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
     v.status_id = f.semantics.nodes.items[f.semantics.nodes.items.len - 1].id;
     // Tab moving the focus (#148), as VS Code shows it; a click ends it.
     var left = rect.x + pw + pad;
+    // A fetch under way (#451): what the server says; pressed, cancelled.
+    if (v.fetcher.busy()) {
+        const text = v.fetcher.progress(try f.arena.alloc(u8, 160));
+        const tw = @min(@ceil(zui.text.width(f.faces, text, size)) + 2 * pad, @max(0, rect.w / 3));
+        if (try zui.widgets.button(f, @src(), .{ .x = left, .y = rect.y + 2 * s, .w = tw, .h = rect.h - 4 * s }, text, .{
+            .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text.small },
+        })) v.fetcher.cancel();
+        f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = "Press to cancel the fetch";
+        left += tw + pad;
+        // Its progress comes from the server: drawn again as it moves.
+        f.redraw_in = @min(f.redraw_in orelse 100, 100);
+    }
     if (v.tab_moves_focus) {
         const label = "Tab Moves Focus";
         const tw = @ceil(zui.text.width(f.faces, label, size)) + 2 * pad;
