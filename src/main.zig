@@ -1022,6 +1022,7 @@ const App = struct {
             @import("icons.zig").colors = t.icons;
             @import("icons.zig").light = f.theme.scheme == .light; // #383
             app.view.regions = t.regions; // #357
+            app.view.diff_colors = t.diff; // #414
             // The interface's text size (#366): the theme's in
             // proportion to `ui_font_size`.
             if (app.ui) |ui| ui.theme.text = uiText(t.ui.text, app.config.options.ui_font_size);
@@ -2242,6 +2243,7 @@ fn sayNotOpened(view: *View, rest: []const [*:0]const u8) void {
 }
 
 test {
+    _ = @import("diff_colors.zig");
     _ = @import("info.zig");
     _ = @import("recent.zig");
     _ = @import("session.zig");

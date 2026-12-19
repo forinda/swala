@@ -440,6 +440,7 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
     // Changes against HEAD (#23): a bar on each line; the first line's a
     // button saying what changed, the rest decoration.
     const count = v.lines.count();
+    const dc = @import("../diff_colors.zig").resolve(v.diff_colors, &theme);
     for (v.git_marks.hunks, 0..) |hk, k| {
         const deleted = hk.b_len == 0;
         const first: usize = if (deleted) @min(hk.b, count -| 1) else hk.b;
@@ -452,7 +453,14 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
                 try std.fmt.allocPrint(arena, "{s} line {d}", .{ if (hk.a_len == 0) "Added" else "Changed", first + 1 })
             else
                 try std.fmt.allocPrint(arena, "{s} lines {d} to {d}", .{ if (hk.a_len == 0) "Added" else "Changed", first + 1, last });
-            try list.append(arena, .{ .line = i, .mark = .{ .bar = if (deleted) .deleted else if (hk.a_len == 0) .added else .changed }, .label = label });
+            const bar: zui.widgets.GutterChange = if (deleted) .deleted else if (hk.a_len == 0) .added else .changed;
+            // The theme's diff colors (#414): green added, not the accent.
+            const color = switch (bar) {
+                .added => dc.added,
+                .changed => dc.changed,
+                .deleted => dc.removed,
+            };
+            try list.append(arena, .{ .line = i, .mark = .{ .bar = bar }, .color = color, .label = label });
             try ranges.append(arena, .{ 0, 0 });
             try hunks.append(arena, @intCast(k));
         }

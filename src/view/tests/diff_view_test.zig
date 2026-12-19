@@ -232,3 +232,38 @@ test "diff view (#24): its page is filled, so the text drawn there before doesn'
         while (x < 650) : (x += 1) try std.testing.expectEqual(back, bmp.get(x, y));
     }
 }
+
+test "diff view (#414): an added line's fill is green, not the accent; a theme's ui.diff.added is used" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    const row = for (h.ui.semantics) |n| {
+        if (std.mem.startsWith(u8, n.label, "Line 16 added")) break n;
+    } else return error.TestNoAddedRow;
+    // Right of the text, in the row: the fill alone.
+    const x: i32 = @intFromFloat(row.bounds.x + row.bounds.w - 8);
+    const y: i32 = @intFromFloat(row.bounds.y + row.bounds.h / 2);
+    const px = rgb(h.w.bitmap().get(x, y));
+    try std.testing.expect(px[1] > px[0] and px[1] > px[2]);
+    // The theme's own color (here a red, to tell it apart).
+    h.view.diff_colors = .{ .added = .hex(0xff0000) };
+    try h.frame();
+    const own = rgb(h.w.bitmap().get(x, y));
+    try std.testing.expect(own[0] > own[1] and own[0] > own[2]);
+}
+
+/// An opaque pixel's red, green and blue.
+fn rgb(p: u32) [3]u8 {
+    return .{ @truncate(p >> 16), @truncate(p >> 8), @truncate(p) };
+}

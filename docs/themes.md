@@ -82,6 +82,16 @@ high contrast). A plugin's icon set draws its own icons in the muted color.
 "ui": { "icons": { "typescript": "blue", "folder_src": "#42a5f5" } }
 ```
 
+Changes are drawn green (added) and red (removed) by default: the diff view, Review Changes and the change bars in the
+gutter. `ui.diff` sets them, each a color or a palette name: `added`, `removed`, `changed` (the gutter's bar on a
+changed line), and `added_word`, `removed_word` (the words changed within a line). `added`, `removed` and `changed`
+are raised to read at 3:1 on the background (4.5:1 under high contrast); a changed line's fill is its color at 18%,
+its changed words at 45% unless set.
+
+```jsonc
+"ui": { "diff": { "added": "#40a02b", "removed": "#d20f39" } }
+```
+
 ## High contrast
 
 When the desktop asks for high contrast, swala raises the theme's colors to 7:1, keeping their hues. A theme made for

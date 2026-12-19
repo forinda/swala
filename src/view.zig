@@ -177,6 +177,8 @@ pub const View = struct {
     plugin_tab_icon: ?zui.icons.Icon = null,
     /// The theme's colors per region (#357), set by the app each frame.
     regions: @import("region.zig").Regions = .initFill(.{}),
+    /// Changes' colors from the theme (#414), set by the app each frame.
+    diff_colors: @import("diff_colors.zig").Own = .{},
     plugin_tab_area: ?zui.DrawList.Rect = null,
     /// The Plugins view's own state: its search, sections, a confirm.
     plugins_state: @import("plugins_view.zig").State = .{},

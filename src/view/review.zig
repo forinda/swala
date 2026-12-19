@@ -453,7 +453,10 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         const old = line.b == null;
         const n = line.b orelse line.a.?;
         const text = std.mem.trimEnd(u8, if (old) lineAt(file.base, file.a_starts, n) else lineAt(file.now, file.b_starts, n), "\r\n");
-        if (line.changed) try f.add(.{ .rect = .{ .rect = area, .color = if (old) c.invalid.fade(0.18) else c.accent.fade(0.18) } });
+        if (line.changed) {
+            const dc = @import("../diff_colors.zig").resolve(v.diff_colors, f.theme); // #414
+            try f.add(.{ .rect = .{ .rect = area, .color = if (old) dc.removed_line else dc.added_line } });
+        }
         // A staged change's lines: a bar at their left edge, and
         // "Staged" on its first row (below), as the description says.
         const hunk = if (line.changed) diff_view.hunkOf(file.hunks, line) else null;

@@ -277,10 +277,12 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     const digits: f32 = @floatFromInt(std.fmt.count("{d}", .{@max(a_count, b_count)}));
     const num_w = @round((digits + 1) * digit);
     const sign_w = @round(2 * digit);
-    const added_bg = c.accent.fade(0.18);
-    const removed_bg = c.invalid.fade(0.18);
-    const added_word = c.accent.fade(0.45);
-    const removed_word = c.invalid.fade(0.45);
+    // Green and red, or the theme's own (#414).
+    const dc = @import("../diff_colors.zig").resolve(v.diff_colors, f.theme);
+    const added_bg = dc.added_line;
+    const removed_bg = dc.removed_line;
+    const added_word = dc.added_word;
+    const removed_word = dc.removed_word;
     while (try l.next()) |r| {
         const row = rows[r.index];
         const node = &f.semantics.nodes.items[r.node];
