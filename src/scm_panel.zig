@@ -345,6 +345,8 @@ pub const SourceControl = struct {
         /// Fetch (#451), and Cancel Fetch while one runs.
         fetch,
         cancel_fetch,
+        /// Push, or Publish Branch when it has no upstream (#452).
+        push,
     };
 
     pub const File = struct { full: []const u8, rel: []const u8, code: u8 };
@@ -375,6 +377,14 @@ pub const SourceControl = struct {
                 if (try zui.widgets.iconButton(f, @src(), b, if (s.fetching) zui.icons.lucide.x else zui.icons.lucide.refresh_cw, label, .{ .variant = .flat })) fetch_asked = if (s.fetching) .cancel_fetch else .fetch;
                 try zui.widgets.tooltip(f, @src(), b, label, .{});
                 bar.w -= h;
+                // Push, or Publish Branch (no upstream), on a branch.
+                if (st.branch != null and !s.fetching and bar.w > 4 * h) {
+                    const pb: zui.DrawList.Rect = .{ .x = bar.x + bar.w - h, .y = bar.y, .w = h, .h = h };
+                    const plabel = if (st.upstream == null) "Publish Branch" else "Push";
+                    if (try zui.widgets.iconButton(f, @src(), pb, if (st.upstream == null) zui.icons.lucide.cloud_upload else zui.icons.lucide.arrow_up, plabel, .{ .variant = .flat })) fetch_asked = .push;
+                    try zui.widgets.tooltip(f, @src(), pb, plabel, .{});
+                    bar.w -= h;
+                }
             }
             s.branch_at = bar;
             if (try branchButton(f, bar, st)) |at| return .{ .branches = at };

@@ -52,6 +52,7 @@ pub fn take(v: *View, o: SourceControl.Outcome) !bool {
         },
         .fetch => try @import("fetching.zig").request(v),
         .cancel_fetch => v.fetcher.cancel(),
+        .push => try @import("fetching.zig").requestPush(v),
         .stage => |file| try stage.stageAt(v, file.full, file.rel, true),
         .unstage => |file| try stage.stageAt(v, file.full, file.rel, false),
         .stage_all, .unstage_all => {
