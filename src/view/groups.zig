@@ -55,6 +55,7 @@ pub const Saved = struct {
     plugin_tab_name_buf: [128]u8,
     plugin_tab_name_len: usize,
     md_preview_shown: bool,
+    md_preview_of: u64,
     top_line: u32,
 };
 
@@ -122,6 +123,7 @@ fn save(v: *View) Saved {
         .plugin_tab_name_buf = v.plugin_tab_name_buf,
         .plugin_tab_name_len = v.plugin_tab_name_len,
         .md_preview_shown = v.md_preview_shown,
+        .md_preview_of = v.md_preview_of,
         .top_line = v.top_line,
     };
 }
@@ -149,6 +151,7 @@ fn load(v: *View, s: Saved) void {
     v.plugin_tab_name_buf = s.plugin_tab_name_buf;
     v.plugin_tab_name_len = s.plugin_tab_name_len;
     v.md_preview_shown = s.md_preview_shown;
+    v.md_preview_of = s.md_preview_of;
     v.top_line = s.top_line;
     // What was worked out for the text shown before.
     v.preedit = .{};
@@ -208,6 +211,7 @@ pub fn split(v: *View) !bool {
     s.plugin_tab = false;
     s.plugin_tab_shown = false;
     s.md_preview_shown = false;
+    s.md_preview_of = 0;
     v.groups.insertAssumeCapacity(at, .{ .key = v.group_key, .saved = s });
     v.group_key += 1;
     activate(v, at);
@@ -232,6 +236,7 @@ pub fn addRight(v: *View) error{OutOfMemory}!void {
     s.plugin_tab = false;
     s.plugin_tab_shown = false;
     s.md_preview_shown = false;
+    s.md_preview_of = 0;
     v.groups.appendAssumeCapacity(.{ .key = v.group_key, .saved = s });
     v.group_key += 1;
     activate(v, v.groups.items.len - 1);

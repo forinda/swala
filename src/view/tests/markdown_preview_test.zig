@@ -235,3 +235,41 @@ test "markdown preview (#211): nothing outside the folder is read or opened, and
     try h.frame();
     try std.testing.expect(std.mem.endsWith(u8, h.view.document.?.path, "doc.md"));
 }
+
+test "markdown preview (#394): it belongs to its file: another file in the group shows as text, the Markdown file's tab shows its preview again; only Markdown is previewed" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &path_buf, doc);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "app.ts", .data = "const a = 1;\n" });
+    const md = h.view.document.?;
+    h.key(.v, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .document, "Preview") orelse return error.TestNoPreview;
+    // Another file opened in the same group: its text, not a preview.
+    var ts_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&ts_buf, "{s}/app.ts", .{h.view.project.root})));
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.md_preview_shown);
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .document, "Preview"));
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .tab, "Preview app.ts"));
+    // Asked for there: said, nothing previewed.
+    h.key(.v, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.md_preview_shown);
+    try std.testing.expectEqualStrings("Only Markdown files have a preview.", h.view.notice.text());
+    // Back on the Markdown file's tab: its preview again.
+    for (h.view.tabs.items) |o| if (&o.doc == md) try h.view.showOpen(o);
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.md_preview_shown);
+    _ = nodeOf(&h.ui, .tab, "Preview doc.md") orelse return error.TestNoTabName;
+}

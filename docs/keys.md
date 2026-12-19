@@ -61,7 +61,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Alt+F5`, `Shift+Alt+F5` | The next, previous change against HEAD: the gutter's bars (`next_change`, `previous_change`) |
 | `Ctrl+Backslash` | The shown file in a new editor group right of the active one, with its own tabs (`split_editor`) |
 | `Ctrl+K V` | The shown Markdown file's preview beside it, following its scroll (`markdown_preview`) |
-| `Ctrl+Shift+V` | The shown Markdown file's preview in its place, or the text again (`markdown_preview_toggle`) |
+| `Ctrl+Shift+V` | The shown Markdown file's preview in its place, or the text again (`markdown_preview_toggle`); the preview stays with that file: another file shown in the group is its text, and only Markdown files have a preview |
 | `Ctrl+1`, `Ctrl+2`, `Ctrl+3`, `Ctrl+4` | The keys to the first to fourth editor group (`focus_group_1` to `focus_group_4`) |
 | `Ctrl+Alt+A`, `Ctrl+Shift+Alt+A` | Stage or unstage the change at the caret, or Review Changes' selected row (`stage_change`, `unstage_change`) |
 | `Ctrl+K Alt+A`, `Ctrl+K Shift+Alt+A` | Stage or unstage the whole file (`stage_file`, `unstage_file`) |
