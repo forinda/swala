@@ -122,7 +122,9 @@ Claude Code setup in `.claude/`:
   `zui-boundary` (editor code stays here; zui needs become zui issues); `swala-content` (the live series' YouTube
   titles, descriptions, tags, content plan and SVG posters, from the repo's facts; drafts only; zui's is `zui-content`
   in z-ui).
-- **Skill** `skills/story/SKILL.md`: a story from issue to PR, and which reviewers run for which changes.
+- **Skills** (`skills/`): `story` (a story from issue to PR, and which reviewers run for which changes), and each
+  agent above as a skill of its name (`/planner`, `/ui-reviewer`, …) that runs it inline in the conversation, for when
+  no agent should be spawned: it reads the agent's file and follows it, so the agent's file stays the one source.
 - **Hooks** (`settings.json`, scripts in `hooks/`): `zig fmt --check` on each edited `.zig` file; a refusal of
   `git commit` and `gh` text naming projects outside this work; for the planner and reviewers (in their frontmatter),
   `read-only-bash.sh`: Bash commands that only read. `.claude/settings.local.json` is yours, gitignored.
