@@ -143,15 +143,64 @@ pub fn plan(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, from: ?Oid, to: Oid
 /// no backslash (a separator on Windows), and no folder above it that's
 /// a file or link in the same tree (a link there would take the write
 /// elsewhere).
-// ponytail: git's NTFS and HFS spellings of `.git` (`git~1`, ignorable
-// code points) aren't refused; they matter on those file systems only.
+/// `.git` as NTFS and HFS+ also read it is refused on every system, as
+/// git does by default (`core.protectNTFS`; `protectHFS` on macOS): a
+/// work tree may be shared with one.
 fn safe(path: []const u8, tree: []const TreeFile) bool {
     if (!index.validPath(path) or std.mem.indexOfScalar(u8, path, '\\') != null) return false;
+    var parts = std.mem.splitScalar(u8, path, '/');
+    while (parts.next()) |part| if (ntfsDotGit(part) or hfsDotGit(part)) return false;
     var k: usize = 0;
     while (std.mem.indexOfScalarPos(u8, path, k, '/')) |slash| : (k = slash + 1) {
         if (findFile(tree, path[0..slash])) return false;
     }
     return true;
+}
+
+/// NTFS's `.git`: `.git` or its short name `git~1`, any case, then only
+/// dots and spaces (dropped at a name's end), or `:` (a stream) and
+/// anything (git's `is_ntfs_dotgit`).
+fn ntfsDotGit(part: []const u8) bool {
+    const rest = if (part.len >= 4 and std.ascii.eqlIgnoreCase(part[0..4], ".git"))
+        part[4..]
+    else if (part.len >= 5 and std.ascii.eqlIgnoreCase(part[0..5], "git~1"))
+        part[5..]
+    else
+        return false;
+    for (rest) |c| switch (c) {
+        '.', ' ' => {},
+        ':' => return true,
+        else => return false,
+    };
+    return true;
+}
+
+/// HFS+'s `.git`: `.git`, any case, once the code points HFS+ ignores
+/// are left out (git's `is_hfs_dotgit`: U+200C–U+200F, U+202A–U+202E,
+/// U+206A–U+206F, U+FEFF).
+fn hfsDotGit(part: []const u8) bool {
+    var buf: [4]u8 = undefined;
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < part.len) {
+        if (part.len - i >= 3) {
+            const a = part[i];
+            const b = part[i + 1];
+            const c = part[i + 2];
+            const ignorable = (a == 0xE2 and b == 0x80 and ((c >= 0x8C and c <= 0x8F) or (c >= 0xAA and c <= 0xAE))) or
+                (a == 0xE2 and b == 0x81 and c >= 0xAA and c <= 0xAF) or
+                (a == 0xEF and b == 0xBB and c == 0xBF);
+            if (ignorable) {
+                i += 3;
+                continue;
+            }
+        }
+        if (n == buf.len) return false;
+        buf[n] = part[i];
+        n += 1;
+        i += 1;
+    }
+    return n == 4 and std.ascii.eqlIgnoreCase(buf[0..4], ".git");
 }
 
 fn findFile(tree: []const TreeFile, path: []const u8) bool {
@@ -538,4 +587,17 @@ test "a crafted tree's paths out of the work tree are refused, nothing written: 
     for (p.blocked) |b| if (b.why == .unsafe) try got.print(testing.allocator, "{s}\n", .{b.path});
     try testing.expectEqualStrings("../evil\n.GIT/evil\na/evil\nb\\c\n", got.items);
     try testing.expectError(error.FileNotFound, outside.dir.statFile(testing.io, "evil", .{}));
+}
+
+test "safe: .git as NTFS and HFS spell it refused on every system, as git's protectNTFS and protectHFS; near misses kept" {
+    const bad = [_][]const u8{ ".git. ", "a/.GIT...", ".git::$INDEX_ALLOCATION", "GIT~1", "x/git~1 .", ".g\u{200C}it", "\u{FEFF}.git", ".gi\u{206A}t/x", ".git:stream" };
+    for (bad) |p| if (safe(p, &.{})) {
+        std.debug.print("taken: {s}\n", .{p});
+        return error.TestTaken;
+    };
+    const good = [_][]const u8{ ".gitignore", ".github/x", "git~10", "a.git", ".git_", "git", ".gitx." };
+    for (good) |p| if (!safe(p, &.{})) {
+        std.debug.print("refused: {s}\n", .{p});
+        return error.TestRefused;
+    };
 }
