@@ -232,12 +232,55 @@ pub const Remote = struct {
         return got.answer;
     }
 
-    const Got = struct { answer: Answer, response: Net.Response };
+    /// `carried`: the answer came with the credentials on every hop
+    /// (none dropped on the way, #469).
+    const Got = struct { answer: Answer, response: Net.Response, carried: bool = true };
+
+    /// `exchange`, the redirects of a request carrying credentials
+    /// followed here (Net follows none of those): each hop to where
+    /// they were given for carries them, one elsewhere drops them for
+    /// good, so `carried` holds even for A→B→A (#469).
+    fn follow(r: *Remote, method: Net.Method, url: []const u8, body: ?[]const u8, service: Service, limits: Net.Limits) Error!Got {
+        var owned: ?[]u8 = null;
+        defer if (owned) |o| r.gpa.free(o);
+        var at = url;
+        var kept = true;
+        var hops: u8 = 0;
+        while (true) {
+            var got = try r.exchange(method, at, body, service, limits);
+            got.carried = kept and std.mem.eql(u8, got.response.url, at);
+            const st = got.response.status;
+            if (st < 300 or st >= 400 or method != .GET or limits.redirects == 0) return got;
+            const loc = got.response.header("location") orelse return got;
+            if (hops == limits.redirects) {
+                got.answer.deinit();
+                r.say("the server redirected more than {d} times", .{limits.redirects});
+                return error.Remote;
+            }
+            hops += 1;
+            const next = resolveLocation(r.gpa, at, loc) catch |e| {
+                got.answer.deinit();
+                if (e == error.OutOfMemory) return error.OutOfMemory;
+                r.say("the server redirected somewhere that isn't a web URL", .{});
+                return error.Remote;
+            };
+            got.answer.deinit();
+            if (!redirectAllowed(std.ascii.startsWithIgnoreCase(at, "https://"), next)) {
+                r.gpa.free(next);
+                r.say("the server redirected from https to http: refused", .{});
+                return error.Insecure;
+            }
+            if (r.auth_origin == null or !sameOrigin(r.auth_origin.?, next)) kept = false;
+            if (owned) |o| r.gpa.free(o);
+            owned = next;
+            at = next;
+        }
+    }
 
     /// A request, credentials asked for on a 401; a 2xx answer, else
     /// `Remote` (said).
     fn send(r: *Remote, method: Net.Method, url: []const u8, body: ?[]const u8, service: Service, limits: Net.Limits) Error!Got {
-        var got = try r.exchange(method, url, body, service, limits);
+        var got = try r.follow(method, url, body, service, limits);
         if (got.response.status == 401) {
             // A 401 from where a redirect went: another server's question,
             // not one the first's credentials answer (and they were never
@@ -254,9 +297,9 @@ pub const Remote = struct {
                 return error.Insecure;
             }
             try r.askHelpers();
-            got = try r.exchange(method, url, body, service, limits);
+            got = try r.follow(method, url, body, service, limits);
             if (got.response.status == 401) {
-                const here = carried(url, got.response.url);
+                const here = got.carried;
                 got.answer.deinit();
                 // Erased only when the server they were sent to refused them.
                 if (!here) {
@@ -274,7 +317,7 @@ pub const Remote = struct {
             return error.Remote;
         }
         // Stored only when the answer came from where they were sent.
-        if (r.cred) |*c| if (!r.approved and r.auth_origin != null and sameOrigin(r.auth_origin.?, got.response.url) and carried(url, got.response.url)) {
+        if (r.cred) |*c| if (!r.approved and r.auth_origin != null and sameOrigin(r.auth_origin.?, got.response.url) and got.carried) {
             r.approved = true;
             credential.approve(r.io, r.opts.helpers, c) catch {};
         };
@@ -333,11 +376,16 @@ pub const Remote = struct {
             n += 1;
         }
         // Only to the origin it was given for, and only where it may go.
+        // A request carrying them follows no redirect here (`follow`
+        // does): Net says only where an answer ended, not whether it went
+        // away and came back without them (A→B→A, #469).
+        var lim = limits;
         if (r.auth) |a| if (sameOrigin(r.auth_origin.?, url) and sendsCredentials(r.https, r.loopback, r.proxied(r.https))) {
             headers[n] = .{ .name = "Authorization", .value = a };
             n += 1;
+            lim.redirects = 0;
         };
-        const id = r.net.fetch(.{ .url = url, .method = method, .headers = headers[0..n], .body = body, .timeouts = r.opts.timeouts, .limits = limits }, r.nowMs()) catch |e| return switch (e) {
+        const id = r.net.fetch(.{ .url = url, .method = method, .headers = headers[0..n], .body = body, .timeouts = r.opts.timeouts, .limits = lim }, r.nowMs()) catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.InvalidUrl,
         };
@@ -430,14 +478,17 @@ fn sendsCredentials(https: bool, loopback: bool, through_proxy: bool) bool {
     return https or (loopback and !through_proxy);
 }
 
-/// Whether the answer from `answered` came to the request for `asked`
-/// with its credentials still on: only when no redirect came between.
-/// Net drops them on a hop to another origin and doesn't put them back
-/// on the way home (A→B→A), and says only where it ended (#469).
-// ponytail: a redirect within the origin counts as dropping them too:
-// no store, and its 401 said as needing a login rather than erased.
-fn carried(asked: []const u8, answered: []const u8) bool {
-    return std.mem.eql(u8, asked, answered);
+/// A redirect's `Location` against the URL it answered: absolute
+/// (http or https), or a path from the origin.
+// ponytail: a relative path without `/` (rare from git servers) is
+// refused; std.Uri.resolve would take it.
+fn resolveLocation(gpa: std.mem.Allocator, from: []const u8, loc: []const u8) error{ OutOfMemory, Malformed }![]u8 {
+    for (loc) |c| if (c <= ' ' or c == 0x7f) return error.Malformed;
+    if (std.ascii.startsWithIgnoreCase(loc, "https://") or std.ascii.startsWithIgnoreCase(loc, "http://")) return gpa.dupe(u8, loc);
+    if (loc.len == 0 or loc[0] != '/' or (loc.len > 1 and loc[1] == '/')) return error.Malformed;
+    const scheme_end = (std.mem.indexOf(u8, from, "://") orelse return error.Malformed) + 3;
+    const host_end = if (std.mem.indexOfScalarPos(u8, from, scheme_end, '/')) |e| e else from.len;
+    return std.mem.concat(gpa, u8, &.{ from[0..host_end], loc });
 }
 
 /// A redirect stays a web URL, and never goes from https down to http.
@@ -467,6 +518,8 @@ const Server = struct {
     saw_auth: usize = 0,
     /// Where /hop.git redirects: another server's port (another origin).
     other: u16 = 0,
+    /// /round401.git and /roundok.git: a login seen (#469).
+    round_authed: [2]bool = .{ false, false },
 
     fn start(io: std.Io, repo: []const u8) !Server {
         const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
@@ -547,6 +600,27 @@ const Server = struct {
             }
             if (std.mem.startsWith(u8, target, "/back" ++ kind ++ "/")) {
                 try w.print("HTTP/1.1 301 Moved\r\nLocation: http://127.0.0.1:{d}/bounced" ++ kind ++ ".git/info/refs?service=git-upload-pack\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{s.other});
+                return true;
+            }
+        }
+        // A→B→A to the very URL asked (#469): /round401.git and
+        // /roundok.git ask for a login, send it on to the other server's
+        // /there…, which sends it back here, the login dropped; then a
+        // 401, or the advertisement.
+        inline for (.{ "401", "ok" }, 0..) |kind, k| {
+            if (std.mem.startsWith(u8, target, "/round" ++ kind ++ ".git/")) {
+                if (header(head, "authorization") != null) {
+                    s.round_authed[k] = true;
+                    try w.print("HTTP/1.1 301 Moved\r\nLocation: http://127.0.0.1:{d}/there" ++ kind ++ "/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{s.other});
+                    return true;
+                }
+                if (!s.round_authed[k] or k == 0) {
+                    try w.writeAll("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return true;
+                }
+            }
+            if (std.mem.startsWith(u8, target, "/there" ++ kind ++ "/")) {
+                try w.print("HTTP/1.1 301 Moved\r\nLocation: http://127.0.0.1:{d}/round" ++ kind ++ ".git/info/refs?service=git-upload-pack\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{s.other});
                 return true;
             }
         }
@@ -864,7 +938,7 @@ test "a login dropped on a redirect there and back isn't erased by the 401 that 
     try rig.tmp.dir.writeFile(testing.io, .{ .sub_path = "good", .data = "#!/bin/sh\necho \"$1\" >> \"$(dirname \"$0\")/log\"\n[ \"$1\" = get ] && printf 'username=u\\npassword=p w\\n'\nexit 0\n", .flags = .{ .permissions = .fromMode(0o755) } });
     var hb: [std.fs.max_path_bytes]u8 = undefined;
     const helper = try std.fmt.bufPrint(&hb, "{s}/good", .{rig.root});
-    for ([_][]const u8{ "/bounce401.git", "/bounceok.git" }) |path| {
+    for ([_][]const u8{ "/bounce401.git", "/bounceok.git", "/round401.git", "/roundok.git" }) |path| {
         rig.tmp.dir.deleteFile(testing.io, "log") catch {};
         var ubuf: [128]u8 = undefined;
         var remote = try Remote.open(testing.allocator, testing.io, rig.url(&ubuf, path), .{ .helpers = &.{helper} });
@@ -886,4 +960,16 @@ test "loopback is an address, not a prefix; plain-http credentials only to loopb
     try testing.expect(sendsCredentials(false, true, false));
     try testing.expect(!sendsCredentials(false, true, true));
     try testing.expect(!sendsCredentials(false, false, false));
+}
+
+test "a redirect's Location: absolute or from the origin; others refused" {
+    const a = testing.allocator;
+    const x = try resolveLocation(a, "https://h.org:8443/r.git/info/refs?service=git-upload-pack", "/new.git/info/refs?service=git-upload-pack");
+    defer a.free(x);
+    try testing.expectEqualStrings("https://h.org:8443/new.git/info/refs?service=git-upload-pack", x);
+    const y = try resolveLocation(a, "https://h.org/r.git", "HTTPS://o.org/r.git");
+    defer a.free(y);
+    try testing.expectEqualStrings("HTTPS://o.org/r.git", y);
+    for ([_][]const u8{ "", "r.git", "//evil.org/x", "/a b", "/a\nb", "ftp://h/x" }) |loc|
+        try testing.expectError(error.Malformed, resolveLocation(a, "https://h.org/r.git", loc));
 }

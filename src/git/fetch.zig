@@ -522,7 +522,7 @@ pub const Link = union(enum) {
         if (server_why.len > 0) return out.fail("{s}", .{server_why});
         switch (l.*) {
             .ssh => |c| {
-                c.explain();
+                c.explain(cancel);
                 if (c.why().len > 0) return out.fail("{s}", .{c.why()});
             },
             .http => {},

@@ -586,6 +586,12 @@ pub fn deleteBranch(repo: *Repo, name: []const u8, expect: Oid) Error!void {
 /// Whether a linked worktree (`<common>/worktrees/*/HEAD`) has branch
 /// `name` checked out; one whose HEAD can't be read taken as having it.
 fn outElsewhere(repo: *Repo, name: []const u8) Error!bool {
+    // The worktree in use left out (its HEAD is the caller's to judge),
+    // by its real path; the main worktree's HEAD and each linked one's
+    // read (#469).
+    var sb: [std.fs.max_path_bytes]u8 = undefined;
+    const self = sb[0 .. std.Io.Dir.cwd().realPathFile(repo.io, repo.git_dir, &sb) catch return true];
+    if (try headNames(repo, repo.common_dir, self, name)) return true;
     var db: [std.fs.max_path_bytes]u8 = undefined;
     const dir_path = std.fmt.bufPrint(&db, "{s}/worktrees", .{repo.common_dir}) catch return error.Unreadable;
     var dir = std.Io.Dir.cwd().openDir(repo.io, dir_path, .{ .iterate = true }) catch return false;
@@ -595,17 +601,31 @@ fn outElsewhere(repo: *Repo, name: []const u8) Error!bool {
     while (it.next(repo.io) catch return true) |e| : (n += 1) {
         if (n > max_refs) return true;
         if (e.kind != .directory) continue;
-        var hb: [std.fs.max_path_bytes]u8 = undefined;
-        const hp = std.fmt.bufPrint(&hb, "{s}/HEAD", .{e.name}) catch return true;
-        var tb: [512]u8 = undefined;
-        const text = dir.readFile(repo.io, hp, &tb) catch |err| switch (err) {
-            error.FileNotFound => continue,
-            else => return true,
-        };
-        const t = std.mem.trimEnd(u8, text, "\r\n ");
-        if (std.mem.startsWith(u8, t, "ref: refs/heads/") and std.mem.eql(u8, t["ref: refs/heads/".len..], name)) return true;
+        var wb: [std.fs.max_path_bytes]u8 = undefined;
+        const wp = std.fmt.bufPrint(&wb, "{s}/{s}", .{ dir_path, e.name }) catch return true;
+        if (try headNames(repo, wp, self, name)) return true;
     }
     return false;
+}
+
+/// Whether the git folder `dir` (not `self`, a real path) has HEAD on
+/// branch `name`.
+fn headNames(repo: *Repo, dir: []const u8, self: []const u8, name: []const u8) Error!bool {
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const real = rb[0 .. std.Io.Dir.cwd().realPathFile(repo.io, dir, &rb) catch |err| return switch (err) {
+        error.FileNotFound => false,
+        else => true,
+    }];
+    if (std.mem.eql(u8, real, self)) return false;
+    var hb: [std.fs.max_path_bytes]u8 = undefined;
+    const hp = std.fmt.bufPrint(&hb, "{s}/HEAD", .{real}) catch return true;
+    var tb: [512]u8 = undefined;
+    const text = std.Io.Dir.cwd().readFile(repo.io, hp, &tb) catch |err| return switch (err) {
+        error.FileNotFound => false,
+        else => true,
+    };
+    const t = std.mem.trimEnd(u8, text, "\r\n ");
+    return std.mem.startsWith(u8, t, "ref: refs/heads/") and std.mem.eql(u8, t["ref: refs/heads/".len..], name);
 }
 
 fn takeConfig(repo: *Repo) Error!FileLock {
@@ -1198,4 +1218,14 @@ test "a config that can't be edited stops a rename or delete before any ref move
     try testing.expectError(error.CheckedOut, deleteBranch(&r, "spare", main_oid));
     try testing.expectError(error.CheckedOut, renameBranch(testing.allocator, &r, "spare", "spare3"));
     try testing.expect(try r.resolve("refs/heads/spare") != null);
+    // From the linked worktree: the main worktree's branch is out there;
+    // its own branch is its HEAD's, renamed with it.
+    var w = try openRepo(wt);
+    defer w.deinit();
+    try testing.expectError(error.CheckedOut, renameBranch(testing.allocator, &w, "main", "main2"));
+    try testing.expectError(error.CheckedOut, deleteBranch(&w, "main", main_oid));
+    try renameBranch(testing.allocator, &w, "spare", "spare4");
+    const head = (try git(wt, &.{ "symbolic-ref", "HEAD" })).?;
+    defer testing.allocator.free(head);
+    try testing.expectEqualStrings("refs/heads/spare4\n", head);
 }

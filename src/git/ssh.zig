@@ -186,7 +186,13 @@ pub const Conn = struct {
             const fd = c.child.stderr.?.handle;
             const flags = linux.fcntl(fd, linux.F.GETFL, 0);
             _ = linux.fcntl(fd, linux.F.SETFL, flags | @as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
-            c.drainer = std.Thread.spawn(.{}, drainLoop, .{c}) catch null;
+            // Without the reader a chatty ssh could block the exchange:
+            // stopped and refused (#469).
+            c.drainer = std.Thread.spawn(.{}, drainLoop, .{ c, fd }) catch {
+                if (c.child.id) |pid| std.posix.kill(pid, std.posix.SIG.KILL) catch {};
+                _ = c.child.wait(io) catch {};
+                return error.Spawn;
+            };
         }
         return c;
     }
@@ -208,9 +214,9 @@ pub const Conn = struct {
     /// stderr read as it comes until it ends or `tail.stop` is set; then
     /// what's there already is read and it's done, whoever else holds
     /// the pipe open (a wrapper's background process).
-    fn drainLoop(c: *Conn) void {
+    /// `fd`: ssh's stderr, closed only after this has been joined.
+    fn drainLoop(c: *Conn, fd: std.posix.fd_t) void {
         const linux = std.os.linux;
-        const fd = c.child.stderr.?.handle;
         var rb: [4096]u8 = undefined;
         while (true) {
             const stopping = c.tail.stop.load(.acquire);
@@ -280,7 +286,9 @@ pub const Conn = struct {
     }
 
     /// Reads what `ssh` said (for `why`) once its output ended or failed.
-    pub fn explain(c: *Conn) void {
+    /// `cancel` (a `*fetch.Cancel` or null) forgets ssh's pid before it's
+    /// reaped (#469).
+    pub fn explain(c: *Conn, cancel: anytype) void {
         if (c.waited) return;
         // Its input ended, ssh ends once the other side does; what it
         // said is read to its end.
@@ -291,12 +299,15 @@ pub const Conn = struct {
         if (c.drainer != null) {
             c.closeOutput();
             c.awaitExit(grace_ms);
-            _ = c.child.wait(c.io) catch {};
+            if (@TypeOf(cancel) != @TypeOf(null)) if (cancel) |x| x.forget();
+            // Joined before the wait closes the fd it reads.
             c.finish();
+            _ = c.child.wait(c.io) catch {};
             n = c.tail.len;
             @memcpy(err[0..n], c.tail.buf[0..n]);
         } else {
             n = c.drain(&err);
+            if (@TypeOf(cancel) != @TypeOf(null)) if (cancel) |x| x.forget();
             _ = c.child.wait(c.io) catch {};
         }
         c.waited = true;
@@ -373,8 +384,8 @@ pub const Conn = struct {
                 c.awaitExit(grace_ms);
             } else _ = c.drain(&.{});
             if (@TypeOf(cancel) != @TypeOf(null)) if (cancel) |x| x.forget();
-            _ = c.child.wait(c.io) catch {};
             c.finish();
+            _ = c.child.wait(c.io) catch {};
         } else if (@TypeOf(cancel) != @TypeOf(null)) if (cancel) |x| x.forget();
         c.finish();
         c.gpa.destroy(c);
@@ -569,7 +580,18 @@ test "ssh's failures said with what to do: a refused key, an unknown host" {
         var s = try protocol.Session.init(testing.allocator);
         defer s.deinit();
         try testing.expectError(error.EndOfStream, s.readCaps(c.reader()));
-        c.explain();
+        // The cancel's pid let go before ssh is reaped: a cancel after
+        // can't signal a process that took its pid (#469).
+        const Probe = struct {
+            c: *Conn,
+            early: bool = false,
+            fn forget(pr: *@This()) void {
+                pr.early = !pr.c.waited;
+            }
+        };
+        var probe: Probe = .{ .c = c };
+        c.explain(@as(?*Probe, &probe));
+        try testing.expect(probe.early);
         if (std.mem.indexOf(u8, c.why(), case.says) == null) {
             std.debug.print("why: {s}\n", .{c.why()});
             return error.TestUnexpectedResult;
@@ -618,7 +640,7 @@ test "an ssh that says more than a pipe holds still ends: closed after its answe
     }
     const c = try Conn.open(testing.allocator, testing.io, url, .upload_pack, .{ .program = program, .environ = &env });
     defer c.close();
-    c.explain();
+    c.explain(null);
     try testing.expect(std.mem.indexOf(u8, c.why(), "ssh-add") != null);
 }
 
@@ -646,7 +668,7 @@ test "ssh's stderr drained while it runs, its life bounded: chatty mid-exchange,
         defer s.deinit();
         if (!std.mem.eql(u8, name, "stuck")) {
             _ = s.readCaps(c.reader()) catch {};
-            c.explain();
+            c.explain(null);
             try testing.expect(std.mem.indexOf(u8, c.why(), "ssh-add") != null);
         }
         c.close();
