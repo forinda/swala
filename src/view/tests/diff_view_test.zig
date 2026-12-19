@@ -372,9 +372,12 @@ test "diff view (#417): Shift selects lines in a change; the card stages or roll
     try v.run(.{ .select = .{ .tail = at, .head = v.lines.start(16) } });
     try v.run(.{ .insert = .{ .text = "x\ny\n" } });
     try settle(&h);
-    try harness.runJsonForTest(v, "{\"open_diff\": {}}");
+    // Opened at the change, as a click on its change bar does.
+    v.diff_view.open(15);
     try h.frame();
     try h.frame();
+    // Opened at a change: no range left from before (one row selected).
+    try std.testing.expect(nodeOf(&h.ui, .label, "1 line selected") == null);
     // The removed line, then Shift+Down: it and "x".
     h.clickNode(.list_item, "Line 16 removed: l15");
     try h.frame();

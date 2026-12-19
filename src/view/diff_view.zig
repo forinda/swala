@@ -253,6 +253,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         d.reveal = null;
         for (rows, 0..) |r, i| if (r.changed and (r.b orelse r.a orelse 0) >= line) {
             d.selected = i;
+            d.anchor = i; // no range from where the last one was
             scroll_to = i;
             break;
         };
