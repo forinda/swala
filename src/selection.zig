@@ -366,6 +366,21 @@ fn isWord(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80;
 }
 
+/// The word at `at` (#441): the run of word bytes it's in or just after;
+/// `{at, at}` when there's none either side.
+pub fn wordAt(b: *const Buffer, at: usize) [2]usize {
+    const len = b.len();
+    const p = @min(at, len);
+    const inside = p < len and isWord(b.text.byteAt(p));
+    const after = p > 0 and isWord(b.text.byteAt(p - 1));
+    if (!inside and !after) return .{ p, p };
+    var from = p;
+    while (from > 0 and isWord(b.text.byteAt(from - 1))) from -= 1;
+    var to = p;
+    while (to < len and isWord(b.text.byteAt(to))) to += 1;
+    return .{ from, to };
+}
+
 /// End of the next word after `at`: past what isn't word, then the word.
 fn wordRight(b: *const Buffer, at: usize) usize {
     var i = at;

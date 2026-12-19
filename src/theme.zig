@@ -135,6 +135,9 @@ pub const Theme = struct {
     /// The title bar's, activity bar's, side bar's, panel's and status
     /// bar's own colors a theme file set (#357, `ui.<region>`).
     regions: region.Regions = .initFill(.{}),
+    /// Changes' colors a theme file set (#414, `ui.diff`); unset ones
+    /// the defaults (`diff_colors.resolve`).
+    diff: @import("diff_colors.zig").Own = .{},
     /// Owns `rules` and their names, for a loaded theme.
     arena: ?*std.heap.ArenaAllocator = null,
 
@@ -651,6 +654,20 @@ fn loadFile(a: std.mem.Allocator, io: std.Io, dirs: []const std.Io.Dir, name: []
                     log.warn("theme {s}: ui.{s}.{s}: not a region color; left out", .{ file, field, k });
                 }
                 t.regions.set(which, c);
+                continue;
+            }
+            if (std.mem.eql(u8, field, "diff")) {
+                const dp = p.at("diff");
+                const keys = dp.object(e.value_ptr.*) orelse continue;
+                var dit = keys.iterator();
+                inner: while (dit.next()) |de| {
+                    const k = de.key_ptr.*;
+                    inline for (@import("diff_colors.zig").Own.keys) |key_name| if (std.mem.eql(u8, k, key_name)) {
+                        if (dp.at(k).color(de.value_ptr.*, &palette)) |col| @field(t.diff, key_name) = col;
+                        continue :inner;
+                    };
+                    log.warn("theme {s}: ui.diff.{s}: not a diff color; left out", .{ file, k });
+                }
                 continue;
             }
             if (std.mem.eql(u8, field, "icons")) {
@@ -1419,4 +1436,24 @@ test "ui regions (#357): a region's background, foreground, border, the activity
     try testing.expectEqual(zui.Color.hex(0x00ff00), t.regions.get(.activity_bar).badge.?);
     try testing.expectEqual(null, t.regions.get(.side_bar).border);
     try testing.expectEqual(@as(?zui.Color, null), t.regions.get(.panel).background);
+}
+
+test "ui.diff (#414): a theme's diff colors, from the palette too; an unknown key or a bad color left out" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFiles(tmp.dir, &.{.{
+        "diffs.json",
+        \\{
+        \\  "palette": { "leaf": "#40a02b" },
+        \\  "ui": { "diff": { "added": "leaf", "removed_word": "#d20f3980", "moved": "#ffffff", "removed": "nope" } }
+        \\}
+    }});
+    const was = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = was;
+    var t = try Theme.load(testing.allocator, testing.io, tmp.dir, "diffs");
+    defer t.deinit();
+    try testing.expectEqual(zui.Color.hex(0x40a02b), t.diff.added.?);
+    try testing.expect(t.diff.removed_word != null);
+    try testing.expectEqual(null, t.diff.removed);
 }

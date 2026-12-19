@@ -780,3 +780,101 @@ test "a paste event for an earlier read doesn't use up a Ctrl+V still waiting" {
     defer std.testing.allocator.free(got);
     try std.testing.expectEqualStrings("abXY", got);
 }
+
+test "#441: a double click selects the word, a triple click the line; a drag after a double click extends by words" {
+    var h: Harness = undefined;
+    try h.init("hello world_2 x\nnext");
+    defer h.deinit();
+    h.clickAt(h.at(0, 8), 5000);
+    h.clickAt(h.at(0, 8), 5200);
+    try h.frame();
+    try std.testing.expectEqual(.{ 6, 13 }, h.range(0));
+    h.clickAt(h.at(0, 8), 5400);
+    try h.frame();
+    try std.testing.expectEqual(.{ 0, 16 }, h.range(0));
+    // Later, a single click again: the caret.
+    h.clickAt(h.at(0, 8), 7000);
+    try h.frame();
+    try std.testing.expectEqual(.{ 8, 8 }, h.range(0));
+    // Two clicks apart: not a double click either.
+    h.clickAt(h.at(0, 8), 8000);
+    try h.frame();
+    try std.testing.expectEqual(.{ 8, 8 }, h.range(0));
+    // Double click on "hello", then drag into "x": hello … x.
+    const from = h.at(0, 2);
+    h.clickAt(from, 10000);
+    h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = from.x, .y = from.y, .time = 10100 } });
+    try h.frame();
+    const to = h.at(0, 15);
+    h.w.inject(.{ .pointer_motion = to });
+    try h.frame();
+    h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = to.x, .y = to.y, .time = 10300 } });
+    try h.frame();
+    try std.testing.expectEqual(.{ 0, 15 }, h.range(0));
+}
+
+test "#469: Shift+double click keeps the caret's end as the anchor while held" {
+    var h: Harness = undefined;
+    try h.init("one two three");
+    defer h.deinit();
+    h.click(h.at(0, 13));
+    try h.frame();
+    const p = h.at(0, 1);
+    h.w.inject(.{ .pointer_motion = p });
+    h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = p.x, .y = p.y, .time = 20000, .mods = .{ .shift = true } } });
+    h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = p.x, .y = p.y, .time = 20050, .mods = .{ .shift = true } } });
+    h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = p.x, .y = p.y, .time = 20100, .mods = .{ .shift = true } } });
+    try h.frame();
+    try h.frame();
+    try h.frame();
+    const s = try h.view.editor.selectionsOf(@import("../../Buffer.zig").local);
+    const b = &h.view.editor.buffer;
+    try std.testing.expectEqual(13, b.offset(s.list.items[0].tail));
+    try std.testing.expectEqual(0, b.offset(s.list.items[0].head));
+    h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = p.x, .y = p.y, .time = 20300, .mods = .{ .shift = true } } });
+    try h.frame();
+}
+
+test "#441: Alt+click takes the click's own modifiers; Shift+Alt+Down adds a cursor below" {
+    var h: Harness = undefined;
+    try h.init("hello\nworld\nthird");
+    defer h.deinit();
+    h.click(h.at(0, 1));
+    try h.frame();
+    const p = h.at(1, 4);
+    h.w.inject(.{ .pointer_motion = p });
+    h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = p.x, .y = p.y, .mods = .{ .alt = true } } });
+    h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = p.x, .y = p.y, .mods = .{ .alt = true } } });
+    try h.frame();
+    try std.testing.expectEqual(.{ 10, 10 }, h.range(1));
+    h.key(.down, .{ .shift = true, .alt = true });
+    try h.frame();
+    try std.testing.expectEqual(.{ 16, 16 }, h.range(2));
+}
+
+test "#441: Ctrl+D selects the word at the caret, then adds its next occurrence; Ctrl+K Ctrl+D skips one" {
+    var h: Harness = undefined;
+    try h.init("foo bar foo baz foo");
+    defer h.deinit();
+    h.click(h.at(0, 1));
+    try h.frame();
+    h.key(.d, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqual(.{ 0, 3 }, h.range(0));
+    h.key(.d, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqual(.{ 8, 11 }, h.range(1));
+    // Skip: the last one moves on to the next.
+    h.key(.k, .{ .ctrl = true });
+    h.key(.d, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqual(.{ 16, 19 }, h.range(1));
+    // Wrapping round: the one skipped comes back; then every one is
+    // selected and nothing more is added.
+    h.key(.d, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqual(.{ 8, 11 }, h.range(1));
+    h.key(.d, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqual(@as(usize, 3), (try h.view.editor.selectionsOf(Buffer.local)).list.items.len);
+}

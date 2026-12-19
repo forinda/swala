@@ -36,6 +36,13 @@ pub const Command = union(enum) {
     add_cursor: struct { up: bool = false },
     /// Add a cursor at byte offset `at` (clamped): Alt+click.
     add_cursor_at: struct { at: usize },
+    /// Ctrl+D (#441): with one empty selection, select the word at the
+    /// caret; else add the next occurrence of the last selection's text
+    /// (case-sensitive, wrapping, ones selected already skipped).
+    add_next_match: struct {},
+    /// Ctrl+K Ctrl+D: the last selection added moves on to the next
+    /// occurrence instead.
+    skip_match: struct {},
     /// Keep only the first selection.
     collapse: struct {},
     /// One selection from `tail` to `head` (byte offsets, clamped).
@@ -208,6 +215,9 @@ transform_limit: usize = max_transform_bytes,
 /// How many matches the last `select_all_matches` selected (its own
 /// scan of the text, not the background search's list).
 selected_matches: usize = 0,
+/// The selection Ctrl+D added last (#441): where its author's next
+/// Ctrl+D searches from, while the text is as it was then.
+last_added: ?LastAdded = null,
 /// A `find_next` or `find_previous` waiting for a background search to
 /// reach its match (`syncFind`).
 find_pending: ?struct { author: Buffer.Author, forward: bool, step: bool } = null,
@@ -268,6 +278,8 @@ fn runCommand(e: *Editor, arena: std.mem.Allocator, author: Buffer.Author, comma
         .delete => |d| try s.delete(b, author, d.forward),
         .add_cursor => |a| try s.addCursor(b, a.up),
         .add_cursor_at => |a| try s.addCursorAt(b, a.at),
+        .add_next_match => try e.nextMatch(author, s, b, false),
+        .skip_match => try e.nextMatch(author, s, b, true),
         .collapse => s.collapse(b),
         .select => |r| try s.set(b, r.tail, r.head),
         .select_all => try s.set(b, 0, b.len()),
@@ -699,6 +711,138 @@ pub fn syncFind(e: *Editor) Error!bool {
 // ponytail: searches the whole text at once, also on a huge file
 // (blocking); from the background search's list once it is complete
 // and the text unchanged since.
+/// Ctrl+D's search (#441): the next occurrence of the last selection
+/// added (else the one furthest on) after it, wrapping, not one
+/// selected already; `skip` moves that selection there instead of
+/// adding one.
+fn nextMatch(e: *Editor, author: Buffer.Author, s: *Selections, b: *Buffer, skip: bool) !void {
+    const sels = s.list.items;
+    if (sels.len == 0) return;
+    if (!skip and sels.len >= max_selections) return error.TooManySelections;
+    const mine: ?[2]usize = if (e.last_added) |la| if (la.author == author and la.ops == b.log.items.len) la.at else null else null;
+    if (sels.len == 1) {
+        const r = s.range(b, 0);
+        if (r[0] == r[1]) {
+            const w = selection.wordAt(b, r[0]);
+            if (w[0] == w[1]) return;
+            try s.set(b, w[0], w[1]);
+            e.last_added = .{ .author = author, .at = w, .ops = b.log.items.len };
+            return;
+        }
+    }
+    const ranges = try e.gpa.alloc([2]usize, sels.len + 1);
+    defer e.gpa.free(ranges);
+    // The last one added when it's still selected, else the furthest on.
+    var added: ?usize = null;
+    var far: usize = 0;
+    for (0..sels.len) |i| {
+        const r = s.range(b, i);
+        ranges[i] = .{ @min(r[0], r[1]), @max(r[0], r[1]) };
+        if (mine) |la| if (ranges[i][0] == la[0] and ranges[i][1] == la[1]) {
+            added = i;
+        };
+        if (ranges[i][0] >= ranges[far][0]) far = i;
+    }
+    const last = added orelse far;
+    const base = ranges[last];
+    if (base[1] - base[0] == 0 or base[1] - base[0] > max_match) return;
+    const needle = try e.gpa.alloc(u8, base[1] - base[0]);
+    defer e.gpa.free(needle);
+    _ = b.text.copy(base[0], needle);
+    // The selections by start, to look a match up among them.
+    const sorted = try e.gpa.dupe([2]usize, ranges[0..sels.len]);
+    defer e.gpa.free(sorted);
+    std.mem.sort([2]usize, sorted, {}, byStart);
+    // After it to the end, then from the start: the first not selected.
+    var from = base[1];
+    var wrapped = false;
+    const found = while (true) {
+        const at = (try findBytes(e.gpa, b, needle, from, if (wrapped) base[0] else b.len())) orelse {
+            if (wrapped) return;
+            wrapped = true;
+            from = 0;
+            continue;
+        };
+        // `skip` moves the last one: it doesn't stand in the way.
+        const taken = overlapsAny(sorted, .{ at, at + needle.len }) and
+            !(skip and overlapsOnly(sorted, .{ at, at + needle.len }, base));
+        if (!taken) break at;
+        from = at + 1;
+    };
+    var n = sels.len;
+    if (skip) ranges[last] = .{ found, found + needle.len } else {
+        ranges[n] = .{ found, found + needle.len };
+        n += 1;
+    }
+    std.mem.sort([2]usize, ranges[0..n], {}, byStart);
+    try s.setAll(b, ranges[0..n]);
+    e.last_added = .{ .author = author, .at = .{ found, found + needle.len }, .ops = b.log.items.len };
+}
+
+/// Ctrl+D's longest selection searched for.
+pub const max_match = 4096;
+
+const LastAdded = struct {
+    author: Buffer.Author,
+    at: [2]usize,
+    /// The op log's length then: an edit since makes `at` stale.
+    ops: usize,
+};
+
+/// Whether the only range of `sorted` `m` overlaps is `own`.
+fn overlapsOnly(sorted: []const [2]usize, m: [2]usize, own: [2]usize) bool {
+    for (sorted) |r| {
+        if (r[0] >= m[1]) break;
+        const hit = r[0] == m[0] or (r[1] > m[0] and r[0] < m[1]);
+        if (hit and !(r[0] == own[0] and r[1] == own[1])) return false;
+    }
+    return true;
+}
+
+fn byStart(_: void, x: [2]usize, y: [2]usize) bool {
+    return x[0] < y[0];
+}
+
+/// Whether `m` overlaps (or starts where) a range of `sorted` does.
+fn overlapsAny(sorted: []const [2]usize, m: [2]usize) bool {
+    // The first range starting at or after `m`'s end; those before it
+    // may overlap, and only the one just before can (sorted, apart).
+    var lo: usize = 0;
+    var hi: usize = sorted.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (sorted[mid][0] < m[1]) lo = mid + 1 else hi = mid;
+    }
+    var i = lo;
+    while (i > 0) {
+        i -= 1;
+        const r = sorted[i];
+        if (r[0] == m[0]) return true;
+        if (r[1] > m[0] and r[0] < m[1]) return true;
+        // Ranges don't overlap each other: once one ends at or before
+        // `m`'s start, those further back do too.
+        if (r[1] <= m[0]) return false;
+    }
+    return false;
+}
+
+/// Where `needle` first starts in `b` within `from .. to` (its end not
+/// past `to`), read in pieces.
+fn findBytes(gpa: std.mem.Allocator, b: *const Buffer, needle: []const u8, from: usize, to: usize) !?usize {
+    if (needle.len == 0 or to < from + needle.len) return null;
+    const piece = 64 * 1024;
+    const buf = try gpa.alloc(u8, piece + needle.len);
+    defer gpa.free(buf);
+    var at = from;
+    while (at + needle.len <= to) {
+        const end = @min(to, at + piece + needle.len - 1);
+        const got = b.text.copy(at, buf[0 .. end - at]);
+        if (std.mem.indexOf(u8, got, needle)) |i| return at + i;
+        at += piece;
+    }
+    return null;
+}
+
 fn allMatches(e: *Editor, gpa: std.mem.Allocator, captures: bool) error{OutOfMemory}![]find.Span {
     const re = &(e.finder.re orelse return &.{});
     var m = try Regex.Matcher.init(gpa, re, .{ .captures = captures });
@@ -923,6 +1067,55 @@ test "moving the caret ends a run of typing: undo takes back the last run" {
     try expectText(&e, "Xab");
     try e.run(Buffer.local, .{ .undo = .{} });
     try expectText(&e, "ab");
+}
+
+fn rangesOf(e: *Editor, author: Buffer.Author) ![]const [2]usize {
+    const s = try e.selectionsOf(author);
+    const out = try testing.allocator.alloc([2]usize, s.list.items.len);
+    for (out, 0..) |*o, i| {
+        const r = s.range(&e.buffer, i);
+        o.* = .{ @min(r[0], r[1]), @max(r[0], r[1]) };
+    }
+    return out;
+}
+
+test "Ctrl+D (#469): another author's Ctrl+D doesn't steer mine; a match overlapping a selection isn't added; past max_selections refused" {
+    var e = try Editor.init(testing.allocator, "ab ab ab ab ab");
+    defer e.deinit();
+    const a: Buffer.Author = 1;
+    const b: Buffer.Author = 2;
+    try (try e.selectionsOf(a)).set(&e.buffer, 0, 0);
+    try e.run(a, .{ .add_next_match = .{} }); // [0,2]
+    try e.run(a, .{ .add_next_match = .{} }); // [3,5]
+    try e.run(a, .{ .skip_match = .{} }); // [3,5] moved to [6,8]
+    try (try e.selectionsOf(b)).set(&e.buffer, 0, 0);
+    try e.run(b, .{ .add_next_match = .{} }); // b's [0,2]
+    try e.run(a, .{ .add_next_match = .{} }); // after a's [6,8]: [9,11]
+    const got = try rangesOf(&e, a);
+    defer testing.allocator.free(got);
+    try testing.expectEqualSlices([2]usize, &.{ .{ 0, 2 }, .{ 6, 8 }, .{ 9, 11 } }, got);
+
+    var o = try Editor.init(testing.allocator, "aaaa");
+    defer o.deinit();
+    try (try o.selectionsOf(a)).set(&o.buffer, 0, 2);
+    try o.run(a, .{ .add_next_match = .{} });
+    const got2 = try rangesOf(&o, a);
+    defer testing.allocator.free(got2);
+    try testing.expectEqualSlices([2]usize, &.{ .{ 0, 2 }, .{ 2, 4 } }, got2);
+
+    const many = try testing.allocator.alloc(u8, 2 * (max_selections + 1));
+    defer testing.allocator.free(many);
+    for (0..max_selections + 1) |i| {
+        many[2 * i] = 'x';
+        many[2 * i + 1] = ' ';
+    }
+    var m = try Editor.init(testing.allocator, many);
+    defer m.deinit();
+    const ranges = try testing.allocator.alloc([2]usize, max_selections);
+    defer testing.allocator.free(ranges);
+    for (ranges, 0..) |*r, i| r.* = .{ 2 * i, 2 * i + 1 };
+    try (try m.selectionsOf(a)).setAll(&m.buffer, ranges);
+    try testing.expectError(error.TooManySelections, m.run(a, .{ .add_next_match = .{} }));
 }
 
 test "add_cursor_at adds a cursor where asked, also as JSON" {

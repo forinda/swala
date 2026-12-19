@@ -1,0 +1,456 @@
+// SPDX-License-Identifier: MIT
+
+//! git over SSH, the client's side (#450,
+//! https://git-scm.com/docs/git#Documentation/git.txt-codeGITSSHCOMMANDcode,
+//! https://git-scm.com/docs/protocol-v2#_ssh_and_file_transport): the
+//! protocol of `protocol.zig` over the system's `ssh`, so the user's agent,
+//! keys, `known_hosts` and `~/.ssh/config` are what's used; swala holds
+//! no keys.
+//!
+//! The URL is `ssh://[user@]host[:port]/path` or git's scp-like
+//! `[user@]host:path`. The remote runs `git-upload-pack '<path>'` (or
+//! `git-receive-pack`), the path in single quotes as git quotes it. A
+//! host, user or path starting with `-` is refused (it would be read as
+//! an option: CVE-2017-1000117), and so is any control character.
+//!
+//! `ssh` runs with `BatchMode=yes` (no prompt in a window that can't
+//! answer one), `-o SendEnv=GIT_PROTOCOL` and `GIT_PROTOCOL=version=2`
+//! in its environment. A command of the user's (`GIT_SSH_COMMAND`,
+//! `core.sshCommand`: the caller passes it, from a trusted folder only)
+//! runs as git runs it: `sh -c '<command> "$@"' <command> <args>`.
+//!
+//! What `ssh` says on stderr (at most `max_err`) explains a failure:
+//! a refused key, an unknown host key, a name that doesn't resolve are
+//! said with what to do.
+// ponytail: ssh's stderr is read once it's done (`explain`): one that
+// writes more than a pipe holds while working would stall (ssh writes
+// little there; the remote's progress comes over side-band).
+// ponytail: OpenSSH's options only (no `ssh.variant`, PuTTY's `plink`
+// `-P`); no fallback to v0 when the server ignores `GIT_PROTOCOL`
+// (`protocol.Session` says so).
+
+const std = @import("std");
+const builtin = @import("builtin");
+const http = @import("http.zig");
+
+pub const max_err = 4096;
+
+pub const Error = error{ OutOfMemory, InvalidUrl, Spawn };
+
+/// An SSH remote, its parts borrowed from the URL.
+pub const Url = struct {
+    user: ?[]const u8 = null,
+    host: []const u8,
+    port: ?u16 = null,
+    path: []const u8,
+};
+
+/// `ssh://[user@]host[:port]/path`, or `[user@]host:path`; null when
+/// it's neither (a local path, another scheme).
+pub fn parseUrl(url: []const u8) error{InvalidUrl}!?Url {
+    var u: Url = undefined;
+    if (cutPrefix(url, &.{ "ssh://", "git+ssh://", "ssh+git://" })) |rest| {
+        const slash = std.mem.indexOfScalar(u8, rest, '/') orelse return error.InvalidUrl;
+        u = try authority(rest[0..slash]);
+        u.path = rest[slash..];
+        // `/~user/…` is the user's home on the other side, as git sends it.
+        if (std.mem.startsWith(u8, u.path, "/~")) u.path = u.path[1..];
+    } else if (std.mem.indexOf(u8, url, "://") != null) {
+        return null;
+    } else {
+        // scp-like: a colon before any slash, the host more than a drive
+        // letter.
+        const colon = (if (url.len > 0 and url[0] == '[') blk: {
+            const close = std.mem.indexOfScalar(u8, url, ']') orelse return null;
+            break :blk std.mem.indexOfScalarPos(u8, url, close, ':');
+        } else std.mem.indexOfScalar(u8, url, ':')) orelse return null;
+        if (std.mem.indexOfScalar(u8, url[0..colon], '/') != null) return null;
+        if (colon <= 1) return null;
+        u = try authority(url[0..colon]);
+        if (u.port != null) return error.InvalidUrl;
+        u.path = url[colon + 1 ..];
+    }
+    if (u.path.len == 0 or u.path.len == 1 and u.path[0] == '/') return error.InvalidUrl;
+    // Option-like parts and controls: refused.
+    for ([_]?[]const u8{ u.user, u.host, u.path }) |part| if (part) |x| {
+        if (x.len == 0 or x[0] == '-') return error.InvalidUrl;
+        for (x) |ch| if (ch < 0x20 or ch == 0x7f) return error.InvalidUrl;
+    };
+    if (std.mem.indexOfAny(u8, u.host, " \t") != null) return error.InvalidUrl;
+    return u;
+}
+
+fn cutPrefix(s: []const u8, prefixes: []const []const u8) ?[]const u8 {
+    for (prefixes) |p| if (std.ascii.startsWithIgnoreCase(s, p)) return s[p.len..];
+    return null;
+}
+
+/// `[user@]host[:port]`, a host in brackets for IPv6.
+fn authority(a: []const u8) error{InvalidUrl}!Url {
+    var u: Url = .{ .host = "", .path = "" };
+    var rest = a;
+    if (std.mem.lastIndexOfScalar(u8, rest, '@')) |at| {
+        u.user = rest[0..at];
+        rest = rest[at + 1 ..];
+    }
+    var port: ?[]const u8 = null;
+    if (rest.len > 0 and rest[0] == '[') {
+        const close = std.mem.indexOfScalar(u8, rest, ']') orelse return error.InvalidUrl;
+        u.host = rest[1..close];
+        const after = rest[close + 1 ..];
+        if (after.len > 0) {
+            if (after[0] != ':') return error.InvalidUrl;
+            port = after[1..];
+        }
+    } else if (std.mem.indexOfScalar(u8, rest, ':')) |colon| {
+        u.host = rest[0..colon];
+        port = rest[colon + 1 ..];
+    } else u.host = rest;
+    if (u.host.len == 0) return error.InvalidUrl;
+    if (port) |p| u.port = std.fmt.parseInt(u16, p, 10) catch return error.InvalidUrl;
+    return u;
+}
+
+pub const Options = struct {
+    /// `GIT_SSH_COMMAND` or `core.sshCommand`, run through the shell.
+    command: ?[]const u8 = null,
+    /// The program when there's no command.
+    program: []const u8 = "ssh",
+    /// The environment `ssh` runs in (its agent's socket, `HOME`,
+    /// `PATH`); `GIT_PROTOCOL` is added.
+    environ: *const std.process.Environ.Map,
+};
+
+/// One connection: `ssh` running the remote's service, its stdout read
+/// and its stdin written.
+pub const Conn = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    child: std.process.Child,
+    rbuf: [64 << 10]u8 = undefined,
+    wbuf: [64 << 10]u8 = undefined,
+    in: std.Io.File.Reader = undefined,
+    out: std.Io.File.Writer = undefined,
+    why_buf: [512]u8 = undefined,
+    why_len: usize = 0,
+    waited: bool = false,
+    /// The host, for what `why` says to do.
+    host_buf: [256]u8 = undefined,
+    host_len: usize = 0,
+
+    pub fn open(gpa: std.mem.Allocator, io: std.Io, url: Url, service: http.Service, opts: Options) Error!*Conn {
+        var cmd_buf: [8192]u8 = undefined;
+        const remote = remoteCommand(&cmd_buf, service, url.path) catch return error.InvalidUrl;
+        var host_buf: [1024]u8 = undefined;
+        const user_host = if (url.user) |user|
+            std.fmt.bufPrint(&host_buf, "{s}@{s}", .{ user, url.host }) catch return error.InvalidUrl
+        else
+            url.host;
+        var port_buf: [8]u8 = undefined;
+        var argv: std.ArrayList([]const u8) = .empty;
+        defer argv.deinit(gpa);
+        const wrapped = if (opts.command) |c| try std.mem.concat(gpa, u8, &.{ c, " \"$@\"" }) else null;
+        defer if (wrapped) |w| gpa.free(w);
+        if (opts.command) |c| {
+            try argv.appendSlice(gpa, &.{ "/bin/sh", "-c", wrapped.?, c });
+        } else try argv.append(gpa, opts.program);
+        try argv.appendSlice(gpa, &.{ "-o", "BatchMode=yes", "-o", "SendEnv=GIT_PROTOCOL" });
+        if (url.port) |p| try argv.appendSlice(gpa, &.{ "-p", std.fmt.bufPrint(&port_buf, "{d}", .{p}) catch unreachable });
+        try argv.appendSlice(gpa, &.{ user_host, remote });
+        var env = try opts.environ.clone(gpa);
+        defer env.deinit();
+        try env.put("GIT_PROTOCOL", "version=2");
+        const c = try gpa.create(Conn);
+        errdefer gpa.destroy(c);
+        c.* = .{
+            .gpa = gpa,
+            .io = io,
+            .child = std.process.spawn(io, .{ .argv = argv.items, .environ_map = &env, .stdin = .pipe, .stdout = .pipe, .stderr = .pipe }) catch |e| return switch (e) {
+                error.OutOfMemory => error.OutOfMemory,
+                else => error.Spawn,
+            },
+            .host_len = @min(url.host.len, 256),
+        };
+        @memcpy(c.host_buf[0..c.host_len], url.host[0..c.host_len]);
+        c.in = c.child.stdout.?.readerStreaming(io, &c.rbuf);
+        c.out = c.child.stdin.?.writerStreaming(io, &c.wbuf);
+        return c;
+    }
+
+    pub fn reader(c: *Conn) *std.Io.Reader {
+        return &c.in.interface;
+    }
+
+    pub fn writer(c: *Conn) *std.Io.Writer {
+        return &c.out.interface;
+    }
+
+    /// What `ssh` said, in words with what to do; empty when it said
+    /// nothing.
+    pub fn why(c: *Conn) []const u8 {
+        return c.why_buf[0..c.why_len];
+    }
+
+    /// Reads what `ssh` said (for `why`) once its output ended or failed.
+    pub fn explain(c: *Conn) void {
+        if (c.waited) return;
+        // Its input ended, ssh ends once the other side does; what it
+        // said is read to its end.
+        if (c.child.stdin) |f| f.close(c.io);
+        c.child.stdin = null;
+        var err: [max_err]u8 = undefined;
+        var n: usize = 0;
+        var rb: [1024]u8 = undefined;
+        var r = c.child.stderr.?.readerStreaming(c.io, &rb);
+        while (n < err.len) {
+            const got = r.interface.readSliceShort(err[n..]) catch break;
+            if (got == 0) break;
+            n += got;
+        }
+        _ = c.child.wait(c.io) catch {};
+        c.waited = true;
+        c.say(err[0..n]);
+    }
+
+    fn say(c: *Conn, text: []const u8) void {
+        const host = c.host_buf[0..c.host_len];
+        const t = if (std.mem.indexOf(u8, text, "Permission denied") != null)
+            std.fmt.bufPrint(&c.why_buf, "{s} refused your SSH key: load it into your agent (ssh-add) or name it in ~/.ssh/config", .{host})
+        else if (std.mem.indexOf(u8, text, "Host key verification failed") != null)
+            std.fmt.bufPrint(&c.why_buf, "{s}'s host key isn't known yet: run `ssh {s}` once in a terminal to check it and accept it", .{ host, host })
+        else if (std.mem.indexOf(u8, text, "Could not resolve hostname") != null)
+            std.fmt.bufPrint(&c.why_buf, "can't find {s}: check the remote's URL", .{host})
+        else blk: {
+            // Its last line that says something, kept printable.
+            var last: []const u8 = "";
+            var lines = std.mem.splitScalar(u8, text, '\n');
+            while (lines.next()) |l| {
+                const x = std.mem.trim(u8, l, " \r\t");
+                if (x.len > 0) last = x;
+            }
+            var w: std.Io.Writer = .fixed(&c.why_buf);
+            for (last[0..@min(last.len, 300)]) |ch| w.writeByte(if (ch >= 0x20 and ch < 0x7f) ch else '?') catch break;
+            break :blk @as(error{NoSpaceLeft}![]u8, w.buffered());
+        };
+        c.why_len = if (t) |x| x.len else |_| c.why_buf.len;
+    }
+
+    /// Its stdin closed, the process waited for, freed.
+    pub fn close(c: *Conn) void {
+        c.closeThen(null);
+    }
+
+    /// Closed, `cancel`'s pid forgotten between ssh's exit and its reap:
+    /// until then a cancel can still end an ssh that doesn't exit, and
+    /// after it no signal reaches a pid used again (on Linux, the exit
+    /// waited for without reaping, `WNOWAIT`).
+    // ponytail: elsewhere the pid is forgotten after the reap: a cancel in
+    // that moment could signal a reused pid; pidfds or kqueue would close it.
+    pub fn closeThen(c: *Conn, cancel: anytype) void {
+        if (!c.waited) {
+            if (c.child.stdin) |f| f.close(c.io);
+            c.child.stdin = null;
+            if (comptime builtin.os.tag == .linux) if (c.child.id) |pid| {
+                var info: std.os.linux.siginfo_t = undefined;
+                while (true) {
+                    const rc = std.os.linux.waitid(.PID, pid, &info, std.os.linux.W.EXITED | std.os.linux.W.NOWAIT, null);
+                    if (std.os.linux.errno(rc) != .INTR) break;
+                }
+            };
+            if (@TypeOf(cancel) != @TypeOf(null)) if (cancel) |x| x.forget();
+            _ = c.child.wait(c.io) catch {};
+        } else if (@TypeOf(cancel) != @TypeOf(null)) if (cancel) |x| x.forget();
+        c.gpa.destroy(c);
+    }
+};
+
+const testing = std.testing;
+const protocol = @import("protocol.zig");
+const object = @import("object.zig");
+const index_pack = @import("index_pack.zig");
+const Repo = @import("Repo.zig");
+
+test "URLs: ssh:// and scp-like, user and port; local paths aren't; option-like parts and controls refused" {
+    const a = (try parseUrl("ssh://git@example.org:2222/srv/r.git")).?;
+    try testing.expectEqualStrings("git", a.user.?);
+    try testing.expectEqualStrings("example.org", a.host);
+    try testing.expectEqual(@as(?u16, 2222), a.port);
+    try testing.expectEqualStrings("/srv/r.git", a.path);
+    const b = (try parseUrl("git@github.com:forinda/swala.git")).?;
+    try testing.expectEqualStrings("git", b.user.?);
+    try testing.expectEqualStrings("github.com", b.host);
+    try testing.expectEqualStrings("forinda/swala.git", b.path);
+    const c = (try parseUrl("ssh://host/~/r.git")).?;
+    try testing.expect(c.user == null and c.port == null);
+    try testing.expectEqualStrings("~/r.git", c.path); // git's `/~` home form
+    const v6 = (try parseUrl("ssh://[::1]:22/r.git")).?;
+    try testing.expectEqualStrings("::1", v6.host);
+    for ([_][]const u8{ "/local/path", "./r.git", "https://x.org/r.git", "file:///r.git", "C:/x", "r.git" }) |u|
+        try testing.expect((try parseUrl(u)) == null);
+    for ([_][]const u8{ "ssh://-oProxyCommand=evil/r", "-oProxyCommand=evil:r", "ssh://-u@host/r", "host:-r", "ssh://host:99999/r", "ssh://ho\nst/r", "ssh://host/r\x00", "ssh:///r", "ssh://host" }) |u|
+        try testing.expectError(error.InvalidUrl, parseUrl(u));
+}
+
+test "the remote command quotes the path as git does" {
+    var buf: [256]u8 = undefined;
+    try testing.expectEqualStrings("git-upload-pack '/srv/it'\\''s.git'", try remoteCommand(&buf, .upload_pack, "/srv/it's.git"));
+    try testing.expectEqualStrings("git-receive-pack 'a b'", try remoteCommand(&buf, .receive_pack, "a b"));
+}
+
+/// A fake `ssh` in `dir`: logs its arguments and `GIT_PROTOCOL`, then
+/// runs the remote command locally, or fails as ssh would.
+fn writeFakeSsh(dir: std.Io.Dir, name: []const u8, body: []const u8) !void {
+    try dir.writeFile(testing.io, .{ .sub_path = name, .data = body, .flags = .{ .permissions = .executable_file } });
+}
+
+const fake_ok =
+    \\#!/bin/sh
+    \\log="$(dirname "$0")/log"
+    \\printf '%s\n' "GIT_PROTOCOL=$GIT_PROTOCOL" "$@" > "$log"
+    \\for last; do :; done
+    \\exec sh -c "$last"
+    \\
+;
+
+const fake_refused =
+    \\#!/bin/sh
+    \\echo 'git@example.org: Permission denied (publickey).' >&2
+    \\exit 255
+    \\
+;
+
+const fake_hostkey =
+    \\#!/bin/sh
+    \\echo 'No ED25519 host key is known for example.org and you have requested strict checking.' >&2
+    \\echo 'Host key verification failed.' >&2
+    \\exit 255
+    \\
+;
+
+fn runGit(dir: []const u8, args: []const []const u8) !void {
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(testing.allocator);
+    try argv.appendSlice(testing.allocator, &.{ "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "-c", "commit.gpgSign=false" });
+    try argv.appendSlice(testing.allocator, args);
+    var child = std.process.spawn(testing.io, .{ .argv = argv.items, .cwd = .{ .path = dir }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch |e|
+        return if (e == error.FileNotFound) error.SkipZigTest else e;
+    const term = try child.wait(testing.io);
+    if (term != .exited or term.exited != 0) return error.GitFailed;
+}
+
+fn testEnv() !std.process.Environ.Map {
+    var env: std.process.Environ.Map = .init(testing.allocator);
+    try env.put("PATH", "/usr/local/bin:/usr/bin:/bin");
+    try env.put("HOME", "/nonexistent");
+    return env;
+}
+
+test "ls-refs and a fetch through ssh: its arguments as git gives them, GIT_PROTOCOL set, BatchMode" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try tmp.dir.createDirPath(testing.io, "srv");
+    var sb: [std.fs.max_path_bytes]u8 = undefined;
+    const srv = try std.fmt.bufPrint(&sb, "{s}/srv", .{root});
+    try runGit(srv, &.{ "init", "-q" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "srv/a", .data = "a\n" });
+    try runGit(srv, &.{ "add", "." });
+    try runGit(srv, &.{ "commit", "-q", "-m", "one" });
+    try writeFakeSsh(tmp.dir, "fake-ssh", fake_ok);
+    var env = try testEnv();
+    defer env.deinit();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const program = try std.fmt.bufPrint(&pb, "{s}/fake-ssh", .{root});
+    var ub: [std.fs.max_path_bytes]u8 = undefined;
+    const url = (try parseUrl(try std.fmt.bufPrint(&ub, "ssh://me@example.org:2200{s}", .{srv}))).?;
+    var head: object.Oid = undefined;
+    {
+        const c = try Conn.open(testing.allocator, testing.io, url, .upload_pack, .{ .program = program, .environ = &env });
+        defer c.close();
+        var s = try protocol.Session.init(testing.allocator);
+        defer s.deinit();
+        try s.readCaps(c.reader());
+        try s.writeLsRefs(c.writer(), &.{"HEAD"});
+        try c.writer().flush();
+        head = (try s.readLsRefs(c.reader()))[0].oid.?;
+        try s.writeFetch(c.writer(), &.{head}, &.{});
+        try c.writer().flush();
+        const pack = try s.readFetch(testing.allocator, c.reader(), null);
+        defer testing.allocator.free(pack);
+        var x = try index_pack.index(testing.allocator, null, pack, .{});
+        x.deinit(testing.allocator);
+    }
+    const log = try tmp.dir.readFileAlloc(testing.io, "log", testing.allocator, .limited(4096));
+    defer testing.allocator.free(log);
+    var want_buf: [1024]u8 = undefined;
+    const want = try std.fmt.bufPrint(&want_buf, "GIT_PROTOCOL=version=2\n-o\nBatchMode=yes\n-o\nSendEnv=GIT_PROTOCOL\n-p\n2200\nme@example.org\ngit-upload-pack '{s}'\n", .{srv});
+    try testing.expectEqualStrings(want, log);
+}
+
+test "a command of the user's runs through the shell with the arguments after it" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try runGit(root, &.{ "init", "-q", "--bare", "srv.git" });
+    try writeFakeSsh(tmp.dir, "fake-ssh", fake_ok);
+    var env = try testEnv();
+    defer env.deinit();
+    var cb: [std.fs.max_path_bytes]u8 = undefined;
+    const command = try std.fmt.bufPrint(&cb, "'{s}/fake-ssh' -i /k", .{root});
+    var ub: [std.fs.max_path_bytes]u8 = undefined;
+    const url = (try parseUrl(try std.fmt.bufPrint(&ub, "example.org:{s}/srv.git", .{root}))).?;
+    const c = try Conn.open(testing.allocator, testing.io, url, .upload_pack, .{ .command = command, .environ = &env });
+    defer c.close();
+    var s = try protocol.Session.init(testing.allocator);
+    defer s.deinit();
+    try s.readCaps(c.reader());
+    const log = try tmp.dir.readFileAlloc(testing.io, "log", testing.allocator, .limited(4096));
+    defer testing.allocator.free(log);
+    try testing.expect(std.mem.startsWith(u8, log, "GIT_PROTOCOL=version=2\n-i\n/k\n-o\nBatchMode=yes\n"));
+}
+
+test "ssh's failures said with what to do: a refused key, an unknown host" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeFakeSsh(tmp.dir, "refused", fake_refused);
+    try writeFakeSsh(tmp.dir, "hostkey", fake_hostkey);
+    var env = try testEnv();
+    defer env.deinit();
+    const url = (try parseUrl("git@example.org:r.git")).?;
+    for ([_]struct { name: []const u8, says: []const u8 }{
+        .{ .name = "refused", .says = "ssh-add" },
+        .{ .name = "hostkey", .says = "ssh example.org" },
+    }) |case| {
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const program = try std.fmt.bufPrint(&pb, "{s}/{s}", .{ root, case.name });
+        const c = try Conn.open(testing.allocator, testing.io, url, .upload_pack, .{ .program = program, .environ = &env });
+        defer c.close();
+        var s = try protocol.Session.init(testing.allocator);
+        defer s.deinit();
+        try testing.expectError(error.EndOfStream, s.readCaps(c.reader()));
+        c.explain();
+        if (std.mem.indexOf(u8, c.why(), case.says) == null) {
+            std.debug.print("why: {s}\n", .{c.why()});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+/// `git-<service> '<path>'`, the path quoted as git's `sq_quote`.
+fn remoteCommand(buf: []u8, service: http.Service, path: []const u8) error{NoSpaceLeft}![]const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    w.print("{s} '", .{service.name()}) catch return error.NoSpaceLeft;
+    for (path) |ch| switch (ch) {
+        '\'', '!' => w.print("'\\{c}'", .{ch}) catch return error.NoSpaceLeft,
+        else => w.writeByte(ch) catch return error.NoSpaceLeft,
+    };
+    w.writeByte('\'') catch return error.NoSpaceLeft;
+    return w.buffered();
+}

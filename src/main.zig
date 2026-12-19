@@ -901,8 +901,13 @@ const App = struct {
         // Trust is given at swala's window only (#152), and a terminal
         // (a shell with the keys) opened there only: a remote client
         // names whatever author it likes, the local one too.
-        for ([_][]const u8{ "trust_folder", "new_terminal", "new_terminal_with_profile", "toggle_terminal" }) |own|
+        for ([_][]const u8{ "trust_folder", "new_terminal", "new_terminal_with_profile", "toggle_terminal", "force_push" }) |own|
             if (std.mem.eql(u8, name, own)) return .{ .failure = "only the person at swala's window may do that" };
+        // A fetch or push from here goes through the user's ssh agent and
+        // credential helpers to where the folder's config says: only in a
+        // trusted folder, whatever author the client names (#469).
+        if ((std.mem.eql(u8, name, "fetch") or std.mem.eql(u8, name, "push")) and !app.view.trust.trusts(app.view.project.root))
+            return .{ .failure = "only in a trusted folder (Trust Folder in swala's window)" };
         const result = commands.run(app.view, arena, author, name, args) catch |e| return .{ .failure = switch (e) {
             error.UnknownCommand => "no such command (list_commands lists them)",
             error.NotAllowed => "only the person at swala's window may do that",
@@ -1022,6 +1027,7 @@ const App = struct {
             @import("icons.zig").colors = t.icons;
             @import("icons.zig").light = f.theme.scheme == .light; // #383
             app.view.regions = t.regions; // #357
+            app.view.diff_colors = t.diff; // #414
             // The interface's text size (#366): the theme's in
             // proportion to `ui_font_size`.
             if (app.ui) |ui| ui.theme.text = uiText(t.ui.text, app.config.options.ui_font_size);
@@ -1222,6 +1228,22 @@ const App = struct {
         app.syncTerminals(f);
         if (app.view.aboutShownAnywhere()) try app.fillAbout(f);
         try app.view.build(f);
+        app.saveDiffLayout();
+    }
+
+    /// The diff view's layout switch moved (#418): kept as `diff.layout`
+    /// in the user's config.json, for the next time it opens.
+    fn saveDiffLayout(app: *App) void {
+        const d = &app.view.diff_view;
+        if (!d.layout_changed) return;
+        d.layout_changed = false;
+        const value = switch (d.mode) {
+            .@"inline" => "\"unified\"",
+            .side_by_side => "\"split\"",
+            .guided => "\"guided\"",
+        };
+        @import("settings_window.zig").writeSetting(app.gpa, app.io, app.user_path, "diff.layout", value) catch |e|
+            std.log.scoped(.swala).warn("diff.layout not written: {t}", .{e});
     }
 
     /// The About tab's rows (#317): the build's, the system's (the
@@ -1934,6 +1956,25 @@ test "a remote client can't open a terminal, whatever author it names (#298 revi
     }
 }
 
+test "a remote client naming the local author can't force-push, nor fetch or push in an untrusted folder (#469)" {
+    const gpa = std.testing.allocator;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    try view.setProject(null, "/some/folder");
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    for ([_][]const u8{ "force_push", "fetch", "push" }) |name| {
+        const reply = App.runRemote(&app, arena.allocator(), Buffer.local, name, null);
+        try std.testing.expect(reply == .failure);
+        try std.testing.expect(!view.fetcher.busy());
+    }
+}
+
 test "the login shell's environment (#150): taken when read; a slow one said, a failed one said; a trusted folder's read in it" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const gpa = std.testing.allocator;
@@ -2242,6 +2283,7 @@ fn sayNotOpened(view: *View, rest: []const [*:0]const u8) void {
 }
 
 test {
+    _ = @import("diff_colors.zig");
     _ = @import("info.zig");
     _ = @import("recent.zig");
     _ = @import("session.zig");
@@ -2290,6 +2332,17 @@ test {
     _ = @import("git/index.zig");
     _ = @import("git/Repo.zig");
     _ = @import("git/status.zig");
+    _ = @import("git/refs.zig");
+    _ = @import("git/checkout.zig");
+    _ = @import("git/index_pack.zig");
+    _ = @import("git/pkt.zig");
+    _ = @import("git/protocol.zig");
+    _ = @import("git/credential.zig");
+    _ = @import("git/http.zig");
+    _ = @import("git/ssh.zig");
+    _ = @import("git/fetch.zig");
+    _ = @import("git/pack_write.zig");
+    _ = @import("git/push.zig");
     _ = @import("git/diff.zig");
     _ = @import("git_marks.zig");
     _ = @import("vim.zig");
