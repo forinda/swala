@@ -167,7 +167,7 @@ pub const Cancel = struct {
         if (comptime posix) if (pid > 0) std.posix.kill(pid, std.posix.SIG.TERM) catch {};
     }
 
-    fn stopped(c: ?*Cancel) bool {
+    pub fn stopped(c: ?*Cancel) bool {
         return if (c) |x| x.asked.load(.acquire) else false;
     }
 };
@@ -189,12 +189,12 @@ pub const Fetch = struct {
         return f.why_buf[0..f.why_len];
     }
 
-    fn say(f: *Fetch, comptime fmt: []const u8, args: anytype) void {
+    pub fn say(f: *Fetch, comptime fmt: []const u8, args: anytype) void {
         const t = std.fmt.bufPrint(&f.why_buf, fmt, args) catch &f.why_buf;
         f.why_len = t.len;
     }
 
-    fn fail(f: *Fetch, comptime fmt: []const u8, args: anytype) Error {
+    pub fn fail(f: *Fetch, comptime fmt: []const u8, args: anytype) Error {
         f.say(fmt, args);
         return error.Failed;
     }
@@ -205,11 +205,11 @@ pub fn fetch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: Remote, op
     var opts = opts_in;
     if (opts.cancel) |c| opts.http.stop = &c.asked;
     if (Cancel.stopped(opts.cancel)) return error.Cancelled;
-    var link = try Link.open(gpa, io, remote.url, opts, out);
+    var link = try Link.open(gpa, io, remote.url, .upload_pack, opts, out);
     defer link.close(opts.cancel);
     var s = try protocol.Session.init(gpa);
     defer s.deinit();
-    s.readCaps(try link.advertisement(out)) catch |e| return link.failed(e, &s, out, opts.cancel);
+    s.readCaps(try link.advertisement(.upload_pack, out)) catch |e| return link.failed(e, s.why(), out, opts.cancel);
     // The refs under the refspecs' prefixes.
     var prefixes: std.ArrayList([]const u8) = .empty;
     defer prefixes.deinit(gpa);
@@ -217,8 +217,8 @@ pub fn fetch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: Remote, op
     if (prefixes.items.len == 0) return out.fail("remote {s} has no fetch refspec", .{remote.name});
     var req: std.Io.Writer.Allocating = .init(gpa);
     defer req.deinit();
-    s.writeLsRefs(&req.writer, prefixes.items) catch |e| return link.failed(e, &s, out, opts.cancel);
-    const listed = s.readLsRefs(try link.command(req.written(), out)) catch |e| return link.failed(e, &s, out, opts.cancel);
+    s.writeLsRefs(&req.writer, prefixes.items) catch |e| return link.failed(e, s.why(), out, opts.cancel);
+    const listed = s.readLsRefs(try link.command(.upload_pack, req.written(), out)) catch |e| return link.failed(e, s.why(), out, opts.cancel);
     // Each listed ref through the first refspec that maps it.
     const a = out.arena.allocator();
     var updates: std.ArrayList(Update) = .empty;
@@ -249,8 +249,8 @@ pub fn fetch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: Remote, op
         const haves = protocol.localHaves(gpa, repo, protocol.max_haves) catch &.{};
         defer gpa.free(haves);
         req.clearRetainingCapacity();
-        s.writeFetch(&req.writer, wants.items, haves) catch |e| return link.failed(e, &s, out, opts.cancel);
-        const pack = s.readFetch(gpa, try link.command(req.written(), out), opts.progress) catch |e| return link.failed(e, &s, out, opts.cancel);
+        s.writeFetch(&req.writer, wants.items, haves) catch |e| return link.failed(e, s.why(), out, opts.cancel);
+        const pack = s.readFetch(gpa, try link.command(.upload_pack, req.written(), out), opts.progress) catch |e| return link.failed(e, s.why(), out, opts.cancel);
         defer gpa.free(pack);
         var x = index_pack.index(gpa, repo, pack, .{}) catch |e| return out.fail("the pack the remote sent doesn't read ({t})", .{e});
         defer x.deinit(gpa);
@@ -351,7 +351,7 @@ const DisplayUrl = struct {
     }
 };
 
-const Http = struct {
+pub const Http = struct {
     remote: http.Remote,
     answer: ?http.Answer = null,
     reader: std.Io.Reader = undefined,
@@ -365,15 +365,16 @@ const Http = struct {
     }
 };
 
-/// The remote's two sides: HTTP's requests, or one SSH stream.
-const Link = union(enum) {
+/// The remote's two sides: HTTP's requests, or one SSH stream (push.zig
+/// uses it too). `out` says what failed: a `Fetch` or a `push.Push`.
+pub const Link = union(enum) {
     http: Http,
     ssh: *ssh.Conn,
 
-    fn open(gpa: std.mem.Allocator, io: std.Io, url: []const u8, opts: Options, out: *Fetch) Error!Link {
+    pub fn open(gpa: std.mem.Allocator, io: std.Io, url: []const u8, service: http.Service, opts: Options, out: anytype) Error!Link {
         if (ssh.parseUrl(url) catch return out.fail("the remote's SSH URL isn't one swala takes: {s}", .{url})) |u| {
-            const o = opts.ssh orelse return out.fail("SSH isn't set up for this fetch", .{});
-            const c = ssh.Conn.open(gpa, io, u, .upload_pack, o) catch |e| return out.fail("ssh couldn't be started ({t})", .{e});
+            const o = opts.ssh orelse return out.fail("SSH isn't set up here", .{});
+            const c = ssh.Conn.open(gpa, io, u, service, o) catch |e| return out.fail("ssh couldn't be started ({t})", .{e});
             if (comptime posix) if (opts.cancel) |x| x.pid.store(if (c.child.id) |id| id else 0, .release);
             return .{ .ssh = c };
         }
@@ -381,11 +382,11 @@ const Link = union(enum) {
             const r = http.Remote.open(gpa, io, url, opts.http) catch |e| return out.fail("the remote's URL doesn't read ({t})", .{e});
             return .{ .http = .{ .remote = r } };
         }
-        out.say("the remote is on this machine (a path or file://): swala doesn't fetch those yet; git fetch does", .{});
+        out.say("the remote is on this machine (a path or file://): swala doesn't reach those yet; git does", .{});
         return error.Unsupported;
     }
 
-    fn close(l: *Link, cancel: ?*Cancel) void {
+    pub fn close(l: *Link, cancel: ?*Cancel) void {
         switch (l.*) {
             .http => |*h| {
                 if (h.answer) |*a| a.deinit();
@@ -398,20 +399,20 @@ const Link = union(enum) {
         }
     }
 
-    fn advertisement(l: *Link, out: *Fetch) Error!*std.Io.Reader {
+    pub fn advertisement(l: *Link, service: http.Service, out: anytype) Error!*std.Io.Reader {
         switch (l.*) {
             .http => |*h| {
-                const a = h.remote.advertise(.upload_pack) catch |e| return httpFailed(e, &h.remote, out);
+                const a = h.remote.advertise(service) catch |e| return httpFailed(e, &h.remote, out);
                 return h.keep(a);
             },
             .ssh => |c| return c.reader(),
         }
     }
 
-    fn command(l: *Link, body: []const u8, out: *Fetch) Error!*std.Io.Reader {
+    pub fn command(l: *Link, service: http.Service, body: []const u8, out: anytype) Error!*std.Io.Reader {
         switch (l.*) {
             .http => |*h| {
-                const a = h.remote.post(.upload_pack, body) catch |e| return httpFailed(e, &h.remote, out);
+                const a = h.remote.post(service, body) catch |e| return httpFailed(e, &h.remote, out);
                 return h.keep(a);
             },
             .ssh => |c| {
@@ -422,7 +423,7 @@ const Link = union(enum) {
         }
     }
 
-    fn httpFailed(e: http.Error, r: *http.Remote, out: *Fetch) Error {
+    fn httpFailed(e: http.Error, r: *http.Remote, out: anytype) Error {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         if (e == error.Cancelled) return error.Cancelled;
         if (r.why().len > 0) return out.fail("{s}", .{r.why()});
@@ -430,10 +431,10 @@ const Link = union(enum) {
     }
 
     /// The protocol failed: what the server or ssh said.
-    fn failed(l: *Link, e: protocol.Error, s: *protocol.Session, out: *Fetch, cancel: ?*Cancel) Error {
+    pub fn failed(l: *Link, e: anyerror, server_why: []const u8, out: anytype, cancel: ?*Cancel) Error {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         if (Cancel.stopped(cancel)) return error.Cancelled;
-        if (s.why().len > 0) return out.fail("{s}", .{s.why()});
+        if (server_why.len > 0) return out.fail("{s}", .{server_why});
         switch (l.*) {
             .ssh => |c| {
                 c.explain();

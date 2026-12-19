@@ -29,6 +29,7 @@ const fetch = @import("../git/fetch.zig");
 const credential = @import("../git/credential.zig");
 const git_config = @import("../project/git_config.zig");
 const protocol = @import("../git/protocol.zig");
+const push = @import("../git/push.zig");
 
 const log = std.log.scoped(.swala);
 
@@ -81,6 +82,7 @@ const Job = struct {
     trusted: bool,
     /// Autofetch: success said nothing.
     quiet: bool,
+    op: Op = .fetch,
     ssh_program: []u8,
     wake: @import("../rope.zig").Rope.Done,
     thread: std.Thread = undefined,
@@ -99,7 +101,10 @@ const Job = struct {
     const Tone = enum { info, warning, none };
 
     fn run(j: *Job) void {
-        j.work() catch |e| j.say(.warning, "Fetch failed: {t}.", .{e});
+        switch (j.op) {
+            .fetch => j.work() catch |e| j.say(.warning, "Fetch failed: {t}.", .{e}),
+            .push, .force_push => j.pushWork() catch |e| j.say(.warning, "Push failed: {t}.", .{e}),
+        }
         j.done.store(true, .release);
         j.wake.call(j.wake.ctx);
     }
@@ -114,7 +119,7 @@ const Job = struct {
         while (!j.lock.tryLock()) std.atomic.spinLoopHint();
         defer j.lock.unlock();
         var w: std.Io.Writer = .fixed(&j.progress_buf);
-        w.print("Fetching {s}", .{j.remote_buf[0..j.remote_len]}) catch {};
+        w.print("{s} {s}", .{ if (j.op == .fetch) "Fetching" else "Pushing to", j.remote_buf[0..j.remote_len] }) catch {};
         if (text.len > 0) w.print(": {s}", .{text}) catch {};
         j.progress_len = w.buffered().len;
     }
@@ -129,6 +134,53 @@ const Job = struct {
             if (t.len > 0) last = t;
         }
         if (last.len > 0) j.setProgress(last);
+    }
+
+    /// Pushes the branch checked out (#452): to its upstream's remote, else
+    /// origin, else the only one; Publish when it has no upstream.
+    fn pushWork(j: *Job) !void {
+        var repo = (Repo.discover(j.gpa, j.io, j.root, .{}) catch null) orelse return j.say(.warning, "Nothing to push: this folder isn't in a Git repository.", .{});
+        defer repo.deinit();
+        var arena: std.heap.ArenaAllocator = .init(j.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var hb: [512]u8 = undefined;
+        const head = repo.head(&hb) catch return j.say(.warning, "Nothing to push: HEAD doesn't read.", .{});
+        const branch = head.branch orelse return j.say(.warning, "Nothing to push: HEAD isn't on a branch (detached).", .{});
+        const remotes = try fetch.remotes(a, &repo);
+        if (remotes.len == 0) return j.say(.warning, "Nowhere to push: this repository has no remotes.", .{});
+        const config = @import("../git/refs.zig").readConfig(a, &repo) catch "";
+        const section = try std.fmt.allocPrint(a, "branch \"{s}\"", .{branch});
+        const want = git_config.find(config, section, "remote") orelse "origin";
+        const remote = for (remotes) |r| {
+            if (std.mem.eql(u8, r.name, want)) break r;
+        } else if (remotes.len == 1) remotes[0] else return j.say(.warning, "Not pushed: {s} has no upstream and there's no remote named origin; set its upstream first.", .{branch});
+        const repo_config = if (j.trusted) try std.fmt.allocPrint(a, "{s}/config", .{repo.common_dir}) else null;
+        const helpers = try credential.helpers(a, j.io, j.places, repo_config);
+        const command = try sshCommand(a, j.io, &j.env, j.places, repo_config);
+        j.remote_len = @min(remote.name.len, j.remote_buf.len);
+        @memcpy(j.remote_buf[0..j.remote_len], remote.name[0..j.remote_len]);
+        j.setProgress("");
+        var p: push.Push = .{ .arena = .init(j.gpa) };
+        defer p.deinit();
+        push.pushBranch(j.gpa, j.io, &repo, remote, branch, .{ .force = j.op == .force_push, .transport = .{
+            .ssh = .{ .command = command, .program = j.ssh_program, .environ = &j.env },
+            .http = .{ .helpers = helpers, .environ = &j.env },
+            .progress = .{ .ctx = j, .say = heard },
+            .cancel = &j.cancel,
+        } }, &p) catch |e| return switch (e) {
+            error.Cancelled => j.say(.info, "Push cancelled.", .{}),
+            error.OutOfMemory => error.OutOfMemory,
+            error.Unsupported, error.Failed => j.say(.warning, "Couldn't push to {s}: {s}.", .{ remote.name, p.why() }),
+        };
+        switch (p.how) {
+            .pushed => if (p.published)
+                j.say(.info, "Published {s} to {s}: it tracks {s}/{s} now.", .{ branch, remote.name, remote.name, branch })
+            else
+                j.say(.info, "Pushed {s} to {s}.", .{ branch, remote.name }),
+            .up_to_date => j.say(.info, "{s} is up to date with {s}: nothing to push.", .{ branch, remote.name }),
+            .refused => j.say(.warning, "Not pushed: {s}.", .{p.why()}),
+        }
     }
 
     fn work(j: *Job) !void {
@@ -243,7 +295,31 @@ pub fn request(v: *View) !void {
     start(v, false) catch |e| v.say(.warning, "Fetch couldn't start: {t}.", .{e});
 }
 
+pub const Op = enum { fetch, push, force_push };
+
+/// The `push` command (#452): the branch checked out pushed to its
+/// upstream, or published when it has none.
+pub fn requestPush(v: *View) !void {
+    return requestOp(v, .push);
+}
+
+/// `force_push`: pushed over the remote's branch only where it was last
+/// fetched (`--force-with-lease`).
+pub fn requestForcePush(v: *View) !void {
+    return requestOp(v, .force_push);
+}
+
+fn requestOp(v: *View, op: Op) !void {
+    if (v.fetcher.busy()) return v.say(.info, "A fetch or push is under way: its progress is in the status bar.", .{});
+    if (!v.hasProject()) return v.say(.info, "Open a folder in a Git repository to push.", .{});
+    startOp(v, false, op) catch |e| v.say(.warning, "Push couldn't start: {t}.", .{e});
+}
+
 fn start(v: *View, quiet: bool) !void {
+    return startOp(v, quiet, .fetch);
+}
+
+fn startOp(v: *View, quiet: bool, op: Op) !void {
     const bg = v.project.background orelse return error.NoBackground;
     const gpa = v.editor.gpa;
     var env = if (v.files) |fs| if (fs.env) |e| try e.merged(gpa, v.project.root, &.{}) else try fallbackEnv(gpa) else try fallbackEnv(gpa);
@@ -268,6 +344,7 @@ fn start(v: *View, quiet: bool) !void {
         .xdg = xdg,
         .trusted = v.trust.trusts(v.project.root),
         .quiet = quiet,
+        .op = op,
         .ssh_program = program,
         .wake = bg.wake,
     };

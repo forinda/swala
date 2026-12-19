@@ -1786,6 +1786,7 @@ test {
     _ = @import("view/tests/scm_test.zig");
     _ = @import("view/tests/branches_test.zig");
     _ = @import("view/tests/fetch_test.zig");
+    _ = @import("view/tests/push_test.zig");
     _ = @import("view/fetching.zig");
     _ = @import("view/tests/trust_test.zig");
     _ = @import("view/tests/conceal_test.zig");

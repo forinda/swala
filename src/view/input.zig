@@ -642,6 +642,8 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .toggle_source_control => if (!k.repeat) try v.toggleSourceControl(),
         .switch_branch => if (!k.repeat) try @import("branches.zig").request(v),
         .fetch => if (!k.repeat) try @import("fetching.zig").request(v),
+        .push => if (!k.repeat) try @import("fetching.zig").requestPush(v),
+        .force_push => if (!k.repeat) try @import("fetching.zig").requestForcePush(v),
         .show_plugins => if (!k.repeat) try v.showPlugins(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
         .restrict_folder => if (!k.repeat) try v.restrictFolder(),
