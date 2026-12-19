@@ -231,7 +231,10 @@ fn unmergedCodes(stages: u3) struct { Code, Code } {
     };
 }
 
-const HeadFile = struct { path: []const u8, mode: u32, oid: object.Oid };
+/// A file in a tree: its path from the root, mode and blob (or a
+/// submodule's commit).
+pub const TreeFile = struct { path: []const u8, mode: u32, oid: object.Oid };
+const HeadFile = TreeFile;
 
 fn isLink(mode: u32) bool {
     return mode & 0o170000 == 0o120000;
@@ -248,7 +251,14 @@ fn missing(oid: object.Oid) Error {
 fn headFiles(a: std.mem.Allocator, repo: *Repo) Error![]HeadFile {
     var buf: [512]u8 = undefined;
     const commit_id = (try repo.head(&buf)).oid orelse return &.{};
+    return commitFiles(a, repo, commit_id);
+}
+
+/// A commit's tree flattened into its files, sorted by path as the index
+/// is; everything in `a`.
+pub fn commitFiles(a: std.mem.Allocator, repo: *Repo, commit_id: object.Oid) Error![]TreeFile {
     const commit = (try repo.read(a, commit_id)) orelse return missing(commit_id);
+    if (commit.kind != .commit) return error.Malformed;
     const tree_id = (try object.Commit.parse(commit.data)).tree;
     var files: std.ArrayList(HeadFile) = .empty;
     // Each tree's depth: one naming a folder above it (only a damaged
@@ -376,7 +386,10 @@ fn check(io: std.Io, root: std.Io.Dir, e: index.Entry, index_mtime: ?i128, confi
         .directory => return .deleted,
         .sym_link => if (!isLink(e.mode)) return .type_changed,
         // Without links, git checks one out as a file of its target.
-        else => if (isLink(e.mode) and config.symlinks) return .type_changed,
+        .file => if (isLink(e.mode) and config.symlinks) return .type_changed,
+        // A FIFO, socket or device where the index has a file: never
+        // opened (a FIFO's open waits for a writer, forever) (#420).
+        else => return .type_changed,
     }
     if (statMatches(e, st, index_mtime, config)) return .none;
     const oid = hashFile(io, root, e.path, st, buf) catch return .modified;
@@ -568,4 +581,23 @@ test "a bare repository has no status" {
     var repo = try Repo.open(testing.allocator, testing.io, "src/git/testdata/fixture.git", null, .{});
     defer repo.deinit();
     try testing.expectError(error.NoWorkTree, status(testing.allocator, testing.io, &repo, .{}));
+}
+
+test "status (#420): a FIFO where the index has a file is a type change, never opened (opening it would wait for a writer)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try writeWorkTree(tmp.dir);
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = path_buf[0..try tmp.dir.realPathFile(testing.io, ".", &path_buf)];
+    try tmp.dir.deleteFile(testing.io, "modified.txt");
+    var fifo_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const fifo = try std.fmt.bufPrintSentinel(&fifo_buf, "{s}/modified.txt", .{root}, 0);
+    try testing.expectEqual(0, std.os.linux.mknodat(std.os.linux.AT.FDCWD, fifo, std.os.linux.S.IFIFO | 0o644, 0));
+    var repo = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+    defer repo.deinit();
+    var s = try status(testing.allocator, testing.io, &repo, .{ .threads = 1, .walk = .{ .hidden = true, .git = true, .global = .{} } });
+    defer s.deinit();
+    for (s.entries) |e| if (std.mem.eql(u8, e.path, "modified.txt")) return testing.expectEqual(Code.type_changed, e.unstaged);
+    return error.TestNotListed;
 }

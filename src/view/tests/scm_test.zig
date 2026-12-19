@@ -22,6 +22,12 @@ fn settle(h: *Harness) !void {
     try h.frame();
 }
 
+/// Clicks a group header's start (its name), not its buttons.
+fn clickStart(h: *Harness, label: []const u8) void {
+    const b = nodeOf(&h.ui, .treeitem, label).?.bounds;
+    h.click(.{ .x = b.x + 30, .y = b.y + b.h / 2 });
+}
+
 fn repoFixture(h: *Harness, tmp: *std.testing.TmpDir) !void {
     try @import("../../git/status.zig").writeWorkTree(tmp.dir);
     var buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -49,10 +55,10 @@ test "source control: Ctrl+Shift+G shows the changes in the side bar, grouped, i
     try std.testing.expect(!h.view.explorer.shown);
     // porcelain: A added, MM both, M staged, D staged_deleted staged (4);
     // both, deleted, intent, modified, script, typechange, 3 untracked (9).
-    try std.testing.expect(nodeOf(&h.ui, .treeitem, "Staged Changes (4)") != null);
-    try std.testing.expect(nodeOf(&h.ui, .treeitem, "Changes (9)") != null);
+    try std.testing.expect(nodeOf(&h.ui, .treeitem, "Staged 4") != null);
+    try std.testing.expect(nodeOf(&h.ui, .treeitem, "Unstaged 9") != null);
     const mod = nodeOf(&h.ui, .treeitem, "modified.txt") orelse return error.TestNoRow;
-    try std.testing.expectEqualStrings("Modified", mod.description);
+    try std.testing.expectEqualStrings("Modified, 1 added, 1 removed", mod.description);
     try std.testing.expectEqual(12, h.view.scm.changed());
     // Ctrl+B: the explorer back in its place.
     h.key(.b, .{ .ctrl = true });
@@ -184,4 +190,214 @@ test "source control (#182): closing with a read under way frees it, never touch
         try std.testing.io.sleep(.fromMilliseconds(1), .awake);
     }
     s.deinit();
+}
+
+test "source control (#420): each row counts its lines; the groups are Staged and Unstaged and fold" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try repoFixture(&h, &tmp);
+    try h.w.resize(1200, 600, 1);
+    try harness.runJsonForTest(&h.view, "{\"toggle_source_control\": {}}");
+    try h.frame();
+    try settle(&h);
+    _ = nodeOf(&h.ui, .treeitem, "Staged 4") orelse return error.TestNoStaged;
+    _ = nodeOf(&h.ui, .treeitem, "Unstaged 9") orelse return error.TestNoUnstaged;
+    // "old" became "new": a line added, one removed.
+    const mod = nodeOf(&h.ui, .treeitem, "modified.txt") orelse return error.TestNoRow;
+    try std.testing.expectEqualStrings("Modified, 1 added, 1 removed", mod.description);
+    const un = nodeOf(&h.ui, .treeitem, "untracked.txt") orelse return error.TestNoUntracked;
+    try std.testing.expectEqualStrings("Untracked, 1 added", un.description);
+    // A group folds: its files go, the other's stay.
+    clickStart(&h, "Unstaged 9");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .treeitem, "modified.txt"));
+    _ = nodeOf(&h.ui, .treeitem, "staged.txt") orelse return error.TestStagedGone;
+    clickStart(&h, "Unstaged 9");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .treeitem, "modified.txt") orelse return error.TestNotBack;
+}
+
+test "source control (#420): Stage and Unstage on a row, Stage all and Unstage all on a group" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try repoFixture(&h, &tmp);
+    try h.w.resize(1200, 600, 1);
+    try harness.runJsonForTest(&h.view, "{\"toggle_source_control\": {}}");
+    try h.frame();
+    try settle(&h);
+    // The row's buttons show while the pointer is on it.
+    h.hoverNode(.treeitem, "modified.txt");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .button, "Roll back modified.txt") orelse return error.TestNoRollBack;
+    h.clickNode(.button, "Stage modified.txt");
+    try h.frame();
+    h.view.scm.stale = true;
+    try settle(&h);
+    _ = nodeOf(&h.ui, .treeitem, "Staged 5") orelse return error.TestNotStaged;
+    _ = nodeOf(&h.ui, .treeitem, "Unstaged 8") orelse return error.TestStillUnstaged;
+    // Unstage it from Staged.
+    h.hoverNode(.treeitem, "modified.txt");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "Unstage modified.txt");
+    try h.frame();
+    try settle(&h);
+    _ = nodeOf(&h.ui, .treeitem, "Staged 4") orelse return error.TestNotUnstaged;
+    // Stage all, then Unstage all: nothing staged (HEAD's text in the index).
+    const log_level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = log_level;
+    h.clickNode(.button, "Stage all");
+    try h.frame();
+    try settle(&h);
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .treeitem, "Unstaged 9"));
+    // All but the link git saw replace a file (a type change), which
+    // isn't a regular file: said.
+    _ = nodeOf(&h.ui, .treeitem, "Staged 11") orelse return error.TestNotAllStaged;
+    _ = nodeOf(&h.ui, .treeitem, "Unstaged 1") orelse return error.TestNotLeft;
+    try std.testing.expectEqualStrings("Staged 8 files; typechange couldn't be.", h.view.notice.text());
+    h.clickNode(.button, "Unstage all");
+    try h.frame();
+    try settle(&h);
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .treeitem, "Staged 11"));
+}
+
+test "source control (#420): Roll back asks first; on a changed file it brings the index's text back, on an untracked file it deletes it" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try repoFixture(&h, &tmp);
+    try h.w.resize(1200, 600, 1);
+    try harness.runJsonForTest(&h.view, "{\"toggle_source_control\": {}}");
+    try h.frame();
+    try settle(&h);
+    h.hoverNode(.treeitem, "modified.txt");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "Roll back modified.txt");
+    try h.frame();
+    try h.frame();
+    // Asked: Cancel leaves it.
+    _ = nodeOf(&h.ui, .dialog, "Roll Back Changes?") orelse return error.TestNotAsked;
+    h.clickNode(.button, "Cancel");
+    try h.frame();
+    try h.frame();
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("new\n", try tmp.dir.readFile(std.testing.io, "modified.txt", &buf));
+    h.hoverNode(.treeitem, "modified.txt");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "Roll back modified.txt");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "Roll Back");
+    try h.frame();
+    try settle(&h);
+    try std.testing.expectEqualStrings("old\n", try tmp.dir.readFile(std.testing.io, "modified.txt", &buf));
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .treeitem, "modified.txt"));
+    // An untracked file: deleted.
+    h.hoverNode(.treeitem, "untracked.txt");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "Roll back untracked.txt");
+    try h.frame();
+    try h.frame();
+    _ = harness.nodeWith(&h.ui, .label, "deleted") orelse return error.TestNotSaidDeleted;
+    h.clickNode(.button, "Delete");
+    try h.frame();
+    try settle(&h);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.readFile(std.testing.io, "untracked.txt", &buf));
+}
+
+test "source control (#420): a FIFO and a file past max_counted aren't read for counts; a roll back doesn't write through a link" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try @import("../../git/status.zig").writeWorkTree(tmp.dir);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    // modified.txt (tracked) a FIFO: reading it would wait for a writer
+    // forever.
+    try tmp.dir.deleteFile(std.testing.io, "modified.txt");
+    var fifo_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const fifo = try std.fmt.bufPrintSentinel(&fifo_buf, "{s}/modified.txt", .{root}, 0);
+    try std.testing.expectEqual(0, std.os.linux.mknodat(std.os.linux.AT.FDCWD, fifo, std.os.linux.S.IFIFO | 0o644, 0));
+    // A big untracked file: not counted.
+    const big = try std.testing.allocator.alloc(u8, @import("../../scm_panel.zig").SourceControl.max_counted + 1);
+    defer std.testing.allocator.free(big);
+    @memset(big, 'x');
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "big.txt", .data = big });
+    h.view.scm.walk_options.global = .{};
+    try h.view.setProject(null, root);
+    try h.w.resize(1200, 600, 1);
+    try harness.runJsonForTest(&h.view, "{\"toggle_source_control\": {}}");
+    try h.frame();
+    try settle(&h);
+    const fi = nodeOf(&h.ui, .treeitem, "modified.txt") orelse return error.TestNoFifo;
+    try std.testing.expect(std.mem.indexOf(u8, fi.description, "added") == null);
+    const b = nodeOf(&h.ui, .treeitem, "big.txt") orelse return error.TestNoBig;
+    try std.testing.expectEqualStrings("Untracked", b.description);
+    // staged.txt (a file in git's index) made a link to a file outside
+    // the work tree. Rolled back, the link is replaced by the file; the
+    // file outside isn't written through it.
+    var out = std.testing.tmpDir(.{});
+    defer out.cleanup();
+    try out.dir.writeFile(std.testing.io, .{ .sub_path = "precious", .data = "mine\n" });
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var out_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const outside = try std.fmt.bufPrint(&out_buf, "{s}/precious", .{dir_buf[0..try out.dir.realPathFile(std.testing.io, ".", &dir_buf)]});
+    try tmp.dir.deleteFile(std.testing.io, "staged.txt");
+    try tmp.dir.symLink(std.testing.io, outside, "staged.txt", .{});
+    h.view.scm.stale = true;
+    try settle(&h);
+    const log_level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = log_level;
+    h.view.scm.folded[0] = true; // Staged folded: the Unstaged row is the one
+    try h.frame();
+    try h.frame();
+    h.hoverNode(.treeitem, "staged.txt");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "Roll back staged.txt");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "Roll Back");
+    try h.frame();
+    var rb: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("mine\n", try out.dir.readFile(std.testing.io, "precious", &rb));
+    const st = try tmp.dir.statFile(std.testing.io, "staged.txt", .{ .follow_symlinks = false });
+    try std.testing.expectEqual(std.Io.File.Kind.file, st.kind);
 }

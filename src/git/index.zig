@@ -185,7 +185,7 @@ fn offsetVarint(bytes: []const u8, pos: *usize) Error!u64 {
 
 /// A path git would write: not empty, relative, no empty, `.` or `..`
 /// part, no `.git` part (git's verify_path, case aside).
-fn validPath(path: []const u8) bool {
+pub fn validPath(path: []const u8) bool {
     if (path.len == 0 or path[0] == '/' or path[path.len - 1] == '/') return false;
     var parts = std.mem.splitScalar(u8, path, '/');
     while (parts.next()) |p| {

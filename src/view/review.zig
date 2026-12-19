@@ -405,7 +405,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         const a_count = File.lineCount(file.a_starts);
         const b_count = File.lineCount(file.b_starts);
         widest = @max(widest, @max(a_count, b_count));
-        for (try diff_view.layout(f.arena, file.hunks, a_count, b_count, .@"inline", &none)) |line| try rows.append(f.arena, .{ .file = @intCast(fi), .line = line });
+        for (try diff_view.layout(f.arena, file.hunks, a_count, b_count, .@"inline", &none, false)) |line| try rows.append(f.arena, .{ .file = @intCast(fi), .line = line });
     }
     var sel = @min(r.selected, rows.items.len - 1);
     var l = try zui.widgets.beginList(f, @src(), body, rows.items.len, &sel, .{ .label = "Changes since HEAD in the repository", .row_h = metrics.line_h / f.scale });
@@ -453,7 +453,10 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         const old = line.b == null;
         const n = line.b orelse line.a.?;
         const text = std.mem.trimEnd(u8, if (old) lineAt(file.base, file.a_starts, n) else lineAt(file.now, file.b_starts, n), "\r\n");
-        if (line.changed) try f.add(.{ .rect = .{ .rect = area, .color = if (old) c.invalid.fade(0.18) else c.accent.fade(0.18) } });
+        if (line.changed) {
+            const dc = @import("../diff_colors.zig").resolve(v.diff_colors, f.theme); // #414
+            try f.add(.{ .rect = .{ .rect = area, .color = if (old) dc.removed_line else dc.added_line } });
+        }
         // A staged change's lines: a bar at their left edge, and
         // "Staged" on its first row (below), as the description says.
         const hunk = if (line.changed) diff_view.hunkOf(file.hunks, line) else null;
