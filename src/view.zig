@@ -132,6 +132,8 @@ pub const View = struct {
     scm: @import("scm_panel.zig").SourceControl = .{},
     /// Source Control's Roll back, asked (#420).
     scm_ask: ?@import("view/scm_actions.zig").Ask = null,
+    /// The branch picker (#421).
+    branches: @import("view/branches.zig").Picker = .{},
     scm_ask_open: bool = false,
     /// The window had the focus last frame: getting it back reads the
     /// repository's status again.
@@ -1297,6 +1299,7 @@ pub const View = struct {
         v.tabs.deinit(v.editor.gpa);
         v.scm.deinit();
         if (v.scm_ask) |*a| a.deinit(v.editor.gpa);
+        v.branches.deinit(v.editor.gpa);
         v.trust.deinit(v.editor.gpa);
         v.mru.deinit(v.editor.gpa);
         for (v.closed.items) |p| v.editor.gpa.free(p);
@@ -1771,6 +1774,7 @@ test {
     _ = @import("view/tests/dividers_test.zig");
     _ = @import("view/tests/icons_test.zig");
     _ = @import("view/tests/scm_test.zig");
+    _ = @import("view/tests/branches_test.zig");
     _ = @import("view/tests/trust_test.zig");
     _ = @import("view/tests/conceal_test.zig");
     _ = @import("view/tests/suggest_test.zig");

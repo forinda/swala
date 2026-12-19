@@ -231,7 +231,10 @@ fn unmergedCodes(stages: u3) struct { Code, Code } {
     };
 }
 
-const HeadFile = struct { path: []const u8, mode: u32, oid: object.Oid };
+/// A file in a tree: its path from the root, mode and blob (or a
+/// submodule's commit).
+pub const TreeFile = struct { path: []const u8, mode: u32, oid: object.Oid };
+const HeadFile = TreeFile;
 
 fn isLink(mode: u32) bool {
     return mode & 0o170000 == 0o120000;
@@ -248,7 +251,14 @@ fn missing(oid: object.Oid) Error {
 fn headFiles(a: std.mem.Allocator, repo: *Repo) Error![]HeadFile {
     var buf: [512]u8 = undefined;
     const commit_id = (try repo.head(&buf)).oid orelse return &.{};
+    return commitFiles(a, repo, commit_id);
+}
+
+/// A commit's tree flattened into its files, sorted by path as the index
+/// is; everything in `a`.
+pub fn commitFiles(a: std.mem.Allocator, repo: *Repo, commit_id: object.Oid) Error![]TreeFile {
     const commit = (try repo.read(a, commit_id)) orelse return missing(commit_id);
+    if (commit.kind != .commit) return error.Malformed;
     const tree_id = (try object.Commit.parse(commit.data)).tree;
     var files: std.ArrayList(HeadFile) = .empty;
     // Each tree's depth: one naming a folder above it (only a damaged

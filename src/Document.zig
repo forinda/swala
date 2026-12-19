@@ -270,6 +270,40 @@ pub fn finishSave(d: *Document, p: *PendingSave) SaveError!void {
     d.saved = p.mark;
 }
 
+/// The text made the file's as it is on disk now (#421: a branch
+/// switched under it), as one undo step, and marked saved. A file not
+/// there, or not a regular file, is `error.NotAFile`; one past
+/// `max_reload` isn't read.
+// ponytail: read whole into memory, not mapped as `open` does; a file
+// past `max_reload` keeps its old text.
+pub fn reload(d: *Document) !void {
+    if (d.isUntitled()) return error.Untitled;
+    const stat = d.dir.statFile(d.io, d.target, .{}) catch return error.NotAFile;
+    if (stat.kind != .file) return error.NotAFile;
+    if (stat.size > max_reload) return error.TooLarge;
+    const text = try d.dir.readFileAlloc(d.io, d.target, d.gpa, .limited(max_reload));
+    defer d.gpa.free(text);
+    try d.setText(text);
+    d.disk = .of(stat);
+    d.saved = try d.editor.buffer.mark(Buffer.local);
+}
+
+/// The text made `text`, by the local author, as one undo step: only
+/// what differs is replaced, so carets and marks elsewhere stay.
+pub fn setText(d: *Document, text: []const u8) !void {
+    const b = &d.editor.buffer;
+    const old = try b.text.dupe(d.gpa, 0, b.len());
+    defer d.gpa.free(old);
+    const e = @import("format.zig").smallestEdit(old, text) orelse return;
+    b.endTyping(Buffer.local);
+    try b.edit(Buffer.local, &.{.{ .from = e.from, .to = e.to, .text = e.text }});
+    b.endTyping(Buffer.local);
+    _ = try d.editor.finder.sync(b);
+}
+
+/// `reload` reads at most this much.
+pub const max_reload = 64 << 20;
+
 /// The window title: the file's name, after `●` when modified.
 pub fn title(d: *Document, buf: []u8) error{NoSpaceLeft}![]const u8 {
     const dot = if (d.modified()) "● " else "";
@@ -278,6 +312,32 @@ pub fn title(d: *Document, buf: []u8) error{NoSpaceLeft}![]const u8 {
     const shrank = if (d.editor.buffer.text.truncated()) " (shrank on disk)" else "";
     const name = if (d.isUntitled()) "Untitled" else std.fs.path.basename(d.path);
     return std.fmt.bufPrint(buf, "{s}{s}{s} — swala", .{ dot, name, shrank });
+}
+
+test "reload (#421): the file's new text as one undo step, saved; a save after it isn't refused as changed on disk" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "one\n" });
+    var d = try Document.open(testing.allocator, testing.io, tmp.dir, "a.txt");
+    defer d.deinit();
+    // Replaced by a rename, as a branch switch writes it (written in
+    // place, the mapped text would change under the document).
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.new", .data = "two\nlines\n" });
+    try tmp.dir.rename("a.new", tmp.dir, "a.txt", testing.io);
+    try d.reload();
+    try testing.expect(!d.modified());
+    const t = try d.editor.text(testing.allocator);
+    defer testing.allocator.free(t);
+    try testing.expectEqualStrings("two\nlines\n", t);
+    try d.editor.run(Buffer.local, .{ .insert = .{ .text = "x" } });
+    try d.save();
+    try d.editor.run(Buffer.local, .{ .undo = .{} });
+    try d.editor.run(Buffer.local, .{ .undo = .{} });
+    const back = try d.editor.text(testing.allocator);
+    defer testing.allocator.free(back);
+    try testing.expectEqualStrings("one\n", back);
+    try tmp.dir.deleteFile(testing.io, "a.txt");
+    try testing.expectError(error.NotAFile, d.reload());
 }
 
 test "saving writes exactly the buffer; modified follows edits and undo" {

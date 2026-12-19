@@ -640,6 +640,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
         },
         .toggle_source_control => if (!k.repeat) try v.toggleSourceControl(),
+        .switch_branch => if (!k.repeat) try @import("branches.zig").request(v),
         .show_plugins => if (!k.repeat) try v.showPlugins(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
         .restrict_folder => if (!k.repeat) try v.restrictFolder(),
@@ -1417,6 +1418,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     try v.saveChangesDialog(f);
     try @import("scm_actions.zig").dialog(v, f);
+    try @import("branches.zig").build(v, f);
     // Where to save an untitled document: asked, then answered.
     try v.saveAs(f);
     // What to open (File › Open…): asked, then answered.

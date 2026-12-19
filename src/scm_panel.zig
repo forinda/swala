@@ -22,6 +22,7 @@ const walk = @import("project/walk.zig");
 const icons = @import("icons.zig");
 const staging = @import("staging.zig");
 const diff = @import("git/diff.zig");
+const refs = @import("git/refs.zig");
 
 const log = std.log.scoped(.swala);
 
@@ -41,6 +42,8 @@ pub const SourceControl = struct {
     /// How untracked files are found (tests leave the user's global
     /// ignore file out).
     walk_options: walk.Options = .{ .hidden = true, .git = true },
+    /// Where the branch button was last drawn (#421); null when none.
+    branch_at: ?zui.DrawList.Rect = null,
 
     pub const Group = enum { staged, unstaged };
 
@@ -76,6 +79,15 @@ pub const SourceControl = struct {
         changed: usize = 0,
         /// The project isn't in a repository (or it can't be read).
         no_repo: bool = false,
+        /// HEAD's branch (#421); null when detached or unread.
+        branch: ?[]const u8 = null,
+        /// HEAD's commit, abbreviated, when detached.
+        detached: ?[]const u8 = null,
+        /// The branch's upstream, short ("origin/main"), when it has one.
+        upstream: ?[]const u8 = null,
+        /// How far the branch is from its upstream, when both are there
+        /// and the walk ended.
+        apart: ?refs.Apart = null,
     };
 
     const Job = struct {
@@ -178,6 +190,10 @@ pub const SourceControl = struct {
             return out;
         };
         defer repo.deinit();
+        readBranch(gpa, a, &repo, &out) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => log.info("source control: the branch: {t}", .{e}),
+        };
         var st = git_status.status(gpa, io, &repo, .{ .walk = walk_options }) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
@@ -223,6 +239,24 @@ pub const SourceControl = struct {
         }
         out.rows = list.items;
         return out;
+    }
+
+    /// HEAD's branch, its upstream and how far apart they are, into `out`.
+    fn readBranch(gpa: std.mem.Allocator, a: std.mem.Allocator, repo: *Repo, out: *Read) !void {
+        var buf: [512]u8 = undefined;
+        const head = try repo.head(&buf);
+        const name = head.branch orelse {
+            if (head.oid) |o| out.detached = try a.dupe(u8, object_hex(o)[0..7]);
+            return;
+        };
+        out.branch = try a.dupe(u8, name);
+        var list = try refs.list(gpa, repo);
+        defer list.deinit();
+        const b = list.findLocal(name) orelse return;
+        const up = b.upstream orelse return;
+        out.upstream = try a.dupe(u8, shortRef(up));
+        const up_oid = b.upstream_oid orelse return;
+        out.apart = try refs.apart(gpa, repo, b.oid, up_oid);
     }
 
     fn fileRow(a: std.mem.Allocator, tree: []const u8, path: []const u8, code: u8, group: Group) !Row {
@@ -292,6 +326,8 @@ pub const SourceControl = struct {
         stage_all,
         unstage_all,
         roll_back_all,
+        /// The branch button (#421): the picker, under this rect.
+        branches: zui.DrawList.Rect,
     };
 
     pub const File = struct { full: []const u8, rel: []const u8, code: u8 };
@@ -304,10 +340,21 @@ pub const SourceControl = struct {
     }
 
     /// The view in `rect`, and what it was asked to do.
-    pub fn build(s: *SourceControl, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, diff_colors: @import("diff_colors.zig").Colors) !?Outcome {
+    pub fn build(s: *SourceControl, f: *zui.Ui.Frame, whole: zui.DrawList.Rect, diff_colors: @import("diff_colors.zig").Colors) !?Outcome {
         const c = f.theme.colors;
-        try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
+        try f.add(.{ .rect = .{ .rect = whole, .color = c.surface } });
         const no_repo = if (s.status) |r| r.no_repo else false;
+        // The branch button along the top (#421).
+        var rect = whole;
+        s.branch_at = null;
+        if (!no_repo) if (s.status) |st| if (st.branch != null or st.detached != null) {
+            const h = zui.widgets.controlHeight(f);
+            const bar: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = h };
+            s.branch_at = bar;
+            if (try branchButton(f, bar, st)) |at| return .{ .branches = at };
+            rect.y += h;
+            rect.h = @max(0, rect.h - h);
+        };
         if (no_repo or s.rows().len == 0) {
             const pad = @round(12 * f.scale);
             try f.beginNode(.{ .role = .group, .label = "Source Control", .bounds = rect });
@@ -445,6 +492,55 @@ pub const SourceControl = struct {
         return .{ .open = try f.arena.dupe(u8, r.full) };
     }
 };
+
+/// The branch, and its distance from its upstream ("main ↑2 ↓1"), as a
+/// flat button after a branch icon; the rect to open the picker under
+/// when pressed.
+fn branchButton(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, st: SourceControl.Read) !?zui.DrawList.Rect {
+    const c = f.theme.colors;
+    const pad = @round(8 * f.scale);
+    const size = @round(16 * f.scale);
+    const name = st.branch orelse st.detached.?;
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(f.arena, name);
+    var desc: std.ArrayList(u8) = .empty;
+    if (st.branch == null) try desc.appendSlice(f.arena, "Detached at this commit");
+    if (st.apart) |ap| {
+        if (ap.ahead > 0) try text.print(f.arena, " \u{2191}{d}", .{ap.ahead});
+        if (ap.behind > 0) try text.print(f.arena, " \u{2193}{d}", .{ap.behind});
+        const up = st.upstream.?;
+        if (ap.ahead > 0 and ap.behind > 0) {
+            try desc.print(f.arena, "{d} ahead of and {d} behind {s}", .{ ap.ahead, ap.behind, up });
+        } else if (ap.ahead > 0) {
+            try desc.print(f.arena, "{d} ahead of {s}", .{ ap.ahead, up });
+        } else if (ap.behind > 0) {
+            try desc.print(f.arena, "{d} behind {s}", .{ ap.behind, up });
+        } else try desc.print(f.arena, "Up to date with {s}", .{up});
+    }
+    if (rect.w < size + 3 * pad) return null;
+    try zui.widgets.icon(f, .{ .x = rect.x + pad, .y = rect.y + @round((rect.h - size) / 2), .w = size, .h = size }, zui.icons.lucide.git_branch, .{ .color = c.text_muted });
+    const x = rect.x + 2 * pad + size;
+    const w = @min(rect.w - (x - rect.x) - pad, @ceil(zui.text.width(f.faces, text.items, f.theme.text.body * f.scale)) + 2 * pad);
+    const b: zui.DrawList.Rect = .{ .x = x - pad, .y = rect.y, .w = w, .h = rect.h };
+    const pressed = try zui.widgets.button(f, @src(), b, text.items, .{ .variant = .flat });
+    // Named for screen readers in words, not arrows.
+    const nodes = f.semantics.nodes.items;
+    if (nodes.len > 0 and nodes[nodes.len - 1].role == .button) {
+        nodes[nodes.len - 1].label = try std.fmt.allocPrint(f.arena, "Branch {s}", .{name});
+        nodes[nodes.len - 1].description = desc.items;
+    }
+    return if (pressed) b else null;
+}
+
+/// A ref's short name: "origin/main" for refs/remotes/origin/main.
+pub fn shortRef(name: []const u8) []const u8 {
+    for ([_][]const u8{ "refs/heads/", "refs/remotes/" }) |p| if (std.mem.startsWith(u8, name, p)) return name[p.len..];
+    return name;
+}
+
+fn object_hex(o: @import("git/object.zig").Oid) [40]u8 {
+    return @import("git/object.zig").hex(o);
+}
 
 /// A status letter's color (#420): modified yellow, added green, deleted
 /// red, untracked the accent; raised for contrast as the diff's colors.

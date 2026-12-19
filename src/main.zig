@@ -2308,6 +2308,8 @@ test {
     _ = @import("git/index.zig");
     _ = @import("git/Repo.zig");
     _ = @import("git/status.zig");
+    _ = @import("git/refs.zig");
+    _ = @import("git/checkout.zig");
     _ = @import("git/diff.zig");
     _ = @import("git_marks.zig");
     _ = @import("vim.zig");

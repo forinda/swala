@@ -46,6 +46,10 @@ pub fn take(v: *View, o: SourceControl.Outcome) !bool {
             v.diff_view.open(null);
             return moved;
         },
+        .branches => |at| {
+            try @import("branches.zig").show(v, at);
+            return false;
+        },
         .stage => |file| try stage.stageAt(v, file.full, file.rel, true),
         .unstage => |file| try stage.stageAt(v, file.full, file.rel, false),
         .stage_all, .unstage_all => {
@@ -186,10 +190,7 @@ fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !bool {
     const text = try c.blob(entry.oid);
     // Open: through its document, one undo step, saved.
     if (open) |o| {
-        const e = &o.doc.editor;
-        try e.run(Buffer.local, .{ .select = .{ .tail = 0, .head = e.buffer.len() } });
-        try e.run(Buffer.local, .{ .insert = .{ .text = text } });
-        try e.run(Buffer.local, .{ .select = .{ .tail = 0, .head = 0 } });
+        try o.doc.setText(text);
         o.doc.save() catch |err| {
             v.say(.warning, "{s} couldn't be saved ({t}).", .{ rel, err });
             return false;
