@@ -19,6 +19,7 @@
 // come when swala reads another repository's objects straight.
 
 const std = @import("std");
+const posix = @import("builtin").os.tag != .windows;
 const Repo = @import("Repo.zig");
 const object = @import("object.zig");
 const refs = @import("refs.zig");
@@ -154,13 +155,16 @@ pub const Options = struct {
 /// moves.
 pub const Cancel = struct {
     asked: std.atomic.Value(bool) = .init(false),
-    /// The running `ssh`'s pid, 0 when none.
+    /// The running `ssh`'s pid, 0 when none (POSIX only: on Windows a
+    /// cancel is seen once the transfer returns).
+    // ponytail: Windows has no pid to signal; TerminateProcess on the
+    // child's handle would stop ssh there too.
     pid: std.atomic.Value(i32) = .init(0),
 
     pub fn cancel(c: *Cancel) void {
         c.asked.store(true, .release);
         const pid = c.pid.load(.acquire);
-        if (pid > 0) std.posix.kill(pid, std.posix.SIG.TERM) catch {};
+        if (comptime posix) if (pid > 0) std.posix.kill(pid, std.posix.SIG.TERM) catch {};
     }
 
     fn stopped(c: ?*Cancel) bool {
@@ -370,7 +374,7 @@ const Link = union(enum) {
         if (ssh.parseUrl(url) catch return out.fail("the remote's SSH URL isn't one swala takes: {s}", .{url})) |u| {
             const o = opts.ssh orelse return out.fail("SSH isn't set up for this fetch", .{});
             const c = ssh.Conn.open(gpa, io, u, .upload_pack, o) catch |e| return out.fail("ssh couldn't be started ({t})", .{e});
-            if (opts.cancel) |x| x.pid.store(if (c.child.id) |id| id else 0, .release);
+            if (comptime posix) if (opts.cancel) |x| x.pid.store(if (c.child.id) |id| id else 0, .release);
             return .{ .ssh = c };
         }
         if (std.ascii.startsWithIgnoreCase(url, "https://") or std.ascii.startsWithIgnoreCase(url, "http://")) {
