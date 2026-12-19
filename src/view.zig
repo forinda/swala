@@ -130,6 +130,9 @@ pub const View = struct {
     explorer: Explorer = .{},
     /// The Source Control view (#168), in the explorer's place.
     scm: @import("scm_panel.zig").SourceControl = .{},
+    /// Source Control's Roll back, asked (#420).
+    scm_ask: ?@import("view/scm_actions.zig").Ask = null,
+    scm_ask_open: bool = false,
     /// The window had the focus last frame: getting it back reads the
     /// repository's status again.
     was_focused: bool = true,
@@ -1293,6 +1296,7 @@ pub const View = struct {
         @import("view/groups.zig").deinit(v);
         v.tabs.deinit(v.editor.gpa);
         v.scm.deinit();
+        if (v.scm_ask) |*a| a.deinit(v.editor.gpa);
         v.trust.deinit(v.editor.gpa);
         v.mru.deinit(v.editor.gpa);
         for (v.closed.items) |p| v.editor.gpa.free(p);
@@ -1434,10 +1438,8 @@ pub const View = struct {
             };
         } else if (v.scm.shown) {
             if (v.project.background) |bg| v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
-            if (side) |r| if (try v.scm.build(f, r)) |path| {
-                // A changed file opens with its changes shown (#24).
-                if (try v.openFile(path)) moved = true;
-                v.diff_view.open(null);
+            if (side) |r| if (try v.scm.build(f, r, @import("diff_colors.zig").resolve(v.diff_colors, f.theme))) |o| {
+                if (try @import("view/scm_actions.zig").take(v, o)) moved = true;
             };
         } else if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r, if (v.project.background) |bg| bg.io else null, v.project.root)) |pick| {
             if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;

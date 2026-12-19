@@ -1416,6 +1416,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         if ((try v.changedDocs(f.arena)).len == 0 or try hot_exit.keep(v, f.arena)) v.close(f) else v.close_dialog = true;
     }
     try v.saveChangesDialog(f);
+    try @import("scm_actions.zig").dialog(v, f);
     // Where to save an untitled document: asked, then answered.
     try v.saveAs(f);
     // What to open (File › Open…): asked, then answered.

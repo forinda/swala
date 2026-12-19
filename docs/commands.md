@@ -71,7 +71,7 @@ with its description and a JSON Schema of its arguments.
 | `new_file_in_explorer`, `new_folder_in_explorer` | Ask for a name in the explorer, under the selected folder; slashes make folders; Enter makes it (a file opens) |
 | `refresh_explorer` | Read the explorer's tree again from the disk |
 | `collapse_explorer` | Close every folder of the explorer |
-| `toggle_source_control` | Show or hide the Source Control view: what changed in the project's Git repository, staged and not; a file chosen opens |
+| `toggle_source_control` | Show or hide the Source Control view: what changed in the project's Git repository, Staged and Unstaged, each file's lines added and removed; a file chosen opens with its changes; Stage, Unstage and Roll back (asked first) on each file and each group |
 | `show_plugins` | Show or hide the Plugins view in the side bar: installed plugins and what the index offers, searched and filtered; one pressed opens its details in a tab ([Plugins](plugins.md#installing-plugins)) |
 | `trust_folder` | Trust the folder open: its own settings that run programs (`.swala/config.json`'s `language_servers`, `plugins`, `env`; and the folder's own shell environment) apply, now and next time. Only from swala's window (palette, keys); agents are refused |
 | `restrict_folder` | Take back the folder open's trust: its own settings that run programs are left out |

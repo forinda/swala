@@ -132,6 +132,13 @@ pub const Harness = struct {
         h.click(.{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 });
     }
 
+    /// Moves the pointer over the middle of last frame's node `role`
+    /// named `label`.
+    pub fn hoverNode(h: *Harness, role: zui.semantics.Role, label: []const u8) void {
+        const b = nodeOf(&h.ui, role, label).?.bounds;
+        h.w.inject(.{ .pointer_motion = .{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 } });
+    }
+
     pub fn click(h: *Harness, p: zui.Event.Point) void {
         h.w.inject(.{ .pointer_motion = p });
         h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = p.x, .y = p.y } });

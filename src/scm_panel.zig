@@ -20,6 +20,8 @@ const Repo = @import("git/Repo.zig");
 const git_status = @import("git/status.zig");
 const walk = @import("project/walk.zig");
 const icons = @import("icons.zig");
+const staging = @import("staging.zig");
+const diff = @import("git/diff.zig");
 
 const log = std.log.scoped(.swala);
 
@@ -34,19 +36,37 @@ pub const SourceControl = struct {
     job: ?*Job = null,
     selected: usize = 0,
     list_id: zui.Id = .none,
+    /// Groups folded (#420): Staged, Unstaged.
+    folded: [2]bool = .{ false, false },
     /// How untracked files are found (tests leave the user's global
     /// ignore file out).
     walk_options: walk.Options = .{ .hidden = true, .git = true },
 
+    pub const Group = enum { staged, unstaged };
+
     pub const Row = struct {
-        /// A group's title ("Staged Changes (2)") or a file's path from
-        /// the work tree.
+        /// A group's title ("Staged 2") or a file's path from the work
+        /// tree.
         text: []const u8,
         /// A file's absolute path; empty for a group.
         full: []const u8 = "",
         /// The status letter (M, A, D, T, C, U); 0 for a group.
         code: u8 = 0,
+        /// The group it's in, or is.
+        group: Group,
+        /// Lines added and removed (#420): HEAD to the index in Staged,
+        /// the index to the file in Unstaged; null when not counted (a
+        /// link, a file past `max_counted`).
+        added: ?u32 = null,
+        removed: ?u32 = null,
+        /// A group's files, for its header.
+        files: u32 = 0,
     };
+
+    /// Files bigger than this aren't counted (#420).
+    pub const max_counted = 4 << 20;
+    /// At most this many files counted in a read.
+    pub const max_count_files = 2000;
 
     /// A status, made into rows.
     pub const Read = struct {
@@ -178,30 +198,104 @@ pub const SourceControl = struct {
         out.changed = st.entries.len;
         // Staged first, then the rest: changes not staged and files git
         // doesn't track (VS Code's "U").
+        var index = repo.readIndex(gpa) catch null;
+        defer if (index) |*x| x.deinit();
+        var counter: Counter = .{ .gpa = gpa, .io = io, .repo = &repo, .index = if (index) |*x| x else null, .tree = tree };
         if (staged > 0) {
-            try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Staged Changes ({d})", .{staged}) });
+            try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Staged {d}", .{staged}), .group = .staged, .files = @intCast(staged) });
             for (st.entries) |e| if (e.staged != .none and e.staged != .untracked) {
-                try list.append(a, try fileRow(a, tree, e.path, letter(e.staged)));
+                var row = try fileRow(a, tree, e.path, letter(e.staged), .staged);
+                counter.count(&row, e.path);
+                try list.append(a, row);
             };
         }
         if (rest > 0) {
-            try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Changes ({d})", .{rest}) });
+            try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Unstaged {d}", .{rest}), .group = .unstaged, .files = @intCast(rest) });
             for (st.entries) |e| if (e.unstaged != .none or e.staged == .untracked) {
                 const code: u8 = if (e.staged == .untracked) 'U' else letter(e.unstaged);
-                try list.append(a, try fileRow(a, tree, e.path, code));
+                var row = try fileRow(a, tree, e.path, code, .unstaged);
+                counter.count(&row, e.path);
+                try list.append(a, row);
             };
         }
         out.rows = list.items;
         return out;
     }
 
-    fn fileRow(a: std.mem.Allocator, tree: []const u8, path: []const u8, code: u8) !Row {
-        return .{ .text = try a.dupe(u8, path), .full = try std.fs.path.join(a, &.{ tree, path }), .code = code };
+    fn fileRow(a: std.mem.Allocator, tree: []const u8, path: []const u8, code: u8, group: Group) !Row {
+        return .{ .text = try a.dupe(u8, path), .full = try std.fs.path.join(a, &.{ tree, path }), .code = code, .group = group };
     }
 
-    /// The view in `rect`; the path of a file chosen (absolute), if any,
-    /// in `f.arena`.
-    pub fn build(s: *SourceControl, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?[]const u8 {
+    /// Counts rows' lines added and removed, against one index read.
+    const Counter = struct {
+        gpa: std.mem.Allocator,
+        io: std.Io,
+        repo: *Repo,
+        index: ?*const @import("git/index.zig").Index,
+        tree: []const u8,
+        done: usize = 0,
+
+        fn count(c: *Counter, row: *Row, rel: []const u8) void {
+            if (c.done >= max_count_files) return;
+            c.done += 1;
+            var arena: std.heap.ArenaAllocator = .init(c.gpa);
+            defer arena.deinit();
+            const a = arena.allocator();
+            const old, const new = c.texts(a, row.*, rel) catch return;
+            if (old.len > max_counted or new.len > max_counted) return;
+            const hunks = diff.lines(a, old, new, .{}) catch return;
+            var added: u32 = 0;
+            var removed: u32 = 0;
+            for (hunks) |h| {
+                added += h.b_len;
+                removed += h.a_len;
+            }
+            row.added = added;
+            row.removed = removed;
+        }
+
+        /// The row's text before and after: HEAD's and the index's in
+        /// Staged, the index's and the file's in Unstaged ("" for none).
+        fn texts(c: *Counter, a: std.mem.Allocator, row: Row, rel: []const u8) ![2][]const u8 {
+            const index_text: []const u8 = if (c.index) |x| (if (try staging.entryOf(x, rel)) |e| try staging.blobIn(c.repo, a, e.oid) else "") else "";
+            if (row.group == .staged) {
+                const head_text: []const u8 = if (try staging.headEntryIn(c.repo, a, rel)) |e| try staging.blobIn(c.repo, a, e.oid) else "";
+                return .{ head_text, index_text };
+            }
+            if (row.code == 'T') return error.NotText;
+            const file: []const u8 = if (row.code == 'D') "" else std.Io.Dir.cwd().readFileAlloc(c.io, row.full, a, .limited(max_counted + 1)) catch |e| switch (e) {
+                error.StreamTooLong => return error.TooBig,
+                else => return e,
+            };
+            return .{ if (row.code == 'U') "" else index_text, file };
+        }
+    };
+
+    /// What the view was asked to do (paths in `f.arena`).
+    pub const Outcome = union(enum) {
+        /// A file chosen: opened with its changes (#24).
+        open: []const u8,
+        /// A row's button (#420), for the file at this path.
+        stage: File,
+        unstage: File,
+        roll_back: File,
+        /// A group's buttons.
+        stage_all,
+        unstage_all,
+        roll_back_all,
+    };
+
+    pub const File = struct { full: []const u8, rel: []const u8, code: u8 };
+
+    /// The rows shown: a folded group's files left out (#420).
+    fn shownRows(s: *const SourceControl, a: std.mem.Allocator) ![]const u32 {
+        var out: std.ArrayList(u32) = .empty;
+        for (s.rows(), 0..) |r, i| if (r.code == 0 or !s.folded[@backingInt(r.group)]) try out.append(a, @intCast(i));
+        return out.items;
+    }
+
+    /// The view in `rect`, and what it was asked to do.
+    pub fn build(s: *SourceControl, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, diff_colors: @import("diff_colors.zig").Colors) !?Outcome {
         const c = f.theme.colors;
         try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
         const no_repo = if (s.status) |r| r.no_repo else false;
@@ -212,54 +306,148 @@ pub const SourceControl = struct {
             if (rect.w > 2 * pad) try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = rect.w - 2 * pad, .h = zui.widgets.controlHeight(f) }, if (no_repo) "No Git repository" else if (s.status == null) "Reading the repository…" else "No changes", .{ .color = c.text_muted });
             return null;
         }
-        var l = try zui.widgets.beginList(f, @src(), rect, s.rows().len, &s.selected, .{ .label = "Source Control", .tree = true });
+        const shown = try s.shownRows(f.arena);
+        if (s.selected >= shown.len) s.selected = shown.len -| 1;
+        var asked: ?Outcome = null;
+        var l = try zui.widgets.beginList(f, @src(), rect, shown.len, &s.selected, .{ .label = "Source Control", .tree = true });
         s.list_id = l.id;
         while (l.next() catch |err| {
             _ = try l.end();
             return err;
         }) |row| {
-            const r = s.rows()[row.index];
+            const r = s.rows()[shown[row.index]];
             const node = &f.semantics.nodes.items[row.node];
             const pad = @round(4 * f.scale);
             // Clear of the list's scrollbar (zui's 10 px) while rows overflow.
             // ponytail: zui's `Row.inner` says this once swala is on a zui
             // that has it.
-            const bar: f32 = if (@as(f32, @floatFromInt(s.rows().len)) * row.rect.h > rect.h) @round(10 * f.scale) else 0;
+            const bar: f32 = if (@as(f32, @floatFromInt(shown.len)) * row.rect.h > rect.h) @round(10 * f.scale) else 0;
+            const end = row.rect.x + row.rect.w - pad - bar;
+            const btn = row.rect.h;
             if (r.code == 0) {
                 node.label = r.text;
-                const content = try row.disclosure(0, .open);
-                try zui.widgets.label(f, .{ .x = content.x + pad, .y = content.y, .w = @max(0, content.w - pad - bar), .h = content.h }, r.text, .{ .color = c.text_muted, .size = f.theme.text.small });
+                const content = try row.disclosure(0, if (s.folded[@backingInt(r.group)]) .closed else .open);
+                // The group's buttons, always there.
+                const Btn = struct { text: []const u8, out: Outcome };
+                const buttons: []const Btn = switch (r.group) {
+                    .staged => &.{.{ .text = "Unstage all", .out = .unstage_all }},
+                    .unstaged => &.{ .{ .text = "Roll back all", .out = .roll_back_all }, .{ .text = "Stage all", .out = .stage_all } },
+                };
+                var x = end;
+                var k: usize = buttons.len;
+                const small = f.theme.text.small;
+                while (k > 0) {
+                    k -= 1;
+                    const w = @ceil(zui.text.width(f.faces, buttons[k].text, small * f.scale)) + 4 * pad;
+                    if (x - w < content.x + content.w / 3) break;
+                    x -= w;
+                    if (try zui.widgets.button(f, @src(), .{ .x = x, .y = row.rect.y, .w = w, .h = row.rect.h }, buttons[k].text, .{ .key = @as(u64, @backingInt(r.group)) * 4 + k, .variant = .flat })) asked = buttons[k].out;
+                }
+                try zui.widgets.label(f, .{ .x = content.x + pad, .y = content.y, .w = @max(0, x - content.x - 2 * pad), .h = content.h }, r.text, .{ .color = c.text_muted, .size = f.theme.text.small });
                 continue;
             }
             const name = std.fs.path.basename(r.text);
             const dir = std.fs.path.dirname(r.text) orelse "";
             node.label = name;
-            node.description = try std.fmt.allocPrint(f.arena, "{s}{s}{s}", .{ codeWord(r.code), if (dir.len > 0) ", in " else "", dir });
+            var desc: std.ArrayList(u8) = .empty;
+            try desc.appendSlice(f.arena, codeWord(r.code));
+            if (r.added) |n| if (n > 0) try desc.print(f.arena, ", {d} added", .{n});
+            if (r.removed) |n| if (n > 0) try desc.print(f.arena, ", {d} removed", .{n});
+            if (dir.len > 0) try desc.print(f.arena, ", in {s}", .{dir});
+            node.description = desc.items;
             const content = try row.disclosure(1, .leaf);
             const size = @round(16 * f.scale);
             var x = content.x + pad;
-            // The letter at the end, then the icon, name and folder.
+            var right = end;
+            // On the row under the pointer or the one selected: its buttons.
+            const hot = if (f.pointer) |p| p.x >= row.rect.x and p.x < row.rect.x + row.rect.w and p.y >= row.rect.y and p.y < row.rect.y + row.rect.h else false;
+            const n_acts: f32 = if (r.group == .staged) 1 else 2;
+            if ((hot or row.index == s.selected) and content.w > (n_acts + 2) * btn) {
+                const file: File = .{ .full = r.full, .rel = r.text, .code = r.code };
+                const Act = struct { icon: zui.icons.Icon, verb: []const u8, out: Outcome };
+                const acts: []const Act = switch (r.group) {
+                    .staged => &.{.{ .icon = zui.icons.lucide.minus, .verb = "Unstage", .out = .{ .unstage = file } }},
+                    .unstaged => &.{ .{ .icon = zui.icons.lucide.undo_2, .verb = "Roll back", .out = .{ .roll_back = file } }, .{ .icon = zui.icons.lucide.plus, .verb = "Stage", .out = .{ .stage = file } } },
+                };
+                var k: usize = acts.len;
+                while (k > 0) {
+                    k -= 1;
+                    right -= btn;
+                    const named = try std.fmt.allocPrint(f.arena, "{s} {s}", .{ acts[k].verb, name });
+                    if (try zui.widgets.iconButton(f, @src(), .{ .x = right, .y = row.rect.y, .w = btn, .h = btn }, acts[k].icon, named, .{ .key = @as(u64, shown[row.index]) * 4 + k })) asked = acts[k].out;
+                }
+            }
+            // The letter at the end in its color, then the counts.
             const letter_w = @round(16 * f.scale);
-            const end = content.x + content.w - pad - bar;
             if (content.w > size + letter_w + 3 * pad) {
-                try zui.widgets.label(f, .{ .x = end - letter_w, .y = content.y, .w = letter_w, .h = content.h }, &.{r.code}, .{ .color = c.text_muted, .@"align" = .center });
+                right -= letter_w;
+                try zui.widgets.label(f, .{ .x = right, .y = content.y, .w = letter_w, .h = content.h }, &.{r.code}, .{ .color = letterColor(f.theme, diff_colors, r.code), .@"align" = .center });
                 try zui.widgets.icon(f, .{ .x = x, .y = content.y + @round((content.h - size) / 2), .w = size, .h = size }, icons.file(name, false, false), .{ .color = c.text_muted });
                 x += size + pad;
             }
-            const room = @max(0, end - letter_w - pad - x);
+            const small = f.theme.text.small;
+            // "+12 −3", both or neither, while the name keeps its room.
+            if (r.added != null and r.removed != null) {
+                const parts = [_]struct { n: u32, sign: []const u8, color: zui.Color }{
+                    .{ .n = r.removed.?, .sign = "\u{2212}", .color = diff_colors.removed },
+                    .{ .n = r.added.?, .sign = "+", .color = diff_colors.added },
+                };
+                var texts: [2][]const u8 = .{ "", "" };
+                var total: f32 = 0;
+                for (parts, 0..) |part, k| if (part.n > 0) {
+                    texts[k] = try std.fmt.allocPrint(f.arena, "{s}{d}", .{ part.sign, part.n });
+                    total += @ceil(zui.text.width(f.faces, texts[k], small * f.scale)) + pad;
+                };
+                const name_need = @min(@ceil(zui.text.width(f.faces, name, f.theme.text.body * f.scale)), 96 * f.scale);
+                if (right - total - pad >= x + name_need) for (parts, texts) |part, t| if (t.len > 0) {
+                    const w = @ceil(zui.text.width(f.faces, t, small * f.scale));
+                    right -= w + pad;
+                    try zui.widgets.label(f, .{ .x = right, .y = content.y, .w = w, .h = content.h }, t, .{ .size = small, .color = part.color });
+                };
+            }
+            const room = @max(0, right - pad - x);
             const name_w = @min(room, @ceil(zui.text.width(f.faces, name, f.theme.text.body * f.scale)));
-            try zui.widgets.label(f, .{ .x = x, .y = content.y, .w = name_w, .h = content.h }, name, .{});
+            // A deleted file's name muted and struck through.
+            const gone = r.code == 'D';
+            try zui.widgets.label(f, .{ .x = x, .y = content.y, .w = name_w, .h = content.h }, name, .{ .color = if (gone) c.text_muted else null });
+            if (gone) try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = @round(content.y + content.h / 2), .w = name_w, .h = @max(1, @round(f.scale)) }, .color = c.text_muted } });
             if (dir.len > 0 and room - name_w > 2 * pad)
-                try zui.widgets.label(f, .{ .x = x + name_w + 2 * pad, .y = content.y, .w = room - name_w - 2 * pad, .h = content.h }, dir, .{ .color = c.text_muted, .size = f.theme.text.small });
+                try zui.widgets.label(f, .{ .x = x + name_w + 2 * pad, .y = content.y, .w = room - name_w - 2 * pad, .h = content.h }, dir, .{ .color = c.text_muted, .size = small });
         }
         const res = try l.end();
+        if (asked) |o| return o;
+        // A group's arrow, Left and Right fold and unfold it.
+        if (res.toggle orelse res.expand orelse res.collapse) |i| if (i < shown.len) {
+            const r = s.rows()[shown[i]];
+            if (r.code == 0) {
+                const g = @backingInt(r.group);
+                s.folded[g] = if (res.toggle != null) !s.folded[g] else res.collapse != null;
+                return null;
+            }
+        };
         const picked = res.pressed orelse res.activated orelse return null;
-        if (picked >= s.rows().len) return null;
-        const r = s.rows()[picked];
-        if (r.code == 0) return null;
-        return try f.arena.dupe(u8, r.full);
+        if (picked >= shown.len) return null;
+        const r = s.rows()[shown[picked]];
+        // A group's header folds or unfolds it.
+        if (r.code == 0) {
+            s.folded[@backingInt(r.group)] = !s.folded[@backingInt(r.group)];
+            return null;
+        }
+        return .{ .open = try f.arena.dupe(u8, r.full) };
     }
 };
+
+/// A status letter's color (#420): modified yellow, added green, deleted
+/// red, untracked the accent; raised for contrast as the diff's colors.
+fn letterColor(t: *const zui.Theme, dc: @import("diff_colors.zig").Colors, code: u8) zui.Color {
+    return switch (code) {
+        'M', 'T', 'R' => dc.changed,
+        'A' => dc.added,
+        'D' => dc.removed,
+        'U' => @import("theme.zig").raised(t.colors.accent, t.colors.surface, 4.5),
+        else => t.colors.text_muted,
+    };
+}
 
 /// A change's letter as shown: git's, but an unmerged path is C (a
 /// conflict, as VS Code shows it): U means untracked here.

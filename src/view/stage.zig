@@ -121,12 +121,30 @@ const Op = union(enum) {
 fn run(v: *View, op: Op) !void {
     const change = op == .stage_change or op == .unstage_change;
     const t = target(v, change) orelse return;
-    if (op != .unstage_file and unsaved(v, t)) return;
+    _ = try runOn(v, op, t, false);
+}
+
+/// Stages (or unstages) the file at `full` (`rel` in its work tree, as
+/// said): Source Control's row buttons (#420).
+pub fn stageAt(v: *View, full: []const u8, rel: []const u8, on: bool) !void {
+    _ = try runOn(v, if (on) .stage_file else .unstage_file, .{ .path = full, .rel = rel, .line = null }, false);
+}
+
+/// `stageAt` saying only what went wrong; true when done (Stage all).
+pub fn stageQuiet(v: *View, full: []const u8, rel: []const u8, on: bool) !bool {
+    return runOn(v, if (on) .stage_file else .unstage_file, .{ .path = full, .rel = rel, .line = null }, true);
+}
+
+fn runOn(v: *View, op: Op, t: Target, quiet: bool) !bool {
+    if (op != .unstage_file and unsaved(v, t)) return false;
     const gpa = v.editor.gpa;
-    const io = if (v.files) |fs| fs.io else return;
-    var c = (staging.Ctx.open(gpa, io, t.path) catch |e| return say(v, t, e)) orelse {
+    const io = if (v.files) |fs| fs.io else return false;
+    var c = (staging.Ctx.open(gpa, io, t.path) catch |e| {
+        say(v, t, e);
+        return false;
+    }) orelse {
         v.say(.info, "{s} isn't in a Git repository.", .{t.rel});
-        return;
+        return false;
     };
     defer c.deinit();
     const result = switch (op) {
@@ -139,14 +157,21 @@ fn run(v: *View, op: Op) !void {
     result catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoChange => {
-            v.say(.info, "{s}", .{switch (op) {
+            if (!quiet) v.say(.info, "{s}", .{switch (op) {
                 .stage_change, .stage_lines => "Nothing to stage here: the change is staged already.",
                 else => "Nothing staged here.",
             }});
-            return;
+            return false;
         },
-        else => return say(v, t, e),
+        else => {
+            say(v, t, e);
+            return false;
+        },
     };
+    v.scm.stale = true;
+    v.review.stale = true;
+    v.diff_view.staged = null; // #415: read again
+    if (quiet) return true;
     v.say(.info, "{s} {s}.", .{ switch (op) {
         .stage_change => "Staged a change in",
         .stage_lines => "Staged lines in",
@@ -154,9 +179,7 @@ fn run(v: *View, op: Op) !void {
         .stage_file => "Staged",
         .unstage_file => "Unstaged",
     }, c.rel });
-    v.scm.stale = true;
-    v.review.stale = true;
-    v.diff_view.staged = null; // #415: read again
+    return true;
 }
 
 fn say(v: *View, t: Target, e: anyerror) void {

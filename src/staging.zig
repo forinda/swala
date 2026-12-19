@@ -67,28 +67,7 @@ pub const Ctx = struct {
     /// HEAD's entry for the file: its blob and mode; null when HEAD has
     /// none (or no commit yet).
     pub fn headEntry(c: *Ctx) Error!?Entry {
-        const a = c.arena.allocator();
-        var head_buf: [512]u8 = undefined;
-        const commit_id = ((c.repo.head(&head_buf) catch return error.Unreadable).oid) orelse return null;
-        const commit = (c.repo.read(a, commit_id) catch return error.Unreadable) orelse return error.Unreadable;
-        var oid = (object.Commit.parse(commit.data) catch return error.Unreadable).tree;
-        var parts = std.mem.splitScalar(u8, c.rel, '/');
-        while (parts.next()) |part| {
-            const tree = (c.repo.read(a, oid) catch return error.Unreadable) orelse return error.Unreadable;
-            if (tree.kind != .tree) return error.Unreadable;
-            var it: object.TreeIterator = .init(tree.data);
-            const entry = while (it.next() catch return error.Unreadable) |e| {
-                if (std.mem.eql(u8, e.name, part)) break e;
-            } else return null;
-            if (parts.peek() == null) {
-                const k = entry.kind() orelse return null;
-                if (k != .file and k != .executable) return error.NotTracked;
-                return .{ .oid = entry.oid, .mode = if (k == .executable) 0o100755 else 0o100644 };
-            }
-            if (entry.kind() != .tree) return null;
-            oid = entry.oid;
-        }
-        return null;
+        return headEntryIn(&c.repo, c.arena.allocator(), c.rel);
     }
 
     /// The index's stage-0 entry for the file; null when it has none.
@@ -103,24 +82,12 @@ pub const Ctx = struct {
     /// `indexEntry` from an index read already (`x`, this file's
     /// repository's): many files against one read.
     pub fn entryIn(c: *const Ctx, x: *const Index) Error!?Entry {
-        var conflicted = false;
-        for (x.entries) |e| if (std.mem.eql(u8, e.path, c.rel)) {
-            if (e.stage != 0) {
-                conflicted = true;
-                continue;
-            }
-            if (e.mode != 0o100644 and e.mode != 0o100755) return error.NotTracked;
-            return .{ .oid = e.oid, .mode = e.mode };
-        };
-        if (conflicted) return error.Conflicted;
-        return null;
+        return entryOf(x, c.rel);
     }
 
     /// A blob's bytes (in the arena).
     pub fn blob(c: *Ctx, oid: object.Oid) Error![]const u8 {
-        const o = (c.repo.read(c.arena.allocator(), oid) catch return error.Unreadable) orelse return error.Unreadable;
-        if (o.kind != .blob) return error.Unreadable;
-        return o.data;
+        return blobIn(&c.repo, c.arena.allocator(), oid);
     }
 
     /// The index's text for the file: its entry's blob, else HEAD's
@@ -169,6 +136,54 @@ pub const Ctx = struct {
         return st.permissions.toMode() & 0o100 != 0;
     }
 };
+
+/// HEAD's entry for path `rel` (`/`-separated) in `repo`, read into
+/// `a`: `Ctx.headEntry` with a repository opened already (#420).
+pub fn headEntryIn(repo: *Repo, a: std.mem.Allocator, rel: []const u8) Error!?Entry {
+    var head_buf: [512]u8 = undefined;
+    const commit_id = ((repo.head(&head_buf) catch return error.Unreadable).oid) orelse return null;
+    const commit = (repo.read(a, commit_id) catch return error.Unreadable) orelse return error.Unreadable;
+    var oid = (object.Commit.parse(commit.data) catch return error.Unreadable).tree;
+    var parts = std.mem.splitScalar(u8, rel, '/');
+    while (parts.next()) |part| {
+        const tree = (repo.read(a, oid) catch return error.Unreadable) orelse return error.Unreadable;
+        if (tree.kind != .tree) return error.Unreadable;
+        var it: object.TreeIterator = .init(tree.data);
+        const entry = while (it.next() catch return error.Unreadable) |e| {
+            if (std.mem.eql(u8, e.name, part)) break e;
+        } else return null;
+        if (parts.peek() == null) {
+            const k = entry.kind() orelse return null;
+            if (k != .file and k != .executable) return error.NotTracked;
+            return .{ .oid = entry.oid, .mode = if (k == .executable) 0o100755 else 0o100644 };
+        }
+        if (entry.kind() != .tree) return null;
+        oid = entry.oid;
+    }
+    return null;
+}
+
+/// The stage-0 entry for path `rel` in index `x` (`Ctx.entryIn`).
+pub fn entryOf(x: *const Index, rel: []const u8) Error!?Entry {
+    var conflicted = false;
+    for (x.entries) |e| if (std.mem.eql(u8, e.path, rel)) {
+        if (e.stage != 0) {
+            conflicted = true;
+            continue;
+        }
+        if (e.mode != 0o100644 and e.mode != 0o100755) return error.NotTracked;
+        return .{ .oid = e.oid, .mode = e.mode };
+    };
+    if (conflicted) return error.Conflicted;
+    return null;
+}
+
+/// A blob's bytes from `repo`, read into `a`.
+pub fn blobIn(repo: *Repo, a: std.mem.Allocator, oid: object.Oid) Error![]const u8 {
+    const o = (repo.read(a, oid) catch return error.Unreadable) orelse return error.Unreadable;
+    if (o.kind != .blob) return error.Unreadable;
+    return o.data;
+}
 
 pub const Entry = struct { oid: object.Oid, mode: u32 };
 
