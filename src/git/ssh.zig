@@ -202,17 +202,42 @@ pub const Conn = struct {
         if (c.child.stdin) |f| f.close(c.io);
         c.child.stdin = null;
         var err: [max_err]u8 = undefined;
-        var n: usize = 0;
-        var rb: [1024]u8 = undefined;
-        var r = c.child.stderr.?.readerStreaming(c.io, &rb);
-        while (n < err.len) {
-            const got = r.interface.readSliceShort(err[n..]) catch break;
-            if (got == 0) break;
-            n += got;
-        }
+        const n = c.drain(&err);
         _ = c.child.wait(c.io) catch {};
         c.waited = true;
         c.say(err[0..n]);
+    }
+
+    /// Our end of its stdout closed (more output fails rather than
+    /// blocking it), then its stderr read to the end: its last
+    /// `keep.len` bytes into `keep` (where ssh says why), the rest
+    /// dropped, so an ssh saying more than a pipe holds still gets to
+    /// exit (#469). Returns how many were kept.
+    fn drain(c: *Conn, keep: []u8) usize {
+        if (c.child.stdout) |f| f.close(c.io);
+        c.child.stdout = null;
+        const err_file = c.child.stderr orelse return 0;
+        var n: usize = 0;
+        var rb: [4096]u8 = undefined;
+        while (true) {
+            const got = err_file.readStreaming(c.io, &.{&rb}) catch break;
+            if (got == 0) break;
+            if (keep.len == 0) continue;
+            const piece = rb[0..got];
+            if (piece.len >= keep.len) {
+                @memcpy(keep, piece[piece.len - keep.len ..]);
+                n = keep.len;
+            } else {
+                const drop = (n + piece.len) -| keep.len;
+                if (drop > 0) {
+                    std.mem.copyForwards(u8, keep[0 .. n - drop], keep[drop..n]);
+                    n -= drop;
+                }
+                @memcpy(keep[n..][0..piece.len], piece);
+                n += piece.len;
+            }
+        }
+        return n;
     }
 
     fn say(c: *Conn, text: []const u8) void {
@@ -253,6 +278,7 @@ pub const Conn = struct {
         if (!c.waited) {
             if (c.child.stdin) |f| f.close(c.io);
             c.child.stdin = null;
+            _ = c.drain(&.{});
             if (comptime builtin.os.tag == .linux) if (c.child.id) |pid| {
                 var info: std.os.linux.siginfo_t = undefined;
                 while (true) {
@@ -466,4 +492,27 @@ test "scp-like with a user before a bracketed IPv6 host (#469)" {
     const v = (try parseUrl("[::1]:r.git")).?;
     try testing.expectEqualStrings("::1", v.host);
     try testing.expect(try parseUrl("C:/x/y") == null);
+}
+
+test "an ssh that says more than a pipe holds still ends: closed after its answer, or explained (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    // 1 MiB on stderr, then its answer (nothing), then out.
+    try writeFakeSsh(tmp.dir, "loud", "#!/bin/sh\nhead -c 1048576 /dev/zero | tr '\\0' x >&2\necho 'Permission denied (publickey).' >&2\nexit 255\n");
+    var env = try testEnv();
+    defer env.deinit();
+    const url = (try parseUrl("git@example.org:r.git")).?;
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const program = try std.fmt.bufPrint(&pb, "{s}/loud", .{root});
+    {
+        const c = try Conn.open(testing.allocator, testing.io, url, .upload_pack, .{ .program = program, .environ = &env });
+        c.close();
+    }
+    const c = try Conn.open(testing.allocator, testing.io, url, .upload_pack, .{ .program = program, .environ = &env });
+    defer c.close();
+    c.explain();
+    try testing.expect(std.mem.indexOf(u8, c.why(), "ssh-add") != null);
 }
