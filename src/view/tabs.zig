@@ -171,9 +171,22 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     }
     // Region lines (#169): under the strip, after each tab.
     try divider.horizontal(f, rect.x, rect.y + rect.h - @max(1, @round(f.scale)), rect.w);
-    for (f.semantics.nodes.items[first_node..]) |n| if (n.role == .tab and n.bounds.x + n.bounds.w < rect.x + rect.w) {
-        try divider.vertical(f, @round(n.bounds.x + n.bounds.w), rect.y, rect.h);
+    var tabs_end = rect.x;
+    for (f.semantics.nodes.items[first_node..]) |n| if (n.role == .tab) {
+        tabs_end = @max(tabs_end, n.bounds.x + n.bounds.w);
+        if (n.bounds.x + n.bounds.w < rect.x + rect.w) try divider.vertical(f, @round(n.bounds.x + n.bounds.w), rect.y, rect.h);
     };
+    // The shown file's changes against HEAD counted at the row's end
+    // (#419), where the tabs leave room.
+    const changes = v.git_marks.hunks.len;
+    if (changes > 0 and before != null and before.? >= off and v.git_marks.current(v.editor.buffer.changes)) {
+        const said = try std.fmt.allocPrint(f.arena, "{d} change{s} since the last commit", .{ changes, if (changes == 1) "" else "s" });
+        const small = f.theme.text.small;
+        const pad = @round(12 * f.scale);
+        const w = @ceil(zui.text.width(f.faces, said, small * f.scale));
+        if (rect.x + rect.w - pad - w > tabs_end + pad)
+            try zui.widgets.label(f, .{ .x = rect.x + rect.w - pad - w, .y = rect.y, .w = w, .h = rect.h }, said, .{ .size = small, .color = f.theme.colors.text_muted });
+    }
     if (r.moved) |m| {
         if (m.from < off or m.to < off) return changed_here; // the pages stay first
         const o = v.tabs.orderedRemove(m.from - off);

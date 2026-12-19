@@ -324,6 +324,13 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     took = true;
                     continue;
                 }
+                // A change's old lines shown in place (#419).
+                if (k.pressed and k.key == .escape and v.change_block != null and !v.palette_open and !f.escape_taken) {
+                    v.change_block = null;
+                    f.escape_taken = true;
+                    took = true;
+                    continue;
+                }
                 if (k.pressed and k.key == .escape and v.notice.revealed and !v.palette_open and !f.escape_taken) {
                     v.notice.revealed = false;
                     f.escape_taken = true;
@@ -633,6 +640,10 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
         },
         .toggle_source_control => if (!k.repeat) try v.toggleSourceControl(),
+        .switch_branch => if (!k.repeat) try @import("branches.zig").request(v),
+        .fetch => if (!k.repeat) try @import("fetching.zig").request(v),
+        .push => if (!k.repeat) try @import("fetching.zig").requestPush(v),
+        .force_push => if (!k.repeat) try @import("fetching.zig").requestForcePush(v),
         .show_plugins => if (!k.repeat) try v.showPlugins(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
         .restrict_folder => if (!k.repeat) try v.restrictFolder(),
@@ -916,7 +927,11 @@ pub fn showChange(v: *View) void {
     for (v.git_marks.hunks, 0..) |h, k| {
         const first = if (h.b_len == 0) @min(h.b, count -| 1) else h.b;
         const last = if (h.b_len == 0) first + 1 else h.b + h.b_len;
-        if (line >= first and line < last) return showChangeAt(v, @intCast(k));
+        if (line >= first and line < last) {
+            // In place (#419), and said, as before.
+            @import("change_block.zig").open(v, @intCast(k));
+            return showChangeAt(v, @intCast(k));
+        }
     }
     v.say(.info, "No change against HEAD on line {d}.", .{line + 1});
 }
@@ -1405,6 +1420,8 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         if ((try v.changedDocs(f.arena)).len == 0 or try hot_exit.keep(v, f.arena)) v.close(f) else v.close_dialog = true;
     }
     try v.saveChangesDialog(f);
+    try @import("scm_actions.zig").dialog(v, f);
+    try @import("branches.zig").build(v, f);
     // Where to save an untitled document: asked, then answered.
     try v.saveAs(f);
     // What to open (File › Open…): asked, then answered.
