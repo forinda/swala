@@ -231,15 +231,15 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
     }
     const g = v.geometry;
     const text = &v.editor.buffer.text;
-    const row = @floor((@as(f64, p.y) - g.line0_y) / g.line_h);
-    const row_y: f32 = @floatCast(g.line0_y + row * g.line_h);
+    const row_line = g.lineAt(@as(f64, p.y) - g.line0_y, std.math.maxInt(usize));
+    const row_y: f32 = @floatCast(g.y(row_line));
     // The character under the pointer (not the caret place nearest
     // it): half a column to the left, rounded; none past the line's
     // end or below the last line.
     const at = (try v.offsetAt(f, .{ .x = p.x - g.column_w / 2, .y = p.y })).at;
     const ls = text.lineStartAt(at);
     const le = text.lineEndAt(at);
-    const on_row = if (text.lineOf(at)) |l| @as(f64, @floatFromInt(l)) == row else true;
+    const on_row = if (text.lineOf(at)) |l| l == row_line else true;
     const x_of = struct {
         fn x(vv: *View, o: usize) f32 {
             return vv.geometry.text_x + @as(f32, @floatFromInt(vv.columnOf(undefined, o) catch 0)) * vv.geometry.column_w;

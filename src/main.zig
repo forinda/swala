@@ -2308,6 +2308,17 @@ test {
     _ = @import("git/index.zig");
     _ = @import("git/Repo.zig");
     _ = @import("git/status.zig");
+    _ = @import("git/refs.zig");
+    _ = @import("git/checkout.zig");
+    _ = @import("git/index_pack.zig");
+    _ = @import("git/pkt.zig");
+    _ = @import("git/protocol.zig");
+    _ = @import("git/credential.zig");
+    _ = @import("git/http.zig");
+    _ = @import("git/ssh.zig");
+    _ = @import("git/fetch.zig");
+    _ = @import("git/pack_write.zig");
+    _ = @import("git/push.zig");
     _ = @import("git/diff.zig");
     _ = @import("git_marks.zig");
     _ = @import("vim.zig");

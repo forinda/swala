@@ -120,6 +120,9 @@ test "diff view (#24): a change bar opens it at that change; Enter on a line goe
     try h.frame();
     h.clickNode(.button, "Changed line 16");
     try h.frame();
+    // The bar shows the old lines in place (#419); Open diff from there.
+    h.clickNode(.button, "Open diff");
+    try h.frame();
     try h.frame();
     try std.testing.expect(h.view.diff_view.shown);
     const row = nodeOf(&h.ui, .list_item, "Line 16 removed: l15") orelse return error.TestNoRow;
@@ -192,6 +195,9 @@ test "revert_change (#156): in the diff view, the selected row's change; the vie
     try h.view.run(.{ .select = .{ .tail = 60, .head = 60 } });
     try h.frame();
     h.clickNode(.button, "Changed line 16");
+    try h.frame();
+    // The bar shows the old lines in place (#419); Open diff from there.
+    h.clickNode(.button, "Open diff");
     try h.frame();
     try h.frame();
     // A change's first row says which change it is and how to revert it.
