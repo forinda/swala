@@ -1095,8 +1095,8 @@ const App = struct {
             return;
         };
         var updates: usize = 0;
-        if (page.index) |ix| for (page.installed) |p| if (plugin_index.find(ix, p.id)) |e| {
-            if (@import("settings_window.zig").isNewer(e.version, p.version)) updates += 1;
+        if (page.index) |ix| for (page.installed) |*p| {
+            if (@import("plugins_view.zig").offerFor(ix, p) != null) updates += 1;
         };
         v.plugin_updates = updates;
         const pv = @import("plugins_view.zig");
