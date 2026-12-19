@@ -585,6 +585,12 @@ pub fn deleteBranch(repo: *Repo, name: []const u8, expect: Oid) Error!void {
 
 /// Whether a linked worktree (`<common>/worktrees/*/HEAD`) has branch
 /// `name` checked out; one whose HEAD can't be read taken as having it.
+/// Whether a worktree other than this one has branch `name` checked
+/// out (one that can't be read counts).
+pub fn checkedOutElsewhere(repo: *Repo, name: []const u8) Error!bool {
+    return outElsewhere(repo, name);
+}
+
 fn outElsewhere(repo: *Repo, name: []const u8) Error!bool {
     // The worktree in use left out (its HEAD is the caller's to judge),
     // by its real path; the main worktree's HEAD and each linked one's
@@ -594,7 +600,11 @@ fn outElsewhere(repo: *Repo, name: []const u8) Error!bool {
     if (try headNames(repo, repo.common_dir, self, name)) return true;
     var db: [std.fs.max_path_bytes]u8 = undefined;
     const dir_path = std.fmt.bufPrint(&db, "{s}/worktrees", .{repo.common_dir}) catch return error.Unreadable;
-    var dir = std.Io.Dir.cwd().openDir(repo.io, dir_path, .{ .iterate = true }) catch return false;
+    // None is no linked worktree; one that can't be read might hide one.
+    var dir = std.Io.Dir.cwd().openDir(repo.io, dir_path, .{ .iterate = true }) catch |err| return switch (err) {
+        error.FileNotFound => false,
+        else => true,
+    };
     defer dir.close(repo.io);
     var it = dir.iterate();
     var n: usize = 0;
@@ -1224,6 +1234,17 @@ test "a config that can't be edited stops a rename or delete before any ref move
     defer w.deinit();
     try testing.expectError(error.CheckedOut, renameBranch(testing.allocator, &w, "main", "main2"));
     try testing.expectError(error.CheckedOut, deleteBranch(&w, "main", main_oid));
+    // The worktree list unreadable: refused, it might name one.
+    {
+        var gb: [std.fs.max_path_bytes]u8 = undefined;
+        const wts = try std.fmt.bufPrint(&gb, "{s}/.git/worktrees", .{root});
+        try std.Io.Dir.cwd().setFilePermissions(testing.io, wts, .fromMode(0o000), .{});
+        defer std.Io.Dir.cwd().setFilePermissions(testing.io, wts, .fromMode(0o755), .{}) catch {};
+        if (std.Io.Dir.cwd().openDir(testing.io, wts, .{ .iterate = true })) |d| {
+            var dd = d;
+            dd.close(testing.io); // root: nothing to show
+        } else |_| try testing.expectError(error.CheckedOut, renameBranch(testing.allocator, &r, "topic/a", "topic/b"));
+    }
     try renameBranch(testing.allocator, &w, "spare", "spare4");
     const head = (try git(wt, &.{ "symbolic-ref", "HEAD" })).?;
     defer testing.allocator.free(head);

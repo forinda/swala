@@ -247,7 +247,11 @@ pub const Remote = struct {
         var kept = true;
         var hops: u8 = 0;
         while (true) {
-            var got = try r.exchange(method, at, body, service, limits);
+            // One budget for the whole request: Net follows what's left
+            // once a hop has dropped the credentials (#469).
+            var lim = limits;
+            lim.redirects = limits.redirects - hops;
+            var got = try r.exchange(method, at, body, service, lim);
             got.carried = kept and std.mem.eql(u8, got.response.url, at);
             const st = got.response.status;
             if (st < 300 or st >= 400 or method != .GET or limits.redirects == 0) return got;
@@ -290,8 +294,17 @@ pub const Remote = struct {
                 r.say("the server redirected to another that wants a password: set the remote's URL to where it went", .{});
                 return error.AuthNeeded;
             }
+            const kept = got.carried;
             got.answer.deinit();
-            if (r.auth != null) return r.refused();
+            if (r.auth != null) {
+                // Erased only when the server they were sent to refused
+                // them, on a Remote reused too (#469).
+                if (!kept) {
+                    r.say("the server redirected to another that wants a password: set the remote's URL to where it went", .{});
+                    return error.AuthNeeded;
+                }
+                return r.refused();
+            }
             if (!sendsCredentials(r.https, r.loopback, r.proxied(r.https))) {
                 r.say("the server wants a password, and swala sends none over plain http", .{});
                 return error.Insecure;
@@ -624,6 +637,23 @@ const Server = struct {
                 return true;
             }
         }
+        // /long.git: a login sent on to the other server's /chain4/,
+        // four more hops to its /repo.git: six in all (#469).
+        if (std.mem.startsWith(u8, target, "/long.git/")) {
+            if (header(head, "authorization") == null) {
+                try w.writeAll("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return true;
+            }
+            try w.print("HTTP/1.1 301 Moved\r\nLocation: http://127.0.0.1:{d}/chain4/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{s.other});
+            return true;
+        }
+        if (std.mem.startsWith(u8, target, "/chain") and target.len > 7) {
+            const k = target[6] - '0';
+            if (k == 0) {
+                try w.writeAll("HTTP/1.1 301 Moved\r\nLocation: /repo.git/info/refs?service=git-upload-pack\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            } else try w.print("HTTP/1.1 301 Moved\r\nLocation: /chain{d}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{k - 1});
+            return true;
+        }
         if (std.mem.startsWith(u8, target, "/bounced401.git/")) {
             try w.writeAll("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             return true;
@@ -950,6 +980,32 @@ test "a login dropped on a redirect there and back isn't erased by the 401 that 
         const log = try rig.tmp.dir.readFileAlloc(testing.io, "log", testing.allocator, .limited(4096));
         defer testing.allocator.free(log);
         try testing.expectEqualStrings("get\n", log);
+    }
+    // The same Remote asked again, its login set: the 401 after A→B→A
+    // still erases nothing.
+    {
+        rig.tmp.dir.deleteFile(testing.io, "log") catch {};
+        var ubuf: [128]u8 = undefined;
+        var remote = try Remote.open(testing.allocator, testing.io, rig.url(&ubuf, "/round401.git"), .{ .helpers = &.{helper} });
+        defer remote.deinit();
+        for (0..2) |_| if (remote.advertise(.upload_pack)) |a| {
+            var x = a;
+            x.deinit();
+        } else |e| try testing.expect(e != error.AuthFailed);
+        const log = try rig.tmp.dir.readFileAlloc(testing.io, "log", testing.allocator, .limited(4096));
+        defer testing.allocator.free(log);
+        try testing.expectEqualStrings("get\n", log);
+    }
+    // Five redirects in all, whoever follows them: the sixth fails.
+    {
+        var ubuf: [128]u8 = undefined;
+        var remote = try Remote.open(testing.allocator, testing.io, rig.url(&ubuf, "/long.git"), .{ .helpers = &.{helper} });
+        defer remote.deinit();
+        if (remote.advertise(.upload_pack)) |a| {
+            var x = a;
+            x.deinit();
+            return error.TestUnexpectedResult;
+        } else |_| {}
     }
 }
 

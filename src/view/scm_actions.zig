@@ -14,6 +14,7 @@ const View = @import("../view.zig").View;
 const Buffer = @import("../Editor.zig").Buffer;
 const scm = @import("../scm_panel.zig");
 const SourceControl = scm.SourceControl;
+const write = @import("../git/write.zig");
 const staging = @import("../staging.zig");
 const stage = @import("stage.zig");
 
@@ -27,9 +28,19 @@ pub const Ask = struct {
     /// The file's path in the work tree: `full`'s last `rel_len` bytes.
     rel_len: usize = 0,
     code: u8 = 0,
+    /// For `all`: the rows the question was about, as they were when it
+    /// opened (each `full`, `rel_len`, `code`), and the folder open then;
+    /// rows come since aren't rolled back (#469).
+    rows: std.ArrayList(Row) = .empty,
+    root: std.ArrayList(u8) = .empty,
+
+    pub const Row = struct { full: []u8, rel_len: usize, code: u8 };
 
     pub fn deinit(a: *Ask, gpa: std.mem.Allocator) void {
         a.full.deinit(gpa);
+        for (a.rows.items) |r| gpa.free(r.full);
+        a.rows.deinit(gpa);
+        a.root.deinit(gpa);
     }
 
     fn rel(a: *const Ask) []const u8 {
@@ -86,7 +97,22 @@ fn ask(v: *View, a: Ask, full: []const u8, rel: []const u8) !void {
     v.scm_ask = a;
     try v.scm_ask.?.full.appendSlice(v.editor.gpa, full);
     v.scm_ask.?.rel_len = rel.len;
+    if (a.all) {
+        const q = &v.scm_ask.?;
+        try q.root.appendSlice(v.editor.gpa, v.project.root);
+        for (v.scm.rows()) |r| if (r.code != 0 and r.group == .unstaged) {
+            const full_ = try v.editor.gpa.dupe(u8, r.full);
+            errdefer v.editor.gpa.free(full_);
+            try q.rows.append(v.editor.gpa, .{ .full = full_, .rel_len = r.text.len, .code = r.code });
+        };
+    }
     v.scm_ask_open = true;
+}
+
+/// Whether Source Control still lists `row` with the same letter, unstaged.
+fn stillListed(v: *View, row: Ask.Row) bool {
+    for (v.scm.rows()) |r| if (r.group == .unstaged and r.code == row.code and std.mem.eql(u8, r.full, row.full)) return true;
+    return false;
 }
 
 /// The question, while one waits: "Roll Back Changes?" with Cancel and
@@ -97,7 +123,7 @@ pub fn dialog(v: *View, f: *zui.Ui.Frame) !void {
     const gpa = v.editor.gpa;
     var untracked: usize = 0;
     var files: usize = 0;
-    if (a.all) for (v.scm.rows()) |r| if (r.code != 0 and r.group == .unstaged) {
+    if (a.all) for (a.rows.items) |r| {
         files += 1;
         if (r.code == 'U') untracked += 1;
     };
@@ -133,17 +159,38 @@ pub fn dialog(v: *View, f: *zui.Ui.Frame) !void {
         return;
     }
     if (a.all) {
+        if (!std.mem.eql(u8, a.root.items, v.project.root)) {
+            v.say(.info, "Another folder is open now: nothing rolled back.", .{});
+            return drop(v);
+        }
         var done: usize = 0;
         var left: usize = 0;
-        for (v.scm.rows()) |row| if (row.code != 0 and row.group == .unstaged) {
-            if (try rollBack(v, row.full, row.text, row.code)) done += 1 else left += 1;
-        };
-        // One refused alone: its reason (said by rollBack) stays.
-        if (left == 0)
-            v.say(.info, "Rolled back {d} file{s}.", .{ done, if (done == 1) "" else "s" })
-        else if (done > 0 or left > 1)
-            v.say(.warning, "Rolled back {d} file{s}; {d} left as {s} (unsaved edits, or see the log).", .{ done, if (done == 1) "" else "s", left, if (left == 1) "it was" else "they were" });
-    } else if (try rollBack(v, a.full.items, a.rel(), a.code)) {
+        var stale: usize = 0;
+        for (a.rows.items) |row| {
+            // Gone from the list, or changed in kind, since it was asked.
+            if (!stillListed(v, row)) {
+                left += 1;
+                continue;
+            }
+            switch (try rollBack(v, row.full, row.full[row.full.len - row.rel_len ..], row.code)) {
+                .done => done += 1,
+                .stale => {
+                    done += 1;
+                    stale += 1;
+                },
+                .refused => left += 1,
+            }
+        }
+        const s_ = if (done == 1) "" else "s";
+        // One refused alone: its reason (said by rollBack) stays; so does
+        // a lone tab that couldn't read its file again.
+        if (left == 0 and stale == 0)
+            v.say(.info, "Rolled back {d} file{s}.", .{ done, s_ })
+        else if (left == 0 and stale > 0) {
+            if (done > 1) v.say(.warning, "Rolled back {d} files; {d} of their tabs couldn't read them again: close and reopen them.", .{ done, stale });
+        } else if (done > 0 or left > 1)
+            v.say(.warning, "Rolled back {d} file{s}{s}; {d} left as {s} (unsaved edits, changed since you were asked, or see the log).", .{ done, s_, if (stale > 0) " (some tabs not read again)" else "", left, if (left == 1) "it was" else "they were" });
+    } else if (try rollBack(v, a.full.items, a.rel(), a.code) == .done) {
         v.say(.info, "{s} {s}.", .{ if (a.code == 'U') "Deleted" else "Rolled back", name });
     }
     _ = gpa;
@@ -160,14 +207,18 @@ fn drop(v: *View) void {
 /// folder open's repository, its folder within the work tree (no link
 /// out of it), and an untracked one only while the index still hasn't
 /// it.
-pub fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !bool {
+/// What `rollBack` did: `stale` the file restored but its tab not
+/// read again (said).
+pub const Rolled = enum { done, stale, refused };
+
+pub fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !Rolled {
     const gpa = v.editor.gpa;
-    const fs = v.files orelse return false;
+    const fs = v.files orelse return .refused;
     const io = fs.io;
     const open = fs.find(full);
     if (open) |o| if (o.doc.modified()) {
         v.say(.info, "Save or undo your edits to {s} first.", .{rel});
-        return false;
+        return .refused;
     };
     defer {
         v.scm.stale = true;
@@ -178,60 +229,71 @@ pub fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !bool {
     // out of it isn't): `Ctx.open`.
     var c = (staging.Ctx.open(gpa, io, full) catch |e| {
         v.say(.warning, "{s}: Git's index couldn't be read ({t}).", .{ rel, e });
-        return false;
+        return .refused;
     }) orelse {
         v.say(.info, "{s}: its folder isn't in the repository's work tree (gone, or a link out of it).", .{rel});
-        return false;
+        return .refused;
     };
     defer c.deinit();
-    const tree = c.repo.work_tree orelse return false;
+    const tree = c.repo.work_tree orelse return .refused;
     if (!try sameRepo(gpa, io, v.project.root, tree)) {
         v.say(.info, "{s} isn't in the folder open's repository: left as it is.", .{rel});
-        return false;
+        return .refused;
     }
     // Still the file the row named: a folder made a link to another
     // folder of the repository resolves to another file (#469).
     if (!staging.samePath(c.rel, rel)) {
         v.say(.info, "{s} is now {s} (a folder became a link): left as it is.", .{ rel, c.rel });
-        return false;
+        return .refused;
     }
     var wt = std.Io.Dir.cwd().openDir(io, tree, .{}) catch |e| {
         v.say(.warning, "{s} couldn't be reached ({t}).", .{ rel, e });
-        return false;
+        return .refused;
     };
     defer wt.close(io);
     const entry = (indexEntryOf(&c) catch |e| {
         v.say(.warning, "{s}: Git's index couldn't be read ({t}).", .{ rel, e });
-        return false;
+        return .refused;
     });
     if (code == 'U') {
         if (entry != null) {
             v.say(.info, "{s} is in Git's index now: not deleted.", .{rel});
-            return false;
+            return .refused;
+        }
+        // Under the index's lock, read again: another git staging it
+        // meanwhile keeps it (#469).
+        var lock = write.Lock.take(&c.repo) catch {
+            v.say(.info, "Another git command holds the index (index.lock): {s} not deleted.", .{rel});
+            return .refused;
+        };
+        defer lock.drop(&c.repo);
+        if ((indexEntryOf(&c) catch null) != null) {
+            v.say(.info, "{s} is in Git's index now: not deleted.", .{rel});
+            return .refused;
         }
         wt.deleteFile(io, c.rel) catch |e| {
             v.say(.warning, "{s} couldn't be deleted ({t}).", .{ rel, e });
-            return false;
+            return .refused;
         };
-        return true;
+        return .done;
     }
     const e = entry orelse {
         v.say(.info, "{s} isn't in Git's index.", .{rel});
-        return false;
+        return .refused;
     };
     const text = try c.blob(e.oid);
     const link = e.mode == 0o120000;
     writeReplacing(io, wt, c.rel, text, if (link) .link else if (e.mode == 0o100755) .executable else .plain) catch |err| {
         v.say(.warning, "{s} couldn't be written ({t}).", .{ rel, err });
-        return false;
+        return .refused;
     };
     // Open: its document takes the file's text back as one undo step,
     // marked saved (a link's target isn't text to show).
     if (open) |o| if (!link) o.doc.reload() catch |err| {
         v.say(.warning, "{s} was rolled back, but its tab couldn't read it again ({t}).", .{ rel, err });
-        return false;
+        return .stale;
     };
-    return true;
+    return .done;
 }
 
 /// Whether `tree` is the work tree of the repository the folder `root`

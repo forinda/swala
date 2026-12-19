@@ -137,8 +137,11 @@ pub fn plan(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, from: ?Oid, to: Oid
     if (blocked.items.len > 0)
         return .{ .arena = arena, .changes = changes.items, .blocked = blocked.items, .index_version = version, .entries = entries };
     for (changes.items) |*c| if (c.from != null) if (entryAt(entries, c.path)) |e| if (e.skip_worktree) {
-        _ = dir.statFile(io, c.path, .{ .follow_symlinks = false }) catch {
-            c.absent = true;
+        // Only a path that isn't there is absent: a folder that can't be
+        // searched says nothing (#469).
+        _ = dir.statFile(io, c.path, .{ .follow_symlinks = false }) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir => c.absent = true,
+            else => {},
         };
     };
     for (changes.items) |c| {
@@ -157,7 +160,10 @@ pub fn plan(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, from: ?Oid, to: Oid
 /// there doesn't: git leaves those out of the work tree).
 fn differsOnDisk(io: std.Io, dir: std.Io.Dir, e: index.Entry, config: status_.Config) bool {
     if (e.skip_worktree) {
-        _ = dir.statFile(io, e.path, .{ .follow_symlinks = false }) catch return false;
+        _ = dir.statFile(io, e.path, .{ .follow_symlinks = false }) catch |err| return switch (err) {
+            error.FileNotFound, error.NotDir => false,
+            else => true,
+        };
     }
     return status_.changedOnDisk(io, dir, e, config);
 }
@@ -362,7 +368,10 @@ pub fn apply(io: std.Io, repo: *Repo, p: *const Plan) Error!void {
             // Sparse and not there when planned, nor now: as planned
             // (git leaves those out of the work tree). Gone since, or
             // there now, is checked.
-            if (c.absent) if (dir.statFile(io, c.path, .{ .follow_symlinks = false })) |_| {} else |_| continue;
+            if (c.absent) if (dir.statFile(io, c.path, .{ .follow_symlinks = false })) |_| {} else |err| switch (err) {
+                error.FileNotFound, error.NotDir => continue,
+                else => return error.Changed,
+            };
             if (status_.changedOnDisk(io, dir, e, config)) return error.Changed;
         } else if (dir.statFile(io, c.path, .{ .follow_symlinks = false })) |st| {
             // A folder there is the old tree's, emptied first (the plan
@@ -832,6 +841,38 @@ test "a sparse file left out of the work tree and deleted by the switch: switche
     defer p.deinit();
     try testing.expectEqual(0, p.blocked.len);
     try apply(testing.io, &r, &p);
+}
+
+test "a sparse file that can't be looked at isn't taken as absent: blocked, nothing deleted (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    // main: a and z/b; side: neither.
+    try gitDo(root, &.{ "init", "-q" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a", .data = "a\n" });
+    try tmp.dir.createDirPath(testing.io, "z");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "z/b", .data = "b\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "keep", .data = "k\n" });
+    try gitDo(root, &.{ "add", "." });
+    try gitDo(root, &.{ "commit", "-q", "-m", "main" });
+    try gitDo(root, &.{ "branch", "-q", "-M", "main" });
+    try gitDo(root, &.{ "checkout", "-q", "-b", "side" });
+    try gitDo(root, &.{ "rm", "-q", "a", "z/b" });
+    try gitDo(root, &.{ "commit", "-q", "-m", "side" });
+    try gitDo(root, &.{ "checkout", "-q", "main" });
+    try gitDo(root, &.{ "update-index", "--skip-worktree", "z/b" });
+    try tmp.dir.setFilePermissions(testing.io, "z", .fromMode(0o000), .{});
+    defer tmp.dir.setFilePermissions(testing.io, "z", .fromMode(0o755), .{}) catch {};
+    // Searchable after all (run as root): nothing to show.
+    if (tmp.dir.statFile(testing.io, "z/b", .{})) |_| return error.SkipZigTest else |_| {}
+    var r = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+    defer r.deinit();
+    var p = try plan(testing.allocator, testing.io, &r, try oidOf(&r, "refs/heads/main"), try oidOf(&r, "refs/heads/side"));
+    defer p.deinit();
+    if (p.blocked.len == 0) apply(testing.io, &r, &p) catch {};
+    _ = try tmp.dir.statFile(testing.io, "a", .{});
 }
 
 test "a sparse file there when planned and deleted before the switch applies: refused (#469)" {

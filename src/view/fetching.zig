@@ -272,7 +272,7 @@ const Job = struct {
         }
         if (failed.items.len > 0) w.print("{s}Couldn't fetch {s}.", .{ if (w.buffered().len > 0) " " else "", failed.items }) catch {};
         j.said_len = w.buffered().len;
-        j.tone = if (failed.items.len > 0 or refused.items.len > 0) .warning else if (j.quiet) .none else .info;
+        j.tone = if (failed.items.len > 0 or refused.items.len > 0 or held.items.len > 0) .warning else if (j.quiet) .none else .info;
     }
 
     /// Waits for the thread and frees the job.

@@ -256,3 +256,21 @@ test "push (#469): an upstream remote that isn't configured stops the push; orig
     defer std.testing.allocator.free(ours);
     try std.testing.expect(!std.mem.eql(u8, theirs, ours));
 }
+
+test "fetch (#469): an autofetch that couldn't update the branch checked out says so" {
+    var r: Rig = undefined;
+    try r.init(fake_ssh);
+    defer r.deinit();
+    try gitDo(r.dst, &.{ "branch", "-M", "main" });
+    try gitDo(r.dst, &.{ "config", "remote.origin.fetch", "+refs/heads/main:refs/heads/main" });
+    r.h.view.notice.len = 0;
+    try r.h.view.trust.set(std.testing.allocator, r.dst, true);
+    r.h.view.options.git_autofetch = true;
+    try r.h.frame();
+    try std.testing.expect(r.h.view.fetcher.busy());
+    try r.settle();
+    if (std.mem.indexOf(u8, r.h.view.notice.text(), "checked out") == null) {
+        std.debug.print("notice: {s}\n", .{r.h.view.notice.text()});
+        return error.TestUnexpectedResult;
+    }
+}

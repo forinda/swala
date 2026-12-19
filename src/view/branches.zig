@@ -537,11 +537,17 @@ fn moveTo(v: *View, repo: *Repo, to: Oid, what: []const u8) !bool {
     };
     // The open files it changed, as they are now; a tab whose file went,
     // or couldn't be read again, said (it shows the old branch's text).
+    // Nothing here fails the switch: it's done (#469); a path that
+    // doesn't fit is a tab left as it was.
     var stale: usize = 0;
     var first: ?[]const u8 = null;
     if (v.files) |fs| for (plan.changes) |c| {
-        const full = try std.fs.path.join(gpa, &.{ root, c.path });
-        defer gpa.free(full);
+        var fb: [std.fs.max_path_bytes]u8 = undefined;
+        const full = std.fmt.bufPrint(&fb, "{s}{c}{s}", .{ root, std.fs.path.sep, c.path }) catch {
+            stale += 1;
+            if (first == null) first = c.path;
+            continue;
+        };
         const o = fs.find(full) orelse continue;
         const ok = if (c.to == null) false else if (o.doc.reload()) |_| true else |e| blk: {
             log.info("branches: {s} not reloaded: {t}", .{ c.path, e });
@@ -553,7 +559,8 @@ fn moveTo(v: *View, repo: *Repo, to: Oid, what: []const u8) !bool {
         }
     };
     if (stale > 0) {
-        const note = std.fmt.bufPrint(&v.branches.stale_buf, "{s}{s} open in a tab isn't the branch's now (gone, or not read again): close it or reopen it.", .{ first.?, if (stale > 1) " and others" else "" }) catch v.branches.stale_buf[0..0];
+        const name = first.?[0..@min(first.?.len, 120)];
+        const note = std.fmt.bufPrint(&v.branches.stale_buf, "A tab isn't the branch's now (gone, or not read again): {s}{s}{s}; close it or reopen it.", .{ name, if (name.len < first.?.len) "…" else "", if (stale > 1) " and others" else "" }) catch v.branches.stale_buf[0..0];
         v.branches.stale_len = note.len;
     }
     return true;
@@ -566,7 +573,8 @@ fn done(v: *View, tone: enum { info, warning }, comptime fmt: []const u8, args: 
     defer p.stale_len = 0;
     var buf: [600]u8 = undefined;
     const text = std.fmt.bufPrint(&buf, fmt, args) catch buf[0..0];
-    if (p.stale_len > 0) return v.say(.warning, "{s} {s}", .{ text, p.stale_buf[0..p.stale_len] });
+    // The stale tab first: a long result can't cut it off (#469).
+    if (p.stale_len > 0) return v.say(.warning, "{s} {s}", .{ p.stale_buf[0..p.stale_len], text });
     switch (tone) {
         .info => v.say(.info, "{s}", .{text}),
         .warning => v.say(.warning, "{s}", .{text}),
@@ -632,6 +640,11 @@ fn switchRemote(v: *View, repo: *Repo, name: []const u8) !void {
 fn unmake(v: *View, repo: *Repo, branch: []const u8, oid: Oid) void {
     var buf: [256]u8 = undefined;
     const ref = std.fmt.bufPrint(&buf, "refs/heads/{s}", .{branch}) catch return;
+    // Another worktree may have checked it out meanwhile: left for it.
+    if (refs.checkedOutElsewhere(repo, branch) catch true) {
+        v.say(.warning, "Not switched; the branch {s} made for it is checked out in another worktree now, so it's kept.", .{branch});
+        return;
+    }
     refs.deleteRef(repo, ref, .{ .is = oid }) catch |e| {
         log.warn("branches: {s} made for the switch couldn't be taken back: {t}", .{ branch, e });
         v.say(.warning, "Not switched; the branch {s} made for it is still there ({s}): delete it if you don't want it.", .{ branch, refusal(e) });

@@ -29,6 +29,10 @@ pub const Marks = struct {
     gpa: ?std.mem.Allocator = null,
     /// The file the marks are for; empty before the first.
     path: std.ArrayList(u8) = .empty,
+    /// The opening of the file they're for (`Files.Open.serial`; 0 none):
+    /// a file closed and opened again starts its count of changes over,
+    /// so its path and count alone don't tell them apart (#469).
+    owner: u64 = 0,
     /// HEAD's text of `path` (CRLF read as LF when the file is); null
     /// when not in HEAD or not in a repository: no marks.
     base: ?[]u8 = null,
@@ -94,6 +98,15 @@ pub const Marks = struct {
 
     /// HEAD may have moved: read it again at the next `poll`.
     pub fn stale(m: *Marks) void {
+        m.base_read = false;
+    }
+
+    /// For the opening `serial` from now on: another's marks dropped
+    /// (the next `poll` reads them afresh).
+    pub fn own(m: *Marks, serial: u64) void {
+        if (m.owner == serial) return;
+        m.owner = serial;
+        m.path.clearRetainingCapacity();
         m.base_read = false;
     }
 

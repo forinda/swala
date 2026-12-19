@@ -26,9 +26,11 @@ const diff = @import("git/diff.zig");
 /// A repository's index, read.
 pub const Index = @import("git/index.zig").Index;
 
-/// Two repository-relative paths the same, a backslash and `/` alike (Windows
-/// paths come both ways).
+/// Two repository-relative paths the same: on Windows a backslash and
+/// `/` alike (its paths come both ways), elsewhere byte for byte.
 pub fn samePath(x: []const u8, y: []const u8) bool {
+    // Elsewhere a backslash is a byte of a name (#469).
+    if (comptime @import("builtin").os.tag != .windows) return std.mem.eql(u8, x, y);
     if (x.len != y.len) return false;
     for (x, y) |a, b| {
         const na: u8 = if (a == '\\') '/' else a;
@@ -920,4 +922,10 @@ test "staging (#469): a line beside a deletion staged already stages, the deleti
     defer c.deinit();
     try stageLines(&c, &.{0}, &.{0});
     try testing.expectEqualStrings("X\nc\n", try c.indexText());
+}
+
+test "samePath: a backslash is a separator on Windows only (#469)" {
+    try std.testing.expect(samePath("a/b/f", "a/b/f"));
+    try std.testing.expect(!samePath("a/b/f", "a/c/f"));
+    try std.testing.expectEqual(@import("builtin").os.tag == .windows, samePath("a\\b/f", "a/b/f"));
 }

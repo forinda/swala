@@ -222,8 +222,11 @@ pub const Conn = struct {
             const stopping = c.tail.stop.load(.acquire);
             var pfd = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
             _ = linux.poll(&pfd, 1, if (stopping) 0 else 50);
+            // A batch at most: the stop flag is looked at again between
+            // batches, so stderr that never runs dry doesn't hold it
+            // (#469).
             var reads: usize = 0;
-            while (!stopping or reads < 64) : (reads += 1) {
+            while (reads < 64) : (reads += 1) {
                 const rc = linux.read(fd, &rb, rb.len);
                 switch (linux.errno(rc)) {
                     .SUCCESS => {
@@ -585,8 +588,12 @@ test "ssh's failures said with what to do: a refused key, an unknown host" {
         const Probe = struct {
             c: *Conn,
             early: bool = false,
+            /// Still not reaped: waitid finds it (ECHILD once reaped).
             fn forget(pr: *@This()) void {
-                pr.early = !pr.c.waited;
+                const linux = std.os.linux;
+                var info = std.mem.zeroes(linux.siginfo_t);
+                const rc = linux.waitid(.PID, pr.c.child.id.?, &info, linux.W.EXITED | linux.W.NOHANG | linux.W.NOWAIT, null);
+                pr.early = linux.errno(rc) == .SUCCESS;
             }
         };
         var probe: Probe = .{ .c = c };
@@ -656,10 +663,13 @@ test "ssh's stderr drained while it runs, its life bounded: chatty mid-exchange,
     try writeFakeSsh(tmp.dir, "holder", "#!/bin/sh\nsleep 4 >&2 &\necho 'Permission denied (publickey).' >&2\nexit 255\n");
     // Never ends on its own.
     try writeFakeSsh(tmp.dir, "stuck", "#!/bin/sh\nexec sleep 30\n");
+    // Leaves a process writing stderr without a pause (gone by itself
+    // after 6 s).
+    try writeFakeSsh(tmp.dir, "spewer", "#!/bin/sh\ntimeout 6 yes >&2 &\necho 'Permission denied (publickey).' >&2\nexit 255\n");
     var env = try testEnv();
     defer env.deinit();
     const url = (try parseUrl("git@example.org:r.git")).?;
-    for ([_][]const u8{ "chatty", "holder", "stuck" }) |name| {
+    for ([_][]const u8{ "chatty", "holder", "stuck", "spewer" }) |name| {
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         const program = try std.fmt.bufPrint(&pb, "{s}/{s}", .{ root, name });
         const started = std.Io.Timestamp.now(testing.io, .awake);
@@ -669,7 +679,7 @@ test "ssh's stderr drained while it runs, its life bounded: chatty mid-exchange,
         if (!std.mem.eql(u8, name, "stuck")) {
             _ = s.readCaps(c.reader()) catch {};
             c.explain(null);
-            try testing.expect(std.mem.indexOf(u8, c.why(), "ssh-add") != null);
+            if (!std.mem.eql(u8, name, "spewer")) try testing.expect(std.mem.indexOf(u8, c.why(), "ssh-add") != null);
         }
         c.close();
         try testing.expect(started.untilNow(testing.io, .awake).toMilliseconds() < 3500);

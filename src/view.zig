@@ -1086,6 +1086,15 @@ pub const View = struct {
         return false;
     }
 
+    /// The serial of the opening shown (`Files.Open.serial`), 0 for
+    /// none or text not in `files`.
+    pub fn openingSerial(v: *const View) u64 {
+        const fs = v.files orelse return 0;
+        const doc = v.document orelse return 0;
+        for (fs.list.items) |o| if (&o.doc == doc) return o.serial;
+        return 0;
+    }
+
     pub fn pageShown(v: *const View) bool {
         return v.welcome_shown or v.settings_shown or v.about_shown or v.plugin_tab_shown;
     }
@@ -1435,8 +1444,10 @@ pub const View = struct {
         if (!f.focused and v.was_focused) try @import("view/lsp_info.zig").focusLost(v);
         v.was_focused = f.focused;
         // The file shown against HEAD (#23), off the frame thread.
-        if (v.project.background) |bg| if (v.document) |d| if (!d.isUntitled())
+        if (v.project.background) |bg| if (v.document) |d| if (!d.isUntitled()) {
+            v.git_marks.own(v.openingSerial());
             v.git_marks.poll(v.editor.gpa, bg.io, d.path, d.eol == .crlf, &v.editor.buffer.text, v.editor.buffer.changes, bg.wake);
+        };
         // The file shown, revealed in the explorer when it changes (#147).
         if (v.explorer.shown and !v.scm.shown) if (v.document) |d| if (!d.isUntitled() and !std.mem.eql(u8, d.path, v.explorer.revealed.items)) {
             v.explorer.revealed.clearRetainingCapacity();

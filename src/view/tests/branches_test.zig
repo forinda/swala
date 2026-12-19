@@ -496,6 +496,7 @@ test "branches (#469): a tab the switch left stale is said in the notice that en
     try expectGit(r.root, &.{ "symbolic-ref", "HEAD" }, "refs/heads/side\n");
     try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "Switched to side") != null);
     try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "isn't the branch's") != null);
+    try std.testing.expect(std.mem.startsWith(u8, r.h.view.notice.text(), "A tab isn't the branch's now"));
 }
 
 test "branches (#469): a refused switch to a remote branch takes the local one it made back, the config locked or not" {

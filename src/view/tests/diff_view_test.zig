@@ -556,3 +556,51 @@ test "revert_file (#469): marks read for the file shown before don't roll back t
     defer std.testing.allocator.free(after);
     try std.testing.expectEqualStrings(before, after);
 }
+
+test "revert_file (#469): marks of the file's last opening aren't this opening's, its count of changes the same or not" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    const path = h.view.document.?.path;
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    @memcpy(pb[0..path.len], path);
+    const fs = &p.files.?;
+    try @import("../tabs.zig").closeTabNow(&h.view, fs.find(pb[0..path.len]).?);
+    try h.view.showOpen(try fs.open(pb[0..path.len]));
+    const before = try h.view.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(before);
+    h.view.git_marks.changes = h.view.editor.buffer.changes;
+    try harness.runJsonForTest(&h.view, "{\"revert_file\": {}}");
+    const after = try h.view.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(after);
+    try std.testing.expectEqualStrings(before, after);
+}
+
+test "revert_file (#469): nothing rolled back while the text is hidden (Welcome over it)" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try harness.runJsonForTest(&h.view, "{\"show_welcome\": {}}");
+    try h.frame();
+    try std.testing.expect(@import("../input.zig").textHidden(&h.view));
+    try @import("../input.zig").revertFile(&h.view);
+    const after = try h.view.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(after);
+    try std.testing.expect(std.mem.indexOf(u8, after, "changed 15") != null);
+}

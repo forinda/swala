@@ -446,7 +446,7 @@ test "source control (#469): a roll back makes a link a link, an open file execu
     // The tracked link made a file: back as the link.
     try tmp.dir.deleteFile(std.testing.io, "link");
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "link", .data = "x\n" });
-    try std.testing.expect(try actions.rollBack(&h.view, try std.fmt.bufPrint(&pb, "{s}/link", .{root}), "link", 'T'));
+    try std.testing.expect(try actions.rollBack(&h.view, try std.fmt.bufPrint(&pb, "{s}/link", .{root}), "link", 'T') == .done);
     var lb: [64]u8 = undefined;
     try std.testing.expectEqualStrings("target.txt", lb[0..try tmp.dir.readLink(std.testing.io, "link", &lb)]);
     // The script, executable in the index, open, edited on disk without
@@ -456,7 +456,7 @@ test "source control (#469): a roll back makes a link a link, an open file execu
     try tmp.dir.setFilePermissions(std.testing.io, "script.sh", .fromMode(0o644), .{});
     const script = try std.fmt.bufPrint(&pb, "{s}/script.sh", .{root});
     _ = try h.view.openFile(script);
-    try std.testing.expect(try actions.rollBack(&h.view, script, "script.sh", 'M'));
+    try std.testing.expect(try actions.rollBack(&h.view, script, "script.sh", 'M') == .done);
     const st = try tmp.dir.statFile(std.testing.io, "script.sh", .{});
     try std.testing.expect(st.permissions.toMode() & 0o111 != 0);
     // An open file deleted: its document takes the text back, and saves
@@ -466,12 +466,12 @@ test "source control (#469): a roll back makes a link a link, an open file execu
     _ = try h.view.openFile(same);
     const doc = &h.view.files.?.find(same).?.doc;
     try tmp.dir.deleteFile(std.testing.io, "same.txt");
-    try std.testing.expect(try actions.rollBack(&h.view, same, "same.txt", 'D'));
+    try std.testing.expect(try actions.rollBack(&h.view, same, "same.txt", 'D') == .done);
     try doc.editor.buffer.edit(@import("../../Buffer.zig").local, &.{.{ .from = 0, .to = 0, .text = "more " }});
     try doc.save();
     // An untracked file staged since it was listed: not deleted.
     try gitIn(root, &.{ "add", "untracked.txt" });
-    try std.testing.expect(!try actions.rollBack(&h.view, try std.fmt.bufPrint(&pb, "{s}/untracked.txt", .{root}), "untracked.txt", 'U'));
+    try std.testing.expect(try actions.rollBack(&h.view, try std.fmt.bufPrint(&pb, "{s}/untracked.txt", .{root}), "untracked.txt", 'U') != .done);
     _ = try tmp.dir.statFile(std.testing.io, "untracked.txt", .{});
     // A file of a repository not the folder open's: left alone.
     var other = std.testing.tmpDir(.{});
@@ -480,7 +480,7 @@ test "source control (#469): a roll back makes a link a link, an open file execu
     const oroot = ob[0..try other.dir.realPathFile(std.testing.io, ".", &ob)];
     try gitIn(oroot, &.{ "init", "-q" });
     try other.dir.writeFile(std.testing.io, .{ .sub_path = "u.txt", .data = "keep\n" });
-    try std.testing.expect(!try actions.rollBack(&h.view, try std.fmt.bufPrint(&pb, "{s}/u.txt", .{oroot}), "u.txt", 'U'));
+    try std.testing.expect(try actions.rollBack(&h.view, try std.fmt.bufPrint(&pb, "{s}/u.txt", .{oroot}), "u.txt", 'U') != .done);
     _ = try other.dir.statFile(std.testing.io, "u.txt", .{});
 }
 
@@ -551,7 +551,7 @@ test "source control (#469): a row's folder made a link to another folder in the
     try tmp.dir.symLink(std.testing.io, "b", "a", .{});
     var pb: [std.fs.max_path_bytes]u8 = undefined;
     const full = try std.fmt.bufPrint(&pb, "{s}/a/f.txt", .{root});
-    try std.testing.expect(!try actions.rollBack(&h.view, full, "a/f.txt", 'M'));
+    try std.testing.expect(try actions.rollBack(&h.view, full, "a/f.txt", 'M') != .done);
     try std.testing.expect(!try stage.stageQuiet(&h.view, full, "a/f.txt", true));
     const b = try tmp.dir.readFileAlloc(std.testing.io, "b/f.txt", std.testing.allocator, .limited(64));
     defer std.testing.allocator.free(b);
@@ -559,4 +559,52 @@ test "source control (#469): a row's folder made a link to another folder in the
     const staged = try gitOut(root, &.{ "git", "diff", "--cached", "--name-only" });
     defer std.testing.allocator.free(staged);
     try std.testing.expectEqualStrings("", staged);
+}
+
+test "source control (#469): Roll back all acts on the rows it asked about; an untracked file isn't deleted while another git holds the index" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const actions = @import("../scm_actions.zig");
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer {
+        h.view.show(&h.editor, null, null) catch {};
+        p.deinit();
+    }
+    try p.withFiles(&h);
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try repoFixture(&h, &tmp);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    const log_level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = log_level;
+    try h.w.resize(1200, 600, 1);
+    try harness.runJsonForTest(&h.view, "{\"toggle_source_control\": {}}");
+    try h.frame();
+    try settle(&h);
+    // Another git holds the index: an untracked file is left.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "loose.txt", .data = "mine\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".git/index.lock", .data = "" });
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    try std.testing.expect(try actions.rollBack(&h.view, try std.fmt.bufPrint(&pb, "{s}/loose.txt", .{root}), "loose.txt", 'U') != .done);
+    _ = try tmp.dir.statFile(std.testing.io, "loose.txt", .{});
+    try tmp.dir.deleteFile(std.testing.io, ".git/index.lock");
+    try tmp.dir.deleteFile(std.testing.io, "loose.txt");
+    h.view.scm.stale = true;
+    try settle(&h);
+    // Asked about, then a file comes: it isn't rolled back with them.
+    _ = try actions.take(&h.view, .roll_back_all);
+    try h.frame();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "late.txt", .data = "late\n" });
+    h.view.scm.stale = true;
+    try settle(&h);
+    try std.testing.expect(nodeOf(&h.ui, .treeitem, "late.txt") != null);
+    h.clickNode(.button, "Roll Back");
+    try h.frame();
+    try h.frame();
+    _ = try tmp.dir.statFile(std.testing.io, "late.txt", .{});
 }

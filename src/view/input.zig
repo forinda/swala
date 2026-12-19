@@ -836,6 +836,7 @@ pub fn reviewChanges(v: *View) void {
 /// line: back to HEAD's lines, one undo step, unsaved.
 pub fn revertChange(v: *View) !void {
     if (v.review.shown) return @import("review.zig").revertSelected(v);
+    if (textHidden(v)) return v.say(.info, "No file shown to roll back.", .{});
     const m = &v.git_marks;
     if (!marksShown(v)) {
         v.say(.info, "Still comparing with HEAD; try again in a moment.", .{});
@@ -854,6 +855,7 @@ pub fn revertChange(v: *View) !void {
 /// lines in `head` back and the text's added lines in `work` gone, the
 /// others kept as they are; one undo step.
 pub fn revertLines(v: *View, h: @import("../git/diff.zig").Hunk, head: []const u32, work: []const u32) !void {
+    if (textHidden(v)) return v.say(.info, "No file shown to roll back.", .{});
     const m = &v.git_marks;
     if (!marksShown(v)) {
         v.say(.info, "Still comparing with HEAD; try again in a moment.", .{});
@@ -884,7 +886,7 @@ fn marksShown(v: *View) bool {
     const m = &v.git_marks;
     if (!m.current(v.editor.buffer.changes)) return false;
     const d = v.document orelse return false;
-    return !d.isUntitled() and std.mem.eql(u8, m.path.items, d.path);
+    return !d.isUntitled() and std.mem.eql(u8, m.path.items, d.path) and m.owner == v.openingSerial();
 }
 
 /// Roll back file (#415, `revert_file`): the whole text back to HEAD's,
@@ -896,6 +898,8 @@ pub fn revertFile(v: *View) !void {
 /// `revertFile` by `author`: its selection and undo history, not the
 /// person's (#469).
 pub fn revertFileAs(v: *View, author: Buffer.Author) !void {
+    // The person's roll back acts on the text they see (#469).
+    if (author == Buffer.local and textHidden(v)) return v.say(.info, "No file shown to roll back.", .{});
     const m = &v.git_marks;
     if (!marksShown(v)) {
         v.say(.info, "Still comparing with HEAD; try again in a moment.", .{});
