@@ -880,6 +880,12 @@ pub fn revertLines(v: *View, h: @import("../git/diff.zig").Hunk, head: []const u
 /// Roll back file (#415, `revert_file`): the whole text back to HEAD's,
 /// one undo step, unsaved.
 pub fn revertFile(v: *View) !void {
+    return revertFileAs(v, Buffer.local);
+}
+
+/// `revertFile` by `author`: its selection and undo history, not the
+/// person's (#469).
+pub fn revertFileAs(v: *View, author: Buffer.Author) !void {
     const m = &v.git_marks;
     if (!m.current(v.editor.buffer.changes)) {
         v.say(.info, "Still comparing with HEAD; try again in a moment.", .{});
@@ -893,9 +899,21 @@ pub fn revertFile(v: *View) !void {
         v.say(.info, "No changes against HEAD.", .{});
         return;
     }
-    try v.run(.{ .select = .{ .tail = 0, .head = v.editor.buffer.len() } });
-    try v.run(.{ .insert = .{ .text = base } });
-    try v.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    if (author == Buffer.local) v.trailing = null;
+    const e = v.editor;
+    // Only what differs replaced: other authors' carets and marks
+    // outside it stay where they are.
+    const old = try e.buffer.text.dupe(e.gpa, 0, e.buffer.len());
+    defer e.gpa.free(old);
+    const d = @import("../format.zig").smallestEdit(old, base) orelse return;
+    e.run(author, .{ .select = .{ .tail = d.from, .head = d.to } }) catch |err| return skipConflict(err);
+    e.run(author, .{ .insert = .{ .text = d.text } }) catch |err| return skipConflict(err);
+    e.run(author, .{ .select = .{ .tail = d.from, .head = d.from } }) catch |err| return skipConflict(err);
+}
+
+fn skipConflict(err: anyerror) !void {
+    if (err == error.Conflict) return;
+    return @as(@import("../Editor.zig").Error, @errorCast(err));
 }
 
 /// The change against HEAD on the caret's line.

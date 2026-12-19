@@ -486,6 +486,12 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     // Rewriting the remote's history is the person's call alone (#452).
     if (std.mem.eql(u8, name, "force_push") and author != Buffer.local) return error.NotAllowed;
     if ((std.mem.eql(u8, name, "toggle_terminal") or std.mem.eql(u8, name, "new_terminal") or std.mem.eql(u8, name, "new_terminal_with_profile")) and author != Buffer.local) return error.NotAllowed;
+    // Rolling a file back: its edit in the asker's undo history (#469).
+    if (std.mem.eql(u8, name, "revert_file")) {
+        if (given.object.count() != 0) return error.BadArguments;
+        try @import("view/input.zig").revertFileAs(v, author);
+        return null;
+    }
     // Formatting: its edit in the asker's undo history.
     if (std.mem.eql(u8, name, "format_document") or std.mem.eql(u8, name, "format_selection")) {
         if (given.object.count() != 0) return error.BadArguments;

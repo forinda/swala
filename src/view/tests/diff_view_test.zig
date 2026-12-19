@@ -496,3 +496,32 @@ test "diff view (#469): staged counts the mode; an untracked file can be staged;
     try h.frame();
     try std.testing.expect(h.view.diff_view.staged == null or h.view.diff_view.staged.? == stage.stagedOf(&h.view));
 }
+
+test "revert_file (#469): an agent's roll back is its own undo step; the person's selection stays" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    const Buffer = @import("../../Buffer.zig");
+    const v = &h.view;
+    try v.run(.{ .select = .{ .tail = 2, .head = 4 } });
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    _ = try @import("../../commands.zig").run(v, arena.allocator(), 7, "revert_file", null);
+    const back = try v.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(back);
+    try std.testing.expect(std.mem.indexOf(u8, back, "changed 15") == null);
+    try std.testing.expectEqual(.{ 2, 4 }, h.range(0));
+    try v.editor.run(7, .{ .undo = .{} });
+    const again = try v.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(again);
+    try std.testing.expect(std.mem.indexOf(u8, again, "changed 15") != null);
+    _ = Buffer;
+}
