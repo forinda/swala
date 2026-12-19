@@ -477,3 +477,35 @@ test "source control (#469): a roll back makes a link a link, an open file execu
     try std.testing.expect(!try actions.rollBack(&h.view, try std.fmt.bufPrint(&pb, "{s}/u.txt", .{oroot}), "u.txt", 'U'));
     _ = try other.dir.statFile(std.testing.io, "u.txt", .{});
 }
+
+test "source control (#469): another folder opened drops the old one's rows, and a read made for it" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try repoFixture(&h, &tmp);
+    try h.w.resize(1200, 600, 1);
+    try harness.runJsonForTest(&h.view, "{\"toggle_source_control\": {}}");
+    try h.frame();
+    try settle(&h);
+    try std.testing.expect(h.view.scm.rows().len > 0);
+    // A read under way for the old folder, then the switch.
+    h.view.scm.stale = true;
+    try h.frame();
+    var other = std.testing.tmpDir(.{});
+    defer other.cleanup();
+    var ob: [std.fs.max_path_bytes]u8 = undefined;
+    try h.view.setProject(null, ob[0..try other.dir.realPathFile(std.testing.io, ".", &ob)]);
+    try std.testing.expectEqual(0, h.view.scm.rows().len);
+    try harness.runJsonForTest(&h.view, "{\"toggle_source_control\": {}}");
+    try h.frame();
+    try settle(&h);
+    // The rows are the new folder's (its repository, if any), never the
+    // fixture's.
+    for (h.view.scm.rows()) |r| try std.testing.expect(std.mem.indexOf(u8, r.full, "untracked.txt") == null);
+}

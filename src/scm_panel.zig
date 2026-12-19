@@ -136,6 +136,15 @@ pub const SourceControl = struct {
         s.* = undefined;
     }
 
+    /// Another folder is open: the old one's rows go (their buttons would
+    /// act on its repository), read again when shown.
+    pub fn forget(s: *SourceControl) void {
+        if (s.status) |*r| r.arena.deinit();
+        s.status = null;
+        s.selected = 0;
+        s.stale = true;
+    }
+
     pub fn rows(s: *const SourceControl) []const Row {
         return if (s.status) |r| r.rows else &.{};
     }
@@ -156,10 +165,18 @@ pub const SourceControl = struct {
         if (s.job) |j| {
             if (!j.done.load(.acquire)) return;
             s.job = null;
+            // Read for another folder than the one open now: dropped.
+            const mine = std.mem.eql(u8, j.root, root);
             if (j.finish()) |r| {
-                if (s.status) |*old| old.arena.deinit();
-                s.status = r;
-                if (s.selected >= r.rows.len) s.selected = 0;
+                if (mine) {
+                    if (s.status) |*old| old.arena.deinit();
+                    s.status = r;
+                    if (s.selected >= r.rows.len) s.selected = 0;
+                } else {
+                    var arena = r.arena;
+                    arena.deinit();
+                    s.stale = true;
+                }
             } else |_| log.warn("source control: out of memory reading the status", .{});
         }
         if (!s.stale) return;
@@ -225,9 +242,15 @@ pub const SourceControl = struct {
         // Blobs past the cap refused before they're inflated (counting
         // reads nothing bigger).
         repo.options.max_object = max_counted;
-        var index = repo.readIndex(gpa) catch null;
+        // An index that can't be read isn't an empty one: no counts then
+        // (#469). None at all (a new repository) is empty.
+        var unreadable = false;
+        var index = repo.readIndex(gpa) catch blk: {
+            unreadable = true;
+            break :blk null;
+        };
         defer if (index) |*x| x.deinit();
-        var counter: Counter = .{ .gpa = gpa, .io = io, .repo = &repo, .index = if (index) |*x| x else null, .tree = tree };
+        var counter: Counter = .{ .gpa = gpa, .io = io, .repo = &repo, .index = if (index) |*x| x else null, .tree = tree, .done = if (unreadable) max_count_files else 0 };
         if (staged > 0) {
             try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Staged {d}", .{staged}), .group = .staged, .files = @intCast(staged) });
             for (st.entries) |e| if (e.staged != .none and e.staged != .untracked) {

@@ -1170,6 +1170,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     // Its tree shown, read again (#164: a folder opened is plain to see).
     v.explorer.shown = false;
     v.scm.shown = false;
+    v.scm.forget();
     v.outline_shown = false;
     v.plugins_shown = false;
     const io = if (v.project.background) |bg| bg.io else null;
