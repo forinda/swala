@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: MIT
+
+//! Credentials for an HTTPS remote through git's credential helpers
+//! (#449, https://git-scm.com/docs/gitcredentials,
+//! https://git-scm.com/docs/git-credential#IOFMT): swala stores none.
+//!
+//! The helpers are `credential.helper`'s values, in git's order: the
+//! user's files, then the repository's own config, which callers pass
+//! only for a trusted folder (a `!` helper is a shell command: an
+//! untrusted folder's config would run code). An empty value clears the
+//! list before it, as git's does.
+//!
+//! Each helper runs as git runs it: `!cmd` as `cmd`, an absolute path as
+//! itself, else `git credential-<value>`, with the action (`get`,
+//! `store`, `erase`) after it, through `/bin/sh -c`. It reads
+//! `key=value` lines and a blank line on stdin; `get` answers lines on
+//! stdout (at most `max_answer` bytes), `quit=1` stopping the search. A
+//! field holding a newline or NUL is refused before anything runs (it
+//! would forge another field: git's CVE-2020-5260). A helper that fails
+//! is passed over, as git does.
+//!
+//! Passwords are zeroed when freed, and never logged.
+// ponytail: `credential.<url>.helper` and `credential.useHttpPath` aren't
+// read (only the plain `credential.helper`); no timeout on a helper:
+// one that hangs holds its fetch, which the caller cancels.
+
+const std = @import("std");
+const git_config = @import("../project/git_config.zig");
+
+pub const max_answer = 64 << 10;
+
+pub const Error = error{ OutOfMemory, Unsafe };
+
+/// What a helper is asked about, and what it answers.
+pub const Credential = struct {
+    gpa: std.mem.Allocator,
+    protocol: []const u8,
+    /// With `:port` when there's one.
+    host: []const u8,
+    username: ?[]u8 = null,
+    password: ?[]u8 = null,
+
+    pub fn deinit(c: *Credential) void {
+        if (c.username) |u| c.gpa.free(u);
+        if (c.password) |p| {
+            std.crypto.secureZero(u8, p);
+            c.gpa.free(p);
+        }
+        c.username = null;
+        c.password = null;
+    }
+
+    pub fn complete(c: *const Credential) bool {
+        return c.username != null and c.password != null;
+    }
+};
+
+/// The helpers configured, in `arena`: `credential.helper` in the user's
+/// git config files, then in `repo_config` (a trusted folder's `config`
+/// path, else null).
+pub fn helpers(arena: std.mem.Allocator, io: std.Io, places: git_config.Places, repo_config: ?[]const u8) error{OutOfMemory}![]const []const u8 {
+    var files: std.ArrayList([]const u8) = .empty;
+    if (places.home) |home| if (std.fs.path.isAbsolute(home)) {
+        const xdg = if (places.xdg_config_home) |x| if (x.len > 0 and std.fs.path.isAbsolute(x)) x else null else null;
+        const config_dir = xdg orelse try std.fs.path.join(arena, &.{ home, ".config" });
+        try files.append(arena, try std.fs.path.join(arena, &.{ config_dir, "git", "config" }));
+        try files.append(arena, try std.fs.path.join(arena, &.{ home, ".gitconfig" }));
+    };
+    if (repo_config) |r| try files.append(arena, r);
+    var out: std.ArrayList([]const u8) = .empty;
+    for (files.items) |path| {
+        const text = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(git_config.max_file)) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => continue,
+        };
+        for (try git_config.all(arena, text, "credential", "helper")) |v| {
+            if (v.len == 0) out.clearRetainingCapacity() else try out.append(arena, v);
+        }
+    }
+    return out.items;
+}
+
+/// Asks each helper in turn until one answers both a username and a
+/// password; true when one did.
+pub fn fill(io: std.Io, list: []const []const u8, c: *Credential) Error!bool {
+    try check(c);
+    for (list) |h| {
+        var answer: std.ArrayList(u8) = .empty;
+        defer {
+            std.crypto.secureZero(u8, answer.items);
+            answer.deinit(c.gpa);
+        }
+        runHelper(c.gpa, io, h, "get", c, &answer) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => continue, // passed over, as git does
+        };
+        var quit = false;
+        var lines = std.mem.splitScalar(u8, answer.items, '\n');
+        while (lines.next()) |line| {
+            const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+            const key = line[0..eq];
+            const value = line[eq + 1 ..];
+            if (std.mem.eql(u8, key, "username")) {
+                if (c.username) |u| c.gpa.free(u);
+                c.username = try c.gpa.dupe(u8, value);
+            } else if (std.mem.eql(u8, key, "password")) {
+                if (c.password) |p| {
+                    std.crypto.secureZero(u8, p);
+                    c.gpa.free(p);
+                }
+                c.password = try c.gpa.dupe(u8, value);
+            } else if (std.mem.eql(u8, key, "quit")) {
+                quit = std.mem.eql(u8, value, "1") or std.mem.eql(u8, value, "true");
+            }
+        }
+        if (c.complete()) return true;
+        if (quit) return false;
+    }
+    return false;
+}
+
+/// Tells every helper the credential worked (`store`).
+pub fn approve(io: std.Io, list: []const []const u8, c: *const Credential) Error!void {
+    try tell(io, list, "store", c);
+}
+
+/// Tells every helper the credential failed (`erase`).
+pub fn reject(io: std.Io, list: []const []const u8, c: *const Credential) Error!void {
+    try tell(io, list, "erase", c);
+}
+
+fn tell(io: std.Io, list: []const []const u8, action: []const u8, c: *const Credential) Error!void {
+    try check(c);
+    for (list) |h| {
+        var sink: std.ArrayList(u8) = .empty;
+        defer sink.deinit(c.gpa);
+        runHelper(c.gpa, io, h, action, c, &sink) catch |e| if (e == error.OutOfMemory) return error.OutOfMemory;
+    }
+}
+
+/// No field may hold a newline or NUL: it would forge another.
+fn check(c: *const Credential) Error!void {
+    for ([_]?[]const u8{ c.protocol, c.host, c.username, c.password }) |f| if (f) |v| {
+        if (std.mem.indexOfAny(u8, v, "\n\x00") != null) return error.Unsafe;
+    };
+}
+
+fn readAll(gpa: std.mem.Allocator, io: std.Io, f: std.Io.File, out: *std.ArrayList(u8)) !void {
+    var buf: [4096]u8 = undefined;
+    var rbuf: [4096]u8 = undefined;
+    var r = f.readerStreaming(io, &rbuf);
+    while (true) {
+        const n = r.interface.readSliceShort(&buf) catch return error.ReadFailed;
+        if (n == 0) return;
+        if (out.items.len + n > max_answer) return error.TooLarge;
+        try out.appendSlice(gpa, buf[0..n]);
+    }
+}
+
+/// Runs helper `h` with `action`, `c` on its stdin, its stdout (at most
+/// `max_answer`) into `out`.
+fn runHelper(gpa: std.mem.Allocator, io: std.Io, h: []const u8, action: []const u8, c: *const Credential, out: *std.ArrayList(u8)) !void {
+    const cmd = if (h[0] == '!')
+        try std.mem.concat(gpa, u8, &.{ h[1..], " ", action })
+    else if (std.fs.path.isAbsolute(h))
+        try std.mem.concat(gpa, u8, &.{ h, " ", action })
+    else
+        try std.mem.concat(gpa, u8, &.{ "git credential-", h, " ", action });
+    defer gpa.free(cmd);
+    var input: std.ArrayList(u8) = .empty;
+    defer {
+        std.crypto.secureZero(u8, input.items);
+        input.deinit(gpa);
+    }
+    try input.print(gpa, "protocol={s}\nhost={s}\n", .{ c.protocol, c.host });
+    if (c.username) |u| try input.print(gpa, "username={s}\n", .{u});
+    if (c.password) |p| try input.print(gpa, "password={s}\n", .{p});
+    try input.append(gpa, '\n');
+    var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", cmd }, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore });
+    // A helper that doesn't read its input: written as far as it goes.
+    child.stdin.?.writeStreamingAll(io, input.items) catch {};
+    child.stdin.?.close(io);
+    child.stdin = null;
+    const read = readAll(gpa, io, child.stdout.?, out);
+    if (read) |_| {} else |_| child.kill(io);
+    const term = child.wait(io) catch return error.HelperFailed;
+    try read;
+    if (term != .exited or term.exited != 0) return error.HelperFailed;
+}
+
+const testing = std.testing;
+
+/// A helper script in `dir`: answers `get` with u/p (or quits), logs
+/// each action and what it was told.
+fn writeHelper(dir: std.Io.Dir, name: []const u8, answer: []const u8) !void {
+    var buf: [512]u8 = undefined;
+    const script = try std.fmt.bufPrint(&buf,
+        \\#!/bin/sh
+        \\log="$(dirname "$0")/log"
+        \\echo "{s} $1" >> "$log"
+        \\cat >> "$log"
+        \\if [ "$1" = get ]; then printf '{s}'; fi
+        \\
+    , .{ name, answer });
+    try dir.writeFile(testing.io, .{ .sub_path = name, .data = script, .flags = .{ .permissions = .fromMode(0o755) } });
+}
+
+test "helpers: the user's files then a trusted repository's, an empty value clearing those before" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try tmp.dir.createDirPath(testing.io, "xdg/git");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "xdg/git/config", .data = "[credential]\n\thelper = first\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".gitconfig", .data = "[credential]\n\thelper = store\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "repo-config", .data = "[credential]\n\thelper =\n\thelper = \"!echo hi\"\n" });
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var xdg_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const places: git_config.Places = .{ .home = root, .xdg_config_home = try std.fmt.bufPrint(&xdg_buf, "{s}/xdg", .{root}) };
+    const user = try helpers(arena.allocator(), testing.io, places, null);
+    try testing.expectEqual(@as(usize, 2), user.len);
+    try testing.expectEqualStrings("first", user[0]);
+    try testing.expectEqualStrings("store", user[1]);
+    var cfg_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const trusted = try helpers(arena.allocator(), testing.io, places, try std.fmt.bufPrint(&cfg_buf, "{s}/repo-config", .{root}));
+    try testing.expectEqual(@as(usize, 1), trusted.len);
+    try testing.expectEqualStrings("!echo hi", trusted[0]);
+}
+
+test "fill asks helpers in turn until one answers; store and erase told to each; a newline in a field runs nothing" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeHelper(tmp.dir, "empty", "");
+    try writeHelper(tmp.dir, "full", "username=u\\npassword=p w\\n");
+    var a_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var b_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const list = [_][]const u8{
+        try std.fmt.bufPrint(&a_buf, "{s}/empty", .{root}),
+        try std.fmt.bufPrint(&b_buf, "!'{s}/full'", .{root}),
+    };
+    var c: Credential = .{ .gpa = testing.allocator, .protocol = "https", .host = "example.org:8443" };
+    defer c.deinit();
+    try testing.expect(try fill(testing.io, &list, &c));
+    try testing.expectEqualStrings("u", c.username.?);
+    try testing.expectEqualStrings("p w", c.password.?);
+    try approve(testing.io, &list, &c);
+    try reject(testing.io, &list, &c);
+    const log = try tmp.dir.readFileAlloc(testing.io, "log", testing.allocator, .limited(1 << 16));
+    defer testing.allocator.free(log);
+    try testing.expectEqualStrings(
+        \\empty get
+        \\protocol=https
+        \\host=example.org:8443
+        \\
+        \\full get
+        \\protocol=https
+        \\host=example.org:8443
+        \\
+        \\empty store
+        \\protocol=https
+        \\host=example.org:8443
+        \\username=u
+        \\password=p w
+        \\
+        \\full store
+        \\protocol=https
+        \\host=example.org:8443
+        \\username=u
+        \\password=p w
+        \\
+        \\empty erase
+        \\protocol=https
+        \\host=example.org:8443
+        \\username=u
+        \\password=p w
+        \\
+        \\full erase
+        \\protocol=https
+        \\host=example.org:8443
+        \\username=u
+        \\password=p w
+        \\
+        \\
+    , log);
+    var bad: Credential = .{ .gpa = testing.allocator, .protocol = "https", .host = "evil.org\nhost=github.com" };
+    defer bad.deinit();
+    try testing.expectError(error.Unsafe, fill(testing.io, &list, &bad));
+    const after = try tmp.dir.readFileAlloc(testing.io, "log", testing.allocator, .limited(1 << 16));
+    defer testing.allocator.free(after);
+    try testing.expectEqual(log.len, after.len);
+}
+
+test "a helper's quit=1 stops the search; one that fails is passed over" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeHelper(tmp.dir, "quits", "quit=1\\n");
+    try writeHelper(tmp.dir, "full", "username=u\\npassword=p\\n");
+    var a_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var b_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var c: Credential = .{ .gpa = testing.allocator, .protocol = "https", .host = "x.org" };
+    defer c.deinit();
+    const quitting = [_][]const u8{ try std.fmt.bufPrint(&a_buf, "{s}/quits", .{root}), try std.fmt.bufPrint(&b_buf, "{s}/full", .{root}) };
+    try testing.expect(!try fill(testing.io, &quitting, &c));
+    const failing = [_][]const u8{ "!exit 3", "/nonexistent/helper", quitting[1] };
+    try testing.expect(try fill(testing.io, &failing, &c));
+    try testing.expectEqualStrings("u", c.username.?);
+}

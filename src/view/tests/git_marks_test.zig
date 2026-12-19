@@ -105,3 +105,97 @@ test "git marks (#23): Alt+F5 goes to the next change, Shift+Alt+F5 the one befo
     @import("../input.zig").showChange(&h.view);
     try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "was: same") != null);
 }
+
+test "git marks (#419): a change bar opens HEAD's lines in place under the change's first line; the text moves down; Roll back, Escape, an edit close it" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    // "same" became "one\ntwo".
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 5 } });
+    try h.view.run(.{ .insert = .{ .text = "one\ntwo\n" } });
+    try settle(&h);
+    const line_h = h.view.geometry.line_h;
+    const y_before = h.view.geometry.y(1);
+    h.clickNode(.button, "Changed lines 1 to 2");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.diff_view.shown);
+    _ = nodeOf(&h.ui, .region, "Change 1 of 1") orelse return error.TestNoBlock;
+    _ = nodeOf(&h.ui, .label, "Change 1 of 1 · 1 line from the last commit, replaced by 2") orelse return error.TestNoHeader;
+    _ = nodeOf(&h.ui, .label, "− same") orelse return error.TestNoOldLine;
+    for ([_][]const u8{ "Previous change", "Next change", "Roll back", "Stage", "Open diff", "Hide the old lines" }) |name|
+        _ = nodeOf(&h.ui, .button, name) orelse return error.TestNoButton;
+    // The tab row counts the file's changes.
+    _ = nodeOf(&h.ui, .label, "1 change since the last commit") orelse return error.TestNoCount;
+    // Line 2 moved down past the block; a click there lands on it.
+    try std.testing.expect(h.view.geometry.y(1) >= y_before + 2 * line_h);
+    h.click(h.at(1, 0));
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.editor.buffer.text.lineOf(h.caret()).?);
+    // Escape closes it.
+    h.key(.escape, .{});
+    try h.frame();
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .region, "Change 1 of 1"));
+    try std.testing.expectEqual(y_before, h.view.geometry.y(1));
+    // An edit in the change closes it too.
+    @import("../input.zig").showChange(&h.view);
+    try h.frame();
+    _ = nodeOf(&h.ui, .region, "Change 1 of 1") orelse return error.TestNoBlockAgain;
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    try h.view.run(.{ .insert = .{ .text = "z" } });
+    try settle(&h);
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .region, "Change 1 of 1"));
+    // Roll back from the block: HEAD's text.
+    @import("../input.zig").showChange(&h.view);
+    try h.frame();
+    h.clickNode(.button, "Roll back");
+    try h.frame();
+    try settle(&h);
+    try std.testing.expectEqual(0, h.view.git_marks.hunks.len);
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .region, "Change 1 of 1"));
+}
+
+test "git marks (#419): Next and Previous move the block between changes; an added change says how many lines" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    // "a\nsame\nb\n": two changes, lines added.
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    try h.view.run(.{ .insert = .{ .text = "a\n" } });
+    try h.view.run(.{ .select = .{ .tail = 7, .head = 7 } });
+    try h.view.run(.{ .insert = .{ .text = "b\n" } });
+    try settle(&h);
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    @import("../input.zig").showChange(&h.view);
+    try h.frame();
+    _ = nodeOf(&h.ui, .label, "Change 1 of 2 · 1 line added") orelse return error.TestNoHeader;
+    _ = nodeOf(&h.ui, .label, "2 changes since the last commit") orelse return error.TestNoCount;
+    h.clickNode(.button, "Next change");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .region, "Change 2 of 2") orelse return error.TestNoNext;
+    try std.testing.expectEqual(2, h.view.editor.buffer.text.lineOf(h.caret()).?);
+    h.clickNode(.button, "Previous change");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .region, "Change 1 of 2") orelse return error.TestNoPrevious;
+    h.clickNode(.button, "Hide the old lines");
+    try h.frame();
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .region, "Change 1 of 2"));
+}

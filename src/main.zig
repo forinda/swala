@@ -1223,6 +1223,22 @@ const App = struct {
         app.syncTerminals(f);
         if (app.view.aboutShownAnywhere()) try app.fillAbout(f);
         try app.view.build(f);
+        app.saveDiffLayout();
+    }
+
+    /// The diff view's layout switch moved (#418): kept as `diff.layout`
+    /// in the user's config.json, for the next time it opens.
+    fn saveDiffLayout(app: *App) void {
+        const d = &app.view.diff_view;
+        if (!d.layout_changed) return;
+        d.layout_changed = false;
+        const value = switch (d.mode) {
+            .@"inline" => "\"unified\"",
+            .side_by_side => "\"split\"",
+            .guided => "\"guided\"",
+        };
+        @import("settings_window.zig").writeSetting(app.gpa, app.io, app.user_path, "diff.layout", value) catch |e|
+            std.log.scoped(.swala).warn("diff.layout not written: {t}", .{e});
     }
 
     /// The About tab's rows (#317): the build's, the system's (the
@@ -2292,6 +2308,17 @@ test {
     _ = @import("git/index.zig");
     _ = @import("git/Repo.zig");
     _ = @import("git/status.zig");
+    _ = @import("git/refs.zig");
+    _ = @import("git/checkout.zig");
+    _ = @import("git/index_pack.zig");
+    _ = @import("git/pkt.zig");
+    _ = @import("git/protocol.zig");
+    _ = @import("git/credential.zig");
+    _ = @import("git/http.zig");
+    _ = @import("git/ssh.zig");
+    _ = @import("git/fetch.zig");
+    _ = @import("git/pack_write.zig");
+    _ = @import("git/push.zig");
     _ = @import("git/diff.zig");
     _ = @import("git_marks.zig");
     _ = @import("vim.zig");

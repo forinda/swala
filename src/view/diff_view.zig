@@ -32,7 +32,12 @@ const view_mod = @import("../view.zig");
 const View = view_mod.View;
 const Rect = zui.DrawList.Rect;
 
-pub const Mode = enum { @"inline", side_by_side };
+/// Unified, Split, Guided (#418: Split's rows with a strip between the
+/// sides, a band joining each change's old lines to its new).
+pub const Mode = enum { @"inline", side_by_side, guided };
+
+/// Guided's strip between the two sides.
+const strip_w = 128;
 
 /// Unchanged lines kept around a change, as `git diff`'s default.
 pub const context = 3;
@@ -89,7 +94,7 @@ pub fn layout(arena: std.mem.Allocator, hunks: []const diff.Hunk, a_count: u32, 
                 for (0..h.a_len) |j| try out.append(arena, .{ .a = h.a + @as(u32, @intCast(j)), .changed = true, .pair = if (j < pairs) h.b + @as(u32, @intCast(j)) else null });
                 for (0..h.b_len) |j| try out.append(arena, .{ .b = h.b + @as(u32, @intCast(j)), .changed = true, .pair = if (j < pairs) h.a + @as(u32, @intCast(j)) else null });
             },
-            .side_by_side => for (0..@max(h.a_len, h.b_len)) |j| try out.append(arena, .{
+            .side_by_side, .guided => for (0..@max(h.a_len, h.b_len)) |j| try out.append(arena, .{
                 .a = if (j < h.a_len) h.a + @as(u32, @intCast(j)) else null,
                 .b = if (j < h.b_len) h.b + @as(u32, @intCast(j)) else null,
                 .changed = true,
@@ -105,6 +110,12 @@ pub const DiffView = struct {
     shown: bool = false,
     mode: Mode = .@"inline",
     selected: usize = 0,
+    /// Take the layout from config.json's `diff.layout` (when opened).
+    from_config: bool = false,
+    /// The layout switch moved: the app writes it as `diff.layout` (#418).
+    layout_changed: bool = false,
+    /// The other end of a Shift range of rows (#417; `selected` when none).
+    anchor: usize = 0,
     /// Folds opened, by their first new line.
     opened: std.AutoHashMapUnmanaged(u32, void) = .empty,
     /// Give the rows the keys next frame.
@@ -149,6 +160,7 @@ pub const DiffView = struct {
     /// Shows the view, the keys on its rows; at the change on new line
     /// `line` when given.
     pub fn open(d: *DiffView, line: ?u32) void {
+        d.from_config = true;
         d.shown = true;
         d.focus_list = true;
         d.reveal = line;
@@ -205,6 +217,14 @@ fn colorsFrom(v: *View, f: *zui.Ui.Frame, hl: *highlight.Highlights, buffer: *co
 /// the view is left by Enter on a row.
 pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) !?u32 {
     const d = &v.diff_view;
+    if (d.from_config) {
+        d.from_config = false;
+        d.mode = switch (v.options.diff_layout) {
+            .unified => .@"inline",
+            .split => .side_by_side,
+            .guided => .guided,
+        };
+    }
     d.selected_hunk = null; // set again once the rows are laid out
     const c = f.theme.colors;
     const ch = zui.widgets.controlHeight(f);
@@ -243,7 +263,25 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     const b_len = v.editor.buffer.len();
     const ends_nl = b_len > 0 and v.editor.buffer.text.byteAt(b_len - 1) == '\n';
     const b_count: u32 = @intCast(v.lines.count() - @intFromBool(ends_nl));
-    const rows = try layout(f.arena, marks.hunks, a_count, b_count, d.mode, &d.opened, true);
+    const rows = try layout(f.arena, marks.hunks, a_count, b_count, d.mode, &d.opened, d.mode != .guided);
+    // Guided: the columns' titles over the rows.
+    var list_rect = body;
+    if (d.mode == .guided) {
+        const tw = @round((body.w - strip_w * f.scale) / 2);
+        const small = f.theme.text.small;
+        const titles = [_]struct { x: f32, w: f32, text: []const u8, center: bool }{
+            .{ .x = body.x, .w = tw, .text = "HEAD · the last commit", .center = false },
+            .{ .x = body.x + tw, .w = strip_w * f.scale, .text = "» roll back · + stage", .center = true },
+            .{ .x = body.x + tw + strip_w * f.scale, .w = body.w - tw - strip_w * f.scale, .text = "Working tree · your file", .center = false },
+        };
+        // The strip's title only where it fits in the strip.
+        for (titles) |t| {
+            const w = if (t.center) zui.text.width(f.faces, t.text, small * f.scale) else t.w - pad;
+            if (t.center and w > t.w) continue;
+            try zui.widgets.label(f, .{ .x = if (t.center) t.x + t.w / 2 - w / 2 else t.x + pad, .y = body.y, .w = w, .h = ch }, t.text, .{ .size = small, .color = c.text_muted, .@"align" = if (t.center) .center else .start });
+        }
+        list_rect = .{ .x = body.x, .y = body.y + ch, .w = body.w, .h = @max(0, body.h - ch) };
+    }
     // A change to show (a gutter click): its first row selected, and
     // scrolled to below.
     var scroll_to: ?usize = null;
@@ -251,6 +289,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         d.reveal = null;
         for (rows, 0..) |r, i| if (r.changed and (r.b orelse r.a orelse 0) >= line) {
             d.selected = i;
+            d.anchor = i; // no range from where the last one was
             scroll_to = i;
             break;
         };
@@ -259,7 +298,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     // Each change's first row: which it is, and how to revert it.
     var keys_buf: [64]u8 = undefined;
     const revert_keys = v.keymap.shortcut(&keys_buf, "revert_change");
-    var l = try zui.widgets.beginList(f, @src(), body, rows.len, &sel, .{ .label = "Changes since HEAD", .row_h = metrics.line_h / f.scale });
+    // Lines picked by a Shift range in one change (#417): its card acts on them.
+    const lines = try picked(f.arena, rows, marks.hunks, d.anchor, sel);
+    var l = try zui.widgets.beginList(f, @src(), list_rect, rows.len, &sel, .{ .label = "Changes since HEAD", .row_h = metrics.line_h / f.scale, .anchor = &d.anchor });
     d.list_id = l.id;
     if (d.focus_list) {
         f.focus(l.id);
@@ -282,6 +323,8 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     const removed_word = dc.removed_word;
     // A card's button pressed: done once the list ends.
     var pending: ?struct { hunk: u32, act: HeadAct } = null;
+    // Guided's bands, drawn over the rows once they're all down (#418).
+    var bands: std.ArrayList(struct { strip: Rect, hunk: u32 }) = .empty;
     while (try l.next()) |r| {
         const row = rows[r.index];
         const node = &f.semantics.nodes.items[r.node];
@@ -289,7 +332,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         const baseline = area.y + @round((area.h - (metrics.m.ascent + metrics.m.descent)) / 2) + metrics.m.ascent;
         if (row.head > 0) {
             const k = row.head - 1;
-            if (k < marks.hunks.len) if (try hunkHead(v, f, area, node, marks.hunks[k], k, marks.hunks.len, metrics, baseline)) |act| {
+            if (k < marks.hunks.len) if (try hunkHead(v, f, area, node, marks.hunks[k], k, marks.hunks.len, metrics, baseline, if (lines.hunk == k) lines.count() else 0)) |act| {
                 pending = .{ .hunk = k, .act = act };
             };
             continue;
@@ -307,9 +350,14 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
                 sides[0] = if (row.b) |n| .{ .line = n, .old = false } else .{ .line = row.a.?, .old = true };
                 halves[0] = area;
             },
-            .side_by_side => {
-                const half = @round(area.w / 2);
-                halves = .{ .{ .x = area.x, .y = area.y, .w = half, .h = area.h }, .{ .x = area.x + half, .y = area.y, .w = area.w - half, .h = area.h } };
+            .side_by_side, .guided => {
+                const gap: f32 = if (d.mode == .guided) strip_w * f.scale else 0;
+                const half = @round((area.w - gap) / 2);
+                halves = .{ .{ .x = area.x, .y = area.y, .w = half, .h = area.h }, .{ .x = area.x + half + gap, .y = area.y, .w = area.w - half - gap, .h = area.h } };
+                // A change's band, from its first row (#418).
+                if (d.mode == .guided and row.changed and (r.index == 0 or !rows[r.index - 1].changed or hunkOf(marks.hunks, rows[r.index - 1]) != hunkOf(marks.hunks, row))) if (hunkOf(marks.hunks, row)) |k| {
+                    try bands.append(f.arena, .{ .strip = .{ .x = area.x + half, .y = area.y, .w = gap, .h = area.h }, .hunk = k });
+                };
                 if (row.a) |n| sides[0] = .{ .line = n, .old = true };
                 if (row.b) |n| sides[1] = .{ .line = n, .old = false };
             },
@@ -318,7 +366,8 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         for (sides, halves, 0..) |side_opt, half, si| {
             if (d.mode == .@"inline" and si == 1) break;
             const side = side_opt orelse {
-                if (row.changed) try f.add(.{ .rect = .{ .rect = half, .color = c.surface } });
+                // Guided leaves the shorter side as it is: no padding rows.
+                if (row.changed and d.mode != .guided) try f.add(.{ .rect = .{ .rect = half, .color = c.surface } });
                 continue;
             };
             const text = if (side.old) oldLine(base, old, side.line) else try lineOf(v, f.arena, side.line);
@@ -341,7 +390,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
             // The words that changed, under the text.
             const other: ?u32 = if (!row.changed) null else switch (d.mode) {
                 .@"inline" => row.pair,
-                .side_by_side => if (side.old) row.b else row.a,
+                .side_by_side, .guided => if (side.old) row.b else row.a,
             };
             if (other) |o| {
                 const other_text = std.mem.trimEnd(u8, if (side.old) try lineOf(v, f.arena, o) else oldLine(base, old, o), "\r\n");
@@ -375,6 +424,13 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         };
     }
     const res = try l.end();
+    if (bands.items.len > 0) {
+        try f.add(.{ .push_clip = list_rect });
+        defer f.add(.pop_clip) catch {};
+        for (bands.items) |b| if (try band(v, f, b.strip, marks.hunks[b.hunk], b.hunk, b.strip.h)) |act| {
+            pending = .{ .hunk = b.hunk, .act = act };
+        };
+    }
     d.selected = sel;
     d.selected_hunk = if (sel < rows.len and rows[sel].head > 0) rows[sel].head - 1 else if (sel < rows.len and rows[sel].changed) hunkOf(marks.hunks, rows[sel]) else null;
     if (pending) |p| {
@@ -383,7 +439,10 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         switch (p.act) {
             .roll_back => try @import("input.zig").revertChange(v),
             .stage => try @import("stage.zig").stageChange(v),
+            .roll_back_lines => try @import("input.zig").revertLines(v, marks.hunks[p.hunk], lines.head, lines.work),
+            .stage_lines => try @import("stage.zig").stageLines(v, lines.head, lines.work),
         }
+        d.anchor = d.selected;
         f.redraw_in = 0;
         return null;
     }
@@ -406,12 +465,82 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     };
 }
 
-const HeadAct = enum { roll_back, stage };
+/// Guided's band for change `h` (#418) in the strip `strip` from the
+/// change's first row: a filled curve from its old lines' height on the
+/// left (`a_len` rows) to its new lines' on the right (`b_len`), a line
+/// where one side has none; » (roll back) and + (stage) at its top.
+fn band(v: *View, f: *zui.Ui.Frame, strip: Rect, h: diff.Hunk, k: u32, row_h: f32) !?HeadAct {
+    const c = f.theme.colors;
+    const y = strip.y;
+    const lh = @as(f32, @floatFromInt(h.a_len)) * row_h;
+    const rh = @as(f32, @floatFromInt(h.b_len)) * row_h;
+    const x0 = strip.x;
+    const x1 = strip.x + strip.w;
+    const mid = (x0 + x1) / 2;
+    var b: zui.path.Builder = .init(f.arena);
+    try b.moveTo(.{ .x = x0, .y = y });
+    try b.lineTo(.{ .x = x1, .y = y });
+    try b.lineTo(.{ .x = x1, .y = y + rh });
+    try b.cubicTo(.{ .x = mid, .y = y + rh }, .{ .x = mid, .y = y + lh }, .{ .x = x0, .y = y + lh });
+    try b.close();
+    try f.add(.{ .path = .{ .segments = b.segments.items, .paint = .{ .solid = c.accent.fade(0.16) } } });
+    try f.add(.{ .path = .{ .segments = b.segments.items, .paint = .{ .solid = c.accent }, .stroke = .{ .width = @max(1, @round(f.scale)) } } });
+    // » and + on the band's top, flat.
+    const bw = @round(22 * f.scale);
+    const bh = @min(row_h, @round(20 * f.scale));
+    const dc = @import("../diff_colors.zig").resolve(v.diff_colors, f.theme);
+    var act: ?HeadAct = null;
+    const Btn = struct { text: []const u8, x: f32, color: zui.Color, act: HeadAct };
+    const pad = @round(4 * f.scale);
+    for ([_]Btn{
+        .{ .text = "\u{00bb}", .x = x0 + pad, .color = dc.removed, .act = .roll_back },
+        .{ .text = "+", .x = x1 - pad - bw, .color = c.accent, .act = .stage },
+    }, 0..) |btn, i| {
+        const r: Rect = .{ .x = btn.x, .y = y, .w = bw, .h = bh };
+        try f.add(.{ .rect = .{ .rect = r, .color = c.background, .radius = .all(@round(4 * f.scale)) } });
+        if (try zui.widgets.button(f, @src(), r, btn.text, .{ .key = @as(u64, k) * 2 + i, .variant = .flat, .style = .{ .colors = .{ .text = flatInk(f.theme, btn.color) } } })) act = btn.act;
+        const nodes = f.semantics.nodes.items;
+        if (nodes.len > 0 and nodes[nodes.len - 1].role == .button) nodes[nodes.len - 1].label = switch (i) {
+            0 => try std.fmt.allocPrint(f.arena, "Roll back change {d}: put the committed lines back", .{k + 1}),
+            else => try std.fmt.allocPrint(f.arena, "Stage change {d}", .{k + 1}),
+        };
+    }
+    return act;
+}
+
+const HeadAct = enum { roll_back, stage, roll_back_lines, stage_lines };
+
+/// The changed lines a Shift range of rows picks (#417): only in the
+/// change of the row the selection is on, HEAD's removed lines and the
+/// text's added ones. None for a single row: the card acts on the whole
+/// change.
+const Picked = struct {
+    hunk: ?u32 = null,
+    head: []const u32 = &.{},
+    work: []const u32 = &.{},
+    fn count(p: Picked) usize {
+        return p.head.len + p.work.len;
+    }
+};
+
+fn picked(arena: std.mem.Allocator, rows: []const Line, hunks: []const diff.Hunk, anchor: usize, sel: usize) !Picked {
+    if (anchor == sel or sel >= rows.len) return .{};
+    const k = (if (rows[sel].head > 0) rows[sel].head - 1 else if (rows[sel].changed) hunkOf(hunks, rows[sel]) else null) orelse return .{};
+    var head: std.ArrayList(u32) = .empty;
+    var work: std.ArrayList(u32) = .empty;
+    for (rows[@min(anchor, sel)..@min(@max(anchor, sel) + 1, rows.len)]) |r| {
+        if (!r.changed or hunkOf(hunks, r) != k) continue;
+        if (r.a) |n| if (n >= hunks[k].a and n < hunks[k].a + hunks[k].a_len) try head.append(arena, n);
+        if (r.b) |n| if (n >= hunks[k].b and n < hunks[k].b + hunks[k].b_len) try work.append(arena, n);
+    }
+    if (head.items.len + work.items.len == 0) return .{};
+    return .{ .hunk = k, .head = head.items, .work = work.items };
+}
 
 /// A change's header (#416), its card's first row: git's `@@ -a,n +b,m @@`
 /// muted on a quiet band, Roll back and Stage as flat text buttons at its
 /// right. What was pressed, if anything.
-fn hunkHead(v: *View, f: *zui.Ui.Frame, area: Rect, node: anytype, h: diff.Hunk, k: u32, n: usize, metrics: view_mod.Metrics, baseline: f32) !?HeadAct {
+fn hunkHead(v: *View, f: *zui.Ui.Frame, area: Rect, node: anytype, h: diff.Hunk, k: u32, n: usize, metrics: view_mod.Metrics, baseline: f32, lines: usize) !?HeadAct {
     const c = f.theme.colors;
     const s = f.scale;
     try f.add(.{ .rect = .{ .rect = area, .color = c.surface } });
@@ -420,14 +549,23 @@ fn hunkHead(v: *View, f: *zui.Ui.Frame, area: Rect, node: anytype, h: diff.Hunk,
     var buf: [96]u8 = undefined;
     const range = try std.fmt.bufPrint(&buf, "@@ -{f} +{f} @@", .{ Range{ .at = h.a, .len = h.a_len }, Range{ .at = h.b, .len = h.b_len } });
     node.label = try std.fmt.allocPrint(f.arena, "Change {d} of {d}: {s}", .{ k + 1, n, range });
-    try zui.text.run.draw(&f.list, f.arena, try f.textRun(v.faces, range, metrics.size, .ltr), area.x + metrics.digit, baseline, c.text_muted);
+    const range_run = try f.textRun(v.faces, range, metrics.size, .ltr);
+    try zui.text.run.draw(&f.list, f.arena, range_run, area.x + metrics.digit, baseline, c.text_muted);
+    if (lines > 0) {
+        const say = try std.fmt.allocPrint(f.arena, "{d} line{s} selected", .{ lines, if (lines == 1) "" else "s" });
+        const x = area.x + metrics.digit * 3 + range_run.width;
+        try zui.widgets.label(f, .{ .x = x, .y = area.y, .w = @max(0, area.w / 2 - (x - area.x)), .h = area.h }, say, .{ .size = f.theme.text.small, .color = c.text });
+    }
     const dc = @import("../diff_colors.zig").resolve(v.diff_colors, f.theme);
     const pad = @round(f.theme.spacing.lg * s);
     const body = f.theme.text.small * s;
     var right = area.x + area.w - pad;
     var act: ?HeadAct = null;
     const Btn = struct { text: []const u8, label: []const u8, color: zui.Color, act: HeadAct };
-    const btns = [_]Btn{
+    const btns: [2]Btn = if (lines > 0) .{
+        .{ .text = "Stage lines", .label = "Stage lines", .color = c.accent, .act = .stage_lines },
+        .{ .text = "Roll back lines", .label = "Roll back lines", .color = dc.removed, .act = .roll_back_lines },
+    } else .{
         .{ .text = "Stage", .label = "Stage change", .color = c.accent, .act = .stage },
         .{ .text = "Roll back", .label = "Roll back change", .color = dc.removed, .act = .roll_back },
     };
@@ -439,7 +577,7 @@ fn hunkHead(v: *View, f: *zui.Ui.Frame, area: Rect, node: anytype, h: diff.Hunk,
         if (try zui.widgets.button(f, @src(), r, b.text, .{ .key = key, .variant = .flat, .style = .{ .text_size = f.theme.text.small, .colors = .{ .text = flatInk(f.theme, b.color) } } })) act = b.act;
         // Its name says which change (its text alone, "Stage", doesn't).
         const nodes = f.semantics.nodes.items;
-        if (nodes.len > 0 and nodes[nodes.len - 1].role == .button) nodes[nodes.len - 1].label = try std.fmt.allocPrint(f.arena, "{s} {d}", .{ b.label, k + 1 });
+        if (nodes.len > 0 and nodes[nodes.len - 1].role == .button) nodes[nodes.len - 1].label = if (lines > 0) b.label else try std.fmt.allocPrint(f.arena, "{s} {d}", .{ b.label, k + 1 });
     }
     return act;
 }
@@ -471,6 +609,20 @@ fn number(f: *zui.Ui.Frame, metrics: view_mod.Metrics, x: f32, baseline: f32, w:
 }
 
 /// HEAD's line `i` (empty past its end).
+/// HEAD's line `i` drawn as the diff view draws it, syntax colored, at
+/// `x` on `baseline`, cut to `left`..`right` (#419: the change block in
+/// the text); its text without the line break.
+pub fn drawOldLine(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, base: []const u8, i: u32, x: f32, baseline: f32, left: f32, right: f32) ![]const u8 {
+    const old = try oldOf(v, base);
+    if (old.highlights) |*h| if (old.background) |bg| h.follow(bg, &old.buffer);
+    const line = std.mem.trimEnd(u8, oldLine(base, old, i), "\r\n");
+    const colored = if (old.highlights) |*h| if (i < old.starts.len) try colorsFrom(v, f, h, &old.buffer, old.starts[i], line.len) else &.{} else &.{};
+    try f.add(.{ .push_clip = .{ .x = left, .y = baseline - metrics.line_h, .w = @max(0, right - left), .h = 2 * metrics.line_h } });
+    try v.drawLine(f, line, 0, x, baseline, metrics.size, metrics.digit, left, right, colored);
+    try f.add(.pop_clip);
+    return line;
+}
+
 fn oldLine(base: []const u8, old: *const DiffView.Old, i: u32) []const u8 {
     if (i + 1 >= old.starts.len) return "";
     return base[@min(old.starts[i], base.len)..@min(old.starts[i + 1], base.len)];
@@ -570,10 +722,13 @@ fn header(v: *View, f: *zui.Ui.Frame, rect: Rect, name: []const u8) !bool {
     if (try zui.widgets.button(f, @src(), .{ .x = right, .y = rect.y, .w = rw, .h = ch }, "Roll back file", .{ .variant = .flat, .style = .{ .colors = .{ .text = flatInk(f.theme, dc.removed) } }, .disabled = v.git_marks.hunks.len == 0 })) {
         try @import("input.zig").revertFile(v);
     }
-    const seg_w = @min(@round(170 * s), @max(0, right - rect.x - pad));
+    const seg_w = @min(@round(240 * s), @max(0, right - rect.x - pad));
     right -= pad + seg_w;
     var mode: usize = @backingInt(d.mode);
-    if (try zui.widgets.tabs(f, @src(), .{ .x = right, .y = rect.y, .w = seg_w, .h = ch }, &.{ "Unified", "Split" }, &mode, .{ .label = "Layout" })) d.mode = @fromBackingInt(@intCast(mode));
+    if (try zui.widgets.tabs(f, @src(), .{ .x = right, .y = rect.y, .w = seg_w, .h = ch }, &.{ "Unified", "Split", "Guided" }, &mode, .{ .label = "Layout" })) {
+        d.mode = @fromBackingInt(@intCast(mode));
+        d.layout_changed = true;
+    }
     // Left to right in what's left: M, folder, name, counts, chip.
     var x = rect.x + pad;
     const end = right - gap;
@@ -617,7 +772,7 @@ fn header(v: *View, f: *zui.Ui.Frame, rect: Rect, name: []const u8) !bool {
 
 /// A flat button's colored text, readable on what's under it: its hover
 /// fill and a selected row's (4.5:1, 7:1 under high contrast).
-fn flatInk(t: *const zui.Theme, color: zui.Color) zui.Color {
+pub fn flatInk(t: *const zui.Theme, color: zui.Color) zui.Color {
     const theme = @import("../theme.zig");
     const min: f32 = if (t.level == .aaa) 7 else 4.5;
     return theme.raised(theme.raised(color, t.colors.control_hover, min), t.colors.selection, min);
@@ -648,7 +803,9 @@ fn footer(v: *View, f: *zui.Ui.Frame, rect: Rect) !void {
     var kb: [2][64]u8 = undefined;
     const revert = v.keymap.shortcut(&kb[0], "revert_change");
     const stage = v.keymap.shortcut(&kb[1], "stage_change");
-    const hint = if (revert != null and stage != null)
+    const hint = if (v.diff_view.mode == .guided)
+        "\u{00b7}  A band joins each change to the lines it replaces. \u{00bb} copies the committed lines over yours (roll back); + stages the change."
+    else if (revert != null and stage != null)
         try std.fmt.allocPrint(f.arena, "\u{00b7}  Each change's card rolls it back or stages it; the change selected: {s} rolls it back, {s} stages it.", .{ revert.?, stage.? })
     else
         "\u{00b7}  Each change's card rolls it back or stages it.";

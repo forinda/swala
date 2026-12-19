@@ -190,7 +190,7 @@ pub fn inflate(gpa: std.mem.Allocator, pack: []const u8, h: Header, limit: usize
 /// Adler-32 (RFC 1950 §9), 32 bytes at a time: the sums are those of
 /// `std.hash.Adler32`'s loop, which takes a byte at a time and made
 /// reading packs a tenth slower.
-fn adler32(data: []const u8) u32 {
+pub fn adler32(data: []const u8) u32 {
     const base = 65521;
     // The most bytes before the sums could pass 32 bits (zlib's NMAX,
     // 5552), cut to whole vectors.
