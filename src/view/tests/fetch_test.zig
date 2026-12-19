@@ -194,3 +194,30 @@ test "fetch (#451): a remote that fails is said; git.autofetch fetches on its ow
     try r.h.frame();
     try std.testing.expect(!r.h.view.fetcher.busy());
 }
+
+test "fetch (#469): trust taken back stops a fetch that started trusted" {
+    var r: Rig = undefined;
+    try r.init(slow_ssh);
+    defer r.deinit();
+    try r.h.view.trust.set(std.testing.allocator, r.dst, true);
+    try harness.runJsonForTest(&r.h.view, "{\"fetch\": {}}");
+    try r.h.frame();
+    try std.testing.expect(r.h.view.fetcher.busy());
+    try r.h.view.trust.set(std.testing.allocator, r.dst, false);
+    try r.settle();
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "isn't trusted") != null);
+}
+
+test "push (#469): the status bar's button says it cancels the push" {
+    var r: Rig = undefined;
+    try r.init(slow_ssh);
+    defer r.deinit();
+    r.h.view.status_bar_shown = true;
+    try harness.runJsonForTest(&r.h.view, "{\"push\": {}}");
+    try r.h.frame();
+    try r.h.frame();
+    const b = nodeWith(&r.h.ui, .button, "Pushing to origin") orelse return error.TestNoProgress;
+    try std.testing.expectEqualStrings("Press to cancel the push", b.description);
+    r.h.view.fetcher.cancel();
+    try r.settle();
+}

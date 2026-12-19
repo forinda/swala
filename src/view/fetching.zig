@@ -69,6 +69,12 @@ pub const Fetcher = struct {
     pub fn cancel(fe: *Fetcher) void {
         if (fe.job) |j| j.cancel.cancel();
     }
+
+    /// What the job under way does: "fetch" or "push".
+    pub fn doing(fe: *const Fetcher) []const u8 {
+        const j = fe.job orelse return "fetch";
+        return if (j.op == .fetch) "fetch" else "push";
+    }
 };
 
 const Job = struct {
@@ -87,6 +93,8 @@ const Job = struct {
     wake: @import("../rope.zig").Rope.Done,
     thread: std.Thread = undefined,
     cancel: fetch.Cancel = .{},
+    /// Stopped because the folder's trust (or the folder) went: said so.
+    untrusted: std.atomic.Value(bool) = .init(false),
     done: std.atomic.Value(bool) = .init(false),
     lock: std.atomic.Mutex = .unlocked,
     progress_buf: [160]u8 = undefined,
@@ -169,7 +177,7 @@ const Job = struct {
             .progress = .{ .ctx = j, .say = heard },
             .cancel = &j.cancel,
         } }, &p) catch |e| return switch (e) {
-            error.Cancelled => j.say(.info, "Push cancelled.", .{}),
+            error.Cancelled => if (j.untrusted.load(.acquire)) j.say(.warning, "Push stopped: the folder isn't trusted now.", .{}) else j.say(.info, "Push cancelled.", .{}),
             error.OutOfMemory => error.OutOfMemory,
             error.Unsupported, error.Failed => j.say(.warning, "Couldn't push to {s}: {s}.", .{ remote.name, p.why() }),
         };
@@ -211,7 +219,7 @@ const Job = struct {
                 .progress = .{ .ctx = j, .say = heard },
                 .cancel = &j.cancel,
             }, &f) catch |e| switch (e) {
-                error.Cancelled => return j.say(.info, "Fetch cancelled.", .{}),
+                error.Cancelled => return if (j.untrusted.load(.acquire)) j.say(.warning, "Fetch stopped: the folder isn't trusted now.", .{}) else j.say(.info, "Fetch cancelled.", .{}),
                 error.OutOfMemory => return error.OutOfMemory,
                 error.Unsupported, error.Failed => {
                     if (failed.items.len > 0) try failed.appendSlice(a, "; ");
@@ -364,6 +372,15 @@ fn fallbackEnv(gpa: std.mem.Allocator) !std.process.Environ.Map {
 /// Each frame: a finished fetch taken and said, Source Control read
 /// again; `git.autofetch`'s next one started when due.
 pub fn poll(v: *View, f: *zui.Ui.Frame) void {
+    // A job that started trusted holds what trust gave it (the folder's
+    // ssh command, its credential helpers): stopped once that's taken
+    // back or another folder is open.
+    if (v.fetcher.job) |j| if (j.trusted and !j.done.load(.acquire) and !j.untrusted.load(.acquire)) {
+        if (!v.hasProject() or !std.mem.eql(u8, v.project.root, j.root) or !v.trust.trusts(v.project.root)) {
+            j.untrusted.store(true, .release);
+            j.cancel.cancel();
+        }
+    };
     if (v.fetcher.job) |j| if (j.done.load(.acquire)) {
         v.fetcher.job = null;
         const text = j.said_buf[0..j.said_len];

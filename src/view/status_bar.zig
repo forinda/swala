@@ -92,15 +92,30 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
     v.status_id = f.semantics.nodes.items[f.semantics.nodes.items.len - 1].id;
     // Tab moving the focus (#148), as VS Code shows it; a click ends it.
     var left = rect.x + pw + pad;
-    // A fetch under way (#451): what the server says; pressed, cancelled.
+    // The language server's button on the right is placed first, so what
+    // goes left of it is kept clear of it.
+    const server: ?@import("../lsp/Servers.zig").Shown = if (v.pageShown()) null else if (v.servers) |sv| if (v.document) |d| try sv.shownFor(f.arena, d) else null else null;
+    const server_w: f32 = if (server) |sh| @ceil(zui.text.width(f.faces, sh.name, size)) + 2 * pad else 0;
+    const right_edge = rect.x + rect.w - pad - server_w - 2 * pad;
+    // A fetch or push under way (#451): what the server says; pressed,
+    // cancelled. Too narrow for its words: an icon button saying them.
     if (v.fetcher.busy()) {
         const text = v.fetcher.progress(try f.arena.alloc(u8, 160));
-        const tw = @min(@ceil(zui.text.width(f.faces, text, size)) + 2 * pad, @max(0, rect.w / 3));
-        if (try zui.widgets.button(f, @src(), .{ .x = left, .y = rect.y + 2 * s, .w = tw, .h = rect.h - 4 * s }, text, .{
-            .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text.small },
-        })) v.fetcher.cancel();
-        f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = "Press to cancel the fetch";
-        left += tw + pad;
+        const room = @max(0, @min(rect.w / 3, right_edge - left - pad));
+        const tw = @min(@ceil(zui.text.width(f.faces, text, size)) + 2 * pad, room);
+        const ih = rect.h - 4 * s;
+        const pressed = if (tw >= 4 * ih)
+            try zui.widgets.button(f, @src(), .{ .x = left, .y = rect.y + 2 * s, .w = tw, .h = ih }, text, .{
+                .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text.small },
+            })
+        else
+            try zui.widgets.iconButton(f, @src(), .{ .x = left, .y = rect.y + 2 * s, .w = ih, .h = ih }, zui.icons.lucide.x, text, .{
+                .variant = .flat,
+                .style = .{ .text_size = f.theme.text.small },
+            });
+        if (pressed) v.fetcher.cancel();
+        f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = try std.fmt.allocPrint(f.arena, "Press to cancel the {s}", .{v.fetcher.doing()});
+        left += (if (tw >= 4 * ih) tw else ih) + pad;
         // Its progress comes from the server: drawn again as it moves.
         f.redraw_in = @min(f.redraw_in orelse 100, 100);
     }
@@ -117,7 +132,6 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
     // program last (#151), a button saying where it is and how it runs.
     const items = try fileItems(v, f);
     var x = rect.x + rect.w - pad;
-    const server: ?@import("../lsp/Servers.zig").Shown = if (v.pageShown()) null else if (v.servers) |sv| if (v.document) |d| try sv.shownFor(f.arena, d) else null else null;
     if (server) |sh| {
         const w = @ceil(zui.text.width(f.faces, sh.name, size)) + 2 * pad;
         x -= w - pad;

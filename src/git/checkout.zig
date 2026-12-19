@@ -414,7 +414,13 @@ fn place(io: std.Io, dir: std.Io.Dir, path: []const u8, data: []const u8, mode: 
 /// `path` taken away when it's a folder of empty folders, the deepest
 /// first (one with a file in it stays: the plan found it in the way).
 fn removeEmptyFolders(io: std.Io, dir: std.Io.Dir, path: []const u8) void {
-    var top = dir.openDir(io, path, .{ .iterate = true }) catch return;
+    // A real folder only, never one through a link (swapped in since the
+    // plan, it would take the deletions out of the work tree); the walk
+    // below doesn't follow links either.
+    if (!plainParents(io, dir, path)) return;
+    const st = dir.statFile(io, path, .{ .follow_symlinks = false }) catch return;
+    if (st.kind != .directory) return;
+    var top = dir.openDir(io, path, .{ .iterate = true, .follow_symlinks = false }) catch return;
     var folders: std.ArrayList([]u8) = .empty;
     defer {
         for (folders.items) |f| std.heap.page_allocator.free(f);
@@ -660,6 +666,19 @@ test "nothing touched when index.lock is held or a blob is missing; an empty fol
     try apply(testing.io, &r, &p);
     const st = try tmp.dir.statFile(testing.io, "dir", .{});
     try testing.expectEqual(std.Io.File.Kind.file, st.kind);
+}
+
+test "a link where a file goes isn't followed when empty folders are taken away (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "outside/empty");
+    try tmp.dir.createDirPath(testing.io, "work");
+    try tmp.dir.symLink(testing.io, "../outside", "work/lnk", .{});
+    var work = try tmp.dir.openDir(testing.io, "work", .{});
+    defer work.close(testing.io);
+    removeEmptyFolders(testing.io, work, "lnk");
+    _ = try tmp.dir.statFile(testing.io, "outside/empty", .{});
 }
 
 /// A loose object written as git would (the tests' crafted trees).
