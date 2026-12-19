@@ -680,8 +680,6 @@ pub const View = struct {
         v.editor = editor;
         v.document = document;
         v.syntax = colors;
-        if (document) |d| if (d.marked_binary)
-            v.say(.warning, "{f} is marked binary in .gitattributes: editing it may damage it.", .{std.unicode.fmtUtf8(std.fs.path.basename(d.path))});
         v.lines = .init(text);
         v.preedit = .{};
         v.drag_from = null;
@@ -737,6 +735,11 @@ pub const View = struct {
         if (v.about_shown) {
             const page: zui.DrawList.Rect = .{ .x = col.x, .y = col.y + notice_h, .w = col.w, .h = @max(0, col.h - notice_h) };
             _ = try v.buildAbout(f, page);
+            return;
+        }
+        if (@import("view/binary_page.zig").shown(v)) {
+            const page: zui.DrawList.Rect = .{ .x = col.x, .y = col.y + notice_h, .w = col.w, .h = @max(0, col.h - notice_h) };
+            try @import("view/binary_page.zig").build(v, f, page);
             return;
         }
         if (v.md_preview_shown) {
@@ -1450,6 +1453,9 @@ pub const View = struct {
                 f.focus(here_id);
                 f.redraw_in = 0;
             } else if (!v.review.shown) f.focus(here_id);
+        } else if (@import("view/binary_page.zig").shown(v) and !v.diff_view.shown) {
+            const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            try @import("view/binary_page.zig").build(v, f, page);
         } else if (v.md_preview_shown and !v.diff_view.shown) {
             const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
             if (try @import("view/markdown_preview.zig").build(v, f, page)) |a| try v.followPreview(f, a);
@@ -1808,11 +1814,49 @@ test "#17: Enter gives a line the document's line ending; a file marked binary s
     defer bin.deinit();
     try h.view.show(&bin.editor, &bin, null);
     try h.frame();
+    // Its page first (#396); opened anyway, said.
+    h.clickNode(.button, "Open Anyway");
+    try h.frame();
+    try h.frame();
     try std.testing.expect(h.view.notice.revealed);
     try std.testing.expectEqualStrings("x.bin is marked binary in .gitattributes: editing it may damage it.", h.view.notice.text());
     h.key(.enter, .{});
     try h.frame();
     try std.testing.expectEqualStrings("\nx", bin.editor.buffer.text.copy(0, buf[0..bin.editor.buffer.text.len()]));
+}
+
+test "#396: a binary file shows a page saying so, not its bytes; typing changes nothing; Open Anyway shows the text" {
+    const harness = @import("view/test_harness.zig");
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "logo.png", .data = "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "notes.txt", .data = "plain words, caf\xc3\xa9\n" });
+    var bin = try Document.open(std.testing.allocator, io, tmp.dir, "logo.png");
+    defer bin.deinit();
+    var txt = try Document.open(std.testing.allocator, io, tmp.dir, "notes.txt");
+    defer txt.deinit();
+    defer h.view.show(&h.editor, null, null) catch {}; // before the documents go
+    try h.view.show(&bin.editor, &bin, null);
+    try h.frame();
+    _ = harness.nodeOf(&h.ui, .region, "logo.png: binary file") orelse return error.TestNoPage;
+    _ = harness.nodeOf(&h.ui, .label, "This file is binary and isn't shown.") orelse return error.TestNoWords;
+    h.w.inject(.{ .text = .init("x") });
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.expect(!bin.modified());
+    h.clickNode(.button, "Open Anyway");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(null, harness.nodeOf(&h.ui, .region, "logo.png: binary file"));
+    _ = harness.docNode(&h.ui);
+    // Text without a NUL: its text at once.
+    try h.view.show(&txt.editor, &txt, null);
+    try h.frame();
+    try std.testing.expectEqual(null, harness.nodeOf(&h.ui, .region, "notes.txt: binary file"));
 }
 
 test "Ctrl+, and the palette's open_settings open the Settings tab (#123); Ctrl+W closes it, not the file" {
