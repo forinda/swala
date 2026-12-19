@@ -297,6 +297,27 @@ fn countFiles(io: std.Io, root: std.Io.Dir, path: []const u8) ?usize {
 
 /// The plan carried out: deletions, then writes, then the index. A plan
 /// with anything blocked isn't.
+/// The stage-0 entry for `path` in `entries` (sorted by path), if any.
+fn entryAt(entries: []const index.Entry, path: []const u8) ?index.Entry {
+    var lo: usize = 0;
+    var hi = entries.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        switch (std.mem.order(u8, entries[mid].path, path)) {
+            .lt => lo = mid + 1,
+            .gt => hi = mid,
+            .eq => {
+                // Stages sort after each other under one path.
+                var i = mid;
+                while (i > 0 and std.mem.eql(u8, entries[i - 1].path, path)) i -= 1;
+                while (i < entries.len and std.mem.eql(u8, entries[i].path, path)) : (i += 1) if (entries[i].stage == 0) return entries[i];
+                return null;
+            },
+        }
+    }
+    return null;
+}
+
 pub fn apply(io: std.Io, repo: *Repo, p: *const Plan) Error!void {
     std.debug.assert(p.blocked.len == 0);
     const gpa = repo.gpa;
@@ -320,6 +341,23 @@ pub fn apply(io: std.Io, repo: *Repo, p: *const Plan) Error!void {
         defer blob.deinit(gpa);
         if (blob.kind != .blob) return error.Malformed;
     };
+    // Each path still as the plan saw it, under the lock and before the
+    // first write: a file saved since (no index.lock needed for that) or
+    // made where a new one goes stops it (#469).
+    // ponytail: a save in the moment between this and its write is still
+    // lost; a copy of each replaced file kept until the switch is done
+    // would bring it back.
+    const config = status_.Config.read(gpa, io, repo);
+    for (p.changes) |c| {
+        if (c.from != null) {
+            const e = entryAt(p.entries, c.path) orelse return error.Changed;
+            if (status_.changedOnDisk(io, dir, e, config)) return error.Changed;
+        } else if (dir.statFile(io, c.path, .{ .follow_symlinks = false })) |st| {
+            // A folder there is the old tree's, emptied first (the plan
+            // checked what's in it).
+            if (st.kind != .directory) return error.Changed;
+        } else |_| {}
+    }
     for (p.changes) |c| if (c.from != null and c.to == null) {
         if (!plainParents(io, dir, c.path)) return error.Unwritable;
         dir.deleteFile(io, c.path) catch |e| switch (e) {
@@ -734,6 +772,37 @@ test "an index written since the plan with only a flag changed is refused; a 255
     defer p.deinit();
     try apply(testing.io, &r, &p);
     _ = try tmp.dir.statFile(testing.io, long, .{});
+}
+
+test "a file saved, deleted or made after the plan stops the switch before any file changes (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeTwoBranches(tmp.dir, root);
+    var r = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+    defer r.deinit();
+    const main = try oidOf(&r, "refs/heads/main");
+    const side = try oidOf(&r, "refs/heads/side");
+    const Case = struct { path: []const u8, data: ?[]const u8 };
+    for ([_]Case{
+        .{ .path = "edit", .data = "saved since\n" }, // to be replaced
+        .{ .path = "gone", .data = "saved since\n" }, // to be deleted
+        .{ .path = "new", .data = "made since\n" }, // to be made
+    }) |case| {
+        var p = try plan(testing.allocator, testing.io, &r, main, side);
+        defer p.deinit();
+        try testing.expectEqual(0, p.blocked.len);
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = case.path, .data = case.data.? });
+        try testing.expectError(error.Changed, apply(testing.io, &r, &p));
+        const now = try tmp.dir.readFileAlloc(testing.io, case.path, testing.allocator, .limited(64));
+        defer testing.allocator.free(now);
+        try testing.expectEqualStrings(case.data.?, now);
+        _ = try tmp.dir.statFile(testing.io, "dir/deep", .{}); // nothing else touched
+        try gitDo(root, &.{ "checkout", "-q", "--", "." });
+        tmp.dir.deleteFile(testing.io, "new") catch {};
+    }
 }
 
 test "a link where a file goes isn't followed when empty folders are taken away (#469)" {
