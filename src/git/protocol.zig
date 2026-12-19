@@ -35,6 +35,10 @@ const Oid = object.Oid;
 pub const max_refs = 100_000;
 pub const max_haves = 256;
 pub const max_why = 200;
+/// The longest ref name taken (git's paths are at most 4096).
+pub const max_ref_name = 4096;
+/// What all refs' names and targets come to, at most.
+pub const max_refs_bytes = 64 << 20;
 
 pub const Error = error{
     OutOfMemory,
@@ -138,10 +142,13 @@ pub const Session = struct {
     pub fn readLsRefs(s: *Session, r: *std.Io.Reader) Error![]Ref {
         const a = s.arena.allocator();
         var out: std.ArrayList(Ref) = .empty;
+        var bytes: usize = 0;
         while (true) switch (try s.next(r)) {
             .flush => break,
             .data => |d| {
                 if (out.items.len >= max_refs) return error.TooLarge;
+                bytes += d.len;
+                if (bytes > max_refs_bytes) return error.TooLarge;
                 try out.append(a, try parseRef(a, pkt.text(d)));
             },
             else => return error.Malformed,
@@ -190,7 +197,15 @@ pub const Session = struct {
                         if (out.items.len + d.len - 1 > s.max_pack) return error.TooLarge;
                         try out.appendSlice(gpa, d[1..]);
                     },
-                    2 => if (progress) |p| p.say(p.ctx, d[1..]),
+                    2 => if (progress) |p| {
+                        // Printable, as `why`; CR and LF kept for the
+                        // redraws progress lines use.
+                        const t = @constCast(d[1..]); // in `s.buf`
+                        for (t) |*c| if ((c.* < 0x20 and c.* != '\r' and c.* != '\n') or c.* >= 0x7f) {
+                            c.* = '?';
+                        };
+                        p.say(p.ctx, t);
+                    },
                     3 => {
                         s.say("{f}", .{printable(pkt.text(d[1..]))});
                         return error.Remote;
@@ -265,6 +280,7 @@ fn parseRef(a: std.mem.Allocator, t: []const u8) Error!Ref {
     var it = std.mem.splitScalar(u8, t, ' ');
     const id = it.next() orelse return error.Malformed;
     const name = it.next() orelse return error.Malformed;
+    if (name.len > max_ref_name) return error.TooLarge;
     if (name.len == 0 or std.mem.indexOfAny(u8, name, "\x00\n") != null) return error.Malformed;
     var ref: Ref = .{
         .oid = if (std.mem.eql(u8, id, "unborn")) null else object.parseHex(id) orelse return error.Malformed,
@@ -272,6 +288,7 @@ fn parseRef(a: std.mem.Allocator, t: []const u8) Error!Ref {
     };
     while (it.next()) |attr| {
         if (std.mem.startsWith(u8, attr, "symref-target:")) {
+            if (attr.len - "symref-target:".len > max_ref_name) return error.TooLarge;
             ref.symref = try a.dupe(u8, attr["symref-target:".len..]);
         } else if (std.mem.startsWith(u8, attr, "peeled:")) {
             ref.peeled = object.parseHex(attr["peeled:".len..]) orelse return error.Malformed;
@@ -576,4 +593,43 @@ test "a server's error is kept printable and short: no escapes reach a terminal"
     try testing.expectError(error.Remote, s.readLsRefs(&r));
     try testing.expect(std.mem.startsWith(u8, s.why(), "?[31mred"));
     try testing.expectEqual(@as(usize, max_why), s.why().len);
+}
+
+test "progress reaches its callback printable, CR and LF kept; refs bounded in bytes, not only count" {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    const w = &out.writer;
+    try pkt.writeLine(w, "version 2", .{});
+    try pkt.flush(w);
+    try pkt.writeLine(w, "packfile", .{});
+    try pkt.write(w, "\x02Counting \x1b]0;pwned\x07 3\r");
+    try pkt.flush(w);
+    const Got = struct {
+        text: [64]u8 = undefined,
+        len: usize = 0,
+        fn say(ctx: *anyopaque, t: []const u8) void {
+            const g: *@This() = @ptrCast(@alignCast(ctx));
+            @memcpy(g.text[0..t.len], t);
+            g.len = t.len;
+        }
+    };
+    var got: Got = .{};
+    var s = try Session.init(testing.allocator);
+    defer s.deinit();
+    var r: std.Io.Reader = .fixed(out.written());
+    try s.readCaps(&r);
+    const p = try s.readFetch(testing.allocator, &r, .{ .ctx = &got, .say = Got.say });
+    testing.allocator.free(p);
+    try testing.expectEqualStrings("Counting ?]0;pwned? 3\r", got.text[0..got.len]);
+
+    // A ref name past max_ref_name refused.
+    var o2: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer o2.deinit();
+    var name: [max_ref_name + 50]u8 = @splat('a');
+    var line_buf: [max_ref_name + 200]u8 = undefined;
+    const l = try std.fmt.bufPrint(&line_buf, "{s} refs/heads/{s}\n", .{ &object.hex(@splat(1)), &name });
+    try pkt.write(&o2.writer, l);
+    try pkt.flush(&o2.writer);
+    var r2: std.Io.Reader = .fixed(o2.written());
+    try testing.expectError(error.TooLarge, s.readLsRefs(&r2));
 }
