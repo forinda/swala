@@ -290,7 +290,7 @@ From a terminal: `swala --plugin install <id>`, `swala --plugin update <id>`, `s
 
 The index is `plugins.sources` in config.json, the [plugins repo](https://github.com/forinda/swala-plugins)'s by
 default, fetched over HTTPS at most once a day and kept in `~/.cache/swala/plugins/index.json`;
-`swala --plugin update` always fetches it, and `swala --plugin install <id>` fetches it again when the id isn't in
+`reload_plugins` and `swala --plugin update` always fetch it, and `swala --plugin install <id>` fetches it again when the id isn't in
 the kept one (a plugin published since). Add your own index
 (`https` only) to `sources`; a plugin whose id the plugins repo also has comes from the plugins repo. Plugins from any
 other source are marked "Not reviewed: from <host>" and install only once you confirm. A plugin's grammars and

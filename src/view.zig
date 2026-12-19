@@ -971,9 +971,11 @@ pub const View = struct {
         }
     }
 
-    /// `reload_plugins` (#275): the app scans the plugins folders again.
+    /// `reload_plugins` (#275): the app scans the plugins folders again,
+    /// and the plugins index is fetched again.
     pub fn reloadPlugins(v: *View) Editor.Error!void {
         v.plugins_reload = true;
+        @import("view/suggest_bar.zig").refetch(v);
     }
 
     /// The bottom panes take the text's room, or give it back; with none
