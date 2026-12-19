@@ -44,6 +44,11 @@ pub const SourceControl = struct {
     walk_options: walk.Options = .{ .hidden = true, .git = true },
     /// Where the branch button was last drawn (#421); null when none.
     branch_at: ?zui.DrawList.Rect = null,
+    /// A fetch under way (#451): the Fetch button reads Cancel Fetch.
+    fetching: bool = false,
+    /// Now, in seconds since the epoch, for "Fetched 3 min ago"; set by
+    /// the view each frame.
+    now_s: i64 = 0,
 
     pub const Group = enum { staged, unstaged };
 
@@ -88,6 +93,9 @@ pub const SourceControl = struct {
         /// How far the branch is from its upstream, when both are there
         /// and the walk ended.
         apart: ?refs.Apart = null,
+        /// When the repository was last fetched (#451): `FETCH_HEAD`'s
+        /// time, seconds since the epoch.
+        fetched_s: ?i64 = null,
     };
 
     const Job = struct {
@@ -243,6 +251,12 @@ pub const SourceControl = struct {
 
     /// HEAD's branch, its upstream and how far apart they are, into `out`.
     fn readBranch(gpa: std.mem.Allocator, a: std.mem.Allocator, repo: *Repo, out: *Read) !void {
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        if (std.fmt.bufPrint(&path_buf, "{s}/FETCH_HEAD", .{repo.git_dir})) |path| {
+            if (std.Io.Dir.cwd().statFile(repo.io, path, .{})) |st| {
+                out.fetched_s = @intCast(@divFloor(st.mtime.nanoseconds, std.time.ns_per_s));
+            } else |_| {}
+        } else |_| {}
         var buf: [512]u8 = undefined;
         const head = try repo.head(&buf);
         const name = head.branch orelse {
@@ -328,6 +342,11 @@ pub const SourceControl = struct {
         roll_back_all,
         /// The branch button (#421): the picker, under this rect.
         branches: zui.DrawList.Rect,
+        /// Fetch (#451), and Cancel Fetch while one runs.
+        fetch,
+        cancel_fetch,
+        /// Push, or Publish Branch when it has no upstream (#452).
+        push,
     };
 
     pub const File = struct { full: []const u8, rel: []const u8, code: u8 };
@@ -349,11 +368,39 @@ pub const SourceControl = struct {
         s.branch_at = null;
         if (!no_repo) if (s.status) |st| if (st.branch != null or st.detached != null) {
             const h = zui.widgets.controlHeight(f);
-            const bar: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = h };
+            var bar: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = h };
+            // Fetch at the row's end (#451).
+            var fetch_asked: ?Outcome = null;
+            if (bar.w > 4 * h) {
+                const b: zui.DrawList.Rect = .{ .x = bar.x + bar.w - h, .y = bar.y, .w = h, .h = h };
+                const label = if (s.fetching) "Cancel Fetch" else "Fetch";
+                if (try zui.widgets.iconButton(f, @src(), b, if (s.fetching) zui.icons.lucide.x else zui.icons.lucide.refresh_cw, label, .{ .variant = .flat })) fetch_asked = if (s.fetching) .cancel_fetch else .fetch;
+                try zui.widgets.tooltip(f, @src(), b, label, .{});
+                bar.w -= h;
+                // Push, or Publish Branch (no upstream), on a branch.
+                if (st.branch != null and !s.fetching and bar.w > 4 * h) {
+                    const pb: zui.DrawList.Rect = .{ .x = bar.x + bar.w - h, .y = bar.y, .w = h, .h = h };
+                    const plabel = if (st.upstream == null) "Publish Branch" else "Push";
+                    if (try zui.widgets.iconButton(f, @src(), pb, if (st.upstream == null) zui.icons.lucide.cloud_upload else zui.icons.lucide.arrow_up, plabel, .{ .variant = .flat })) fetch_asked = .push;
+                    try zui.widgets.tooltip(f, @src(), pb, plabel, .{});
+                    bar.w -= h;
+                }
+            }
             s.branch_at = bar;
             if (try branchButton(f, bar, st)) |at| return .{ .branches = at };
+            if (fetch_asked) |o| return o;
             rect.y += h;
             rect.h = @max(0, rect.h - h);
+            // When it was last fetched, under the button.
+            if (st.fetched_s) |t| {
+                const small = zui.widgets.controlHeight(f) * 0.75;
+                const pad = @round(8 * f.scale);
+                var ab: [32]u8 = undefined;
+                const text = try std.fmt.allocPrint(f.arena, "Fetched {s}", .{@import("view/fetching.zig").ago(&ab, s.now_s - t)});
+                if (rect.w > 2 * pad) try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = rect.w - 2 * pad, .h = small }, text, .{ .color = c.text_muted, .size = f.theme.text.small });
+                rect.y += small;
+                rect.h = @max(0, rect.h - small);
+            }
         };
         if (no_repo or s.rows().len == 0) {
             const pad = @round(12 * f.scale);

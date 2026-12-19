@@ -191,7 +191,8 @@ fn fixThin(gpa: std.mem.Allocator, repo: *Repo, bytes: []const u8, count: u32, m
 }
 
 /// An entry's header: its type, then its size 4 bits and 7 at a time.
-fn appendHeader(gpa: std.mem.Allocator, out: *std.ArrayList(u8), kind: u8, len: usize) !void {
+/// A pack entry's header: its type and size, 4 bits then 7 at a time.
+pub fn appendHeader(gpa: std.mem.Allocator, out: *std.ArrayList(u8), kind: u8, len: usize) !void {
     var size: u64 = len;
     var c: u8 = kind << 4 | @as(u8, @intCast(size & 15));
     size >>= 4;
