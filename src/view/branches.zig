@@ -457,6 +457,10 @@ fn moveTo(v: *View, repo: *Repo, to: Oid, what: []const u8) !bool {
         defer gpa.free(full);
         if (fs.find(full)) |o| if (o.doc.modified()) try unsaved.append(gpa, c.path);
     };
+    for (plan.blocked) |b| if (b.why == .unsafe) {
+        v.say(.warning, "Can't switch to {s}: it has a path that would be written outside the folder or into .git ({s}). Not switched.", .{ what, b.path });
+        return false;
+    };
     if (plan.blocked.len > 0 or unsaved.items.len > 0) {
         var names: std.ArrayList(u8) = .empty;
         defer names.deinit(gpa);

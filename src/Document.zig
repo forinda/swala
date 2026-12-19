@@ -278,7 +278,9 @@ pub fn finishSave(d: *Document, p: *PendingSave) SaveError!void {
 // past `max_reload` keeps its old text.
 pub fn reload(d: *Document) !void {
     if (d.isUntitled()) return error.Untitled;
-    const stat = d.dir.statFile(d.io, d.target, .{}) catch return error.NotAFile;
+    // Not through a link: one put there since (a checkout can) may point
+    // anywhere.
+    const stat = d.dir.statFile(d.io, d.target, .{ .follow_symlinks = false }) catch return error.NotAFile;
     if (stat.kind != .file) return error.NotAFile;
     if (stat.size > max_reload) return error.TooLarge;
     const text = try d.dir.readFileAlloc(d.io, d.target, d.gpa, .limited(max_reload));
@@ -337,6 +339,10 @@ test "reload (#421): the file's new text as one undo step, saved; a save after i
     defer testing.allocator.free(back);
     try testing.expectEqualStrings("one\n", back);
     try tmp.dir.deleteFile(testing.io, "a.txt");
+    try testing.expectError(error.NotAFile, d.reload());
+    // A link put in its place isn't followed.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "secret", .data = "secret\n" });
+    try tmp.dir.symLink(testing.io, "secret", "a.txt", .{});
     try testing.expectError(error.NotAFile, d.reload());
 }
 

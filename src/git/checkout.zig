@@ -42,6 +42,10 @@ pub const Why = enum {
     submodule,
     /// The index has merge stages for it.
     unmerged,
+    /// A path no checkout writes (#421): `..`, `.git` in any case, a
+    /// backslash, or one under a link or file the tree also has. Only a
+    /// crafted tree has these.
+    unsafe,
 };
 
 pub const Blocked = struct { path: []const u8, why: Why };
@@ -115,6 +119,14 @@ pub fn plan(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, from: ?Oid, to: Oid
     const root = repo.work_tree orelse return error.NoWorkTree;
     var dir = std.Io.Dir.cwd().openDir(io, root, .{}) catch return error.Unreadable;
     defer dir.close(io);
+    // Paths out of the work tree, from either tree: refused before
+    // anything else is looked at.
+    for (changes.items) |c| {
+        const tree = if (c.to != null) new else old;
+        if (!safe(c.path, tree)) try blocked.append(a, .{ .path = c.path, .why = .unsafe });
+    }
+    if (blocked.items.len > 0)
+        return .{ .arena = arena, .changes = changes.items, .blocked = blocked.items, .index_version = version, .entries = entries };
     for (changes.items) |c| {
         if ((c.from != null and isGitlink(c.from.?.mode)) or (c.to != null and isGitlink(c.to.?.mode))) {
             try blocked.append(a, .{ .path = c.path, .why = .submodule });
@@ -125,6 +137,47 @@ pub fn plan(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, from: ?Oid, to: Oid
         }
     }
     return .{ .arena = arena, .changes = changes.items, .blocked = blocked.items, .index_version = version, .entries = entries };
+}
+
+/// A path a checkout may write or delete: one git would (`index.validPath`),
+/// no backslash (a separator on Windows), and no folder above it that's
+/// a file or link in the same tree (a link there would take the write
+/// elsewhere).
+// ponytail: git's NTFS and HFS spellings of `.git` (`git~1`, ignorable
+// code points) aren't refused; they matter on those file systems only.
+fn safe(path: []const u8, tree: []const TreeFile) bool {
+    if (!index.validPath(path) or std.mem.indexOfScalar(u8, path, '\\') != null) return false;
+    var k: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, path, k, '/')) |slash| : (k = slash + 1) {
+        if (findFile(tree, path[0..slash])) return false;
+    }
+    return true;
+}
+
+fn findFile(tree: []const TreeFile, path: []const u8) bool {
+    var lo: usize = 0;
+    var hi: usize = tree.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        switch (std.mem.order(u8, tree[mid].path, path)) {
+            .lt => lo = mid + 1,
+            .gt => hi = mid,
+            .eq => return true,
+        }
+    }
+    return false;
+}
+
+/// No folder above `path` on disk is a link or file: written or deleted
+/// through it, the change would land elsewhere (git's
+/// `has_symlink_leading_path`).
+fn plainParents(io: std.Io, dir: std.Io.Dir, path: []const u8) bool {
+    var k: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, path, k, '/')) |slash| : (k = slash + 1) {
+        const st = dir.statFile(io, path[0..slash], .{ .follow_symlinks = false }) catch return true; // not there: made as a folder
+        if (st.kind != .directory) return false;
+    }
+    return true;
 }
 
 fn isGitlink(mode: u32) bool {
@@ -187,6 +240,7 @@ pub fn apply(io: std.Io, repo: *Repo, p: *const Plan) Error!void {
     var dir = std.Io.Dir.cwd().openDir(io, root, .{}) catch return error.Unreadable;
     defer dir.close(io);
     for (p.changes) |c| if (c.from != null and c.to == null) {
+        if (!plainParents(io, dir, c.path)) return error.Unwritable;
         dir.deleteFile(io, c.path) catch |e| switch (e) {
             error.FileNotFound => {},
             else => return error.Unwritable,
@@ -239,6 +293,7 @@ pub fn apply(io: std.Io, repo: *Repo, p: *const Plan) Error!void {
 /// `data` put at `path` as `mode` has it (a file, executable or not, or a
 /// link to `data`), through a name of its own renamed over the path.
 fn place(io: std.Io, dir: std.Io.Dir, path: []const u8, data: []const u8, mode: u32) Error!void {
+    if (!plainParents(io, dir, path)) return error.Unwritable;
     if (std.fs.path.dirname(path)) |d| dir.createDirPath(io, d) catch return error.Unwritable;
     var rand: [8]u8 = undefined;
     io.random(&rand);
@@ -421,4 +476,66 @@ test "a folder of the old tree's files where the new tree puts a file isn't in t
     try testing.expectEqual(1, p.blocked.len);
     try testing.expectEqualStrings("dir", p.blocked[0].path);
     try testing.expectEqual(Why.in_the_way, p.blocked[0].why);
+}
+
+/// A loose object written as git would (the tests' crafted trees).
+fn writeObject(repo: *Repo, kind: object.Kind, data: []const u8) !Oid {
+    const oid = object.hash(kind, data);
+    const hex = object.hex(oid);
+    var head_buf: [64]u8 = undefined;
+    const head = try std.fmt.bufPrint(&head_buf, "{s} {d}\x00", .{ @tagName(kind), data.len });
+    const raw = try std.mem.concat(testing.allocator, u8, &.{ head, data });
+    defer testing.allocator.free(raw);
+    const z = try write.zlibStored(testing.allocator, raw);
+    defer testing.allocator.free(z);
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&dir_buf, "{s}/objects/{s}", .{ repo.common_dir, hex[0..2] });
+    try std.Io.Dir.cwd().createDirPath(testing.io, dir);
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ dir, hex[2..] }), .data = z });
+    return oid;
+}
+
+fn treeEntry(out: *std.ArrayList(u8), mode: []const u8, name: []const u8, oid: Oid) !void {
+    try out.print(testing.allocator, "{s} {s}\x00", .{ mode, name });
+    try out.appendSlice(testing.allocator, &oid);
+}
+
+test "a crafted tree's paths out of the work tree are refused, nothing written: .., .git in any case, a backslash, a path under a link" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var outside = testing.tmpDir(.{});
+    defer outside.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    var obuf: [std.fs.max_path_bytes]u8 = undefined;
+    const out_path = obuf[0..try outside.dir.realPathFile(testing.io, ".", &obuf)];
+    try writeTwoBranches(tmp.dir, root);
+    var r = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+    defer r.deinit();
+    const blob = try writeObject(&r, .blob, "pwned\n");
+    const link = try writeObject(&r, .blob, out_path);
+    var inner: std.ArrayList(u8) = .empty;
+    defer inner.deinit(testing.allocator);
+    try treeEntry(&inner, "100644", "evil", blob);
+    const sub = try writeObject(&r, .tree, inner.items);
+    var top: std.ArrayList(u8) = .empty;
+    defer top.deinit(testing.allocator);
+    try treeEntry(&top, "40000", "..", sub);
+    try treeEntry(&top, "40000", ".GIT", sub);
+    try treeEntry(&top, "120000", "a", link);
+    try treeEntry(&top, "40000", "a", sub); // a/evil, through the link
+    try treeEntry(&top, "100644", "b\\c", blob);
+    try treeEntry(&top, "100644", "fine", blob);
+    const tree = try writeObject(&r, .tree, top.items);
+    var commit_buf: [128]u8 = undefined;
+    const commit = try writeObject(&r, .commit, try std.fmt.bufPrint(&commit_buf, "tree {s}\n\ncrafted\n", .{&object.hex(tree)}));
+    var p = try plan(testing.allocator, testing.io, &r, try oidOf(&r, "refs/heads/main"), commit);
+    defer p.deinit();
+    var got: std.ArrayList(u8) = .empty;
+    defer got.deinit(testing.allocator);
+    for (p.blocked) |b| if (b.why == .unsafe) try got.print(testing.allocator, "{s}\n", .{b.path});
+    try testing.expectEqualStrings("../evil\n.GIT/evil\na/evil\nb\\c\n", got.items);
+    try testing.expectError(error.FileNotFound, outside.dir.statFile(testing.io, "evil", .{}));
 }
