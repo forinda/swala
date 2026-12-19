@@ -42,6 +42,8 @@ pub const Error = Repo.Error || error{
     Exists,
     /// The ref moved since it was read.
     Changed,
+    /// The branch is checked out (here or in a linked worktree).
+    CheckedOut,
     Unwritable,
 };
 
@@ -471,31 +473,45 @@ pub fn renameBranch(gpa: std.mem.Allocator, repo: *Repo, old: []const u8, new: [
     const checked_out = if (head) |h| (if (h.branch) |b| std.mem.eql(u8, b, old) else false) else false;
     var head_lock: ?FileLock = if (checked_out) try takeHead(repo) else null;
     defer if (head_lock) |*l| l.drop(repo);
-    if (under(new, old) or under(old, new)) {
-        // `old` → `old/sub` (or back): one's file is the other's folder,
-        // so the old goes first and comes back if the new can't be made.
-        try deleteRef(repo, old_ref, .{ .is = oid });
-        writeRef(repo, new_ref, oid, .absent) catch |e| {
-            writeRef(repo, old_ref, oid, .absent) catch {};
-            return e;
-        };
-    } else {
-        try writeRef(repo, new_ref, oid, .absent);
-        deleteRef(repo, old_ref, .{ .is = oid }) catch |e| {
-            deleteRef(repo, new_ref, .{ .is = oid }) catch {};
-            return e;
-        };
-    }
+    const config_text = try prepareConfig(repo, &config, .{ .rename = .{ old, new } });
+    defer gpa.free(config_text);
+    const nested = under(new, old) or under(old, new);
+    try moveRef(repo, old_ref, new_ref, oid, nested);
+    // From here a failure puts the branch back as it was (in the order its
+    // names allow), and says so when that fails too.
+    config.commit(repo, config_text) catch |e| {
+        moveRef(repo, new_ref, old_ref, oid, nested) catch return error.Unwritable;
+        return e;
+    };
     if (head_lock) |*l| {
         var tb: [300]u8 = undefined;
         l.commit(repo, std.fmt.bufPrint(&tb, "ref: refs/heads/{s}\n", .{new}) catch unreachable) catch |e| {
-            // HEAD can't follow: the branch put back where HEAD names it.
-            writeRef(repo, old_ref, oid, .absent) catch {};
-            deleteRef(repo, new_ref, .{ .is = oid }) catch {};
+            // HEAD can't follow: the branch (and its config) put back
+            // where HEAD names it.
+            moveRef(repo, new_ref, old_ref, oid, nested) catch return error.Unwritable;
+            editConfig(repo, .{ .rename = .{ new, old } }) catch return error.Unwritable;
             return e;
         };
     }
-    try editConfigHeld(repo, &config, .{ .rename = .{ old, new } });
+}
+
+/// The branch at `from` moved to `to` (both at `oid`). `nested` (one's
+/// file the other's folder): `from` goes first and comes back if `to`
+/// can't be made; else `to` is made first.
+fn moveRef(repo: *Repo, from: []const u8, to: []const u8, oid: Oid, nested: bool) Error!void {
+    if (nested) {
+        try deleteRef(repo, from, .{ .is = oid });
+        writeRef(repo, to, oid, .absent) catch |e| {
+            writeRef(repo, from, oid, .absent) catch return error.Unwritable;
+            return e;
+        };
+    } else {
+        try writeRef(repo, to, oid, .absent);
+        deleteRef(repo, from, .{ .is = oid }) catch |e| {
+            deleteRef(repo, to, .{ .is = oid }) catch return error.Unwritable;
+            return e;
+        };
+    }
 }
 
 /// Whether any branch sits under `name/` (loose or packed), but `except`.
@@ -552,10 +568,42 @@ pub fn deleteBranch(repo: *Repo, name: []const u8, expect: Oid) Error!void {
     // Never the branch checked out, as it is now (HEAD read again here).
     var hb: [512]u8 = undefined;
     const head = repo.head(&hb) catch null;
-    if (head) |h| if (h.branch) |b| if (std.mem.eql(u8, b, name)) return error.Changed;
+    if (head) |h| if (h.branch) |b| if (std.mem.eql(u8, b, name)) return error.CheckedOut;
+    if (try outElsewhere(repo, name)) return error.CheckedOut;
+    const config_text = try prepareConfig(repo, &config, .{ .drop = name });
+    defer repo.gpa.free(config_text);
     var buf: [256]u8 = undefined;
-    try deleteRef(repo, std.fmt.bufPrint(&buf, "refs/heads/{s}", .{name}) catch return error.BadName, .{ .is = expect });
-    try editConfigHeld(repo, &config, .{ .drop = name });
+    const ref = std.fmt.bufPrint(&buf, "refs/heads/{s}", .{name}) catch return error.BadName;
+    try deleteRef(repo, ref, .{ .is = expect });
+    config.commit(repo, config_text) catch |e| {
+        writeRef(repo, ref, expect, .absent) catch return error.Unwritable;
+        return e;
+    };
+}
+
+/// Whether a linked worktree (`<common>/worktrees/*/HEAD`) has branch
+/// `name` checked out; one whose HEAD can't be read taken as having it.
+fn outElsewhere(repo: *Repo, name: []const u8) Error!bool {
+    var db: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_path = std.fmt.bufPrint(&db, "{s}/worktrees", .{repo.common_dir}) catch return error.Unreadable;
+    var dir = std.Io.Dir.cwd().openDir(repo.io, dir_path, .{ .iterate = true }) catch return false;
+    defer dir.close(repo.io);
+    var it = dir.iterate();
+    var n: usize = 0;
+    while (it.next(repo.io) catch return true) |e| : (n += 1) {
+        if (n > max_refs) return true;
+        if (e.kind != .directory) continue;
+        var hb: [std.fs.max_path_bytes]u8 = undefined;
+        const hp = std.fmt.bufPrint(&hb, "{s}/HEAD", .{e.name}) catch return true;
+        var tb: [512]u8 = undefined;
+        const text = dir.readFile(repo.io, hp, &tb) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return true,
+        };
+        const t = std.mem.trimEnd(u8, text, "\r\n ");
+        if (std.mem.startsWith(u8, t, "ref: refs/heads/") and std.mem.eql(u8, t["ref: refs/heads/".len..], name)) return true;
+    }
+    return false;
 }
 
 fn takeConfig(repo: *Repo) Error!FileLock {
@@ -589,17 +637,23 @@ fn editConfig(repo: *Repo, edit: ConfigEdit) Error!void {
 
 /// The config rewritten through `lock`, its `config.lock` already held.
 fn editConfigHeld(repo: *Repo, lock: *FileLock, edit: ConfigEdit) Error!void {
+    const out = try prepareConfig(repo, lock, edit);
+    defer repo.gpa.free(out);
+    try lock.commit(repo, out);
+}
+
+/// The config's text with the edit made, read through `lock`'s path (its
+/// lock held): worked out before a ref moves, so a config that can't be
+/// read or edited stops the change first (#469).
+fn prepareConfig(repo: *Repo, lock: *FileLock, edit: ConfigEdit) Error![]u8 {
     const gpa = repo.gpa;
     const path = lock.path[0..lock.path_len];
     const text = std.Io.Dir.cwd().readFileAlloc(repo.io, path, gpa, .limited(max_config)) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
-        error.FileNotFound => error.Unreadable,
         else => error.Unreadable,
     };
     defer gpa.free(text);
-    const out = try edited(gpa, text, edit);
-    defer gpa.free(out);
-    try lock.commit(repo, out);
+    return edited(gpa, text, edit);
 }
 
 /// `text` with the edit made: a `[branch "<name>"]` section's header
@@ -621,17 +675,22 @@ fn edited(gpa: std.mem.Allocator, text: []const u8, edit: ConfigEdit) error{OutO
         const t = std.mem.trim(u8, line, " \t\r");
         if (t.len > 0 and t[0] == '[') {
             in_target = isBranchHeader(t, target);
+            const tail = headerTail(t);
             if (in_target) switch (edit) {
                 .rename => |r| {
-                    try writeHeader(gpa, &out, r[1]);
+                    try writeHeader(gpa, &out, r[1], tail);
                     continue;
                 },
                 .drop => continue,
                 .track => |tr| {
                     // The section kept, its other keys too; the upstream
                     // written under its first header.
-                    try out.appendSlice(gpa, line);
-                    try out.append(gpa, '\n');
+                    if (!isComment(tail) and (keyIs(tail, "remote") or keyIs(tail, "merge")))
+                        try writeHeader(gpa, &out, tr.name, "")
+                    else {
+                        try out.appendSlice(gpa, line);
+                        try out.append(gpa, '\n');
+                    }
                     if (!tracked) try writeTracking(gpa, &out, tr.remote, tr.branch);
                     tracked = true;
                     continue;
@@ -647,7 +706,7 @@ fn edited(gpa: std.mem.Allocator, text: []const u8, edit: ConfigEdit) error{OutO
     }
     switch (edit) {
         .track => |tr| if (!tracked) {
-            try writeHeader(gpa, &out, tr.name);
+            try writeHeader(gpa, &out, tr.name, "");
             try writeTracking(gpa, &out, tr.remote, tr.branch);
         },
         else => {},
@@ -655,14 +714,20 @@ fn edited(gpa: std.mem.Allocator, text: []const u8, edit: ConfigEdit) error{OutO
     return out.toOwnedSlice(gpa);
 }
 
-/// `[branch "<name>"]`, the name's `"` and `\\` escaped as git writes them.
-fn writeHeader(gpa: std.mem.Allocator, out: *std.ArrayList(u8), name: []const u8) !void {
+/// `[branch "<name>"]`, the name's `"` and `\\` escaped as git writes
+/// them, then `tail` (a comment or key that was after the old header).
+fn writeHeader(gpa: std.mem.Allocator, out: *std.ArrayList(u8), name: []const u8, tail: []const u8) !void {
     try out.appendSlice(gpa, "[branch \"");
     for (name) |c| {
         if (c == '"' or c == '\\') try out.append(gpa, '\\');
         try out.append(gpa, c);
     }
-    try out.appendSlice(gpa, "\"]\n");
+    try out.appendSlice(gpa, "\"]");
+    if (tail.len > 0) {
+        try out.append(gpa, ' ');
+        try out.appendSlice(gpa, tail);
+    }
+    try out.append(gpa, '\n');
 }
 
 fn writeTracking(gpa: std.mem.Allocator, out: *std.ArrayList(u8), remote: []const u8, branch: []const u8) !void {
@@ -693,12 +758,22 @@ fn keyIs(line: []const u8, key: []const u8) bool {
     return std.ascii.eqlIgnoreCase(line[0..end], key);
 }
 
-/// `[branch "<name>"]`, nothing after it on the line; the name's quotes
+/// `[branch "<name>"]`, a comment or key after it allowed; the name's quotes
 /// read as git reads them (a `]` inside them the name's).
 fn isBranchHeader(t: []const u8, name: []const u8) bool {
     const end = git_config.headerEnd(t) orelse return false;
-    if (std.mem.trim(u8, t[end + 1 ..], " \t").len != 0) return false;
     return git_config.headerIs(t[1..end], "branch", name);
+}
+
+/// What follows a header's `]` on its line: a comment, or a key git reads
+/// in that section (#469); empty when nothing.
+fn headerTail(t: []const u8) []const u8 {
+    const end = git_config.headerEnd(t) orelse return "";
+    return std.mem.trim(u8, t[end + 1 ..], " \t");
+}
+
+fn isComment(tail: []const u8) bool {
+    return tail.len == 0 or tail[0] == '#' or tail[0] == ';';
 }
 
 /// `<path>.lock` held: created exclusively, renamed over `path` to
@@ -1013,7 +1088,7 @@ test "a held lock stops a branch edit before anything moves; deleting keeps the 
     try deleteBranch(&r, "a/b/c", main);
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, ".git/refs/heads/a", .{}));
     // The branch checked out isn't deleted.
-    try testing.expectError(error.Changed, deleteBranch(&r, "main", main));
+    try testing.expectError(error.CheckedOut, deleteBranch(&r, "main", main));
 }
 
 test "a clash is found past the listing's cap: packed branches all read (#469)" {
@@ -1068,4 +1143,56 @@ test "config edits: a branch's section renamed, dropped, written anew; other sec
     const tracked = try edited(testing.allocator, text, .{ .track = .{ .name = "main", .remote = "up", .branch = "dev" } });
     defer testing.allocator.free(tracked);
     try testing.expectEqualStrings("[core]\n\tbare = false\n[branch \"main\"]\n\tremote = up\n\tmerge = refs/heads/dev\n[branch \"mainline\"]\n\tremote = x\n", tracked);
+}
+
+test "config edits find a header with a comment or a key after it on its line (#469)" {
+    const text = "[branch \"side\"] # note\n\tmerge = refs/heads/side\n[branch \"two\"] remote = origin\n\tmerge = refs/heads/two\n";
+    const renamed = try edited(testing.allocator, text, .{ .rename = .{ "side", "s2" } });
+    defer testing.allocator.free(renamed);
+    try testing.expectEqualStrings("[branch \"s2\"] # note\n\tmerge = refs/heads/side\n[branch \"two\"] remote = origin\n\tmerge = refs/heads/two\n", renamed);
+    const dropped = try edited(testing.allocator, text, .{ .drop = "two" });
+    defer testing.allocator.free(dropped);
+    try testing.expectEqualStrings("[branch \"side\"] # note\n\tmerge = refs/heads/side\n", dropped);
+    const renamed2 = try edited(testing.allocator, text, .{ .rename = .{ "two", "t2" } });
+    defer testing.allocator.free(renamed2);
+    try testing.expectEqualStrings("[branch \"side\"] # note\n\tmerge = refs/heads/side\n[branch \"t2\"] remote = origin\n\tmerge = refs/heads/two\n", renamed2);
+    const tracked = try edited(testing.allocator, text, .{ .track = .{ .name = "two", .remote = "up", .branch = "dev" } });
+    defer testing.allocator.free(tracked);
+    try testing.expectEqualStrings("[branch \"side\"] # note\n\tmerge = refs/heads/side\n[branch \"two\"]\n\tremote = up\n\tmerge = refs/heads/dev\n", tracked);
+}
+
+test "a config that can't be edited stops a rename or delete before any ref moves; a branch another worktree has out isn't deleted (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeBranchRepo(root);
+    var r = try openRepo(root);
+    defer r.deinit();
+    const main_oid = try resolveShort(&r, "main");
+    try createBranch(testing.allocator, &r, "spare", main_oid);
+    {
+        // A config past max_config: read, it'd fail after the refs moved.
+        const config = try tmp.dir.readFileAlloc(testing.io, ".git/config", testing.allocator, .unlimited);
+        defer testing.allocator.free(config);
+        const big = try testing.allocator.alloc(u8, max_config + 2);
+        defer testing.allocator.free(big);
+        @memset(big, '\n');
+        big[0] = '#';
+        var f = try tmp.dir.createFile(testing.io, ".git/config", .{});
+        try f.writeStreamingAll(testing.io, config);
+        try f.writeStreamingAll(testing.io, big);
+        f.close(testing.io);
+        defer tmp.dir.writeFile(testing.io, .{ .sub_path = ".git/config", .data = config }) catch {};
+        try testing.expectError(error.Unreadable, renameBranch(testing.allocator, &r, "spare", "spare2"));
+        try testing.expectError(error.Unreadable, deleteBranch(&r, "spare", main_oid));
+        try testing.expect(try r.resolve("refs/heads/spare") != null);
+        try testing.expect(try r.resolve("refs/heads/spare2") == null);
+    }
+    var wb: [std.fs.max_path_bytes]u8 = undefined;
+    const wt = try std.fmt.bufPrint(&wb, "{s}/wt", .{root});
+    try gitDo(root, &.{ "worktree", "add", "-q", wt, "spare" });
+    try testing.expectError(error.CheckedOut, deleteBranch(&r, "spare", main_oid));
+    try testing.expect(try r.resolve("refs/heads/spare") != null);
 }

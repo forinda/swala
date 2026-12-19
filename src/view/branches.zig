@@ -468,6 +468,7 @@ fn refusal(e: anyerror) []const u8 {
         error.BadName => "not a name a branch can have",
         error.Locked => "Git holds a lock on it (another git command running?)",
         error.Changed => "it moved meanwhile",
+        error.CheckedOut => "it's checked out (here or in another worktree)",
         else => @errorName(e),
     };
 }
