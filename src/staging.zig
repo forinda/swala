@@ -329,6 +329,10 @@ pub fn stageLines(c: *Ctx, head_lines: []const u32, work_lines: []const u32) Err
         const head = try c.headEntry();
         const same = if (head) |h| if (entry) |e| std.meta.eql(h.oid, e.oid) else false else false;
         const staged: []const diff.Hunk = if (same) &.{} else try diff.lines(a, if (head) |h| try c.blob(h.oid) else "", index_text, .{});
+        var picked: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        for (head_lines) |x| try picked.put(a, x, {});
+        // Each staged replacement checked once (by its start).
+        var seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
         for (head_lines) |x| {
             if (indexOf(staged, x)) |y| {
                 try removed.put(a, y, {});
@@ -336,8 +340,11 @@ pub fn stageLines(c: *Ctx, head_lines: []const u32, work_lines: []const u32) Err
                 // Replaced in the index already: what replaced it goes
                 // in its place (only where the file differs from it),
                 // when every line it replaced is picked; part of it is
-                // refused before anything's written.
-                for (h.a..h.a + h.a_len) |k| if (std.mem.indexOfScalar(u32, head_lines, @intCast(k)) == null) return error.Ambiguous;
+                // refused before anything's written. A deletion staged
+                // already has nothing in its place: nothing to tell.
+                if (h.b_len == 0) continue;
+                if ((try seen.getOrPut(a, h.a)).found_existing) continue;
+                for (h.a..h.a + h.a_len) |k| if (!picked.contains(@intCast(k))) return error.Ambiguous;
                 for (h.b..h.b + h.b_len) |y| try removed.put(a, @intCast(y), {});
             }
         }
@@ -887,4 +894,18 @@ test "staging (#469): part of a staged replacement picked is refused, nothing wr
     try testing.expectEqualStrings("A\nB\n", try c.indexText());
     try stageLines(&c, &.{ 0, 1 }, &.{0});
     try testing.expectEqualStrings("X\n", try c.indexText());
+}
+
+test "staging (#469): a line beside a deletion staged already stages, the deletion kept" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const paths = try repoWith(&tmp, "a\nb\nc\n", "c\n") orelse return error.SkipZigTest;
+    defer for (paths) |p| testing.allocator.free(p);
+    testing.allocator.free((try git(paths[0], &.{ "add", "a.txt" })).?);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "X\nb\nc\n" });
+    var c = (try Ctx.open(testing.allocator, testing.io, paths[1])).?;
+    defer c.deinit();
+    try stageLines(&c, &.{0}, &.{0});
+    try testing.expectEqualStrings("X\nc\n", try c.indexText());
 }

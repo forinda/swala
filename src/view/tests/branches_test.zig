@@ -457,3 +457,23 @@ test "branches (#469): another folder opened closes the picker; nothing it showe
     try r.h.frame();
     try expectGit(oroot, &.{ "symbolic-ref", "HEAD" }, "refs/heads/main\n");
 }
+
+test "branches (#469): Create while a push runs is refused (the push would publish the new branch)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const l = quiet();
+    defer std.testing.log_level = l;
+    const J = std.meta.Child(std.meta.Child(@TypeOf(r.h.view.fetcher.job)));
+    var j: J = .{ .gpa = std.testing.allocator, .io = std.testing.io, .root = &.{}, .env = undefined, .places = undefined, .home = null, .xdg = null, .trusted = false, .quiet = true, .ssh_program = &.{}, .wake = undefined, .op = .push };
+    r.h.view.fetcher.job = &j;
+    defer r.h.view.fetcher.job = null;
+    try r.openPicker();
+    r.h.w.inject(.{ .text = .init("fresh") });
+    try r.h.frame();
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    try expectGit(r.root, &.{ "branch", "--list", "fresh" }, "");
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "push") != null);
+}

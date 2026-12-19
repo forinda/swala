@@ -421,11 +421,9 @@ fn act(v: *View, a: Asked) !void {
     }
     p.open = false;
     // A fetch or push decided its ref updates against the branches as they
-    // were: none moved, switched to or renamed under it.
-    switch (a) {
-        .create => {},
-        else => if (v.fetcher.busy()) return v.say(.info, "A {s} is under way: try again once it's done (its progress is in the status bar).", .{v.fetcher.doing()}),
-    }
+    // were (a push reads HEAD once it's started): none made, moved,
+    // switched to or renamed under it.
+    if (v.fetcher.busy()) return v.say(.info, "A {s} is under way: try again once it's done (its progress is in the status bar).", .{v.fetcher.doing()});
     var repo = openRepo(v) orelse return;
     defer repo.deinit();
     if (!std.mem.eql(u8, repo.git_dir, p.git_dir)) return v.say(.info, "Another folder is open now: open the branches again.", .{});

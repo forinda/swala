@@ -137,6 +137,10 @@ pub const Conn = struct {
     why_buf: [512]u8 = undefined,
     why_len: usize = 0,
     waited: bool = false,
+    /// What it says on stderr, read on a thread of its own while it runs
+    /// (Linux), so a full pipe never holds it up (#469).
+    tail: Tail = .{},
+    drainer: ?std.Thread = null,
     /// The host, for what `why` says to do.
     host_buf: [256]u8 = undefined,
     host_len: usize = 0,
@@ -177,7 +181,88 @@ pub const Conn = struct {
         @memcpy(c.host_buf[0..c.host_len], url.host[0..c.host_len]);
         c.in = c.child.stdout.?.readerStreaming(io, &c.rbuf);
         c.out = c.child.stdin.?.writerStreaming(io, &c.wbuf);
+        if (comptime builtin.os.tag == .linux) {
+            const linux = std.os.linux;
+            const fd = c.child.stderr.?.handle;
+            const flags = linux.fcntl(fd, linux.F.GETFL, 0);
+            _ = linux.fcntl(fd, linux.F.SETFL, flags | @as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
+            c.drainer = std.Thread.spawn(.{}, drainLoop, .{c}) catch null;
+        }
         return c;
+    }
+
+    /// The last `max_err` bytes ssh wrote on stderr.
+    const Tail = struct {
+        buf: [max_err]u8 = undefined,
+        len: usize = 0,
+        lock: std.atomic.Mutex = .unlocked,
+        stop: std.atomic.Value(bool) = .init(false),
+
+        fn push(t: *Tail, piece: []const u8) void {
+            while (!t.lock.tryLock()) std.atomic.spinLoopHint();
+            defer t.lock.unlock();
+            keepLast(&t.buf, &t.len, piece);
+        }
+    };
+
+    /// stderr read as it comes until it ends or `tail.stop` is set; then
+    /// what's there already is read and it's done, whoever else holds
+    /// the pipe open (a wrapper's background process).
+    fn drainLoop(c: *Conn) void {
+        const linux = std.os.linux;
+        const fd = c.child.stderr.?.handle;
+        var rb: [4096]u8 = undefined;
+        while (true) {
+            const stopping = c.tail.stop.load(.acquire);
+            var pfd = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
+            _ = linux.poll(&pfd, 1, if (stopping) 0 else 50);
+            var reads: usize = 0;
+            while (!stopping or reads < 64) : (reads += 1) {
+                const rc = linux.read(fd, &rb, rb.len);
+                switch (linux.errno(rc)) {
+                    .SUCCESS => {
+                        if (rc == 0) return;
+                        c.tail.push(rb[0..rc]);
+                    },
+                    .INTR => continue,
+                    else => break,
+                }
+            }
+            if (stopping) return;
+        }
+    }
+
+    /// The drainer stopped (ssh has exited) and joined.
+    fn finish(c: *Conn) void {
+        c.tail.stop.store(true, .release);
+        if (c.drainer) |t| t.join();
+        c.drainer = null;
+    }
+
+    /// Waits for ssh to exit, not reaping it; past `grace` ms it's sent
+    /// SIGTERM, then SIGKILL: an abandoned exchange doesn't wait on it
+    /// forever (#469). Linux; elsewhere a plain wait follows.
+    fn awaitExit(c: *Conn, grace: i64) void {
+        if (comptime builtin.os.tag != .linux) return;
+        const linux = std.os.linux;
+        const pid = c.child.id orelse return;
+        const started = std.Io.Timestamp.now(c.io, .awake);
+        var sent: u8 = 0;
+        while (true) {
+            var info = std.mem.zeroes(linux.siginfo_t);
+            const rc = linux.waitid(.PID, pid, &info, linux.W.EXITED | linux.W.NOHANG | linux.W.NOWAIT, null);
+            switch (linux.errno(rc)) {
+                .SUCCESS => if (std.mem.readInt(i32, std.mem.asBytes(&info)[0..4], .little) != 0) return,
+                .INTR => continue,
+                else => return,
+            }
+            const ms = started.untilNow(c.io, .awake).toMilliseconds();
+            if (ms >= grace * (@as(i64, sent) + 1) and sent < 2) {
+                std.posix.kill(pid, if (sent == 0) std.posix.SIG.TERM else std.posix.SIG.KILL) catch {};
+                sent += 1;
+            }
+            c.io.sleep(.fromMilliseconds(5), .awake) catch {};
+        }
     }
 
     pub fn reader(c: *Conn) *std.Io.Reader {
@@ -202,10 +287,28 @@ pub const Conn = struct {
         if (c.child.stdin) |f| f.close(c.io);
         c.child.stdin = null;
         var err: [max_err]u8 = undefined;
-        const n = c.drain(&err);
-        _ = c.child.wait(c.io) catch {};
+        var n: usize = 0;
+        if (c.drainer != null) {
+            c.closeOutput();
+            c.awaitExit(grace_ms);
+            _ = c.child.wait(c.io) catch {};
+            c.finish();
+            n = c.tail.len;
+            @memcpy(err[0..n], c.tail.buf[0..n]);
+        } else {
+            n = c.drain(&err);
+            _ = c.child.wait(c.io) catch {};
+        }
         c.waited = true;
         c.say(err[0..n]);
+    }
+
+    /// How long an exchange's end waits for ssh to exit by itself.
+    const grace_ms = 1000;
+
+    fn closeOutput(c: *Conn) void {
+        if (c.child.stdout) |f| f.close(c.io);
+        c.child.stdout = null;
     }
 
     /// Our end of its stdout closed (more output fails rather than
@@ -222,20 +325,7 @@ pub const Conn = struct {
         while (true) {
             const got = err_file.readStreaming(c.io, &.{&rb}) catch break;
             if (got == 0) break;
-            if (keep.len == 0) continue;
-            const piece = rb[0..got];
-            if (piece.len >= keep.len) {
-                @memcpy(keep, piece[piece.len - keep.len ..]);
-                n = keep.len;
-            } else {
-                const drop = (n + piece.len) -| keep.len;
-                if (drop > 0) {
-                    std.mem.copyForwards(u8, keep[0 .. n - drop], keep[drop..n]);
-                    n -= drop;
-                }
-                @memcpy(keep[n..][0..piece.len], piece);
-                n += piece.len;
-            }
+            keepLast(keep, &n, rb[0..got]);
         }
         return n;
     }
@@ -278,20 +368,35 @@ pub const Conn = struct {
         if (!c.waited) {
             if (c.child.stdin) |f| f.close(c.io);
             c.child.stdin = null;
-            _ = c.drain(&.{});
-            if (comptime builtin.os.tag == .linux) if (c.child.id) |pid| {
-                var info: std.os.linux.siginfo_t = undefined;
-                while (true) {
-                    const rc = std.os.linux.waitid(.PID, pid, &info, std.os.linux.W.EXITED | std.os.linux.W.NOWAIT, null);
-                    if (std.os.linux.errno(rc) != .INTR) break;
-                }
-            };
+            if (c.drainer != null) {
+                c.closeOutput();
+                c.awaitExit(grace_ms);
+            } else _ = c.drain(&.{});
             if (@TypeOf(cancel) != @TypeOf(null)) if (cancel) |x| x.forget();
             _ = c.child.wait(c.io) catch {};
+            c.finish();
         } else if (@TypeOf(cancel) != @TypeOf(null)) if (cancel) |x| x.forget();
+        c.finish();
         c.gpa.destroy(c);
     }
 };
+
+/// `piece` appended to `keep[0..n.*]`, only the last `keep.len` bytes kept.
+fn keepLast(keep: []u8, n: *usize, piece: []const u8) void {
+    if (keep.len == 0) return;
+    if (piece.len >= keep.len) {
+        @memcpy(keep, piece[piece.len - keep.len ..]);
+        n.* = keep.len;
+        return;
+    }
+    const drop = (n.* + piece.len) -| keep.len;
+    if (drop > 0) {
+        std.mem.copyForwards(u8, keep[0 .. n.* - drop], keep[drop..n.*]);
+        n.* -= drop;
+    }
+    @memcpy(keep[n.*..][0..piece.len], piece);
+    n.* += piece.len;
+}
 
 const testing = std.testing;
 const protocol = @import("protocol.zig");
@@ -515,4 +620,36 @@ test "an ssh that says more than a pipe holds still ends: closed after its answe
     defer c.close();
     c.explain();
     try testing.expect(std.mem.indexOf(u8, c.why(), "ssh-add") != null);
+}
+
+test "ssh's stderr drained while it runs, its life bounded: chatty mid-exchange, a background holder, one that never exits (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    // 1 MiB on stderr before any answer: the exchange waits on stdout.
+    try writeFakeSsh(tmp.dir, "chatty", "#!/bin/sh\nhead -c 1048576 /dev/zero | tr '\\0' x >&2\necho 'Permission denied (publickey).' >&2\nexit 255\n");
+    // Leaves a process holding stderr after it ends.
+    try writeFakeSsh(tmp.dir, "holder", "#!/bin/sh\nsleep 4 >&2 &\necho 'Permission denied (publickey).' >&2\nexit 255\n");
+    // Never ends on its own.
+    try writeFakeSsh(tmp.dir, "stuck", "#!/bin/sh\nexec sleep 30\n");
+    var env = try testEnv();
+    defer env.deinit();
+    const url = (try parseUrl("git@example.org:r.git")).?;
+    for ([_][]const u8{ "chatty", "holder", "stuck" }) |name| {
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const program = try std.fmt.bufPrint(&pb, "{s}/{s}", .{ root, name });
+        const started = std.Io.Timestamp.now(testing.io, .awake);
+        const c = try Conn.open(testing.allocator, testing.io, url, .upload_pack, .{ .program = program, .environ = &env });
+        var s = try protocol.Session.init(testing.allocator);
+        defer s.deinit();
+        if (!std.mem.eql(u8, name, "stuck")) {
+            _ = s.readCaps(c.reader()) catch {};
+            c.explain();
+            try testing.expect(std.mem.indexOf(u8, c.why(), "ssh-add") != null);
+        }
+        c.close();
+        try testing.expect(started.untilNow(testing.io, .awake).toMilliseconds() < 3500);
+    }
 }

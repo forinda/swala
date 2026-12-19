@@ -351,6 +351,9 @@ pub fn apply(io: std.Io, repo: *Repo, p: *const Plan) Error!void {
     for (p.changes) |c| {
         if (c.from != null) {
             const e = entryAt(p.entries, c.path) orelse return error.Changed;
+            // Sparse and still not there: as planned (git leaves those
+            // out of the work tree); one there now is checked.
+            if (e.skip_worktree) if (dir.statFile(io, c.path, .{ .follow_symlinks = false })) |_| {} else |_| continue;
             if (status_.changedOnDisk(io, dir, e, config)) return error.Changed;
         } else if (dir.statFile(io, c.path, .{ .follow_symlinks = false })) |st| {
             // A folder there is the old tree's, emptied first (the plan
@@ -803,6 +806,23 @@ test "a file saved, deleted or made after the plan stops the switch before any f
         try gitDo(root, &.{ "checkout", "-q", "--", "." });
         tmp.dir.deleteFile(testing.io, "new") catch {};
     }
+}
+
+test "a sparse file left out of the work tree and deleted by the switch: switched, not refused (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeTwoBranches(tmp.dir, root);
+    try gitDo(root, &.{ "update-index", "--skip-worktree", "gone" });
+    try tmp.dir.deleteFile(testing.io, "gone");
+    var r = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+    defer r.deinit();
+    var p = try plan(testing.allocator, testing.io, &r, try oidOf(&r, "refs/heads/main"), try oidOf(&r, "refs/heads/side"));
+    defer p.deinit();
+    try testing.expectEqual(0, p.blocked.len);
+    try apply(testing.io, &r, &p);
 }
 
 test "a link where a file goes isn't followed when empty folders are taken away (#469)" {

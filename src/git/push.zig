@@ -180,7 +180,7 @@ fn after(repo: *Repo, remote: fetch.Remote, branch: []const u8, out: *Push, trac
     // Only from what it was when the push read it: a fetch since saw the
     // remote later than this push did, and its answer stands (#469).
     if (tracking) |t| refs.writeRef(repo, t, local, if (lease) |l| .{ .is = l } else .absent) catch |e| switch (e) {
-        error.Changed => log.info("pushed; {s} moved meanwhile (a fetch), left as it is", .{t}),
+        error.Changed, error.Exists => log.info("pushed; {s} moved meanwhile (a fetch), left as it is", .{t}),
         else => return out.fail("pushed, but {s} couldn't be moved ({t})", .{ t, e }),
     };
     if (publishing and std.mem.startsWith(u8, out.dst, "refs/heads/")) {
@@ -605,4 +605,21 @@ test "the remote-tracking ref moved by a fetch since the push read it is kept, n
     defer p.deinit();
     try after(&repo, .{ .name = "origin", .url = "", .fetch = &.{} }, "main", &p, t, pushed, lease, false);
     try testing.expectEqualSlices(u8, &later, &(try repo.resolve(t)).?);
+}
+
+test "a remote-tracking ref a fetch made since Publish read none is kept, the push not failed (#469)" {
+    var r: Rig = .{ .tmp = undefined };
+    try r.init();
+    defer r.deinit();
+    var repo = (try Repo.discover(testing.allocator, testing.io, r.me, .{})).?;
+    defer repo.deinit();
+    const t = "refs/remotes/origin/fresh";
+    const theirs = (try repo.resolve("refs/heads/main")).?;
+    try r.commitIn(r.me, "pushed");
+    const pushed = (try repo.resolve("refs/heads/main")).?;
+    try git(r.me, &.{ "update-ref", t, &object.hex(theirs) });
+    var p: Push = .{ .arena = .init(testing.allocator) };
+    defer p.deinit();
+    try after(&repo, .{ .name = "origin", .url = "", .fetch = &.{} }, "main", &p, t, pushed, null, false);
+    try testing.expectEqualSlices(u8, &theirs, &(try repo.resolve(t)).?);
 }
