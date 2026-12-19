@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: MIT
+
+//! Fetch from Source Control (#451): the `fetch` command fetches every
+//! remote of the project's repository (`git/fetch.zig`) on a thread of
+//! its own, never holding up a frame. While it runs the status bar says
+//! what the server reports ("Fetching origin: Receiving objects 40%"),
+//! a button that cancels it, as does the Fetch button in Source
+//! Control, which reads Cancel Fetch meanwhile. When it ends, what moved
+//! is said in a notice and Source Control is read again: the branch's
+//! ↑↓ and "Fetched just now" under its button (from `FETCH_HEAD`'s time).
+//!
+//! `git.autofetch` fetches every `autofetch_ms` (3 minutes, as VS Code's
+//! `git.autofetchPeriod`) while a trusted folder in a repository is
+//! open, saying only a failure.
+//!
+//! What runs programs comes from the user, or from the folder only when
+//! it's trusted (#152): `GIT_SSH_COMMAND`, `core.sshCommand` and
+//! `credential.helper` from the user's git config files, and from the
+//! repository's own config only in a trusted folder.
+// ponytail: every remote, one after another; no picking one (`git fetch
+// <remote>`) until the remotes view (#454); `GIT_SSH` (a program, not a
+// command) isn't read.
+
+const std = @import("std");
+const zui = @import("zui");
+const View = @import("../view.zig").View;
+const Repo = @import("../git/Repo.zig");
+const fetch = @import("../git/fetch.zig");
+const credential = @import("../git/credential.zig");
+const git_config = @import("../project/git_config.zig");
+const protocol = @import("../git/protocol.zig");
+const push = @import("../git/push.zig");
+
+const log = std.log.scoped(.swala);
+
+/// How often `git.autofetch` fetches.
+pub const autofetch_ms: i64 = 3 * 60 * 1000;
+
+pub const Fetcher = struct {
+    job: ?*Job = null,
+    /// When `git.autofetch` last started one (`Frame.time_ms`).
+    last_auto_ms: ?i64 = null,
+    /// The program run for SSH remotes (tests: a fake one).
+    ssh_program: []const u8 = "ssh",
+
+    pub fn deinit(fe: *Fetcher) void {
+        if (fe.job) |j| {
+            j.cancel.cancel();
+            j.finish();
+        }
+        fe.* = undefined;
+    }
+
+    pub fn busy(fe: *const Fetcher) bool {
+        return fe.job != null;
+    }
+
+    /// What the fetch under way says, in `buf`; empty when none.
+    pub fn progress(fe: *const Fetcher, buf: []u8) []const u8 {
+        const j = fe.job orelse return "";
+        while (!j.lock.tryLock()) std.atomic.spinLoopHint();
+        defer j.lock.unlock();
+        const n = @min(buf.len, j.progress_len);
+        @memcpy(buf[0..n], j.progress_buf[0..n]);
+        return buf[0..n];
+    }
+
+    /// Asks the fetch under way to stop.
+    pub fn cancel(fe: *Fetcher) void {
+        if (fe.job) |j| j.cancel.cancel();
+    }
+};
+
+const Job = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    root: []u8,
+    env: std.process.Environ.Map,
+    places: git_config.Places,
+    home: ?[]u8,
+    xdg: ?[]u8,
+    trusted: bool,
+    /// Autofetch: success said nothing.
+    quiet: bool,
+    op: Op = .fetch,
+    ssh_program: []u8,
+    wake: @import("../rope.zig").Rope.Done,
+    thread: std.Thread = undefined,
+    cancel: fetch.Cancel = .{},
+    done: std.atomic.Value(bool) = .init(false),
+    lock: std.atomic.Mutex = .unlocked,
+    progress_buf: [160]u8 = undefined,
+    progress_len: usize = 0,
+    /// The remote being fetched, for the progress line.
+    remote_buf: [64]u8 = undefined,
+    remote_len: usize = 0,
+    said_buf: [600]u8 = undefined,
+    said_len: usize = 0,
+    tone: Tone = .info,
+
+    const Tone = enum { info, warning, none };
+
+    fn run(j: *Job) void {
+        switch (j.op) {
+            .fetch => j.work() catch |e| j.say(.warning, "Fetch failed: {t}.", .{e}),
+            .push, .force_push => j.pushWork() catch |e| j.say(.warning, "Push failed: {t}.", .{e}),
+        }
+        j.done.store(true, .release);
+        j.wake.call(j.wake.ctx);
+    }
+
+    fn say(j: *Job, tone: Tone, comptime fmt: []const u8, args: anytype) void {
+        const t = std.fmt.bufPrint(&j.said_buf, fmt, args) catch &j.said_buf;
+        j.said_len = t.len;
+        j.tone = tone;
+    }
+
+    fn setProgress(j: *Job, text: []const u8) void {
+        while (!j.lock.tryLock()) std.atomic.spinLoopHint();
+        defer j.lock.unlock();
+        var w: std.Io.Writer = .fixed(&j.progress_buf);
+        w.print("{s} {s}", .{ if (j.op == .fetch) "Fetching" else "Pushing to", j.remote_buf[0..j.remote_len] }) catch {};
+        if (text.len > 0) w.print(": {s}", .{text}) catch {};
+        j.progress_len = w.buffered().len;
+    }
+
+    /// A server's progress: its last line, between CRs and LFs.
+    fn heard(ctx: *anyopaque, text: []const u8) void {
+        const j: *Job = @ptrCast(@alignCast(ctx));
+        var last: []const u8 = "";
+        var it = std.mem.tokenizeAny(u8, text, "\r\n");
+        while (it.next()) |piece| {
+            const t = std.mem.trim(u8, piece, " ,");
+            if (t.len > 0) last = t;
+        }
+        if (last.len > 0) j.setProgress(last);
+    }
+
+    /// Pushes the branch checked out (#452): to its upstream's remote, else
+    /// origin, else the only one; Publish when it has no upstream.
+    fn pushWork(j: *Job) !void {
+        var repo = (Repo.discover(j.gpa, j.io, j.root, .{}) catch null) orelse return j.say(.warning, "Nothing to push: this folder isn't in a Git repository.", .{});
+        defer repo.deinit();
+        var arena: std.heap.ArenaAllocator = .init(j.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var hb: [512]u8 = undefined;
+        const head = repo.head(&hb) catch return j.say(.warning, "Nothing to push: HEAD doesn't read.", .{});
+        const branch = head.branch orelse return j.say(.warning, "Nothing to push: HEAD isn't on a branch (detached).", .{});
+        const remotes = try fetch.remotes(a, &repo);
+        if (remotes.len == 0) return j.say(.warning, "Nowhere to push: this repository has no remotes.", .{});
+        const config = @import("../git/refs.zig").readConfig(a, &repo) catch "";
+        const section = try std.fmt.allocPrint(a, "branch \"{s}\"", .{branch});
+        const want = git_config.find(config, section, "remote") orelse "origin";
+        const remote = for (remotes) |r| {
+            if (std.mem.eql(u8, r.name, want)) break r;
+        } else if (remotes.len == 1) remotes[0] else return j.say(.warning, "Not pushed: {s} has no upstream and there's no remote named origin; set its upstream first.", .{branch});
+        const repo_config = if (j.trusted) try std.fmt.allocPrint(a, "{s}/config", .{repo.common_dir}) else null;
+        const helpers = try credential.helpers(a, j.io, j.places, repo_config);
+        const command = try sshCommand(a, j.io, &j.env, j.places, repo_config);
+        j.remote_len = @min(remote.name.len, j.remote_buf.len);
+        @memcpy(j.remote_buf[0..j.remote_len], remote.name[0..j.remote_len]);
+        j.setProgress("");
+        var p: push.Push = .{ .arena = .init(j.gpa) };
+        defer p.deinit();
+        push.pushBranch(j.gpa, j.io, &repo, remote, branch, .{ .force = j.op == .force_push, .transport = .{
+            .ssh = .{ .command = command, .program = j.ssh_program, .environ = &j.env },
+            .http = .{ .helpers = helpers, .environ = &j.env },
+            .progress = .{ .ctx = j, .say = heard },
+            .cancel = &j.cancel,
+        } }, &p) catch |e| return switch (e) {
+            error.Cancelled => j.say(.info, "Push cancelled.", .{}),
+            error.OutOfMemory => error.OutOfMemory,
+            error.Unsupported, error.Failed => j.say(.warning, "Couldn't push to {s}: {s}.", .{ remote.name, p.why() }),
+        };
+        switch (p.how) {
+            .pushed => if (p.published)
+                j.say(.info, "Published {s} to {s}: it tracks {s}/{s} now.", .{ branch, remote.name, remote.name, branch })
+            else
+                j.say(.info, "Pushed {s} to {s}.", .{ branch, remote.name }),
+            .up_to_date => j.say(.info, "{s} is up to date with {s}: nothing to push.", .{ branch, remote.name }),
+            .refused => j.say(.warning, "Not pushed: {s}.", .{p.why()}),
+        }
+    }
+
+    fn work(j: *Job) !void {
+        var repo = (Repo.discover(j.gpa, j.io, j.root, .{}) catch null) orelse return j.say(.warning, "Nothing to fetch: this folder isn't in a Git repository.", .{});
+        defer repo.deinit();
+        var arena: std.heap.ArenaAllocator = .init(j.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const remotes = try fetch.remotes(a, &repo);
+        if (remotes.len == 0) return j.say(.warning, "Nothing to fetch: this repository has no remotes.", .{});
+        const repo_config = if (j.trusted) try std.fmt.allocPrint(a, "{s}/config", .{repo.common_dir}) else null;
+        const helpers = try credential.helpers(a, j.io, j.places, repo_config);
+        const command = try sshCommand(a, j.io, &j.env, j.places, repo_config);
+        var made: usize = 0;
+        var moved: usize = 0;
+        var refused: std.ArrayList([]const u8) = .empty;
+        var failed: std.ArrayList(u8) = .empty;
+        var fetched: usize = 0;
+        for (remotes) |remote| {
+            j.remote_len = @min(remote.name.len, j.remote_buf.len);
+            @memcpy(j.remote_buf[0..j.remote_len], remote.name[0..j.remote_len]);
+            j.setProgress("");
+            var f: fetch.Fetch = .{ .arena = .init(j.gpa) };
+            defer f.deinit();
+            fetch.fetch(j.gpa, j.io, &repo, remote, .{
+                .ssh = .{ .command = command, .program = j.ssh_program, .environ = &j.env },
+                .http = .{ .helpers = helpers, .environ = &j.env },
+                .progress = .{ .ctx = j, .say = heard },
+                .cancel = &j.cancel,
+            }, &f) catch |e| switch (e) {
+                error.Cancelled => return j.say(.info, "Fetch cancelled.", .{}),
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Unsupported, error.Failed => {
+                    if (failed.items.len > 0) try failed.appendSlice(a, "; ");
+                    try failed.print(a, "{s}: {s}", .{ remote.name, f.why() });
+                    continue;
+                },
+            };
+            fetched += 1;
+            for (f.updates) |u| switch (u.how) {
+                .created => made += 1,
+                .fast_forward, .forced => moved += 1,
+                .refused => try refused.append(a, try a.dupe(u8, @import("../scm_panel.zig").shortRef(u.name))),
+                .unchanged => {},
+            };
+        }
+        var w: std.Io.Writer = .fixed(&j.said_buf);
+        if (made + moved == 0 and refused.items.len == 0 and failed.items.len == 0) {
+            w.writeAll("Fetched: everything was up to date.") catch {};
+        } else if (fetched > 0) {
+            w.writeAll("Fetched:") catch {};
+            var any = false;
+            if (moved > 0) {
+                w.print(" {d} branch{s} updated", .{ moved, if (moved == 1) "" else "es" }) catch {};
+                any = true;
+            }
+            if (made > 0) {
+                w.print("{s} {d} new", .{ if (any) "," else "", made }) catch {};
+                any = true;
+            }
+            if (!any) w.writeAll(" nothing new") catch {};
+            w.writeAll(".") catch {};
+        }
+        if (refused.items.len > 0) {
+            w.print(" Not updated, as it isn't a fast-forward and its refspec has no +: {s}", .{refused.items[0]}) catch {};
+            if (refused.items.len > 1) w.print(" and {d} more", .{refused.items.len - 1}) catch {};
+            w.writeAll(".") catch {};
+        }
+        if (failed.items.len > 0) w.print("{s}Couldn't fetch {s}.", .{ if (w.buffered().len > 0) " " else "", failed.items }) catch {};
+        j.said_len = w.buffered().len;
+        j.tone = if (failed.items.len > 0 or refused.items.len > 0) .warning else if (j.quiet) .none else .info;
+    }
+
+    /// Waits for the thread and frees the job.
+    fn finish(j: *Job) void {
+        j.thread.join();
+        j.env.deinit();
+        j.gpa.free(j.root);
+        j.gpa.free(j.ssh_program);
+        if (j.home) |h| j.gpa.free(h);
+        if (j.xdg) |x| j.gpa.free(x);
+        j.gpa.destroy(j);
+    }
+};
+
+/// `GIT_SSH_COMMAND`, else the last `core.sshCommand` of the user's git
+/// config files then (given only when trusted) the repository's.
+fn sshCommand(a: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, places: git_config.Places, repo_config: ?[]const u8) !?[]const u8 {
+    if (env.get("GIT_SSH_COMMAND")) |c| if (c.len > 0) return c;
+    var files: std.ArrayList([]const u8) = .empty;
+    if (places.home) |home| if (std.fs.path.isAbsolute(home)) {
+        if (places.xdg_config_home) |x| if (x.len > 0 and std.fs.path.isAbsolute(x)) {
+            try files.append(a, try std.fs.path.join(a, &.{ x, "git", "config" }));
+        } else {} else try files.append(a, try std.fs.path.join(a, &.{ home, ".config", "git", "config" }));
+        try files.append(a, try std.fs.path.join(a, &.{ home, ".gitconfig" }));
+    };
+    if (repo_config) |r| try files.append(a, r);
+    var found: ?[]const u8 = null;
+    for (files.items) |path| {
+        const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(git_config.max_file)) catch continue;
+        const values = try git_config.all(a, text, "core", "sshCommand");
+        if (values.len > 0) found = if (values[values.len - 1].len > 0) values[values.len - 1] else null;
+    }
+    return found;
+}
+
+/// The `fetch` command: every remote fetched, on a thread; said when
+/// one runs already.
+pub fn request(v: *View) !void {
+    if (v.fetcher.busy()) return v.say(.info, "A fetch is under way: its progress is in the status bar.", .{});
+    if (!v.hasProject()) return v.say(.info, "Open a folder in a Git repository to fetch.", .{});
+    start(v, false) catch |e| v.say(.warning, "Fetch couldn't start: {t}.", .{e});
+}
+
+pub const Op = enum { fetch, push, force_push };
+
+/// The `push` command (#452): the branch checked out pushed to its
+/// upstream, or published when it has none.
+pub fn requestPush(v: *View) !void {
+    return requestOp(v, .push);
+}
+
+/// `force_push`: pushed over the remote's branch only where it was last
+/// fetched (`--force-with-lease`).
+pub fn requestForcePush(v: *View) !void {
+    return requestOp(v, .force_push);
+}
+
+fn requestOp(v: *View, op: Op) !void {
+    if (v.fetcher.busy()) return v.say(.info, "A fetch or push is under way: its progress is in the status bar.", .{});
+    if (!v.hasProject()) return v.say(.info, "Open a folder in a Git repository to push.", .{});
+    startOp(v, false, op) catch |e| v.say(.warning, "Push couldn't start: {t}.", .{e});
+}
+
+fn start(v: *View, quiet: bool) !void {
+    return startOp(v, quiet, .fetch);
+}
+
+fn startOp(v: *View, quiet: bool, op: Op) !void {
+    const bg = v.project.background orelse return error.NoBackground;
+    const gpa = v.editor.gpa;
+    var env = if (v.files) |fs| if (fs.env) |e| try e.merged(gpa, v.project.root, &.{}) else try fallbackEnv(gpa) else try fallbackEnv(gpa);
+    errdefer env.deinit();
+    const j = try gpa.create(Job);
+    errdefer gpa.destroy(j);
+    const root = try gpa.dupe(u8, v.project.root);
+    errdefer gpa.free(root);
+    const program = try gpa.dupe(u8, v.fetcher.ssh_program);
+    errdefer gpa.free(program);
+    const home = if (v.project.global_ignore.home) |h| try gpa.dupe(u8, h) else null;
+    errdefer if (home) |h| gpa.free(h);
+    const xdg = if (v.project.global_ignore.xdg_config_home) |x| try gpa.dupe(u8, x) else null;
+    errdefer if (xdg) |x| gpa.free(x);
+    j.* = .{
+        .gpa = gpa,
+        .io = bg.io,
+        .root = root,
+        .env = env,
+        .places = .{ .home = home, .xdg_config_home = xdg },
+        .home = home,
+        .xdg = xdg,
+        .trusted = v.trust.trusts(v.project.root),
+        .quiet = quiet,
+        .op = op,
+        .ssh_program = program,
+        .wake = bg.wake,
+    };
+    j.setProgress("");
+    j.thread = try std.Thread.spawn(.{}, Job.run, .{j});
+    v.fetcher.job = j;
+}
+
+/// The environment when swala's own isn't known (tests).
+fn fallbackEnv(gpa: std.mem.Allocator) !std.process.Environ.Map {
+    var m: std.process.Environ.Map = .init(gpa);
+    errdefer m.deinit();
+    try m.put("PATH", "/usr/local/bin:/usr/bin:/bin");
+    return m;
+}
+
+/// Each frame: a finished fetch taken and said, Source Control read
+/// again; `git.autofetch`'s next one started when due.
+pub fn poll(v: *View, f: *zui.Ui.Frame) void {
+    if (v.fetcher.job) |j| if (j.done.load(.acquire)) {
+        v.fetcher.job = null;
+        const text = j.said_buf[0..j.said_len];
+        switch (j.tone) {
+            .info => v.say(.info, "{s}", .{text}),
+            .warning => v.say(.warning, "{s}", .{text}),
+            .none => {},
+        }
+        j.finish();
+        v.scm.stale = true;
+    };
+    // Only in a trusted folder: unasked, swala reaches no host a
+    // folder's own config names.
+    if (!v.options.git_autofetch or !v.hasProject() or !v.trust.trusts(v.project.root)) {
+        v.fetcher.last_auto_ms = null;
+        return;
+    }
+    // Only in a repository, as last read.
+    const st = v.scm.status orelse return;
+    if (st.no_repo) return;
+    const due = if (v.fetcher.last_auto_ms) |t| t + autofetch_ms else f.time_ms;
+    if (f.time_ms >= due and !v.fetcher.busy()) {
+        v.fetcher.last_auto_ms = f.time_ms;
+        start(v, true) catch |e| log.info("autofetch: not started: {t}", .{e});
+    }
+    const next = (v.fetcher.last_auto_ms orelse f.time_ms) + autofetch_ms - f.time_ms;
+    const left: u32 = @intCast(std.math.clamp(next, 0, std.math.maxInt(u31)));
+    f.redraw_in = @min(f.redraw_in orelse left, left);
+}
+
+/// "just now", "4 min ago", "2 h ago", "3 days ago": how long since
+/// `seconds` ago.
+pub fn ago(buf: []u8, seconds: i64) []const u8 {
+    const s = @max(0, seconds);
+    return (if (s < 60)
+        std.fmt.bufPrint(buf, "just now", .{})
+    else if (s < 3600)
+        std.fmt.bufPrint(buf, "{d} min ago", .{@divTrunc(s, 60)})
+    else if (s < 86400)
+        std.fmt.bufPrint(buf, "{d} h ago", .{@divTrunc(s, 3600)})
+    else blk: {
+        const d = @divTrunc(s, 86400);
+        break :blk std.fmt.bufPrint(buf, "{d} day{s} ago", .{ d, if (d == 1) "" else "s" });
+    }) catch "";
+}
+
+test "ago: just now, minutes, hours, days" {
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("just now", ago(&buf, 5));
+    try std.testing.expectEqualStrings("just now", ago(&buf, -3));
+    try std.testing.expectEqualStrings("3 min ago", ago(&buf, 200));
+    try std.testing.expectEqualStrings("2 h ago", ago(&buf, 7300));
+    try std.testing.expectEqualStrings("1 day ago", ago(&buf, 90000));
+    try std.testing.expectEqualStrings("4 days ago", ago(&buf, 4 * 86400));
+}

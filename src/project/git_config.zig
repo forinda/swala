@@ -108,31 +108,49 @@ pub fn rawValue(text: []const u8, section: []const u8, key: []const u8) ?[]const
     return last(text, section, key, false);
 }
 
-fn last(text: []const u8, section: []const u8, key: []const u8, readable: bool) ?[]const u8 {
-    var in_section = false;
-    var found: ?[]const u8 = null;
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |raw| {
-        const line = std.mem.trim(u8, raw, " \t\r");
-        if (line.len == 0 or line[0] == '#' or line[0] == ';') continue;
-        if (line[0] == '[') {
-            const end = std.mem.indexOfScalar(u8, line, ']') orelse {
-                in_section = false;
+/// Every readable `key` in `[section]` of `text`, in order, unquoted
+/// (multi-valued keys: `credential.helper`).
+pub fn all(arena: std.mem.Allocator, text: []const u8, section: []const u8, key: []const u8) error{OutOfMemory}![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var it: Values = .{ .lines = std.mem.splitScalar(u8, text, '\n'), .section = section, .key = key };
+    while (it.next()) |v| if (wellFormed(v)) try out.append(arena, try unquote(arena, v));
+    return out.items;
+}
+
+/// Each raw value of `key` in `[section]`, in order.
+const Values = struct {
+    lines: std.mem.SplitIterator(u8, .scalar),
+    section: []const u8,
+    key: []const u8,
+    in_section: bool = false,
+
+    fn next(it: *Values) ?[]const u8 {
+        while (it.lines.next()) |raw| {
+            const line = std.mem.trim(u8, raw, " \t\r");
+            if (line.len == 0 or line[0] == '#' or line[0] == ';') continue;
+            if (line[0] == '[') {
+                const end = std.mem.indexOfScalar(u8, line, ']') orelse {
+                    it.in_section = false;
+                    continue;
+                };
+                it.in_section = std.ascii.eqlIgnoreCase(std.mem.trim(u8, line[1..end], " \t"), it.section);
+                // `[core] key = value` on one line.
+                const rest = std.mem.trim(u8, line[end + 1 ..], " \t");
+                if (it.in_section and rest.len > 0) if (valueOf(rest, it.key)) |v| return v;
                 continue;
-            };
-            const name = std.mem.trim(u8, line[1..end], " \t");
-            in_section = std.ascii.eqlIgnoreCase(name, section);
-            // `[core] key = value` on one line.
-            const rest = std.mem.trim(u8, line[end + 1 ..], " \t");
-            if (in_section and rest.len > 0) if (valueOf(rest, key)) |v| {
-                if (!readable or wellFormed(v)) found = v;
-            };
-            continue;
+            }
+            if (it.in_section) if (valueOf(line, it.key)) |v| return v;
         }
-        if (in_section) if (valueOf(line, key)) |v| {
-            if (!readable or wellFormed(v)) found = v;
-        };
+        return null;
     }
+};
+
+fn last(text: []const u8, section: []const u8, key: []const u8, readable: bool) ?[]const u8 {
+    var found: ?[]const u8 = null;
+    var it: Values = .{ .lines = std.mem.splitScalar(u8, text, '\n'), .section = section, .key = key };
+    while (it.next()) |v| if (!readable or wellFormed(v)) {
+        found = v;
+    };
     return found;
 }
 
@@ -193,6 +211,29 @@ fn unquote(arena: std.mem.Allocator, v: []const u8) error{OutOfMemory}![]const u
 }
 
 const testing = std.testing;
+
+test "all: every value of a key, in order, unquoted; other sections and subsections left out" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const text =
+        \\[credential]
+        \\    helper = store
+        \\[credential "https://x.org"]
+        \\    helper = other
+        \\[Credential] helper = "cache --timeout 30" ; why
+        \\[core]
+        \\    helper = no
+        \\[credential]
+        \\    helper =
+        \\    helper = "!f() { echo a; }; f"
+    ;
+    const got = try all(arena.allocator(), text, "credential", "helper");
+    try testing.expectEqual(@as(usize, 4), got.len);
+    try testing.expectEqualStrings("store", got[0]);
+    try testing.expectEqualStrings("cache --timeout 30", got[1]);
+    try testing.expectEqualStrings("", got[2]);
+    try testing.expectEqualStrings("!f() { echo a; }; f", got[3]);
+}
 
 test "find: sections and keys case aside, the last one wins, comments and quotes" {
     const text =
