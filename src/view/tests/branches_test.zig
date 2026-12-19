@@ -235,3 +235,164 @@ test "branches (#421): switch_branch opens Source Control and the picker" {
     try std.testing.expect(r.h.view.scm.shown);
     _ = nodeOf(&r.h.ui, .text_input, "Find a branch, or type a name to create one") orelse return error.TestNoPicker;
 }
+
+fn quiet() std.log.Level {
+    const l = std.testing.log_level;
+    std.testing.log_level = .err;
+    return l;
+}
+
+test "branches (#469): Enter in the frame the name is typed picks from the new list" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const l = quiet();
+    defer std.testing.log_level = l;
+    try r.openPicker();
+    r.h.w.inject(.{ .text = .init("side") });
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    try r.h.frame();
+    try expectGit(r.root, &.{ "symbolic-ref", "HEAD" }, "refs/heads/side\n");
+}
+
+test "branches (#469): a branch is made from HEAD as it is, not as the picker last read it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const l = quiet();
+    defer std.testing.log_level = l;
+    try r.openPicker();
+    // A commit made outside swala meanwhile.
+    const tree = try git(r.root, &.{ "rev-parse", "main^{tree}" });
+    defer std.testing.allocator.free(tree);
+    const next = try git(r.root, &.{ "commit-tree", std.mem.trimEnd(u8, tree, "\n"), "-p", "main", "-m", "outside" });
+    defer std.testing.allocator.free(next);
+    std.testing.allocator.free(try git(r.root, &.{ "update-ref", "refs/heads/main", std.mem.trimEnd(u8, next, "\n") }));
+    r.h.w.inject(.{ .text = .init("fresh") });
+    try r.h.frame();
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    try expectGit(r.root, &.{ "rev-parse", "fresh" }, next);
+}
+
+test "branches (#469): a switch to a branch at the same commit is refused while the index has conflicts" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const l = quiet();
+    defer std.testing.log_level = l;
+    std.testing.allocator.free(try git(r.root, &.{ "branch", "twin" }));
+    const blob = try git(r.root, &.{ "rev-parse", "main:a" });
+    defer std.testing.allocator.free(blob);
+    const b = std.mem.trimEnd(u8, blob, "\n");
+    var info: [512]u8 = undefined;
+    const lines = try std.fmt.bufPrint(&info, "0 0000000000000000000000000000000000000000\ta\n100644 {s} 1\ta\n100644 {s} 2\ta\n100644 {s} 3\ta\n", .{ b, b, b });
+    try r.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "info.txt", .data = lines });
+    const res = try std.process.run(std.testing.allocator, std.testing.io, .{ .argv = &.{ "sh", "-c", "git update-index --index-info < info.txt && rm info.txt" }, .cwd = .{ .path = r.root } });
+    std.testing.allocator.free(res.stdout);
+    std.testing.allocator.free(res.stderr);
+    r.h.view.scm.stale = true;
+    try settle(&r.h);
+    try r.openPicker();
+    r.h.w.inject(.{ .text = .init("twin") });
+    try r.h.frame();
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    try expectGit(r.root, &.{ "symbolic-ref", "HEAD" }, "refs/heads/main\n");
+}
+
+test "branches (#469): Merge after the branch was switched outside swala is refused; a branch that can't track is said" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const l = quiet();
+    defer std.testing.log_level = l;
+    const tree = try git(r.root, &.{ "rev-parse", "main^{tree}" });
+    defer std.testing.allocator.free(tree);
+    const next = try git(r.root, &.{ "commit-tree", std.mem.trimEnd(u8, tree, "\n"), "-p", "main", "-m", "next" });
+    defer std.testing.allocator.free(next);
+    std.testing.allocator.free(try git(r.root, &.{ "update-ref", "refs/heads/topic/a", std.mem.trimEnd(u8, next, "\n") }));
+    r.h.view.scm.stale = true;
+    try settle(&r.h);
+    const main_was = try git(r.root, &.{ "rev-parse", "main" });
+    defer std.testing.allocator.free(main_was);
+    try r.openPicker();
+    std.testing.allocator.free(try git(r.root, &.{ "switch", "-q", "side" }));
+    r.h.hoverNode(.list_item, "topic/a");
+    try r.h.frame();
+    try r.h.frame();
+    r.h.clickNode(.button, "Merge topic/a into main");
+    try r.h.frame();
+    try expectGit(r.root, &.{ "symbolic-ref", "HEAD" }, "refs/heads/side\n");
+    try expectGit(r.root, &.{ "rev-parse", "main" }, main_was);
+    try expectGit(r.root, &.{ "status", "--porcelain" }, "");
+    // origin/old switched to with the config locked: switched, its
+    // tracking said not set.
+    std.testing.allocator.free(try git(r.root, &.{ "switch", "-q", "main" }));
+    r.h.view.scm.stale = true;
+    try settle(&r.h);
+    try r.tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".git/config.lock", .data = "" });
+    defer r.tmp.dir.deleteFile(std.testing.io, ".git/config.lock") catch {};
+    try r.openPicker();
+    r.h.w.inject(.{ .text = .init("origin/old") });
+    try r.h.frame();
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    try expectGit(r.root, &.{ "symbolic-ref", "HEAD" }, "refs/heads/old\n");
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "isn't tracking") != null);
+}
+
+test "branches (#469): Delete Branch? confirmed after another folder opened deletes nothing there" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const l = quiet();
+    defer std.testing.log_level = l;
+    // A clone with its own side at the same commit.
+    var other = std.testing.tmpDir(.{});
+    defer other.cleanup();
+    var ob: [std.fs.max_path_bytes]u8 = undefined;
+    const oroot = ob[0..try other.dir.realPathFile(std.testing.io, ".", &ob)];
+    std.testing.allocator.free(try git(oroot, &.{ "clone", "-q", r.root, "." }));
+    std.testing.allocator.free(try git(oroot, &.{ "branch", "side", "origin/side" }));
+    try r.openPicker();
+    r.h.hoverNode(.list_item, "side");
+    try r.h.frame();
+    try r.h.frame();
+    r.h.clickNode(.button, "Delete side");
+    try r.h.frame();
+    try r.h.frame();
+    _ = nodeWith(&r.h.ui, .dialog, "Delete Branch") orelse return error.TestNoDialog;
+    try r.h.view.setProject(null, oroot);
+    try r.h.frame();
+    if (nodeOf(&r.h.ui, .button, "Delete") != null) {
+        r.h.clickNode(.button, "Delete");
+        try r.h.frame();
+    }
+    try expectGit(oroot, &.{ "branch", "--list", "side" }, "  side\n");
+}
+
+test "branches (#469): HEAD locked by another git: the switch is refused before any file changes" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const l = quiet();
+    defer std.testing.log_level = l;
+    try r.tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".git/HEAD.lock", .data = "" });
+    defer r.tmp.dir.deleteFile(std.testing.io, ".git/HEAD.lock") catch {};
+    try r.openPicker();
+    r.h.w.inject(.{ .text = .init("side") });
+    try r.h.frame();
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    try expectGit(r.root, &.{ "status", "--porcelain" }, "");
+    _ = try r.tmp.dir.statFile(std.testing.io, "c", .{}); // main's file, not side's
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "lock") != null);
+}

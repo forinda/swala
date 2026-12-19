@@ -52,6 +52,9 @@ pub const Picker = struct {
     /// `switch_branch` asked: opened under the branch button once it's
     /// drawn.
     wanted: bool = false,
+    /// Enter came in the frame the query changed: picked next frame,
+    /// from the list for the new query (#469).
+    submit_next: bool = false,
     /// "Delete Branch?" waits on this.
     ask: ?Ask = null,
     ask_open: bool = false,
@@ -59,6 +62,9 @@ pub const Picker = struct {
     pub const Ask = struct {
         name: []u8,
         oid: Oid,
+        /// The repository it was asked in (its git folder): another
+        /// folder opened since, nothing's deleted.
+        git_dir: []u8 = &.{},
         /// Its commits not in the current branch; null when not counted.
         lost: ?u32,
     };
@@ -80,7 +86,10 @@ pub const Picker = struct {
     }
 
     fn dropAsk(p: *Picker, gpa: std.mem.Allocator) void {
-        if (p.ask) |a| gpa.free(a.name);
+        if (p.ask) |a| {
+            gpa.free(a.name);
+            gpa.free(a.git_dir);
+        }
         p.ask = null;
         p.ask_open = false;
     }
@@ -178,7 +187,7 @@ const Asked = union(enum) {
     switch_local: []const u8,
     switch_remote: []const u8,
     create: []const u8,
-    merge: []const u8,
+    merge: struct { name: []const u8, remote: bool },
     rename: []const u8,
     delete: []const u8,
 };
@@ -238,9 +247,15 @@ pub fn build(v: *View, f: *zui.Ui.Frame) !void {
         };
         const fr = try w.textInput(f, field_src, .{ .x = r.x, .y = r.y, .w = r.w, .h = ch }, gpa, &p.query, .{ .key = 0, .label = field_label, .placeholder = field_label });
         if (fr.changed) p.selected = 0;
+        if (p.submit_next and p.renaming == null) {
+            p.submit_next = false;
+            if (rows.len > 0) asked = pick(p, rows[p.selected]);
+        }
         if (fr.submitted) {
             if (p.renaming) |old| {
                 asked = .{ .rename = old };
+            } else if (fr.changed) {
+                p.submit_next = true;
             } else if (rows.len > 0) asked = pick(p, rows[p.selected]);
         }
         if (p.renaming == null) {
@@ -347,7 +362,7 @@ fn drawRow(p: *Picker, f: *zui.Ui.Frame, row: zui.widgets.ListRow, what: Row) !?
         const Act = struct { icon: zui.icons.Icon, name: []const u8, out: Asked };
         var acts: std.ArrayList(Act) = .empty;
         if (!current and p.current != null)
-            try acts.append(f.arena, .{ .icon = zui.icons.lucide.git_merge, .name = try std.fmt.allocPrint(f.arena, "Merge {s} into {s}", .{ b.name, p.current.? }), .out = .{ .merge = b.name } });
+            try acts.append(f.arena, .{ .icon = zui.icons.lucide.git_merge, .name = try std.fmt.allocPrint(f.arena, "Merge {s} into {s}", .{ b.name, p.current.? }), .out = .{ .merge = .{ .name = b.name, .remote = !local } } });
         if (local) try acts.append(f.arena, .{ .icon = zui.icons.lucide.pencil, .name = try std.fmt.allocPrint(f.arena, "Rename {s}", .{b.name}), .out = .{ .rename = b.name } });
         if (local and !current) try acts.append(f.arena, .{ .icon = zui.icons.lucide.trash, .name = try std.fmt.allocPrint(f.arena, "Delete {s}", .{b.name}), .out = .{ .delete = b.name } });
         const btn = rect.h;
@@ -394,7 +409,7 @@ fn act(v: *View, a: Asked) !void {
         .switch_local => |name| try switchTo(v, &repo, name),
         .switch_remote => |name| try switchRemote(v, &repo, name),
         .create => |name| try create(v, &repo, name),
-        .merge => |name| try merge(v, &repo, name),
+        .merge => |m| try merge(v, &repo, m.name, m.remote),
         .rename => {
             const old = p.renaming.?;
             const new = std.mem.trim(u8, p.query.items, " ");
@@ -408,7 +423,7 @@ fn act(v: *View, a: Asked) !void {
             const b = p.list.?.findLocal(name) orelse return;
             const lost: ?u32 = if (p.head) |h| if (refs.apart(gpa, &repo, b.oid, h) catch null) |ap| ap.ahead else null else null;
             p.dropAsk(gpa);
-            p.ask = .{ .name = try gpa.dupe(u8, name), .oid = b.oid, .lost = lost };
+            p.ask = .{ .name = try gpa.dupe(u8, name), .oid = b.oid, .lost = lost, .git_dir = try gpa.dupe(u8, repo.git_dir) };
             p.ask_open = true;
         },
     }
@@ -439,7 +454,17 @@ fn moveTo(v: *View, repo: *Repo, to: Oid, what: []const u8) !bool {
     const io = repo.io;
     var buf: [512]u8 = undefined;
     const from = (repo.head(&buf) catch null) orelse return false;
-    if (from.oid) |o| if (std.mem.eql(u8, &o, &to)) return true;
+    if (from.oid) |o| if (std.mem.eql(u8, &o, &to)) {
+        // No files to write, but a conflict in the index still stops it,
+        // as git switch does.
+        var idx = (repo.readIndex(gpa) catch null) orelse return true;
+        defer idx.deinit();
+        for (idx.entries) |e| if (e.stage != 0) {
+            v.say(.warning, "Can't switch to {s}: {s} has a merge conflict. Resolve it first.", .{ what, e.path });
+            return false;
+        };
+        return true;
+    };
     var plan = checkout.plan(gpa, io, repo, from.oid, to) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
@@ -481,17 +506,43 @@ fn moveTo(v: *View, repo: *Repo, to: Oid, what: []const u8) !bool {
         v.say(.warning, "Switching to {s} stopped part way ({t}): see Source Control.", .{ what, e });
         return false;
     };
-    // The open files it changed, as they are now.
-    if (v.files) |fs| for (plan.changes) |c| if (c.to != null) {
+    // The open files it changed, as they are now; a tab whose file went,
+    // or couldn't be read again, said (it shows the old branch's text).
+    var stale: usize = 0;
+    var first: ?[]const u8 = null;
+    if (v.files) |fs| for (plan.changes) |c| {
         const full = try std.fs.path.join(gpa, &.{ root, c.path });
         defer gpa.free(full);
-        if (fs.find(full)) |o| o.doc.reload() catch |e| log.info("branches: {s} not reloaded: {t}", .{ c.path, e });
+        const o = fs.find(full) orelse continue;
+        const ok = if (c.to == null) false else if (o.doc.reload()) |_| true else |e| blk: {
+            log.info("branches: {s} not reloaded: {t}", .{ c.path, e });
+            break :blk false;
+        };
+        if (!ok) {
+            stale += 1;
+            if (first == null) first = c.path;
+        }
     };
+    if (stale > 0) v.say(.warning, "Switched to {s}; {s}{s} open in a tab isn't the branch's now (gone, or not read again): close it or reopen it.", .{ what, first.?, if (stale > 1) " and others" else "" });
+    return true;
+}
+
+/// Whether another git holds `<git dir>/<name>.lock` (a ref it's
+/// writing): said, so nothing in the work tree changes first.
+// ponytail: checked, not held, across the checkout: a lock taken in
+// between still fails the ref write after the files moved (said).
+fn lockedBy(v: *View, repo: *Repo, name: []const u8) bool {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = if (std.mem.eql(u8, name, "HEAD")) repo.git_dir else repo.common_dir;
+    const path = std.fmt.bufPrint(&buf, "{s}/{s}.lock", .{ dir, name }) catch return false;
+    _ = std.Io.Dir.cwd().statFile(repo.io, path, .{}) catch return false;
+    v.say(.warning, "Git holds a lock on {s} (another git command running?): nothing changed.", .{name});
     return true;
 }
 
 fn switchTo(v: *View, repo: *Repo, name: []const u8) !void {
     if (v.branches.current) |c| if (std.mem.eql(u8, c, name)) return;
+    if (lockedBy(v, repo, "HEAD")) return;
     var buf: [256]u8 = undefined;
     const ref = std.fmt.bufPrint(&buf, "refs/heads/{s}", .{name}) catch return;
     const oid = (repo.resolve(ref) catch null) orelse return v.say(.warning, "{s} is gone.", .{name});
@@ -510,18 +561,28 @@ fn switchRemote(v: *View, repo: *Repo, name: []const u8) !void {
     var buf: [256]u8 = undefined;
     const ref = std.fmt.bufPrint(&buf, "refs/remotes/{s}", .{name}) catch return;
     const oid = (repo.resolve(ref) catch null) orelse return v.say(.warning, "{s} is gone.", .{name});
-    if (!try moveTo(v, repo, oid, name)) return;
+    if (lockedBy(v, repo, "HEAD")) return;
+    // The branch made first (its name checked, its ref locked and
+    // written): a name it can't have stops it before any file changes.
     refs.createBranch(v.editor.gpa, repo, branch, oid) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return v.say(.warning, "{s} couldn't be made: {s}.", .{ branch, refusal(e) }),
     };
-    refs.setUpstream(repo, branch, remote, branch) catch |e| log.info("branches: {s} not set to track {s}: {t}", .{ branch, name, e });
+    if (!try moveTo(v, repo, oid, name)) {
+        refs.deleteBranch(repo, branch, oid) catch {};
+        return;
+    }
     refs.setHead(repo, branch, null) catch |e| return v.say(.warning, "HEAD couldn't be set to {s}: {s}.", .{ branch, refusal(e) });
+    refs.setUpstream(repo, branch, remote, branch) catch |e|
+        return v.say(.warning, "Switched to {s}, a new branch; it isn't tracking {s}: {s}.", .{ branch, name, refusal(e) });
     v.say(.info, "Switched to {s}, a new branch tracking {s}.", .{ branch, name });
 }
 
 fn create(v: *View, repo: *Repo, name: []const u8) !void {
-    const head = v.branches.head orelse return v.say(.info, "There's no commit to make {s} from yet.", .{name});
+    // HEAD as it is now: the work tree and index are its.
+    var buf: [512]u8 = undefined;
+    const live = (repo.head(&buf) catch null) orelse return v.say(.info, "There's no commit to make {s} from yet.", .{name});
+    const head = live.oid orelse return v.say(.info, "There's no commit to make {s} from yet.", .{name});
     refs.createBranch(v.editor.gpa, repo, name, head) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return v.say(.warning, "{s} couldn't be made: {s}.", .{ name, refusal(e) }),
@@ -533,14 +594,22 @@ fn create(v: *View, repo: *Repo, name: []const u8) !void {
 /// `name` merged into the current branch: a fast-forward only.
 // ponytail: a merge commit (diverged branches) comes with the commit
 // story; said for now.
-fn merge(v: *View, repo: *Repo, name: []const u8) !void {
+fn merge(v: *View, repo: *Repo, name: []const u8, remote: bool) !void {
     const gpa = v.editor.gpa;
     const current = v.branches.current orelse return;
     const head = v.branches.head orelse return;
-    const l = v.branches.list.?;
-    const theirs = (if (l.findLocal(name)) |b| b.oid else for (l.remote) |b| {
-        if (std.mem.eql(u8, b.name, name)) break b.oid;
-    } else null) orelse return;
+    // HEAD still the branch and commit the picker showed: else it moved
+    // outside swala meanwhile.
+    var hb: [512]u8 = undefined;
+    const live = (repo.head(&hb) catch null) orelse return;
+    const same = if (live.branch) |br| std.mem.eql(u8, br, current) and live.oid != null and std.mem.eql(u8, &live.oid.?, &head) else false;
+    if (!same) return v.say(.info, "{s} moved or isn't checked out now: open the branches again.", .{current});
+    // The ref chosen: the local branch or the remote one of that name.
+    var rb: [300]u8 = undefined;
+    const chosen = std.fmt.bufPrint(&rb, "refs/{s}/{s}", .{ if (remote) "remotes" else "heads", name }) catch return;
+    const theirs = (repo.resolve(chosen) catch null) orelse return v.say(.warning, "{s} is gone.", .{name});
+    var cb: [300]u8 = undefined;
+    if (lockedBy(v, repo, std.fmt.bufPrint(&cb, "refs/heads/{s}", .{current}) catch return)) return;
     if ((refs.isAncestor(gpa, repo, theirs, head) catch null) orelse false)
         return v.say(.info, "{s} is already in {s}.", .{ name, current });
     const ff = (refs.isAncestor(gpa, repo, head, theirs) catch null) orelse
@@ -586,6 +655,7 @@ fn dialog(v: *View, f: *zui.Ui.Frame) !void {
     defer p.dropAsk(gpa);
     var repo = openRepo(v) orelse return;
     defer repo.deinit();
+    if (!std.mem.eql(u8, repo.git_dir, a.git_dir)) return v.say(.info, "Another folder is open now: {s} wasn't deleted.", .{a.name});
     defer changed(v);
     refs.deleteBranch(&repo, a.name, a.oid) catch |e| return v.say(.warning, "{s} couldn't be deleted: {s}.", .{ a.name, refusal(e) });
     v.say(.info, "Deleted {s}.", .{a.name});
