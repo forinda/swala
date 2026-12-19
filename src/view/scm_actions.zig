@@ -166,10 +166,15 @@ fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !bool {
         };
         return true;
     }
+    // Its folder resolved within the work tree (a folder that's a link
+    // out of it isn't): `Ctx.open`.
     var c = (staging.Ctx.open(gpa, io, full) catch |e| {
         v.say(.warning, "{s}: Git's index couldn't be read ({t}).", .{ rel, e });
         return false;
-    }) orelse return false;
+    }) orelse {
+        v.say(.info, "{s}: its folder isn't in the repository's work tree (gone, or a link out of it).", .{rel});
+        return false;
+    };
     defer c.deinit();
     const entry = (c.indexEntry() catch |e| {
         v.say(.warning, "{s}: Git's index couldn't be read ({t}).", .{ rel, e });
@@ -191,12 +196,30 @@ fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !bool {
         };
         return true;
     }
-    if (std.fs.path.dirname(full)) |d| std.Io.Dir.cwd().createDirPath(io, d) catch {};
-    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = full, .data = text }) catch |e| {
+    writeReplacing(io, full, text, entry.mode == 0o100755) catch |e| {
         v.say(.warning, "{s} couldn't be written ({t}).", .{ rel, e });
         return false;
     };
-    if (comptime std.Io.File.Permissions.has_executable_bit)
-        std.Io.Dir.cwd().setFilePermissions(io, full, if (entry.mode == 0o100755) .executable_file else .default_file, .{}) catch |e| log.warn("{s}: mode not set: {t}", .{ rel, e });
     return true;
+}
+
+/// `text` written to `path` as a new file (`executable` or not) renamed
+/// over what's there: a link at `path` is replaced, never written
+/// through; a write that stops leaves the old file.
+fn writeReplacing(io: std.Io, path: []const u8, text: []const u8, executable: bool) !void {
+    const cwd = std.Io.Dir.cwd();
+    const dir = std.fs.path.dirname(path) orelse ".";
+    var rand: [8]u8 = undefined;
+    io.random(&rand);
+    var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const tmp = try std.fmt.bufPrint(&tmp_buf, "{s}/.{s}.swala-{x}", .{ dir, std.fs.path.basename(path), rand });
+    const mode: std.Io.File.Permissions = if (comptime std.Io.File.Permissions.has_executable_bit) .fromMode(if (executable) 0o755 else 0o644) else .default_file;
+    cwd.writeFile(io, .{ .sub_path = tmp, .data = text, .flags = .{ .exclusive = true, .permissions = mode } }) catch |e| {
+        cwd.deleteFile(io, tmp) catch {};
+        return e;
+    };
+    cwd.rename(tmp, cwd, path, io) catch |e| {
+        cwd.deleteFile(io, tmp) catch {};
+        return e;
+    };
 }

@@ -376,7 +376,10 @@ fn check(io: std.Io, root: std.Io.Dir, e: index.Entry, index_mtime: ?i128, confi
         .directory => return .deleted,
         .sym_link => if (!isLink(e.mode)) return .type_changed,
         // Without links, git checks one out as a file of its target.
-        else => if (isLink(e.mode) and config.symlinks) return .type_changed,
+        .file => if (isLink(e.mode) and config.symlinks) return .type_changed,
+        // A FIFO, socket or device where the index has a file: never
+        // opened (a FIFO's open waits for a writer, forever) (#420).
+        else => return .type_changed,
     }
     if (statMatches(e, st, index_mtime, config)) return .none;
     const oid = hashFile(io, root, e.path, st, buf) catch return .modified;
@@ -568,4 +571,23 @@ test "a bare repository has no status" {
     var repo = try Repo.open(testing.allocator, testing.io, "src/git/testdata/fixture.git", null, .{});
     defer repo.deinit();
     try testing.expectError(error.NoWorkTree, status(testing.allocator, testing.io, &repo, .{}));
+}
+
+test "status (#420): a FIFO where the index has a file is a type change, never opened (opening it would wait for a writer)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try writeWorkTree(tmp.dir);
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = path_buf[0..try tmp.dir.realPathFile(testing.io, ".", &path_buf)];
+    try tmp.dir.deleteFile(testing.io, "modified.txt");
+    var fifo_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const fifo = try std.fmt.bufPrintSentinel(&fifo_buf, "{s}/modified.txt", .{root}, 0);
+    try testing.expectEqual(0, std.os.linux.mknodat(std.os.linux.AT.FDCWD, fifo, std.os.linux.S.IFIFO | 0o644, 0));
+    var repo = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+    defer repo.deinit();
+    var s = try status(testing.allocator, testing.io, &repo, .{ .threads = 1, .walk = .{ .hidden = true, .git = true, .global = .{} } });
+    defer s.deinit();
+    for (s.entries) |e| if (std.mem.eql(u8, e.path, "modified.txt")) return testing.expectEqual(Code.type_changed, e.unstaged);
+    return error.TestNotListed;
 }

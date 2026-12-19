@@ -198,6 +198,9 @@ pub const SourceControl = struct {
         out.changed = st.entries.len;
         // Staged first, then the rest: changes not staged and files git
         // doesn't track (VS Code's "U").
+        // Blobs past the cap refused before they're inflated (counting
+        // reads nothing bigger).
+        repo.options.max_object = max_counted;
         var index = repo.readIndex(gpa) catch null;
         defer if (index) |*x| x.deinit();
         var counter: Counter = .{ .gpa = gpa, .io = io, .repo = &repo, .index = if (index) |*x| x else null, .tree = tree };
@@ -263,6 +266,12 @@ pub const SourceControl = struct {
                 return .{ head_text, index_text };
             }
             if (row.code == 'T') return error.NotText;
+            // Only a regular file within the cap is read: never a FIFO or
+            // a device (a read that waits forever), nor through a link.
+            if (row.code != 'D') {
+                const st = try std.Io.Dir.cwd().statFile(c.io, row.full, .{ .follow_symlinks = false });
+                if (st.kind != .file or st.size > max_counted) return error.NotText;
+            }
             const file: []const u8 = if (row.code == 'D') "" else std.Io.Dir.cwd().readFileAlloc(c.io, row.full, a, .limited(max_counted + 1)) catch |e| switch (e) {
                 error.StreamTooLong => return error.TooBig,
                 else => return e,

@@ -333,3 +333,71 @@ test "source control (#420): Roll back asks first; on a changed file it brings t
     try settle(&h);
     try std.testing.expectError(error.FileNotFound, tmp.dir.readFile(std.testing.io, "untracked.txt", &buf));
 }
+
+test "source control (#420): a FIFO and a file past max_counted aren't read for counts; a roll back doesn't write through a link" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try @import("../../git/status.zig").writeWorkTree(tmp.dir);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    // modified.txt (tracked) a FIFO: reading it would wait for a writer
+    // forever.
+    try tmp.dir.deleteFile(std.testing.io, "modified.txt");
+    var fifo_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const fifo = try std.fmt.bufPrintSentinel(&fifo_buf, "{s}/modified.txt", .{root}, 0);
+    try std.testing.expectEqual(0, std.os.linux.mknodat(std.os.linux.AT.FDCWD, fifo, std.os.linux.S.IFIFO | 0o644, 0));
+    // A big untracked file: not counted.
+    const big = try std.testing.allocator.alloc(u8, @import("../../scm_panel.zig").SourceControl.max_counted + 1);
+    defer std.testing.allocator.free(big);
+    @memset(big, 'x');
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "big.txt", .data = big });
+    h.view.scm.walk_options.global = .{};
+    try h.view.setProject(null, root);
+    try h.w.resize(1200, 600, 1);
+    try harness.runJsonForTest(&h.view, "{\"toggle_source_control\": {}}");
+    try h.frame();
+    try settle(&h);
+    const fi = nodeOf(&h.ui, .treeitem, "modified.txt") orelse return error.TestNoFifo;
+    try std.testing.expect(std.mem.indexOf(u8, fi.description, "added") == null);
+    const b = nodeOf(&h.ui, .treeitem, "big.txt") orelse return error.TestNoBig;
+    try std.testing.expectEqualStrings("Untracked", b.description);
+    // staged.txt (a file in git's index) made a link to a file outside
+    // the work tree. Rolled back, the link is replaced by the file; the
+    // file outside isn't written through it.
+    var out = std.testing.tmpDir(.{});
+    defer out.cleanup();
+    try out.dir.writeFile(std.testing.io, .{ .sub_path = "precious", .data = "mine\n" });
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var out_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const outside = try std.fmt.bufPrint(&out_buf, "{s}/precious", .{dir_buf[0..try out.dir.realPathFile(std.testing.io, ".", &dir_buf)]});
+    try tmp.dir.deleteFile(std.testing.io, "staged.txt");
+    try tmp.dir.symLink(std.testing.io, outside, "staged.txt", .{});
+    h.view.scm.stale = true;
+    try settle(&h);
+    const log_level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = log_level;
+    h.view.scm.folded[0] = true; // Staged folded: the Unstaged row is the one
+    try h.frame();
+    try h.frame();
+    h.hoverNode(.treeitem, "staged.txt");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "Roll back staged.txt");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "Roll Back");
+    try h.frame();
+    var rb: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("mine\n", try out.dir.readFile(std.testing.io, "precious", &rb));
+    const st = try tmp.dir.statFile(std.testing.io, "staged.txt", .{ .follow_symlinks = false });
+    try std.testing.expectEqual(std.Io.File.Kind.file, st.kind);
+}
