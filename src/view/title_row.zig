@@ -33,6 +33,11 @@ pub fn height(f: *const zui.Ui.Frame) f32 {
 
 /// The window's title: what's shown, its folder, swala.
 pub fn title(v: *const View, arena: std.mem.Allocator) ![]const u8 {
+    // No file open (#411): the folder, swala.
+    if (@import("tabs.zig").emptyShown(v)) {
+        if (v.project.root.len == 0 or std.mem.eql(u8, v.project.root, ".")) return "swala";
+        return std.fmt.allocPrint(arena, "{s} — swala", .{std.fs.path.basename(v.project.root)});
+    }
     const what = if (v.welcome_shown) "Welcome" else if (v.about_shown) "About swala" else if (v.settings_shown) "Settings" else if (v.document) |d| blk: {
         const dot = if (d.modified()) "● " else "";
         // Another program cut the file short (Document.title).

@@ -135,7 +135,7 @@ test "tabs: a modified file's tab says so" {
     _ = nodeOf(&h.ui, .tab, "b.txt") orelse return error.TestExpectedTab;
 }
 
-test "tabs: Ctrl+W closes the shown file, the next one shown; the last closed brings the Welcome tab" {
+test "tabs: Ctrl+W closes the shown file, the next one shown; the last closed leaves the group empty (#411)" {
     var h: Harness = undefined;
     try h.init("");
     defer h.deinit();
@@ -159,10 +159,36 @@ test "tabs: Ctrl+W closes the shown file, the next one shown; the last closed br
     try h.frame();
     try h.frame();
     try std.testing.expectEqual(@as(usize, 1), t.files().list.items.len);
-    try std.testing.expect(h.view.document.?.isUntitled());
-    // #122: the Welcome tab in its place, the untitled one behind it.
-    try std.testing.expect(h.view.welcome_shown);
+    // #411: no tab, no Welcome, the empty page; nothing typed lands.
+    try std.testing.expect(!h.view.welcome_shown);
     try std.testing.expectEqual(null, nodeOf(&h.ui, .tab, "Untitled"));
+    _ = nodeOf(&h.ui, .region, "No file open") orelse return error.TestNoEmptyPage;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expect(std.mem.indexOf(u8, try @import("../title_row.zig").title(&h.view, arena.allocator()), "Untitled") == null);
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try std.testing.expect(!h.view.document.?.modified());
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .tab, "Untitled"));
+    // Ctrl+W there: still empty, nothing new made.
+    h.key(.w, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqual(@as(usize, 1), t.files().list.items.len);
+    // Welcome opened and closed again: still no Untitled tab.
+    try h.view.showWelcome();
+    try h.frame();
+    h.key(.w, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .tab, "Untitled"));
+    _ = nodeOf(&h.ui, .region, "No file open") orelse return error.TestNoEmptyPage;
+    // Ctrl+N: an untitled file asked for, its only tab; the stand-in gone.
+    h.key(.n, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .tab, "Untitled") orelse return error.TestNoUntitled;
+    try std.testing.expectEqual(@as(usize, 1), t.files().list.items.len);
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .region, "No file open"));
 }
 
 test "tabs: a tab's close button closes that file, the one shown stays" {
