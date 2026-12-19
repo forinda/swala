@@ -93,7 +93,7 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "show_plugins", .description = "Show the Plugins view in the side bar: installed plugins and what the index offers, searched; one picked opens its details in a tab.", .args = schemaOf(struct {}) },
     .{ .name = "new_terminal_with_profile", .description = "Pick a terminal profile (terminal.profiles, else the shells in /etc/shells) in the palette and open a terminal running it.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_panel", .description = "Show or hide the bottom panel (the problems).", .args = schemaOf(struct {}) },
-    .{ .name = "reload_plugins", .description = "Scan the plugins folders again: plugins installed, updated or removed from the command line, or edited by hand, used at once.", .args = schemaOf(struct {}) },
+    .{ .name = "reload_plugins", .description = "Scan the plugins folders again: plugins installed, updated or removed from the command line, or edited by hand, used at once; the plugins index fetched again.", .args = schemaOf(struct {}) },
     .{ .name = "select_theme", .description = "Pick a color theme from a list, each previewed as it's highlighted; Enter keeps it (written to the user's config.json), Escape puts the one before back.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_maximized_panel", .description = "Give the bottom panes the text's room, or give it back (opens the problems when no pane is open).", .args = schemaOf(struct {}) },
     .{ .name = "focus_explorer", .description = "Show the explorer and give it the keys.", .args = schemaOf(struct {}) },

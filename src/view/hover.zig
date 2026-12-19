@@ -217,7 +217,7 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
     const s = f.scale;
     if (v.hover_tip != null) if (v.hover_card) |cr| {
         const m = @round(6 * s);
-        if (p.x >= cr.x - m and p.x < cr.x + cr.w + m and p.y >= cr.y - m and p.y < cr.y + cr.h + m) return try drawTip(v, f, sv, doc);
+        if (p.x >= cr.x - m and p.x < cr.x + cr.w + m and p.y >= cr.y - m and p.y < cr.y + cr.h + m) return try drawTip(v, f, sv, doc, text_view);
     };
     if (p.x < text_view.x or p.x >= text_view.x + text_view.w or p.y < text_view.y or p.y >= text_view.y + text_view.h) {
         v.hover_tip = null;
@@ -249,7 +249,7 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
         const rect: zui.DrawList.Rect = .{ .x = x0, .y = row_y, .w = @max(g.column_w, x_of(v, b) - x0), .h = g.line_h };
         v.hover_tip = if (clipTo(rect, text_view)) |r| .{ .rect = r, .key = @as(u64, h.start) *% 31 +% h.at } else null;
     } else v.hover_tip = null; // off it and off the card
-    if (v.hover_tip != null) return try drawTip(v, f, sv, doc);
+    if (v.hover_tip != null) return try drawTip(v, f, sv, doc, text_view);
     v.hover_card = null;
     // Not while `show_hover` waits or shows.
     if (!on_glyph or !v.resting or sv.hover.popup or (sv.hover.keyboard and sv.hover.text == null and sv.hover.id != null)) return;
@@ -265,7 +265,7 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
 
 /// The pointer's card, below what it's about (above when there's no
 /// room), in the window.
-fn drawTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document) !void {
+fn drawTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, area: zui.DrawList.Rect) !void {
     const t = v.hover_tip.?;
     const h = sv.hoverAt(doc, sv.hover.at) orelse {
         v.hover_tip = null;
@@ -276,19 +276,26 @@ fn drawTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document) !void {
     const s = f.scale;
     const gap = @round(f.theme.spacing.xs * s);
     // Below the name, else above; too tall for either, on the side with
-    // more room, cut to it (scrolled): always in the window (#379 review).
-    const below = f.height - (t.rect.y + t.rect.h + gap);
-    const above = t.rect.y - gap;
+    // more room, cut to it (scrolled): always in the text's `area`, never
+    // over the panels, tabs or status bar around it (#397, #379 review).
+    const top = @max(0, area.y);
+    const bottom = @min(f.height, area.y + area.h);
+    const below = bottom - (t.rect.y + t.rect.h + gap);
+    const above = t.rect.y - gap - top;
     var y = t.rect.y + t.rect.h + gap;
     if (c.h > below) {
         if (c.h <= above) {
-            y = above - c.h;
+            y = t.rect.y - gap - c.h;
         } else if (above > below) {
             c.h = @max(0, above);
-            y = 0;
+            y = top;
         } else c.h = @max(0, below);
     }
-    const r: zui.DrawList.Rect = .{ .x = @max(0, @min(t.rect.x, f.width - c.w)), .y = @max(0, y), .w = c.w, .h = c.h };
+    // Across: by the name, moved left to stay in the area (or the window,
+    // were the card wider than the area).
+    const right = @min(f.width, area.x + area.w);
+    const left = if (c.w <= right - area.x) area.x else 0;
+    const r: zui.DrawList.Rect = .{ .x = @max(left, @min(t.rect.x, right - c.w)), .y = @max(top, y), .w = c.w, .h = c.h };
     v.hover_card = r;
     try f.pushLayer(.popup);
     defer f.popLayer() catch {};

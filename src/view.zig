@@ -320,8 +320,12 @@ pub const View = struct {
     completion: @import("view/completion.zig").State = .{},
     /// A plugin suggested for the file shown (#217).
     suggestion: @import("view/suggest_bar.zig").State = .{},
-    /// The Markdown preview in this group's text's place (#211).
+    /// The Markdown preview in this group's text's place (#211): kept
+    /// by `syncPreview` from `md_preview_of` and the file shown.
     md_preview_shown: bool = false,
+    /// The file whose preview this group shows when it's shown (#394):
+    /// its `Files.Open.serial` (`previewKey`), 0 for none.
+    md_preview_of: u64 = 0,
     /// What the Markdown preview parsed and measured (#211).
     md_preview: @import("view/markdown_preview.zig").Preview = .{},
     /// The first line of text in view, as last drawn (the preview follows it).
@@ -710,6 +714,7 @@ pub const View = struct {
         v.settings_shown = false;
         v.about_shown = false;
         v.plugin_tab_shown = false;
+        v.syncPreview();
         tabs.dropStandIn(v, o);
         if (!o.doc.isUntitled()) v.noteRecent(.file, o.doc.path);
         try tabs.noteUsed(v, o);
@@ -773,10 +778,11 @@ pub const View = struct {
     /// `markdown_preview` (#211): the shown Markdown file's preview in a
     /// new group right of this one; the keys stay with the text.
     pub fn markdownPreview(v: *View) !void {
-        if (!v.markdownShown()) return v.say(.info, "Show a Markdown file to preview it.", .{});
+        if (!v.markdownShown()) return v.say(.info, "Only Markdown files have a preview.", .{});
         const was = v.group;
         if (!try @import("view/groups.zig").split(v)) return;
-        v.md_preview_shown = true;
+        v.md_preview_of = v.previewKey();
+        v.syncPreview();
         @import("view/groups.zig").focus(v, was);
     }
 
@@ -784,12 +790,29 @@ pub const View = struct {
     /// or the text again.
     pub fn toggleMarkdownPreview(v: *View) Editor.Error!void {
         if (v.md_preview_shown) {
+            v.md_preview_of = 0;
             v.md_preview_shown = false;
             v.group_focus = true;
             return;
         }
-        if (!v.markdownShown()) return v.say(.info, "Show a Markdown file to preview it.", .{});
-        v.md_preview_shown = true;
+        if (!v.markdownShown()) return v.say(.info, "Only Markdown files have a preview.", .{});
+        v.md_preview_of = v.previewKey();
+        v.syncPreview();
+    }
+
+    /// The file shown, as `md_preview_of` names it: its serial among the
+    /// files open, or, with no `files` (one document), any key but 0.
+    fn previewKey(v: *const View) u64 {
+        if (v.document == null) return 0;
+        if (tabs.shownIndex(v)) |i| return v.tabs.items[i].serial;
+        return if (v.files == null) std.math.maxInt(u64) else 0;
+    }
+
+    /// The preview shows only for the file it was asked for (#394), and
+    /// only while that file is Markdown: another file shown in the group
+    /// is its text, the preview's file shown again its preview.
+    pub fn syncPreview(v: *View) void {
+        v.md_preview_shown = v.md_preview_of != 0 and v.md_preview_of == v.previewKey() and v.markdownShown();
     }
 
     /// Puts `path` first in the recent list, kept at once; a file inside
@@ -972,9 +995,11 @@ pub const View = struct {
         }
     }
 
-    /// `reload_plugins` (#275): the app scans the plugins folders again.
+    /// `reload_plugins` (#275): the app scans the plugins folders again,
+    /// and the plugins index is fetched again.
     pub fn reloadPlugins(v: *View) Editor.Error!void {
         v.plugins_reload = true;
+        @import("view/suggest_bar.zig").refetch(v);
     }
 
     /// The bottom panes take the text's room, or give it back; with none
@@ -1244,6 +1269,9 @@ pub const View = struct {
     }
 
     pub fn build(v: *View, f: *zui.Ui.Frame) !void {
+        // The file shown may have changed by any path (a tab closed, a
+        // link followed): the preview only for its own file (#394).
+        v.syncPreview();
         // The window's zoom (#191): this frame at the last one's, the
         // next at a new one.
         const want = @as(f32, @floatFromInt(v.window_zoom)) / 100;
