@@ -265,7 +265,9 @@ marketplace, in the side bar in the explorer's place:
   off), Open README in the Markdown preview, its settings in the settings window), its tags, and a switch turning it
   on or off (`plugins.disabled`). Then two tabs: **General**, its `README.md` and everything it contributes, and
   **Settings**, its settings with their values and where each is set. A plugin from an index other than swala's own
-  is asked about before it installs.
+  is asked about before it installs. A distribution's plugin is offered the index's version whenever the two differ
+  ("Install <name> <version> over the built-in", also under `@updates`): it installs as your copy, which is used
+  over the built-in one.
 
 Settings' sidebar lists the plugins with settings; its **Plugins** row shows this view.
 
