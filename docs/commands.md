@@ -10,6 +10,7 @@ with its description and a JSON Schema of its arguments.
 | `insert` | Type `text` at every selection |
 | `delete` | Delete the selection, else the character before each caret (`forward`: after) |
 | `add_cursor`, `add_cursor_at` | A cursor below the last caret (`up`: above the first), or at byte offset `at` |
+| `add_next_match`, `skip_match` | With one empty selection, the word at the caret selected; else the next occurrence of the last selection's text added as a selection (case-sensitive, wrapping, ones selected skipped); `skip_match` moves the last one added on instead |
 | `collapse` | Keep only the first selection |
 | `select`, `select_all` | One selection from `tail` to `head`; the whole text |
 | `undo`, `redo` | This author's last change |
@@ -36,7 +37,7 @@ with its description and a JSON Schema of its arguments.
 | `toggle_output` | The bottom panel on Output (what swala, its language servers and its grammars said), or closed when it shows Output |
 | `toggle_terminal`, `new_terminal` | The terminal dock shown (a terminal opened if none is) or hidden; another terminal |
 | `new_terminal_with_profile` | A terminal profile picked in the palette, then a terminal running it |
-| `open_diff` | The file's changes since HEAD in the text's place, inline or side by side (a change bar clicked, a file chosen in Source Control, too); Escape closes them, Enter on a line goes there |
+| `open_diff` | The file's changes since HEAD in the text's place, Unified, Split or Guided (Guided: HEAD's lines left and yours right, a band between joining each change to the lines it replaces, with » rolling it back and + staging it; the layout kept as `diff.layout`) (a file chosen in Source Control too, and a change's Open diff): a header with the file's status, its folder and name, its added and removed counts, how much is staged (Not staged, Staged, Partly staged), Roll back file and Stage file (Unstage file once all is staged); each change a card under git's `@@ -a,n +b,m @@` header with its own Roll back and Stage (Shift+click or Shift+arrows select lines in a change: "N lines selected", then Roll back lines and Stage lines act on those alone); a footer counting the changes. Escape closes them, Enter on a line goes there |
 | `revert_change` | The change against HEAD at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back |
 | `markdown_preview` | The shown Markdown file's preview in a new editor group right of the text: it follows the text's edits and scroll; a click on a block puts the caret on its line; links open (web and mail through the desktop, `#heading` scrolls, other paths open beside the document in swala); images only from local files beside the document, so nothing is fetched; HTML shown as text. In the palette as "Open Markdown Preview to the Side" |
 | `markdown_preview_toggle` | The shown Markdown file's preview in the text's place, its tab named "Preview <file>", or the text again |
@@ -44,8 +45,9 @@ with its description and a JSON Schema of its arguments.
 | `focus_group_1` … `focus_group_4` | The keys to that editor group, if there is one |
 | `stage_change`, `unstage_change` | The change at the caret (in Review Changes, the selected row's) put in git's index as the saved file has it, or taken back out to HEAD's lines |
 | `stage_file`, `unstage_file` | The whole file (in Review Changes, the selected row's) staged as saved, or its index entry put back to HEAD's |
+| `revert_file` | The whole file shown back to HEAD's text, unsaved; undo brings it back (the diff view's Roll back file) |
 | `review_changes` | Every changed file's changes since HEAD in one list, a header per file: Enter on a line opens its file there, `revert_change` reverts a change in its file; Escape closes it |
-| `next_change`, `previous_change`, `show_change` | The caret to the next or previous change against HEAD (wrapping); what the lines of the change at the caret were |
+| `next_change`, `previous_change`, `show_change` | The caret to the next or previous change against HEAD (wrapping); `show_change` (or a change bar clicked) opens the change at the caret in place: under its first line, a block with HEAD's lines (− in red, syntax colored, read-only), "Change 2 of 3 · 2 lines from the last commit, replaced by 6", Roll back, Stage, Open diff, Previous and Next change and Hide; the text moves down for it, and Escape, Hide or an edit closes it. The tab row counts the file's changes ("3 changes since the last commit") |
 | `toggle_tab_moves_focus`, `show_accessibility_help` | Tab moves the focus between regions, or types a tab again; the keys a keyboard or screen reader user needs, said |
 | `toggle_conceal` | the shown file's concealed values (a `.env` file's) shown, or hidden again |
 | `zoom_in`, `zoom_out`, `zoom_reset` | The text a 10% step bigger or smaller (50% to 300%), or back to `font_size`; for this run, config.json unchanged |
@@ -70,7 +72,11 @@ with its description and a JSON Schema of its arguments.
 | `new_file_in_explorer`, `new_folder_in_explorer` | Ask for a name in the explorer, under the selected folder; slashes make folders; Enter makes it (a file opens) |
 | `refresh_explorer` | Read the explorer's tree again from the disk |
 | `collapse_explorer` | Close every folder of the explorer |
-| `toggle_source_control` | Show or hide the Source Control view: what changed in the project's Git repository, staged and not; a file chosen opens |
+| `switch_branch` | Show Source Control's branch picker: switch to a branch (refused when your changes would be lost), make one from the current branch, rename, delete or fast-forward one |
+| `fetch` | Fetch every remote of the folder's Git repository in the background (HTTPS through git's credential helpers, SSH through your `ssh`): its branches updated under `refs/remotes/<remote>/` as its refspecs say, a branch that isn't a fast-forward only where the refspec has `+`; the status bar says how it's going (pressed, it cancels) and a notice what moved. Git: Fetch in the palette, Fetch in Source Control; an agent or `--remote` client may run it only in a trusted folder |
+| `push` | Push the branch checked out to its upstream in the background (a pack written by swala, over HTTPS or SSH), refused in words when the remote's branch has commits yours doesn't (pull first), when a hook or a protected branch refuses it (its own message); a branch with no upstream is published: pushed under its name to its remote (origin) and made to track it. Git: Push in the palette, Push or Publish Branch in Source Control; an agent or `--remote` client may run it only in a trusted folder |
+| `force_push` | Push the branch checked out over the remote's branch, but only if that's still where you last fetched it (as `git push --force-with-lease`): work others pushed since is never overwritten, and you're told to fetch first. Git: Push (Force with Lease) in the palette; yours alone to run, never an agent's |
+| `toggle_source_control` | Show or hide the Source Control view: what changed in the project's Git repository, Staged and Unstaged, each file's lines added and removed; a file chosen opens with its changes; Stage, Unstage and Roll back (asked first) on each file and each group |
 | `show_plugins` | Show or hide the Plugins view in the side bar: installed plugins and what the index offers, searched and filtered; one pressed opens its details in a tab ([Plugins](plugins.md#installing-plugins)) |
 | `trust_folder` | Trust the folder open: its own settings that run programs (`.swala/config.json`'s `language_servers`, `plugins`, `env`; and the folder's own shell environment) apply, now and next time. Only from swala's window (palette, keys); agents are refused |
 | `restrict_folder` | Take back the folder open's trust: its own settings that run programs are left out |

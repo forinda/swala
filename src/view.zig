@@ -130,6 +130,13 @@ pub const View = struct {
     explorer: Explorer = .{},
     /// The Source Control view (#168), in the explorer's place.
     scm: @import("scm_panel.zig").SourceControl = .{},
+    /// Source Control's Roll back, asked (#420).
+    scm_ask: ?@import("view/scm_actions.zig").Ask = null,
+    /// The branch picker (#421).
+    branches: @import("view/branches.zig").Picker = .{},
+    /// The fetch under way and `git.autofetch`'s timer (#451).
+    fetcher: @import("view/fetching.zig").Fetcher = .{},
+    scm_ask_open: bool = false,
     /// The window had the focus last frame: getting it back reads the
     /// repository's status again.
     was_focused: bool = true,
@@ -177,6 +184,8 @@ pub const View = struct {
     plugin_tab_icon: ?zui.icons.Icon = null,
     /// The theme's colors per region (#357), set by the app each frame.
     regions: @import("region.zig").Regions = .initFill(.{}),
+    /// Changes' colors from the theme (#414), set by the app each frame.
+    diff_colors: @import("diff_colors.zig").Own = .{},
     plugin_tab_area: ?zui.DrawList.Rect = null,
     /// The Plugins view's own state: its search, sections, a confirm.
     plugins_state: @import("plugins_view.zig").State = .{},
@@ -299,6 +308,8 @@ pub const View = struct {
     window_zoom: u16 = 100,
     /// The file shown against HEAD, for the gutter's change bars (#23).
     git_marks: @import("git_marks.zig").Marks = .{},
+    /// A change's old lines shown in place in the text (#419).
+    change_block: ?@import("view/change_block.zig").Block = null,
     /// Vim's modes, while `options.vim_mode` (#144).
     vim: @import("vim.zig").Vim,
     /// Every changed file against HEAD in the text's place (#156).
@@ -349,6 +360,16 @@ pub const View = struct {
     // ponytail: an offset, not an anchor: an edit during a drag (another
     // author's) shifts what it points at.
     drag_from: ?usize = null,
+    /// What a drag extends by (#441): characters, or the words or lines a
+    /// double or triple click selected (`drag_span`, kept selected).
+    drag_unit: enum { char, word, line } = .char,
+    drag_span: [2]usize = .{ 0, 0 },
+    /// A Shift+double or triple click's anchor (#469): the drag extends
+    /// from it by words or lines, never flipping to the span's start.
+    drag_anchor: ?usize = null,
+    /// The last press on the text: a second within the desktop's
+    /// double-click time, near it, is a double click (#441).
+    last_click: ?struct { ms: u32, x: f32, y: f32, count: u8 } = null,
     /// A caret, put by a click at the trailing edge of the
     /// cluster before it (`zui.text.hit.Place.trailing`): where the direction
     /// changes, one offset has two places on screen, and the caret shows
@@ -530,6 +551,33 @@ pub const View = struct {
         scale: f32 = 1,
         /// The window's zoom in that scale (#191).
         zoom: f32 = 1,
+        /// A block between lines (#419: a change's old lines): `gap_h`
+        /// pixels after line `gap_after`, the lines below moved down.
+        gap_after: ?usize = null,
+        gap_h: f64 = 0,
+
+        /// Line `line`'s top below line 0's (pixels), past the gap.
+        pub fn below(g: Geometry, line: usize) f64 {
+            const gap = if (g.gap_after) |a| (if (line > a) g.gap_h else 0) else 0;
+            return @as(f64, @floatFromInt(line)) * g.line_h + gap;
+        }
+
+        /// Line `line`'s top, scrolled (pixels).
+        pub fn y(g: Geometry, line: usize) f64 {
+            return g.line0_y + g.below(line);
+        }
+
+        /// The line at `dy` below line 0's top (in the gap: the line
+        /// above it), within `count` lines.
+        pub fn lineAt(g: Geometry, dy: f64, count: usize) usize {
+            if (count == 0 or !(g.line_h > 0)) return 0;
+            var d = dy;
+            if (g.gap_after) |a| {
+                const gap_top = @as(f64, @floatFromInt(a + 1)) * g.line_h;
+                if (d >= gap_top + g.gap_h) d -= g.gap_h else if (d >= gap_top) return @min(a, count - 1);
+            }
+            return @intFromFloat(std.math.clamp(@floor(d / g.line_h), 0, @as(f64, @floatFromInt(count - 1))));
+        }
 
         /// The output's scale alone, as a resize event gives it.
         pub fn outputScale(g: Geometry) f32 {
@@ -685,6 +733,7 @@ pub const View = struct {
         v.drag_from = null;
         v.trailing = null;
         v.caret_column = null;
+        v.change_block = null;
         v.rows_len = 0;
         v.rows_ops = 0;
         v.marks_len = 0;
@@ -1037,6 +1086,15 @@ pub const View = struct {
         return false;
     }
 
+    /// The serial of the opening shown (`Files.Open.serial`), 0 for
+    /// none or text not in `files`.
+    pub fn openingSerial(v: *const View) u64 {
+        const fs = v.files orelse return 0;
+        const doc = v.document orelse return 0;
+        for (fs.list.items) |o| if (&o.doc == doc) return o.serial;
+        return 0;
+    }
+
     pub fn pageShown(v: *const View) bool {
         return v.welcome_shown or v.settings_shown or v.about_shown or v.plugin_tab_shown;
     }
@@ -1260,7 +1318,10 @@ pub const View = struct {
         v.review.deinit();
         @import("view/groups.zig").deinit(v);
         v.tabs.deinit(v.editor.gpa);
+        v.fetcher.deinit();
         v.scm.deinit();
+        if (v.scm_ask) |*a| a.deinit(v.editor.gpa);
+        v.branches.deinit(v.editor.gpa);
         v.trust.deinit(v.editor.gpa);
         v.mru.deinit(v.editor.gpa);
         for (v.closed.items) |p| v.editor.gpa.free(p);
@@ -1275,6 +1336,7 @@ pub const View = struct {
         // The file shown may have changed by any path (a tab closed, a
         // link followed): the preview only for its own file (#394).
         v.syncPreview();
+        @import("view/fetching.zig").poll(v, f);
         // The window's zoom (#191): this frame at the last one's, the
         // next at a new one.
         const want = @as(f32, @floatFromInt(v.window_zoom)) / 100;
@@ -1372,6 +1434,7 @@ pub const View = struct {
             v.scm.stale = true;
             // Review's staged marks are the index's: read again too.
             v.review.stale = true;
+            v.diff_view.staged = null;
             v.git_marks.stale();
             try v.explorer.refresh(v.editor.gpa, if (v.project.background) |bg| bg.io else null, v.project.root);
             // Files come or gone outside swala, told to the servers (#262).
@@ -1381,8 +1444,10 @@ pub const View = struct {
         if (!f.focused and v.was_focused) try @import("view/lsp_info.zig").focusLost(v);
         v.was_focused = f.focused;
         // The file shown against HEAD (#23), off the frame thread.
-        if (v.project.background) |bg| if (v.document) |d| if (!d.isUntitled())
+        if (v.project.background) |bg| if (v.document) |d| if (!d.isUntitled()) {
+            v.git_marks.own(v.openingSerial());
             v.git_marks.poll(v.editor.gpa, bg.io, d.path, d.eol == .crlf, &v.editor.buffer.text, v.editor.buffer.changes, bg.wake);
+        };
         // The file shown, revealed in the explorer when it changes (#147).
         if (v.explorer.shown and !v.scm.shown) if (v.document) |d| if (!d.isUntitled() and !std.mem.eql(u8, d.path, v.explorer.revealed.items)) {
             v.explorer.revealed.clearRetainingCapacity();
@@ -1402,10 +1467,14 @@ pub const View = struct {
             };
         } else if (v.scm.shown) {
             if (v.project.background) |bg| v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
-            if (side) |r| if (try v.scm.build(f, r)) |path| {
-                // A changed file opens with its changes shown (#24).
-                if (try v.openFile(path)) moved = true;
-                v.diff_view.open(null);
+            v.scm.fetching = v.fetcher.busy();
+            v.scm.now_s = if (v.project.background) |bg| @intCast(@divFloor(std.Io.Clock.real.now(bg.io).nanoseconds, std.time.ns_per_s)) else 0;
+            if (v.scm.status) |st| if (st.fetched_s != null) {
+                // "Fetched 3 min ago" kept current.
+                f.redraw_in = @min(f.redraw_in orelse 60_000, 60_000);
+            };
+            if (side) |r| if (try v.scm.build(f, r, @import("diff_colors.zig").resolve(v.diff_colors, f.theme))) |o| {
+                if (try @import("view/scm_actions.zig").take(v, o)) moved = true;
             };
         } else if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r, if (v.project.background) |bg| bg.io else null, v.project.root)) |pick| {
             if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
@@ -1737,6 +1806,10 @@ test {
     _ = @import("view/tests/dividers_test.zig");
     _ = @import("view/tests/icons_test.zig");
     _ = @import("view/tests/scm_test.zig");
+    _ = @import("view/tests/branches_test.zig");
+    _ = @import("view/tests/fetch_test.zig");
+    _ = @import("view/tests/push_test.zig");
+    _ = @import("view/fetching.zig");
     _ = @import("view/tests/trust_test.zig");
     _ = @import("view/tests/conceal_test.zig");
     _ = @import("view/tests/suggest_test.zig");

@@ -76,6 +76,7 @@ const git = struct {
     const Oid = Repo.Oid;
     const object = @import("../git/object.zig");
     const status = @import("../git/status.zig");
+    const index_pack = @import("../git/index_pack.zig");
 };
 
 /// How big the inputs are: `full` for numbers, `tiny` for tests.
@@ -147,6 +148,7 @@ pub const Bench = struct {
         try b.highlightEdit();
         try b.gitRead();
         try b.gitStatus();
+        try b.indexPack();
         try b.diffs();
         try b.quickOpen();
         try b.wasm();
@@ -777,6 +779,53 @@ pub const Bench = struct {
         try b.record(name, "done", "ms", samples);
     }
 
+    /// `index_pack` (#455): the repository's biggest pack indexed as a
+    /// fetch receives it (`git index-pack`), in MB/s of pack: every entry
+    /// inflated, its deltas resolved, each object hashed, the `.idx`
+    /// written. The working folder's repository or `--git`'s; tiny: the
+    /// fixture's.
+    fn indexPack(b: *Bench) !void {
+        const name = "index_pack";
+        if (!b.wants(name)) return;
+        var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const from = b.git_repo orelse cwd_buf[0..try std.Io.Dir.cwd().realPathFile(b.io, ".", &cwd_buf)];
+        var repo = if (b.scale == .tiny and b.git_repo == null)
+            try git.Repo.open(b.gpa, b.io, "src/git/testdata/fixture.git", null, .{})
+        else
+            (try git.Repo.discover(b.gpa, b.io, from, .{})) orelse return error.NoRepository;
+        defer repo.deinit();
+        // A repository of loose objects only (a first commit, before any
+        // gc): the fixture's packs indexed instead, said, so the rest of
+        // the run goes on (#469).
+        var fixture: ?git.Repo = null;
+        defer if (fixture) |*f| f.deinit();
+        if (repo.packs.len == 0) {
+            std.log.scoped(.bench).warn("index_pack: {s} has no pack: the fixture's indexed", .{from});
+            fixture = try git.Repo.open(b.gpa, b.io, "src/git/testdata/fixture.git", null, .{});
+        }
+        const packs = if (fixture) |f| f.packs else repo.packs;
+        var biggest: []const u8 = &.{};
+        for (packs) |p| if (p.pack_bytes.bytes.len > biggest.len) {
+            biggest = p.pack_bytes.bytes;
+        };
+        if (biggest.len == 0) return error.NoPack;
+        const n = @max(3, b.samples / 4);
+        const samples = try b.gpa.alloc(f64, n);
+        defer b.gpa.free(samples);
+        const mb = @as(f64, @floatFromInt(biggest.len)) / (1 << 20);
+        b.begin(b.warmup + n);
+        for (0..b.warmup + n) |i| {
+            const t = b.now();
+            var x = try git.index_pack.index(b.gpa, null, biggest, .{});
+            defer x.deinit(b.gpa);
+            const took = b.ms(t);
+            // Its own index read back finds every object it counted.
+            if (x.count == 0) return error.Malformed;
+            if (i >= b.warmup) samples[i - b.warmup] = mb / (took / std.time.ms_per_s);
+        }
+        try b.record(name, "throughput", "MB/s", samples);
+    }
+
     /// Quick open's walk, and its ranking per keystroke.
     fn quickOpen(b: *Bench) !void {
         const walking = "quick_open_walk";
@@ -1372,4 +1421,29 @@ test "budgets.zon budgets every benchmark of a full run, and nothing else" {
         else => {},
     };
     try testing.expectEqual(0, wrong);
+}
+
+test "index_pack runs on a repository with loose objects only: the fixture's pack in its place (#469)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buf.deinit();
+    const dir_path = tmpPath(&tmp);
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const root = rb[0..try tmp.dir.realPathFile(testing.io, ".", &rb)];
+    for ([_][]const []const u8{
+        &.{ "git", "init", "-q", root },
+        &.{ "git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one" },
+    }) |argv| {
+        var child = try std.process.spawn(testing.io, .{ .argv = argv, .stdout = .ignore, .stderr = .ignore });
+        _ = try child.wait(testing.io);
+    }
+    const l = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = l;
+    var b: Bench = .{ .gpa = testing.allocator, .io = testing.io, .dir = tmp.dir, .dir_path = &dir_path, .scale = .tiny, .samples = 3, .warmup = 0, .out = &buf.writer, .filter = "index_pack", .git_repo = root };
+    defer b.deinit();
+    try b.all();
+    try testing.expectEqual(1, b.count);
 }

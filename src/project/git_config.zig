@@ -108,31 +108,112 @@ pub fn rawValue(text: []const u8, section: []const u8, key: []const u8) ?[]const
     return last(text, section, key, false);
 }
 
-fn last(text: []const u8, section: []const u8, key: []const u8, readable: bool) ?[]const u8 {
-    var in_section = false;
-    var found: ?[]const u8 = null;
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |raw| {
-        const line = std.mem.trim(u8, raw, " \t\r");
-        if (line.len == 0 or line[0] == '#' or line[0] == ';') continue;
-        if (line[0] == '[') {
-            const end = std.mem.indexOfScalar(u8, line, ']') orelse {
-                in_section = false;
+/// The last readable `key` in `[section]` of `text`, unquoted, in
+/// `arena`; null when it isn't there.
+pub fn get(arena: std.mem.Allocator, text: []const u8, section: []const u8, key: []const u8) error{OutOfMemory}!?[]const u8 {
+    const v = find(text, section, key) orelse return null;
+    return try unquote(arena, v);
+}
+
+/// Every readable `key` in `[section]` of `text`, in order, unquoted
+/// (multi-valued keys: `credential.helper`).
+pub fn all(arena: std.mem.Allocator, text: []const u8, section: []const u8, key: []const u8) error{OutOfMemory}![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var it: Values = .{ .lines = std.mem.splitScalar(u8, text, '\n'), .section = section, .key = key };
+    while (it.next()) |v| if (wellFormed(v)) try out.append(arena, try unquote(arena, v));
+    return out.items;
+}
+
+/// Each raw value of `key` in `[section]`, in order.
+const Values = struct {
+    lines: std.mem.SplitIterator(u8, .scalar),
+    section: []const u8,
+    key: []const u8,
+    in_section: bool = false,
+
+    fn next(it: *Values) ?[]const u8 {
+        while (it.lines.next()) |raw| {
+            const line = std.mem.trim(u8, raw, " \t\r");
+            if (line.len == 0 or line[0] == '#' or line[0] == ';') continue;
+            if (line[0] == '[') {
+                const end = headerEnd(line) orelse {
+                    it.in_section = false;
+                    continue;
+                };
+                it.in_section = sectionIs(line[1..end], it.section);
+                // `[core] key = value` on one line.
+                const rest = std.mem.trim(u8, line[end + 1 ..], " \t");
+                if (it.in_section and rest.len > 0) if (valueOf(rest, it.key)) |v| return v;
                 continue;
-            };
-            const name = std.mem.trim(u8, line[1..end], " \t");
-            in_section = std.ascii.eqlIgnoreCase(name, section);
-            // `[core] key = value` on one line.
-            const rest = std.mem.trim(u8, line[end + 1 ..], " \t");
-            if (in_section and rest.len > 0) if (valueOf(rest, key)) |v| {
-                if (!readable or wellFormed(v)) found = v;
-            };
-            continue;
+            }
+            if (it.in_section) if (valueOf(line, it.key)) |v| return v;
         }
-        if (in_section) if (valueOf(line, key)) |v| {
-            if (!readable or wellFormed(v)) found = v;
-        };
+        return null;
     }
+};
+
+/// Where a `[...]` header's `]` is: past a quoted subsection, its `\"`
+/// and `\\` escapes read (a `]` inside the quotes is the name's).
+pub fn headerEnd(line: []const u8) ?usize {
+    var quoted = false;
+    var i: usize = 1;
+    while (i < line.len) : (i += 1) switch (line[i]) {
+        '\\' => if (quoted) {
+            i += 1;
+        },
+        '"' => quoted = !quoted,
+        ']' => if (!quoted) return i,
+        else => {},
+    };
+    return null;
+}
+
+/// Whether the header `inner` (between its brackets) is `want`, written
+/// `name` or `name "sub"`: the name case aside, the subsection exactly
+/// as git compares them (`want`'s subsection taken as it is, between its
+/// first and last quote; the header's with its escapes read).
+fn sectionIs(inner: []const u8, want: []const u8) bool {
+    const w_q = std.mem.indexOfScalar(u8, want, '"');
+    const w_name = std.mem.trim(u8, want[0 .. w_q orelse want.len], " \t");
+    const wq = w_q orelse return headerIs(inner, w_name, null);
+    const w_end = std.mem.lastIndexOfScalar(u8, want, '"').?;
+    if (w_end == wq) return false;
+    return headerIs(inner, w_name, want[wq + 1 .. w_end]);
+}
+
+/// Whether the header `inner` (between its brackets) names section
+/// `name` (case aside) and subsection `sub` (exactly; null: none).
+pub fn headerIs(inner: []const u8, name: []const u8, sub: ?[]const u8) bool {
+    const h = std.mem.trim(u8, inner, " \t");
+    const h_q = std.mem.indexOfScalar(u8, h, '"');
+    const h_name = std.mem.trim(u8, h[0 .. h_q orelse h.len], " \t");
+    if (!std.ascii.eqlIgnoreCase(h_name, name)) return false;
+    if ((h_q == null) != (sub == null)) return false;
+    const hq = h_q orelse return true;
+    const w_sub = sub.?;
+    // The header's subsection read escape by escape against `w_sub`.
+    var i = hq + 1;
+    var k: usize = 0;
+    while (i < h.len) : (i += 1) {
+        var c = h[i];
+        if (c == '"') return k == w_sub.len and std.mem.trim(u8, h[i + 1 ..], " \t").len == 0;
+        if (c == '\\') {
+            i += 1;
+            if (i == h.len) return false;
+            c = h[i];
+        }
+        if (k == w_sub.len or w_sub[k] != c) return false;
+        k += 1;
+    }
+    return false;
+}
+
+fn last(text: []const u8, section: []const u8, key: []const u8, readable: bool) ?[]const u8 {
+    var found: ?[]const u8 = null;
+    var it: Values = .{ .lines = std.mem.splitScalar(u8, text, '\n'), .section = section, .key = key };
+    while (it.next()) |v| if (!readable or wellFormed(v)) {
+        found = v;
+    };
     return found;
 }
 
@@ -193,6 +274,54 @@ fn unquote(arena: std.mem.Allocator, v: []const u8) error{OutOfMemory}![]const u
 }
 
 const testing = std.testing;
+
+test "all: every value of a key, in order, unquoted; other sections and subsections left out" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const text =
+        \\[credential]
+        \\    helper = store
+        \\[credential "https://x.org"]
+        \\    helper = other
+        \\[Credential] helper = "cache --timeout 30" ; why
+        \\[core]
+        \\    helper = no
+        \\[credential]
+        \\    helper =
+        \\    helper = "!f() { echo a; }; f"
+    ;
+    const got = try all(arena.allocator(), text, "credential", "helper");
+    try testing.expectEqual(@as(usize, 4), got.len);
+    try testing.expectEqualStrings("store", got[0]);
+    try testing.expectEqualStrings("cache --timeout 30", got[1]);
+    try testing.expectEqualStrings("", got[2]);
+    try testing.expectEqualStrings("!f() { echo a; }; f", got[3]);
+}
+
+test "subsections are matched exactly, names case aside; a ] inside quotes doesn't end the header; get unquotes (#469)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text =
+        \\[remote "Prod"]
+        \\    url = https://prod.example/a
+        \\[REMOTE "prod"]
+        \\    url = https://lower.example/b
+        \\[branch "part]1"]
+        \\    merge = "refs/heads/release"
+        \\[branch "q\"x"]
+        \\    remote = up
+    ;
+    const prod = try all(a, text, "remote \"Prod\"", "url");
+    try testing.expectEqual(@as(usize, 1), prod.len);
+    try testing.expectEqualStrings("https://prod.example/a", prod[0]);
+    const lower = try all(a, text, "remote \"prod\"", "url");
+    try testing.expectEqual(@as(usize, 1), lower.len);
+    try testing.expectEqualStrings("https://lower.example/b", lower[0]);
+    try testing.expectEqualStrings("refs/heads/release", (try get(a, text, "branch \"part]1\"", "merge")).?);
+    try testing.expectEqualStrings("up", (try get(a, text, "branch \"q\"x\"", "remote")).?);
+    try testing.expect(try get(a, text, "branch \"part\"", "merge") == null);
+}
 
 test "find: sections and keys case aside, the last one wins, comments and quotes" {
     const text =

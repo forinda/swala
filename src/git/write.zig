@@ -189,13 +189,13 @@ pub fn writeIndex(r: *Repo, version: u32, entries: []const index.Entry) Error!vo
 
 /// `index.lock`, held from before the index is read until the new one
 /// is renamed over it, so no other writer's change in between is lost.
-const Lock = struct {
+pub const Lock = struct {
     file: std.Io.File,
     lock_buf: [std.fs.max_path_bytes]u8 = undefined,
     lock_len: usize = 0,
     done: bool = false,
 
-    fn take(r: *Repo) Error!Lock {
+    pub fn take(r: *Repo) Error!Lock {
         var l: Lock = .{ .file = undefined };
         const lock = std.fmt.bufPrint(&l.lock_buf, "{s}/index.lock", .{r.git_dir}) catch return error.Unwritable;
         l.lock_len = lock.len;
@@ -207,7 +207,7 @@ const Lock = struct {
     }
 
     /// `entries` written to the lock and renamed over the index.
-    fn commit(l: *Lock, r: *Repo, version: u32, entries: []const index.Entry) Error!void {
+    pub fn commit(l: *Lock, r: *Repo, version: u32, entries: []const index.Entry) Error!void {
         const bytes = try encodeIndex(r.gpa, version, entries);
         defer r.gpa.free(bytes);
         l.file.writePositionalAll(r.io, bytes, 0) catch return error.Unwritable;
@@ -224,7 +224,7 @@ const Lock = struct {
     }
 
     /// Let go without writing (after `commit`, nothing left to do).
-    fn drop(l: *Lock, r: *Repo) void {
+    pub fn drop(l: *Lock, r: *Repo) void {
         if (l.done) return;
         l.file.close(r.io);
         std.Io.Dir.cwd().deleteFile(r.io, l.lock_buf[0..l.lock_len]) catch {};

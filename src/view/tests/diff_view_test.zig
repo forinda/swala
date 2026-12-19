@@ -75,7 +75,7 @@ test "diff view (#24): open_diff shows the change inline, unchanged runs folded;
     try h.frame();
     _ = nodeOf(&h.ui, .list_item, "Line 1: l0") orelse return error.TestFoldNotOpened;
     try std.testing.expectEqual(null, nodeOf(&h.ui, .list_item, "12 unchanged lines, folded"));
-    h.clickNode(.radio, "Side by Side");
+    h.clickNode(.tab, "Split");
     try h.frame();
     try h.frame();
     _ = nodeOf(&h.ui, .list_item, "Line 16 removed: l15; Line 16 added: changed 15") orelse return error.TestNoPair;
@@ -119,6 +119,9 @@ test "diff view (#24): a change bar opens it at that change; Enter on a line goe
     try h.view.run(.{ .select = .{ .tail = 60, .head = 60 } });
     try h.frame();
     h.clickNode(.button, "Changed line 16");
+    try h.frame();
+    // The bar shows the old lines in place (#419); Open diff from there.
+    h.clickNode(.button, "Open diff");
     try h.frame();
     try h.frame();
     try std.testing.expect(h.view.diff_view.shown);
@@ -193,6 +196,9 @@ test "revert_change (#156): in the diff view, the selected row's change; the vie
     try h.frame();
     h.clickNode(.button, "Changed line 16");
     try h.frame();
+    // The bar shows the old lines in place (#419); Open diff from there.
+    h.clickNode(.button, "Open diff");
+    try h.frame();
     try h.frame();
     // A change's first row says which change it is and how to revert it.
     const row = nodeOf(&h.ui, .list_item, "Line 16 removed: l15") orelse return error.TestNoRow;
@@ -231,4 +237,370 @@ test "diff view (#24): its page is filled, so the text drawn there before doesn'
         var x: i32 = @intFromFloat(h.view.geometry.text_x);
         while (x < 650) : (x += 1) try std.testing.expectEqual(back, bmp.get(x, y));
     }
+}
+
+test "diff view (#414): an added line's fill is green, not the accent; a theme's ui.diff.added is used" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    const row = for (h.ui.semantics) |n| {
+        if (std.mem.startsWith(u8, n.label, "Line 16 added")) break n;
+    } else return error.TestNoAddedRow;
+    // Right of the text, in the row: the fill alone.
+    const x: i32 = @intFromFloat(row.bounds.x + row.bounds.w - 8);
+    const y: i32 = @intFromFloat(row.bounds.y + row.bounds.h / 2);
+    const px = rgb(h.w.bitmap().get(x, y));
+    try std.testing.expect(px[1] > px[0] and px[1] > px[2]);
+    // The theme's own color (here a red, to tell it apart).
+    h.view.diff_colors = .{ .added = .hex(0xff0000) };
+    try h.frame();
+    const own = rgb(h.w.bitmap().get(x, y));
+    try std.testing.expect(own[0] > own[1] and own[0] > own[2]);
+}
+
+/// An opaque pixel's red, green and blue.
+fn rgb(p: u32) [3]u8 {
+    return .{ @truncate(p >> 16), @truncate(p >> 8), @truncate(p) };
+}
+
+test "diff view (#415): the header says what the file is, its counts, whether it's staged; Roll back file and Stage file act on it whole" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(900, 500, 1);
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .label, "Modified") orelse return error.TestNoStatus;
+    _ = nodeOf(&h.ui, .label, "same.txt") orelse return error.TestNoName;
+    _ = nodeOf(&h.ui, .label, "1 added, 1 removed") orelse return error.TestNoCounts;
+    _ = nodeOf(&h.ui, .label, "Not staged") orelse return error.TestNoChip;
+    _ = nodeOf(&h.ui, .tab, "Unified") orelse return error.TestNoUnified;
+    _ = nodeOf(&h.ui, .tab, "Split") orelse return error.TestNoSplit;
+    _ = nodeOf(&h.ui, .label, "1 change") orelse return error.TestNoFooter;
+    // Roll back file: HEAD's text, unsaved, one undo step.
+    h.clickNode(.button, "Roll back file");
+    try h.frame();
+    try settle(&h);
+    const all = try std.testing.allocator.alloc(u8, h.view.editor.buffer.len());
+    defer std.testing.allocator.free(all);
+    _ = h.view.editor.buffer.text.copy(0, all);
+    try std.testing.expectEqualStrings(h.view.git_marks.base.?, all);
+    try h.view.run(.{ .undo = .{} });
+    try settle(&h);
+    try std.testing.expect(h.view.git_marks.hunks.len == 1);
+    // Stage file, once saved: the chip says so.
+    try h.view.document.?.save();
+    try h.frame();
+    h.clickNode(.button, "Stage file");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .label, "Staged") orelse return error.TestNotStaged;
+    _ = nodeOf(&h.ui, .button, "Unstage file") orelse return error.TestNoUnstage;
+}
+
+test "diff view (#416): each change a card under its @@ header, its Roll back and Stage acting on it alone" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(900, 500, 1);
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    // The header row, read with its place; git's line ranges and the
+    // line above the change starting a name (git's default funcname).
+    const head = for (h.ui.semantics) |n| {
+        if (n.role == .list_item and std.mem.startsWith(u8, n.label, "Change 1 of 1")) break n;
+    } else return error.TestNoHeader;
+    try std.testing.expectEqualStrings("Change 1 of 1: @@ -16 +16 @@", head.label);
+    _ = nodeOf(&h.ui, .button, "Stage change 1") orelse return error.TestNoStage;
+    // Roll back: the change gone, one undo step.
+    h.clickNode(.button, "Roll back change 1");
+    try h.frame();
+    try settle(&h);
+    try std.testing.expectEqual(@as(usize, 0), h.view.git_marks.hunks.len);
+    try h.view.run(.{ .undo = .{} });
+    try settle(&h);
+    try std.testing.expectEqual(@as(usize, 1), h.view.git_marks.hunks.len);
+    // Stage, once saved: the index has it.
+    try h.view.document.?.save();
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "Stage change 1");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(@import("../stage.zig").stagedOf(&h.view) == .all);
+}
+
+test "diff view (#417): Shift selects lines in a change; the card stages or rolls back only those" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(900, 500, 1);
+    // HEAD's "l15" replaced by "x" and "y".
+    const v = &h.view;
+    const at = v.lines.start(15);
+    try v.run(.{ .select = .{ .tail = at, .head = v.lines.start(16) } });
+    try v.run(.{ .insert = .{ .text = "x\ny\n" } });
+    try settle(&h);
+    // Opened at the change, as a click on its change bar does.
+    v.diff_view.open(15);
+    try h.frame();
+    try h.frame();
+    // Opened at a change: no range left from before (one row selected).
+    try std.testing.expect(nodeOf(&h.ui, .label, "1 line selected") == null);
+    // The removed line, then Shift+Down: it and "x".
+    h.clickNode(.list_item, "Line 16 removed: l15");
+    try h.frame();
+    h.key(.down, .{ .shift = true });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .label, "2 lines selected") orelse return error.TestNoCount;
+    // Roll back lines: "l15" back, "x" gone, "y" kept; one undo step.
+    h.clickNode(.button, "Roll back lines");
+    try h.frame();
+    try settle(&h);
+    const got = try std.testing.allocator.alloc(u8, v.lines.start(17) - v.lines.start(14));
+    defer std.testing.allocator.free(got);
+    _ = v.editor.buffer.text.copy(v.lines.start(14), got);
+    try std.testing.expectEqualStrings("l14\nl15\ny\n", got);
+    try v.run(.{ .undo = .{} });
+    try settle(&h);
+    // Stage lines, saved: the index has "l15" removed and "x" added, not "y".
+    try v.document.?.save();
+    try h.frame();
+    try h.frame();
+    h.clickNode(.list_item, "Line 16 removed: l15");
+    try h.frame();
+    h.key(.down, .{ .shift = true });
+    try h.frame();
+    try h.frame();
+    var before = (try @import("../../staging.zig").Ctx.open(std.testing.allocator, std.testing.io, v.document.?.path)).?;
+    defer before.deinit();
+    const was = try before.indexText();
+    h.clickNode(.button, "Stage lines");
+    try h.frame();
+    // The lines staged (which ones git agrees with: staging.zig's tests;
+    // this fixture's HEAD isn't the base the view was given).
+    try std.testing.expect(std.mem.startsWith(u8, &v.notice.buf, "Staged lines in same.txt."));
+    var c = (try @import("../../staging.zig").Ctx.open(std.testing.allocator, std.testing.io, v.document.?.path)).?;
+    defer c.deinit();
+    try std.testing.expect(!std.mem.eql(u8, was, try c.indexText()));
+}
+
+test "diff view (#418): Guided: the two sides titled, a band per change with » rolling back and + staging" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(1000, 500, 1);
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.tab, "Guided");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.diff_view.mode == .guided);
+    // Kept for next time: the app writes it as diff.layout.
+    try std.testing.expect(h.view.diff_view.layout_changed);
+    _ = nodeOf(&h.ui, .label, "HEAD · the last commit") orelse return error.TestNoOld;
+    _ = nodeOf(&h.ui, .label, "Working tree · your file") orelse return error.TestNoNew;
+    _ = nodeOf(&h.ui, .button, "Stage change 1") orelse return error.TestNoStage;
+    // Each side its own line: HEAD's "l15" left, "changed 15" right.
+    _ = nodeOf(&h.ui, .list_item, "Line 16 removed: l15; Line 16 added: changed 15") orelse return error.TestNoRow;
+    h.clickNode(.button, "Roll back change 1: put the committed lines back");
+    try h.frame();
+    try settle(&h);
+    try std.testing.expectEqual(@as(usize, 0), h.view.git_marks.hunks.len);
+}
+
+test "diff view (#469): staged counts the mode; an untracked file can be staged; the staged state is the shown file's, read again on the focus back" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const stage = @import("../stage.zig");
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    // untracked.txt: in neither HEAD nor the index.
+    var ub: [std.fs.max_path_bytes]u8 = undefined;
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&ub, "{s}/untracked.txt", .{root})));
+    try std.testing.expectEqual(stage.Staged.none, stage.stagedOf(&h.view));
+    // script.sh: the index's mode changed, its blob not: staged.
+    var sb: [std.fs.max_path_bytes]u8 = undefined;
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&sb, "{s}/script.sh", .{root})));
+    const res = try std.process.run(std.testing.allocator, std.testing.io, .{ .argv = &.{ "git", "update-index", "--chmod=+x", "script.sh" }, .cwd = .{ .path = root } });
+    std.testing.allocator.free(res.stdout);
+    std.testing.allocator.free(res.stderr);
+    try std.testing.expect(stage.stagedOf(&h.view) != .none);
+    // The disk's file not executable: the bit's reversal is unstaged.
+    try tmp.dir.setFilePermissions(std.testing.io, "script.sh", .fromMode(0o644), .{});
+    try std.testing.expectEqual(stage.Staged.part, stage.stagedOf(&h.view));
+    try tmp.dir.setFilePermissions(std.testing.io, "script.sh", .fromMode(0o755), .{});
+    try std.testing.expectEqual(stage.Staged.all, stage.stagedOf(&h.view));
+    // The header's state is per file: read for the one shown.
+    h.view.diff_view.staged = .all;
+    h.view.diff_view.staged_at = h.view.editor.buffer.changes;
+    h.view.diff_view.staged_doc = null;
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.diff_view.staged.? != .all or stage.stagedOf(&h.view) == .all);
+    // The focus back reads it again.
+    h.view.diff_view.staged = .all;
+    h.view.was_focused = false;
+    try h.frame();
+    try std.testing.expect(h.view.diff_view.staged == null or h.view.diff_view.staged.? == stage.stagedOf(&h.view));
+}
+
+test "revert_file (#469): an agent's roll back is its own undo step; the person's selection stays" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    const Buffer = @import("../../Buffer.zig");
+    const v = &h.view;
+    try v.run(.{ .select = .{ .tail = 2, .head = 4 } });
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    _ = try @import("../../commands.zig").run(v, arena.allocator(), 7, "revert_file", null);
+    const back = try v.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(back);
+    try std.testing.expect(std.mem.indexOf(u8, back, "changed 15") == null);
+    try std.testing.expectEqual(.{ 2, 4 }, h.range(0));
+    try v.editor.run(7, .{ .undo = .{} });
+    const again = try v.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(again);
+    try std.testing.expect(std.mem.indexOf(u8, again, "changed 15") != null);
+    _ = Buffer;
+}
+
+test "revert_file (#469): marks read for the file shown before don't roll back the one shown now" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    var ub: [std.fs.max_path_bytes]u8 = undefined;
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&ub, "{s}/untracked.txt", .{root})));
+    const before = try h.view.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(before);
+    // The same frame: same.txt's marks, their count as this one's.
+    h.view.git_marks.changes = h.view.editor.buffer.changes;
+    try harness.runJsonForTest(&h.view, "{\"revert_file\": {}}");
+    const after = try h.view.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(after);
+    try std.testing.expectEqualStrings(before, after);
+}
+
+test "revert_file (#469): marks of the file's last opening aren't this opening's, its count of changes the same or not" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    const path = h.view.document.?.path;
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    @memcpy(pb[0..path.len], path);
+    const fs = &p.files.?;
+    try @import("../tabs.zig").closeTabNow(&h.view, fs.find(pb[0..path.len]).?);
+    try h.view.showOpen(try fs.open(pb[0..path.len]));
+    const before = try h.view.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(before);
+    h.view.git_marks.changes = h.view.editor.buffer.changes;
+    try harness.runJsonForTest(&h.view, "{\"revert_file\": {}}");
+    const after = try h.view.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(after);
+    try std.testing.expectEqualStrings(before, after);
+}
+
+test "revert_file (#469): nothing rolled back while the text is hidden (Welcome over it)" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try harness.runJsonForTest(&h.view, "{\"show_welcome\": {}}");
+    try h.frame();
+    try std.testing.expect(@import("../input.zig").textHidden(&h.view));
+    try @import("../input.zig").revertFile(&h.view);
+    const after = try h.view.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(after);
+    try std.testing.expect(std.mem.indexOf(u8, after, "changed 15") != null);
 }
