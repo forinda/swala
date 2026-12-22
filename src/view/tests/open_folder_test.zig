@@ -209,14 +209,14 @@ test "Open Folder with unsaved changes asks first: Cancel keeps the old folder a
     try h.frame();
     try h.frame();
     try std.testing.expectEqualStrings(root, h.view.project.root);
-    _ = nodeOf(&h.ui, .tab, "● a.txt") orelse return error.TestExpectedTab;
+    try std.testing.expectEqualStrings("Modified", (nodeOf(&h.ui, .tab, "a.txt") orelse return error.TestExpectedTab).description);
     // Again, Discard: the new folder, the changes gone with the tab.
     const dir = try chooseOther(&h, &p, &portal, &abs_buf, &uri_buf);
     h.clickNode(.button, "Discard");
     try h.frame();
     try h.frame();
     try std.testing.expectEqualStrings(dir, h.view.project.root);
-    try std.testing.expectEqual(null, nodeOf(&h.ui, .tab, "● a.txt"));
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .tab, "a.txt"));
     try std.testing.expect(h.view.document.?.isUntitled());
     try std.testing.expect(!h.view.document.?.modified());
     // The window stays.

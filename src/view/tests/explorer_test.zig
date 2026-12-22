@@ -245,7 +245,7 @@ test "explorer (#142): a file clicked opens in the preview tab, which the next r
     h.w.inject(.{ .text = .init("x") });
     try h.frame();
     try h.frame();
-    try std.testing.expectEqualStrings("", description(&h, .tab, "● c.txt"));
+    try std.testing.expectEqualStrings("Modified", description(&h, .tab, "c.txt"));
     h.clickNode(.treeitem, "b.zig");
     try h.frame();
     try h.frame();

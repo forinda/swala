@@ -61,7 +61,8 @@ test "File › New: Ctrl+N opens an untitled file in a tab of its own, the other
     try h.frame();
     try h.frame();
     try std.testing.expect(h.view.document.?.isUntitled());
-    _ = nodeOf(&h.ui, .tab, "● Untitled") orelse return error.TestExpectedTab;
+    // Modified: zui's dot in the tab, read as its description.
+    try std.testing.expectEqualStrings("Modified", (nodeOf(&h.ui, .tab, "Untitled") orelse return error.TestExpectedTab).description);
     _ = nodeOf(&h.ui, .tab, "a.txt") orelse return error.TestExpectedTab;
     // From the menu too: another.
     h.clickNode(.menuitem, "File");
