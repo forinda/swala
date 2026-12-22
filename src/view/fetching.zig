@@ -144,6 +144,10 @@ const Job = struct {
     /// fast-forward on the frame's thread.
     ff_buf: [256]u8 = undefined,
     ff_len: usize = 0,
+    /// Pull: the branch's upstream as it was when its remote was chosen
+    /// (a remote-tracking ref), which it must still be (#478 review).
+    up_buf: [300]u8 = undefined,
+    up_len: usize = 0,
     /// Sync's push: what its pull said, said before the push's own words.
     prefix_buf: [600]u8 = undefined,
     prefix_len: usize = 0,
@@ -334,6 +338,16 @@ const Job = struct {
         const named = try git_config.get(a, config, section, "remote");
         if (named == null or (try git_config.get(a, config, section, "merge")) == null)
             return j.say(.info, "Not pulled: {s} has no upstream. Publish it, or set its upstream first.", .{branch});
+        // The ref the fast-forward goes to, from the same config.
+        {
+            var list = try @import("../git/refs.zig").list(j.gpa, &repo);
+            defer list.deinit();
+            const up = if (list.findLocal(branch)) |b| b.upstream else null;
+            const u = up orelse return j.say(.warning, "Not pulled: {s}'s upstream isn't a branch its remote's fetch refspecs store.", .{branch});
+            if (u.len > j.up_buf.len) return j.say(.warning, "Not pulled: the upstream's name is too long.", .{});
+            @memcpy(j.up_buf[0..u.len], u);
+            j.up_len = u.len;
+        }
         if (!std.mem.eql(u8, named.?, ".")) {
             const remotes = try fetch.remotes(a, &repo);
             const remote = for (remotes) |r| {
@@ -700,9 +714,12 @@ fn pulled(v: *View, j: *Job) void {
         return v.say(.warning, "Not pulled: another folder is open now. Pull again there.", .{});
     if (j.untrusted.load(.acquire) or (j.trusted and !v.trust.trusts(j.root)))
         return v.say(.warning, "Not pulled: the folder isn't trusted now.", .{});
+    // Cancelled once its fetch was done (#478 review): what it fetched
+    // kept, nothing more.
+    if (j.cancel.asked.load(.acquire)) return v.say(.info, "Pull cancelled: fetched, nothing fast-forwarded or pushed.", .{});
     var buf: [600]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
-    const how = @import("branches.zig").fastForward(v, j.ff_buf[0..j.ff_len], j.git_dir_buf[0..j.git_dir_len], &w) catch |e| {
+    const how = @import("branches.zig").fastForward(v, j.ff_buf[0..j.ff_len], j.git_dir_buf[0..j.git_dir_len], j.up_buf[0..j.up_len], &w) catch |e| {
         v.say(.warning, "Not pulled: {t}.", .{e});
         return;
     };

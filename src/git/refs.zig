@@ -195,18 +195,29 @@ pub fn readConfig(a: std.mem.Allocator, repo: *Repo) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(repo.io, path, a, .limited(max_config));
 }
 
-/// The ref `branch` tracks, from `branch.<name>.remote` and `.merge`.
+/// The ref `branch` tracks, from `branch.<name>.remote` and `.merge`:
+/// `.merge` through the remote's fetch refspecs (as git's `@{upstream}`;
+/// none mapping it, none). A remote with no fetch refspecs at all:
+/// `refs/remotes/<remote>/<branch>`, git's default one.
 fn upstreamOf(a: std.mem.Allocator, config: []const u8, branch: []const u8) ?[]const u8 {
     const section = std.fmt.allocPrint(a, "branch \"{s}\"", .{branch}) catch return null;
     const remote = (git_config.get(a, config, section, "remote") catch return null) orelse return null;
     const merge = (git_config.get(a, config, section, "merge") catch return null) orelse return null;
-    const up = if (std.mem.eql(u8, remote, "."))
-        merge
-    else if (std.mem.startsWith(u8, merge, "refs/heads/"))
+    if (std.mem.eql(u8, remote, ".")) return if (Repo.validRefName(merge)) merge else null;
+    if (!std.mem.startsWith(u8, merge, "refs/heads/")) return null;
+    const Refspec = @import("fetch.zig").Refspec;
+    const rsection = std.fmt.allocPrint(a, "remote \"{s}\"", .{remote}) catch return null;
+    const lines = git_config.all(a, config, rsection, "fetch") catch return null;
+    var specs: std.ArrayList(Refspec) = .empty;
+    for (lines) |l| if (Refspec.parse(l)) |spec| specs.append(a, spec) catch return null;
+    const up = if (specs.items.len == 0)
         std.fmt.allocPrint(a, "refs/remotes/{s}/{s}", .{ remote, merge["refs/heads/".len..] }) catch return null
-    else
-        return null;
-    return if (Repo.validRefName(up)) up else null;
+    else blk: {
+        const buf = a.alloc(u8, 512) catch return null;
+        const got = @import("fetch.zig").mapThrough(specs.items, buf, merge) orelse return null;
+        break :blk got.dst;
+    };
+    return if (up.len > 0 and Repo.validRefName(up)) up else null;
 }
 
 /// A name `git branch` would take (and that needs no quoting in the
@@ -1356,4 +1367,17 @@ test "a config that can't be edited stops a rename or delete before any ref move
     const head = (try git(wt, &.{ "symbolic-ref", "HEAD" })).?;
     defer testing.allocator.free(head);
     try testing.expectEqualStrings("refs/heads/spare4\n", head);
+}
+
+test "upstreamOf (#478 review): branch.<name>.merge mapped through the remote's fetch refspecs, as git's @{upstream}" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const remote = "[remote \"origin\"]\n\turl = x\n\tfetch = +refs/heads/main:refs/remotes/origin/integration\n";
+    const branch = "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n";
+    try testing.expectEqualStrings("refs/remotes/origin/integration", upstreamOf(a, remote ++ branch, "main").?);
+    // No refspec maps it: no remote-tracking ref, no upstream.
+    try testing.expect(upstreamOf(a, remote ++ "[branch \"side\"]\n\tremote = origin\n\tmerge = refs/heads/side\n", "side") == null);
+    // A local upstream as it is.
+    try testing.expectEqualStrings("refs/heads/main", upstreamOf(a, "[branch \"x\"]\n\tremote = .\n\tmerge = refs/heads/main\n", "x").?);
 }
