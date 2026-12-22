@@ -91,6 +91,8 @@ pub fn take(v: *View, o: SourceControl.Outcome) !bool {
         },
         .roll_back => |file| try ask(v, .{ .all = false, .code = file.code }, file.full, file.rel),
         .roll_back_all => try ask(v, .{ .all = true }, "", ""),
+        .stash_ask, .stash_staged, .stash_apply, .stash_pop, .stash_drop, .show_stash => try @import("stashes.zig").take(v, o),
+        .open_worktree => |w| try @import("worktrees.zig").choose(v, w.path, w.unopenable, w.current),
     }
     return false;
 }

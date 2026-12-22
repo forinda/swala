@@ -649,6 +649,8 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .pull => if (!k.repeat) try @import("fetching.zig").requestPull(v),
         .sync => if (!k.repeat) try @import("fetching.zig").requestSync(v),
         .publish_branch => if (!k.repeat) try @import("fetching.zig").requestPublish(v),
+        .stash, .stash_apply, .stash_pop, .stash_drop, .show_stash => if (!k.repeat) try @import("stashes.zig").fromKey(v, @tagName(a)),
+        .switch_worktree => if (!k.repeat) try @import("worktrees.zig").request(v),
         .show_plugins => if (!k.repeat) try v.showPlugins(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
         .restrict_folder => if (!k.repeat) try v.restrictFolder(),
@@ -1276,6 +1278,10 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         v.theme_pick.event = .cancel;
     }
     if (v.palette_mode == .symbols or v.palette_mode == .workspace_symbols) return lsp_info.buildPalette(v, f);
+    if (v.palette_mode == .worktrees) {
+        try @import("worktrees.zig").buildPalette(v, f);
+        return false;
+    }
     if (v.palette_mode == .profiles) {
         const ps = v.terminals.profiles;
         const items = try f.arena.alloc(zui.widgets.PaletteItem, ps.len);
@@ -1476,6 +1482,8 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     try v.saveChangesDialog(f);
     try @import("scm_actions.zig").dialog(v, f);
+    try @import("stashes.zig").dialogs(v, f);
+    try @import("worktrees.zig").frame(v, f);
     try @import("branches.zig").build(v, f);
     // Where to save an untitled document: asked, then answered.
     try v.saveAs(f);

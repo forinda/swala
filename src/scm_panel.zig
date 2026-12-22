@@ -23,6 +23,8 @@ const icons = @import("icons.zig");
 const staging = @import("staging.zig");
 const diff = @import("git/diff.zig");
 const refs = @import("git/refs.zig");
+const stash = @import("git/stash.zig");
+const worktree = @import("git/worktree.zig");
 
 const log = std.log.scoped(.swala);
 
@@ -37,8 +39,9 @@ pub const SourceControl = struct {
     job: ?*Job = null,
     selected: usize = 0,
     list_id: zui.Id = .none,
-    /// Groups folded (#420): Staged, Unstaged.
-    folded: [2]bool = .{ false, false },
+    /// Groups folded (#420): Staged, Unstaged; Stashes (#431);
+    /// Worktrees (#444).
+    folded: [4]bool = .{ false, false, false, false },
     /// How untracked files are found (tests leave the user's global
     /// ignore file out).
     walk_options: walk.Options = .{ .hidden = true, .git = true },
@@ -55,7 +58,7 @@ pub const SourceControl = struct {
     /// the view each frame.
     now_s: i64 = 0,
 
-    pub const Group = enum { staged, unstaged };
+    pub const Group = enum { staged, unstaged, stashes, worktrees };
 
     pub const Row = struct {
         /// A group's title ("Staged 2") or a file's path from the work
@@ -74,6 +77,10 @@ pub const SourceControl = struct {
         removed: ?u32 = null,
         /// A group's files, for its header.
         files: u32 = 0,
+        /// A stash's row (#431): its place in `Read.stashes`.
+        stash: ?u32 = null,
+        /// A worktree's row (#444): its place in `Read.worktrees`.
+        worktree: ?u32 = null,
     };
 
     /// Files bigger than this aren't counted (#420).
@@ -101,6 +108,12 @@ pub const SourceControl = struct {
         /// When the repository was last fetched (#451): `FETCH_HEAD`'s
         /// time, seconds since the epoch.
         fetched_s: ?i64 = null,
+        /// The repository's stashes (#431), newest first.
+        stashes: []const stash.Stash = &.{},
+        /// The repository's worktrees (#444), the main one first, when
+        /// it has more than one; which is the folder open's.
+        worktrees: []const worktree.Worktree = &.{},
+        current_worktree: ?usize = null,
     };
 
     const Job = struct {
@@ -273,6 +286,32 @@ pub const SourceControl = struct {
                 try list.append(a, row);
             };
         }
+        // The stashes (#431), after the changes; one that can't be read
+        // leaves them out (said in the log).
+        if (stash.list(gpa, &repo)) |sl| {
+            var l = sl;
+            defer l.deinit();
+            const copy = try a.alloc(stash.Stash, l.stashes.len);
+            for (l.stashes, copy) |x, *y| y.* = .{ .index = x.index, .oid = x.oid, .message = try a.dupe(u8, x.message), .branch = if (x.branch) |b| try a.dupe(u8, b) else null, .time = x.time };
+            out.stashes = copy;
+            if (copy.len > 0) {
+                try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Stashes {d}", .{copy.len}), .group = .stashes, .files = @intCast(copy.len) });
+                for (copy, 0..) |x, i| try list.append(a, .{ .text = x.message, .code = 'S', .group = .stashes, .stash = @intCast(i) });
+            }
+        } else |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => log.info("source control: the stashes: {t}", .{e}),
+        }
+        // The worktrees (#444), when there's more than one.
+        {
+            var wl = try worktree.list(a, &repo);
+            if (wl.worktrees.len > 1) {
+                out.worktrees = wl.worktrees;
+                out.current_worktree = worktree.currentOf(io, abs, wl.worktrees);
+                try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Worktrees {d}", .{wl.worktrees.len}), .group = .worktrees, .files = @intCast(wl.worktrees.len) });
+                for (wl.worktrees, 0..) |w, i| try list.append(a, .{ .text = std.fs.path.basename(w.path), .code = 'W', .group = .worktrees, .worktree = @intCast(i) });
+            } else wl.deinit();
+        }
         out.rows = list.items;
         return out;
     }
@@ -380,7 +419,20 @@ pub const SourceControl = struct {
         pull,
         sync,
         publish,
+        /// The … menu's Stash… (the dialog) and Stash Staged (#431).
+        stash_ask,
+        stash_staged,
+        /// A stash row's buttons, and the row chosen (its changes shown).
+        stash_apply: StashPick,
+        stash_pop: StashPick,
+        stash_drop: StashPick,
+        show_stash: StashPick,
+        /// A worktree chosen (#444): its folder opened, unless gone.
+        open_worktree: struct { path: []const u8, unopenable: bool, current: bool },
     };
+
+    /// A stash, by its `stash@{n}` and the commit it was when listed.
+    pub const StashPick = struct { index: u32, oid: @import("git/object.zig").Oid };
 
     pub const File = struct { full: []const u8, rel: []const u8, code: u8 };
 
@@ -448,6 +500,15 @@ pub const SourceControl = struct {
                     try zui.widgets.tooltip(f, @src(), pb, if (why.len > 0) try std.fmt.allocPrint(f.arena, "{s} ({s})", .{ plabel, why }) else plabel, .{});
                     bar.w -= h;
                 }
+                // The … menu (#431): Stash…, Stash Staged.
+                if (!s.fetching and bar.w > 4 * h) {
+                    const mb: zui.DrawList.Rect = .{ .x = bar.x + bar.w - h, .y = bar.y, .w = h, .h = h };
+                    const items = [_]zui.widgets.MenuItem{ .{ .label = "Stash…" }, .{ .label = "Stash Staged" } };
+                    if (try zui.widgets.menuButton(f, @src(), mb, "", &items, .{ .icon = zui.icons.lucide.ellipsis, .label = "More Actions", .variant = .flat })) |pick|
+                        fetch_asked = if (pick.item == 0) .stash_ask else .stash_staged;
+                    try zui.widgets.tooltip(f, @src(), mb, "More Actions", .{});
+                    bar.w -= h;
+                }
             }
             s.branch_at = bar;
             if (try branchButton(f, bar, st)) |at| return .{ .branches = at };
@@ -503,6 +564,7 @@ pub const SourceControl = struct {
                 const buttons: []const Btn = switch (r.group) {
                     .staged => &.{.{ .text = "Unstage all", .out = .unstage_all }},
                     .unstaged => &.{ .{ .text = "Roll back all", .out = .roll_back_all }, .{ .text = "Stage all", .out = .stage_all } },
+                    .stashes, .worktrees => &.{},
                 };
                 var x = end;
                 var k: usize = buttons.len;
@@ -515,6 +577,14 @@ pub const SourceControl = struct {
                     if (try zui.widgets.button(f, @src(), .{ .x = x, .y = row.rect.y, .w = w, .h = row.rect.h }, buttons[k].text, .{ .key = @as(u64, @backingInt(r.group)) * 4 + k, .variant = .flat })) asked = buttons[k].out;
                 }
                 try zui.widgets.label(f, .{ .x = content.x + pad, .y = content.y, .w = @max(0, x - content.x - 2 * pad), .h = content.h }, r.text, .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
+                continue;
+            }
+            if (r.stash) |k| {
+                if (try stashRow(s, f, row, r, k, end, btn, shown[row.index])) |o| asked = o;
+                continue;
+            }
+            if (r.worktree) |k| {
+                try worktreeRow(s, f, row, r, k);
                 continue;
             }
             const name = std.fs.path.basename(r.text);
@@ -539,6 +609,7 @@ pub const SourceControl = struct {
                 const acts: []const Act = switch (r.group) {
                     .staged => &.{.{ .icon = zui.icons.lucide.minus, .verb = "Unstage", .out = .{ .unstage = file } }},
                     .unstaged => &.{ .{ .icon = zui.icons.lucide.undo_2, .verb = "Roll back", .out = .{ .roll_back = file } }, .{ .icon = zui.icons.lucide.plus, .verb = "Stage", .out = .{ .stage = file } } },
+                    .stashes, .worktrees => &.{},
                 };
                 var k: usize = acts.len;
                 while (k > 0) {
@@ -604,9 +675,92 @@ pub const SourceControl = struct {
             s.folded[@backingInt(r.group)] = !s.folded[@backingInt(r.group)];
             return null;
         }
+        // A stash chosen: its changes shown (#431).
+        if (r.stash) |k| {
+            const x = s.status.?.stashes[k];
+            return .{ .show_stash = .{ .index = x.index, .oid = x.oid } };
+        }
+        // A worktree chosen: its folder opened (#444).
+        if (r.worktree) |k| {
+            const st = s.status.?;
+            const w = st.worktrees[k];
+            return .{ .open_worktree = .{ .path = try f.arena.dupe(u8, w.path), .unopenable = w.prunable or w.bare, .current = st.current_worktree == k } };
+        }
         return .{ .open = try f.arena.dupe(u8, r.full) };
     }
+
+    /// A stash's row (#431): its message, when it was made, and on the
+    /// row hovered or selected Apply, Pop and Drop.
+    fn stashRow(s: *SourceControl, f: *zui.Ui.Frame, row: anytype, r: Row, k: u32, end: f32, btn: f32, key: u32) !?Outcome {
+        const c = f.theme.colors;
+        const x = s.status.?.stashes[k];
+        const node = &f.semantics.nodes.items[row.node];
+        var ab: [32]u8 = undefined;
+        const when = @import("view/fetching.zig").ago(&ab, since(s.now_s, x.time));
+        node.label = try std.fmt.allocPrint(f.arena, "stash@{{{d}}}: {s}", .{ x.index, r.text });
+        node.description = try std.fmt.allocPrint(f.arena, "Stash, made {s}", .{when});
+        const content = try row.disclosure(1, .leaf);
+        const pad = @round(4 * f.scale);
+        var right = end;
+        var asked: ?Outcome = null;
+        const hot = if (f.pointer) |p| p.x >= row.rect.x and p.x < row.rect.x + row.rect.w and p.y >= row.rect.y and p.y < row.rect.y + row.rect.h else false;
+        if ((hot or row.index == s.selected) and content.w > 5 * btn) {
+            const pick: StashPick = .{ .index = x.index, .oid = x.oid };
+            const Act = struct { icon: zui.icons.Icon, verb: []const u8, out: Outcome };
+            const acts = [_]Act{
+                .{ .icon = zui.icons.lucide.archive_restore, .verb = "Apply", .out = .{ .stash_apply = pick } },
+                .{ .icon = zui.icons.lucide.arrow_up_from_line, .verb = "Pop", .out = .{ .stash_pop = pick } },
+                .{ .icon = zui.icons.lucide.trash_2, .verb = "Drop", .out = .{ .stash_drop = pick } },
+            };
+            var n: usize = acts.len;
+            while (n > 0) {
+                n -= 1;
+                right -= btn;
+                const named = try std.fmt.allocPrint(f.arena, "{s} stash@{{{d}}}", .{ acts[n].verb, x.index });
+                const b: zui.DrawList.Rect = .{ .x = right, .y = row.rect.y, .w = btn, .h = btn };
+                if (try zui.widgets.iconButton(f, @src(), b, acts[n].icon, named, .{ .key = @as(u64, key) * 4 + n })) asked = acts[n].out;
+                try zui.widgets.tooltip(f, @src(), b, named, .{ .key = @as(u64, key) * 4 + n });
+            }
+        }
+        const small = f.theme.text_sizes.caption;
+        const ww = @ceil(zui.text.width(f.faces, when, small * f.scale));
+        if (right - ww - 2 * pad > content.x + 48 * f.scale) {
+            right -= ww + pad;
+            try zui.widgets.label(f, .{ .x = right, .y = content.y, .w = ww, .h = content.h }, when, .{ .color = c.text_muted, .size = small });
+        }
+        try zui.widgets.icon(f, .{ .x = content.x + pad, .y = content.y + @round((content.h - 16 * f.scale) / 2), .w = @round(16 * f.scale), .h = @round(16 * f.scale) }, zui.icons.lucide.archive, .{ .color = c.text_muted });
+        const x0 = content.x + 2 * pad + @round(16 * f.scale);
+        try zui.widgets.label(f, .{ .x = x0, .y = content.y, .w = @max(0, right - pad - x0), .h = content.h }, r.text, .{});
+        return asked;
+    }
 };
+
+/// A worktree's row (#444): its folder's name, its branch, the current
+/// one marked with a check.
+fn worktreeRow(s: *SourceControl, f: *zui.Ui.Frame, row: anytype, r: SourceControl.Row, k: u32) !void {
+    const c = f.theme.colors;
+    const st = s.status.?;
+    const w = st.worktrees[k];
+    const current = st.current_worktree == k;
+    const node = &f.semantics.nodes.items[row.node];
+    node.label = r.text;
+    node.description = try @import("view/worktrees.zig").describe(f.arena, w, current);
+    const content = try row.disclosure(1, .leaf);
+    const pad = @round(4 * f.scale);
+    const size = @round(16 * f.scale);
+    try zui.widgets.icon(f, .{ .x = content.x + pad, .y = content.y + @round((content.h - size) / 2), .w = size, .h = size }, if (current) zui.icons.lucide.check else zui.icons.lucide.folder_git, .{ .color = if (current) c.accent else c.text_muted });
+    const x0 = content.x + 2 * pad + size;
+    const head = if (w.bare) "bare" else if (w.branch) |b| b else if (w.oid) |o| try f.arena.dupe(u8, @import("git/object.zig").hex(o)[0..7]) else "";
+    const small = f.theme.text_sizes.caption;
+    const hw = @ceil(zui.text.width(f.faces, head, small * f.scale));
+    var right = content.x + content.w - pad;
+    if (right - hw - pad > x0 + 48 * f.scale) {
+        right -= hw;
+        try zui.widgets.label(f, .{ .x = right, .y = content.y, .w = hw, .h = content.h }, head, .{ .color = c.text_muted, .size = small });
+        right -= pad;
+    }
+    try zui.widgets.label(f, .{ .x = x0, .y = content.y, .w = @max(0, right - x0), .h = content.h }, r.text, .{ .color = if (w.prunable) c.text_muted else c.text });
+}
 
 /// The branch, and its distance from its upstream ("main ↑2 ↓1"), as a
 /// flat button after a branch icon; the rect to open the picker under
@@ -655,6 +809,18 @@ pub fn shortRef(name: []const u8) []const u8 {
 
 fn object_hex(o: @import("git/object.zig").Oid) [40]u8 {
     return @import("git/object.zig").hex(o);
+}
+
+test "a stash's age never overflows: a time ahead of now, or far from it (#431 review)" {
+    var ab: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("just now", @import("view/fetching.zig").ago(&ab, since(100, 200)));
+    _ = @import("view/fetching.zig").ago(&ab, since(std.math.maxInt(i64), std.math.minInt(i64)));
+    _ = @import("view/fetching.zig").ago(&ab, since(std.math.minInt(i64), std.math.maxInt(i64)));
+}
+
+/// Seconds from `then` to `now`, saturated (untrusted times).
+fn since(now: i64, then: i64) i64 {
+    return now -| then;
 }
 
 /// A status letter's color (#420): modified yellow, added green, deleted
