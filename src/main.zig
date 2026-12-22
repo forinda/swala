@@ -208,6 +208,8 @@ pub const usage =
     \\  swala <folder>            that folder as the project
     \\  swala <file>...           each file in a tab, the first shown
     \\  swala -- <file>...        files whose names start with -
+    \\  swala --wait <file>...    open them, return once they're closed
+    \\                            (git's editor: core.editor "swala --wait")
     \\
     \\options:
     \\  -h, --help                this text
@@ -236,6 +238,9 @@ const Arg = union(enum) {
     unknown: []const u8,
     /// Files or a folder to open (`--` left out).
     files: []const [*:0]const u8,
+    /// `--wait` (#427): files to open, returning once they're closed
+    /// (`--` left out).
+    wait: []const [*:0]const u8,
 };
 
 /// Reads `args` (the program's name left out): only the first can be an
@@ -245,8 +250,105 @@ fn firstArg(args: []const [*:0]const u8) Arg {
     const first = std.mem.span(args[0]);
     if (std.mem.eql(u8, first, "--")) return .{ .files = args[1..] };
     if (std.mem.eql(u8, first, "--help") or std.mem.eql(u8, first, "-h")) return .help;
+    if (std.mem.eql(u8, first, "--wait")) {
+        const rest = args[1..];
+        return .{ .wait = if (rest.len > 0 and std.mem.eql(u8, std.mem.span(rest[0]), "--")) rest[1..] else rest };
+    }
     if (first.len > 1 and first[0] == '-') return .{ .unknown = first };
     return .{ .files = args };
+}
+
+/// `names` with the program's name `first` in front, as `main` reads
+/// them; the caller frees it.
+fn withProgram(gpa: std.mem.Allocator, first: [*:0]const u8, names: []const [*:0]const u8) ![]const [*:0]const u8 {
+    const out = try gpa.alloc([*:0]const u8, names.len + 1);
+    out[0] = first;
+    @memcpy(out[1..], names);
+    return out;
+}
+
+/// How often `swala --wait` asks the running swala whether its files
+/// are still open, and how long it waits for an answer.
+const wait_poll_ms = 200;
+const wait_answer_ms = 10_000;
+
+/// `swala --wait <file>...` (#427), as git runs its editor: each file
+/// must be one that can be read (1 if not, saying which; 2 for a
+/// folder). With a swala answering at the `--remote` socket, the files
+/// open as tabs there and this returns once none of them is open there
+/// any more (0; that swala gone counts as closed) or once one couldn't
+/// be opened (1). Null when none answers: `main` opens a window of its
+/// own, closed once the files are.
+// ponytail: asked every `wait_poll_ms`; a reply held until the tabs
+// close would hold up every other remote client (one at a time).
+fn waitMain(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, names: []const [*:0]const u8) !?u8 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    if (names.len > remote.max_wait) {
+        std.debug.print("swala: --wait takes at most {d} files\n", .{remote.max_wait});
+        return 2;
+    }
+    var paths: std.json.Array = .init(a);
+    for (names) |n| {
+        const name = std.mem.span(n);
+        const real = std.Io.Dir.cwd().realPathFileAlloc(io, name, a) catch |e| {
+            std.debug.print("swala: cannot read {s}: {t}\n", .{ name, e });
+            return 1;
+        };
+        const st = std.Io.Dir.cwd().statFile(io, real, .{}) catch |e| {
+            std.debug.print("swala: cannot read {s}: {t}\n", .{ name, e });
+            return 1;
+        };
+        if (st.kind == .directory) {
+            std.debug.print("swala: --wait opens files, and {s} is a folder\n", .{name});
+            return 2;
+        }
+        try paths.append(.{ .string = real });
+    }
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const socket = remote.socketPath(&buf, env.get("SWALA_SOCKET"), env.get("XDG_RUNTIME_DIR")) orelse return null;
+    return waitRemote(gpa, io, socket, paths);
+}
+
+/// `waitMain`'s part over the socket at `path` (#427): null when no
+/// swala answers there.
+fn waitRemote(gpa: std.mem.Allocator, io: std.Io, path: []const u8, paths: std.json.Array) !?u8 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var params: std.json.ObjectMap = .empty;
+    try params.put(a, "paths", .{ .array = paths });
+    const reply = remote.callWithin(a, io, path, "open", .{ .object = params }, wait_answer_ms) catch |e| switch (e) {
+        error.Timeout => {
+            std.debug.print("swala: the swala at {s} didn't answer\n", .{path});
+            return 1;
+        },
+        else => return null,
+    };
+    const value = std.json.parseFromSliceLeaky(std.json.Value, a, reply, .{}) catch return 1;
+    const serials = if (value == .object) if (value.object.get("result")) |r| if (r == .object) r.object.get("serials") else null else null else null;
+    if (serials == null or serials.? != .array) {
+        const err = if (value == .object) value.object.get("error") else null;
+        const message = if (err != null and err.? == .object) err.?.object.get("message") else null;
+        std.debug.print("swala: {s}\n", .{if (message != null and message.? == .string) message.?.string else "the files weren't opened"});
+        return 1;
+    }
+    var ask: std.json.ObjectMap = .empty;
+    try ask.put(a, "serials", serials.?);
+    var poll: std.heap.ArenaAllocator = .init(gpa);
+    defer poll.deinit();
+    while (true) {
+        try io.sleep(.fromMilliseconds(wait_poll_ms), .awake);
+        _ = poll.reset(.retain_capacity);
+        const left = remote.callWithin(poll.allocator(), io, path, "waiting", .{ .object = ask }, wait_answer_ms) catch |e| switch (e) {
+            error.Timeout => continue, // busy: asked again
+            else => return 0, // gone: its window closed
+        };
+        const v = std.json.parseFromSliceLeaky(std.json.Value, poll.allocator(), left, .{}) catch return 0;
+        const n = if (v == .object) v.object.get("result") else null;
+        if (n == null or n.? != .integer or n.?.integer <= 0) return 0;
+    }
 }
 
 pub fn main(init: std.process.Init) !u8 {
@@ -291,6 +393,9 @@ pub fn main(init: std.process.Init) !u8 {
         return if (try pluginCommand(gpa, io, env, std.mem.span(argv[2]), if (argv.len == 4) std.mem.span(argv[3]) else null)) 0 else 1;
     }
     const args_all = argv;
+    // `swala --wait` (#427) with no swala running: this one's window
+    // closes once its files are closed.
+    var waiting = false;
     const args: []const [*:0]const u8 = switch (firstArg(args_all[1..])) {
         .help => {
             try std.Io.File.stdout().writeStreamingAll(io, usage);
@@ -300,13 +405,17 @@ pub fn main(init: std.process.Init) !u8 {
             std.debug.print("swala: unknown option {s}; swala --help lists them\n", .{opt});
             return 2;
         },
-        // The program's name kept in front, as below reads it.
-        .files => |names| if (names.len + 1 == args_all.len) args_all else blk: {
-            const kept = try gpa.alloc([*:0]const u8, names.len + 1);
-            kept[0] = args_all[0];
-            @memcpy(kept[1..], names);
-            break :blk kept;
+        .wait => |names| blk: {
+            if (names.len == 0) {
+                std.debug.print("usage: swala --wait <file>...\n", .{});
+                return 2;
+            }
+            if (try waitMain(gpa, io, env, names)) |code| return code;
+            waiting = true;
+            break :blk try withProgram(gpa, args_all[0], names);
         },
+        // The program's name kept in front, as below reads it.
+        .files => |names| if (names.len + 1 == args_all.len) args_all else try withProgram(gpa, args_all[0], names),
     };
     defer if (args.ptr != args_all.ptr) gpa.free(args);
     // Each part of the start timed from here (startup.zig).
@@ -419,7 +528,21 @@ pub fn main(init: std.process.Init) !u8 {
     if (args.len > 2) {
         const failed = try s.files.openAll(gpa, args[2..]);
         defer gpa.free(failed);
+        if (waiting and failed.len > 0) {
+            std.debug.print("swala: cannot read {s}\n", .{failed[0]});
+            return 1;
+        }
         if (failed.len > 0) sayNotOpened(view, failed);
+    }
+    // #427: the files `--wait` waits for, by their openings' serials.
+    var wait_for: std.ArrayList(u64) = .empty;
+    defer wait_for.deinit(gpa);
+    if (waiting) for (args[1..]) |name| if (s.files.find(std.mem.span(name))) |o| try wait_for.append(gpa, o.serial);
+    // None of them open (the session closed them?): nothing to wait for,
+    // and git would read a file no one saw.
+    if (waiting and wait_for.items.len == 0) {
+        std.debug.print("swala: cannot open {s}\n", .{args[1]});
+        return 1;
     }
 
     // The file shown now: the session (#138) may have closed the one
@@ -488,6 +611,11 @@ pub fn main(init: std.process.Init) !u8 {
     var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = if (shown) |o| o.languageName() else null, .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path, .penv = &penv, .probe = probe, .spawner = &spawner, .shell = env_probe.projectShell(env), .env = env };
     defer app.settings.deinit(gpa);
     defer if (app.families) |fs| gpa.free(fs);
+    if (waiting) {
+        app.wait = wait_for;
+        wait_for = .empty;
+    }
+    defer if (app.wait) |*w| w.deinit(gpa);
     probe_owned = null; // the app's now
     defer app.stopProbe();
     // For timing a start (hyperfine): the run ends once the first frame
@@ -589,6 +717,13 @@ const App = struct {
     plugins_pending: bool = false,
     /// Held while a frame is built or a remote command runs.
     lock: std.Io.Mutex = .init,
+    /// #427: started by `swala --wait`, the openings (`Files.Open.serial`)
+    /// its window waits for: its own, then those other `--wait`s opened
+    /// here; once none is open the window closes (`waitOver`). Null in a
+    /// swala started otherwise.
+    wait: ?std.ArrayList(u64) = null,
+    /// The window was asked to close for it, once.
+    wait_ended: bool = false,
     /// Wakes the frame loop after a remote command.
     ui: ?*zui.Ui = null,
     /// The files open (null in tests of the app's settings).
@@ -817,7 +952,7 @@ const App = struct {
 
     fn handler(app: *App, ui: *zui.Ui) remote.Handler {
         app.ui = ui;
-        return .{ .ctx = app, .list = commands.list_json, .run = runRemote, .info = remoteInfo };
+        return .{ .ctx = app, .list = commands.list_json, .run = runRemote, .info = remoteInfo, .open = remoteOpen, .waiting = remoteWaiting };
     }
 
     /// The running swala's facts (#317), for About and `swala --info`.
@@ -890,6 +1025,45 @@ const App = struct {
         var rows: std.ArrayList(info.Row) = .empty;
         try info.runningRows(arena, &rows, try app.running(arena));
         return std.json.Stringify.valueAlloc(arena, rows.items, .{});
+    }
+
+    /// `open` (#427): each file shown in a tab, as a launch would; a
+    /// `--wait` window waits for them too.
+    fn remoteOpen(ctx: *anyopaque, arena: std.mem.Allocator, paths: []const []const u8, serials: []u64) ?[]const u8 {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        app.lock.lockUncancelable(app.io);
+        defer app.lock.unlock(app.io);
+        defer if (app.ui) |u| u.wake();
+        const fs = app.files orelse return "this swala has no tabs";
+        for (paths, serials) |p, *serial| {
+            const opened = app.view.openFile(p) catch false;
+            const o = (if (opened) fs.find(p) else null) orelse
+                return std.fmt.allocPrint(arena, "{s}: not opened (swala's log says why)", .{p}) catch "a file wasn't opened";
+            serial.* = o.serial;
+            if (app.wait) |*w| w.append(app.gpa, o.serial) catch {};
+        }
+        return null;
+    }
+
+    /// `waiting` (#427): how many of `serials` still have a tab.
+    fn remoteWaiting(ctx: *anyopaque, serials: []const u64) usize {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        app.lock.lockUncancelable(app.io);
+        defer app.lock.unlock(app.io);
+        const fs = app.files orelse return 0;
+        var n: usize = 0;
+        for (serials) |serial| n += @intFromBool(fs.bySerial(serial) != null);
+        return n;
+    }
+
+    /// #427: a `--wait` window's files all closed, its close not yet
+    /// asked for.
+    fn waitOver(app: *const App) bool {
+        const w = app.wait orelse return false;
+        const fs = app.files orelse return false;
+        if (app.wait_ended) return false;
+        for (w.items) |serial| if (fs.bySerial(serial) != null) return false;
+        return true;
     }
 
     fn runRemote(ctx: *anyopaque, arena: std.mem.Allocator, author: Buffer.Author, name: []const u8, args: ?std.json.Value) remote.Reply {
@@ -1047,7 +1221,14 @@ const App = struct {
             // proportion to `ui_font_size`.
             if (app.ui) |ui| ui.theme.text_sizes = uiText(t.ui.text_sizes, app.config.options.ui_font_size);
         }
+        // #427: a `--wait` window closes once its files are, as its
+        // close button would ("Save Changes?" for the others).
+        if (app.waitOver()) {
+            app.wait_ended = true;
+            f.close_requested = true;
+        }
         try app.buildView(f);
+        if (app.waitOver()) f.redrawIn(0);
         try app.takeThemePick();
         // A plugin installed from the suggestion bar: used at once (#100).
         if (app.view.suggestion.changed) {
@@ -1750,8 +1931,12 @@ test "the command line (#388): --help and -h; an unknown option refused; -- ends
     const dashed = firstArg(&.{ "--", "-notes.md", "--help" }).files;
     try std.testing.expectEqual(2, dashed.len);
     try std.testing.expectEqualStrings("-notes.md", std.mem.span(dashed[0]));
+    // #427: `--wait` and the files after it, `--` left out.
+    try std.testing.expectEqual(2, firstArg(&.{ "--wait", "a", "b" }).wait.len);
+    try std.testing.expectEqualStrings("-m", std.mem.span(firstArg(&.{ "--wait", "--", "-m" }).wait[0]));
+    try std.testing.expectEqual(0, firstArg(&.{"--wait"}).wait.len);
     // The usage names every mode.
-    for ([_][]const u8{ "--version", "--info", "--remote", "--plugin check", "--plugin install", "--help", "SWALA_LOG" }) |w|
+    for ([_][]const u8{ "--version", "--info", "--remote", "--wait", "--plugin check", "--plugin install", "--help", "SWALA_LOG" }) |w|
         try std.testing.expect(std.mem.indexOf(u8, usage, w) != null);
 }
 
@@ -3413,4 +3598,222 @@ test "a new font in config.json applies while swala runs: the view's and widgets
     // Drawn with it.
     w.advance(50);
     try ui.run(io, &w, &app, App.build);
+}
+
+/// A swala's app over a test harness with files (#427): `open` and
+/// `waiting` as `--remote` runs them.
+const WaitRig = struct {
+    h: @import("view/test_harness.zig").Harness,
+    p: @import("view/test_harness.zig").ProjectFixture,
+    config: configMod.Config,
+    app: App,
+    root_buf: [std.fs.max_path_bytes]u8,
+    root: []const u8,
+
+    fn init(r: *WaitRig) !void {
+        try r.h.init("x");
+        errdefer r.h.deinit();
+        try r.p.init(&r.h);
+        errdefer r.p.deinit();
+        try r.p.withFiles(&r.h);
+        r.h.view.open_file = null; // tabs show files themselves
+        r.config = .{};
+        r.root = r.root_buf[0..try r.p.tmp.dir.realPathFile(std.testing.io, ".", &r.root_buf)];
+        r.app = .{ .gpa = std.testing.allocator, .io = std.testing.io, .view = &r.h.view, .config = &r.config, .layers = &.{}, .language = null, .files = &r.p.files.? };
+    }
+
+    fn deinit(r: *WaitRig) void {
+        if (r.app.wait) |*w| w.deinit(std.testing.allocator);
+        r.config.deinit();
+        r.h.view.show(&r.h.editor, null, null) catch {};
+        r.p.deinit();
+        r.h.deinit();
+    }
+
+    fn path(r: *WaitRig, buf: []u8, name: []const u8) ![]const u8 {
+        return std.fmt.bufPrint(buf, "{s}/{s}", .{ r.root, name });
+    }
+};
+
+test "--wait over --remote (#427): open shows each file in a tab, as git-commit for COMMIT_EDITMSG; waiting counts those still open" {
+    var r: WaitRig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "COMMIT_EDITMSG", .data = "\n# Please enter the commit message\n" });
+    var b1: [std.fs.max_path_bytes]u8 = undefined;
+    var b2: [std.fs.max_path_bytes]u8 = undefined;
+    const msg = try r.path(&b1, "COMMIT_EDITMSG");
+    const other = try r.path(&b2, "a.txt");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var serials: [2]u64 = undefined;
+    try std.testing.expectEqual(null, App.remoteOpen(&r.app, arena.allocator(), &.{ other, msg }, &serials));
+    const fs = &r.p.files.?;
+    const o = fs.bySerial(serials[1]).?;
+    try std.testing.expectEqual(&o.doc, r.h.view.document.?); // the last shown
+    try std.testing.expectEqualStrings("git-commit", o.languageName().?);
+    try std.testing.expectEqual(2, App.remoteWaiting(&r.app, &serials));
+    try r.h.view.closeTabNow(o);
+    try std.testing.expectEqual(1, App.remoteWaiting(&r.app, &serials));
+    try r.h.view.closeTabNow(fs.bySerial(serials[0]).?);
+    try std.testing.expectEqual(0, App.remoteWaiting(&r.app, &serials));
+    // One that can't be opened: said, by its path (and logged).
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    var b3: [std.fs.max_path_bytes]u8 = undefined;
+    const why = App.remoteOpen(&r.app, arena.allocator(), &.{try r.path(&b3, "gone")}, serials[0..1]).?;
+    try std.testing.expect(std.mem.indexOf(u8, why, "gone: not opened") != null);
+}
+
+test "--wait's own window (#427): it closes once its files and those others opened in it are closed, asked once" {
+    var r: WaitRig = undefined;
+    try r.init();
+    defer r.deinit();
+    const fs = &r.p.files.?;
+    var b1: [std.fs.max_path_bytes]u8 = undefined;
+    var b2: [std.fs.max_path_bytes]u8 = undefined;
+    const own = try fs.open(try r.path(&b1, "a.txt"));
+    try r.h.view.showOpen(own);
+    r.app.wait = .empty;
+    try r.app.wait.?.append(std.testing.allocator, own.serial);
+    try std.testing.expect(!r.app.waitOver());
+    // Another `--wait` hands this one a file: waited for too.
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var serial: [1]u64 = undefined;
+    try std.testing.expectEqual(null, App.remoteOpen(&r.app, arena.allocator(), &.{try r.path(&b2, "src/b.zig")}, &serial));
+    try r.h.view.closeTabNow(own);
+    try std.testing.expect(!r.app.waitOver());
+    try r.h.view.closeTabNow(fs.bySerial(serial[0]).?);
+    try std.testing.expect(r.app.waitOver());
+    r.app.wait_ended = true;
+    try std.testing.expect(!r.app.waitOver());
+    // A swala not started by `--wait` never closes for it.
+    r.app.wait.?.deinit(std.testing.allocator);
+    r.app.wait = null;
+    r.app.wait_ended = false;
+    try std.testing.expect(!r.app.waitOver());
+}
+
+/// Runs git in `root` with the built swala as its editor (`swala --wait`,
+/// as `core.editor` names it) talking to the swala at `socket`; meanwhile
+/// does git's editing as a person would: once a tab of `name` opens, its
+/// text through `edit`, saved and closed. True once git succeeded.
+fn gitThroughSwala(r: *WaitRig, exe: []const u8, socket: []const u8, args: []const []const u8, name: []const u8, edit: *const fn (gpa: std.mem.Allocator, text: []const u8) anyerror![]u8) !void {
+    const gpa = std.testing.allocator;
+    var env = try std.testing.environ.createMap(gpa);
+    defer env.deinit();
+    const editor = try std.fmt.allocPrint(gpa, "{s} --wait", .{exe});
+    defer gpa.free(editor);
+    for ([_][]const u8{ "GIT_EDITOR", "VISUAL", "EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_DIR", "GIT_WORK_TREE" }) |k| _ = env.swapRemove(k);
+    try env.put("SWALA_SOCKET", socket);
+    try env.put("GIT_CONFIG_NOSYSTEM", "1");
+    try env.put("HOME", r.root); // no user config
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+    try argv.appendSlice(gpa, &.{ "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c" });
+    const core = try std.fmt.allocPrint(gpa, "core.editor={s}", .{editor});
+    defer gpa.free(core);
+    try argv.append(gpa, core);
+    try argv.appendSlice(gpa, args);
+    var child = try std.process.spawn(std.testing.io, .{ .argv = argv.items, .cwd = .{ .path = r.root }, .environ_map = &env, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore });
+    defer child.kill(std.testing.io);
+    const fs = &r.p.files.?;
+    var n: usize = 0;
+    edited: while (true) : (n += 1) {
+        if (n > 10_000) return error.TestTimeout;
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+        r.app.lock.lockUncancelable(std.testing.io);
+        defer r.app.lock.unlock(std.testing.io);
+        for (fs.list.items) |o| if (std.mem.eql(u8, std.fs.path.basename(o.doc.path), name)) {
+            const b = &o.doc.editor.buffer;
+            const old = try b.text.dupe(gpa, 0, b.len());
+            defer gpa.free(old);
+            const new = try edit(gpa, old);
+            defer gpa.free(new);
+            try o.doc.setText(new);
+            try o.doc.save();
+            try r.h.view.closeTabNow(o);
+            break :edited;
+        };
+    }
+    const term = try child.wait(std.testing.io);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, term);
+}
+
+fn gitOut(root: []const u8, args: []const []const u8) ![]u8 {
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(std.testing.allocator);
+    try argv.appendSlice(std.testing.allocator, &.{ "git", "-c", "user.name=t", "-c", "user.email=t@t" });
+    try argv.appendSlice(std.testing.allocator, args);
+    const res = try std.process.run(std.testing.allocator, std.testing.io, .{ .argv = argv.items, .cwd = .{ .path = root } });
+    defer std.testing.allocator.free(res.stderr);
+    if (res.term != .exited or res.term.exited != 0) {
+        std.testing.allocator.free(res.stdout);
+        return error.GitFailed;
+    }
+    return res.stdout;
+}
+
+fn expectGitOut(root: []const u8, args: []const []const u8, want: []const u8) !void {
+    const got = try gitOut(root, args);
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualStrings(want, got);
+}
+
+test "git's editor (#427): core.editor \"swala --wait\" for commit, rebase -i, tag and merge, through a running swala" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const built = @import("test_options").swala_exe;
+    if (built.len == 0) return error.SkipZigTest;
+    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const exe = exe_buf[0..try std.Io.Dir.cwd().realPathFile(std.testing.io, built, &exe_buf)];
+    var r: WaitRig = undefined;
+    try r.init();
+    defer r.deinit();
+    // The socket: in the test's folder, else the runtime one when that
+    // path is too long for a socket.
+    var sock_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var socket = try std.fmt.bufPrint(&sock_buf, "{s}/s", .{r.root});
+    if (socket.len > std.Io.net.UnixAddress.max_len) {
+        const run = std.testing.environ.getPosix("XDG_RUNTIME_DIR") orelse return error.SkipZigTest;
+        socket = try std.fmt.bufPrint(&sock_buf, "{s}/swala-test-{d}.sock", .{ run, std.os.linux.getpid() });
+    }
+    const server = try remote.Server.start(std.testing.allocator, std.testing.io, socket, r.app.handler(&r.h.ui));
+    defer server.stop();
+    const root = r.root;
+    for ([_][]const []const u8{ &.{ "init", "-q", "-b", "main" }, &.{ "add", "." }, &.{ "commit", "-q", "-m", "init" } }) |a| std.testing.allocator.free(try gitOut(root, a));
+    // A commit's message: written in swala, its comment lines left out.
+    try r.p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.txt", .data = "changed\n" });
+    try gitThroughSwala(&r, exe, socket, &.{ "commit", "-q", "-a" }, "COMMIT_EDITMSG", struct {
+        fn f(gpa: std.mem.Allocator, text: []const u8) anyerror![]u8 {
+            try std.testing.expect(std.mem.indexOf(u8, text, "# Please enter the commit message") != null);
+            return std.fmt.allocPrint(gpa, "from swala\n{s}", .{text});
+        }
+    }.f);
+    try expectGitOut(root, &.{ "log", "-1", "--format=%s" }, "from swala\n");
+    // rebase -i: its todo list, the first pick dropped.
+    std.testing.allocator.free(try gitOut(root, &.{ "commit", "-q", "--allow-empty", "-m", "third" }));
+    try gitThroughSwala(&r, exe, socket, &.{ "rebase", "-q", "-i", "HEAD~2" }, "git-rebase-todo", struct {
+        fn f(gpa: std.mem.Allocator, text: []const u8) anyerror![]u8 {
+            try std.testing.expect(std.mem.startsWith(u8, text, "pick "));
+            return std.fmt.allocPrint(gpa, "drop {s}", .{text["pick ".len..]});
+        }
+    }.f);
+    try expectGitOut(root, &.{ "log", "--format=%s" }, "third\ninit\n");
+    // A tag's message.
+    try gitThroughSwala(&r, exe, socket, &.{ "tag", "-a", "v1" }, "TAG_EDITMSG", struct {
+        fn f(gpa: std.mem.Allocator, _: []const u8) anyerror![]u8 {
+            return gpa.dupe(u8, "tagged in swala\n");
+        }
+    }.f);
+    try expectGitOut(root, &.{ "for-each-ref", "refs/tags/v1", "--format=%(contents:subject)" }, "tagged in swala\n");
+    // A merge's message.
+    for ([_][]const []const u8{ &.{ "switch", "-q", "-c", "side" }, &.{ "commit", "-q", "--allow-empty", "-m", "side" }, &.{ "switch", "-q", "main" } }) |a| std.testing.allocator.free(try gitOut(root, a));
+    try gitThroughSwala(&r, exe, socket, &.{ "merge", "-q", "--no-ff", "--edit", "side" }, "MERGE_MSG", struct {
+        fn f(gpa: std.mem.Allocator, _: []const u8) anyerror![]u8 {
+            return gpa.dupe(u8, "merged in swala\n");
+        }
+    }.f);
+    try expectGitOut(root, &.{ "log", "-1", "--format=%s" }, "merged in swala\n");
 }

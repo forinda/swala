@@ -12,24 +12,30 @@
 //!
 //! Each helper runs as git runs it: `!cmd` as `cmd`, an absolute path as
 //! itself, else `git credential-<value>`, with the action (`get`,
-//! `store`, `erase`) after it, through `/bin/sh -c`. It reads
+//! `store`, `erase`) after it, through `/bin/sh -c` (on Windows without
+//! a shell, `argv`). It reads
 //! `key=value` lines and a blank line on stdin; `get` answers lines on
 //! stdout (at most `max_answer` bytes), `quit=1` stopping the search. A
 //! field holding a newline or NUL is refused before anything runs (it
 //! would forge another field: git's CVE-2020-5260). A helper that fails
-//! is passed over, as git does.
+//! is passed over, as git does. `Credential.stop` set kills one running
+//! and what it started (Linux; its own process group): `Cancelled`.
 //!
 //! Passwords are zeroed when freed, and never logged.
 // ponytail: `credential.<url>.helper` and `credential.useHttpPath` aren't
 // read (only the plain `credential.helper`); no timeout on a helper:
-// one that hangs holds its fetch, which the caller cancels.
+// one that hangs holds its fetch until the caller cancels (on Windows
+// the cancel is seen once it ends).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const git_config = @import("../project/git_config.zig");
 
 pub const max_answer = 64 << 10;
 
-pub const Error = error{ OutOfMemory, Unsafe };
+const slog = std.log.scoped(.swala);
+
+pub const Error = error{ OutOfMemory, Unsafe, Cancelled };
 
 /// What a helper is asked about, and what it answers.
 pub const Credential = struct {
@@ -39,6 +45,12 @@ pub const Credential = struct {
     host: []const u8,
     username: ?[]u8 = null,
     password: ?[]u8 = null,
+    /// Set from another thread to stop: a helper running is killed
+    /// (#470, Linux), and `fill` ends `Cancelled`.
+    stop: ?*const std.atomic.Value(bool) = null,
+    /// `PATH`, where git is found on Windows (`gitPath`); none there:
+    /// helpers run through git are passed over.
+    path_env: ?[]const u8 = null,
 
     pub fn deinit(c: *Credential) void {
         if (c.username) |u| c.gpa.free(u);
@@ -92,6 +104,7 @@ pub fn fill(io: std.Io, list: []const []const u8, c: *Credential) Error!bool {
         }
         runHelper(c.gpa, io, h, "get", c, &answer) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
+            error.Cancelled => return error.Cancelled,
             else => continue, // passed over, as git does
         };
         var quit = false;
@@ -140,15 +153,22 @@ fn tell(io: std.Io, list: []const []const u8, action: []const u8, c: *const Cred
     for (list) |h| {
         var sink: std.ArrayList(u8) = .empty;
         defer sink.deinit(c.gpa);
-        runHelper(c.gpa, io, h, action, c, &sink) catch |e| if (e == error.OutOfMemory) return error.OutOfMemory;
+        runHelper(c.gpa, io, h, action, c, &sink) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Cancelled => return error.Cancelled,
+            else => {},
+        };
     }
 }
 
-/// No field may hold a newline or NUL: it would forge another.
+/// No control character in the protocol, host or username, nor a
+/// newline, CR or NUL in the password: each would forge another field
+/// (a CR too, as some helpers read lines: CVE-2024-50338, CVE-2024-52006).
 fn check(c: *const Credential) Error!void {
-    for ([_]?[]const u8{ c.protocol, c.host, c.username, c.password }) |f| if (f) |v| {
-        if (std.mem.indexOfAny(u8, v, "\n\x00") != null) return error.Unsafe;
+    for ([_]?[]const u8{ c.protocol, c.host, c.username }) |f| if (f) |v| {
+        for (v) |b| if (b < 0x20 or b == 0x7f) return error.Unsafe;
     };
+    if (c.password) |p| if (std.mem.indexOfAny(u8, p, "\n\r\x00") != null) return error.Unsafe;
 }
 
 fn readAll(gpa: std.mem.Allocator, io: std.Io, f: std.Io.File, out: *std.ArrayList(u8)) !void {
@@ -163,16 +183,121 @@ fn readAll(gpa: std.mem.Allocator, io: std.Io, f: std.Io.File, out: *std.ArrayLi
     }
 }
 
+/// git's program in `path_env`'s absolute folders (`;`-separated on
+/// Windows, `git.exe`), never the current folder's: empty, `.` and
+/// relative entries skipped; null when none has it.
+pub fn gitPath(a: std.mem.Allocator, io: std.Io, path_env: ?[]const u8, windows: bool) error{OutOfMemory}!?[]const u8 {
+    var dirs = std.mem.tokenizeScalar(u8, path_env orelse return null, if (windows) ';' else ':');
+    while (dirs.next()) |d| {
+        const absolute = if (windows) std.fs.path.isAbsoluteWindows(d) else std.fs.path.isAbsolutePosix(d);
+        if (!absolute) continue;
+        const p = try std.mem.concat(a, u8, &.{ d, "/", if (windows) "git.exe" else "git" });
+        const st = std.Io.Dir.cwd().statFile(io, p, .{}) catch continue;
+        if (st.kind == .file) return p;
+    }
+    return null;
+}
+
+/// The stop-aware end of a helper on Linux (#470): one read per wakeup,
+/// `stop` looked at before each and while it exits after its answer; set,
+/// its process group killed. The child reaped here, never by `wait`.
+fn finishStoppable(gpa: std.mem.Allocator, io: std.Io, child: *std.process.Child, stop: *const std.atomic.Value(bool), out: *std.ArrayList(u8)) !void {
+    const linux = std.os.linux;
+    const pid = child.id.?;
+    const fd = child.stdout.?.handle;
+    defer {
+        child.stdout.?.close(io);
+        child.stdout = null;
+    }
+    var status: u32 = 0;
+    errdefer {
+        _ = linux.kill(-pid, .KILL);
+        while (linux.errno(linux.wait4(pid, @ptrCast(&status), 0, null)) == .INTR) {}
+    }
+    var buf: [4096]u8 = undefined;
+    while (true) {
+        if (stop.load(.acquire)) return error.Cancelled;
+        var pfd = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
+        const p = linux.poll(&pfd, 1, 50);
+        switch (linux.errno(p)) {
+            .SUCCESS => {},
+            .INTR => continue,
+            else => return error.ReadFailed,
+        }
+        if (p == 0) continue;
+        const n = linux.read(fd, &buf, buf.len);
+        switch (linux.errno(n)) {
+            .SUCCESS => {},
+            .INTR, .AGAIN => continue,
+            else => return error.ReadFailed,
+        }
+        if (n == 0) break;
+        if (out.items.len + n > max_answer) return error.TooLarge;
+        try out.appendSlice(gpa, buf[0..n]);
+    }
+    // Its stdout closed: it may still not exit.
+    while (true) {
+        if (stop.load(.acquire)) return error.Cancelled;
+        const r = linux.wait4(pid, @ptrCast(&status), linux.W.NOHANG, null);
+        switch (linux.errno(r)) {
+            .SUCCESS => {},
+            .INTR => continue,
+            else => return error.HelperFailed,
+        }
+        if (r == pid) break;
+        io.sleep(.fromMilliseconds(20), .awake) catch {};
+    }
+    child.id = null;
+    if (status & 0x7f != 0 or linux.W.EXITSTATUS(status) != 0) return error.HelperFailed;
+}
+
+/// How helper `h` runs with `action`, in `a`; null when it can't here.
+/// Through `/bin/sh -c` as git runs it; on Windows (#470) without a
+/// shell: a name as `git credential-<name>`, an absolute path as that
+/// program, their words split at spaces.
+// ponytail: on Windows a `!` command, or words in quotes, would need Git
+// for Windows' `sh`: passed over (logged); found and used, they'd run.
+pub fn argv(a: std.mem.Allocator, h: []const u8, action: []const u8, windows: bool, git: ?[]const u8) error{OutOfMemory}!?[]const []const u8 {
+    if (!windows) {
+        const cmd = if (h[0] == '!')
+            try std.mem.concat(a, u8, &.{ h[1..], " ", action })
+        else if (std.fs.path.isAbsolute(h))
+            try std.mem.concat(a, u8, &.{ h, " ", action })
+        else
+            try std.mem.concat(a, u8, &.{ "git credential-", h, " ", action });
+        return try a.dupe([]const u8, &.{ "/bin/sh", "-c", cmd });
+    }
+    if (h[0] == '!' or std.mem.indexOfAny(u8, h, "\"'") != null) return null;
+    var out: std.ArrayList([]const u8) = .empty;
+    if (std.fs.path.isAbsoluteWindows(h) or std.fs.path.isAbsolutePosix(h)) {
+        // A path may hold spaces ("C:/Program Files/…"): taken whole.
+        try out.append(a, h);
+    } else {
+        var words = std.mem.tokenizeAny(u8, h, " \t");
+        // Found by absolute path (`gitPath`): Windows would take a
+        // `git.exe` in the current folder first.
+        try out.append(a, git orelse return null);
+        try out.append(a, try std.mem.concat(a, u8, &.{ "credential-", words.next() orelse return null }));
+        while (words.next()) |w| try out.append(a, w);
+    }
+    try out.append(a, action);
+    return out.items;
+}
+
 /// Runs helper `h` with `action`, `c` on its stdin, its stdout (at most
 /// `max_answer`) into `out`.
 fn runHelper(gpa: std.mem.Allocator, io: std.Io, h: []const u8, action: []const u8, c: *const Credential, out: *std.ArrayList(u8)) !void {
-    const cmd = if (h[0] == '!')
-        try std.mem.concat(gpa, u8, &.{ h[1..], " ", action })
-    else if (std.fs.path.isAbsolute(h))
-        try std.mem.concat(gpa, u8, &.{ h, " ", action })
-    else
-        try std.mem.concat(gpa, u8, &.{ "git credential-", h, " ", action });
-    defer gpa.free(cmd);
+    // Asked to stop already: nothing more runs (every system).
+    if (c.stop) |s| if (s.load(.acquire)) return error.Cancelled;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const windows = builtin.os.tag == .windows;
+    const git = if (windows) try gitPath(arena.allocator(), io, c.path_env, true) else null;
+    const args = try argv(arena.allocator(), h, action, windows, git) orelse {
+        // Never the helper itself: its command line may hold a secret.
+        slog.info("credential: a helper passed over: on Windows it needs a shell, or git isn't on PATH", .{});
+        return error.HelperFailed;
+    };
     var input: std.ArrayList(u8) = .empty;
     defer {
         std.crypto.secureZero(u8, input.items);
@@ -182,11 +307,14 @@ fn runHelper(gpa: std.mem.Allocator, io: std.Io, h: []const u8, action: []const 
     if (c.username) |u| try input.print(gpa, "username={s}\n", .{u});
     if (c.password) |p| try input.print(gpa, "password={s}\n", .{p});
     try input.append(gpa, '\n');
-    var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", cmd }, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore });
+    // A group of its own (Linux): a stop kills what it started too, so
+    // nothing holds its stdout open.
+    var child = try std.process.spawn(io, .{ .argv = args, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore, .pgid = if (builtin.os.tag == .linux) 0 else null });
     // A helper that doesn't read its input: written as far as it goes.
     child.stdin.?.writeStreamingAll(io, input.items) catch {};
     child.stdin.?.close(io);
     child.stdin = null;
+    if (builtin.os.tag == .linux) if (c.stop) |stop| return finishStoppable(gpa, io, &child, stop, out);
     readAll(gpa, io, child.stdout.?, out) catch |e| {
         child.kill(io); // reaps it too: no wait after
         return e;
@@ -345,5 +473,130 @@ test "an answer ends at its blank line; a failed copy leaves no freed field behi
             try testing.expectEqual(error.OutOfMemory, e);
             continue;
         };
+    }
+}
+
+test "argv (#470): on Windows a helper runs without a shell: git's own by name, a program by path, a `!` command refused" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Case = struct { h: []const u8, want: ?[]const []const u8 };
+    for ([_]Case{
+        .{ .h = "manager", .want = &.{ "C:/Git/cmd/git.exe", "credential-manager", "get" } },
+        .{ .h = "store --file C:/x/creds", .want = &.{ "C:/Git/cmd/git.exe", "credential-store", "--file", "C:/x/creds", "get" } },
+        .{ .h = "C:/Program Files/Git/mingw64/bin/git-credential-manager.exe", .want = &.{ "C:/Program Files/Git/mingw64/bin/git-credential-manager.exe", "get" } },
+        .{ .h = "!f() { echo x; }; f", .want = null },
+        .{ .h = "store --file \"C:/a b\"", .want = null },
+    }) |c| {
+        const got = try argv(a, c.h, "get", true, "C:/Git/cmd/git.exe");
+        if (c.want) |w| {
+            try testing.expectEqual(w.len, got.?.len);
+            for (w, got.?) |x, y| try testing.expectEqualStrings(x, y);
+        } else try testing.expectEqual(null, got);
+    }
+    // No git found: passed over, a path still run.
+    try testing.expectEqual(null, try argv(a, "manager", "get", true, null));
+    try testing.expect((try argv(a, "C:/h.exe", "get", true, null)) != null);
+    // Elsewhere, through the shell as git does.
+    const sh = (try argv(a, "store --file x", "erase", false, null)).?;
+    try testing.expectEqualStrings("/bin/sh", sh[0]);
+    try testing.expectEqualStrings("git credential-store --file x erase", sh[2]);
+}
+
+test "a helper that hangs is stopped by its stop flag, what it started too (#470)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var stop: std.atomic.Value(bool) = .init(false);
+    var c: Credential = .{ .gpa = testing.allocator, .protocol = "https", .host = "x.org", .stop = &stop };
+    defer c.deinit();
+    const Stopper = struct {
+        fn run(s: *std.atomic.Value(bool)) void {
+            testing.io.sleep(.fromMilliseconds(150), .awake) catch {};
+            s.store(true, .release);
+        }
+    };
+    const t = try std.Thread.spawn(.{}, Stopper.run, .{&stop});
+    defer t.join();
+    const started = std.Io.Clock.awake.now(testing.io);
+    // A child of the shell holds its stdout: killed with it.
+    const list = [_][]const u8{ "!sleep 30; true", "!echo username=u; echo password=p; true" };
+    try testing.expectError(error.Cancelled, fill(testing.io, &list, &c));
+    const ms = @divTrunc(std.Io.Clock.awake.now(testing.io).nanoseconds - started.nanoseconds, std.time.ns_per_ms);
+    try testing.expect(ms < 5000);
+    try testing.expect(c.password == null);
+}
+
+test "a CR or any control character in the protocol, host or username is refused before a helper runs (#470: CVE-2024-50338, CVE-2024-52006)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeHelper(tmp.dir, "full", "username=u\\npassword=p\\n");
+    var a_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const list = [_][]const u8{try std.fmt.bufPrint(&a_buf, "{s}/full", .{root})};
+    // As http.zig takes them from a URL: %0D decoded.
+    const uri = try std.Uri.parse("https://u%0Dhost=evil.org@x%0D.org/repo.git");
+    var ub: [64]u8 = undefined;
+    var hb: [64]u8 = undefined;
+    const user = try uri.user.?.toRaw(&ub);
+    const host = try uri.host.?.toRaw(&hb);
+    try testing.expect(std.mem.indexOfScalar(u8, user, '\r') != null and std.mem.indexOfScalar(u8, host, '\r') != null);
+    for ([_][3][]const u8{ .{ "https", host, "u" }, .{ "https", "x.org", user }, .{ "ht\x1btps", "x.org", "u" }, .{ "https", "x\x7f.org", "u" } }) |f| {
+        var c: Credential = .{ .gpa = testing.allocator, .protocol = f[0], .host = f[1] };
+        defer c.deinit();
+        c.username = try testing.allocator.dupe(u8, f[2]);
+        try testing.expectError(error.Unsafe, fill(testing.io, &list, &c));
+        try testing.expectError(error.Unsafe, approve(testing.io, &list, &c));
+    }
+    var c: Credential = .{ .gpa = testing.allocator, .protocol = "https", .host = "x.org" };
+    defer c.deinit();
+    c.username = try testing.allocator.dupe(u8, "u");
+    c.password = try testing.allocator.dupe(u8, "p\rw");
+    try testing.expectError(error.Unsafe, fill(testing.io, &list, &c));
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, "log", .{}));
+}
+
+test "gitPath (#470): git found only in PATH's absolute folders: a git planted in the current folder, or under `.`, an empty or relative entry, isn't run" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try tmp.dir.createDirPath(testing.io, "bin");
+    try tmp.dir.createDirPath(testing.io, "rel");
+    for ([_][]const u8{ "git", "git.exe", "rel/git", "rel/git.exe", "bin/git", "bin/git.exe" }) |p| try tmp.dir.writeFile(testing.io, .{ .sub_path = p, .data = "" });
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Planted where relative entries reach from the current folder (the
+    // test's folder is under it, .zig-cache/tmp/…).
+    const here = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try testing.expectEqual(null, try gitPath(a, testing.io, try std.fmt.allocPrint(a, ":.:{s}:./{s}/rel", .{ here, here }), false));
+    try testing.expectEqual(null, try gitPath(a, testing.io, try std.fmt.allocPrint(a, ";.;{s};{s}/rel", .{ here, here }), true));
+    try testing.expectEqual(null, try gitPath(a, testing.io, null, true));
+    const want = try std.fmt.allocPrint(a, "{s}/bin/git", .{root});
+    try testing.expectEqualStrings(want, (try gitPath(a, testing.io, try std.fmt.allocPrint(a, ".::rel:{s}/bin", .{root}), false)).?);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}.exe", .{want}), (try gitPath(a, testing.io, try std.fmt.allocPrint(a, ".;;rel;{s}/bin", .{root}), true)).?);
+}
+
+test "a helper that answers part then hangs, or closes its stdout then hangs, still ends under cancel (#470)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    for ([_][]const u8{ "!printf username=u; sleep 30; true", "!exec >&-; sleep 30; true" }) |h| {
+        var stop: std.atomic.Value(bool) = .init(false);
+        var c: Credential = .{ .gpa = testing.allocator, .protocol = "https", .host = "x.org", .stop = &stop };
+        defer c.deinit();
+        const Stopper = struct {
+            fn run(s: *std.atomic.Value(bool)) void {
+                testing.io.sleep(.fromMilliseconds(300), .awake) catch {};
+                s.store(true, .release);
+            }
+        };
+        const t = try std.Thread.spawn(.{}, Stopper.run, .{&stop});
+        defer t.join();
+        const started = std.Io.Clock.awake.now(testing.io);
+        const list = [_][]const u8{h};
+        try testing.expectError(error.Cancelled, fill(testing.io, &list, &c));
+        const ms = @divTrunc(std.Io.Clock.awake.now(testing.io).nanoseconds - started.nanoseconds, std.time.ns_per_ms);
+        try testing.expect(ms < 5000);
     }
 }

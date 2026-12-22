@@ -444,6 +444,52 @@ pub fn setHead(repo: *Repo, branch: ?[]const u8, oid: ?Oid) Error!void {
     try lock.commit(repo, text);
 }
 
+/// A lock held across work that must not race the ref (#470: a checkout
+/// between reading a branch and moving HEAD or it): taken, the work
+/// done, then committed or dropped. Another git meanwhile gets `Locked`.
+pub const Held = struct {
+    file: FileLock,
+
+    /// HEAD's lock (`<git dir>/HEAD.lock`, this worktree's).
+    pub fn head(repo: *Repo) Error!Held {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = std.fmt.bufPrint(&buf, "{s}/HEAD", .{repo.git_dir}) catch return error.Unwritable;
+        return .{ .file = try FileLock.take(repo, path) };
+    }
+
+    /// Ref `name`'s lock ("refs/heads/x").
+    pub fn ref(repo: *Repo, name: []const u8) Error!Held {
+        if (!Repo.validRefName(name) or !std.mem.startsWith(u8, name, "refs/")) return error.BadName;
+        return .{ .file = (try RefLock.take(repo, name)).file };
+    }
+
+    /// HEAD held: pointed at `branch`, or at `oid` when null, as `setHead`.
+    pub fn setHead(h: *Held, repo: *Repo, branch: ?[]const u8, oid: ?Oid) Error!void {
+        var text_buf: [300]u8 = undefined;
+        try h.file.commit(repo, try headText(&text_buf, branch, oid));
+    }
+
+    /// A ref held: set to `oid` when it holds what `expect` says.
+    pub fn writeRef(h: *Held, repo: *Repo, name: []const u8, oid: Oid, expect: Expect) Error!void {
+        try check(repo, name, expect);
+        const hex = object.hex(oid);
+        try h.file.commit(repo, &(hex ++ "\n".*));
+    }
+
+    /// Let go uncommitted (nothing once committed).
+    pub fn drop(h: *Held, repo: *Repo) void {
+        h.file.drop(repo);
+    }
+};
+
+fn headText(buf: []u8, branch: ?[]const u8, oid: ?Oid) Error![]const u8 {
+    if (branch) |b| {
+        if (!validBranchName(b)) return error.BadName;
+        return std.fmt.bufPrint(buf, "ref: refs/heads/{s}\n", .{b}) catch error.BadName;
+    }
+    return std.fmt.bufPrint(buf, "{s}\n", .{&object.hex(oid orelse return error.BadName)}) catch error.BadName;
+}
+
 /// A new branch `name` at `oid`.
 pub fn createBranch(gpa: std.mem.Allocator, repo: *Repo, name: []const u8, oid: Oid) Error!void {
     if (!validBranchName(name)) return error.BadName;
@@ -1153,6 +1199,35 @@ test "a held lock stops a branch edit before anything moves; deleting keeps the 
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(testing.io, ".git/refs/heads/a", .{}));
     // The branch checked out isn't deleted.
     try testing.expectError(error.CheckedOut, deleteBranch(&r, "main", main));
+}
+
+test "Held (#470): HEAD and a ref held across work: another writer Locked meanwhile, committed as setHead and writeRef do, dropped leaves them" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeBranchRepo(root);
+    var r = try openRepo(root);
+    defer r.deinit();
+    const main = (try r.resolve("refs/heads/main")).?;
+    const side = (try r.resolve("refs/heads/side")).?;
+    var h = try Held.head(&r);
+    defer h.drop(&r);
+    try testing.expectError(error.Locked, setHead(&r, "side", null));
+    try h.setHead(&r, "side", null);
+    const head = (try git(root, &.{ "symbolic-ref", "HEAD" })).?;
+    defer testing.allocator.free(head);
+    try testing.expectEqualStrings("refs/heads/side\n", head);
+    var m = try Held.ref(&r, "refs/heads/main");
+    try testing.expectError(error.Locked, writeRef(&r, "refs/heads/main", side, .any));
+    try testing.expectError(error.Changed, m.writeRef(&r, "refs/heads/main", side, .{ .is = side }));
+    m.drop(&r);
+    m = try Held.ref(&r, "refs/heads/main");
+    try m.writeRef(&r, "refs/heads/main", side, .{ .is = main });
+    m.drop(&r);
+    try testing.expectEqualDeep(side, (try r.resolve("refs/heads/main")).?);
+    testing.allocator.free((try git(root, &.{ "fsck", "--no-progress" })).?);
 }
 
 test "a clash is found past the listing's cap: packed branches all read (#469)" {

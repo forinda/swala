@@ -420,3 +420,32 @@ test "push, fetch (#463 review): a remote on this machine only from a trusted fo
     try r.expectNotice("Pushed main to origin.");
     _ = try std.Io.Dir.cwd().statFile(std.testing.io, ran, .{});
 }
+
+/// What `after_apply` saw during a pull: the branch's lock held.
+var pull_saw_lock = false;
+var pull_lock_path: [std.fs.max_path_bytes]u8 = undefined;
+var pull_lock_len: usize = 0;
+
+fn seePullLock(_: *@import("../../git/Repo.zig")) void {
+    pull_saw_lock = if (std.Io.Dir.cwd().statFile(std.testing.io, pull_lock_path[0..pull_lock_len], .{})) |_| true else |_| false;
+}
+
+test "pull (#453, #470): the branch's lock held across the checkout, let go after" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try gitDo(r.them, &.{ "pull", "-q", "origin", "main" });
+    try r.commitIn(r.them);
+    try gitDo(r.them, &.{ "push", "-q", "origin", "main" });
+    const lock = try std.fmt.bufPrint(&pull_lock_path, "{s}/.git/refs/heads/main.lock", .{r.dst});
+    pull_lock_len = lock.len;
+    pull_saw_lock = false;
+    const branches = @import("../branches.zig");
+    branches.after_apply = seePullLock;
+    defer branches.after_apply = null;
+    try harness.runJsonForTest(&r.h.view, "{\"pull\": {}}");
+    try r.settle();
+    try r.expectNotice("Pulled 1 commit from origin/main into main.");
+    try std.testing.expect(pull_saw_lock);
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(std.testing.io, lock, .{}));
+}

@@ -325,8 +325,11 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     const removed_word = dc.removed_word;
     // A card's button pressed: done once the list ends.
     var pending: ?struct { hunk: u32, act: HeadAct } = null;
-    // Guided's bands, drawn over the rows once they're all down (#418).
-    var bands: std.ArrayList(struct { strip: Rect, hunk: u32 }) = .empty;
+    // Guided's bands, drawn over the rows once they're all down (#418):
+    // each change crossing the rows drawn, from its first row wherever
+    // that is (#470: above the list when scrolled past), `seen` from a
+    // row drawn of it.
+    var bands: std.ArrayList(struct { strip: Rect, hunk: u32, seen: usize }) = .empty;
     while (try l.next()) |r| {
         const row = rows[r.index];
         const node = &f.semantics.nodes.items[r.node];
@@ -356,9 +359,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
                 const gap: f32 = if (d.mode == .guided) strip_w * f.scale else 0;
                 const half = @round((area.w - gap) / 2);
                 halves = .{ .{ .x = area.x, .y = area.y, .w = half, .h = area.h }, .{ .x = area.x + half + gap, .y = area.y, .w = area.w - half - gap, .h = area.h } };
-                // A change's band, from its first row (#418).
-                if (d.mode == .guided and row.changed and (r.index == 0 or !rows[r.index - 1].changed or hunkOf(marks.hunks, rows[r.index - 1]) != hunkOf(marks.hunks, row))) if (hunkOf(marks.hunks, row)) |k| {
-                    try bands.append(f.arena, .{ .strip = .{ .x = area.x + half, .y = area.y, .w = gap, .h = area.h }, .hunk = k });
+                // A change's band, from the first of its rows drawn.
+                if (d.mode == .guided and row.changed) if (hunkOf(marks.hunks, row)) |k| if (bands.items.len == 0 or bands.items[bands.items.len - 1].hunk != k) {
+                    try bands.append(f.arena, .{ .strip = .{ .x = area.x + half, .y = area.y, .w = gap, .h = area.h }, .hunk = k, .seen = r.index });
                 };
                 if (row.a) |n| sides[0] = .{ .line = n, .old = true };
                 if (row.b) |n| sides[1] = .{ .line = n, .old = false };
@@ -429,9 +432,14 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     if (bands.items.len > 0) {
         try f.draw(.{ .push_clip = list_rect });
         defer f.draw(.pop_clip) catch {};
-        for (bands.items) |b| if (try band(v, f, b.strip, marks.hunks[b.hunk], b.hunk, b.strip.h)) |act| {
-            pending = .{ .hunk = b.hunk, .act = act };
-        };
+        for (bands.items) |b| {
+            // Back to the change's first row: rows are one height.
+            var first = b.seen;
+            while (first > 0 and rows[first - 1].changed and hunkOf(marks.hunks, rows[first - 1]) == b.hunk) first -= 1;
+            var strip = b.strip;
+            strip.y -= @as(f32, @floatFromInt(b.seen - first)) * b.strip.h;
+            if (try band(v, f, strip, marks.hunks[b.hunk], b.hunk, b.strip.h, list_rect.y)) |act| pending = .{ .hunk = b.hunk, .act = act };
+        }
     }
     d.selected = sel;
     d.selected_hunk = if (sel < rows.len and rows[sel].head > 0) rows[sel].head - 1 else if (sel < rows.len and rows[sel].changed) hunkOf(marks.hunks, rows[sel]) else null;
@@ -470,8 +478,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
 /// Guided's band for change `h` (#418) in the strip `strip` from the
 /// change's first row: a filled curve from its old lines' height on the
 /// left (`a_len` rows) to its new lines' on the right (`b_len`), a line
-/// where one side has none; » (roll back) and + (stage) at its top.
-fn band(v: *View, f: *zui.Ui.Frame, strip: Rect, h: diff.Hunk, k: u32, row_h: f32) !?HeadAct {
+/// where one side has none; » (roll back) and + (stage) at its top, or
+/// at `top` (the list's) while its top is scrolled above it (#470).
+fn band(v: *View, f: *zui.Ui.Frame, strip: Rect, h: diff.Hunk, k: u32, row_h: f32, top: f32) !?HeadAct {
     const c = f.theme.colors;
     const y = strip.y;
     const lh = @as(f32, @floatFromInt(h.a_len)) * row_h;
@@ -498,7 +507,7 @@ fn band(v: *View, f: *zui.Ui.Frame, strip: Rect, h: diff.Hunk, k: u32, row_h: f3
         .{ .text = "\u{00bb}", .x = x0 + pad, .color = dc.removed, .act = .roll_back },
         .{ .text = "+", .x = x1 - pad - bw, .color = c.accent, .act = .stage },
     }, 0..) |btn, i| {
-        const r: Rect = .{ .x = btn.x, .y = y, .w = bw, .h = bh };
+        const r: Rect = .{ .x = btn.x, .y = @max(y, @min(top, y + @max(lh, rh) - bh)), .w = bw, .h = bh };
         try f.draw(.{ .rect = .{ .bounds = r, .color = c.background, .radius = .all(@round(4 * f.scale)) } });
         if (try zui.widgets.button(f, @src(), r, btn.text, .{ .key = @as(u64, k) * 2 + i, .variant = .flat, .style = .{ .colors = .{ .text = flatInk(f.theme, btn.color) } } })) act = btn.act;
         const nodes = f.semantics.nodes.items;

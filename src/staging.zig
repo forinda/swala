@@ -211,6 +211,65 @@ pub fn entryOf(x: *const Index, rel: []const u8) Error!?Entry {
     return null;
 }
 
+/// `entryOf` by binary search: the index is sorted by path, then stage
+/// (`Index.parse` refuses one that isn't), for many lookups in one (#470).
+pub fn sortedEntryOf(x: *const Index, rel: []const u8) Error!?Entry {
+    const IE = @import("git/index.zig").Entry;
+    var i = std.sort.lowerBound(IE, x.entries, rel, struct {
+        fn order(key: []const u8, e: IE) std.math.Order {
+            return std.mem.order(u8, key, e.path);
+        }
+    }.order);
+    var conflicted = false;
+    while (i < x.entries.len and std.mem.eql(u8, x.entries[i].path, rel)) : (i += 1) {
+        const e = x.entries[i];
+        if (e.stage != 0) {
+            conflicted = true;
+            continue;
+        }
+        if (e.mode != 0o100644 and e.mode != 0o100755) return error.NotTracked;
+        return .{ .oid = e.oid, .mode = e.mode };
+    }
+    if (conflicted) return error.Conflicted;
+    return null;
+}
+
+/// `headEntryIn` by binary search in HEAD's files flattened and sorted
+/// (`status.Status.head`), no tree walked per file (#470).
+pub fn headEntryOf(files: []const TreeFile, rel: []const u8) Error!?Entry {
+    const i = std.sort.lowerBound(TreeFile, files, rel, struct {
+        fn order(key: []const u8, f: TreeFile) std.math.Order {
+            return std.mem.order(u8, key, f.path);
+        }
+    }.order);
+    if (i < files.len and std.mem.eql(u8, files[i].path, rel)) return switch (files[i].mode) {
+        0o100644, 0o100664 => .{ .oid = files[i].oid, .mode = 0o100644 },
+        0o100755 => .{ .oid = files[i].oid, .mode = 0o100755 },
+        0o120000, 0o160000 => error.NotTracked,
+        else => null,
+    };
+    // A folder of HEAD's: not a file, as `headEntryIn` says. Its files
+    // sort from `rel ++ "/"`, past names such as `rel.x` before them.
+    const j = std.sort.lowerBound(TreeFile, files, rel, struct {
+        fn order(key: []const u8, f: TreeFile) std.math.Order {
+            return underOrder(f.path, key).invert();
+        }
+    }.order);
+    if (j < files.len and files[j].path.len > rel.len and std.mem.startsWith(u8, files[j].path, rel) and files[j].path[rel.len] == '/') return error.NotTracked;
+    return null;
+}
+
+/// `path` against `dir ++ "/"`, without making it.
+fn underOrder(path: []const u8, dir: []const u8) std.math.Order {
+    const n = @min(path.len, dir.len);
+    const o = std.mem.order(u8, path[0..n], dir[0..n]);
+    if (o != .eq) return o;
+    if (path.len <= dir.len) return .lt;
+    return std.math.order(path[dir.len], '/');
+}
+
+pub const TreeFile = @import("git/status.zig").TreeFile;
+
 /// A blob's bytes from `repo`, read into `a`.
 pub fn blobIn(repo: *Repo, a: std.mem.Allocator, oid: object.Oid) Error![]const u8 {
     const o = (repo.read(a, oid) catch return error.Unreadable) orelse return error.Unreadable;
@@ -952,4 +1011,44 @@ test "samePath: a backslash is a separator on Windows only (#469)" {
     try std.testing.expect(samePath("a/b/f", "a/b/f"));
     try std.testing.expect(!samePath("a/b/f", "a/c/f"));
     try std.testing.expectEqual(@import("builtin").os.tag == .windows, samePath("a\\b/f", "a/b/f"));
+}
+
+test "staging (#470): sortedEntryOf and headEntryOf answer as entryOf and headEntryIn do, for every path" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // the link
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const paths_ = try repoWith(&tmp, "a\n", "a\n") orelse return error.SkipZigTest;
+    defer for (paths_) |x| testing.allocator.free(x);
+    const root = paths_[0];
+    try tmp.dir.createDirPath(testing.io, "dir/deep");
+    for ([_][]const u8{ "dir/b", "dir/deep/c", "dir.x", "z" }) |f| try tmp.dir.writeFile(testing.io, .{ .sub_path = f, .data = f });
+    try tmp.dir.symLink(testing.io, "z", "link", .{});
+    for ([_][]const []const u8{ &.{ "add", "." }, &.{ "update-index", "--chmod=+x", "z" }, &.{ "commit", "-q", "-m", "more" }, &.{ "rm", "-q", "--cached", "dir.x" } }) |args|
+        testing.allocator.free((try git(root, args)).?);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "new", .data = "n" });
+    testing.allocator.free((try git(root, &.{ "add", "new" })).?);
+    var repo = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+    defer repo.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var idx = (try repo.readIndex(testing.allocator)).?;
+    defer idx.deinit();
+    var hb: [512]u8 = undefined;
+    const head = try @import("git/status.zig").commitFiles(a, &repo, (try repo.head(&hb)).oid.?);
+    var paths: std.ArrayList([]const u8) = .empty;
+    for (idx.entries) |e| try paths.append(a, e.path);
+    for (head) |f| try paths.append(a, f.path);
+    try paths.appendSlice(a, &.{ "", "zzz", "a", "dir", "dir/zzz", "dir/deep", "dir.x/q" });
+    var n: usize = 0;
+    for (paths.items) |p| {
+        const want_x = entryOf(&idx, p);
+        const got_x = sortedEntryOf(&idx, p);
+        try testing.expectEqualDeep(want_x, got_x);
+        const want_h = headEntryIn(&repo, a, p);
+        const got_h = headEntryOf(head, p);
+        try testing.expectEqualDeep(want_h, got_h);
+        if (want_x catch null) |_| n += 1;
+    }
+    try testing.expect(n > 0);
 }

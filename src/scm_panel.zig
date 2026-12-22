@@ -268,7 +268,7 @@ pub const SourceControl = struct {
             break :blk null;
         };
         defer if (index) |*x| x.deinit();
-        var counter: Counter = .{ .gpa = gpa, .io = io, .repo = &repo, .index = if (index) |*x| x else null, .tree = tree, .done = if (unreadable) max_count_files else 0 };
+        var counter: Counter = .{ .gpa = gpa, .io = io, .repo = &repo, .index = if (index) |*x| x else null, .tree = tree, .head = st.head, .done = if (unreadable) max_count_files else 0 };
         if (staged > 0) {
             try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Staged {d}", .{staged}), .group = .staged, .files = @intCast(staged) });
             for (st.entries) |e| if (e.staged != .none and e.staged != .untracked) {
@@ -344,13 +344,16 @@ pub const SourceControl = struct {
         return .{ .text = try a.dupe(u8, path), .full = try std.fs.path.join(a, &.{ tree, path }), .code = code, .group = group };
     }
 
-    /// Counts rows' lines added and removed, against one index read.
+    /// Counts rows' lines added and removed, against one index read and
+    /// HEAD's files as the status flattened them (#470: each looked up by
+    /// binary search, no tree walked per file).
     const Counter = struct {
         gpa: std.mem.Allocator,
         io: std.Io,
         repo: *Repo,
         index: ?*const @import("git/index.zig").Index,
         tree: []const u8,
+        head: []const staging.TreeFile,
         done: usize = 0,
 
         fn count(c: *Counter, row: *Row, rel: []const u8) void {
@@ -375,9 +378,9 @@ pub const SourceControl = struct {
         /// The row's text before and after: HEAD's and the index's in
         /// Staged, the index's and the file's in Unstaged ("" for none).
         fn texts(c: *Counter, a: std.mem.Allocator, row: Row, rel: []const u8) ![2][]const u8 {
-            const index_text: []const u8 = if (c.index) |x| (if (try staging.entryOf(x, rel)) |e| try staging.blobIn(c.repo, a, e.oid) else "") else "";
+            const index_text: []const u8 = if (c.index) |x| (if (try staging.sortedEntryOf(x, rel)) |e| try staging.blobIn(c.repo, a, e.oid) else "") else "";
             if (row.group == .staged) {
-                const head_text: []const u8 = if (try staging.headEntryIn(c.repo, a, rel)) |e| try staging.blobIn(c.repo, a, e.oid) else "";
+                const head_text: []const u8 = if (try staging.headEntryOf(c.head, rel)) |e| try staging.blobIn(c.repo, a, e.oid) else "";
                 return .{ head_text, index_text };
             }
             if (row.code == 'T') return error.NotText;

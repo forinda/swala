@@ -31,6 +31,10 @@ const shortRef = @import("../scm_panel.zig").shortRef;
 const Oid = object.Oid;
 const log = std.log.scoped(.swala);
 
+/// Tests only: called once a checkout's files are written, before any
+/// ref moves (#470: the locks seen held there).
+pub var after_apply: ?*const fn (repo: *Repo) void = null;
+
 /// Local branches whose distance from their upstream is counted when the
 /// picker opens; past these, none shown.
 pub const max_counted = 50;
@@ -574,6 +578,7 @@ fn moveTo(v: *View, repo: *Repo, to: Oid, verb: []const u8, what: []const u8) !b
         v.say(.warning, "Can't {s} {s}: it stopped part way ({t}): see Source Control.", .{ verb, what, e });
         return false;
     };
+    if (@import("builtin").is_test) if (after_apply) |f| f(repo);
     // The open files it changed, as they are now; a tab whose file went,
     // or couldn't be read again, said (it shows the old branch's text).
     // Nothing here fails the switch: it's done (#469); a path that
@@ -596,6 +601,14 @@ fn moveTo(v: *View, repo: *Repo, to: Oid, verb: []const u8, what: []const u8) !b
             stale += 1;
             if (first == null) first = c.path;
         }
+    };
+    // A .gitattributes it changed: every open file's line ending and
+    // binary mark worked out again, those it didn't write too (#470).
+    const attrs = for (plan.changes) |c| {
+        if (std.mem.eql(u8, std.fs.path.basenamePosix(c.path), ".gitattributes")) break true;
+    } else false;
+    if (attrs) if (v.files) |fs| for (fs.list.items) |o| o.doc.redoKind() catch |e| {
+        log.info("branches: {s}'s attributes not read again: {t}", .{ o.doc.target, e });
     };
     if (stale > 0) {
         const name = first.?[0..@min(first.?.len, 120)];
@@ -620,10 +633,20 @@ fn done(v: *View, tone: enum { info, warning }, comptime fmt: []const u8, args: 
     }
 }
 
+/// `name`'s lock ("HEAD" or "refs/heads/x") taken and held; null, said,
+/// when another git holds it or it can't be made.
+fn holdOr(v: *View, repo: *Repo, name: []const u8) ?refs.Held {
+    const got = if (std.mem.eql(u8, name, "HEAD")) refs.Held.head(repo) else refs.Held.ref(repo, name);
+    return got catch |e| {
+        if (e == error.Locked) {
+            v.say(.warning, "Git holds a lock on {s} (another git command running?): nothing changed.", .{name});
+        } else v.say(.warning, "{s} couldn't be locked: {s}.", .{ name, refusal(e) });
+        return null;
+    };
+}
+
 /// Whether another git holds `<git dir>/<name>.lock` (a ref it's
 /// writing): said, so nothing in the work tree changes first.
-// ponytail: checked, not held, across the checkout: a lock taken in
-// between still fails the ref write after the files moved (said).
 fn lockedBy(v: *View, repo: *Repo, name: []const u8) bool {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const dir = if (std.mem.eql(u8, name, "HEAD")) repo.git_dir else repo.common_dir;
@@ -638,9 +661,15 @@ fn switchTo(v: *View, repo: *Repo, name: []const u8) !void {
     if (lockedBy(v, repo, "HEAD")) return;
     var buf: [256]u8 = undefined;
     const ref = std.fmt.bufPrint(&buf, "refs/heads/{s}", .{name}) catch return;
+    // HEAD's lock and the branch's held from here until HEAD moves
+    // (#470): nothing moves either while the files are written.
+    var head = holdOr(v, repo, "HEAD") orelse return;
+    defer head.drop(repo);
+    var branch = holdOr(v, repo, ref) orelse return;
+    defer branch.drop(repo);
     const oid = (repo.resolve(ref) catch null) orelse return v.say(.warning, "{s} is gone.", .{name});
     if (!try moveTo(v, repo, oid, "switch to", name)) return;
-    refs.setHead(repo, name, null) catch |e| return done(v, .warning, "HEAD couldn't be set to {s}: {s}.", .{ name, refusal(e) });
+    head.setHead(repo, name, null) catch |e| return done(v, .warning, "HEAD couldn't be set to {s}: {s}.", .{ name, refusal(e) });
     done(v, .info, "Switched to {s}.", .{name});
 }
 
@@ -664,12 +693,21 @@ fn switchRemote(v: *View, repo: *Repo, name: []const u8) !void {
     // Refused or failed: the ref made here taken back (only as made; it
     // has no config yet, so the config's lock isn't needed), said when
     // it can't be (#469).
+    var lb: [256]u8 = undefined;
+    const local = std.fmt.bufPrint(&lb, "refs/heads/{s}", .{branch}) catch return;
+    // Held until HEAD moves (#470), as `switchTo`'s.
+    var head = holdOr(v, repo, "HEAD") orelse return unmake(v, repo, branch, oid);
+    defer head.drop(repo);
+    var held = holdOr(v, repo, local) orelse return unmake(v, repo, branch, oid);
     const moved = moveTo(v, repo, oid, "switch to", name) catch |e| {
+        held.drop(repo);
         unmake(v, repo, branch, oid);
         return e;
     };
+    // Let go first: taking the branch back needs its lock.
+    held.drop(repo);
     if (!moved) return unmake(v, repo, branch, oid);
-    refs.setHead(repo, branch, null) catch |e| return done(v, .warning, "HEAD couldn't be set to {s}: {s}.", .{ branch, refusal(e) });
+    head.setHead(repo, branch, null) catch |e| return done(v, .warning, "HEAD couldn't be set to {s}: {s}.", .{ branch, refusal(e) });
     refs.setUpstream(repo, branch, remote, branch) catch |e|
         return done(v, .warning, "Switched to {s}, a new branch; it isn't tracking {s}: {s}.", .{ branch, name, refusal(e) });
     done(v, .info, "Switched to {s}, a new branch tracking {s}.", .{ branch, name });
@@ -727,10 +765,16 @@ fn merge(v: *View, repo: *Repo, name: []const u8, remote: bool) !void {
     const ff = (refs.isAncestor(gpa, repo, head, theirs) catch null) orelse
         return v.say(.info, "{s} and {s} are too far apart to tell.", .{ name, current });
     if (!ff) return v.say(.info, "{s} and {s} have diverged: only a fast-forward merge for now.", .{ name, current });
-    if (!try moveTo(v, repo, theirs, "merge", name)) return;
     var buf: [256]u8 = undefined;
     const ref = std.fmt.bufPrint(&buf, "refs/heads/{s}", .{current}) catch return;
-    refs.writeRef(repo, ref, theirs, .{ .is = head }) catch |e| return done(v, .warning, "{s} couldn't be moved: {s}.", .{ current, refusal(e) });
+    // The branch's lock held across the checkout (#470), its commit
+    // checked under it first.
+    var held = holdOr(v, repo, ref) orelse return;
+    defer held.drop(repo);
+    const now = (repo.resolve(ref) catch null) orelse return v.say(.warning, "{s} is gone.", .{current});
+    if (!std.mem.eql(u8, &now, &head)) return v.say(.info, "{s} moved: open the branches again.", .{current});
+    if (!try moveTo(v, repo, theirs, "merge", name)) return;
+    held.writeRef(repo, ref, theirs, .{ .is = head }) catch |e| return done(v, .warning, "{s} couldn't be moved: {s}.", .{ current, refusal(e) });
     done(v, .info, "Fast-forwarded {s} to {s}.", .{ current, name });
 }
 
@@ -855,9 +899,20 @@ pub fn fastForward(v: *View, branch: []const u8, git_dir: []const u8, out: *std.
     }
     var rb: [300]u8 = undefined;
     const ref = std.fmt.bufPrint(&rb, "refs/heads/{s}", .{branch}) catch return .stopped;
-    if (lockedBy(v, &repo, ref)) return .stopped;
+    // The branch's lock held across the checkout (#470), as a merge's:
+    // its commit checked under it first.
+    var held = holdOr(v, &repo, ref) orelse return .stopped;
+    defer held.drop(&repo);
+    const now = (repo.resolve(ref) catch null) orelse {
+        v.say(.warning, "Not pulled: {s} is gone.", .{branch});
+        return .stopped;
+    };
+    if (!std.mem.eql(u8, &now, &ours)) {
+        v.say(.info, "Not pulled: {s} moved meanwhile; pull again.", .{branch});
+        return .stopped;
+    }
     if (!try moveTo(v, &repo, theirs, "pull", up)) return .stopped;
-    refs.writeRef(&repo, ref, theirs, .{ .is = ours }) catch |e| {
+    held.writeRef(&repo, ref, theirs, .{ .is = ours }) catch |e| {
         v.say(.warning, "Pulled {s}'s files, but {s} couldn't be moved: {s}.", .{ up, branch, refusal(e) });
         return .stopped;
     };

@@ -518,3 +518,79 @@ test "branches (#469): a refused switch to a remote branch takes the local one i
     try r.h.frame();
     try expectGit(r.root, &.{ "branch", "--list", "far" }, "");
 }
+
+test "branches (#470): a switch that changes .gitattributes works out the open files' kind again, files it didn't change too" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const l = quiet();
+    defer std.testing.log_level = l;
+    // side marks a binary, a file both branches have as it is.
+    std.testing.allocator.free(try git(r.root, &.{ "checkout", "-q", "side" }));
+    try r.tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".gitattributes", .data = "a binary\n" });
+    std.testing.allocator.free(try git(r.root, &.{ "add", ".gitattributes" }));
+    std.testing.allocator.free(try git(r.root, &.{ "commit", "-q", "-m", "attrs" }));
+    std.testing.allocator.free(try git(r.root, &.{ "checkout", "-q", "main" }));
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pb, "{s}/a", .{r.root});
+    try std.testing.expect(try r.h.view.openFile(path));
+    defer r.h.view.show(&r.h.editor, null, null) catch {};
+    const o = r.h.view.files.?.find(path).?;
+    try std.testing.expect(!o.doc.marked_binary);
+    try r.openPicker();
+    r.h.clickNode(.list_item, "side");
+    try r.h.frame();
+    try expectGit(r.root, &.{ "symbolic-ref", "HEAD" }, "refs/heads/side\n");
+    try std.testing.expect(o.doc.marked_binary);
+}
+
+/// What `after_apply` saw: HEAD's lock and the branch's, held.
+var seen_locks: [2]bool = .{ false, false };
+var seen_branch: []const u8 = "";
+
+fn seeLocks(repo: *@import("../../git/Repo.zig")) void {
+    var b: [std.fs.max_path_bytes]u8 = undefined;
+    seen_locks[0] = if (std.fmt.bufPrint(&b, "{s}/HEAD.lock", .{repo.git_dir})) |p| (if (std.Io.Dir.cwd().statFile(std.testing.io, p, .{})) |_| true else |_| false) else |_| false;
+    seen_locks[1] = if (std.fmt.bufPrint(&b, "{s}/refs/heads/{s}.lock", .{ repo.common_dir, seen_branch })) |p| (if (std.Io.Dir.cwd().statFile(std.testing.io, p, .{})) |_| true else |_| false) else |_| false;
+}
+
+test "branches (#470): HEAD's and the branch's locks held across the checkout, let go after" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const branches = @import("../branches.zig");
+    branches.after_apply = seeLocks;
+    defer branches.after_apply = null;
+    // A switch: HEAD's and side's.
+    seen_locks = .{ false, false };
+    seen_branch = "side";
+    try r.openPicker();
+    r.h.clickNode(.list_item, "side");
+    try r.h.frame();
+    try expectGit(r.root, &.{ "symbolic-ref", "HEAD" }, "refs/heads/side\n");
+    try std.testing.expectEqual([2]bool{ true, true }, seen_locks);
+    try std.testing.expectError(error.FileNotFound, r.tmp.dir.statFile(std.testing.io, ".git/HEAD.lock", .{}));
+    try std.testing.expectError(error.FileNotFound, r.tmp.dir.statFile(std.testing.io, ".git/refs/heads/side.lock", .{}));
+    // A fast-forward: the branch moved's, main, back on it.
+    std.testing.allocator.free(try git(r.root, &.{ "switch", "-q", "main" }));
+    const tree = try git(r.root, &.{ "rev-parse", "main^{tree}" });
+    defer std.testing.allocator.free(tree);
+    const next = try git(r.root, &.{ "commit-tree", std.mem.trimEnd(u8, tree, "\n"), "-p", "main", "-m", "next" });
+    defer std.testing.allocator.free(next);
+    std.testing.allocator.free(try git(r.root, &.{ "update-ref", "refs/heads/topic/a", std.mem.trimEnd(u8, next, "\n") }));
+    r.h.view.scm.stale = true;
+    try settle(&r.h);
+    seen_locks = .{ false, false };
+    seen_branch = "main";
+    try r.openPicker();
+    r.h.hoverNode(.list_item, "topic/a");
+    try r.h.frame();
+    try r.h.frame();
+    r.h.clickNode(.button, "Merge topic/a into main");
+    try r.h.frame();
+    try expectGit(r.root, &.{ "rev-parse", "main" }, next);
+    try std.testing.expect(seen_locks[1]);
+    try std.testing.expectError(error.FileNotFound, r.tmp.dir.statFile(std.testing.io, ".git/refs/heads/main.lock", .{}));
+}
