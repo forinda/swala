@@ -47,6 +47,8 @@
 //!   rules (ms), and every path fuzzy-ranked against a query as typed,
 //!   "c" to "component", as zui's palette ranks its items each frame
 //!   (ms per keystroke, the slowest of them per sample).
+//! - `pack_write`, `pack_write_size` (#462): the pack a first push of
+//!   the repository's HEAD sends, deltas and all (ms), and its bytes.
 //! - `wasm_loop`, `wasm_calls`, `wasm_memory` (#232): the WebAssembly
 //!   interpreter on a module built by Zig (`wasm/testdata/run.wasm`): a
 //!   hash loop of 1,000,000 steps, `fib(25)`'s 240,000 calls, and 2 MiB
@@ -77,6 +79,7 @@ const git = struct {
     const object = @import("../git/object.zig");
     const status = @import("../git/status.zig");
     const index_pack = @import("../git/index_pack.zig");
+    const pack_write = @import("../git/pack_write.zig");
 };
 
 /// How big the inputs are: `full` for numbers, `tiny` for tests.
@@ -149,6 +152,7 @@ pub const Bench = struct {
         try b.gitRead();
         try b.gitStatus();
         try b.indexPack();
+        try b.packWrite();
         try b.diffs();
         try b.quickOpen();
         try b.wasm();
@@ -824,6 +828,52 @@ pub const Bench = struct {
             if (i >= b.warmup) samples[i - b.warmup] = mb / (took / std.time.ms_per_s);
         }
         try b.record(name, "throughput", "MB/s", samples);
+    }
+
+    /// `pack_write` (#462): the pack a first push of the repository's
+    /// HEAD sends, as `git pack-objects --revs` with no haves: the walk,
+    /// each object tried for a delta in its window, deflated (ms);
+    /// `pack_write_size` its bytes. The working folder's repository or
+    /// `--git`'s; tiny: the fixture's. Self-checked: our own index_pack
+    /// reads it back, every object in it.
+    fn packWrite(b: *Bench) !void {
+        const timing = "pack_write";
+        const sizing = "pack_write_size";
+        if (!b.wants(timing) and !b.wants(sizing)) return;
+        var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const from = b.git_repo orelse cwd_buf[0..try std.Io.Dir.cwd().realPathFile(b.io, ".", &cwd_buf)];
+        var repo = if (b.scale == .tiny and b.git_repo == null)
+            try git.Repo.open(b.gpa, b.io, "src/git/testdata/fixture.git", null, .{})
+        else
+            (try git.Repo.discover(b.gpa, b.io, from, .{})) orelse return error.NoRepository;
+        defer repo.deinit();
+        const tip = (try repo.resolve("HEAD")) orelse return error.NoHead;
+        const n = @max(3, b.samples / 4);
+        const samples = try b.gpa.alloc(f64, n);
+        defer b.gpa.free(samples);
+        var pack: std.ArrayList(u8) = .empty;
+        defer pack.deinit(b.gpa);
+        var count: usize = 0;
+        b.begin(1 + n);
+        for (0..1 + n) |i| {
+            pack.clearRetainingCapacity();
+            const t = b.now();
+            var plan = try git.pack_write.objects(b.gpa, &repo, &.{tip}, &.{});
+            defer plan.deinit(b.gpa);
+            count = plan.list.len;
+            try git.pack_write.write(b.gpa, &repo, &plan, &pack);
+            const took = b.ms(t);
+            if (i >= 1) samples[i - 1] = took;
+        }
+        if (b.wants(timing)) try b.record(timing, "done", "ms", samples);
+        var x = try git.index_pack.index(b.gpa, null, pack.items, .{});
+        defer x.deinit(b.gpa);
+        if (x.count != count) return error.Malformed;
+        var one = [_]f64{@floatFromInt(pack.items.len)};
+        if (b.wants(sizing)) {
+            b.begin(1);
+            try b.record(sizing, "pack", "bytes", &one);
+        }
     }
 
     /// Quick open's walk, and its ranking per keystroke.

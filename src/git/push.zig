@@ -19,8 +19,7 @@
 //! success the remote-tracking ref moves to what was pushed, and a branch
 //! with no upstream (Publish) gets one (`branch.<name>.remote`/`.merge`).
 // ponytail: one branch a push; no tags, no deletes (`:dst`), no
-// `push-options`, no `pushurl`'s separate fetch side; a remote's
-// `.have` lines count as haves only when we have them.
+// `push-options`, no `pushurl`'s separate fetch side.
 
 const std = @import("std");
 const log = std.log.scoped(.git);
@@ -139,11 +138,9 @@ pub fn pushBranch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fetch
     if (fetch.Cancel.stopped(opts.transport.cancel)) return error.Cancelled;
 
     // The command, then the pack of what their refs don't reach.
-    var haves: std.ArrayList(Oid) = .empty;
-    for (adv.oids) |o| if (repo.has(o) catch false) try haves.append(a, o);
-    const list = pack_write.objects(gpa, repo, &.{local}, haves.items) catch |e| return out.fail("what to push couldn't be read ({t})", .{e});
-    defer gpa.free(list);
-    out.objects = @intCast(list.len);
+    var plan = pack_write.objects(gpa, repo, &.{local}, adv.oids) catch |e| return out.fail("what to push couldn't be read ({t})", .{e});
+    defer plan.deinit(gpa);
+    out.objects = @intCast(plan.list.len);
     const sideband = adv.has("side-band-64k");
     var body: std.Io.Writer.Allocating = .init(gpa);
     defer body.deinit();
@@ -154,7 +151,7 @@ pub fn pushBranch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fetch
     pkt.flush(&body.writer) catch return error.OutOfMemory;
     var pack: std.ArrayList(u8) = .empty;
     defer pack.deinit(gpa);
-    pack_write.write(gpa, repo, list, &pack) catch |e| return out.fail("the pack couldn't be written ({t})", .{e});
+    pack_write.write(gpa, repo, &plan, &pack) catch |e| return out.fail("the pack couldn't be written ({t})", .{e});
     body.writer.writeAll(pack.items) catch return error.OutOfMemory;
     if (fetch.Cancel.stopped(opts.transport.cancel)) return error.Cancelled;
     const answer = link.command(.receive_pack, body.written(), out) catch |e| return interrupted(e, opts.transport.cancel, out);
