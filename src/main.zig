@@ -454,8 +454,7 @@ pub fn main(init: std.process.Init) !u8 {
     // Started by a launcher (StartupNotify): its token brings the window
     // to the front (xdg-activation), else the desktop may only say "ready".
     if (env.get("XDG_ACTIVATION_TOKEN")) |token| window.activate(token) catch |e| std.log.warn("not activated: {t}", .{e});
-    // Narrower, the find bar's controls leave the window (forinda/z-ui#627).
-    window.setLimits(.{ .min_width = 240, .min_height = 120 }) catch |e| std.log.warn("window limits not set: {t}", .{e});
+    window.setLimits(.{ .min_height = 120 }) catch |e| std.log.warn("window limits not set: {t}", .{e});
     s.phases.mark(io, .window);
     // Screen readers (Orca) read the window when the accessibility bus
     // is there (zui's AT-SPI bridge; none: logged at info).
@@ -2209,8 +2208,8 @@ fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.proces
             "  Shorten XDG_RUNTIME_DIR or WAYLAND_DISPLAY.\n"),
         error.MissingGlobal => try w.print("swala: the compositor lacks {s}, which swala needs for its window.\n" ++
             "  Run swala on a compositor that has it (GNOME, KDE Plasma, Sway and most others do).\n", .{diag.missing_global orelse "an interface"}),
-        // ponytail: a socket that isn't ours (EACCES) is zui's Unexpected,
-        // logged by zui; forinda/z-ui#632 gives it a name.
+        error.AccessDenied => try w.print("swala: the Wayland socket {s} isn't yours to open (another user's session, or swala run with sudo or su).\n" ++
+            "  Run swala as the user logged in to the desktop.\n", .{socket orelse "here"}),
         else => try w.print("swala: cannot open a window: {t}.\n" ++
             "  Run swala in a Wayland desktop session; SWALA_LOG=debug says more.\n", .{err}),
     }
@@ -2522,6 +2521,20 @@ test "no window: a sentence saying what's missing for each reason, from the erro
     try env.put("WAYLAND_DISPLAY", "wayland-8");
     m = try noWindowFor(&buf, &env);
     try std.testing.expect(std.mem.startsWith(u8, m, "swala: nothing answers at the Wayland socket "));
+
+    // A socket swala may not open (another user's session, run with
+    // sudo): its mode 000. Root opens it anyway.
+    if (linux.geteuid() != 0) {
+        const fd2: linux.fd_t = @intCast(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0));
+        defer _ = linux.close(fd2);
+        _ = try std.fmt.bufPrint(&addr.path, "{s}/wayland-7", .{dir});
+        try std.testing.expectEqual(.SUCCESS, linux.errno(linux.bind(fd2, @ptrCast(&addr), @sizeOf(linux.sockaddr.un))));
+        try std.testing.expectEqual(.SUCCESS, linux.errno(linux.listen(fd2, 1)));
+        try std.testing.expectEqual(.SUCCESS, linux.errno(linux.fchmodat(linux.AT.FDCWD, @ptrCast(&addr.path), 0)));
+        try env.put("WAYLAND_DISPLAY", "wayland-7");
+        m = try noWindowFor(&buf, &env);
+        try std.testing.expect(std.mem.indexOf(u8, m, "isn't yours to open") != null);
+    }
 
     // A name too long for a socket's path.
     const long: [200]u8 = @splat('w');

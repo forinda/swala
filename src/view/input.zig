@@ -274,7 +274,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 if (e.key.pressed and e.key.sym == .escape and !v.palette_open and !v.prompt.open and !v.menu_up and !f.escape_taken) {
                     // The bar's own: zui closes it, after what came
                     // before in the frame (and takes the Escape).
-                    if (v.find_bar.find.revealed and v.find_bar.owns(f.targets[ei])) {
+                    if (v.find_bar.find.revealed and v.find_bar.place(f, f.targets[ei]) != null) {
                         f.focusAfter(click_id, ei);
                         continue;
                     }
@@ -298,7 +298,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     }
                 }
                 if (e.key.pressed) switch (v.keymap.press(e.key)) {
-                    .action => |a| if (v.find_bar.passes(a, e.key, f.targets[ei])) {
+                    .action => |a| if (v.find_bar.passes(f, a, ei)) {
                         if (try v.act(f, a, e.key, ei)) moved = true;
                     },
                     else => {},
@@ -525,11 +525,8 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         },
         .open_find, .open_replace => {
             v.palette_open = false; // from the palette's field: the bar instead
-            try v.find_bar.show(v.editor.gpa, v.editor, a == .open_replace);
-            // What's typed after the shortcut goes to the query (its
-            // id known from the first frame built, the bar built
-            // hidden too).
-            if (v.find_bar.field != .none) f.focusAfter(v.find_bar.field, ei);
+            // What's typed after the shortcut goes to the query.
+            try v.find_bar.show(f, v.editor, a == .open_replace, ei);
         },
         .open_project_search => if (v.hasProject()) {
             v.palette_open = false;
@@ -1337,7 +1334,10 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     // The shown file's server's: Go's language items follow it.
     const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
     if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab != .output, .output_shown = v.problems.open and v.problems.tab == .output, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown })) |entry| switch (entry) {
-        .action => |a| {
+        .action => |a| if (!v.text_keys and menu_bar.editOp(entry) != null) {
+            // Edit's Cut, Paste… for the field with the keys.
+            f.edit(menu_bar.editOp(entry).?);
+        } else {
             v.menu_action = a;
             f.redrawIn(0);
         },

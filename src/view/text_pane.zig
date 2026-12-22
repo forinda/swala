@@ -767,10 +767,12 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             // The light bulb: the code actions for its decoration.
             if (c.on == .marker and marks.bulb == c.on.marker) try v.codeActions();
             // The keys go to the text, as after a click on it.
-            // ponytail: applied after the frame's typing (a gutter
-            // click doesn't say which event made it); typing in the
-            // same frame lands at the old caret. Applied in order once
-            // it does (forinda/z-ui#636).
+            // ponytail: applied after the frame's typing: typing in
+            // the same frame lands at the old caret. zui's `Click.at`
+            // (forinda/z-ui#636) says which event made it, but the
+            // text takes the frame's keys (`takeEvents`) before the
+            // gutter is built; ordering them needs the gutter's clicks
+            // before the keys, a change of its own.
             f.focus(click_id);
         }
     }
@@ -970,8 +972,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     // part in the text's view): its tone in words, cut short (the
     // whole message is the caret's, after its line and for screen
     // readers).
-    // ponytail: one tooltip, the worst decoration under the pointer;
-    // one line, unwrapped (zui's tooltip: forinda/z-ui#626 wraps it).
+    // ponytail: one tooltip, the worst decoration under the pointer,
+    // wrapped by zui's tooltip at its `max_width`.
     // Escape hides it and still goes on to the text (no widget of its
     // own to take it).
     v.tip_key = 0;

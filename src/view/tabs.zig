@@ -15,9 +15,10 @@
 // ponytail: the Menu key on the strip opens no menu (the strip is one
 // focus stop, not a widget per tab); the commands do the same from
 // the keyboard.
-// ponytail: zui's tabBar takes labels only, so a modified file's tab
-// says so with "● " in its label (read as "black circle"); two files of
-// one name aren't told apart by their folders. Both with a richer tab.
+// A modified file's tab has zui's dot in its close button's place
+// (`Options.modified`), described "Modified".
+// ponytail: two files of one name aren't told apart by their folders;
+// zui's tabs take a label alone, a second line or a suffix would.
 
 const divider = @import("../divider.zig");
 const std = @import("std");
@@ -109,9 +110,12 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         .settings => "Settings",
         .plugin => try std.fmt.allocPrint(f.arena, "Plugin: {s}", .{v.pluginTabTitle()}),
     };
-    for (list, labels[off..]) |o, *l| {
+    const modified = try f.arena.alloc(bool, list.len + off);
+    @memset(modified[0..off], false);
+    for (list, labels[off..], modified[off..]) |o, *l, *m| {
         const name = if (o.doc.isUntitled()) "Untitled" else std.fs.path.basename(o.doc.path);
-        l.* = if (o.doc.modified()) try std.fmt.allocPrint(f.arena, "● {s}", .{name}) else name;
+        l.* = name;
+        m.* = o.doc.modified();
         if (v.md_preview_shown and v.document == &o.doc) l.* = try std.fmt.allocPrint(f.arena, "Preview {s}", .{name});
     }
     // Edited, the preview's file has a tab of its own (#142).
@@ -121,10 +125,10 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     const before: ?usize = if (v.welcome_shown) 0 else if (v.about_shown) @intFromBool(v.welcome) else if (v.settings_shown) @as(usize, @intFromBool(v.welcome)) + @intFromBool(v.about) else if (v.plugin_tab_shown) off - 1 else if (shownIndex(v)) |i| i + off else null;
     var sel = before orelse 0;
     const first_node = f.semantics.nodes.items.len;
-    const r = try zui.widgets.tabBar(f, @src(), rect, labels, &sel, .{ .label = "Open Files", .closable = true, .reorder = true, .icons = tab_icons });
+    const r = try zui.widgets.tabBar(f, @src(), rect, labels, &sel, .{ .label = "Open Files", .closable = true, .reorder = true, .icons = tab_icons, .modified = modified });
     // The preview tab says so.
-    // ponytail: zui 0.5's tabs draw no italic label; the description
-    // tells it apart until a richer tab (forinda/z-ui#670).
+    // ponytail: zui's tabs draw no italic label; the description tells
+    // it apart until they can.
     if (v.preview) |p| if (std.mem.indexOfScalar(*Files.Open, list, p)) |i| {
         var k: usize = 0;
         for (f.semantics.nodes.items[first_node..]) |*n| if (n.role == .tab) {

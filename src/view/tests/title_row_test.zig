@@ -119,3 +119,41 @@ test "title row: swala's frame: the line under the row runs under the menus too,
     // Under "File", as at the window's right edge.
     try std.testing.expectEqual(at(b, 799, y), at(b, @intFromFloat(bar.bounds.x + 10), y));
 }
+
+test "title row: the desktop's button layout puts close on the left, before the logo and the menus" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    h.ui.title_bar = .app;
+    h.w.offers_decorations = false;
+    h.w.decorations = .client;
+    h.ui.system.button_layout = .{ .start = .{ .close, null, null }, .end = .{ .minimize, .maximize, null } };
+    try h.w.resize(800, 300, 1);
+    try h.frame();
+    const bar = menuBar(&h.ui) orelse return error.TestNoMenuBar;
+    const close = nodeOf(&h.ui, .button, "Close") orelse return error.TestNoClose;
+    const minimize = nodeOf(&h.ui, .button, "Minimize") orelse return error.TestNoMinimize;
+    try std.testing.expect(close.bounds.x + close.bounds.w <= bar.bounds.x);
+    try std.testing.expect(minimize.bounds.x > bar.bounds.x + bar.bounds.w);
+}
+
+test "title row: a window too narrow for the logo and \"…\": the logo goes first, the menus never cover the buttons" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    h.ui.title_bar = .app;
+    h.w.offers_decorations = false;
+    h.w.decorations = .client;
+    h.ui.system.button_layout = .{ .start = .{ .close, null, null }, .end = .{ .minimize, .maximize, null } };
+    var w: i32 = 60;
+    while (w <= 260) : (w += 10) {
+        try h.w.resize(w, 300, 1);
+        try h.frame();
+        const bar = menuBar(&h.ui) orelse continue;
+        for ([_][]const u8{ "Close", "Minimize", "Maximize" }) |name| {
+            const b = nodeOf(&h.ui, .button, name) orelse continue;
+            // Each button the row has is clear of the menus.
+            try std.testing.expect(b.bounds.x + b.bounds.w <= bar.bounds.x or b.bounds.x >= bar.bounds.x + bar.bounds.w);
+        }
+    }
+}

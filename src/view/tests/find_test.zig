@@ -505,15 +505,13 @@ test "a new tab width moves the caret's column at once" {
     try std.testing.expectEqual(2, try h.view.caretColumn(arena.allocator(), 1));
 }
 
-// ponytail: below some 240 px zui's find bar places its buttons outside
-// the window (forinda/z-ui#627); swala's own bar fitted down to 2 px.
 test "the find bar's controls stay inside it in a narrow window" {
     var h: Harness = undefined;
     try h.init("cat");
     defer h.deinit();
     h.key(.h, .{ .ctrl = true });
     try h.frame();
-    for ([_]f32{ 240, 300 }) |width| {
+    for ([_]f32{ 2, 40, 100, 160, 200, 240, 300 }) |width| {
         var f = try h.ui.begin(width, 120, 1);
         try h.view.build(&f);
         try f.end();
@@ -524,4 +522,42 @@ test "the find bar's controls stay inside it in a narrow window" {
             };
         };
     }
+}
+
+test "with motion on, the find bar slides in and what's typed right after Ctrl+F lands in its query" {
+    var h: Harness = undefined;
+    try h.init("ab");
+    defer h.deinit();
+    h.ui.reduced_motion = false;
+    h.key(.f, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("c") });
+    try h.frame();
+    // Sliding in: not all of it shows yet.
+    const first = h.view.find_bar.shown;
+    h.w.advance(16);
+    h.w.inject(.{ .text = .init("a") });
+    try h.frame();
+    try std.testing.expectEqualStrings("ca", h.view.find_bar.find.query.items);
+    try expectContents(&h, "ab");
+    h.w.advance(1000);
+    try h.frame();
+    try std.testing.expect(first < h.view.find_bar.shown);
+}
+
+test "a search still running: the count says so, and finding none yet isn't an error" {
+    var h: Harness = undefined;
+    try h.init("cat dog\ncat\ncat");
+    defer h.deinit();
+    try h.w.resize(600, 120, 1); // room for the count
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    h.w.inject(.{ .text = .init("cat") });
+    try h.frame();
+    h.view.editor.finder.done = false; // a background search not done
+    try h.frame();
+    try std.testing.expectEqualStrings("1 of at least 3", findCount(&h.ui));
+    h.view.editor.finder.matches.clearRetainingCapacity();
+    try h.frame();
+    try std.testing.expectEqualStrings("Searching", findCount(&h.ui));
+    try std.testing.expect(nodeOf(&h.ui, .text_input, "Find").?.state.invalid == false);
 }

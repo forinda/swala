@@ -131,8 +131,9 @@ test "tabs: a modified file's tab says so" {
     h.w.inject(.{ .text = .init("x") });
     try h.frame();
     try h.frame();
-    _ = nodeOf(&h.ui, .tab, "● a.txt") orelse return error.TestExpectedModifiedTab;
-    _ = nodeOf(&h.ui, .tab, "b.txt") orelse return error.TestExpectedTab;
+    // zui's dot in the close button's place, described for screen readers.
+    try std.testing.expectEqualStrings("Modified", (nodeOf(&h.ui, .tab, "a.txt") orelse return error.TestExpectedModifiedTab).description);
+    try std.testing.expectEqualStrings("", (nodeOf(&h.ui, .tab, "b.txt") orelse return error.TestExpectedTab).description);
 }
 
 test "tabs: Ctrl+W closes the shown file, the next one shown; the last closed leaves the group empty (#411)" {
@@ -278,7 +279,7 @@ test "tabs: closing a modified tab that isn't shown shows it, then asks" {
     const r = nodeOf(&h.ui, .tab, "c.txt").?.bounds;
     h.w.inject(.{ .pointer_motion = .{ .x = r.x + r.w / 2, .y = r.y + r.h / 2 } });
     try h.frame();
-    h.clickNode(.button, "Close ● c.txt");
+    h.clickNode(.button, "Close c.txt"); // hovered: the close button in the dot's place
     try h.frame();
     try h.frame();
     try std.testing.expect(h.view.close_dialog);
@@ -318,7 +319,7 @@ test "tabs: Untitled with changes no longer stops another file opening" {
     try std.testing.expect(try h.view.openPath(t.path_buf[1][0 .. h.view.project.root.len + "/b.txt".len]));
     try std.testing.expectEqualStrings("b.txt", shown(&h));
     try h.frame();
-    _ = nodeOf(&h.ui, .tab, "● Untitled") orelse return error.TestExpectedUntitled;
+    try std.testing.expectEqualStrings("Modified", (nodeOf(&h.ui, .tab, "Untitled") orelse return error.TestExpectedUntitled).description);
 }
 
 test "tabs: the strip's row is filled, not see-through between tabs" {

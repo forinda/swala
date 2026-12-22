@@ -3,14 +3,13 @@
 //! The window's top row (#135). Where swala draws its own frame (GNOME:
 //! no server-side decorations), one row as VS Code, GNOME Builder and
 //! JetBrains IDEs have: swala's logo and the menu bar on the left, the
-//! window's title in the middle, the window buttons on the right, the
+//! window's title in the middle, the window buttons where the desktop's
+//! button layout puts them (GNOME's `button-layout`: the right by
+//! default, some or all before the logo), the
 //! blank space a drag area (drag moves, double click maximizes, right
 //! click opens the window menu; zui's `dragArea`). Where the desktop
 //! draws the frame (KDE), or in full screen, the row is the menu bar
 //! alone. Titles read `● file — folder — swala` (VS Code's).
-// ponytail: the window buttons stay on the right; the desktop's button
-// layout needs zui's `windowControlsStart` (forinda/z-ui#667), coming with
-// the next zui release.
 
 const divider = @import("../divider.zig");
 const std = @import("std");
@@ -67,21 +66,30 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, state: menu_ba
     try f.draw(.{ .rect = .{ .bounds = rect, .color = f.theme.colors.surface } });
     // Built first, so the menus and buttons over it take their clicks.
     try zui.widgets.dragArea(f, @src(), rect, .{});
-    const logo = @round(rect.h - 12 * s);
-    const lx = rect.x + 8 * s;
-    if (zui.media.svg.parse(f.arena, welcome.logo_svg, .{})) |doc| {
-        try doc.draw(.{ .x = lx, .y = rect.y + (rect.h - logo) / 2, .w = logo, .h = logo }, f);
-    } else |_| {}
-    const menus_x = lx + logo + 4 * s;
+    // The buttons the desktop puts at the start, before the logo.
+    const start = try zui.widgets.windowControlsStart(f, @src(), rect, .{});
     // The buttons first: the menus get the room they leave (#171).
     const used = try zui.widgets.windowControls(f, @src(), rect, .{});
-    const menus_w = menu_bar.fit(f, @max(0, rect.x + rect.w - used - menus_x)).width;
-    const entry = try menu_bar.build(f, .{ .x = menus_x, .y = rect.y, .w = menus_w, .h = rect.h }, &v.keymap, state);
+    const end = rect.x + rect.w - used;
+    const logo = @round(rect.h - 12 * s);
+    const lx = rect.x + start + 8 * s;
+    // Too narrow for the logo and the "…" menu: the logo goes first, then
+    // the menus, never over the buttons.
+    const with_logo = lx + logo + 4 * s;
+    const show_logo = menu_bar.fit(f, @max(0, end - with_logo)).width <= end - with_logo;
+    if (show_logo) if (zui.media.svg.parse(f.arena, welcome.logo_svg, .{})) |doc| {
+        try doc.draw(.{ .x = lx, .y = rect.y + (rect.h - logo) / 2, .w = logo, .h = logo }, f);
+    } else |_| {};
+    const menus_x = if (show_logo) with_logo else rect.x + start;
+    const room = @max(0, end - menus_x);
+    const fits = menu_bar.fit(f, room).width;
+    const menus_w = if (fits <= room) fits else 0;
+    const entry = if (menus_w > 0) try menu_bar.build(f, .{ .x = menus_x, .y = rect.y, .w = menus_w, .h = rect.h }, &v.keymap, state) else null;
     // Centred in the row, clear of the menus on the left and the buttons
     // on the right.
     const side = @max(menus_x + menus_w - rect.x, used);
-    const room: zui.DrawList.Rect = .{ .x = rect.x + side, .y = rect.y, .w = rect.w - 2 * side, .h = rect.h };
-    if (room.w > 0) try zui.widgets.label(f, room, try title(v, f.arena), .{ .@"align" = .center, .color = if (f.focused) f.theme.colors.text else f.theme.colors.text_muted });
+    const middle: zui.DrawList.Rect = .{ .x = rect.x + side, .y = rect.y, .w = rect.w - 2 * side, .h = rect.h };
+    if (middle.w > 0) try zui.widgets.label(f, middle, try title(v, f.arena), .{ .@"align" = .center, .color = if (f.focused) f.theme.colors.text else f.theme.colors.text_muted });
     // The region line under the row (#169), last: the menus' own
     // background would cover it.
     try divider.horizontal(f, rect.x, rect.y + rect.h - line, rect.w);

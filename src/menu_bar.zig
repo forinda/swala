@@ -132,7 +132,8 @@ pub const State = struct {
     terminal_shown: bool = false,
     /// The desktop has a file dialog (File › Open… enabled).
     can_open: bool = true,
-    /// The text has the keys (Edit's text items enabled).
+    /// The text has the keys (Edit's text items act on it; else on the
+    /// field with them, `editOp`).
     text_keys: bool = true,
     /// What the shown file's language server does (#261): Go's items
     /// for it enabled only when it does.
@@ -147,18 +148,24 @@ pub const State = struct {
     outline_shown: bool = false,
 };
 
-/// Edit's items that act on the text with the keys: with a field
-/// (find) having them, they're disabled, as the field's own keys do them.
-// ponytail: zui has no way for an app to send Cut or Paste to one of its
-// fields (forinda/z-ui#665); with one, these would act on the field.
-fn textOnly(e: Entry) bool {
+/// What Edit's item `e` does to a text: with a field (find) having the
+/// keys, it's sent there (`zui.Ui.Frame.edit`), enabled only when the
+/// field takes it; with the text having them, it acts on the text.
+pub fn editOp(e: Entry) ?zui.Ui.EditOp {
     return switch (e) {
         .action => |a| switch (a) {
-            .cut, .copy, .paste => true,
-            .command => |c| c == .select_all or c == .undo or c == .redo,
-            else => false,
+            .cut => .cut,
+            .copy => .copy,
+            .paste => .paste,
+            .command => |c| switch (c) {
+                .select_all => .select_all,
+                .undo => .undo,
+                .redo => .redo,
+                else => null,
+            },
+            else => null,
         },
-        else => false,
+        else => null,
     };
 }
 
@@ -246,7 +253,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                     .toggle_outline => out.checked = state.outline_shown,
                     else => {},
                 }
-                if (textOnly(e)) out.disabled = !state.text_keys;
+                if (editOp(e)) |op| out.disabled = !state.text_keys and !f.canEdit(op);
             }
         }
         b.* = .{ .label = try title(f.arena, m.title, km), .items = items };

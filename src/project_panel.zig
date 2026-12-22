@@ -266,8 +266,9 @@ pub const ProjectPanel = struct {
         if (q.changed) again = true;
         var x = rect.x + gap + field_w + gap;
         // ponytail: short text on zui's toggle button, its node named
-        // in words after it; zui's find bar draws Lucide icons in its own
-        // private toggle, to export (forinda/z-ui#629 asks for its parts).
+        // in words after it; zui's find bar draws Lucide icons in a
+        // toggle of its own, not exported (`toggleButton` takes text
+        // only): an icon option there would let these match the bar's.
         inline for (.{ .{ "Aa", "Match Case", "case_sensitive" }, .{ "ab", "Match Whole Word", "whole_word" }, .{ ".*", "Use Regular Expression", "regex" } }, 0..) |t, i| {
             const on = &@field(p, t[2]);
             const r: zui.DrawList.Rect = .{ .x = x, .y = row1, .w = toggle_w, .h = ch };
