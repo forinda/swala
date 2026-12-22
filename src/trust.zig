@@ -39,6 +39,9 @@ pub const Trust = struct {
 
     /// Whether `folder` (absolute) is trusted: it or a folder it's in.
     pub fn trusts(t: *const Trust, folder: []const u8) bool {
+        // A path with `.` or `..` parts isn't where its text says: not
+        // trusted by its text (callers pass real paths).
+        if (std.fs.path.isAbsolute(folder) and !normal(folder)) return false;
         const f = std.mem.trimEnd(u8, folder, "/");
         for (t.folders.items) |p| {
             if (std.mem.eql(u8, p, "/")) return true;
@@ -108,6 +111,13 @@ pub const Trust = struct {
 };
 
 /// An absolute path on one line that fits.
+/// No `.` or `..` part.
+fn normal(path: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, path, '/');
+    while (parts.next()) |p| if (std.mem.eql(u8, p, ".") or std.mem.eql(u8, p, "..")) return false;
+    return true;
+}
+
 fn usable(path: []const u8) bool {
     return path.len >= 1 and path.len <= std.fs.max_path_bytes and std.fs.path.isAbsolute(path) and
         std.mem.indexOfAny(u8, path, "\n\r\x00") == null;
@@ -125,6 +135,16 @@ test "trust: a folder trusted trusts those inside it, not its neighbours" {
     try testing.expect(!t.trusts("/home/u"));
     try t.set(testing.allocator, "/home/u/work", false);
     try testing.expect(!t.trusts("/home/u/work/app"));
+}
+
+test "trust: a path with . or .. parts isn't trusted by its text (#444 review)" {
+    var t: Trust = .{};
+    defer t.deinit(testing.allocator);
+    try t.set(testing.allocator, "/t", true);
+    try testing.expect(t.trusts("/t/a"));
+    try testing.expect(!t.trusts("/t/../evil"));
+    try testing.expect(!t.trusts("/t/./a"));
+    try testing.expect(!t.trusts("/t/a/.."));
 }
 
 test "trust: read back as written; lines that aren't absolute paths left out" {
