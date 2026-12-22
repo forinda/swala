@@ -367,6 +367,7 @@ const Job = struct {
                 .progress = .{ .ctx = j, .say = heard },
                 .cancel = &j.cancel,
                 .allow_local = j.trusted,
+                .prune = try userPrune(a, j.io, j.places),
             }, &f) catch |e| return switch (e) {
                 error.Cancelled => if (j.untrusted.load(.acquire)) j.say(.warning, "Pull stopped: the folder isn't trusted now.", .{}) else j.say(.info, "Pull cancelled.", .{}),
                 error.OutOfMemory => error.OutOfMemory,
@@ -410,6 +411,7 @@ const Job = struct {
                 .progress = .{ .ctx = j, .say = heard },
                 .cancel = &j.cancel,
                 .allow_local = j.trusted,
+                .prune = try userPrune(a, j.io, j.places),
             }, &f) catch |e| switch (e) {
                 error.Cancelled => return if (j.untrusted.load(.acquire)) j.say(.warning, "Fetch stopped: the folder isn't trusted now.", .{}) else j.say(.info, "Fetch cancelled.", .{}),
                 error.OutOfMemory => return error.OutOfMemory,
@@ -486,6 +488,13 @@ fn configValues(a: std.mem.Allocator, io: std.Io, places: git_config.Places, rep
         try out.appendSlice(a, try git_config.all(a, text, section, key));
     }
     return out.items;
+}
+
+/// The user's own `fetch.prune` (their git config files, the last one
+/// set); the repository's and `remote.<name>.prune` are `Remote.prune`.
+fn userPrune(a: std.mem.Allocator, io: std.Io, places: git_config.Places) !bool {
+    const v = try configValues(a, io, places, null, "fetch", "prune");
+    return if (v.len > 0) fetch.configBool(v[v.len - 1]) orelse false else false;
 }
 
 /// The user's git config files, then `repo_config`.
@@ -780,6 +789,22 @@ test "sshCommand: an empty or relative XDG_CONFIG_HOME reads ~/.config/git/confi
         const got = try sshCommand(arena.allocator(), std.testing.io, &env, .{ .home = home, .xdg_config_home = x }, null);
         try std.testing.expectEqualStrings("wrap-ssh", got orelse "");
     }
+}
+
+test "userPrune (#478 review): the user's fetch.prune, the last file's winning" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const home = rb[0..try tmp.dir.realPathFile(std.testing.io, ".", &rb)];
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const places: git_config.Places = .{ .home = home };
+    try std.testing.expect(!try userPrune(arena.allocator(), std.testing.io, places));
+    try tmp.dir.createDirPath(std.testing.io, ".config/git");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".config/git/config", .data = "[fetch]\n\tprune = false\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".gitconfig", .data = "[fetch]\n\tprune = true\n" });
+    try std.testing.expect(try userPrune(arena.allocator(), std.testing.io, places));
 }
 
 test "sshProgram (#463): GIT_SSH after GIT_SSH_COMMAND and core.sshCommand" {

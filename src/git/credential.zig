@@ -198,14 +198,17 @@ pub fn gitPath(a: std.mem.Allocator, io: std.Io, path_env: ?[]const u8, windows:
     return null;
 }
 
-/// The stop-aware end of a helper on Linux (#470): one read per wakeup,
-/// `stop` looked at before each and while it exits after its answer; set,
-/// its process group killed. The child reaped here, never by `wait`.
-fn finishStoppable(gpa: std.mem.Allocator, io: std.Io, child: *std.process.Child, stop: *const std.atomic.Value(bool), out: *std.ArrayList(u8)) !void {
+/// The stop-aware run of a helper on Linux (#470): `input` written and
+/// its answer read a piece per wakeup, `stop` looked at before each and
+/// while it exits after its answer; set, its process group killed. The
+/// child reaped here, never by `wait`.
+fn finishStoppable(gpa: std.mem.Allocator, io: std.Io, child: *std.process.Child, stop: *const std.atomic.Value(bool), input: []const u8, out: *std.ArrayList(u8)) !void {
     const linux = std.os.linux;
     const pid = child.id.?;
     const fd = child.stdout.?.handle;
     defer {
+        if (child.stdin) |f| f.close(io);
+        child.stdin = null;
         child.stdout.?.close(io);
         child.stdout = null;
     }
@@ -214,6 +217,31 @@ fn finishStoppable(gpa: std.mem.Allocator, io: std.Io, child: *std.process.Child
         _ = linux.kill(-pid, .KILL);
         while (linux.errno(linux.wait4(pid, @ptrCast(&status), 0, null)) == .INTR) {}
     }
+    // A helper that doesn't read its input: written as far as it goes,
+    // never blocking past a stop (#478 review).
+    const in_fd = child.stdin.?.handle;
+    const flags = linux.fcntl(in_fd, linux.F.GETFL, 0);
+    _ = linux.fcntl(in_fd, linux.F.SETFL, flags | @as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
+    var sent: usize = 0;
+    while (sent < input.len) {
+        if (stop.load(.acquire)) return error.Cancelled;
+        var pfd = [_]linux.pollfd{.{ .fd = in_fd, .events = linux.POLL.OUT, .revents = 0 }};
+        const p = linux.poll(&pfd, 1, 50);
+        switch (linux.errno(p)) {
+            .SUCCESS => {},
+            .INTR => continue,
+            else => return error.HelperFailed,
+        }
+        if (p == 0) continue;
+        const n = linux.write(in_fd, input[sent..].ptr, input.len - sent);
+        switch (linux.errno(n)) {
+            .SUCCESS => sent += n,
+            .INTR, .AGAIN => {},
+            else => break, // it closed its input: the rest unread
+        }
+    }
+    child.stdin.?.close(io);
+    child.stdin = null;
     var buf: [4096]u8 = undefined;
     while (true) {
         if (stop.load(.acquire)) return error.Cancelled;
@@ -254,7 +282,8 @@ fn finishStoppable(gpa: std.mem.Allocator, io: std.Io, child: *std.process.Child
 /// How helper `h` runs with `action`, in `a`; null when it can't here.
 /// Through `/bin/sh -c` as git runs it; on Windows (#470) without a
 /// shell: a name as `git credential-<name>`, an absolute path as that
-/// program, their words split at spaces.
+/// program (to its first word with a program's extension; a path with
+/// spaces and none passed over), their words split at spaces.
 // ponytail: on Windows a `!` command, or words in quotes, would need Git
 // for Windows' `sh`: passed over (logged); found and used, they'd run.
 pub fn argv(a: std.mem.Allocator, h: []const u8, action: []const u8, windows: bool, git: ?[]const u8) error{OutOfMemory}!?[]const []const u8 {
@@ -270,8 +299,22 @@ pub fn argv(a: std.mem.Allocator, h: []const u8, action: []const u8, windows: bo
     if (h[0] == '!' or std.mem.indexOfAny(u8, h, "\"'") != null) return null;
     var out: std.ArrayList([]const u8) = .empty;
     if (std.fs.path.isAbsoluteWindows(h) or std.fs.path.isAbsolutePosix(h)) {
-        // A path may hold spaces ("C:/Program Files/…"): taken whole.
-        try out.append(a, h);
+        // A path may hold spaces ("C:/Program Files/…"): the program
+        // runs to the first word ending in a program's extension, the
+        // words after it its own. With none and a space, the program
+        // can't be told from its words: passed over, never guessed at
+        // the first space (that would run a planted `C:/Program.exe`,
+        // CWE-428).
+        var end: ?usize = if (std.mem.indexOfAny(u8, h, " \t") == null) h.len else null;
+        var words = std.mem.tokenizeAny(u8, h, " \t");
+        while (words.next()) |w| if (isProgram(w)) {
+            end = words.index;
+            break;
+        };
+        const prog_end = end orelse return null;
+        try out.append(a, h[0..prog_end]);
+        var rest = std.mem.tokenizeAny(u8, h[prog_end..], " \t");
+        while (rest.next()) |w| try out.append(a, w);
     } else {
         var words = std.mem.tokenizeAny(u8, h, " \t");
         // Found by absolute path (`gitPath`): Windows would take a
@@ -282,6 +325,12 @@ pub fn argv(a: std.mem.Allocator, h: []const u8, action: []const u8, windows: bo
     }
     try out.append(a, action);
     return out.items;
+}
+
+fn isProgram(word: []const u8) bool {
+    const ext = std.fs.path.extension(word);
+    for ([_][]const u8{ ".exe", ".com", ".bat", ".cmd" }) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return true;
+    return false;
 }
 
 /// Runs helper `h` with `action`, `c` on its stdin, its stdout (at most
@@ -310,11 +359,11 @@ fn runHelper(gpa: std.mem.Allocator, io: std.Io, h: []const u8, action: []const 
     // A group of its own (Linux): a stop kills what it started too, so
     // nothing holds its stdout open.
     var child = try std.process.spawn(io, .{ .argv = args, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore, .pgid = if (builtin.os.tag == .linux) 0 else null });
+    if (builtin.os.tag == .linux) if (c.stop) |stop| return finishStoppable(gpa, io, &child, stop, input.items, out);
     // A helper that doesn't read its input: written as far as it goes.
     child.stdin.?.writeStreamingAll(io, input.items) catch {};
     child.stdin.?.close(io);
     child.stdin = null;
-    if (builtin.os.tag == .linux) if (c.stop) |stop| return finishStoppable(gpa, io, &child, stop, out);
     readAll(gpa, io, child.stdout.?, out) catch |e| {
         child.kill(io); // reaps it too: no wait after
         return e;
@@ -485,6 +534,15 @@ test "argv (#470): on Windows a helper runs without a shell: git's own by name, 
         .{ .h = "manager", .want = &.{ "C:/Git/cmd/git.exe", "credential-manager", "get" } },
         .{ .h = "store --file C:/x/creds", .want = &.{ "C:/Git/cmd/git.exe", "credential-store", "--file", "C:/x/creds", "get" } },
         .{ .h = "C:/Program Files/Git/mingw64/bin/git-credential-manager.exe", .want = &.{ "C:/Program Files/Git/mingw64/bin/git-credential-manager.exe", "get" } },
+        // A path's own words: after its program (#478 review).
+        .{ .h = "C:/tools/helper.exe --profile work", .want = &.{ "C:/tools/helper.exe", "--profile", "work", "get" } },
+        .{ .h = "C:/Program Files/h.EXE --profile work", .want = &.{ "C:/Program Files/h.EXE", "--profile", "work", "get" } },
+        // No program's extension and a space: which part is the program
+        // can't be told, and guessing the first space would run a planted
+        // `C:/Program.exe` for "C:/Program Files/…" (CWE-428). Passed over.
+        .{ .h = "C:/tools/helper --profile", .want = null },
+        .{ .h = "C:/Program Files/helper", .want = null },
+        .{ .h = "C:/tools/helper", .want = &.{ "C:/tools/helper", "get" } },
         .{ .h = "!f() { echo x; }; f", .want = null },
         .{ .h = "store --file \"C:/a b\"", .want = null },
     }) |c| {
@@ -523,6 +581,31 @@ test "a helper that hangs is stopped by its stop flag, what it started too (#470
     const ms = @divTrunc(std.Io.Clock.awake.now(testing.io).nanoseconds - started.nanoseconds, std.time.ns_per_ms);
     try testing.expect(ms < 5000);
     try testing.expect(c.password == null);
+}
+
+test "a helper that never reads its input is stopped by its stop flag while it's being written (#478 review)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var stop: std.atomic.Value(bool) = .init(false);
+    var c: Credential = .{ .gpa = testing.allocator, .protocol = "https", .host = "x.org", .stop = &stop };
+    defer c.deinit();
+    c.username = try testing.allocator.dupe(u8, "u");
+    // Past a pipe's 64 KiB: the write blocks while nothing reads.
+    const pw = try testing.allocator.alloc(u8, 256 << 10);
+    @memset(pw, 'p');
+    c.password = pw;
+    const Stopper = struct {
+        fn run(s: *std.atomic.Value(bool)) void {
+            testing.io.sleep(.fromMilliseconds(150), .awake) catch {};
+            s.store(true, .release);
+        }
+    };
+    const t = try std.Thread.spawn(.{}, Stopper.run, .{&stop});
+    defer t.join();
+    const started = std.Io.Clock.awake.now(testing.io);
+    const list = [_][]const u8{"!sleep 30; true"};
+    try testing.expectError(error.Cancelled, approve(testing.io, &list, &c));
+    const ms = @divTrunc(std.Io.Clock.awake.now(testing.io).nanoseconds - started.nanoseconds, std.time.ns_per_ms);
+    try testing.expect(ms < 5000);
 }
 
 test "a CR or any control character in the protocol, host or username is refused before a helper runs (#470: CVE-2024-50338, CVE-2024-52006)" {
