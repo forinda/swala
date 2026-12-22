@@ -283,3 +283,73 @@ test "pull, sync (#453): disabled with why while a job runs; publish_branch only
     try r.settle();
     try r.expectNotice("Published feature to origin");
 }
+
+test "pull (#453 review): a pull that ends after another folder opened moves nothing there" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try gitDo(r.them, &.{ "pull", "-q", "origin", "main" });
+    try r.commitIn(r.them);
+    try gitDo(r.them, &.{ "push", "-q", "origin", "main" });
+    // A second clone, behind the server too.
+    var other_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const other = try std.fmt.bufPrint(&other_buf, "{s}/other", .{r.root});
+    try gitDo(r.root, &.{ "clone", "-q", r.srv, other });
+    try gitDo(other, &.{ "reset", "-q", "--hard", "HEAD~1" });
+    const before = try rev(other, "main");
+    defer std.testing.allocator.free(before);
+    try harness.runJsonForTest(&r.h.view, "{\"pull\": {}}");
+    try r.h.view.setProject(null, other);
+    // Source Control shown there too (a folder opened hides it).
+    if (!r.h.view.scm.shown) try harness.runJsonForTest(&r.h.view, "{\"toggle_source_control\": {}}");
+    try r.settle();
+    try r.expectNotice("another folder");
+    const after = try rev(other, "main");
+    defer std.testing.allocator.free(after);
+    try std.testing.expectEqualStrings(before, after);
+}
+
+test "pull (#453 review): trust taken back before the fast-forward stops it" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try gitDo(r.them, &.{ "pull", "-q", "origin", "main" });
+    try r.commitIn(r.them);
+    try gitDo(r.them, &.{ "push", "-q", "origin", "main" });
+    try r.h.view.trust.set(std.testing.allocator, r.dst, true);
+    const before = try rev(r.dst, "main");
+    defer std.testing.allocator.free(before);
+    try harness.runJsonForTest(&r.h.view, "{\"pull\": {}}");
+    // The fetch done, no frame yet: then trust goes.
+    var n: usize = 0;
+    while (!r.h.view.fetcher.job.?.done.load(.acquire)) : (n += 1) {
+        if (n > 20000) return error.TestTimeout;
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    try r.h.view.trust.set(std.testing.allocator, r.dst, false);
+    try r.settle();
+    try r.expectNotice("trusted");
+    const after = try rev(r.dst, "main");
+    defer std.testing.allocator.free(after);
+    try std.testing.expectEqualStrings(before, after);
+}
+
+test "pull, sync (#453 review): another repository than the job's isn't fast-forwarded; Sync's push refuses another branch" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var buf: [600]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try std.testing.expectEqual(@import("../branches.zig").Pulled.stopped, try @import("../branches.zig").fastForward(&r.h.view, "main", "/elsewhere/.git", &w));
+    try r.expectNotice("another repository");
+    try r.commitIn(r.dst);
+    try gitDo(r.dst, &.{ "checkout", "-q", "-b", "feature" });
+    try @import("../fetching.zig").startSyncPush(&r.h.view, "main", "");
+    try r.settle();
+    try r.expectNotice("isn't checked out now");
+    const theirs = try rev(r.srv, "main");
+    defer std.testing.allocator.free(theirs);
+    const ours = try rev(r.dst, "main");
+    defer std.testing.allocator.free(ours);
+    try std.testing.expect(!std.mem.eql(u8, theirs, ours));
+}

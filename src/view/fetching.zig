@@ -141,6 +141,13 @@ const Job = struct {
     prefix_len: usize = 0,
     /// Sync's push: the job is still the Sync the person pressed.
     of_sync: bool = false,
+    /// Pull: the repository fetched into (its git folder), which the
+    /// fast-forward must find again (#453 review).
+    git_dir_buf: [std.fs.max_path_bytes]u8 = undefined,
+    git_dir_len: usize = 0,
+    /// Sync's push: the branch pulled, which HEAD must still be on.
+    expect_buf: [256]u8 = undefined,
+    expect_len: usize = 0,
 
     const Tone = enum { info, warning, none };
 
@@ -196,6 +203,8 @@ const Job = struct {
         var hb: [512]u8 = undefined;
         const head = repo.head(&hb) catch return j.say(.warning, "Nothing to push: HEAD doesn't read.", .{});
         const branch = head.branch orelse return j.say(.warning, "Nothing to push: HEAD isn't on a branch (detached).", .{});
+        if (j.expect_len > 0 and !std.mem.eql(u8, branch, j.expect_buf[0..j.expect_len]))
+            return j.say(.warning, "Not pushed: {s} isn't checked out now (HEAD is on {s}).", .{ j.expect_buf[0..j.expect_len], branch });
         const remotes = try fetch.remotes(a, &repo);
         if (remotes.len == 0) return j.say(.warning, "Nowhere to push: this repository has no remotes.", .{});
         const config = @import("../git/refs.zig").readConfig(a, &repo) catch "";
@@ -283,6 +292,9 @@ const Job = struct {
                 error.Unsupported, error.Failed => j.say(.warning, "Not pulled: couldn't fetch {s}: {s}.", .{ remote.name, f.why() }),
             };
         }
+        if (repo.git_dir.len > j.git_dir_buf.len) return j.say(.warning, "Not pulled: the repository's path is too long.", .{});
+        @memcpy(j.git_dir_buf[0..repo.git_dir.len], repo.git_dir);
+        j.git_dir_len = repo.git_dir.len;
         @memcpy(j.ff_buf[0..branch.len], branch);
         j.ff_len = branch.len;
     }
@@ -449,6 +461,12 @@ fn start(v: *View, quiet: bool) !void {
 }
 
 fn startOp(v: *View, quiet: bool, op: Op) !void {
+    return startOpExpecting(v, quiet, op, "");
+}
+
+/// A job; a push refusing a HEAD that isn't on `expect` (when given).
+fn startOpExpecting(v: *View, quiet: bool, op: Op, expect: []const u8) !void {
+    if (expect.len > 256) return error.NameTooLong;
     const bg = v.project.background orelse return error.NoBackground;
     const gpa = v.editor.gpa;
     var env = if (v.files) |fs| if (fs.env) |e| try e.merged(gpa, v.project.root, &.{}) else try fallbackEnv(gpa) else try fallbackEnv(gpa);
@@ -477,6 +495,8 @@ fn startOp(v: *View, quiet: bool, op: Op) !void {
         .ssh_program = program,
         .wake = bg.wake,
     };
+    @memcpy(j.expect_buf[0..expect.len], expect);
+    j.expect_len = expect.len;
     j.setProgress("");
     j.thread = try std.Thread.spawn(.{}, Job.run, .{j});
     v.fetcher.job = j;
@@ -541,19 +561,30 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) void {
 /// Pull's second half, on the frame's thread: the branch fast-forwarded;
 /// Sync's push started from there, carrying what the pull said.
 fn pulled(v: *View, j: *Job) void {
+    // Acted on only where it was started, as trusted as it was then
+    // (#453 review): the folder open now may be another.
+    if (!v.hasProject() or !std.mem.eql(u8, v.project.root, j.root))
+        return v.say(.warning, "Not pulled: another folder is open now. Pull again there.", .{});
+    if (j.untrusted.load(.acquire) or (j.trusted and !v.trust.trusts(j.root)))
+        return v.say(.warning, "Not pulled: the folder isn't trusted now.", .{});
     var buf: [600]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
-    const how = @import("branches.zig").fastForward(v, j.ff_buf[0..j.ff_len], &w) catch |e| {
+    const how = @import("branches.zig").fastForward(v, j.ff_buf[0..j.ff_len], j.git_dir_buf[0..j.git_dir_len], &w) catch |e| {
         v.say(.warning, "Not pulled: {t}.", .{e});
         return;
     };
     const text = w.buffered();
     if (how == .stopped) return; // said
     if (j.op != .sync) return if (how == .forwarded_stale) v.say(.warning, "{s}", .{text}) else v.say(.info, "{s}", .{text});
-    startOp(v, false, .push) catch |e| return v.say(.warning, "{s} The push couldn't start: {t}.", .{ text, e });
+    startSyncPush(v, j.ff_buf[0..j.ff_len], text) catch |e| return v.say(.warning, "{s} The push couldn't start: {t}.", .{ text, e });
+}
+
+/// Sync's push: `branch` pushed, carrying `said` (the pull's words).
+pub fn startSyncPush(v: *View, branch: []const u8, said: []const u8) !void {
+    try startOpExpecting(v, false, .push, branch);
     const p = v.fetcher.job.?;
-    const n = @min(text.len, p.prefix_buf.len);
-    @memcpy(p.prefix_buf[0..n], text[0..n]);
+    const n = @min(said.len, p.prefix_buf.len);
+    @memcpy(p.prefix_buf[0..n], said[0..n]);
     p.prefix_len = n;
     p.of_sync = true;
 }

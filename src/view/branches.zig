@@ -748,11 +748,12 @@ pub const Pulled = enum { up_to_date, forwarded, forwarded_stale, stopped };
 /// to its upstream as just fetched, the files with it (`moveTo`: refused,
 /// naming them, when local changes or unsaved edits would be lost). A
 /// branch that has diverged is said and left to git (`git pull
-/// --ff-only`). What happened is written to `out` unless `stopped`,
+/// --ff-only`). Only in `git_dir`, the repository the fetch went
+/// into. What happened is written to `out` unless `stopped`,
 /// which says its own words.
 // ponytail: fast-forwards only; a merge or rebase comes with the commit
 // story.
-pub fn fastForward(v: *View, branch: []const u8, out: *std.Io.Writer) !Pulled {
+pub fn fastForward(v: *View, branch: []const u8, git_dir: []const u8, out: *std.Io.Writer) !Pulled {
     const gpa = v.editor.gpa;
     v.branches.stale_len = 0;
     var repo = openRepo(v) orelse {
@@ -760,6 +761,11 @@ pub fn fastForward(v: *View, branch: []const u8, out: *std.Io.Writer) !Pulled {
         return .stopped;
     };
     defer repo.deinit();
+    // The repository the fetch went into, and no other (#453 review).
+    if (!std.mem.eql(u8, repo.git_dir, git_dir)) {
+        v.say(.warning, "Not pulled: the folder open is in another repository now. Pull again there.", .{});
+        return .stopped;
+    }
     defer changed(v);
     var hb: [512]u8 = undefined;
     const head = (repo.head(&hb) catch null) orelse {
