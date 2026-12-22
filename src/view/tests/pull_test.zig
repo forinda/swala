@@ -353,3 +353,24 @@ test "pull, sync (#453 review): another repository than the job's isn't fast-for
     defer std.testing.allocator.free(ours);
     try std.testing.expect(!std.mem.eql(u8, theirs, ours));
 }
+
+test "push, pull (#463): a remote on this machine, through git's own services and no ssh" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try gitDo(r.dst, &.{ "remote", "set-url", "origin", r.srv });
+    r.h.view.fetcher.ssh_program = "/nonexistent/ssh";
+    try r.commitIn(r.dst);
+    try harness.runJsonForTest(&r.h.view, "{\"push\": {}}");
+    try r.settle();
+    try r.expectNotice("Pushed main to origin.");
+    try expectSame(r.dst, "main", r.srv, "main");
+    try gitDo(r.srv, &.{ "fsck", "--strict", "--no-progress" });
+    try gitDo(r.them, &.{ "pull", "-q", "origin", "main" });
+    try r.commitIn(r.them);
+    try gitDo(r.them, &.{ "push", "-q", "origin", "main" });
+    try harness.runJsonForTest(&r.h.view, "{\"pull\": {}}");
+    try r.settle();
+    try r.expectNotice("Pulled 1 commit from origin/main into main.");
+    try expectSame(r.dst, "main", r.srv, "main");
+}

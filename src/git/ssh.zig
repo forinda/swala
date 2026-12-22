@@ -167,18 +167,41 @@ pub const Conn = struct {
         var env = try opts.environ.clone(gpa);
         defer env.deinit();
         try env.put("GIT_PROTOCOL", "version=2");
+        return start(gpa, io, argv.items, &env, url.host);
+    }
+
+    /// A remote on this machine (#463): git's own `git-upload-pack
+    /// <path>` (or `git-receive-pack`) from the environment's `PATH`,
+    /// over the same pipes as ssh, as git's local transport runs it: no
+    /// shell, `GIT_PROTOCOL=version=2`, and the variables that would
+    /// point it at another repository (`GIT_DIR`, …) left out.
+    pub fn openLocal(gpa: std.mem.Allocator, io: std.Io, path: []const u8, service: http.Service, environ: *const std.process.Environ.Map) Error!*Conn {
+        if (path.len == 0 or path[0] == '-') return error.InvalidUrl;
+        for (path) |ch| if (ch < 0x20 or ch == 0x7f) return error.InvalidUrl;
+        var env = try environ.clone(gpa);
+        defer env.deinit();
+        for (local_repo_env) |k| _ = env.swapRemove(k);
+        try env.put("GIT_PROTOCOL", "version=2");
+        return start(gpa, io, &.{ service.name(), path }, &env, "the local repository");
+    }
+
+    /// What git's local transport unsets (`local_repo_env`).
+    const local_repo_env = [_][]const u8{ "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR" };
+
+    /// `argv` spawned with its three pipes, stderr read on a thread.
+    fn start(gpa: std.mem.Allocator, io: std.Io, argv: []const []const u8, env: *const std.process.Environ.Map, host: []const u8) Error!*Conn {
         const c = try gpa.create(Conn);
         errdefer gpa.destroy(c);
         c.* = .{
             .gpa = gpa,
             .io = io,
-            .child = std.process.spawn(io, .{ .argv = argv.items, .environ_map = &env, .stdin = .pipe, .stdout = .pipe, .stderr = .pipe }) catch |e| return switch (e) {
+            .child = std.process.spawn(io, .{ .argv = argv, .environ_map = env, .stdin = .pipe, .stdout = .pipe, .stderr = .pipe }) catch |e| return switch (e) {
                 error.OutOfMemory => error.OutOfMemory,
                 else => error.Spawn,
             },
-            .host_len = @min(url.host.len, 256),
+            .host_len = @min(host.len, 256),
         };
-        @memcpy(c.host_buf[0..c.host_len], url.host[0..c.host_len]);
+        @memcpy(c.host_buf[0..c.host_len], host[0..c.host_len]);
         c.in = c.child.stdout.?.readerStreaming(io, &c.rbuf);
         c.out = c.child.stdin.?.writerStreaming(io, &c.wbuf);
         if (comptime builtin.os.tag == .linux) {

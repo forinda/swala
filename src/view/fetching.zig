@@ -27,8 +27,7 @@
 //! `credential.helper` from the user's git config files, and from the
 //! repository's own config only in a trusted folder.
 // ponytail: every remote, one after another; no picking one (`git fetch
-// <remote>`) until the remotes view (#454); `GIT_SSH` (a program, not a
-// command) isn't read.
+// <remote>`) until the remotes view (#454).
 
 const std = @import("std");
 const zui = @import("zui");
@@ -230,7 +229,7 @@ const Job = struct {
         var p: push.Push = .{ .arena = .init(j.gpa) };
         defer p.deinit();
         push.pushBranch(j.gpa, j.io, &repo, remote, branch, .{ .force = j.op == .force_push, .transport = .{
-            .ssh = .{ .command = command, .program = j.ssh_program, .environ = &j.env },
+            .ssh = .{ .command = command, .program = sshProgram(&j.env, command, j.ssh_program), .environ = &j.env },
             .http = .{ .helpers = helpers, .environ = &j.env },
             .progress = .{ .ctx = j, .say = heard },
             .cancel = &j.cancel,
@@ -282,7 +281,7 @@ const Job = struct {
             var f: fetch.Fetch = .{ .arena = .init(j.gpa) };
             defer f.deinit();
             fetch.fetch(j.gpa, j.io, &repo, remote, .{
-                .ssh = .{ .command = command, .program = j.ssh_program, .environ = &j.env },
+                .ssh = .{ .command = command, .program = sshProgram(&j.env, command, j.ssh_program), .environ = &j.env },
                 .http = .{ .helpers = helpers, .environ = &j.env },
                 .progress = .{ .ctx = j, .say = heard },
                 .cancel = &j.cancel,
@@ -311,6 +310,7 @@ const Job = struct {
         const helpers = try credential.helpers(a, j.io, j.places, repo_config);
         const command = try sshCommand(a, j.io, &j.env, j.places, repo_config);
         var made: usize = 0;
+        var pruned: usize = 0;
         var moved: usize = 0;
         var refused: std.ArrayList([]const u8) = .empty;
         var held: std.ArrayList([]const u8) = .empty;
@@ -323,7 +323,7 @@ const Job = struct {
             var f: fetch.Fetch = .{ .arena = .init(j.gpa) };
             defer f.deinit();
             fetch.fetch(j.gpa, j.io, &repo, remote, .{
-                .ssh = .{ .command = command, .program = j.ssh_program, .environ = &j.env },
+                .ssh = .{ .command = command, .program = sshProgram(&j.env, command, j.ssh_program), .environ = &j.env },
                 .http = .{ .helpers = helpers, .environ = &j.env },
                 .progress = .{ .ctx = j, .say = heard },
                 .cancel = &j.cancel,
@@ -342,11 +342,12 @@ const Job = struct {
                 .fast_forward, .forced => moved += 1,
                 .refused => try refused.append(a, try a.dupe(u8, @import("../scm_panel.zig").shortRef(u.name))),
                 .checked_out => try held.append(a, try a.dupe(u8, @import("../scm_panel.zig").shortRef(u.name))),
+                .pruned => pruned += 1,
                 .unchanged => {},
             };
         }
         var w: std.Io.Writer = .fixed(&j.said_buf);
-        if (made + moved == 0 and refused.items.len == 0 and held.items.len == 0 and failed.items.len == 0) {
+        if (made + moved + pruned == 0 and refused.items.len == 0 and held.items.len == 0 and failed.items.len == 0) {
             w.writeAll("Fetched: everything was up to date.") catch {};
         } else if (fetched > 0) {
             w.writeAll("Fetched:") catch {};
@@ -357,6 +358,10 @@ const Job = struct {
             }
             if (made > 0) {
                 w.print("{s} {d} new", .{ if (any) "," else "", made }) catch {};
+                any = true;
+            }
+            if (pruned > 0) {
+                w.print("{s} {d} pruned (gone from the remote)", .{ if (any) "," else "", pruned }) catch {};
                 any = true;
             }
             if (!any) w.writeAll(" nothing new") catch {};
@@ -408,6 +413,16 @@ fn sshCommand(a: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.
         if (values.len > 0) found = if (values[values.len - 1].len > 0) values[values.len - 1] else null;
     }
     return found;
+}
+
+/// The program run for SSH when there's no command: `GIT_SSH` (a
+/// program, not a command: run without a shell), read after
+/// `GIT_SSH_COMMAND` and `core.sshCommand` as git reads it (#463), else
+/// `default` ("ssh").
+fn sshProgram(env: *const std.process.Environ.Map, command: ?[]const u8, default: []const u8) []const u8 {
+    if (command != null) return default;
+    if (env.get("GIT_SSH")) |p| if (p.len > 0) return p;
+    return default;
 }
 
 /// The `fetch` command: every remote fetched, on a thread; said when
@@ -630,4 +645,16 @@ test "sshCommand: an empty or relative XDG_CONFIG_HOME reads ~/.config/git/confi
         const got = try sshCommand(arena.allocator(), std.testing.io, &env, .{ .home = home, .xdg_config_home = x }, null);
         try std.testing.expectEqualStrings("wrap-ssh", got orelse "");
     }
+}
+
+test "sshProgram (#463): GIT_SSH after GIT_SSH_COMMAND and core.sshCommand" {
+    var env: std.process.Environ.Map = .init(std.testing.allocator);
+    defer env.deinit();
+    try std.testing.expectEqualStrings("ssh", sshProgram(&env, null, "ssh"));
+    try env.put("GIT_SSH", "/opt/my-ssh");
+    try std.testing.expectEqualStrings("/opt/my-ssh", sshProgram(&env, null, "ssh"));
+    // A command (either kind) wins; GIT_SSH is passed over.
+    try std.testing.expectEqualStrings("ssh", sshProgram(&env, "wrap-ssh -v", "ssh"));
+    try env.put("GIT_SSH", "");
+    try std.testing.expectEqualStrings("ssh", sshProgram(&env, null, "ssh"));
 }
