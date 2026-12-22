@@ -101,6 +101,9 @@ pub const Error = Repo.Error || error{
 pub const Status = struct {
     /// Changed tracked paths by path, then untracked files by path.
     entries: []Entry,
+    /// HEAD's files, flattened and sorted by path (#470: lookups by
+    /// binary search, `staging.headEntryOf`); empty when unborn.
+    head: []const TreeFile = &.{},
     arena: std.heap.ArenaAllocator,
 
     pub fn deinit(s: *Status) void {
@@ -202,7 +205,7 @@ pub fn status(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, opts: Options) Er
             try out.append(a, .{ .path = try a.dupe(u8, path), .staged = .untracked, .unstaged = .untracked });
         }
     }
-    return .{ .entries = out.items, .arena = arena };
+    return .{ .entries = out.items, .head = head_files, .arena = arena };
 }
 
 const Walker = struct {
