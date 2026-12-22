@@ -14,10 +14,8 @@
 
 const std = @import("std");
 const zui = @import("zui");
-const class = @import("regex/class.zig");
 
 const utf8 = zui.text.utf8;
-const Category = zui.text.category.Category;
 
 pub const Case = enum { upper, lower, title };
 
@@ -56,46 +54,11 @@ fn isWordPart(cp: u21) bool {
     };
 }
 
-// ponytail: case from the regex's case-folding orbits (each code point's
-// case equivalents) and general categories, with the few places they
-// differ from UnicodeData's simple mappings fixed by hand. zui has the
-// mappings (text/case.zig) but doesn't export them in v0.5.0
-// (forinda/z-ui#635); use them once it does.
-
-/// The simple uppercase of `cp`, or `cp`.
-pub fn upper(cp: u21) u21 {
-    switch (cp) {
-        0x131 => return 'I', // dotless i: its case pair isn't a fold
-        0xDF => return 0xDF, // ß: no simple uppercase (ẞ only lowercases to it)
-        else => {},
-    }
-    return pick(cp, .lu);
-}
+/// The simple uppercase of `cp` (one code point: ß stays ß), or `cp`.
+pub const upper = zui.text.case.upper;
 
 /// The simple lowercase of `cp`, or `cp`.
-pub fn lower(cp: u21) u21 {
-    if (cp == 0x130) return 'i'; // İ
-    return pick(cp, .ll);
-}
-
-/// `cp` if it is of category `want`, else the smallest code point of that
-/// category among its case equivalents (skipping the lowercase forms that
-/// are no letter's lowercase: µ, ς), else `cp`.
-fn pick(cp: u21, want: Category) u21 {
-    const cat = zui.text.category.of(cp);
-    if (cat == want) return cp;
-    if (cat != .lu and cat != .ll and cat != .lt) return cp;
-    var best: ?u21 = null;
-    var at = class.orbitNext(cp) orelse return cp;
-    var steps: usize = 0;
-    while (at != cp and steps < 8) : (steps += 1) {
-        if (zui.text.category.of(at) == want and at != 0xB5 and at != 0x3C2) {
-            if (best == null or at < best.?) best = at;
-        }
-        at = class.orbitNext(at) orelse break;
-    }
-    return best orelse cp;
-}
+pub const lower = zui.text.case.lower;
 
 /// The bytes `std.ascii.isWhitespace` takes, at the ends of `text`.
 pub fn trimmed(text: []const u8) struct { usize, usize } {
