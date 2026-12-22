@@ -249,6 +249,34 @@ test "stashes (#431): refused in a folder that isn't trusted, for agents too, an
     try std.testing.expectError(error.BadArguments, commands.run(&r.h.view, arena.allocator(), 7, "stash_apply", try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), "{\"index\": -1}", .{})));
 }
 
+test "stashes (#431 review): git runs only where the work tree and its git folder are trusted, not a folder inside" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(false);
+    defer r.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    // The folder open is inside the work tree: trusting it isn't enough.
+    try r.tmp.dir.createDirPath(std.testing.io, "sub");
+    var sb: [std.fs.max_path_bytes]u8 = undefined;
+    const sub = try std.fmt.bufPrint(&sb, "{s}/sub", .{r.root});
+    try r.h.view.setProject(null, sub);
+    try r.h.view.trust.set(std.testing.allocator, sub, true);
+    try std.testing.expectError(error.NotAllowed, commands.run(&r.h.view, arena.allocator(), 7, "stash_pop", null));
+    try harness.runJsonForTest(&r.h.view, "{\"stash_pop\": {}}");
+    try std.testing.expect(!r.h.view.stashes.busy());
+    try std.testing.expect(std.mem.indexOf(u8, r.notice(), "trust the folder first") != null);
+    // A linked worktree trusted, its repository's git folder not.
+    _ = try git(r.root, &.{ "worktree", "add", "-q", "--detach", "wt" });
+    var wb: [std.fs.max_path_bytes]u8 = undefined;
+    const wt = try std.fmt.bufPrint(&wb, "{s}/wt", .{r.root});
+    try r.h.view.setProject(null, wt);
+    try r.h.view.trust.set(std.testing.allocator, wt, true);
+    try harness.runJsonForTest(&r.h.view, "{\"stash_pop\": {}}");
+    try std.testing.expect(!r.h.view.stashes.busy());
+    try std.testing.expect(std.mem.indexOf(u8, r.notice(), "trust the folder first") != null);
+}
+
 test "stashes (#431): a stash chosen shows its changes in Review Changes, read-only" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;

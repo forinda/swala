@@ -93,7 +93,11 @@ pub fn run(v: *View, author: Buffer.Author, name: []const u8, args: std.json.Val
     const o = args.object;
     // An agent's write reaches only a trusted folder's repository, as
     // the person's does (`start` says it to the person).
-    if (author != Buffer.local and !std.mem.eql(u8, name, "show_stash") and !v.trust.trusts(v.project.root)) return error.NotAllowed;
+    if (author != Buffer.local and !std.mem.eql(u8, name, "show_stash")) {
+        var repo = openRepo(v) orelse return error.NotAllowed;
+        defer repo.deinit();
+        if (!repoTrusted(v, &repo)) return error.NotAllowed;
+    }
     if (std.mem.eql(u8, name, "stash")) {
         // None given: the dialog asks.
         if (o.count() == 0) return ask(v);
@@ -176,6 +180,19 @@ fn openRepo(v: *View) ?Repo {
     return (Repo.discover(v.editor.gpa, io, abs, .{}) catch null) orelse null;
 }
 
+/// Whether git may run in `repo`: its work tree and its git folders
+/// trusted, not only the folder open (which may be inside the work
+/// tree, or a linked worktree of a repository elsewhere).
+pub fn repoTrusted(v: *const View, repo: *const Repo) bool {
+    const tree = repo.work_tree orelse return false;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    for ([_][]const u8{ tree, repo.git_dir, repo.common_dir }) |p| {
+        const real = if (std.Io.Dir.cwd().realPathFile(repo.io, p, &buf)) |n| buf[0..n] else |_| return false;
+        if (!v.trust.trusts(real)) return false;
+    }
+    return true;
+}
+
 /// The Stash dialog opened.
 pub fn ask(v: *View) !void {
     const s = &v.stashes;
@@ -247,7 +264,6 @@ fn start(v: *View, op: Op, index: u32, args: []const []const u8) !void {
     if (s.busy()) return v.say(.info, "A stash command is still running.", .{});
     if (!v.hasProject()) return v.say(.info, "Open a folder in a Git repository first.", .{});
     const bg = v.project.background orelse return;
-    if (!v.trust.trusts(v.project.root)) return v.say(.info, "Stashes are changed by git, which runs programs this repository's config names: trust the folder first (Trust Folder).", .{});
     if (op != .drop) {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
@@ -261,6 +277,7 @@ fn start(v: *View, op: Op, index: u32, args: []const []const u8) !void {
     var repo = openRepo(v) orelse return v.say(.info, "No Git repository here.", .{});
     defer repo.deinit();
     const tree = repo.work_tree orelse return v.say(.info, "A bare repository has no changes to stash.", .{});
+    if (!repoTrusted(v, &repo)) return v.say(.info, "Stashes are changed by git, which runs programs this repository's config names: trust the folder first (Trust Folder; its work tree and git folder, {s}).", .{tree});
     var env = if (v.files) |fs| if (fs.env) |e| try e.merged(gpa, v.project.root, &.{}) else try fallbackEnv(gpa) else try fallbackEnv(gpa);
     defer env.deinit();
     // Never asking at a terminal there isn't; its words in English, so

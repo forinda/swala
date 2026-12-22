@@ -621,7 +621,7 @@ pub const SourceControl = struct {
         const x = s.status.?.stashes[k];
         const node = &f.semantics.nodes.items[row.node];
         var ab: [32]u8 = undefined;
-        const when = @import("view/fetching.zig").ago(&ab, s.now_s - x.time);
+        const when = @import("view/fetching.zig").ago(&ab, since(s.now_s, x.time));
         node.label = try std.fmt.allocPrint(f.arena, "stash@{{{d}}}: {s}", .{ x.index, r.text });
         node.description = try std.fmt.allocPrint(f.arena, "Stash, made {s}", .{when});
         const content = try row.disclosure(1, .leaf);
@@ -707,6 +707,18 @@ pub fn shortRef(name: []const u8) []const u8 {
 
 fn object_hex(o: @import("git/object.zig").Oid) [40]u8 {
     return @import("git/object.zig").hex(o);
+}
+
+test "a stash's age never overflows: a time ahead of now, or far from it (#431 review)" {
+    var ab: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("just now", @import("view/fetching.zig").ago(&ab, since(100, 200)));
+    _ = @import("view/fetching.zig").ago(&ab, since(std.math.maxInt(i64), std.math.minInt(i64)));
+    _ = @import("view/fetching.zig").ago(&ab, since(std.math.minInt(i64), std.math.maxInt(i64)));
+}
+
+/// Seconds from `then` to `now`, saturated (untrusted times).
+fn since(now: i64, then: i64) i64 {
+    return now -| then;
 }
 
 /// A status letter's color (#420): modified yellow, added green, deleted

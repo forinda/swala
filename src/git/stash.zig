@@ -22,6 +22,7 @@ const std = @import("std");
 const Repo = @import("Repo.zig");
 const object = @import("object.zig");
 const status = @import("status.zig");
+const index_file = @import("index.zig");
 
 const Oid = object.Oid;
 
@@ -29,6 +30,8 @@ const Oid = object.Oid;
 pub const max_reflog = 16 << 20;
 /// and at most this many stashes in it.
 pub const max_stashes = 10_000;
+/// The latest time a stash may say it was made: 9999-12-31.
+pub const max_time = 253402300799;
 
 pub const Stash = struct {
     /// n of `stash@{n}`: 0 the newest.
@@ -103,6 +106,7 @@ fn parseLine(a: std.mem.Allocator, line: []const u8, index: u32) Error!Stash {
     const close = std.mem.lastIndexOfScalar(u8, who, '>') orelse return error.Malformed;
     var it = std.mem.tokenizeScalar(u8, who[close + 1 ..], ' ');
     const time = std.fmt.parseInt(i64, it.next() orelse return error.Malformed, 10) catch return error.Malformed;
+    if (time < 0 or time > max_time) return error.Malformed;
     const zone = it.next() orelse return error.Malformed;
     if (it.next() != null or zone.len != 5 or (zone[0] != '+' and zone[0] != '-')) return error.Malformed;
     const message = line[tab + 1 ..];
@@ -155,6 +159,9 @@ pub fn changes(a: std.mem.Allocator, repo: *Repo, oid: Oid, untracked: bool) Err
             after = all;
         }
     };
+    // Paths git wouldn't write (`..`, absolute, `.git`) refused: they'd
+    // be joined to the work tree.
+    for ([_][]const status.TreeFile{ before, after }) |files| for (files) |x| if (!index_file.validPath(x.path)) return error.Malformed;
     var out: std.ArrayList(Change) = .empty;
     var i: usize = 0;
     var j: usize = 0;
@@ -316,6 +323,37 @@ test "a stash's changes as git stash show --name-status --no-renames, untracked 
     try testing.expectEqualStrings("new.txt", with[1].path);
 }
 
+test "a stash whose tree names a path outside the work tree is refused (#431 review)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeStashRepo(root);
+    // A tree with `..` in it, made a stash by hand: git's mktree takes it.
+    const blob = (try git(root, &.{ "rev-parse", "HEAD:a.txt" })).?;
+    defer testing.allocator.free(blob);
+    var tb: [256]u8 = undefined;
+    const entry = try std.fmt.bufPrint(&tb, "100644 blob {s}\t..\n", .{std.mem.trimEnd(u8, blob, "\n")});
+    var proc = try std.process.spawn(testing.io, .{ .argv = &.{ "git", "mktree" }, .cwd = .{ .path = root }, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore });
+    try proc.stdin.?.writeStreamingAll(testing.io, entry);
+    proc.stdin.?.close(testing.io);
+    proc.stdin = null;
+    var ob: [64]u8 = undefined;
+    var r_ = proc.stdout.?.reader(testing.io, &ob);
+    const tree_hex = try r_.interface.takeDelimiterExclusive('\n');
+    var hb: [41]u8 = undefined;
+    @memcpy(hb[0..40], tree_hex[0..40]);
+    _ = try proc.wait(testing.io);
+    const w = (try git(root, &.{ "commit-tree", hb[0..40], "-p", "HEAD", "-p", "HEAD", "-m", "evil" })).?;
+    defer testing.allocator.free(w);
+    var r = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+    defer r.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectError(error.Malformed, changes(arena.allocator(), &r, object.parseHex(w[0..40]).?, true));
+}
+
 test "a reflog that doesn't read refuses the list: every prefix and byte flip, never a crash" {
     const good = "0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 t <t@t> 1700000000 +0000\tWIP on main: 1111111 first\n" ++
         "1111111111111111111111111111111111111111 2222222222222222222222222222222222222222 t <t@t> 1700000001 -0130\tOn topic/x: msg\n";
@@ -335,6 +373,11 @@ test "a reflog that doesn't read refuses the list: every prefix and byte flip, n
     }
     try testing.expectError(error.Malformed, parse(arena.allocator(), good[0 .. good.len - 1]));
     try testing.expectError(error.Malformed, parse(arena.allocator(), "x\n"));
+    // A time before the epoch, or past any date git writes (#431 review).
+    for ([_][]const u8{ "-5", "99999999999999999", "9223372036854775807" }) |t| {
+        const line = try std.fmt.allocPrint(arena.allocator(), "0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 t <t@t> {s} +0000\tOn main: x\n", .{t});
+        try testing.expectError(error.Malformed, parse(arena.allocator(), line));
+    }
     try testing.expectEqualStrings("main", branchOf("WIP on main: abc").?);
     try testing.expect(branchOf("something else") == null);
 }
