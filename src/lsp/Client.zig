@@ -468,12 +468,12 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
             .completion = .{ .contextSupport = true, .completionItem = .{ .snippetSupport = true, .documentationFormat = &[_][]const u8{ "plaintext", "markdown" } } },
             .definition = .{ .linkSupport = true },
             .publishDiagnostics = .{ .versionSupport = true },
-            .references = .{},
+            .references = struct {}{},
             .signatureHelp = .{ .contextSupport = true, .signatureInformation = .{ .documentationFormat = &[_][]const u8{ "plaintext", "markdown" }, .parameterInformation = .{ .labelOffsetSupport = true }, .activeParameterSupport = true } },
             .documentSymbol = .{ .hierarchicalDocumentSymbolSupport = true },
-            .inlayHint = .{},
-            .formatting = .{},
-            .rangeFormatting = .{},
+            .inlayHint = struct {}{},
+            .formatting = struct {}{},
+            .rangeFormatting = struct {}{},
             .rename = .{ .prepareSupport = true },
             .codeAction = .{
                 .codeActionLiteralSupport = .{ .codeActionKind = .{ .valueSet = &[_][]const u8{ "", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll" } } },
@@ -483,7 +483,7 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
                 .resolveSupport = .{ .properties = &[_][]const u8{"edit"} },
             },
         },
-        .workspace = .{ .configuration = true, .workspaceFolders = true, .applyEdit = true, .workspaceEdit = .{ .documentChanges = true }, .executeCommand = .{}, .symbol = .{}, .didChangeWatchedFiles = .{ .dynamicRegistration = false } },
+        .workspace = .{ .configuration = true, .workspaceFolders = true, .applyEdit = true, .workspaceEdit = .{ .documentChanges = true }, .executeCommand = struct {}{}, .symbol = struct {}{}, .didChangeWatchedFiles = .{ .dynamicRegistration = false } },
         .window = .{ .workDoneProgress = true },
     };
     // Two literals: `initializationOptions` left out, not null, without any.
@@ -1730,6 +1730,32 @@ test "a server's settings go as initializationOptions" {
     try r.pump();
     const init_ = (try r.f.named(try r.f.received(), "initialize"))[0];
     try testing.expect(init_.object.get("params").?.object.get("initializationOptions").?.object.get("checkOnSave").?.bool);
+}
+
+test "initialize's capabilities are JSON objects, never empty arrays (zls and marksman refuse those)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.c.start(r.f.launch(), &.{"fake"}, "file:///project", null);
+    try r.pump();
+    const init_ = (try r.f.named(try r.f.received(), "initialize"))[0];
+    const caps = init_.object.get("params").?.object.get("capabilities").?;
+    // Every capability is an object; the spec's lists are filled ones.
+    const Walk = struct {
+        fn check(v: std.json.Value, depth: u8) !void {
+            switch (v) {
+                .object => |o| for (o.values()) |x| try check(x, depth + 1),
+                .array => |a| try testing.expect(a.items.len > 0),
+                else => {},
+            }
+        }
+    };
+    try Walk.check(caps, 0);
+    for ([_][]const u8{ "references", "inlayHint", "formatting", "rangeFormatting" }) |k|
+        try testing.expect(caps.object.get("textDocument").?.object.get(k).? == .object);
+    for ([_][]const u8{ "executeCommand", "symbol" }) |k|
+        try testing.expect(caps.object.get("workspace").?.object.get(k).? == .object);
 }
 
 test "initialize offers UTF-8 and UTF-16; the server's pick is used, UTF-16 without one" {
