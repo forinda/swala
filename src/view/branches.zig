@@ -767,10 +767,16 @@ fn merge(v: *View, repo: *Repo, name: []const u8, remote: bool) !void {
     if (!ff) return v.say(.info, "{s} and {s} have diverged: only a fast-forward merge for now.", .{ name, current });
     var buf: [256]u8 = undefined;
     const ref = std.fmt.bufPrint(&buf, "refs/heads/{s}", .{current}) catch return;
-    // The branch's lock held across the checkout (#470), its commit
-    // checked under it first.
+    // HEAD's lock and the branch's held across the checkout (#470, as a
+    // switch and a pull take them), HEAD and the commit checked under
+    // them first: another git switching branches meanwhile waits.
+    var head_held = holdOr(v, repo, "HEAD") orelse return;
+    defer head_held.drop(repo);
     var held = holdOr(v, repo, ref) orelse return;
     defer held.drop(repo);
+    var hb2: [512]u8 = undefined;
+    const still = (repo.head(&hb2) catch null) orelse return v.say(.warning, "HEAD doesn't read.", .{});
+    if (still.branch == null or !std.mem.eql(u8, still.branch.?, current)) return v.say(.info, "{s} isn't checked out now: open the branches again.", .{current});
     const now = (repo.resolve(ref) catch null) orelse return v.say(.warning, "{s} is gone.", .{current});
     if (!std.mem.eql(u8, &now, &head)) return v.say(.info, "{s} moved: open the branches again.", .{current});
     if (!try moveTo(v, repo, theirs, "merge", name)) return;

@@ -591,6 +591,7 @@ test "branches (#470): HEAD's and the branch's locks held across the checkout, l
     r.h.clickNode(.button, "Merge topic/a into main");
     try r.h.frame();
     try expectGit(r.root, &.{ "rev-parse", "main" }, next);
-    try std.testing.expect(seen_locks[1]);
+    try std.testing.expectEqual([2]bool{ true, true }, seen_locks);
+    try std.testing.expectError(error.FileNotFound, r.tmp.dir.statFile(std.testing.io, ".git/HEAD.lock", .{}));
     try std.testing.expectError(error.FileNotFound, r.tmp.dir.statFile(std.testing.io, ".git/refs/heads/main.lock", .{}));
 }
