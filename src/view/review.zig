@@ -351,8 +351,9 @@ pub const Review = struct {
         r.stash = s;
     }
 
-    /// What was read dropped (the other kind's rows aren't these).
-    fn forget(r: *Review) void {
+    /// What was read dropped (the other kind's rows aren't these; or
+    /// another folder's). A read under way is dropped when it ends.
+    pub fn forget(r: *Review) void {
         r.stash = null;
         if (r.result) |*res| res.arena.deinit();
         r.result = null;

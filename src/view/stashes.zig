@@ -67,6 +67,13 @@ pub const State = struct {
         s.* = undefined;
     }
 
+    /// "Drop Stash?" closed unanswered.
+    pub fn forget(s: *State) void {
+        s.drop = null;
+        s.drop_open = false;
+        s.drop_message.clearRetainingCapacity();
+    }
+
     pub fn busy(s: *const State) bool {
         return s.job != null;
     }
@@ -248,13 +255,19 @@ pub fn act(v: *View, op: Op, pick: SourceControl.StashPick) !void {
         v.scm.stale = true;
         return v.say(.info, "The stashes changed since they were listed: nothing done; look again.", .{});
     }
-    const verb = switch (op) {
-        .apply => "apply",
-        .pop => "pop",
-        .drop => "drop",
+    // Apply names it by its commit, which a stash pushed or dropped
+    // meanwhile can't move. Pop and drop need its reflog entry.
+    // ponytail: between this check and git's own `refs/stash.lock` a
+    // stash pushed by another program moves `stash@{n}`; closed when
+    // swala deletes the reflog entry itself under that lock (#328).
+    const hex = object.hex(pick.oid);
+    const verb, const target = switch (op) {
+        .apply => .{ "apply", @as([]const u8, &hex) },
+        .pop => .{ "pop", name },
+        .drop => .{ "drop", name },
         .push => unreachable,
     };
-    try start(v, op, pick.index, &.{ "stash", verb, name });
+    try start(v, op, pick.index, &.{ "stash", verb, target });
 }
 
 /// git started with `args` in the work tree, when it may.
@@ -294,13 +307,15 @@ fn start(v: *View, op: Op, index: u32, args: []const []const u8) !void {
     defer argv.deinit(gpa);
     try argv.append(gpa, program);
     try argv.appendSlice(gpa, args);
+    // Read before git can run: a quick push would be its own before.
+    const before = repo.resolve("refs/stash") catch null;
     s.job = format.Job.start(gpa, bg.io, argv.items, tree, "", .{ .ctx = bg.wake.ctx, .call = bg.wake.call }, .{ .any_exit = true, .env = &env, .timeout_ms = timeout_ms }) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return v.say(.warning, "git couldn't start ({t}).", .{e}),
     };
     s.op = op;
     s.index = index;
-    s.before = repo.resolve("refs/stash") catch null;
+    s.before = before;
     if (v.output) |out| {
         var line: std.ArrayList(u8) = .empty;
         defer line.deinit(gpa);
