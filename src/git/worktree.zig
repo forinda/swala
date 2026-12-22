@@ -126,7 +126,7 @@ fn linked(a: std.mem.Allocator, repo: *Repo, dir: []const u8, id: []const u8) Er
     // `gitdir`: its `.git` file's path, one line.
     const gitdir_text = readSmall(repo.io, std.fmt.bufPrint(&fb, "{s}/gitdir", .{git_dir}) catch return null, &tb) orelse return null;
     const dot_git = std.mem.trimEnd(u8, gitdir_text, "\r\n ");
-    if (dot_git.len == 0 or !std.fs.path.isAbsolute(dot_git) or !printable(dot_git)) return null;
+    if (dot_git.len == 0 or !std.fs.path.isAbsolute(dot_git) or !printable(dot_git) or !normal(dot_git)) return null;
     const path = if (std.mem.endsWith(u8, dot_git, "/.git")) dot_git[0 .. dot_git.len - 5] else dot_git;
     var w: Worktree = .{ .path = try a.dupe(u8, if (path.len == 0) "/" else path) };
     var lb: [max_file]u8 = undefined;
@@ -159,6 +159,14 @@ fn readHead(a: std.mem.Allocator, repo: *Repo, dir: []const u8, w: *Worktree) Er
         return;
     }
     w.oid = object.parseHex(t);
+}
+
+/// No `.` or `..` part: a path that is where its text says (#444
+/// review: `<trusted>/../evil` isn't in `<trusted>`).
+pub fn normal(path: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, path, '/');
+    while (parts.next()) |p| if (std.mem.eql(u8, p, ".") or std.mem.eql(u8, p, "..")) return false;
+    return true;
 }
 
 fn printable(s: []const u8) bool {
@@ -227,6 +235,7 @@ pub fn locate(io: std.Io, start: []const u8, buf: []u8) ?Here {
                 const abs = if (std.fs.path.isAbsolute(rel)) rel else std.fmt.bufPrint(&pb, "{s}/{s}", .{ std.mem.trimEnd(u8, dir, "/"), rel }) catch return null;
                 // `abs` may be `pb` itself: copied out of the way.
                 var copy: [std.fs.max_path_bytes]u8 = undefined;
+                if (abs.len > copy.len) return null;
                 @memcpy(copy[0..abs.len], abs);
                 const g = copy[0..abs.len];
                 var cb: [std.fs.max_path_bytes]u8 = undefined;
@@ -406,6 +415,37 @@ test "malformed worktree entries are left out; at most max_worktrees read" {
     var l2 = try list(testing.allocator, &r);
     defer l2.deinit();
     try testing.expect(l2.worktrees.len <= max_worktrees + 1);
+}
+
+test "a gitdir with . or .. parts isn't listed; a .git file past max_path_bytes doesn't read (#444 review)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeWorktreeRepo(root);
+    // `<root>/linked/../evil`: there, with a `.git` file, but named
+    // through a folder it isn't in.
+    try tmp.dir.createDirPath(testing.io, "evil");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "evil/.git", .data = "gitdir: x\n" });
+    var gb: [std.fs.max_path_bytes]u8 = undefined;
+    try tmp.dir.createDirPath(testing.io, "main/.git/worktrees/evil");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "main/.git/worktrees/evil/gitdir", .data = try std.fmt.bufPrint(&gb, "{s}/linked/../evil/.git\n", .{root}) });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "main/.git/worktrees/evil/HEAD", .data = "ref: refs/heads/main\n" });
+    var mb: [std.fs.max_path_bytes]u8 = undefined;
+    var r = (try Repo.discover(testing.allocator, testing.io, try std.fmt.bufPrint(&mb, "{s}/main", .{root}), .{})).?;
+    defer r.deinit();
+    var l = try list(testing.allocator, &r);
+    defer l.deinit();
+    try testing.expectEqual(5, l.worktrees.len);
+    for (l.worktrees) |w| try testing.expect(std.mem.indexOf(u8, w.path, "..") == null);
+    // A `.git` file naming an absolute gitdir longer than a path can be.
+    try tmp.dir.createDirPath(testing.io, "long");
+    var text: [9 + std.fs.max_path_bytes + 20]u8 = @splat('a');
+    @memcpy(text[0..9], "gitdir: /");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "long/.git", .data = &text });
+    var out: [2 * std.fs.max_path_bytes]u8 = undefined;
+    try testing.expect(locate(testing.io, try std.fmt.bufPrint(&mb, "{s}/long", .{root}), &out) == null);
 }
 
 test "locate: a linked worktree's branch and its main one's folder; the main worktree's; detached" {

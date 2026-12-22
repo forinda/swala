@@ -87,6 +87,25 @@ test "worktrees (#444): Source Control lists them by folder and branch, the curr
     try std.testing.expect(std.mem.endsWith(u8, r.h.view.project.root, "/main"));
 }
 
+test "worktrees (#444 review): a worktree is opened by its real path, never one with .. in it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init("linked");
+    defer r.deinit();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    try @import("../worktrees.zig").choose(&r.h.view, try std.fmt.bufPrint(&pb, "{s}/linked/../det", .{r.root}), false, false);
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.project.root, "..") == null);
+    try std.testing.expect(std.mem.endsWith(u8, r.h.view.project.root, "/det"));
+    // A folder that isn't there: said, nothing opened.
+    try @import("../worktrees.zig").choose(&r.h.view, try std.fmt.bufPrint(&pb, "{s}/nowhere", .{r.root}), false, false);
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(std.mem.endsWith(u8, r.h.view.project.root, "/det"));
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "can't be opened") != null);
+}
+
 test "worktrees (#444): no section with one worktree" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;

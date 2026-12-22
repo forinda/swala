@@ -86,8 +86,12 @@ pub fn choose(v: *View, path: []const u8, unopenable: bool, current: bool) !void
     const gpa = v.editor.gpa;
     if (unopenable) return v.say(.info, "{s} can't be opened: its folder is gone (or it's a bare repository).", .{std.fs.path.basename(path)});
     if (current) return v.say(.info, "{s} is the worktree open.", .{std.fs.path.basename(path)});
+    // Opened by its real path (#444 review): trust compares real paths.
+    const io = (v.project.background orelse return).io;
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const real = rb[0 .. std.Io.Dir.cwd().realPathFile(io, path, &rb) catch return v.say(.info, "{s} can't be opened: its folder can't be read.", .{std.fs.path.basename(path)})];
     if (v.worktrees.wanted) |w| gpa.free(w);
-    v.worktrees.wanted = try gpa.dupe(u8, path);
+    v.worktrees.wanted = try gpa.dupe(u8, real);
 }
 
 /// Each frame: a worktree chosen opened, as Open Folder opens a folder.
