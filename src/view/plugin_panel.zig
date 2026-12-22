@@ -320,12 +320,6 @@ pub const PluginPanels = struct {
         runner.click(panel.index, @intFromFloat(col), @intFromFloat(row), now_ms);
     }
 
-    /// Covered (a page shown over the text): not drawn, no keys, no
-    /// ticks; its plugin keeps running for when it shows again.
-    pub fn cover(p: *PluginPanels) void {
-        p.grid_id = .none;
-    }
-
     /// The key typed or pressed on the grid, for its plugin; whether it
     /// took it.
     pub fn key(p: *PluginPanels, code: u32, mods: u32, now_ms: i64) bool {

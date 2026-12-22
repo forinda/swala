@@ -1378,8 +1378,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         f.focus(click_id);
         moved = true;
     }
-    // A plugin's panel (#235), above the problems; under a page (Settings)
-    // not built, its plugin kept for when the text shows again.
+    // A plugin's panel (#235), above the problems.
     // The text and the panes below it, each resizable (#266).
     const top_h = notice_h + v.find_bar.shown;
     // References found (#261) open the problems panel on them: before
@@ -1395,12 +1394,10 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     if (v.regions.get(.panel).background) |bg| for (panes) |r| if (r.h > 0) {
         try f.add(.{ .rect = .{ .rect = r, .color = bg } });
     };
-    if (v.pageShown()) v.plugin_panels.cover() else {
-        try v.plugin_panels.build(f, panes[0], v.faces, v.textSize() * f.scale);
-        if (v.plugin_panels.give_back) {
-            v.plugin_panels.give_back = false;
-            f.focus(click_id);
-        }
+    try v.plugin_panels.build(f, panes[0], v.faces, v.textSize() * f.scale);
+    if (v.plugin_panels.give_back) {
+        v.plugin_panels.give_back = false;
+        f.focus(click_id);
     }
     // The problems, below the text; one chosen opens.
     if (v.problems.open) {
@@ -1427,9 +1424,9 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
             }
         }
     }
-    // The terminal dock (#93), lowest; under a page not built.
+    // The terminal dock (#93), lowest.
     v.terminals.pump(f);
-    if (v.pageShown()) v.terminals.grid_id = .none else try v.terminals.build(f, panes[3], v.terminalFaces(), v.terminalSize() * f.scale);
+    try v.terminals.build(f, panes[3], v.terminalFaces(), v.terminalSize() * f.scale);
     if (v.terminals.give_back) {
         v.terminals.give_back = false;
         f.focus(click_id);

@@ -778,22 +778,22 @@ pub const View = struct {
         defer v.drawing_other = false;
         if (v.settings_shown or v.plugin_tab_shown) return;
         if (v.welcome_shown) {
-            const page: zui.DrawList.Rect = .{ .x = col.x, .y = col.y + notice_h, .w = col.w, .h = @max(0, col.h - notice_h) };
+            const page = v.pageRect(col, notice_h);
             _ = try welcome.build(f, page, &v.keymap, &v.recent);
             return;
         }
         if (v.about_shown) {
-            const page: zui.DrawList.Rect = .{ .x = col.x, .y = col.y + notice_h, .w = col.w, .h = @max(0, col.h - notice_h) };
+            const page = v.pageRect(col, notice_h);
             _ = try v.buildAbout(f, page);
             return;
         }
         if (@import("view/binary_page.zig").shown(v)) {
-            const page: zui.DrawList.Rect = .{ .x = col.x, .y = col.y + notice_h, .w = col.w, .h = @max(0, col.h - notice_h) };
+            const page = v.pageRect(col, notice_h);
             try @import("view/binary_page.zig").build(v, f, page);
             return;
         }
         if (v.md_preview_shown) {
-            const page: zui.DrawList.Rect = .{ .x = col.x, .y = col.y + notice_h, .w = col.w, .h = @max(0, col.h - notice_h) };
+            const page = v.pageRect(col, notice_h);
             if (try @import("view/markdown_preview.zig").build(v, f, page)) |a| try v.followPreview(f, a);
             return;
         }
@@ -984,6 +984,14 @@ pub const View = struct {
         var hs: [4]f32 = undefined;
         for (v.bottom_rects, &hs) |r, *h| h.* = r.h + @as(f32, if (r.h > 0) v.bottom_line else 0);
         return hs;
+    }
+
+    /// A page's room in a group's column: below the notice, above the
+    /// bottom panes, as the text has it.
+    pub fn pageRect(v: *const View, col: zui.DrawList.Rect, notice_h: f32) zui.DrawList.Rect {
+        var below: f32 = 0;
+        for (v.bottomPanes()) |h| below += h;
+        return .{ .x = col.x, .y = col.y + notice_h, .w = col.w, .h = @max(0, col.h - notice_h - below) };
     }
 
     /// Lays the text and the bottom panes out over `rect` (#266): zui's
@@ -1498,19 +1506,19 @@ pub const View = struct {
         const here_id = groups.idOf(v, v.group);
         try f.pushId(groups.scopeOf(v, v.group));
         if (v.welcome_shown) {
-            const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            const page = v.pageRect(here, notice_h);
             if (try welcome.build(f, page, &v.keymap, &v.recent)) |c| try v.followWelcome(f, c);
         } else if (v.about_shown) {
-            const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            const page = v.pageRect(here, notice_h);
             try v.buildAbout(f, page);
         } else if (v.settings_shown) {
             // The app draws the rows there, after the view (main.zig).
-            v.settings_area = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            v.settings_area = v.pageRect(here, notice_h);
         } else if (v.plugin_tab_shown) {
             // A plugin's details (#348): the app's too.
-            v.plugin_tab_area = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            v.plugin_tab_area = v.pageRect(here, notice_h);
         } else if (v.review.shown) {
-            const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            const page = v.pageRect(here, notice_h);
             // Filled, as the text is: only what changed is drawn again.
             try f.add(.{ .rect = .{ .rect = page, .color = f.theme.colors.background } });
             if (try @import("view/review.zig").build(v, f, metrics, page)) |go| {
@@ -1524,19 +1532,19 @@ pub const View = struct {
                 f.redraw_in = 0;
             } else if (!v.review.shown) f.focus(here_id);
         } else if (tabs.emptyShown(v) and !v.diff_view.shown) {
-            const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            const page = v.pageRect(here, notice_h);
             if (try @import("view/empty_page.zig").build(f, page, &v.keymap)) |a| {
                 v.menu_action = a;
                 f.redraw_in = 0;
             }
         } else if (@import("view/binary_page.zig").shown(v) and !v.diff_view.shown) {
-            const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            const page = v.pageRect(here, notice_h);
             try @import("view/binary_page.zig").build(v, f, page);
         } else if (v.md_preview_shown and !v.diff_view.shown) {
-            const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            const page = v.pageRect(here, notice_h);
             if (try @import("view/markdown_preview.zig").build(v, f, page)) |a| try v.followPreview(f, a);
         } else if (v.diff_view.shown) {
-            const page: zui.DrawList.Rect = .{ .x = here.x, .y = here.y + notice_h, .w = here.w, .h = @max(0, here.h - notice_h) };
+            const page = v.pageRect(here, notice_h);
             try f.add(.{ .rect = .{ .rect = page, .color = f.theme.colors.background } });
             if (try @import("view/diff_view.zig").build(v, f, metrics, page)) |line| {
                 // Enter on a row: that line in the text, the keys there.
