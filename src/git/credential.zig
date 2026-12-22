@@ -12,7 +12,8 @@
 //!
 //! Each helper runs as git runs it: `!cmd` as `cmd`, an absolute path as
 //! itself, else `git credential-<value>`, with the action (`get`,
-//! `store`, `erase`) after it, through `/bin/sh -c`. It reads
+//! `store`, `erase`) after it, through `/bin/sh -c` (on Windows without
+//! a shell, `argv`). It reads
 //! `key=value` lines and a blank line on stdin; `get` answers lines on
 //! stdout (at most `max_answer` bytes), `quit=1` stopping the search. A
 //! field holding a newline or NUL is refused before anything runs (it
@@ -25,9 +26,12 @@
 // one that hangs holds its fetch, which the caller cancels.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const git_config = @import("../project/git_config.zig");
 
 pub const max_answer = 64 << 10;
+
+const slog = std.log.scoped(.swala);
 
 pub const Error = error{ OutOfMemory, Unsafe };
 
@@ -163,16 +167,46 @@ fn readAll(gpa: std.mem.Allocator, io: std.Io, f: std.Io.File, out: *std.ArrayLi
     }
 }
 
+/// How helper `h` runs with `action`, in `a`; null when it can't here.
+/// Through `/bin/sh -c` as git runs it; on Windows (#470) without a
+/// shell: a name as `git credential-<name>`, an absolute path as that
+/// program, their words split at spaces.
+// ponytail: on Windows a `!` command, or words in quotes, would need Git
+// for Windows' `sh`: passed over (logged); found and used, they'd run.
+pub fn argv(a: std.mem.Allocator, h: []const u8, action: []const u8, windows: bool) error{OutOfMemory}!?[]const []const u8 {
+    if (!windows) {
+        const cmd = if (h[0] == '!')
+            try std.mem.concat(a, u8, &.{ h[1..], " ", action })
+        else if (std.fs.path.isAbsolute(h))
+            try std.mem.concat(a, u8, &.{ h, " ", action })
+        else
+            try std.mem.concat(a, u8, &.{ "git credential-", h, " ", action });
+        return try a.dupe([]const u8, &.{ "/bin/sh", "-c", cmd });
+    }
+    if (h[0] == '!' or std.mem.indexOfAny(u8, h, "\"'") != null) return null;
+    var out: std.ArrayList([]const u8) = .empty;
+    if (std.fs.path.isAbsoluteWindows(h) or std.fs.path.isAbsolutePosix(h)) {
+        // A path may hold spaces ("C:/Program Files/…"): taken whole.
+        try out.append(a, h);
+    } else {
+        var words = std.mem.tokenizeAny(u8, h, " \t");
+        try out.append(a, "git");
+        try out.append(a, try std.mem.concat(a, u8, &.{ "credential-", words.next() orelse return null }));
+        while (words.next()) |w| try out.append(a, w);
+    }
+    try out.append(a, action);
+    return out.items;
+}
+
 /// Runs helper `h` with `action`, `c` on its stdin, its stdout (at most
 /// `max_answer`) into `out`.
 fn runHelper(gpa: std.mem.Allocator, io: std.Io, h: []const u8, action: []const u8, c: *const Credential, out: *std.ArrayList(u8)) !void {
-    const cmd = if (h[0] == '!')
-        try std.mem.concat(gpa, u8, &.{ h[1..], " ", action })
-    else if (std.fs.path.isAbsolute(h))
-        try std.mem.concat(gpa, u8, &.{ h, " ", action })
-    else
-        try std.mem.concat(gpa, u8, &.{ "git credential-", h, " ", action });
-    defer gpa.free(cmd);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const args = try argv(arena.allocator(), h, action, builtin.os.tag == .windows) orelse {
+        slog.info("credential: {s} passed over: it needs a shell", .{h});
+        return error.HelperFailed;
+    };
     var input: std.ArrayList(u8) = .empty;
     defer {
         std.crypto.secureZero(u8, input.items);
@@ -182,7 +216,7 @@ fn runHelper(gpa: std.mem.Allocator, io: std.Io, h: []const u8, action: []const 
     if (c.username) |u| try input.print(gpa, "username={s}\n", .{u});
     if (c.password) |p| try input.print(gpa, "password={s}\n", .{p});
     try input.append(gpa, '\n');
-    var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", cmd }, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore });
+    var child = try std.process.spawn(io, .{ .argv = args, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore });
     // A helper that doesn't read its input: written as far as it goes.
     child.stdin.?.writeStreamingAll(io, input.items) catch {};
     child.stdin.?.close(io);
@@ -346,4 +380,28 @@ test "an answer ends at its blank line; a failed copy leaves no freed field behi
             continue;
         };
     }
+}
+
+test "argv (#470): on Windows a helper runs without a shell: git's own by name, a program by path, a `!` command refused" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Case = struct { h: []const u8, want: ?[]const []const u8 };
+    for ([_]Case{
+        .{ .h = "manager", .want = &.{ "git", "credential-manager", "get" } },
+        .{ .h = "store --file C:/x/creds", .want = &.{ "git", "credential-store", "--file", "C:/x/creds", "get" } },
+        .{ .h = "C:/Program Files/Git/mingw64/bin/git-credential-manager.exe", .want = &.{ "C:/Program Files/Git/mingw64/bin/git-credential-manager.exe", "get" } },
+        .{ .h = "!f() { echo x; }; f", .want = null },
+        .{ .h = "store --file \"C:/a b\"", .want = null },
+    }) |c| {
+        const got = try argv(a, c.h, "get", true);
+        if (c.want) |w| {
+            try testing.expectEqual(w.len, got.?.len);
+            for (w, got.?) |x, y| try testing.expectEqualStrings(x, y);
+        } else try testing.expectEqual(null, got);
+    }
+    // Elsewhere, through the shell as git does.
+    const sh = (try argv(a, "store --file x", "erase", false)).?;
+    try testing.expectEqualStrings("/bin/sh", sh[0]);
+    try testing.expectEqualStrings("git credential-store --file x erase", sh[2]);
 }
