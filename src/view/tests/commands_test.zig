@@ -542,34 +542,35 @@ test "Escape in an open menu closes the menu alone: the find bar, the problems a
     try std.testing.expect(h.view.find_bar.find.revealed);
 }
 
-test "Edit › Cut, Copy, Paste, Select All, Undo and Redo are the text's: disabled while another field (find) has the keys" {
+test "Edit › Select All and Cut act on the find field while it has the keys, not on the text" {
     var h: Harness = undefined;
     try h.init("one two\n");
     defer h.deinit();
     try h.w.resize(700, 500, 1);
     try h.frame();
-    h.key(.a, .{ .ctrl = true }); // the whole text selected
-    try h.frame();
     h.key(.f, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("abc") });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("abc", h.view.find_bar.find.query.items);
+    h.clickNode(.menuitem, "Edit");
+    try h.frame();
+    // What the field takes: Select All (it has text).
+    try std.testing.expect(!(nodeOf(&h.ui, .menuitem, "Select All") orelse return error.TestExpectedItem).state.disabled);
+    h.clickNode(.menuitem, "Select All");
     try h.frame();
     try h.frame();
     h.clickNode(.menuitem, "Edit");
     try h.frame();
-    for ([_][]const u8{ "Cut", "Copy", "Paste", "Select All", "Undo", "Redo" }) |name| {
-        const item = nodeOf(&h.ui, .menuitem, name) orelse return error.TestExpectedItem;
-        try std.testing.expect(item.state.disabled);
-    }
     h.clickNode(.menuitem, "Cut");
     try h.frame();
     try h.frame();
+    try std.testing.expectEqualStrings("", h.view.find_bar.find.query.items);
     try expectContents(&h, "one two\n");
-    // Escape closes the menu (a disabled item clicked kept it), then
-    // the find bar: the text has the keys, the items enabled again.
-    for (0..2) |_| {
-        h.key(.escape, .{});
-        try h.frame();
-        try h.frame();
-    }
+    // Escape closes the find bar: the text has the keys, the items its.
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
     try std.testing.expect(!h.view.find_bar.find.revealed);
     h.clickNode(.menuitem, "Edit");
     try h.frame();
