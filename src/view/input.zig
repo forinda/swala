@@ -651,7 +651,12 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .sync => if (!k.repeat) try @import("fetching.zig").requestSync(v),
         .publish_branch => if (!k.repeat) try @import("fetching.zig").requestPublish(v),
         .stash, .stash_apply, .stash_pop, .stash_drop, .show_stash => if (!k.repeat) try @import("stashes.zig").fromKey(v, @tagName(a)),
-        .switch_worktree => if (!k.repeat) try @import("worktrees.zig").request(v),
+        .switch_worktree => if (!k.repeat) {
+            if (!v.palette_open) v.palette_return = f.input.?.focused;
+            try @import("worktrees.zig").request(v);
+            // Text typed in this frame goes to the palette (#478 review).
+            if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
+        },
         .manage_remotes => if (!k.repeat) try @import("remotes.zig").request(v),
         .show_plugins => if (!k.repeat) try v.showPlugins(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
@@ -1206,6 +1211,9 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     v.scm.forget();
     v.branches.close(gpa); // its rows were the old folder's (#469)
     v.remotes.close(gpa);
+    v.stashes.forget(); // a Drop Stash? asked about the old folder's (#478 review)
+    v.review.forget(); // the old folder's stash, or its files
+    v.review.stale = true;
     v.outline_shown = false;
     v.plugins_shown = false;
     const io = if (v.project.background) |bg| bg.io else null;

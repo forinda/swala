@@ -38,6 +38,19 @@ fn listed(root: []const u8) ![]u8 {
     return git(root, &.{ "stash", "list", "--format=%gs" });
 }
 
+/// Whether the git on PATH is 2.35 or later (`stash push --staged`).
+fn gitHasStaged() !bool {
+    const v = try git(".", &.{"--version"});
+    defer std.testing.allocator.free(v);
+    // "git version 2.56.1"
+    var it = std.mem.tokenizeAny(u8, v, " .\n");
+    _ = it.next();
+    _ = it.next();
+    const major = std.fmt.parseInt(u32, it.next() orelse return error.TestBadVersion, 10) catch return error.TestBadVersion;
+    const minor = std.fmt.parseInt(u32, it.next() orelse return error.TestBadVersion, 10) catch return error.TestBadVersion;
+    return major > 2 or (major == 2 and minor >= 35);
+}
+
 const Rig = struct {
     h: Harness,
     p: harness.ProjectFixture,
@@ -149,8 +162,9 @@ test "stashes (#431): Stash… asks for a message and options; Stash Staged stas
     try expectGit(r.root, &.{ "add", "a.txt" }, "");
     try harness.runJsonForTest(&r.h.view, "{\"stash\": {\"staged\": true, \"message\": \"only staged\"}}");
     try r.settle();
-    // git ≥ 2.35 has --staged; an older one says so.
-    if (std.mem.indexOf(u8, r.notice(), "failed") != null) return;
+    // git ≥ 2.35 has --staged; an older one fails, only it skipped.
+    if (!try gitHasStaged()) return;
+    try std.testing.expectEqualStrings("Stashed your changes.", r.notice());
     try expectGit(r.root, &.{ "status", "--porcelain" }, " M c.txt\n");
     const now = try git(r.root, &.{ "stash", "list", "-1", "--format=%gs" });
     defer std.testing.allocator.free(now);
@@ -295,4 +309,58 @@ test "stashes (#431): a stash chosen shows its changes in Review Changes, read-o
     try r.settle();
     try std.testing.expect(r.h.view.review.stash == null);
     try std.testing.expect(nodeWith(&r.h.ui, .list, "Changes in stash@{2}") == null);
+}
+
+test "stashes (#478 review): Apply names the stash by its commit, which another stash pushed can't move" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    // git through a script that writes down its arguments.
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const script = try std.fmt.bufPrint(&pb, "{s}/git.sh", .{r.root});
+    try r.write("git.sh", "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\nexec git \"$@\"\n");
+    try r.tmp.dir.setFilePermissions(std.testing.io, "git.sh", .executable_file, .{});
+    r.h.view.stashes.program = script;
+    const oid = r.h.view.scm.status.?.stashes[2].oid;
+    try harness.runJsonForTest(&r.h.view, "{\"stash_apply\": {\"index\": 2}}");
+    try r.settle();
+    try std.testing.expectEqualStrings("Applied stash@{2}; it's kept.", r.notice());
+    const args = try r.tmp.dir.readFileAlloc(std.testing.io, "args", std.testing.allocator, .limited(4096));
+    defer std.testing.allocator.free(args);
+    const hex = @import("../../git/object.zig").hex(oid);
+    try std.testing.expect(std.mem.indexOf(u8, args, &hex) != null);
+}
+
+test "stashes (#478 review): another folder opened ends a Drop Stash? asked in the old one" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try harness.runJsonForTest(&r.h.view, "{\"stash_drop\": {}}");
+    try r.h.frame();
+    try r.h.frame();
+    _ = nodeWith(&r.h.ui, .dialog, "Drop Stash?") orelse return error.TestNoQuestion;
+    try r.tmp.dir.createDirPath(std.testing.io, "other");
+    var ob: [std.fs.max_path_bytes]u8 = undefined;
+    try r.h.view.setProject(null, try std.fmt.bufPrint(&ob, "{s}/other", .{r.root}));
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(r.h.view.stashes.drop == null);
+    try std.testing.expect(nodeWith(&r.h.ui, .dialog, "Drop Stash?") == null);
+}
+
+test "stashes (#478 review): another folder opened drops the stash Review Changes showed" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try harness.runJsonForTest(&r.h.view, "{\"show_stash\": {\"index\": 2}}");
+    try r.settle();
+    try std.testing.expect(r.h.view.review.stash != null);
+    try r.tmp.dir.createDirPath(std.testing.io, "other");
+    var ob: [std.fs.max_path_bytes]u8 = undefined;
+    try r.h.view.setProject(null, try std.fmt.bufPrint(&ob, "{s}/other", .{r.root}));
+    try std.testing.expect(r.h.view.review.stash == null);
+    try std.testing.expect(r.h.view.review.result == null);
 }

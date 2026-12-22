@@ -145,6 +145,30 @@ test "worktrees (#444): Switch Worktree… lists them in the palette; one chosen
     try std.testing.expect(std.mem.endsWith(u8, r.h.view.project.root, "/det"));
 }
 
+test "worktrees (#478 review): the palette takes the text typed in the shortcut's frame, not the text" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init("main");
+    defer r.deinit();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    _ = try r.h.view.openFile(try std.fmt.bufPrint(&pb, "{s}/main/a.txt", .{r.root}));
+    defer r.h.view.show(&r.h.editor, null, null) catch {};
+    try r.h.frame();
+    const before = try r.h.view.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(before);
+    try r.h.view.keymap.bind("ctrl+alt+w", .switch_worktree);
+    // The shortcut and text in one frame.
+    r.h.key(.w, .{ .ctrl = true, .alt = true });
+    r.h.w.inject(.{ .text = .init("det") });
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(r.h.view.palette_open);
+    try std.testing.expectEqualStrings("det", r.h.view.palette_query.items);
+    const after = try r.h.view.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(after);
+    try std.testing.expectEqualStrings(before, after);
+}
+
 test "worktrees (#444): the status bar's branch says (worktree) in a linked one, naming the main one" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
