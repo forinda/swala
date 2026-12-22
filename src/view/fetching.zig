@@ -13,6 +13,15 @@
 //! `git.autofetchPeriod`) while a trusted folder in a repository is
 //! open, saying only a failure.
 //!
+//! Pull and Sync (#453): `pull` fetches the branch's upstream remote on
+//! the thread, then fast-forwards the branch on the frame's
+//! (`branches.fastForward`: refused, naming the files, when local changes
+//! or unsaved edits would be lost); a branch that has diverged from its
+//! upstream is said and left to git (as `git pull --ff-only`). `sync`
+//! pulls, then pushes once the branch is at or past its upstream, one
+//! notice saying both. `publish_branch` pushes a branch with no upstream
+//! and makes it track the remote's.
+//!
 //! What runs programs comes from the user, or from the folder only when
 //! it's trusted (#152): `GIT_SSH_COMMAND`, `core.sshCommand` and
 //! `credential.helper` from the user's git config files, and from the
@@ -70,10 +79,28 @@ pub const Fetcher = struct {
         if (fe.job) |j| j.cancel.cancel();
     }
 
-    /// What the job under way does: "fetch" or "push".
+    /// What the job under way does: "fetch", "push", "pull" or "sync".
     pub fn doing(fe: *const Fetcher) []const u8 {
         const j = fe.job orelse return "fetch";
-        return if (j.op == .fetch) "fetch" else "push";
+        if (j.of_sync) return "sync";
+        return switch (j.op) {
+            .fetch => "fetch",
+            .push, .force_push, .publish => "push",
+            .pull => "pull",
+            .sync => "sync",
+        };
+    }
+
+    /// The same as a button's word: "Fetch", "Push", "Pull", "Sync".
+    pub fn verb(fe: *const Fetcher) []const u8 {
+        const j = fe.job orelse return "Fetch";
+        if (j.of_sync) return "Sync";
+        return switch (j.op) {
+            .fetch => "Fetch",
+            .push, .force_push, .publish => "Push",
+            .pull => "Pull",
+            .sync => "Sync",
+        };
     }
 };
 
@@ -105,13 +132,23 @@ const Job = struct {
     said_buf: [600]u8 = undefined,
     said_len: usize = 0,
     tone: Tone = .info,
+    /// Pull and Sync: the upstream fetched, the branch (in `ff_buf`) to
+    /// fast-forward on the frame's thread.
+    ff_buf: [256]u8 = undefined,
+    ff_len: usize = 0,
+    /// Sync's push: what its pull said, said before the push's own words.
+    prefix_buf: [600]u8 = undefined,
+    prefix_len: usize = 0,
+    /// Sync's push: the job is still the Sync the person pressed.
+    of_sync: bool = false,
 
     const Tone = enum { info, warning, none };
 
     fn run(j: *Job) void {
         switch (j.op) {
             .fetch => j.work() catch |e| j.say(.warning, "Fetch failed: {t}.", .{e}),
-            .push, .force_push => j.pushWork() catch |e| j.say(.warning, "Push failed: {t}.", .{e}),
+            .push, .force_push, .publish => j.pushWork() catch |e| j.say(.warning, "Push failed: {t}.", .{e}),
+            .pull, .sync => j.pullWork() catch |e| j.say(.warning, "Pull failed: {t}.", .{e}),
         }
         j.done.store(true, .release);
         j.wake.call(j.wake.ctx);
@@ -127,7 +164,11 @@ const Job = struct {
         while (!j.lock.tryLock()) std.atomic.spinLoopHint();
         defer j.lock.unlock();
         var w: std.Io.Writer = .fixed(&j.progress_buf);
-        w.print("{s} {s}", .{ if (j.op == .fetch) "Fetching" else "Pushing to", j.remote_buf[0..j.remote_len] }) catch {};
+        w.print("{s} {s}", .{ switch (j.op) {
+            .fetch => "Fetching",
+            .pull, .sync => "Pulling from",
+            .push, .force_push, .publish => "Pushing to",
+        }, j.remote_buf[0..j.remote_len] }) catch {};
         if (text.len > 0) w.print(": {s}", .{text}) catch {};
         j.progress_len = w.buffered().len;
     }
@@ -163,6 +204,8 @@ const Job = struct {
         // origin or the only remote stand in only when it names none
         // (#469).
         const named = try git_config.get(a, config, section, "remote");
+        if (j.op == .publish) if (named) |n| if (try git_config.get(a, config, section, "merge")) |m|
+            return j.say(.info, "{s} is published already: it tracks {s}/{s}. Push sends its commits.", .{ branch, n, if (std.mem.startsWith(u8, m, "refs/heads/")) m["refs/heads/".len..] else m });
         const want = named orelse "origin";
         const remote = for (remotes) |r| {
             if (std.mem.eql(u8, r.name, want)) break r;
@@ -195,6 +238,53 @@ const Job = struct {
             .up_to_date => j.say(.info, "{s} is up to date with {s}: nothing to push.", .{ branch, remote.name }),
             .refused => j.say(.warning, "Not pushed: {s}.", .{p.why()}),
         }
+    }
+
+    /// Pull's first half (#453): the remote the branch's upstream is on
+    /// fetched (as `git pull` fetches it); the branch named in `ff_buf`
+    /// for the frame to fast-forward. A local upstream (`.`) fetches
+    /// nothing.
+    fn pullWork(j: *Job) !void {
+        var repo = (Repo.discover(j.gpa, j.io, j.root, .{}) catch null) orelse return j.say(.warning, "Nothing to pull: this folder isn't in a Git repository.", .{});
+        defer repo.deinit();
+        var arena: std.heap.ArenaAllocator = .init(j.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var hb: [512]u8 = undefined;
+        const head = repo.head(&hb) catch return j.say(.warning, "Nothing to pull: HEAD doesn't read.", .{});
+        const branch = head.branch orelse return j.say(.warning, "Nothing to pull into: HEAD isn't on a branch (detached).", .{});
+        if (branch.len > j.ff_buf.len) return j.say(.warning, "Not pulled: the branch's name is too long.", .{});
+        const config = @import("../git/refs.zig").readConfig(a, &repo) catch "";
+        const section = try std.fmt.allocPrint(a, "branch \"{s}\"", .{branch});
+        const named = try git_config.get(a, config, section, "remote");
+        if (named == null or (try git_config.get(a, config, section, "merge")) == null)
+            return j.say(.info, "Not pulled: {s} has no upstream. Publish it, or set its upstream first.", .{branch});
+        if (!std.mem.eql(u8, named.?, ".")) {
+            const remotes = try fetch.remotes(a, &repo);
+            const remote = for (remotes) |r| {
+                if (std.mem.eql(u8, r.name, named.?)) break r;
+            } else return j.say(.warning, "Not pulled: {s}'s upstream is on {s}, which isn't one of this repository's remotes.", .{ branch, named.? });
+            const repo_config = if (j.trusted) try std.fmt.allocPrint(a, "{s}/config", .{repo.common_dir}) else null;
+            const helpers = try credential.helpers(a, j.io, j.places, repo_config);
+            const command = try sshCommand(a, j.io, &j.env, j.places, repo_config);
+            j.remote_len = @min(remote.name.len, j.remote_buf.len);
+            @memcpy(j.remote_buf[0..j.remote_len], remote.name[0..j.remote_len]);
+            j.setProgress("");
+            var f: fetch.Fetch = .{ .arena = .init(j.gpa) };
+            defer f.deinit();
+            fetch.fetch(j.gpa, j.io, &repo, remote, .{
+                .ssh = .{ .command = command, .program = j.ssh_program, .environ = &j.env },
+                .http = .{ .helpers = helpers, .environ = &j.env },
+                .progress = .{ .ctx = j, .say = heard },
+                .cancel = &j.cancel,
+            }, &f) catch |e| return switch (e) {
+                error.Cancelled => if (j.untrusted.load(.acquire)) j.say(.warning, "Pull stopped: the folder isn't trusted now.", .{}) else j.say(.info, "Pull cancelled.", .{}),
+                error.OutOfMemory => error.OutOfMemory,
+                error.Unsupported, error.Failed => j.say(.warning, "Not pulled: couldn't fetch {s}: {s}.", .{ remote.name, f.why() }),
+            };
+        }
+        @memcpy(j.ff_buf[0..branch.len], branch);
+        j.ff_len = branch.len;
     }
 
     fn work(j: *Job) !void {
@@ -316,7 +406,24 @@ pub fn request(v: *View) !void {
     start(v, false) catch |e| v.say(.warning, "Fetch couldn't start: {t}.", .{e});
 }
 
-pub const Op = enum { fetch, push, force_push };
+pub const Op = enum { fetch, push, force_push, pull, sync, publish };
+
+/// The `pull` command (#453): the upstream fetched, then the branch
+/// fast-forwarded to it.
+pub fn requestPull(v: *View) !void {
+    return requestOp(v, .pull);
+}
+
+/// `sync`: pulled, then pushed.
+pub fn requestSync(v: *View) !void {
+    return requestOp(v, .sync);
+}
+
+/// `publish_branch`: a branch with no upstream pushed and made to track
+/// the remote's.
+pub fn requestPublish(v: *View) !void {
+    return requestOp(v, .publish);
+}
 
 /// The `push` command (#452): the branch checked out pushed to its
 /// upstream, or published when it has none.
@@ -331,9 +438,10 @@ pub fn requestForcePush(v: *View) !void {
 }
 
 fn requestOp(v: *View, op: Op) !void {
-    if (v.fetcher.busy()) return v.say(.info, "A fetch or push is under way: its progress is in the status bar.", .{});
-    if (!v.hasProject()) return v.say(.info, "Open a folder in a Git repository to push.", .{});
-    startOp(v, false, op) catch |e| v.say(.warning, "Push couldn't start: {t}.", .{e});
+    if (v.fetcher.busy()) return v.say(.info, "A {s} is under way: its progress is in the status bar.", .{v.fetcher.doing()});
+    const word = if (op == .pull or op == .sync) "pull" else "push";
+    if (!v.hasProject()) return v.say(.info, "Open a folder in a Git repository to {s}.", .{word});
+    startOp(v, false, op) catch |e| v.say(.warning, "The {s} couldn't start: {t}.", .{ word, e });
 }
 
 fn start(v: *View, quiet: bool) !void {
@@ -396,14 +504,17 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) void {
     };
     if (v.fetcher.job) |j| if (j.done.load(.acquire)) {
         v.fetcher.job = null;
+        defer j.finish();
+        v.scm.stale = true;
+        if (j.ff_len > 0) return pulled(v, j);
         const text = j.said_buf[0..j.said_len];
+        const before = j.prefix_buf[0..j.prefix_len];
+        const gap = if (before.len > 0 and text.len > 0) " " else "";
         switch (j.tone) {
-            .info => v.say(.info, "{s}", .{text}),
-            .warning => v.say(.warning, "{s}", .{text}),
+            .info => v.say(.info, "{s}{s}{s}", .{ before, gap, text }),
+            .warning => v.say(.warning, "{s}{s}{s}", .{ before, gap, text }),
             .none => {},
         }
-        j.finish();
-        v.scm.stale = true;
     };
     // Only in a trusted folder: unasked, swala reaches no host a
     // folder's own config names.
@@ -425,6 +536,26 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) void {
     const next = (v.fetcher.last_auto_ms orelse f.time_ms) + autofetch_ms - f.time_ms;
     const left: u32 = @intCast(std.math.clamp(next, 0, std.math.maxInt(u31)));
     f.redrawIn(left);
+}
+
+/// Pull's second half, on the frame's thread: the branch fast-forwarded;
+/// Sync's push started from there, carrying what the pull said.
+fn pulled(v: *View, j: *Job) void {
+    var buf: [600]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    const how = @import("branches.zig").fastForward(v, j.ff_buf[0..j.ff_len], &w) catch |e| {
+        v.say(.warning, "Not pulled: {t}.", .{e});
+        return;
+    };
+    const text = w.buffered();
+    if (how == .stopped) return; // said
+    if (j.op != .sync) return if (how == .forwarded_stale) v.say(.warning, "{s}", .{text}) else v.say(.info, "{s}", .{text});
+    startOp(v, false, .push) catch |e| return v.say(.warning, "{s} The push couldn't start: {t}.", .{ text, e });
+    const p = v.fetcher.job.?;
+    const n = @min(text.len, p.prefix_buf.len);
+    @memcpy(p.prefix_buf[0..n], text[0..n]);
+    p.prefix_len = n;
+    p.of_sync = true;
 }
 
 /// "just now", "4 min ago", "2 h ago", "3 days ago": how long since

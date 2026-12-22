@@ -46,6 +46,11 @@ pub const SourceControl = struct {
     branch_at: ?zui.DrawList.Rect = null,
     /// A fetch under way (#451): the Fetch button reads Cancel Fetch.
     fetching: bool = false,
+    /// What runs while `fetching` (#453): "fetch", "push", "pull",
+    /// "sync"; the others say it's why they're off. `verb` the same for
+    /// the Cancel button ("Cancel Pull").
+    doing: []const u8 = "fetch",
+    verb: []const u8 = "Fetch",
     /// Now, in seconds since the epoch, for "Fetched 3 min ago"; set by
     /// the view each frame.
     now_s: i64 = 0,
@@ -370,9 +375,31 @@ pub const SourceControl = struct {
         cancel_fetch,
         /// Push, or Publish Branch when it has no upstream (#452).
         push,
+        /// Pull and Sync (#453); Publish Branch in Sync's place without
+        /// an upstream.
+        pull,
+        sync,
+        publish,
     };
 
     pub const File = struct { full: []const u8, rel: []const u8, code: u8 };
+
+    /// What Sync will do (#453), as last fetched: "Pull 1, then push 2",
+    /// "Pull 1", "Push 2"; "Sync" when level or not known.
+    pub fn syncLabel(a: std.mem.Allocator, apart: ?refs.Apart) ![]const u8 {
+        const ap = apart orelse return "Sync";
+        if (ap.behind > 0 and ap.ahead > 0) return std.fmt.allocPrint(a, "Pull {d}, then push {d}", .{ ap.behind, ap.ahead });
+        if (ap.behind > 0) return std.fmt.allocPrint(a, "Pull {d}", .{ap.behind});
+        if (ap.ahead > 0) return std.fmt.allocPrint(a, "Push {d}", .{ap.ahead});
+        return "Sync";
+    }
+
+    /// A button just drawn off: why, as its description (a disabled
+    /// widget has no region for its tooltip to describe).
+    fn offWhy(f: *zui.Ui.Frame, why: []const u8) !void {
+        if (why.len == 0) return;
+        f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = why;
+    }
 
     /// The rows shown: a folded group's files left out (#420).
     fn shownRows(s: *const SourceControl, a: std.mem.Allocator) ![]const u32 {
@@ -392,20 +419,33 @@ pub const SourceControl = struct {
         if (!no_repo) if (s.status) |st| if (st.branch != null or st.detached != null) {
             const h = zui.widgets.controlHeight(f);
             var bar: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = h };
-            // Fetch at the row's end (#451).
+            // Fetch at the row's end (#451), then Sync (or Publish
+            // Branch) and Pull before it (#453).
             var fetch_asked: ?Outcome = null;
             if (bar.w > 4 * h) {
                 const b: zui.DrawList.Rect = .{ .x = bar.x + bar.w - h, .y = bar.y, .w = h, .h = h };
-                const label = if (s.fetching) "Cancel Fetch" else "Fetch";
+                const label = if (s.fetching) try std.fmt.allocPrint(f.arena, "Cancel {s}", .{s.verb}) else "Fetch";
                 if (try zui.widgets.iconButton(f, @src(), b, if (s.fetching) zui.icons.lucide.x else zui.icons.lucide.refresh_cw, label, .{ .variant = .flat })) fetch_asked = if (s.fetching) .cancel_fetch else .fetch;
                 try zui.widgets.tooltip(f, @src(), b, label, .{});
                 bar.w -= h;
-                // Push, or Publish Branch (no upstream), on a branch.
-                if (st.branch != null and !s.fetching and bar.w > 4 * h) {
+                // On a branch: off, saying why, while a job runs.
+                const why = if (s.fetching) try std.fmt.allocPrint(f.arena, "A {s} is under way", .{s.doing}) else "";
+                if (st.branch != null and bar.w > 4 * h) {
+                    const sb: zui.DrawList.Rect = .{ .x = bar.x + bar.w - h, .y = bar.y, .w = h, .h = h };
+                    const slabel = if (st.upstream == null) "Publish Branch" else try syncLabel(f.arena, st.apart);
+                    const sicon = if (st.upstream == null) zui.icons.lucide.cloud_upload else zui.icons.lucide.arrow_down_up;
+                    if (try zui.widgets.iconButton(f, @src(), sb, sicon, slabel, .{ .variant = .flat, .disabled = s.fetching, .busy = s.fetching and (std.mem.eql(u8, s.doing, "sync") or st.upstream == null and std.mem.eql(u8, s.doing, "push")) })) fetch_asked = if (st.upstream == null) .publish else .sync;
+                    try offWhy(f, why);
+                    try zui.widgets.tooltip(f, @src(), sb, if (why.len > 0) try std.fmt.allocPrint(f.arena, "{s} ({s})", .{ slabel, why }) else slabel, .{});
+                    bar.w -= h;
+                }
+                if (st.branch != null and st.upstream != null and bar.w > 4 * h) {
                     const pb: zui.DrawList.Rect = .{ .x = bar.x + bar.w - h, .y = bar.y, .w = h, .h = h };
-                    const plabel = if (st.upstream == null) "Publish Branch" else "Push";
-                    if (try zui.widgets.iconButton(f, @src(), pb, if (st.upstream == null) zui.icons.lucide.cloud_upload else zui.icons.lucide.arrow_up, plabel, .{ .variant = .flat })) fetch_asked = .push;
-                    try zui.widgets.tooltip(f, @src(), pb, plabel, .{});
+                    const behind = if (st.apart) |ap| ap.behind else 0;
+                    const plabel = if (behind > 0) try std.fmt.allocPrint(f.arena, "Pull {d}", .{behind}) else "Pull";
+                    if (try zui.widgets.iconButton(f, @src(), pb, zui.icons.lucide.arrow_down, plabel, .{ .variant = .flat, .disabled = s.fetching, .busy = s.fetching and std.mem.eql(u8, s.doing, "pull") })) fetch_asked = .pull;
+                    try offWhy(f, why);
+                    try zui.widgets.tooltip(f, @src(), pb, if (why.len > 0) try std.fmt.allocPrint(f.arena, "{s} ({s})", .{ plabel, why }) else plabel, .{});
                     bar.w -= h;
                 }
             }
@@ -414,12 +454,17 @@ pub const SourceControl = struct {
             if (fetch_asked) |o| return o;
             rect.y += h;
             rect.h = @max(0, rect.h - h);
-            // When it was last fetched, under the button.
-            if (st.fetched_s) |t| {
+            // What it tracks and when it was last fetched, under the
+            // button (#453): "Tracks origin/main · fetched 3 min ago".
+            if (st.fetched_s != null or st.upstream != null) {
                 const small = zui.widgets.controlHeight(f) * 0.75;
                 const pad = @round(8 * f.scale);
                 var ab: [32]u8 = undefined;
-                const text = try std.fmt.allocPrint(f.arena, "Fetched {s}", .{@import("view/fetching.zig").ago(&ab, s.now_s - t)});
+                const ago = if (st.fetched_s) |t| @import("view/fetching.zig").ago(&ab, s.now_s - t) else "";
+                const text = if (st.upstream) |up|
+                    if (ago.len > 0) try std.fmt.allocPrint(f.arena, "Tracks {s} \u{00b7} fetched {s}", .{ up, ago }) else try std.fmt.allocPrint(f.arena, "Tracks {s}", .{up})
+                else
+                    try std.fmt.allocPrint(f.arena, "Fetched {s}", .{ago});
                 if (rect.w > 2 * pad) try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = rect.w - 2 * pad, .h = small }, text, .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
                 rect.y += small;
                 rect.h = @max(0, rect.h - small);

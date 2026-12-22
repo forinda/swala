@@ -160,8 +160,8 @@ test "publish (#452): a branch with no upstream: Publish Branch pushes it and ma
     const up = try git(r.dst, &.{ "rev-parse", "--abbrev-ref", "feature@{upstream}" });
     defer std.testing.allocator.free(up);
     try std.testing.expectEqualStrings("origin/feature\n", up);
-    // Tracking now: the button reads Push.
-    try std.testing.expect(nodeWith(&r.h.ui, .button, "Push") != null);
+    // Tracking now: the button is Sync (#453).
+    try std.testing.expect(nodeWith(&r.h.ui, .button, "Sync") != null);
 }
 
 test "push (#452): refused when it isn't a fast-forward; force_push only over what was fetched, and only the person's" {

@@ -1476,6 +1476,8 @@ pub const View = struct {
         } else if (v.scm.shown) {
             if (v.project.background) |bg| v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
             v.scm.fetching = v.fetcher.busy();
+            v.scm.doing = v.fetcher.doing();
+            v.scm.verb = v.fetcher.verb();
             v.scm.now_s = if (v.project.background) |bg| @intCast(@divFloor(std.Io.Clock.real.now(bg.io).nanoseconds, std.time.ns_per_s)) else 0;
             if (v.scm.status) |st| if (st.fetched_s != null) {
                 // "Fetched 3 min ago" kept current.
@@ -1817,6 +1819,7 @@ test {
     _ = @import("view/tests/branches_test.zig");
     _ = @import("view/tests/fetch_test.zig");
     _ = @import("view/tests/push_test.zig");
+    _ = @import("view/tests/pull_test.zig");
     _ = @import("view/fetching.zig");
     _ = @import("view/tests/trust_test.zig");
     _ = @import("view/tests/conceal_test.zig");
