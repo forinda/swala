@@ -68,7 +68,7 @@ in the window, with the window's size (Display) too, and a **Copy** button that 
 - **Find and replace:** Ctrl+F opens the find bar (the selection as its query), Ctrl+H with the replacement field.
   Match case, whole word and regex are toggles in the field (Alt+C, Alt+W, Alt+R). Enter and Shift+Enter (or F3,
   Shift+F3) go to the next and previous match, Alt+Enter selects every match, Ctrl+Alt+Enter replaces all. The count
-  says "3 of 12"; on a big file it counts while the search runs.
+  says "3 of 12"; on a big file it counts while the search runs ("Searching", then "3 of at least 120").
 - **Regular expressions** are swala's own, close to Rust's regex crate: classes `[a-z]`, `\d \w \s`, Unicode
   categories `\p{L}`, groups `(...)`, `(?:...)`, `(?<name>...)`, repetition `* + ? {n,m}` (lazy with `?`), anchors
   `^ $ \b`, flags `(?i)`, `(?m)`, `(?s)`, `(?x)`. No backreferences or lookaround: every search runs in linear time.

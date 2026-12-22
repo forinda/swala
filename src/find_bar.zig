@@ -32,26 +32,18 @@ pub const FindBar = struct {
     /// How much of the bar showed in the last frame built (pixels): the
     /// text starts below it.
     shown: f32 = 0,
-    /// The query field's id, known once a frame was built.
-    field: zui.Id = .none,
-    /// The replacement field's id (none while it isn't shown).
-    replace_field: zui.Id = .none,
-    /// The ids of what the bar described in the last frame built (its
-    /// fields and buttons): keys sent to them are the bar's.
-    ids: [max_ids]zui.Id = undefined,
-    ids_len: usize = 0,
-
-    const max_ids = 16;
 
     pub fn deinit(bar: *FindBar, gpa: std.mem.Allocator) void {
         bar.find.deinit(gpa);
     }
 
-    /// Opens the bar (with the replacement row when `replace`, without
-    /// it otherwise), the query field focused with its text selected;
-    /// the query is the selected text when that is one line.
-    pub fn show(bar: *FindBar, gpa: std.mem.Allocator, editor: *Editor, replace: bool) !void {
-        bar.find.show(replace);
+    /// Opens the bar at the frame's event `k` (with the replacement row
+    /// when `replace`, without it otherwise), the query field focused with
+    /// its text selected and what's typed after `k` sent to it; the query
+    /// is the selected text when that is one line.
+    pub fn show(bar: *FindBar, f: *zui.Ui.Frame, editor: *Editor, replace: bool, k: usize) !void {
+        const gpa = editor.gpa;
+        try w.findBarShow(f, src(), options, &bar.find, replace, k);
         bar.find.replacing = replace;
         bar.refind = true;
         const s = try editor.selectionsOf(Buffer.local);
@@ -66,12 +58,12 @@ pub const FindBar = struct {
         }
     }
 
-    /// Whether key `k`, bound to `a`, runs while a widget other than the
-    /// text (`to`: the bar, the palette, project search) has the keys:
-    /// not those about editing text, which are the field's own, nor keys
-    /// the bar acts on itself (`takes`) when it has them.
-    pub fn passes(bar: *const FindBar, a: Action, k: zui.Event.Key, to: zui.Id) bool {
-        if (bar.owns(to) and takes(k)) return false;
+    /// Whether the frame's key event `k`, bound to `a`, runs while a
+    /// widget other than the text (the bar, the palette, project search)
+    /// has the keys: not those about editing text, which are the field's
+    /// own, nor keys the bar acts on itself (`takes`) when it has them.
+    pub fn passes(bar: *const FindBar, f: *const zui.Ui.Frame, a: Action, k: usize) bool {
+        if (bar.takes(f, k)) return false;
         return switch (a) {
             .save, .option, .open_find, .open_replace, .open_palette, .open_project_search, .toggle_problems, .toggle_output, .toggle_terminal, .new_terminal, .new_terminal_with_profile, .toggle_panel, .toggle_maximized_panel, .select_theme, .reload_plugins, .focus_explorer, .focus_problems, .zoom_in, .zoom_out, .zoom_reset, .window_zoom_in, .window_zoom_out, .window_zoom_reset, .next_change, .previous_change, .show_change, .open_diff, .revert_change, .revert_file, .review_changes, .stage_change, .unstage_change, .stage_file, .unstage_file, .split_editor, .markdown_preview, .markdown_preview_toggle, .trigger_completion, .focus_group_1, .focus_group_2, .focus_group_3, .focus_group_4, .toggle_tab_moves_focus, .toggle_conceal, .show_accessibility_help, .toggle_explorer, .new_file_in_explorer, .new_folder_in_explorer, .refresh_explorer, .collapse_explorer, .toggle_source_control, .switch_branch, .fetch, .push, .force_push, .show_plugins, .trust_folder, .restrict_folder, .open_settings, .next_tab, .previous_tab, .close_tab, .close_other_tabs, .close_tabs_to_right, .close_all_tabs, .switch_tab, .switch_tab_back, .reopen_closed_tab, .quick_open, .new_file, .open_file, .open_folder, .show_welcome, .show_about, .go_to_symbol, .go_to_workspace_symbol, .toggle_outline => true,
             .copy, .cut, .paste, .go_to_definition, .show_hover, .find_references, .rename_symbol, .code_actions, .trigger_signature_help, .format_document, .format_selection => false,
@@ -82,28 +74,27 @@ pub const FindBar = struct {
         };
     }
 
-    /// Keys zui's bar acts on (F3 and Ctrl+G step, Alt+C/W/R flip the
-    /// options, Enter): a binding of the same keys doesn't run as well.
-    // ponytail: a copy of zui's key table, and `ids` guesses the bar's
-    // controls from its nodes; zui saying both (forinda/z-ui#629)
-    // would replace them.
-    fn takes(k: zui.Event.Key) bool {
-        const m = k.mods;
-        if (m.super) return false;
-        return switch (k.sym) {
-            .f3 => !m.ctrl and !m.alt,
-            .g => m.ctrl and !m.alt,
-            .c, .w, .r => m.alt and !m.ctrl,
-            // zui's Enter, Shift+Enter, Ctrl+Alt+Enter; swala's Alt+Enter.
-            .enter => !(m.ctrl and !m.alt),
-            else => false,
+    /// Whether the bar acts on the frame's key event `k`: zui's keys
+    /// (F3 and Ctrl+G step, Alt+C/W/R flip the options, Enter, Escape),
+    /// and swala's own Enters (`build`): a binding of the same keys
+    /// doesn't run as well.
+    fn takes(bar: *const FindBar, f: *const zui.Ui.Frame, k: usize) bool {
+        if (w.findBarTakes(f, src(), options, &bar.find, k)) return true;
+        if (k >= f.events.len or f.events[k] != .key or f.targets.len != f.events.len) return false;
+        const e = f.events[k].key;
+        const m = e.mods;
+        if (!e.pressed or e.sym != .enter or m.ctrl or m.super) return false;
+        return switch (bar.place(f, f.targets[k]) orelse return false) {
+            .field => m.alt and !m.shift,
+            .replace => m.alt or m.shift,
+            .control => false,
         };
     }
 
-    /// Whether `id` is one of the bar's fields or buttons.
-    pub fn owns(bar: *const FindBar, id: zui.Id) bool {
-        if (id == .none) return false;
-        return std.mem.indexOfScalar(zui.Id, bar.ids[0..bar.ids_len], id) != null;
+    /// Where in the bar widget `id` is; null: not the bar's.
+    pub fn place(bar: *const FindBar, f: *const zui.Ui.Frame, id: zui.Id) ?w.FindBarPlace {
+        _ = bar;
+        return w.findBarOwns(f, src(), options, id);
     }
 
     /// Whether event `k` was sent to a widget other than the text.
@@ -122,31 +113,11 @@ pub const FindBar = struct {
         if (bar.refind and bar.find.revealed) moved = try bar.search(v);
         bar.refind = false;
 
-        // Opening, it shows at once: while it slides in from 0 px its
-        // field isn't built, and what's typed right after Ctrl+F would be
-        // lost, then typed into the text.
-        // ponytail: no slide in; zui building the field from the first
-        // frame (forinda/z-ui#631) would bring it back.
-        const motion = f.reduced_motion;
-        if (bar.find.revealed and bar.find.focus_field) f.reduced_motion = true;
-        defer f.reduced_motion = motion;
-        const nodes_from = f.semantics.nodes.items.len;
-        const r = try w.findBar(f, @src(), rect, v.editor.gpa, &bar.find, .{
-            .count = count(v),
-            .problem = if (bar.invalid) "Invalid pattern" else "",
-            .select_all = true,
-        });
-        bar.field = r.field;
+        var opts = options;
+        opts.count = count(v);
+        opts.problem = if (bar.invalid) "Invalid pattern" else "";
+        const r = try w.findBar(f, src(), rect, v.editor.gpa, &bar.find, opts);
         bar.shown = r.height;
-        bar.ids_len = 0;
-        bar.replace_field = .none;
-        for (f.semantics.nodes.items[nodes_from..]) |n| if (n.id != .none and bar.ids_len < max_ids) {
-            bar.ids[bar.ids_len] = n.id;
-            bar.ids_len += 1;
-            // The bar's other text field.
-            // ponytail: found by role; zui saying it (forinda/z-ui#629).
-            if (n.role == .text_input and n.id != r.field) bar.replace_field = n.id;
-        };
 
         var zui_selected = false;
         for (r.changes) |c| switch (c) {
@@ -187,12 +158,12 @@ pub const FindBar = struct {
         for (f.events, f.targets, 0..) |e, to, k| {
             if (e != .key or !e.key.pressed or e.key.sym != .enter) continue;
             const m = e.key.mods;
-            if (to == bar.field and to != .none) {
+            if (bar.place(f, to) == .field) {
                 if (m.alt and !m.ctrl and !m.super and !m.shift and !zui_selected)
                     if (try bar.selectAll(f, v, text_id, k)) return true;
                 continue;
             }
-            if (to == .none or to != bar.replace_field) continue;
+            if (bar.place(f, to) != .replace) continue;
             if (m.alt and !m.ctrl and !m.super) {
                 if (try bar.selectAll(f, v, text_id, k)) return true;
             } else if (m.shift and !m.ctrl and !m.super) {
@@ -234,15 +205,26 @@ pub const FindBar = struct {
     }
 };
 
-/// The matches found and the one selected, for the count ("3 of 12").
-// ponytail: while a search runs in the background the count is what it
-// found so far ("No results" until the first one); zui's count says
-// nothing of a search still running (forinda/z-ui#628).
+/// The bar's options but for those of each frame (`count`, `problem`):
+/// what zui's `findBar` and its `owns`, `takes` and `showAt` must be
+/// given alike.
+const options: w.FindBarOptions = .{ .select_all = true };
+
+/// Where the bar is built: one source location for `findBar` and the
+/// calls that name its parts before it's built.
+fn src() std.builtin.SourceLocation {
+    return @src();
+}
+
+/// The matches found and the one selected, for the count ("3 of 12");
+/// while a search runs in the background, what it found so far ("3 of
+/// at least 12", "Searching").
 fn count(v: *View) w.FindCount {
     const fd = &v.editor.finder;
     if (fd.query == null) return .{};
     const n = fd.matches.items.len;
-    const s = v.editor.selectionsOf(Buffer.local) catch return .{ .total = n };
+    const searching = !fd.done;
+    const s = v.editor.selectionsOf(Buffer.local) catch return .{ .total = n, .searching = searching };
     const from, const to = s.range(&v.editor.buffer, 0);
-    return .{ .current = fd.at(from, to), .total = n };
+    return .{ .current = fd.at(from, to), .total = n, .searching = searching };
 }
