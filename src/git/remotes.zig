@@ -48,20 +48,24 @@ pub fn pushUrl(r: fetch.Remote) []const u8 {
     return r.push_url orelse r.url;
 }
 
-/// `url` as shown or handed to agents: a password in its userinfo
-/// (`https://me:secret@host/x`) as `***`, controls as `?`; the rest as
-/// git has it (not `fetch.displayUrl`: FETCH_HEAD's form drops the user
-/// and `.git` too). Only the config ever holds the URL as it is.
+/// `url` as shown or handed to agents: for a web URL its whole
+/// userinfo as `***` (a token is often the user name:
+/// `https://ghp_x@host/r`); for another (SSH) the login kept and a
+/// password after it as `***`; controls as `?`; the rest as git has it
+/// (not `fetch.displayUrl`: FETCH_HEAD's form drops the user and `.git`
+/// too). Only the config ever holds the URL as it is.
 pub fn redacted(a: std.mem.Allocator, url: []const u8) error{OutOfMemory}![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var rest = url;
     if (std.mem.indexOf(u8, url, "://")) |i| {
-        const host_start = i + 3;
-        const slash = std.mem.indexOfScalarPos(u8, url, host_start, '/') orelse url.len;
-        if (std.mem.lastIndexOfScalar(u8, url[host_start..slash], '@')) |at_rel| {
-            const at = host_start + at_rel;
-            if (std.mem.indexOfScalar(u8, url[host_start..at], ':')) |colon_rel| {
-                try out.appendSlice(a, url[0 .. host_start + colon_rel + 1]);
+        const start = i + 3;
+        const slash = std.mem.indexOfScalarPos(u8, url, start, '/') orelse url.len;
+        if (std.mem.lastIndexOfScalar(u8, url[start..slash], '@')) |at_rel| {
+            const at = start + at_rel;
+            const web = std.ascii.startsWithIgnoreCase(url, "http");
+            const keep = if (web) start else if (std.mem.indexOfScalar(u8, url[start..at], ':')) |c| start + c + 1 else at;
+            if (keep < at) {
+                try out.appendSlice(a, url[0..keep]);
                 try out.appendSlice(a, "***");
                 rest = url[at..];
             }
@@ -662,12 +666,17 @@ test "a URL's password never shown" {
     defer arena.deinit();
     const a = arena.allocator();
     for ([_][2][]const u8{
-        .{ "https://me:hunter2@example.com/s.git", "https://me:***@example.com/s.git" },
-        .{ "https://tok:x-oauth@h/p@q", "https://tok:***@h/p@q" },
-        .{ "https://me@example.com/s.git", "https://me@example.com/s.git" },
+        // Web URLs: the whole userinfo (a token is often the user).
+        .{ "https://me:hunter2@example.com/s.git", "https://***@example.com/s.git" },
+        .{ "https://ghp_x@host/r", "https://***@host/r" },
+        .{ "https://ghp_x:x-oauth-basic@host/r", "https://***@host/r" },
+        .{ "HTTP://a:b:c@h", "HTTP://***@h" },
+        .{ "https://h/p@q", "https://h/p@q" },
+        // SSH: the login kept, a password not.
+        .{ "ssh://git@host/r", "ssh://git@host/r" },
+        .{ "ssh://u:p@host/r", "ssh://u:***@host/r" },
         .{ "ssh://git@h:22/x", "ssh://git@h:22/x" },
         .{ "git@h:x.git", "git@h:x.git" },
-        .{ "http://a:b:c@h", "http://a:***@h" },
         .{ "/tmp/a\x01b", "/tmp/a?b" },
     }) |c| try testing.expectEqualStrings(c[1], try redacted(a, c[0]));
 }

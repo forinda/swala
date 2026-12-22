@@ -108,7 +108,7 @@ test "remotes (#454): the … menu opens Remotes: each remote with its fetch and
     std.testing.allocator.free(try git(r.root, &.{ "remote", "add", "sec", "https://me:hunter2@example.com/s.git" }));
     try r.open();
     _ = nodeOf(&r.h.ui, .text_input, field) orelse return error.TestNoField;
-    try std.testing.expectEqualStrings("Fetch https://me:***@example.com/s.git, push https://me:***@example.com/s.git", (nodeOf(&r.h.ui, .list_item, "sec") orelse return error.TestNoRow).description);
+    try std.testing.expectEqualStrings("Fetch https://***@example.com/s.git, push https://***@example.com/s.git", (nodeOf(&r.h.ui, .list_item, "sec") orelse return error.TestNoRow).description);
     for (r.h.ui.semantics) |n| try std.testing.expect(std.mem.indexOf(u8, n.label, "hunter2") == null and std.mem.indexOf(u8, n.description, "hunter2") == null);
     try std.testing.expectEqualStrings("Fetch /nowhere, push /nowhere", (nodeOf(&r.h.ui, .list_item, "origin") orelse return error.TestNoRow).description);
     try std.testing.expectEqualStrings("Fetch https://example.com/up.git, push ssh://git@example.com/up.git", (nodeOf(&r.h.ui, .list_item, "up") orelse return error.TestNoRow).description);
@@ -188,7 +188,7 @@ test "remotes (#454): as commands: manage_remotes opens the popup; list, add, re
     std.testing.allocator.free(try git(r.root, &.{ "remote", "add", "sec", "https://me:hunter2@example.com/s.git" }));
     const listed = (try commands.run(&r.h.view, a, 7, "list_remotes", null)).?;
     try std.testing.expect(std.mem.indexOf(u8, listed, "hunter2") == null);
-    try std.testing.expect(std.mem.indexOf(u8, listed, "\"url\":\"https://me:***@example.com/s.git\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, listed, "\"url\":\"https://***@example.com/s.git\"") != null);
     std.testing.allocator.free(try git(r.root, &.{ "remote", "remove", "sec" }));
     const add = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"name\": \"fork\", \"url\": \"https://example.com/f.git\"}", .{});
     try std.testing.expectError(error.NotAllowed, commands.run(&r.h.view, a, 7, "add_remote", add));
