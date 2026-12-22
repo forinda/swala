@@ -847,6 +847,15 @@ pub const Bench = struct {
         else
             (try git.Repo.discover(b.gpa, b.io, from, .{})) orelse return error.NoRepository;
         defer repo.deinit();
+        // A shallow clone (CI's checkout) can't send its whole history:
+        // its edge's parents aren't there. The fixture's pushed instead,
+        // said, so the rest of the run goes on.
+        var shallow_buf: [std.fs.max_path_bytes]u8 = undefined;
+        if (std.Io.Dir.cwd().statFile(b.io, try std.fmt.bufPrint(&shallow_buf, "{s}/shallow", .{repo.common_dir}), .{})) |_| {
+            std.log.scoped(.bench).warn("pack_write: {s} is a shallow clone: the fixture's pushed", .{from});
+            repo.deinit();
+            repo = try git.Repo.open(b.gpa, b.io, "src/git/testdata/fixture.git", null, .{});
+        } else |_| {}
         const tip = (try repo.resolve("HEAD")) orelse return error.NoHead;
         const n = @max(3, b.samples / 4);
         const samples = try b.gpa.alloc(f64, n);
@@ -1496,4 +1505,36 @@ test "index_pack runs on a repository with loose objects only: the fixture's pac
     defer b.deinit();
     try b.all();
     try testing.expectEqual(1, b.count);
+}
+
+test "pack_write runs in a shallow clone (CI's checkout): the fixture's pushed in its place" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buf.deinit();
+    const dir_path = tmpPath(&tmp);
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const root = rb[0..try tmp.dir.realPathFile(testing.io, ".", &rb)];
+    var fb: [std.fs.max_path_bytes]u8 = undefined;
+    const full = try std.fmt.bufPrint(&fb, "{s}/full", .{root});
+    var sb: [std.fs.max_path_bytes]u8 = undefined;
+    const shallow = try std.fmt.bufPrint(&sb, "{s}/shallow", .{root});
+    var ub: [std.fs.max_path_bytes + 8]u8 = undefined;
+    for ([_][]const []const u8{
+        &.{ "git", "init", "-q", full },
+        &.{ "git", "-C", full, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one" },
+        &.{ "git", "-C", full, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "two" },
+        &.{ "git", "clone", "-q", "--depth", "1", try std.fmt.bufPrint(&ub, "file://{s}", .{full}), shallow },
+    }) |argv| {
+        var child = try std.process.spawn(testing.io, .{ .argv = argv, .stdout = .ignore, .stderr = .ignore });
+        _ = try child.wait(testing.io);
+    }
+    const l = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = l;
+    var b: Bench = .{ .gpa = testing.allocator, .io = testing.io, .dir = tmp.dir, .dir_path = &dir_path, .scale = .tiny, .samples = 3, .warmup = 0, .out = &buf.writer, .filter = "pack_write", .git_repo = shallow };
+    defer b.deinit();
+    try b.all();
+    try testing.expectEqual(2, b.count);
 }
