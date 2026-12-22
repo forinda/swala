@@ -154,38 +154,48 @@ pub const Options = struct {
 };
 
 /// Stops a fetch from another thread: an HTTP request in flight is
-/// cancelled, `ssh` is killed, and it ends `Cancelled` before any ref
-/// moves.
+/// cancelled, `ssh` is stopped (SIGTERM on POSIX, `TerminateProcess` on
+/// Windows, #464), and it ends `Cancelled` before any ref moves.
 pub const Cancel = struct {
     asked: std.atomic.Value(bool) = .init(false),
-    /// The running `ssh`'s pid, 0 when none (POSIX only: on Windows a
-    /// cancel is seen once the transfer returns).
-    // ponytail: Windows has no pid to signal; TerminateProcess on the
-    // child's handle would stop ssh there too.
-    pid: std.atomic.Value(i32) = .init(0),
-    /// Held while the pid is signalled or cleared, so a signal never
-    /// reaches a pid reused after ssh is reaped (it's cleared before).
+    /// The running `ssh`: its pid on POSIX, its process handle on Windows
+    /// (as an integer); 0 when none.
+    pid: std.atomic.Value(Handle) = .init(0),
+    /// Held while ssh is stopped or forgotten, so a signal never reaches
+    /// a pid reused after ssh is reaped, nor a handle closed by the reap
+    /// (it's forgotten before).
     lock: std.atomic.Mutex = .unlocked,
 
-    pub fn cancel(c: *Cancel) void {
-        if (comptime posix) {
-            c.hold();
-            defer c.lock.unlock();
-            c.asked.store(true, .release);
-            const pid = c.pid.load(.acquire);
-            if (pid > 0) std.posix.kill(pid, std.posix.SIG.TERM) catch {};
-        } else c.asked.store(true, .release);
-    }
+    pub const Handle = if (posix) std.posix.pid_t else usize;
 
-    /// The running ssh's pid made known; one asked to stop before it was
-    /// is signalled now. Under the lock, so a `cancel` either sees the
-    /// pid or is seen here (a store then a load on each side orders
-    /// nothing without it, #469).
-    pub fn publish(c: *Cancel, pid: i32) void {
+    pub fn cancel(c: *Cancel) void {
         c.hold();
         defer c.lock.unlock();
-        c.pid.store(pid, .release);
-        if (comptime posix) if (pid > 0 and c.asked.load(.acquire)) std.posix.kill(pid, std.posix.SIG.TERM) catch {};
+        c.asked.store(true, .release);
+        stop(c.pid.load(.acquire));
+    }
+
+    /// The running ssh made known (`std.process.Child.id`); one asked to
+    /// stop before it was is stopped now. Under the lock, so a `cancel`
+    /// either sees it or is seen here (a store then a load on each side
+    /// orders nothing without it, #469).
+    pub fn publish(c: *Cancel, id: ?std.process.Child.Id) void {
+        c.hold();
+        defer c.lock.unlock();
+        const h: Handle = if (id) |x| (if (comptime posix) x else @intFromPtr(x)) else 0;
+        c.pid.store(h, .release);
+        if (c.asked.load(.acquire)) stop(h);
+    }
+
+    fn stop(h: Handle) void {
+        if (h == 0) return;
+        if (comptime posix) {
+            if (h > 0) std.posix.kill(h, std.posix.SIG.TERM) catch {};
+        } else {
+            // As std's `Child.kill` ends one (exit code 1), without the
+            // wait: the reap is the fetch's thread's.
+            _ = std.os.windows.ntdll.NtTerminateProcess(@ptrFromInt(h), @fromBackingInt(@as(u32, 1)));
+        }
     }
 
     /// The pid forgotten: ssh has exited (and isn't reaped yet).
@@ -461,7 +471,7 @@ pub const Link = union(enum) {
         if (ssh.parseUrl(url) catch return out.fail("the remote's SSH URL isn't one swala takes (its user, host or path starts with - or holds a control character)", .{})) |u| {
             const o = opts.ssh orelse return out.fail("SSH isn't set up here", .{});
             const c = ssh.Conn.open(gpa, io, u, service, o) catch |e| return out.fail("ssh couldn't be started ({t})", .{e});
-            if (comptime posix) if (opts.cancel) |x| x.publish(if (c.child.id) |id| id else 0);
+            if (opts.cancel) |x| x.publish(c.child.id);
             return .{ .ssh = c };
         }
         if (std.ascii.startsWithIgnoreCase(url, "https://") or std.ascii.startsWithIgnoreCase(url, "http://")) {
@@ -556,12 +566,18 @@ fn git(dir: []const u8, args: []const []const u8) !void {
     testing.allocator.free(try runOut(dir, args));
 }
 
-const fake_ssh =
-    \\#!/bin/sh
-    \\for last; do :; done
-    \\exec sh -c "$last"
-    \\
-;
+/// The fake `ssh` (`testdata/fake_ssh.zig`, built by build.zig): runs
+/// the remote command's git service here, on every system (#464).
+const fake_ssh = @import("build_options").fake_ssh;
+
+/// The environment the fake runs in: git on its PATH.
+fn fakeSshEnv() !std.process.Environ.Map {
+    if (comptime !posix) return testing.environ.createMap(testing.allocator);
+    var env: std.process.Environ.Map = .init(testing.allocator);
+    errdefer env.deinit();
+    try env.put("PATH", "/usr/local/bin:/usr/bin:/bin");
+    return env;
+}
 
 const Rig = struct {
     tmp: std.testing.TmpDir,
@@ -571,7 +587,6 @@ const Rig = struct {
     srv: []const u8 = "",
     dst_buf: [std.fs.max_path_bytes]u8 = undefined,
     dst: []const u8 = "",
-    prog_buf: [std.fs.max_path_bytes]u8 = undefined,
     env: std.process.Environ.Map = undefined,
 
     fn init(r: *Rig) !void {
@@ -589,9 +604,7 @@ const Rig = struct {
         try git(r.dst, &.{ "init", "-q" });
         var url_buf: [std.fs.max_path_bytes]u8 = undefined;
         try git(r.dst, &.{ "remote", "add", "origin", try std.fmt.bufPrint(&url_buf, "example.org:{s}", .{r.srv}) });
-        try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "fake-ssh", .data = fake_ssh, .flags = .{ .permissions = .executable_file } });
-        r.env = .init(testing.allocator);
-        try r.env.put("PATH", "/usr/local/bin:/usr/bin:/bin");
+        r.env = try fakeSshEnv();
     }
 
     fn deinit(r: *Rig) void {
@@ -607,7 +620,7 @@ const Rig = struct {
     }
 
     fn opts(r: *Rig) Options {
-        return .{ .ssh = .{ .program = std.fmt.bufPrint(&r.prog_buf, "{s}/fake-ssh", .{r.root}) catch unreachable, .environ = &r.env } };
+        return .{ .ssh = .{ .program = fake_ssh, .environ = &r.env } };
     }
 
     /// Fetches origin into dst; the updates as text, "how name".
@@ -654,7 +667,6 @@ test "refspecs: parsed, mapped by their one star, forced with +" {
 }
 
 test "a first fetch makes the remote's branches, as git's refs; FETCH_HEAD as git writes it; fsck" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var rig: Rig = .{ .tmp = undefined };
     try rig.init();
     defer rig.deinit();
@@ -690,7 +702,6 @@ test "a first fetch makes the remote's branches, as git's refs; FETCH_HEAD as gi
 }
 
 test "a second fetch: a fast-forward, a forced update with +, refused without; nothing new sends no fetch" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var rig: Rig = .{ .tmp = undefined };
     try rig.init();
     defer rig.deinit();
@@ -726,7 +737,6 @@ test "a second fetch: a fast-forward, a forced update with +, refused without; n
 }
 
 test "the branch checked out isn't fetched into; pushurl read; a cancelled fetch moves nothing" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var rig: Rig = .{ .tmp = undefined };
     try rig.init();
     defer rig.deinit();
@@ -792,7 +802,6 @@ test "publishing: a tip the pack didn't bring is refused before any ref moves; a
 }
 
 test "a branch checked out in another worktree isn't fetched into (#469)" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var rig: Rig = .{ .tmp = undefined };
     try rig.init();
     defer rig.deinit();
@@ -811,7 +820,6 @@ test "a branch checked out in another worktree isn't fetched into (#469)" {
 }
 
 test "FETCH_HEAD not written: said, not a success (#469)" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var rig: Rig = .{ .tmp = undefined };
     try rig.init();
     defer rig.deinit();
@@ -828,14 +836,13 @@ test "FETCH_HEAD not written: said, not a success (#469)" {
 }
 
 test "a cancel ends an ssh that won't exit while the link closes; HTTP links carry the cancel; a bad URL isn't repeated (#469)" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var rig: Rig = .{ .tmp = undefined };
     try rig.init();
     defer rig.deinit();
-    try rig.tmp.dir.writeFile(testing.io, .{ .sub_path = "slow-ssh", .data = "#!/bin/sh\nexec sleep 30\n", .flags = .{ .permissions = .executable_file } });
-    var prog: [std.fs.max_path_bytes]u8 = undefined;
+    // An ssh that never answers (#464: on Windows too, through
+    // TerminateProcess).
+    try rig.env.put("FAKE_SSH_MODE", "stuck");
     var o = rig.opts();
-    o.ssh.?.program = try std.fmt.bufPrint(&prog, "{s}/slow-ssh", .{rig.root});
     var cancel: Cancel = .{};
     o.cancel = &cancel;
     var f: Fetch = .{ .arena = .init(testing.allocator) };
@@ -883,11 +890,16 @@ test "a remote on this machine: Unsupported, said" {
 }
 
 test "a cancel before ssh's pid is known ends it once published (#469)" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    var child = try std.process.spawn(testing.io, .{ .argv = &.{ "sleep", "30" } });
+    var env = try fakeSshEnv();
+    defer env.deinit();
+    try env.put("FAKE_SSH_MODE", "stuck");
+    var child = try std.process.spawn(testing.io, .{ .argv = &.{fake_ssh}, .environ_map = &env });
     var c: Cancel = .{};
     c.cancel();
+    const start = std.Io.Clock.awake.now(testing.io);
     c.publish(child.id.?);
     const term = try child.wait(testing.io);
-    try testing.expect(term == .signal);
+    // SIGTERM on POSIX; TerminateProcess's exit code 1 on Windows (#464).
+    if (comptime posix) try testing.expect(term == .signal) else try testing.expectEqual(std.process.Child.Term{ .exited = 1 }, term);
+    try testing.expect(start.durationTo(std.Io.Clock.awake.now(testing.io)).toMilliseconds() < 10_000);
 }
