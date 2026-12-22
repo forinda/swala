@@ -287,6 +287,8 @@ pub fn argv(a: std.mem.Allocator, h: []const u8, action: []const u8, windows: bo
 /// Runs helper `h` with `action`, `c` on its stdin, its stdout (at most
 /// `max_answer`) into `out`.
 fn runHelper(gpa: std.mem.Allocator, io: std.Io, h: []const u8, action: []const u8, c: *const Credential, out: *std.ArrayList(u8)) !void {
+    // Asked to stop already: nothing more runs (every system).
+    if (c.stop) |s| if (s.load(.acquire)) return error.Cancelled;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const windows = builtin.os.tag == .windows;
