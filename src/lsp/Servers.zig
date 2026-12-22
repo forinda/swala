@@ -1225,8 +1225,8 @@ fn start(s: *Servers, sv: *Server) void {
         return;
     }
     // ponytail: Linux only (the client's pipes and processes are Linux
-    // syscalls); Windows and macOS want their own spawn and pipes
-    // (forinda/z-ui#633).
+    // syscalls); Windows and macOS want their own spawn and pipes, which
+    // zui's `Sources.spawn` (forinda/z-ui#633) is Linux only too.
     if (builtin.os.tag != .linux) {
         log.info("{s}: language servers run on Linux only for now", .{sv.language});
         sv.gave_up = true;

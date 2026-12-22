@@ -18,7 +18,9 @@
 //! `std.process.spawn` makes no session or controlling terminal, hence the
 //! fork here. https://man7.org/linux/man-pages/man7/pty.7.html
 // ponytail: Linux only; macOS (posix_openpt) and Windows (ConPTY) want
-// their own (forinda/z-ui#633 for the processes).
+// their own. zui's `Sources.spawn` (forinda/z-ui#633) makes no session
+// or controlling terminal, so the fork stays here; its exit watching
+// (pidfd) could replace `reap`'s polling.
 
 const std = @import("std");
 const builtin = @import("builtin");

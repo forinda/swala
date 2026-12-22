@@ -16,8 +16,9 @@
 //! it (`state` `.dead`): never the editor. A write to a server that went
 //! away (EPIPE) is a death too, with SIGPIPE ignored.
 // ponytail: Linux only (the pipes are read with Linux's syscalls, as
-// zui's `Sources` watches fds only there); child processes in zui's
-// `Sources` (forinda/z-ui#633) would take this over. No timeout for `initialize`
+// zui's `Sources` watches fds only there). zui's `Sources.spawn` and
+// `kill` (forinda/z-ui#633) could take the spawning, pipes and reaping
+// over: a story of its own. No timeout for `initialize`
 // or requests: a server that never answers is only killed once its
 // unread input passes `max_out`.
 
