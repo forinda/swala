@@ -505,15 +505,13 @@ test "a new tab width moves the caret's column at once" {
     try std.testing.expectEqual(2, try h.view.caretColumn(arena.allocator(), 1));
 }
 
-// ponytail: below some 240 px zui's find bar places its buttons outside
-// the window (forinda/z-ui#627); swala's own bar fitted down to 2 px.
 test "the find bar's controls stay inside it in a narrow window" {
     var h: Harness = undefined;
     try h.init("cat");
     defer h.deinit();
     h.key(.h, .{ .ctrl = true });
     try h.frame();
-    for ([_]f32{ 240, 300 }) |width| {
+    for ([_]f32{ 2, 40, 100, 160, 200, 240, 300 }) |width| {
         var f = try h.ui.begin(width, 120, 1);
         try h.view.build(&f);
         try f.end();

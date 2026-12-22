@@ -454,8 +454,7 @@ pub fn main(init: std.process.Init) !u8 {
     // Started by a launcher (StartupNotify): its token brings the window
     // to the front (xdg-activation), else the desktop may only say "ready".
     if (env.get("XDG_ACTIVATION_TOKEN")) |token| window.activate(token) catch |e| std.log.warn("not activated: {t}", .{e});
-    // Narrower, the find bar's controls leave the window (forinda/z-ui#627).
-    window.setLimits(.{ .min_width = 240, .min_height = 120 }) catch |e| std.log.warn("window limits not set: {t}", .{e});
+    window.setLimits(.{ .min_height = 120 }) catch |e| std.log.warn("window limits not set: {t}", .{e});
     s.phases.mark(io, .window);
     // Screen readers (Orca) read the window when the accessibility bus
     // is there (zui's AT-SPI bridge; none: logged at info).
