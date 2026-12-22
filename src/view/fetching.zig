@@ -89,9 +89,15 @@ const Job = struct {
     /// Autofetch: success said nothing.
     quiet: bool,
     op: Op = .fetch,
-    /// `delete_remote`'s remote-tracking branch ("origin/feature").
+    /// `delete_remote`'s remote-tracking branch ("origin/feature"), the
+    /// remote and branch it was confirmed as, and the commit confirmed.
     target_buf: [256]u8 = undefined,
     target_len: usize = 0,
+    del_remote_buf: [64]u8 = undefined,
+    del_remote_len: usize = 0,
+    del_branch_buf: [256]u8 = undefined,
+    del_branch_len: usize = 0,
+    confirmed: @import("../git/object.zig").Oid = @splat(0),
     ssh_program: []u8,
     wake: @import("../rope.zig").Rope.Done,
     thread: std.Thread = undefined,
@@ -163,17 +169,21 @@ const Job = struct {
         var branch: []const u8 = "";
         var remote: fetch.Remote = undefined;
         if (j.op == .delete_remote) {
-            // The remote and its branch the remote-tracking ref maps from.
+            // The remote and branch it maps from now, as confirmed.
             const target = j.target_buf[0..j.target_len];
+            const want_remote = j.del_remote_buf[0..j.del_remote_len];
+            const want_branch = j.del_branch_buf[0..j.del_branch_len];
             const tracking = try std.fmt.allocPrint(a, "refs/remotes/{s}", .{target});
-            var mb: [512]u8 = undefined;
-            const found = outer: for (remotes) |r| {
-                for (r.fetch) |spec| {
-                    const back: fetch.Refspec = .{ .force = spec.force, .src = spec.dst, .dst = spec.src };
-                    if (back.map(&mb, tracking)) |src| if (std.mem.startsWith(u8, src, "refs/heads/")) break :outer .{ r, try a.dupe(u8, src["refs/heads/".len..]) };
-                }
-            } else return j.say(.warning, "Not deleted: {s} isn't a branch of any remote's, as their fetch refspecs say.", .{target});
-            remote, branch = found;
+            switch (try push.sourceOf(a, remotes, tracking)) {
+                .found => |f| {
+                    if (!std.mem.eql(u8, f.remote.name, want_remote) or !std.mem.eql(u8, f.branch, want_branch))
+                        return j.say(.warning, "Not deleted: {s} maps from {s} on {s} now, not {s} on {s} as asked.", .{ target, f.branch, f.remote.name, want_branch, want_remote });
+                    remote = f.remote;
+                    branch = f.branch;
+                },
+                .none => return j.say(.warning, "Not deleted: {s} isn't a branch of any remote's, as their fetch refspecs say.", .{target}),
+                .ambiguous => return j.say(.warning, "Not deleted: more than one remote branch maps to {s}.", .{target}),
+            }
         } else {
             const head = repo.head(&hb) catch return j.say(.warning, "Nothing to push: HEAD doesn't read.", .{});
             if (head.branch) |b| branch = b else if (j.op != .push_tags) return j.say(.warning, "Nothing to push: HEAD isn't on a branch (detached).", .{});
@@ -192,8 +202,10 @@ const Job = struct {
         const repo_config = if (j.trusted) try std.fmt.allocPrint(a, "{s}/config", .{repo.common_dir}) else null;
         const helpers = try credential.helpers(a, j.io, j.places, repo_config);
         const command = try sshCommand(a, j.io, &j.env, j.places, repo_config);
-        // push.default and push.pushOption run nothing: the repository's
-        // own config counts in an untrusted folder too.
+        // push.default runs nothing and sends nothing: the repository's
+        // own config counts in an untrusted folder too. push.pushOption
+        // sends what it says to the server: the folder's own only once
+        // it's trusted.
         const own_config = try std.fmt.allocPrint(a, "{s}/config", .{repo.common_dir});
         const defaults = try configValues(a, j.io, j.places, own_config, "push", "default");
         const default: push.Default = if (defaults.len == 0) .simple else push.Default.parse(defaults[defaults.len - 1]) orelse blk: {
@@ -201,7 +213,7 @@ const Job = struct {
             break :blk .simple;
         };
         // An empty one clears those before it, as git's.
-        const all_options = try configValues(a, j.io, j.places, own_config, "push", "pushOption");
+        const all_options = try configValues(a, j.io, j.places, repo_config, "push", "pushOption");
         var first: usize = 0;
         for (all_options, 0..) |o, i| if (o.len == 0) {
             first = i + 1;
@@ -219,7 +231,7 @@ const Job = struct {
         } };
         (switch (j.op) {
             .push_tags => push.pushTags(j.gpa, j.io, &repo, remote, opts, &p),
-            .delete_remote => push.deleteBranch(j.gpa, j.io, &repo, remote, branch, opts, &p),
+            .delete_remote => push.deleteBranch(j.gpa, j.io, &repo, remote, branch, j.confirmed, opts, &p),
             else => push.pushBranch(j.gpa, j.io, &repo, remote, branch, opts, &p),
         }) catch |e| return switch (e) {
             error.Cancelled => if (j.untrusted.load(.acquire)) j.say(.warning, "Push stopped: the folder isn't trusted now.", .{}) else j.say(.info, "Push cancelled.", .{}),
@@ -407,12 +419,17 @@ pub fn requestPushTags(v: *View) !void {
 }
 
 /// The branch picker's Delete on a remote branch (#465), once asked:
-/// `name` ("origin/feature") deleted on its remote.
-pub fn requestDeleteRemote(v: *View, name: []const u8) !void {
+/// `name` ("origin/feature") deleted as `branch` on `remote`, as
+/// confirmed, only while it's at `confirmed` there.
+pub fn requestDeleteRemote(v: *View, name: []const u8, remote: []const u8, branch: []const u8, confirmed: @import("../git/object.zig").Oid) !void {
     if (v.fetcher.busy()) return v.say(.info, "A fetch or push is under way: try again once it's done.", .{});
     if (!v.hasProject()) return;
-    startOpOn(v, false, .delete_remote, name) catch |e| v.say(.warning, "The delete couldn't start: {t}.", .{e});
+    if (remote.len > 64 or branch.len > 256) return v.say(.warning, "Not deleted: the name is too long.", .{});
+    startOpOn(v, false, .delete_remote, name, .{ .remote = remote, .branch = branch, .confirmed = confirmed }) catch |e| v.say(.warning, "The delete couldn't start: {t}.", .{e});
 }
+
+/// What a delete was confirmed as.
+const Confirmed = struct { remote: []const u8 = "", branch: []const u8 = "", confirmed: @import("../git/object.zig").Oid = @splat(0) };
 
 fn requestOp(v: *View, op: Op) !void {
     if (v.fetcher.busy()) return v.say(.info, "A fetch or push is under way: its progress is in the status bar.", .{});
@@ -425,10 +442,10 @@ fn start(v: *View, quiet: bool) !void {
 }
 
 fn startOp(v: *View, quiet: bool, op: Op) !void {
-    return startOpOn(v, quiet, op, "");
+    return startOpOn(v, quiet, op, "", .{});
 }
 
-fn startOpOn(v: *View, quiet: bool, op: Op, target: []const u8) !void {
+fn startOpOn(v: *View, quiet: bool, op: Op, target: []const u8, del: Confirmed) !void {
     if (target.len > 256) return error.NameTooLong;
     const bg = v.project.background orelse return error.NoBackground;
     const gpa = v.editor.gpa;
@@ -460,6 +477,11 @@ fn startOpOn(v: *View, quiet: bool, op: Op, target: []const u8) !void {
     };
     @memcpy(j.target_buf[0..target.len], target);
     j.target_len = target.len;
+    @memcpy(j.del_remote_buf[0..del.remote.len], del.remote);
+    j.del_remote_len = del.remote.len;
+    @memcpy(j.del_branch_buf[0..del.branch.len], del.branch);
+    j.del_branch_len = del.branch.len;
+    j.confirmed = del.confirmed;
     j.setProgress("");
     j.thread = try std.Thread.spawn(.{}, Job.run, .{j});
     v.fetcher.job = j;

@@ -77,8 +77,12 @@ pub const Picker = struct {
         git_dir: []u8 = &.{},
         /// Its commits not in the current branch; null when not counted.
         lost: ?u32,
-        /// A remote branch ("origin/feature"): deleted on its remote.
+        /// A remote branch ("origin/feature"): deleted on its remote, the
+        /// remote and branch its refspecs map it from (`push.sourceOf`),
+        /// shown and passed on as confirmed.
         remote: bool = false,
+        on_remote: []u8 = &.{},
+        on_branch: []u8 = &.{},
     };
 
     pub fn deinit(p: *Picker, gpa: std.mem.Allocator) void {
@@ -112,6 +116,8 @@ pub const Picker = struct {
         if (p.ask) |a| {
             gpa.free(a.name);
             gpa.free(a.git_dir);
+            gpa.free(a.on_remote);
+            gpa.free(a.on_branch);
         }
         p.ask = null;
         p.ask_open = false;
@@ -394,8 +400,9 @@ fn drawRow(p: *Picker, f: *zui.Ui.Frame, row: zui.widgets.ListRow, what: Row) !?
             try acts.append(f.arena, .{ .icon = zui.icons.lucide.git_merge, .name = try std.fmt.allocPrint(f.arena, "Merge {s} into {s}", .{ b.name, p.current.? }), .out = .{ .merge = .{ .name = b.name, .remote = !local } } });
         if (local) try acts.append(f.arena, .{ .icon = zui.icons.lucide.pencil, .name = try std.fmt.allocPrint(f.arena, "Rename {s}", .{b.name}), .out = .{ .rename = b.name } });
         if (local and !current) try acts.append(f.arena, .{ .icon = zui.icons.lucide.trash, .name = try std.fmt.allocPrint(f.arena, "Delete {s}", .{b.name}), .out = .{ .delete = b.name } });
-        if (!local) if (std.mem.indexOfScalar(u8, b.name, '/')) |slash|
-            try acts.append(f.arena, .{ .icon = zui.icons.lucide.trash, .name = try std.fmt.allocPrint(f.arena, "Delete {s} on {s}", .{ b.name[slash + 1 ..], b.name[0..slash] }), .out = .{ .delete_remote = b.name } });
+        // Which remote and branch it is comes from the refspecs, asked in
+        // the dialog: the name isn't split here.
+        if (!local) try acts.append(f.arena, .{ .icon = zui.icons.lucide.trash, .name = try std.fmt.allocPrint(f.arena, "Delete {s} on its remote", .{b.name}), .out = .{ .delete_remote = b.name } });
         const btn = rect.h;
         var k = acts.items.len;
         while (k > 0) {
@@ -466,8 +473,23 @@ fn act(v: *View, a: Asked) !void {
             const b = for (p.list.?.remote) |x| {
                 if (std.mem.eql(u8, x.name, name)) break x;
             } else return;
+            // Where it really comes from, through the refspecs: that's what's
+            // asked about and deleted.
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            const remotes = try @import("../git/fetch.zig").remotes(arena.allocator(), &repo);
+            const tracking = try std.fmt.allocPrint(arena.allocator(), "refs/remotes/{s}", .{name});
+            const src = switch (try @import("../git/push.zig").sourceOf(arena.allocator(), remotes, tracking)) {
+                .found => |f| f,
+                .none => return v.say(.info, "{s} isn't a branch of any remote's, as their fetch refspecs say: nothing to delete.", .{name}),
+                .ambiguous => return v.say(.info, "More than one remote branch maps to {s}: it isn't deleted from here.", .{name}),
+            };
             p.dropAsk(gpa);
-            p.ask = .{ .name = try gpa.dupe(u8, name), .oid = b.oid, .lost = null, .remote = true, .git_dir = try gpa.dupe(u8, repo.git_dir) };
+            const on_remote = try gpa.dupe(u8, src.remote.name);
+            errdefer gpa.free(on_remote);
+            const on_branch = try gpa.dupe(u8, src.branch);
+            errdefer gpa.free(on_branch);
+            p.ask = .{ .name = try gpa.dupe(u8, name), .oid = b.oid, .lost = null, .remote = true, .on_remote = on_remote, .on_branch = on_branch, .git_dir = try gpa.dupe(u8, repo.git_dir) };
             p.ask_open = true;
         },
     }
@@ -726,9 +748,8 @@ fn dialog(v: *View, f: *zui.Ui.Frame) !void {
     const text_h = 2 * ctrl;
     const h = 2 * pad + ctrl + gap + text_h + pad + ctrl;
     const cur = p.current orelse "the current branch";
-    const slash = std.mem.indexOfScalar(u8, a.name, '/') orelse 0;
     const said = if (a.remote)
-        try std.fmt.allocPrint(f.arena, "Delete {s} on {s}? It goes for everyone who fetches from {s}; your {s} goes with it.", .{ a.name[slash + 1 ..], a.name[0..slash], a.name[0..slash], a.name })
+        try std.fmt.allocPrint(f.arena, "Delete {s} on {s}? It goes for everyone who fetches from {s}; your {s} goes with it.", .{ a.on_branch, a.on_remote, a.on_remote, a.name })
     else if (a.lost) |n| (if (n == 0)
         try std.fmt.allocPrint(f.arena, "Delete {s}? It's merged into {s}.", .{ a.name, cur })
     else
@@ -752,7 +773,7 @@ fn dialog(v: *View, f: *zui.Ui.Frame) !void {
     if (!std.mem.eql(u8, repo.git_dir, a.git_dir)) return v.say(.info, "Another folder is open now: {s} wasn't deleted.", .{a.name});
     // On its remote, in the background: what's there is checked against
     // what we last fetched (`push.deleteBranch`).
-    if (a.remote) return @import("fetching.zig").requestDeleteRemote(v, a.name);
+    if (a.remote) return @import("fetching.zig").requestDeleteRemote(v, a.name, a.on_remote, a.on_branch, a.oid);
     defer changed(v);
     refs.deleteBranch(&repo, a.name, a.oid) catch |e| return v.say(.warning, "{s} couldn't be deleted: {s}.", .{ a.name, refusal(e) });
     v.say(.info, "Deleted {s}.", .{a.name});

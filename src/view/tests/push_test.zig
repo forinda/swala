@@ -240,10 +240,11 @@ test "delete a remote branch (#465): from the branch picker's remote row, asked 
     r.h.hoverNode(.list_item, "origin/feature");
     try r.h.frame();
     try r.h.frame();
-    r.h.clickNode(.button, "Delete feature on origin");
+    r.h.clickNode(.button, "Delete origin/feature on its remote");
     try r.h.frame();
     try r.h.frame();
     _ = nodeWith(&r.h.ui, .dialog, "Delete Remote Branch") orelse return error.TestNoDialog;
+    try std.testing.expect(nodeWith(&r.h.ui, .label, "Delete feature on origin?") != null);
     // Nothing yet.
     try expectSame(r.them, "feature", r.srv, "feature");
     r.h.clickNode(.button, "Delete");
@@ -255,4 +256,23 @@ test "delete a remote branch (#465): from the branch picker's remote row, asked 
     const here = try git(r.dst, &.{ "for-each-ref", "refs/remotes/origin/feature" });
     defer std.testing.allocator.free(here);
     try std.testing.expectEqualStrings("", here);
+}
+
+test "push options (#465): an untrusted folder's own push.pushOption isn't sent; the user's would be" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try std.testing.expect(!r.h.view.trust.trusts(r.h.view.project.root));
+    try gitDo(r.srv, &.{ "config", "receive.advertisePushOptions", "true" });
+    var hook: [std.fs.max_path_bytes]u8 = undefined;
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = try std.fmt.bufPrint(&hook, "{s}/hooks/pre-receive", .{r.srv}), .data = "#!/bin/sh\nprintf '%s' \"$GIT_PUSH_OPTION_COUNT\" > \"$GIT_DIR/heard\"\n", .flags = .{ .permissions = .executable_file } });
+    try gitDo(r.dst, &.{ "config", "push.pushOption", "from-the-folder" });
+    try r.commitIn(r.dst);
+    try harness.runJsonForTest(&r.h.view, "{\"push\": {}}");
+    try r.settle();
+    try r.expectNotice("Pushed main to origin.");
+    var hb: [std.fs.max_path_bytes]u8 = undefined;
+    const heard = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, try std.fmt.bufPrint(&hb, "{s}/heard", .{r.srv}), std.testing.allocator, .limited(64));
+    defer std.testing.allocator.free(heard);
+    try std.testing.expectEqualStrings("0", heard);
 }

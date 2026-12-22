@@ -230,19 +230,19 @@ pub fn pushTags(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fetch.R
 
 /// `branch` ("feature") deleted on `remote` (#465), as
 /// `git push <remote> --delete <branch>`, then our remote-tracking ref
-/// for it. Refused when the remote's branch isn't where we last fetched
-/// it (as `--force-with-lease`): what's deleted is what was asked about.
-pub fn deleteBranch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fetch.Remote, branch: []const u8, opts: Options, out: *Push) Error!void {
+/// for it. Refused unless the remote's branch is still at `confirmed`,
+/// the commit the person was asked about (a lease): what's deleted is
+/// what was confirmed, however the remote or a fetch moved since.
+pub fn deleteBranch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fetch.Remote, branch: []const u8, confirmed: Oid, opts: Options, out: *Push) Error!void {
     const a = out.arena.allocator();
     if (!refs.validBranchName(branch)) return out.fail("{s} isn't a branch name", .{branch});
     out.dst = try std.fmt.allocPrint(a, "refs/heads/{s}", .{branch});
     const tracking = try trackingOf(a, remote, out.dst);
-    const lease: ?Oid = if (tracking) |t| repo.resolve(t) catch null else null;
     var link = try openLink(gpa, io, remote, opts, out);
     defer link.close(opts.transport.cancel);
     const adv = try advertised(a, &link, opts, out);
     const old = adv.find(out.dst) orelse return out.refuse("{s} has no branch {s} (fetch to see what's there)", .{ remote.name, branch });
-    if (lease == null or !std.mem.eql(u8, &old, &lease.?)) return out.refuse("{s} on {s} moved since you last fetched it: fetch, look at what's there, then delete it", .{ branch, remote.name });
+    if (!std.mem.eql(u8, &old, &confirmed)) return out.refuse("{s} on {s} moved since you last fetched it: fetch, look at what's there, then delete it", .{ branch, remote.name });
     if (!adv.has("delete-refs")) return out.fail("{s} doesn't take deletes (no delete-refs)", .{remote.name});
     var fate: [1]?bool = .{null};
     try send(gpa, repo, &link, adv, &.{.{ .dst = out.dst, .old = old, .new = null }}, opts, out, &fate);
@@ -253,6 +253,33 @@ pub fn deleteBranch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fet
         error.Changed => log.info("deleted; {s} moved meanwhile (a fetch), left as it is", .{t}),
         else => return out.fail("deleted, but {s} couldn't be removed ({t})", .{ t, e }),
     };
+}
+
+/// Where a remote-tracking ref ("refs/remotes/origin/feature") comes
+/// from, through every remote's fetch refspecs read backwards.
+pub const Source = union(enum) {
+    found: struct { remote: fetch.Remote, branch: []const u8 },
+    /// No refspec maps a branch to it.
+    none,
+    /// More than one remote branch maps to it: which to delete can't be told.
+    ambiguous,
+};
+
+pub fn sourceOf(a: std.mem.Allocator, remotes: []const fetch.Remote, tracking: []const u8) error{OutOfMemory}!Source {
+    var got: Source = .none;
+    var buf: [512]u8 = undefined;
+    for (remotes) |r| for (r.fetch) |spec| {
+        const back: fetch.Refspec = .{ .force = spec.force, .src = spec.dst, .dst = spec.src };
+        const src = back.map(&buf, tracking) orelse continue;
+        if (!std.mem.startsWith(u8, src, "refs/heads/")) continue;
+        const branch = src["refs/heads/".len..];
+        switch (got) {
+            .none => got = .{ .found = .{ .remote = r, .branch = try a.dupe(u8, branch) } },
+            .found => |f| if (!std.mem.eql(u8, f.remote.name, r.name) or !std.mem.eql(u8, f.branch, branch)) return .ambiguous,
+            .ambiguous => unreachable,
+        }
+    };
+    return got;
 }
 
 /// Our remote-tracking ref for the remote's `dst`, as its refspecs map it.
@@ -461,6 +488,8 @@ const Rig = struct {
     prog_buf: [std.fs.max_path_bytes]u8 = undefined,
     env: std.process.Environ.Map = undefined,
     n: u32 = 0,
+    /// What a delete was asked about; null: our remote-tracking ref.
+    confirmed: ?Oid = null,
 
     fn init(r: *Rig) !void {
         if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
@@ -521,7 +550,10 @@ const Rig = struct {
         (switch (what) {
             .branch => pushBranch(testing.allocator, testing.io, &repo, list[0], branch, o, out),
             .tags => pushTags(testing.allocator, testing.io, &repo, list[0], o, out),
-            .delete => deleteBranch(testing.allocator, testing.io, &repo, list[0], branch, o, out),
+            .delete => deleteBranch(testing.allocator, testing.io, &repo, list[0], branch, r.confirmed orelse blk: {
+                var tb: [256]u8 = undefined;
+                break :blk (try repo.resolve(try std.fmt.bufPrint(&tb, "refs/remotes/origin/{s}", .{branch}))) orelse zero;
+            }, o, out),
         }) catch |e| {
             // A failure a test expects stays quiet: a passing run prints nothing.
             if (e != error.Failed) std.debug.print("why: {s}\n", .{out.why()});
@@ -948,4 +980,49 @@ test "push options (#465): sent when the remote takes them, its hook sees them; 
     var b: Push = .{ .arena = .init(testing.allocator) };
     defer b.deinit();
     try testing.expectError(error.Failed, r.run(.branch, "main", .{ .push_options = &.{"a\nb"} }, &b));
+}
+
+test "sourceOf (#465): a remote-tracking ref's remote and branch through the refspecs; another remote's mapping, or two, said" {
+    const a = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const std_spec = fetch.Refspec.parse("+refs/heads/*:refs/remotes/origin/*").?;
+    const odd = fetch.Refspec.parse("+refs/heads/*:refs/remotes/up/*").?;
+    // "origin/feature" maps from the remote named up, not origin.
+    const two = [_]fetch.Remote{
+        .{ .name = "origin", .url = "x", .fetch = &.{odd} },
+        .{ .name = "up", .url = "y", .fetch = &.{std_spec} },
+    };
+    const got = try sourceOf(arena.allocator(), &two, "refs/remotes/origin/feature");
+    try testing.expectEqualStrings("up", got.found.remote.name);
+    try testing.expectEqualStrings("feature", got.found.branch);
+    const both = [_]fetch.Remote{
+        .{ .name = "origin", .url = "x", .fetch = &.{std_spec} },
+        .{ .name = "mirror", .url = "y", .fetch = &.{std_spec} },
+    };
+    try testing.expect(try sourceOf(arena.allocator(), &both, "refs/remotes/origin/feature") == .ambiguous);
+    try testing.expect(try sourceOf(arena.allocator(), &both, "refs/remotes/else/feature") == .none);
+}
+
+test "delete (#465): what was confirmed is what's deleted: the remote moved since, even fetched since, refused" {
+    var r: Rig = .{ .tmp = undefined };
+    try r.init();
+    defer r.deinit();
+    try git(r.them, &.{ "checkout", "-q", "-b", "feature" });
+    try r.commitIn(r.them, "feature");
+    try git(r.them, &.{ "push", "-q", "origin", "feature" });
+    try git(r.me, &.{ "fetch", "-q", "origin" });
+    var repo = (try Repo.discover(testing.allocator, testing.io, r.me, .{})).?;
+    const confirmed = (try repo.resolve("refs/remotes/origin/feature")).?;
+    repo.deinit();
+    // Asked about at `confirmed`; meanwhile it moved and a fetch saw it.
+    try r.commitIn(r.them, "more");
+    try git(r.them, &.{ "push", "-q", "origin", "feature" });
+    try git(r.me, &.{ "fetch", "-q", "origin" });
+    var p: Push = .{ .arena = .init(testing.allocator) };
+    defer p.deinit();
+    r.confirmed = confirmed;
+    try r.run(.delete, "feature", .{}, &p);
+    try testing.expectEqual(How.refused, p.how);
+    try expectSame(r.them, "feature", r.srv, "feature");
 }
