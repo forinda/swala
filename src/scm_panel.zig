@@ -370,6 +370,8 @@ pub const SourceControl = struct {
         cancel_fetch,
         /// Push, or Publish Branch when it has no upstream (#452).
         push,
+        /// Push Tags (#465).
+        push_tags,
     };
 
     pub const File = struct { full: []const u8, rel: []const u8, code: u8 };
@@ -406,6 +408,13 @@ pub const SourceControl = struct {
                     const plabel = if (st.upstream == null) "Publish Branch" else "Push";
                     if (try zui.widgets.iconButton(f, @src(), pb, if (st.upstream == null) zui.icons.lucide.cloud_upload else zui.icons.lucide.arrow_up, plabel, .{ .variant = .flat })) fetch_asked = .push;
                     try zui.widgets.tooltip(f, @src(), pb, plabel, .{});
+                    bar.w -= h;
+                }
+                // Push Tags (#465), detached too.
+                if (!s.fetching and bar.w > 4 * h) {
+                    const tb: zui.DrawList.Rect = .{ .x = bar.x + bar.w - h, .y = bar.y, .w = h, .h = h };
+                    if (try zui.widgets.iconButton(f, @src(), tb, zui.icons.lucide.tag, "Push Tags", .{ .variant = .flat })) fetch_asked = .push_tags;
+                    try zui.widgets.tooltip(f, @src(), tb, "Push Tags", .{});
                     bar.w -= h;
                 }
             }

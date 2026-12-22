@@ -95,6 +95,37 @@ pub fn list(gpa: std.mem.Allocator, repo: *Repo) Error!Branches {
     return .{ .arena = arena, .local = local.items, .remote = remote.items };
 }
 
+/// The local tags (`refs/tags/*`, #465) by name ("v1.0"), loose over
+/// packed, in `a`.
+pub fn tags(a: std.mem.Allocator, repo: *Repo) Error![]Branch {
+    var out: std.ArrayList(Branch) = .empty;
+    try loose(a, repo, "refs/tags", &out);
+    const path = try std.fmt.allocPrint(a, "{s}/packed-refs", .{repo.common_dir});
+    const text = std.Io.Dir.cwd().readFileAlloc(repo.io, path, a, .limited(256 << 20)) catch |e| switch (e) {
+        error.FileNotFound => "",
+        error.OutOfMemory => return error.OutOfMemory,
+        error.StreamTooLong => return error.TooLarge,
+        else => return error.Unreadable,
+    };
+    const loose_n = out.items.len;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        if (line.len == 0 or line[0] == '#' or line[0] == '^') continue;
+        if (line.len < 42 or line[40] != ' ') return error.Malformed;
+        const name = line[41..];
+        if (!std.mem.startsWith(u8, name, "refs/tags/") or !Repo.validRefName(name) or out.items.len >= max_refs) continue;
+        const oid = object.parseHex(line[0..40]) orelse return error.Malformed;
+        const short = name["refs/tags/".len..];
+        const shadowed = for (out.items[0..loose_n]) |b| {
+            if (std.mem.eql(u8, b.name, short)) break true;
+        } else false;
+        if (!shadowed) try out.append(a, .{ .name = short, .oid = oid });
+    }
+    std.mem.sort(Branch, out.items, {}, byName);
+    return out.items;
+}
+
 fn byName(_: void, x: Branch, y: Branch) bool {
     return std.mem.order(u8, x.name, y.name) == .lt;
 }

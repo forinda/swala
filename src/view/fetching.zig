@@ -89,6 +89,9 @@ const Job = struct {
     /// Autofetch: success said nothing.
     quiet: bool,
     op: Op = .fetch,
+    /// `delete_remote`'s remote-tracking branch ("origin/feature").
+    target_buf: [256]u8 = undefined,
+    target_len: usize = 0,
     ssh_program: []u8,
     wake: @import("../rope.zig").Rope.Done,
     thread: std.Thread = undefined,
@@ -111,7 +114,7 @@ const Job = struct {
     fn run(j: *Job) void {
         switch (j.op) {
             .fetch => j.work() catch |e| j.say(.warning, "Fetch failed: {t}.", .{e}),
-            .push, .force_push => j.pushWork() catch |e| j.say(.warning, "Push failed: {t}.", .{e}),
+            .push, .force_push, .push_tags, .delete_remote => j.pushWork() catch |e| j.say(.warning, "Push failed: {t}.", .{e}),
         }
         j.done.store(true, .release);
         j.wake.call(j.wake.ctx);
@@ -145,55 +148,105 @@ const Job = struct {
     }
 
     /// Pushes the branch checked out (#452): to its upstream's remote, else
-    /// origin, else the only one; Publish when it has no upstream.
+    /// origin, else the only one; Publish when it has no upstream. The
+    /// tags go there too (#465); a remote branch is deleted on the remote
+    /// its remote-tracking ref maps from.
     fn pushWork(j: *Job) !void {
         var repo = (Repo.discover(j.gpa, j.io, j.root, .{}) catch null) orelse return j.say(.warning, "Nothing to push: this folder isn't in a Git repository.", .{});
         defer repo.deinit();
         var arena: std.heap.ArenaAllocator = .init(j.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        var hb: [512]u8 = undefined;
-        const head = repo.head(&hb) catch return j.say(.warning, "Nothing to push: HEAD doesn't read.", .{});
-        const branch = head.branch orelse return j.say(.warning, "Nothing to push: HEAD isn't on a branch (detached).", .{});
         const remotes = try fetch.remotes(a, &repo);
         if (remotes.len == 0) return j.say(.warning, "Nowhere to push: this repository has no remotes.", .{});
-        const config = @import("../git/refs.zig").readConfig(a, &repo) catch "";
-        const section = try std.fmt.allocPrint(a, "branch \"{s}\"", .{branch});
-        // The branch's own remote when it names one, and only that one:
-        // origin or the only remote stand in only when it names none
-        // (#469).
-        const named = try git_config.get(a, config, section, "remote");
-        const want = named orelse "origin";
-        const remote = for (remotes) |r| {
-            if (std.mem.eql(u8, r.name, want)) break r;
-        } else if (named != null)
-            return j.say(.warning, "Not pushed: {s}'s upstream is on {s}, which isn't one of this repository's remotes.", .{ branch, want })
-        else if (remotes.len == 1) remotes[0] else return j.say(.warning, "Not pushed: {s} has no upstream and there's no remote named origin; set its upstream first.", .{branch});
+        var hb: [512]u8 = undefined;
+        var branch: []const u8 = "";
+        var remote: fetch.Remote = undefined;
+        if (j.op == .delete_remote) {
+            // The remote and its branch the remote-tracking ref maps from.
+            const target = j.target_buf[0..j.target_len];
+            const tracking = try std.fmt.allocPrint(a, "refs/remotes/{s}", .{target});
+            var mb: [512]u8 = undefined;
+            const found = outer: for (remotes) |r| {
+                for (r.fetch) |spec| {
+                    const back: fetch.Refspec = .{ .force = spec.force, .src = spec.dst, .dst = spec.src };
+                    if (back.map(&mb, tracking)) |src| if (std.mem.startsWith(u8, src, "refs/heads/")) break :outer .{ r, try a.dupe(u8, src["refs/heads/".len..]) };
+                }
+            } else return j.say(.warning, "Not deleted: {s} isn't a branch of any remote's, as their fetch refspecs say.", .{target});
+            remote, branch = found;
+        } else {
+            const head = repo.head(&hb) catch return j.say(.warning, "Nothing to push: HEAD doesn't read.", .{});
+            if (head.branch) |b| branch = b else if (j.op != .push_tags) return j.say(.warning, "Nothing to push: HEAD isn't on a branch (detached).", .{});
+            const config = @import("../git/refs.zig").readConfig(a, &repo) catch "";
+            // The branch's own remote when it names one, and only that one:
+            // origin or the only remote stand in only when it names none
+            // (#469).
+            const named = if (branch.len > 0) try git_config.get(a, config, try std.fmt.allocPrint(a, "branch \"{s}\"", .{branch}), "remote") else null;
+            const want = named orelse "origin";
+            remote = for (remotes) |r| {
+                if (std.mem.eql(u8, r.name, want)) break r;
+            } else if (named != null)
+                return j.say(.warning, "Not pushed: {s}'s upstream is on {s}, which isn't one of this repository's remotes.", .{ branch, want })
+            else if (remotes.len == 1) remotes[0] else return j.say(.warning, "Not pushed: {s} has no upstream and there's no remote named origin; set its upstream first.", .{if (branch.len > 0) branch else "HEAD"});
+        }
         const repo_config = if (j.trusted) try std.fmt.allocPrint(a, "{s}/config", .{repo.common_dir}) else null;
         const helpers = try credential.helpers(a, j.io, j.places, repo_config);
         const command = try sshCommand(a, j.io, &j.env, j.places, repo_config);
+        // push.default and push.pushOption run nothing: the repository's
+        // own config counts in an untrusted folder too.
+        const own_config = try std.fmt.allocPrint(a, "{s}/config", .{repo.common_dir});
+        const defaults = try configValues(a, j.io, j.places, own_config, "push", "default");
+        const default: push.Default = if (defaults.len == 0) .simple else push.Default.parse(defaults[defaults.len - 1]) orelse blk: {
+            log.info("push.default {s} isn't one swala knows: simple", .{defaults[defaults.len - 1]});
+            break :blk .simple;
+        };
+        // An empty one clears those before it, as git's.
+        const all_options = try configValues(a, j.io, j.places, own_config, "push", "pushOption");
+        var first: usize = 0;
+        for (all_options, 0..) |o, i| if (o.len == 0) {
+            first = i + 1;
+        };
         j.remote_len = @min(remote.name.len, j.remote_buf.len);
         @memcpy(j.remote_buf[0..j.remote_len], remote.name[0..j.remote_len]);
         j.setProgress("");
         var p: push.Push = .{ .arena = .init(j.gpa) };
         defer p.deinit();
-        push.pushBranch(j.gpa, j.io, &repo, remote, branch, .{ .force = j.op == .force_push, .transport = .{
+        const opts: push.Options = .{ .force = j.op == .force_push, .default = default, .push_options = all_options[first..], .transport = .{
             .ssh = .{ .command = command, .program = j.ssh_program, .environ = &j.env },
             .http = .{ .helpers = helpers, .environ = &j.env },
             .progress = .{ .ctx = j, .say = heard },
             .cancel = &j.cancel,
-        } }, &p) catch |e| return switch (e) {
+        } };
+        (switch (j.op) {
+            .push_tags => push.pushTags(j.gpa, j.io, &repo, remote, opts, &p),
+            .delete_remote => push.deleteBranch(j.gpa, j.io, &repo, remote, branch, opts, &p),
+            else => push.pushBranch(j.gpa, j.io, &repo, remote, branch, opts, &p),
+        }) catch |e| return switch (e) {
             error.Cancelled => if (j.untrusted.load(.acquire)) j.say(.warning, "Push stopped: the folder isn't trusted now.", .{}) else j.say(.info, "Push cancelled.", .{}),
             error.OutOfMemory => error.OutOfMemory,
-            error.Unsupported, error.Failed => j.say(.warning, "Couldn't push to {s}: {s}.", .{ remote.name, p.why() }),
+            error.Unsupported, error.Failed => j.say(.warning, "Couldn't {s} {s}: {s}.", .{ if (j.op == .delete_remote) "delete on" else "push to", remote.name, p.why() }),
         };
-        switch (p.how) {
-            .pushed => if (p.published)
-                j.say(.info, "Published {s} to {s}: it tracks {s}/{s} now.", .{ branch, remote.name, remote.name, branch })
-            else
-                j.say(.info, "Pushed {s} to {s}.", .{ branch, remote.name }),
-            .up_to_date => j.say(.info, "{s} is up to date with {s}: nothing to push.", .{ branch, remote.name }),
-            .refused => j.say(.warning, "Not pushed: {s}.", .{p.why()}),
+        switch (j.op) {
+            .push_tags => switch (p.how) {
+                .pushed => if (p.rejected > 0)
+                    j.say(.warning, "Pushed {d} tag{s} to {s}; {d} not: {s}.", .{ p.updated, if (p.updated == 1) "" else "s", remote.name, p.rejected, p.why() })
+                else
+                    j.say(.info, "Pushed {d} tag{s} to {s}.", .{ p.updated, if (p.updated == 1) "" else "s", remote.name }),
+                .up_to_date => j.say(.info, "The tags are up to date with {s}: nothing to push.", .{remote.name}),
+                .refused => j.say(.warning, "Tags not pushed: {s}.", .{p.why()}),
+            },
+            .delete_remote => switch (p.how) {
+                .pushed => j.say(.info, "Deleted {s} on {s}.", .{ branch, remote.name }),
+                .up_to_date, .refused => j.say(.warning, "Not deleted: {s}.", .{p.why()}),
+            },
+            else => switch (p.how) {
+                .pushed => if (p.published)
+                    j.say(.info, "Published {s} to {s}: it tracks {s}/{s} now.", .{ branch, remote.name, remote.name, branch })
+                else
+                    j.say(.info, "Pushed {s} to {s}.", .{ branch, remote.name }),
+                .up_to_date => j.say(.info, "{s} is up to date with {s}: nothing to push.", .{ branch, remote.name }),
+                .refused => j.say(.warning, "Not pushed: {s}.", .{p.why()}),
+            },
         }
     }
 
@@ -287,10 +340,19 @@ const Job = struct {
     }
 };
 
-/// `GIT_SSH_COMMAND`, else the last `core.sshCommand` of the user's git
-/// config files then (given only when trusted) the repository's.
-fn sshCommand(a: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, places: git_config.Places, repo_config: ?[]const u8) !?[]const u8 {
-    if (env.get("GIT_SSH_COMMAND")) |c| if (c.len > 0) return c;
+/// Every `key` of `[section]` in the user's git config files then
+/// `repo_config`'s, in order (#465).
+fn configValues(a: std.mem.Allocator, io: std.Io, places: git_config.Places, repo_config: ?[]const u8, section: []const u8, key: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for ((try configFiles(a, places, repo_config)).items) |path| {
+        const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(git_config.max_file)) catch continue;
+        try out.appendSlice(a, try git_config.all(a, text, section, key));
+    }
+    return out.items;
+}
+
+/// The user's git config files, then `repo_config`.
+fn configFiles(a: std.mem.Allocator, places: git_config.Places, repo_config: ?[]const u8) !std.ArrayList([]const u8) {
     var files: std.ArrayList([]const u8) = .empty;
     if (places.home) |home| if (std.fs.path.isAbsolute(home)) {
         // An empty or relative XDG_CONFIG_HOME is as if unset (#469).
@@ -299,6 +361,14 @@ fn sshCommand(a: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.
         try files.append(a, try std.fs.path.join(a, &.{ home, ".gitconfig" }));
     };
     if (repo_config) |r| try files.append(a, r);
+    return files;
+}
+
+/// `GIT_SSH_COMMAND`, else the last `core.sshCommand` of the user's git
+/// config files then (given only when trusted) the repository's.
+fn sshCommand(a: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, places: git_config.Places, repo_config: ?[]const u8) !?[]const u8 {
+    if (env.get("GIT_SSH_COMMAND")) |c| if (c.len > 0) return c;
+    const files = try configFiles(a, places, repo_config);
     var found: ?[]const u8 = null;
     for (files.items) |path| {
         const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(git_config.max_file)) catch continue;
@@ -316,7 +386,7 @@ pub fn request(v: *View) !void {
     start(v, false) catch |e| v.say(.warning, "Fetch couldn't start: {t}.", .{e});
 }
 
-pub const Op = enum { fetch, push, force_push };
+pub const Op = enum { fetch, push, force_push, push_tags, delete_remote };
 
 /// The `push` command (#452): the branch checked out pushed to its
 /// upstream, or published when it has none.
@@ -330,6 +400,20 @@ pub fn requestForcePush(v: *View) !void {
     return requestOp(v, .force_push);
 }
 
+/// `push_tags` (#465): every tag the remote lacks pushed, to where the
+/// branch would go.
+pub fn requestPushTags(v: *View) !void {
+    return requestOp(v, .push_tags);
+}
+
+/// The branch picker's Delete on a remote branch (#465), once asked:
+/// `name` ("origin/feature") deleted on its remote.
+pub fn requestDeleteRemote(v: *View, name: []const u8) !void {
+    if (v.fetcher.busy()) return v.say(.info, "A fetch or push is under way: try again once it's done.", .{});
+    if (!v.hasProject()) return;
+    startOpOn(v, false, .delete_remote, name) catch |e| v.say(.warning, "The delete couldn't start: {t}.", .{e});
+}
+
 fn requestOp(v: *View, op: Op) !void {
     if (v.fetcher.busy()) return v.say(.info, "A fetch or push is under way: its progress is in the status bar.", .{});
     if (!v.hasProject()) return v.say(.info, "Open a folder in a Git repository to push.", .{});
@@ -341,6 +425,11 @@ fn start(v: *View, quiet: bool) !void {
 }
 
 fn startOp(v: *View, quiet: bool, op: Op) !void {
+    return startOpOn(v, quiet, op, "");
+}
+
+fn startOpOn(v: *View, quiet: bool, op: Op, target: []const u8) !void {
+    if (target.len > 256) return error.NameTooLong;
     const bg = v.project.background orelse return error.NoBackground;
     const gpa = v.editor.gpa;
     var env = if (v.files) |fs| if (fs.env) |e| try e.merged(gpa, v.project.root, &.{}) else try fallbackEnv(gpa) else try fallbackEnv(gpa);
@@ -369,6 +458,8 @@ fn startOp(v: *View, quiet: bool, op: Op) !void {
         .ssh_program = program,
         .wake = bg.wake,
     };
+    @memcpy(j.target_buf[0..target.len], target);
+    j.target_len = target.len;
     j.setProgress("");
     j.thread = try std.Thread.spawn(.{}, Job.run, .{j});
     v.fetcher.job = j;

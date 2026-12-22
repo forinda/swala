@@ -3,7 +3,7 @@
 //! Push and Publish (#452): the `push` command and Source Control's
 //! Push/Publish Branch button over a bare "server" reached through a fake
 //! `ssh`; refusals said; `force_push` only over what was fetched, and the
-//! person's alone.
+//! person's alone. Tags, a remote branch deleted, push.default (#465).
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -15,7 +15,7 @@ const commands = @import("../../commands.zig");
 fn git(root: []const u8, args: []const []const u8) ![]u8 {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(std.testing.allocator);
-    try argv.appendSlice(std.testing.allocator, &.{ "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "-c", "commit.gpgSign=false" });
+    try argv.appendSlice(std.testing.allocator, &.{ "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false" });
     try argv.appendSlice(std.testing.allocator, args);
     const res = std.process.run(std.testing.allocator, std.testing.io, .{ .argv = argv.items, .cwd = .{ .path = root } }) catch |e|
         return if (e == error.FileNotFound) error.SkipZigTest else e;
@@ -152,7 +152,7 @@ test "publish (#452): a branch with no upstream: Publish Branch pushes it and ma
     r.h.view.scm.stale = true;
     try r.settle();
     const b = nodeWith(&r.h.ui, .button, "Publish Branch") orelse return error.TestNoPublish;
-    try std.testing.expect(nodeWith(&r.h.ui, .button, "Push") == null);
+    try std.testing.expect(harness.nodeOf(&r.h.ui, .button, "Push") == null);
     r.h.click(.{ .x = b.bounds.x + b.bounds.w / 2, .y = b.bounds.y + b.bounds.h / 2 });
     try r.settle();
     try r.expectNotice("Published feature to origin");
@@ -161,7 +161,7 @@ test "publish (#452): a branch with no upstream: Publish Branch pushes it and ma
     defer std.testing.allocator.free(up);
     try std.testing.expectEqualStrings("origin/feature\n", up);
     // Tracking now: the button reads Push.
-    try std.testing.expect(nodeWith(&r.h.ui, .button, "Push") != null);
+    try std.testing.expect(harness.nodeOf(&r.h.ui, .button, "Push") != null);
 }
 
 test "push (#452): refused when it isn't a fast-forward; force_push only over what was fetched, and only the person's" {
@@ -191,4 +191,68 @@ test "push (#452): refused when it isn't a fast-forward; force_push only over wh
     try r.settle();
     try r.expectNotice("Pushed main to origin.");
     try expectSame(r.dst, "main", r.srv, "main");
+}
+
+test "push tags (#465): Source Control's Push Tags and the push_tags command push the tags the remote lacks" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try gitDo(r.dst, &.{ "tag", "-a", "-m", "one", "v1" });
+    const b = nodeWith(&r.h.ui, .button, "Push Tags") orelse return error.TestNoPushTags;
+    r.h.click(.{ .x = b.bounds.x + b.bounds.w / 2, .y = b.bounds.y + b.bounds.h / 2 });
+    try r.settle();
+    try r.expectNotice("Pushed 1 tag to origin.");
+    try expectSame(r.dst, "refs/tags/v1", r.srv, "refs/tags/v1");
+    try gitDo(r.srv, &.{ "fsck", "--strict", "--no-progress" });
+    try harness.runJsonForTest(&r.h.view, "{\"push_tags\": {}}");
+    try r.settle();
+    try r.expectNotice("up to date");
+}
+
+test "push.default (#465): read from the repository's config; nothing refuses, said" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try gitDo(r.dst, &.{ "config", "push.default", "nothing" });
+    try r.commitIn(r.dst);
+    try harness.runJsonForTest(&r.h.view, "{\"push\": {}}");
+    try r.settle();
+    try r.expectNotice("push.default");
+    try gitDo(r.dst, &.{ "config", "push.default", "current" });
+    try harness.runJsonForTest(&r.h.view, "{\"push\": {}}");
+    try r.settle();
+    try r.expectNotice("Pushed main to origin.");
+}
+
+test "delete a remote branch (#465): from the branch picker's remote row, asked first; then gone there and here" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try gitDo(r.them, &.{ "checkout", "-q", "-b", "feature" });
+    try r.commitIn(r.them);
+    try gitDo(r.them, &.{ "push", "-q", "origin", "feature" });
+    try harness.runJsonForTest(&r.h.view, "{\"fetch\": {}}");
+    try r.settle();
+    const bb = nodeWith(&r.h.ui, .button, "Branch ") orelse return error.TestNoBranchButton;
+    r.h.click(.{ .x = bb.bounds.x + bb.bounds.w / 2, .y = bb.bounds.y + bb.bounds.h / 2 });
+    try r.h.frame();
+    try r.h.frame();
+    r.h.hoverNode(.list_item, "origin/feature");
+    try r.h.frame();
+    try r.h.frame();
+    r.h.clickNode(.button, "Delete feature on origin");
+    try r.h.frame();
+    try r.h.frame();
+    _ = nodeWith(&r.h.ui, .dialog, "Delete Remote Branch") orelse return error.TestNoDialog;
+    // Nothing yet.
+    try expectSame(r.them, "feature", r.srv, "feature");
+    r.h.clickNode(.button, "Delete");
+    try r.settle();
+    try r.expectNotice("Deleted feature on origin.");
+    const there = try git(r.srv, &.{ "for-each-ref", "refs/heads/feature" });
+    defer std.testing.allocator.free(there);
+    try std.testing.expectEqualStrings("", there);
+    const here = try git(r.dst, &.{ "for-each-ref", "refs/remotes/origin/feature" });
+    defer std.testing.allocator.free(here);
+    try std.testing.expectEqualStrings("", here);
 }

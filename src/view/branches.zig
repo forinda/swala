@@ -12,7 +12,10 @@
 //! the pointer or the one selected: Merge into the current branch
 //! (fast-forward only, else said), Rename (the field takes the new
 //! name), Delete (asked in "Delete Branch?", saying how many commits
-//! aren't in the current branch; none for the current one). Branches as
+//! aren't in the current branch; none for the current one). On a remote
+//! branch's row Delete deletes it on its remote (#465), asked in "Delete
+//! Remote Branch?" first, then pushed as `git push --delete` (refused
+//! when it moved since the last fetch). Branches as
 //! `git switch` and `git branch` do them
 //! (https://git-scm.com/docs/git-switch, https://git-scm.com/docs/git-branch).
 
@@ -74,6 +77,8 @@ pub const Picker = struct {
         git_dir: []u8 = &.{},
         /// Its commits not in the current branch; null when not counted.
         lost: ?u32,
+        /// A remote branch ("origin/feature"): deleted on its remote.
+        remote: bool = false,
     };
 
     pub fn deinit(p: *Picker, gpa: std.mem.Allocator) void {
@@ -210,6 +215,7 @@ const Asked = union(enum) {
     merge: struct { name: []const u8, remote: bool },
     rename: []const u8,
     delete: []const u8,
+    delete_remote: []const u8,
 };
 
 /// The `switch_branch` command: Source Control shown, the picker opened
@@ -388,6 +394,8 @@ fn drawRow(p: *Picker, f: *zui.Ui.Frame, row: zui.widgets.ListRow, what: Row) !?
             try acts.append(f.arena, .{ .icon = zui.icons.lucide.git_merge, .name = try std.fmt.allocPrint(f.arena, "Merge {s} into {s}", .{ b.name, p.current.? }), .out = .{ .merge = .{ .name = b.name, .remote = !local } } });
         if (local) try acts.append(f.arena, .{ .icon = zui.icons.lucide.pencil, .name = try std.fmt.allocPrint(f.arena, "Rename {s}", .{b.name}), .out = .{ .rename = b.name } });
         if (local and !current) try acts.append(f.arena, .{ .icon = zui.icons.lucide.trash, .name = try std.fmt.allocPrint(f.arena, "Delete {s}", .{b.name}), .out = .{ .delete = b.name } });
+        if (!local) if (std.mem.indexOfScalar(u8, b.name, '/')) |slash|
+            try acts.append(f.arena, .{ .icon = zui.icons.lucide.trash, .name = try std.fmt.allocPrint(f.arena, "Delete {s} on {s}", .{ b.name[slash + 1 ..], b.name[0..slash] }), .out = .{ .delete_remote = b.name } });
         const btn = rect.h;
         var k = acts.items.len;
         while (k > 0) {
@@ -452,6 +460,14 @@ fn act(v: *View, a: Asked) !void {
             const lost: ?u32 = if (p.head) |h| if (refs.apart(gpa, &repo, b.oid, h) catch null) |ap| ap.ahead else null else null;
             p.dropAsk(gpa);
             p.ask = .{ .name = try gpa.dupe(u8, name), .oid = b.oid, .lost = lost, .git_dir = try gpa.dupe(u8, repo.git_dir) };
+            p.ask_open = true;
+        },
+        .delete_remote => |name| {
+            const b = for (p.list.?.remote) |x| {
+                if (std.mem.eql(u8, x.name, name)) break x;
+            } else return;
+            p.dropAsk(gpa);
+            p.ask = .{ .name = try gpa.dupe(u8, name), .oid = b.oid, .lost = null, .remote = true, .git_dir = try gpa.dupe(u8, repo.git_dir) };
             p.ask_open = true;
         },
     }
@@ -710,11 +726,14 @@ fn dialog(v: *View, f: *zui.Ui.Frame) !void {
     const text_h = 2 * ctrl;
     const h = 2 * pad + ctrl + gap + text_h + pad + ctrl;
     const cur = p.current orelse "the current branch";
-    const said = if (a.lost) |n| (if (n == 0)
+    const slash = std.mem.indexOfScalar(u8, a.name, '/') orelse 0;
+    const said = if (a.remote)
+        try std.fmt.allocPrint(f.arena, "Delete {s} on {s}? It goes for everyone who fetches from {s}; your {s} goes with it.", .{ a.name[slash + 1 ..], a.name[0..slash], a.name[0..slash], a.name })
+    else if (a.lost) |n| (if (n == 0)
         try std.fmt.allocPrint(f.arena, "Delete {s}? It's merged into {s}.", .{ a.name, cur })
     else
         try std.fmt.allocPrint(f.arena, "Delete {s}? Its {d} commit{s} not in {s} will be lost.", .{ a.name, n, if (n == 1) "" else "s", cur })) else try std.fmt.allocPrint(f.arena, "Delete {s}? Its commits not in {s} may be lost.", .{ a.name, cur });
-    const dlg = try zui.widgets.beginDialog(f, @src(), &p.ask_open, w, h, .{ .title = "Delete Branch?" }) orelse return;
+    const dlg = try zui.widgets.beginDialog(f, @src(), &p.ask_open, w, h, .{ .title = if (a.remote) "Delete Remote Branch?" else "Delete Branch?" }) orelse return;
     const r = dlg.rect;
     try zui.widgets.label(f, .{ .x = r.x, .y = r.y, .w = r.w, .h = @max(0, @min(text_h, r.h - ctrl - pad)) }, said, .{ .wrap = true });
     const bw = @min(110 * s, @max(0, (r.w - gap) / 2));
@@ -731,6 +750,9 @@ fn dialog(v: *View, f: *zui.Ui.Frame) !void {
     var repo = openRepo(v) orelse return;
     defer repo.deinit();
     if (!std.mem.eql(u8, repo.git_dir, a.git_dir)) return v.say(.info, "Another folder is open now: {s} wasn't deleted.", .{a.name});
+    // On its remote, in the background: what's there is checked against
+    // what we last fetched (`push.deleteBranch`).
+    if (a.remote) return @import("fetching.zig").requestDeleteRemote(v, a.name);
     defer changed(v);
     refs.deleteBranch(&repo, a.name, a.oid) catch |e| return v.say(.warning, "{s} couldn't be deleted: {s}.", .{ a.name, refusal(e) });
     v.say(.info, "Deleted {s}.", .{a.name});
