@@ -559,6 +559,14 @@ fn moveTo(v: *View, repo: *Repo, to: Oid, what: []const u8) !bool {
             if (first == null) first = c.path;
         }
     };
+    // A .gitattributes it changed: every open file's line ending and
+    // binary mark worked out again, those it didn't write too (#470).
+    const attrs = for (plan.changes) |c| {
+        if (std.mem.eql(u8, std.fs.path.basenamePosix(c.path), ".gitattributes")) break true;
+    } else false;
+    if (attrs) if (v.files) |fs| for (fs.list.items) |o| o.doc.redoKind() catch |e| {
+        log.info("branches: {s}'s attributes not read again: {t}", .{ o.doc.target, e });
+    };
     if (stale > 0) {
         const name = first.?[0..@min(first.?.len, 120)];
         const note = std.fmt.bufPrint(&v.branches.stale_buf, "A tab isn't the branch's now (gone, or not read again): {s}{s}{s}; close it or reopen it.", .{ name, if (name.len < first.?.len) "…" else "", if (stale > 1) " and others" else "" }) catch v.branches.stale_buf[0..0];

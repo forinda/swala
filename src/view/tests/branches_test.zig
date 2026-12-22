@@ -518,3 +518,29 @@ test "branches (#469): a refused switch to a remote branch takes the local one i
     try r.h.frame();
     try expectGit(r.root, &.{ "branch", "--list", "far" }, "");
 }
+
+test "branches (#470): a switch that changes .gitattributes works out the open files' kind again, files it didn't change too" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const l = quiet();
+    defer std.testing.log_level = l;
+    // side marks a binary, a file both branches have as it is.
+    _ = try git(r.root, &.{ "checkout", "-q", "side" });
+    try r.tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".gitattributes", .data = "a binary\n" });
+    _ = try git(r.root, &.{ "add", ".gitattributes" });
+    _ = try git(r.root, &.{ "commit", "-q", "-m", "attrs" });
+    _ = try git(r.root, &.{ "checkout", "-q", "main" });
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pb, "{s}/a", .{r.root});
+    try std.testing.expect(try r.h.view.openFile(path));
+    defer r.h.view.show(&r.h.editor, null, null) catch {};
+    const o = r.h.view.files.?.find(path).?;
+    try std.testing.expect(!o.doc.marked_binary);
+    try r.openPicker();
+    r.h.clickNode(.list_item, "side");
+    try r.h.frame();
+    try expectGit(r.root, &.{ "symbolic-ref", "HEAD" }, "refs/heads/side\n");
+    try std.testing.expect(o.doc.marked_binary);
+}

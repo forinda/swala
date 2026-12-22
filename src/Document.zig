@@ -271,7 +271,8 @@ pub fn finishSave(d: *Document, p: *PendingSave) SaveError!void {
 }
 
 /// The text made the file's as it is on disk now (#421: a branch
-/// switched under it), as one undo step, and marked saved. A file not
+/// switched under it), as one undo step, and marked saved; its kind
+/// worked out again (`redoKind`). A file not
 /// there, or not a regular file, is `error.NotAFile`; one past
 /// `max_reload` isn't read.
 // ponytail: read whole into memory, not mapped as `open` does; a file
@@ -288,6 +289,7 @@ pub fn reload(d: *Document) !void {
     try d.setText(text);
     d.disk = .of(stat);
     d.saved = try d.editor.buffer.mark(Buffer.local);
+    try d.redoKind();
 }
 
 /// The text made `text`, by the local author, as one undo step: only
@@ -301,6 +303,18 @@ pub fn setText(d: *Document, text: []const u8) !void {
     try b.edit(Buffer.local, &.{.{ .from = e.from, .to = e.to, .text = e.text }});
     b.endTyping(Buffer.local);
     _ = try d.editor.finder.sync(b);
+}
+
+/// Its kind worked out again from the file and its attributes, as
+/// `open` does (#470): line ending, marked binary, a NUL near its start.
+pub fn redoKind(d: *Document) !void {
+    const attrs = try attributes.forFile(d.gpa, d.io, d.target);
+    var head: [binary_probe]u8 = undefined;
+    const text = &d.editor.buffer.text;
+    const start = text.copy(0, head[0..@min(head.len, text.len())]);
+    d.eol = attrs.eol orelse .lf;
+    d.marked_binary = attrs.binary();
+    d.looks_binary = std.mem.indexOfScalar(u8, start, 0) != null;
 }
 
 /// `reload` reads at most this much.
@@ -654,4 +668,26 @@ test "open: a FIFO or a device isn't opened (it would wait, or never end), a lin
     try tmp.dir.symLink(io, "real.txt", "link.txt", .{});
     var d = try open(std.testing.allocator, io, tmp.dir, "link.txt");
     d.deinit();
+}
+
+test "reload (#470): the file's kind worked out again, as an open does: a NUL makes it binary, .gitattributes' eol and binary read again" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    try tmp.dir.createDirPath(io, "repo/.git");
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/a.txt", .data = "text\n" });
+    var d = try Document.open(std.testing.allocator, io, tmp.dir, "repo/a.txt");
+    defer d.deinit();
+    try std.testing.expect(!d.binary() and d.eol == .lf);
+    // A switch writes another branch's file, and its .gitattributes.
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/a.txt", .data = "bin\x00ary\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/.gitattributes", .data = "*.txt eol=crlf\n" });
+    try d.reload();
+    try std.testing.expect(d.looks_binary);
+    try std.testing.expectEqual(.crlf, d.eol);
+    // Only the attributes changed: `redoKind` alone reads them again.
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/.gitattributes", .data = "*.txt binary\n" });
+    try d.redoKind();
+    try std.testing.expect(d.marked_binary);
+    try std.testing.expectEqual(.lf, d.eol);
 }
