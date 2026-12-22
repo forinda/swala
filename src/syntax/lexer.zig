@@ -37,6 +37,12 @@ pub const Rules = struct {
     /// With `key_value`: a key's value is hidden on screen until shown
     /// (`.env`'s secrets, #220); `concealed` says where.
     conceal: bool = false,
+    /// A line whose first byte is this is a comment, and only such a
+    /// line (git's comment lines, #427: `#` mid-line is text).
+    comment_lines: ?u8 = null,
+    /// A line's first word, when one of these, is a keyword (a rebase
+    /// todo's commands, #427); nowhere else.
+    commands: []const []const u8 = &.{},
 
     pub const Quote = struct { char: u8, name: []const u8 = "string", interpolate: bool = false };
 };
@@ -74,6 +80,14 @@ pub fn lex(gpa: std.mem.Allocator, rules: *const Rules, line: []const u8, out: *
     if (rules.heading) |h| {
         const first = std.mem.indexOfNone(u8, line, " \t") orelse return;
         if (line[first] == h) return out.append(gpa, .{ .start = first, .end = trimEnd(line), .name = "markup.heading" });
+    }
+    if (rules.comment_lines) |c| if (line.len > 0 and line[0] == c) return add(gpa, out, 0, trimEnd(line), "comment");
+    if (rules.commands.len > 0) {
+        const start = std.mem.indexOfNone(u8, line, " \t") orelse return;
+        var end = start;
+        while (end < line.len and (isWord(line[end]) or line[end] == '-')) end += 1;
+        for (rules.commands) |k| if (std.mem.eql(u8, line[start..end], k)) return add(gpa, out, start, end, "keyword");
+        return;
     }
     var i: usize = if (rules.key_value) |kv| try keyValue(gpa, rules, line, kv, out) else 0;
     scan: while (i < line.len) {
@@ -328,4 +342,17 @@ test "anything goes in with every rule: never out of bounds, sorted" {
             at = t.end;
         }
     }
+}
+
+test "git's files (#427): a comment line only from its first byte; a rebase todo's command only as its first word" {
+    const commit: Rules = .{ .comment_lines = '#' };
+    try expectTokens(&commit, "# Please enter the commit message", "# Please enter the commit message:comment");
+    try expectTokens(&commit, "fix #12: a # mid-line is text", "");
+    try expectTokens(&commit, " # indented: text", "");
+    try expectTokens(&commit, "#\r\n", "#:comment");
+    const todo: Rules = .{ .comment_lines = '#', .commands = &.{ "pick", "p", "squash", "s" } };
+    try expectTokens(&todo, "pick 1a2b3c4 s: add p to the parser", "pick:keyword");
+    try expectTokens(&todo, "  s 1a2b3c4 squash it", "s:keyword");
+    try expectTokens(&todo, "picked 1a2b3c4", "");
+    try expectTokens(&todo, "# p, pick <commit> = use commit", "# p, pick <commit> = use commit:comment");
 }

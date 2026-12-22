@@ -27,6 +27,7 @@ swala notes.md        # a file (several: the first, the rest named in the window
 swala ~/code/app      # a folder: the project (File › Open Folder… changes it while swala runs)
 swala .               # the folder you're in, as the project
 swala -- -notes.md    # a file whose name starts with -
+swala --wait COMMIT_EDITMSG  # a file, returning once you've closed it (git's editor, below)
 swala --version
 swala --info          # swala, its build and your system, beside the impala (see below)
 swala --help          # every option and environment variable (also -h)
@@ -41,6 +42,22 @@ Palette, then the folders and files you opened lately (the last 10, kept in `$XD
 that's gone is dropped). A file you open inside the folder open isn't listed: the folder is, as other editors list a
 workspace and not its files; a file opened on its own, or from outside the folder, is. Tab moves through them and Enter opens one; a folder opens as the project. swala needs a Wayland desktop session; without one it says what's missing and exits (see
 [Troubleshooting](troubleshooting.md)).
+
+### As git's editor
+
+`swala --wait <file>...` opens the files and returns once you've closed every one of their tabs (or the window), exit
+status 0; 1 when one can't be read, 2 for a folder. With a swala already running, they open as tabs there (over its
+`--remote` socket) and `--wait` returns when you close them there; without one, it opens a window of its own, which
+closes once you've closed them (Save Changes? first for any other file with unsaved edits). So git can use it for
+commit, merge and tag messages and an interactive rebase's todo list:
+
+```sh
+git config --global core.editor "swala --wait"   # or GIT_EDITOR="swala --wait"
+```
+
+A commit, merge, tag or squash message (`COMMIT_EDITMSG`, `MERGE_MSG`, `TAG_EDITMSG`, `SQUASH_MSG`) opens as
+git-commit, its `#` comment lines muted; `git-rebase-todo` as git-rebase, each line's command (pick, reword, squash,
+fixup, drop…) colored. Save, then close the tab: git goes on with what you saved.
 
 ## swala --info
 
@@ -219,7 +236,7 @@ it echoes. Linux only.
 ## Syntax highlighting
 
 JSON (`.json`, `.jsonc`), Zig (`.zig`, `.zon`) and Markdown (`.md`, `.markdown`, with code blocks colored in their
-own language), through tree-sitter. A file's language comes from its extension, else its first line (`#!`, an
+own language), through tree-sitter; git's messages and rebase todo lists by a lexer ([As git's editor](#as-gits-editor)). A file's language comes from its extension, else its first line (`#!`, an
 Emacs `-*- mode: x -*-` or a Vim `vim: ft=x` modeline), or from `file_types` in `config.json`. Files over 16 MB
 (`SWALA_SYNTAX_MAX_MB`) and parses that take over 3 seconds (`SWALA_SYNTAX_BUDGET_MS`) are colored by a small lexer
 instead. A grammar that crashed swala isn't run again until you delete its flag in `~/.local/state/swala`.
