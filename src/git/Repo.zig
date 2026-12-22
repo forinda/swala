@@ -515,6 +515,12 @@ fn inflateEntry(gpa: std.mem.Allocator, bytes: []const u8, h: pack.Header, limit
     };
 }
 
+/// The repository's worktrees (#444): the main one, then the linked
+/// ones by path (`worktree.zig`).
+pub fn worktrees(r: *Repo, gpa: std.mem.Allocator) error{OutOfMemory}!@import("worktree.zig").List {
+    return @import("worktree.zig").list(gpa, r);
+}
+
 /// The index of this checkout; null when there's none (a bare
 /// repository, or nothing staged yet).
 pub fn readIndex(r: *Repo, gpa: std.mem.Allocator) Error!?Index {

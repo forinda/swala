@@ -24,6 +24,7 @@ const staging = @import("staging.zig");
 const diff = @import("git/diff.zig");
 const refs = @import("git/refs.zig");
 const stash = @import("git/stash.zig");
+const worktree = @import("git/worktree.zig");
 
 const log = std.log.scoped(.swala);
 
@@ -38,8 +39,9 @@ pub const SourceControl = struct {
     job: ?*Job = null,
     selected: usize = 0,
     list_id: zui.Id = .none,
-    /// Groups folded (#420): Staged, Unstaged; Stashes (#431).
-    folded: [3]bool = .{ false, false, false },
+    /// Groups folded (#420): Staged, Unstaged; Stashes (#431);
+    /// Worktrees (#444).
+    folded: [4]bool = .{ false, false, false, false },
     /// How untracked files are found (tests leave the user's global
     /// ignore file out).
     walk_options: walk.Options = .{ .hidden = true, .git = true },
@@ -51,7 +53,7 @@ pub const SourceControl = struct {
     /// the view each frame.
     now_s: i64 = 0,
 
-    pub const Group = enum { staged, unstaged, stashes };
+    pub const Group = enum { staged, unstaged, stashes, worktrees };
 
     pub const Row = struct {
         /// A group's title ("Staged 2") or a file's path from the work
@@ -72,6 +74,8 @@ pub const SourceControl = struct {
         files: u32 = 0,
         /// A stash's row (#431): its place in `Read.stashes`.
         stash: ?u32 = null,
+        /// A worktree's row (#444): its place in `Read.worktrees`.
+        worktree: ?u32 = null,
     };
 
     /// Files bigger than this aren't counted (#420).
@@ -101,6 +105,10 @@ pub const SourceControl = struct {
         fetched_s: ?i64 = null,
         /// The repository's stashes (#431), newest first.
         stashes: []const stash.Stash = &.{},
+        /// The repository's worktrees (#444), the main one first, when
+        /// it has more than one; which is the folder open's.
+        worktrees: []const worktree.Worktree = &.{},
+        current_worktree: ?usize = null,
     };
 
     const Job = struct {
@@ -289,6 +297,16 @@ pub const SourceControl = struct {
             error.OutOfMemory => return error.OutOfMemory,
             else => log.info("source control: the stashes: {t}", .{e}),
         }
+        // The worktrees (#444), when there's more than one.
+        {
+            var wl = try worktree.list(a, &repo);
+            if (wl.worktrees.len > 1) {
+                out.worktrees = wl.worktrees;
+                out.current_worktree = worktree.currentOf(io, abs, wl.worktrees);
+                try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Worktrees {d}", .{wl.worktrees.len}), .group = .worktrees, .files = @intCast(wl.worktrees.len) });
+                for (wl.worktrees, 0..) |w, i| try list.append(a, .{ .text = std.fs.path.basename(w.path), .code = 'W', .group = .worktrees, .worktree = @intCast(i) });
+            } else wl.deinit();
+        }
         out.rows = list.items;
         return out;
     }
@@ -399,6 +417,8 @@ pub const SourceControl = struct {
         stash_pop: StashPick,
         stash_drop: StashPick,
         show_stash: StashPick,
+        /// A worktree chosen (#444): its folder opened, unless gone.
+        open_worktree: struct { path: []const u8, unopenable: bool, current: bool },
     };
 
     /// A stash, by its `stash@{n}` and the commit it was when listed.
@@ -499,7 +519,7 @@ pub const SourceControl = struct {
                 const buttons: []const Btn = switch (r.group) {
                     .staged => &.{.{ .text = "Unstage all", .out = .unstage_all }},
                     .unstaged => &.{ .{ .text = "Roll back all", .out = .roll_back_all }, .{ .text = "Stage all", .out = .stage_all } },
-                    .stashes => &.{},
+                    .stashes, .worktrees => &.{},
                 };
                 var x = end;
                 var k: usize = buttons.len;
@@ -516,6 +536,10 @@ pub const SourceControl = struct {
             }
             if (r.stash) |k| {
                 if (try stashRow(s, f, row, r, k, end, btn, shown[row.index])) |o| asked = o;
+                continue;
+            }
+            if (r.worktree) |k| {
+                try worktreeRow(s, f, row, r, k);
                 continue;
             }
             const name = std.fs.path.basename(r.text);
@@ -540,7 +564,7 @@ pub const SourceControl = struct {
                 const acts: []const Act = switch (r.group) {
                     .staged => &.{.{ .icon = zui.icons.lucide.minus, .verb = "Unstage", .out = .{ .unstage = file } }},
                     .unstaged => &.{ .{ .icon = zui.icons.lucide.undo_2, .verb = "Roll back", .out = .{ .roll_back = file } }, .{ .icon = zui.icons.lucide.plus, .verb = "Stage", .out = .{ .stage = file } } },
-                    .stashes => &.{},
+                    .stashes, .worktrees => &.{},
                 };
                 var k: usize = acts.len;
                 while (k > 0) {
@@ -611,6 +635,12 @@ pub const SourceControl = struct {
             const x = s.status.?.stashes[k];
             return .{ .show_stash = .{ .index = x.index, .oid = x.oid } };
         }
+        // A worktree chosen: its folder opened (#444).
+        if (r.worktree) |k| {
+            const st = s.status.?;
+            const w = st.worktrees[k];
+            return .{ .open_worktree = .{ .path = try f.arena.dupe(u8, w.path), .unopenable = w.prunable or w.bare, .current = st.current_worktree == k } };
+        }
         return .{ .open = try f.arena.dupe(u8, r.full) };
     }
 
@@ -659,6 +689,33 @@ pub const SourceControl = struct {
         return asked;
     }
 };
+
+/// A worktree's row (#444): its folder's name, its branch, the current
+/// one marked with a check.
+fn worktreeRow(s: *SourceControl, f: *zui.Ui.Frame, row: anytype, r: SourceControl.Row, k: u32) !void {
+    const c = f.theme.colors;
+    const st = s.status.?;
+    const w = st.worktrees[k];
+    const current = st.current_worktree == k;
+    const node = &f.semantics.nodes.items[row.node];
+    node.label = r.text;
+    node.description = try @import("view/worktrees.zig").describe(f.arena, w, current);
+    const content = try row.disclosure(1, .leaf);
+    const pad = @round(4 * f.scale);
+    const size = @round(16 * f.scale);
+    try zui.widgets.icon(f, .{ .x = content.x + pad, .y = content.y + @round((content.h - size) / 2), .w = size, .h = size }, if (current) zui.icons.lucide.check else zui.icons.lucide.folder_git, .{ .color = if (current) c.accent else c.text_muted });
+    const x0 = content.x + 2 * pad + size;
+    const head = if (w.bare) "bare" else if (w.branch) |b| b else if (w.oid) |o| try f.arena.dupe(u8, @import("git/object.zig").hex(o)[0..7]) else "";
+    const small = f.theme.text_sizes.caption;
+    const hw = @ceil(zui.text.width(f.faces, head, small * f.scale));
+    var right = content.x + content.w - pad;
+    if (right - hw - pad > x0 + 48 * f.scale) {
+        right -= hw;
+        try zui.widgets.label(f, .{ .x = right, .y = content.y, .w = hw, .h = content.h }, head, .{ .color = c.text_muted, .size = small });
+        right -= pad;
+    }
+    try zui.widgets.label(f, .{ .x = x0, .y = content.y, .w = @max(0, right - x0), .h = content.h }, r.text, .{ .color = if (w.prunable) c.text_muted else c.text });
+}
 
 /// The branch, and its distance from its upstream ("main ↑2 ↓1"), as a
 /// flat button after a branch icon; the rect to open the picker under

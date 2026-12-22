@@ -2382,6 +2382,7 @@ test {
     _ = @import("git/pack_write.zig");
     _ = @import("git/push.zig");
     _ = @import("git/stash.zig");
+    _ = @import("git/worktree.zig");
     _ = @import("git/diff.zig");
     _ = @import("git_marks.zig");
     _ = @import("vim.zig");

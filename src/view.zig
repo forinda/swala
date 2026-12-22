@@ -112,7 +112,7 @@ pub const View = struct {
     formatting: ?@import("view/formatting.zig").Running = null,
     /// Linters running (#102).
     linting: @import("view/linting.zig").State = .{},
-    palette_mode: enum { commands, files, themes, symbols, workspace_symbols, profiles } = .commands,
+    palette_mode: enum { commands, files, themes, symbols, workspace_symbols, profiles, worktrees } = .commands,
     /// Signature help (#262): the text and caret when last asked, so a
     /// change asks again.
     sig_asked_ops: usize = 0,
@@ -138,6 +138,8 @@ pub const View = struct {
     fetcher: @import("view/fetching.zig").Fetcher = .{},
     /// Stashes' dialogs and the git command running (#431).
     stashes: @import("view/stashes.zig").State = .{},
+    /// The worktrees' palette, one chosen, the status bar's (#444).
+    worktrees: @import("view/worktrees.zig").State = .{},
     scm_ask_open: bool = false,
     /// The window had the focus last frame: getting it back reads the
     /// repository's status again.
@@ -1330,6 +1332,7 @@ pub const View = struct {
         v.tabs.deinit(v.editor.gpa);
         v.fetcher.deinit();
         v.stashes.deinit(v.editor.gpa);
+        v.worktrees.deinit(v.editor.gpa);
         v.scm.deinit();
         if (v.scm_ask) |*a| a.deinit(v.editor.gpa);
         v.branches.deinit(v.editor.gpa);
@@ -1821,6 +1824,7 @@ test {
     _ = @import("view/tests/branches_test.zig");
     _ = @import("view/tests/fetch_test.zig");
     _ = @import("view/tests/stash_test.zig");
+    _ = @import("view/tests/worktree_test.zig");
     _ = @import("view/tests/push_test.zig");
     _ = @import("view/fetching.zig");
     _ = @import("view/tests/trust_test.zig");

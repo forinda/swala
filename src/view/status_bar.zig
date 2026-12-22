@@ -92,6 +92,19 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
     v.status_id = f.semantics.nodes.items[f.semantics.nodes.items.len - 1].id;
     // Tab moving the focus (#148), as VS Code shows it; a click ends it.
     var left = rect.x + pw + pad;
+    // The branch (#444), "(worktree)" after it in a linked worktree;
+    // pressed, the worktrees to switch to when there are others, else
+    // the branches.
+    if (try @import("worktrees.zig").statusText(v, f)) |b| {
+        const bw = @ceil(zui.text.width(f.faces, b.text, size)) + 2 * pad;
+        if (left + bw < rect.x + rect.w / 2) {
+            if (try zui.widgets.button(f, @src(), .{ .x = left, .y = rect.y + 2 * s, .w = bw, .h = rect.h - 4 * s }, b.text, .{
+                .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text_sizes.caption },
+            })) chosen = if (b.linked) .switch_worktree else .switch_branch;
+            f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = b.description;
+            left += bw + pad;
+        }
+    }
     // The language server's button on the right is placed first, so what
     // goes left of it is kept clear of it.
     const server: ?@import("../lsp/Servers.zig").Shown = if (v.pageShown()) null else if (v.servers) |sv| if (v.document) |d| try sv.shownFor(f.arena, d) else null else null;
