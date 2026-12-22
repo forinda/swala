@@ -429,6 +429,8 @@ pub const SourceControl = struct {
         show_stash: StashPick,
         /// A worktree chosen (#444): its folder opened, unless gone.
         open_worktree: struct { path: []const u8, unopenable: bool, current: bool },
+        /// The … menu's Remotes… (#454): the popup, under this rect.
+        remotes: zui.DrawList.Rect,
     };
 
     /// A stash, by its `stash@{n}` and the commit it was when listed.
@@ -474,6 +476,21 @@ pub const SourceControl = struct {
             // Fetch at the row's end (#451), then Sync (or Publish
             // Branch) and Pull before it (#453).
             var fetch_asked: ?Outcome = null;
+            // The … menu at the row's end: Remotes… (#454), Stash… and
+            // Stash Staged (#431, off while a job runs).
+            if (bar.w > 5 * h) {
+                const mw = @round(h * 1.5);
+                const mb: zui.DrawList.Rect = .{ .x = bar.x + bar.w - mw, .y = bar.y, .w = mw, .h = h };
+                const items = [_]zui.widgets.MenuItem{ .{ .label = "Remotes…" }, .{ .label = "Stash…", .disabled = s.fetching }, .{ .label = "Stash Staged", .disabled = s.fetching } };
+                if (try zui.widgets.menuButton(f, @src(), mb, "", &items, .{ .icon = zui.icons.lucide.ellipsis, .label = "More Actions", .variant = .flat })) |pick|
+                    fetch_asked = switch (pick.item) {
+                        0 => .{ .remotes = bar },
+                        1 => .stash_ask,
+                        else => .stash_staged,
+                    };
+                try zui.widgets.tooltip(f, @src(), mb, "More Actions", .{});
+                bar.w -= mw;
+            }
             if (bar.w > 4 * h) {
                 const b: zui.DrawList.Rect = .{ .x = bar.x + bar.w - h, .y = bar.y, .w = h, .h = h };
                 const label = if (s.fetching) try std.fmt.allocPrint(f.arena, "Cancel {s}", .{s.verb}) else "Fetch";
@@ -498,15 +515,6 @@ pub const SourceControl = struct {
                     if (try zui.widgets.iconButton(f, @src(), pb, zui.icons.lucide.arrow_down, plabel, .{ .variant = .flat, .disabled = s.fetching, .busy = s.fetching and std.mem.eql(u8, s.doing, "pull") })) fetch_asked = .pull;
                     try offWhy(f, why);
                     try zui.widgets.tooltip(f, @src(), pb, if (why.len > 0) try std.fmt.allocPrint(f.arena, "{s} ({s})", .{ plabel, why }) else plabel, .{});
-                    bar.w -= h;
-                }
-                // The … menu (#431): Stash…, Stash Staged.
-                if (!s.fetching and bar.w > 4 * h) {
-                    const mb: zui.DrawList.Rect = .{ .x = bar.x + bar.w - h, .y = bar.y, .w = h, .h = h };
-                    const items = [_]zui.widgets.MenuItem{ .{ .label = "Stash…" }, .{ .label = "Stash Staged" } };
-                    if (try zui.widgets.menuButton(f, @src(), mb, "", &items, .{ .icon = zui.icons.lucide.ellipsis, .label = "More Actions", .variant = .flat })) |pick|
-                        fetch_asked = if (pick.item == 0) .stash_ask else .stash_staged;
-                    try zui.widgets.tooltip(f, @src(), mb, "More Actions", .{});
                     bar.w -= h;
                 }
             }

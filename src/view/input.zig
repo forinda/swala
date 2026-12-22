@@ -651,6 +651,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .publish_branch => if (!k.repeat) try @import("fetching.zig").requestPublish(v),
         .stash, .stash_apply, .stash_pop, .stash_drop, .show_stash => if (!k.repeat) try @import("stashes.zig").fromKey(v, @tagName(a)),
         .switch_worktree => if (!k.repeat) try @import("worktrees.zig").request(v),
+        .manage_remotes => if (!k.repeat) try @import("remotes.zig").request(v),
         .show_plugins => if (!k.repeat) try v.showPlugins(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
         .restrict_folder => if (!k.repeat) try v.restrictFolder(),
@@ -1203,6 +1204,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     v.scm.shown = false;
     v.scm.forget();
     v.branches.close(gpa); // its rows were the old folder's (#469)
+    v.remotes.close(gpa);
     v.outline_shown = false;
     v.plugins_shown = false;
     const io = if (v.project.background) |bg| bg.io else null;
@@ -1485,6 +1487,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     try @import("stashes.zig").dialogs(v, f);
     try @import("worktrees.zig").frame(v, f);
     try @import("branches.zig").build(v, f);
+    try @import("remotes.zig").build(v, f);
     // Where to save an untitled document: asked, then answered.
     try v.saveAs(f);
     // What to open (File › Open…): asked, then answered.
