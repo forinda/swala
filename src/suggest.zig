@@ -66,6 +66,22 @@ pub const Entry = struct {
     /// and its SHA-256; both "" when the index gives none or a bad one.
     icon_url: []const u8 = "",
     icon_sha256: []const u8 = "",
+
+    /// Written as the index has it (`parseInto` reads it back, the cache
+    /// `plugin_index.write` keeps): the icon as `"icon": {url, sha256}`.
+    pub fn jsonStringify(e: Entry, w: anytype) !void {
+        try w.beginObject();
+        inline for (@typeInfo(Entry).@"struct".field_names) |name| {
+            if (comptime std.mem.startsWith(u8, name, "icon_")) continue;
+            try w.objectField(name);
+            try w.write(@field(e, name));
+        }
+        if (e.icon_url.len != 0) {
+            try w.objectField("icon");
+            try w.write(.{ .url = e.icon_url, .sha256 = e.icon_sha256 });
+        }
+        try w.endObject();
+    }
 };
 
 /// The same id in another source than the one used (#104).

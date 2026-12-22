@@ -284,3 +284,24 @@ test "plugin index (review of #256): written through a temporary file of its own
     const got = (try cachedFor(testing.allocator, testing.io, path, &.{"https://a/i.json"})).?;
     testing.allocator.free(got);
 }
+
+test "plugin index (#360): the cache keeps a plugin's icon" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const n = try tmp.dir.realPath(testing.io, &buf);
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "{s}/index.json", .{buf[0..n]});
+    const sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const body = "{ \"schema\": 1, \"plugins\": [ { \"id\": \"pets\", \"name\": \"Pets\", \"version\": \"1.0.0\", \"swala\": \">=0.3.0\", \"icon\": { \"url\": \"https://x/pets.svg\", \"sha256\": \"" ++ sum ++ "\" } } ] }";
+    var index = try merge(testing.allocator, &.{.{ .url = default_source, .bytes = body }});
+    defer index.deinit();
+    try write(testing.allocator, testing.io, path, &index, &.{default_source});
+    const back = try Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(suggest.max_index));
+    defer testing.allocator.free(back);
+    var again = try suggest.parse(testing.allocator, back);
+    defer again.deinit();
+    const e = find(&again, "pets").?;
+    try testing.expectEqualStrings("https://x/pets.svg", e.icon_url);
+    try testing.expectEqualStrings(sum, e.icon_sha256);
+}
