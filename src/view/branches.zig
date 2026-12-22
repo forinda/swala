@@ -836,11 +836,13 @@ pub const Pulled = enum { up_to_date, forwarded, forwarded_stale, stopped };
 /// naming them, when local changes or unsaved edits would be lost). A
 /// branch that has diverged is said and left to git (`git pull
 /// --ff-only`). Only in `git_dir`, the repository the fetch went
-/// into. What happened is written to `out` unless `stopped`,
-/// which says its own words.
+/// into, and only to `upstream`, the remote-tracking ref its remote was
+/// chosen by. HEAD's lock and the branch's held across the checkout.
+/// What happened is written to `out` unless `stopped`, which says its
+/// own words.
 // ponytail: fast-forwards only; a merge or rebase comes with the commit
 // story.
-pub fn fastForward(v: *View, branch: []const u8, git_dir: []const u8, out: *std.Io.Writer) !Pulled {
+pub fn fastForward(v: *View, branch: []const u8, git_dir: []const u8, upstream: []const u8, out: *std.Io.Writer) !Pulled {
     const gpa = v.editor.gpa;
     v.branches.stale_len = 0;
     var repo = openRepo(v) orelse {
@@ -877,6 +879,11 @@ pub fn fastForward(v: *View, branch: []const u8, git_dir: []const u8, out: *std.
         v.say(.info, "Not pulled: {s} has no upstream.", .{branch});
         return .stopped;
     });
+    // Another upstream set while it fetched: not the one fetched.
+    if (!std.mem.eql(u8, b.upstream.?, upstream)) {
+        v.say(.warning, "Not pulled: {s}'s upstream is {s} now, not {s} as fetched. Pull again.", .{ branch, up, shortRef(upstream) });
+        return .stopped;
+    }
     const theirs = b.upstream_oid orelse {
         v.say(.warning, "Not pulled: {s}'s upstream {s} isn't there (gone from the remote?).", .{ branch, up });
         return .stopped;
@@ -899,10 +906,22 @@ pub fn fastForward(v: *View, branch: []const u8, git_dir: []const u8, out: *std.
     }
     var rb: [300]u8 = undefined;
     const ref = std.fmt.bufPrint(&rb, "refs/heads/{s}", .{branch}) catch return .stopped;
-    // The branch's lock held across the checkout (#470), as a merge's:
-    // its commit checked under it first.
+    // HEAD's lock and the branch's held across the checkout (#470, #478
+    // review), as a switch's: no switch or commit in the middle; both
+    // checked under them first.
+    var head_held = holdOr(v, &repo, "HEAD") orelse return .stopped;
+    defer head_held.drop(&repo);
     var held = holdOr(v, &repo, ref) orelse return .stopped;
     defer held.drop(&repo);
+    var hb2: [512]u8 = undefined;
+    const still = (repo.head(&hb2) catch null) orelse {
+        v.say(.warning, "Not pulled: HEAD doesn't read.", .{});
+        return .stopped;
+    };
+    if (still.branch == null or !std.mem.eql(u8, still.branch.?, branch)) {
+        v.say(.info, "Not pulled: {s} isn't checked out now.", .{branch});
+        return .stopped;
+    }
     const now = (repo.resolve(ref) catch null) orelse {
         v.say(.warning, "Not pulled: {s} is gone.", .{branch});
         return .stopped;

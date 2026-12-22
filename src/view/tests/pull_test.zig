@@ -356,7 +356,7 @@ test "pull, sync (#453 review): another repository than the job's isn't fast-for
     defer r.deinit();
     var buf: [600]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
-    try std.testing.expectEqual(@import("../branches.zig").Pulled.stopped, try @import("../branches.zig").fastForward(&r.h.view, "main", "/elsewhere/.git", &w));
+    try std.testing.expectEqual(@import("../branches.zig").Pulled.stopped, try @import("../branches.zig").fastForward(&r.h.view, "main", "/elsewhere/.git", "refs/remotes/origin/main", &w));
     try r.expectNotice("another repository");
     try r.commitIn(r.dst);
     try gitDo(r.dst, &.{ "checkout", "-q", "-b", "feature" });
@@ -426,11 +426,16 @@ var pull_saw_lock = false;
 var pull_lock_path: [std.fs.max_path_bytes]u8 = undefined;
 var pull_lock_len: usize = 0;
 
+var pull_saw_head = false;
+var pull_head_path: [std.fs.max_path_bytes]u8 = undefined;
+var pull_head_len: usize = 0;
+
 fn seePullLock(_: *@import("../../git/Repo.zig")) void {
     pull_saw_lock = if (std.Io.Dir.cwd().statFile(std.testing.io, pull_lock_path[0..pull_lock_len], .{})) |_| true else |_| false;
+    pull_saw_head = if (std.Io.Dir.cwd().statFile(std.testing.io, pull_head_path[0..pull_head_len], .{})) |_| true else |_| false;
 }
 
-test "pull (#453, #470): the branch's lock held across the checkout, let go after" {
+test "pull (#453, #470): the branch's lock and HEAD's held across the checkout, let go after" {
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -440,6 +445,10 @@ test "pull (#453, #470): the branch's lock held across the checkout, let go afte
     const lock = try std.fmt.bufPrint(&pull_lock_path, "{s}/.git/refs/heads/main.lock", .{r.dst});
     pull_lock_len = lock.len;
     pull_saw_lock = false;
+    // HEAD's too (#478 review): no switch in the middle.
+    const head_lock = try std.fmt.bufPrint(&pull_head_path, "{s}/.git/HEAD.lock", .{r.dst});
+    pull_head_len = head_lock.len;
+    pull_saw_head = false;
     const branches = @import("../branches.zig");
     branches.after_apply = seePullLock;
     defer branches.after_apply = null;
@@ -447,5 +456,47 @@ test "pull (#453, #470): the branch's lock held across the checkout, let go afte
     try r.settle();
     try r.expectNotice("Pulled 1 commit from origin/main into main.");
     try std.testing.expect(pull_saw_lock);
+    try std.testing.expect(pull_saw_head);
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(std.testing.io, lock, .{}));
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(std.testing.io, head_lock, .{}));
+}
+
+test "pull (#478 review): cancelled after its fetch, before the frame takes it: nothing fast-forwarded" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try gitDo(r.them, &.{ "pull", "-q", "origin", "main" });
+    try r.commitIn(r.them);
+    try gitDo(r.them, &.{ "push", "-q", "origin", "main" });
+    const before = try rev(r.dst, "main");
+    defer std.testing.allocator.free(before);
+    try harness.runJsonForTest(&r.h.view, "{\"sync\": {}}");
+    var n: usize = 0;
+    while (!r.h.view.fetcher.job.?.done.load(.acquire)) : (n += 1) {
+        if (n > 20000) return error.TestTimeout;
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    r.h.view.fetcher.cancel();
+    try r.settle();
+    try r.expectNotice("cancelled");
+    const after = try rev(r.dst, "main");
+    defer std.testing.allocator.free(after);
+    try std.testing.expectEqualStrings(before, after);
+    // The fetch it did is kept.
+    try expectSame(r.dst, "origin/main", r.srv, "main");
+}
+
+test "pull (#478 review): an upstream other than the one fetched isn't fast-forwarded to" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var buf: [600]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    var gb: [std.fs.max_path_bytes]u8 = undefined;
+    const git_dir = try std.fmt.bufPrint(&gb, "{s}/.git", .{r.dst});
+    const branches = @import("../branches.zig");
+    try std.testing.expectEqual(branches.Pulled.stopped, try branches.fastForward(&r.h.view, "main", git_dir, "refs/remotes/backup/main", &w));
+    try r.expectNotice("upstream");
+    // The one fetched: on its way.
+    try std.testing.expectEqual(branches.Pulled.up_to_date, try branches.fastForward(&r.h.view, "main", git_dir, "refs/remotes/origin/main", &w));
 }
