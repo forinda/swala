@@ -1545,7 +1545,13 @@ pub const View = struct {
             const page = v.pageRect(here, notice_h);
             // Filled, as the text is: only what changed is drawn again.
             try f.draw(.{ .rect = .{ .bounds = page, .color = f.theme.colors.background } });
-            if (try @import("view/review.zig").build(v, f, metrics, page)) |go| {
+            const first = f.semantics.nodes.items.len;
+            const went = try @import("view/review.zig").build(v, f, metrics, page);
+            // Whether the page held the keys: one of its nodes focused.
+            v.review.held_focus = for (f.semantics.nodes.items[first..]) |n| {
+                if (n.state.focused) break true;
+            } else false;
+            if (went) |go| {
                 // Enter on a row: its file at that line, the keys there.
                 if (try v.openFile(go.path)) {
                     const at = v.lines.start(@min(go.line, v.lines.count() -| 1));
@@ -1580,7 +1586,12 @@ pub const View = struct {
         } else try v.drawText(f, metrics, here, notice_h, here_id, moved);
         if (v.focus_text) {
             v.focus_text = false;
-            f.focus(here_id);
+            // Unless something took the keys since: none built this
+            // frame holds them (the review page's are gone).
+            const taken = for (f.semantics.nodes.items) |n| {
+                if (n.state.focused) break true;
+            } else false;
+            if (!taken) f.focus(here_id);
         }
         f.popId();
         // After the text: it comes first in the Tab order.

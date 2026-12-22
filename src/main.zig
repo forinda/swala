@@ -1037,7 +1037,7 @@ const App = struct {
         const fs = app.files orelse return "this swala has no tabs";
         // Review Changes would hide the file's text (#478 review), and
         // its list held the keys: the text takes them next frame.
-        if (app.view.review.shown) app.view.focus_text = true;
+        if (app.view.review.shown and app.view.review.held_focus) app.view.focus_text = true;
         app.view.review.shown = false;
         for (paths, serials) |p, *serial| {
             const opened = app.view.openFile(p) catch false;
@@ -3678,9 +3678,25 @@ test "--wait over --remote (#478 review): Review Changes closed by an open hands
     try r.init();
     defer r.deinit();
     const harness = @import("view/test_harness.zig");
+    // A repository with a change, so Review Changes has its list.
+    for ([_][]const []const u8{
+        &.{ "git", "init", "-q" },
+        &.{ "git", "-c", "user.name=t", "-c", "user.email=t@t", "add", "." },
+        &.{ "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "commit", "-q", "-m", "one" },
+    }) |argv| {
+        const res = std.process.run(std.testing.allocator, std.testing.io, .{ .argv = argv, .cwd = .{ .path = r.root } }) catch return error.SkipZigTest;
+        std.testing.allocator.free(res.stdout);
+        std.testing.allocator.free(res.stderr);
+    }
+    try r.p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.txt", .data = "changed\n" });
+    try r.h.view.setProject(null, r.root);
     try harness.runJsonForTest(&r.h.view, "{\"review_changes\": {}}");
-    try r.h.frame();
-    try r.h.frame();
+    var n: usize = 0;
+    while (!r.h.view.review.held_focus) : (n += 1) {
+        if (n > 5000) return error.TestTimeout;
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+        try r.h.frame();
+    }
     try std.testing.expect(r.h.view.review.shown);
     var b1: [std.fs.max_path_bytes]u8 = undefined;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -3690,6 +3706,18 @@ test "--wait over --remote (#478 review): Review Changes closed by an open hands
     try r.h.frame();
     try r.h.frame();
     try std.testing.expect(harness.nodeOf(&r.h.ui, .document, "text").?.state.focused);
+    // Review Changes shown but the keys elsewhere (a terminal, here the
+    // explorer's tree): they stay there.
+    try harness.runJsonForTest(&r.h.view, "{\"review_changes\": {}}");
+    try r.h.frame();
+    try harness.runJsonForTest(&r.h.view, "{\"focus_explorer\": {}}");
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(r.h.view.review.shown and !r.h.view.review.held_focus);
+    try std.testing.expectEqual(null, App.remoteOpen(&r.app, arena.allocator(), &.{try r.path(&b1, "a.txt")}, &serials));
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(!harness.nodeOf(&r.h.ui, .document, "text").?.state.focused);
 }
 
 test "--wait's own window (#427): it closes once its files and those others opened in it are closed, asked once" {

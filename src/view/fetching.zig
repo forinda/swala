@@ -353,6 +353,19 @@ const Job = struct {
             const remote = for (remotes) |r| {
                 if (std.mem.eql(u8, r.name, named.?)) break r;
             } else return j.say(.warning, "Not pulled: {s}'s upstream is on {s}, which isn't one of this repository's remotes.", .{ branch, named.? });
+            // The upstream is found as git's @{upstream} finds it, but
+            // only fetch's own selection brings it up to date: when that
+            // doesn't store the merge ref there (a negative or source-only
+            // refspec first), the tracking ref would be stale and the
+            // pull would trust it (#478 review). Said, nothing pulled.
+            {
+                const merge = (try git_config.get(a, config, section, "merge")).?;
+                const want = j.up_buf[0..j.up_len];
+                var mb: [512]u8 = undefined;
+                const sel = fetch.mapThrough(remote.fetch, &mb, merge);
+                if (sel == null or !std.mem.eql(u8, sel.?.dst, want))
+                    return j.say(.warning, "Not pulled: {s}'s fetch refspecs don't update {s} from {s}, so it can't be brought up to date. Pull with git, or fix remote.{s}.fetch.", .{ remote.name, want, merge, remote.name });
+            }
             const repo_config = if (j.trusted) try std.fmt.allocPrint(a, "{s}/config", .{repo.common_dir}) else null;
             const helpers = try credential.helpers(a, j.io, j.places, repo_config);
             const command = try sshCommand(a, j.io, &j.env, j.places, repo_config);

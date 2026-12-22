@@ -318,6 +318,10 @@ pub const Review = struct {
     selected: usize = 0,
     focus_list: bool = false,
     list_id: zui.Id = .none,
+    /// Whether the list held the keyboard focus the last frame it was
+    /// drawn (#478 review): an `open` from outside hands it to the text
+    /// only then.
+    held_focus: bool = false,
     /// The change the selected row is in: file and hunk.
     selected_change: ?[2]u32 = null,
     /// The file the selected row is in (#202: `stage_file`).

@@ -500,3 +500,34 @@ test "pull (#478 review): an upstream other than the one fetched isn't fast-forw
     // The one fetched: on its way.
     try std.testing.expectEqual(branches.Pulled.up_to_date, try branches.fastForward(&r.h.view, "main", git_dir, "refs/remotes/origin/main", &w));
 }
+
+test "pull and sync (#478 review): a refspec that keeps fetch from updating the upstream stops them, said; nothing moved or pushed" {
+    for ([_][]const u8{ "^refs/heads/main", "refs/heads/main" }) |first| {
+        var r: Rig = undefined;
+        try r.init();
+        defer r.deinit();
+        // The remote's main moves on; ours has a commit of its own too.
+        try gitDo(r.them, &.{ "pull", "-q", "origin", "main" });
+        try r.commitIn(r.them);
+        try gitDo(r.them, &.{ "push", "-q", "origin", "main" });
+        try r.commitIn(r.dst);
+        try gitDo(r.dst, &.{ "config", "--unset-all", "remote.origin.fetch" });
+        try gitDo(r.dst, &.{ "config", "--add", "remote.origin.fetch", first });
+        try gitDo(r.dst, &.{ "config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*" });
+        const before = try rev(r.dst, "main");
+        defer std.testing.allocator.free(before);
+        const srv_before = try rev(r.srv, "main");
+        defer std.testing.allocator.free(srv_before);
+        for ([_][]const u8{ "{\"pull\": {}}", "{\"sync\": {}}" }) |cmd| {
+            try harness.runJsonForTest(&r.h.view, cmd);
+            try r.settle();
+            try r.expectNotice("don't update refs/remotes/origin/main");
+            const after = try rev(r.dst, "main");
+            defer std.testing.allocator.free(after);
+            try std.testing.expectEqualStrings(before, after);
+            const srv_after = try rev(r.srv, "main");
+            defer std.testing.allocator.free(srv_after);
+            try std.testing.expectEqualStrings(srv_before, srv_after);
+        }
+    }
+}
