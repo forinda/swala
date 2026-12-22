@@ -370,6 +370,8 @@ pub const SourceControl = struct {
         cancel_fetch,
         /// Push, or Publish Branch when it has no upstream (#452).
         push,
+        /// The … menu's Remotes… (#454): the popup, under this rect.
+        remotes: zui.DrawList.Rect,
     };
 
     pub const File = struct { full: []const u8, rel: []const u8, code: u8 };
@@ -394,6 +396,14 @@ pub const SourceControl = struct {
             var bar: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = h };
             // Fetch at the row's end (#451).
             var fetch_asked: ?Outcome = null;
+            // The … menu at the row's end (#454).
+            if (bar.w > 5 * h) {
+                const mw = @round(h * 1.5);
+                const mb: zui.DrawList.Rect = .{ .x = bar.x + bar.w - mw, .y = bar.y, .w = mw, .h = h };
+                const items = [_]zui.widgets.MenuItem{.{ .label = "Remotes…" }};
+                if (try zui.widgets.menuButton(f, @src(), mb, "", &items, .{ .icon = zui.icons.lucide.ellipsis, .label = "More Actions", .variant = .flat })) |_| fetch_asked = .{ .remotes = bar };
+                bar.w -= mw;
+            }
             if (bar.w > 4 * h) {
                 const b: zui.DrawList.Rect = .{ .x = bar.x + bar.w - h, .y = bar.y, .w = h, .h = h };
                 const label = if (s.fetching) "Cancel Fetch" else "Fetch";

@@ -134,6 +134,8 @@ pub const View = struct {
     scm_ask: ?@import("view/scm_actions.zig").Ask = null,
     /// The branch picker (#421).
     branches: @import("view/branches.zig").Picker = .{},
+    /// The Remotes popup (#454).
+    remotes: @import("view/remotes.zig").Picker = .{},
     /// The fetch under way and `git.autofetch`'s timer (#451).
     fetcher: @import("view/fetching.zig").Fetcher = .{},
     scm_ask_open: bool = false,
@@ -1330,6 +1332,7 @@ pub const View = struct {
         v.scm.deinit();
         if (v.scm_ask) |*a| a.deinit(v.editor.gpa);
         v.branches.deinit(v.editor.gpa);
+        v.remotes.deinit(v.editor.gpa);
         v.trust.deinit(v.editor.gpa);
         v.mru.deinit(v.editor.gpa);
         for (v.closed.items) |p| v.editor.gpa.free(p);
@@ -1816,6 +1819,7 @@ test {
     _ = @import("view/tests/scm_test.zig");
     _ = @import("view/tests/branches_test.zig");
     _ = @import("view/tests/fetch_test.zig");
+    _ = @import("view/tests/remotes_test.zig");
     _ = @import("view/tests/push_test.zig");
     _ = @import("view/fetching.zig");
     _ = @import("view/tests/trust_test.zig");
