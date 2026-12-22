@@ -260,6 +260,10 @@ pub const Options = struct {
     progress: ?protocol.Progress = null,
     /// Set from another thread to stop the fetch (`Cancelled`).
     cancel: ?*Cancel = null,
+    /// A remote on this machine reached (#463 review): only from a
+    /// trusted folder, as its config names a repository whose hooks and
+    /// config git's own services run and read.
+    allow_local: bool = false,
 };
 
 /// Stops a fetch from another thread: an HTTP request in flight is
@@ -377,7 +381,14 @@ pub fn fetch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: Remote, op
         const new = ref.oid orelse continue;
         var buf: [512]u8 = undefined;
         const m = mapThrough(specs.items, &buf, ref.name) orelse {
-            if (remote.tags == .follow and std.mem.startsWith(u8, ref.name, "refs/tags/") and !std.mem.endsWith(u8, ref.name, "^{}") and Repo.validRefName(ref.name)) try follow.append(a, ref);
+            // Copied into the outcome's arena: the session's is gone once
+            // this returns, and updates name these (#463 review).
+            if (remote.tags == .follow and std.mem.startsWith(u8, ref.name, "refs/tags/") and !std.mem.endsWith(u8, ref.name, "^{}") and Repo.validRefName(ref.name)) {
+                var t = ref;
+                t.name = try a.dupe(u8, ref.name);
+                t.symref = null;
+                try follow.append(a, t);
+            }
             continue;
         };
         for (updates.items) |u| {
@@ -643,6 +654,7 @@ pub const Link = union(enum) {
             out.say("the remote's URL isn't one swala reaches (not SSH, HTTP(S), a path or file://)", .{});
             return error.Unsupported;
         };
+        if (!opts.allow_local) return out.fail("the remote is a repository on this machine, which runs its own hooks and reads its own config: trust the folder first (Trust Folder)", .{});
         const o = opts.ssh orelse return out.fail("a remote on this machine needs an environment to run git-upload-pack in", .{});
         const c = ssh.Conn.openLocal(gpa, io, path, service, o.environ) catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
@@ -786,7 +798,7 @@ const Rig = struct {
     }
 
     fn opts(r: *Rig) Options {
-        return .{ .ssh = .{ .program = std.fmt.bufPrint(&r.prog_buf, "{s}/fake-ssh", .{r.root}) catch unreachable, .environ = &r.env } };
+        return .{ .ssh = .{ .program = std.fmt.bufPrint(&r.prog_buf, "{s}/fake-ssh", .{r.root}) catch unreachable, .environ = &r.env }, .allow_local = true };
     }
 
     /// Fetches origin into dst; the updates as text, "how name".
@@ -1096,7 +1108,7 @@ test "a remote on this machine (#463): a path and file:// fetched through git-up
         const list = try remotes(arena.allocator(), &repo);
         var f: Fetch = .{ .arena = .init(testing.allocator) };
         defer f.deinit();
-        fetch(testing.allocator, testing.io, &repo, list[0], .{ .ssh = .{ .program = "/nonexistent/ssh", .environ = &rig.env } }, &f) catch |e| {
+        fetch(testing.allocator, testing.io, &repo, list[0], .{ .ssh = .{ .program = "/nonexistent/ssh", .environ = &rig.env }, .allow_local = true }, &f) catch |e| {
             std.debug.print("{s}: {s}\n", .{ url, f.why() });
             return e;
         };
@@ -1107,6 +1119,20 @@ test "a remote on this machine (#463): a path and file:// fetched through git-up
         try testing.expectEqualStrings(want, got);
     }
     try git(rig.dst, &.{ "fsck", "--no-progress" });
+    {
+        // Not allowed (an untrusted folder): refused in words, nothing run.
+        var repo = (try Repo.discover(testing.allocator, testing.io, rig.dst, .{})).?;
+        defer repo.deinit();
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const list = try remotes(arena.allocator(), &repo);
+        var f: Fetch = .{ .arena = .init(testing.allocator) };
+        defer f.deinit();
+        var o = rig.opts();
+        o.allow_local = false;
+        try testing.expectError(error.Failed, fetch(testing.allocator, testing.io, &repo, list[0], o, &f));
+        try testing.expect(std.mem.indexOf(u8, f.why(), "trust the folder") != null);
+    }
     // A path that isn't a repository: git-upload-pack's words.
     try git(rig.dst, &.{ "remote", "set-url", "origin", "/nonexistent/repo" });
     var repo = (try Repo.discover(testing.allocator, testing.io, rig.dst, .{})).?;
@@ -1212,4 +1238,61 @@ test "a cancel before ssh's pid is known ends it once published (#469)" {
     c.publish(child.id.?);
     const term = try child.wait(testing.io);
     try testing.expect(term == .signal);
+}
+
+/// An allocator that writes 0xaa over what it frees: a slice kept past
+/// its owner's end reads as that, not as what it was (#463 review).
+const Poison = struct {
+    child: std.mem.Allocator,
+
+    fn allocator(p: *Poison) std.mem.Allocator {
+        return .{ .ptr = p, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+    fn alloc(ctx: *anyopaque, len: usize, al: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const p: *Poison = @ptrCast(@alignCast(ctx));
+        return p.child.rawAlloc(len, al, ra);
+    }
+    fn resize(ctx: *anyopaque, mem: []u8, al: std.mem.Alignment, new_len: usize, ra: usize) bool {
+        const p: *Poison = @ptrCast(@alignCast(ctx));
+        if (!p.child.rawResize(mem, al, new_len, ra)) return false;
+        if (new_len < mem.len) @memset(mem[new_len..], 0xaa);
+        return true;
+    }
+    fn remap(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) ?[*]u8 {
+        return null;
+    }
+    fn free(ctx: *anyopaque, mem: []u8, al: std.mem.Alignment, ra: usize) void {
+        const p: *Poison = @ptrCast(@alignCast(ctx));
+        @memset(mem, 0xaa);
+        p.child.rawFree(mem, al, ra);
+    }
+};
+
+test "tags (#463 review): a followed tag's update names outlive the fetch, created or refused" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var rig: Rig = .{ .tmp = undefined };
+    try rig.init();
+    defer rig.deinit();
+    try git(rig.srv, &.{ "tag", "-a", "v1", "-m", "v1", "HEAD~1" });
+    var poison: Poison = .{ .child = testing.allocator };
+    for ([_][]const u8{ "created", "refused" }) |how| {
+        // Second time: v1 moved to a commit here already, its tag object
+        // not: wanted itself, then refused (it's here, elsewhere).
+        if (std.mem.eql(u8, how, "refused")) try git(rig.srv, &.{ "tag", "-f", "-a", "v1", "-m", "moved", "HEAD~2" });
+        var repo = (try Repo.discover(testing.allocator, testing.io, rig.dst, .{})).?;
+        defer repo.deinit();
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const list = try remotes(arena.allocator(), &repo);
+        var f: Fetch = .{ .arena = .init(testing.allocator) };
+        defer f.deinit();
+        try fetch(poison.allocator(), testing.io, &repo, list[0], rig.opts(), &f);
+        var found = false;
+        for (f.updates) |u| if (std.mem.eql(u8, u.name, "refs/tags/v1")) {
+            try testing.expectEqualStrings("refs/tags/v1", u.from);
+            try testing.expectEqualStrings(how, @tagName(u.how));
+            found = true;
+        };
+        try testing.expect(found);
+    }
 }

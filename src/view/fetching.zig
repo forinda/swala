@@ -233,6 +233,7 @@ const Job = struct {
             .http = .{ .helpers = helpers, .environ = &j.env },
             .progress = .{ .ctx = j, .say = heard },
             .cancel = &j.cancel,
+            .allow_local = j.trusted,
         } }, &p) catch |e| return switch (e) {
             error.Cancelled => if (j.untrusted.load(.acquire)) j.say(.warning, "Push stopped: the folder isn't trusted now.", .{}) else j.say(.info, "Push cancelled.", .{}),
             error.OutOfMemory => error.OutOfMemory,
@@ -285,6 +286,7 @@ const Job = struct {
                 .http = .{ .helpers = helpers, .environ = &j.env },
                 .progress = .{ .ctx = j, .say = heard },
                 .cancel = &j.cancel,
+                .allow_local = j.trusted,
             }, &f) catch |e| return switch (e) {
                 error.Cancelled => if (j.untrusted.load(.acquire)) j.say(.warning, "Pull stopped: the folder isn't trusted now.", .{}) else j.say(.info, "Pull cancelled.", .{}),
                 error.OutOfMemory => error.OutOfMemory,
@@ -327,6 +329,7 @@ const Job = struct {
                 .http = .{ .helpers = helpers, .environ = &j.env },
                 .progress = .{ .ctx = j, .say = heard },
                 .cancel = &j.cancel,
+                .allow_local = j.trusted,
             }, &f) catch |e| switch (e) {
                 error.Cancelled => return if (j.untrusted.load(.acquire)) j.say(.warning, "Fetch stopped: the folder isn't trusted now.", .{}) else j.say(.info, "Fetch cancelled.", .{}),
                 error.OutOfMemory => return error.OutOfMemory,

@@ -360,6 +360,7 @@ test "push, pull (#463): a remote on this machine, through git's own services an
     defer r.deinit();
     try gitDo(r.dst, &.{ "remote", "set-url", "origin", r.srv });
     r.h.view.fetcher.ssh_program = "/nonexistent/ssh";
+    try r.h.view.trust.set(std.testing.allocator, r.dst, true);
     try r.commitIn(r.dst);
     try harness.runJsonForTest(&r.h.view, "{\"push\": {}}");
     try r.settle();
@@ -373,4 +374,33 @@ test "push, pull (#463): a remote on this machine, through git's own services an
     try r.settle();
     try r.expectNotice("Pulled 1 commit from origin/main into main.");
     try expectSame(r.dst, "main", r.srv, "main");
+}
+
+test "push, fetch (#463 review): a remote on this machine only from a trusted folder; its hooks never run untrusted" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try gitDo(r.dst, &.{ "remote", "set-url", "origin", r.srv });
+    var hook_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var ran_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const ran = try std.fmt.bufPrint(&ran_buf, "{s}/hook-ran", .{r.root});
+    var body_buf: [std.fs.max_path_bytes + 64]u8 = undefined;
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = try std.fmt.bufPrint(&hook_buf, "{s}/hooks/pre-receive", .{r.srv}), .data = try std.fmt.bufPrint(&body_buf, "#!/bin/sh\ntouch '{s}'\n", .{ran}), .flags = .{ .permissions = .executable_file } });
+    try r.commitIn(r.dst);
+    try harness.runJsonForTest(&r.h.view, "{\"push\": {}}");
+    try r.settle();
+    try r.expectNotice("trust");
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(std.testing.io, ran, .{}));
+    try harness.runJsonForTest(&r.h.view, "{\"fetch\": {}}");
+    try r.settle();
+    try r.expectNotice("trust");
+    try harness.runJsonForTest(&r.h.view, "{\"pull\": {}}");
+    try r.settle();
+    try r.expectNotice("trust");
+    // Trusted: pushed, and the hook (the repository's own) runs.
+    try r.h.view.trust.set(std.testing.allocator, r.dst, true);
+    try harness.runJsonForTest(&r.h.view, "{\"push\": {}}");
+    try r.settle();
+    try r.expectNotice("Pushed main to origin.");
+    _ = try std.Io.Dir.cwd().statFile(std.testing.io, ran, .{});
 }
