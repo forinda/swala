@@ -197,29 +197,21 @@ pub fn toneColor(t: zui.Theme, tone: Editor.decoration.Tone) zui.Color {
 
 /// Where an underline goes under text of `size` px: its top below the
 /// baseline and its thickness, from the font's post table (else made up
-/// from the size), as zui's text measures it.
-// ponytail: zui's `measure.underline` isn't exported; swala's copy until
-// forinda/z-ui#625 is released.
-pub fn underlineAt(font: *const zui.Font, size: f32) struct { top: f32, thickness: f32 } {
-    const k = size / @as(f32, @floatFromInt(font.units_per_em));
-    const top, const thick = if (font.underline) |u|
-        .{ -@as(f32, @floatFromInt(u.position)) * k, @as(f32, @floatFromInt(u.thickness)) * k }
-    else
-        .{ size / 10, size / 14 };
-    // On whole pixels, as zui's text area draws them: crisp.
-    return .{ .top = @round(top), .thickness = @max(1, @round(thick)) };
+/// from the size), on whole pixels as zui's text area draws them: crisp.
+pub fn underlineAt(font: *const zui.Font, size: f32) zui.text.Underline {
+    const u = zui.text.underline(font, size);
+    return .{ .top = @round(u.top), .thickness = @max(1, @round(u.thickness)) };
 }
 
 /// A decoration's underline from `x0` to `x1`: straight for a hint, else
-/// a wave of quadratics kept inside the line (above `bottom`).
-// ponytail: zui's text area draws the same wave privately; swala's copy
-// until forinda/z-ui#625 exports it.
-pub fn drawUnderline(f: *zui.Ui.Frame, tone: Editor.decoration.Tone, x0: f32, x1: f32, baseline: f32, bottom: f32, u: anytype, color: zui.Color) error{OutOfMemory}!void {
+/// a wave kept inside the line (above `bottom`), zui's text area's own;
+/// info's dashed.
+pub fn drawUnderline(f: *zui.Ui.Frame, tone: Editor.decoration.Tone, x0: f32, x1: f32, baseline: f32, bottom: f32, u: zui.text.Underline, color: zui.Color) error{OutOfMemory}!void {
+    if (tone != .info) return zui.widgets.drawUnderline(f, if (tone == .hint) .straight else .wavy, x0, x1, baseline, bottom, u, color);
+    // Info dashed: not told from an error or a warning by color alone.
+    // ponytail: zui's wave takes no dashes, so info's is this copy of it;
+    // one `dashes` option in `zui.widgets.drawUnderline` would drop it.
     const t = u.thickness;
-    if (tone == .hint) {
-        const y = baseline + u.top + t / 2;
-        return f.draw(.{ .line = .{ .from = .{ .x = x0, .y = y }, .to = .{ .x = x1, .y = y }, .width = t, .color = color } });
-    }
     const mid = @min(baseline + u.top + t / 2, bottom - 1.5 * t);
     const half = 3 * t;
     var b = zui.path.Builder.init(f.arena);
@@ -231,8 +223,7 @@ pub fn drawUnderline(f: *zui.Ui.Frame, tone: Editor.decoration.Tone, x0: f32, x1
         try b.quadTo(.{ .x = (x + to) / 2, .y = if (up) mid - 2 * t else mid + 2 * t }, .{ .x = to, .y = mid });
         x = to;
     }
-    // Info dashed: not told from an error or a warning by color alone.
-    const dashes: []const f32 = if (tone == .info) try f.arena.dupe(f32, &.{ 3 * t, 2 * t }) else &.{};
+    const dashes = try f.arena.dupe(f32, &.{ 3 * t, 2 * t });
     try f.draw(.{ .path = .{ .segments = b.segments.items, .paint = .{ .solid = color }, .stroke = .{ .width = t, .dashes = dashes } } });
 }
 
