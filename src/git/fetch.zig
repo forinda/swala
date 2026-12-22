@@ -165,12 +165,13 @@ pub const Remote = struct {
     push_url: ?[]const u8 = null,
     fetch: []const Refspec,
     tags: Tags = .follow,
-    /// `remote.<name>.prune`, else `fetch.prune`.
-    prune: bool = false,
+    /// `remote.<name>.prune`, else the repository's `fetch.prune`; null
+    /// when neither is set: `Options.prune` (the user's) then says.
+    prune: ?bool = null,
 };
 
 /// A config boolean as git reads one; null when it's not one.
-fn configBool(v: ?[]const u8) ?bool {
+pub fn configBool(v: ?[]const u8) ?bool {
     const x = v orelse return null;
     for ([_][]const u8{ "true", "yes", "on", "1" }) |t| if (std.ascii.eqlIgnoreCase(x, t)) return true;
     for ([_][]const u8{ "false", "no", "off", "0", "" }) |t| if (std.ascii.eqlIgnoreCase(x, t)) return false;
@@ -180,7 +181,13 @@ fn configBool(v: ?[]const u8) ?bool {
 /// The path of a remote on this machine (`file://` or a path); null for
 /// any other URL.
 pub fn localPath(url: []const u8) ?[]const u8 {
-    if (std.ascii.startsWithIgnoreCase(url, "file://")) return url["file://".len..];
+    if (std.ascii.startsWithIgnoreCase(url, "file://")) {
+        // Its host empty or localhost, as git takes it; another host's
+        // isn't a path here.
+        const rest = url["file://".len..];
+        if (std.ascii.startsWithIgnoreCase(rest, "localhost/")) return rest["localhost".len..];
+        return if (rest.len > 0 and rest[0] == '/') rest else null;
+    }
     if (std.mem.indexOf(u8, url, "://") != null) return null;
     const scp = ssh.parseUrl(url) catch return null;
     return if (scp == null) url else null;
@@ -210,7 +217,7 @@ pub fn remotes(arena: std.mem.Allocator, repo: *Repo) Error![]const Remote {
             const push = try git_config.all(arena, text, section, "pushurl");
             const tag_opt = try git_config.get(arena, text, section, "tagOpt");
             const tags: Tags = if (tag_opt) |o| (if (std.mem.eql(u8, o, "--tags")) .all else if (std.mem.eql(u8, o, "--no-tags")) .none else .follow) else .follow;
-            const prune = configBool(try git_config.get(arena, text, section, "prune")) orelse configBool(try git_config.get(arena, text, "fetch", "prune")) orelse false;
+            const prune = configBool(try git_config.get(arena, text, section, "prune")) orelse configBool(try git_config.get(arena, text, "fetch", "prune"));
             try out.append(arena, .{
                 .name = name,
                 .url = try fromTop(arena, repo, urls[0]),
@@ -264,6 +271,9 @@ pub const Options = struct {
     /// trusted folder, as its config names a repository whose hooks and
     /// config git's own services run and read.
     allow_local: bool = false,
+    /// The user's own `fetch.prune` (their git config files), for a
+    /// remote whose repository sets none (`Remote.prune`).
+    prune: bool = false,
 };
 
 /// Stops a fetch from another thread: an HTTP request in flight is
@@ -449,7 +459,7 @@ pub fn fetch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: Remote, op
             try forced.append(a, false);
         }
     }
-    if (remote.prune) try pruned(a, &fresh, remote, listed, &updates, &forced);
+    if (remote.prune orelse opts.prune) try pruned(a, &fresh, remote, listed, &updates, &forced);
     try publish(gpa, &fresh, updates.items, forced.items, opts.cancel, out);
     out.updates = updates.items;
     writeFetchHead(gpa, &fresh, remote, updates.items) catch |e| return switch (e) {
@@ -671,7 +681,7 @@ pub const Link = union(enum) {
             error.InvalidUrl => out.fail("the remote's path isn't one swala takes (it starts with - or holds a control character)", .{}),
             error.Spawn => out.fail("{s} couldn't be started: is git installed?", .{service.name()}),
         };
-        if (comptime posix) if (opts.cancel) |x| x.publish(if (c.child.id) |id| id else 0);
+        if (opts.cancel) |x| x.publish(c.child.id);
         return .{ .ssh = c };
     }
 
@@ -1204,6 +1214,45 @@ test "tags and prune (#463): the same refs as git fetch, git fetch --prune --tag
         if (i == 1) try testing.expect(std.mem.indexOf(u8, out.items, "pruned refs/remotes/origin/gone") != null);
     }
     try git(rig.dst, &.{ "fsck", "--no-progress" });
+}
+
+test "localPath (#478 review): file:// with no host or localhost, another host not this machine" {
+    try testing.expectEqualStrings("/srv/repo", localPath("file:///srv/repo").?);
+    try testing.expectEqualStrings("/srv/repo", localPath("file://localhost/srv/repo").?);
+    try testing.expectEqualStrings("/srv/repo", localPath("FILE://LocalHost/srv/repo").?);
+    try testing.expectEqual(null, localPath("file://example.org/srv/repo"));
+    try testing.expectEqual(null, localPath("file://localhost.example.org/srv/repo"));
+    try testing.expectEqualStrings("../srv", localPath("../srv").?);
+}
+
+test "prune (#478 review): the user's fetch.prune, under the repository's fetch.prune and remote.<name>.prune" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var rig: Rig = .{ .tmp = undefined };
+    try rig.init();
+    defer rig.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(testing.allocator);
+    _ = try rig.run(&out);
+    try git(rig.srv, &.{ "branch", "-q", "-D", "side" });
+    var repo = (try Repo.discover(testing.allocator, testing.io, rig.dst, .{})).?;
+    defer repo.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // Nothing in the repository: the user's says.
+    try testing.expectEqual(null, (try remotes(arena.allocator(), &repo))[0].prune);
+    try git(rig.dst, &.{ "config", "remote.origin.prune", "false" });
+    const kept = (try remotes(arena.allocator(), &repo))[0];
+    try testing.expectEqual(false, kept.prune.?);
+    try git(rig.dst, &.{ "config", "--unset", "remote.origin.prune" });
+    const list = try remotes(arena.allocator(), &repo);
+    var o = rig.opts();
+    o.prune = true;
+    var f: Fetch = .{ .arena = .init(testing.allocator) };
+    defer f.deinit();
+    try fetch(testing.allocator, testing.io, &repo, list[0], o, &f);
+    for (f.updates) |u| {
+        if (u.how == .pruned and std.mem.eql(u8, u.name, "refs/remotes/origin/side")) break;
+    } else return error.TestUnexpectedResult;
 }
 
 test "tags (#463): one already here is never moved unless its refspec forces it" {
