@@ -592,7 +592,8 @@ fn remoteCommand(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name
             const Out = struct { name: []const u8, url: []const u8, push_url: []const u8 };
             const list = remotes.list(arena, &repo) catch return error.OutOfMemory;
             const out = try arena.alloc(Out, list.len);
-            for (list, out) |r, *x| x.* = .{ .name = r.name, .url = r.url, .push_url = remotes.pushUrl(r) };
+            // A password a URL holds isn't handed out (agents, --remote).
+            for (list, out) |r, *x| x.* = .{ .name = r.name, .url = try remotes.redacted(arena, r.url), .push_url = try remotes.redacted(arena, remotes.pushUrl(r)) };
             return @as(?[]const u8, std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(out, .{})}) catch return error.OutOfMemory);
         },
         .add_remote => remotes.add(gpa, &repo, vals[0], vals[1]),

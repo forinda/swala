@@ -270,9 +270,11 @@ fn drawRow(p: *Picker, f: *zui.Ui.Frame, row: zui.widgets.ListRow, what: Row) !?
         .remote => |i| i,
     };
     const r = p.list[i];
-    const push = remotes.pushUrl(r);
+    // Never a password the URL holds: read aloud, captured on screen.
+    const fetch_url = try remotes.redacted(f.arena, r.url);
+    const push = try remotes.redacted(f.arena, remotes.pushUrl(r));
     node.label = r.name;
-    node.description = try std.fmt.allocPrint(f.arena, "Fetch {s}, push {s}", .{ r.url, push });
+    node.description = try std.fmt.allocPrint(f.arena, "Fetch {s}, push {s}", .{ fetch_url, push });
     var x = rect.x + pad;
     try w.icon(f, .{ .x = x, .y = rect.y + @round((rect.h - size) / 2), .w = size, .h = size }, zui.icons.lucide.cloud, .{ .color = c.text_muted });
     x += size + pad;
@@ -299,7 +301,7 @@ fn drawRow(p: *Picker, f: *zui.Ui.Frame, row: zui.widgets.ListRow, what: Row) !?
     const nw = @min(@ceil(zui.text.width(f.faces, r.name, f.theme.text_sizes.body * s)) + pad, @max(0, right - x));
     try w.label(f, .{ .x = x, .y = rect.y, .w = nw, .h = rect.h }, r.name, .{});
     x += nw + pad;
-    const urls = if (std.mem.eql(u8, push, r.url)) r.url else try std.fmt.allocPrint(f.arena, "{s} \u{2191} {s}", .{ r.url, push });
+    const urls = if (std.mem.eql(u8, push, fetch_url)) fetch_url else try std.fmt.allocPrint(f.arena, "{s} \u{2191} {s}", .{ fetch_url, push });
     if (right - x > 24 * s) try w.label(f, .{ .x = x, .y = rect.y, .w = right - x, .h = rect.h }, urls, .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
     return asked;
 }
