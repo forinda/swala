@@ -199,3 +199,44 @@ test "git marks (#419): Next and Previous move the block between changes; an add
     try h.frame();
     try std.testing.expectEqual(null, nodeOf(&h.ui, .region, "Change 1 of 2"));
 }
+
+test "git marks (#470): a group's change block stays its own while another group is used, and shows only in its column" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(900, 400, 1);
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 5 } });
+    try h.view.run(.{ .insert = .{ .text = "one\ntwo\n" } });
+    try settle(&h);
+    // Split: the second group, made active, shows another file.
+    h.key(.backslash, .{ .ctrl = true });
+    try h.frame();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    var other_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&other_buf, "{s}/untracked.txt", .{root})));
+    try settle(&h);
+    // The first group's block, opened there.
+    h.key(.@"1", .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.group);
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    @import("../input.zig").showChange(&h.view);
+    try h.frame();
+    const block = nodeOf(&h.ui, .region, "Change 1 of 1") orelse return error.TestNoBlock;
+    // The second group used: the first's block kept, in its column.
+    h.key(.@"2", .{ .ctrl = true });
+    for (0..3) |_| try h.frame();
+    try std.testing.expectEqual(1, h.view.group);
+    const kept = nodeOf(&h.ui, .region, "Change 1 of 1") orelse return error.TestBlockClosed;
+    try std.testing.expectEqual(block.bounds.x, kept.bounds.x);
+    try std.testing.expectEqual(null, h.view.change_block); // the active group's: none
+}
