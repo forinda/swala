@@ -3,14 +3,13 @@
 //! The window's top row (#135). Where swala draws its own frame (GNOME:
 //! no server-side decorations), one row as VS Code, GNOME Builder and
 //! JetBrains IDEs have: swala's logo and the menu bar on the left, the
-//! window's title in the middle, the window buttons on the right, the
+//! window's title in the middle, the window buttons where the desktop's
+//! button layout puts them (GNOME's `button-layout`: the right by
+//! default, some or all before the logo), the
 //! blank space a drag area (drag moves, double click maximizes, right
 //! click opens the window menu; zui's `dragArea`). Where the desktop
 //! draws the frame (KDE), or in full screen, the row is the menu bar
 //! alone. Titles read `● file — folder — swala` (VS Code's).
-// ponytail: the window buttons stay on the right; the desktop's button
-// layout needs zui's `windowControlsStart` (forinda/z-ui#667), coming with
-// the next zui release.
 
 const divider = @import("../divider.zig");
 const std = @import("std");
@@ -67,8 +66,10 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, state: menu_ba
     try f.draw(.{ .rect = .{ .bounds = rect, .color = f.theme.colors.surface } });
     // Built first, so the menus and buttons over it take their clicks.
     try zui.widgets.dragArea(f, @src(), rect, .{});
+    // The buttons the desktop puts at the start, before the logo.
+    const start = try zui.widgets.windowControlsStart(f, @src(), rect, .{});
     const logo = @round(rect.h - 12 * s);
-    const lx = rect.x + 8 * s;
+    const lx = rect.x + start + 8 * s;
     if (zui.media.svg.parse(f.arena, welcome.logo_svg, .{})) |doc| {
         try doc.draw(.{ .x = lx, .y = rect.y + (rect.h - logo) / 2, .w = logo, .h = logo }, f);
     } else |_| {}

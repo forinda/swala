@@ -3,7 +3,8 @@
 ## The window
 
 On GNOME, where apps draw their own window frame, swala's logo, menus, the window's title and the minimize,
-maximize and close buttons share one row; drag its blank space to move the window, double-click it to maximize,
+maximize and close buttons share one row, the buttons on the side and in the order GNOME's button layout sets
+(Tweaks › Windows › Titlebar Buttons); drag its blank space to move the window, double-click it to maximize,
 right-click it for the window menu. Where the desktop draws the frame (KDE), the menus are a row of their own under it.
 Down the left edge, the activity bar's buttons open the Explorer, project Search and the Problems panel (the open ones
 marked), and Settings at the bottom; hover one for its shortcut. Opening a folder shows the explorer, its name at
