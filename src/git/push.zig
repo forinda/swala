@@ -202,6 +202,7 @@ pub fn pushTags(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fetch.R
     const adv = try advertised(a, &link, opts, out);
     var cmds: std.ArrayList(Command) = .empty;
     var clash: ?[]const u8 = null;
+    var not_commit: ?[]const u8 = null;
     for (tags) |t| {
         const full = try std.fmt.allocPrint(a, "refs/tags/{s}", .{t.name});
         if (adv.find(full)) |there| {
@@ -210,9 +211,18 @@ pub fn pushTags(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fetch.R
             if (clash == null) clash = t.name;
             continue;
         }
+        // ponytail: a tag of a tree or blob is left out, the pack planner
+        // following tags to commits only; send its objects to push it.
+        const peeled = pack_write.peeledCommit(a, repo, t.oid, null) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else out.fail("{s} couldn't be read ({t})", .{ t.name, e });
+        if (peeled == null) {
+            out.rejected += 1;
+            if (not_commit == null) not_commit = t.name;
+            continue;
+        }
         try cmds.append(a, .{ .dst = full, .old = null, .new = t.oid });
     }
     if (cmds.items.len == 0) {
+        if (not_commit) |c| return out.refuse("{s} isn't a tag of a commit: swala pushes only those (push it with git)", .{c});
         if (clash) |c| return out.refuse("{s} is on {s} already, at another object: a tag there isn't moved (delete it there first)", .{ c, remote.name });
         out.how = .up_to_date;
         return;
@@ -225,6 +235,7 @@ pub fn pushTags(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fetch.R
     }
     if (out.updated == 0) return;
     out.how = .pushed;
+    if (not_commit) |c| if (out.why_len == 0) out.say("{s} isn't a tag of a commit: swala pushes only those (push it with git)", .{c});
     if (clash) |c| if (out.why_len == 0) out.say("{s} is on {s} already, at another object: a tag there isn't moved (delete it there first)", .{ c, remote.name });
 }
 
@@ -701,6 +712,42 @@ test "reports: each prefix and byte flip of a recorded answer reads or is refuse
     try testing.expect(std.mem.indexOf(u8, p.why(), "pull first") != null);
 }
 
+test "reports: a tag push's report sized by the refs asked for, not a fixed MiB: 10,000 long names each ok (#478)" {
+    const gpa = testing.allocator;
+    var p: Push = .{ .arena = .init(gpa) };
+    defer p.deinit();
+    const a = p.arena.allocator();
+    const n = 10_000;
+    const dsts = try a.alloc([]const u8, n);
+    var inner: std.Io.Writer.Allocating = .init(gpa);
+    defer inner.deinit();
+    try pkt.writeLine(&inner.writer, "unpack ok", .{});
+    for (dsts, 0..) |*d, i| {
+        d.* = try std.fmt.allocPrint(a, "refs/tags/{d:0>110}", .{i});
+        try pkt.writeLine(&inner.writer, "ok {s}", .{d.*});
+    }
+    try pkt.flush(&inner.writer);
+    try testing.expect(inner.written().len > 1 << 20);
+    // Side-band 1 in pieces, then the flush that ends it.
+    var outer: std.Io.Writer.Allocating = .init(gpa);
+    defer outer.deinit();
+    var piece: [60000]u8 = undefined;
+    var rest = inner.written();
+    while (rest.len > 0) {
+        const k = @min(rest.len, piece.len - 1);
+        piece[0] = 1;
+        @memcpy(piece[1 .. k + 1], rest[0..k]);
+        try pkt.write(&outer.writer, piece[0 .. k + 1]);
+        rest = rest[k..];
+    }
+    try pkt.flush(&outer.writer);
+    const fates = try a.alloc(?bool, n);
+    @memset(fates, null);
+    var r: std.Io.Reader = .fixed(outer.written());
+    try readReportMany(&r, true, dsts, &p, null, fates);
+    for (fates) |f| try testing.expectEqual(@as(?bool, true), f);
+}
+
 /// Reads the report (inside side-band 1 when `sideband`): true when
 /// `dst` was updated, false (`out` says why) when refused.
 fn readReport(r: *std.Io.Reader, sideband: bool, dst: []const u8, out: *Push) Error!bool {
@@ -717,6 +764,9 @@ fn readReportMany(r: *std.Io.Reader, sideband: bool, dsts: []const []const u8, o
     // What hooks and the server said (side-band 2), for a refusal.
     var said: std.ArrayList(u8) = .empty;
     var report: std.ArrayList(u8) = .empty;
+    // A MiB, and room for each ref's line: a tag push names thousands.
+    var report_max: usize = 1 << 20;
+    for (dsts) |d| report_max += d.len + 64;
     if (sideband) {
         while (true) {
             const d = switch (pkt.read(r, buf) catch return out.fail("the remote's answer to the push didn't read", .{})) {
@@ -727,7 +777,7 @@ fn readReportMany(r: *std.Io.Reader, sideband: bool, dsts: []const []const u8, o
             if (d.len == 0) continue;
             switch (d[0]) {
                 1 => {
-                    if (report.items.len + d.len > 1 << 20) return out.fail("the remote's report is too long", .{});
+                    if (report.items.len + d.len > report_max) return out.fail("the remote's report is too long", .{});
                     try report.appendSlice(a, d[1..]);
                 },
                 2 => {
@@ -883,6 +933,31 @@ test "tags (#465): each tag the remote lacks pushed, an annotated one with what 
     try expectSame(r.them, "refs/tags/v3", r.srv, "refs/tags/v3");
     try expectSame(r.me, "refs/tags/v4", r.srv, "refs/tags/v4");
     try git(r.srv, &.{ "fsck", "--strict", "--no-progress" });
+}
+
+test "tags (#478): a tag of a tree is left out and said; the commits' tags beside it still pushed" {
+    var r: Rig = .{ .tmp = undefined };
+    try r.init();
+    defer r.deinit();
+    try r.commitIn(r.me, "tagged");
+    try git(r.me, &.{ "tag", "v1" });
+    try git(r.me, &.{ "tag", "snapshot", "HEAD^{tree}" });
+    var p: Push = .{ .arena = .init(testing.allocator) };
+    defer p.deinit();
+    try r.run(.tags, "", .{}, &p);
+    try testing.expectEqual(How.pushed, p.how);
+    try testing.expectEqual(@as(u32, 1), p.updated);
+    try testing.expectEqual(@as(u32, 1), p.rejected);
+    try testing.expect(std.mem.indexOf(u8, p.why(), "snapshot") != null);
+    try expectSame(r.me, "refs/tags/v1", r.srv, "refs/tags/v1");
+    try git(r.srv, &.{ "fsck", "--strict", "--no-progress" });
+    // Alone: refused in words, nothing sent.
+    try git(r.me, &.{ "tag", "-d", "v1" });
+    var q: Push = .{ .arena = .init(testing.allocator) };
+    defer q.deinit();
+    try r.run(.tags, "", .{}, &q);
+    try testing.expectEqual(How.refused, q.how);
+    try testing.expect(std.mem.indexOf(u8, q.why(), "snapshot") != null);
 }
 
 test "delete (#465): the remote's branch deleted and our remote-tracking ref with it; moved since we fetched, refused; gone, said" {
