@@ -571,6 +571,71 @@ test "terminal (#298 review): Ctrl+K Ctrl+T picks a theme from the terminal; Ctr
     try waitFor(&h, "^K");
 }
 
+test "terminal: Ctrl+J toggles the panel from the terminal, never the shell's LF running a half-typed line" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(termNode(&h).?.state.focused);
+    try std.testing.expect(!h.view.problems.open);
+    h.w.inject(.{ .text = .init("echo RAN$((40+2))") });
+    try waitFor(&h, "RAN$((40+2))");
+    h.key(.j, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(h.view.problems.open);
+    // Ctrl+J as LF would have run the line: given time, no output.
+    for (0..20) |_| {
+        try h.frame();
+        try std.testing.io.sleep(.fromMilliseconds(10), .awake);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, termNode(&h).?.value, "RAN42") == null);
+}
+
+test "terminal: the zoom keys zoom the text and the window from the terminal, none reaching the shell" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("cat -v") });
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
+    h.key(.equal, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(h.view.zoom > 100);
+    h.key(.minus, .{ .ctrl = true });
+    h.key(.minus, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(h.view.zoom < 100);
+    h.key(.@"0", .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqual(100, h.view.zoom);
+    const window = h.view.window_zoom;
+    h.key(.equal, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.ui.zoom > @as(f32, @floatFromInt(window)) / 100);
+    h.key(.minus, .{ .ctrl = true, .shift = true });
+    h.key(.minus, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.ui.zoom < @as(f32, @floatFromInt(window)) / 100);
+    h.key(.@"0", .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectApproxEqAbs(@as(f32, @floatFromInt(window)) / 100, h.ui.zoom, 0.001);
+    // Nothing typed before Z: `cat -v` echoes the line as it came.
+    h.w.inject(.{ .text = .init("Z") });
+    h.key(.enter, .{});
+    try waitFor(&h, "\nZ\nZ");
+}
+
 test "terminal (#298 review): text after a wide character is drawn at its own column, not on the wide one's second cell" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var h: Harness = undefined;
