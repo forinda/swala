@@ -970,8 +970,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     // part in the text's view): its tone in words, cut short (the
     // whole message is the caret's, after its line and for screen
     // readers).
-    // ponytail: one tooltip, the worst decoration under the pointer;
-    // one line, unwrapped (zui's tooltip: forinda/z-ui#626 wraps it).
+    // ponytail: one tooltip, the worst decoration under the pointer,
+    // wrapped by zui's tooltip at its `max_width`.
     // Escape hides it and still goes on to the text (no widget of its
     // own to take it).
     v.tip_key = 0;
