@@ -107,8 +107,8 @@ pub const Harness = struct {
     }
 
     pub fn key(h: *Harness, k: zui.Key, mods: zui.Mods) void {
-        h.w.inject(.{ .key = .{ .key = k, .code = 0, .mods = mods, .pressed = true } });
-        h.w.inject(.{ .key = .{ .key = k, .code = 0, .mods = mods, .pressed = false } });
+        h.w.inject(.{ .key = .{ .sym = k, .code = 0, .mods = mods, .pressed = true } });
+        h.w.inject(.{ .key = .{ .sym = k, .code = 0, .mods = mods, .pressed = false } });
     }
 
     pub fn contents(h: *Harness) ![]u8 {
@@ -213,7 +213,7 @@ pub const Harness = struct {
 pub fn rectsOf(f: *const zui.Ui.Frame, c: zui.Color, out: []zui.DrawList.Rect) []zui.DrawList.Rect {
     var n: usize = 0;
     for (f.list.commands.items) |cmd| if (cmd == .rect and std.meta.eql(cmd.rect.color, c) and n < out.len) {
-        out[n] = cmd.rect.rect;
+        out[n] = cmd.rect.bounds;
         n += 1;
     };
     return out[0..n];
@@ -222,7 +222,7 @@ pub fn rectsOf(f: *const zui.Ui.Frame, c: zui.Color, out: []zui.DrawList.Rect) [
 /// x of the first glyph `glyph` drawn in `f`.
 pub fn glyphAt(f: *const zui.Ui.Frame, glyph: u16) ?f32 {
     // Below the menu bar: its titles' letters aren't the text's.
-    for (f.list.commands.items) |cmd| if (cmd == .glyph and cmd.glyph.glyph == glyph and cmd.glyph.y > menu_bar.height(f)) return cmd.glyph.x;
+    for (f.list.commands.items) |cmd| if (cmd == .glyph and cmd.glyph.id == glyph and cmd.glyph.y > menu_bar.height(f)) return cmd.glyph.x;
     return null;
 }
 
@@ -652,8 +652,8 @@ pub const LspRig = struct {
     }
 
     pub fn key(r: *LspRig, k: zui.Key, mods: zui.Mods) void {
-        r.w.inject(.{ .key = .{ .key = k, .code = 0, .mods = mods, .pressed = true } });
-        r.w.inject(.{ .key = .{ .key = k, .code = 0, .mods = mods, .pressed = false } });
+        r.w.inject(.{ .key = .{ .sym = k, .code = 0, .mods = mods, .pressed = true } });
+        r.w.inject(.{ .key = .{ .sym = k, .code = 0, .mods = mods, .pressed = false } });
     }
 
     pub fn range(r: *LspRig) [2]usize {

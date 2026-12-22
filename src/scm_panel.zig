@@ -384,7 +384,7 @@ pub const SourceControl = struct {
     /// The view in `rect`, and what it was asked to do.
     pub fn build(s: *SourceControl, f: *zui.Ui.Frame, whole: zui.DrawList.Rect, diff_colors: @import("diff_colors.zig").Colors) !?Outcome {
         const c = f.theme.colors;
-        try f.add(.{ .rect = .{ .rect = whole, .color = c.surface } });
+        try f.draw(.{ .rect = .{ .bounds = whole, .color = c.surface } });
         const no_repo = if (s.status) |r| r.no_repo else false;
         // The branch button along the top (#421).
         var rect = whole;
@@ -420,7 +420,7 @@ pub const SourceControl = struct {
                 const pad = @round(8 * f.scale);
                 var ab: [32]u8 = undefined;
                 const text = try std.fmt.allocPrint(f.arena, "Fetched {s}", .{@import("view/fetching.zig").ago(&ab, s.now_s - t)});
-                if (rect.w > 2 * pad) try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = rect.w - 2 * pad, .h = small }, text, .{ .color = c.text_muted, .size = f.theme.text.small });
+                if (rect.w > 2 * pad) try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = rect.w - 2 * pad, .h = small }, text, .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
                 rect.y += small;
                 rect.h = @max(0, rect.h - small);
             }
@@ -461,7 +461,7 @@ pub const SourceControl = struct {
                 };
                 var x = end;
                 var k: usize = buttons.len;
-                const small = f.theme.text.small;
+                const small = f.theme.text_sizes.caption;
                 while (k > 0) {
                     k -= 1;
                     const w = @ceil(zui.text.width(f.faces, buttons[k].text, small * f.scale)) + 4 * pad;
@@ -469,7 +469,7 @@ pub const SourceControl = struct {
                     x -= w;
                     if (try zui.widgets.button(f, @src(), .{ .x = x, .y = row.rect.y, .w = w, .h = row.rect.h }, buttons[k].text, .{ .key = @as(u64, @backingInt(r.group)) * 4 + k, .variant = .flat })) asked = buttons[k].out;
                 }
-                try zui.widgets.label(f, .{ .x = content.x + pad, .y = content.y, .w = @max(0, x - content.x - 2 * pad), .h = content.h }, r.text, .{ .color = c.text_muted, .size = f.theme.text.small });
+                try zui.widgets.label(f, .{ .x = content.x + pad, .y = content.y, .w = @max(0, x - content.x - 2 * pad), .h = content.h }, r.text, .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
                 continue;
             }
             const name = std.fs.path.basename(r.text);
@@ -511,7 +511,7 @@ pub const SourceControl = struct {
                 try zui.widgets.icon(f, .{ .x = x, .y = content.y + @round((content.h - size) / 2), .w = size, .h = size }, icons.file(name, false, false), .{ .color = c.text_muted });
                 x += size + pad;
             }
-            const small = f.theme.text.small;
+            const small = f.theme.text_sizes.caption;
             // "+12 −3", both or neither, while the name keeps its room.
             if (r.added != null and r.removed != null) {
                 const parts = [_]struct { n: u32, sign: []const u8, color: zui.Color }{
@@ -524,7 +524,7 @@ pub const SourceControl = struct {
                     texts[k] = try std.fmt.allocPrint(f.arena, "{s}{d}", .{ part.sign, part.n });
                     total += @ceil(zui.text.width(f.faces, texts[k], small * f.scale)) + pad;
                 };
-                const name_need = @min(@ceil(zui.text.width(f.faces, name, f.theme.text.body * f.scale)), 96 * f.scale);
+                const name_need = @min(@ceil(zui.text.width(f.faces, name, f.theme.text_sizes.body * f.scale)), 96 * f.scale);
                 if (right - total - pad >= x + name_need) for (parts, texts) |part, t| if (t.len > 0) {
                     const w = @ceil(zui.text.width(f.faces, t, small * f.scale));
                     right -= w + pad;
@@ -532,11 +532,11 @@ pub const SourceControl = struct {
                 };
             }
             const room = @max(0, right - pad - x);
-            const name_w = @min(room, @ceil(zui.text.width(f.faces, name, f.theme.text.body * f.scale)));
+            const name_w = @min(room, @ceil(zui.text.width(f.faces, name, f.theme.text_sizes.body * f.scale)));
             // A deleted file's name muted and struck through.
             const gone = r.code == 'D';
             try zui.widgets.label(f, .{ .x = x, .y = content.y, .w = name_w, .h = content.h }, name, .{ .color = if (gone) c.text_muted else null });
-            if (gone) try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = @round(content.y + content.h / 2), .w = name_w, .h = @max(1, @round(f.scale)) }, .color = c.text_muted } });
+            if (gone) try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = @round(content.y + content.h / 2), .w = name_w, .h = @max(1, @round(f.scale)) }, .color = c.text_muted } });
             if (dir.len > 0 and room - name_w > 2 * pad)
                 try zui.widgets.label(f, .{ .x = x + name_w + 2 * pad, .y = content.y, .w = room - name_w - 2 * pad, .h = content.h }, dir, .{ .color = c.text_muted, .size = small });
         }
@@ -590,7 +590,7 @@ fn branchButton(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, st: SourceControl.Rea
     if (rect.w < size + 3 * pad) return null;
     try zui.widgets.icon(f, .{ .x = rect.x + pad, .y = rect.y + @round((rect.h - size) / 2), .w = size, .h = size }, zui.icons.lucide.git_branch, .{ .color = c.text_muted });
     const x = rect.x + 2 * pad + size;
-    const w = @min(rect.w - (x - rect.x) - pad, @ceil(zui.text.width(f.faces, text.items, f.theme.text.body * f.scale)) + 2 * pad);
+    const w = @min(rect.w - (x - rect.x) - pad, @ceil(zui.text.width(f.faces, text.items, f.theme.text_sizes.body * f.scale)) + 2 * pad);
     const b: zui.DrawList.Rect = .{ .x = x - pad, .y = rect.y, .w = w, .h = rect.h };
     const pressed = try zui.widgets.button(f, @src(), b, text.items, .{ .variant = .flat });
     // Named for screen readers in words, not arrows.

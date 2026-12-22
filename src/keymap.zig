@@ -205,7 +205,7 @@ pub const Stroke = struct {
     super: bool = false,
 
     pub fn of(k: zui.Event.Key) Stroke {
-        return .{ .key = k.key, .ctrl = k.mods.ctrl, .shift = k.mods.shift, .alt = k.mods.alt, .super = k.mods.super };
+        return .{ .key = k.sym, .ctrl = k.mods.ctrl, .shift = k.mods.shift, .alt = k.mods.alt, .super = k.mods.super };
     }
 
     /// Parses "ctrl+shift+z": modifiers (ctrl, shift, alt, super), then a
@@ -553,10 +553,10 @@ pub const Keymap = struct {
     /// pressed alone change nothing.
     pub fn press(km: *Keymap, k: zui.Event.Key) Result {
         km.broke = false;
-        if (isModifier(k.key)) return if (km.pending.len > 0) .pending else .none;
+        if (isModifier(k.sym)) return if (km.pending.len > 0) .pending else .none;
         if (k.repeat) {
             if (km.pending.len > 0) return .pending; // the held first stroke
-            if (km.chord_end == k.key) return .pending;
+            if (km.chord_end == k.sym) return .pending;
         } else km.chord_end = null;
         if (km.pending.len > 0) {
             const result = km.follow(k);
@@ -597,7 +597,7 @@ pub const Keymap = struct {
             return .pending;
         }
         const a = exact orelse return .none;
-        if (typed.len > 1) km.chord_end = k.key;
+        if (typed.len > 1) km.chord_end = k.sym;
         return .{ .action = a };
     }
 
@@ -828,7 +828,7 @@ fn isModifier(k: zui.Key) bool {
 const testing = std.testing;
 
 fn stroke(k: zui.Key, mods: zui.Mods) zui.Event.Key {
-    return .{ .key = k, .code = 0, .mods = mods, .pressed = true };
+    return .{ .sym = k, .code = 0, .mods = mods, .pressed = true };
 }
 
 test "strokes parse from text: modifiers, then a key name" {

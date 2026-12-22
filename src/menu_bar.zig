@@ -191,7 +191,7 @@ fn titleWidth(f: *const zui.Ui.Frame, t: []const u8) f32 {
         buf[n] = c;
         n += 1;
     };
-    return @ceil(zui.text.width(f.faces, buf[0..n], f.theme.text.body * f.scale)) + 2 * @round(f.theme.spacing.md * f.scale);
+    return @ceil(zui.text.width(f.faces, buf[0..n], f.theme.text_sizes.body * f.scale)) + 2 * @round(f.theme.spacing.md * f.scale);
 }
 
 /// How many menus fit in `w` (the rest under "…") and the bar's width.
@@ -218,7 +218,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
     if (rect.h == 0) return null;
     // zui's bar paints only a title lit (hovered, open): the row behind
     // them is the app's, else it shows through.
-    try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = f.theme.colors.surface } });
     var built: [menus.len + 1]zui.widgets.Menu = undefined;
     for (menus, built[0..menus.len]) |m, *b| {
         const items = try f.arena.alloc(zui.widgets.MenuItem, m.items.len);

@@ -17,7 +17,7 @@ const welcome = @import("welcome.zig");
 pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap) !?keymap.Action {
     const c = f.theme.colors;
     const s = f.scale;
-    try f.add(.{ .rect = .{ .rect = rect, .color = c.background } });
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = c.background } });
     try f.beginNode(.{ .role = .region, .label = "No file open", .bounds = rect });
     defer f.endNode();
     const line = @round(28 * s);

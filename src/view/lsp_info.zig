@@ -64,14 +64,15 @@ pub fn popup(v: *View, f: *zui.Ui.Frame, caret: zui.DrawList.Rect) !void {
     const width = @min(@ceil(run.width) + 2 * pad + @round(8 * sc), f.width * 0.8);
     // Escape or a press outside closes it: zui's popup takes those.
     var open = true;
-    if (try w.beginPopup(f, @src(), &open, caret, width, caret.h + 2 * pad, .{ .side = .above, .role = .tooltip, .label = "Signature" })) |inner| {
+    if (try w.beginPopup(f, @src(), &open, caret, width, caret.h + 2 * pad, .{ .side = .above, .role = .tooltip, .label = "Signature" })) |pop| {
+        const inner = pop.rect;
         var spans: [1]w.RichSpan = undefined;
         const bold: []const w.RichSpan = if (g.bold) |b| blk: {
             spans[0] = .{ .start = @intCast(b[0]), .end = @intCast(b[1]), .style = .{ .bold = true } };
             break :blk &spans;
         } else &.{};
         _ = try w.richLabel(f, @src(), inner, label, bold, .{ .size = v.textSize() });
-        try w.endPopup(f);
+        try pop.end();
     }
     if (!open) try sv.dismissSignature();
 }
@@ -189,7 +190,7 @@ pub fn toggleOutline(v: *View) Editor.Error!void {
 /// changes (one question at a time); a symbol chosen is shown.
 pub fn buildOutline(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     const c = f.theme.colors;
-    try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
     const pad = @round(12 * f.scale);
     const sv = v.servers orelse return empty(f, rect, pad, "No language server is set for this file.");
     const doc = v.document orelse return empty(f, rect, pad, "No file is shown.");

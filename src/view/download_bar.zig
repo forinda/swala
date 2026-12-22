@@ -196,7 +196,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
         w.writeAll("…") catch {};
         actions[0] = .{ .name = "cancel", .label = "Cancel" };
         n_actions = 1;
-        f.redraw_in = @min(f.redraw_in orelse 250, 250);
+        f.redrawIn(250);
     } else if (s.why_len > 0) {
         w.print("{s} couldn't be downloaded: {s}.", .{ name, s.why() }) catch {};
         actions = .{ .{ .name = "download", .label = "Try Again" }, .{ .name = "later", .label = "Not Now" } };

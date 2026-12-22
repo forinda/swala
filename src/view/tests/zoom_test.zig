@@ -69,7 +69,7 @@ test "zoom (#88): Ctrl+wheel over the text zooms instead of scrolling; the first
     try h.frame();
     const g0 = h.view.geometry;
     const first: f64 = (g0.line0_y - 0) / -g0.line_h;
-    h.w.inject(.{ .key = .{ .key = .control_left, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    h.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
     h.w.inject(.{ .scroll = .{ .x = 0, .y = -150, .steps_y = -1 } });
     try h.frame();
     try h.frame();
@@ -77,6 +77,6 @@ test "zoom (#88): Ctrl+wheel over the text zooms instead of scrolling; the first
     try std.testing.expect(g1.line_h > g0.line_h);
     const first1: f64 = (g1.line0_y - 0) / -g1.line_h;
     try std.testing.expectApproxEqAbs(first, first1, 1);
-    h.w.inject(.{ .key = .{ .key = .control_left, .code = 0, .mods = .{}, .pressed = false } });
+    h.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{}, .pressed = false } });
     try h.frame();
 }

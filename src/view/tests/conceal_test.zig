@@ -27,7 +27,7 @@ fn drawn(h: *Harness, cp: u21) !bool {
     const f = try h.built();
     const g = h.font.glyphIndex(cp);
     const bar = @import("../../menu_bar.zig").height(&f);
-    for (f.list.commands.items) |c| if (c == .glyph and c.glyph.glyph == g and c.glyph.y > bar and c.glyph.y < 90) return true;
+    for (f.list.commands.items) |c| if (c == .glyph and c.glyph.id == g and c.glyph.y > bar and c.glyph.y < 90) return true;
     return false;
 }
 

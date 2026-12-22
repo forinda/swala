@@ -58,7 +58,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
     if (rect.w == 0) return null;
     const c = f.theme.colors;
     const s = f.scale;
-    try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
     const lw = @max(1, @round(s));
     try @import("../divider.zig").vertical(f, rect.x + rect.w - lw, rect.y, rect.h);
     try f.beginNode(.{ .role = .toolbar, .label = "Views", .bounds = rect });
@@ -96,7 +96,7 @@ fn panelButton(f: *zui.Ui.Frame, r: zui.DrawList.Rect, title: []const u8, open: 
     const node = &f.semantics.nodes.items[f.semantics.nodes.items.len - 1];
     node.role = .toggle_button;
     node.state.pressed = open;
-    if (open) try f.add(.{ .rect = .{ .rect = .{ .x = r.x, .y = r.y + inner, .w = @round(2 * s), .h = r.h - 2 * inner }, .color = f.theme.colors.accent } });
+    if (open) try f.draw(.{ .rect = .{ .bounds = .{ .x = r.x, .y = r.y + inner, .w = @round(2 * s), .h = r.h - 2 * inner }, .color = f.theme.colors.accent } });
     try zui.widgets.tooltip(f, @src(), r, title, .{ .key = key });
     return clicked;
 }
@@ -110,7 +110,7 @@ fn button(v: *const View, f: *zui.Ui.Frame, r: zui.DrawList.Rect, it: Item, key:
     if (open) |o| {
         node.role = .toggle_button;
         node.state.pressed = o;
-        if (o) try f.add(.{ .rect = .{ .rect = .{ .x = r.x, .y = r.y + inner, .w = @round(2 * s), .h = r.h - 2 * inner }, .color = f.theme.colors.accent } });
+        if (o) try f.draw(.{ .rect = .{ .bounds = .{ .x = r.x, .y = r.y + inner, .w = @round(2 * s), .h = r.h - 2 * inner }, .color = f.theme.colors.accent } });
     }
     var buf: [64]u8 = undefined;
     const keys = v.keymap.shortcut(&buf, @tagName(it.action));

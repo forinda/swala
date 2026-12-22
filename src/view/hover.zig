@@ -25,14 +25,15 @@ pub fn hoverPopup(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, care
         return;
     };
     const c = try Card.of(v, f, h.text.?, h.plain);
-    if (try zui.widgets.beginPopup(f, @src(), &sv.hover.popup, anchor, c.w, c.h, .{ .role = .tooltip, .label = "Documentation" })) |r| {
+    if (try zui.widgets.beginPopup(f, @src(), &sv.hover.popup, anchor, c.w, c.h, .{ .role = .tooltip, .label = "Documentation" })) |pop| {
+        const r = pop.rect;
         // The popup's own padding is the card's.
         const pad = @round(f.theme.spacing.sm * f.scale);
         const first = try c.draw(v, f, .{ .x = r.x - pad, .y = r.y - pad, .w = r.w + 2 * pad, .h = r.h + 2 * pad }, 1);
         v.hover_label = first;
         if (v.hover_focus) f.focus(first);
         v.hover_focus = false;
-        try zui.widgets.endPopup(f);
+        try pop.end();
     }
     // Closed with the keys inside (Escape): back to the text.
     if (!sv.hover.popup) if (f.input) |in| if (in.focused == v.hover_label) f.focus(text_id);
@@ -195,7 +196,7 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
     for (f.events) |e| switch (e) {
         .key, .text => {
             // Copying the card's text (#379 review): it stays for that.
-            if (e == .key and e.key.mods.ctrl and (e.key.key == .c or e.key.key == .insert) and onCard(v, f)) continue;
+            if (e == .key and e.key.mods.ctrl and (e.key.sym == .c or e.key.sym == .insert) and onCard(v, f)) continue;
             v.resting = false;
             v.hover_tip = null;
             v.tip_hushed = true;
@@ -265,7 +266,7 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
     const rested = f.time_ms - v.rest_since;
     if (rested < View.hover_rest_ms) {
         const left: u32 = @intCast(View.hover_rest_ms - rested);
-        f.redraw_in = @min(f.redraw_in orelse left, left);
+        f.redrawIn(left);
         return;
     }
     v.resting = false; // asked once per rest
@@ -310,9 +311,9 @@ fn drawTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, area: zui.D
     defer f.popLayer() catch {};
     const radius = f.theme.radii.md * s;
     const col = f.theme.colors;
-    try f.add(.{ .shadow = .{ .rect = r, .color = .hexa(0x00000040), .blur = 16 * s, .radius = .all(radius) } });
-    try f.add(.{ .rect = .{ .rect = r, .color = col.surface, .radius = .all(radius) } });
-    try f.add(.{ .border = .{ .rect = r, .color = if (f.theme.level == .aaa) col.border else col.control_hover, .width = @max(1, @round(s)), .radius = .all(radius) } });
+    try f.draw(.{ .shadow = .{ .bounds = r, .color = .hexa(0x00000040), .blur = 16 * s, .radius = .all(radius) } });
+    try f.draw(.{ .rect = .{ .bounds = r, .color = col.surface, .radius = .all(radius) } });
+    try f.draw(.{ .border = .{ .bounds = r, .color = if (f.theme.level == .aaa) col.border else col.control_hover, .width = @max(1, @round(s)), .radius = .all(radius) } });
     const id = f.id(@src(), t.key);
     _ = try f.interact(id, r, .{ .block = true });
     try f.beginNode(.{ .id = id, .role = .tooltip, .label = "Documentation", .bounds = r });

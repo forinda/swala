@@ -954,7 +954,7 @@ const App = struct {
             // ponytail: the next build waits for the compositor's frame
             // callback (a refresh, ~16 ms), which `hyperfine` counts too;
             // the logged times don't.
-            if (app.exit_after_first) f.redraw_in = 0;
+            if (app.exit_after_first) f.redrawIn(0);
             return;
         }
         app.startupDone();
@@ -1010,7 +1010,7 @@ const App = struct {
         const want = size orelse return text;
         const k = want / text.body;
         var out = text;
-        inline for (.{ "small", "body", "heading", "title" }) |name|
+        inline for (.{ "caption", "body", "heading", "title" }) |name|
             @field(out, name) = @round(@field(text, name) * k * 2) / 2;
         return out;
     }
@@ -1025,10 +1025,10 @@ const App = struct {
         // #361, #362: grammars that can't be used, each said once.
         if (app.startup) |st| app.view.reportCrashes(&st.set);
         app.timeStartup(f);
-        if (app.followContrast()) f.redraw_in = 0;
+        if (app.followContrast()) f.redrawIn(0);
         app.followScheme(f);
         try app.followProject();
-        if (try app.pollProbe(nowMs(app.io))) |ms| f.redraw_in = @min(f.redraw_in orelse ms, ms);
+        if (try app.pollProbe(nowMs(app.io))) |ms| f.redrawIn(ms);
         if (app.servers) |s| try s.poll(f);
         try app.listThemePick();
         // #356: the shown theme's file icon colors, for the explorer;
@@ -1042,7 +1042,7 @@ const App = struct {
             app.view.diff_colors = t.diff; // #414
             // The interface's text size (#366): the theme's in
             // proportion to `ui_font_size`.
-            if (app.ui) |ui| ui.theme.text = uiText(t.ui.text, app.config.options.ui_font_size);
+            if (app.ui) |ui| ui.theme.text_sizes = uiText(t.ui.text_sizes, app.config.options.ui_font_size);
         }
         try app.buildView(f);
         try app.takeThemePick();
@@ -1131,7 +1131,7 @@ const App = struct {
                     if (std.mem.eql(u8, p.id, d.id)) break p.name;
                 } else if (page.index) |ix| (if (plugin_index.find(ix, d.id)) |e| e.name else d.id) else d.id;
                 v.showPluginDetails(d.id, name, d.pin);
-                f.redraw_in = 0;
+                f.redrawIn(0);
             }
             if (out.settings) |id| {
                 app.settings.openPluginSettings(id);
@@ -1201,7 +1201,7 @@ const App = struct {
             try app.settings.open(f, app.gpa, app.io, dirs);
         } else {
             try app.settings.listThemes(app.gpa, app.io, dirs);
-            f.redraw_in = 0; // the tab's rows with them
+            f.redrawIn(0); // the tab's rows with them
         }
     }
 
@@ -1218,7 +1218,7 @@ const App = struct {
         theme.* = themes.get(want).*;
         ui.theme = theme.ui;
         app.followFlag();
-        f.redraw_in = 0;
+        f.redrawIn(0);
     }
 
     fn buildView(app: *App, f: *zui.Ui.Frame) !void {
@@ -1270,7 +1270,7 @@ const App = struct {
     /// shown and again each second while it is.
     fn fillAbout(app: *App, f: *zui.Ui.Frame) !void {
         const v = app.view;
-        f.redraw_in = @min(f.redraw_in orelse 1000, 1000);
+        f.redrawIn(1000);
         if (!v.about_stale and f.time_ms -| v.about_at < 1000) return;
         if (v.about_arena) |*ar| _ = ar.reset(.retain_capacity) else v.about_arena = .init(app.gpa);
         const a = v.about_arena.?.allocator();
@@ -2622,7 +2622,7 @@ test "Ctrl+, opens the Settings tab; moved into its window and closed there, Ctr
     w.advance(50);
     try ui.run(io, &w, &app, App.build);
     for (0..2) |_| {
-        w.inject(.{ .key = .{ .key = .comma, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+        w.inject(.{ .key = .{ .sym = .comma, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
         w.advance(50);
         try ui.run(io, &w, &app, App.build);
     }
@@ -2666,7 +2666,7 @@ test "Ctrl+, opens the Settings tab; moved into its window and closed there, Ctr
     try ui.run(io, &w, &app, App.build);
     try std.testing.expect(!s.view.settings_window);
     // Ctrl+, now: the tab again.
-    w.inject(.{ .key = .{ .key = .comma, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    w.inject(.{ .key = .{ .sym = .comma, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
     w.advance(50);
     try ui.run(io, &w, &app, App.build);
     try std.testing.expectEqual(0, w.others.items.len);
@@ -3341,7 +3341,7 @@ test "the interface's fonts (#366): Inter, never the editor's font; ui_font and 
     defer w.close();
     w.advance(50);
     try ui.run(io, &w, &app, App.build);
-    try std.testing.expectEqual(16, ui.theme.text.body);
+    try std.testing.expectEqual(16, ui.theme.text_sizes.body);
     // Taken out: Inter and the theme's sizes again.
     try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "ui_font", null);
     try @import("settings_window.zig").writeSetting(gpa, io, app.user_path, "ui_font_size", null);
@@ -3349,7 +3349,7 @@ test "the interface's fonts (#366): Inter, never the editor's font; ui_font and 
     try std.testing.expectEqual(zui.fonts.sans.len, ui.faces[0].font.data.len);
     w.advance(50);
     try ui.run(io, &w, &app, App.build);
-    try std.testing.expectEqual(zui.Theme.dark.text.body, ui.theme.text.body);
+    try std.testing.expectEqual(zui.Theme.dark.text_sizes.body, ui.theme.text_sizes.body);
 }
 
 test "a new font in config.json applies while swala runs: the view's and widgets' faces, glyphs drawn anew" {

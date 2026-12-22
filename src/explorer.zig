@@ -228,7 +228,7 @@ pub const Explorer = struct {
     pub const Pick = struct { path: []const u8, pin: bool };
 
     pub fn build(e: *Explorer, f: *zui.Ui.Frame, gpa: std.mem.Allocator, rect_in: zui.DrawList.Rect, io: ?std.Io, root: []const u8) !?Pick {
-        try f.add(.{ .rect = .{ .rect = rect_in, .color = f.theme.colors.surface } });
+        try f.draw(.{ .rect = .{ .bounds = rect_in, .color = f.theme.colors.surface } });
         var rect = rect_in;
         var made: ?Pick = null;
         // New File / New Folder's field above the tree (#355).
@@ -330,11 +330,11 @@ pub const Explorer = struct {
             n.focus = false;
         }
         var escape = false;
-        for (f.events, 0..) |ev, i| if (ev == .key and ev.key.pressed and ev.key.key == .escape and f.targets[i] == field_id) {
+        for (f.events, 0..) |ev, i| if (ev == .key and ev.key.pressed and ev.key.sym == .escape and f.targets[i] == field_id) {
             escape = true;
         };
         const res = try ws.textInput(f, naming_src, fr.control, gpa, &n.text, .{});
-        try ws.endField(f, fr);
+        try fr.end();
         if (res.changed) n.why = null;
         if (escape) {
             e.cancelNew(gpa);

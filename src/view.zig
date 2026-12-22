@@ -803,7 +803,7 @@ pub const View = struct {
     /// What a click in the Markdown preview asked (#211): the caret on a
     /// line of the text, or a file beside the document opened.
     fn followPreview(v: *View, f: *zui.Ui.Frame, a: @import("view/markdown_preview.zig").Asked) !void {
-        f.redraw_in = 0;
+        f.redrawIn(0);
         switch (a) {
             .line => |line| {
                 const at = v.lines.start(@min(line, v.lines.count() -| 1));
@@ -1137,24 +1137,24 @@ pub const View = struct {
             const since = n.since_ms orelse f.time_ms;
             n.since_ms = since;
             const left = since + notice_ms - f.time_ms;
-            if (left <= 0) n.revealed = false else f.redraw_in = @min(f.redraw_in orelse @as(u32, @intCast(left)), @as(u32, @intCast(left)));
+            if (left <= 0) n.revealed = false else f.redrawIn(@as(u32, @intCast(left)));
         }
         const s = f.scale;
         const margin = @round(f.theme.spacing.xl * s);
-        const w = @min(@round(440 * s), @max(0, f.content.w - 2 * margin));
-        const base = (if (bottom.h > 0) bottom.y else f.content.y + f.content.h) - margin;
-        const y = @max(f.content.y, base - n.card_h);
-        const rect: zui.DrawList.Rect = .{ .x = f.content.x + f.content.w - margin - w, .y = y, .w = w, .h = @max(0, base - y) };
+        const w = @min(@round(440 * s), @max(0, f.client.w - 2 * margin));
+        const base = (if (bottom.h > 0) bottom.y else f.client.y + f.client.h) - margin;
+        const y = @max(f.client.y, base - n.card_h);
+        const rect: zui.DrawList.Rect = .{ .x = f.client.x + f.client.w - margin - w, .y = y, .w = w, .h = @max(0, base - y) };
         try f.pushLayer(.popup);
         defer f.popLayer() catch {};
         if (n.card_h > 0) {
             const card: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = n.card_h };
             // Nothing beneath takes a press on it.
             _ = try f.interact(f.id(@src(), 0), card, .{ .block = true });
-            try f.add(.{ .shadow = .{ .rect = card, .color = .hexa(0x00000060), .blur = 12 * s, .radius = .all(f.theme.radii.md * s) } });
+            try f.draw(.{ .shadow = .{ .bounds = card, .color = .hexa(0x00000060), .blur = 12 * s, .radius = .all(f.theme.radii.md * s) } });
         }
         const show_output: []const zui.Action = &.{.{ .name = "output", .label = "Show Output" }};
-        const r = try zui.widgets.infoBar(f, @src(), .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = f.content.h }, n.text(), &n.revealed, .{
+        const r = try zui.widgets.infoBar(f, @src(), .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = f.client.h }, n.text(), &n.revealed, .{
             .severity = n.severity,
             .key = n.serial,
             .actions = if (n.output != null) show_output else &.{},
@@ -1163,7 +1163,7 @@ pub const View = struct {
             v.problems.showOutput(channel);
             n.revealed = false;
         };
-        if (n.card_h != r.height) f.redraw_in = 0; // placed by it next frame
+        if (n.card_h != r.height) f.redrawIn(0); // placed by it next frame
         n.card_h = r.height;
         if (r.closed) f.focus(click_id);
     }
@@ -1386,11 +1386,11 @@ pub const View = struct {
         // Below it, the explorer on the left when shown (a divider to
         // resize it), the tabs and the text on the right.
         const menu_h = @import("view/title_row.zig").height(f);
-        const menu_rect: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y, .w = f.content.w, .h = menu_h };
+        const menu_rect: zui.DrawList.Rect = .{ .x = f.client.x, .y = f.client.y, .w = f.client.w, .h = menu_h };
         // The status bar along the bottom (#139), the window's width.
-        const status_h = if (!v.status_bar_shown) 0 else @min(@max(0, f.content.h - menu_h), @import("view/status_bar.zig").height(f));
-        const status_rect: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y + f.content.h - status_h, .w = f.content.w, .h = status_h };
-        var main: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y + menu_h, .w = f.content.w, .h = @max(0, f.content.h - menu_h - status_h) };
+        const status_h = if (!v.status_bar_shown) 0 else @min(@max(0, f.client.h - menu_h), @import("view/status_bar.zig").height(f));
+        const status_rect: zui.DrawList.Rect = .{ .x = f.client.x, .y = f.client.y + f.client.h - status_h, .w = f.client.w, .h = status_h };
+        var main: zui.DrawList.Rect = .{ .x = f.client.x, .y = f.client.y + menu_h, .w = f.client.w, .h = @max(0, f.client.h - menu_h - status_h) };
         // The activity bar down the left edge (#164).
         const bar_w = if (!v.activity_bar_shown) 0 else @min(main.w, @import("view/activity_bar.zig").width(f));
         const bar_rect: zui.DrawList.Rect = .{ .x = main.x, .y = main.y, .w = bar_w, .h = main.h };
@@ -1408,7 +1408,7 @@ pub const View = struct {
         defer v.frames_built +|= 1;
         // Not in the first frame: screen readers hear what changes after
         // it (zui's AT-SPI bridge sends no events for the first).
-        if (v.notice.len > 0 and v.frames_built == 0) f.redraw_in = 50;
+        if (v.notice.len > 0 and v.frames_built == 0) f.redrawIn(50);
         // A notice (`say`, #274) as a card in the bottom right corner,
         // over the text, above the status bar; before the events: Escape
         // or a click on its close button is its, not the text's.
@@ -1427,8 +1427,8 @@ pub const View = struct {
             const inset = 12 * f.scale;
             // The whole bar in a theme's own background: the views
             // below may draw none.
-            if (v.regions.get(.side_bar).background) |bg| try f.add(.{ .rect = .{ .rect = sr, .color = bg } });
-            try f.add(.{ .rect = .{ .rect = .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, .color = f.theme.colors.surface } });
+            if (v.regions.get(.side_bar).background) |bg| try f.draw(.{ .rect = .{ .bounds = sr, .color = bg } });
+            try f.draw(.{ .rect = .{ .bounds = .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, .color = f.theme.colors.surface } });
             const heading = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else std.fs.path.basename(v.project.root);
             // The explorer's tools at the header's end (#355).
             const tools = v.explorer.shown and !v.scm.shown and !v.outline_shown and !v.plugins_shown;
@@ -1479,7 +1479,7 @@ pub const View = struct {
             v.scm.now_s = if (v.project.background) |bg| @intCast(@divFloor(std.Io.Clock.real.now(bg.io).nanoseconds, std.time.ns_per_s)) else 0;
             if (v.scm.status) |st| if (st.fetched_s != null) {
                 // "Fetched 3 min ago" kept current.
-                f.redraw_in = @min(f.redraw_in orelse 60_000, 60_000);
+                f.redrawIn(60_000);
             };
             if (side) |r| if (try v.scm.build(f, r, @import("diff_colors.zig").resolve(v.diff_colors, f.theme))) |o| {
                 if (try @import("view/scm_actions.zig").take(v, o)) moved = true;
@@ -1520,7 +1520,7 @@ pub const View = struct {
         } else if (v.review.shown) {
             const page = v.pageRect(here, notice_h);
             // Filled, as the text is: only what changed is drawn again.
-            try f.add(.{ .rect = .{ .rect = page, .color = f.theme.colors.background } });
+            try f.draw(.{ .rect = .{ .bounds = page, .color = f.theme.colors.background } });
             if (try @import("view/review.zig").build(v, f, metrics, page)) |go| {
                 // Enter on a row: its file at that line, the keys there.
                 if (try v.openFile(go.path)) {
@@ -1529,13 +1529,13 @@ pub const View = struct {
                     moved = true;
                 }
                 f.focus(here_id);
-                f.redraw_in = 0;
+                f.redrawIn(0);
             } else if (!v.review.shown) f.focus(here_id);
         } else if (tabs.emptyShown(v) and !v.diff_view.shown) {
             const page = v.pageRect(here, notice_h);
             if (try @import("view/empty_page.zig").build(f, page, &v.keymap)) |a| {
                 v.menu_action = a;
-                f.redraw_in = 0;
+                f.redrawIn(0);
             }
         } else if (@import("view/binary_page.zig").shown(v) and !v.diff_view.shown) {
             const page = v.pageRect(here, notice_h);
@@ -1545,32 +1545,32 @@ pub const View = struct {
             if (try @import("view/markdown_preview.zig").build(v, f, page)) |a| try v.followPreview(f, a);
         } else if (v.diff_view.shown) {
             const page = v.pageRect(here, notice_h);
-            try f.add(.{ .rect = .{ .rect = page, .color = f.theme.colors.background } });
+            try f.draw(.{ .rect = .{ .bounds = page, .color = f.theme.colors.background } });
             if (try @import("view/diff_view.zig").build(v, f, metrics, page)) |line| {
                 // Enter on a row: that line in the text, the keys there.
                 const at = v.lines.start(line);
                 try v.run(.{ .select = .{ .tail = at, .head = at } });
                 f.focus(here_id);
-                f.redraw_in = 0;
+                f.redrawIn(0);
             } else if (!v.diff_view.shown) f.focus(here_id);
         } else try v.drawText(f, metrics, here, notice_h, here_id, moved);
         f.popId();
         // After the text: it comes first in the Tab order.
         if (try regionBuild(v, f, .status_bar, @import("view/status_bar.zig").build, status_rect)) |a| {
             v.menu_action = a;
-            f.redraw_in = 0;
+            f.redrawIn(0);
         }
         if (try regionBuild(v, f, .activity_bar, @import("view/activity_bar.zig").build, bar_rect)) |a| {
             v.menu_action = a;
-            f.redraw_in = 0;
+            f.redrawIn(0);
         }
         // What commands said (zoom, selections), over everything, once,
         // above the status bar (#112): zui puts them in `content`'s
         // bottom right corner.
         {
-            const whole = f.content;
-            defer f.content = whole;
-            f.content.h = @max(0, f.content.h - status_h);
+            const whole = f.client;
+            defer f.client = whole;
+            f.client.h = @max(0, f.client.h - status_h);
             _ = try zui.widgets.toasts(f, @src(), &v.toasts);
         }
         // A menu shown, or the keys on the menu bar's titles (F10): the
@@ -1593,7 +1593,7 @@ pub const View = struct {
         switch (c) {
             .action => |a| {
                 v.menu_action = a;
-                f.redraw_in = 0;
+                f.redrawIn(0);
             },
             .website => _ = f.openUri(welcome.website) catch |e| v.say(.warning, "The website didn't open: {t}.", .{e}),
             .recent => |i| {

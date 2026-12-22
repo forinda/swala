@@ -121,7 +121,8 @@ fn renamePrompt(v: *View, f: *zui.Ui.Frame, sv: *Servers, caret: zui.DrawList.Re
     const anchor: zui.DrawList.Rect = .{ .x = caret.x, .y = caret.y + caret.h, .w = width, .h = 0 };
     var go = false;
     var closed_by_press = false;
-    if (try w.beginPopup(f, @src(), &v.rename_open, anchor, width, field_h + 2 * pad, .{ .role = .dialog, .label = "Rename Symbol" })) |r| {
+    if (try w.beginPopup(f, @src(), &v.rename_open, anchor, width, field_h + 2 * pad, .{ .role = .dialog, .label = "Rename Symbol" })) |pop| {
+        const r = pop.rect;
         _ = try f.interact(f.id(@src(), 0), .{ .x = r.x - pad, .y = r.y - pad, .w = r.w + 2 * pad, .h = r.h + 2 * pad }, .{ .block = true, .trap = true });
         const fr = try w.beginField(f, @src(), .{ .x = r.x, .y = r.y, .w = r.w, .h = field_h }, label, opts);
         const field_id = f.id(field_src, 0);
@@ -131,9 +132,9 @@ fn renamePrompt(v: *View, f: *zui.Ui.Frame, sv: *Servers, caret: zui.DrawList.Re
             v.rename_focus = false;
         }
         const res = try w.textInput(f, field_src, fr.control, v.editor.gpa, &v.rename_text, .{});
-        try w.endField(f, fr);
+        try fr.end();
         go = res.submitted;
-        try w.endPopup(f);
+        try pop.end();
     } else for (f.events) |e| {
         if (e == .pointer_button and e.pointer_button.pressed) closed_by_press = true;
     }

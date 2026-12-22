@@ -218,7 +218,7 @@ pub fn drawUnderline(f: *zui.Ui.Frame, tone: Editor.decoration.Tone, x0: f32, x1
     const t = u.thickness;
     if (tone == .hint) {
         const y = baseline + u.top + t / 2;
-        return f.add(.{ .line = .{ .from = .{ .x = x0, .y = y }, .to = .{ .x = x1, .y = y }, .width = t, .color = color } });
+        return f.draw(.{ .line = .{ .from = .{ .x = x0, .y = y }, .to = .{ .x = x1, .y = y }, .width = t, .color = color } });
     }
     const mid = @min(baseline + u.top + t / 2, bottom - 1.5 * t);
     const half = 3 * t;
@@ -233,7 +233,7 @@ pub fn drawUnderline(f: *zui.Ui.Frame, tone: Editor.decoration.Tone, x0: f32, x1
     }
     // Info dashed: not told from an error or a warning by color alone.
     const dashes: []const f32 = if (tone == .info) try f.arena.dupe(f32, &.{ 3 * t, 2 * t }) else &.{};
-    try f.add(.{ .path = .{ .segments = b.segments.items, .paint = .{ .solid = color }, .stroke = .{ .width = t, .dashes = dashes } } });
+    try f.draw(.{ .path = .{ .segments = b.segments.items, .paint = .{ .solid = color }, .stroke = .{ .width = t, .dashes = dashes } } });
 }
 
 /// The part of `r` inside `clip`, if any.

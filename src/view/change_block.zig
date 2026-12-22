@@ -101,10 +101,10 @@ pub fn draw(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: zui.Dra
     _ = try f.interact(f.id(@src(), 0), rect, .{ .click = true });
     try f.beginNode(.{ .role = .region, .label = name, .bounds = rect });
     defer f.endNode();
-    try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
     const rule = @max(1, @round(f.scale));
-    try f.add(.{ .rect = .{ .rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rule }, .color = c.border } });
-    try f.add(.{ .rect = .{ .rect = .{ .x = rect.x, .y = rect.y + rect.h - rule, .w = rect.w, .h = rule }, .color = c.border } });
+    try f.draw(.{ .rect = .{ .bounds = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rule }, .color = c.border } });
+    try f.draw(.{ .rect = .{ .bounds = .{ .x = rect.x, .y = rect.y + rect.h - rule, .w = rect.w, .h = rule }, .color = c.border } });
     // The header: what it is on the left, its buttons on the right.
     const pad = @round(8 * f.scale);
     var asked: ?Act = null;
@@ -128,7 +128,7 @@ pub fn draw(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: zui.Dra
         .{ .text = "Open diff", .act = .open_diff },
     };
     var i: usize = buttons.len;
-    const small = f.theme.text.small;
+    const small = f.theme.text_sizes.caption;
     while (i > 0) {
         i -= 1;
         const btn = buttons[i];
@@ -144,11 +144,11 @@ pub fn draw(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: zui.Dra
     const removed_bg = dc.removed_line;
     const shown = @min(h.a_len, max_old);
     var y = rect.y + head_h;
-    try f.add(.{ .push_clip = rect });
-    defer f.add(.pop_clip) catch {};
+    try f.draw(.{ .push_clip = rect });
+    defer f.draw(.pop_clip) catch {};
     for (0..shown) |j| {
         const row: zui.DrawList.Rect = .{ .x = rect.x, .y = y, .w = rect.w, .h = metrics.line_h };
-        try f.add(.{ .rect = .{ .rect = row, .color = removed_bg } });
+        try f.draw(.{ .rect = .{ .bounds = row, .color = removed_bg } });
         const baseline = @round(y + metrics.m.ascent);
         // The sign in the margin left of the text, where the gutter ends.
         try zui.text.run.draw(&f.list, f.arena, try f.textRun(v.faces, "−", metrics.size, .ltr), rect.x + metrics.digit / 4, baseline, dc.removed);

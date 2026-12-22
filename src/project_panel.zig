@@ -221,7 +221,7 @@ pub const ProjectPanel = struct {
         const gap = @round(4 * s);
         const ch = w.controlHeight(f);
         const c = f.theme.colors;
-        try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
+        try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
         try f.beginNode(.{ .role = .group, .label = "Project Search", .bounds = rect });
         defer f.endNode();
         const query_id = queryId(f);
@@ -239,7 +239,7 @@ pub const ProjectPanel = struct {
         var replace_all = false;
         for (f.events, 0..) |e, k| if (e == .key and e.key.pressed and k < f.targets.len and (f.targets[k] == query_id or f.targets[k] == with_id)) {
             const in_query = f.targets[k] == query_id;
-            switch (e.key.key) {
+            switch (e.key.sym) {
                 .down => if (in_query) {
                     move += 1;
                 },
@@ -298,7 +298,7 @@ pub const ProjectPanel = struct {
         const row2 = row_r + ch + gap;
         var buf: [128]u8 = undefined;
         const said = p.status(&buf);
-        try w.label(f, .{ .x = rect.x + gap, .y = row2, .w = @max(0, rect.w - 2 * gap), .h = ch }, said, .{ .color = if (p.invalid) c.accent else c.text_muted, .size = f.theme.text.small });
+        try w.label(f, .{ .x = rect.x + gap, .y = row2, .w = @max(0, rect.w - 2 * gap), .h = ch }, said, .{ .color = if (p.invalid) c.accent else c.text_muted, .size = f.theme.text_sizes.caption });
 
         const n = p.rows();
         if (n > 0) {

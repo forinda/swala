@@ -252,7 +252,8 @@ pub fn saveChangesDialog(v: *View, f: *zui.Ui.Frame) !void {
     const w = @min(f.width, 420 * s);
     const text_h = 2 * ctrl;
     const h = 2 * pad + ctrl + gap + text_h + pad + ctrl;
-    const r = try zui.widgets.beginDialog(f, @src(), &v.close_dialog, w, h, .{ .title = "Save Changes?" }) orelse return;
+    const dlg = try zui.widgets.beginDialog(f, @src(), &v.close_dialog, w, h, .{ .title = "Save Changes?" }) orelse return;
+    const r = dlg.rect;
     // A window cut short (120 px at least) cuts the text, never
     // the buttons.
     try zui.widgets.label(f, .{ .x = r.x, .y = r.y, .w = r.w, .h = @max(0, @min(text_h, r.h - ctrl - pad)) }, try changedSentence(f.arena, docs), .{ .wrap = true });
@@ -270,10 +271,10 @@ pub fn saveChangesDialog(v: *View, f: *zui.Ui.Frame) !void {
     discard = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ctrl }, "Discard", .{ .kind = .primary, .style = .{ .colors = .{ .accent = f.theme.colors.invalid } } });
     x += bw + gap;
     save_all = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ctrl }, "Save", .{ .kind = .primary });
-    // Closed before `endDialog`, which then gives the focus back to
+    // Closed before the dialog's `end`, which then gives the focus back to
     // where it was (the text, the find field).
     if (cancel or discard or save_all) v.close_dialog = false;
-    try zui.widgets.endDialog(f);
+    try dlg.end();
     // Dismissed without Save (Cancel, Escape): a close waiting for an
     // earlier Save's save dialog is called off too.
     if (!v.close_dialog and !save_all and !discard) {

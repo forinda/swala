@@ -158,7 +158,8 @@ pub const Prompt = struct {
         const anchor: zui.DrawList.Rect = .{ .x = @round((f.width - width) / 2), .y = @round(area.y + area.h * 0.15), .w = width, .h = 0 };
         var run: ?Editor.Command = null;
         var closed_by_press = false;
-        if (try w.beginPopup(f, @src(), &p.open, anchor, width, height, .{ .role = .dialog, .label = p.kind.title() })) |r| {
+        if (try w.beginPopup(f, @src(), &p.open, anchor, width, height, .{ .role = .dialog, .label = p.kind.title() })) |pop| {
+            const r = pop.rect;
             // A dialog: Tab stays inside, wrapping (zui's popups don't trap).
             _ = try f.interact(f.id(@src(), 0), .{ .x = r.x - pad, .y = r.y - pad, .w = r.w + 2 * pad, .h = r.h + 2 * pad }, .{ .block = true, .trap = true });
             const pattern_id = fieldId(f);
@@ -169,14 +170,14 @@ pub const Prompt = struct {
             }
             const pf = try w.beginField(f, @src(), .{ .x = r.x, .y = r.y, .w = r.w, .h = pattern_h }, p.kind.label(), pattern_opts);
             const pr = try w.textInput(f, field_src, pf.control, gpa, &p.pattern, .{ .placeholder = if (has_query) "The find query" else "A regular expression" });
-            try w.endField(f, pf);
+            try pf.end();
             if (pr.changed) p.problem_len = 0;
             var y = r.y + pattern_h + gap;
             var go = pr.submitted;
             if (replace) {
                 const wf = try w.beginField(f, @src(), .{ .x = r.x, .y = y, .w = r.w, .h = with_h }, "Replace with", with_opts);
                 const wr = try w.textInput(f, @src(), wf.control, gpa, &p.with, .{});
-                try w.endField(f, wf);
+                try wf.end();
                 y += with_h + gap;
                 // Enter in the pattern goes on to the replacement.
                 if (go and try p.check(gpa, has_query)) f.focus(wr.id);
@@ -192,7 +193,7 @@ pub const Prompt = struct {
                 };
                 p.open = false;
             } else if (go) f.focus(pattern_id); // says why under it
-            try w.endPopup(f);
+            try pop.end();
         } else for (f.events) |e| {
             if (e == .pointer_button and e.pointer_button.pressed) closed_by_press = true;
         }

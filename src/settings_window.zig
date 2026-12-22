@@ -795,7 +795,7 @@ pub const Window = struct {
         // the same frame (Enter in the font field) is written first.
         defer if (f.close_requested) f.closeWindow();
         f.title = "Settings";
-        var area = f.content;
+        var area = f.client;
         if (f.window.decorations == .client and !f.window.state.fullscreen) {
             const h = @min(area.h, zui.widgets.titleBarHeight(f));
             try zui.widgets.titleBar(f, @src(), .{ .x = area.x, .y = area.y, .w = area.w, .h = h }, "Settings", .{});
@@ -818,9 +818,9 @@ pub const Window = struct {
         const gap = @round(f.theme.spacing.lg * s);
         var y = area.y + pad;
         const locked = ctx.user_broken or ctx.user_path == null;
-        try f.add(.{ .rect = .{ .rect = area, .color = f.theme.colors.background } });
-        try f.add(.{ .push_clip = area });
-        defer f.add(.pop_clip) catch {};
+        try f.draw(.{ .rect = .{ .bounds = area, .color = f.theme.colors.background } });
+        try f.draw(.{ .push_clip = area });
+        defer f.draw(.pop_clip) catch {};
         const full = @max(0, area.w - 2 * pad);
         // The search over every setting (#344), and the move button.
         // ponytail: rows scrolled up under them still take their clicks
@@ -828,14 +828,14 @@ pub const Window = struct {
         // shows: forinda/z-ui#831); fixed with that zui release.
         {
             const move = if (place == .tab) "Move into New Window" else "Move into Main Window";
-            const bw = @min(full, @ceil(zui.text.width(f.faces, move, f.theme.text.body * s)) + 2 * @round(f.theme.spacing.lg * s));
+            const bw = @min(full, @ceil(zui.text.width(f.faces, move, f.theme.text_sizes.body * s)) + 2 * @round(f.theme.spacing.lg * s));
             const bh = ws.controlHeight(f);
             if (try ws.button(f, @src(), .{ .x = area.x + pad + full - bw, .y = y, .w = bw, .h = bh }, move, .{})) out.move = true;
             // #372: the user's config.json, made when there's none (the
             // app does); not while it can't be read (said below, with
             // its own button) or there's no home for it.
             const open_label = "Open config.json";
-            const ow = if (locked) 0 else @ceil(zui.text.width(f.faces, open_label, f.theme.text.body * s)) + 2 * gap;
+            const ow = if (locked) 0 else @ceil(zui.text.width(f.faces, open_label, f.theme.text_sizes.body * s)) + 2 * gap;
             const shows = ow > 0 and full - bw - ow - 2 * gap > @round(160 * s);
             if (shows and try ws.button(f, @src(), .{ .x = area.x + pad + full - bw - gap - ow, .y = y, .w = ow, .h = bh }, open_label, .{ .variant = .flat })) out.open_file = true;
             const sw = full - bw - gap - (if (shows) ow + gap else 0);
@@ -1188,7 +1188,7 @@ pub const Window = struct {
             const line_h = @ceil(text_size * 1.5);
             const pr: zui.DrawList.Rect = .{ .x = x, .y = y, .w = width, .h = line_h * @as(f32, @floatFromInt(font_preview.len)) + 2 * gap };
             try f.describe(.{ .role = .document, .label = "Font preview", .bounds = pr });
-            try f.add(.{ .rect = .{ .rect = pr, .color = f.theme.colors.surface, .radius = .all(f.theme.radii.md * f.scale) } });
+            try f.draw(.{ .rect = .{ .bounds = pr, .color = f.theme.colors.surface, .radius = .all(f.theme.radii.md * f.scale) } });
             const ui_faces = f.faces;
             defer f.faces = ui_faces;
             if (ctx.preview_faces.len > 0) f.faces = ctx.preview_faces;
@@ -1246,11 +1246,11 @@ pub const Window = struct {
             const tx = x + side + gap;
             const bw = @round(120 * s);
             const tw = @max(0, width - side - gap - bw - gap);
-            const name_h = @ceil(f.theme.text.title * s * 1.3);
-            try ws.label(f, .{ .x = tx, .y = y - @round(2 * s), .w = tw, .h = name_h }, p.name, .{ .size = f.theme.text.title });
+            const name_h = @ceil(f.theme.text_sizes.title * s * 1.3);
+            try ws.label(f, .{ .x = tx, .y = y - @round(2 * s), .w = tw, .h = name_h }, p.name, .{ .size = f.theme.text_sizes.title });
             const a = f.arena;
             const facts = if (p.authors.len > 0) try std.fmt.allocPrint(a, "Version {s} · by {s}", .{ p.version, p.authors[0] }) else try std.fmt.allocPrint(a, "Version {s}", .{p.version});
-            try ws.label(f, .{ .x = tx, .y = y + name_h, .w = tw, .h = @ceil(f.theme.text.small * s * 1.5) }, facts, .{ .size = f.theme.text.small, .color = f.theme.colors.text_muted });
+            try ws.label(f, .{ .x = tx, .y = y + name_h, .w = tw, .h = @ceil(f.theme.text_sizes.caption * s * 1.5) }, facts, .{ .size = f.theme.text_sizes.caption, .color = f.theme.colors.text_muted });
             const bh = @round(32 * s);
             if (try ws.button(f, @src(), .{ .x = x + width - bw, .y = y + @round((side - bh) / 2), .w = bw, .h = bh }, "Show details", .{ .variant = .outline })) out.details = p.id;
             y += side + gap * 2;
@@ -1760,7 +1760,7 @@ test "the window: file icons from swala or an enabled plugin's set; a missing on
 }
 
 fn press(h: *Harness, k: zui.Key, mods: zui.Mods) void {
-    h.w.inject(.{ .key = .{ .key = k, .code = 0, .mods = mods, .pressed = true } });
+    h.w.inject(.{ .key = .{ .sym = k, .code = 0, .mods = mods, .pressed = true } });
 }
 
 /// What a test's catalog has (#267): two monospaced families, one

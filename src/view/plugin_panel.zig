@@ -251,7 +251,7 @@ pub const PluginPanels = struct {
         const panel = p.list[i];
         const s = f.scale;
         const c = f.theme.colors;
-        try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
+        try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
         try f.beginNode(.{ .role = .tab_panel, .label = panel.title, .bounds = rect });
         defer f.endNode();
 
@@ -383,7 +383,7 @@ fn colorOf(t: anytype, s: code_plugin.Style) zui.Color {
 
 fn redrawIn(f: *zui.Ui.Frame, ms: i64) void {
     const left: u32 = @intCast(std.math.clamp(ms, 0, std.math.maxInt(u31)));
-    f.redraw_in = @min(f.redraw_in orelse left, left);
+    f.redrawIn(left);
 }
 
 /// The code a key is sent to a plugin as: a character's code point, or

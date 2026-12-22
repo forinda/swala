@@ -71,15 +71,15 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
     if (rect.h == 0) return null;
     const c = f.theme.colors;
     const s = f.scale;
-    try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
     try @import("../divider.zig").horizontal(f, rect.x, rect.y, rect.w);
     try f.beginNode(.{ .role = .group, .label = "Status Bar", .bounds = rect });
     defer f.endNode();
-    try f.add(.{ .push_clip = rect });
-    defer f.add(.pop_clip) catch {};
-    const size = f.theme.text.small * s;
+    try f.draw(.{ .push_clip = rect });
+    defer f.draw(.pop_clip) catch {};
+    const size = f.theme.text_sizes.caption * s;
     const pad = @round(8 * s);
-    const muted: zui.widgets.LabelOptions = .{ .size = f.theme.text.small, .color = c.text_muted };
+    const muted: zui.widgets.LabelOptions = .{ .size = f.theme.text_sizes.caption, .color = c.text_muted };
     var chosen: ?keymap.Action = null;
 
     // Left: the problems, a button opening their panel.
@@ -87,7 +87,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
     const ptext = try problemsText(f.arena, rows);
     const pw = @ceil(zui.text.width(f.faces, ptext, size)) + 2 * pad;
     if (try zui.widgets.button(f, @src(), .{ .x = rect.x + pad / 2, .y = rect.y + 2 * s, .w = pw, .h = rect.h - 4 * s }, ptext, .{
-        .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text.small },
+        .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text_sizes.caption },
     })) chosen = .toggle_problems;
     v.status_id = f.semantics.nodes.items[f.semantics.nodes.items.len - 1].id;
     // Tab moving the focus (#148), as VS Code shows it; a click ends it.
@@ -106,24 +106,24 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
         const ih = rect.h - 4 * s;
         const pressed = if (tw >= 4 * ih)
             try zui.widgets.button(f, @src(), .{ .x = left, .y = rect.y + 2 * s, .w = tw, .h = ih }, text, .{
-                .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text.small },
+                .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text_sizes.caption },
             })
         else
             try zui.widgets.iconButton(f, @src(), .{ .x = left, .y = rect.y + 2 * s, .w = ih, .h = ih }, zui.icons.lucide.x, text, .{
                 .variant = .flat,
-                .style = .{ .text_size = f.theme.text.small },
+                .style = .{ .text_size = f.theme.text_sizes.caption },
             });
         if (pressed) v.fetcher.cancel();
         f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = try std.fmt.allocPrint(f.arena, "Press to cancel the {s}", .{v.fetcher.doing()});
         left += (if (tw >= 4 * ih) tw else ih) + pad;
         // Its progress comes from the server: drawn again as it moves.
-        f.redraw_in = @min(f.redraw_in orelse 100, 100);
+        f.redrawIn(100);
     }
     if (v.tab_moves_focus) {
         const label = "Tab Moves Focus";
         const tw = @ceil(zui.text.width(f.faces, label, size)) + 2 * pad;
         if (try zui.widgets.button(f, @src(), .{ .x = left, .y = rect.y + 2 * s, .w = tw, .h = rect.h - 4 * s }, label, .{
-            .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text.small },
+            .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text_sizes.caption },
         })) chosen = .toggle_tab_moves_focus;
         left += tw + pad;
     }
@@ -136,7 +136,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
         const w = @ceil(zui.text.width(f.faces, sh.name, size)) + 2 * pad;
         x -= w - pad;
         if (try zui.widgets.button(f, @src(), .{ .x = x, .y = rect.y + 2 * s, .w = w, .h = rect.h - 4 * s }, sh.name, .{
-            .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text.small },
+            .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text_sizes.caption },
         })) v.say(.info, "{s}", .{sh.details});
         f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = sh.details;
         x -= 2 * pad;
@@ -162,7 +162,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
         const shown_now = v.editor.values_shown;
         if (try zui.widgets.iconButton(f, @src(), .{ .x = x, .y = rect.y + 2 * s, .w = w, .h = w }, if (shown_now) zui.icons.lucide.eye_off else zui.icons.lucide.eye, "Show Values", .{
             .variant = .flat,
-            .style = .{ .text_size = f.theme.text.small },
+            .style = .{ .text_size = f.theme.text_sizes.caption },
         })) chosen = .toggle_conceal;
         const n = &f.semantics.nodes.items[f.semantics.nodes.items.len - 1];
         n.role = .toggle_button;

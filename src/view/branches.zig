@@ -249,7 +249,8 @@ pub fn build(v: *View, f: *zui.Ui.Frame) !void {
     const anchor: zui.DrawList.Rect = .{ .x = p.anchor.x, .y = p.anchor.y, .w = p.anchor.w, .h = p.anchor.h };
     var asked: ?Asked = null;
     const field_label = if (p.renaming) |r| try std.fmt.allocPrint(f.arena, "New name for {s}", .{r}) else "Find a branch, or type a name to create one";
-    if (try w.beginPopup(f, @src(), &p.open, anchor, width, height, .{ .role = .dialog, .label = "Branches" })) |r| {
+    if (try w.beginPopup(f, @src(), &p.open, anchor, width, height, .{ .role = .dialog, .label = "Branches" })) |pop| {
+        const r = pop.rect;
         const field_id = f.id(field_src, 0);
         if (p.focus_field) {
             f.focus(field_id);
@@ -258,7 +259,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame) !void {
         }
         // Up and Down in the field move the selection.
         if (f.input.?.focused == field_id) for (f.events) |e| switch (e) {
-            .key => |k| if (k.pressed) switch (k.key) {
+            .key => |k| if (k.pressed) switch (k.sym) {
                 .down => p.selected = nextRow(rows, p.selected, 1),
                 .up => p.selected = nextRow(rows, p.selected, -1),
                 else => {},
@@ -294,7 +295,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame) !void {
                 asked = pick(p, rows[i]);
             };
         }
-        try w.endPopup(f);
+        try pop.end();
     }
     if (!p.open) {
         if (p.renaming) |rn| gpa.free(rn);
@@ -339,7 +340,7 @@ fn drawRow(p: *Picker, f: *zui.Ui.Frame, row: zui.widgets.ListRow, what: Row) !?
     switch (what) {
         .heading => |t| {
             node.label = t;
-            try w.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = rect.w - 2 * pad, .h = rect.h }, t, .{ .color = c.text_muted, .size = f.theme.text.small });
+            try w.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = rect.w - 2 * pad, .h = rect.h }, t, .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
             return null;
         },
         .create => {
@@ -397,10 +398,10 @@ fn drawRow(p: *Picker, f: *zui.Ui.Frame, row: zui.widgets.ListRow, what: Row) !?
         }
     }
     if (marks.items.len > 0) {
-        const mw = @ceil(zui.text.width(f.faces, marks.items, f.theme.text.small * s));
+        const mw = @ceil(zui.text.width(f.faces, marks.items, f.theme.text_sizes.caption * s));
         if (right - mw - pad > x + 48 * s) {
             right -= mw;
-            try w.label(f, .{ .x = right, .y = rect.y, .w = mw, .h = rect.h }, marks.items, .{ .color = c.text_muted, .size = f.theme.text.small });
+            try w.label(f, .{ .x = right, .y = rect.y, .w = mw, .h = rect.h }, marks.items, .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
             right -= pad;
         }
     }
@@ -713,14 +714,15 @@ fn dialog(v: *View, f: *zui.Ui.Frame) !void {
         try std.fmt.allocPrint(f.arena, "Delete {s}? It's merged into {s}.", .{ a.name, cur })
     else
         try std.fmt.allocPrint(f.arena, "Delete {s}? Its {d} commit{s} not in {s} will be lost.", .{ a.name, n, if (n == 1) "" else "s", cur })) else try std.fmt.allocPrint(f.arena, "Delete {s}? Its commits not in {s} may be lost.", .{ a.name, cur });
-    const r = try zui.widgets.beginDialog(f, @src(), &p.ask_open, w, h, .{ .title = "Delete Branch?" }) orelse return;
+    const dlg = try zui.widgets.beginDialog(f, @src(), &p.ask_open, w, h, .{ .title = "Delete Branch?" }) orelse return;
+    const r = dlg.rect;
     try zui.widgets.label(f, .{ .x = r.x, .y = r.y, .w = r.w, .h = @max(0, @min(text_h, r.h - ctrl - pad)) }, said, .{ .wrap = true });
     const bw = @min(110 * s, @max(0, (r.w - gap) / 2));
     const y = r.y + r.h - ctrl;
     const cancel = try zui.widgets.button(f, @src(), .{ .x = r.x + r.w - 2 * bw - gap, .y = y, .w = bw, .h = ctrl }, "Cancel", .{});
     const go = try zui.widgets.button(f, @src(), .{ .x = r.x + r.w - bw, .y = y, .w = bw, .h = ctrl }, "Delete", .{ .kind = .primary, .style = .{ .colors = .{ .accent = f.theme.colors.invalid } } });
     if (cancel or go) p.ask_open = false;
-    try zui.widgets.endDialog(f);
+    try dlg.end();
     if (!go) {
         if (!p.ask_open) p.dropAsk(gpa);
         return;

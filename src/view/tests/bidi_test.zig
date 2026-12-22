@@ -200,9 +200,9 @@ test "an Alt+click keeps the edge clicked for the cursor it adds" {
     var h: Harness = undefined;
     try h.init(rtl_line);
     defer h.deinit();
-    h.w.inject(.{ .key = .{ .key = .alt_left, .code = 0, .pressed = true } });
+    h.w.inject(.{ .key = .{ .sym = .alt_left, .code = 0, .pressed = true } });
     h.click(h.atX(0, 3.2)); // gimel's left half: after it, on its left edge
-    h.w.inject(.{ .key = .{ .key = .alt_left, .code = 0, .pressed = false } });
+    h.w.inject(.{ .key = .{ .sym = .alt_left, .code = 0, .pressed = false } });
     try h.frame();
     try std.testing.expectEqual(.{ 9, 9 }, h.range(1));
     var buf: [8]zui.DrawList.Rect = undefined;

@@ -356,7 +356,7 @@ pub const Terminals = struct {
         while (k < p.orphans.items.len) {
             if (pty_mod.Pty.reapPid(p.orphans.items[k])) _ = p.orphans.swapRemove(k) else k += 1;
         }
-        if (p.orphans.items.len > 0) f.redraw_in = @min(f.redraw_in orelse 100, 100);
+        if (p.orphans.items.len > 0) f.redrawIn(100);
         var buf: [64 * 1024]u8 = undefined;
         for (p.list.items) |t| {
             if (!t.watched and !t.closed) if (f.sources) |s| {
@@ -375,7 +375,7 @@ pub const Terminals = struct {
                 got += n;
                 t.screen.feed(buf[0..n]);
             }
-            if (got >= max_read) f.redraw_in = 0;
+            if (got >= max_read) f.redrawIn(0);
             if (got > 0 and p.now >= t.echo_until) t.heard = true;
             const replies = t.screen.replies();
             if (replies.len > 0 and !t.closed) {
@@ -383,12 +383,12 @@ pub const Terminals = struct {
                 // Not all taken (the pty full): again soon, as typed
                 // input is; a program waiting on a reply writes nothing
                 // that would wake the window.
-                if (t.screen.replies().len > 0) f.redraw_in = @min(f.redraw_in orelse 16, 16);
+                if (t.screen.replies().len > 0) f.redrawIn(16);
             }
             if (t.input.items.len > 0 and !t.closed) {
                 const n = t.pty.write(t.input.items);
                 t.input.replaceRangeAssumeCapacity(0, n, &.{});
-                if (t.input.items.len > 0) f.redraw_in = @min(f.redraw_in orelse 16, 16);
+                if (t.input.items.len > 0) f.redrawIn(16);
             }
             if (!t.ended) if (t.pty.reap()) |e| {
                 t.ended = true;
@@ -400,7 +400,7 @@ pub const Terminals = struct {
                 t.screen.feed(said);
             };
             // A shell gone but not reaped yet: look again soon.
-            if (t.closed and !t.ended) f.redraw_in = @min(f.redraw_in orelse 50, 50);
+            if (t.closed and !t.ended) f.redrawIn(50);
         }
     }
 
@@ -577,7 +577,7 @@ pub const Terminals = struct {
         }
         const s = f.scale;
         const c = f.theme.colors;
-        try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
+        try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
         var pn: [64]u8 = undefined;
         var pl: [80]u8 = undefined;
         const panel_label = if (p.current()) |t| std.fmt.bufPrint(&pl, "Terminal {s}", .{t.label(&pn)}) catch "Terminal" else "Terminal";
@@ -704,7 +704,7 @@ pub const Terminals = struct {
                 p.said_at = f.time_ms;
                 p.said_count +%= 1;
                 p.said_len = lastLines(shown.text, shown.cursor_row, &p.said).len;
-            } else f.redraw_in = @min(f.redraw_in orelse std.math.maxInt(u32), @as(u32, @intCast(announce_ms - since)));
+            } else f.redrawIn(@intCast(announce_ms - since));
         }
         if (p.said_len > 0) try f.describe(.{ .id = f.id(@src(), p.said_count), .role = .status, .label = try std.fmt.allocPrint(f.arena, "Terminal: {s}", .{p.said[0..p.said_len]}), .bounds = grid });
     }
@@ -753,7 +753,7 @@ test "lastLines: the last lines with text up to the cursor's row, joined, cut on
 /// Draws the screen and describes it; what it says, a line per row.
 fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, ascent: f32, faces: []const zui.text.Face, size: f32, focused: bool, lit: bool, id: zui.Id) !struct { text: []const u8, cursor_row: usize } {
     const colors = t.screen.drawnColors();
-    try f.add(.{ .rect = .{ .rect = rect, .color = colors.background } });
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = colors.background } });
     var cells: [1000]vt.Screen.Cell = undefined;
     var run: std.ArrayList(u8) = .empty;
     var text: std.ArrayList(u8) = .empty;
@@ -770,13 +770,13 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
             const bg = row[col].bg;
             const start = col;
             while (col < row.len and std.meta.eql(row[col].bg, bg)) : (col += 1) {}
-            if (!std.meta.eql(bg, colors.background)) try f.add(.{ .rect = .{ .rect = .{ .x = rect.x + @as(f32, @floatFromInt(start)) * cw, .y = y, .w = @as(f32, @floatFromInt(col - start)) * cw, .h = lh }, .color = bg } });
+            if (!std.meta.eql(bg, colors.background)) try f.draw(.{ .rect = .{ .bounds = .{ .x = rect.x + @as(f32, @floatFromInt(start)) * cw, .y = y, .w = @as(f32, @floatFromInt(col - start)) * cw, .h = lh }, .color = bg } });
         }
         // The selection over the backgrounds, under the text.
         if (t.screen.selectedIn(@intCast(ri))) |sel| {
             const from: f32 = @floatFromInt(sel[0]);
             const to: f32 = @floatFromInt(@min(sel[1], t.cols));
-            if (to > from) try f.add(.{ .rect = .{ .rect = .{ .x = rect.x + from * cw, .y = y, .w = (to - from) * cw, .h = lh }, .color = colors.selection } });
+            if (to > from) try f.draw(.{ .rect = .{ .bounds = .{ .x = rect.x + from * cw, .y = y, .w = (to - from) * cw, .h = lh }, .color = colors.selection } });
         }
         // Text: runs of one color and style, each cell at its column.
         // Bold and italic are synthetic, the editor's face drawn heavier
@@ -815,7 +815,7 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
             const x = rect.x + @as(f32, @floatFromInt(i)) * cw;
             const th = @max(1, @round(f.scale));
             const ly = if (cell.underline) y + ascent + 2 * th else y + lh / 2;
-            try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = ly, .w = cw, .h = th }, .color = cell.fg } });
+            try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = ly, .w = cw, .h = th }, .color = cell.fg } });
         };
         // The screen as text for screen readers, a line per row.
         if (ri > 0) try text.append(f.arena, '\n');
@@ -837,15 +837,15 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
         const r: zui.DrawList.Rect = .{ .x = rect.x + @as(f32, @floatFromInt(cur.col)) * cw, .y = rect.y + @as(f32, @floatFromInt(cur.row)) * lh, .w = cw, .h = lh };
         const th = @max(1, @round(f.scale));
         if (!focused) {
-            for ([_]zui.DrawList.Rect{ .{ .x = r.x, .y = r.y, .w = r.w, .h = th }, .{ .x = r.x, .y = r.y + r.h - th, .w = r.w, .h = th }, .{ .x = r.x, .y = r.y, .w = th, .h = r.h }, .{ .x = r.x + r.w - th, .y = r.y, .w = th, .h = r.h } }) |e| try f.add(.{ .rect = .{ .rect = e, .color = colors.cursor } });
+            for ([_]zui.DrawList.Rect{ .{ .x = r.x, .y = r.y, .w = r.w, .h = th }, .{ .x = r.x, .y = r.y + r.h - th, .w = r.w, .h = th }, .{ .x = r.x, .y = r.y, .w = th, .h = r.h }, .{ .x = r.x + r.w - th, .y = r.y, .w = th, .h = r.h } }) |e| try f.draw(.{ .rect = .{ .bounds = e, .color = colors.cursor } });
         } else if (lit) switch (cur.style) {
             .block => {
                 var cc = colors.cursor;
                 cc.a = 0xb0;
-                try f.add(.{ .rect = .{ .rect = r, .color = cc } });
+                try f.draw(.{ .rect = .{ .bounds = r, .color = cc } });
             },
-            .bar => try f.add(.{ .rect = .{ .rect = .{ .x = r.x, .y = r.y, .w = 2 * th, .h = r.h }, .color = colors.cursor } }),
-            .underline => try f.add(.{ .rect = .{ .rect = .{ .x = r.x, .y = r.y + r.h - 2 * th, .w = r.w, .h = 2 * th }, .color = colors.cursor } }),
+            .bar => try f.draw(.{ .rect = .{ .bounds = .{ .x = r.x, .y = r.y, .w = 2 * th, .h = r.h }, .color = colors.cursor } }),
+            .underline => try f.draw(.{ .rect = .{ .bounds = .{ .x = r.x, .y = r.y + r.h - 2 * th, .w = r.w, .h = 2 * th }, .color = colors.cursor } }),
         };
         if (focused and f.text_area == null) f.text_area = .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
     }

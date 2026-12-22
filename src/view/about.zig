@@ -43,12 +43,12 @@ fn maskColor(f: *const zui.Ui.Frame, m: u8) ?zui.Color {
 /// The page in `rect`: art in `faces` at `size` (the editor's), the
 /// title and `rows` in the window's font, the swatches in `palette`.
 pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, faces: []const zui.text.Face, size: f32, title: []const u8, rows: []const info.Row, palette: ?[16]zui.Color) !?Choice {
-    try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.background } });
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = f.theme.colors.background } });
     if (f.faces.len == 0 or faces.len == 0) return null;
-    try f.add(.{ .push_clip = rect });
-    defer f.add(.pop_clip) catch {};
+    try f.draw(.{ .push_clip = rect });
+    defer f.draw(.pop_clip) catch {};
     const s = f.scale;
-    const body = f.theme.text.body * s;
+    const body = f.theme.text_sizes.body * s;
     const line = @ceil(zui.text.lineMetricsFor(f.faces, "Ag", body).height) + 6 * s;
     // A little under the text's size: 21 lines fit a laptop's window.
     const art_size = size * 0.8 * s;
@@ -59,7 +59,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, faces: []const zui.text.
     const art_h = art_line * @as(f32, info.art.len);
 
     // The column's width: the widest row.
-    var col_w = zui.text.width(f.faces, title, f.theme.text.title * s);
+    var col_w = zui.text.width(f.faces, title, f.theme.text_sizes.title * s);
     for (rows) |r| {
         const t = try std.fmt.allocPrint(f.arena, "{s}: {s}", .{ r.label, r.value });
         col_w = @max(col_w, zui.text.width(f.faces, t, body));
@@ -67,7 +67,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, faces: []const zui.text.
     const gap = 32 * s;
     const swatch = 24 * s;
     const side = rect.w >= art_w + gap + col_w + 64 * s;
-    const title_h = @ceil(zui.text.lineMetricsFor(f.faces, "Ag", f.theme.text.title * s).height) + 8 * s;
+    const title_h = @ceil(zui.text.lineMetricsFor(f.faces, "Ag", f.theme.text_sizes.title * s).height) + 8 * s;
     const col_h = title_h + line * @as(f32, @floatFromInt(rows.len)) + 16 * s + 2 * swatch + 16 * s + zui.widgets.controlHeight(f);
     const total_w = if (side) art_w + gap + col_w else @max(art_w, col_w);
     const total_h = if (side) @max(art_h, col_h) else art_h + gap + col_h;
@@ -98,7 +98,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, faces: []const zui.text.
 
     const cx = if (side) x0 + art_w + gap else x0;
     var y = if (side) y0 else y0 + art_h + gap;
-    try zui.widgets.label(f, .{ .x = cx, .y = y, .w = col_w, .h = title_h }, title, .{ .size = f.theme.text.title, .color = f.theme.colors.accent });
+    try zui.widgets.label(f, .{ .x = cx, .y = y, .w = col_w, .h = title_h }, title, .{ .size = f.theme.text_sizes.title, .color = f.theme.colors.accent });
     y += title_h;
     try f.beginNode(.{ .role = .list, .label = "About swala", .bounds = .{ .x = cx, .y = y, .w = col_w, .h = line * @as(f32, @floatFromInt(rows.len)) } });
     for (rows) |r| {
@@ -115,7 +115,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, faces: []const zui.text.
     // The terminal's colors, normal then bright, as `--info` draws them.
     if (palette) |p| {
         for (0..2) |row| for (0..8) |c| {
-            try f.add(.{ .rect = .{ .rect = .{ .x = cx + (swatch + 4 * s) * @as(f32, @floatFromInt(c)), .y = y + (swatch + 4 * s) * @as(f32, @floatFromInt(row)), .w = swatch, .h = swatch }, .color = p[row * 8 + c] } });
+            try f.draw(.{ .rect = .{ .bounds = .{ .x = cx + (swatch + 4 * s) * @as(f32, @floatFromInt(c)), .y = y + (swatch + 4 * s) * @as(f32, @floatFromInt(row)), .w = swatch, .h = swatch }, .color = p[row * 8 + c] } });
         };
         y += 2 * swatch + 16 * s;
     }

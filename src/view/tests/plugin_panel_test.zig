@@ -266,9 +266,9 @@ test "plugin panels (review of #244): a chord's keys type nothing on the grid" {
     // Ctrl+K starts a chord: its text, a 'q' that would clear the grid, is
     // dropped.
     // As a compositor sends them: the text right after the press.
-    h.w.inject(.{ .key = .{ .key = .k, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    h.w.inject(.{ .key = .{ .sym = .k, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
     h.w.inject(.{ .text = .init("q") });
-    h.w.inject(.{ .key = .{ .key = .k, .code = 0, .mods = .{ .ctrl = true }, .pressed = false } });
+    h.w.inject(.{ .key = .{ .sym = .k, .code = 0, .mods = .{ .ctrl = true }, .pressed = false } });
     try h.frame();
     try std.testing.expectEqualStrings("   *", row(&h, 1, &buf));
     h.key(.escape, .{});

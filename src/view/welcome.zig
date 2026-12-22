@@ -45,14 +45,14 @@ pub const logo_svg = @embedFile("logo");
 /// each a link on the left and its keys (or folder) on the right. The
 /// first entry followed this frame, if any.
 pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap, recent: *const Recent) !?Choice {
-    try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.background } });
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = f.theme.colors.background } });
     if (f.faces.len == 0) return null;
-    try f.add(.{ .push_clip = rect });
-    defer f.add(.pop_clip) catch {};
+    try f.draw(.{ .push_clip = rect });
+    defer f.draw(.pop_clip) catch {};
     const s = f.scale;
-    const body = f.theme.text.body * s;
+    const body = f.theme.text_sizes.body * s;
     const line = @ceil(zui.text.lineMetricsFor(f.faces, "Ag", body).height) + 8 * s;
-    const title_size = f.theme.text.title * s;
+    const title_size = f.theme.text_sizes.title * s;
     const name_h = @ceil(zui.text.lineMetricsFor(f.faces, "Ag", title_size).height);
     const logo = 64 * s;
 
@@ -73,7 +73,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
         try doc.draw(.{ .x = rect.x + (rect.w - logo) / 2, .y = y, .w = logo, .h = logo }, f);
     } else |_| {}
     y += logo + 12 * s;
-    try zui.widgets.label(f, .{ .x = x, .y = y, .w = w, .h = name_h }, "swala", .{ .size = f.theme.text.title, .@"align" = .center });
+    try zui.widgets.label(f, .{ .x = x, .y = y, .w = w, .h = name_h }, "swala", .{ .size = f.theme.text_sizes.title, .@"align" = .center });
     y += name_h;
     try zui.widgets.label(f, .{ .x = x, .y = y, .w = w, .h = line }, "Version " ++ build_options.version, .{ .color = f.theme.colors.text_muted, .@"align" = .center });
     y += line;
@@ -115,7 +115,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
 
 /// A line across the column, in the middle of `gap`.
 fn separator(f: *zui.Ui.Frame, x: f32, y: *f32, w: f32, gap: f32) !void {
-    try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = @round(y.* + gap / 2), .w = w, .h = @max(1, @round(f.scale)) }, .color = f.theme.colors.border.fade(0.5) } });
+    try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = @round(y.* + gap / 2), .w = w, .h = @max(1, @round(f.scale)) }, .color = f.theme.colors.border.fade(0.5) } });
     y.* += gap;
 }
 
@@ -130,7 +130,7 @@ fn beginSection(f: *zui.Ui.Frame, x: f32, y: *f32, w: f32, line: f32, n: usize, 
 /// A link `name` on the left of `rect`, `detail` (keys, a folder)
 /// muted on the right in what's left; true when followed.
 pub fn entry(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, name: []const u8, detail: []const u8, key: usize) !bool {
-    const size = f.theme.text.body * f.scale;
+    const size = f.theme.text_sizes.body * f.scale;
     const name_w = @min(rect.w, zui.text.width(f.faces, name, size) + 2 * f.scale);
     const spans = [_]zui.widgets.RichSpan{.{ .start = 0, .end = @intCast(name.len), .link = name }};
     const r = try zui.widgets.richLabel(f, @src(), .{ .x = rect.x, .y = rect.y + 4 * f.scale, .w = name_w, .h = rect.h - 8 * f.scale }, name, &spans, .{ .key = key });

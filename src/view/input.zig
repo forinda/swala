@@ -56,35 +56,35 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
         const drop_text = took;
         took = false;
         // Ctrl let go, or a key without it, ends a Ctrl+Tab walk (#142).
-        if (v.mru_walk != null and e == .key and ((!e.key.pressed and (e.key.key == .control_left or e.key.key == .control_right)) or (e.key.pressed and !e.key.mods.ctrl))) v.endTabWalk();
+        if (v.mru_walk != null and e == .key and ((!e.key.pressed and (e.key.sym == .control_left or e.key.sym == .control_right)) or (e.key.pressed and !e.key.mods.ctrl))) v.endTabWalk();
         // Tab, while it moves the focus (#148): from the text, as F6.
-        if (v.tab_moves_focus and e == .key and e.key.pressed and e.key.key == .tab and !e.key.mods.ctrl and !e.key.mods.alt and !e.key.mods.super and f.targets[ei] == click_id) {
+        if (v.tab_moves_focus and e == .key and e.key.pressed and e.key.sym == .tab and !e.key.mods.ctrl and !e.key.mods.alt and !e.key.mods.super and f.targets[ei] == click_id) {
             if (nextRegion(v, f, click_id, f.targets[ei], e.key.mods.shift)) |id| f.focusAfter(id, ei);
             took = true;
             continue;
         }
         // F6 and Shift+F6 (#140): the next or previous region.
-        if (e == .key and e.key.pressed and e.key.key == .f6 and !e.key.mods.ctrl and !e.key.mods.alt) {
+        if (e == .key and e.key.pressed and e.key.sym == .f6 and !e.key.mods.ctrl and !e.key.mods.alt) {
             if (nextRegion(v, f, click_id, f.targets[ei], e.key.mods.shift)) |id| f.focusAfter(id, ei);
             took = true;
             continue;
         }
         // Escape in the diff view (#24): closed, the keys back on the text.
-        if (e == .key and e.key.pressed and e.key.key == .escape and v.diff_view.shown and f.targets[ei] == v.diff_view.list_id and !f.escape_taken) {
+        if (e == .key and e.key.pressed and e.key.sym == .escape and v.diff_view.shown and f.targets[ei] == v.diff_view.list_id and !f.escape_taken) {
             f.escape_taken = true;
             v.diff_view.shown = false;
             f.focusAfter(click_id, ei);
             continue;
         }
         // Escape in Review Changes (#156): closed, the keys on the text.
-        if (e == .key and e.key.pressed and e.key.key == .escape and v.review.shown and f.targets[ei] == v.review.list_id and !f.escape_taken) {
+        if (e == .key and e.key.pressed and e.key.sym == .escape and v.review.shown and f.targets[ei] == v.review.list_id and !f.escape_taken) {
             f.escape_taken = true;
             v.review.shown = false;
             f.focusAfter(click_id, ei);
             continue;
         }
         // Escape in the side bar: back to the text, the bar kept.
-        if (e == .key and e.key.pressed and e.key.key == .escape and v.explorer.shown and f.targets[ei] == v.explorer.list_id and !f.escape_taken) {
+        if (e == .key and e.key.pressed and e.key.sym == .escape and v.explorer.shown and f.targets[ei] == v.explorer.list_id and !f.escape_taken) {
             f.escape_taken = true;
             f.focusAfter(click_id, ei);
             continue;
@@ -129,17 +129,17 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 if (!k.pressed) continue;
                 // Copy and paste aren't chords' strokes: one held before
                 // them is the shell's, first.
-                if ((k.key == .c or k.key == .v) and k.mods.ctrl and k.mods.shift and v.keymap.pending.len > 0) {
+                if ((k.sym == .c or k.sym == .v) and k.mods.ctrl and k.mods.shift and v.keymap.pending.len > 0) {
                     const held = v.keymap.pending;
                     v.keymap.reset();
                     for (held.slice()) |st| _ = v.terminals.key(st.key, .{ .ctrl = st.ctrl, .shift = st.shift, .alt = st.alt }, f.sources);
                 }
-                if (k.key == .c and k.mods.ctrl and k.mods.shift) {
+                if (k.sym == .c and k.mods.ctrl and k.mods.shift) {
                     _ = try v.terminals.copy(f);
                     took = true;
                     continue;
                 }
-                if (k.key == .v and k.mods.ctrl and k.mods.shift) {
+                if (k.sym == .v and k.mods.ctrl and k.mods.shift) {
                     if (try f.paste()) |text| v.terminals.paste(text) else v.terminal_paste = if (v.terminals.current()) |t| t.number else null;
                     took = true;
                     continue;
@@ -181,7 +181,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 for (held.slice()) |st| _ = v.terminals.key(st.key, .{ .ctrl = st.ctrl, .shift = st.shift, .alt = st.alt }, f.sources);
                 // Keys with a sequence of their own: sent, and what they'd
                 // type not sent again.
-                took = v.terminals.key(k.key, k.mods, f.sources);
+                took = v.terminals.key(k.sym, k.mods, f.sources);
                 continue;
             },
             .text => |t| {
@@ -227,7 +227,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             .key => |k| {
                 v.trackMods(k);
                 if (!k.pressed) continue;
-                if (k.key == .escape and !f.escape_taken) {
+                if (k.sym == .escape and !f.escape_taken) {
                     f.escape_taken = true;
                     f.focusAfter(click_id, ei);
                     continue;
@@ -238,7 +238,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                         if (try v.act(f, a, k, ei)) moved = true;
                     },
                     .pending => took = true,
-                    .none => if (@import("plugin_panel.zig").keyCode(k.key)) |code| {
+                    .none => if (@import("plugin_panel.zig").keyCode(k.sym)) |code| {
                         _ = v.plugin_panels.key(code, @import("plugin_panel.zig").modBits(k.mods), f.time_ms);
                     },
                 }
@@ -271,7 +271,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 // it in this frame goes to the text.
                 // With the palette open, Escape is its (it closes);
                 // else it closes the bar or panel that has the keys.
-                if (e.key.pressed and e.key.key == .escape and !v.palette_open and !v.prompt.open and !v.menu_up and !f.escape_taken) {
+                if (e.key.pressed and e.key.sym == .escape and !v.palette_open and !v.prompt.open and !v.menu_up and !f.escape_taken) {
                     // The bar's own: zui closes it, after what came
                     // before in the frame (and takes the Escape).
                     if (v.find_bar.find.revealed and v.find_bar.owns(f.targets[ei])) {
@@ -313,25 +313,25 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 // hides its notifications so); the next one is the
                 // keymap's.
                 // Signature help shown (#262): Escape hides it alone.
-                if (k.pressed and k.key == .escape and !f.escape_taken) if (v.servers) |sv| if (sv.signature.doc != null) {
+                if (k.pressed and k.sym == .escape and !f.escape_taken) if (v.servers) |sv| if (sv.signature.doc != null) {
                     try sv.dismissSignature();
                     f.escape_taken = true;
                     took = true;
                     continue;
                 };
                 // A hover popup open takes Escape (closing), not the text.
-                if (k.pressed and k.key == .escape and v.hoverOpen() and !f.escape_taken) {
+                if (k.pressed and k.sym == .escape and v.hoverOpen() and !f.escape_taken) {
                     took = true;
                     continue;
                 }
                 // A change's old lines shown in place (#419).
-                if (k.pressed and k.key == .escape and v.change_block != null and !v.palette_open and !f.escape_taken) {
+                if (k.pressed and k.sym == .escape and v.change_block != null and !v.palette_open and !f.escape_taken) {
                     v.change_block = null;
                     f.escape_taken = true;
                     took = true;
                     continue;
                 }
-                if (k.pressed and k.key == .escape and v.notice.revealed and !v.palette_open and !f.escape_taken) {
+                if (k.pressed and k.sym == .escape and v.notice.revealed and !v.palette_open and !f.escape_taken) {
                     v.notice.revealed = false;
                     f.escape_taken = true;
                     took = true;
@@ -341,7 +341,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 if (try @import("completion.zig").key(v, k)) {
                     took = true;
                     moved = true;
-                    if (k.key == .escape) f.escape_taken = true;
+                    if (k.sym == .escape) f.escape_taken = true;
                     continue;
                 }
                 // Vim's keys before the keymap's (#144).
@@ -350,7 +350,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     if (effect != .pass) {
                         took = true;
                         moved = true;
-                        if (k.key == .escape) f.escape_taken = true;
+                        if (k.sym == .escape) f.escape_taken = true;
                         try vimEffect(v, f, effect);
                         continue;
                     }
@@ -359,12 +359,12 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     .action => |a| {
                         took = true;
                         // Insert mode's Enter and Backspace, kept for `.`.
-                        if (v.options.vim_mode and (k.key == .enter or k.key == .backspace) and @as(u8, @bitCast(k.mods)) == 0) try v.vim.typedKey(if (k.key == .enter) .enter else .backspace);
+                        if (v.options.vim_mode and (k.sym == .enter or k.sym == .backspace) and @as(u8, @bitCast(k.mods)) == 0) try v.vim.typedKey(if (k.sym == .enter) .enter else .backspace);
                         // The Welcome page shows: no text to edit.
                         if (textHidden(v) and editsText(a)) continue;
                         // Escape did something here (collapsed the
                         // carets): a toast over it stays.
-                        if (k.key == .escape) f.escape_taken = true;
+                        if (k.sym == .escape) f.escape_taken = true;
                         if (try v.act(f, a, k, ei)) moved = true;
                     },
                     .pending => took = true,
@@ -426,9 +426,9 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
 /// A key as vim reads it (#144): named keys and Ctrl+R; characters come
 /// as text. Null: the keymap's (with Ctrl, Alt or Super).
 fn vimKey(v: *const View, k: zui.Event.Key) ?@import("../vim.zig").Input {
-    if (k.mods.ctrl and !k.mods.alt and !k.mods.super and !k.mods.shift and k.key == .r and v.vim.mode != .insert) return .redo;
+    if (k.mods.ctrl and !k.mods.alt and !k.mods.super and !k.mods.shift and k.sym == .r and v.vim.mode != .insert) return .redo;
     if (k.mods.ctrl or k.mods.alt or k.mods.super) return null;
-    return switch (k.key) {
+    return switch (k.sym) {
         .escape => .escape,
         .enter => .enter,
         .backspace => .backspace,
@@ -592,7 +592,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         },
         .markdown_preview => if (!k.repeat) {
             try v.markdownPreview();
-            f.redraw_in = 0;
+            f.redrawIn(0);
             return true;
         },
         .trigger_completion => if (!k.repeat) {
@@ -601,12 +601,12 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         },
         .markdown_preview_toggle => if (!k.repeat) {
             try v.toggleMarkdownPreview();
-            f.redraw_in = 0;
+            f.redrawIn(0);
             return true;
         },
         .split_editor => if (!k.repeat) {
             if (try groups.split(v)) v.group_focus = true;
-            f.redraw_in = 0;
+            f.redrawIn(0);
             return true;
         },
         .focus_group_1, .focus_group_2, .focus_group_3, .focus_group_4 => if (!k.repeat) {
@@ -616,7 +616,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
                 .focus_group_3 => 2,
                 else => 3,
             });
-            f.redraw_in = 0;
+            f.redrawIn(0);
             return true;
         },
         .toggle_tab_moves_focus => if (!k.repeat) toggleTabMovesFocus(v),
@@ -1339,7 +1339,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab != .output, .output_shown = v.problems.open and v.problems.tab == .output, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown })) |entry| switch (entry) {
         .action => |a| {
             v.menu_action = a;
-            f.redraw_in = 0;
+            f.redrawIn(0);
         },
         .quit => if ((try v.changedDocs(f.arena)).len == 0 or try hot_exit.keep(v, f.arena)) v.close(f) else {
             v.callOff();
@@ -1392,7 +1392,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     const panes = v.bottom_rects;
     // A theme's own background behind them: they draw none of theirs.
     if (v.regions.get(.panel).background) |bg| for (panes) |r| if (r.h > 0) {
-        try f.add(.{ .rect = .{ .rect = r, .color = bg } });
+        try f.draw(.{ .rect = .{ .bounds = r, .color = bg } });
     };
     try v.plugin_panels.build(f, panes[0], v.faces, v.textSize() * f.scale);
     if (v.plugin_panels.give_back) {

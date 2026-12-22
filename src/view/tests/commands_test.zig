@@ -277,9 +277,9 @@ test "#3: Ctrl+K S asks for a pattern; Enter selects the matches and says so; th
     h.key(.a, .{ .ctrl = true }); // select all
     h.key(.k, .{ .ctrl = true });
     // The chord's own key types its letter, which goes nowhere.
-    h.w.inject(.{ .key = .{ .key = .s, .code = 0, .mods = .{}, .pressed = true } });
+    h.w.inject(.{ .key = .{ .sym = .s, .code = 0, .mods = .{}, .pressed = true } });
     h.w.inject(.{ .text = .init("s") });
-    h.w.inject(.{ .key = .{ .key = .s, .code = 0, .mods = .{}, .pressed = false } });
+    h.w.inject(.{ .key = .{ .sym = .s, .code = 0, .mods = .{}, .pressed = false } });
     h.w.inject(.{ .text = .init("\\d") }); // right after the shortcut: the prompt's
     try h.frame();
     try std.testing.expect(h.view.prompt.open);
@@ -452,9 +452,9 @@ test "#3: a chord ending in Ctrl+S types nothing: what's typed right after is th
     try h.view.keymap.bind("ctrl+k ctrl+s", .{ .command = .{ .select_matches = .{} } });
     h.key(.k, .{ .ctrl = true });
     // Typed fast: in the same frame, before Ctrl+S is let go.
-    h.w.inject(.{ .key = .{ .key = .s, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    h.w.inject(.{ .key = .{ .sym = .s, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
     h.w.inject(.{ .text = .init("\\d") });
-    h.w.inject(.{ .key = .{ .key = .s, .code = 0, .mods = .{ .ctrl = true }, .pressed = false } });
+    h.w.inject(.{ .key = .{ .sym = .s, .code = 0, .mods = .{ .ctrl = true }, .pressed = false } });
     try h.frame();
     try std.testing.expectEqualStrings("\\d", h.view.prompt.pattern.items);
 }
@@ -476,8 +476,8 @@ test "the menu bar's row is filled, not see-through behind its titles" {
     try h.init("text");
     defer h.deinit();
     const f = try h.built();
-    const want: zui.DrawList.Rect = .{ .x = f.content.x, .y = f.content.y, .w = f.content.w, .h = @import("../../menu_bar.zig").height(&f) };
-    for (f.list.commands.items) |c| if (c == .rect and std.meta.eql(c.rect.color, f.theme.colors.surface) and std.meta.eql(c.rect.rect, want)) return;
+    const want: zui.DrawList.Rect = .{ .x = f.client.x, .y = f.client.y, .w = f.client.w, .h = @import("../../menu_bar.zig").height(&f) };
+    for (f.list.commands.items) |c| if (c == .rect and std.meta.eql(c.rect.color, f.theme.colors.surface) and std.meta.eql(c.rect.bounds, want)) return;
     return error.TestExpectedBarFill;
 }
 
