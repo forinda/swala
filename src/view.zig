@@ -136,6 +136,8 @@ pub const View = struct {
     branches: @import("view/branches.zig").Picker = .{},
     /// The fetch under way and `git.autofetch`'s timer (#451).
     fetcher: @import("view/fetching.zig").Fetcher = .{},
+    /// Stashes' dialogs and the git command running (#431).
+    stashes: @import("view/stashes.zig").State = .{},
     scm_ask_open: bool = false,
     /// The window had the focus last frame: getting it back reads the
     /// repository's status again.
@@ -1327,6 +1329,7 @@ pub const View = struct {
         @import("view/groups.zig").deinit(v);
         v.tabs.deinit(v.editor.gpa);
         v.fetcher.deinit();
+        v.stashes.deinit(v.editor.gpa);
         v.scm.deinit();
         if (v.scm_ask) |*a| a.deinit(v.editor.gpa);
         v.branches.deinit(v.editor.gpa);
@@ -1345,6 +1348,7 @@ pub const View = struct {
         // link followed): the preview only for its own file (#394).
         v.syncPreview();
         @import("view/fetching.zig").poll(v, f);
+        @import("view/stashes.zig").poll(v);
         // The window's zoom (#191): this frame at the last one's, the
         // next at a new one.
         const want = @as(f32, @floatFromInt(v.window_zoom)) / 100;
@@ -1816,6 +1820,7 @@ test {
     _ = @import("view/tests/scm_test.zig");
     _ = @import("view/tests/branches_test.zig");
     _ = @import("view/tests/fetch_test.zig");
+    _ = @import("view/tests/stash_test.zig");
     _ = @import("view/tests/push_test.zig");
     _ = @import("view/fetching.zig");
     _ = @import("view/tests/trust_test.zig");

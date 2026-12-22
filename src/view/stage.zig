@@ -25,6 +25,10 @@ const Target = struct { path: []const u8, rel: []const u8, line: ?u32, len: u32 
 fn target(v: *View, change: bool) ?Target {
     if (v.review.shown) {
         const r = &v.review;
+        if (r.stash != null) {
+            v.say(.info, "A stash's changes aren't staged from here: apply or pop it.", .{});
+            return null;
+        }
         const res = r.result orelse return null;
         const fi = r.selected_file orelse {
             v.say(.info, "No file selected: choose a row of one.", .{});

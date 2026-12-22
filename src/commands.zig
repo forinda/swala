@@ -84,6 +84,11 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "fetch", .description = "Fetch every remote of the project's Git repository in the background, over HTTPS or SSH: their branches updated under refs/remotes, progress in the status bar (pressed, it cancels), what moved said when done.", .args = schemaOf(struct {}) },
     .{ .name = "push", .description = "Push the branch checked out to its upstream in the background (over HTTPS or SSH), refused when the remote's branch has commits it doesn't (pull first); a branch with no upstream is published: pushed under its name to origin and made to track it.", .args = schemaOf(struct {}) },
     .{ .name = "force_push", .description = "Push the branch checked out over the remote's branch, but only if that is still where it was last fetched (as git push --force-with-lease): work pushed by others since is never overwritten.", .args = schemaOf(struct {}) },
+    .{ .name = "stash", .description = "Stash the work tree's changes (git stash push): with no arguments Source Control's Stash dialog asks; message, include_untracked, keep_index (keep staged changes) and staged (stash only what's staged) as git's options. Only in a trusted folder.", .args = schemaOf(struct { message: []const u8 = "", include_untracked: bool = false, keep_index: bool = false, staged: bool = false }) },
+    .{ .name = "stash_apply", .description = "Apply stash index (0, the newest, by default) to the work tree, keeping it; a conflict is said and the stash kept. Only in a trusted folder.", .args = schemaOf(struct { index: u32 = 0 }) },
+    .{ .name = "stash_pop", .description = "Apply stash index (0, the newest, by default) and drop it; with a conflict it's kept. Only in a trusted folder.", .args = schemaOf(struct { index: u32 = 0 }) },
+    .{ .name = "stash_drop", .description = "Ask the person whether to drop stash index (0, the newest, by default): its changes are lost.", .args = schemaOf(struct { index: u32 = 0 }) },
+    .{ .name = "show_stash", .description = "Show stash index's changes (0, the newest, by default) in Review Changes, read-only.", .args = schemaOf(struct { index: u32 = 0 }) },
     .{ .name = "toggle_source_control", .description = "Show or hide the Source Control view: what changed in the project's Git repository, staged and not; a file chosen opens.", .args = schemaOf(struct {}) },
     .{ .name = "trust_folder", .description = "Trust the folder open: its own settings that run programs (.swala/config.json's language_servers, plugins) apply, now and next time. Only from swala's own window (the palette, a key): refused for agents.", .args = schemaOf(struct {}) },
     .{ .name = "restrict_folder", .description = "Take back the folder open's trust: its own settings that run programs are left out.", .args = schemaOf(struct {}) },
@@ -327,6 +332,11 @@ const titles = .{
     .fetch = "Git: Fetch",
     .push = "Git: Push",
     .force_push = "Git: Push (Force with Lease)",
+    .stash = "Git: Stash…",
+    .stash_apply = "Git: Apply Latest Stash",
+    .stash_pop = "Git: Pop Latest Stash",
+    .stash_drop = "Git: Drop Latest Stash…",
+    .show_stash = "Git: Show Latest Stash",
     .trust_folder = "Trust Folder",
     .restrict_folder = "Restrict Folder",
     .open_folder = "Open Folder…",
@@ -486,6 +496,15 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     // Rewriting the remote's history is the person's call alone (#452).
     if (std.mem.eql(u8, name, "force_push") and author != Buffer.local) return error.NotAllowed;
     if ((std.mem.eql(u8, name, "toggle_terminal") or std.mem.eql(u8, name, "new_terminal") or std.mem.eql(u8, name, "new_terminal_with_profile")) and author != Buffer.local) return error.NotAllowed;
+    // Stashes (#431): their arguments checked there.
+    if (@import("view/stashes.zig").handles(name)) {
+        @import("view/stashes.zig").run(v, author, name, given) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.BadArguments => error.BadArguments,
+            error.NotAllowed => error.NotAllowed,
+        };
+        return null;
+    }
     // Rolling a file back: its edit in the asker's undo history (#469).
     if (std.mem.eql(u8, name, "revert_file")) {
         if (given.object.count() != 0) return error.BadArguments;
