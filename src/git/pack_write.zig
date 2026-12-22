@@ -25,7 +25,7 @@
 // own packs (git's reuse-delta), and the pack is held whole in memory;
 // an object over `max_delta_object` is sent whole; thin bases are
 // matched by their path's hash, not the path; annotated tags pushed are
-// followed to commits only.
+// followed to commits only (`push.pushTags` leaves out the others).
 
 const std = @import("std");
 const Repo = @import("Repo.zig");
@@ -166,10 +166,35 @@ const Walk = struct {
     a: std.mem.Allocator,
     repo: *Repo,
     marks: std.AutoHashMapUnmanaged(Oid, Mark) = .empty,
-    queue: std.ArrayList(Oid) = .empty,
+    /// Newest first, ties in the order queued; each commit not done is
+    /// in it once.
+    queue: std.PriorityQueue(Queued, *Walk, newer) = .empty,
+    /// Queued commits not yet known to be theirs: none left, the walk
+    /// winds down.
+    live: usize = 0,
+    /// Commits queued so far: the order ties keep.
+    seq: u64 = 0,
     /// Each commit walked, once, in the order walked.
     order: std.ArrayList(Oid) = .empty,
     walked: usize = 0,
+    /// Queue entries compared picking the newest (a test's measure).
+    looked: u64 = 0,
+
+    const Queued = struct { time: i64, seq: u64, oid: Oid };
+
+    fn newer(w: *Walk, x: Queued, y: Queued) std.math.Order {
+        w.looked += 1;
+        if (x.time != y.time) return std.math.order(y.time, x.time);
+        return std.math.order(x.seq, y.seq);
+    }
+
+    fn enqueue(w: *Walk, oid: Oid) Error!void {
+        const m = w.marks.get(oid).?;
+        if (m.flags & theirs == 0) w.live += 1;
+        w.queue.context = w;
+        try w.queue.push(w.a, .{ .time = m.time, .seq = w.seq, .oid = oid });
+        w.seq += 1;
+    }
 
     const Mark = struct {
         flags: u2,
@@ -187,10 +212,12 @@ const Walk = struct {
     fn add(w: *Walk, oid: Oid, flag: u2) Error!void {
         if (w.marks.getPtr(oid)) |m| {
             if (m.flags | flag == m.flags) return;
+            // Queued and now known to be theirs: no longer live.
+            if (!m.done and m.flags & theirs == 0 and flag & theirs != 0) w.live -= 1;
             m.flags |= flag;
             if (m.done and !m.missing) {
                 m.done = false;
-                try w.queue.append(w.a, oid);
+                try w.enqueue(oid);
             }
             return;
         }
@@ -204,7 +231,7 @@ const Walk = struct {
         var it = parsed.parents;
         while (it.next()) |p| try parents.append(w.a, p);
         try w.marks.put(w.a, oid, .{ .flags = flag, .done = false, .time = object.Commit.time(c.data) orelse 0, .tree = parsed.tree, .parents = parents.items });
-        try w.queue.append(w.a, oid);
+        try w.enqueue(oid);
     }
 
     /// Newest first until all that's left is theirs, then `slop` more;
@@ -212,22 +239,17 @@ const Walk = struct {
     /// dated before its parent can leave short.
     fn run(w: *Walk) Error!void {
         var left: u32 = slop;
-        while (w.queue.items.len > 0) {
-            var newest: usize = 0;
-            var live = false;
-            for (w.queue.items, 0..) |q, i| {
-                const m = w.marks.get(q).?;
-                if (m.flags & theirs == 0) live = true;
-                if (m.time > w.marks.get(w.queue.items[newest]).?.time) newest = i;
-            }
-            if (!live) {
+        while (w.queue.count() > 0) {
+            if (w.live == 0) {
                 if (left == 0) break;
                 left -= 1;
             }
-            const oid = w.queue.swapRemove(newest);
+            w.queue.context = w;
+            const oid = w.queue.pop().?.oid;
             const m = w.marks.getPtr(oid).?;
             if (m.done) continue;
             m.done = true;
+            if (m.flags & theirs == 0) w.live -= 1;
             if (!m.listed) {
                 m.listed = true;
                 w.walked += 1;
@@ -255,7 +277,7 @@ const Walk = struct {
 /// kind (and a tag's target) is known: a have may be a big blob.
 // ponytail: a blob is inflated whole to learn it isn't a commit; a
 // header-only read (`Repo` has none yet) would skip that.
-fn peeledCommit(a: std.mem.Allocator, repo: *Repo, start: Oid, tags: ?*std.ArrayList(Oid)) Error!?Oid {
+pub fn peeledCommit(a: std.mem.Allocator, repo: *Repo, start: Oid, tags: ?*std.ArrayList(Oid)) Error!?Oid {
     var oid = start;
     for (0..8) |_| {
         const o = (try repo.read(repo.gpa, oid)) orelse return null;
@@ -711,6 +733,24 @@ test "the walk stops once all that's left is theirs: a commit on 300 reads a few
     defer plan.deinit(testing.allocator);
     try testing.expectEqual(@as(usize, 3), plan.list.len);
     try testing.expect(plan.walked <= 2 + slop + 1);
+}
+
+test "the walk's queue: picking the newest of many theirs over an older ours isn't a scan each (#478)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: Walk = .{ .a = a, .repo = undefined };
+    const n = 4000;
+    // Ours the oldest: the walk stays live until it's taken, last.
+    for (0..n + 1) |i| {
+        var oid: Oid = @splat(0);
+        std.mem.writeInt(u32, oid[0..4], @intCast(i), .big);
+        try w.marks.put(a, oid, .{ .flags = if (i == 0) ours else theirs, .done = false, .time = @intCast(i), .tree = undefined, .parents = &.{} });
+        try w.enqueue(oid);
+    }
+    try w.run();
+    try testing.expectEqual(@as(usize, n + 1), w.walked);
+    try testing.expect(w.looked < 64 * n);
 }
 
 test "a shallow clone's edge: ours but not here, Missing; theirs at the edge, fine (#462)" {
