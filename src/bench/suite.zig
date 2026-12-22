@@ -853,8 +853,10 @@ pub const Bench = struct {
         var shallow_buf: [std.fs.max_path_bytes]u8 = undefined;
         if (std.Io.Dir.cwd().statFile(b.io, try std.fmt.bufPrint(&shallow_buf, "{s}/shallow", .{repo.common_dir}), .{})) |_| {
             std.log.scoped(.bench).warn("pack_write: {s} is a shallow clone: the fixture's pushed", .{from});
+            // Opened first: a failure leaves `repo` for the defer.
+            const fixture = try git.Repo.open(b.gpa, b.io, "src/git/testdata/fixture.git", null, .{});
             repo.deinit();
-            repo = try git.Repo.open(b.gpa, b.io, "src/git/testdata/fixture.git", null, .{});
+            repo = fixture;
         } else |_| {}
         const tip = (try repo.resolve("HEAD")) orelse return error.NoHead;
         const n = @max(3, b.samples / 4);

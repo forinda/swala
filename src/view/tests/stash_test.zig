@@ -350,6 +350,24 @@ test "stashes (#478 review): another folder opened ends a Drop Stash? asked in t
     try std.testing.expect(nodeWith(&r.h.ui, .dialog, "Drop Stash?") == null);
 }
 
+test "stashes (#478 review): another folder opened ends a Stash Changes asked in the old one" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try harness.runJsonForTest(&r.h.view, "{\"stash\": {}}");
+    try r.h.frame();
+    try r.h.frame();
+    _ = nodeWith(&r.h.ui, .dialog, "Stash Changes") orelse return error.TestNoQuestion;
+    try r.tmp.dir.createDirPath(std.testing.io, "other");
+    var ob: [std.fs.max_path_bytes]u8 = undefined;
+    try r.h.view.setProject(null, try std.fmt.bufPrint(&ob, "{s}/other", .{r.root}));
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(!r.h.view.stashes.asking);
+    try std.testing.expect(nodeWith(&r.h.ui, .dialog, "Stash Changes") == null);
+}
+
 test "stashes (#478 review): another folder opened drops the stash Review Changes showed" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;

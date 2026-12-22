@@ -361,13 +361,14 @@ const Job = struct {
             j.setProgress("");
             var f: fetch.Fetch = .{ .arena = .init(j.gpa) };
             defer f.deinit();
-            fetch.fetch(j.gpa, j.io, &repo, remote, .{
+            var pruning = remote;
+            pruning.prune = try effectivePrune(a, j.io, j.places, try std.fmt.allocPrint(a, "{s}/config", .{repo.common_dir}), remote.name);
+            fetch.fetch(j.gpa, j.io, &repo, pruning, .{
                 .ssh = .{ .command = command, .program = sshProgram(&j.env, command, j.ssh_program), .environ = &j.env },
                 .http = .{ .helpers = helpers, .environ = &j.env },
                 .progress = .{ .ctx = j, .say = heard },
                 .cancel = &j.cancel,
                 .allow_local = j.trusted,
-                .prune = try userPrune(a, j.io, j.places),
             }, &f) catch |e| return switch (e) {
                 error.Cancelled => if (j.untrusted.load(.acquire)) j.say(.warning, "Pull stopped: the folder isn't trusted now.", .{}) else j.say(.info, "Pull cancelled.", .{}),
                 error.OutOfMemory => error.OutOfMemory,
@@ -405,13 +406,14 @@ const Job = struct {
             j.setProgress("");
             var f: fetch.Fetch = .{ .arena = .init(j.gpa) };
             defer f.deinit();
-            fetch.fetch(j.gpa, j.io, &repo, remote, .{
+            var pruning = remote;
+            pruning.prune = try effectivePrune(a, j.io, j.places, try std.fmt.allocPrint(a, "{s}/config", .{repo.common_dir}), remote.name);
+            fetch.fetch(j.gpa, j.io, &repo, pruning, .{
                 .ssh = .{ .command = command, .program = sshProgram(&j.env, command, j.ssh_program), .environ = &j.env },
                 .http = .{ .helpers = helpers, .environ = &j.env },
                 .progress = .{ .ctx = j, .say = heard },
                 .cancel = &j.cancel,
                 .allow_local = j.trusted,
-                .prune = try userPrune(a, j.io, j.places),
             }, &f) catch |e| switch (e) {
                 error.Cancelled => return if (j.untrusted.load(.acquire)) j.say(.warning, "Fetch stopped: the folder isn't trusted now.", .{}) else j.say(.info, "Fetch cancelled.", .{}),
                 error.OutOfMemory => return error.OutOfMemory,
@@ -490,11 +492,16 @@ fn configValues(a: std.mem.Allocator, io: std.Io, places: git_config.Places, rep
     return out.items;
 }
 
-/// The user's own `fetch.prune` (their git config files, the last one
-/// set); the repository's and `remote.<name>.prune` are `Remote.prune`.
-fn userPrune(a: std.mem.Allocator, io: std.Io, places: git_config.Places) !bool {
-    const v = try configValues(a, io, places, null, "fetch", "prune");
-    return if (v.len > 0) fetch.configBool(v[v.len - 1]) orelse false else false;
+/// Whether a fetch from `remote` prunes, as git decides: its
+/// `remote.<name>.prune`, else `fetch.prune`, each the last set over the
+/// user's git config files then the repository's (`own_config`, read in
+/// an untrusted folder too: pruning runs nothing). (#478 review)
+fn effectivePrune(a: std.mem.Allocator, io: std.Io, places: git_config.Places, own_config: []const u8, remote: []const u8) !bool {
+    const section = try std.fmt.allocPrint(a, "remote \"{s}\"", .{remote});
+    const own = try configValues(a, io, places, own_config, section, "prune");
+    if (own.len > 0) if (fetch.configBool(own[own.len - 1])) |b| return b;
+    const all = try configValues(a, io, places, own_config, "fetch", "prune");
+    return if (all.len > 0) fetch.configBool(all[all.len - 1]) orelse false else false;
 }
 
 /// The user's git config files, then `repo_config`.
@@ -791,7 +798,7 @@ test "sshCommand: an empty or relative XDG_CONFIG_HOME reads ~/.config/git/confi
     }
 }
 
-test "userPrune (#478 review): the user's fetch.prune, the last file's winning" {
+test "effectivePrune (#478 review): remote.<name>.prune over fetch.prune, each the last over the user's files then the repository's" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -799,12 +806,24 @@ test "userPrune (#478 review): the user's fetch.prune, the last file's winning" 
     const home = rb[0..try tmp.dir.realPathFile(std.testing.io, ".", &rb)];
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
+    const a = arena.allocator();
     const places: git_config.Places = .{ .home = home };
-    try std.testing.expect(!try userPrune(arena.allocator(), std.testing.io, places));
+    const repo_config = try std.fmt.allocPrint(a, "{s}/repo-config", .{home});
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "repo-config", .data = "" });
+    try std.testing.expect(!try effectivePrune(a, std.testing.io, places, repo_config, "origin"));
+    // The user's fetch.prune, the last file's winning.
     try tmp.dir.createDirPath(std.testing.io, ".config/git");
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".config/git/config", .data = "[fetch]\n\tprune = false\n" });
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".gitconfig", .data = "[fetch]\n\tprune = true\n" });
-    try std.testing.expect(try userPrune(arena.allocator(), std.testing.io, places));
+    try std.testing.expect(try effectivePrune(a, std.testing.io, places, repo_config, "origin"));
+    // The user's own remote.origin.prune = false over it, origin only.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".gitconfig", .data = "[fetch]\n\tprune = true\n[remote \"origin\"]\n\tprune = false\n" });
+    try std.testing.expect(!try effectivePrune(a, std.testing.io, places, repo_config, "origin"));
+    try std.testing.expect(try effectivePrune(a, std.testing.io, places, repo_config, "backup"));
+    // The user's remote.origin.prune = true over the repository's fetch.prune = false.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".gitconfig", .data = "[remote \"origin\"]\n\tprune = true\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "repo-config", .data = "[fetch]\n\tprune = false\n" });
+    try std.testing.expect(try effectivePrune(a, std.testing.io, places, repo_config, "origin"));
 }
 
 test "sshProgram (#463): GIT_SSH after GIT_SSH_COMMAND and core.sshCommand" {

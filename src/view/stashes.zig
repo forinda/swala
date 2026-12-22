@@ -72,6 +72,9 @@ pub const State = struct {
         s.drop = null;
         s.drop_open = false;
         s.drop_message.clearRetainingCapacity();
+        // Stash Changes asked in the old folder too (#478 review).
+        s.asking = false;
+        s.focus_field = false;
     }
 
     pub fn busy(s: *const State) bool {

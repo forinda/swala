@@ -282,8 +282,9 @@ fn finishStoppable(gpa: std.mem.Allocator, io: std.Io, child: *std.process.Child
 /// How helper `h` runs with `action`, in `a`; null when it can't here.
 /// Through `/bin/sh -c` as git runs it; on Windows (#470) without a
 /// shell: a name as `git credential-<name>`, an absolute path as that
-/// program (to its first word with a program's extension; a path with
-/// spaces and none passed over), their words split at spaces.
+/// program (to its one word with a program's extension; a path with
+/// spaces and none, or several, passed over), their words split at
+/// spaces.
 // ponytail: on Windows a `!` command, or words in quotes, would need Git
 // for Windows' `sh`: passed over (logged); found and used, they'd run.
 pub fn argv(a: std.mem.Allocator, h: []const u8, action: []const u8, windows: bool, git: ?[]const u8) error{OutOfMemory}!?[]const []const u8 {
@@ -299,18 +300,21 @@ pub fn argv(a: std.mem.Allocator, h: []const u8, action: []const u8, windows: bo
     if (h[0] == '!' or std.mem.indexOfAny(u8, h, "\"'") != null) return null;
     var out: std.ArrayList([]const u8) = .empty;
     if (std.fs.path.isAbsoluteWindows(h) or std.fs.path.isAbsolutePosix(h)) {
-        // A path may hold spaces ("C:/Program Files/…"): the program
-        // runs to the first word ending in a program's extension, the
-        // words after it its own. With none and a space, the program
-        // can't be told from its words: passed over, never guessed at
-        // the first space (that would run a planted `C:/Program.exe`,
+        // A path may hold spaces ("C:/Program Files/…"): with a space,
+        // the program runs to the one word ending in a program's
+        // extension, the words after it its own. With none, or more than
+        // one ("C:/tools.exe cache/helper.exe"), which part is the
+        // program can't be told: passed over, never guessed (a shorter
+        // guess would run a planted `C:/Program.exe` or `C:/tools.exe`,
         // CWE-428).
         var end: ?usize = if (std.mem.indexOfAny(u8, h, " \t") == null) h.len else null;
-        var words = std.mem.tokenizeAny(u8, h, " \t");
-        while (words.next()) |w| if (isProgram(w)) {
-            end = words.index;
-            break;
-        };
+        if (end == null) {
+            var words = std.mem.tokenizeAny(u8, h, " \t");
+            while (words.next()) |w| if (isProgram(w)) {
+                if (end != null) return null;
+                end = words.index;
+            };
+        }
         const prog_end = end orelse return null;
         try out.append(a, h[0..prog_end]);
         var rest = std.mem.tokenizeAny(u8, h[prog_end..], " \t");
@@ -543,6 +547,8 @@ test "argv (#470): on Windows a helper runs without a shell: git's own by name, 
         .{ .h = "C:/tools/helper --profile", .want = null },
         .{ .h = "C:/Program Files/helper", .want = null },
         .{ .h = "C:/tools/helper", .want = &.{ "C:/tools/helper", "get" } },
+        // More than one word with a program's extension: ambiguous too.
+        .{ .h = "C:/tools.exe cache/helper.exe", .want = null },
         .{ .h = "!f() { echo x; }; f", .want = null },
         .{ .h = "store --file \"C:/a b\"", .want = null },
     }) |c| {

@@ -241,7 +241,9 @@ fn wellFormed(v: []const u8) bool {
 }
 
 /// The value up to a `#` or `;` outside quotes, trimmed.
-fn cutComment(v: []const u8) []const u8 {
+/// `v` up to a `#` or `;` outside quotes and escapes (an inline comment),
+/// blanks before it trimmed.
+pub fn cutComment(v: []const u8) []const u8 {
     var quoted = false;
     var i: usize = 0;
     while (i < v.len) : (i += 1) switch (v[i]) {

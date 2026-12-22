@@ -336,6 +336,10 @@ pub const View = struct {
     /// A group asked to be the active one by what it drew while
     /// inactive (its change block's Open diff), taken once all are drawn.
     group_wanted: ?usize = null,
+    /// The text to take the keyboard focus next frame (#478 review): a
+    /// page that held it (Review Changes) closed from outside a frame,
+    /// by `swala --remote`'s `open`.
+    focus_text: bool = false,
     /// Completion at the caret (#226).
     completion: @import("view/completion.zig").State = .{},
     /// A plugin suggested for the file shown (#217).
@@ -1574,6 +1578,10 @@ pub const View = struct {
                 f.redrawIn(0);
             } else if (!v.diff_view.shown) f.focus(here_id);
         } else try v.drawText(f, metrics, here, notice_h, here_id, moved);
+        if (v.focus_text) {
+            v.focus_text = false;
+            f.focus(here_id);
+        }
         f.popId();
         // After the text: it comes first in the Tab order.
         if (try regionBuild(v, f, .status_bar, @import("view/status_bar.zig").build, status_rect)) |a| {

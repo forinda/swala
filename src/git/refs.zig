@@ -196,8 +196,9 @@ pub fn readConfig(a: std.mem.Allocator, repo: *Repo) ![]u8 {
 }
 
 /// The ref `branch` tracks, from `branch.<name>.remote` and `.merge`:
-/// `.merge` through the remote's fetch refspecs (as git's `@{upstream}`;
-/// none mapping it, none). A remote with no fetch refspecs at all:
+/// `.merge` through the remote's fetch refspecs (as git's `@{upstream}`:
+/// the first with a destination that maps it, negative ones passed
+/// over; none mapping it, none). A remote with no fetch refspecs at all:
 /// `refs/remotes/<remote>/<branch>`, git's default one.
 fn upstreamOf(a: std.mem.Allocator, config: []const u8, branch: []const u8) ?[]const u8 {
     const section = std.fmt.allocPrint(a, "branch \"{s}\"", .{branch}) catch return null;
@@ -213,9 +214,15 @@ fn upstreamOf(a: std.mem.Allocator, config: []const u8, branch: []const u8) ?[]c
     const up = if (specs.items.len == 0)
         std.fmt.allocPrint(a, "refs/remotes/{s}/{s}", .{ remote, merge["refs/heads/".len..] }) catch return null
     else blk: {
+        // git's upstream lookup, not fetch's selection: negative
+        // refspecs and ones with no destination are passed over, never
+        // ending it (#478 review).
         const buf = a.alloc(u8, 512) catch return null;
-        const got = @import("fetch.zig").mapThrough(specs.items, buf, merge) orelse return null;
-        break :blk got.dst;
+        for (specs.items) |spec| {
+            if (spec.negative or spec.dst.len == 0) continue;
+            if (spec.map(buf, merge)) |d| break :blk d;
+        }
+        return null;
     };
     return if (up.len > 0 and Repo.validRefName(up)) up else null;
 }
@@ -1380,4 +1387,11 @@ test "upstreamOf (#478 review): branch.<name>.merge mapped through the remote's 
     try testing.expect(upstreamOf(a, remote ++ "[branch \"side\"]\n\tremote = origin\n\tmerge = refs/heads/side\n", "side") == null);
     // A local upstream as it is.
     try testing.expectEqualStrings("refs/heads/main", upstreamOf(a, "[branch \"x\"]\n\tremote = .\n\tmerge = refs/heads/main\n", "x").?);
+    // A negative refspec, or one with no destination, before the usual
+    // one: passed over, as git's @{upstream} (it fetches nothing there,
+    // but the upstream is still origin/main).
+    for ([_][]const u8{ "^refs/heads/main", "refs/heads/main" }) |first| {
+        const c = try std.fmt.allocPrint(a, "[remote \"origin\"]\n\turl = x\n\tfetch = {s}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n", .{first});
+        try testing.expectEqualStrings("refs/remotes/origin/main", upstreamOf(a, try std.mem.concat(a, u8, &.{ c, branch }), "main").?);
+    }
 }

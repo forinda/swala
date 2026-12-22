@@ -382,8 +382,11 @@ fn section(gpa: std.mem.Allocator, a: std.mem.Allocator, out: *std.ArrayList(u8)
         const t = std.mem.trimEnd(u8, line, "\r");
         const l = std.mem.trimStart(u8, t, " \t");
         if (l.len > 0 and (l[0] == '#' or l[0] == ';')) continue;
+        // An inline comment's own backslash continues nothing (#478
+        // review): the line read without it.
+        const v = git_config.cutComment(t);
         var n: usize = 0;
-        while (n < t.len and t[t.len - 1 - n] == '\\') n += 1;
+        while (n < v.len and v[v.len - 1 - n] == '\\') n += 1;
         if (n % 2 == 1) return error.Unsupported;
     }
     // Which keys go (removing): the branch's `remote` (with `merge`) and
@@ -790,4 +793,10 @@ test "a value continued on the next line (a trailing backslash) in a section the
     const out = try edited(testing.allocator, fine, .{ .rename = .{ "origin", "up" } });
     defer testing.allocator.free(out);
     try testing.expectEqualStrings("[core]\n\tx = a\\\nb\n[remote \"up\"]\n\turl = c:\\\\\n", out);
+    // A backslash ending an inline comment continues nothing: renamed,
+    // as git renames it (#478 review).
+    const commented = "[remote \"origin\"]\n\turl = x\n[branch \"main\"]\n\tremote = origin # was upstream\\\n\tmerge = refs/heads/main\n";
+    const renamed = try edited(testing.allocator, commented, .{ .rename = .{ "origin", "up" } });
+    defer testing.allocator.free(renamed);
+    try testing.expect(std.mem.indexOf(u8, renamed, "[remote \"up\"]") != null);
 }

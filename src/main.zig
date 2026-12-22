@@ -1035,7 +1035,9 @@ const App = struct {
         defer app.lock.unlock(app.io);
         defer if (app.ui) |u| u.wake();
         const fs = app.files orelse return "this swala has no tabs";
-        // Review Changes would hide the file's text (#478 review).
+        // Review Changes would hide the file's text (#478 review), and
+        // its list held the keys: the text takes them next frame.
+        if (app.view.review.shown) app.view.focus_text = true;
         app.view.review.shown = false;
         for (paths, serials) |p, *serial| {
             const opened = app.view.openFile(p) catch false;
@@ -3669,6 +3671,25 @@ test "--wait over --remote (#427): open shows each file in a tab, as git-commit 
     var b3: [std.fs.max_path_bytes]u8 = undefined;
     const why = App.remoteOpen(&r.app, arena.allocator(), &.{try r.path(&b3, "gone")}, serials[0..1]).?;
     try std.testing.expect(std.mem.indexOf(u8, why, "gone: not opened") != null);
+}
+
+test "--wait over --remote (#478 review): Review Changes closed by an open hands the keys to the file's text" {
+    var r: WaitRig = undefined;
+    try r.init();
+    defer r.deinit();
+    const harness = @import("view/test_harness.zig");
+    try harness.runJsonForTest(&r.h.view, "{\"review_changes\": {}}");
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(r.h.view.review.shown);
+    var b1: [std.fs.max_path_bytes]u8 = undefined;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var serials: [1]u64 = undefined;
+    try std.testing.expectEqual(null, App.remoteOpen(&r.app, arena.allocator(), &.{try r.path(&b1, "a.txt")}, &serials));
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(harness.nodeOf(&r.h.ui, .document, "text").?.state.focused);
 }
 
 test "--wait's own window (#427): it closes once its files and those others opened in it are closed, asked once" {

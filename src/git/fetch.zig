@@ -476,21 +476,30 @@ fn pruned(a: std.mem.Allocator, repo: *Repo, remote: Remote, listed: []const pro
     for (list.remote) |b| {
         var nb: [512]u8 = undefined;
         const local = std.fmt.bufPrint(&nb, "refs/remotes/{s}", .{b.name}) catch continue;
-        for (remote.fetch) |spec| {
+        // Stale when some refspec maps a source here and none of those
+        // sources is on the remote any more: another refspec's source
+        // still there keeps it (#478 review), as git's prune does.
+        var stale_buf: [512]u8 = undefined;
+        var stale: ?[]const u8 = null;
+        const kept = specs: for (remote.fetch) |spec| {
             var sb: [512]u8 = undefined;
             const src = spec.unmap(&sb, local) orelse continue;
             // Mapped here from that source, not by another refspec first.
             var mb: [512]u8 = undefined;
-            const m = mapThrough(remote.fetch, &mb, src) orelse break;
-            if (!std.mem.eql(u8, m.dst, local)) break;
+            const m = mapThrough(remote.fetch, &mb, src) orelse continue;
+            if (!std.mem.eql(u8, m.dst, local)) continue;
             for (listed) |r| {
-                if (std.mem.eql(u8, r.name, src)) break;
-            } else {
-                try updates.append(a, .{ .name = try a.dupe(u8, local), .from = try a.dupe(u8, src), .old = b.oid, .new = b.oid, .how = .pruned });
-                try forced.append(a, false);
+                if (std.mem.eql(u8, r.name, src)) break :specs true;
             }
-            break;
-        }
+            if (stale == null and src.len <= stale_buf.len) {
+                @memcpy(stale_buf[0..src.len], src);
+                stale = stale_buf[0..src.len];
+            }
+        } else false;
+        if (!kept) if (stale) |src| {
+            try updates.append(a, .{ .name = try a.dupe(u8, local), .from = try a.dupe(u8, src), .old = b.oid, .new = b.oid, .how = .pruned });
+            try forced.append(a, false);
+        };
     }
 }
 
@@ -1253,6 +1262,31 @@ test "prune (#478 review): the user's fetch.prune, under the repository's fetch.
     for (f.updates) |u| {
         if (u.how == .pruned and std.mem.eql(u8, u.name, "refs/remotes/origin/side")) break;
     } else return error.TestUnexpectedResult;
+}
+
+test "prune (#478 review): a tracking ref another refspec's source still makes is kept, as git keeps it" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var rig: Rig = .{ .tmp = undefined };
+    try rig.init();
+    defer rig.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(testing.allocator);
+    _ = try rig.run(&out);
+    // refs/archive/* first, then the usual: origin/main comes from
+    // refs/heads/main, which is there; refs/archive/main never was.
+    try git(rig.dst, &.{ "config", "--unset-all", "remote.origin.fetch" });
+    try git(rig.dst, &.{ "config", "--add", "remote.origin.fetch", "+refs/archive/*:refs/remotes/origin/*" });
+    try git(rig.dst, &.{ "config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*" });
+    try git(rig.dst, &.{ "config", "remote.origin.prune", "true" });
+    _ = try rig.run(&out);
+    const still = try runOut(rig.dst, &.{ "rev-parse", "--verify", "-q", "refs/remotes/origin/main" });
+    defer testing.allocator.free(still);
+    try testing.expect(still.len > 0);
+    // Its source gone too: pruned.
+    try git(rig.srv, &.{ "branch", "-q", "-D", "side" });
+    _ = try rig.run(&out);
+    try testing.expect(std.mem.indexOf(u8, out.items, "refs/remotes/origin/side") != null);
+    try testing.expectError(error.GitFailed, git(rig.dst, &.{ "rev-parse", "--verify", "-q", "refs/remotes/origin/side" }));
 }
 
 test "tags (#463): one already here is never moved unless its refspec forces it" {
