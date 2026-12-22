@@ -1035,6 +1035,8 @@ const App = struct {
         defer app.lock.unlock(app.io);
         defer if (app.ui) |u| u.wake();
         const fs = app.files orelse return "this swala has no tabs";
+        // Review Changes would hide the file's text (#478 review).
+        app.view.review.shown = false;
         for (paths, serials) |p, *serial| {
             const opened = app.view.openFile(p) catch false;
             const o = (if (opened) fs.find(p) else null) orelse
@@ -3647,7 +3649,10 @@ test "--wait over --remote (#427): open shows each file in a tab, as git-commit 
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var serials: [2]u64 = undefined;
+    // Review Changes shown (#478 review): closed, so the file's text shows.
+    r.h.view.review.shown = true;
     try std.testing.expectEqual(null, App.remoteOpen(&r.app, arena.allocator(), &.{ other, msg }, &serials));
+    try std.testing.expect(!r.h.view.review.shown);
     const fs = &r.p.files.?;
     const o = fs.bySerial(serials[1]).?;
     try std.testing.expectEqual(&o.doc, r.h.view.document.?); // the last shown

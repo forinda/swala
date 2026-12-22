@@ -333,6 +333,9 @@ pub const View = struct {
     group_focus: bool = false,
     /// Drawing an editor group not active.
     drawing_other: bool = false,
+    /// A group asked to be the active one by what it drew while
+    /// inactive (its change block's Open diff), taken once all are drawn.
+    group_wanted: ?usize = null,
     /// Completion at the caret (#226).
     completion: @import("view/completion.zig").State = .{},
     /// A plugin suggested for the file shown (#217).
@@ -1513,6 +1516,11 @@ pub const View = struct {
             groups.activate(v, k);
             defer groups.activate(v, was);
             try v.drawOther(f, metrics, col, notice_h, k);
+        }
+        if (v.group_wanted) |k| {
+            v.group_wanted = null;
+            groups.focus(v, k);
+            f.redrawIn(0);
         }
         const here = cols[v.group];
         const here_id = groups.idOf(v, v.group);

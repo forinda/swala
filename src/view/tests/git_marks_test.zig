@@ -240,3 +240,43 @@ test "git marks (#470): a group's change block stays its own while another group
     try std.testing.expectEqual(block.bounds.x, kept.bounds.x);
     try std.testing.expectEqual(null, h.view.change_block); // the active group's: none
 }
+
+test "git marks (#470 review): Open diff on an inactive group's change block shows that group's file's diff" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(900, 400, 1);
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 5 } });
+    try h.view.run(.{ .insert = .{ .text = "one\ntwo\n" } });
+    try settle(&h);
+    const first = h.view.document.?;
+    h.key(.backslash, .{ .ctrl = true });
+    try h.frame();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    var other_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&other_buf, "{s}/untracked.txt", .{root})));
+    try settle(&h);
+    h.key(.@"1", .{ .ctrl = true });
+    try h.frame();
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    @import("../input.zig").showChange(&h.view);
+    try h.frame();
+    h.key(.@"2", .{ .ctrl = true });
+    for (0..3) |_| try h.frame();
+    try std.testing.expectEqual(1, h.view.group);
+    // Open diff in the first group's block: its file's diff, its group active.
+    h.clickNode(.button, "Open diff");
+    for (0..2) |_| try h.frame();
+    try std.testing.expect(h.view.diff_view.shown);
+    try std.testing.expectEqual(0, h.view.group);
+    try std.testing.expectEqual(first, h.view.document.?);
+}

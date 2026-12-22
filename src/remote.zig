@@ -122,8 +122,9 @@ pub fn handle(arena: std.mem.Allocator, h: Handler, line: []const u8) error{OutO
         return try std.fmt.allocPrint(arena, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{s}}}", .{ std.json.fmt(i, .{}), result });
     }
     if (std.mem.eql(u8, method.string, "open") or std.mem.eql(u8, method.string, "waiting")) {
-        const i = id orelse return null;
-        return try waitRequest(arena, h, i, method.string, params);
+        // A notification is still run (JSON-RPC 2.0 § 4.1), its reply dropped.
+        const reply = try waitRequest(arena, h, id orelse .null, method.string, params);
+        return if (id == null) null else reply;
     }
     return try failure(arena, id orelse return null, -32601, "no such method (list_commands, run_command, info, open, waiting)");
 }
@@ -588,6 +589,24 @@ test "a notification gets no reply, not even for bad params" {
         "{\"method\":\"run_command\",\"params\":{}}",
         "{\"method\":\"run_command\",\"params\":{\"name\":\"x\",\"author\":-1}}",
     }) |line| try testing.expectEqual(null, try handle(arena.allocator(), t.handler(), line));
+}
+
+test "a notification is still run (JSON-RPC 2.0): open opens, with no reply" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const Fake = struct {
+        var opened: usize = 0;
+        fn open(_: *anyopaque, _: std.mem.Allocator, paths: []const []const u8, serials: []u64) ?[]const u8 {
+            opened += paths.len;
+            @memset(serials, 1);
+            return null;
+        }
+    };
+    var t: TestHandler = .{};
+    var h = t.handler();
+    h.open = Fake.open;
+    try testing.expectEqual(null, try handle(arena.allocator(), h, "{\"jsonrpc\":\"2.0\",\"method\":\"open\",\"params\":{\"paths\":[\"/r/a\"]}}"));
+    try testing.expectEqual(1, Fake.opened);
 }
 
 test "the socket is the user's only (0600), whatever the umask" {
