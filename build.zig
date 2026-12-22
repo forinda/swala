@@ -53,6 +53,11 @@ pub fn build(b: *std.Build) void {
     const probe_host = b.addExecutable(.{ .name = "grammar-probe", .root_module = b.createModule(.{ .root_source_file = b.path("src/probe_host.zig"), .target = target, .optimize = optimize }) });
     addTreeSitter(b, probe_host.root_module, target, optimize);
     options.addOptionPath("probe_host", probe_host.getEmittedBin());
+    // A fake `ssh` for the git transport's tests on every system (#464):
+    // runs the remote's git service here (a shell script doesn't run on
+    // Windows).
+    const fake_ssh = b.addExecutable(.{ .name = "fake-ssh", .root_module = b.createModule(.{ .root_source_file = b.path("src/git/testdata/fake_ssh.zig"), .target = target, .optimize = optimize }) });
+    options.addOptionPath("fake_ssh", fake_ssh.getEmittedBin());
     // The desktop entry, for main.zig's test of it.
     swala.root_module.addAnonymousImport("desktop_entry", .{ .root_source_file = b.path("assets/io.github.forinda.swala.desktop") });
     // The shipped settings, for config.zig's test that they're the defaults.

@@ -669,7 +669,8 @@ fn headNames(repo: *Repo, dir: []const u8, self: []const u8, name: []const u8) E
     return std.mem.startsWith(u8, t, "ref: refs/heads/") and std.mem.eql(u8, t["ref: refs/heads/".len..], name);
 }
 
-fn takeConfig(repo: *Repo) Error!FileLock {
+/// The repository's `config` locked (`config.lock`).
+pub fn takeConfig(repo: *Repo) Error!FileLock {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     return FileLock.take(repo, std.fmt.bufPrint(&buf, "{s}/config", .{repo.common_dir}) catch return error.Unwritable);
 }
@@ -805,7 +806,7 @@ fn writeTracking(gpa: std.mem.Allocator, out: *std.ArrayList(u8), remote: []cons
 
 /// A value as git writes it: quoted when a `#` or `;` would start a
 /// comment, `"` and `\\` escaped.
-fn writeValue(gpa: std.mem.Allocator, out: *std.ArrayList(u8), v: []const u8) !void {
+pub fn writeValue(gpa: std.mem.Allocator, out: *std.ArrayList(u8), v: []const u8) !void {
     const quote = std.mem.indexOfAny(u8, v, "#;\"\\") != null;
     if (quote) try out.append(gpa, '"');
     for (v) |c| {
@@ -841,14 +842,14 @@ fn isComment(tail: []const u8) bool {
 
 /// `<path>.lock` held: created exclusively, renamed over `path` to
 /// commit, deleted when dropped uncommitted.
-const FileLock = struct {
+pub const FileLock = struct {
     path: [std.fs.max_path_bytes]u8 = undefined,
     path_len: usize = 0,
     lock: [std.fs.max_path_bytes]u8 = undefined,
     lock_len: usize = 0,
     held: bool = false,
 
-    fn take(repo: *Repo, path: []const u8) Error!FileLock {
+    pub fn take(repo: *Repo, path: []const u8) Error!FileLock {
         var l: FileLock = .{};
         if (path.len + 5 > l.lock.len) return error.Unwritable;
         @memcpy(l.path[0..path.len], path);
@@ -866,7 +867,7 @@ const FileLock = struct {
         return l;
     }
 
-    fn commit(l: *FileLock, repo: *Repo, data: []const u8) Error!void {
+    pub fn commit(l: *FileLock, repo: *Repo, data: []const u8) Error!void {
         const cwd = std.Io.Dir.cwd();
         const lp = l.lock[0..l.lock_len];
         cwd.writeFile(repo.io, .{ .sub_path = lp, .data = data }) catch return error.Unwritable;
@@ -874,7 +875,7 @@ const FileLock = struct {
         l.held = false;
     }
 
-    fn drop(l: *FileLock, repo: *Repo) void {
+    pub fn drop(l: *FileLock, repo: *Repo) void {
         if (l.held) std.Io.Dir.cwd().deleteFile(repo.io, l.lock[0..l.lock_len]) catch {};
         l.held = false;
     }

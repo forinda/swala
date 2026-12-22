@@ -65,6 +65,10 @@ pub fn take(v: *View, o: SourceControl.Outcome) !bool {
         .cancel_fetch => v.fetcher.cancel(),
         .push => try @import("fetching.zig").requestPush(v),
         .push_tags => try @import("fetching.zig").requestPushTags(v),
+        .pull => try @import("fetching.zig").requestPull(v),
+        .sync => try @import("fetching.zig").requestSync(v),
+        .publish => try @import("fetching.zig").requestPublish(v),
+        .remotes => |at| try @import("remotes.zig").show(v, at),
         .stage => |file| try stage.stageAt(v, file.full, file.rel, true),
         .unstage => |file| try stage.stageAt(v, file.full, file.rel, false),
         .stage_all, .unstage_all => {
@@ -89,6 +93,8 @@ pub fn take(v: *View, o: SourceControl.Outcome) !bool {
         },
         .roll_back => |file| try ask(v, .{ .all = false, .code = file.code }, file.full, file.rel),
         .roll_back_all => try ask(v, .{ .all = true }, "", ""),
+        .stash_ask, .stash_staged, .stash_apply, .stash_pop, .stash_drop, .show_stash => try @import("stashes.zig").take(v, o),
+        .open_worktree => |w| try @import("worktrees.zig").choose(v, w.path, w.unopenable, w.current),
     }
     return false;
 }

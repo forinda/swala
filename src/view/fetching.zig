@@ -13,13 +13,21 @@
 //! `git.autofetchPeriod`) while a trusted folder in a repository is
 //! open, saying only a failure.
 //!
+//! Pull and Sync (#453): `pull` fetches the branch's upstream remote on
+//! the thread, then fast-forwards the branch on the frame's
+//! (`branches.fastForward`: refused, naming the files, when local changes
+//! or unsaved edits would be lost); a branch that has diverged from its
+//! upstream is said and left to git (as `git pull --ff-only`). `sync`
+//! pulls, then pushes once the branch is at or past its upstream, one
+//! notice saying both. `publish_branch` pushes a branch with no upstream
+//! and makes it track the remote's.
+//!
 //! What runs programs comes from the user, or from the folder only when
 //! it's trusted (#152): `GIT_SSH_COMMAND`, `core.sshCommand` and
 //! `credential.helper` from the user's git config files, and from the
 //! repository's own config only in a trusted folder.
 // ponytail: every remote, one after another; no picking one (`git fetch
-// <remote>`) until the remotes view (#454); `GIT_SSH` (a program, not a
-// command) isn't read.
+// <remote>`) until the remotes view (#454).
 
 const std = @import("std");
 const zui = @import("zui");
@@ -70,10 +78,28 @@ pub const Fetcher = struct {
         if (fe.job) |j| j.cancel.cancel();
     }
 
-    /// What the job under way does: "fetch" or "push".
+    /// What the job under way does: "fetch", "push", "pull" or "sync".
     pub fn doing(fe: *const Fetcher) []const u8 {
         const j = fe.job orelse return "fetch";
-        return if (j.op == .fetch) "fetch" else "push";
+        if (j.of_sync) return "sync";
+        return switch (j.op) {
+            .fetch => "fetch",
+            .push, .force_push, .publish, .push_tags, .delete_remote => "push",
+            .pull => "pull",
+            .sync => "sync",
+        };
+    }
+
+    /// The same as a button's word: "Fetch", "Push", "Pull", "Sync".
+    pub fn verb(fe: *const Fetcher) []const u8 {
+        const j = fe.job orelse return "Fetch";
+        if (j.of_sync) return "Sync";
+        return switch (j.op) {
+            .fetch => "Fetch",
+            .push, .force_push, .publish, .push_tags, .delete_remote => "Push",
+            .pull => "Pull",
+            .sync => "Sync",
+        };
     }
 };
 
@@ -114,13 +140,30 @@ const Job = struct {
     said_buf: [600]u8 = undefined,
     said_len: usize = 0,
     tone: Tone = .info,
+    /// Pull and Sync: the upstream fetched, the branch (in `ff_buf`) to
+    /// fast-forward on the frame's thread.
+    ff_buf: [256]u8 = undefined,
+    ff_len: usize = 0,
+    /// Sync's push: what its pull said, said before the push's own words.
+    prefix_buf: [600]u8 = undefined,
+    prefix_len: usize = 0,
+    /// Sync's push: the job is still the Sync the person pressed.
+    of_sync: bool = false,
+    /// Pull: the repository fetched into (its git folder), which the
+    /// fast-forward must find again (#453 review).
+    git_dir_buf: [std.fs.max_path_bytes]u8 = undefined,
+    git_dir_len: usize = 0,
+    /// Sync's push: the branch pulled, which HEAD must still be on.
+    expect_buf: [256]u8 = undefined,
+    expect_len: usize = 0,
 
     const Tone = enum { info, warning, none };
 
     fn run(j: *Job) void {
         switch (j.op) {
             .fetch => j.work() catch |e| j.say(.warning, "Fetch failed: {t}.", .{e}),
-            .push, .force_push, .push_tags, .delete_remote => j.pushWork() catch |e| j.say(.warning, "Push failed: {t}.", .{e}),
+            .push, .force_push, .publish, .push_tags, .delete_remote => j.pushWork() catch |e| j.say(.warning, "Push failed: {t}.", .{e}),
+            .pull, .sync => j.pullWork() catch |e| j.say(.warning, "Pull failed: {t}.", .{e}),
         }
         j.done.store(true, .release);
         j.wake.call(j.wake.ctx);
@@ -136,7 +179,11 @@ const Job = struct {
         while (!j.lock.tryLock()) std.atomic.spinLoopHint();
         defer j.lock.unlock();
         var w: std.Io.Writer = .fixed(&j.progress_buf);
-        w.print("{s} {s}", .{ if (j.op == .fetch) "Fetching" else "Pushing to", j.remote_buf[0..j.remote_len] }) catch {};
+        w.print("{s} {s}", .{ switch (j.op) {
+            .fetch => "Fetching",
+            .pull, .sync => "Pulling from",
+            .push, .force_push, .publish, .push_tags, .delete_remote => "Pushing to",
+        }, j.remote_buf[0..j.remote_len] }) catch {};
         if (text.len > 0) w.print(": {s}", .{text}) catch {};
         j.progress_len = w.buffered().len;
     }
@@ -187,11 +234,16 @@ const Job = struct {
         } else {
             const head = repo.head(&hb) catch return j.say(.warning, "Nothing to push: HEAD doesn't read.", .{});
             if (head.branch) |b| branch = b else if (j.op != .push_tags) return j.say(.warning, "Nothing to push: HEAD isn't on a branch (detached).", .{});
+            if (j.expect_len > 0 and !std.mem.eql(u8, branch, j.expect_buf[0..j.expect_len]))
+                return j.say(.warning, "Not pushed: {s} isn't checked out now (HEAD is on {s}).", .{ j.expect_buf[0..j.expect_len], if (branch.len > 0) branch else "a detached commit" });
             const config = @import("../git/refs.zig").readConfig(a, &repo) catch "";
+            const section = if (branch.len > 0) try std.fmt.allocPrint(a, "branch \"{s}\"", .{branch}) else "";
             // The branch's own remote when it names one, and only that one:
             // origin or the only remote stand in only when it names none
             // (#469).
-            const named = if (branch.len > 0) try git_config.get(a, config, try std.fmt.allocPrint(a, "branch \"{s}\"", .{branch}), "remote") else null;
+            const named = if (branch.len > 0) try git_config.get(a, config, section, "remote") else null;
+            if (j.op == .publish) if (named) |n| if (try git_config.get(a, config, section, "merge")) |m|
+                return j.say(.info, "{s} is published already: it tracks {s}/{s}. Push sends its commits.", .{ branch, n, if (std.mem.startsWith(u8, m, "refs/heads/")) m["refs/heads/".len..] else m });
             const want = named orelse "origin";
             remote = for (remotes) |r| {
                 if (std.mem.eql(u8, r.name, want)) break r;
@@ -224,10 +276,11 @@ const Job = struct {
         var p: push.Push = .{ .arena = .init(j.gpa) };
         defer p.deinit();
         const opts: push.Options = .{ .force = j.op == .force_push, .default = default, .push_options = all_options[first..], .transport = .{
-            .ssh = .{ .command = command, .program = j.ssh_program, .environ = &j.env },
+            .ssh = .{ .command = command, .program = sshProgram(&j.env, command, j.ssh_program), .environ = &j.env },
             .http = .{ .helpers = helpers, .environ = &j.env },
             .progress = .{ .ctx = j, .say = heard },
             .cancel = &j.cancel,
+            .allow_local = j.trusted,
         } };
         (switch (j.op) {
             .push_tags => push.pushTags(j.gpa, j.io, &repo, remote, opts, &p),
@@ -262,6 +315,57 @@ const Job = struct {
         }
     }
 
+    /// Pull's first half (#453): the remote the branch's upstream is on
+    /// fetched (as `git pull` fetches it); the branch named in `ff_buf`
+    /// for the frame to fast-forward. A local upstream (`.`) fetches
+    /// nothing.
+    fn pullWork(j: *Job) !void {
+        var repo = (Repo.discover(j.gpa, j.io, j.root, .{}) catch null) orelse return j.say(.warning, "Nothing to pull: this folder isn't in a Git repository.", .{});
+        defer repo.deinit();
+        var arena: std.heap.ArenaAllocator = .init(j.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var hb: [512]u8 = undefined;
+        const head = repo.head(&hb) catch return j.say(.warning, "Nothing to pull: HEAD doesn't read.", .{});
+        const branch = head.branch orelse return j.say(.warning, "Nothing to pull into: HEAD isn't on a branch (detached).", .{});
+        if (branch.len > j.ff_buf.len) return j.say(.warning, "Not pulled: the branch's name is too long.", .{});
+        const config = @import("../git/refs.zig").readConfig(a, &repo) catch "";
+        const section = try std.fmt.allocPrint(a, "branch \"{s}\"", .{branch});
+        const named = try git_config.get(a, config, section, "remote");
+        if (named == null or (try git_config.get(a, config, section, "merge")) == null)
+            return j.say(.info, "Not pulled: {s} has no upstream. Publish it, or set its upstream first.", .{branch});
+        if (!std.mem.eql(u8, named.?, ".")) {
+            const remotes = try fetch.remotes(a, &repo);
+            const remote = for (remotes) |r| {
+                if (std.mem.eql(u8, r.name, named.?)) break r;
+            } else return j.say(.warning, "Not pulled: {s}'s upstream is on {s}, which isn't one of this repository's remotes.", .{ branch, named.? });
+            const repo_config = if (j.trusted) try std.fmt.allocPrint(a, "{s}/config", .{repo.common_dir}) else null;
+            const helpers = try credential.helpers(a, j.io, j.places, repo_config);
+            const command = try sshCommand(a, j.io, &j.env, j.places, repo_config);
+            j.remote_len = @min(remote.name.len, j.remote_buf.len);
+            @memcpy(j.remote_buf[0..j.remote_len], remote.name[0..j.remote_len]);
+            j.setProgress("");
+            var f: fetch.Fetch = .{ .arena = .init(j.gpa) };
+            defer f.deinit();
+            fetch.fetch(j.gpa, j.io, &repo, remote, .{
+                .ssh = .{ .command = command, .program = sshProgram(&j.env, command, j.ssh_program), .environ = &j.env },
+                .http = .{ .helpers = helpers, .environ = &j.env },
+                .progress = .{ .ctx = j, .say = heard },
+                .cancel = &j.cancel,
+                .allow_local = j.trusted,
+            }, &f) catch |e| return switch (e) {
+                error.Cancelled => if (j.untrusted.load(.acquire)) j.say(.warning, "Pull stopped: the folder isn't trusted now.", .{}) else j.say(.info, "Pull cancelled.", .{}),
+                error.OutOfMemory => error.OutOfMemory,
+                error.Unsupported, error.Failed => j.say(.warning, "Not pulled: couldn't fetch {s}: {s}.", .{ remote.name, f.why() }),
+            };
+        }
+        if (repo.git_dir.len > j.git_dir_buf.len) return j.say(.warning, "Not pulled: the repository's path is too long.", .{});
+        @memcpy(j.git_dir_buf[0..repo.git_dir.len], repo.git_dir);
+        j.git_dir_len = repo.git_dir.len;
+        @memcpy(j.ff_buf[0..branch.len], branch);
+        j.ff_len = branch.len;
+    }
+
     fn work(j: *Job) !void {
         var repo = (Repo.discover(j.gpa, j.io, j.root, .{}) catch null) orelse return j.say(.warning, "Nothing to fetch: this folder isn't in a Git repository.", .{});
         defer repo.deinit();
@@ -274,6 +378,7 @@ const Job = struct {
         const helpers = try credential.helpers(a, j.io, j.places, repo_config);
         const command = try sshCommand(a, j.io, &j.env, j.places, repo_config);
         var made: usize = 0;
+        var pruned: usize = 0;
         var moved: usize = 0;
         var refused: std.ArrayList([]const u8) = .empty;
         var held: std.ArrayList([]const u8) = .empty;
@@ -286,10 +391,11 @@ const Job = struct {
             var f: fetch.Fetch = .{ .arena = .init(j.gpa) };
             defer f.deinit();
             fetch.fetch(j.gpa, j.io, &repo, remote, .{
-                .ssh = .{ .command = command, .program = j.ssh_program, .environ = &j.env },
+                .ssh = .{ .command = command, .program = sshProgram(&j.env, command, j.ssh_program), .environ = &j.env },
                 .http = .{ .helpers = helpers, .environ = &j.env },
                 .progress = .{ .ctx = j, .say = heard },
                 .cancel = &j.cancel,
+                .allow_local = j.trusted,
             }, &f) catch |e| switch (e) {
                 error.Cancelled => return if (j.untrusted.load(.acquire)) j.say(.warning, "Fetch stopped: the folder isn't trusted now.", .{}) else j.say(.info, "Fetch cancelled.", .{}),
                 error.OutOfMemory => return error.OutOfMemory,
@@ -305,11 +411,12 @@ const Job = struct {
                 .fast_forward, .forced => moved += 1,
                 .refused => try refused.append(a, try a.dupe(u8, @import("../scm_panel.zig").shortRef(u.name))),
                 .checked_out => try held.append(a, try a.dupe(u8, @import("../scm_panel.zig").shortRef(u.name))),
+                .pruned => pruned += 1,
                 .unchanged => {},
             };
         }
         var w: std.Io.Writer = .fixed(&j.said_buf);
-        if (made + moved == 0 and refused.items.len == 0 and held.items.len == 0 and failed.items.len == 0) {
+        if (made + moved + pruned == 0 and refused.items.len == 0 and held.items.len == 0 and failed.items.len == 0) {
             w.writeAll("Fetched: everything was up to date.") catch {};
         } else if (fetched > 0) {
             w.writeAll("Fetched:") catch {};
@@ -320,6 +427,10 @@ const Job = struct {
             }
             if (made > 0) {
                 w.print("{s} {d} new", .{ if (any) "," else "", made }) catch {};
+                any = true;
+            }
+            if (pruned > 0) {
+                w.print("{s} {d} pruned (gone from the remote)", .{ if (any) "," else "", pruned }) catch {};
                 any = true;
             }
             if (!any) w.writeAll(" nothing new") catch {};
@@ -390,6 +501,16 @@ fn sshCommand(a: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.
     return found;
 }
 
+/// The program run for SSH when there's no command: `GIT_SSH` (a
+/// program, not a command: run without a shell), read after
+/// `GIT_SSH_COMMAND` and `core.sshCommand` as git reads it (#463), else
+/// `default` ("ssh").
+fn sshProgram(env: *const std.process.Environ.Map, command: ?[]const u8, default: []const u8) []const u8 {
+    if (command != null) return default;
+    if (env.get("GIT_SSH")) |p| if (p.len > 0) return p;
+    return default;
+}
+
 /// The `fetch` command: every remote fetched, on a thread; said when
 /// one runs already.
 pub fn request(v: *View) !void {
@@ -398,7 +519,24 @@ pub fn request(v: *View) !void {
     start(v, false) catch |e| v.say(.warning, "Fetch couldn't start: {t}.", .{e});
 }
 
-pub const Op = enum { fetch, push, force_push, push_tags, delete_remote };
+pub const Op = enum { fetch, push, force_push, pull, sync, publish, push_tags, delete_remote };
+
+/// The `pull` command (#453): the upstream fetched, then the branch
+/// fast-forwarded to it.
+pub fn requestPull(v: *View) !void {
+    return requestOp(v, .pull);
+}
+
+/// `sync`: pulled, then pushed.
+pub fn requestSync(v: *View) !void {
+    return requestOp(v, .sync);
+}
+
+/// `publish_branch`: a branch with no upstream pushed and made to track
+/// the remote's.
+pub fn requestPublish(v: *View) !void {
+    return requestOp(v, .publish);
+}
 
 /// The `push` command (#452): the branch checked out pushed to its
 /// upstream, or published when it has none.
@@ -425,16 +563,17 @@ pub fn requestDeleteRemote(v: *View, name: []const u8, remote: []const u8, branc
     if (v.fetcher.busy()) return v.say(.info, "A fetch or push is under way: try again once it's done.", .{});
     if (!v.hasProject()) return;
     if (remote.len > 64 or branch.len > 256) return v.say(.warning, "Not deleted: the name is too long.", .{});
-    startOpOn(v, false, .delete_remote, name, .{ .remote = remote, .branch = branch, .confirmed = confirmed }) catch |e| v.say(.warning, "The delete couldn't start: {t}.", .{e});
+    startOpOn(v, false, .delete_remote, "", name, .{ .remote = remote, .branch = branch, .confirmed = confirmed }) catch |e| v.say(.warning, "The delete couldn't start: {t}.", .{e});
 }
 
 /// What a delete was confirmed as.
 const Confirmed = struct { remote: []const u8 = "", branch: []const u8 = "", confirmed: @import("../git/object.zig").Oid = @splat(0) };
 
 fn requestOp(v: *View, op: Op) !void {
-    if (v.fetcher.busy()) return v.say(.info, "A fetch or push is under way: its progress is in the status bar.", .{});
-    if (!v.hasProject()) return v.say(.info, "Open a folder in a Git repository to push.", .{});
-    startOp(v, false, op) catch |e| v.say(.warning, "Push couldn't start: {t}.", .{e});
+    if (v.fetcher.busy()) return v.say(.info, "A {s} is under way: its progress is in the status bar.", .{v.fetcher.doing()});
+    const word = if (op == .pull or op == .sync) "pull" else "push";
+    if (!v.hasProject()) return v.say(.info, "Open a folder in a Git repository to {s}.", .{word});
+    startOp(v, false, op) catch |e| v.say(.warning, "The {s} couldn't start: {t}.", .{ word, e });
 }
 
 fn start(v: *View, quiet: bool) !void {
@@ -442,11 +581,18 @@ fn start(v: *View, quiet: bool) !void {
 }
 
 fn startOp(v: *View, quiet: bool, op: Op) !void {
-    return startOpOn(v, quiet, op, "", .{});
+    return startOpOn(v, quiet, op, "", "", .{});
 }
 
-fn startOpOn(v: *View, quiet: bool, op: Op, target: []const u8, del: Confirmed) !void {
-    if (target.len > 256) return error.NameTooLong;
+/// A job; a push refusing a HEAD that isn't on `expect` (when given).
+fn startOpExpecting(v: *View, quiet: bool, op: Op, expect: []const u8) !void {
+    return startOpOn(v, quiet, op, expect, "", .{});
+}
+
+/// A job: a push refusing a HEAD that isn't on `expect` (when given);
+/// `delete_remote`'s `target` and what it was confirmed as (#465).
+fn startOpOn(v: *View, quiet: bool, op: Op, expect: []const u8, target: []const u8, del: Confirmed) !void {
+    if (expect.len > 256 or target.len > 256) return error.NameTooLong;
     const bg = v.project.background orelse return error.NoBackground;
     const gpa = v.editor.gpa;
     var env = if (v.files) |fs| if (fs.env) |e| try e.merged(gpa, v.project.root, &.{}) else try fallbackEnv(gpa) else try fallbackEnv(gpa);
@@ -475,6 +621,8 @@ fn startOpOn(v: *View, quiet: bool, op: Op, target: []const u8, del: Confirmed) 
         .ssh_program = program,
         .wake = bg.wake,
     };
+    @memcpy(j.expect_buf[0..expect.len], expect);
+    j.expect_len = expect.len;
     @memcpy(j.target_buf[0..target.len], target);
     j.target_len = target.len;
     @memcpy(j.del_remote_buf[0..del.remote.len], del.remote);
@@ -509,14 +657,17 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) void {
     };
     if (v.fetcher.job) |j| if (j.done.load(.acquire)) {
         v.fetcher.job = null;
+        defer j.finish();
+        v.scm.stale = true;
+        if (j.ff_len > 0) return pulled(v, j);
         const text = j.said_buf[0..j.said_len];
+        const before = j.prefix_buf[0..j.prefix_len];
+        const gap = if (before.len > 0 and text.len > 0) " " else "";
         switch (j.tone) {
-            .info => v.say(.info, "{s}", .{text}),
-            .warning => v.say(.warning, "{s}", .{text}),
+            .info => v.say(.info, "{s}{s}{s}", .{ before, gap, text }),
+            .warning => v.say(.warning, "{s}{s}{s}", .{ before, gap, text }),
             .none => {},
         }
-        j.finish();
-        v.scm.stale = true;
     };
     // Only in a trusted folder: unasked, swala reaches no host a
     // folder's own config names.
@@ -538,6 +689,37 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) void {
     const next = (v.fetcher.last_auto_ms orelse f.time_ms) + autofetch_ms - f.time_ms;
     const left: u32 = @intCast(std.math.clamp(next, 0, std.math.maxInt(u31)));
     f.redrawIn(left);
+}
+
+/// Pull's second half, on the frame's thread: the branch fast-forwarded;
+/// Sync's push started from there, carrying what the pull said.
+fn pulled(v: *View, j: *Job) void {
+    // Acted on only where it was started, as trusted as it was then
+    // (#453 review): the folder open now may be another.
+    if (!v.hasProject() or !std.mem.eql(u8, v.project.root, j.root))
+        return v.say(.warning, "Not pulled: another folder is open now. Pull again there.", .{});
+    if (j.untrusted.load(.acquire) or (j.trusted and !v.trust.trusts(j.root)))
+        return v.say(.warning, "Not pulled: the folder isn't trusted now.", .{});
+    var buf: [600]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    const how = @import("branches.zig").fastForward(v, j.ff_buf[0..j.ff_len], j.git_dir_buf[0..j.git_dir_len], &w) catch |e| {
+        v.say(.warning, "Not pulled: {t}.", .{e});
+        return;
+    };
+    const text = w.buffered();
+    if (how == .stopped) return; // said
+    if (j.op != .sync) return if (how == .forwarded_stale) v.say(.warning, "{s}", .{text}) else v.say(.info, "{s}", .{text});
+    startSyncPush(v, j.ff_buf[0..j.ff_len], text) catch |e| return v.say(.warning, "{s} The push couldn't start: {t}.", .{ text, e });
+}
+
+/// Sync's push: `branch` pushed, carrying `said` (the pull's words).
+pub fn startSyncPush(v: *View, branch: []const u8, said: []const u8) !void {
+    try startOpExpecting(v, false, .push, branch);
+    const p = v.fetcher.job.?;
+    const n = @min(said.len, p.prefix_buf.len);
+    @memcpy(p.prefix_buf[0..n], said[0..n]);
+    p.prefix_len = n;
+    p.of_sync = true;
 }
 
 /// "just now", "4 min ago", "2 h ago", "3 days ago": how long since
@@ -581,4 +763,16 @@ test "sshCommand: an empty or relative XDG_CONFIG_HOME reads ~/.config/git/confi
         const got = try sshCommand(arena.allocator(), std.testing.io, &env, .{ .home = home, .xdg_config_home = x }, null);
         try std.testing.expectEqualStrings("wrap-ssh", got orelse "");
     }
+}
+
+test "sshProgram (#463): GIT_SSH after GIT_SSH_COMMAND and core.sshCommand" {
+    var env: std.process.Environ.Map = .init(std.testing.allocator);
+    defer env.deinit();
+    try std.testing.expectEqualStrings("ssh", sshProgram(&env, null, "ssh"));
+    try env.put("GIT_SSH", "/opt/my-ssh");
+    try std.testing.expectEqualStrings("/opt/my-ssh", sshProgram(&env, null, "ssh"));
+    // A command (either kind) wins; GIT_SSH is passed over.
+    try std.testing.expectEqualStrings("ssh", sshProgram(&env, "wrap-ssh -v", "ssh"));
+    try env.put("GIT_SSH", "");
+    try std.testing.expectEqualStrings("ssh", sshProgram(&env, null, "ssh"));
 }

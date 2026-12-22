@@ -112,7 +112,7 @@ pub const View = struct {
     formatting: ?@import("view/formatting.zig").Running = null,
     /// Linters running (#102).
     linting: @import("view/linting.zig").State = .{},
-    palette_mode: enum { commands, files, themes, symbols, workspace_symbols, profiles } = .commands,
+    palette_mode: enum { commands, files, themes, symbols, workspace_symbols, profiles, worktrees } = .commands,
     /// Signature help (#262): the text and caret when last asked, so a
     /// change asks again.
     sig_asked_ops: usize = 0,
@@ -134,8 +134,14 @@ pub const View = struct {
     scm_ask: ?@import("view/scm_actions.zig").Ask = null,
     /// The branch picker (#421).
     branches: @import("view/branches.zig").Picker = .{},
+    /// The Remotes popup (#454).
+    remotes: @import("view/remotes.zig").Picker = .{},
     /// The fetch under way and `git.autofetch`'s timer (#451).
     fetcher: @import("view/fetching.zig").Fetcher = .{},
+    /// Stashes' dialogs and the git command running (#431).
+    stashes: @import("view/stashes.zig").State = .{},
+    /// The worktrees' palette, one chosen, the status bar's (#444).
+    worktrees: @import("view/worktrees.zig").State = .{},
     scm_ask_open: bool = false,
     /// The window had the focus last frame: getting it back reads the
     /// repository's status again.
@@ -1327,9 +1333,12 @@ pub const View = struct {
         @import("view/groups.zig").deinit(v);
         v.tabs.deinit(v.editor.gpa);
         v.fetcher.deinit();
+        v.stashes.deinit(v.editor.gpa);
+        v.worktrees.deinit(v.editor.gpa);
         v.scm.deinit();
         if (v.scm_ask) |*a| a.deinit(v.editor.gpa);
         v.branches.deinit(v.editor.gpa);
+        v.remotes.deinit(v.editor.gpa);
         v.trust.deinit(v.editor.gpa);
         v.mru.deinit(v.editor.gpa);
         for (v.closed.items) |p| v.editor.gpa.free(p);
@@ -1345,6 +1354,7 @@ pub const View = struct {
         // link followed): the preview only for its own file (#394).
         v.syncPreview();
         @import("view/fetching.zig").poll(v, f);
+        @import("view/stashes.zig").poll(v);
         // The window's zoom (#191): this frame at the last one's, the
         // next at a new one.
         const want = @as(f32, @floatFromInt(v.window_zoom)) / 100;
@@ -1476,6 +1486,8 @@ pub const View = struct {
         } else if (v.scm.shown) {
             if (v.project.background) |bg| v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
             v.scm.fetching = v.fetcher.busy();
+            v.scm.doing = v.fetcher.doing();
+            v.scm.verb = v.fetcher.verb();
             v.scm.now_s = if (v.project.background) |bg| @intCast(@divFloor(std.Io.Clock.real.now(bg.io).nanoseconds, std.time.ns_per_s)) else 0;
             if (v.scm.status) |st| if (st.fetched_s != null) {
                 // "Fetched 3 min ago" kept current.
@@ -1816,7 +1828,11 @@ test {
     _ = @import("view/tests/scm_test.zig");
     _ = @import("view/tests/branches_test.zig");
     _ = @import("view/tests/fetch_test.zig");
+    _ = @import("view/tests/stash_test.zig");
+    _ = @import("view/tests/worktree_test.zig");
+    _ = @import("view/tests/remotes_test.zig");
     _ = @import("view/tests/push_test.zig");
+    _ = @import("view/tests/pull_test.zig");
     _ = @import("view/fetching.zig");
     _ = @import("view/tests/trust_test.zig");
     _ = @import("view/tests/conceal_test.zig");

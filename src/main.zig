@@ -905,8 +905,12 @@ const App = struct {
         // A fetch or push from here goes through the user's ssh agent and
         // credential helpers to where the folder's config says: only in a
         // trusted folder, whatever author the client names (#469).
-        if ((std.mem.eql(u8, name, "fetch") or std.mem.eql(u8, name, "push") or std.mem.eql(u8, name, "push_tags")) and !app.view.trust.trusts(app.view.project.root))
+        if (commands.reachesRemote(name) and !app.view.trust.trusts(app.view.project.root))
             return .{ .failure = "only in a trusted folder (Trust Folder in swala's window)" };
+        // A remote's URL is where fetch and push go (#454): changed from
+        // here only in a trusted folder too.
+        for ([_][]const u8{ "add_remote", "rename_remote", "remove_remote" }) |own|
+            if (std.mem.eql(u8, name, own) and !app.view.trust.trusts(app.view.project.root)) return .{ .failure = "only in a trusted folder (Trust Folder in swala's window)" };
         const result = commands.run(app.view, arena, author, name, args) catch |e| return .{ .failure = switch (e) {
             error.UnknownCommand => "no such command (list_commands lists them)",
             error.NotAllowed => "only the person at swala's window may do that",
@@ -2006,7 +2010,7 @@ test "a remote client naming the local author can't force-push, nor fetch or pus
     var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .language = null };
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    for ([_][]const u8{ "force_push", "fetch", "push", "push_tags" }) |name| {
+    for ([_][]const u8{ "force_push", "fetch", "push", "push_tags", "pull", "sync", "publish_branch" }) |name| {
         const reply = App.runRemote(&app, arena.allocator(), Buffer.local, name, null);
         try std.testing.expect(reply == .failure);
         try std.testing.expect(!view.fetcher.busy());
@@ -2379,8 +2383,11 @@ test {
     _ = @import("git/http.zig");
     _ = @import("git/ssh.zig");
     _ = @import("git/fetch.zig");
+    _ = @import("git/remotes.zig");
     _ = @import("git/pack_write.zig");
     _ = @import("git/push.zig");
+    _ = @import("git/stash.zig");
+    _ = @import("git/worktree.zig");
     _ = @import("git/diff.zig");
     _ = @import("git_marks.zig");
     _ = @import("vim.zig");

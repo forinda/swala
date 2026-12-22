@@ -15,6 +15,7 @@ const Editor = @import("Editor.zig");
 const Buffer = @import("Buffer.zig");
 const View = @import("view.zig").View;
 const config = @import("config.zig");
+const Repo = @import("git/Repo.zig");
 
 /// What each editor command does, one line, by name (a missing one is a
 /// compile error). No quotes or backslashes: they go into JSON as is.
@@ -84,7 +85,21 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "fetch", .description = "Fetch every remote of the project's Git repository in the background, over HTTPS or SSH: their branches updated under refs/remotes, progress in the status bar (pressed, it cancels), what moved said when done.", .args = schemaOf(struct {}) },
     .{ .name = "push", .description = "Push the branch checked out to its upstream in the background (over HTTPS or SSH), refused when the remote's branch has commits it doesn't (pull first); a branch with no upstream is published: pushed under its name to origin and made to track it.", .args = schemaOf(struct {}) },
     .{ .name = "push_tags", .description = "Push every tag the remote lacks in the background (as git push --tags): an annotated tag with what it points at; one the remote has at another commit is left there and said.", .args = schemaOf(struct {}) },
+    .{ .name = "pull", .description = "Pull the branch checked out: its upstream's remote fetched in the background, then the branch fast-forwarded to its upstream (refused, naming the files, when local changes or unsaved edits would be lost); a branch that has diverged is said and left to git to merge or rebase.", .args = schemaOf(struct {}) },
+    .{ .name = "sync", .description = "Pull, then push the branch checked out, saying both in one notice; nothing is pushed when the pull stops (diverged, or a change in the way). Source Control's Sync button says what it will do: Pull 1, then push 2.", .args = schemaOf(struct {}) },
+    .{ .name = "publish_branch", .description = "Publish the branch checked out, which has no upstream: pushed under its name to origin (or the only remote) and made to track it. A branch that tracks one already is said and left alone.", .args = schemaOf(struct {}) },
     .{ .name = "force_push", .description = "Push the branch checked out over the remote's branch, but only if that is still where it was last fetched (as git push --force-with-lease): work pushed by others since is never overwritten.", .args = schemaOf(struct {}) },
+    .{ .name = "stash", .description = "Stash the work tree's changes (git stash push): with no arguments Source Control's Stash dialog asks; message, include_untracked, keep_index (keep staged changes) and staged (stash only what's staged) as git's options. Only in a trusted folder.", .args = schemaOf(struct { message: []const u8 = "", include_untracked: bool = false, keep_index: bool = false, staged: bool = false }) },
+    .{ .name = "stash_apply", .description = "Apply stash index (0, the newest, by default) to the work tree, keeping it; a conflict is said and the stash kept. Only in a trusted folder.", .args = schemaOf(struct { index: u32 = 0 }) },
+    .{ .name = "stash_pop", .description = "Apply stash index (0, the newest, by default) and drop it; with a conflict it's kept. Only in a trusted folder.", .args = schemaOf(struct { index: u32 = 0 }) },
+    .{ .name = "stash_drop", .description = "Ask the person whether to drop stash index (0, the newest, by default): its changes are lost.", .args = schemaOf(struct { index: u32 = 0 }) },
+    .{ .name = "show_stash", .description = "Show stash index's changes (0, the newest, by default) in Review Changes, read-only.", .args = schemaOf(struct { index: u32 = 0 }) },
+    .{ .name = "switch_worktree", .description = "List the repository's worktrees in the palette (each by its folder and branch, the current one marked, one whose folder is gone said); one chosen opens its folder as Open Folder does.", .args = schemaOf(struct {}) },
+    .{ .name = "manage_remotes", .description = "Show the Remotes popup under Source Control's branch row: each remote with its fetch and push URLs; add one, rename or remove one (asked first).", .args = schemaOf(struct {}) },
+    .{ .name = "list_remotes", .description = "The project's Git remotes, by name, with their fetch URL and push URL (pushurl, else url), as git remote -v lists them.", .args = schemaOf(struct {}) },
+    .{ .name = "add_remote", .description = "Add a Git remote `name` at `url` with the default fetch refspec, as git remote add does; a URL that reads as an option or would run a program (ext::, another remote helper) is refused. An agent's only in a trusted folder.", .args = schemaOf(struct { name: []const u8, url: []const u8 }) },
+    .{ .name = "rename_remote", .description = "Rename the Git remote `name` to `new_name` as git remote rename does: its remote-tracking branches moved, the branches tracking it and its fetch refspec following. An agent's only in a trusted folder.", .args = schemaOf(struct { name: []const u8, new_name: []const u8 }) },
+    .{ .name = "remove_remote", .description = "Remove the Git remote `name` as git remote remove does, with its remote-tracking branches; branches tracking it stop tracking. Not asked first: Remove in the Remotes popup asks. An agent's only in a trusted folder.", .args = schemaOf(struct { name: []const u8 }) },
     .{ .name = "toggle_source_control", .description = "Show or hide the Source Control view: what changed in the project's Git repository, staged and not; a file chosen opens.", .args = schemaOf(struct {}) },
     .{ .name = "trust_folder", .description = "Trust the folder open: its own settings that run programs (.swala/config.json's language_servers, plugins) apply, now and next time. Only from swala's own window (the palette, a key): refused for agents.", .args = schemaOf(struct {}) },
     .{ .name = "restrict_folder", .description = "Take back the folder open's trust: its own settings that run programs are left out.", .args = schemaOf(struct {}) },
@@ -325,10 +340,21 @@ const titles = .{
     .collapse_explorer = "Explorer: Collapse All",
     .toggle_source_control = "Toggle Source Control",
     .switch_branch = "Switch Branch…",
+    .manage_remotes = "Git: Manage Remotes…",
+    .list_remotes = null,
     .fetch = "Git: Fetch",
     .push = "Git: Push",
     .force_push = "Git: Push (Force with Lease)",
     .push_tags = "Git: Push Tags",
+    .pull = "Git: Pull",
+    .sync = "Git: Sync",
+    .publish_branch = "Git: Publish Branch",
+    .stash = "Git: Stash…",
+    .stash_apply = "Git: Apply Latest Stash",
+    .stash_pop = "Git: Pop Latest Stash",
+    .stash_drop = "Git: Drop Latest Stash…",
+    .show_stash = "Git: Show Latest Stash",
+    .switch_worktree = "Switch Worktree…",
     .trust_folder = "Trust Folder",
     .restrict_folder = "Restrict Folder",
     .open_folder = "Open Folder…",
@@ -389,6 +415,14 @@ pub const Error = Editor.Error || error{
 /// `author`. Arguments are untrusted: what doesn't fit is `BadArguments`.
 /// `arena` holds what parsing the arguments needs, and the result: JSON,
 /// or null for commands that give none.
+/// The commands that reach a remote through the user's ssh agent and
+/// credential helpers (#451, #452, #453): an agent's or a remote
+/// client's only in a trusted folder.
+pub fn reachesRemote(name: []const u8) bool {
+    for ([_][]const u8{ "fetch", "push", "push_tags", "pull", "sync", "publish_branch" }) |n| if (std.mem.eql(u8, name, n)) return true;
+    return false;
+}
+
 pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []const u8, args: ?std.json.Value) Error!?[]const u8 {
     const given: std.json.Value = args orelse .{ .object = .empty };
     if (given != .object) return error.BadArguments;
@@ -484,10 +518,20 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     // A fetch reaches the host the folder's config names, through the
     // user's ssh agent and credential helpers (#451): an agent's or a
     // remote client's only in a trusted folder.
-    if ((std.mem.eql(u8, name, "fetch") or std.mem.eql(u8, name, "push") or std.mem.eql(u8, name, "push_tags")) and author != Buffer.local and !v.trust.trusts(v.project.root)) return error.NotAllowed;
+    if (reachesRemote(name) and author != Buffer.local and !v.trust.trusts(v.project.root)) return error.NotAllowed;
     // Rewriting the remote's history is the person's call alone (#452).
     if (std.mem.eql(u8, name, "force_push") and author != Buffer.local) return error.NotAllowed;
+    if (try remoteCommand(v, arena, author, name, given)) |out| return out;
     if ((std.mem.eql(u8, name, "toggle_terminal") or std.mem.eql(u8, name, "new_terminal") or std.mem.eql(u8, name, "new_terminal_with_profile")) and author != Buffer.local) return error.NotAllowed;
+    // Stashes (#431): their arguments checked there.
+    if (@import("view/stashes.zig").handles(name)) {
+        @import("view/stashes.zig").run(v, author, name, given) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.BadArguments => error.BadArguments,
+            error.NotAllowed => error.NotAllowed,
+        };
+        return null;
+    }
     // Rolling a file back: its edit in the asker's undo history (#469).
     if (std.mem.eql(u8, name, "revert_file")) {
         if (given.object.count() != 0) return error.BadArguments;
@@ -500,7 +544,7 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
         try formatting.formatAs(v, author, std.mem.eql(u8, name, "format_selection"));
         return null;
     }
-    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "toggle_terminal", View.toggleTerminal }, .{ "new_terminal", View.newTerminal }, .{ "new_terminal_with_profile", View.newTerminalWithProfile }, .{ "show_hover", View.showHover }, .{ "find_references", View.findReferences }, .{ "rename_symbol", View.renameSymbol }, .{ "code_actions", View.codeActions }, .{ "trigger_signature_help", lsp_info.triggerSignature }, .{ "go_to_symbol", lsp_info.goToSymbol }, .{ "go_to_workspace_symbol", lsp_info.goToWorkspaceSymbol }, .{ "toggle_outline", lsp_info.toggleOutline }, .{ "format_document", formatting.formatDocument }, .{ "format_selection", formatting.formatSelection }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_output", View.toggleOutput }, .{ "toggle_panel", View.toggleProblems }, .{ "toggle_maximized_panel", View.toggleMaximizedPanel }, .{ "select_theme", View.selectTheme }, .{ "reload_plugins", View.reloadPlugins }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "next_change", nextChange }, .{ "previous_change", previousChange }, .{ "show_change", showChange }, .{ "open_diff", openDiff }, .{ "revert_change", revertChange }, .{ "revert_file", revertFile }, .{ "review_changes", reviewChanges }, .{ "stage_change", stage.stageChange }, .{ "unstage_change", stage.unstageChange }, .{ "stage_file", stage.stageFile }, .{ "unstage_file", stage.unstageFile }, .{ "split_editor", splitEditor }, .{ "markdown_preview", View.markdownPreview }, .{ "markdown_preview_toggle", View.toggleMarkdownPreview }, .{ "trigger_completion", @import("view/completion.zig").trigger }, .{ "focus_group_1", focusGroup(0) }, .{ "focus_group_2", focusGroup(1) }, .{ "focus_group_3", focusGroup(2) }, .{ "focus_group_4", focusGroup(3) }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "toggle_conceal", toggleConceal }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "window_zoom_in", windowZoomIn }, .{ "window_zoom_out", windowZoomOut }, .{ "window_zoom_reset", windowZoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "new_file_in_explorer", View.newFileInExplorer }, .{ "new_folder_in_explorer", View.newFolderInExplorer }, .{ "refresh_explorer", View.refreshExplorer }, .{ "collapse_explorer", View.collapseExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "switch_branch", @import("view/branches.zig").request }, .{ "fetch", @import("view/fetching.zig").request }, .{ "push", @import("view/fetching.zig").requestPush }, .{ "force_push", @import("view/fetching.zig").requestForcePush }, .{ "push_tags", @import("view/fetching.zig").requestPushTags }, .{ "show_plugins", View.showPlugins }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "close_other_tabs", View.closeOtherTabs }, .{ "close_tabs_to_right", View.closeTabsToRight }, .{ "close_all_tabs", View.closeAllTabs }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome }, .{ "show_about", View.showAbout } }) |c| if (std.mem.eql(u8, name, c[0])) {
+    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "toggle_terminal", View.toggleTerminal }, .{ "new_terminal", View.newTerminal }, .{ "new_terminal_with_profile", View.newTerminalWithProfile }, .{ "show_hover", View.showHover }, .{ "find_references", View.findReferences }, .{ "rename_symbol", View.renameSymbol }, .{ "code_actions", View.codeActions }, .{ "trigger_signature_help", lsp_info.triggerSignature }, .{ "go_to_symbol", lsp_info.goToSymbol }, .{ "go_to_workspace_symbol", lsp_info.goToWorkspaceSymbol }, .{ "toggle_outline", lsp_info.toggleOutline }, .{ "format_document", formatting.formatDocument }, .{ "format_selection", formatting.formatSelection }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_output", View.toggleOutput }, .{ "toggle_panel", View.toggleProblems }, .{ "toggle_maximized_panel", View.toggleMaximizedPanel }, .{ "select_theme", View.selectTheme }, .{ "reload_plugins", View.reloadPlugins }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "next_change", nextChange }, .{ "previous_change", previousChange }, .{ "show_change", showChange }, .{ "open_diff", openDiff }, .{ "revert_change", revertChange }, .{ "revert_file", revertFile }, .{ "review_changes", reviewChanges }, .{ "stage_change", stage.stageChange }, .{ "unstage_change", stage.unstageChange }, .{ "stage_file", stage.stageFile }, .{ "unstage_file", stage.unstageFile }, .{ "split_editor", splitEditor }, .{ "markdown_preview", View.markdownPreview }, .{ "markdown_preview_toggle", View.toggleMarkdownPreview }, .{ "trigger_completion", @import("view/completion.zig").trigger }, .{ "focus_group_1", focusGroup(0) }, .{ "focus_group_2", focusGroup(1) }, .{ "focus_group_3", focusGroup(2) }, .{ "focus_group_4", focusGroup(3) }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "toggle_conceal", toggleConceal }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "window_zoom_in", windowZoomIn }, .{ "window_zoom_out", windowZoomOut }, .{ "window_zoom_reset", windowZoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "new_file_in_explorer", View.newFileInExplorer }, .{ "new_folder_in_explorer", View.newFolderInExplorer }, .{ "refresh_explorer", View.refreshExplorer }, .{ "collapse_explorer", View.collapseExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "switch_branch", @import("view/branches.zig").request }, .{ "switch_worktree", @import("view/worktrees.zig").request }, .{ "fetch", @import("view/fetching.zig").request }, .{ "push", @import("view/fetching.zig").requestPush }, .{ "force_push", @import("view/fetching.zig").requestForcePush }, .{ "push_tags", @import("view/fetching.zig").requestPushTags }, .{ "pull", @import("view/fetching.zig").requestPull }, .{ "sync", @import("view/fetching.zig").requestSync }, .{ "publish_branch", @import("view/fetching.zig").requestPublish }, .{ "show_plugins", View.showPlugins }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "close_other_tabs", View.closeOtherTabs }, .{ "close_tabs_to_right", View.closeTabsToRight }, .{ "close_all_tabs", View.closeAllTabs }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome }, .{ "show_about", View.showAbout } }) |c| if (std.mem.eql(u8, name, c[0])) {
         if (given.object.count() != 0) return error.BadArguments;
         try c[1](v);
         // An agent's toggle (or focus_*) leaves the keys where they are.
@@ -544,6 +588,65 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     const sum = if (author == Buffer.local) try v.runLocalSummary(arena, cmd) else try v.editor.runSummary(arena, author, cmd);
     if (!Editor.summarizes(cmd)) return null;
     return try summaryJson(arena, sum, cmd);
+}
+
+/// The remotes' commands (#454); null when `name` isn't one. A change
+/// from an agent or a remote client only in a trusted folder: a remote's
+/// URL is where fetch and push go, through the user's keys.
+fn remoteCommand(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []const u8, given: std.json.Value) Error!??[]const u8 {
+    const remotes = @import("git/remotes.zig");
+    const view_remotes = @import("view/remotes.zig");
+    const Kind = enum { manage_remotes, list_remotes, add_remote, rename_remote, remove_remote };
+    const kind = std.meta.stringToEnum(Kind, name) orelse return null;
+    const o = given.object;
+    const keys: []const []const u8 = switch (kind) {
+        .manage_remotes, .list_remotes => &.{},
+        .add_remote => &.{ "name", "url" },
+        .rename_remote => &.{ "name", "new_name" },
+        .remove_remote => &.{"name"},
+    };
+    if (o.count() != keys.len) return error.BadArguments;
+    var vals: [2][]const u8 = undefined;
+    for (keys, 0..) |k, i| {
+        const x = o.get(k) orelse return error.BadArguments;
+        vals[i] = if (x == .string) x.string else return error.BadArguments;
+    }
+    if (kind == .manage_remotes) {
+        try view_remotes.request(v);
+        return @as(?[]const u8, null);
+    }
+    if (kind != .list_remotes and author != Buffer.local and !v.trust.trusts(v.project.root)) return error.NotAllowed;
+    const bg = v.project.background orelse return error.NotStarted;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const abs = buf[0 .. std.Io.Dir.cwd().realPathFile(bg.io, v.project.root, &buf) catch return error.NotStarted];
+    var repo = (Repo.discover(v.editor.gpa, bg.io, abs, .{}) catch return error.NotStarted) orelse return error.NotStarted;
+    defer repo.deinit();
+    if (kind != .list_remotes and v.fetcher.busy()) return error.Busy;
+    const gpa = v.editor.gpa;
+    const done = switch (kind) {
+        .manage_remotes => unreachable,
+        .list_remotes => {
+            const Out = struct { name: []const u8, url: []const u8, push_url: []const u8 };
+            const list = remotes.list(arena, &repo) catch return error.OutOfMemory;
+            const out = try arena.alloc(Out, list.len);
+            // A password a URL holds isn't handed out (agents, --remote).
+            for (list, out) |r, *x| x.* = .{ .name = r.name, .url = try remotes.redacted(arena, r.url), .push_url = try remotes.redacted(arena, remotes.pushUrl(r)) };
+            return @as(?[]const u8, std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(out, .{})}) catch return error.OutOfMemory);
+        },
+        .add_remote => remotes.add(gpa, &repo, vals[0], vals[1]),
+        .rename_remote => remotes.rename(gpa, &repo, vals[0], vals[1]),
+        .remove_remote => remotes.remove(gpa, &repo, vals[0]),
+    };
+    done catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.BadUrl, error.BadName, error.NotFound, error.Exists => return error.BadArguments,
+        else => {
+            std.log.scoped(.swala).warn("{s}: {s}", .{ name, view_remotes.refusal(e) });
+            return error.NotStarted;
+        },
+    };
+    v.scm.stale = true;
+    return @as(?[]const u8, null);
 }
 
 /// A selection command's summary as JSON: `{"selections_before": 2,

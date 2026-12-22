@@ -160,8 +160,8 @@ test "publish (#452): a branch with no upstream: Publish Branch pushes it and ma
     const up = try git(r.dst, &.{ "rev-parse", "--abbrev-ref", "feature@{upstream}" });
     defer std.testing.allocator.free(up);
     try std.testing.expectEqualStrings("origin/feature\n", up);
-    // Tracking now: the button reads Push.
-    try std.testing.expect(harness.nodeOf(&r.h.ui, .button, "Push") != null);
+    // Tracking now: the button is Sync (#453).
+    try std.testing.expect(nodeWith(&r.h.ui, .button, "Sync") != null);
 }
 
 test "push (#452): refused when it isn't a fast-forward; force_push only over what was fetched, and only the person's" {
@@ -193,13 +193,18 @@ test "push (#452): refused when it isn't a fast-forward; force_push only over wh
     try expectSame(r.dst, "main", r.srv, "main");
 }
 
-test "push tags (#465): Source Control's Push Tags and the push_tags command push the tags the remote lacks" {
+test "push tags (#465): Source Control's … menu's Push Tags and the push_tags command push the tags the remote lacks" {
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
     try gitDo(r.dst, &.{ "tag", "-a", "-m", "one", "v1" });
-    const b = nodeWith(&r.h.ui, .button, "Push Tags") orelse return error.TestNoPushTags;
-    r.h.click(.{ .x = b.bounds.x + b.bounds.w / 2, .y = b.bounds.y + b.bounds.h / 2 });
+    // From Source Control's … menu.
+    _ = harness.nodeOf(&r.h.ui, .button, "More Actions") orelse return error.TestNoMenu;
+    r.h.clickNode(.button, "More Actions");
+    try r.h.frame();
+    try r.h.frame();
+    _ = harness.nodeOf(&r.h.ui, .menuitem, "Push Tags") orelse return error.TestNoPushTags;
+    r.h.clickNode(.menuitem, "Push Tags");
     try r.settle();
     try r.expectNotice("Pushed 1 tag to origin.");
     try expectSame(r.dst, "refs/tags/v1", r.srv, "refs/tags/v1");
