@@ -64,7 +64,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, state: menu_ba
         return chosen;
     }
     const s = f.scale;
-    try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = f.theme.colors.surface } });
     // Built first, so the menus and buttons over it take their clicks.
     try zui.widgets.dragArea(f, @src(), rect, .{});
     const logo = @round(rect.h - 12 * s);

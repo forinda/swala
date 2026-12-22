@@ -67,7 +67,7 @@ pub const ProblemsPanel = struct {
         for (shown, 0..) |t, i| {
             labels[i] = all_labels[@backingInt(t)];
             if (t == p.tab) cur = i;
-            const text_w = if (f.faces.len > 0) zui.text.width(f.faces, labels[i], f.theme.text.body * f.scale) else 60 * f.scale;
+            const text_w = if (f.faces.len > 0) zui.text.width(f.faces, labels[i], f.theme.text_sizes.body * f.scale) else 60 * f.scale;
             tw += @ceil(text_w + 2 * f.theme.spacing.lg * f.scale);
         }
         tw = @min(tw, rect.w * 0.6);
@@ -143,7 +143,7 @@ pub const ProblemsPanel = struct {
         }
         const s = f.scale;
         const c = f.theme.colors;
-        try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
+        try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
         try f.beginNode(.{ .role = .group, .label = "Problems", .bounds = rect });
         defer f.endNode();
         const pad = @round(8 * s);
@@ -156,7 +156,7 @@ pub const ProblemsPanel = struct {
             counts[2], "info",
         });
         const tw = try p.tabs(f, rect, ch, refs.len > 0);
-        try w.label(f, .{ .x = rect.x + tw + pad, .y = rect.y, .w = @max(0, rect.w - tw - 2 * pad), .h = ch }, title, .{ .color = c.text_muted, .size = f.theme.text.small });
+        try w.label(f, .{ .x = rect.x + tw + pad, .y = rect.y, .w = @max(0, rect.w - tw - 2 * pad), .h = ch }, title, .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
         const list_rect: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, rect.h - ch) };
         p.selected = if (rows.len == 0) 0 else @min(p.selected, rows.len - 1);
         var sel = p.selected;
@@ -206,7 +206,7 @@ pub const ProblemsPanel = struct {
 fn buildReferences(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, refs: []const Reference, root: []const u8) !?ProblemsPanel.Choice {
     const s = f.scale;
     const c = f.theme.colors;
-    try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
     try f.beginNode(.{ .role = .group, .label = "References", .bounds = rect });
     defer f.endNode();
     const pad = @round(8 * s);
@@ -215,7 +215,7 @@ fn buildReferences(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect,
     for (refs, 0..) |r, i| files += @intFromBool(i == 0 or !std.mem.eql(u8, r.path, refs[i - 1].path));
     const title = try std.fmt.allocPrint(f.arena, "References: {d} in {d} {s}", .{ refs.len, files, if (files == 1) "file" else "files" });
     const tw = try p.tabs(f, rect, ch, true);
-    try w.label(f, .{ .x = rect.x + tw + pad, .y = rect.y, .w = @max(0, rect.w - tw - 2 * pad), .h = ch }, title, .{ .color = c.text_muted, .size = f.theme.text.small });
+    try w.label(f, .{ .x = rect.x + tw + pad, .y = rect.y, .w = @max(0, rect.w - tw - 2 * pad), .h = ch }, title, .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
     const list_rect: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, rect.h - ch) };
     p.ref_selected = @min(p.ref_selected, refs.len - 1);
     var sel = p.ref_selected;
@@ -246,7 +246,7 @@ fn buildReferences(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect,
 fn buildOutput(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, out: ?*output.Output, has_refs: bool) !void {
     const s = f.scale;
     const c = f.theme.colors;
-    try f.add(.{ .rect = .{ .rect = rect, .color = c.surface } });
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
     try f.beginNode(.{ .role = .group, .label = "Output", .bounds = rect });
     defer f.endNode();
     const pad = @round(8 * s);
@@ -262,7 +262,7 @@ fn buildOutput(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, out
     }
     const body: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, rect.h - ch) };
     if (names.len == 0) {
-        try w.label(f, .{ .x = rect.x + sw + pad, .y = rect.y, .w = @max(0, rect.w - 2 * pad - sw), .h = ch }, "Output: nothing said yet", .{ .color = c.text_muted, .size = f.theme.text.small });
+        try w.label(f, .{ .x = rect.x + sw + pad, .y = rect.y, .w = @max(0, rect.w - 2 * pad - sw), .h = ch }, "Output: nothing said yet", .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
         return;
     }
     if (p.out_channel >= names.len) p.out_channel = 0;
@@ -313,7 +313,7 @@ fn buildOutput(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, out
     while (i < count) : (i += 1) {
         const y = body.y + @as(f32, @floatFromInt(i)) * lh - @as(f32, @floatCast(sc.y));
         if (y > body.y + body.h) break;
-        try w.label(f, .{ .x = body.x + pad, .y = y, .w = @max(0, body.w - 2 * pad), .h = lh }, lines[i], .{ .size = f.theme.text.small });
+        try w.label(f, .{ .x = body.x + pad, .y = y, .w = @max(0, body.w - 2 * pad), .h = lh }, lines[i], .{ .size = f.theme.text_sizes.caption });
     }
     try sc.end(f);
     try sc.bars(f, sid, bounds, f.theme.scrollbar());

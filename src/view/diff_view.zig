@@ -270,7 +270,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     var list_rect = body;
     if (d.mode == .guided) {
         const tw = @round((body.w - strip_w * f.scale) / 2);
-        const small = f.theme.text.small;
+        const small = f.theme.text_sizes.caption;
         const titles = [_]struct { x: f32, w: f32, text: []const u8, center: bool }{
             .{ .x = body.x, .w = tw, .text = "HEAD · the last commit", .center = false },
             .{ .x = body.x + tw, .w = strip_w * f.scale, .text = "» roll back · + stage", .center = true },
@@ -311,7 +311,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     if (scroll_to) |i| {
         // Seen from the next frame: the rows in view are fixed by now.
         l.scroll.y = @max(0, @as(f64, @floatFromInt(i)) * metrics.line_h - body.h / 3);
-        f.redraw_in = 0;
+        f.redrawIn(0);
     }
     const digit = metrics.digit;
     const digits: f32 = @floatFromInt(std.fmt.count("{d}", .{@max(a_count, b_count)}));
@@ -369,12 +369,12 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
             if (d.mode == .@"inline" and si == 1) break;
             const side = side_opt orelse {
                 // Guided leaves the shorter side as it is: no padding rows.
-                if (row.changed and d.mode != .guided) try f.add(.{ .rect = .{ .rect = half, .color = c.surface } });
+                if (row.changed and d.mode != .guided) try f.draw(.{ .rect = .{ .bounds = half, .color = c.surface } });
                 continue;
             };
             const text = if (side.old) oldLine(base, old, side.line) else try lineOf(v, f.arena, side.line);
             const line = std.mem.trimEnd(u8, text, "\r\n");
-            if (row.changed) try f.add(.{ .rect = .{ .rect = half, .color = if (side.old) removed_bg else added_bg } });
+            if (row.changed) try f.draw(.{ .rect = .{ .bounds = half, .color = if (side.old) removed_bg else added_bg } });
             // Numbers: inline both columns (old, new), side by side its own.
             var x = half.x;
             const muted = c.text_muted;
@@ -402,7 +402,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
                     const sw = @as(f32, @floatFromInt(@import("../lines.zig").columns(line[span.start..][0..span.len]))) * digit;
                     const left = @max(sx, half.x);
                     const right = @min(sx + sw, half.x + half.w);
-                    if (right > left) try f.add(.{ .rect = .{ .rect = .{ .x = left, .y = half.y, .w = right - left, .h = half.h }, .color = if (side.old) removed_word else added_word } });
+                    if (right > left) try f.draw(.{ .rect = .{ .bounds = .{ .x = left, .y = half.y, .w = right - left, .h = half.h }, .color = if (side.old) removed_word else added_word } });
                 }
                 _ = &w;
             }
@@ -410,9 +410,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
                 (if (old.highlights) |*h| if (side.line < old.starts.len) try colorsFrom(v, f, h, &old.buffer, old.starts[side.line], line.len) else &.{} else &.{})
             else
                 try v.colorsOf(f, v.lines.start(side.line), line.len);
-            try f.add(.{ .push_clip = half });
+            try f.draw(.{ .push_clip = half });
             try v.drawLine(f, line, 0, x, baseline, metrics.size, digit, x, half.x + half.w, colored);
-            try f.add(.pop_clip);
+            try f.draw(.pop_clip);
             if (spoken.items.len > 0) try spoken.appendSlice(f.arena, "; ");
             const what = if (!row.changed) "" else if (side.old) " removed" else " added";
             try spoken.print(f.arena, "Line {d}{s}: {s}", .{ side.line + 1, what, line });
@@ -427,8 +427,8 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     }
     const res = try l.end();
     if (bands.items.len > 0) {
-        try f.add(.{ .push_clip = list_rect });
-        defer f.add(.pop_clip) catch {};
+        try f.draw(.{ .push_clip = list_rect });
+        defer f.draw(.pop_clip) catch {};
         for (bands.items) |b| if (try band(v, f, b.strip, marks.hunks[b.hunk], b.hunk, b.strip.h)) |act| {
             pending = .{ .hunk = b.hunk, .act = act };
         };
@@ -445,7 +445,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
             .stage_lines => try @import("stage.zig").stageLines(v, lines.head, lines.work),
         }
         d.anchor = d.selected;
-        f.redraw_in = 0;
+        f.redrawIn(0);
         return null;
     }
     // A fold clicked or Enter on it opens it; Enter on a line goes there.
@@ -455,7 +455,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     if (row.head > 0) return null;
     if (row.fold > 0) {
         try d.opened.put(v.editor.gpa, row.b.?, {});
-        f.redraw_in = 0;
+        f.redrawIn(0);
         return null;
     }
     if (res.activated == null) return null;
@@ -485,8 +485,8 @@ fn band(v: *View, f: *zui.Ui.Frame, strip: Rect, h: diff.Hunk, k: u32, row_h: f3
     try b.lineTo(.{ .x = x1, .y = y + rh });
     try b.cubicTo(.{ .x = mid, .y = y + rh }, .{ .x = mid, .y = y + lh }, .{ .x = x0, .y = y + lh });
     try b.close();
-    try f.add(.{ .path = .{ .segments = b.segments.items, .paint = .{ .solid = c.accent.fade(0.16) } } });
-    try f.add(.{ .path = .{ .segments = b.segments.items, .paint = .{ .solid = c.accent }, .stroke = .{ .width = @max(1, @round(f.scale)) } } });
+    try f.draw(.{ .path = .{ .segments = b.segments.items, .paint = .{ .solid = c.accent.fade(0.16) } } });
+    try f.draw(.{ .path = .{ .segments = b.segments.items, .paint = .{ .solid = c.accent }, .stroke = .{ .width = @max(1, @round(f.scale)) } } });
     // » and + on the band's top, flat.
     const bw = @round(22 * f.scale);
     const bh = @min(row_h, @round(20 * f.scale));
@@ -499,7 +499,7 @@ fn band(v: *View, f: *zui.Ui.Frame, strip: Rect, h: diff.Hunk, k: u32, row_h: f3
         .{ .text = "+", .x = x1 - pad - bw, .color = c.accent, .act = .stage },
     }, 0..) |btn, i| {
         const r: Rect = .{ .x = btn.x, .y = y, .w = bw, .h = bh };
-        try f.add(.{ .rect = .{ .rect = r, .color = c.background, .radius = .all(@round(4 * f.scale)) } });
+        try f.draw(.{ .rect = .{ .bounds = r, .color = c.background, .radius = .all(@round(4 * f.scale)) } });
         if (try zui.widgets.button(f, @src(), r, btn.text, .{ .key = @as(u64, k) * 2 + i, .variant = .flat, .style = .{ .colors = .{ .text = flatInk(f.theme, btn.color) } } })) act = btn.act;
         const nodes = f.semantics.nodes.items;
         if (nodes.len > 0 and nodes[nodes.len - 1].role == .button) nodes[nodes.len - 1].label = switch (i) {
@@ -545,8 +545,8 @@ fn picked(arena: std.mem.Allocator, rows: []const Line, hunks: []const diff.Hunk
 fn hunkHead(v: *View, f: *zui.Ui.Frame, area: Rect, node: anytype, h: diff.Hunk, k: u32, n: usize, metrics: view_mod.Metrics, baseline: f32, lines: usize) !?HeadAct {
     const c = f.theme.colors;
     const s = f.scale;
-    try f.add(.{ .rect = .{ .rect = area, .color = c.surface } });
-    try f.add(.{ .rect = .{ .rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = @max(1, @round(s)) }, .color = c.border } });
+    try f.draw(.{ .rect = .{ .bounds = area, .color = c.surface } });
+    try f.draw(.{ .rect = .{ .bounds = .{ .x = area.x, .y = area.y, .w = area.w, .h = @max(1, @round(s)) }, .color = c.border } });
     // Git's ranges: a count of 1 left out, an empty side at the line before.
     var buf: [96]u8 = undefined;
     const range = try std.fmt.bufPrint(&buf, "@@ -{f} +{f} @@", .{ Range{ .at = h.a, .len = h.a_len }, Range{ .at = h.b, .len = h.b_len } });
@@ -556,11 +556,11 @@ fn hunkHead(v: *View, f: *zui.Ui.Frame, area: Rect, node: anytype, h: diff.Hunk,
     if (lines > 0) {
         const say = try std.fmt.allocPrint(f.arena, "{d} line{s} selected", .{ lines, if (lines == 1) "" else "s" });
         const x = area.x + metrics.digit * 3 + range_run.width;
-        try zui.widgets.label(f, .{ .x = x, .y = area.y, .w = @max(0, area.w / 2 - (x - area.x)), .h = area.h }, say, .{ .size = f.theme.text.small, .color = c.text });
+        try zui.widgets.label(f, .{ .x = x, .y = area.y, .w = @max(0, area.w / 2 - (x - area.x)), .h = area.h }, say, .{ .size = f.theme.text_sizes.caption, .color = c.text });
     }
     const dc = @import("../diff_colors.zig").resolve(v.diff_colors, f.theme);
     const pad = @round(f.theme.spacing.lg * s);
-    const body = f.theme.text.small * s;
+    const body = f.theme.text_sizes.caption * s;
     var right = area.x + area.w - pad;
     var act: ?HeadAct = null;
     const Btn = struct { text: []const u8, label: []const u8, color: zui.Color, act: HeadAct };
@@ -576,7 +576,7 @@ fn hunkHead(v: *View, f: *zui.Ui.Frame, area: Rect, node: anytype, h: diff.Hunk,
         right -= w;
         const r: Rect = .{ .x = right, .y = area.y, .w = w, .h = area.h };
         const key = @as(u64, k) * 2 + i;
-        if (try zui.widgets.button(f, @src(), r, b.text, .{ .key = key, .variant = .flat, .style = .{ .text_size = f.theme.text.small, .colors = .{ .text = flatInk(f.theme, b.color) } } })) act = b.act;
+        if (try zui.widgets.button(f, @src(), r, b.text, .{ .key = key, .variant = .flat, .style = .{ .text_size = f.theme.text_sizes.caption, .colors = .{ .text = flatInk(f.theme, b.color) } } })) act = b.act;
         // Its name says which change (its text alone, "Stage", doesn't).
         const nodes = f.semantics.nodes.items;
         if (nodes.len > 0 and nodes[nodes.len - 1].role == .button) nodes[nodes.len - 1].label = if (lines > 0) b.label else try std.fmt.allocPrint(f.arena, "{s} {d}", .{ b.label, k + 1 });
@@ -619,9 +619,9 @@ pub fn drawOldLine(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, base: 
     if (old.highlights) |*h| if (old.background) |bg| h.follow(bg, &old.buffer);
     const line = std.mem.trimEnd(u8, oldLine(base, old, i), "\r\n");
     const colored = if (old.highlights) |*h| if (i < old.starts.len) try colorsFrom(v, f, h, &old.buffer, old.starts[i], line.len) else &.{} else &.{};
-    try f.add(.{ .push_clip = .{ .x = left, .y = baseline - metrics.line_h, .w = @max(0, right - left), .h = 2 * metrics.line_h } });
+    try f.draw(.{ .push_clip = .{ .x = left, .y = baseline - metrics.line_h, .w = @max(0, right - left), .h = 2 * metrics.line_h } });
     try v.drawLine(f, line, 0, x, baseline, metrics.size, metrics.digit, left, right, colored);
-    try f.add(.pop_clip);
+    try f.draw(.pop_clip);
     return line;
 }
 
@@ -686,7 +686,7 @@ fn header(v: *View, f: *zui.Ui.Frame, rect: Rect, name: []const u8) !bool {
     const ch = zui.widgets.controlHeight(f);
     const pad = @round(8 * s);
     const gap = @round(12 * s);
-    const body = f.theme.text.body * s;
+    const body = f.theme.text_sizes.body * s;
     const dc = @import("../diff_colors.zig").resolve(v.diff_colors, f.theme);
     const stage = @import("stage.zig");
     // How much is staged: read again when the text moved or a stage ran.
@@ -712,7 +712,7 @@ fn header(v: *View, f: *zui.Ui.Frame, rect: Rect, name: []const u8) !bool {
     }
     const btn = struct {
         fn w(fr: *zui.Ui.Frame, text: []const u8) f32 {
-            return @ceil(zui.text.width(fr.faces, text, fr.theme.text.body * fr.scale)) + 2 * @round(fr.theme.spacing.lg * fr.scale);
+            return @ceil(zui.text.width(fr.faces, text, fr.theme.text_sizes.body * fr.scale)) + 2 * @round(fr.theme.spacing.lg * fr.scale);
         }
     };
     const stage_text = if (staged == .all) "Unstage file" else "Stage file";
@@ -745,7 +745,7 @@ fn header(v: *View, f: *zui.Ui.Frame, rect: Rect, name: []const u8) !bool {
     const counts = try std.fmt.allocPrint(f.arena, "+{d} \u{2212}{d}", .{ added, removed });
     const counts_w = @ceil(zui.text.width(f.faces, counts, body));
     const chip_text = staged.words();
-    const chip_w = if (chip_text.len == 0) 0 else @ceil(zui.text.width(f.faces, chip_text, f.theme.text.small * s)) + 2 * @round(9 * s);
+    const chip_w = if (chip_text.len == 0) 0 else @ceil(zui.text.width(f.faces, chip_text, f.theme.text_sizes.caption * s)) + 2 * @round(9 * s);
     const name_w = @min(@ceil(zui.text.width(f.faces, name, body)), @max(0, end - x));
     // The folder, when everything else fits beside it.
     const folder = folderOf(v);
@@ -765,10 +765,10 @@ fn header(v: *View, f: *zui.Ui.Frame, rect: Rect, name: []const u8) !bool {
         x += counts_w + gap;
     }
     if (chip_w > 0 and x + chip_w <= end) {
-        const h = @round(f.theme.text.small * s * 1.6);
+        const h = @round(f.theme.text_sizes.caption * s * 1.6);
         const pill: Rect = .{ .x = x, .y = @round(line.y + (ch - h) / 2), .w = chip_w, .h = h };
-        try f.add(.{ .rect = .{ .rect = pill, .color = c.surface, .radius = .all(h / 2) } });
-        try zui.widgets.labelDraw(f, pill, chip_text, .{ .size = f.theme.text.small, .@"align" = .center, .color = c.text_muted });
+        try f.draw(.{ .rect = .{ .bounds = pill, .color = c.surface, .radius = .all(h / 2) } });
+        try zui.widgets.labelDraw(f, pill, chip_text, .{ .size = f.theme.text_sizes.caption, .@"align" = .center, .color = c.text_muted });
         try f.describe(.{ .role = .label, .label = chip_text, .bounds = pill });
     }
     return false;
@@ -798,10 +798,10 @@ fn footer(v: *View, f: *zui.Ui.Frame, rect: Rect) !void {
     if (rect.h <= 0) return;
     const c = f.theme.colors;
     const pad = @round(8 * f.scale);
-    try f.add(.{ .rect = .{ .rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = @max(1, @round(f.scale)) }, .color = c.border } });
+    try f.draw(.{ .rect = .{ .bounds = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = @max(1, @round(f.scale)) }, .color = c.border } });
     const n = v.git_marks.hunks.len;
     const count = try std.fmt.allocPrint(f.arena, "{d} change{s}", .{ n, if (n == 1) "" else "s" });
-    const small = f.theme.text.small;
+    const small = f.theme.text_sizes.caption;
     const count_w = @ceil(zui.text.width(f.faces, count, small * f.scale));
     try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = count_w, .h = rect.h }, count, .{ .size = small, .color = c.text_muted });
     var kb: [2][64]u8 = undefined;

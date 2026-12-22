@@ -298,7 +298,7 @@ pub const State = struct {
         const ws = zui.widgets;
         const a = f.arena;
         var out: Outcome = .{};
-        try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
+        try f.draw(.{ .rect = .{ .bounds = rect, .color = f.theme.colors.surface } });
         const sc = f.scale;
         const pad = @round(f.theme.spacing.md * sc);
         const fh = ws.controlHeight(f);
@@ -327,7 +327,7 @@ pub const State = struct {
             y += fh;
         }
         const list = try s.rows(a, ctx);
-        const row_h = @round(2 * f.theme.text.body * 1.4 + 6);
+        const row_h = @round(2 * f.theme.text_sizes.body * 1.4 + 6);
         if (s.selected >= list.len) s.selected = list.len -| 1;
         const lr: Rect = .{ .x = rect.x, .y = y, .w = rect.w, .h = @max(0, rect.y + rect.h - y) };
         var l = try ws.beginList(f, @src(), lr, list.len, &s.selected, .{ .label = "Plugins", .tree = true, .row_h = row_h });
@@ -401,11 +401,11 @@ pub const State = struct {
                 const side = @max(0, @min(content.h - 2 * inset, @round(32 * f.scale)));
                 try plugin_icon.draw(f, .{ .x = content.x + inset, .y = content.y + (content.h - side) / 2, .w = side, .h = side }, s.iconOf(f, ctx, item), item.fallback());
                 const tx = content.x + 3 * inset + side;
-                const mw = if (mark.len > 0) @ceil(zui.text.width(f.faces, mark, f.theme.text.small * f.scale)) + 2 * inset else 0;
+                const mw = if (mark.len > 0) @ceil(zui.text.width(f.faces, mark, f.theme.text_sizes.caption * f.scale)) + 2 * inset else 0;
                 const tw = @max(0, content.x + content.w - tx - inset - mw);
                 try zui.widgets.label(f, .{ .x = tx, .y = content.y, .w = tw, .h = half }, try std.fmt.allocPrint(a, "{s}  {s}", .{ name, version }), .{});
-                try zui.widgets.label(f, .{ .x = tx, .y = content.y + half, .w = tw, .h = half }, line, .{ .color = c.text_muted, .size = f.theme.text.small });
-                if (mark.len > 0) try zui.widgets.label(f, .{ .x = content.x + content.w - mw, .y = content.y, .w = mw - inset, .h = half }, mark, .{ .color = c.accent, .size = f.theme.text.small });
+                try zui.widgets.label(f, .{ .x = tx, .y = content.y + half, .w = tw, .h = half }, line, .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
+                if (mark.len > 0) try zui.widgets.label(f, .{ .x = content.x + content.w - mw, .y = content.y, .w = mw - inset, .h = half }, mark, .{ .color = c.accent, .size = f.theme.text_sizes.caption });
             },
         }
     }
@@ -422,7 +422,7 @@ pub const State = struct {
         const gap = @round(f.theme.spacing.lg * sc);
         const width = @max(0, @min(rect.w - 2 * pad, @round(720 * sc)));
         const x = rect.x + pad;
-        try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.background } });
+        try f.draw(.{ .rect = .{ .bounds = rect, .color = f.theme.colors.background } });
         const installed: ?*const plugin.Plugin = for (pp.installed) |*p| {
             if (std.mem.eql(u8, p.id, id)) break p;
         } else null;
@@ -447,7 +447,7 @@ pub const State = struct {
         const version = if (installed) |p| p.version else if (offered) |e| e.version else "";
         const desc = if (installed) |p| p.description else if (offered) |e| e.description else "";
         const muted = f.theme.colors.text_muted;
-        const line_h = @round(f.theme.text.body * 1.5 * sc);
+        const line_h = @round(f.theme.text_sizes.body * 1.5 * sc);
         if (installed != null or offered != null) {
             const it: Item = if (installed) |p| .{ .installed = p } else .{ .offered = offered.? };
             const side = @round(64 * sc);
@@ -456,10 +456,10 @@ pub const State = struct {
             const tw = @max(0, width - side - gap);
             try f.beginNode(.{ .role = .group, .label = try std.fmt.allocPrint(a, "{s} {s}", .{ name, version }), .bounds = .{ .x = x, .y = y, .w = width, .h = side } });
             var ty = y;
-            const title_h = @round(f.theme.text.title * 1.4 * sc);
-            const name_w = @min(tw, @ceil(zui.text.width(f.faces, name, f.theme.text.title * sc)) + gap);
+            const title_h = @round(f.theme.text_sizes.title * 1.4 * sc);
+            const name_w = @min(tw, @ceil(zui.text.width(f.faces, name, f.theme.text_sizes.title * sc)) + gap);
             try ws.label(f, .{ .x = tx, .y = ty, .w = name_w, .h = title_h }, name, .{ .role = .title });
-            try ws.label(f, .{ .x = tx + name_w, .y = ty, .w = @max(0, tw - name_w), .h = title_h }, version, .{ .color = muted, .size = f.theme.text.small });
+            try ws.label(f, .{ .x = tx + name_w, .y = ty, .w = @max(0, tw - name_w), .h = title_h }, version, .{ .color = muted, .size = f.theme.text_sizes.caption });
             ty += title_h;
             const publisher = if (installed) |p| p.publisher else offered.?.publisher;
             const authors = if (installed) |p| try std.mem.join(a, ", ", p.authors) else "";
@@ -481,7 +481,7 @@ pub const State = struct {
                 .distribution => "Comes with your system: it can only be turned off",
             } else if (plugin_index.reviewed(offered.?)) "swala's plugins (reviewed)" else try std.fmt.allocPrint(a, "{s} (not reviewed)", .{plugin_index.hostOf(offered.?.source)});
             const works: []const u8 = if (offered) |e| (if (e.swala.len > 0) try std.fmt.allocPrint(a, " · swala {s}", .{e.swala}) else "") else "";
-            try ws.label(f, .{ .x = tx, .y = ty, .w = tw, .h = line_h }, try std.fmt.allocPrint(a, "{s}{s}", .{ from, works }), .{ .color = muted, .size = f.theme.text.small });
+            try ws.label(f, .{ .x = tx, .y = ty, .w = tw, .h = line_h }, try std.fmt.allocPrint(a, "{s}{s}", .{ from, works }), .{ .color = muted, .size = f.theme.text_sizes.caption });
             ty += line_h;
             f.endNode();
             y = @max(y + side, ty) + gap;
@@ -508,7 +508,7 @@ pub const State = struct {
                         try std.fmt.allocPrint(a, "Install {s} {s} over the built-in", .{ p.name, e.version })
                     else
                         try std.fmt.allocPrint(a, "Update {s} to {s}", .{ p.name, e.version });
-                    const bw = @ceil(zui.text.width(f.faces, t, f.theme.text.body * sc)) + 2 * pad_b;
+                    const bw = @ceil(zui.text.width(f.faces, t, f.theme.text_sizes.body * sc)) + 2 * pad_b;
                     if (try ws.button(f, @src(), .{ .x = ax, .y = y, .w = bw, .h = bh }, t, .{ .kind = .primary, .disabled = busy or pp.root == null or e.sha256.len != 64 or e.url.len == 0 })) {
                         var buf: [suggest.max_url]u8 = undefined;
                         const was = if (over) null else if (pp.io) |io| plugin_install.sourceOf(io, pp.root.?, p.id, &buf) else null;
@@ -547,7 +547,7 @@ pub const State = struct {
                 // the row has no room for it.
                 var on = !off(c, p.id);
                 const use = try std.fmt.allocPrint(a, "Use {s}", .{p.name});
-                const sw_w = @ceil(zui.text.width(f.faces, use, f.theme.text.body * sc)) + @round(56 * sc);
+                const sw_w = @ceil(zui.text.width(f.faces, use, f.theme.text_sizes.body * sc)) + @round(56 * sc);
                 var sw_x = x + width - sw_w;
                 if (sw_x < ax) {
                     if (ax > x) y += bh + @round(8 * sc);
@@ -557,23 +557,23 @@ pub const State = struct {
                     out.wrote = s.writeDisabled(ctx, try sw.disabledWith(a, c.disabled, p.id, !on)) or out.wrote;
             } else if (offered) |e| {
                 const t = try std.fmt.allocPrint(a, "Install {s}", .{e.name});
-                const bw = @ceil(zui.text.width(f.faces, t, f.theme.text.body * sc)) + 2 * pad_b;
+                const bw = @ceil(zui.text.width(f.faces, t, f.theme.text_sizes.body * sc)) + 2 * pad_b;
                 if (try ws.button(f, @src(), .{ .x = ax, .y = y, .w = bw, .h = bh }, t, .{ .kind = .primary, .disabled = busy or pp.root == null or e.sha256.len != 64 }))
                     s.ask(e, true, &out);
                 ax += bw + @round(8 * sc);
-                if (e.size > 0) try ws.label(f, .{ .x = ax, .y = y, .w = @max(0, x + width - ax), .h = bh }, try std.fmt.allocPrint(a, "{Bi:.1}", .{e.size}), .{ .color = muted, .size = f.theme.text.small });
+                if (e.size > 0) try ws.label(f, .{ .x = ax, .y = y, .w = @max(0, x + width - ax), .h = bh }, try std.fmt.allocPrint(a, "{Bi:.1}", .{e.size}), .{ .color = muted, .size = f.theme.text_sizes.caption });
             }
             y += bh + @round(8 * sc);
             // Its tags, as chips.
             const tags = if (installed) |p| p.tags else offered.?.tags;
             if (tags.len > 0) {
                 var cx = x;
-                const ch = @round(f.theme.text.small * 1.8 * sc);
+                const ch = @round(f.theme.text_sizes.caption * 1.8 * sc);
                 for (tags) |t| {
-                    const cw = @ceil(zui.text.width(f.faces, t, f.theme.text.small * sc)) + @round(18 * sc);
+                    const cw = @ceil(zui.text.width(f.faces, t, f.theme.text_sizes.caption * sc)) + @round(18 * sc);
                     if (cx + cw > x + width) break;
-                    try f.add(.{ .rect = .{ .rect = .{ .x = cx, .y = y, .w = cw, .h = ch }, .color = f.theme.colors.surface, .radius = .all(ch / 2) } });
-                    try ws.label(f, .{ .x = cx, .y = y, .w = cw, .h = ch }, t, .{ .color = muted, .size = f.theme.text.small, .@"align" = .center });
+                    try f.draw(.{ .rect = .{ .bounds = .{ .x = cx, .y = y, .w = cw, .h = ch }, .color = f.theme.colors.surface, .radius = .all(ch / 2) } });
+                    try ws.label(f, .{ .x = cx, .y = y, .w = cw, .h = ch }, t, .{ .color = muted, .size = f.theme.text_sizes.caption, .@"align" = .center });
                     cx += cw + @round(6 * sc);
                 }
                 y += ch + @round(8 * sc);
@@ -888,7 +888,7 @@ const Harness = struct {
 
     fn build(h: *Harness, f: *zui.Ui.Frame) !void {
         const ctx: Context = .{ .gpa = testing.allocator, .io = testing.io, .config = &h.config, .user_path = h.user_path, .page = h.page, .icon_dir = h.icon_dir };
-        const out = if (h.details) |id| try h.state.buildDetails(f, f.content, ctx, id) else try h.state.build(f, f.content, ctx);
+        const out = if (h.details) |id| try h.state.buildDetails(f, f.client, ctx, id) else try h.state.build(f, f.client, ctx);
         if (out.install) |x| h.out.install = x;
         if (out.remove) |x| h.out.remove = x;
         if (out.settings) |x| h.out.settings = x;
@@ -945,15 +945,15 @@ const Harness = struct {
     }
 
     fn key(h: *Harness, k: zui.Key) !void {
-        h.w.inject(.{ .key = .{ .key = k, .code = 0, .mods = .{}, .pressed = true } });
+        h.w.inject(.{ .key = .{ .sym = k, .code = 0, .mods = .{}, .pressed = true } });
         try h.frame();
     }
 
     fn search(h: *Harness, text: []const u8) !void {
         try h.click(.search_input, "Search plugins");
-        h.w.inject(.{ .key = .{ .key = .a, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+        h.w.inject(.{ .key = .{ .sym = .a, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
         h.w.inject(.{ .text = .init(text) });
-        h.w.inject(.{ .key = .{ .key = .enter, .code = 0, .mods = .{}, .pressed = true } });
+        h.w.inject(.{ .key = .{ .sym = .enter, .code = 0, .mods = .{}, .pressed = true } });
         try h.frame();
         try h.frame();
     }

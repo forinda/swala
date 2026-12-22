@@ -441,7 +441,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
             for (file.staged) |s| staged += @intFromBool(s);
             if (staged > 0) try label.print(f.arena, "; {d} of {d} staged", .{ staged, file.hunks.len });
             node.label = label.items;
-            try f.add(.{ .rect = .{ .rect = area, .color = c.surface } });
+            try f.draw(.{ .rect = .{ .bounds = area, .color = c.surface } });
             try zui.widgets.label(f, .{ .x = area.x + pad, .y = area.y, .w = @max(0, area.w - pad), .h = area.h }, label.items, .{});
             continue;
         };
@@ -455,13 +455,13 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         const text = std.mem.trimEnd(u8, if (old) lineAt(file.base, file.a_starts, n) else lineAt(file.now, file.b_starts, n), "\r\n");
         if (line.changed) {
             const dc = @import("../diff_colors.zig").resolve(v.diff_colors, f.theme); // #414
-            try f.add(.{ .rect = .{ .rect = area, .color = if (old) dc.removed_line else dc.added_line } });
+            try f.draw(.{ .rect = .{ .bounds = area, .color = if (old) dc.removed_line else dc.added_line } });
         }
         // A staged change's lines: a bar at their left edge, and
         // "Staged" on its first row (below), as the description says.
         const hunk = if (line.changed) diff_view.hunkOf(file.hunks, line) else null;
         const staged_here = if (hunk) |k| k < file.staged.len and file.staged[k] else false;
-        if (staged_here) try f.add(.{ .rect = .{ .rect = .{ .x = area.x, .y = area.y, .w = @max(1, @round(3 * f.scale)), .h = area.h }, .color = c.accent } });
+        if (staged_here) try f.draw(.{ .rect = .{ .bounds = .{ .x = area.x, .y = area.y, .w = @max(1, @round(3 * f.scale)), .h = area.h }, .color = c.accent } });
         var x = area.x;
         if (line.a) |k| try number(f, metrics, x, baseline, num_w, k + 1, c.text_muted);
         x += num_w;
@@ -469,9 +469,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         x += num_w;
         if (line.changed) try zui.text.run.draw(&f.list, f.arena, try f.textRun(v.faces, if (old) "-" else "+", metrics.size, .ltr), x + digit / 2, baseline, c.text);
         x += sign_w;
-        try f.add(.{ .push_clip = area });
+        try f.draw(.{ .push_clip = area });
         try v.drawLine(f, text, 0, x, baseline, metrics.size, digit, x, area.x + area.w, &.{});
-        try f.add(.pop_clip);
+        try f.draw(.pop_clip);
         const what = if (!line.changed) "" else if (old) " removed" else " added";
         node.label = try std.fmt.allocPrint(f.arena, "Line {d}{s}: {s}", .{ n + 1, what, text });
         // A change's first row: which it is, and how to revert it.

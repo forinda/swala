@@ -72,7 +72,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     };
     // zui's strip paints only tabs lit (hovered, chosen): the row is
     // the app's, else it shows through.
-    try f.add(.{ .rect = .{ .rect = rect, .color = f.theme.colors.surface } });
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = f.theme.colors.surface } });
     const list = if (placeholder(v)) v.tabs.items[0..0] else v.tabs.items;
     // The pages first: Welcome, About (#317), Settings (#123), then the
     // files.
@@ -181,7 +181,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     const changes = v.git_marks.hunks.len;
     if (changes > 0 and before != null and before.? >= off and v.git_marks.current(v.editor.buffer.changes)) {
         const said = try std.fmt.allocPrint(f.arena, "{d} change{s} since the last commit", .{ changes, if (changes == 1) "" else "s" });
-        const small = f.theme.text.small;
+        const small = f.theme.text_sizes.caption;
         const pad = @round(12 * f.scale);
         const w = @ceil(zui.text.width(f.faces, said, small * f.scale));
         if (rect.x + rect.w - pad - w > tabs_end + pad)

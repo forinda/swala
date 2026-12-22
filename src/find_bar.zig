@@ -90,7 +90,7 @@ pub const FindBar = struct {
     fn takes(k: zui.Event.Key) bool {
         const m = k.mods;
         if (m.super) return false;
-        return switch (k.key) {
+        return switch (k.sym) {
             .f3 => !m.ctrl and !m.alt,
             .g => m.ctrl and !m.alt,
             .c, .w, .r => m.alt and !m.ctrl,
@@ -185,7 +185,7 @@ pub const FindBar = struct {
         // ponytail: these run after the field took the frame's typing.
         if (f.targets.len != f.events.len) return moved;
         for (f.events, f.targets, 0..) |e, to, k| {
-            if (e != .key or !e.key.pressed or e.key.key != .enter) continue;
+            if (e != .key or !e.key.pressed or e.key.sym != .enter) continue;
             const m = e.key.mods;
             if (to == bar.field and to != .none) {
                 if (m.alt and !m.ctrl and !m.super and !m.shift and !zui_selected)

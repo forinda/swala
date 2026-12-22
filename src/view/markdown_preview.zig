@@ -106,7 +106,7 @@ const Look = struct {
             .pad = @round(f.theme.spacing.lg * s),
             .gap = @round(f.theme.spacing.md * s),
             .indent = @round(24 * s),
-            .body = f.theme.text.body,
+            .body = f.theme.text_sizes.body,
             .code_pad = @round(f.theme.spacing.sm * s),
         };
     }
@@ -145,7 +145,7 @@ fn textHeight(f: *zui.Ui.Frame, in: md.Inline, size: f32, w: f32, bold: bool) !f
 }
 
 fn codeHeight(f: *zui.Ui.Frame, v: *const View, text: []const u8) f32 {
-    const m = zui.text.lineMetrics(v.faces[0].font, f.theme.text.body * f.scale);
+    const m = zui.text.lineMetrics(v.faces[0].font, f.theme.text_sizes.body * f.scale);
     const lines = std.mem.count(u8, text, "\n") + 1;
     return @ceil(m.height) * @as(f32, @floatFromInt(lines));
 }
@@ -331,7 +331,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, page: Rect) !?Asked {
     const bar = @round(8 * f.scale);
     const w = @max(page.w - 2 * l.pad - bar, 16);
     try layout(f, v, l, w);
-    try f.add(.{ .rect = .{ .rect = page, .color = f.theme.colors.background } });
+    try f.draw(.{ .rect = .{ .bounds = page, .color = f.theme.colors.background } });
 
     const sid = f.id(@src(), 0);
     const sc = try f.state(zui.Scroll, sid);
@@ -368,7 +368,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, page: Rect) !?Asked {
     if (asked) |a| if (a == .open and a.open.len > 0 and a.open[0] == '#') {
         for (blocks, 0..) |b, k| if (b.kind == .heading and std.mem.eql(u8, b.anchor, a.open[1..])) {
             sc.y = p.tops[k];
-            f.redraw_in = 0;
+            f.redrawIn(0);
             break;
         };
         return null;
@@ -401,7 +401,7 @@ fn drawBlock(v: *View, f: *zui.Ui.Frame, l: Look, blocks: []const md.Block, i: u
     const s = f.scale;
     const c = f.theme.colors;
     // Quote bars, one per level.
-    for (0..b.quote) |q| try f.add(.{ .rect = .{ .rect = .{ .x = r.x + @as(f32, @floatFromInt(q)) * l.indent, .y = r.y, .w = @round(3 * s), .h = r.h + gapAfter(l, blocks, i) }, .color = c.border } });
+    for (0..b.quote) |q| try f.draw(.{ .rect = .{ .bounds = .{ .x = r.x + @as(f32, @floatFromInt(q)) * l.indent, .y = r.y, .w = @round(3 * s), .h = r.h + gapAfter(l, blocks, i) }, .color = c.border } });
     const x = r.x + l.left(b);
     const tw = @max(r.w - l.left(b), 8);
     // A click on the block, under its links: its line in the text.
@@ -415,7 +415,7 @@ fn drawBlock(v: *View, f: *zui.Ui.Frame, l: Look, blocks: []const md.Block, i: u
             try f.beginNode(.{ .role = .group, .label = try f.arena.dupe(u8, std.fmt.bufPrint(&buf, "Heading {d}", .{b.level}) catch "Heading"), .bounds = r });
             defer f.endNode();
             if (try label(f, i, .{ .x = x, .y = r.y, .w = tw, .h = r.h }, b.body, size, true)) |a| asked = a;
-            if (b.level <= 2) try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = r.y + r.h - @round(s), .w = tw, .h = @round(s) }, .color = c.border } });
+            if (b.level <= 2) try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = r.y + r.h - @round(s), .w = tw, .h = @round(s) }, .color = c.border } });
         },
         .paragraph => if (try label(f, i, .{ .x = x, .y = r.y, .w = tw, .h = r.h }, b.body, l.body, false)) |a| {
             asked = a;
@@ -428,22 +428,22 @@ fn drawBlock(v: *View, f: *zui.Ui.Frame, l: Look, blocks: []const md.Block, i: u
                 const box = @round(14 * s);
                 const at: Rect = .{ .x = mx + @round(4 * s), .y = r.y + @round(3 * s), .w = box, .h = box };
                 try f.describe(.{ .role = .checkbox, .label = b.body.text, .bounds = at, .checkable = true, .checked = done, .read_only = true });
-                try f.add(.{ .border = .{ .rect = at, .color = c.border, .width = @max(1, @round(s)), .radius = .all(@round(3 * s)) } });
+                try f.draw(.{ .border = .{ .bounds = at, .color = c.border, .width = @max(1, @round(s)), .radius = .all(@round(3 * s)) } });
                 if (done) {
-                    try f.add(.{ .rect = .{ .rect = at, .color = c.accent, .radius = .all(@round(3 * s)) } });
+                    try f.draw(.{ .rect = .{ .bounds = at, .color = c.accent, .radius = .all(@round(3 * s)) } });
                     try zui.widgets.icon(f, at, zui.icons.lucide.check, .{ .color = c.on_accent });
                 }
             } else try zui.widgets.label(f, .{ .x = mx, .y = r.y, .w = l.indent - @round(4 * s), .h = r.h }, b.marker, .{ .color = c.text_muted });
             if (try label(f, i, .{ .x = x, .y = r.y, .w = tw, .h = r.h }, b.body, l.body, false)) |a| asked = a;
         },
         .code => {
-            try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = r.y, .w = tw, .h = r.h }, .color = c.surface, .radius = .all(@round(4 * s)) } });
+            try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = r.y, .w = tw, .h = r.h }, .color = c.surface, .radius = .all(@round(4 * s)) } });
             const faces = f.faces;
             f.faces = v.faces;
             defer f.faces = faces;
             _ = try zui.widgets.richLabel(f, @src(), .{ .x = x + l.code_pad, .y = r.y + l.code_pad, .w = tw - 2 * l.code_pad, .h = r.h - 2 * l.code_pad }, b.body.text, &.{}, .{ .key = i, .selectable = true });
         },
-        .rule => try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = r.y, .w = tw, .h = r.h }, .color = c.border } }),
+        .rule => try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = r.y, .w = tw, .h = r.h }, .color = c.border } }),
         .image => {
             if (try imageOf(v, b.src)) |px| {
                 const iw: f32 = @floatFromInt(px.width);
@@ -457,7 +457,7 @@ fn drawBlock(v: *View, f: *zui.Ui.Frame, l: Look, blocks: []const md.Block, i: u
             const start = tableStart(blocks, i);
             const cols = columnsAt(blocks, start);
             const cw = tw / @as(f32, @floatFromInt(cols));
-            if (b.header) try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = r.y, .w = tw, .h = r.h }, .color = c.surface } });
+            if (b.header) try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = r.y, .w = tw, .h = r.h }, .color = c.surface } });
             try f.beginNode(.{ .role = .row, .bounds = r });
             defer f.endNode();
             for (b.cells, 0..) |cell, k| {
@@ -467,8 +467,8 @@ fn drawBlock(v: *View, f: *zui.Ui.Frame, l: Look, blocks: []const md.Block, i: u
                 if (try label(f, i * md.max_columns + k, .{ .x = cx + l.code_pad, .y = r.y + l.code_pad, .w = cw - 2 * l.code_pad, .h = r.h - 2 * l.code_pad }, cell, l.body, b.header)) |a| asked = a;
             }
             // Its lines: below each row, and between columns.
-            try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = r.y + r.h - @max(1, @round(s)), .w = tw, .h = @max(1, @round(s)) }, .color = c.border } });
-            for (1..cols) |k| try f.add(.{ .rect = .{ .rect = .{ .x = x + @as(f32, @floatFromInt(k)) * cw, .y = r.y, .w = @max(1, @round(s)), .h = r.h }, .color = c.border } });
+            try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = r.y + r.h - @max(1, @round(s)), .w = tw, .h = @max(1, @round(s)) }, .color = c.border } });
+            for (1..cols) |k| try f.draw(.{ .rect = .{ .bounds = .{ .x = x + @as(f32, @floatFromInt(k)) * cw, .y = r.y, .w = @max(1, @round(s)), .h = r.h }, .color = c.border } });
         },
     }
     return asked;

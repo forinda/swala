@@ -25,13 +25,13 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !void {
     const d = v.document orelse return;
     const c = f.theme.colors;
     const s = f.scale;
-    try f.add(.{ .rect = .{ .rect = rect, .color = c.background } });
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = c.background } });
     const name = std.fs.path.basename(d.path);
     const label = try std.fmt.allocPrint(f.arena, "{f}: binary file", .{std.unicode.fmtUtf8(name)});
     try f.beginNode(.{ .role = .region, .label = label, .bounds = rect });
     defer f.endNode();
-    try f.add(.{ .push_clip = rect });
-    defer f.add(.pop_clip) catch {};
+    try f.draw(.{ .push_clip = rect });
+    defer f.draw(.pop_clip) catch {};
     const ch = zui.widgets.controlHeight(f);
     const pad = @round(f.theme.spacing.xl * s);
     const w = @max(0, @min(rect.w - 2 * pad, 520 * s));
@@ -41,17 +41,17 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !void {
     const total = 4 * ch + @round(28 * s);
     var y = rect.y + @max(0, @min(@max(pad, rect.h / 4), rect.h - total));
     const title = try std.fmt.allocPrint(f.arena, "{f}", .{std.unicode.fmtUtf8(name)});
-    try zui.widgets.label(f, .{ .x = x, .y = y, .w = w, .h = ch }, title, .{ .size = f.theme.text.title * s });
+    try zui.widgets.label(f, .{ .x = x, .y = y, .w = w, .h = ch }, title, .{ .size = f.theme.text_sizes.title * s });
     y += ch + @round(4 * s);
     const size = try std.fmt.allocPrint(f.arena, "{Bi:.1}", .{d.editor.buffer.text.len()});
     try zui.widgets.label(f, .{ .x = x, .y = y, .w = w, .h = ch }, size, .{ .color = c.text_muted });
     y += ch + @round(8 * s);
     try zui.widgets.label(f, .{ .x = x, .y = y, .w = w, .h = ch }, "This file is binary and isn't shown.", .{});
     y += ch + @round(16 * s);
-    const bw = @ceil(zui.text.width(f.faces, "Open Anyway", f.theme.text.body * s)) + 2 * @round(f.theme.spacing.lg * s);
+    const bw = @ceil(zui.text.width(f.faces, "Open Anyway", f.theme.text_sizes.body * s)) + 2 * @round(f.theme.spacing.lg * s);
     if (try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = bw, .h = ch }, "Open Anyway", .{})) {
         d.shown_anyway = true;
         if (d.marked_binary) v.say(.warning, "{f} is marked binary in .gitattributes: editing it may damage it.", .{std.unicode.fmtUtf8(name)});
-        f.redraw_in = 0;
+        f.redrawIn(0);
     }
 }

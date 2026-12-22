@@ -425,7 +425,7 @@ test "terminal (#93): bold and italic text is drawn bold and italic (synthetic, 
     const grid = h.view.terminals.grid_rect;
     var seen: [4]?zui.DrawList.FontStyle = .{ null, null, null, null };
     for (f.list.commands.items) |c| if (c == .glyph and c.glyph.y > grid.y and c.glyph.x >= grid.x) {
-        for ("QZWJ", 0..) |ch, i| if (c.glyph.glyph == h.font.glyphIndex(ch)) {
+        for ("QZWJ", 0..) |ch, i| if (c.glyph.id == h.font.glyphIndex(ch)) {
             seen[i] = c.glyph.synthetic;
         };
     };
@@ -654,7 +654,7 @@ test "terminal (#298 review): text after a wide character is drawn at its own co
     const p = &h.view.terminals;
     const grid = p.grid_rect;
     var qx: ?f32 = null;
-    for (f.list.commands.items) |c| if (c == .glyph and c.glyph.y > grid.y and c.glyph.y < grid.y + 2 * p.cell.h and c.glyph.glyph == h.font.glyphIndex('Q')) {
+    for (f.list.commands.items) |c| if (c == .glyph and c.glyph.y > grid.y and c.glyph.y < grid.y + 2 * p.cell.h and c.glyph.id == h.font.glyphIndex('Q')) {
         qx = c.glyph.x;
     };
     // Q is in column 2: 中 takes columns 0 and 1.
@@ -745,9 +745,9 @@ test "terminal (#332 review): a chord that starts with a key typing text isn't h
     h.w.inject(.{ .text = .init("echo ") });
     // As a keyboard sends them: the press, its text, the release.
     for ([_]struct { zui.Key, []const u8 }{ .{ .a, "a" }, .{ .x, "x" } }) |kt| {
-        h.w.inject(.{ .key = .{ .key = kt[0], .code = 0, .mods = .{}, .pressed = true } });
+        h.w.inject(.{ .key = .{ .sym = kt[0], .code = 0, .mods = .{}, .pressed = true } });
         h.w.inject(.{ .text = .init(kt[1]) });
-        h.w.inject(.{ .key = .{ .key = kt[0], .code = 0, .mods = .{}, .pressed = false } });
+        h.w.inject(.{ .key = .{ .sym = kt[0], .code = 0, .mods = .{}, .pressed = false } });
     }
     // Upper-cased by the shell: its output, told apart from the line
     // typed, wherever the prompt lands (on CI the typed line can echo

@@ -40,11 +40,11 @@ test "lsp (#379 review): a card too tall for either side stays in the window; Ct
     // Ctrl+C with the pointer on it: kept, for the copy.
     r.w.inject(.{ .pointer_motion = .{ .x = card.bounds.x + 10, .y = card.bounds.y + 10 } });
     try r.frame();
-    r.w.inject(.{ .key = .{ .key = .c, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    r.w.inject(.{ .key = .{ .sym = .c, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
     try r.frame();
     _ = nodeOf(&r.ui, .tooltip, "Documentation") orelse return error.TestExpectedCard;
     // Another key: gone.
-    r.w.inject(.{ .key = .{ .key = .x, .code = 0, .mods = .{}, .pressed = true } });
+    r.w.inject(.{ .key = .{ .sym = .x, .code = 0, .mods = .{}, .pressed = true } });
     try r.frame();
     try std.testing.expectEqual(null, nodeOf(&r.ui, .tooltip, "Documentation"));
 }

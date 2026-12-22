@@ -136,7 +136,7 @@ pub fn key(v: *View, k: zui.Event.Key) Editor.Error!bool {
     const s = &v.completion;
     if (!s.open or !k.pressed or @as(u8, @bitCast(k.mods)) != 0) return false;
     const n = s.shown.items.len;
-    switch (k.key) {
+    switch (k.sym) {
         .escape => close(v),
         .down => if (n > 0) {
             s.selected = (s.selected + 1) % n;
@@ -272,10 +272,11 @@ pub fn popup(v: *View, f: *zui.Ui.Frame, anchor: zui.DrawList.Rect) !void {
     const pad = @round(f.theme.spacing.sm * sc);
     const w = @round(@min(f.width * 0.6, 420 * sc));
     const rows: f32 = @floatFromInt(@min(n, visible_rows));
-    const inner = (try zui.widgets.beginPopup(f, @src(), &s.open, anchor, w, rows * row_h + 2 * pad, .{ .label = "Suggestions" })) orelse {
+    const pop = (try zui.widgets.beginPopup(f, @src(), &s.open, anchor, w, rows * row_h + 2 * pad, .{ .label = "Suggestions" })) orelse {
         s.shown.clearRetainingCapacity();
         return;
     };
+    const inner = pop.rect;
     var sel = s.selected;
     var l = try zui.widgets.beginList(f, @src(), inner, n, &sel, .{ .label = "Suggestions", .row_h = row_h / sc, .focusable = false });
     const pad_x = @round(f.theme.spacing.sm * sc);
@@ -289,11 +290,11 @@ pub fn popup(v: *View, f: *zui.Ui.Frame, anchor: zui.DrawList.Rect) !void {
         const text_x = r.x + 2 * pad_x + icon_w;
         const detail_w = if (detail.len > 0) @round(@min(r.w * 0.4, 160 * sc)) else 0;
         try zui.widgets.labelDraw(f, .{ .x = text_x, .y = r.y, .w = @max(0, r.x + r.w - text_x - detail_w - pad_x), .h = r.h }, name, .{ .highlight = try matched(f, query, name) });
-        if (detail_w > 0) try zui.widgets.labelDraw(f, .{ .x = r.x + r.w - detail_w - pad_x, .y = r.y, .w = detail_w, .h = r.h }, detail, .{ .color = c.text_muted, .size = f.theme.text.small });
+        if (detail_w > 0) try zui.widgets.labelDraw(f, .{ .x = r.x + r.w - detail_w - pad_x, .y = r.y, .w = detail_w, .h = r.h }, detail, .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
     }
     const res = try l.end();
     s.selected = sel;
-    try zui.widgets.endPopup(f);
+    try pop.end();
     if (res.pressed) |k| if (k < n) try accept(v, k);
     // The chosen item's documentation beside the list.
     if (s.open and cands.items.len > 0 and s.selected < s.shown.items.len) {
@@ -312,9 +313,10 @@ fn docPopup(f: *zui.Ui.Frame, text: []const u8, beside: zui.DrawList.Rect) !void
     const content = try zui.widgets.richLabelContent(f, shown, &.{}, .{});
     const h: f32 = @floatCast(@round(@min(content.height(content.ctx, w - 2 * pad) + 2 * pad, f.height * 0.5)));
     var open_doc = true;
-    if (try zui.widgets.beginPopup(f, @src(), &open_doc, beside, w, h, .{ .side = if (right) .right else .below, .role = .tooltip, .label = "Documentation" })) |r| {
+    if (try zui.widgets.beginPopup(f, @src(), &open_doc, beside, w, h, .{ .side = if (right) .right else .below, .role = .tooltip, .label = "Documentation" })) |pop| {
+        const r = pop.rect;
         _ = try zui.widgets.richLabel(f, @src(), r, shown, &.{}, .{});
-        try zui.widgets.endPopup(f);
+        try pop.end();
     }
 }
 

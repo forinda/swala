@@ -424,7 +424,7 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) void {
     }
     const next = (v.fetcher.last_auto_ms orelse f.time_ms) + autofetch_ms - f.time_ms;
     const left: u32 = @intCast(std.math.clamp(next, 0, std.math.maxInt(u31)));
-    f.redraw_in = @min(f.redraw_in orelse left, left);
+    f.redrawIn(left);
 }
 
 /// "just now", "4 min ago", "2 h ago", "3 days ago": how long since

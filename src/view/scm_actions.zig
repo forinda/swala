@@ -144,7 +144,8 @@ pub fn dialog(v: *View, f: *zui.Ui.Frame) !void {
     const w = @min(f.width, 420 * s);
     const text_h = 2 * ctrl;
     const h = 2 * pad + ctrl + gap + text_h + pad + ctrl;
-    const r = try zui.widgets.beginDialog(f, @src(), &v.scm_ask_open, w, h, .{ .title = "Roll Back Changes?" }) orelse return;
+    const dlg = try zui.widgets.beginDialog(f, @src(), &v.scm_ask_open, w, h, .{ .title = "Roll Back Changes?" }) orelse return;
+    const r = dlg.rect;
     try zui.widgets.label(f, .{ .x = r.x, .y = r.y, .w = r.w, .h = @max(0, @min(text_h, r.h - ctrl - pad)) }, said, .{ .wrap = true });
     const bw = @min(110 * s, @max(0, (r.w - gap) / 2));
     const y = r.y + r.h - ctrl;
@@ -153,7 +154,7 @@ pub fn dialog(v: *View, f: *zui.Ui.Frame) !void {
     // Discard.
     const go = try zui.widgets.button(f, @src(), .{ .x = r.x + r.w - bw, .y = y, .w = bw, .h = ctrl }, verb, .{ .kind = .primary, .style = .{ .colors = .{ .accent = f.theme.colors.invalid } } });
     if (cancel or go) v.scm_ask_open = false;
-    try zui.widgets.endDialog(f);
+    try dlg.end();
     if (!go) {
         if (!v.scm_ask_open) drop(v);
         return;

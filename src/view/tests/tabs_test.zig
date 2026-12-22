@@ -332,7 +332,7 @@ test "tabs: the strip's row is filled, not see-through between tabs" {
     var f = try h.ui.begin(600, 300, 1);
     try h.view.build(&f);
     try f.end();
-    for (f.list.commands.items) |c| if (c == .rect and std.meta.eql(c.rect.color, f.theme.colors.surface) and std.meta.eql(c.rect.rect, strip)) return;
+    for (f.list.commands.items) |c| if (c == .rect and std.meta.eql(c.rect.color, f.theme.colors.surface) and std.meta.eql(c.rect.bounds, strip)) return;
     return error.TestExpectedStripFill;
 }
 
@@ -403,7 +403,7 @@ test "tabs: Save on a closing Untitled tab saves it through the save dialog, the
 
 /// Ctrl let go, after Tabs pressed with it held.
 fn ctrlUp(h: *Harness) void {
-    h.w.inject(.{ .key = .{ .key = .control_left, .code = 0, .mods = .{}, .pressed = false } });
+    h.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{}, .pressed = false } });
 }
 
 test "tabs (#142): Ctrl+Tab goes to the file used last; held, each Tab one further back; let go, that file is the latest" {

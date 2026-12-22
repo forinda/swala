@@ -164,7 +164,7 @@ pub fn tick(v: *View, f: *zui.Ui.Frame) !void {
     const b = &v.backups;
     if (b.job) |j| {
         if (!j.done.load(.acquire)) {
-            f.redraw_in = @min(f.redraw_in orelse 50, 50);
+            f.redrawIn(50);
             return;
         }
         take(v);
@@ -192,7 +192,7 @@ pub fn tick(v: *View, f: *zui.Ui.Frame) !void {
     const due = b.changed_at + delay_ms;
     if (f.time_ms < due) {
         const wait: u32 = @intCast(@min(due - f.time_ms, delay_ms));
-        f.redraw_in = @min(f.redraw_in orelse wait, wait);
+        f.redrawIn(wait);
         return;
     }
     b.job = try start(v, stale);
@@ -201,7 +201,7 @@ pub fn tick(v: *View, f: *zui.Ui.Frame) !void {
         take(v);
         return;
     };
-    f.redraw_in = @min(f.redraw_in orelse 50, 50);
+    f.redrawIn(50);
 }
 
 /// `o`'s op count when its unsaved text isn't backed up as it is.

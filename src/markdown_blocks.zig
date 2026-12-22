@@ -51,8 +51,8 @@ fn walk(f: *zui.Ui.Frame, blocks: []const md.Block, x: f32, y_in: f32, width: f3
     for (blocks, 0..) |b, i| {
         const lead = opts.signature and i == 0 and b.kind == .code;
         const size: f32 = switch (b.kind) {
-            .heading => if (b.level <= 1) f.theme.text.title else if (b.level == 2) f.theme.text.heading * 1.1 else f.theme.text.heading,
-            else => f.theme.text.body,
+            .heading => if (b.level <= 1) f.theme.text_sizes.title else if (b.level == 2) f.theme.text_sizes.heading * 1.1 else f.theme.text_sizes.heading,
+            else => f.theme.text_sizes.body,
         };
         const left: f32 = if (b.kind == .item) indent * @as(f32, @floatFromInt(b.level + 1)) else 0;
         const tw = @max(8, width - left);
@@ -67,7 +67,7 @@ fn walk(f: *zui.Ui.Frame, blocks: []const md.Block, x: f32, y_in: f32, width: f3
                 break :blk .{ cells.items, &[_]ws.RichSpan{} };
             },
             .rule => {
-                if (paint) try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = y + @round(6 * sc), .w = width, .h = @max(1, @round(sc)) }, .color = c.border } });
+                if (paint) try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = y + @round(6 * sc), .w = width, .h = @max(1, @round(sc)) }, .color = c.border } });
                 y += rule_h;
                 continue;
             },
@@ -84,7 +84,7 @@ fn walk(f: *zui.Ui.Frame, blocks: []const md.Block, x: f32, y_in: f32, width: f3
         const pad: f32 = if (b.kind == .code and !lead) @round(8 * sc) else 0;
         const h = @max(content.height(content.ctx, tw - 2 * pad), 1) + 2 * pad;
         if (paint) {
-            if (b.kind == .code and !lead) try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = y, .w = width, .h = h }, .color = c.surface, .radius = .all(@round(4 * sc)) } });
+            if (b.kind == .code and !lead) try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = y, .w = width, .h = h }, .color = c.surface, .radius = .all(@round(4 * sc)) } });
             if (b.kind == .item) try ws.label(f, .{ .x = x + left - indent, .y = y, .w = indent, .h = @round(size * 1.5 * sc) }, b.marker, .{ .color = c.text_muted });
             const r = try ws.richLabel(f, @src(), .{ .x = x + left + pad, .y = y + pad, .w = tw - 2 * pad, .h = h - 2 * pad }, text, spans, .{ .size = size, .key = opts.key *% 4099 +% i, .selectable = true });
             if (opts.first) |first| if (first.* == .none) {
@@ -97,7 +97,7 @@ fn walk(f: *zui.Ui.Frame, blocks: []const md.Block, x: f32, y_in: f32, width: f3
         y += h + @round((if (b.kind == .item) @as(f32, 4) else 10) * sc);
         // A signature apart from what's said about it.
         if (lead and blocks.len > 1) {
-            if (paint) try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = y - @round(4 * sc), .w = width, .h = @max(1, @round(sc)) }, .color = c.border } });
+            if (paint) try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = y - @round(4 * sc), .w = width, .h = @max(1, @round(sc)) }, .color = c.border } });
             y += @round(6 * sc);
         }
     }

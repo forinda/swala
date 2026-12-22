@@ -37,7 +37,7 @@ const xSpans = draw.xSpans;
 
 pub fn trackMods(v: *View, k: zui.Event.Key) void {
     v.mods = k.mods;
-    switch (k.key) {
+    switch (k.sym) {
         .shift_left, .shift_right => v.mods.shift = k.pressed,
         .control_left, .control_right => v.mods.ctrl = k.pressed,
         .alt_left, .alt_right => v.mods.alt = k.pressed,
@@ -247,7 +247,7 @@ pub fn blinkOn(f: *zui.Ui.Frame, from: i64, selected: bool) bool {
     const elapsed = @max(0, f.time_ms - from);
     if (elapsed >= view_mod.blink_timeout_ms) return true;
     const next: u32 = @intCast(@min(half - @mod(elapsed, half), view_mod.blink_timeout_ms - elapsed));
-    f.redraw_in = @min(f.redraw_in orelse next, next);
+    f.redrawIn(next);
     return @mod(@divTrunc(elapsed, half), 2) == 0;
 }
 
@@ -446,12 +446,12 @@ pub fn drawPreedit(v: *const View, f: *zui.Ui.Frame, caret: zui.DrawList.Rect, b
     const r = try f.textRun(v.faces, text, size, .ltr);
     const w = @ceil(r.width);
     const thick = @max(1, @round(caret_w / 2));
-    try f.add(.{ .rect = .{ .rect = .{ .x = caret.x, .y = caret.y, .w = w, .h = caret.h }, .color = f.theme.colors.background } });
+    try f.draw(.{ .rect = .{ .bounds = .{ .x = caret.x, .y = caret.y, .w = w, .h = caret.h }, .color = f.theme.colors.background } });
     try zui.text.run.draw(&f.list, f.arena, r, caret.x, baseline, f.theme.colors.text);
-    try f.add(.{ .rect = .{ .rect = .{ .x = caret.x, .y = caret.y + caret.h - thick, .w = w, .h = thick }, .color = f.theme.colors.accent } });
+    try f.draw(.{ .rect = .{ .bounds = .{ .x = caret.x, .y = caret.y + caret.h - thick, .w = w, .h = thick }, .color = f.theme.colors.accent } });
     if (v.preedit.cursor) |c| {
         const x = caret.x + zui.text.hit.caretX(r, text, c);
-        try f.add(.{ .rect = .{ .rect = .{ .x = @round(x), .y = caret.y, .w = caret_w, .h = caret.h }, .color = f.theme.colors.caret } });
+        try f.draw(.{ .rect = .{ .bounds = .{ .x = @round(x), .y = caret.y, .w = caret_w, .h = caret.h }, .color = f.theme.colors.caret } });
     }
 }
 
@@ -674,7 +674,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         v.geometry.line0_y = text_view.y + pad - scroll.y;
     }
 
-    try f.add(.{ .rect = .{ .rect = l.rect(body), .color = f.theme.colors.background } });
+    try f.draw(.{ .rect = .{ .bounds = l.rect(body), .color = f.theme.colors.background } });
 
     // Only the visible lines: line i spans pad + i * line_h, scrolled.
     const range: lines.Range = if (gap_after == null) lines.visible(scroll.y, text_view.h, pad, line_h, count) else if (count == 0) .{ .first = 0, .end = 0 } else .{
@@ -683,7 +683,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     };
     // The preview beside it follows its top line (#211): a frame to show it.
     const top_line: u32 = @intCast(@min(range.first, std.math.maxInt(u32)));
-    if (top_line != v.top_line and previewOpen(v)) f.redraw_in = 0;
+    if (top_line != v.top_line and previewOpen(v)) f.redrawIn(0);
     v.top_line = top_line;
     const sel = try v.editor.selectionsOf(Buffer.local);
     const b = &v.editor.buffer;
@@ -844,8 +844,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         if (decorated) {
             var it = v.editor.decorations.in(start, end);
             while (it.next()) |d| if (d.tone == .highlight) {
-                for (try decorationSpans(f, llaid, part, start, end, row_end, d.start, d.end, text_x, digit)) |sp| try f.add(.{ .rect = .{
-                    .rect = .{ .x = sp[0], .y = line_top, .w = sp[1] - sp[0], .h = line_h },
+                for (try decorationSpans(f, llaid, part, start, end, row_end, d.start, d.end, text_x, digit)) |sp| try f.draw(.{ .rect = .{
+                    .bounds = .{ .x = sp[0], .y = line_top, .w = sp[1] - sp[0], .h = line_h },
                     .color = highlightColor(f.theme.*),
                 } });
             };
@@ -853,8 +853,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         while (mj < matches.len and matches[mj].start <= end) : (mj += 1) {
             const from = matches[mj].start;
             if (laid == null and from > s0 + line.len) break;
-            for (try xSpans(f, llaid, part, start, end, row_end, from, matches[mj].end, text_x, digit)) |sp| try f.add(.{ .rect = .{
-                .rect = .{ .x = sp[0], .y = line_top, .w = sp[1] - sp[0], .h = line_h },
+            for (try xSpans(f, llaid, part, start, end, row_end, from, matches[mj].end, text_x, digit)) |sp| try f.draw(.{ .rect = .{
+                .bounds = .{ .x = sp[0], .y = line_top, .w = sp[1] - sp[0], .h = line_h },
                 .color = match_color,
             } });
         }
@@ -862,8 +862,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         for (0..sel.list.items.len) |k| {
             const from, const to = sel.range(b, k);
             if (from == to or to < start or from > end) continue;
-            for (try xSpans(f, llaid, part, start, end, row_end, from, to, text_x, digit)) |sp| try f.add(.{ .rect = .{
-                .rect = .{ .x = sp[0], .y = line_top, .w = sp[1] - sp[0], .h = line_h },
+            for (try xSpans(f, llaid, part, start, end, row_end, from, to, text_x, digit)) |sp| try f.draw(.{ .rect = .{
+                .bounds = .{ .x = sp[0], .y = line_top, .w = sp[1] - sp[0], .h = line_h },
                 .color = selection_color,
             } });
         }
@@ -954,11 +954,11 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             if (v.options.vim_mode and v.vim.mode == .normal and v.vim.line_kind == 0) {
                 var block = at_caret;
                 block.w = @max(caret_w, @round(digit));
-                try f.add(.{ .rect = .{ .rect = block, .color = f.theme.colors.caret.fade(0.5) } });
+                try f.draw(.{ .rect = .{ .bounds = block, .color = f.theme.colors.caret.fade(0.5) } });
                 continue;
             }
             // Blinked off: not drawn (input methods still use its place).
-            if (carets_on) try f.add(.{ .rect = .{ .rect = at_caret, .color = f.theme.colors.caret } });
+            if (carets_on) try f.draw(.{ .rect = .{ .bounds = at_caret, .color = f.theme.colors.caret } });
         };
         at = next;
     }
@@ -1015,7 +1015,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             const from: usize = @intFromFloat(@floor(r / @as(f64, @floatFromInt(rows)) * len));
             const to: usize = @intFromFloat(@floor((r + 1) / @as(f64, @floatFromInt(rows)) * len));
             if (!v.editor.finder.anyStartingIn(from, to)) continue;
-            try f.add(.{ .rect = .{ .rect = .{ .x = text_view.x + text_view.w - bar, .y = text_view.y + @as(f32, @floatCast(r)) * tick_h, .w = bar, .h = tick_h }, .color = f.theme.colors.accent } });
+            try f.draw(.{ .rect = .{ .bounds = .{ .x = text_view.x + text_view.w - bar, .y = text_view.y + @as(f32, @floatCast(r)) * tick_h, .w = bar, .h = tick_h }, .color = f.theme.colors.accent } });
         }
     }
     f.endNode(); // document
@@ -1023,9 +1023,9 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         const gy = line0 + v.geometry.below(after) + line_h;
         if (gy < text_view.y + text_view.h and gy + gap_h > text_view.y) {
             const r: zui.DrawList.Rect = .{ .x = text_view.x, .y = @floatCast(gy), .w = text_view.w, .h = @floatCast(gap_h) };
-            try f.add(.{ .push_clip = text_view });
+            try f.draw(.{ .push_clip = text_view });
             const act = try change_block.draw(v, f, metrics, r, text_x, hk);
-            try f.add(.pop_clip);
+            try f.draw(.pop_clip);
             if (act) |a| try change_block.act(v, a);
         }
     };

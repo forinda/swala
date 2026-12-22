@@ -220,7 +220,7 @@ test "a key bound to set_option in keymap.json changes the option" {
     try std.testing.expectEqual(0, try view.keymap.apply("{ \"ctrl+l\": { \"set_option\": { \"name\": \"line_numbers\", \"value\": false } } }", "keymap.json"));
     var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
     defer w.close();
-    w.inject(.{ .key = .{ .key = .l, .code = 38, .mods = .{ .ctrl = true }, .pressed = true } });
+    w.inject(.{ .key = .{ .sym = .l, .code = 38, .mods = .{ .ctrl = true }, .pressed = true } });
     try ui.run(std.testing.io, &w, &view, View.build);
     try std.testing.expect(!view.options.line_numbers);
     try std.testing.expectEqual(1, editor.buffer.text.len()); // nothing typed
@@ -376,9 +376,9 @@ test "a click places the caret, a drag selects, Alt+click adds a cursor" {
     try h.frame();
     try std.testing.expectEqual(.{ 1, 8 }, h.range(0));
 
-    h.w.inject(.{ .key = .{ .key = .alt_left, .code = 0, .pressed = true } });
+    h.w.inject(.{ .key = .{ .sym = .alt_left, .code = 0, .pressed = true } });
     h.click(h.at(1, 4));
-    h.w.inject(.{ .key = .{ .key = .alt_left, .code = 0, .pressed = false } });
+    h.w.inject(.{ .key = .{ .sym = .alt_left, .code = 0, .pressed = false } });
     try h.frame();
     try std.testing.expectEqual(.{ 10, 10 }, h.range(1));
 }
@@ -421,9 +421,9 @@ test "Shift+click keeps a backward selection's tail" {
     h.key(.end, .{});
     for (0..5) |_| h.key(.left, .{ .shift = true });
     try h.frame();
-    h.w.inject(.{ .key = .{ .key = .shift_left, .code = 0, .pressed = true } });
+    h.w.inject(.{ .key = .{ .sym = .shift_left, .code = 0, .pressed = true } });
     h.click(h.at(0, 2));
-    h.w.inject(.{ .key = .{ .key = .shift_left, .code = 0, .pressed = false } });
+    h.w.inject(.{ .key = .{ .sym = .shift_left, .code = 0, .pressed = false } });
     try h.frame();
     try std.testing.expectEqual(.{ 2, 11 }, h.range(0));
 }
@@ -452,9 +452,9 @@ test "Ctrl+C copies the selection, Ctrl+X cuts it, Ctrl+V pastes" {
     const ctrl: zui.Mods = .{ .ctrl = true };
     h.key(.end, .{ .shift = true }); // select all of it, from the start
     // A key's text comes right after it: dropped, as the keymap took it.
-    h.w.inject(.{ .key = .{ .key = .c, .code = 0, .mods = ctrl, .pressed = true } });
+    h.w.inject(.{ .key = .{ .sym = .c, .code = 0, .mods = ctrl, .pressed = true } });
     h.w.inject(.{ .text = .init("c") });
-    h.w.inject(.{ .key = .{ .key = .c, .code = 0, .mods = ctrl, .pressed = false } });
+    h.w.inject(.{ .key = .{ .sym = .c, .code = 0, .mods = ctrl, .pressed = false } });
     try h.frame();
     try std.testing.expectEqualStrings("hello world", h.w.clipboard().?);
 
@@ -517,10 +517,10 @@ test "an input method sees the caret and shows what it composes there" {
     try std.testing.expectEqualStrings("ab", text); // composing types nothing
 
     // A key the keymap takes, then the input method's commit: it types.
-    h.w.inject(.{ .key = .{ .key = .s, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    h.w.inject(.{ .key = .{ .sym = .s, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
     h.w.inject(.{ .preedit = .{} });
     h.w.inject(.{ .text = .init("日本") });
-    h.w.inject(.{ .key = .{ .key = .s, .code = 0, .mods = .{ .ctrl = true }, .pressed = false } });
+    h.w.inject(.{ .key = .{ .sym = .s, .code = 0, .mods = .{ .ctrl = true }, .pressed = false } });
     try h.frame();
     try std.testing.expect(!h.shows(zui.Theme.dark.colors.accent));
     const typed = try h.contents();
@@ -568,7 +568,7 @@ test "Ctrl+S saves the document; the title shows when it is modified" {
     try ui.run(std.testing.io, &w, &view, View.build);
     try std.testing.expectEqualStrings("● a.txt — swala", w.title());
 
-    w.inject(.{ .key = .{ .key = .s, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    w.inject(.{ .key = .{ .sym = .s, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
     try ui.run(std.testing.io, &w, &view, View.build);
     try std.testing.expectEqualStrings("a.txt — swala", w.title());
     var buf: [16]u8 = undefined;
@@ -580,8 +580,8 @@ test "keys go through the keymap: a chord runs, and its keys type nothing" {
     try h.init("abc");
     defer h.deinit();
     try h.view.keymap.bind("ctrl+k x", .{ .command = .{ .move = .{ .motion = .doc_end } } });
-    h.w.inject(.{ .key = .{ .key = .k, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
-    h.w.inject(.{ .key = .{ .key = .x, .code = 0, .pressed = true } });
+    h.w.inject(.{ .key = .{ .sym = .k, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    h.w.inject(.{ .key = .{ .sym = .x, .code = 0, .pressed = true } });
     h.w.inject(.{ .text = .init("x") });
     try h.frame();
     const t = try h.contents();

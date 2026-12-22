@@ -17,10 +17,10 @@ pub fn color(f: *const zui.Ui.Frame) zui.Color {
 
 /// A horizontal line along `y` from `x`, `w` long.
 pub fn horizontal(f: *zui.Ui.Frame, x: f32, y: f32, w: f32) !void {
-    try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = y, .w = w, .h = @max(1, @round(f.scale)) }, .color = color(f) } });
+    try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = y, .w = w, .h = @max(1, @round(f.scale)) }, .color = color(f) } });
 }
 
 /// A vertical line along `x` from `y`, `h` long.
 pub fn vertical(f: *zui.Ui.Frame, x: f32, y: f32, h: f32) !void {
-    try f.add(.{ .rect = .{ .rect = .{ .x = x, .y = y, .w = @max(1, @round(f.scale)), .h = h }, .color = color(f) } });
+    try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = y, .w = @max(1, @round(f.scale)), .h = h }, .color = color(f) } });
 }

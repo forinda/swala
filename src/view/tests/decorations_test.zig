@@ -65,8 +65,8 @@ test "decorations: a highlight is a background, drawn before the selection" {
     for (f.list.commands.items, 0..) |cmd, i| if (cmd == .rect) {
         if (std.meta.eql(cmd.rect.color, highlightColor(zui.Theme.dark)) and hl == null) {
             hl = i;
-            try std.testing.expectApproxEqAbs(h.colX(1), cmd.rect.rect.x, 0.01);
-            try std.testing.expectApproxEqAbs(3 * h.view.geometry.column_w, cmd.rect.rect.w, 0.01);
+            try std.testing.expectApproxEqAbs(h.colX(1), cmd.rect.bounds.x, 0.01);
+            try std.testing.expectApproxEqAbs(3 * h.view.geometry.column_w, cmd.rect.bounds.w, 0.01);
         }
         if (std.meta.eql(cmd.rect.color, c.selection)) sel = i;
     };
