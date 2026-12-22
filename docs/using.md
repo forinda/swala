@@ -194,7 +194,7 @@ italic text drawn heavier and slanted from that font. The cursor takes the shape
 underline) and blinks when it asks, at your desktop's caret blink pace (not at all when blinking is off).
 
 The keys go to the shell, Escape, Ctrl+C, Ctrl+W and Ctrl+K included, except the window's own: the palette
-(Ctrl+Shift+P), quick open (Ctrl+P), Ctrl+\` and Ctrl+Shift+\`, Ctrl+Shift+M, Ctrl+Comma, switching tabs, the theme
+(Ctrl+Shift+P), quick open (Ctrl+P), Ctrl+\` and Ctrl+Shift+\`, Ctrl+Shift+M, Ctrl+J (the panel), Ctrl+Comma, switching tabs, the theme
 picker and project search. Over the terminal, Ctrl+PageDown and Ctrl+PageUp move to the next and previous terminal. F6
 moves on to the next region. Ctrl+Shift+V pastes (bracketed when the program asks for
 it). The wheel and Shift+PageUp/PageDown scroll back through the last 10 MiB of output; typing goes back to the

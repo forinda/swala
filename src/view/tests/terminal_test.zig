@@ -571,6 +571,29 @@ test "terminal (#298 review): Ctrl+K Ctrl+T picks a theme from the terminal; Ctr
     try waitFor(&h, "^K");
 }
 
+test "terminal: Ctrl+J toggles the panel from the terminal, never the shell's LF running a half-typed line" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(termNode(&h).?.state.focused);
+    try std.testing.expect(!h.view.problems.open);
+    h.w.inject(.{ .text = .init("echo RAN$((40+2))") });
+    try waitFor(&h, "RAN$((40+2))");
+    h.key(.j, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(h.view.problems.open);
+    // Ctrl+J as LF would have run the line: given time, no output.
+    for (0..20) |_| {
+        try h.frame();
+        try std.testing.io.sleep(.fromMilliseconds(10), .awake);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, termNode(&h).?.value, "RAN42") == null);
+}
+
 test "terminal (#298 review): text after a wide character is drawn at its own column, not on the wide one's second cell" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var h: Harness = undefined;
