@@ -18,12 +18,14 @@
 //! stdout (at most `max_answer` bytes), `quit=1` stopping the search. A
 //! field holding a newline or NUL is refused before anything runs (it
 //! would forge another field: git's CVE-2020-5260). A helper that fails
-//! is passed over, as git does.
+//! is passed over, as git does. `Credential.stop` set kills one running
+//! and what it started (Linux; its own process group): `Cancelled`.
 //!
 //! Passwords are zeroed when freed, and never logged.
 // ponytail: `credential.<url>.helper` and `credential.useHttpPath` aren't
 // read (only the plain `credential.helper`); no timeout on a helper:
-// one that hangs holds its fetch, which the caller cancels.
+// one that hangs holds its fetch until the caller cancels (on Windows
+// the cancel is seen once it ends).
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -33,7 +35,7 @@ pub const max_answer = 64 << 10;
 
 const slog = std.log.scoped(.swala);
 
-pub const Error = error{ OutOfMemory, Unsafe };
+pub const Error = error{ OutOfMemory, Unsafe, Cancelled };
 
 /// What a helper is asked about, and what it answers.
 pub const Credential = struct {
@@ -43,6 +45,9 @@ pub const Credential = struct {
     host: []const u8,
     username: ?[]u8 = null,
     password: ?[]u8 = null,
+    /// Set from another thread to stop: a helper running is killed
+    /// (#470, Linux), and `fill` ends `Cancelled`.
+    stop: ?*const std.atomic.Value(bool) = null,
 
     pub fn deinit(c: *Credential) void {
         if (c.username) |u| c.gpa.free(u);
@@ -96,6 +101,7 @@ pub fn fill(io: std.Io, list: []const []const u8, c: *Credential) Error!bool {
         }
         runHelper(c.gpa, io, h, "get", c, &answer) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
+            error.Cancelled => return error.Cancelled,
             else => continue, // passed over, as git does
         };
         var quit = false;
@@ -144,7 +150,11 @@ fn tell(io: std.Io, list: []const []const u8, action: []const u8, c: *const Cred
     for (list) |h| {
         var sink: std.ArrayList(u8) = .empty;
         defer sink.deinit(c.gpa);
-        runHelper(c.gpa, io, h, action, c, &sink) catch |e| if (e == error.OutOfMemory) return error.OutOfMemory;
+        runHelper(c.gpa, io, h, action, c, &sink) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Cancelled => return error.Cancelled,
+            else => {},
+        };
     }
 }
 
@@ -155,11 +165,17 @@ fn check(c: *const Credential) Error!void {
     };
 }
 
-fn readAll(gpa: std.mem.Allocator, io: std.Io, f: std.Io.File, out: *std.ArrayList(u8)) !void {
+fn readAll(gpa: std.mem.Allocator, io: std.Io, f: std.Io.File, stop: ?*const std.atomic.Value(bool), out: *std.ArrayList(u8)) !void {
     var buf: [4096]u8 = undefined;
     var rbuf: [4096]u8 = undefined;
     var r = f.readerStreaming(io, &rbuf);
     while (true) {
+        // A stop looked at every 50 ms while nothing comes (Linux).
+        if (builtin.os.tag == .linux) if (stop) |s| while (r.interface.bufferedLen() == 0) {
+            if (s.load(.acquire)) return error.Cancelled;
+            var pfd = [_]std.os.linux.pollfd{.{ .fd = f.handle, .events = std.os.linux.POLL.IN, .revents = 0 }};
+            if (std.os.linux.poll(&pfd, 1, 50) != 0) break;
+        };
         const n = r.interface.readSliceShort(&buf) catch return error.ReadFailed;
         if (n == 0) return;
         if (out.items.len + n > max_answer) return error.TooLarge;
@@ -216,12 +232,17 @@ fn runHelper(gpa: std.mem.Allocator, io: std.Io, h: []const u8, action: []const 
     if (c.username) |u| try input.print(gpa, "username={s}\n", .{u});
     if (c.password) |p| try input.print(gpa, "password={s}\n", .{p});
     try input.append(gpa, '\n');
-    var child = try std.process.spawn(io, .{ .argv = args, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore });
+    // A group of its own (Linux): a stop kills what it started too, so
+    // nothing holds its stdout open.
+    var child = try std.process.spawn(io, .{ .argv = args, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore, .pgid = if (builtin.os.tag == .linux) 0 else null });
     // A helper that doesn't read its input: written as far as it goes.
     child.stdin.?.writeStreamingAll(io, input.items) catch {};
     child.stdin.?.close(io);
     child.stdin = null;
-    readAll(gpa, io, child.stdout.?, out) catch |e| {
+    readAll(gpa, io, child.stdout.?, c.stop, out) catch |e| {
+        if (builtin.os.tag == .linux) if (child.id) |pid| {
+            _ = std.os.linux.kill(-pid, .KILL);
+        };
         child.kill(io); // reaps it too: no wait after
         return e;
     };
@@ -404,4 +425,26 @@ test "argv (#470): on Windows a helper runs without a shell: git's own by name, 
     const sh = (try argv(a, "store --file x", "erase", false)).?;
     try testing.expectEqualStrings("/bin/sh", sh[0]);
     try testing.expectEqualStrings("git credential-store --file x erase", sh[2]);
+}
+
+test "a helper that hangs is stopped by its stop flag, what it started too (#470)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var stop: std.atomic.Value(bool) = .init(false);
+    var c: Credential = .{ .gpa = testing.allocator, .protocol = "https", .host = "x.org", .stop = &stop };
+    defer c.deinit();
+    const Stopper = struct {
+        fn run(s: *std.atomic.Value(bool)) void {
+            testing.io.sleep(.fromMilliseconds(150), .awake) catch {};
+            s.store(true, .release);
+        }
+    };
+    const t = try std.Thread.spawn(.{}, Stopper.run, .{&stop});
+    defer t.join();
+    const started = std.Io.Clock.awake.now(testing.io);
+    // A child of the shell holds its stdout: killed with it.
+    const list = [_][]const u8{ "!sleep 30; true", "!echo username=u; echo password=p" };
+    try testing.expectError(error.Cancelled, fill(testing.io, &list, &c));
+    const ms = @divTrunc(std.Io.Clock.awake.now(testing.io).nanoseconds - started.nanoseconds, std.time.ns_per_ms);
+    try testing.expect(ms < 5000);
+    try testing.expect(c.password == null);
 }

@@ -352,7 +352,7 @@ pub const Remote = struct {
         // Kept for the credential, in the remote's arena.
         const protocol_name: []const u8 = if (r.https) "https" else "http";
         const host_owned = try r.proxies.allocator().dupe(u8, host);
-        r.cred = .{ .gpa = r.gpa, .protocol = protocol_name, .host = host_owned };
+        r.cred = .{ .gpa = r.gpa, .protocol = protocol_name, .host = host_owned, .stop = r.opts.stop };
         if (r.user) |u| r.cred.?.username = try r.gpa.dupe(u8, u);
         if (!try credential.fill(r.io, r.opts.helpers, &r.cred.?)) {
             r.say("the server wants a password: set a credential helper (git config --global credential.helper store, or your system's)", .{});
