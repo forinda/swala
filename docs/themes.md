@@ -63,6 +63,8 @@ and `status_bar`, each an object of `background`, `foreground` and `border`; the
 open view's mark) and `badge` (its counts). Each is a color or a palette name. A region left out is drawn as before, in
 the window's surface and text colors. A region's text is raised, keeping its hue, to read at 4.5:1 on its background
 (7:1 under high contrast). The title bar's menus open in its colors.
+`ui.divider` colors the lines between the regions and the dividers you drag (by default the border at half
+opacity; the border under high contrast).
 
 ```jsonc
 "ui": {
