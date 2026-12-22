@@ -325,7 +325,7 @@ test "plugin panels (review of #244): turned off with its grid focused, the next
     try std.testing.expectEqualStrings("xhello\n", text);
 }
 
-test "plugin panels (review of #244): behind the Settings page a panel neither draws nor ticks, and keeps running" {
+test "plugin panels: under the Settings page a panel is drawn below it and ticks, the same plugin running after" {
     var h: Harness = undefined;
     try open(&h, &.{&pets});
     defer h.deinit();
@@ -335,13 +335,14 @@ test "plugin panels (review of #244): behind the Settings page a panel neither d
     h.view.showSettings();
     h.w.advance(150);
     try h.frame();
-    try std.testing.expect(harness.nodeOf(&h.ui, .tab_panel, "Pets") == null);
+    const panel = harness.nodeOf(&h.ui, .tab_panel, "Pets") orelse return error.TestNoPanel;
+    const area = h.view.settings_area.?;
+    try std.testing.expect(area.y + area.h <= panel.bounds.y);
     var buf: [256]u8 = undefined;
-    try std.testing.expectEqualStrings("", row(&h, 0, &buf));
+    try std.testing.expect(std.mem.startsWith(u8, row(&h, 0, &buf), "tick 0001"));
     h.view.closeSettings();
     try h.frame();
     try std.testing.expectEqual(runner, runnerOf(&h, "pets").?);
-    try std.testing.expect(std.mem.startsWith(u8, row(&h, 0, &buf), "tick 0001"));
 }
 
 test "plugin panels (review of #244): the panes along the bottom fit the editor between them" {

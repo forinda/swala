@@ -241,3 +241,58 @@ test "welcome (#265): a root through a symbolic link: files opened by either pat
     try std.testing.expect(try h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/src/b.zig", .{real})));
     try std.testing.expectEqual(0, h.view.recent.len);
 }
+
+/// Whether a background fill starting above `r` runs on into it: a page
+/// drawn over the panes below it.
+fn coveredFrom(h: *Harness, r: zui.DrawList.Rect) !bool {
+    var f = try h.ui.begin(600, 500, 1);
+    try h.view.build(&f);
+    try f.end();
+    var buf: [64]zui.DrawList.Rect = undefined;
+    for (harness.rectsOf(&f, f.theme.colors.background, &buf)) |b|
+        if (b.y < r.y and b.y + b.h > r.y + 1 and b.x < r.x + r.w and b.x + b.w > r.x) return true;
+    return false;
+}
+
+test "welcome: Ctrl+J opens Problems below the page, not under it" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try welcome(&h, &p);
+    defer done(&h, &p);
+    h.key(.j, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.welcome_shown);
+    try std.testing.expect(h.view.problems.open);
+    const problems = nodeOf(&h.ui, .group, "Problems") orelse return error.TestNoProblems;
+    try std.testing.expect(problems.bounds.h > 0);
+    try std.testing.expect(!try coveredFrom(&h, problems.bounds));
+    // Settings, drawn by the app, is given the room above it too.
+    h.view.showSettings();
+    try h.frame();
+    const area = h.view.settings_area orelse return error.TestNoSettingsArea;
+    try std.testing.expect(area.y + area.h <= problems.bounds.y);
+}
+
+test "welcome: the terminal opens and is drawn below the page" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try welcome(&h, &p);
+    defer done(&h, &p);
+    h.view.terminals.gpa = std.testing.allocator;
+    h.view.terminals.io = std.testing.io;
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.welcome_shown);
+    try std.testing.expect(h.view.terminals.shown);
+    const term = for (h.ui.semantics) |n| {
+        if (n.role == .document and std.mem.startsWith(u8, n.label, "Terminal ")) break n;
+    } else return error.TestNoTerminal;
+    try std.testing.expect(!try coveredFrom(&h, term.bounds));
+}
