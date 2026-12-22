@@ -202,3 +202,50 @@ test "remotes (#454): as commands: manage_remotes opens the popup; list, add, re
     try harness.runJsonForTest(&r.h.view, "{\"remove_remote\": {\"name\": \"mine\"}}");
     try expectGit(r.root, &.{"remote"}, "origin\n");
 }
+
+test "remotes (#454 review): a removal that changed the config but couldn't delete a ref still tells Source Control, from the popup and as a command" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const log_level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = log_level;
+    // packed-refs.lock held: the config changes, the packed refs stay.
+    const lock = try std.fmt.allocPrint(std.testing.allocator, "{s}/.git/packed-refs.lock", .{r.root});
+    defer std.testing.allocator.free(lock);
+    std.testing.allocator.free(try git(r.root, &.{ "remote", "add", "up", "/up" }));
+    std.testing.allocator.free(try git(r.root, &.{ "update-ref", "refs/remotes/up/main", "main" }));
+    std.testing.allocator.free(try git(r.root, &.{ "pack-refs", "--all" }));
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = lock, .data = "" });
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, lock) catch {};
+    r.h.view.scm.stale = true;
+    try settle(&r.h);
+    try std.testing.expect(nodeOf(&r.h.ui, .button, "Publish Branch") == null);
+    try r.open();
+    r.h.hoverNode(.list_item, "origin");
+    try r.h.frame();
+    try r.h.frame();
+    r.h.clickNode(.button, "Remove origin");
+    try r.h.frame();
+    try r.h.frame();
+    r.h.clickNode(.button, "Remove");
+    try r.h.frame();
+    try expectGit(r.root, &.{"remote"}, "up\n");
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "couldn't be removed") != null);
+    try settle(&r.h);
+    _ = nodeOf(&r.h.ui, .button, "Publish Branch") orelse return error.TestNotReadAgain;
+    // As a command: main tracking up now.
+    std.testing.allocator.free(try git(r.root, &.{ "config", "branch.main.remote", "up" }));
+    std.testing.allocator.free(try git(r.root, &.{ "config", "branch.main.merge", "refs/heads/main" }));
+    r.h.view.scm.stale = true;
+    try settle(&r.h);
+    try std.testing.expect(nodeOf(&r.h.ui, .button, "Publish Branch") == null);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectError(error.NotStarted, commands.run(&r.h.view, a, 0, "remove_remote", try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"name\": \"up\"}", .{})));
+    try expectGit(r.root, &.{"remote"}, "");
+    try settle(&r.h);
+    _ = nodeOf(&r.h.ui, .button, "Publish Branch") orelse return error.TestNotReadAgain;
+}

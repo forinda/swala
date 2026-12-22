@@ -637,6 +637,9 @@ fn remoteCommand(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name
         .rename_remote => remotes.rename(gpa, &repo, vals[0], vals[1]),
         .remove_remote => remotes.remove(gpa, &repo, vals[0]),
     };
+    // Source Control read again even on a failure: a removal changes the
+    // config before a ref it can't delete.
+    v.scm.stale = true;
     done catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.BadUrl, error.BadName, error.NotFound, error.Exists => return error.BadArguments,
@@ -645,7 +648,6 @@ fn remoteCommand(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name
             return error.NotStarted;
         },
     };
-    v.scm.stale = true;
     return @as(?[]const u8, null);
 }
 

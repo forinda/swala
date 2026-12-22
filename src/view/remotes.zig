@@ -379,6 +379,7 @@ pub fn refusal(e: anyerror) []const u8 {
         error.BadName => "not a name a remote can have (no slashes, spaces, quotes, or a leading -)",
         error.Exists => "there's a remote of that name, or remote-tracking branches where its would go",
         error.NotFound => "there's no remote of that name",
+        error.Unsupported => "the config has a value continued on the next line (a trailing backslash) where swala would edit it; edit it with git instead",
         error.Locked => "another program holds .git/config.lock or a ref's lock; try again once it's done",
         else => @errorName(e),
     };
@@ -416,11 +417,13 @@ fn dialog(v: *View, f: *zui.Ui.Frame) !void {
     var repo = openRepo(v) orelse return;
     defer repo.deinit();
     if (!std.mem.eql(u8, repo.git_dir, p.ask_git_dir)) return v.say(.info, "Another folder is open now: {s} wasn't removed.", .{name});
+    // Told even when it fails: the config may have changed before a ref
+    // couldn't be deleted.
+    defer changed(v);
     remotes.remove(gpa, &repo, name) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return v.say(.warning, "{s} couldn't be removed: {s}.", .{ name, refusal(e) }),
     };
-    changed(v);
     v.say(.info, "Removed {s}.", .{name});
 }
 
