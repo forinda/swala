@@ -1203,7 +1203,7 @@ pub fn textHidden(v: *const View) bool {
     return v.pageShown() or tabs.emptyShown(v) or binary_page.shown(v) or @import("notebook_view.zig").shown(v);
 }
 
-fn editsText(a: keymap.Action) bool {
+pub fn editsText(a: keymap.Action) bool {
     return switch (a) {
         .command => |c| c != .find and c != .next_problem and c != .previous_problem,
         .cut, .copy, .paste, .go_to_definition, .show_hover, .find_references, .rename_symbol, .code_actions, .trigger_completion, .trigger_signature_help, .format_document, .format_selection => true,

@@ -1905,6 +1905,7 @@ test {
     _ = @import("view/tests/find_test.zig");
     _ = @import("view/tests/go_to_line_test.zig");
     _ = @import("view/tests/piping_test.zig");
+    _ = @import("commands/snapshot_test.zig");
     _ = @import("view/tests/commands_test.zig");
     _ = @import("view/tests/project_test.zig");
     _ = @import("view/tests/save_test.zig");

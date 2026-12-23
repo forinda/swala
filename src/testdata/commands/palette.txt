@@ -1,0 +1,152 @@
+abort_operation	Git: Abort
+accept_both	Merge Conflict: Accept Both
+accept_current	Merge Conflict: Accept Current
+accept_incoming	Merge Conflict: Accept Incoming
+add_cursor	Add Cursor Below
+add_next_match	Add Next Occurrence
+align_selections	Align Selections
+close_all_tabs	Close All Tabs
+close_other_tabs	Close Other Tabs
+close_tab	Close Tab
+close_tabs_to_right	Close Tabs to the Right
+code_actions	Code Actions
+collapse	Keep First Selection
+collapse_explorer	Explorer: Collapse All
+commit	Git: Commit
+compare_conflict	Merge Conflict: Compare Current and Incoming
+continue_operation	Git: Continue
+delete	Delete Left
+drop_matching	Drop Selections Matching
+fetch	Git: Fetch
+find_next	Find Next
+find_previous	Find Previous
+find_references	Find References
+focus_explorer	Focus Explorer
+focus_group_1	Focus First Editor Group
+focus_group_2	Focus Second Editor Group
+focus_group_3	Focus Third Editor Group
+focus_group_4	Focus Fourth Editor Group
+focus_problems	Focus Problems
+force_push	Git: Push (Force with Lease)
+format_document	Format Document
+format_selection	Format Selection
+go_to_definition	Go to Definition
+go_to_line	Go to Line…
+go_to_symbol	Go to Symbol in File
+go_to_workspace_symbol	Go to Symbol in Workspace
+keep_matching	Keep Selections Matching
+lower_case	Lower Case
+manage_remotes	Git: Manage Remotes…
+markdown_preview	Open Markdown Preview to the Side
+markdown_preview_toggle	Toggle Markdown Preview
+new_file	New File
+new_file_in_explorer	Explorer: New File
+new_folder_in_explorer	Explorer: New Folder
+new_terminal	Terminal: Create New Terminal
+new_terminal_with_profile	Terminal: Create New Terminal (With Profile)…
+next_change	Go to Next Change
+next_conflict	Merge Conflict: Next Conflict
+next_problem	Next Problem
+next_tab	Next Tab
+notebook_cell_to_code	Notebook: Change Cell to Code
+notebook_cell_to_markdown	Notebook: Change Cell to Markdown
+notebook_cell_to_raw	Notebook: Change Cell to Raw
+notebook_delete_cell	Notebook: Delete Cell
+notebook_edit_cell	Notebook: Edit Cell
+notebook_insert_cell_above	Notebook: Insert Code Cell Above
+notebook_insert_cell_below	Notebook: Insert Code Cell Below
+notebook_move_cell_down	Notebook: Move Cell Down
+notebook_move_cell_up	Notebook: Move Cell Up
+notebook_next_cell	Notebook: Select Next Cell
+notebook_previous_cell	Notebook: Select Previous Cell
+notebook_run_cell	Notebook: Run Cell
+notebook_run_cell_and_select_below	Notebook: Run Cell and Select Below
+notebook_stop_editing	Notebook: Stop Editing Cell
+notebook_toggle_json	Notebook: Show as JSON or Cells
+number_selections	Number Selections
+open_diff	Open Changes
+open_file	Open File…
+open_folder	Open Folder…
+open_settings	Open Settings
+peek_definition	Peek Definition
+pipe_selections	Selection: Pipe Through Command…
+previous_change	Go to Previous Change
+previous_conflict	Merge Conflict: Previous Conflict
+previous_problem	Previous Problem
+previous_tab	Previous Tab
+publish_branch	Git: Publish Branch
+pull	Git: Pull
+push	Git: Push
+push_tags	Git: Push Tags
+quick_open	Go to File
+rebase_list_toggle	Git: Toggle Rebase Todo List
+rebase_onto	Git: Rebase onto…
+redo	Redo
+refresh_explorer	Explorer: Refresh
+reload_plugins	Developer: Reload Plugins
+rename_symbol	Rename Symbol
+reopen_closed_tab	Reopen Closed Tab
+replace_in_selections	Replace in Selections
+restrict_folder	Restrict Folder
+reverse_selections	Reverse Selections
+revert_change	Revert Change
+revert_file	Roll Back File
+review_changes	Review Changes
+rotate_selections	Rotate Selections
+save	Save
+select_all	Select All
+select_all_matches	Select All Matches
+select_font	Preferences: Editor Font
+select_matches	Select Matches
+select_theme	Preferences: Color Theme
+select_ui_font	Preferences: Interface Font
+show_about	About swala
+show_accessibility_help	Show Accessibility Help
+show_change	Show Change Against HEAD
+show_hover	Show Hover
+show_plugins	View: Show Plugins
+show_stash	Git: Show Latest Stash
+show_welcome	Welcome
+skip_match	Skip to Next Occurrence
+skip_operation	Git: Skip
+sort_selections	Sort Selections
+split_editor	Split Editor
+split_lines	Split Selections into Lines
+split_selections	Split Selections
+stage_change	Stage Change
+stage_file	Stage File
+stash	Git: Stash…
+stash_apply	Git: Apply Latest Stash
+stash_drop	Git: Drop Latest Stash…
+stash_pop	Git: Pop Latest Stash
+switch_branch	Switch Branch…
+switch_tab	Switch to Last Used Tab
+switch_tab_back	Switch to Least Recently Used Tab
+switch_worktree	Switch Worktree…
+sync	Git: Sync
+title_case	Title Case
+toggle_conceal	Toggle Concealed Values
+toggle_explorer	Toggle Explorer
+toggle_maximized_panel	Toggle Maximized Panel
+toggle_outline	Toggle Outline
+toggle_output	Toggle Output
+toggle_panel	Toggle Panel
+toggle_problems	Toggle Problems
+toggle_source_control	Toggle Source Control
+toggle_tab_moves_focus	Toggle Tab Key Moves Focus
+toggle_terminal	View: Toggle Terminal
+trigger_completion	Trigger Suggest
+trigger_signature_help	Show Signature Help
+trim_selections	Trim Selections
+trust_folder	Trust Folder
+undo	Undo
+unique_selections	Unique Selections
+unstage_change	Unstage Change
+unstage_file	Unstage File
+upper_case	Upper Case
+window_zoom_in	Zoom Window In
+window_zoom_out	Zoom Window Out
+window_zoom_reset	Reset Window Zoom
+zoom_in	Zoom In
+zoom_out	Zoom Out
+zoom_reset	Reset Zoom
