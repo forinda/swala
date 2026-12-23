@@ -727,7 +727,7 @@ pub const View = struct {
         return if (v.terminal_faces.len > 0) v.terminal_faces else v.faces;
     }
 
-    /// The terminal's text size, zoomed as the text is: `terminal.font_size`,
+    /// The terminal's text size, at its own zoom (#398): `terminal.font_size`,
     /// else the text's.
     pub fn terminalSize(v: *const View) f32 {
         return (v.options.terminal_font_size orelse v.options.font_size) * @as(f32, @floatFromInt(v.terminal_zoom)) / 100;
