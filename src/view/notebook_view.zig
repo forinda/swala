@@ -124,6 +124,8 @@ pub const Page = struct {
         if (p.nb) |*nb| nb.deinit();
         p.nb = null;
         p.read_at = b.changes;
+        // Out of memory reads it again next time, not as damaged.
+        errdefer p.read_at = std.math.maxInt(@TypeOf(p.read_at));
         p.editing = false;
         const text = try b.text.dupe(p.gpa, 0, b.len());
         p.nb = nbm.Notebook.fromOwned(p.gpa, text, &p.damage) catch |e| switch (e) {
@@ -153,11 +155,20 @@ pub const Page = struct {
                 if (!c.sourceChanged()) continue;
                 const at = try nb.sourceAt(i) orelse break;
                 const was = try p.gpa.dupe(u8, c.encoded);
-                defer p.gpa.free(was);
+                const was_at = c.encoded_at;
+                var kept = false;
+                defer if (!kept) p.gpa.free(was);
                 try nb.encode(c);
                 const e = format.smallestEdit(was, c.encoded) orelse continue;
                 b.editWith(author, &.{.{ .from = at + e.from, .to = at + e.to, .text = e.text }}, .{ .merge = true }) catch |err| switch (err) {
-                    error.OutOfMemory => return error.OutOfMemory,
+                    error.OutOfMemory => {
+                        // Not in the text: the cell's change left to write.
+                        p.gpa.free(c.encoded);
+                        c.encoded = was;
+                        c.encoded_at = was_at;
+                        kept = true;
+                        return error.OutOfMemory;
+                    },
                     error.InvalidEdit => break, // not where it should be: written whole below
                 };
             } else return;
@@ -822,6 +833,7 @@ fn listKeys(v: *View, f: *zui.Ui.Frame, p: *Page, d: *Document, nb: *nbm.Noteboo
             .m => if (plain and !m.shift) .cell_to_markdown else null,
             .y => if (plain and !m.shift) .cell_to_code else if (m.ctrl and !m.alt) blk: {
                 _ = try undoDoc(d, true);
+                did = true;
                 break :blk null;
             } else null,
             .r => if (plain and !m.shift) .cell_to_raw else null,

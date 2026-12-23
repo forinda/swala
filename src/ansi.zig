@@ -36,7 +36,9 @@ pub const Line = struct {
     spans: []const Span,
 };
 
-const Pen = struct {
+/// The SGR state in force: carried from one line to the next
+/// (`lineWith`, `carry`), as a terminal keeps it.
+pub const Pen = struct {
     fg: ?Color = null,
     bg: ?Color = null,
     bold: bool = false,
@@ -52,12 +54,32 @@ const Pen = struct {
 /// `raw` (one line, no newline) without its escapes, and the spans of
 /// what isn't in the default colors, in `a`.
 pub fn line(a: std.mem.Allocator, raw: []const u8) error{OutOfMemory}!Line {
-    // The last carriage return not ending the line starts it over.
-    var from: usize = 0;
-    if (std.mem.lastIndexOfScalar(u8, std.mem.trimEnd(u8, raw, "\r"), '\r')) |cr| from = cr + 1;
-    var text: std.ArrayList(u8) = try .initCapacity(a, raw.len - from);
-    var spans: std.ArrayList(Span) = .empty;
     var pen: Pen = .{};
+    return lineWith(a, raw, &pen);
+}
+
+/// `line`, starting in `pen` and leaving it as the line ends.
+pub fn lineWith(a: std.mem.Allocator, raw: []const u8, pen_io: *Pen) error{OutOfMemory}!Line {
+    // The last carriage return not ending the line, outside an escape
+    // (an OSC's payload may hold one), starts it over.
+    var from: usize = 0;
+    {
+        const end = std.mem.trimEnd(u8, raw, "\r").len;
+        var scratch: Pen = .{};
+        var j: usize = 0;
+        while (j < end) {
+            if (raw[j] == 0x1b) {
+                j = escape(raw, j, &scratch);
+                continue;
+            }
+            if (raw[j] == '\r') from = j + 1;
+            j += 1;
+        }
+    }
+    var text: std.ArrayList(u8) = try .initCapacity(a, raw.len - @min(from, raw.len));
+    var spans: std.ArrayList(Span) = .empty;
+    var pen = pen_io.*;
+    defer pen_io.* = pen;
     var i = from;
     // The pen in force before `from`: escapes there still count.
     var j: usize = 0;
@@ -100,6 +122,17 @@ fn close(a: std.mem.Allocator, spans: *std.ArrayList(Span), p: Pen, start: usize
         fg = .{ .index = f.index + 8 };
     };
     try spans.append(a, .{ .start = @intCast(start), .end = @intCast(end), .fg = fg, .bg = bg, .bold = p.bold, .italic = p.italic, .underline = p.underline });
+}
+
+/// `pen` moved past line `raw` (its SGRs), nothing else made: for lines
+/// scrolled past.
+pub fn carry(raw: []const u8, pen: *Pen) void {
+    var j: usize = 0;
+    while (j < raw.len) {
+        if (raw[j] == 0x1b) {
+            j = escape(raw, j, pen);
+        } else j += 1;
+    }
 }
 
 /// Past the escape at `raw[at]`; an SGR applied to `pen`.
@@ -245,4 +278,20 @@ test "ansi (#322): the 256 colors past the 16" {
     try testing.expectEqual(0x080808, rgbOf(232));
     try testing.expectEqual(0xeeeeee, rgbOf(255));
     try testing.expectEqual(0xff0000, rgbOf(196));
+}
+
+test "ansi (#479 review): a carriage return inside an OSC doesn't start the line over; the pen carries to the next line" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const l = try line(a, "keep \x1b]0;tit\rle\x07this");
+    try std.testing.expectEqualStrings("keep this", l.text);
+    var pen: Pen = .{};
+    _ = try lineWith(a, "\x1b[31mred", &pen);
+    const next = try lineWith(a, "still", &pen);
+    try std.testing.expectEqual(1, next.spans.len);
+    try std.testing.expectEqual(Color{ .index = 1 }, next.spans[0].fg.?);
+    var skipped: Pen = .{};
+    carry("\x1b[31mred", &skipped);
+    try std.testing.expect(std.meta.eql(pen, skipped));
 }

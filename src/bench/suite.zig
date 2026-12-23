@@ -169,7 +169,10 @@ pub const Bench = struct {
     fn notebook(b: *Bench) !void {
         const open = "notebook_open_5k";
         const save = "notebook_save_5k";
-        if (!b.wants(open) and !b.wants(save)) return;
+        // Both asked (list_only lists both names), each run alone.
+        const want_open = b.wants(open);
+        const want_save = b.wants(save);
+        if (!want_open and !want_save) return;
         const nbm = @import("../notebook.zig");
         const cells: usize, const image: usize = if (b.scale == .tiny) .{ 50, 64 << 10 } else .{ 5000, 16 << 20 };
         var text: std.ArrayList(u8) = .empty;
@@ -188,32 +191,40 @@ pub const Bench = struct {
             try text.print(b.gpa, "\n   ],\n   \"source\": [\n    \"import numpy as np\\n\",\n    \"x = np.arange({d})\\n\",\n    \"print(x.sum())\"\n   ]\n  }}", .{i});
         }
         try text.appendSlice(b.gpa, "\n ],\n \"metadata\": {\"language_info\": {\"name\": \"python\"}},\n \"nbformat\": 4,\n \"nbformat_minor\": 5\n}\n");
-        const opens = try b.gpa.alloc(f64, b.samples);
-        defer b.gpa.free(opens);
-        const saves = try b.gpa.alloc(f64, b.samples);
-        defer b.gpa.free(saves);
-        b.begin(b.warmup + b.samples);
-        for (0..b.warmup + b.samples) |s| {
+        const samples = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(samples);
+        if (want_open) {
+            b.begin(b.warmup + b.samples);
+            for (0..b.warmup + b.samples) |s| {
+                var damage: nbm.Damage = .{};
+                const t = b.now();
+                var nb = try nbm.Notebook.parse(b.gpa, text.items, &damage);
+                const opened = b.ms(t);
+                defer nb.deinit();
+                if (nb.cells.items.len != cells) return error.WrongCells;
+                if (s >= b.warmup) samples[s - b.warmup] = opened;
+            }
+            try b.record(open, "time", "ms", samples);
+        }
+        if (want_save) {
+            // Read and edited once; each sample the save alone.
             var damage: nbm.Damage = .{};
-            const t = b.now();
             var nb = try nbm.Notebook.parse(b.gpa, text.items, &damage);
             defer nb.deinit();
-            const opened = b.ms(t);
             if (nb.cells.items.len != cells) return error.WrongCells;
             const c = nb.cells.items[cells / 3];
             try c.buffer.edit(0, &.{.{ .from = 0, .to = 0, .text = "# edited\n" }});
-            const t2 = b.now();
-            const out = try nb.toOwned(b.gpa);
-            const saved = b.ms(t2);
-            defer b.gpa.free(out);
-            if (out.len != text.items.len + "\"# edited\\n\",\n    ".len) return error.WrongSave;
-            if (s >= b.warmup) {
-                opens[s - b.warmup] = opened;
-                saves[s - b.warmup] = saved;
+            b.begin(b.warmup + b.samples);
+            for (0..b.warmup + b.samples) |s| {
+                const t = b.now();
+                const out = try nb.toOwned(b.gpa);
+                const saved = b.ms(t);
+                defer b.gpa.free(out);
+                if (out.len != text.items.len + "\"# edited\\n\",\n    ".len) return error.WrongSave;
+                if (s >= b.warmup) samples[s - b.warmup] = saved;
             }
+            try b.record(save, "time", "ms", samples);
         }
-        try b.record(open, "time", "ms", opens);
-        try b.record(save, "time", "ms", saves);
     }
 
     fn iconLookup(b: *Bench) !void {

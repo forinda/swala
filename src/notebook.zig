@@ -478,8 +478,9 @@ pub const Notebook = struct {
         var out: std.Io.Writer.Allocating = .init(nb.gpa);
         defer out.deinit();
         writeSource(&out.writer, src, c.lines, c.line_indent, c.key_indent) catch return error.OutOfMemory;
+        const fresh = try out.toOwnedSlice();
         nb.gpa.free(c.encoded);
-        c.encoded = try out.toOwnedSlice();
+        c.encoded = fresh;
         c.encoded_at = c.buffer.changes;
     }
 
@@ -620,8 +621,13 @@ pub const Notebook = struct {
             try nb.writeSep(w, k);
             try nb.writeCell(w, c);
         }
+        // None: the file's space between the brackets when it had none.
+        if (cells.len == 0) {
+            const inner = nb.base[nb.list.start + 1 .. nb.list.end - 1];
+            if (std.mem.trim(u8, inner, " \t\r\n").len == 0) try w.writeAll(inner);
+            return;
+        }
         // After the last: the file's, while the last stays last.
-        if (cells.len == 0) return;
         const last = cells[cells.len - 1];
         const orig_last = nb.lastOrigin();
         if (last.origin != null and orig_last != null and last.origin.? == orig_last.?)
@@ -682,6 +688,9 @@ pub const Notebook = struct {
     }
 
     /// A cell in nbformat's layout: keys sorted, one more space a level.
+    // ponytail: members nbformat doesn't define are dropped from a cell
+    // written whole (added or retyped); keep their spans and write them
+    // back if a notebook tool is found relying on them.
     fn writeWhole(nb: *const Notebook, w: *std.Io.Writer, c: *const Cell) (std.Io.Writer.Error || error{OutOfMemory})!void {
         const ki = c.key_indent;
         try w.writeAll("{\n");
@@ -965,7 +974,9 @@ fn readOutput(r: *Reader, a: std.mem.Allocator) ReadError!?Output {
                     o.html = true;
                     try r.skip();
                 } else if (std.mem.eql(u8, mime, "text/markdown") or std.mem.eql(u8, mime, "text/latex")) {
-                    other_text = other_text orelse try r.text(null);
+                    // Read whatever's kept: the value is consumed either way.
+                    const t = try r.text(null);
+                    if (other_text == null) other_text = t;
                 } else if (imageMime(mime)) |m| {
                     const data = try r.text(null);
                     // The better kind wins: PNG, then JPEG, then SVG.
@@ -1180,6 +1191,16 @@ test "notebook (#319): a kernel's outputs and count (#321's seam) written and re
     try testing.expectEqualStrings("stderr", c.outputs.items[1].name);
     try testing.expectEqualStrings("42", c.outputs.items[2].text);
     try testing.expectEqual(7, c.execution_count.?);
+}
+
+test "notebook (#479 review): an output with both Markdown and LaTeX reads whole, the first the fallback" {
+    var nb = try readFor(@embedFile("testdata/notebook/test4.5.ipynb"));
+    defer nb.deinit();
+    nb.clearOutputs(3);
+    try nb.appendOutput(3, "{\"output_type\": \"display_data\", \"data\": {\"text/markdown\": \"*m*\", \"text/latex\": \"$l$\", \"text/x-other\": \"o\"}, \"metadata\": {}}");
+    const c = nb.cells.items[3];
+    try testing.expectEqual(1, c.outputs.items.len);
+    try testing.expectEqualStrings("*m*", c.outputs.items[0].text);
 }
 
 test "notebook (#319): damaged files are said in words, never a crash; every prefix and byte flip" {

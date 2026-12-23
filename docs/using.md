@@ -277,8 +277,10 @@ with its JSON a button away.
   M, Y and R make it Markdown, code and raw, Alt+Up and Alt+Down move it, Ctrl+Z undoes the last change to the
   notebook. Every one is a command (`notebook_*`, [Commands](commands.md)).
 - **Saving** is the file's, as for any other (Ctrl+S, hot exit, Save Changes?): what's typed in a cell changes only
-  that cell's source in the file; a cell added, moved, deleted or retyped writes it as nbformat does. Everything else
-  in the file, metadata swala doesn't know and outputs included, is kept byte for byte.
+  that cell's source in the file; a cell moved or deleted keeps its bytes; a cell added or retyped is written as
+  nbformat does, with only the fields nbformat defines (a code cell made Markdown or raw loses its outputs and
+  execution count, as in Jupyter). Everything else in the file, metadata swala doesn't know and outputs included, is
+  kept byte for byte.
 - **Outputs** are those the file holds: streams as text in their ANSI colors (stderr on a red tint), errors as
   their traceback, results and displays as their PNG, JPEG or SVG image, else their text (HTML is shown as its
   plain text, and says so; a type swala doesn't show is named as such). A long output shows its first 5,000 lines.

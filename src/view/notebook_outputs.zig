@@ -158,6 +158,9 @@ fn imageRect(f: *const zui.Ui.Frame, iw: u32, ih: u32, w: f32) struct { w: f32, 
 
 /// The image's size: a PNG's from its header, not decoded; others
 /// decoded now.
+// ponytail: a JPEG or SVG is decoded when laid out, seen or not (once,
+// cached); read a JPEG's SOF and an SVG's width/height first if
+// notebooks of many big ones scroll slowly.
 fn measure(gpa: std.mem.Allocator, e: *Entry, im: nbm.Output.Image) error{OutOfMemory}!void {
     if (im.data.len > max_encoded) {
         e.why = "(an image too large to show)";
@@ -278,12 +281,15 @@ pub fn draw(v: *const View, f: *zui.Ui.Frame, cache: *Cache, c: *const nbm.Cell,
         const shown = @min(e.lines, max_lines);
         const first: usize = if (clip.y > y) @min(@as(usize, @intFromFloat(@floor((clip.y - y) / l.row))), shown) else 0;
         var it = std.mem.splitScalar(u8, o.text, '\n');
-        for (0..first) |_| _ = it.next();
+        // Colors carry from line to line, as in a terminal: those above
+        // the view still count.
+        var pen: ansi.Pen = .{};
+        for (0..first) |_| ansi.carry(it.next() orelse "", &pen);
         var n = first;
         var line_y = y + @as(f32, @floatFromInt(first)) * l.row;
         while (n < shown and line_y <= clip.y + clip.h) : (n += 1) {
             const raw = it.next() orelse break;
-            try line(v, f, l, r.x, line_y, clip, raw, colors.text, bg, term);
+            try lineIn(v, f, l, r.x, line_y, clip, raw, colors.text, bg, term, &pen);
             line_y += l.row;
         }
         if (n < shown) continue;
@@ -297,8 +303,14 @@ pub fn draw(v: *const View, f: *zui.Ui.Frame, cache: *Cache, c: *const nbm.Cell,
 
 /// One line of output at `y`, its ANSI colors raised on what's under it.
 fn line(v: *const View, f: *zui.Ui.Frame, l: Look, x: f32, y: f32, clip: Rect, raw: []const u8, fg: zui.Color, under: ?zui.Color, term: tcolors.Colors) !void {
+    var pen: ansi.Pen = .{};
+    return lineIn(v, f, l, x, y, clip, raw, fg, under, term, &pen);
+}
+
+/// `line` in `pen`, left as the line ends.
+fn lineIn(v: *const View, f: *zui.Ui.Frame, l: Look, x: f32, y: f32, clip: Rect, raw: []const u8, fg: zui.Color, under: ?zui.Color, term: tcolors.Colors, pen: *ansi.Pen) !void {
     if (raw.len == 0) return;
-    const parsed = try ansi.line(f.arena, raw);
+    const parsed = try ansi.lineWith(f.arena, raw, pen);
     if (parsed.text.len == 0) return;
     const page = f.theme.colors.background;
     const back = if (under) |u| page.mix(u, @as(f32, @floatFromInt(u.a)) / 255) else page;
@@ -318,10 +330,15 @@ fn line(v: *const View, f: *zui.Ui.Frame, l: Look, x: f32, y: f32, clip: Rect, r
     try zui.text.run.drawColored(&f.list, f.arena, run, x, y + l.ascent, raised(fg, back, min), spans.items, clip.x, clip.x + clip.w);
 }
 
-/// Where byte `at` starts in `run` (left to right).
+/// Where byte `at` starts in `run` (left to right: glyphs in byte
+/// order, found by halving).
 fn xAt(run: *const zui.text.run.Run, at: u32) f32 {
-    for (run.glyphs) |g| if (g.byte >= at) return g.x;
-    return run.width;
+    const k = std.sort.lowerBound(zui.text.run.Glyph, run.glyphs, at, struct {
+        fn order(want: u32, g: zui.text.run.Glyph) std.math.Order {
+            return std.math.order(want, g.byte);
+        }
+    }.order);
+    return if (k < run.glyphs.len) run.glyphs[k].x else run.width;
 }
 
 fn colorOf(c: ansi.Color, term: tcolors.Colors) zui.Color {
