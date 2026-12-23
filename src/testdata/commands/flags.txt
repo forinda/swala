@@ -72,6 +72,7 @@ open_diff	fields=true terminal=false edits=false
 open_file	fields=true terminal=false edits=false
 open_find	fields=true terminal=false edits=false
 open_folder	fields=true terminal=false edits=false
+open_launch_json	fields=false terminal=false edits=false
 open_palette	fields=true terminal=true edits=false
 open_project_search	fields=true terminal=true edits=false
 open_replace	fields=true terminal=false edits=false
@@ -112,10 +113,12 @@ skip_operation	fields=true terminal=false edits=false
 split_editor	fields=true terminal=false edits=false
 stage_change	fields=true terminal=false edits=false
 stage_file	fields=true terminal=false edits=false
+start_debugging	fields=false terminal=false edits=false
 stash	fields=true terminal=false edits=false
 stash_apply	fields=true terminal=false edits=false
 stash_drop	fields=true terminal=false edits=false
 stash_pop	fields=true terminal=false edits=false
+stop_debugging	fields=false terminal=false edits=false
 switch_branch	fields=true terminal=false edits=false
 switch_tab	fields=true terminal=true edits=false
 switch_tab_back	fields=true terminal=true edits=false

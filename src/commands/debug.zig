@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Debugging (#482's area; E44 #260): breakpoints (#324), so agents and
-//! `swala --remote` can set them as F9 and the gutter do. Lines are
-//! 1-based; an empty path is the shown file.
+//! `swala --remote` can set them as F9 and the gutter do (lines are
+//! 1-based; an empty path is the shown file), and launch configurations
+//! started and stopped (#325).
 
 const std = @import("std");
 const spec = @import("spec.zig");
@@ -12,6 +13,7 @@ const View = @import("../view.zig").View;
 const Buffer = @import("../Buffer.zig");
 const bp_view = @import("../view/breakpoints.zig");
 const model = @import("../breakpoints.zig");
+const debugging = @import("../view/debugging.zig");
 
 pub const commands = [_]Spec{
     .{
@@ -32,6 +34,9 @@ pub const commands = [_]Spec{
         .args = spec.schema(struct { path: []const u8 = "", line: u32, condition: []const u8 = "", hit_condition: []const u8 = "", log_message: []const u8 = "", enabled: bool = true }),
         .run = edit,
         .action = false,
+        // A condition or log message is code the debugger runs when the
+        // person debugs: an agent's only in a trusted folder.
+        .who = .trusted_folder,
     },
     .{
         .name = "remove_all_breakpoints",
@@ -46,7 +51,90 @@ pub const commands = [_]Spec{
         .run = list,
         .action = false,
     },
+    .{
+        .name = "start_debugging",
+        .title = "Start Debugging…",
+        .description = "Start a launch configuration by `name`: the folder's .swala/launch.json (a trusted folder only), or a plugin's default for the shown file's language. None: the only one, else a list to pick from, the one started last first. The person's alone: it runs programs.",
+        .args = spec.schema(struct { name: []const u8 = "" }),
+        .run = startDebugging,
+        // It runs programs (launch.json's, a plugin's adapter): the
+        // person's alone, as the terminal is.
+        // ponytail: agents debug once a session's program and arguments
+        // can be shown to the person to confirm.
+        .who = .person,
+    },
+    .{
+        .name = "stop_debugging",
+        .title = "Stop Debugging",
+        .description = "End the debug session; `terminate` (true by default) ends the program debugged too, when the debugger can.",
+        .args = spec.schema(struct { terminate: bool = true }),
+        .run = stopDebugging,
+    },
+    .{
+        .name = "list_launch_configurations",
+        .title = null,
+        .description = "The launch configurations offered as JSON: name, type, request (launch, attach), source (folder, plugin), plugin, gated (true: waits for the folder to be trusted), and why the folder's launch.json was refused when it was.",
+        .run = listConfigurations,
+        .action = false,
+    },
+    .{
+        .name = "debug_session",
+        .title = null,
+        .description = "The debug session as JSON: state (idle, starting, configuring, running, stopped, ending), name, type, stopped (reason, description, thread_id) while stopped, exit_code once told, why when it ended badly.",
+        .run = session,
+        .action = false,
+    },
+    .{
+        .name = "open_launch_json",
+        .title = "Open launch.json",
+        .description = "Open the folder's .swala/launch.json, made with no configurations first when there's none.",
+        .run = spec.simple(openLaunchJson),
+    },
 };
+
+fn openLaunchJson(v: *View) Error!void {
+    try debugging.openLaunchJson(v);
+}
+
+fn startDebugging(v: *View, c: Call) Error!?[]const u8 {
+    var name: []const u8 = "";
+    if (c.args.get("name")) |n| {
+        if (n != .string) return error.BadArguments;
+        name = n.string;
+    }
+    try debugging.request(v, name);
+    return null;
+}
+
+fn stopDebugging(v: *View, c: Call) Error!?[]const u8 {
+    var terminate = true;
+    if (c.args.get("terminate")) |t| {
+        if (t != .bool) return error.BadArguments;
+        terminate = t.bool;
+    }
+    const d = v.debugging orelse return nothing(v, c);
+    if (d.session.state == .idle) return nothing(v, c);
+    try d.session.stop(terminate);
+    return null;
+}
+
+fn nothing(v: *View, c: Call) ?[]const u8 {
+    if (c.author == Buffer.local) v.say(.info, "Nothing is being debugged", .{});
+    return null;
+}
+
+fn listConfigurations(v: *View, c: Call) Error!?[]const u8 {
+    const got = try debugging.offered(v, c.arena);
+    const Out = struct { name: []const u8, type: []const u8, request: []const u8, source: []const u8, plugin: []const u8, gated: bool };
+    const out = try c.arena.alloc(Out, got.list.len);
+    for (got.list, out) |x, *o| o.* = .{ .name = x.name, .type = x.type, .request = @tagName(x.request), .source = @tagName(x.source), .plugin = x.plugin, .gated = debugging.gated(v, x) };
+    return try std.fmt.allocPrint(c.arena, "{f}", .{std.json.fmt(.{ .configurations = out, .why = got.why }, .{})});
+}
+
+fn session(v: *View, c: Call) Error!?[]const u8 {
+    const d = try debugging.of(v);
+    return try d.session.json(c.arena);
+}
 
 fn keyToggle(v: *View, _: []const u8) Error!void {
     try bp_view.toggleAtCarets(v);

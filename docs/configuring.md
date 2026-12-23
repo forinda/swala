@@ -53,6 +53,33 @@ A change is saved at once into the tab's `config.json`: only that key, set where
 so the other settings and comments stay. A `config.json` that can't be read is never written over: the window says
 so and offers to open it.
 
+### Launch configurations
+
+A folder's debug configurations are in `.swala/launch.json`, as VS Code's `launch.json` (Open launch.json in the
+palette makes one):
+
+```jsonc
+{
+  "version": "0.2.0",
+  "configurations": [
+    { "name": "Run tests", "type": "lldb-dap", "request": "launch",   // request: launch or attach
+      "program": "${workspaceFolder}/zig-out/bin/test", "args": [], "cwd": "${workspaceFolder}" },
+    { "name": "Attach", "type": "debugpy", "request": "attach",
+      "debugServer": 5678 }                                             // an adapter already listening on 127.0.0.1
+  ]
+}
+```
+
+`name`, `type` (a debugger a plugin brings, [Plugins](plugins.md)) and `request` are needed; every other key is the
+debugger's own and is sent to it as written, each string's variables filled in: `${workspaceFolder}`,
+`${workspaceFolderBasename}`, `${file}`, `${fileBasename}`, `${fileBasenameNoExtension}`, `${fileDirname}`,
+`${fileExtname}`, `${relativeFile}`, `${relativeFileDirname}`, `${lineNumber}`, `${selectedText}`, `${pathSeparator}`,
+`${userHome}` and `${env:NAME}`. A configuration using another (`${input:…}`, `${command:pickProcess}`) is refused,
+naming it; `compounds`, `inputs`, `preLaunchTask` and `postDebugTask` are passed over for now. The file is read when
+it's used, at most 1 MiB; one that isn't JSON is refused with its line and column, a configuration that isn't one is
+left out. A folder's configurations name programs to run: they start only once you trust the folder (listed meanwhile
+as "Needs a trusted folder"). A plugin's own configurations (Debug the file) start either way.
+
 ## config.json
 
 `~/.config/swala/config.json` (`$XDG_CONFIG_HOME/swala/config.json` when that's set). Every setting is optional;

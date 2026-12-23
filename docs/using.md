@@ -281,6 +281,17 @@ They're kept per folder in swala's state folder beside its session (never in the
 conditions and log messages as code); with no folder open, for the run. A debugger that can't bind one, or can't
 do conditions, hit counts or logpoints, shows it as an outline and says why in its label.
 
+### Starting a debugger
+
+Start Debugging… in the palette starts a launch configuration: the folder's own in `.swala/launch.json`
+([Launch configurations](configuring.md#launch-configurations)), then those a plugin's debugger brings for the shown
+file's language ("Debug the file"). With several, it lists them, the one started last first. swala starts
+the debugger, sends it your breakpoints (again as you change them), and says what happens: "Debugging Run tests",
+"Paused: breakpoint" (kept until it goes on), "Debugging Run tests ended (exit 3)", or why it couldn't start. What the program and the
+debugger write goes to Output's Debug channel. Stop Debugging ends it, and the program with it when the debugger can. Starting a debugger is yours alone: agents
+can't (it runs programs), and they set a breakpoint's condition or log message only in a trusted folder. One session runs at
+a time; the Run and Debug view, stepping and the call stack come next.
+
 ## Notebooks
 
 A Jupyter notebook (`.ipynb`, nbformat 4) opens as its cells: code cells as editors colored in the notebook's

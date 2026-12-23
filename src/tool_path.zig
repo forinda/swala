@@ -48,6 +48,26 @@ pub const Tool = struct {
 /// `${workspaceFolder}` (`root`, empty without one) and `${userHome}`
 /// (`HOME`) filled in; anything else kept as written.
 pub fn fill(gpa: std.mem.Allocator, text: []const u8, map: *const Map, root: ?[]const u8) error{OutOfMemory}![]u8 {
+    return fillWith(gpa, text, map, root, null) catch |e| switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.Unknown => unreachable, // not strict
+    };
+}
+
+/// More variables for `fillWith` (#325: a launch configuration's
+/// `${file}`, `${lineNumber}`…): `get` answers a name, null when it
+/// isn't one. `strict`: a `${…}` no one knows is `error.Unknown`, its
+/// name in `unknown`.
+pub const Extra = struct {
+    ctx: *const anyopaque,
+    get: *const fn (ctx: *const anyopaque, name: []const u8) ?[]const u8,
+    strict: bool = false,
+    unknown: ?*[]const u8 = null,
+};
+
+/// `fill` with `extra`'s variables too. What a variable is filled in
+/// with is never filled in again.
+pub fn fillWith(gpa: std.mem.Allocator, text: []const u8, map: *const Map, root: ?[]const u8, extra: ?Extra) error{ OutOfMemory, Unknown }![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     var i: usize = 0;
@@ -60,6 +80,8 @@ pub fn fill(gpa: std.mem.Allocator, text: []const u8, map: *const Map, root: ?[]
                 root orelse ""
             else if (std.mem.eql(u8, name, "userHome"))
                 map.get("HOME") orelse ""
+            else if (extra) |x|
+                x.get(x.ctx, name)
             else
                 null;
             if (value) |v| {
@@ -67,6 +89,10 @@ pub fn fill(gpa: std.mem.Allocator, text: []const u8, map: *const Map, root: ?[]
                 i = end + 1;
                 continue;
             }
+            if (extra) |x| if (x.strict) {
+                if (x.unknown) |u| u.* = name;
+                return error.Unknown;
+            };
         };
         try out.append(gpa, text[i]);
         i += 1;
@@ -245,4 +271,30 @@ test "tool paths (#259): a plugin's own copy with a Node runtime is run by that 
     const on_path = try resolve(a, testing.io, &m, &.{ "/p/bin/tsls", "--stdio" }, &tool, null);
     try testing.expectEqual(2, on_path.len);
     try testing.expect(std.mem.endsWith(u8, on_path[0], "/path/tsls"));
+}
+
+test "fillWith (#325): extra variables filled; one no one knows refused when strict, kept otherwise; a value never filled again" {
+    const a = std.testing.allocator;
+    var map = Map.init(a);
+    defer map.deinit();
+    try map.put("HOME", "/home/u");
+    const X = struct {
+        fn get(_: *const anyopaque, name: []const u8) ?[]const u8 {
+            if (std.mem.eql(u8, name, "file")) return "/p/${env:HOME}.py";
+            return null;
+        }
+    };
+    const extra: Extra = .{ .ctx = &map, .get = X.get };
+    const got = try fillWith(a, "${file} in ${workspaceFolder} at ${userHome}", &map, "/p", extra);
+    defer a.free(got);
+    try std.testing.expectEqualStrings("/p/${env:HOME}.py in /p at /home/u", got);
+    const kept = try fillWith(a, "${input:x}", &map, null, extra);
+    defer a.free(kept);
+    try std.testing.expectEqualStrings("${input:x}", kept);
+    var unknown: []const u8 = "";
+    var strict = extra;
+    strict.strict = true;
+    strict.unknown = &unknown;
+    try std.testing.expectError(error.Unknown, fillWith(a, "a ${command:pickProcess} b", &map, null, strict));
+    try std.testing.expectEqualStrings("command:pickProcess", unknown);
 }

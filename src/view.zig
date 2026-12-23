@@ -76,7 +76,7 @@ pub const blink_timeout_ms = 10_000;
 pub const Metrics = struct { s: f32, size: f32, m: zui.text.LineMetrics, line_h: f32, digit: f32, pad: f32 };
 
 /// What the palette lists (#482: one switch in `input.buildPalette`).
-pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, line, pipe };
+pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, line, pipe, launch };
 
 pub const View = struct {
     /// Fallback chain, primary first; line metrics come from the primary.
@@ -478,6 +478,9 @@ pub const View = struct {
     /// The language servers (main's), if any: definitions, hovers, and
     /// what they say (#46).
     servers: ?*Servers = null,
+    /// Debugging (#325): the session and the configurations offered,
+    /// made on first use.
+    debugging: ?*@import("view/debugging.zig").Debugging = null,
     /// The Output panel's channels (#361): the app's; none in tests that
     /// don't make one.
     output: ?*@import("output.zig").Output = null,
@@ -567,6 +570,9 @@ pub const View = struct {
         /// A plugin's icon set or theme offered (#405): Use writes it.
         use: ?Use = null,
 
+        /// An info notice kept until another comes or it's closed (#325:
+        /// "Paused: breakpoint", nothing else showing the pause yet).
+        kept: bool = false,
         /// When it was first drawn (an info notice goes `notice_ms` after).
         since_ms: ?i64 = null,
         /// The card's height last frame: it's anchored by its bottom.
@@ -1220,7 +1226,7 @@ pub const View = struct {
     // both when notices come often enough to need them.
     fn buildNotice(v: *View, f: *zui.Ui.Frame, bottom: zui.DrawList.Rect, click_id: zui.Id) !void {
         const n = &v.notice;
-        if (n.revealed and n.severity == .info) {
+        if (n.revealed and n.severity == .info and !n.kept) {
             const since = n.since_ms orelse f.time_ms;
             n.since_ms = since;
             const left = since + notice_ms - f.time_ms;
@@ -1278,6 +1284,7 @@ pub const View = struct {
         n.since_ms = null;
         n.output = null;
         n.use = null;
+        n.kept = false;
     }
 
     /// `toggle_terminal` (#93): the dock shown and given the keys, a
@@ -1389,6 +1396,7 @@ pub const View = struct {
 
     pub fn deinit(v: *View) void {
         v.breakpoints.deinit();
+        @import("view/debugging.zig").deinit(v);
         @import("view/piping.zig").deinit(v);
         v.code_colors.deinit(v.editor.gpa);
         v.plugins_state.deinit(v.editor.gpa);
@@ -1450,6 +1458,7 @@ pub const View = struct {
         // link followed): the preview only for its own file (#394).
         v.syncPreview();
         try @import("view/breakpoints.zig").syncAll(v);
+        try @import("view/debugging.zig").poll(v, f);
         @import("view/fetching.zig").poll(v, f);
         @import("view/stashes.zig").poll(v);
         @import("view/rebasing.zig").poll(v);
@@ -1925,6 +1934,7 @@ test {
     _ = @import("view/tests/save_test.zig");
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/breakpoints_test.zig");
+    _ = @import("view/tests/debug_test.zig");
     _ = @import("view/tests/conflicts_test.zig");
     _ = @import("view/tests/lsp_test.zig");
     _ = @import("view/tests/lsp_actions_test.zig");

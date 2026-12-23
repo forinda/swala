@@ -415,11 +415,17 @@ pub fn init(gpa: std.mem.Allocator) Client {
 /// (at most `max_errors` waiting), to where it would block or
 /// `max_err_read` was read; at its end the pipe is closed. Never fails: what can't be kept is dropped.
 pub fn readErrors(c: *Client) void {
-    if (c.err < 0) return;
+    readErrorsFrom(c.gpa, &c.err, &c.errors);
+}
+
+/// `readErrors` for any client (#325: a debug adapter's): what `fd`
+/// holds into `errors`, `fd` closed and -1 at its end.
+pub fn readErrorsFrom(gpa: std.mem.Allocator, fd: *i32, errors: *std.ArrayList(u8)) void {
+    if (fd.* < 0) return;
     var buf: [16 << 10]u8 = undefined;
     var total: usize = 0;
     while (total < max_err_read) {
-        const rc = linux.read(c.err, &buf, @min(buf.len, max_err_read - total));
+        const rc = linux.read(fd.*, &buf, @min(buf.len, max_err_read - total));
         switch (linux.errno(rc)) {
             .SUCCESS => {},
             .INTR => continue,
@@ -427,13 +433,13 @@ pub fn readErrors(c: *Client) void {
             else => {},
         }
         if (linux.errno(rc) != .SUCCESS or rc == 0) {
-            _ = linux.close(c.err);
-            c.err = -1;
+            _ = linux.close(fd.*);
+            fd.* = -1;
             return;
         }
         total += rc;
-        const room = max_errors -| c.errors.items.len;
-        c.errors.appendSlice(c.gpa, buf[0..@min(rc, room)]) catch {};
+        const room = max_errors -| errors.items.len;
+        errors.appendSlice(gpa, buf[0..@min(rc, room)]) catch {};
     }
 }
 

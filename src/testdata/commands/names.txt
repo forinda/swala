@@ -38,6 +38,7 @@ open_diff
 open_file
 open_find
 open_folder
+open_launch_json
 open_palette
 open_project_search
 open_replace
@@ -78,10 +79,12 @@ skip_operation
 split_editor
 stage_change
 stage_file
+start_debugging
 stash
 stash_apply
 stash_drop
 stash_pop
+stop_debugging
 switch_branch
 switch_tab
 switch_tab_back
