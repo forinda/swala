@@ -352,6 +352,27 @@ test "lsp: the problems panel lists every source's problems; Enter goes to one; 
     try std.testing.expectEqual(22, r.range()[0]);
 }
 
+test "lsp (#481 review): an agent's peek_definition at its own caret, its reply kept though the person's caret is elsewhere" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const a = root_buf[0..try r.tmp.dir.realPathFile(std.testing.io, "a.zig", &root_buf)];
+    const def = try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}}}}", .{a});
+    try r.view.runLocal(.{ .select = .{ .tail = 0, .head = 0 } });
+    try r.view.editor.run(7, .{ .select = .{ .tail = 26, .head = 26 } });
+    try r.frame();
+    _ = try commands.run(&r.view, r.arena.allocator(), 7, "peek_definition", null);
+    try r.frame();
+    const asked = (try r.last("textDocument/definition")).object.get("params").?.object.get("position").?.object;
+    try std.testing.expectEqual(1, asked.get("line").?.integer);
+    try std.testing.expectEqual(11, asked.get("character").?.integer);
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    _ = nodeOf(&r.ui, .region, "Peek: a.zig, line 1") orelse return error.TestNoPeek;
+}
+
 test "lsp (#402): Alt+F12 peeks at the definition below the caret's line, the caret left; Escape closes it; Enter opens it as F12; Ctrl+click goes there" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;

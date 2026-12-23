@@ -481,6 +481,18 @@ fn drop(s: *Servers, sv: ?*Server, doc: ?*Document) void {
     };
 }
 
+/// `doc` closed on `sv` alone: didClose, its decorations there cleared.
+fn closeOn(s: *Servers, sv: *Server, doc: *Document) void {
+    for (sv.docs.items, 0..) |*e, i| if (e.doc == doc) {
+        doc.editor.decorations.clear(sv.source);
+        doc.editor.decorations.clear(sv.inlay_source);
+        if (sv.client.state != .dead) sv.client.didClose(&e.lsp) catch |err| log.info("{s}: didClose not sent: {t}", .{ sv.language, err });
+        e.lsp.deinit(s.gpa);
+        _ = sv.docs.orderedRemove(i);
+        return;
+    };
+}
+
 /// `sv` stopped: unwatched, its files closed and decorations cleared,
 /// shut down within `ms`, freed. Still in `servers`: the caller takes it
 /// out.
@@ -571,7 +583,16 @@ pub fn flush(s: *Servers, f: *zui.Ui.Frame) error{OutOfMemory}!void {
         if (try s.serverFor(o)) |sv| try s.sync(sv, &o.doc);
         // Its add-ons beside it (#403), each told of it and its edits.
         var buf: [max_beside]Set = undefined;
-        for (addOnsFor(s.config, o, &buf)) |set| if (try s.serverOf(set)) |sv| try s.sync(sv, &o.doc);
+        const sets = addOnsFor(s.config, o, &buf);
+        for (sets) |set| if (try s.serverOf(set)) |sv| try s.sync(sv, &o.doc);
+        // One no longer among them (the add-ons changed): closed there.
+        for (s.servers.items) |sv| {
+            const name = sv.add_on orelse continue;
+            const still = for (sets) |set| {
+                if (std.mem.eql(u8, set.language, sv.language) and std.mem.eql(u8, set.add_on.?, name)) break true;
+            } else false;
+            if (!still) s.closeOn(sv, &o.doc);
+        }
     }
     // A definition asked before an edit is no longer for this text.
     if (s.definition) |d| if (d.doc.editor.buffer.log.items.len != d.ops) {
@@ -1606,7 +1627,7 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             s.definition = null;
             // Only for the text and caret it was asked at.
             if (asked.doc.editor.buffer.log.items.len != asked.ops) return;
-            const sel = asked.doc.editor.selectionsOf(Buffer.local) catch return;
+            const sel = asked.doc.editor.selectionsOf(asked.author) catch return;
             if (sel.caret(&asked.doc.editor.buffer, 0) != asked.at) return;
             const uri = d.uri orelse {
                 s.notice = .{ .severity = .info, .text = "No definition found." };
@@ -3994,4 +4015,26 @@ test "add-ons (#481 review): two plugins' add-ons of the same server name are tw
     try testing.expectEqual(2, r.s.servers.items.len);
     try testing.expectEqualStrings("lsp:css:one:server", r.s.servers.items[0].source);
     try testing.expectEqualStrings("lsp:css:two:server", r.s.servers.items[1].source);
+}
+
+test "add-ons (#481 review): one no longer among a file's add-ons lets the file go" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{\"language_servers\":{\"css\":null}}");
+    defer r.deinit();
+    const first = [_]@import("../config.zig").LanguageServer{.{ .language = "css", .command = &.{"addon"}, .file_types = &.{".css"}, .plugin = "one", .server = "s", .add_on = true, .add_on_name = "one:s" }};
+    r.config.add_ons = &first;
+    const o = try r.open("a.css", "a { }");
+    try r.frame(0);
+    try r.answerInit("{\"capabilities\":{\"textDocumentSync\":2}}");
+    try testing.expectEqual(1, r.count("textDocument/didOpen"));
+    try testing.expectEqual(1, r.s.servers.items[0].docs.items.len);
+    try o.doc.editor.decorations.set(&o.doc.editor.buffer, r.s.servers.items[0].source, &.{.{ .from = 0, .to = 1, .tone = .warning, .message = "old" }});
+    // Its file types now another's: closed on it, its decorations gone.
+    const other = [_]@import("../config.zig").LanguageServer{.{ .language = "css", .command = &.{"addon"}, .file_types = &.{".scss"}, .plugin = "one", .server = "s", .add_on = true, .add_on_name = "one:s" }};
+    r.config.add_ons = &other;
+    try r.frame(0);
+    try testing.expectEqual(1, r.count("textDocument/didClose"));
+    try testing.expectEqual(0, r.s.servers.items[0].docs.items.len);
+    try testing.expectEqual(0, only(&o.doc.editor.decorations, "lsp:css:one:s").len);
 }

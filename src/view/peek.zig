@@ -51,6 +51,8 @@ pub fn peekDefinitionAs(v: *View, author: u32) @import("../Editor.zig").Error!vo
     const caret = (try v.editor.selectionsOf(author)).caret(&v.editor.buffer, 0);
     if (!try sv.askDefinition(doc, caret)) return v.sayServers(sv);
     sv.definition.?.peek = true;
+    // The reply checked against the asker's caret, not the person's.
+    sv.definition.?.author = author;
 }
 
 /// The panel under `caret` (its line's rect) within `area` (the text's
