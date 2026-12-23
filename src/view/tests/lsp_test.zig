@@ -417,3 +417,32 @@ test "lsp (#402): Alt+F12 peeks at the definition below the caret's line, the ca
     try r.answer("textDocument/definition", def);
     try std.testing.expectEqual([2]usize{ 6, 9 }, r.range());
 }
+
+test "lsp (#402): Ctrl held over a name asks its definition there, not at the caret, and shows its lines in a card; let go, the card goes" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const a = root_buf[0..try r.tmp.dir.realPathFile(std.testing.io, "a.zig", &root_buf)];
+    const def = try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}}}}", .{a});
+    try r.view.runLocal(.{ .select = .{ .tail = 0, .head = 0 } });
+    try r.frame();
+    r.w.inject(.{ .pointer_motion = r.at(1, 11.5) });
+    r.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    try r.frame();
+    const asked = (try r.last("textDocument/definition")).object.get("params").?.object.get("position").?.object;
+    try std.testing.expectEqual(1, asked.get("line").?.integer);
+    try std.testing.expectEqual(10, asked.get("character").?.integer);
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    try r.frame();
+    const card = nodeOf(&r.ui, .tooltip, "Definition: a.zig, line 1") orelse return error.TestNoCard;
+    try std.testing.expect(std.mem.indexOf(u8, card.value, "const abc = 1;") != null);
+    // The caret didn't move, and nothing was said.
+    try std.testing.expectEqual([2]usize{ 0, 0 }, r.range());
+    // Ctrl let go: gone.
+    r.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{}, .pressed = false } });
+    try r.frame();
+    try std.testing.expect(nodeOf(&r.ui, .tooltip, "Definition: a.zig, line 1") == null);
+}

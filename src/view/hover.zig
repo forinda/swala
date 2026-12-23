@@ -197,9 +197,17 @@ pub fn hoverOpen(v: *const View) bool {
 // popups take a grab, its tooltips no input.
 pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_view: zui.DrawList.Rect) !void {
     for (f.events) |e| switch (e) {
-        .key, .text => {
+        .key => |k| if (k.sym == .control_left or k.sym == .control_right) {
+            v.ctrl_down = k.pressed;
+        } else {
+            v.ctrl_down = k.mods.ctrl;
             // Copying the card's text (#379 review): it stays for that.
-            if (e == .key and e.key.mods.ctrl and (e.key.sym == .c or e.key.sym == .insert) and onCard(v, f)) continue;
+            if (k.mods.ctrl and (k.sym == .c or k.sym == .insert) and onCard(v, f)) continue;
+            v.resting = false;
+            v.hover_tip = null;
+            v.tip_hushed = true;
+        },
+        .text => {
             v.resting = false;
             v.hover_tip = null;
             v.tip_hushed = true;
@@ -209,6 +217,7 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
     const p = f.pointer orelse {
         v.rest_point = null;
         v.hover_tip = null;
+        v.preview_word = null;
         return;
     };
     if (v.rest_point == null or v.rest_point.?.x != p.x or v.rest_point.?.y != p.y) {
@@ -253,6 +262,34 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
         }
     }.x;
     const on_glyph = on_row and at < le and p.x < x_of(v, at) + 2 * g.column_w;
+    // Ctrl held over a name (#402): underlined as a link, its
+    // definition's first lines in a card; Ctrl+click goes there.
+    if (v.ctrl_down and on_glyph) {
+        const word = @import("../selection.zig").wordAt(&v.editor.buffer, at);
+        if (word[1] > word[0]) {
+            f.cursor = .pointer;
+            if (v.preview_word == null or !std.mem.eql(usize, &v.preview_word.?, &word)) {
+                v.preview_word = word;
+                v.def_preview = null;
+                if (!try sv.askPreview(doc, word[0])) v.preview_word = null;
+            }
+            const x0 = x_of(v, word[0]);
+            const x1 = x_of(v, word[1]);
+            const th = @max(1, @round(f.scale));
+            try f.draw(.{ .rect = .{ .bounds = .{ .x = x0, .y = row_y + g.line_h - 2 * th, .w = x1 - x0, .h = th }, .color = f.theme.colors.accent } });
+            v.hover_tip = null;
+            v.hover_card = null;
+            if (v.def_preview) |*pv| if (v.files) |fs| {
+                const name: zui.DrawList.Rect = .{ .x = x0, .y = row_y, .w = x1 - x0, .h = g.line_h };
+                try @import("peek.zig").drawPreview(v, f, fs, pv, name, text_view);
+            };
+            return;
+        }
+    }
+    if (!v.ctrl_down) {
+        v.preview_word = null;
+        v.def_preview = null;
+    }
     const under = if (on_glyph and !v.tip_hushed and !sv.hover.popup) sv.hoverAt(doc, at) else null;
     if (under) |h| {
         // By what it's about, on this row.
@@ -353,6 +390,15 @@ pub fn takeFromServers(v: *View, f: *zui.Ui.Frame, text: zui.Id) !bool {
     };
     const path = j.buf[0..j.path.len];
     // Peeked at (#402): its panel under the caret, the file left as it is.
+    // Ctrl+hover's (#402): kept for the card while that name's under
+    // the pointer.
+    if (j.preview) |at| {
+        if (v.preview_word) |w| if (w[0] == at) {
+            v.def_preview = .{ .start = j.start, .end = j.end, .path_len = path.len };
+            @memcpy(v.def_preview.?.buf[0..path.len], path);
+        };
+        return false;
+    }
     if (j.peek) {
         v.peek = .{ .start = j.start, .end = j.end, .path_len = path.len };
         @memcpy(v.peek.?.buf[0..path.len], path);

@@ -177,3 +177,61 @@ test "wholeChars: a character cut at the end left out, whole ones kept" {
     try std.testing.expectEqualStrings("a", wholeChars("a\xe2\x82"));
     try std.testing.expectEqualStrings("abc", wholeChars("abc"));
 }
+
+/// Lines of a preview card (#402), at most.
+pub const preview_lines = 8;
+
+/// Ctrl+hover's card (#402): the definition `p` names, its line and the
+/// few after it, colored, under `name` (above it when there's no room)
+/// within `area`. Read-only; Ctrl+click on the name goes there.
+pub fn drawPreview(v: *View, f: *zui.Ui.Frame, fs: anytype, p: *const Peek, name: zui.DrawList.Rect, area: zui.DrawList.Rect) !void {
+    const o = fs.find(p.path()) orelse return;
+    const text = &o.doc.editor.buffer.text;
+    const def_line = text.lineOf(@min(p.start, text.len())) orelse 0;
+    const from = text.lineStart(def_line) orelse 0;
+    const to = text.lineStart(def_line + preview_lines) orelse text.len();
+    var bytes: [max_bytes]u8 = undefined;
+    const all = std.mem.trimEnd(u8, wholeChars(text.copy(from, bytes[0..@min(max_bytes, to -| from)])), "\n");
+    const s = f.scale;
+    const pad = @round(f.theme.spacing.sm * s);
+    const head_h = @round(f.theme.text_sizes.body * 1.6 * s);
+    // Below the name, else above: on the side with more room, as many
+    // lines as fit there.
+    const below = area.y + area.h - (name.y + name.h);
+    const above = name.y - area.y;
+    const room = @max(below, above);
+    const fit: usize = @intFromFloat(@max(0, @floor((room - head_h - pad) / name.h)));
+    if (fit == 0) return;
+    var shown = all;
+    var lines: usize = 1;
+    for (all, 0..) |ch, i| if (ch == '\n') {
+        if (lines == fit) {
+            shown = all[0..i];
+            break;
+        }
+        lines += 1;
+    };
+    const h = head_h + @as(f32, @floatFromInt(lines)) * name.h + pad;
+    const w = @min(area.w, @round(80 * v.geometry.column_w + 2 * pad));
+    const y = if (below >= h or below >= above) name.y + name.h else name.y - h;
+    const r: zui.DrawList.Rect = .{ .x = @max(area.x, @min(name.x, area.x + area.w - w)), .y = y, .w = w, .h = h };
+    try f.pushLayer(.popup);
+    defer f.popLayer() catch {};
+    const c = f.theme.colors;
+    const radius = f.theme.radii.md * s;
+    try f.draw(.{ .shadow = .{ .bounds = r, .color = .hexa(0x00000040), .blur = 16 * s, .radius = .all(radius) } });
+    try f.draw(.{ .rect = .{ .bounds = r, .color = c.surface, .radius = .all(radius) } });
+    try f.draw(.{ .border = .{ .bounds = r, .color = if (f.theme.level == .aaa) c.border else c.control_hover, .width = @max(1, @round(s)), .radius = .all(radius) } });
+    const label = try std.fmt.allocPrint(f.arena, "Definition: {s}, line {d}", .{ std.fs.path.basename(p.path()), def_line + 1 });
+    const id = f.id(@src(), 0);
+    try f.beginNode(.{ .id = id, .role = .tooltip, .label = label, .value = shown, .read_only = true, .bounds = r });
+    defer f.endNode();
+    f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = "Ctrl+click goes there";
+    try zui.widgets.label(f, .{ .x = r.x + pad, .y = r.y, .w = r.w - 2 * pad, .h = head_h }, label, .{ .color = c.text_muted });
+    const lang = @import("../syntax/languages.zig").detect(p.path(), shown);
+    const spans = try @import("../markdown_blocks.zig").codeSpans(v.editor.gpa, fs.set, &v.code_colors, lang, shown);
+    const faces = f.faces;
+    f.faces = v.faces;
+    defer f.faces = faces;
+    _ = try zui.widgets.richLabel(f, @src(), .{ .x = r.x + pad, .y = r.y + head_h, .w = r.w - 2 * pad, .h = r.h - head_h - pad }, shown, spans, .{ .size = v.textSize() });
+}

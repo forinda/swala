@@ -519,6 +519,12 @@ pub const View = struct {
     use_chosen: ?Notice.Use = null,
     /// The definition peeked at (#402), its panel under the caret.
     peek: ?@import("view/peek.zig").Peek = null,
+    /// Ctrl+hover (#402): Ctrl held (from its key events), the name
+    /// under the pointer whose definition was asked for, and the answer
+    /// for it (`start`/`end` in its file) shown in a card.
+    ctrl_down: bool = false,
+    preview_word: ?[2]usize = null,
+    def_preview: ?@import("view/peek.zig").Peek = null,
     /// A key hid the card: none until the pointer moves.
     tip_hushed: bool = false,
     /// The `show_hover` popup's text (its id), and whether a second

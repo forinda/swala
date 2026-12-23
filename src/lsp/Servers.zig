@@ -104,7 +104,7 @@ pub const Notice = struct { severity: zui.widgets.Severity, text: []const u8 };
 
 /// A place to go: a file (absolute or relative to the working folder)
 /// and a range in it.
-pub const Jump = struct { path: []const u8, start: usize, end: usize, buf: [std.fs.max_path_bytes]u8 = undefined, peek: bool = false };
+pub const Jump = struct { path: []const u8, start: usize, end: usize, buf: [std.fs.max_path_bytes]u8 = undefined, peek: bool = false, preview: ?usize = null };
 
 const Asked = struct {
     server: *Server,
@@ -116,6 +116,9 @@ const Asked = struct {
     author: Buffer.Author = Buffer.local,
     /// A definition to peek at (#402), not go to.
     peek: bool = false,
+    /// A preview's (#402: Ctrl held over a name): asked at the pointer,
+    /// not the caret; nothing said when there's none.
+    preview: bool = false,
 };
 
 /// A place a references reply names: its file (absolute) and its range
@@ -613,6 +616,18 @@ pub fn askDefinition(s: *Servers, doc: *Document, at: usize) error{OutOfMemory}!
     const id = try sv.client.ask(.definition, &e.lsp, at) orelse return s.none("This file's language server doesn't go to definitions.");
     if (s.definition) |d| try d.server.client.cancel(d.id);
     s.definition = .{ .server = sv, .id = id, .doc = doc, .ops = doc.editor.buffer.log.items.len, .at = at };
+    return true;
+}
+
+/// Asks the definition at `at` for Ctrl+hover's preview (#402), the
+/// answer a `Jump` with `preview` set to `at`; quietly nothing when no
+/// server can answer, or while a definition asked for otherwise waits.
+pub fn askPreview(s: *Servers, doc: *Document, at: usize) error{OutOfMemory}!bool {
+    if (s.definition != null) return false;
+    const sv, const e = s.entryOf(doc) orelse return false;
+    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+    const id = try sv.client.ask(.definition, &e.lsp, at) orelse return false;
+    s.definition = .{ .server = sv, .id = id, .doc = doc, .ops = doc.editor.buffer.log.items.len, .at = at, .preview = true };
     return true;
 }
 
@@ -1627,15 +1642,17 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             s.definition = null;
             // Only for the text and caret it was asked at.
             if (asked.doc.editor.buffer.log.items.len != asked.ops) return;
-            const sel = asked.doc.editor.selectionsOf(asked.author) catch return;
-            if (sel.caret(&asked.doc.editor.buffer, 0) != asked.at) return;
+            if (!asked.preview) {
+                const sel = asked.doc.editor.selectionsOf(asked.author) catch return;
+                if (sel.caret(&asked.doc.editor.buffer, 0) != asked.at) return;
+            }
             const uri = d.uri orelse {
-                s.notice = .{ .severity = .info, .text = "No definition found." };
+                if (!asked.preview) s.notice = .{ .severity = .info, .text = "No definition found." };
                 return;
             };
-            var j: Jump = .{ .path = "", .start = 0, .end = 0, .peek = asked.peek };
+            var j: Jump = .{ .path = "", .start = 0, .end = 0, .peek = asked.peek, .preview = if (asked.preview) asked.at else null };
             const path = zui.portal.open_uri.filePath(uri, &j.buf) orelse {
-                s.notice = .{ .severity = .info, .text = "The definition isn't in a file here." };
+                if (!asked.preview) s.notice = .{ .severity = .info, .text = "The definition isn't in a file here." };
                 return;
             };
             j.path = path;
@@ -1645,7 +1662,7 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             const regular = if (s.files.dir.statFile(s.files.io, path, .{})) |st| st.kind == .file else |_| false;
             const o = (if (regular) s.files.open(path) else error.NotAFile) catch |e| {
                 log.warn("{s}: not opened: {t}", .{ path, e });
-                s.notice = .{ .severity = .warning, .text = "The definition's file couldn't be opened." };
+                if (!asked.preview) s.notice = .{ .severity = .warning, .text = "The definition's file couldn't be opened." };
                 return;
             };
             const text = &o.doc.editor.buffer.text;

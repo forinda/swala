@@ -34,7 +34,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+Shift+P` | The command palette |
 | `Ctrl+Shift+F` | Project search |
 | `F8`, `Shift+F8` | Next, previous problem (`next_problem`, `previous_problem`) |
-| `F12` | Go to definition (`go_to_definition`); also Ctrl+click on a name |
+| `F12` | Go to definition (`go_to_definition`); also Ctrl+click on a name. Holding Ctrl over a name underlines it and shows its definition's first lines in a card |
 | `Alt+F12` | Peek at the definition (`peek_definition`): its lines in a panel below the caret's line, the file left as it is; the arrows and the wheel scroll it, Enter or a double click goes there, Escape closes it |
 | `Ctrl+K Ctrl+I` | What's at the caret (`show_hover`) |
 | `Shift+F12` | Where what's at the caret is used, in the References list (`find_references`) |
