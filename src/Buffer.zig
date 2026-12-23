@@ -558,13 +558,23 @@ fn moveThrough(e: *Edit, later: Op) bool {
 /// which is a line of its own before.
 pub fn followLineStart(b: *const Buffer, pos: usize, since: usize) usize {
     var at = pos;
-    for (b.log.items[@min(since, b.log.items.len)..]) |op| {
-        at = transform(at, .left, op);
-        if (op.removed.len == 0 and at == op.at) {
-            if (std.mem.lastIndexOfScalar(u8, op.inserted, '\n')) |nl| at += nl + 1;
-        }
+    for (b.log.items[@min(since, b.log.items.len)..]) |op| at = lineStartThrough(at, op);
+    return at;
+}
+
+/// `followLineStart` through one op (#324: breakpoints follow op by op).
+pub fn lineStartThrough(pos: usize, op: Op) usize {
+    var at = transform(pos, .left, op);
+    if (op.removed.len == 0 and at == op.at) {
+        if (std.mem.lastIndexOfScalar(u8, op.inserted, '\n')) |nl| at += nl + 1;
     }
     return at;
+}
+
+/// The group undo group `g` reverts (an undo or a redo), if it reverts
+/// one (#324).
+pub fn invertsGroup(b: *const Buffer, g: u32) ?u32 {
+    return if (g < b.groups.items.len) b.groups.items[g].inverts else null;
 }
 
 /// Where `pos`, in the text as it was when the log held `since` ops, is
