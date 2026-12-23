@@ -270,6 +270,8 @@ pub const LanguageServer = struct {
     /// Where its program is and how it runs (#151); set alone in a
     /// layer, it's laid over the server a lower layer sets.
     binary: ?Binary = null,
+    /// A plugin's add-on (#403): runs beside its language's server.
+    add_on: bool = false,
 };
 
 /// A tool's program (#151, Zed's `lsp.<server>.binary`): `${env:X}`,
@@ -291,6 +293,8 @@ pub const Binary = struct {
 
 /// Limits on `language_servers` (untrusted, as all of config.json).
 pub const max_language_servers = 64;
+/// Add-on servers (#403) from enabled plugins, at most.
+pub const max_add_ons = 16;
 /// How deep a server's `settings` may nest (JSON's writer stops at 256).
 pub const max_settings_depth = 64;
 
@@ -352,6 +356,9 @@ pub const Config = struct {
     linters: []const LinterPick = &.{},
     file_types: []const FileType = &.{},
     language_servers: []const LanguageServer = &.{},
+    /// Enabled plugins' add-on servers (#403), each beside its
+    /// language's server; `plugins.disabled` turns one off with its plugin.
+    add_ons: []const LanguageServer = &.{},
     /// `env` (#150): variables for the programs swala starts, over the
     /// login shell's environment; a null value unsets.
     env: []const env_probe.Var = &.{},
@@ -1153,6 +1160,7 @@ pub const Config = struct {
         var enabled: std.ArrayList(*const plugin.Plugin) = .empty;
         var types: std.ArrayList(FileType) = .empty;
         var servers: std.ArrayList(LanguageServer) = .empty;
+        var add_ons: std.ArrayList(LanguageServer) = .empty;
         var owner: std.StringHashMapUnmanaged([]const u8) = .empty;
         var type_owner: std.StringHashMapUnmanaged([]const u8) = .empty;
         for (set.plugins) |*p| {
@@ -1169,6 +1177,11 @@ pub const Config = struct {
                 try types.append(a, t);
             }
             for (p.language_servers) |s| {
+                // Add-ons run beside the language's server (#403): no clash.
+                if (s.add_on) {
+                    if (add_ons.items.len < max_add_ons) try add_ons.append(a, fromPlugin(p.id, s, s.language)) else log.warn("{s}:{s}: past {d} add-on servers; left out", .{ p.id, s.name, max_add_ons });
+                    continue;
+                }
                 const got = try owner.getOrPut(a, s.language);
                 if (got.found_existing) {
                     if (!std.mem.eql(u8, got.value_ptr.*, p.id)) log.warn("{s}: servers from both {s} and {s}; {s}'s used. To use the other: \"language_servers\": {{ \"{s}\": \"{s}:{s}\" }}", .{ s.language, got.value_ptr.*, p.id, got.value_ptr.*, s.language, p.id, s.name });
@@ -1183,10 +1196,11 @@ pub const Config = struct {
         c.file_types = try merge(FileType, "pattern", a, c.file_types, types.items);
         const all = try merge(LanguageServer, "language", a, c.language_servers, servers.items);
         c.language_servers = all[0..@min(all.len, max_language_servers)];
+        c.add_ons = add_ons.items;
     }
 
     fn fromPlugin(id: []const u8, s: plugin.Server, language: []const u8) LanguageServer {
-        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id, .server = s.name, .install_hint = s.install_hint, .download = s.download, .runtime = s.runtime };
+        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id, .server = s.name, .install_hint = s.install_hint, .download = s.download, .runtime = s.runtime, .add_on = s.add_on };
     }
 
     /// Each `pick` replaced by the plugin's server it names; one naming
@@ -1917,6 +1931,25 @@ test "two plugins with one language: the first by id" {
     try testing.expectEqual(1, rust_servers); // the other isn't kept behind it
     try testing.expectEqualStrings("taplo", serverFor(&c, "toml").?.command.?[0]);
     try testing.expectEqual(2, c.plugins_used.len);
+}
+
+test "an add-on server (#403): kept beside its language's server, no clash; turned off with its plugin" {
+    var set = try testPlugins(&.{
+        .{ "css", "{ \"language_servers\": [ { \"name\": \"css-ls\", \"language\": \"css\", \"command\": [\"css\"] } ] }" },
+        .{ "emmet", "{ \"language_servers\": [ { \"name\": \"emmet\", \"language\": \"css\", \"command\": [\"emmet\"], \"role\": \"add-on\" } ] }" },
+    });
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var c = try loadTest(&tmp, "{}", null, &set);
+    defer c.deinit();
+    try testing.expectEqualStrings("css", serverFor(&c, "css").?.command.?[0]);
+    try testing.expectEqual(1, c.add_ons.len);
+    try testing.expectEqualStrings("emmet", c.add_ons[0].command.?[0]);
+    try testing.expect(c.add_ons[0].add_on);
+    var off = try loadTest(&tmp, "{ \"plugins\": { \"disabled\": [\"emmet\"] } }", null, &set);
+    defer off.deinit();
+    try testing.expectEqual(0, off.add_ons.len);
 }
 
 test "a full name picks a plugin's server" {
