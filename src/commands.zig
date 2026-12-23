@@ -93,16 +93,21 @@ pub const palette: []const Titled = blk: {
     break :blk out;
 };
 
-/// The commands that reach a remote through the user's ssh agent and
-/// credential helpers (#451, #452, #453): an agent's or a remote
-/// client's only in a trusted folder.
-pub fn reachesRemote(name: []const u8) bool {
-    for ([_][]const u8{ "fetch", "push", "push_tags", "pull", "sync", "publish_branch" }) |n| if (std.mem.eql(u8, name, n)) return true;
-    return false;
+/// Why a remote client (`swala --remote`) may not run `s` here, in words;
+/// null: it may. A client names whatever author it likes, the local one
+/// too, so this doesn't look at the author: `run`'s check comes after.
+pub fn remoteRefusal(v: *View, s: *const Spec, pipe: @import("config.zig").Pipe) ?[]const u8 {
+    return switch (s.who) {
+        .anyone => null,
+        .person => "only the person at swala's window may do that",
+        .trusted_folder => if (v.trust.trusts(v.project.root)) null else "only in a trusted folder (Trust Folder in swala's window)",
+        .trusted_repo => if (@import("view/stashes.zig").folderTrusted(v)) null else "only in a trusted folder and repository (Trust Folder in swala's window)",
+        .pipe => if (pipe == .agents) null else "only when config.json's pipe is \"agents\" (\"user\" allows swala's window alone)",
+    };
 }
 
-/// Why `s` isn't `author`'s to run here; null: it may. The person at the
-/// window may run any (piping has its own rule, `piping.allowed`).
+/// Whether `s` isn't `author`'s to run here. The person at the window
+/// may run any (piping has its own rule, `piping.allowed`).
 pub fn refused(v: *View, s: *const Spec, author: Buffer.Author) bool {
     if (author == Buffer.local) return false;
     return switch (s.who) {

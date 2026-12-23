@@ -1090,30 +1090,12 @@ const App = struct {
         app.lock.lockUncancelable(app.io);
         defer app.lock.unlock(app.io);
         defer if (app.ui) |u| u.wake();
-        // Trust is given at swala's window only (#152), and a terminal
-        // (a shell with the keys) opened there only: a remote client
-        // names whatever author it likes, the local one too.
-        for ([_][]const u8{ "trust_folder", "new_terminal", "new_terminal_with_profile", "toggle_terminal", "force_push" }) |own|
-            if (std.mem.eql(u8, name, own)) return .{ .failure = "only the person at swala's window may do that" };
-        // Piping selections through a program (#53): from here only when
-        // config.json's `pipe` is "agents", whatever author the client
-        // names ("user" is the window's alone).
-        if (std.mem.eql(u8, name, "pipe_selections") and app.config.pipe != .agents)
-            return .{ .failure = "only when config.json's pipe is \"agents\" (\"user\" allows swala's window alone)" };
-        // A fetch or push from here goes through the user's ssh agent and
-        // credential helpers to where the folder's config says: only in a
-        // trusted folder, whatever author the client names (#469).
-        if (commands.reachesRemote(name) and !app.view.trust.trusts(app.view.project.root))
-            return .{ .failure = "only in a trusted folder (Trust Folder in swala's window)" };
-        // A remote's URL is where fetch and push go (#454): changed from
-        // here only in a trusted folder too.
-        // A commit or a merge's, rebase's, cherry-pick's or revert's next
-        // step writes the repository and may run its hooks: from here only
-        // in a trusted folder too, whatever author the client names.
-        for ([_][]const u8{ "commit", "continue_operation", "skip_operation", "abort_operation" }) |own|
-            if (std.mem.eql(u8, name, own) and !@import("view/stashes.zig").folderTrusted(app.view)) return .{ .failure = "only in a trusted folder and repository (Trust Folder in swala's window)" };
-        for ([_][]const u8{ "add_remote", "rename_remote", "remove_remote" }) |own|
-            if (std.mem.eql(u8, name, own) and !app.view.trust.trusts(app.view.project.root)) return .{ .failure = "only in a trusted folder (Trust Folder in swala's window)" };
+        // Each command's `who` (#482): trust given, a shell opened, a
+        // force push only at the window; what reaches a remote or runs a
+        // repository's hooks only in a trusted folder; piping as config
+        // says. A remote client names whatever author it likes, the local
+        // one too: this doesn't go by the author.
+        if (commands.find(name)) |s| if (commands.remoteRefusal(app.view, s, app.config.pipe)) |why| return .{ .failure = why };
         const result = commands.run(app.view, arena, author, name, args) catch |e| return .{ .failure = switch (e) {
             error.UnknownCommand => "no such command (list_commands lists them)",
             error.NotAllowed => "only the person at swala's window may do that",
@@ -2361,6 +2343,33 @@ test "a remote client can't open a terminal, whatever author it names (#298 revi
         try std.testing.expect(reply == .failure);
         try std.testing.expect(!view.terminals.shown and !view.terminals.want_new);
     }
+}
+
+test "commands' who (#482): each gated command refused for a remote client naming the local author, and for an agent, in an untrusted folder" {
+    const gpa = std.testing.allocator;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    config.pipe = .user;
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var gated: usize = 0;
+    for (commands.all) |*s| {
+        if (s.who == .anyone) continue;
+        gated += 1;
+        const reply = App.runRemote(&app, arena.allocator(), Buffer.local, s.name, null);
+        try std.testing.expect(reply == .failure);
+        try std.testing.expectEqualStrings(commands.remoteRefusal(&view, s, .user).?, reply.failure);
+        if (s.who != .pipe) try std.testing.expectError(error.NotAllowed, commands.run(&view, arena.allocator(), 7, s.name, null));
+    }
+    // trust_folder, three terminal commands, force_push; six that reach a
+    // remote, three that change one; commit, three steps, four stash writes;
+    // piping.
+    try std.testing.expectEqual(5 + 9 + 8 + 1, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
