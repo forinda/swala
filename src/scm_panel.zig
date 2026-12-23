@@ -7,12 +7,14 @@
 //! each file with its status letter and folder. A file chosen (click,
 //! Enter) opens. A tree for screen readers: the two groups, their files.
 //!
+//! Under the branch row, the commit message box and Commit, with Amend
+//! (#328, `Box`; Ctrl+Enter in the box commits: `view/committing.zig`).
+//!
 //! Read again when the view opens, after a save, and when the window
 //! gets the focus back (`stale`), on a thread of its own (`poll`): a
 //! frame never waits for it.
-// ponytail: no staging or committing yet (#202); diffs are the diff view
-// and Review Changes (#24, #156). A read asked for while one runs waits for it to end, not
-// cancelled.
+// ponytail: diffs are the diff view and Review Changes (#24, #156). A
+// read asked for while one runs waits for it to end, not cancelled.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -25,6 +27,7 @@ const diff = @import("git/diff.zig");
 const refs = @import("git/refs.zig");
 const stash = @import("git/stash.zig");
 const worktree = @import("git/worktree.zig");
+const sequence = @import("git/sequence.zig");
 
 const log = std.log.scoped(.swala);
 
@@ -57,6 +60,29 @@ pub const SourceControl = struct {
     /// Now, in seconds since the epoch, for "Fetched 3 min ago"; set by
     /// the view each frame.
     now_s: i64 = 0,
+    /// The commit message box and Commit (#328).
+    box: Box = .{},
+
+    pub const Box = struct {
+        /// The view's, set each frame before `build`.
+        gpa: ?std.mem.Allocator = null,
+        message: std.ArrayList(u8) = .empty,
+        /// Its undo; made with `gpa` when first drawn.
+        history: ?zui.widgets.TextHistory = null,
+        amend: bool = false,
+        /// A commit's hook running: Commit is off meanwhile.
+        busy: bool = false,
+        /// git continuing or aborting an operation (#428): its buttons
+        /// are off meanwhile.
+        op_busy: bool = false,
+        /// The box to take the focus next frame.
+        focus: bool = false,
+
+        fn deinit(b: *Box) void {
+            if (b.gpa) |g| b.message.deinit(g);
+            if (b.history) |*h| h.deinit();
+        }
+    };
 
     pub const Group = enum { staged, unstaged, stashes, worktrees, merge };
 
@@ -118,7 +144,17 @@ pub const SourceControl = struct {
         /// it has more than one; which is the folder open's.
         worktrees: []const worktree.Worktree = &.{},
         current_worktree: ?usize = null,
+        /// A merge, rebase, cherry-pick, revert or bisect under way
+        /// (#428): which, and in words ("Rebasing feat/x onto main · 3
+        /// of 7").
+        op: ?sequence.Op = null,
+        operation: []const u8 = "",
+        /// Files in conflict (unmerged in the index).
+        conflicts: u32 = 0,
     };
+
+    /// What the operation bar asks for (#428).
+    pub const OpAction = enum { proceed, skip, abort };
 
     const Job = struct {
         gpa: std.mem.Allocator,
@@ -155,6 +191,7 @@ pub const SourceControl = struct {
             arena.deinit();
         } else |_| {};
         if (s.status) |*r| r.arena.deinit();
+        s.box.deinit();
         s.* = undefined;
     }
 
@@ -264,6 +301,23 @@ pub const SourceControl = struct {
             if (e.unstaged != .none or e.staged == .untracked) rest += 1;
         }
         out.changed = st.entries.len;
+        for (st.entries) |e| {
+            if (e.staged == .unmerged or e.unstaged == .unmerged) out.conflicts += 1;
+        }
+        if (try sequence.read(a, io, repo.git_dir)) |seq| {
+            out.op = seq.op;
+            // The rebase's onto by a branch there, as people name it.
+            var onto: ?[]const u8 = null;
+            if (seq.onto) |o| if (refs.list(gpa, &repo)) |bl| {
+                var l = bl;
+                defer l.deinit();
+                for (l.local) |b| if (std.mem.eql(u8, &b.oid, &o)) {
+                    onto = try a.dupe(u8, b.name);
+                    break;
+                };
+            } else |e| if (e == error.OutOfMemory) return error.OutOfMemory;
+            out.operation = try sequence.describe(a, seq, onto, out.branch);
+        }
         // Staged first, then the rest: changes not staged and files git
         // doesn't track (VS Code's "U").
         // Blobs past the cap refused before they're inflated (counting
@@ -457,6 +511,10 @@ pub const SourceControl = struct {
         sync,
         publish,
         /// The … menu's Stash… (the dialog) and Stash Staged (#431).
+        /// Commit pressed, or Ctrl+Enter in the message box (#328).
+        commit,
+        /// The operation bar's Continue, Skip or Abort (#428).
+        operation: OpAction,
         stash_ask,
         stash_staged,
         /// A stash row's buttons, and the row chosen (its changes shown).
@@ -507,6 +565,9 @@ pub const SourceControl = struct {
         // The branch button along the top (#421).
         var rect = whole;
         s.branch_at = null;
+        if (!no_repo) if (s.status) |st| if (st.op != null) {
+            if (try s.operationBar(f, &rect, st)) |act| return .{ .operation = act };
+        };
         if (!no_repo) if (s.status) |st| if (st.branch != null or st.detached != null) {
             const h = zui.widgets.controlHeight(f);
             var bar: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = h };
@@ -577,6 +638,9 @@ pub const SourceControl = struct {
                 rect.y += small;
                 rect.h = @max(0, rect.h - small);
             }
+        };
+        if (!no_repo) if (s.status) |st| if (st.branch != null or st.detached != null) {
+            if (try s.commitBox(f, &rect)) return .commit;
         };
         if (no_repo or s.rows().len == 0) {
             const pad = @round(12 * f.scale);
@@ -754,6 +818,95 @@ pub const SourceControl = struct {
 
     /// A stash's row (#431): its message, when it was made, and on the
     /// row hovered or selected Apply, Pop and Drop.
+    /// The bar of an operation under way (#428), at the top of `rect`:
+    /// what it is, the files still in conflict, and Continue (once none
+    /// are), Skip (a rebase, cherry-pick, revert or `git am`) and Abort.
+    fn operationBar(s: *SourceControl, f: *zui.Ui.Frame, rect: *zui.DrawList.Rect, st: Read) !?OpAction {
+        const c = f.theme.colors;
+        const h = zui.widgets.controlHeight(f);
+        const pad = @round(8 * f.scale);
+        if (rect.w < 4 * h or rect.h < 2 * h + pad) return null;
+        const op = st.op.?;
+        const said = if (st.conflicts > 0)
+            try std.fmt.allocPrint(f.arena, "{s} \u{00b7} {d} file{s} in conflict", .{ st.operation, st.conflicts, if (st.conflicts == 1) "" else "s" })
+        else
+            st.operation;
+        const bar: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = 2 * h + pad / 2 };
+        try f.draw(.{ .rect = .{ .bounds = bar, .color = c.surface.mix(c.accent, 0.12) } });
+        try f.beginNode(.{ .role = .group, .label = said, .bounds = bar });
+        defer f.endNode();
+        try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = rect.w - 2 * pad, .h = h }, said, .{});
+        const Btn = struct { text: []const u8, act: OpAction };
+        const continues = op != .bisect;
+        const skips = op == .rebase or op == .cherry_pick or op == .revert or op == .am;
+        var btns: [3]Btn = undefined;
+        var n: usize = 0;
+        if (continues) {
+            btns[n] = .{ .text = "Continue", .act = .proceed };
+            n += 1;
+        }
+        if (skips) {
+            btns[n] = .{ .text = "Skip", .act = .skip };
+            n += 1;
+        }
+        btns[n] = .{ .text = "Abort", .act = .abort };
+        n += 1;
+        var x = rect.x + pad;
+        const y = rect.y + h;
+        var asked: ?OpAction = null;
+        for (btns[0..n], 0..) |b, k| {
+            const w = @ceil(zui.text.width(f.faces, b.text, f.theme.text_sizes.body * f.scale)) + 3 * pad;
+            if (x + w > rect.x + rect.w - pad) break;
+            const blocked = b.act == .proceed and st.conflicts > 0;
+            const off = s.box.op_busy or blocked;
+            if (try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = w, .h = h - pad / 2 }, b.text, .{ .key = k, .kind = if (b.act == .proceed) .primary else .normal, .disabled = off, .busy = s.box.op_busy })) asked = b.act;
+            try offWhy(f, if (s.box.op_busy) "git is running" else if (blocked) try std.fmt.allocPrint(f.arena, "Resolve and stage the {d} file{s} in conflict first", .{ st.conflicts, if (st.conflicts == 1) "" else "s" }) else "");
+            x += w + pad;
+        }
+        rect.y += bar.h;
+        rect.h = @max(0, rect.h - bar.h);
+        return if (s.box.op_busy) null else asked;
+    }
+
+    /// The message box and the row under it (Commit, Amend), at the top
+    /// of `rect`, which loses their height; true when Commit is asked
+    /// for (pressed, or Ctrl+Enter in the box).
+    fn commitBox(s: *SourceControl, f: *zui.Ui.Frame, rect: *zui.DrawList.Rect) !bool {
+        const gpa = s.box.gpa orelse return false;
+        const h = zui.widgets.controlHeight(f);
+        const pad = @round(8 * f.scale);
+        const gap = @round(4 * f.scale);
+        const area_h = @round(h * 2.5);
+        if (rect.w < 4 * h or rect.h < area_h + h + 3 * gap) return false;
+        const x = rect.x + pad;
+        const w = rect.w - 2 * pad;
+        var y = rect.y + gap;
+        if (s.box.history == null) s.box.history = .init(gpa);
+        const area = try zui.widgets.textArea(f, @src(), .{ .x = x, .y = y, .w = w, .h = area_h }, gpa, &s.box.message, .{
+            .label = "Commit message",
+            .placeholder = "Message (Ctrl+Enter to commit)",
+            .max_len = @import("git/commit.zig").max_message,
+            .history = &s.box.history.?,
+        });
+        if (s.box.focus) {
+            f.focus(area.id);
+            s.box.focus = false;
+        }
+        y += area_h + gap;
+        const empty = std.mem.trim(u8, s.box.message.items, " \t\r\n").len == 0;
+        const off = s.box.busy or (empty and !s.box.amend);
+        const label = if (s.box.amend) "Amend" else "Commit";
+        const cw = @min(w / 2, @max(@ceil(zui.text.width(f.faces, "Commit", f.theme.text_sizes.body * f.scale)) + 4 * pad, 96 * f.scale));
+        const pressed = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = cw, .h = h }, label, .{ .kind = .primary, .disabled = off, .busy = s.box.busy });
+        try offWhy(f, if (s.box.busy) "A commit's hook is running" else if (off) "Type a message first" else "");
+        try zui.widgets.tooltip(f, @src(), .{ .x = x, .y = y, .w = cw, .h = h }, if (s.box.amend) "Amend the last commit (Ctrl+Enter)" else "Commit what's staged (Ctrl+Enter)", .{});
+        if (w - cw - pad > 3 * h) _ = try zui.widgets.checkbox(f, @src(), .{ .x = x + cw + pad, .y = y, .w = w - cw - pad, .h = h }, "Amend", &s.box.amend, .{});
+        y += h + gap;
+        rect.h = @max(0, rect.h - (y - rect.y));
+        rect.y = y;
+        return (pressed or area.submitted) and !s.box.busy;
+    }
+
     fn stashRow(s: *SourceControl, f: *zui.Ui.Frame, row: anytype, r: Row, k: u32, end: f32, btn: f32, key: u32) !?Outcome {
         const c = f.theme.colors;
         const x = s.status.?.stashes[k];

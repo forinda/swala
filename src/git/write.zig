@@ -75,7 +75,13 @@ pub fn zlibStored(gpa: std.mem.Allocator, data: []const u8) error{OutOfMemory}![
 /// Writes a blob of `data` as a loose object (left as it is when there);
 /// its id.
 pub fn writeBlob(r: *Repo, data: []const u8) Error!object.Oid {
-    const oid = object.hash(.blob, data);
+    return writeObject(r, .blob, data);
+}
+
+/// Writes `data` as a loose object of `kind` (#328: trees and commits
+/// too), left as it is when there; its id.
+pub fn writeObject(r: *Repo, kind: object.Kind, data: []const u8) Error!object.Oid {
+    const oid = object.hash(kind, data);
     const hex = object.hex(oid);
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const dir = std.fmt.bufPrint(&buf, "{s}/objects/{s}", .{ r.common_dir, hex[0..2] }) catch return error.Unwritable;
@@ -85,7 +91,7 @@ pub fn writeBlob(r: *Repo, data: []const u8) Error!object.Oid {
     if (cwd.access(r.io, path, .{})) |_| return oid else |_| {}
     cwd.createDirPath(r.io, dir) catch return error.Unwritable;
     var head: [32]u8 = undefined;
-    const header = std.fmt.bufPrint(&head, "blob {d}\x00", .{data.len}) catch unreachable;
+    const header = std.fmt.bufPrint(&head, "{s} {d}\x00", .{ kind.name(), data.len }) catch unreachable;
     const raw = try r.gpa.alloc(u8, header.len + data.len);
     defer r.gpa.free(raw);
     @memcpy(raw[0..header.len], header);
