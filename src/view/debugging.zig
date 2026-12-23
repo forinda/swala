@@ -5,11 +5,12 @@
 //! the shown file's language), picked in the palette's `.launch` mode or
 //! by name; one resolved and started as a `debug/Session.zig`, polled each
 //! frame, what happens said in the window ("Debugging Run tests", "Paused:
-//! breakpoint", "Debugging ended (exit 3)"). The Run and Debug view,
+//! breakpoint" kept until it goes on, "Debugging Run tests ended (exit 3)"). The Run and Debug view,
 //! stepping and F5 are #326's.
 // ponytail: an adapter not installed says its install_hint; offering its
 // download once the download bar takes adapters as well as servers.
-// ponytail: `${selectedText}` is the first selection's text only.
+// ponytail: `${selectedText}` is the first selection's text only, at most
+// `max_selected`.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -21,6 +22,18 @@ const dap = @import("../dap/Client.zig");
 const tool_path = @import("../tool_path.zig");
 const bp_view = @import("breakpoints.zig");
 const log = std.log.scoped(.debug);
+
+/// `${selectedText}` at most.
+pub const max_selected = 4096;
+
+fn selected(v: *View, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
+    const b = &v.editor.buffer;
+    const sel = try v.editor.selectionsOf(Buffer.local);
+    if (sel.list.items.len == 0) return "";
+    const from, const to = sel.range(b, 0);
+    if (to - from > max_selected) return "";
+    return b.text.copy(from, try arena.alloc(u8, to - from));
+}
 
 /// What the view keeps for debugging, made on first use.
 pub const Debugging = struct {
@@ -86,15 +99,15 @@ pub fn gated(v: *const View, c: launch.Configuration) bool {
 /// Starts `c`; null when it started, else why not, in words (in `arena`).
 pub fn start(v: *View, arena: std.mem.Allocator, c: launch.Configuration) error{OutOfMemory}!?[]const u8 {
     const d = try of(v);
-    if (d.session.state != .idle) return try std.fmt.allocPrint(arena, "Debugging {s} already: stop it first", .{d.session.name});
+    if (d.session.state != .idle) return try busy(arena, d);
     const fs = v.files;
-    var map = if (fs) |x| if (x.env) |e| try e.merged(arena, v.project.root, &.{}) else try @import("fetching.zig").fallbackEnv(arena) else try @import("fetching.zig").fallbackEnv(arena);
+    var map = if (fs) |x| if (x.env) |e| try e.merged(arena, v.project.root, x.config.env) else try @import("fetching.zig").fallbackEnv(arena) else try @import("fetching.zig").fallbackEnv(arena);
     const b = &v.editor.buffer;
     const line: u32 = if (b.text.linesKnown()) l: {
         const sel = try v.editor.selectionsOf(Buffer.local);
         break :l @intCast(@min((b.text.lineOf(sel.caret(b, 0)) orelse 0) + 1, std.math.maxInt(u32)));
     } else 1;
-    const vars: launch.Vars = .{ .root = if (v.hasProject()) v.project.root else null, .file = bp_view.shownPath(v), .line = line };
+    const vars: launch.Vars = .{ .root = if (v.hasProject()) v.project.root else null, .file = bp_view.shownPath(v), .line = line, .selected = try selected(v, arena) };
     const enabled = if (fs) |x| x.config.enabled else &.{};
     var why: []const u8 = "";
     const r = launch.resolve(arena, c, enabled, &map, vars, !gated(v, c), &why) catch |e| switch (e) {
@@ -115,7 +128,7 @@ pub fn start(v: *View, arena: std.mem.Allocator, c: launch.Configuration) error{
     launcher.tool = &d.tool;
     d.session.start(launcher, argv, r, c.name, c.type) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
-        error.Busy => try std.fmt.allocPrint(arena, "Debugging {s} already: stop it first", .{d.session.name}),
+        error.Busy => try busy(arena, d),
         error.NotFound, error.NotThere => if (r.debugger.?.install_hint.len > 0)
             try std.fmt.allocPrint(arena, "{s} isn't installed: {s}", .{ std.fs.path.basename(argv[0]), r.debugger.?.install_hint })
         else
@@ -128,18 +141,31 @@ pub fn start(v: *View, arena: std.mem.Allocator, c: launch.Configuration) error{
     return null;
 }
 
-/// `start_debugging` for the person: `name`'s configuration, else the one
-/// started last, else the only one, else the palette to pick from.
+fn busy(arena: std.mem.Allocator, d: *const Debugging) error{OutOfMemory}![]const u8 {
+    return std.fmt.allocPrint(arena, "{s} is being debugged: stop it first (Stop Debugging)", .{d.session.name});
+}
+
+/// `start_debugging`: `name`'s configuration, else the only one, else
+/// the palette to pick from, the one started last highlighted first. A
+/// launch.json that can't be read is said, and nothing started.
 pub fn request(v: *View, name: []const u8) error{OutOfMemory}!void {
     const d = try of(v);
     _ = d.rows_arena.reset(.retain_capacity);
     const a = d.rows_arena.allocator();
     const got = try offered(v, a);
-    if (got.why.len > 0) v.say(.warning, "{s}", .{got.why});
     d.rows = got.list;
-    const want = if (name.len > 0) name else d.last.items;
-    if (want.len > 0) for (got.list) |c| if (std.mem.eql(u8, c.name, want)) return startSaid(v, c);
-    if (name.len > 0) return v.say(.info, "No launch configuration named {s}", .{name});
+    // The folder's file broken: said, and plugins' defaults still offered
+    // (a repository's file can't take them away), in the list so the
+    // warning stays to be read.
+    if (got.why.len > 0 and name.len == 0) {
+        v.say(.warning, "{s}", .{got.why});
+        if (got.list.len > 0) try v.openPalette(.launch);
+        return;
+    }
+    if (name.len > 0) {
+        for (got.list) |c| if (std.mem.eql(u8, c.name, name)) return startSaid(v, c);
+        return v.say(.info, "No launch configuration named {s}", .{name});
+    }
     switch (got.list.len) {
         0 => v.say(.info, "Nothing to debug: add a configuration to .swala/launch.json (Open launch.json), or a plugin's debugger for this file's language", .{}),
         1 => try startSaid(v, got.list[0]),
@@ -150,7 +176,7 @@ pub fn request(v: *View, name: []const u8) error{OutOfMemory}!void {
 fn startSaid(v: *View, c: launch.Configuration) error{OutOfMemory}!void {
     var arena: std.heap.ArenaAllocator = .init(v.editor.gpa);
     defer arena.deinit();
-    if (try start(v, arena.allocator(), c)) |why| v.say(.warning, "{s}: {s}", .{ c.name, why }) else v.say(.info, "Starting {s}", .{c.name});
+    if (try start(v, arena.allocator(), c)) |why| v.say(.warning, "Couldn't start {s}: {s}", .{ c.name, why }) else v.say(.info, "Starting {s}", .{c.name});
 }
 
 /// The palette in `.launch` mode: the configurations offered.
@@ -166,7 +192,10 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !void {
         else
             try std.fmt.allocPrint(f.arena, "{s} · {s}", .{ c.type, c.plugin }),
     };
-    const chosen = try zui.widgets.palette(f, @import("../view.zig").palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .label = "Launch configuration", .placeholder = "Start debugging", .return_focus = v.palette_return }) orelse return;
+    const last: ?usize = for (d.rows, 0..) |c, i| {
+        if (std.mem.eql(u8, c.name, d.last.items)) break i;
+    } else null;
+    const chosen = try zui.widgets.palette(f, @import("../view.zig").palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .label = "Launch configuration", .placeholder = "Start debugging", .return_focus = v.palette_return, .initial = last }) orelse return;
     try startSaid(v, d.rows[chosen]);
 }
 
@@ -174,15 +203,27 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !void {
 pub fn poll(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
     const d = v.debugging orelse return;
     if (d.session.state == .idle) return;
-    const said = try d.session.poll(f.arena, f.time_ms, &v.breakpoints, v.output);
+    const said = try d.session.poll(f.arena, f.time_ms, &v.breakpoints, v.output, .{ .ctx = v, .call = modifiedAt });
     for (said) |s| switch (s) {
         .started => v.say(.info, "Debugging {s}", .{d.session.name}),
-        .paused => |why| v.say(.info, "Paused: {s}", .{why}),
+        .paused => |why| {
+            // Kept: nothing else shows the pause yet (#326's view will).
+            v.say(.info, "Paused: {s}", .{why});
+            v.notice.kept = true;
+        },
+        .resumed => v.say(.info, "Debugging {s}", .{d.session.name}),
         .ended => |code| if (code) |c| v.say(.info, "Debugging {s} ended (exit {d})", .{ d.session.name, c }) else v.say(.info, "Debugging {s} ended", .{d.session.name}),
         .failed => |why| v.say(.warning, "Debugging {s}: {s}", .{ d.session.name, why }),
     };
-    // Its requests' times count with the frames.
-    if (d.session.state != .idle) f.redrawIn(250);
+    // Its requests' times count with the frames, while any waits.
+    if (d.session.state != .idle and (d.session.client.pending.count() > 0 or d.session.client.state == .connecting)) f.redrawIn(250);
+}
+
+fn modifiedAt(ctx: *anyopaque, path: []const u8) bool {
+    const v: *View = @ptrCast(@alignCast(ctx));
+    const fs = v.files orelse return false;
+    for (fs.list.items) |o| if (std.mem.eql(u8, o.doc.target, path)) return o.doc.modified();
+    return false;
 }
 
 /// After the view: the adapter's ends watched.

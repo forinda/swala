@@ -161,6 +161,9 @@ test "breakpoints (#324): agents set, edit, list and take them out by path and l
     const out = (try commands.run(&h.view, a, agent, "toggle_breakpoint", try J.v(a, set))).?;
     try std.testing.expect(std.mem.indexOf(u8, out, "\"line\":2,\"on\":true") != null);
     const edit = try std.fmt.allocPrint(a, "{{\"path\":{f},\"line\":2,\"condition\":\"x > 1\"}}", .{std.json.fmt(path, .{})});
+    // A condition is code a debugger runs: an agent's only in a trusted folder.
+    try std.testing.expectError(error.NotAllowed, commands.run(&h.view, a, agent, "edit_breakpoint", try J.v(a, edit)));
+    try h.view.trust.set(std.testing.allocator, "/", true);
     const got = (try commands.run(&h.view, a, agent, "edit_breakpoint", try J.v(a, edit))).?;
     try std.testing.expect(std.mem.indexOf(u8, got, "\"condition\":\"x > 1\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, got, "\"enabled\":true") != null);

@@ -181,7 +181,7 @@ pub const ResolveError = error{
 /// words, in `why`.
 pub fn resolve(arena: std.mem.Allocator, c: Configuration, enabled: []const *const plugin.Plugin, map: *const Map, vars: Vars, trusted: bool, why: *[]const u8) ResolveError!Resolved {
     if (c.source == .folder and !trusted) {
-        why.* = "Needs a trusted folder: .swala/launch.json names programs to run";
+        why.* = "it needs a trusted folder (Trust Folder, or the trust_folder command): .swala/launch.json names programs to run";
         return error.Untrusted;
     }
     var found: ?*const plugin.Debugger = null;
@@ -192,7 +192,7 @@ pub fn resolve(arena: std.mem.Allocator, c: Configuration, enabled: []const *con
         break :search;
     };
     if (found == null and c.port == null) {
-        why.* = try std.fmt.allocPrint(arena, "No debugger for \"{s}\": a plugin brings one", .{c.type});
+        why.* = try std.fmt.allocPrint(arena, "no debugger for \"{s}\": a plugin brings one", .{c.type});
         return error.NoDebugger;
     }
     var f: Filler = .{ .vars = vars };
@@ -206,7 +206,7 @@ pub fn resolve(arena: std.mem.Allocator, c: Configuration, enabled: []const *con
         },
     };
     if (f.needs_file) {
-        why.* = "Needs a file shown: it uses ${file}";
+        why.* = "it needs a file shown: it uses ${file}";
         return error.NeedsFile;
     }
     return .{ .debugger = found, .plugin = from, .port = c.port, .request = c.request, .arguments = arguments };
@@ -481,14 +481,14 @@ test "launch (#325): resolve: the first plugin's debugger; strings filled in all
     try testing.expectError(error.Unsupported, resolve(a, list[1], plugins, &map, vars, true, &why));
     try testing.expectEqualStrings("${command:pickProcess} isn't a variable swala fills", why);
     try testing.expectError(error.NoDebugger, resolve(a, list[2], plugins, &map, vars, true, &why));
-    try testing.expectEqualStrings("No debugger for \"gdb\": a plugin brings one", why);
+    try testing.expectEqualStrings("no debugger for \"gdb\": a plugin brings one", why);
     const listening = try resolve(a, list[3], plugins, &map, vars, true, &why);
     try testing.expect(listening.debugger == null);
     try testing.expectEqual(4711, listening.port.?);
     try testing.expectError(error.NeedsFile, resolve(a, list[4], plugins, &map, .{ .root = "/w/proj" }, true, &why));
     // Untrusted: the folder's refused, a plugin's default runs.
     try testing.expectError(error.Untrusted, resolve(a, list[0], plugins, &map, vars, false, &why));
-    try testing.expect(std.mem.startsWith(u8, why, "Needs a trusted folder"));
+    try testing.expect(std.mem.startsWith(u8, why, "it needs a trusted folder"));
     const defaults = try offered(a, &.{}, plugins, "zig");
     const d = try resolve(a, defaults[0], plugins, &map, vars, false, &why);
     try testing.expectEqualStrings("/w/proj/src/main.zig", d.arguments.object.get("program").?.string);

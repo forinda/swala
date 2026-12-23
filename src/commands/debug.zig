@@ -34,6 +34,9 @@ pub const commands = [_]Spec{
         .args = spec.schema(struct { path: []const u8 = "", line: u32, condition: []const u8 = "", hit_condition: []const u8 = "", log_message: []const u8 = "", enabled: bool = true }),
         .run = edit,
         .action = false,
+        // A condition or log message is code the debugger runs when the
+        // person debugs: an agent's only in a trusted folder.
+        .who = .trusted_folder,
     },
     .{
         .name = "remove_all_breakpoints",
@@ -51,10 +54,14 @@ pub const commands = [_]Spec{
     .{
         .name = "start_debugging",
         .title = "Start Debugging…",
-        .description = "Start a launch configuration by `name`: the folder's .swala/launch.json (a trusted folder only), or a plugin's default for the shown file's language. None: the one started last, else the only one, else (at the window) a list to pick from. Answers the session as debug_session does, or why it didn't start.",
+        .description = "Start a launch configuration by `name`: the folder's .swala/launch.json (a trusted folder only), or a plugin's default for the shown file's language. None: the only one, else a list to pick from, the one started last first. The person's alone: it runs programs.",
         .args = spec.schema(struct { name: []const u8 = "" }),
         .run = startDebugging,
-        .who = .trusted_folder,
+        // It runs programs (launch.json's, a plugin's adapter): the
+        // person's alone, as the terminal is.
+        // ponytail: agents debug once a session's program and arguments
+        // can be shown to the person to confirm.
+        .who = .person,
     },
     .{
         .name = "stop_debugging",
@@ -95,20 +102,8 @@ fn startDebugging(v: *View, c: Call) Error!?[]const u8 {
         if (n != .string) return error.BadArguments;
         name = n.string;
     }
-    // The window: picked in the palette when there's a choice, said.
-    if (c.author == Buffer.local) {
-        try debugging.request(v, name);
-        return null;
-    }
-    const got = try debugging.offered(v, c.arena);
-    const d = try debugging.of(v);
-    const want = if (name.len > 0) name else d.last.items;
-    const chosen = for (got.list) |x| {
-        if (want.len > 0 and std.mem.eql(u8, x.name, want)) break x;
-    } else if (name.len == 0 and got.list.len == 1) got.list[0] else return error.BadArguments;
-    if (try debugging.start(v, c.arena, chosen)) |why|
-        return try std.fmt.allocPrint(c.arena, "{f}", .{std.json.fmt(.{ .started = false, .why = why }, .{})});
-    return try d.session.json(c.arena);
+    try debugging.request(v, name);
+    return null;
 }
 
 fn stopDebugging(v: *View, c: Call) Error!?[]const u8 {
@@ -117,8 +112,14 @@ fn stopDebugging(v: *View, c: Call) Error!?[]const u8 {
         if (t != .bool) return error.BadArguments;
         terminate = t.bool;
     }
-    const d = v.debugging orelse return null;
+    const d = v.debugging orelse return nothing(v, c);
+    if (d.session.state == .idle) return nothing(v, c);
     try d.session.stop(terminate);
+    return null;
+}
+
+fn nothing(v: *View, c: Call) ?[]const u8 {
+    if (c.author == Buffer.local) v.say(.info, "Nothing is being debugged", .{});
     return null;
 }
 

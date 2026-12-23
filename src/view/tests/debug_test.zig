@@ -73,6 +73,13 @@ const Rig = struct {
         return commands.run(&r.h.view, a, author, name, try std.json.parseFromSliceLeaky(std.json.Value, a, args, .{}));
     }
 
+    /// Answers request `m`, as an adapter that does nothing would.
+    fn answer(r: *Rig, m: std.json.Value) !void {
+        const o = m.object;
+        if (!std.mem.eql(u8, o.get("type").?.string, "request")) return;
+        try r.fake.send(try std.fmt.allocPrint(r.arena.allocator(), "{{\"seq\":1,\"type\":\"response\",\"request_seq\":{d},\"success\":true,\"command\":\"{s}\",\"body\":{{}}}}", .{ o.get("seq").?.integer, o.get("command").?.string }));
+    }
+
     fn trust(r: *Rig) !void {
         try r.h.view.trust.set(std.testing.allocator, r.h.view.project.root, true);
     }
@@ -88,21 +95,24 @@ test "debugging (#325): an untrusted folder's launch.json listed as gated; agent
     try std.testing.expect(std.mem.indexOf(u8, list, "\"name\":\"Debug the file\"") != null);
     try std.testing.expectError(error.NotAllowed, r.run(agent, "start_debugging", "{\"name\":\"Run tests\"}"));
     _ = try r.run(Buffer.local, "start_debugging", "{\"name\":\"Run tests\"}");
-    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "Needs a trusted folder") != null);
+    try std.testing.expectEqualStrings("Couldn't start Run tests: it needs a trusted folder (Trust Folder, or the trust_folder command): .swala/launch.json names programs to run", r.h.view.notice.text());
     try std.testing.expectEqual(0, r.fake.launches);
 }
 
-test "debugging (#325): trusted, the folder's configuration starts its debugger with its variables filled in; a second start refused while it runs" {
+test "debugging (#325): trusted, the folder's configuration starts its debugger with its variables filled in; a second start refused while it runs; agents never start one" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
     try r.trust();
-    const out = (try r.run(agent, "start_debugging", "{\"name\":\"Run tests\"}")).?;
+    // It runs programs: the person's alone, trusted or not.
+    try std.testing.expectError(error.NotAllowed, r.run(agent, "start_debugging", "{\"name\":\"Run tests\"}"));
+    _ = try r.run(Buffer.local, "start_debugging", "{\"name\":\"Run tests\"}");
+    const out = (try r.run(agent, "debug_session", "{}")).?;
     try std.testing.expect(std.mem.indexOf(u8, out, "\"state\":\"starting\"") != null);
     try std.testing.expectEqual(1, r.fake.launches);
-    const busy = (try r.run(agent, "start_debugging", "{\"name\":\"Run tests\"}")).?;
-    try std.testing.expect(std.mem.indexOf(u8, busy, "already: stop it first") != null);
+    _ = try r.run(Buffer.local, "start_debugging", "{\"name\":\"Debug the file\"}");
+    try std.testing.expectEqualStrings("Couldn't start Debug the file: Run tests is being debugged: stop it first (Stop Debugging)", r.h.view.notice.text());
     try std.testing.expectEqual(1, r.fake.launches);
     // initialize answered: launch sent with the folder filled in.
     r.fake.flush();
@@ -129,8 +139,25 @@ test "debugging (#325): a plugin's default for the shown Zig file runs for the p
     _ = try r.run(Buffer.local, "start_debugging", "{\"name\":\"Debug the file\"}");
     try std.testing.expectEqualStrings("Starting Debug the file", r.h.view.notice.text());
     try std.testing.expectEqual(1, r.fake.launches);
-    // A start with no name and two offered: the one started last.
+    // A start with no name and two offered: the list, the one started
+    // last first.
     _ = try r.run(Buffer.local, "stop_debugging", "{}");
+    // initialize answered (with no way to end the debuggee), then the
+    // disconnect: over.
+    try r.h.frame();
+    r.fake.flush();
+    for (try r.fake.received()) |m| try r.answer(m);
+    try r.h.frame();
+    try r.h.frame();
+    for (try r.fake.received()) |m| try r.answer(m);
+    try r.h.frame();
+    try std.testing.expectEqual(.idle, (try debugging.of(&r.h.view)).session.state);
+    _ = try r.run(Buffer.local, "stop_debugging", "{}");
+    try std.testing.expectEqualStrings("Nothing is being debugged", r.h.view.notice.text());
+    _ = try r.run(Buffer.local, "start_debugging", "{}");
+    try std.testing.expect(r.h.view.palette_open and r.h.view.palette_mode == .launch);
+    try std.testing.expectEqual(1, r.fake.launches);
+    r.h.view.palette_open = false;
     try r.h.frame();
 
     try r.p.tmp.dir.deleteFile(std.testing.io, ".swala/launch.json");
@@ -139,4 +166,25 @@ test "debugging (#325): a plugin's default for the shown Zig file runs for the p
     defer std.testing.allocator.free(made);
     try std.testing.expectEqualStrings(debugging.template, made);
     try std.testing.expect(std.mem.endsWith(u8, r.h.view.document.?.target, ".swala/launch.json"));
+}
+
+test "debugging (#325 review): a broken launch.json said, plugins' defaults still offered; a folder switched ends the session" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".swala/launch.json", .data = "{" });
+    _ = try r.run(Buffer.local, "start_debugging", "{}");
+    try std.testing.expect(std.mem.startsWith(u8, r.h.view.notice.text(), "launch.json, line"));
+    try std.testing.expect(r.h.view.palette_open and r.h.view.palette_mode == .launch);
+    const d = try debugging.of(&r.h.view);
+    try std.testing.expectEqual(1, d.rows.len);
+    try std.testing.expectEqualStrings("Debug the file", d.rows[0].name);
+    r.h.view.palette_open = false;
+    _ = try r.run(Buffer.local, "start_debugging", "{\"name\":\"Debug the file\"}");
+    try std.testing.expectEqual(.starting, d.session.state);
+    try r.p.tmp.dir.createDirPath(std.testing.io, "other");
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try r.h.view.setProject(null, try std.fmt.bufPrint(&buf, "{s}/other", .{r.h.view.project.root}));
+    try std.testing.expect(d.session.state == .idle or d.session.state == .ending);
 }

@@ -2457,8 +2457,8 @@ test "commands' who (#482): each gated command refused for a remote client namin
     }
     // trust_folder, three terminal commands, force_push; six that reach a
     // remote, three that change one; commit, three steps, four stash writes;
-    // piping; start_debugging.
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 1, gated);
+    // piping; start_debugging, edit_breakpoint.
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
