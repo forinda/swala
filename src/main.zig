@@ -2560,6 +2560,7 @@ test {
     _ = @import("git/pack.zig");
     _ = @import("git/write.zig");
     _ = @import("staging.zig");
+    _ = @import("rebase_todo.zig");
     _ = @import("git/index.zig");
     _ = @import("git/Repo.zig");
     _ = @import("git/status.zig");
