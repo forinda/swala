@@ -44,6 +44,15 @@ pub const commands = [_]Spec{
         .over_terminal = true,
     },
     .{
+        .name = "focus_problems",
+        .title = "Focus Problems",
+        .description = "Show the problems panel and give it the keys.",
+        .run = simple(View.focusProblems),
+        .in_fields = true,
+        .over_terminal = true,
+        .keys = &.{"ctrl+shift+m"},
+    },
+    .{
         .name = "toggle_output",
         .title = "Toggle Output",
         .description = "Show or hide Output: what swala, its language servers and its plugins said.",
@@ -68,15 +77,6 @@ pub const commands = [_]Spec{
         .run = simple(View.toggleMaximizedPanel),
         .in_fields = true,
         .over_terminal = true,
-    },
-    .{
-        .name = "focus_problems",
-        .title = "Focus Problems",
-        .description = "Show the problems panel and give it the keys.",
-        .run = simple(View.focusProblems),
-        .in_fields = true,
-        .over_terminal = true,
-        .keys = &.{"ctrl+shift+m"},
     },
     .{
         .name = "markdown_preview",

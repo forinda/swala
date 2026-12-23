@@ -63,6 +63,14 @@ pub const commands = [_]Spec{
         .keys = &.{"ctrl+shift+t"},
     },
     .{
+        .name = "close_tab",
+        .title = "Close Tab",
+        .description = "Close the file shown; with unsaved changes the window asks first (Save, Discard or Cancel).",
+        .run = simple(View.closeShownTab),
+        .in_fields = true,
+        .keys = &.{"ctrl+w"},
+    },
+    .{
         .name = "close_other_tabs",
         .title = "Close Other Tabs",
         .description = "Close every tab of the editor group but the one shown; one with unsaved changes asks first, and the rest wait.",
@@ -83,14 +91,6 @@ pub const commands = [_]Spec{
         .run = simple(View.closeAllTabs),
         .in_fields = true,
         .keys = &.{"ctrl+k ctrl+w"},
-    },
-    .{
-        .name = "close_tab",
-        .title = "Close Tab",
-        .description = "Close the file shown; with unsaved changes the window asks first (Save, Discard or Cancel).",
-        .run = simple(View.closeShownTab),
-        .in_fields = true,
-        .keys = &.{"ctrl+w"},
     },
 };
 

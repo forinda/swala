@@ -30,6 +30,14 @@ pub const commands = [_]Spec{
         .keys = &.{"alt+f12"},
     },
     .{
+        .name = "show_hover",
+        .title = "Show Hover",
+        .description = "Ask the file's language server about what is at the caret, and show its answer in a popup at the caret.",
+        .run = simple(View.showHover),
+        .edits_text = true,
+        .keys = &.{"ctrl+k ctrl+i"},
+    },
+    .{
         .name = "find_references",
         .title = "Find References",
         .description = "Ask the file's language server where what is at the caret is used, its declaration included, and list the places in the References panel once it answers.",
@@ -101,14 +109,6 @@ pub const commands = [_]Spec{
         .run = formatSelection,
         .edits_text = true,
         .keys = &.{"ctrl+k ctrl+f"},
-    },
-    .{
-        .name = "show_hover",
-        .title = "Show Hover",
-        .description = "Ask the file's language server about what is at the caret, and show its answer in a popup at the caret.",
-        .run = simple(View.showHover),
-        .edits_text = true,
-        .keys = &.{"ctrl+k ctrl+i"},
     },
 };
 

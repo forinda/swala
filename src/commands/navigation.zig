@@ -14,6 +14,17 @@ const input = @import("../view/input.zig");
 
 pub const commands = [_]Spec{
     .{
+        .name = "quick_open",
+        .title = "Go to File",
+        .description = "Open the palette of the project's files (ignore rules apply), matched as typed: the one chosen opens in a tab.",
+        .run = simple(View.quickOpen),
+        .in_fields = true,
+        .over_terminal = true,
+        .opens_palette = true,
+        .key = keyQuickOpen,
+        .keys = &.{"ctrl+p"},
+    },
+    .{
         .name = "go_to_line",
         .title = "Go to Line…",
         .description = "Open the palette on a field for a line number, and a column after a colon (12:5); Enter moves the caret there.",
@@ -86,17 +97,6 @@ pub const commands = [_]Spec{
         .run = simple(showAccessibilityHelp),
         .in_fields = true,
         .keys = &.{"shift+alt+f1"},
-    },
-    .{
-        .name = "quick_open",
-        .title = "Go to File",
-        .description = "Open the palette of the project's files (ignore rules apply), matched as typed: the one chosen opens in a tab.",
-        .run = simple(View.quickOpen),
-        .in_fields = true,
-        .over_terminal = true,
-        .opens_palette = true,
-        .key = keyQuickOpen,
-        .keys = &.{"ctrl+p"},
     },
 };
 

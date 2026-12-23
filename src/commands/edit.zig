@@ -104,8 +104,22 @@ const titles = .{
 /// One entry per `Editor.Command`, run by `editorRun`.
 const editor: []const Spec = blk: {
     @setEvalBranchQuota(100_000);
+    // The palette's order (#482 review): the common ones first, a merge's
+    // last; the rest in the union's.
+    const lead = [_][]const u8{ "undo", "redo", "select_all" };
+    const tail = [_][]const u8{ "next_conflict", "previous_conflict", "accept_current", "accept_incoming", "accept_both" };
+    const fields = @typeInfo(Editor.Command).@"union".field_names;
+    var order: []const []const u8 = &lead;
+    for (fields) |n| {
+        const placed = for (lead ++ tail) |x| {
+            if (std.mem.eql(u8, x, n)) break true;
+        } else false;
+        if (!placed) order = order ++ [_][]const u8{n};
+    }
+    order = order ++ tail;
     var out: []const Spec = &.{};
-    for (@typeInfo(Editor.Command).@"union".field_names, @typeInfo(Editor.Command).@"union".field_types) |name, T| {
+    for (order) |name| {
+        const T = @FieldType(Editor.Command, name);
         if (!@hasField(@TypeOf(descriptions), name)) @compileError("no description for the command " ++ name);
         const required = for (@typeInfo(T).@"struct".field_attrs) |a| {
             if (a.default_value_ptr == null) break true;

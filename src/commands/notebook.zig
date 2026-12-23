@@ -13,9 +13,16 @@ const Buffer = @import("../Buffer.zig");
 
 pub const commands = [_]Spec{
     .{
-        .name = "notebook_toggle_json",
-        .title = "Notebook: Show as JSON or Cells",
-        .description = "The notebook shown (an .ipynb file) as its cells, or as its JSON text.",
+        .name = "notebook_run_cell",
+        .title = "Notebook: Run Cell",
+        .description = "Run the selected code cell with the notebook's kernel, when there is one.",
+        .run = notebook,
+        .action = false,
+    },
+    .{
+        .name = "notebook_run_cell_and_select_below",
+        .title = "Notebook: Run Cell and Select Below",
+        .description = "Run the selected code cell, then select the next (past the last, a new code cell).",
         .run = notebook,
         .action = false,
     },
@@ -129,16 +136,9 @@ pub const commands = [_]Spec{
         .action = false,
     },
     .{
-        .name = "notebook_run_cell",
-        .title = "Notebook: Run Cell",
-        .description = "Run the selected code cell with the notebook's kernel, when there is one.",
-        .run = notebook,
-        .action = false,
-    },
-    .{
-        .name = "notebook_run_cell_and_select_below",
-        .title = "Notebook: Run Cell and Select Below",
-        .description = "Run the selected code cell, then select the next (past the last, a new code cell).",
+        .name = "notebook_toggle_json",
+        .title = "Notebook: Show as JSON or Cells",
+        .description = "The notebook shown (an .ipynb file) as its cells, or as its JSON text.",
         .run = notebook,
         .action = false,
     },

@@ -13,6 +13,15 @@ const Buffer = @import("../Buffer.zig");
 
 pub const commands = [_]Spec{
     .{
+        .name = "open_settings",
+        .title = "Open Settings",
+        .description = "Open the settings window: the settings most people change, written to your config.json.",
+        .run = simple(View.openSettings),
+        .in_fields = true,
+        .over_terminal = true,
+        .keys = &.{"ctrl+comma"},
+    },
+    .{
         .name = "select_theme",
         .title = "Preferences: Color Theme",
         .description = "Pick a color theme from a list, each previewed as it's highlighted; Enter keeps it (written to the user's config.json), Escape puts the one before back.",
@@ -92,15 +101,6 @@ pub const commands = [_]Spec{
         .in_fields = true,
         .over_terminal = true,
         .keys = &.{"ctrl+shift+0"},
-    },
-    .{
-        .name = "open_settings",
-        .title = "Open Settings",
-        .description = "Open the settings window: the settings most people change, written to your config.json.",
-        .run = simple(View.openSettings),
-        .in_fields = true,
-        .over_terminal = true,
-        .keys = &.{"ctrl+comma"},
     },
     .{
         .name = "set_option",

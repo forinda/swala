@@ -15,6 +15,27 @@ const input = @import("../view/input.zig");
 
 pub const commands = [_]Spec{
     .{
+        .name = "open_diff",
+        .title = "Open Changes",
+        .description = "Show the file's changes since HEAD in the text's place, inline or side by side; Escape closes them.",
+        .run = simple(openDiff),
+        .in_fields = true,
+    },
+    .{
+        .name = "review_changes",
+        .title = "Review Changes",
+        .description = "Every changed file's changes since HEAD in one list in the text's place: Enter on a line opens its file there, revert_change reverts a change; Escape closes it.",
+        .run = simple(reviewChanges),
+        .in_fields = true,
+    },
+    .{
+        .name = "show_change",
+        .title = "Show Change Against HEAD",
+        .description = "Show HEAD's lines of the change at the caret in place, under its first line, with Roll back, Stage and Open diff; Escape closes them.",
+        .run = simple(showChange),
+        .in_fields = true,
+    },
+    .{
         .name = "next_change",
         .title = "Go to Next Change",
         .description = "Go to the next change against HEAD (the gutter's bars), wrapping round.",
@@ -33,25 +54,13 @@ pub const commands = [_]Spec{
         .keys = &.{"shift+alt+f5"},
     },
     .{
-        .name = "compare_conflict",
-        .title = "Merge Conflict: Compare Current and Incoming",
-        .description = "Show the merge conflict at the caret (or the next one) in the diff view: its current side on the left, its incoming side on the right, Split; Enter goes back to it.",
-        .run = simple(@import("../view/conflict_blocks.zig").compareAtCaret),
-        .action = false,
-    },
-    .{
-        .name = "show_change",
-        .title = "Show Change Against HEAD",
-        .description = "Show HEAD's lines of the change at the caret in place, under its first line, with Roll back, Stage and Open diff; Escape closes them.",
-        .run = simple(showChange),
+        .name = "revert_change",
+        .title = "Revert Change",
+        .description = "Put the change at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back.",
+        .run = simple(revertChange),
         .in_fields = true,
-    },
-    .{
-        .name = "open_diff",
-        .title = "Open Changes",
-        .description = "Show the file's changes since HEAD in the text's place, inline or side by side; Escape closes them.",
-        .run = simple(openDiff),
-        .in_fields = true,
+        .moves = true,
+        .keys = &.{"ctrl+alt+z"},
     },
     .{
         .name = "revert_file",
@@ -60,15 +69,6 @@ pub const commands = [_]Spec{
         .run = asAuthor(@import("../view/input.zig").revertFileAs),
         .in_fields = true,
         .moves = true,
-    },
-    .{
-        .name = "revert_change",
-        .title = "Revert Change",
-        .description = "Put the change at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back.",
-        .run = simple(revertChange),
-        .in_fields = true,
-        .moves = true,
-        .keys = &.{"ctrl+alt+z"},
     },
     .{
         .name = "stage_change",
@@ -107,11 +107,11 @@ pub const commands = [_]Spec{
         .keys = &.{"ctrl+k alt+shift+a"},
     },
     .{
-        .name = "review_changes",
-        .title = "Review Changes",
-        .description = "Every changed file's changes since HEAD in one list in the text's place: Enter on a line opens its file there, revert_change reverts a change; Escape closes it.",
-        .run = simple(reviewChanges),
-        .in_fields = true,
+        .name = "compare_conflict",
+        .title = "Merge Conflict: Compare Current and Incoming",
+        .description = "Show the merge conflict at the caret (or the next one) in the diff view: its current side on the left, its incoming side on the right, Split; Enter goes back to it.",
+        .run = simple(@import("../view/conflict_blocks.zig").compareAtCaret),
+        .action = false,
     },
 };
 
