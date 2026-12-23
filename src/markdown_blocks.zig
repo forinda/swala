@@ -5,12 +5,17 @@
 //! server's hover in its card (#367). Headings, paragraphs, list items,
 //! code blocks, rules; an image is its alt text, a table row a line of
 //! its cells. The Markdown preview (`view/markdown_preview.zig`) is the
-//! whole renderer, tied to a document; this is the small one.
+//! whole renderer, tied to a document; this is the small one. Code
+//! blocks in their language's colors (#401: the fence's info string,
+//! else `Colors.language`), parsed once and kept (`Cache`).
 //! CommonMark: https://spec.commonmark.org/
 
 const std = @import("std");
 const zui = @import("zui");
 const md = @import("markdown.zig");
+const highlight = @import("syntax/highlight.zig");
+const languages = @import("syntax/languages.zig");
+const theme_mod = @import("theme.zig");
 
 const Rect = zui.DrawList.Rect;
 
@@ -26,7 +31,72 @@ pub const Options = struct {
     key: u64 = 0,
     /// Set to the first label's id (to focus it).
     first: ?*zui.Id = null,
+    /// Code blocks colored by their language (#401); null: one color.
+    colors: ?Colors = null,
 };
+
+/// What code blocks are colored with.
+pub const Colors = struct {
+    gpa: std.mem.Allocator,
+    set: *highlight.Set,
+    cache: *Cache,
+    /// A block whose fence names no language: a hover's signature is in
+    /// the file's.
+    language: ?*const languages.Language = null,
+};
+
+/// Code blocks' spans by their text and language, so a card or README
+/// shown frame after frame is parsed once; dropped whole past `max` or
+/// when the theme's styles change (`Set.generation`).
+pub const Cache = struct {
+    entries: std.ArrayList(Entry) = .empty,
+    generation: u32 = 0,
+
+    pub const max = 32;
+    const Entry = struct { key: u64, spans: []zui.widgets.RichSpan };
+
+    pub fn deinit(c: *Cache, gpa: std.mem.Allocator) void {
+        c.clear(gpa);
+        c.entries.deinit(gpa);
+    }
+
+    fn clear(c: *Cache, gpa: std.mem.Allocator) void {
+        for (c.entries.items) |e| gpa.free(e.spans);
+        c.entries.clearRetainingCapacity();
+    }
+};
+
+/// `text`'s spans in `l`'s colors, kept in `cache` (in `gpa`); none when
+/// `l` is null or has no grammar.
+pub fn codeSpans(gpa: std.mem.Allocator, set: *highlight.Set, cache: *Cache, l: ?*const languages.Language, text: []const u8) error{OutOfMemory}![]const zui.widgets.RichSpan {
+    const lang = l orelse return &.{};
+    // ponytail: a block past 64 KiB isn't colored (parsed on the frame).
+    if (text.len > 64 << 10 or text.len > std.math.maxInt(u32)) return &.{};
+    if (cache.generation != set.generation) {
+        cache.clear(gpa);
+        cache.generation = set.generation;
+    }
+    var h = std.hash.Wyhash.init(@intFromPtr(lang));
+    h.update(text);
+    const key = h.final();
+    for (cache.entries.items) |e| if (e.key == key) return e.spans;
+    var spans: std.ArrayList(highlight.Span) = .empty;
+    defer spans.deinit(gpa);
+    try set.snippet(gpa, lang, text, &spans);
+    var n: usize = 0;
+    for (spans.items) |sp| n += @intFromBool(set.theme.style(sp.style) != null);
+    const out = try gpa.alloc(zui.widgets.RichSpan, n);
+    errdefer gpa.free(out);
+    n = 0;
+    for (spans.items) |sp| {
+        const st = set.theme.style(sp.style) orelse continue;
+        out[n] = .{ .start = @intCast(sp.start), .end = @intCast(sp.end), .color = st.color, .style = .{ .bold = st.bold, .italic = st.italic } };
+        n += 1;
+    }
+    if (cache.entries.items.len >= Cache.max) cache.clear(gpa);
+    try cache.entries.append(gpa, .{ .key = key, .spans = out });
+    return out;
+}
 
 /// The height `blocks` take `width` wide, as `draw` lays them out.
 pub fn height(f: *zui.Ui.Frame, blocks: []const md.Block, width: f32, opts: Options) !f32 {
@@ -71,7 +141,12 @@ fn walk(f: *zui.Ui.Frame, blocks: []const md.Block, x: f32, y_in: f32, width: f3
                 y += rule_h;
                 continue;
             },
-            .code => .{ std.mem.trimEnd(u8, b.body.text, "\n"), &[_]ws.RichSpan{} },
+            .code => blk: {
+                const code = std.mem.trimEnd(u8, b.body.text, "\n");
+                const cs = opts.colors orelse break :blk .{ code, &[_]ws.RichSpan{} };
+                const l = if (b.lang.len > 0) languages.byName(b.lang) else cs.language;
+                break :blk .{ code, try codeSpans(cs.gpa, cs.set, cs.cache, l, code) };
+            },
             else => .{ b.body.text, try spansOf(f, b.body, b.kind == .heading) },
         };
         // Code in the code fonts.
@@ -118,4 +193,25 @@ fn spansOf(f: *zui.Ui.Frame, in: md.Inline, all_bold: bool) ![]zui.widgets.RichS
         if (sp.style.strike) o.color = f.theme.colors.text_muted;
     }
     return out;
+}
+
+test "a code block in its language's colors (#401): spans from its grammar, kept; one swala has no grammar for stays plain" {
+    const gpa = std.testing.allocator;
+    var set = highlight.Set.init(gpa, &theme_mod.Theme.dark);
+    defer set.deinit();
+    var cache: Cache = .{};
+    defer cache.deinit(gpa);
+    const code = "const x: u32 = 1; // one";
+    const spans = try codeSpans(gpa, &set, &cache, languages.byName("zig"), code);
+    var colors: std.ArrayList(zui.Color) = .empty;
+    defer colors.deinit(gpa);
+    for (spans) |sp| if (sp.color) |c| {
+        for (colors.items) |k| {
+            if (std.meta.eql(k, c)) break;
+        } else try colors.append(gpa, c);
+    };
+    try std.testing.expect(colors.items.len >= 2);
+    // Asked again: the same spans, not parsed again.
+    try std.testing.expectEqual(spans.ptr, (try codeSpans(gpa, &set, &cache, languages.byName("zig"), code)).ptr);
+    try std.testing.expectEqual(0, (try codeSpans(gpa, &set, &cache, languages.byName("cobol"), code)).len);
 }

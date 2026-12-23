@@ -626,7 +626,7 @@ fn cellHeight(v: *View, f: *zui.Ui.Frame, p: *Page, c: *nbm.Cell, i: usize, l: L
     if (rendered(p, c, i)) {
         try parseMarkdown(c, cv);
         if (cv.md_w != w) {
-            cv.md_h = if (cv.blocks.len == 0) p.row_h else try md_blocks.height(f, cv.blocks, w - 2 * l.inner, .{ .code_faces = v.faces });
+            cv.md_h = if (cv.blocks.len == 0) p.row_h else try md_blocks.height(f, cv.blocks, w - 2 * l.inner, .{ .code_faces = v.faces, .colors = codeColors(v) });
             cv.md_w = w;
         }
         h = cv.md_h + 2 * l.inner;
@@ -692,7 +692,7 @@ fn drawCell(v: *View, f: *zui.Ui.Frame, p: *Page, d: *Document, nb: *nbm.Noteboo
         try parseMarkdown(c, cv);
         if (cv.blocks.len == 0) {
             try zui.widgets.label(f, .{ .x = box.x + l.inner, .y = box.y + l.inner, .w = box.w, .h = p.row_h }, "Empty Markdown cell", .{ .color = colors.text_muted });
-        } else _ = try md_blocks.draw(f, cv.blocks, box.x + l.inner, box.y + l.inner, box.w - 2 * l.inner, .{ .code_faces = v.faces, .key = c.serial });
+        } else _ = try md_blocks.draw(f, cv.blocks, box.x + l.inner, box.y + l.inner, box.w - 2 * l.inner, .{ .code_faces = v.faces, .key = c.serial, .colors = codeColors(v) });
         // A double click, or Enter, edits it.
         if (hit.pressed and v.last_click != null and editTwice(v, f)) {
             p.editing = true;
@@ -919,6 +919,12 @@ fn codeSpans(f: *zui.Ui.Frame, p: *const Page, text: []const u8) ![]const zui.wi
         start = end + 1;
     }
     return out.items;
+}
+
+/// A Markdown cell's code blocks in their languages' colors (#401).
+fn codeColors(v: *View) ?md_blocks.Colors {
+    const fs = v.files orelse return null;
+    return .{ .gpa = v.editor.gpa, .set = fs.set, .cache = &v.code_colors };
 }
 
 fn hasRules(r: *const lexer.Rules) bool {

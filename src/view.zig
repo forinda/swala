@@ -506,6 +506,9 @@ pub const View = struct {
     /// Where the pointer's hover card was drawn last (#367): the pointer
     /// on it keeps it.
     hover_card: ?zui.DrawList.Rect = null,
+    /// Code blocks' colors in hover cards, READMEs and notebooks' Markdown
+    /// (#401), kept while they show.
+    code_colors: @import("markdown_blocks.zig").Cache = .{},
     /// A key hid the card: none until the pointer moves.
     tip_hushed: bool = false,
     /// The `show_hover` popup's text (its id), and whether a second
@@ -1332,6 +1335,7 @@ pub const View = struct {
     }
 
     pub fn deinit(v: *View) void {
+        v.code_colors.deinit(v.editor.gpa);
         v.plugins_state.deinit(v.editor.gpa);
         {
             var it = v.crashes_said.keyIterator();

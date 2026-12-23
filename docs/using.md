@@ -144,7 +144,9 @@ what it did, and each is one undo step.
 
 swala runs a language server for the files you open and shows what it says: errors and warnings underlined and in
 the gutter (F8 and Shift+F8 go to the next and previous), go to definition (F12), what a name is when the pointer rests
-on it (a card with its signature and documentation, kept open while the pointer is on the name or the card, scrolled
+on it (a card with its signature and documentation, its code in its language's colors (a fence's language, else the
+file's; one swala has no grammar for in one color; the same in the Markdown preview, a plugin's README and notebooks'
+Markdown cells), kept open while the pointer is on the name or the card, scrolled
 when long, always within the text, never over the panels below it; a server's plain text shown as written, not as Markdown; a key hides it, but
 Ctrl+C with the pointer on it copies; Ctrl+K Ctrl+I shows the same at the caret), and the problems of every open file in a panel (Ctrl+Shift+M focuses it, Ctrl+J shows or hides the bottom panel).
 

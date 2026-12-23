@@ -50,7 +50,7 @@ pub const Card = struct {
     w: f32,
     h: f32,
 
-    pub fn of(v: *const View, f: *zui.Ui.Frame, text: []const u8, plain: bool) !Card {
+    pub fn of(v: *View, f: *zui.Ui.Frame, text: []const u8, plain: bool) !Card {
         const s = f.scale;
         const pad = @round(f.theme.spacing.md * s);
         const bar = @round(8 * s);
@@ -65,7 +65,10 @@ pub const Card = struct {
             break :blk b.items;
         } else text;
         const blocks = try md.parse(f.arena, source);
-        const opts: md_blocks.Options = .{ .code_faces = v.faces, .signature = true };
+        // Code in its language's colors (#401), a fence naming none in
+        // the file's.
+        const colors: ?md_blocks.Colors = if (v.files) |fs| .{ .gpa = v.editor.gpa, .set = fs.set, .cache = &v.code_colors, .language = if (v.syntax) |sy| sy.highlights.language else null } else null;
+        const opts: md_blocks.Options = .{ .code_faces = v.faces, .signature = true, .colors = colors };
         const w = @round(@min(f.width * 0.8, 80 * v.geometry.column_w + 2 * pad + bar));
         const content_h = try md_blocks.height(f, blocks, w - 2 * pad - bar, opts);
         return .{ .blocks = blocks, .opts = opts, .content_h = content_h, .w = w, .h = @round(@min(content_h + 2 * pad, f.height * 0.6)) };
