@@ -91,6 +91,8 @@ pub const Action = union(enum) {
     toggle_panel,
     toggle_maximized_panel,
     select_theme,
+    select_font,
+    select_ui_font,
     reload_plugins,
     /// Show the explorer and give it the keys (#145).
     focus_explorer,

@@ -112,7 +112,7 @@ pub const View = struct {
     formatting: ?@import("view/formatting.zig").Running = null,
     /// Linters running (#102).
     linting: @import("view/linting.zig").State = .{},
-    palette_mode: enum { commands, files, themes, symbols, workspace_symbols, profiles, worktrees } = .commands,
+    palette_mode: enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees } = .commands,
     /// Signature help (#262): the text and caret when last asked, so a
     /// change asks again.
     sig_asked_ops: usize = 0,
@@ -126,6 +126,8 @@ pub const View = struct {
     outline_selected: usize = 0,
     /// The color theme picker (#264): its themes and what happened.
     theme_pick: theme_pick.ThemePick = .{},
+    /// The font pickers (#399).
+    font_pick: @import("view/font_pick.zig").FontPick = .{},
     /// The project's folders and files, a side bar (#120).
     explorer: Explorer = .{},
     /// The Source Control view (#168), in the explorer's place.
@@ -698,6 +700,8 @@ pub const View = struct {
     pub const quickOpen = input.quickOpen;
     pub const selectTheme = theme_pick.selectTheme;
     pub const openThemePick = theme_pick.openThemePick;
+    pub const selectFont = @import("view/font_pick.zig").selectFont;
+    pub const selectUiFont = @import("view/font_pick.zig").selectUiFont;
     pub const newFile = input.newFile;
     pub const openProjectFile = input.openProjectFile;
     pub const toggleExplorer = input.toggleExplorer;
@@ -1356,6 +1360,7 @@ pub const View = struct {
         v.palette_query.deinit(v.editor.gpa);
         v.rename_text.deinit(v.editor.gpa);
         v.theme_pick.deinit();
+        v.font_pick.deinit();
         if (v.files_arena) |*a| a.deinit();
         if (v.watch_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
