@@ -54,12 +54,17 @@ pub const State = struct {
     git_dir: std.ArrayList(u8) = .empty,
     /// The commit-msg hook's path, when there's one to run next.
     msg_hook: std.ArrayList(u8) = .empty,
+    /// The repository's work tree and git folders, real paths: trusted
+    /// while a hook runs, else it's stopped (`untrusted`).
+    trusted_paths: [3]std.ArrayList(u8) = .{ .empty, .empty, .empty },
+    untrusted: bool = false,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         if (s.job) |j| j.deinit();
         s.message.deinit(gpa);
         s.git_dir.deinit(gpa);
         s.msg_hook.deinit(gpa);
+        for (&s.trusted_paths) |*p| p.deinit(gpa);
         s.* = undefined;
     }
 
@@ -154,6 +159,12 @@ pub fn request(v: *View, message: []const u8, amend: bool, from_box: bool) !void
     try s.git_dir.appendSlice(gpa, repo.git_dir);
     s.msg_hook.clearRetainingCapacity();
     if (msg) |m| try s.msg_hook.appendSlice(gpa, m);
+    s.untrusted = false;
+    for (&s.trusted_paths, [_][]const u8{ tree, repo.git_dir, repo.common_dir }) |*dst, p| {
+        dst.clearRetainingCapacity();
+        var rb: [std.fs.max_path_bytes]u8 = undefined;
+        try dst.appendSlice(gpa, if (std.Io.Dir.cwd().realPathFile(bg.io, p, &rb)) |n| rb[0..n] else |_| p);
+    }
     if (pre) |p| return startHook(v, &repo, .pre_commit, p);
     if (msg) |m| return startHook(v, &repo, .commit_msg, m);
     return finish(v, &repo);
@@ -197,6 +208,8 @@ fn startHook(v: *View, repo: *Repo, step: Step, path: []const u8) !void {
     const s = &v.committing;
     const gpa = v.editor.gpa;
     const bg = v.project.background orelse return;
+    // Trusted now, not only when asked (#328 security review).
+    if (!stashes.repoTrusted(v, repo)) return v.say(.warning, "Commit stopped: the folder isn't trusted now.", .{});
     var env = if (v.files) |fs| if (fs.env) |e| try e.merged(gpa, v.project.root, &.{}) else try stashes.fallbackEnv(gpa) else try stashes.fallbackEnv(gpa);
     defer env.deinit();
     var ib: [std.fs.max_path_bytes]u8 = undefined;
@@ -208,7 +221,7 @@ fn startHook(v: *View, repo: *Repo, step: Step, path: []const u8) !void {
     if (step == .commit_msg) {
         const cleaned = try commit.cleanup(gpa, s.message.items);
         defer gpa.free(cleaned);
-        std.Io.Dir.cwd().writeFile(bg.io, .{ .sub_path = msg_file, .data = cleaned }) catch |e|
+        writeMessage(bg.io, repo.git_dir, cleaned) catch |e|
             return v.say(.warning, "The commit message couldn't be written for the commit-msg hook ({t}): nothing committed.", .{e});
     }
     const argv: []const []const u8 = if (step == .commit_msg) &.{ path, msg_file } else &.{path};
@@ -232,10 +245,42 @@ fn hookName(step: Step) []const u8 {
     };
 }
 
-/// Each frame: a hook's end taken; the next hook, or the commit.
+/// `.git/COMMIT_EDITMSG` made `data`: a temporary file of its own,
+/// created exclusively, renamed over it, so a link there is replaced,
+/// never written through.
+fn writeMessage(io: std.Io, git_dir: []const u8, data: []const u8) !void {
+    var rand: [8]u8 = undefined;
+    io.random(&rand);
+    var tb: [std.fs.max_path_bytes]u8 = undefined;
+    const tmp = try std.fmt.bufPrint(&tb, "{s}/COMMIT_EDITMSG.{x}.tmp", .{ git_dir, rand });
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pb, "{s}/COMMIT_EDITMSG", .{git_dir});
+    const cwd = std.Io.Dir.cwd();
+    cwd.writeFile(io, .{ .sub_path = tmp, .data = data, .flags = .{ .exclusive = true } }) catch |e| {
+        cwd.deleteFile(io, tmp) catch {};
+        return e;
+    };
+    cwd.rename(tmp, cwd, path, io) catch |e| {
+        cwd.deleteFile(io, tmp) catch {};
+        return e;
+    };
+}
+
+/// Whether the repository the hooks run in is trusted still.
+fn trustedNow(v: *const View) bool {
+    for (v.committing.trusted_paths) |p| if (!v.trust.trusts(p.items)) return false;
+    return true;
+}
+
+/// Each frame: a hook stopped when the folder isn't trusted now; its end
+/// taken; the next hook, or the commit.
 pub fn poll(v: *View) !void {
     const s = &v.committing;
     const j = s.job orelse return;
+    if (!s.untrusted and !j.done() and !trustedNow(v)) {
+        s.untrusted = true;
+        j.cancel();
+    }
     if (!j.done()) return;
     s.job = null;
     defer j.deinit();
@@ -244,6 +289,7 @@ pub fn poll(v: *View) !void {
         out.append("Git", j.errors);
         if (j.outcome == .failed) out.append("Git", j.outcome.failed);
     }
+    if (s.untrusted or !trustedNow(v)) return v.say(.warning, "Commit stopped: the folder isn't trusted now.", .{});
     const ok = j.code != null and j.code.? == 0 and j.outcome == .text;
     if (!ok) {
         const said = if (j.errors.len > 0) j.errors else if (j.outcome == .failed) j.outcome.failed else j.outcome.text;
@@ -285,10 +331,7 @@ fn finish(v: *View, repo: *Repo) !void {
         else => v.say(if (e == error.NothingToCommit or e == error.EmptyMessage) .info else .warning, "Not committed: {s}.", .{refusal(e)}),
     };
     // What git leaves too: the last message, for an editor's next commit.
-    var mb: [std.fs.max_path_bytes]u8 = undefined;
-    if (std.fmt.bufPrint(&mb, "{s}/COMMIT_EDITMSG", .{repo.git_dir})) |p| {
-        if (commit.cleanup(a, s.message.items)) |m| std.Io.Dir.cwd().writeFile(repo.io, .{ .sub_path = p, .data = m }) catch {} else |_| {}
-    } else |_| {}
+    if (commit.cleanup(a, s.message.items)) |m| writeMessage(repo.io, repo.git_dir, m) catch {} else |_| {}
     if (s.from_box) {
         v.scm.box.message.clearRetainingCapacity();
         if (v.scm.box.history) |*h| h.clear();

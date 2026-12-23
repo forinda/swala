@@ -582,3 +582,51 @@ test "a hook found where git looks: hooks/, core.hooksPath relative or under ~/,
     try testing.expectEqual(null, home);
     try testing.expect((try hook(a, &f.r, "commit-msg", "~/tools/hooks", f.root)) != null);
 }
+
+test "a reflog that's a link is never written through: logs/HEAD, a branch's log or the logs folder linked out (security review)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var outside = testing.tmpDir(.{});
+    defer outside.cleanup();
+    var ob: [std.fs.max_path_bytes]u8 = undefined;
+    const out = ob[0..try outside.dir.realPathFile(testing.io, ".", &ob)];
+    try outside.dir.writeFile(testing.io, .{ .sub_path = "bashrc", .data = "mine\n" });
+    try outside.dir.createDirPath(testing.io, "logs/refs/heads");
+    try outside.dir.writeFile(testing.io, .{ .sub_path = "logs/HEAD", .data = "mine\n" });
+    var tb: [std.fs.max_path_bytes]u8 = undefined;
+    const target = try std.fmt.bufPrint(&tb, "{s}/bashrc", .{out});
+    for (0..3) |case| {
+        var f: Fixture = .{ .tmp = undefined };
+        try f.init(true);
+        defer f.deinit();
+        switch (case) {
+            0 => {
+                try f.tmp.dir.deleteFile(testing.io, ".git/logs/HEAD");
+                try f.tmp.dir.symLink(testing.io, target, ".git/logs/HEAD", .{});
+            },
+            1 => {
+                try f.tmp.dir.deleteFile(testing.io, ".git/logs/refs/heads/main");
+                try f.tmp.dir.symLink(testing.io, target, ".git/logs/refs/heads/main", .{});
+            },
+            else => {
+                try f.tmp.dir.deleteTree(testing.io, ".git/logs");
+                var lb: [std.fs.max_path_bytes]u8 = undefined;
+                try f.tmp.dir.symLink(testing.io, try std.fmt.bufPrint(&lb, "{s}/logs", .{out}), ".git/logs", .{});
+            },
+        }
+        try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "two\n" });
+        try write.stage(&f.r, "a.txt", "two\n", false);
+        const prev = testing.log_level;
+        testing.log_level = .err;
+        defer testing.log_level = prev;
+        // The commit made; the line left out.
+        _ = try commit(testing.allocator, &f.r, .{ .message = "m", .committer = me });
+        try expectGit(f.root, &.{ "log", "-1", "--format=%s" }, "m\n");
+        const after = try outside.dir.readFileAlloc(testing.io, "bashrc", testing.allocator, .unlimited);
+        defer testing.allocator.free(after);
+        try testing.expectEqualStrings("mine\n", after);
+        const head = try outside.dir.readFileAlloc(testing.io, "logs/HEAD", testing.allocator, .unlimited);
+        defer testing.allocator.free(head);
+        try testing.expectEqualStrings("mine\n", head);
+        try testing.expectError(error.FileNotFound, outside.dir.access(testing.io, "logs/refs/heads/main", .{}));
+    }
+}

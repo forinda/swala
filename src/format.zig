@@ -50,6 +50,9 @@ pub const Job = struct {
     opts: Options = .{},
     /// `Options.env`'s copy.
     env: ?std.process.Environ.Map = null,
+    /// The running program's process group (its pid), 0 when none runs:
+    /// what `cancel` kills.
+    group: std.atomic.Value(i32) = .init(0),
 
     pub const Options = struct {
         /// Any exit taken (a linter exits non-zero when it finds
@@ -89,6 +92,16 @@ pub const Job = struct {
         return j.finished.load(.acquire);
     }
 
+    /// Kills the program and what it started (its process group): it
+    /// ends as failed. Linux only (elsewhere it runs to its end).
+    // ponytail: the group is read, then killed: one reaped in between
+    // (its pid reused) would be a stranger's; a pidfd closes that.
+    pub fn cancel(j: *Job) void {
+        if (builtin.os.tag != .linux) return;
+        const pid = j.group.load(.acquire);
+        if (pid > 0) _ = std.os.linux.kill(-pid, .KILL);
+    }
+
     /// Waits for the thread and frees the job and its outcome.
     pub fn deinit(j: *Job) void {
         j.thread.join();
@@ -125,6 +138,7 @@ pub const Job = struct {
             .stdout = .pipe,
             .stderr = .pipe,
         }) catch |e| return j.fail("{s} didn't start ({t})", .{ name, e });
+        if (builtin.os.tag == .linux) if (child.id) |pid| j.group.store(pid, .release);
         // stdin written on a thread of its own: a formatter writing as it
         // reads would fill its stdout while we wrote.
         const Feed = struct {
@@ -140,6 +154,7 @@ pub const Job = struct {
         child.stdin = null;
         const feeder = std.Thread.spawn(.{}, Feed.feed, .{ j.io, stdin, j.input }) catch |e| {
             stdin.close(j.io);
+            j.group.store(0, .release);
             killGroup(&child);
             child.kill(j.io);
             return j.fail("{s}: {t}", .{ name, e });
@@ -149,6 +164,7 @@ pub const Job = struct {
         // write blocked on a child that doesn't read ends with it.
         var killed = false;
         defer if (!killed) {
+            j.group.store(0, .release);
             killGroup(&child);
             child.kill(j.io);
         };
@@ -169,6 +185,7 @@ pub const Job = struct {
         // Its output closed, it may still run: its exit waited for to the
         // same deadline, then it's killed.
         if (!exitedBy(&child, j.io, started, budget)) return j.fail("{s} took longer than {d} s", .{ name, budget / 1000 });
+        j.group.store(0, .release);
         const term = child.wait(j.io) catch |e| return j.fail("{s}: {t}", .{ name, e });
         killed = true;
         const err_text = multi.reader(1).buffered();

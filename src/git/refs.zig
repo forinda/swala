@@ -377,27 +377,54 @@ fn check(repo: *Repo, name: []const u8, expect: Expect) Error!void {
 /// A line appended to `name`'s reflog (`HEAD`'s in this worktree's git
 /// folder, a branch's in the common one): `<old> <new> <who>\t<why>`,
 /// `who` a signature (`Name <email> time zone`), the zero id for a ref
-/// made. Written in a work tree's repository (git's
-/// `core.logAllRefUpdates` default) or where the log is there already;
-/// a log that can't be written is said in the log and left (git warns
-/// and goes on too: the ref has moved).
+/// made; control characters in either made spaces, so it stays one
+/// line. Written in a work tree's repository (git's
+/// `core.logAllRefUpdates` default) or where the log is there already.
+/// Never through a link (a repository may ship `logs/HEAD` linked to a
+/// file of the user's): each folder under the git folder must be one,
+/// the log a regular file, opened without following links and beneath
+/// the git folder. A log that can't or mayn't be written is said in the
+/// log and left (git warns and goes on too: the ref has moved).
 pub fn appendReflog(repo: *Repo, name: []const u8, old: ?Oid, new: Oid, who: []const u8, why: []const u8) void {
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = std.fmt.bufPrint(&buf, "{s}/logs/{s}", .{ if (std.mem.eql(u8, name, "HEAD")) repo.git_dir else repo.common_dir, name }) catch return;
-    const cwd = std.Io.Dir.cwd();
-    if (repo.work_tree == null) cwd.access(repo.io, path, .{}) catch return;
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const rel = std.fmt.bufPrint(&rb, "logs/{s}", .{name}) catch return;
+    var base = std.Io.Dir.cwd().openDir(repo.io, if (std.mem.eql(u8, name, "HEAD")) repo.git_dir else repo.common_dir, .{}) catch return;
+    defer base.close(repo.io);
     var line: std.ArrayList(u8) = .empty;
     defer line.deinit(repo.gpa);
     const zero: Oid = @splat(0);
-    line.print(repo.gpa, "{s} {s} {s}\t", .{ &object.hex(old orelse zero), &object.hex(new), who }) catch return;
-    // One line: a newline in the message would start another entry.
-    for (why) |c| line.append(repo.gpa, if (c == '\n' or c == '\r') ' ' else c) catch return;
+    line.print(repo.gpa, "{s} {s} ", .{ &object.hex(old orelse zero), &object.hex(new) }) catch return;
+    for (who) |c| line.append(repo.gpa, if (c < 0x20 or c == 0x7f) ' ' else c) catch return;
+    line.append(repo.gpa, '\t') catch return;
+    for (why) |c| line.append(repo.gpa, if (c < 0x20 or c == 0x7f) ' ' else c) catch return;
     line.append(repo.gpa, '\n') catch return;
-    if (std.fs.path.dirname(path)) |d| cwd.createDirPath(repo.io, d) catch {};
-    const file = cwd.createFile(repo.io, path, .{ .truncate = false }) catch |e| return glog.warn("reflog {s}: {t}", .{ name, e });
+    // Each folder on the way a folder, not a link; made when missing.
+    var at: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, rel, at, '/')) |slash| : (at = slash + 1) {
+        const dir = rel[0..slash];
+        const st = base.statFile(repo.io, dir, .{ .follow_symlinks = false }) catch |e| switch (e) {
+            error.FileNotFound => blk: {
+                if (repo.work_tree == null) return;
+                base.createDir(repo.io, dir, .default_dir) catch |ce| return glog.warn("reflog {s}: {t}", .{ name, ce });
+                break :blk base.statFile(repo.io, dir, .{ .follow_symlinks = false }) catch return;
+            },
+            else => return glog.warn("reflog {s}: {t}", .{ name, e }),
+        };
+        if (st.kind != .directory) return glog.warn("reflog {s}: {s} isn't a folder (a link?): not written", .{ name, dir });
+    }
+    // A regular file before it's opened: a FIFO would hold the open.
+    if (base.statFile(repo.io, rel, .{ .follow_symlinks = false })) |st| {
+        if (st.kind != .file) return glog.warn("reflog {s}: not a regular file (a link?): not written", .{name});
+    } else |_| {}
+    const file = base.openFile(repo.io, rel, .{ .mode = .write_only, .follow_symlinks = false, .resolve_beneath = true }) catch |e| switch (e) {
+        error.FileNotFound => if (repo.work_tree == null) return else base.createFile(repo.io, rel, .{ .exclusive = true, .truncate = false, .resolve_beneath = true }) catch |ce| return glog.warn("reflog {s}: {t}", .{ name, ce }),
+        else => return glog.warn("reflog {s}: {t} (a link?): not written", .{ name, e }),
+    };
     defer file.close(repo.io);
-    const at = file.length(repo.io) catch |e| return glog.warn("reflog {s}: {t}", .{ name, e });
-    file.writePositionalAll(repo.io, line.items, at) catch |e| glog.warn("reflog {s}: {t}", .{ name, e });
+    const st = file.stat(repo.io) catch |e| return glog.warn("reflog {s}: {t}", .{ name, e });
+    if (st.kind != .file) return glog.warn("reflog {s}: not a regular file: not written", .{name});
+    const len = file.length(repo.io) catch |e| return glog.warn("reflog {s}: {t}", .{ name, e });
+    file.writePositionalAll(repo.io, line.items, len) catch |e| glog.warn("reflog {s}: {t}", .{ name, e });
 }
 
 /// `name` deleted, loose and packed, with its reflog; folders it leaves

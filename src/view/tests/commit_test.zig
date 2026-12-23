@@ -208,3 +208,48 @@ test "commit (#328): no identity, a detached HEAD, a merge under way, an empty b
     try std.testing.expectEqualStrings("HEAD is detached: switch to a branch (or make one) to commit.", r.notice());
     try expectGit(r.root, &.{ "log", "--format=%s" }, "first\n");
 }
+
+test "commit (security review): COMMIT_EDITMSG linked to a file outside is replaced, never written through" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true, true);
+    defer r.deinit();
+    try r.home.dir.writeFile(std.testing.io, .{ .sub_path = "victim", .data = "mine\n" });
+    var vb: [std.fs.max_path_bytes]u8 = undefined;
+    const victim = try std.fmt.bufPrint(&vb, "{s}/victim", .{r.home_buf[0..try r.home.dir.realPathFile(std.testing.io, ".", &r.home_buf)]});
+    r.tmp.dir.deleteFile(std.testing.io, ".git/COMMIT_EDITMSG") catch {};
+    try r.tmp.dir.symLink(std.testing.io, victim, ".git/COMMIT_EDITMSG", .{});
+    // With a commit-msg hook (the message written for it), then without.
+    try r.hook("commit-msg", "#!/bin/sh\nexit 0\n");
+    try harness.runJsonForTest(&r.h.view, "{\"commit\": {\"message\": \"One\"}}");
+    try r.settle();
+    try expectGit(r.root, &.{ "log", "-1", "--format=%s" }, "One\n");
+    try r.tmp.dir.deleteFile(std.testing.io, ".git/hooks/commit-msg");
+    try r.tmp.dir.deleteFile(std.testing.io, ".git/COMMIT_EDITMSG");
+    try r.tmp.dir.symLink(std.testing.io, victim, ".git/COMMIT_EDITMSG", .{});
+    try r.write("a.txt", "three\n");
+    try gitDo(r.root, &.{ "add", "a.txt" });
+    try harness.runJsonForTest(&r.h.view, "{\"commit\": {\"message\": \"Two\"}}");
+    try r.settle();
+    try expectGit(r.root, &.{ "log", "-1", "--format=%s" }, "Two\n");
+    const after = try r.home.dir.readFileAlloc(std.testing.io, "victim", std.testing.allocator, .unlimited);
+    defer std.testing.allocator.free(after);
+    try std.testing.expectEqualStrings("mine\n", after);
+}
+
+test "commit (security review): the folder restricted while pre-commit runs: it's stopped, commit-msg never runs, nothing committed" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true, true);
+    defer r.deinit();
+    try r.hook("pre-commit", "#!/bin/sh\nsleep 30\n");
+    try r.hook("commit-msg", "#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\n");
+    try harness.runJsonForTest(&r.h.view, "{\"commit\": {\"message\": \"m\"}}");
+    try r.h.frame();
+    try std.testing.expect(r.h.view.committing.busy());
+    try r.h.view.trust.set(std.testing.allocator, r.root, false);
+    try r.settle();
+    try std.testing.expectEqualStrings("Commit stopped: the folder isn't trusted now.", r.notice());
+    try expectGit(r.root, &.{ "log", "--format=%s" }, "first\n");
+    try std.testing.expectError(error.FileNotFound, r.tmp.dir.access(std.testing.io, ".git/hooks/ran", .{}));
+}
