@@ -51,7 +51,10 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, key: u64) !?ke
     for (acts, 0..) |a, i| {
         const r: zui.DrawList.Rect = .{ .x = rect.x + rect.w - @as(f32, @floatFromInt(acts.len - i)) * rect.h, .y = rect.y, .w = rect.h, .h = rect.h };
         const b: zui.DrawList.Rect = .{ .x = r.x + inner, .y = r.y + inner, .w = r.w - 2 * inner, .h = r.h - 2 * inner };
-        if (try zui.widgets.iconButton(f, @src(), b, a.icon, a.label, .{ .key = key *% 8 +% i, .variant = .flat, .style = .{ .colors = .{ .control = f.theme.colors.control_hover } } })) chosen = a.action;
+        if (try zui.widgets.iconButton(f, @src(), b, a.icon, a.label, .{ .key = key *% 8 +% i, .variant = .flat })) chosen = a.action;
+        // Pressed: an accent bar under it, as the activity bar marks the
+        // open view's (a fill would put its icon under 4.5:1).
+        if (a.pressed == true) try f.draw(.{ .rect = .{ .bounds = .{ .x = b.x, .y = b.y + b.h, .w = b.w, .h = @round(2 * s) }, .color = f.theme.colors.accent } });
         const node = &f.semantics.nodes.items[f.semantics.nodes.items.len - 1];
         if (a.pressed) |on| {
             node.role = .toggle_button;
