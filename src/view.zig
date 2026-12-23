@@ -313,6 +313,9 @@ pub const View = struct {
     mods: zui.Mods = .{},
     /// The text's zoom in percent (#88): 50 to 300, this run only.
     zoom: u16 = 100,
+    /// The terminal's own zoom in percent (#398): Ctrl+= and Ctrl+wheel
+    /// with the terminal's keys or over it; 50 to 300, this run only.
+    terminal_zoom: u16 = 100,
     /// The whole window's zoom in percent (#191), 50 to 300: zui's
     /// `Ui.zoom`; starts at `window_zoom`.
     window_zoom: u16 = 100,
@@ -727,7 +730,7 @@ pub const View = struct {
     /// The terminal's text size, zoomed as the text is: `terminal.font_size`,
     /// else the text's.
     pub fn terminalSize(v: *const View) f32 {
-        return (v.options.terminal_font_size orelse v.options.font_size) * @as(f32, @floatFromInt(v.zoom)) / 100;
+        return (v.options.terminal_font_size orelse v.options.font_size) * @as(f32, @floatFromInt(v.terminal_zoom)) / 100;
     }
     pub const focusProblems = input.focusProblems;
     pub const trustFolder = trust_bar.trustFolder;

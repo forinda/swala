@@ -953,3 +953,39 @@ test "terminal: the tabs end well short of New Terminal and Hide, a divider betw
     const strip_end = tabs.?.bounds.x + tabs.?.bounds.w;
     try std.testing.expect(new.bounds.x - strip_end >= 16);
 }
+
+test "terminal (#398): Ctrl+= with the terminal's keys zooms it alone; with the text's, the text alone; Ctrl+0 each back" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(termNode(&h).?.state.focused);
+    const term_was = h.view.terminalSize();
+    const text_was = h.view.textSize();
+    h.key(.equal, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(h.view.terminalSize() > term_was);
+    try std.testing.expectEqual(text_was, h.view.textSize());
+    // The text's keys: the text alone.
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    const term_zoomed = h.view.terminalSize();
+    h.key(.equal, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expect(h.view.textSize() > text_was);
+    try std.testing.expectEqual(term_zoomed, h.view.terminalSize());
+    h.key(.@"0", .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqual(text_was, h.view.textSize());
+    try std.testing.expectEqual(term_zoomed, h.view.terminalSize());
+    // The status bar says the terminal's; pressed, it's back.
+    h.view.status_bar_shown = true;
+    try h.frame();
+    h.clickNode(.button, "Terminal 110%");
+    try h.frame();
+    try std.testing.expectEqual(term_was, h.view.terminalSize());
+}
