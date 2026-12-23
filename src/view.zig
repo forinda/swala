@@ -112,7 +112,7 @@ pub const View = struct {
     formatting: ?@import("view/formatting.zig").Running = null,
     /// Linters running (#102).
     linting: @import("view/linting.zig").State = .{},
-    palette_mode: enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees } = .commands,
+    palette_mode: enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, line } = .commands,
     /// Signature help (#262): the text and caret when last asked, so a
     /// change asks again.
     sig_asked_ops: usize = 0,
@@ -720,6 +720,7 @@ pub const View = struct {
     pub const selectTheme = theme_pick.selectTheme;
     pub const openThemePick = theme_pick.openThemePick;
     pub const selectFont = @import("view/font_pick.zig").selectFont;
+    pub const goToLine = @import("view/go_to_line.zig").goToLine;
     pub const selectUiFont = @import("view/font_pick.zig").selectUiFont;
     pub const newFile = input.newFile;
     pub const openProjectFile = input.openProjectFile;
@@ -1890,6 +1891,7 @@ test {
     _ = @import("view/status_bar.zig");
     _ = @import("view/tests/bidi_test.zig");
     _ = @import("view/tests/find_test.zig");
+    _ = @import("view/tests/go_to_line_test.zig");
     _ = @import("view/tests/commands_test.zig");
     _ = @import("view/tests/project_test.zig");
     _ = @import("view/tests/save_test.zig");

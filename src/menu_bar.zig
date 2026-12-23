@@ -98,6 +98,7 @@ pub const menus = [_]Menu{
     } },
     .{ .title = "&Go", .items = &.{
         act("Go to File", .quick_open),
+        act("Go to Line…", .go_to_line),
         act("Go to Symbol in File…", .go_to_symbol),
         act("Go to Symbol in Workspace…", .go_to_workspace_symbol),
         act("Go to Definition", .go_to_definition),
