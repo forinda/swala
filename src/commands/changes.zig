@@ -106,13 +106,6 @@ pub const commands = [_]Spec{
         .moves = true,
         .keys = &.{"ctrl+k alt+shift+a"},
     },
-    .{
-        .name = "compare_conflict",
-        .title = "Merge Conflict: Compare Current and Incoming",
-        .description = "Show the merge conflict at the caret (or the next one) in the diff view: its current side on the left, its incoming side on the right, Split; Enter goes back to it.",
-        .run = simple(@import("../view/conflict_blocks.zig").compareAtCaret),
-        .action = false,
-    },
 };
 
 fn nextChange(v: *View) !void {
