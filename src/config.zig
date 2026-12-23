@@ -272,6 +272,9 @@ pub const LanguageServer = struct {
     binary: ?Binary = null,
     /// A plugin's add-on (#403): runs beside its language's server.
     add_on: bool = false,
+    /// An add-on's own name, `<plugin>:<server>` (server names are each
+    /// plugin's own): its server, settings and decorations by it.
+    add_on_name: []const u8 = "",
 };
 
 /// A tool's program (#151, Zed's `lsp.<server>.binary`): `${env:X}`,
@@ -1179,7 +1182,9 @@ pub const Config = struct {
             for (p.language_servers) |s| {
                 // Add-ons run beside the language's server (#403): no clash.
                 if (s.add_on) {
-                    if (add_ons.items.len < max_add_ons) try add_ons.append(a, fromPlugin(p.id, s, s.language)) else log.warn("{s}:{s}: past {d} add-on servers; left out", .{ p.id, s.name, max_add_ons });
+                    var ls = fromPlugin(p.id, s, s.language);
+                    ls.add_on_name = try std.fmt.allocPrint(a, "{s}:{s}", .{ p.id, s.name });
+                    if (add_ons.items.len < max_add_ons) try add_ons.append(a, ls) else log.warn("{s}:{s}: past {d} add-on servers; left out", .{ p.id, s.name, max_add_ons });
                     continue;
                 }
                 const got = try owner.getOrPut(a, s.language);
@@ -1229,6 +1234,16 @@ pub const Config = struct {
             }
         }
         c.language_servers = out.items;
+        // An add-on picked as a language's own server runs as that, not
+        // a second time beside it (#481 review).
+        var kept: std.ArrayList(LanguageServer) = try .initCapacity(a, c.add_ons.len);
+        for (c.add_ons) |x| {
+            const picked = for (c.language_servers) |ls| {
+                if (ls.plugin != null and ls.server != null and std.mem.eql(u8, ls.plugin.?, x.plugin.?) and std.mem.eql(u8, ls.server.?, x.server.?)) break true;
+            } else false;
+            if (!picked) kept.appendAssumeCapacity(x);
+        }
+        c.add_ons = kept.items;
     }
 
     fn findServer(c: *const Config, pick: []const u8) ?struct { []const u8, plugin.Server } {
@@ -1947,9 +1962,15 @@ test "an add-on server (#403): kept beside its language's server, no clash; turn
     try testing.expectEqual(1, c.add_ons.len);
     try testing.expectEqualStrings("emmet", c.add_ons[0].command.?[0]);
     try testing.expect(c.add_ons[0].add_on);
+    try testing.expectEqualStrings("emmet:emmet", c.add_ons[0].add_on_name);
     var off = try loadTest(&tmp, "{ \"plugins\": { \"disabled\": [\"emmet\"] } }", null, &set);
     defer off.deinit();
     try testing.expectEqual(0, off.add_ons.len);
+    // Picked as the language's own (#481 review): that, not an add-on too.
+    var picked = try loadTest(&tmp, "{}", "{ \"language_servers\": { \"css\": \"emmet:emmet\" } }", &set);
+    defer picked.deinit();
+    try testing.expectEqualStrings("emmet", serverFor(&picked, "css").?.command.?[0]);
+    try testing.expectEqual(0, picked.add_ons.len);
 }
 
 test "a full name picks a plugin's server" {

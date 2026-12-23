@@ -110,8 +110,9 @@ pub fn typed(v: *View, text: []const u8) error{OutOfMemory}!void {
     if (!wordChar(last)) return close(v);
     const caret = caretOf(v);
     if (s.open) {
-        // An answer the server says is cut short: asked again.
-        if (s.server) if (v.servers) |sv| if (sv.completion.incomplete and !sv.completion.waiting()) {
+        // An answer the server says is cut short: asked again once the
+        // file's own server answered, add-ons not waited for.
+        if (s.server) if (v.servers) |sv| if (sv.completion.incomplete and sv.completion.id == null) {
             _ = try sv.askCompletion(s.doc.?, caret, null);
         };
         return;

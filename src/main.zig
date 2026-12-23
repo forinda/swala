@@ -2086,7 +2086,7 @@ const App = struct {
         if (new_keys) try app.reloadKeys();
         try app.setPanels();
         try app.apply();
-        if (app.servers) |sv| try sv.reconfigure(); // plugin settings (#268)
+        if (app.servers) |sv| try sv.reconfigure(if (app.ui) |u| &u.sources else null); // plugin settings (#268); add-ons turned off stop (#403)
         std.log.info("{s}: reloaded", .{configMod.file_name});
         return true;
     }
