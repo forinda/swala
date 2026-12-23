@@ -283,7 +283,8 @@ pub fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !Rolled {
         };
         defer lock.drop(&c.repo);
         // Only an index read under it that finds no entry lets it go: a
-        // read that fails (a split index, a conflict) refuses (#469).
+        // read that fails (an index that doesn't read, a conflict) refuses
+        // (#469).
         const again = indexEntryOf(&c) catch |e| {
             v.say(.warning, "{s}: Git's index couldn't be read ({t}): not deleted.", .{ rel, e });
             return .refused;

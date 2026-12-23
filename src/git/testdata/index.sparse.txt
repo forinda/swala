@@ -1,0 +1,42 @@
+100644 78981922613b2afb6025042ff6bd878ac1994e85 0	a
+  ctime: 1797987683:750689343
+  mtime: 1797987683:750689343
+  dev: 47	ino: 1051954
+  uid: 1000	gid: 1000
+  size: 2	flags: 0
+100644 20dbc756ce00f37ad762325a5e7aabb4dcab2942 0	in/b
+  ctime: 1797987683:757689369
+  mtime: 1797987683:757689369
+  dev: 47	ino: 1051956
+  uid: 1000	gid: 1000
+  size: 5	flags: 0
+100644 643669ae85defd6ca4daa3491907c7fb596243da 0	in/c
+  ctime: 1797987683:764689394
+  mtime: 1797987683:764689394
+  dev: 47	ino: 1051957
+  uid: 1000	gid: 1000
+  size: 5	flags: 0
+100644 15d76d93e962bafb49dfde952467bad61928e743 0	out/d
+  ctime: 0:0
+  mtime: 0:0
+  dev: 0	ino: 0
+  uid: 0	gid: 0
+  size: 0	flags: 40004000
+100644 643d784c41d7f5b58bbd3293abee9e32223b227b 0	out/e.txt
+  ctime: 0:0
+  mtime: 0:0
+  dev: 0	ino: 0
+  uid: 0	gid: 0
+  size: 0	flags: 40004000
+100644 3a4debb9d61fe206f9579efc51247398aac26ddf 0	out/e/f
+  ctime: 0:0
+  mtime: 0:0
+  dev: 0	ino: 0
+  uid: 0	gid: 0
+  size: 0	flags: 40004000
+100755 c286eb4217d3d5f6e4955d0e48f0029b1e9e0835 0	out2/g
+  ctime: 0:0
+  mtime: 0:0
+  dev: 0	ino: 0
+  uid: 0	gid: 0
+  size: 0	flags: 40004000
