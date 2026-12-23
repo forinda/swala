@@ -53,6 +53,13 @@ pub const Job = struct {
     /// The running program's process group (its pid), 0 when none runs:
     /// what `cancel` kills.
     group: std.atomic.Value(i32) = .init(0),
+    /// `cancel` asked: the thread doesn't start the program, or kills it
+    /// once its group is known (a cancel before then isn't lost).
+    cancelled: std.atomic.Value(bool) = .init(false),
+
+    /// Tests only: called on the job's thread just before the program is
+    /// started, to put a cancel in that gap.
+    pub var before_spawn: ?*const fn (*Job) void = null;
 
     pub const Options = struct {
         /// Any exit taken (a linter exits non-zero when it finds
@@ -93,12 +100,16 @@ pub const Job = struct {
     }
 
     /// Kills the program and what it started (its process group): it
-    /// ends as failed. Linux only (elsewhere it runs to its end).
+    /// ends as failed; one not started yet never starts. Killing is Linux
+    /// only (elsewhere a program started runs to its end).
     // ponytail: the group is read, then killed: one reaped in between
     // (its pid reused) would be a stranger's; a pidfd closes that.
     pub fn cancel(j: *Job) void {
+        // The flag first: the thread reads it after storing the group,
+        // so one of the two sees the other.
+        j.cancelled.store(true, .seq_cst);
         if (builtin.os.tag != .linux) return;
-        const pid = j.group.load(.acquire);
+        const pid = j.group.load(.seq_cst);
         if (pid > 0) _ = std.os.linux.kill(-pid, .KILL);
     }
 
@@ -127,6 +138,8 @@ pub const Job = struct {
         const budget = j.opts.timeout_ms;
         const started = std.Io.Timestamp.now(j.io, .awake);
         const deadline: std.Io.Timeout = .{ .deadline = .fromNow(j.io, .{ .raw = .fromMilliseconds(budget), .clock = .awake }) };
+        if (builtin.is_test) if (before_spawn) |f| f(j);
+        if (j.cancelled.load(.seq_cst)) return j.fail("{s} was cancelled", .{name});
         var child = std.process.spawn(j.io, .{
             .argv = j.argv,
             .cwd = if (j.cwd) |c| .{ .path = c } else .inherit,
@@ -138,7 +151,14 @@ pub const Job = struct {
             .stdout = .pipe,
             .stderr = .pipe,
         }) catch |e| return j.fail("{s} didn't start ({t})", .{ name, e });
-        if (builtin.os.tag == .linux) if (child.id) |pid| j.group.store(pid, .release);
+        if (builtin.os.tag == .linux) if (child.id) |pid| j.group.store(pid, .seq_cst);
+        // A cancel between the check above and the store: killed here.
+        if (j.cancelled.load(.seq_cst)) {
+            j.group.store(0, .release);
+            killGroup(&child);
+            child.kill(j.io);
+            return j.fail("{s} was cancelled", .{name});
+        }
         // stdin written on a thread of its own: a formatter writing as it
         // reads would fill its stdout while we wrote.
         const Feed = struct {
@@ -501,4 +521,24 @@ test "formatters (#298 review): the program runs in the environment it was found
     defer j.deinit();
     while (!j.done()) try testing.io.sleep(.fromMilliseconds(5), .awake);
     try testing.expectEqualStrings("from-config", j.outcome.text);
+}
+
+test "a cancel before the program starts isn't lost: it never runs (security review)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const hook = struct {
+        fn cancel(j: *Job) void {
+            j.cancel();
+        }
+    };
+    Job.before_spawn = hook.cancel;
+    defer Job.before_spawn = null;
+    const j = try Job.start(testing.allocator, testing.io, &.{ "/bin/sh", "-c", "touch touched" }, root, "", null, .{ .any_exit = true });
+    while (!j.done()) try testing.io.sleep(.fromMilliseconds(1), .awake);
+    defer j.deinit();
+    try testing.expect(j.outcome == .failed);
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "touched", .{}));
 }
