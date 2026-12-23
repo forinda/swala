@@ -66,6 +66,8 @@ written: usize = 0,
 /// When the next try to connect may go (idle); null: now.
 retry_at: ?i64 = null,
 read_left: usize = max_read,
+/// `max_out`; less in tests.
+out_limit: usize = max_out,
 why_buf: [max_why]u8 = undefined,
 why_len: usize = 0,
 
@@ -123,7 +125,13 @@ pub fn send(s: *Socket, gpa: std.mem.Allocator, parts: []const []const u8) error
     if (s.state == .dead) return;
     s.compact();
     try zmtp.writeMessage(gpa, &s.out, parts);
-    if (s.out.items.len - s.written > max_out) s.die("the kernel stopped reading ({d} bytes waiting)", .{s.out.items.len - s.written});
+    s.bounded();
+}
+
+/// After anything is queued in `out`: a peer leaving more than
+/// `out_limit` unread is given up.
+fn bounded(s: *Socket) void {
+    if (s.out.items.len - s.written > s.out_limit) s.die("the kernel stopped reading ({d} bytes waiting)", .{s.out.items.len - s.written});
 }
 
 /// Each frame, with the time in milliseconds: connects (again), writes
@@ -296,6 +304,7 @@ fn command(s: *Socket, gpa: std.mem.Allocator, c: zmtp.Command) error{OutOfMemor
         const context = if (c.data.len > 2) c.data[2..@min(c.data.len, 18)] else "";
         s.compact();
         try zmtp.writeCommand(gpa, &s.out, "PONG", context);
+        s.bounded();
         s.flush();
     }
 }
@@ -486,6 +495,39 @@ test "Socket (#321): a SUB subscribes to everything once ready; a kernel not lis
     try settle(&s, 2 * retry_ms, arena.allocator(), &got);
     try testing.expectEqual(.ready, s.state);
     try testing.expectEqualStrings("\x01", (try p.take()).?.message[0]);
+}
+
+test "Socket (#321 review): a peer flooding PINGs and never reading is given up, its PONGs bounded" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var got: std.ArrayList([]const []const u8) = .empty;
+    var p = try Peer.init();
+    defer p.deinit();
+    var s: Socket = .init(.dealer, "");
+    defer s.deinit(testing.allocator);
+    s.out_limit = 4096;
+    s.open(p.port);
+    try s.pump(testing.allocator, 0);
+    try p.accept();
+    try p.hello("ROUTER");
+    try settle(&s, 0, arena.allocator(), &got);
+    try testing.expectEqual(.ready, s.state);
+    var pings: std.ArrayList(u8) = .empty;
+    defer pings.deinit(testing.allocator);
+    for (0..4096) |_| try zmtp.writeCommand(testing.allocator, &pings, "PING", "\x00\x0a0123456789abcdef");
+    var rounds: usize = 0;
+    while (s.state == .ready and rounds < 20_000) : (rounds += 1) {
+        p.write(pings.items);
+        try s.pump(testing.allocator, 0);
+        while (try s.receive(testing.allocator)) |_| {}
+        try testing.expect(s.out.items.len - s.written <= s.out_limit + 64);
+    }
+    try testing.expectEqual(.dead, s.state);
+    try testing.expect(std.mem.startsWith(u8, s.why(), "the kernel stopped reading ("));
 }
 
 test "Socket (#321): the wrong peer, an ERROR, a frame too big, a broken greeting or the peer closing end it, said" {
