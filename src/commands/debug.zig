@@ -75,6 +75,9 @@ fn where(v: *View, c: Call) Error!struct { path: []const u8, line: ?u32 } {
     }
     if (path.len == 0) path = bp_view.shownPath(v) orelse return error.BadArguments;
     if (!std.fs.path.isAbsolute(path)) return error.BadArguments;
+    if (line) |l| if (bp_view.openBuffer(v, path)) |o| {
+        if (o.b.text.lineCount()) |n| if (l >= n) return error.BadArguments;
+    };
     return .{ .path = path, .line = line };
 }
 
@@ -84,30 +87,22 @@ fn toggle(v: *View, c: Call) Error!?[]const u8 {
     const w = try where(v, c);
     const Out = struct { path: []const u8, line: u32, on: bool };
     var out: std.ArrayList(Out) = .empty;
-    if (w.line) |line| {
-        try out.append(c.arena, .{ .path = w.path, .line = line + 1, .on = try toggleOne(v, w.path, line) });
-    } else {
+    const at: []const u32 = if (w.line) |line| &.{line} else at: {
         // Each caret's line, in the shown file.
         const shown = bp_view.shownPath(v) orelse return error.BadArguments;
         if (!std.mem.eql(u8, shown, w.path)) return error.BadArguments;
-        const b = &v.editor.buffer;
-        const sel = try v.editor.selectionsOf(c.author);
-        for (0..sel.list.items.len) |i| {
-            const line: u32 = @intCast(@min(b.text.lineOf(sel.caret(b, i)) orelse 0, std.math.maxInt(u32)));
-            const seen = for (out.items) |o| {
-                if (o.line == line + 1) break true;
-            } else false;
-            if (!seen) try out.append(c.arena, .{ .path = w.path, .line = line + 1, .on = try toggleOne(v, w.path, line) });
-        }
-    }
-    return try std.fmt.allocPrint(c.arena, "{f}", .{std.json.fmt(.{ .breakpoints = out.items }, .{})});
-}
-
-fn toggleOne(v: *View, path: []const u8, line: u32) Error!bool {
-    return bp_view.toggle(v, path, line) catch |e| switch (e) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.TooMany, error.NotAbsolute => error.BadArguments,
+        break :at bp_view.caretLines(v, c.arena, c.author) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NotCounted => return error.BadArguments,
+        };
     };
+    // All or nothing: past the limits, refused before any changes.
+    _ = bp_view.toggleLines(v, c.arena, w.path, at) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.TooMany, error.NotAbsolute => return error.BadArguments,
+    };
+    for (at) |l| try out.append(c.arena, .{ .path = w.path, .line = l + 1, .on = v.breakpoints.at(w.path, l) != null });
+    return try std.fmt.allocPrint(c.arena, "{f}", .{std.json.fmt(.{ .breakpoints = out.items }, .{})});
 }
 
 fn edit(v: *View, c: Call) Error!?[]const u8 {
@@ -136,14 +131,8 @@ fn edit(v: *View, c: Call) Error!?[]const u8 {
 
 /// The breakpoint on `line` of `path`, as `list_breakpoints` says it.
 fn one(v: *View, arena: std.mem.Allocator, path: []const u8, line: u32) Error!?[]const u8 {
-    const all = try v.breakpoints.listJson(arena);
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, all, .{}) catch return error.OutOfMemory;
-    for (parsed.array.items) |item| {
-        const o = item.object;
-        if (std.mem.eql(u8, o.get("path").?.string, path) and o.get("line").?.integer == line + 1)
-            return try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(item, .{})});
-    }
-    return null;
+    const bp = v.breakpoints.at(path, line) orelse return null;
+    return try model.json(arena, path, bp);
 }
 
 fn list(v: *View, c: Call) Error!?[]const u8 {

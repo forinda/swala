@@ -493,7 +493,7 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
         try hunks.append(arena, null);
         try bps.append(arena, bp.line);
     };
-    const bp_marks = list.items[bp_first..list.items.len];
+    const bp_count = list.items.len - bp_first;
     // Changes against HEAD (#23): a bar on each line; the first line's a
     // button saying what changed, the rest decoration.
     const count = v.lines.count();
@@ -548,7 +548,7 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
             try bps.append(arena, null);
         }
     }
-    if (!v.editor.decorations.any()) return .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items, .bps = bps.items };
+    if (!v.editor.decorations.any()) return byLine(arena, .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items, .bps = bps.items });
     // The caret's line, where the server offers code actions (#261): its
     // marker a light bulb opening them.
     const bulb_line: ?usize = if (v.servers) |sv| (if (v.document) |doc| (if (sv.offersActions(doc)) v.editor.buffer.text.lineOf((v.editor.selectionsOf(Buffer.local) catch return error.OutOfMemory).caret(&v.editor.buffer, 0)) else null) else null) else null;
@@ -567,7 +567,7 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
         if (worst) |d| merged: {
             const word = hover.toneWord(d.tone);
             // A breakpoint's line: its label says the problem too.
-            for (bp_marks, bp_first..) |m, k| if (m.line == i) {
+            for (bp_first..bp_first + bp_count) |k| if (list.items[k].line == i) {
                 const bp = v.breakpoints.at(bp_view.shownPath(v).?, @intCast(i)).?;
                 list.items[k].label = try bp_view.label(arena, bp, if (d.message.len == 0) word else try std.fmt.allocPrint(arena, "{s}: {s}", .{ word, hover.cutText(d.message, 80) }));
                 break :merged;
@@ -595,7 +595,33 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
         }
         at = next;
     }
-    return .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items, .bulb = bulb, .bps = bps.items };
+    return byLine(arena, .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items, .bulb = bulb, .bps = bps.items });
+}
+
+/// The markers in line order (Up and Down go through them as the lines
+/// go), what goes with each kept with it.
+fn byLine(arena: std.mem.Allocator, m: View.Markers) error{OutOfMemory}!View.Markers {
+    const n = m.markers.len;
+    const order = try arena.alloc(usize, n);
+    for (order, 0..) |*o, i| o.* = i;
+    std.mem.sort(usize, order, m.markers, struct {
+        fn less(ms: []const zui.widgets.GutterMarker, a: usize, b: usize) bool {
+            return ms[a].line < ms[b].line or (ms[a].line == ms[b].line and a < b);
+        }
+    }.less);
+    const ordered = try arena.alloc(zui.widgets.GutterMarker, n);
+    const ranges = try arena.alloc([2]usize, n);
+    const hunks = try arena.alloc(?u32, n);
+    const bps = try arena.alloc(?u32, n);
+    var bulb: ?usize = null;
+    for (order, 0..) |from, to| {
+        ordered[to] = m.markers[from];
+        ranges[to] = m.ranges[from];
+        hunks[to] = m.hunks[from];
+        bps[to] = m.bps[from];
+        if (m.bulb == from) bulb = to;
+    }
+    return .{ .markers = ordered, .ranges = ranges, .hunks = hunks, .bps = bps, .bulb = bulb };
 }
 
 /// The text, its gutter and scrollbars, carets, selections, matches
@@ -801,7 +827,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         const marks = try v.markers(f.arena, f.theme.*, range, known);
         var opts = gutter_opts;
         opts.markers = marks.markers;
-        opts.label = "Breakpoints and problems";
+        opts.label = "Breakpoints, changes and problems";
         const g = try zui.widgets.gutter(f, @src(), gutter_view, .{
             .lines = shown_lines,
             .count = count,

@@ -75,8 +75,12 @@ pub const Fields = struct {
 pub const Error = error{ OutOfMemory, TooMany, NotAbsolute };
 
 /// A breakpoint hidden with its deleted line: back when an undo of
-/// `group` inserts the same `len` bytes (`hash`), `off` into them.
-const Hidden = struct { bp: Breakpoint, group: u32, off: usize, len: usize, hash: u64 };
+/// `group` inserts `len` bytes at `at` (where they were removed, followed
+/// through the edits since), `off` into them.
+const Hidden = struct { bp: Breakpoint, group: u32, at: usize, off: usize, len: usize };
+
+/// Most breakpoints hidden in a file at once: the oldest let go past it.
+pub const max_hidden = max_per_file;
 
 const File = struct {
     path: []u8,
@@ -154,7 +158,7 @@ pub const Breakpoints = struct {
     }
 
     fn fileFor(bs: *Breakpoints, path: []const u8) Error!*File {
-        if (!std.fs.path.isAbsolute(path)) return error.NotAbsolute;
+        if (!std.fs.path.isAbsolute(path) or !std.unicode.utf8ValidateSlice(path) or !plain(path)) return error.NotAbsolute;
         if (bs.fileOf(path)) |f| return f;
         const owned = try bs.gpa.dupe(u8, path);
         errdefer bs.gpa.free(owned);
@@ -175,8 +179,12 @@ pub const Breakpoints = struct {
     // ponytail: edits made before a big file's lines are counted aren't
     // followed: breakpoints attach to the text as it is then.
     fn attach(bs: *Breakpoints, f: *File, serial: u64, b: *const Buffer) error{OutOfMemory}!void {
-        const total = b.text.lineCount() orelse return;
+        // Detached first: another document's starts and log length never
+        // apply to this one.
+        f.since = null;
+        f.starts.clearRetainingCapacity();
         bs.freeHidden(f);
+        const total = b.text.lineCount() orelse return;
         try f.starts.resize(bs.gpa, f.list.items.len);
         for (f.list.items, f.starts.items) |*bp, *st| {
             const line = @min(bp.line, total - 1);
@@ -220,48 +228,43 @@ pub const Breakpoints = struct {
         }
     }
 
-    // ponytail: every op against every breakpoint of the file; an offset
-    // tree if 500 breakpoints through a large replace shows in a frame.
+    // ponytail: every op against every breakpoint of the file (a sweep
+    // through each op's text, not one per breakpoint); an offset tree if
+    // 500 breakpoints through a large replace shows in a frame.
     fn advance(bs: *Breakpoints, f: *File, b: *const Buffer) error{OutOfMemory}!void {
         const since = f.since.?;
         const ops = b.log.items[@min(since, b.log.items.len)..];
         if (ops.len == 0) return;
+        // Room for every move between shown and hidden first: running out
+        // of memory never leaves ops half applied.
+        const total = f.list.items.len + f.hidden.items.len;
+        try f.hidden.ensureTotalCapacity(bs.gpa, total);
+        try f.list.ensureTotalCapacity(bs.gpa, total);
+        try f.starts.ensureTotalCapacity(bs.gpa, total);
         for (ops) |op| {
-            // Moved, or hidden with their line.
-            var i: usize = f.list.items.len;
-            while (i > 0) {
-                i -= 1;
-                const pos = f.starts.items[i];
-                const end = op.at + op.removed.len;
-                const gone = (op.at < pos and pos < end) or
-                    (pos == op.at and op.removed.len > 0 and std.mem.count(u8, op.removed, "\n") > std.mem.count(u8, op.inserted, "\n"));
-                if (gone) {
-                    try f.hidden.ensureUnusedCapacity(bs.gpa, 1);
-                    f.hidden.appendAssumeCapacity(.{ .bp = f.list.orderedRemove(i), .group = op.group, .off = pos - op.at, .len = op.removed.len, .hash = std.hash.Wyhash.hash(0, op.removed) });
-                    _ = f.starts.orderedRemove(i);
+            // Those hidden before this op, then this op's moves (which
+            // may hide more, after them; the oldest dropped past the cap).
+            var old = f.hidden.items.len;
+            old -= @min(old, bs.sweep(f, op));
+            // Back with the undo of what hid them: the inverting op
+            // inserting the removed bytes where they were removed (`at`,
+            // in the text before it); the rest followed through it.
+            const undone = if (old > 0) b.invertsGroup(op.group) else null;
+            var k: usize = 0;
+            while (k < old) {
+                const h = &f.hidden.items[k];
+                if (undone != null and h.group == undone.? and h.at == op.at and h.len == op.inserted.len) {
+                    const back = op.at + h.off;
+                    var w: usize = 0;
+                    while (w < f.starts.items.len and f.starts.items[w] < back) w += 1;
+                    f.list.insertAssumeCapacity(w, h.bp);
+                    f.starts.insertAssumeCapacity(w, back);
+                    _ = f.hidden.orderedRemove(k);
+                    old -= 1;
                     bs.generation += 1;
-                } else f.starts.items[i] = Buffer.lineStartThrough(pos, op);
-            }
-            // Back with the undo of what hid them.
-            // ponytail: an op of the inverting group inserting the bytes
-            // removed takes back what they hid; the same text removed
-            // twice in one step, the first hidden comes back first.
-            if (b.invertsGroup(op.group)) |undone| {
-                var k: usize = 0;
-                var hash: ?u64 = null;
-                while (k < f.hidden.items.len) {
-                    const h = f.hidden.items[k];
-                    if (h.group == undone and op.inserted.len == h.len and h.hash == hash orelse blk: {
-                        hash = std.hash.Wyhash.hash(0, op.inserted);
-                        break :blk hash.?;
-                    }) {
-                        try f.list.ensureUnusedCapacity(bs.gpa, 1);
-                        try f.starts.ensureUnusedCapacity(bs.gpa, 1);
-                        f.list.appendAssumeCapacity(h.bp);
-                        f.starts.appendAssumeCapacity(op.at + h.off);
-                        _ = f.hidden.orderedRemove(k);
-                        bs.generation += 1;
-                    } else k += 1;
+                } else {
+                    h.at = Buffer.through(h.at, .left, op);
+                    k += 1;
                 }
             }
         }
@@ -277,6 +280,59 @@ pub const Breakpoints = struct {
             }
         }
         bs.dedupe(f);
+    }
+
+    /// Each line start through `op`, in order. One inside the replaced
+    /// text goes to the same line of the new text (a formatter's or a
+    /// reload's one op keeps every line it keeps); hidden when the new
+    /// text has fewer lines, or when a line starting at the op lost its
+    /// line break and got none.
+    /// Returns how many hidden were let go.
+    fn sweep(bs: *Breakpoints, f: *File, op: Buffer.Op) usize {
+        var dropped: usize = 0;
+        const end = op.at + op.removed.len;
+        var w: usize = 0;
+        // Newlines counted in removed[0..rpos]; passed in inserted[0..ipos].
+        var rn: usize = 0;
+        var rpos: usize = 0;
+        var ik: usize = 0;
+        var ipos: usize = 0;
+        for (f.list.items, f.starts.items) |bp, pos| {
+            var to: ?usize = null;
+            if (pos > op.at and pos < end) {
+                const off = pos - op.at;
+                rn += std.mem.count(u8, op.removed[rpos..off], "\n");
+                rpos = off;
+                while (ik < rn) {
+                    const nl = std.mem.indexOfScalarPos(u8, op.inserted, ipos, '\n') orelse break;
+                    ik += 1;
+                    ipos = nl + 1;
+                }
+                // That line there, with text of its own (not the end of
+                // the new text a removed last line leaves).
+                if (ik == rn and ipos < op.inserted.len) to = op.at + ipos;
+            } else if (pos == op.at and op.removed.len > 0) {
+                const lost = std.mem.indexOfScalar(u8, op.removed, '\n') != null and std.mem.indexOfScalar(u8, op.inserted, '\n') == null;
+                if (!lost) to = Buffer.lineStartThrough(pos, op);
+            } else to = Buffer.lineStartThrough(pos, op);
+            if (to) |t| {
+                f.list.items[w] = bp;
+                f.starts.items[w] = t;
+                w += 1;
+                continue;
+            }
+            // Hidden; the oldest let go past `max_hidden`.
+            if (f.hidden.items.len == max_hidden) {
+                bs.freeBp(&f.hidden.items[0].bp);
+                _ = f.hidden.orderedRemove(0);
+                dropped += 1;
+            }
+            f.hidden.appendAssumeCapacity(.{ .bp = bp, .group = op.group, .at = op.at, .off = pos - op.at, .len = op.removed.len });
+            bs.generation += 1;
+        }
+        f.list.items.len = w;
+        f.starts.items.len = w;
+        return dropped;
     }
 
     /// Adds one on `line` or removes the one there; whether one is there
@@ -297,7 +353,13 @@ pub const Breakpoints = struct {
 
     fn add(bs: *Breakpoints, f: *File, line: u32, b: ?*const Buffer) Error!*Breakpoint {
         if (f.list.items.len >= max_per_file or bs.count() >= max_total) return error.TooMany;
-        const attached = f.since != null and b != null;
+        // Its start only while the starts line up with the list (attached
+        // to this text); else lines count and the next `follow` attaches.
+        const attached = f.since != null and b != null and b.?.text.linesKnown() and f.starts.items.len == f.list.items.len;
+        if (f.since != null and !attached) {
+            f.since = null;
+            f.starts.clearRetainingCapacity();
+        }
         var k: usize = 0;
         while (k < f.list.items.len and f.list.items[k].line < line) k += 1;
         try f.list.ensureUnusedCapacity(bs.gpa, 1);
@@ -312,17 +374,23 @@ pub const Breakpoints = struct {
     /// Sets what `fields` gives on the breakpoint on `line`, added when
     /// none is there.
     pub fn edit(bs: *Breakpoints, path: []const u8, line: u32, fields: Fields, b: ?*const Buffer) Error!*const Breakpoint {
+        // Every text cleaned first: out of memory changes nothing.
+        var texts: [3]?[]const u8 = .{ null, null, null };
+        errdefer for (texts) |t| if (t) |x| if (x.len > 0) bs.gpa.free(x);
+        inline for (.{ "condition", "hit_condition", "log_message" }, 0..) |name, k| if (@field(fields, name)) |t| {
+            texts[k] = try cleaned(bs.gpa, t);
+        };
         const f = try bs.fileFor(path);
         if (b) |buf| if (f.since != null) try bs.advance(f, buf);
         const bp = for (f.list.items) |*x| {
             if (x.line == line) break x;
         } else try bs.add(f, line, b);
-        inline for (.{ "condition", "hit_condition", "log_message" }) |name| if (@field(fields, name)) |t| {
-            const owned = try cleaned(bs.gpa, t);
+        inline for (.{ "condition", "hit_condition", "log_message" }, 0..) |name, k| if (texts[k]) |owned| {
             const old = @field(bp, name);
             if (old.len > 0) bs.gpa.free(old);
             @field(bp, name) = owned;
         };
+        texts = .{ null, null, null };
         if (fields.enabled) |on| bp.enabled = on;
         bs.generation += 1;
         return bp;
@@ -387,19 +455,8 @@ pub const Breakpoints = struct {
 
     /// Every breakpoint as JSON (`list_breakpoints`), lines 1-based.
     pub fn listJson(bs: *const Breakpoints, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
-        const Out = struct { id: u32, path: []const u8, line: u32, enabled: bool, condition: []const u8, hit_condition: []const u8, log_message: []const u8, state: []const u8, why: ?[]const u8 };
         var out: std.ArrayList(Out) = .empty;
-        for (bs.files.items) |f| for (f.list.items) |bp| try out.append(arena, .{
-            .id = bp.id,
-            .path = f.path,
-            .line = bp.line + 1,
-            .enabled = bp.enabled,
-            .condition = bp.condition,
-            .hit_condition = bp.hit_condition,
-            .log_message = bp.log_message,
-            .state = @tagName(bp.state),
-            .why = if (bp.state == .unverified) bp.state.unverified else null,
-        });
+        for (bs.files.items) |f| for (f.list.items) |*bp| try out.append(arena, outOf(f.path, bp));
         return std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(out.items, .{ .emit_null_optional_fields = false })});
     }
 
@@ -603,6 +660,29 @@ pub const Breakpoints = struct {
 
 const log = std.log.scoped(.breakpoints);
 
+/// One breakpoint as `list_breakpoints` says it. Paths and texts are
+/// UTF-8 (`fileFor`, `cleaned`).
+const Out = struct { id: u32, path: []const u8, line: u32, enabled: bool, condition: []const u8, hit_condition: []const u8, log_message: []const u8, state: []const u8, why: ?[]const u8 };
+
+fn outOf(path: []const u8, bp: *const Breakpoint) Out {
+    return .{
+        .id = bp.id,
+        .path = path,
+        .line = bp.line + 1,
+        .enabled = bp.enabled,
+        .condition = bp.condition,
+        .hit_condition = bp.hit_condition,
+        .log_message = bp.log_message,
+        .state = @tagName(bp.state),
+        .why = if (bp.state == .unverified) bp.state.unverified else null,
+    };
+}
+
+/// `bp` of `path` as JSON, as `list_breakpoints` lists it.
+pub fn json(arena: std.mem.Allocator, path: []const u8, bp: *const Breakpoint) error{OutOfMemory}![]const u8 {
+    return std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(outOf(path, bp), .{ .emit_null_optional_fields = false })});
+}
+
 /// No control characters: one line, as written.
 fn plain(text: []const u8) bool {
     for (text) |c| if (c < 0x20 or c == 0x7f) return false;
@@ -781,6 +861,134 @@ test "follow: a long line holding one, typed in, leaves it" {
     try expectLines(&bs, "/f", &.{1});
 }
 
+test "follow: reopened as a document whose lines aren't counted yet: detached, never the old one's starts" {
+    var bs: Breakpoints = .init(testing.allocator);
+    defer bs.deinit();
+    _ = try bs.toggle("/f", 1, null);
+    _ = try bs.toggle("/f", 3, null);
+    {
+        var b = try Buffer.init(testing.allocator, 0, "a\nb\nc\nd\ne\nf\n");
+        defer b.deinit();
+        try bs.follow("/f", 1, &b);
+        for (0..20) |_| try b.edit(local, &.{.{ .from = 0, .to = 0, .text = "x\n" }});
+        try bs.follow("/f", 1, &b);
+    }
+    // Another document, its lines not counted (a big file opening).
+    var b = try Buffer.init(testing.allocator, 0, "q\nr\n");
+    @import("rope.zig").forgetCounts(&b.text);
+    defer b.deinit();
+    try bs.follow("/f", 2, &b);
+    _ = try bs.toggle("/f", 0, &b);
+    try b.edit(local, &.{.{ .from = 0, .to = 0, .text = "z" }});
+    try bs.follow("/f", 2, &b);
+    // Attached to this text's lines alone: none past its end.
+    const last: u32 = @intCast(b.text.lineCount().? - 1);
+    for (bs.of("/f")) |bp| try testing.expect(bp.line <= last);
+    try testing.expect(bs.of("/f").len >= 1);
+}
+
+test "a path that isn't UTF-8 refused" {
+    var bs: Breakpoints = .init(testing.allocator);
+    defer bs.deinit();
+    try testing.expectError(error.NotAbsolute, bs.toggle("/a\xff.zig", 1, null));
+    try testing.expectError(error.NotAbsolute, bs.toggle("/a\nb.zig", 1, null));
+}
+
+test "follow: one op over many lines keeping their count (a formatter's, a reload's) keeps every breakpoint on its line" {
+    var b = try Buffer.init(testing.allocator, 0, "a\nb\nc\nd\ne\n");
+    defer b.deinit();
+    var bs: Breakpoints = .init(testing.allocator);
+    defer bs.deinit();
+    _ = try bs.toggle("/f", 1, null);
+    _ = try bs.toggle("/f", 3, null);
+    try bs.follow("/f", 1, &b);
+    // Lines 1 to 4 replaced as one op, as `format.smallestEdit` makes.
+    try b.edit(local, &.{.{ .from = 0, .to = lineAt(&b, 4), .text = "A\nBB\nC\nDD\n" }});
+    try bs.follow("/f", 1, &b);
+    try expectLines(&bs, "/f", &.{ 1, 3 });
+    // One line fewer: what's past the new text's lines is hidden.
+    try b.edit(local, &.{.{ .from = 0, .to = lineAt(&b, 4), .text = "A\nBB\nC\n" }});
+    try bs.follow("/f", 1, &b);
+    try expectLines(&bs, "/f", &.{1});
+}
+
+test "follow: identical lines deleted in one step come back each on its own line" {
+    var b = try Buffer.init(testing.allocator, 0, "a\n}\nb\n}\n");
+    defer b.deinit();
+    var bs: Breakpoints = .init(testing.allocator);
+    defer bs.deinit();
+    _ = try bs.toggle("/f", 1, null);
+    _ = try bs.toggle("/f", 3, null);
+    try bs.follow("/f", 1, &b);
+    try b.edit(local, &.{ .{ .from = lineAt(&b, 1), .to = lineAt(&b, 2), .text = "" }, .{ .from = lineAt(&b, 3), .to = lineAt(&b, 4), .text = "" } });
+    try bs.follow("/f", 1, &b);
+    try expectLines(&bs, "/f", &.{});
+    _ = try b.undo(local);
+    try bs.follow("/f", 1, &b);
+    try expectLines(&bs, "/f", &.{ 1, 3 });
+    // Only the second: back on the second.
+    _ = try bs.toggle("/f", 1, &b);
+    try b.edit(local, &.{ .{ .from = lineAt(&b, 1), .to = lineAt(&b, 2), .text = "" }, .{ .from = lineAt(&b, 3), .to = lineAt(&b, 4), .text = "" } });
+    try bs.follow("/f", 1, &b);
+    _ = try b.undo(local);
+    try bs.follow("/f", 1, &b);
+    try expectLines(&bs, "/f", &.{3});
+}
+
+test "follow: 500 breakpoints through deleting 2 MB at once: each hidden, back with undo, quickly" {
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    for (0..100_000) |_| try text.appendSlice(testing.allocator, "0123456789abcdefghij\n");
+    var b = try Buffer.init(testing.allocator, 0, text.items);
+    defer b.deinit();
+    var bs: Breakpoints = .init(testing.allocator);
+    defer bs.deinit();
+    for (0..max_per_file) |i| _ = try bs.toggle("/f", @intCast(i * 150 + 1), null);
+    try bs.follow("/f", 1, &b);
+    const start = std.Io.Timestamp.now(std.testing.io, .awake);
+    try b.edit(local, &.{.{ .from = 0, .to = b.len(), .text = "" }});
+    try bs.follow("/f", 1, &b);
+    try testing.expectEqual(0, bs.of("/f").len);
+    _ = try b.undo(local);
+    try bs.follow("/f", 1, &b);
+    const ms = start.durationTo(std.Io.Timestamp.now(std.testing.io, .awake)).toMilliseconds();
+    try testing.expectEqual(max_per_file, bs.of("/f").len);
+    try testing.expectEqual(1, bs.of("/f")[0].line);
+    try testing.expect(ms < 2000);
+}
+
+test "follow: out of memory part way leaves the places as they were; the next follow lands them right" {
+    var b = try Buffer.init(testing.allocator, 0, "a\nb\nc\nd\n");
+    defer b.deinit();
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var bs: Breakpoints = .init(failing.allocator());
+    defer bs.deinit();
+    _ = try bs.toggle("/f", 2, null);
+    _ = try bs.toggle("/f", 3, null);
+    try bs.follow("/f", 1, &b);
+    try b.edit(local, &.{.{ .from = 0, .to = 0, .text = "x\n" }});
+    try b.edit(local, &.{.{ .from = lineAt(&b, 2), .to = lineAt(&b, 3), .text = "" }});
+    failing.fail_index = failing.alloc_index;
+    _ = bs.follow("/f", 1, &b) catch {};
+    failing.fail_index = std.math.maxInt(usize);
+    try bs.follow("/f", 1, &b);
+    try expectLines(&bs, "/f", &.{ 2, 3 });
+}
+
+test "edit: out of memory adds nothing and changes nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var bs: Breakpoints = .init(failing.allocator());
+    defer bs.deinit();
+    _ = try bs.edit("/f", 1, .{ .condition = "a" }, null);
+    failing.fail_index = failing.alloc_index + 1;
+    try testing.expectError(error.OutOfMemory, bs.edit("/f", 1, .{ .condition = "b", .log_message = "c" }, null));
+    try testing.expectError(error.OutOfMemory, bs.edit("/f", 2, .{ .condition = "b", .log_message = "c" }, null));
+    failing.fail_index = std.math.maxInt(usize);
+    try testing.expectEqualStrings("a", bs.at("/f", 1).?.condition);
+    try testing.expectEqualStrings("", bs.at("/f", 1).?.log_message);
+    try testing.expectEqual(null, bs.at("/f", 2));
+}
+
 test "limits: 500 a file, text cut at a character and cleaned of line breaks and bytes that aren't UTF-8" {
     var bs: Breakpoints = .init(testing.allocator);
     defer bs.deinit();
@@ -829,8 +1037,8 @@ test "arguments: lines 1-based from the text now, disabled ones out, what the ad
     try testing.expectEqual(2, bare.args.breakpoints[0].line);
     try testing.expect(bare.args.sourceModified);
     try testing.expectEqualStrings("This debugger doesn't do conditions", bs.at("/p/f.zig", 2).?.state.unverified);
-    const json = try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(bare.args, .{ .emit_null_optional_fields = false })});
-    try testing.expectEqualStrings("{\"source\":{\"path\":\"/p/f.zig\",\"name\":\"f.zig\"},\"breakpoints\":[{\"line\":2}],\"lines\":[2],\"sourceModified\":true}", json);
+    const text = try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(bare.args, .{ .emit_null_optional_fields = false })});
+    try testing.expectEqualStrings("{\"source\":{\"path\":\"/p/f.zig\",\"name\":\"f.zig\"},\"breakpoints\":[{\"line\":2}],\"lines\":[2],\"sourceModified\":true}", text);
     const all = try bs.arguments(a, "/p/f.zig", .{ .conditional_breakpoints = true }, false);
     try testing.expectEqual(2, all.args.breakpoints.len);
     try testing.expectEqualStrings("x", all.args.breakpoints[1].condition.?);
@@ -935,7 +1143,11 @@ test "persisted: written and read back; what doesn't read left out, every prefix
 
 test "out of memory: toggle, follow through a hide and an undo, parse and arguments fail cleanly" {
     try testing.checkAllAllocationFailures(testing.allocator, struct {
-        fn run(gpa: std.mem.Allocator) !void {
+        fn run(counted: std.mem.Allocator) !void {
+            // Growing in place refused: whether it works depends on what
+            // earlier runs left in the shared allocator (the JSON arena's).
+            var fixed: std.testing.FailingAllocator = .init(counted, .{ .resize_fail_index = 0 });
+            const gpa = fixed.allocator();
             var b = try Buffer.init(gpa, 0, "a\nb\nc\n");
             defer b.deinit();
             var bs: Breakpoints = .init(gpa);

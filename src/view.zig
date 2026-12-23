@@ -488,6 +488,9 @@ pub const View = struct {
     breakpoints: @import("breakpoints.zig").Breakpoints = .{ .gpa = std.heap.page_allocator },
     /// Their generation last written to the state folder.
     breakpoints_written: u64 = 0,
+    /// When a change not yet written was first seen (ms, awake clock):
+    /// written a second after, so typing doesn't write every frame.
+    breakpoints_dirty_ms: ?i64 = null,
     /// The problems panel (Ctrl+Shift+M), below the text.
     problems: problems_panel.ProblemsPanel = .{},
     /// #261: the servers' answers last taken (`refs`, `rename`,

@@ -571,6 +571,11 @@ pub fn lineStartThrough(pos: usize, op: Op) usize {
     return at;
 }
 
+/// Where `pos` goes through one op (#324).
+pub fn through(pos: usize, bias: Bias, op: Op) usize {
+    return transform(pos, bias, op);
+}
+
 /// The group undo group `g` reverts (an undo or a redo), if it reverts
 /// one (#324).
 pub fn invertsGroup(b: *const Buffer, g: u32) ?u32 {

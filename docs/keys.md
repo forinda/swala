@@ -123,6 +123,7 @@ The others change only keys of actions swala has, from each editor's Linux keyma
 | Close tab | `Ctrl+F4` (not `Ctrl+W`) | |
 | Next, previous tab | `Alt+Right`, `Alt+Left` (not `Ctrl+PageDown`, `Ctrl+PageUp`) | |
 | Redo | `Ctrl+Shift+Z` only (not `Ctrl+Y`) | |
+| Toggle breakpoint | `Ctrl+F8` (not `F9`) | none (`F9` sorts lines there): the palette's Toggle Breakpoint |
 | Select all matches | | `Alt+F3` (not `Ctrl+Shift+L`) |
 | Split into lines | | `Ctrl+Shift+L` (not `Shift+Alt+I`) |
 | Add a cursor above, below | | `Alt+Shift+Up`, `Alt+Shift+Down` (not `Ctrl+Alt+Up`, `Ctrl+Alt+Down`) |

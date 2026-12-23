@@ -225,14 +225,19 @@ pub fn keeps(v: *const View) bool {
 
 /// Writes the project's session when it changed since last written.
 pub fn sync(v: *View) void {
-    _ = syncNow(v);
+    @import("view/breakpoints.zig").persist(v, false);
+    _ = syncTabs(v);
 }
 
 /// `sync`: whether the session on disk is as it is now. Once written,
 /// the backups it no longer names are deleted (`hot_exit.sweep`).
 pub fn syncNow(v: *View) bool {
+    @import("view/breakpoints.zig").persist(v, true);
+    return syncTabs(v);
+}
+
+fn syncTabs(v: *View) bool {
     const store = v.recent_store orelse return false;
-    @import("view/breakpoints.zig").persist(v);
     if (v.project.root.len == 0 or v.session_held) return false;
     var s: Session = undefined;
     if (!current(v, &s)) return false;

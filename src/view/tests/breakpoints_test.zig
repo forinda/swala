@@ -54,6 +54,7 @@ test "breakpoints (#324): F9 sets one on the caret's line, a labelled marker in 
     try h.frame();
     try h.frame();
     _ = nodeOf(&h.ui, .button, "Breakpoint on line 3") orelse return error.TestExpectedMarker;
+    try std.testing.expectEqualStrings("Breakpoint set on line 3", h.view.notice.text());
     h.key(.f9, .{});
     try h.frame();
     try h.frame();
@@ -100,6 +101,8 @@ test "breakpoints (#324): a click left of the numbers sets one; a click on it ta
     try h.frame();
     try std.testing.expectEqual(null, nodeOf(&h.ui, .button, "Breakpoint on line 2"));
     // The number "3": its line selected, no breakpoint.
+    h.view.notice.revealed = false; // the card would cover the small window's gutter
+    try h.frame();
     const f = try h.built();
     const number_x = for (f.list.commands.items) |cmd| {
         if (cmd == .glyph and cmd.glyph.x < h.view.geometry.text_x - h.view.geometry.column_w and cmd.glyph.y >= h.view.geometry.line0_y + 2 * h.view.geometry.line_h) break cmd.glyph.x + 2;
@@ -134,6 +137,7 @@ test "breakpoints (#324): an untitled file says to save first; nothing set" {
     h.key(.f9, .{});
     try h.frame();
     try std.testing.expectEqual(0, h.view.breakpoints.count());
+    try std.testing.expectEqualStrings("Save the file first to set a breakpoint", h.view.notice.text());
 }
 
 test "breakpoints (#324): agents set, edit, list and take them out by path and line" {
@@ -164,6 +168,8 @@ test "breakpoints (#324): agents set, edit, list and take them out by path and l
     try std.testing.expect(std.mem.indexOf(u8, all, "\"line\":2") != null);
     try std.testing.expectError(error.BadArguments, commands.run(&h.view, a, agent, "toggle_breakpoint", try J.v(a, "{\"path\":\"rel.txt\",\"line\":1}")));
     try std.testing.expectError(error.BadArguments, commands.run(&h.view, a, agent, "toggle_breakpoint", try J.v(a, "{\"line\":-1}")));
+    // Past the end of the open file.
+    try std.testing.expectError(error.BadArguments, commands.run(&h.view, a, agent, "toggle_breakpoint", try J.v(a, "{\"line\":100000}")));
     _ = try commands.run(&h.view, a, agent, "remove_all_breakpoints", try J.v(a, "{}"));
     try std.testing.expectEqual(0, h.view.breakpoints.count());
 }
@@ -178,7 +184,13 @@ test "breakpoints (#324): kept per folder: the next run on it has them; a broken
     try caretTo(&h, 2);
     h.key(.f9, .{});
     try h.frame();
-    try h.frame(); // written
+    try h.frame();
+    // Not yet: a second after the change (more may come).
+    var name: [64]u8 = undefined;
+    const file = try std.fmt.bufPrint(&name, "sessions/{x:0>16}.breakpoints.json", .{std.hash.Wyhash.hash(0, h.view.project.root)});
+    try std.testing.expectError(error.FileNotFound, p.tmp.dir.statFile(std.testing.io, file, .{}));
+    // A quit or a folder switch writes at once.
+    _ = session.syncNow(&h.view);
     h.view.show(&h.editor, null, null) catch {};
 
     var h2: Harness = undefined;
@@ -194,12 +206,55 @@ test "breakpoints (#324): kept per folder: the next run on it has them; a broken
     try std.testing.expectEqual(1, h2.view.breakpoints.count());
 
     // Broken: none, and no panic.
-    var name: [64]u8 = undefined;
-    const file = try std.fmt.bufPrint(&name, "sessions/{x:0>16}.breakpoints.json", .{std.hash.Wyhash.hash(0, h.view.project.root)});
     try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = file, .data = "{\"version\":1,\"files\":[{\"path\":3" });
     const log_level = std.testing.log_level;
     std.testing.log_level = .err;
     defer std.testing.log_level = log_level;
     _ = try session.restore(&h2.view);
     try std.testing.expectEqual(0, h2.view.breakpoints.count());
+}
+
+test "breakpoints (#324): Enter on a conditional breakpoint's marker takes it out and says what it had; markers go in line order" {
+    var h: Harness = undefined;
+    var p: ProjectFixture = undefined;
+    var buf: [512]u8 = undefined;
+    const path = try opened(&h, &p, "one\nabcdefgh\nthree\n", &buf);
+    defer h.deinit();
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    _ = try h.view.breakpoints.edit(path, 2, .{ .condition = "x > 1" }, null);
+    try h.view.editor.run(7, .{ .decorate = .{ .source = "test", .items = &.{.{ .from = 0, .to = 1, .tone = .@"error", .message = "bad" }} } });
+    try h.frame();
+    try h.frame();
+    // The error on line 1 first, then the breakpoint on line 3.
+    var seen: [2][]const u8 = undefined;
+    var n: usize = 0;
+    for (h.ui.semantics) |node| if (node.role == .button and (std.mem.startsWith(u8, node.label, "Error on line") or std.mem.indexOf(u8, node.label, "reakpoint on line") != null)) {
+        if (n < 2) seen[n] = node.label;
+        n += 1;
+    };
+    try std.testing.expectEqual(2, n);
+    try std.testing.expect(std.mem.startsWith(u8, seen[0], "Error on line 1"));
+    try std.testing.expectEqualStrings("Conditional breakpoint on line 3: x > 1", seen[1]);
+    const marker = nodeOf(&h.ui, .button, "Conditional breakpoint on line 3: x > 1").?;
+    h.ui.input.focused = marker.id;
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.breakpoints.count());
+    try std.testing.expectEqualStrings("Breakpoint removed from line 3 (it had: x > 1)", h.view.notice.text());
+}
+
+test "breakpoints (#324): disabled, conditional and unbound breakpoints each have a shape of their own" {
+    const bp_view = @import("../breakpoints.zig");
+    const model = @import("../../breakpoints.zig");
+    const plain: model.Breakpoint = .{ .id = 1, .line = 0 };
+    var off = plain;
+    off.enabled = false;
+    var cond = plain;
+    cond.condition = "x";
+    var unbound_cond = cond;
+    unbound_cond.state = .{ .unverified = "no" };
+    const shapes = [_]zui.icons.Icon{ bp_view.icon(&plain), bp_view.icon(&off), bp_view.icon(&cond), bp_view.icon(&unbound_cond) };
+    for (shapes, 0..) |x, i| for (shapes[0..i]) |y| try std.testing.expect(x.shapes.ptr != y.shapes.ptr);
 }
