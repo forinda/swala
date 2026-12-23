@@ -1394,7 +1394,7 @@ pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "ter
 /// swala's own dotted keys, not a plugin's.
 const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "diff.layout", "git.autofetch" };
 
-fn isGated(key: []const u8) bool {
+pub fn isGated(key: []const u8) bool {
     for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
     for (own_dotted) |k| if (std.mem.eql(u8, k, key)) return false;
     // A plugin's setting (dotted, #268): a server may run what it names.

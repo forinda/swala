@@ -786,8 +786,20 @@ const App = struct {
         /// Its settings that run programs apply (`trust.zig`).
         trusted: bool = false,
         all: [layersMod.max_layers + 1]configMod.Layer = undefined,
+        /// The settings without this layer (#345: the settings' User
+        /// tab), read when the settings first show after a reload.
+        // ponytail: a second read of every layer, a lower layer's
+        // mistakes logged twice; `loadWith` keeping each layer's values
+        // would serve both tabs from one read.
+        user_config: ?configMod.Config = null,
+
+        fn dropUserConfig(p: *ProjectLayer) void {
+            if (p.user_config) |*c| c.deinit();
+            p.user_config = null;
+        }
 
         fn deinit(p: *ProjectLayer, io: std.Io, gpa: std.mem.Allocator) void {
+            p.dropUserConfig();
             if (p.dir) |*d| d.close(io);
             if (p.root) |r| gpa.free(r);
             p.* = .{};
@@ -795,7 +807,19 @@ const App = struct {
     };
 
     /// The layers config.json is read from: the folder open's last.
+    // ponytail: the folder's config.json isn't watched: a hand edit
+    // applies at the next reload (a change from the settings, to the
+    // user's config, the folder opened again); a watch on `.swala/`,
+    // restarted by `followProject`, when that matters.
     fn layersNow(app: *App) []const configMod.Layer {
+        // A `.swala/` made since the folder opened (#345: the settings'
+        // Folder tab writes it): read from now on.
+        if (app.project.dir == null) if (app.project.root) |r| {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            if (std.fmt.bufPrint(&buf, "{s}/.swala", .{r})) |sub| {
+                app.project.dir = std.Io.Dir.cwd().openDir(app.io, sub, .{}) catch null;
+            } else |_| {}
+        };
         const d = app.project.dir orelse return app.layers;
         const n = @min(app.layers.len, layersMod.max_layers);
         @memcpy(app.project.all[0..n], app.layers[0..n]);
@@ -1174,7 +1198,12 @@ const App = struct {
     /// `{}` first when there's none (its folder too); never a system
     /// layer's.
     fn openUserConfig(app: *App) !void {
-        const dir = app.user_path orelse return;
+        try app.openConfigIn(app.user_path orelse return);
+    }
+
+    /// `dir`'s config.json in a tab, made with `{}` first when there's
+    /// none (#345: the folder's `.swala/` too).
+    fn openConfigIn(app: *App, dir: []const u8) !void {
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const path = std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, configMod.file_name }) catch return;
         std.Io.Dir.cwd().createDirPath(app.io, dir) catch {};
@@ -1368,7 +1397,28 @@ const App = struct {
         const page = app.pluginsPage();
         if (app.families == null) try app.listFamilies();
         const prof_names = try app.profileNames(f.arena);
-        const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken, .plugins = page, .fonts = app.families orelse &.{}, .preview_faces = app.view.faces, .font_env = if (app.startup) |s| s.env.get("SWALA_FONT") != null else false, .profiles = prof_names, .icons = &app.view.plugins_state.icons };
+        // #345: the User tab's settings, without the folder's layer.
+        const has_folder = app.layersNow().len > app.layers.len;
+        if (has_folder and app.project.user_config == null)
+            app.project.user_config = try configMod.Config.loadWith(app.gpa, app.io, app.layers, app.plugins);
+        const folder_bit: u16 = @as(u16, 1) << @intCast(@min(app.layers.len, 15));
+        const ctx: @import("settings_window.zig").Context = .{
+            .gpa = app.gpa,
+            .io = app.io,
+            .config = app.config,
+            .user_path = app.user_path,
+            .user_broken = user_broken,
+            .plugins = page,
+            .fonts = app.families orelse &.{},
+            .preview_faces = app.view.faces,
+            .font_env = if (app.startup) |s| s.env.get("SWALA_FONT") != null else false,
+            .profiles = prof_names,
+            .icons = &app.view.plugins_state.icons,
+            .folder = app.project.root,
+            .folder_trusted = app.project.trusted,
+            .folder_broken = has_folder and app.config.broken & folder_bit != 0,
+            .user_config = if (has_folder) &app.project.user_config.? else null,
+        };
         const out = if (area) |r| try app.settings.build(f, r, ctx, .tab) else try app.settings.buildWindow(f, ctx);
         if (out.move) {
             if (area != null) {
@@ -1391,6 +1441,11 @@ const App = struct {
         if (out.install) |id| try suggest_bar.installById(app.view, f, id);
         if (out.remove) |id| try app.removePlugin(id);
         if (out.open_file) try app.openUserConfig();
+        if (out.open_folder_file) if (app.project.root) |r| {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            // Made through a link no more than a write is (#345).
+            if (@import("settings_window.zig").folderDir(&buf, app.io, r)) |dir| try app.openConfigIn(dir) else |e| std.log.warn("settings: .swala/config.json not opened: {t}", .{e});
+        };
         if (out.details) |id| if (app.plugins) |set| for (set.plugins) |*p| {
             if (std.mem.eql(u8, p.id, id)) app.view.showPluginDetails(p.id, p.name, true);
         };
@@ -2063,6 +2118,7 @@ const App = struct {
         }
         app.config.deinit();
         app.config.* = fresh;
+        app.project.dropUserConfig();
         // The associations the set reads are the new config's (#386).
         if (icons.set) |s| s.useFileTypes(app.config.file_types);
         if (new_theme) app.reloadTheme();
@@ -2186,6 +2242,38 @@ test "a reload of a broken config.json keeps the settings in use" {
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = configMod.file_name, .data = "{ \"tab_width\": 5 }" });
     try app.reload();
     try std.testing.expectEqual(5, view.options.tab_width);
+}
+
+test "a folder's own settings (#345): a .swala/ made after the folder opened is read at the next reload, and opened made" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    defer @import("lines.zig").setTabWidth(4);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "project");
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(io, "project", &buf)];
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    defer app.project.deinit(io, gpa);
+    try view.setProject(null, root);
+    try app.followProject();
+    try @import("settings_window.zig").writeFolderSetting(gpa, io, root, "tab_width", "7");
+    try app.reload();
+    try std.testing.expectEqual(7, view.options.tab_width);
+    try std.testing.expectEqual(.project, config.from.tab_width.?);
+    // Open .swala/config.json on a folder without one: made, opened.
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    try tmp.dir.deleteTree(io, "project/.swala");
+    try app.openConfigIn(try @import("settings_window.zig").folderDir(&pbuf, io, root));
+    const t = try tmp.dir.readFileAlloc(io, "project/.swala/config.json", gpa, .limited(64));
+    defer gpa.free(t);
+    try std.testing.expectEqualStrings("{}\n", t);
 }
 
 test "a folder's own settings: those that run programs wait for its trust (#152); trusted, they apply" {
