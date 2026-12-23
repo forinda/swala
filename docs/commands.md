@@ -43,6 +43,15 @@ with its description and a JSON Schema of its arguments.
 | `revert_change` | The change against HEAD at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back |
 | `markdown_preview` | The shown Markdown file's preview in a new editor group right of the text: it follows the text's edits and scroll; a click on a block puts the caret on its line; links open (web and mail through the desktop, `#heading` scrolls, other paths open beside the document in swala); images only from local files beside the document, so nothing is fetched; HTML shown as text. In the palette as "Open Markdown Preview to the Side" |
 | `markdown_preview_toggle` | The shown Markdown file's preview in the text's place, its tab named "Preview <file>", or the text again |
+| `notebook_toggle_json` | The shown notebook (`.ipynb`) as its cells, or as its JSON text; in the palette as "Notebook: Show as JSON or Cells" |
+| `notebook_cells` | The shown notebook's cells as JSON: `kind`, `id`, `source`, `execution_count`, `run`, `outputs` (`kind`, stream `name`, `text`, `image` type), and `selected` and `editing` |
+| `notebook_select_cell`, `notebook_next_cell`, `notebook_previous_cell` | Select cell `index` (from 0), the next, the previous |
+| `notebook_edit_cell`, `notebook_stop_editing` | The selected cell's editor gets the keys (a Markdown cell shows its text), or the list of cells gets them back |
+| `notebook_insert_cell_above`, `notebook_insert_cell_below` | An empty cell of `kind` (`code`, `markdown`, `raw`; `code` by default) above or below the selected one, edited |
+| `notebook_delete_cell`, `notebook_move_cell_up`, `notebook_move_cell_down` | The selected cell deleted or moved one; undo on the list of cells puts it back |
+| `notebook_cell_to_code`, `notebook_cell_to_markdown`, `notebook_cell_to_raw` | The selected cell's kind changed (a code cell's outputs go) |
+| `notebook_set_source` | Cell `index`'s source made `text`, as the asker's edit: their undo, not yours |
+| `notebook_run_cell`, `notebook_run_cell_and_select_below` | The selected code cell run by the notebook's kernel when there is one (none yet: said); the second then selects the next cell, past the last a new code cell |
 | `split_editor` | The shown file in a new editor group right of the active one, which gets the keys; closing a group's last tab closes it; at most 4 groups |
 | `focus_group_1` … `focus_group_4` | The keys to that editor group, if there is one |
 | `stage_change`, `unstage_change` | The change at the caret (in Review Changes, the selected row's) put in git's index as the saved file has it, or taken back out to HEAD's lines |

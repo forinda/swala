@@ -263,6 +263,28 @@ Screen readers read the terminal as a document, a line per row, its caret the cu
 New output is announced politely, its last three lines at most every half second; what you type isn't read back as
 it echoes. Linux only.
 
+## Notebooks
+
+A Jupyter notebook (`.ipynb`, nbformat 4) opens as its cells: code cells as editors colored in the notebook's
+language, Markdown cells drawn as Markdown (a double click or Enter edits one, Escape draws it again), raw cells as
+text, each code cell's outputs under it. Screen readers get a list, "Cells", of "Code cell 3", "Markdown cell 4".
+Show JSON (`notebook_toggle_json`) shows the file's text instead; a file swala can't read as a notebook says why,
+with its JSON a button away.
+
+- **The keys** are VS Code's. In a cell, Escape leaves it, Ctrl+Enter runs it, Shift+Enter runs it and goes to the
+  next (past the last, a new code cell), Ctrl+Z and Ctrl+Shift+Z undo and redo what was typed in that cell. On the
+  list of cells: Up and Down (or K and J) select, Enter edits, A and B add a code cell above and below, D D deletes,
+  M, Y and R make it Markdown, code and raw, Alt+Up and Alt+Down move it, Ctrl+Z undoes the last change to the
+  notebook. Every one is a command (`notebook_*`, [Commands](commands.md)).
+- **Saving** is the file's, as for any other (Ctrl+S, hot exit, Save Changes?): what's typed in a cell changes only
+  that cell's source in the file; a cell added, moved, deleted or retyped writes it as nbformat does. Everything else
+  in the file, metadata swala doesn't know and outputs included, is kept byte for byte.
+- **Outputs** are those the file holds: streams as text in their ANSI colors (stderr on a red tint), errors as
+  their traceback, results and displays as their PNG, JPEG or SVG image, else their text (HTML is shown as its
+  plain text, and says so; a type swala doesn't show is named as such). A long output shows its first 5,000 lines.
+  Screen readers read each as "Output 1 of cell 2: stdout", its text without the escapes.
+- **Running cells** needs a kernel, which swala doesn't have yet.
+
 ## Syntax highlighting
 
 JSON (`.json`, `.jsonc`), Zig (`.zig`, `.zon`) and Markdown (`.md`, `.markdown`, with code blocks colored in their

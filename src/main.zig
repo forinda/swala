@@ -2545,6 +2545,8 @@ test {
     _ = @import("startup.zig");
     _ = @import("theme.zig");
     _ = @import("jsonc.zig");
+    _ = @import("notebook.zig");
+    _ = @import("ansi.zig");
     _ = @import("config.zig");
     _ = @import("layers.zig");
     _ = @import("settings_window.zig");

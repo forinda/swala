@@ -140,6 +140,24 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "trigger_completion", .description = "Open completion at the caret: the file's language server's suggestions, else words from the open files.", .args = schemaOf(struct {}) },
     .{ .name = "rebase_list_toggle", .description = "A rebase's todo (git-rebase-todo) shown as its text as written, or as its list again: commits as rows, each command a dropdown.", .args = schemaOf(struct {}) },
     .{ .name = "rebase_onto", .description = "Open Source Control's branch picker to rebase the current branch onto the branch chosen, with `git rebase -i` and swala as its editor (its todo opens as a list; closing its tab hands it back). Only in a trusted folder.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_toggle_json", .description = "The notebook shown (an .ipynb file) as its cells, or as its JSON text.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_cells", .description = "The shown notebook's cells as JSON: kind, id, source, execution count, run state, outputs (kind, stream name, text, image type), and which is selected and edited.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_select_cell", .description = "Select cell `index` (from 0) of the shown notebook.", .args = schemaOf(struct { index: u32 }) },
+    .{ .name = "notebook_next_cell", .description = "Select the notebook's next cell.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_previous_cell", .description = "Select the notebook's previous cell.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_edit_cell", .description = "Give the selected cell's editor the keys (a Markdown cell shows its text).", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_stop_editing", .description = "Give the list of cells the keys back (a Markdown cell is drawn again).", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_insert_cell_above", .description = "Add an empty cell of `kind` (code, markdown or raw; code by default) above the selected one, and edit it.", .args = schemaOf(struct { kind: enum { code, markdown, raw } = .code }) },
+    .{ .name = "notebook_insert_cell_below", .description = "Add an empty cell of `kind` (code, markdown or raw; code by default) below the selected one, and edit it.", .args = schemaOf(struct { kind: enum { code, markdown, raw } = .code }) },
+    .{ .name = "notebook_delete_cell", .description = "Delete the selected cell; undo on the list of cells brings it back.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_move_cell_up", .description = "Move the selected cell up one.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_move_cell_down", .description = "Move the selected cell down one.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_cell_to_code", .description = "Make the selected cell a code cell.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_cell_to_markdown", .description = "Make the selected cell a Markdown cell (a code cell's outputs go).", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_cell_to_raw", .description = "Make the selected cell a raw cell (a code cell's outputs go).", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_set_source", .description = "Make cell `index`'s source `text`, as the asker's edit (its undo theirs).", .args = schemaOf(struct { index: u32, text: []const u8 }) },
+    .{ .name = "notebook_run_cell", .description = "Run the selected code cell with the notebook's kernel, when there is one.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_run_cell_and_select_below", .description = "Run the selected code cell, then select the next (past the last, a new code cell).", .args = schemaOf(struct {}) },
     .{ .name = "markdown_preview_toggle", .description = "The shown Markdown file's preview in the text's place, or the text again.", .args = schemaOf(struct {}) },
     .{ .name = "split_editor", .description = "The shown file in a new editor group right of the active one, which gets the keys; each group has its own tabs, and closing its last tab closes it. At most 4 groups.", .args = schemaOf(struct {}) },
     .{ .name = "focus_group_1", .description = "The keys to the first editor group.", .args = schemaOf(struct {}) },
@@ -337,6 +355,22 @@ const titles = .{
     .split_editor = "Split Editor",
     .markdown_preview = "Open Markdown Preview to the Side",
     .markdown_preview_toggle = "Toggle Markdown Preview",
+    .notebook_toggle_json = "Notebook: Show as JSON or Cells",
+    .notebook_cells = null,
+    .notebook_next_cell = "Notebook: Select Next Cell",
+    .notebook_previous_cell = "Notebook: Select Previous Cell",
+    .notebook_edit_cell = "Notebook: Edit Cell",
+    .notebook_stop_editing = "Notebook: Stop Editing Cell",
+    .notebook_insert_cell_above = "Notebook: Insert Code Cell Above",
+    .notebook_insert_cell_below = "Notebook: Insert Code Cell Below",
+    .notebook_delete_cell = "Notebook: Delete Cell",
+    .notebook_move_cell_up = "Notebook: Move Cell Up",
+    .notebook_move_cell_down = "Notebook: Move Cell Down",
+    .notebook_cell_to_code = "Notebook: Change Cell to Code",
+    .notebook_cell_to_markdown = "Notebook: Change Cell to Markdown",
+    .notebook_cell_to_raw = "Notebook: Change Cell to Raw",
+    .notebook_run_cell = "Notebook: Run Cell",
+    .notebook_run_cell_and_select_below = "Notebook: Run Cell and Select Below",
     .trigger_completion = "Trigger Suggest",
     .focus_group_1 = "Focus First Editor Group",
     .focus_group_2 = "Focus Second Editor Group",
@@ -564,6 +598,13 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
             error.NotAllowed => error.NotAllowed,
         };
         return null;
+    }
+    // Notebooks (#320): their arguments checked there.
+    if (@import("view/notebook_view.zig").handles(name)) {
+        return @import("view/notebook_view.zig").run(v, arena, author, name, given) catch |e| switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.BadArguments, error.NotANotebook => error.BadArguments,
+        };
     }
     // Stashes (#431): their arguments checked there.
     if (@import("view/stashes.zig").handles(name)) {

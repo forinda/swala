@@ -346,6 +346,11 @@ pub const View = struct {
     /// page that held it (Review Changes) closed from outside a frame,
     /// by `swala --remote`'s `open`.
     focus_text: bool = false,
+    /// Runs notebook cells (#321): a kernel's client; none, running
+    /// says so (`view/notebook_view.zig`).
+    notebook_runner: ?@import("view/notebook_view.zig").Runner = null,
+    /// The last press on a notebook's Markdown cell (a double click edits).
+    notebook_click: u32 = 0,
     /// Completion at the caret (#226).
     completion: @import("view/completion.zig").State = .{},
     /// A plugin suggested for the file shown (#217).
@@ -823,6 +828,10 @@ pub const View = struct {
         if (v.md_preview_shown) {
             const page = v.pageRect(col, notice_h);
             if (try @import("view/markdown_preview.zig").build(v, f, page)) |a| try v.followPreview(f, a);
+            return;
+        }
+        if (@import("view/notebook_view.zig").shown(v)) {
+            try @import("view/notebook_view.zig").build(v, f, v.pageRect(col, notice_h));
             return;
         }
         try v.drawText(f, metrics, col, notice_h, groups.idOf(v, k), false);
@@ -1601,6 +1610,8 @@ pub const View = struct {
             if (try @import("view/markdown_preview.zig").build(v, f, page)) |a| try v.followPreview(f, a);
         } else if (@import("view/rebase_list.zig").shown(v)) {
             try @import("view/rebase_list.zig").build(v, f, v.pageRect(here, notice_h), here_id);
+        } else if (@import("view/notebook_view.zig").shown(v) and !v.diff_view.shown) {
+            try @import("view/notebook_view.zig").build(v, f, v.pageRect(here, notice_h));
         } else if (v.diff_view.shown) {
             const page = v.pageRect(here, notice_h);
             try f.draw(.{ .rect = .{ .bounds = page, .color = f.theme.colors.background } });
@@ -1874,6 +1885,7 @@ test {
     _ = @import("view/tests/markdown_preview_test.zig");
     _ = @import("view/tests/rebase_list_test.zig");
     _ = @import("view/markdown_preview.zig");
+    _ = @import("view/tests/notebook_test.zig");
     _ = @import("view/tests/golden_test.zig");
     _ = @import("view/diff_view.zig");
     _ = @import("view/tests/title_row_test.zig");
