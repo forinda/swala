@@ -1,0 +1,9 @@
+test4.ipynb and test4.5.ipynb: nbformat's own test notebooks,
+https://github.com/jupyter/nbformat/tree/main/tests (BSD-3-Clause,
+Copyright (c) 2001-2015, IPython Development Team; 2015-, Jupyter
+Development Team).
+
+outputs.ipynb: written for swala's tests with nbformat 5.10 (`nbformat.writes`,
+validated): every output kind (streams with ANSI colors, an error's traceback,
+PNG, SVG, HTML with its text/plain, a widget's mime type swala doesn't show),
+a raw cell, an attachment, notebook metadata swala doesn't know.
