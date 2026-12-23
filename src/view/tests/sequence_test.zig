@@ -60,6 +60,11 @@ const Rig = struct {
         const home = r.home_buf[0..try r.home.dir.realPathFile(std.testing.io, ".", &r.home_buf)];
         if (named) try r.home.dir.writeFile(std.testing.io, .{ .sub_path = ".gitconfig", .data = "[user]\n\tname = Ada Lovelace\n\temail = ada@example.org\n" });
         try gitDo(r.root, &.{ "init", "-q" });
+        // git run by swala reads the repository's config, not the -c
+        // flags above: without these, CI (no global identity) fails.
+        try gitDo(r.root, &.{ "config", "user.name", "t" });
+        try gitDo(r.root, &.{ "config", "user.email", "t@t" });
+        try gitDo(r.root, &.{ "config", "commit.gpgSign", "false" });
         try r.write("a.txt", "one\n");
         try gitDo(r.root, &.{ "add", "." });
         try gitDo(r.root, &.{ "commit", "-q", "-m", "first" });
