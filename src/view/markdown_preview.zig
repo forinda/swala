@@ -441,7 +441,9 @@ fn drawBlock(v: *View, f: *zui.Ui.Frame, l: Look, blocks: []const md.Block, i: u
             const faces = f.faces;
             f.faces = v.faces;
             defer f.faces = faces;
-            _ = try zui.widgets.richLabel(f, @src(), .{ .x = x + l.code_pad, .y = r.y + l.code_pad, .w = tw - 2 * l.code_pad, .h = r.h - 2 * l.code_pad }, b.body.text, &.{}, .{ .key = i, .selectable = true });
+            // In its language's colors (#331), as the hover card's.
+            const spans = if (v.files) |fs| if (b.lang.len > 0) try @import("../markdown_blocks.zig").codeSpans(v.editor.gpa, fs.set, &v.code_colors, @import("../syntax/languages.zig").byName(b.lang), b.body.text) else &.{} else &.{};
+            _ = try zui.widgets.richLabel(f, @src(), .{ .x = x + l.code_pad, .y = r.y + l.code_pad, .w = tw - 2 * l.code_pad, .h = r.h - 2 * l.code_pad }, b.body.text, spans, .{ .key = i, .selectable = true });
         },
         .rule => try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = r.y, .w = tw, .h = r.h }, .color = c.border } }),
         .image => {

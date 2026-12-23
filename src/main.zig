@@ -1320,7 +1320,7 @@ const App = struct {
             std.fmt.bufPrint(icon_buf[d.len..], "{s}/plugin-icons", .{d}) catch null
         else
             null else null;
-        const ctx: pv.Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = app.userBroken(), .page = page, .icon_dir = icon_dir };
+        const ctx: pv.Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = app.userBroken(), .page = page, .icon_dir = icon_dir, .code_faces = app.view.faces, .code_colors = if (app.view.files) |fs| .{ .gpa = app.gpa, .set = fs.set, .cache = &app.view.code_colors } else null };
         v.plugin_tab_icon = if (v.plugin_tab) v.plugins_state.tabIcon(f, ctx, v.pluginTabId()) else null;
         var outs: [2]pv.Outcome = .{ .{}, .{} };
         if (v.plugins_area) |r| {

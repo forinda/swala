@@ -589,6 +589,29 @@ pub const Set = struct {
         return slot.*.?;
     }
 
+    /// `text`, a snippet in `l` (a hover's signature, a README's code
+    /// block, #401), parsed whole on this thread with `l`'s crash flag up:
+    /// its spans appended to `out`. None when `l` has no grammar, it
+    /// crashed swala last time, or its queries don't compile.
+    pub fn snippet(set: *Set, gpa: std.mem.Allocator, l: *const languages.Language, text: []const u8, out: *std.ArrayList(Span)) error{OutOfMemory}!void {
+        const h = set.highlighter(l) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return,
+        };
+        const p = set.parser(l) catch return;
+        var rope = try Rope.init(gpa, text);
+        defer rope.deinit();
+        const name = l.names[0];
+        if (set.flags) |f| f.enter(name);
+        var tree = p.parse(&rope, null) catch {
+            if (set.flags) |f| f.leave(name);
+            return;
+        };
+        if (set.flags) |f| f.leave(name);
+        defer tree.deinit();
+        try h.spans(gpa, &tree, &rope, 0, text.len, out);
+    }
+
     fn parser(set: *Set, l: *const languages.Language) error{IncompatibleLanguage}!*ts.Parser {
         const slot = &set.parsers[index(l)];
         if (slot.* == null) slot.* = try ts.Parser.init(set.grammar(l) orelse return error.IncompatibleLanguage);

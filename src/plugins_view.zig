@@ -58,6 +58,10 @@ pub const Context = struct {
     /// Where the index's plugin icons are fetched to (#360):
     /// `<cache>/plugin-icons`; null: Browse draws fallbacks.
     icon_dir: ?[]const u8 = null,
+    /// The README's code blocks in their languages' colors (#401).
+    code_colors: ?md_blocks.Colors = null,
+    /// Code blocks' fonts (the editor's).
+    code_faces: ?[]const zui.text.Face = null,
 };
 
 /// What a frame asks of the app.
@@ -614,7 +618,7 @@ pub const State = struct {
             if (s.tab == 0) {
                 if (installed) |p| {
                     if (readme_path) |rp| if (s.readmeOf(ctx, p.id, rp)) |text| {
-                        y = try md_blocks.draw(f, try md.parse(a, text), x, y, width, .{}) + gap;
+                        y = try md_blocks.draw(f, try md.parse(a, text), x, y, width, .{ .code_faces = ctx.code_faces, .colors = ctx.code_colors }) + gap;
                     };
                     y = try contributionsOf(f, p, x, y, width, gap, false);
                 } else if (offered) |e| if (e.kinds.len > 0 or e.languages.len > 0) {
