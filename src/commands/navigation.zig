@@ -18,54 +18,76 @@ pub const commands = [_]Spec{
         .title = "Go to Line…",
         .description = "Open the palette on a field for a line number, and a column after a colon (12:5); Enter moves the caret there.",
         .run = simple(View.goToLine),
+        .in_fields = true,
     },
     .{
         .name = "split_editor",
         .title = "Split Editor",
         .description = "The shown file in a new editor group right of the active one, which gets the keys; each group has its own tabs, and closing its last tab closes it. At most 4 groups.",
         .run = simple(splitEditor),
+        .in_fields = true,
+        .moves = true,
+        .redraw = true,
     },
     .{
         .name = "focus_group_1",
         .title = "Focus First Editor Group",
         .description = "The keys to the first editor group.",
         .run = simple(focusGroup(0)),
+        .in_fields = true,
+        .moves = true,
+        .redraw = true,
     },
     .{
         .name = "focus_group_2",
         .title = "Focus Second Editor Group",
         .description = "The keys to the second editor group, if there is one.",
         .run = simple(focusGroup(1)),
+        .in_fields = true,
+        .moves = true,
+        .redraw = true,
     },
     .{
         .name = "focus_group_3",
         .title = "Focus Third Editor Group",
         .description = "The keys to the third editor group, if there is one.",
         .run = simple(focusGroup(2)),
+        .in_fields = true,
+        .moves = true,
+        .redraw = true,
     },
     .{
         .name = "focus_group_4",
         .title = "Focus Fourth Editor Group",
         .description = "The keys to the fourth editor group, if there is one.",
         .run = simple(focusGroup(3)),
+        .in_fields = true,
+        .moves = true,
+        .redraw = true,
     },
     .{
         .name = "toggle_tab_moves_focus",
         .title = "Toggle Tab Key Moves Focus",
         .description = "Make Tab move the focus between regions instead of typing a tab, or type it again.",
         .run = simple(toggleTabMovesFocus),
+        .in_fields = true,
     },
     .{
         .name = "show_accessibility_help",
         .title = "Show Accessibility Help",
         .description = "Say the keys for moving between regions, the command palette and Tab's mode.",
         .run = simple(showAccessibilityHelp),
+        .in_fields = true,
     },
     .{
         .name = "quick_open",
         .title = "Go to File",
         .description = "Open the palette of the project's files (ignore rules apply), matched as typed: the one chosen opens in a tab.",
         .run = simple(View.quickOpen),
+        .in_fields = true,
+        .over_terminal = true,
+        .opens_palette = true,
+        .key = keyQuickOpen,
     },
 };
 
@@ -87,4 +109,9 @@ fn toggleTabMovesFocus(v: *View) error{}!void {
 
 fn showAccessibilityHelp(v: *View) error{}!void {
     input.showAccessibilityHelp(v);
+}
+
+/// Quick open from a key: the palette on the files, a folder or none.
+fn keyQuickOpen(v: *View, _: []const u8) Error!void {
+    try v.openPalette(.files);
 }

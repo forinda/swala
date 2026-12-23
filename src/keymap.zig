@@ -32,203 +32,46 @@ pub const Preset = @import("config.zig").KeymapPreset;
 
 const log = std.log.scoped(.swala);
 
-/// What a binding does.
-pub const Action = union(enum) {
-    /// Run an editor command as the local user.
-    command: Editor.Command,
-    /// Save the file.
-    save,
-    /// Put the selected text on the clipboard.
-    copy,
-    /// Copy, then delete the selected text.
-    cut,
-    /// Insert the clipboard's text at each selection.
-    paste,
-    /// Set an option (`Options.set`).
-    option: struct { name: []const u8, value: std.json.Value },
-    /// Open the find bar, its query field focused.
-    open_find,
-    /// Open the find bar with its replacement field.
-    open_replace,
-    /// Open the command palette.
-    open_palette,
-    /// Open the project search panel.
-    open_project_search,
-    /// Go to the definition of what's at the caret (a language server's).
-    go_to_definition,
-    peek_definition,
-    /// Show what a language server says about what's at the caret.
-    show_hover,
-    /// List where what's at the caret is used (a language server's, #261).
-    find_references,
-    /// Rename what's at the caret across files (a language server's).
-    rename_symbol,
-    /// Show the code actions a language server offers at the caret.
-    code_actions,
-    /// Show the signature of the call at the caret (#262).
-    trigger_signature_help,
-    /// Go to a symbol of the file, from the palette.
-    go_to_symbol,
-    /// Go to a symbol of the workspace, from the palette.
-    go_to_workspace_symbol,
-    /// Show or hide the Outline in the side bar.
-    toggle_outline,
-    /// Format the file through its language server.
-    format_document,
-    /// Format the selection through the file's language server.
-    format_selection,
-    /// Show or hide the problems panel.
-    toggle_problems,
-    toggle_output,
-    /// Show the terminal dock and give it the keys, or hide it (#93).
-    toggle_terminal,
-    /// Open another terminal in the dock (#93).
-    new_terminal,
-    /// Pick a terminal profile and open a terminal running it (#311).
-    new_terminal_with_profile,
-    /// The Plugins view in the side bar (#348).
-    show_plugins,
-    /// Show or hide the bottom panel (#145; Problems, later the terminal).
-    toggle_panel,
-    toggle_maximized_panel,
-    select_theme,
-    /// Go to Line (#193): the palette on a field for line[:column].
-    go_to_line,
-    /// Pipe selections through a command (#53): its command line asked.
-    pipe_selections,
-    select_font,
-    select_ui_font,
-    reload_plugins,
-    /// Show the explorer and give it the keys (#145).
-    focus_explorer,
-    /// Show the problems panel and give it the keys (#145).
-    focus_problems,
-    /// The next, previous change against HEAD; what the one at the caret
-    /// was (#23).
-    next_change,
-    previous_change,
-    show_change,
-    /// The file against HEAD, inline or side by side (#24).
-    open_diff,
-    /// The change at the caret (or the diff view's row) back to HEAD's
-    /// lines (#156).
-    revert_change,
-    revert_file,
-    /// Every changed file's changes against HEAD in one list (#156).
-    review_changes,
-    /// The change at the caret (or Review Changes' row) staged (#202).
-    stage_change,
-    /// The change at the caret (or the row) unstaged (#202).
-    unstage_change,
-    /// The whole file staged (#202).
-    stage_file,
-    /// The whole file unstaged (#202).
-    unstage_file,
-    /// The shown file in a new editor group right of the active one
-    /// (#188; VS Code's Ctrl+\\).
-    split_editor,
-    markdown_preview,
-    markdown_preview_toggle,
-    trigger_completion,
-    /// The keys to the first to fourth editor group (#188).
-    focus_group_1,
-    focus_group_2,
-    focus_group_3,
-    focus_group_4,
-    /// Tab moves the focus between regions instead of typing a tab, or
-    /// types it again (#148; VS Code's Ctrl+M).
-    toggle_tab_moves_focus,
-    /// A file's concealed values (.env's) shown, or hidden again (#220).
-    toggle_conceal,
-    /// The keys a keyboard or screen reader user needs, said (#148).
-    show_accessibility_help,
-    /// The text bigger, smaller, or back to `font_size` (#88).
-    zoom_in,
-    zoom_out,
-    zoom_reset,
-    window_zoom_in,
-    window_zoom_out,
-    window_zoom_reset,
-    /// Show or hide the explorer side bar (#120).
-    toggle_explorer,
-    /// The explorer's New File, New Folder, Refresh and Collapse All (#355).
-    new_file_in_explorer,
-    new_folder_in_explorer,
-    refresh_explorer,
-    collapse_explorer,
-    toggle_source_control,
-    /// The branch picker (#421), Source Control shown.
-    switch_branch,
-    /// Every remote fetched, on a thread (#451).
-    fetch,
-    /// The branch pushed, or published (#452).
-    push,
-    /// Pushed over the remote's branch where last fetched (#452).
-    force_push,
-    /// Every tag the remote lacks pushed (#465).
-    push_tags,
-    /// The upstream fetched, the branch fast-forwarded (#453).
-    pull,
-    /// Pulled, then pushed (#453).
-    sync,
-    /// A branch with no upstream pushed and made to track it (#453).
-    publish_branch,
-    /// Stashes (#431): the Stash dialog, and the newest stash applied,
-    /// popped, dropped (asked) or shown.
-    stash,
-    stash_apply,
-    stash_pop,
-    stash_drop,
-    commit,
-    /// Continue, Skip or Abort the merge, rebase, cherry-pick, revert or
-    /// bisect under way (#428).
-    continue_operation,
-    skip_operation,
-    abort_operation,
-    show_stash,
-    /// The palette of the repository's worktrees (#444).
-    switch_worktree,
-    /// The Remotes popup (#454), Source Control shown.
-    manage_remotes,
-    /// A rebase's todo as its list, or its text (#430).
-    rebase_list_toggle,
-    /// The branch picker, a branch chosen rebased onto with `git rebase -i` (#430).
-    rebase_onto,
-    trust_folder,
-    restrict_folder,
-    /// File › Open Folder…: the folder dialog; the folder chosen is the project (#121).
-    open_folder,
-    /// Open the settings window (#82).
-    open_settings,
-    /// Help › Welcome: the Welcome tab (#122).
-    show_welcome,
-    /// Help › About swala: the About tab (#317).
-    show_about,
-    /// Show the next open file's tab (#117), wrapping.
-    next_tab,
-    /// Show the previous open file's tab, wrapping.
-    previous_tab,
-    /// Close the file shown (asking first when it has changes).
-    close_tab,
-    /// Close every tab of the group but the one shown.
-    close_other_tabs,
-    /// Close the tabs right of the one shown.
-    close_tabs_to_right,
-    /// Close every tab of the group (VS Code's Ctrl+K Ctrl+W).
-    close_all_tabs,
-    /// The file used before the one shown (#142); held, each press one
-    /// further back, Ctrl let go keeping it.
-    switch_tab,
-    /// `switch_tab` from the other end: the file used longest ago.
-    switch_tab_back,
-    /// Open again the file closed last (#142).
-    reopen_closed_tab,
-    /// Open the palette of the project's files (#118).
-    quick_open,
-    /// An untitled file in a new tab (#119).
-    new_file,
-    /// The desktop's open dialog; each file chosen opens in a tab (#119).
-    open_file,
+/// What a binding does (#482): the built-ins below, then every command
+/// whose entry says `action` (`commands/<area>.zig`), by its name.
+pub const Action = blk: {
+    @setEvalBranchQuota(200_000);
+    const all = @import("commands.zig").all;
+    var count = builtins.len;
+    for (all) |c| count += @intFromBool(c.action);
+    var names: [count][]const u8 = undefined;
+    var types: [count]type = undefined;
+    for (builtins, 0..) |b, i| {
+        names[i] = b[0];
+        types[i] = b[1];
+    }
+    var i = builtins.len;
+    for (all) |c| if (c.action) {
+        names[i] = c.name;
+        types[i] = void;
+        i += 1;
+    };
+    const Tag = @Enum(u8, .exhaustive, &names, &std.simd.iota(u8, count));
+    break :blk @Union(.auto, Tag, &names, &types, &@splat(.{}));
+};
+
+/// The actions that aren't registry commands: they need the frame (the
+/// clipboard, the focus) or carry a value.
+const builtins = [_]struct { []const u8, type }{
+    // Run an editor command as the local user.
+    .{ "command", Editor.Command },
+    // Put the selected text on the clipboard.
+    .{ "copy", void },
+    // Copy, then delete the selected text.
+    .{ "cut", void },
+    // Insert the clipboard's text at each selection.
+    .{ "paste", void },
+    // `set_option` from keymap.json.
+    .{ "option", struct { name: []const u8, value: std.json.Value } },
+    .{ "open_find", void },
+    .{ "open_replace", void },
+    .{ "open_palette", void },
+    .{ "open_project_search", void },
 };
 
 /// One key with the modifiers held, as bound. Caps Lock and Num Lock
@@ -491,11 +334,11 @@ pub const Keymap = struct {
     pub fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "go_to_line", "pipe_selections", "peek_definition", "show_hover", "find_references", "rename_symbol", "code_actions", "trigger_signature_help", "go_to_symbol", "go_to_workspace_symbol", "toggle_outline", "format_document", "format_selection", "toggle_problems", "toggle_output", "toggle_terminal", "new_terminal", "new_terminal_with_profile", "show_plugins", "toggle_panel", "toggle_maximized_panel", "select_theme", "select_font", "select_ui_font", "reload_plugins", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "window_zoom_in", "window_zoom_out", "window_zoom_reset", "next_change", "previous_change", "show_change", "open_diff", "revert_change", "revert_file", "review_changes", "stage_change", "unstage_change", "stage_file", "unstage_file", "split_editor", "markdown_preview", "markdown_preview_toggle", "trigger_completion", "focus_group_1", "focus_group_2", "focus_group_3", "focus_group_4", "toggle_tab_moves_focus", "toggle_conceal", "show_accessibility_help", "toggle_explorer", "new_file_in_explorer", "new_folder_in_explorer", "refresh_explorer", "collapse_explorer", "toggle_source_control", "switch_branch", "fetch", "push", "force_push", "push_tags", "pull", "sync", "publish_branch", "commit", "continue_operation", "skip_operation", "abort_operation", "stash", "stash_apply", "stash_pop", "stash_drop", "show_stash", "switch_worktree", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "close_other_tabs", "close_tabs_to_right", "close_all_tabs", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome", "show_about" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "find_references", "rename_symbol", "code_actions", "trigger_signature_help", "go_to_symbol", "go_to_workspace_symbol", "toggle_outline", "format_document", "format_selection", "toggle_problems", "toggle_output", "toggle_terminal", "new_terminal", "new_terminal_with_profile", "show_plugins", "toggle_panel", "toggle_maximized_panel", "select_theme", "reload_plugins", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "window_zoom_in", "window_zoom_out", "window_zoom_reset", "next_change", "previous_change", "show_change", "open_diff", "revert_change", "revert_file", "review_changes", "stage_change", "unstage_change", "stage_file", "unstage_file", "split_editor", "markdown_preview", "markdown_preview_toggle", "trigger_completion", "focus_group_1", "focus_group_2", "focus_group_3", "focus_group_4", "toggle_tab_moves_focus", "toggle_conceal", "show_accessibility_help", "toggle_explorer", "new_file_in_explorer", "new_folder_in_explorer", "refresh_explorer", "collapse_explorer", "toggle_source_control", "switch_branch", "fetch", "push", "force_push", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "close_other_tabs", "close_tabs_to_right", "close_all_tabs", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome", "show_about" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
-                if (std.mem.eql(u8, name, "manage_remotes")) return .manage_remotes;
-                if (std.mem.eql(u8, name, "rebase_list_toggle")) return .rebase_list_toggle;
-                if (std.mem.eql(u8, name, "rebase_onto")) return .rebase_onto;
+                // An action without a value: a built-in or a command's.
+                const tag = std.meta.stringToEnum(std.meta.Tag(Action), name) orelse return error.UnknownCommand;
+                inline for (@typeInfo(Action).@"union".field_names, @typeInfo(Action).@"union".field_types) |n, T| {
+                    if (T == void and std.mem.eql(u8, n, @tagName(tag))) return @unionInit(Action, n, {});
+                }
                 return error.UnknownCommand;
             },
             .object => |o| {

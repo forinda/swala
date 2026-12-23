@@ -18,6 +18,8 @@ pub const commands = [_]Spec{
         .description = "Show the terminal dock and give its terminal the keys (one opened if none is), or hide it and give the text the keys back.",
         .run = simple(View.toggleTerminal),
         .who = .person,
+        .in_fields = true,
+        .over_terminal = true,
     },
     .{
         .name = "new_terminal",
@@ -25,6 +27,8 @@ pub const commands = [_]Spec{
         .description = "Open another terminal in the dock: the shell in the folder open, in the environment language servers get.",
         .run = simple(View.newTerminal),
         .who = .person,
+        .in_fields = true,
+        .over_terminal = true,
     },
     .{
         .name = "new_terminal_with_profile",
@@ -32,5 +36,8 @@ pub const commands = [_]Spec{
         .description = "Pick a terminal profile (terminal.profiles, else the shells in /etc/shells) in the palette and open a terminal running it.",
         .run = simple(View.newTerminalWithProfile),
         .who = .person,
+        .in_fields = true,
+        .over_terminal = true,
+        .opens_palette = true,
     },
 };

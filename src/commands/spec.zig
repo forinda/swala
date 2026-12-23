@@ -59,6 +59,10 @@ pub const Call = struct {
 
 pub const Run = *const fn (v: *View, c: Call) Error!?[]const u8;
 
+/// What a key (or a menu item) bound to the command does, when not
+/// `run` as the person with no arguments.
+pub const Key = *const fn (v: *View, name: []const u8) Error!void;
+
 pub const Spec = struct {
     name: []const u8,
     description: []const u8,
@@ -69,6 +73,27 @@ pub const Spec = struct {
     args: []const u8 = schema(struct {}),
     run: Run,
     who: Who = .anyone,
+    /// A `keymap.Action` too: keymap.json and the menus bind it by name.
+    /// Needs no arguments.
+    action: bool = true,
+    /// What its key does in `run`'s place.
+    key: ?Key = null,
+    /// Its key runs again while held (zoom, the next tab or change).
+    repeats: bool = false,
+    /// Its key moves the selection or changes the text: the view follows.
+    moves: bool = false,
+    /// Its key draws a new frame at once.
+    redraw: bool = false,
+    /// It opens the palette: the focus goes back where it was when it
+    /// closes, and what's typed after its key goes to the palette.
+    opens_palette: bool = false,
+    /// Its key runs while a field other than the text has the keys (the
+    /// find bar, the palette, project search: `FindBar.runsInFields`).
+    in_fields: bool = false,
+    /// Its key runs over the terminal (`input.terminalPasses`).
+    over_terminal: bool = false,
+    /// It acts on the text: nothing while no text shows (`input.editsText`).
+    edits_text: bool = false,
 };
 
 /// The keys moved back to the text after an agent's toggle or focus.

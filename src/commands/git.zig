@@ -19,6 +19,7 @@ pub const commands = [_]Spec{
         .title = "Switch Branch…",
         .description = "Show Source Control's branch picker: switch to a branch (refused when local changes would be lost), make one from the current branch, rename, delete or fast-forward one.",
         .run = simple(@import("../view/branches.zig").request),
+        .in_fields = true,
     },
     .{
         .name = "fetch",
@@ -26,6 +27,7 @@ pub const commands = [_]Spec{
         .description = "Fetch every remote of the project's Git repository in the background, over HTTPS or SSH: their branches updated under refs/remotes, progress in the status bar (pressed, it cancels), what moved said when done.",
         .run = simple(fetching.request),
         .who = .trusted_folder,
+        .in_fields = true,
     },
     .{
         .name = "push",
@@ -33,6 +35,7 @@ pub const commands = [_]Spec{
         .description = "Push the branch checked out to its upstream in the background (over HTTPS or SSH), refused when the remote's branch has commits it doesn't (pull first); a branch with no upstream is published: pushed under its name to origin and made to track it.",
         .run = simple(fetching.requestPush),
         .who = .trusted_folder,
+        .in_fields = true,
     },
     .{
         .name = "push_tags",
@@ -40,6 +43,7 @@ pub const commands = [_]Spec{
         .description = "Push every tag the remote lacks in the background (as git push --tags): an annotated tag with what it points at; one the remote has at another commit is left there and said.",
         .run = simple(fetching.requestPushTags),
         .who = .trusted_folder,
+        .in_fields = true,
     },
     .{
         .name = "pull",
@@ -47,6 +51,7 @@ pub const commands = [_]Spec{
         .description = "Pull the branch checked out: its upstream's remote fetched in the background, then the branch fast-forwarded to its upstream (refused, naming the files, when local changes or unsaved edits would be lost); a branch that has diverged is said and left to git to merge or rebase.",
         .run = simple(fetching.requestPull),
         .who = .trusted_folder,
+        .in_fields = true,
     },
     .{
         .name = "sync",
@@ -54,6 +59,7 @@ pub const commands = [_]Spec{
         .description = "Pull, then push the branch checked out, saying both in one notice; nothing is pushed when the pull stops (diverged, or a change in the way). Source Control's Sync button says what it will do: Pull 1, then push 2.",
         .run = simple(fetching.requestSync),
         .who = .trusted_folder,
+        .in_fields = true,
     },
     .{
         .name = "publish_branch",
@@ -61,6 +67,7 @@ pub const commands = [_]Spec{
         .description = "Publish the branch checked out, which has no upstream: pushed under its name to origin (or the only remote) and made to track it. A branch that tracks one already is said and left alone.",
         .run = simple(fetching.requestPublish),
         .who = .trusted_folder,
+        .in_fields = true,
     },
     .{
         .name = "force_push",
@@ -68,6 +75,7 @@ pub const commands = [_]Spec{
         .description = "Push the branch checked out over the remote's branch, but only if that is still where it was last fetched (as git push --force-with-lease): work pushed by others since is never overwritten.",
         .run = simple(fetching.requestForcePush),
         .who = .person,
+        .in_fields = true,
     },
     .{
         .name = "commit",
@@ -76,6 +84,8 @@ pub const commands = [_]Spec{
         .args = spec.schema(struct { message: []const u8 = "", amend: bool = false }),
         .run = commit,
         .who = .trusted_repo,
+        .in_fields = true,
+        .key = keyCommit,
     },
     .{
         .name = "continue_operation",
@@ -83,6 +93,8 @@ pub const commands = [_]Spec{
         .description = "Continue the merge, rebase, cherry-pick, revert or git am under way (git's own --continue, taking the message git prepared), once no file is in conflict; Source Control's bar says what's under way. Only in a trusted folder, with git on PATH.",
         .run = sequence,
         .who = .trusted_repo,
+        .in_fields = true,
+        .key = keySequence,
     },
     .{
         .name = "skip_operation",
@@ -90,6 +102,8 @@ pub const commands = [_]Spec{
         .description = "Skip the commit a rebase, cherry-pick, revert or git am stopped at (git's --skip). Only in a trusted folder, with git on PATH.",
         .run = sequence,
         .who = .trusted_repo,
+        .in_fields = true,
+        .key = keySequence,
     },
     .{
         .name = "abort_operation",
@@ -97,6 +111,8 @@ pub const commands = [_]Spec{
         .description = "Abort the merge, rebase, cherry-pick, revert or git am under way, back to where it started (git's --abort); a bisect ends with git bisect reset. Only in a trusted folder, with git on PATH.",
         .run = sequence,
         .who = .trusted_repo,
+        .in_fields = true,
+        .key = keySequence,
     },
     .{
         .name = "stash",
@@ -105,6 +121,8 @@ pub const commands = [_]Spec{
         .args = spec.schema(struct { message: []const u8 = "", include_untracked: bool = false, keep_index: bool = false, staged: bool = false }),
         .run = stashes,
         .who = .trusted_repo,
+        .in_fields = true,
+        .key = keyStash,
     },
     .{
         .name = "stash_apply",
@@ -113,6 +131,8 @@ pub const commands = [_]Spec{
         .args = spec.schema(struct { index: u32 = 0 }),
         .run = stashes,
         .who = .trusted_repo,
+        .in_fields = true,
+        .key = keyStash,
     },
     .{
         .name = "stash_pop",
@@ -121,6 +141,8 @@ pub const commands = [_]Spec{
         .args = spec.schema(struct { index: u32 = 0 }),
         .run = stashes,
         .who = .trusted_repo,
+        .in_fields = true,
+        .key = keyStash,
     },
     .{
         .name = "stash_drop",
@@ -129,6 +151,8 @@ pub const commands = [_]Spec{
         .args = spec.schema(struct { index: u32 = 0 }),
         .run = stashes,
         .who = .trusted_repo,
+        .in_fields = true,
+        .key = keyStash,
     },
     .{
         .name = "show_stash",
@@ -136,24 +160,30 @@ pub const commands = [_]Spec{
         .description = "Show stash index's changes (0, the newest, by default) in Review Changes, read-only.",
         .args = spec.schema(struct { index: u32 = 0 }),
         .run = stashes,
+        .in_fields = true,
+        .key = keyStash,
     },
     .{
         .name = "switch_worktree",
         .title = "Switch Worktree…",
         .description = "List the repository's worktrees in the palette (each by its folder and branch, the current one marked, one whose folder is gone said); one chosen opens its folder as Open Folder does.",
         .run = simple(@import("../view/worktrees.zig").request),
+        .in_fields = true,
+        .opens_palette = true,
     },
     .{
         .name = "manage_remotes",
         .title = "Git: Manage Remotes…",
         .description = "Show the Remotes popup under Source Control's branch row: each remote with its fetch and push URLs; add one, rename or remove one (asked first).",
         .run = remotes,
+        .in_fields = true,
     },
     .{
         .name = "list_remotes",
         .title = null,
         .description = "The project's Git remotes, by name, with their fetch URL and push URL (pushurl, else url), as git remote -v lists them.",
         .run = remotes,
+        .action = false,
     },
     .{
         .name = "add_remote",
@@ -162,6 +192,7 @@ pub const commands = [_]Spec{
         .args = spec.schema(struct { name: []const u8, url: []const u8 }),
         .run = remotes,
         .who = .trusted_folder,
+        .action = false,
     },
     .{
         .name = "rename_remote",
@@ -170,6 +201,7 @@ pub const commands = [_]Spec{
         .args = spec.schema(struct { name: []const u8, new_name: []const u8 }),
         .run = remotes,
         .who = .trusted_folder,
+        .action = false,
     },
     .{
         .name = "remove_remote",
@@ -178,24 +210,29 @@ pub const commands = [_]Spec{
         .args = spec.schema(struct { name: []const u8 }),
         .run = remotes,
         .who = .trusted_folder,
+        .action = false,
     },
     .{
         .name = "toggle_source_control",
         .title = "Toggle Source Control",
         .description = "Show or hide the Source Control view: what changed in the project's Git repository, staged and not; a file chosen opens.",
         .run = simple(View.toggleSourceControl),
+        .in_fields = true,
     },
     .{
         .name = "rebase_list_toggle",
         .title = "Git: Toggle Rebase Todo List",
         .description = "A rebase's todo (git-rebase-todo) shown as its text as written, or as its list again: commits as rows, each command a dropdown.",
         .run = simple(@import("../view/rebase_list.zig").toggle),
+        .in_fields = true,
+        .redraw = true,
     },
     .{
         .name = "rebase_onto",
         .title = "Git: Rebase onto…",
         .description = "Open Source Control's branch picker to rebase the current branch onto the branch chosen, with `git rebase -i` and swala as its editor (its todo opens as a list; closing its tab hands it back). Only in a trusted folder.",
         .run = simple(@import("../view/rebasing.zig").request),
+        .in_fields = true,
     },
 };
 
@@ -285,4 +322,18 @@ fn remotes(v: *View, c: Call) Error!?[]const u8 {
         },
     };
     return null;
+}
+
+/// Committing from a key: Source Control's message box.
+fn keyCommit(v: *View, _: []const u8) Error!void {
+    try @import("../view/committing.zig").request(v, v.scm.box.message.items, v.scm.box.amend, true);
+}
+
+fn keyStash(v: *View, name: []const u8) Error!void {
+    try @import("../view/stashes.zig").fromKey(v, name);
+}
+
+fn keySequence(v: *View, name: []const u8) Error!void {
+    const seq = @import("../view/sequencing.zig");
+    try seq.act(v, if (std.mem.eql(u8, name, "continue_operation")) .proceed else if (std.mem.eql(u8, name, "skip_operation")) .skip else .abort);
 }

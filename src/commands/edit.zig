@@ -111,7 +111,7 @@ const editor: []const Spec = blk: {
             if (a.default_value_ptr == null) break true;
         } else false;
         const title: ?[]const u8 = if (@hasField(@TypeOf(titles), name)) @field(titles, name) else if (required) null else @compileError("no palette title for the command " ++ name ++ " (null leaves it out)");
-        out = out ++ [_]Spec{.{ .name = name, .title = title, .description = @field(descriptions, name), .args = spec.schema(T), .run = editorRun }};
+        out = out ++ [_]Spec{.{ .name = name, .title = title, .description = @field(descriptions, name), .args = spec.schema(T), .run = editorRun, .action = false }};
     }
     break :blk out;
 };
@@ -122,6 +122,7 @@ const view_ones = [_]Spec{
         .title = null,
         .description = "The completion popup's rows as shown (label, kind, detail), best first; trigger_completion opens it.",
         .run = complete,
+        .action = false,
     },
     .{
         .name = "accept_completion",
@@ -129,6 +130,7 @@ const view_ones = [_]Spec{
         .description = "Accept the completion popup's row `index` (from complete): its text in place of the word, with its imports.",
         .args = spec.schema(struct { index: u32 }),
         .run = acceptCompletion,
+        .action = false,
     },
     .{
         .name = "pipe_selections",
@@ -143,18 +145,23 @@ const view_ones = [_]Spec{
         .title = null,
         .description = "What the last pipe_selections did: done, replaced, kept, dropped, skipped (edited meanwhile), failed, and why.",
         .run = pipeResult,
+        .action = false,
     },
     .{
         .name = "trigger_completion",
         .title = "Trigger Suggest",
         .description = "Open completion at the caret: the file's language server's suggestions, else words from the open files.",
         .run = simple(@import("../view/completion.zig").trigger),
+        .in_fields = true,
+        .edits_text = true,
+        .moves = true,
     },
     .{
         .name = "toggle_conceal",
         .title = "Toggle Concealed Values",
         .description = "Show the shown file's concealed values (a .env file's), or hide them again.",
         .run = simple(toggleConceal),
+        .in_fields = true,
     },
 };
 
