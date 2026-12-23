@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MIT
+//! Panels and pages (#482's area): problems, output, project search, welcome, about, Markdown preview.
+
+const std = @import("std");
+const spec = @import("spec.zig");
+const Spec = spec.Spec;
+const Call = spec.Call;
+const Error = spec.Error;
+const simple = spec.simple;
+const asAuthor = spec.asAuthor;
+const View = @import("../view.zig").View;
+const Buffer = @import("../Buffer.zig");
+
+pub const commands = [_]Spec{
+    .{
+        .name = "search_project",
+        .title = null,
+        .description = "Search every file in the folder (ignore rules apply) for `query`, as the project search panel does; read the results with project_results.",
+        .args = spec.schema(struct { query: []const u8, regex: bool = false, case_sensitive: bool = false, whole_word: bool = false, files: []const u8 = "" }),
+        .run = searchProject,
+    },
+    .{
+        .name = "replace_project",
+        .title = null,
+        .description = "Replace every match of the finished project search with `with` ($1, ${name} fill from groups), one undo step per file; files changed since the search are left alone. Returns what changed.",
+        .args = spec.schema(struct { with: []const u8 }),
+        .run = replaceProject,
+    },
+    .{
+        .name = "project_results",
+        .title = null,
+        .description = "The project search's results so far: done, files searched, matches (path, line, column, text).",
+        .run = projectResults,
+    },
+    .{
+        .name = "toggle_problems",
+        .title = "Toggle Problems",
+        .description = "Show or hide the problems panel: the errors, warnings and infos of the open files.",
+        .run = simple(View.toggleProblems),
+    },
+    .{
+        .name = "toggle_output",
+        .title = "Toggle Output",
+        .description = "Show or hide Output: what swala, its language servers and its plugins said.",
+        .run = simple(View.toggleOutput),
+    },
+    .{
+        .name = "toggle_panel",
+        .title = "Toggle Panel",
+        .description = "Show or hide the bottom panel (the problems).",
+        .run = simple(View.toggleProblems),
+    },
+    .{
+        .name = "toggle_maximized_panel",
+        .title = "Toggle Maximized Panel",
+        .description = "Give the bottom panes the text's room, or give it back (opens the problems when no pane is open).",
+        .run = simple(View.toggleMaximizedPanel),
+    },
+    .{
+        .name = "focus_problems",
+        .title = "Focus Problems",
+        .description = "Show the problems panel and give it the keys.",
+        .run = simple(View.focusProblems),
+    },
+    .{
+        .name = "markdown_preview",
+        .title = "Open Markdown Preview to the Side",
+        .description = "The shown Markdown file's preview in a new editor group right of the text, following its scroll; the keys stay with the text.",
+        .run = simple(View.markdownPreview),
+    },
+    .{
+        .name = "markdown_preview_toggle",
+        .title = "Toggle Markdown Preview",
+        .description = "The shown Markdown file's preview in the text's place, or the text again.",
+        .run = simple(View.toggleMarkdownPreview),
+    },
+    .{
+        .name = "show_welcome",
+        .title = "Welcome",
+        .description = "Show the Welcome tab: ways to start and the folders and files opened lately.",
+        .run = simple(View.showWelcome),
+    },
+    .{
+        .name = "show_about",
+        .title = "About swala",
+        .description = "Show the About swala tab: swala, its build and the system, as swala --info prints them, with a Copy button.",
+        .run = simple(View.showAbout),
+    },
+    .{
+        .name = "problems",
+        .title = null,
+        .description = "The errors, warnings and infos of the open files, from every source: path, line and column (from 1, columns in code points), severity, message, source.",
+        .run = problems,
+    },
+};
+
+fn problems(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    const p = @import("../problems_panel.zig");
+    return try p.json(c.arena, try p.collect(c.arena, try p.docsOf(c.arena, v.files, v.document)));
+}
+
+fn searchProject(v: *View, c: Call) Error!?[]const u8 {
+    const o = c.args;
+    const q = o.get("query") orelse return error.BadArguments;
+    if (q != .string or q.string.len == 0) return error.BadArguments;
+    // Every argument checked before anything changes.
+    var it = o.iterator();
+    while (it.next()) |kv| {
+        const known = for ([_][]const u8{ "query", "regex", "case_sensitive", "whole_word", "files" }) |k| {
+            if (std.mem.eql(u8, k, kv.key_ptr.*)) break true;
+        } else false;
+        if (!known) return error.BadArguments;
+    }
+    var flags: [3]bool = .{ false, false, false };
+    inline for (.{ "regex", "case_sensitive", "whole_word" }, &flags) |flag, *on| {
+        if (o.get(flag)) |b| on.* = if (b == .bool) b.bool else return error.BadArguments;
+    }
+    var files: []const u8 = "";
+    if (o.get("files")) |g| files = if (g == .string) g.string else return error.BadArguments;
+    var p = &v.project;
+    p.regex, p.case_sensitive, p.whole_word = flags;
+    const gpa = v.editor.gpa;
+    p.query.clearRetainingCapacity();
+    try p.query.appendSlice(gpa, q.string);
+    p.files.clearRetainingCapacity();
+    try p.files.appendSlice(gpa, files);
+    p.open = true;
+    p.restart(v) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            std.log.scoped(.swala).warn("search_project: {t}", .{e});
+            return error.NotStarted;
+        },
+    };
+    if (p.invalid) return error.BadArguments;
+    return "{\"started\":true}";
+}
+
+fn replaceProject(v: *View, c: Call) Error!?[]const u8 {
+    const o = c.args;
+    const with = o.get("with") orelse return error.BadArguments;
+    if (with != .string or o.count() != 1) return error.BadArguments;
+    const p = &v.project;
+    if (p.search == null) return error.BadArguments; // nothing searched
+    try p.poll(v.editor.gpa);
+    if (!p.progress.done) return error.Busy;
+    p.with.clearRetainingCapacity();
+    try p.with.appendSlice(v.editor.gpa, with.string);
+    const ran = p.replaceAll(v, c.arena, c.author) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            std.log.scoped(.swala).warn("replace_project: {t}", .{e});
+            return error.NotStarted;
+        },
+    };
+    const out = ran orelse return error.NotStarted; // no files to edit
+    return std.fmt.allocPrint(c.arena, "{f}", .{std.json.fmt(out, .{})}) catch return error.OutOfMemory;
+}
+
+fn projectResults(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    return v.project.json(v.editor.gpa, c.arena) catch return error.OutOfMemory; // writing to memory
+}
