@@ -101,6 +101,7 @@ pub const menus = [_]Menu{
         act("Go to Symbol in File…", .go_to_symbol),
         act("Go to Symbol in Workspace…", .go_to_workspace_symbol),
         act("Go to Definition", .go_to_definition),
+        act("Peek Definition", .peek_definition),
         act("Show Hover", .show_hover),
         act("Find References", .find_references),
         act("Rename Symbol…", .rename_symbol),

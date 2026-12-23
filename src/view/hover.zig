@@ -352,6 +352,12 @@ pub fn takeFromServers(v: *View, f: *zui.Ui.Frame, text: zui.Id) !bool {
         return false;
     };
     const path = j.buf[0..j.path.len];
+    // Peeked at (#402): its panel under the caret, the file left as it is.
+    if (j.peek) {
+        v.peek = .{ .start = j.start, .end = j.end, .path_len = path.len };
+        @memcpy(v.peek.?.buf[0..path.len], path);
+        return false;
+    }
     const here = if (v.files) |fs|
         (if (fs.find(path)) |o| v.document == &o.doc else false)
     else if (v.document) |d| std.mem.eql(u8, d.target, path) else false;

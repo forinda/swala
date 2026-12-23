@@ -545,6 +545,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             f.focusAfter(ProjectPanel.queryId(f), ei);
         },
         .go_to_definition => if (!k.repeat) try v.goToDefinition(),
+        .peek_definition => if (!k.repeat) try @import("peek.zig").peekDefinition(v),
         .show_hover => if (!k.repeat) try v.showHover(),
         .find_references => if (!k.repeat) try v.findReferences(),
         .rename_symbol => if (!k.repeat) try v.renameSymbol(),
