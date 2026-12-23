@@ -285,7 +285,7 @@ test "commit (#479 review): the branch moved while a hook ran: nothing committed
     var r: Rig = undefined;
     try r.init(true, true);
     defer r.deinit();
-    try r.hook("pre-commit", "#!/bin/sh\nunset GIT_INDEX_FILE\nc=$(git commit-tree 'HEAD^{tree}' -p HEAD -m elsewhere) && git update-ref refs/heads/main \"$c\"\n");
+    try r.hook("pre-commit", "#!/bin/sh\nunset GIT_INDEX_FILE\nc=$(git -c user.name=t -c user.email=t@t commit-tree 'HEAD^{tree}' -p HEAD -m elsewhere) && git update-ref refs/heads/main \"$c\"\n");
     try harness.runJsonForTest(&r.h.view, "{\"commit\": {\"message\": \"mine\"}}");
     try r.settle();
     try std.testing.expectEqualStrings("Not committed: HEAD moved meanwhile.", r.notice());
