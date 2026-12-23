@@ -2602,6 +2602,7 @@ test {
         _ = @import("lsp/Client.zig");
         _ = @import("lsp/Servers.zig");
         _ = @import("jupyter/Socket.zig");
+        _ = @import("jupyter/Kernel.zig");
     }
     _ = @import("find_bar.zig");
     _ = @import("syntax/lexer.zig");

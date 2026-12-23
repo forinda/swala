@@ -69,6 +69,8 @@ pub fn split(frames: []const []const u8) error{Malformed}!Message {
 
 /// What swala reads of a message.
 pub const Decoded = struct {
+    /// The header as sent: the parent header of an answer to it.
+    header: []const u8,
     msg_type: []const u8,
     msg_id: []const u8,
     /// The request it answers or follows; null for none.
@@ -86,6 +88,7 @@ pub fn decode(arena: std.mem.Allocator, key: []const u8, frames: []const []const
     const head = try object(arena, m.parts[0]);
     const parent = try object(arena, m.parts[1]);
     return .{
+        .header = m.parts[0],
         .msg_type = str(head, "msg_type") orelse return error.Malformed,
         .msg_id = str(head, "msg_id") orelse return error.Malformed,
         .parent_id = str(parent, "msg_id"),
@@ -189,6 +192,7 @@ test "wire (#321): a message split at its delimiter, routing ids and buffers kep
     try testing.expectEqual(1, m.buffers.len);
     const d = try decode(arena.allocator(), "secret", &frames);
     try testing.expectEqualStrings("status", d.msg_type);
+    try testing.expectEqualStrings(status_parts[0], d.header);
     try testing.expectEqualStrings("m1", d.msg_id);
     try testing.expectEqualStrings("run-7", d.parent_id.?);
     try testing.expectEqualStrings("idle", d.content.object.get("execution_state").?.string);
