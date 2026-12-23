@@ -273,7 +273,7 @@ fn firstFrom(items: []const Item, pos: usize) usize {
 /// `text` as valid UTF-8 in `arena`, at most `max` bytes (cut at a
 /// character): bytes that aren't UTF-8 as U+FFFD, control characters
 /// (line breaks, tabs) as spaces: drawn and spoken on one line.
-fn clean(arena: std.mem.Allocator, text: []const u8, max: usize) error{OutOfMemory}![]const u8 {
+pub fn clean(arena: std.mem.Allocator, text: []const u8, max: usize) error{OutOfMemory}![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.ensureTotalCapacity(arena, @min(text.len, max));
     var i: usize = 0;

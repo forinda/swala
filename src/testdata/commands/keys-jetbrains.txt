@@ -31,6 +31,7 @@ Ctrl+Equal	zoom_in
 Ctrl+F	open_find
 Ctrl+F12	go_to_symbol
 Ctrl+F4	close_tab
+Ctrl+F8	toggle_breakpoint
 Ctrl+G	go_to_line
 Ctrl+Grave	toggle_terminal
 Ctrl+Home	{"move":{"motion":"doc_start","extend":false}}
@@ -204,6 +205,7 @@ shortcut stage_file	Ctrl+K Alt+A
 shortcut switch_tab	Ctrl+Tab
 shortcut switch_tab_back	Ctrl+Shift+Tab
 shortcut title_case	Ctrl+K T
+shortcut toggle_breakpoint	Ctrl+F8
 shortcut toggle_explorer	Alt+1
 shortcut toggle_output	Ctrl+K Ctrl+H
 shortcut toggle_panel	Ctrl+J

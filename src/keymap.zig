@@ -596,6 +596,7 @@ pub const Keymap = struct {
                 .{ "ctrl+shift+o", null },                                     .{ "ctrl+f12", .go_to_symbol },
                 .{ "ctrl+t", null },                                           .{ "ctrl+alt+shift+n", .go_to_workspace_symbol },
                 .{ "ctrl+shift+i", null },                                     .{ "ctrl+alt+l", .format_document },
+                .{ "f9", null },                                               .{ "ctrl+f8", .toggle_breakpoint },
             },
             // Sublime Text's Linux keymap.
             .sublime => &.{
@@ -606,6 +607,8 @@ pub const Keymap = struct {
                 .{ "f4", .{ .command = .{ .next_problem = .{} } } }, .{ "shift+f4", .{ .command = .{ .previous_problem = .{} } } },
                 .{ "ctrl+alt+up", null },                            .{ "alt+shift+up", .{ .command = .{ .add_cursor = .{ .up = true } } } },
                 .{ "ctrl+alt+down", null },                          .{ "alt+shift+down", .{ .command = .{ .add_cursor = .{} } } },
+                // F9 sorts lines there: no key for breakpoints.
+                .{ "f9", null },
             },
         };
         for (changes) |c| if (c[1]) |a| try bindKnown(&km, c[0], a) else km.unbind(c[0]) catch unreachable;

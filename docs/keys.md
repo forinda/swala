@@ -34,6 +34,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+Shift+P` | The command palette |
 | `Ctrl+Shift+F` | Project search |
 | `F8`, `Shift+F8` | Next, previous problem (`next_problem`, `previous_problem`) |
+| `F9` | Set or take out a breakpoint on each caret's line (`toggle_breakpoint`) |
 | `F12` | Go to definition (`go_to_definition`); also Ctrl+click on a name. Holding Ctrl over a name underlines it and shows its definition's first lines in a card |
 | `Alt+F12` | Peek at the definition (`peek_definition`): its lines in a panel below the caret's line, the file left as it is; the arrows and the wheel scroll it, Enter or a double click goes there, Escape closes it |
 | `Ctrl+K Ctrl+I` | What's at the caret (`show_hover`) |
@@ -122,6 +123,7 @@ The others change only keys of actions swala has, from each editor's Linux keyma
 | Close tab | `Ctrl+F4` (not `Ctrl+W`) | |
 | Next, previous tab | `Alt+Right`, `Alt+Left` (not `Ctrl+PageDown`, `Ctrl+PageUp`) | |
 | Redo | `Ctrl+Shift+Z` only (not `Ctrl+Y`) | |
+| Toggle breakpoint | `Ctrl+F8` (not `F9`) | none (`F9` sorts lines there): the palette's Toggle Breakpoint |
 | Select all matches | | `Alt+F3` (not `Ctrl+Shift+L`) |
 | Split into lines | | `Ctrl+Shift+L` (not `Shift+Alt+I`) |
 | Add a cursor above, below | | `Alt+Shift+Up`, `Alt+Shift+Down` (not `Ctrl+Alt+Up`, `Ctrl+Alt+Down`) |

@@ -25,6 +25,7 @@ with its description and a JSON Schema of its arguments.
 | `align_selections`, `rotate_selections`, `number_selections` | Align in a column, rotate the texts (`backward`), number (`start`, `step`, `width`) |
 | `decorate`, `clear_decorations` | Underline or highlight byte ranges from a `source` (with a `message` and a `hint`), or drop them |
 | `next_problem`, `previous_problem` | Select the next or previous error, warning or info |
+| `toggle_breakpoint`, `edit_breakpoint`, `remove_all_breakpoints`, `list_breakpoints` | Set or take out a breakpoint on a `line` (from 1) of a `path` (absolute; none: the shown file; no line: each caret's); set its `condition`, `hit_condition`, `log_message` or `enabled` (only those given change); take them all out; every breakpoint as JSON with its state |
 | `next_conflict`, `previous_conflict` | The caret to the next or previous merge conflict's `<<<<<<<` line, wrapping |
 | `accept_current`, `accept_incoming`, `accept_both` | Each merge conflict holding a caret becomes its current side (ours), its incoming side (theirs), or both, the markers removed, as one undo step; with none at a caret it says so |
 | `save` | Save the file |

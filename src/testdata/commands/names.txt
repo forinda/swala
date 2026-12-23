@@ -56,6 +56,7 @@ rebase_list_toggle
 rebase_onto
 refresh_explorer
 reload_plugins
+remove_all_breakpoints
 rename_symbol
 reopen_closed_tab
 restrict_folder
@@ -86,6 +87,7 @@ switch_tab
 switch_tab_back
 switch_worktree
 sync
+toggle_breakpoint
 toggle_conceal
 toggle_explorer
 toggle_maximized_panel
