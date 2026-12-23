@@ -1553,6 +1553,7 @@ const App = struct {
             app.gpa.destroy(set);
             return;
         };
+        set.useFileTypes(app.config.file_types);
         icons.set = set;
     }
 
@@ -1924,6 +1925,8 @@ const App = struct {
         };
         app.config.deinit();
         app.config.* = fresh;
+        // The associations the set reads are the new config's (#386).
+        if (icons.set) |s| s.useFileTypes(app.config.file_types);
         if (new_theme) app.reloadTheme();
         if (new_icons) app.useIcons();
         if (new_font) app.reloadFont();

@@ -72,7 +72,8 @@ An icon set's `globs` are rules tried in order before its maps. Each is gitignor
 open: `*`, `?`, `[a-z]`, `**` for any number of folders. A rule without a `/` matches the name at any depth, a leading
 `/` anchors it to the folder's root, and a trailing `/` (or `"kind": "folder"`) takes folders only; `"kind": "file"`
 files only. A rule with a `/` inside matches at any depth too (`src/components` is `**/src/components`). A set takes at
-most 1,024 rules and 4,096 entries in each map; the rest are left out, warned.
+most 1,024 rules and 4,096 entries in each map; the rest are left out, warned. `languages` finds a file's language as
+the editor does: config.json's `file_types` first (`"Zonfile": "zig"` gets the set's `zig` icon), then its name.
 
 A language server is found on `PATH` first, then as `bin/<name>` in the plugin's folder. With a `download` for this
 system (`linux-x86_64`, `linux-aarch64`), a bar over the editor offers it the first time a file of its language opens:

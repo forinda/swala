@@ -1317,17 +1317,23 @@ pub const Config = struct {
 
     /// The language `file_types` gives a file at `path`, if any.
     pub fn languageFor(c: *const Config, path: []const u8) ?*const languages.Language {
-        const base = std.fs.path.basename(path);
-        for (c.file_types) |t| {
-            const hit = if (t.pattern[0] == '.')
-                std.ascii.endsWithIgnoreCase(base, t.pattern)
-            else
-                std.mem.eql(u8, base, t.pattern);
-            if (hit) return languages.byName(t.language);
-        }
-        return null;
+        return languageIn(c.file_types, path);
     }
 };
+
+/// The language `types` (config.json's `file_types`) give `path`, by its
+/// name: a `.suffix` any case, else the whole name; null when none does.
+pub fn languageIn(types: []const FileType, path: []const u8) ?*const languages.Language {
+    const base = std.fs.path.basename(path);
+    for (types) |t| {
+        const hit = if (t.pattern[0] == '.')
+            std.ascii.endsWithIgnoreCase(base, t.pattern)
+        else
+            std.mem.eql(u8, base, t.pattern);
+        if (hit) return languages.byName(t.language);
+    }
+    return null;
+}
 
 /// Every setting's key, as config.json writes it.
 pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.profiles", "terminal.default_profile", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "git.autofetch", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
