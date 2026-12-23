@@ -740,7 +740,7 @@ pub fn walkProject(v: *View, a: std.mem.Allocator) !?[]const []const u8 {
 
 /// Opens the palette listing `mode`'s items: from one list to the
 /// other, its own from an empty query.
-pub fn openPalette(v: *View, mode: @TypeOf(@as(View, undefined).palette_mode)) !void {
+pub fn openPalette(v: *View, mode: view_mod.PaletteMode) !void {
     if (mode != v.palette_mode) v.palette_query.clearRetainingCapacity();
     v.palette_mode = mode;
     if (mode == .files) try v.listProjectFiles();
@@ -1324,30 +1324,34 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         v.theme_pick.active = false;
         v.theme_pick.event = .cancel;
     }
-    if (v.palette_mode == .line) return @import("go_to_line.zig").build(v, f);
-    if (v.palette_mode == .pipe) return @import("piping.zig").build(v, f);
-    if (v.palette_mode == .fonts) {
-        try @import("font_pick.zig").build(v, f);
-        return false;
-    }
-    if (v.palette_mode == .symbols or v.palette_mode == .workspace_symbols) return lsp_info.buildPalette(v, f);
-    if (v.palette_mode == .worktrees) {
-        try @import("worktrees.zig").buildPalette(v, f);
-        return false;
-    }
-    if (v.palette_mode == .profiles) {
-        const ps = v.terminals.profiles;
-        const items = try f.arena.alloc(zui.widgets.PaletteItem, ps.len);
-        for (ps, items) |p, *it| it.* = .{ .label = p.name, .detail = p.path };
-        const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .label = "Terminal profile", .placeholder = "Select a profile for the new terminal", .return_focus = v.palette_return }) orelse return false;
-        v.terminals.openProfile(chosen);
-        return false;
-    }
-    if (v.palette_mode == .files) {
-        const items = try f.arena.alloc(zui.widgets.PaletteItem, v.project_files.len);
-        for (v.project_files, items) |p, *it| it.* = .{ .label = p };
-        const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = "Go to a file", .return_focus = v.palette_return }) orelse return false;
-        return try v.openProjectFile(f, v.project_files[chosen]);
+    switch (v.palette_mode) {
+        .themes => unreachable, // above
+        .commands => {},
+        .line => return @import("go_to_line.zig").build(v, f),
+        .pipe => return @import("piping.zig").build(v, f),
+        .fonts => {
+            try @import("font_pick.zig").build(v, f);
+            return false;
+        },
+        .symbols, .workspace_symbols => return lsp_info.buildPalette(v, f),
+        .worktrees => {
+            try @import("worktrees.zig").buildPalette(v, f);
+            return false;
+        },
+        .profiles => {
+            const ps = v.terminals.profiles;
+            const items = try f.arena.alloc(zui.widgets.PaletteItem, ps.len);
+            for (ps, items) |p, *it| it.* = .{ .label = p.name, .detail = p.path };
+            const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .label = "Terminal profile", .placeholder = "Select a profile for the new terminal", .return_focus = v.palette_return }) orelse return false;
+            v.terminals.openProfile(chosen);
+            return false;
+        },
+        .files => {
+            const items = try f.arena.alloc(zui.widgets.PaletteItem, v.project_files.len);
+            for (v.project_files, items) |p, *it| it.* = .{ .label = p };
+            const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = "Go to a file", .return_focus = v.palette_return }) orelse return false;
+            return try v.openProjectFile(f, v.project_files[chosen]);
+        },
     }
     // The commands, then a "Show <Title>" per plugin panel (#235).
     const panels = v.plugin_panels.list;
