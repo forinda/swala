@@ -569,6 +569,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .toggle_maximized_panel => if (!k.repeat) try v.toggleMaximizedPanel(),
         .select_theme => if (!k.repeat) try v.selectTheme(),
         .select_font => if (!k.repeat) try v.selectFont(),
+        .go_to_line => if (!k.repeat) try v.goToLine(),
         .select_ui_font => if (!k.repeat) try v.selectUiFont(),
         .reload_plugins => if (!k.repeat) try v.reloadPlugins(),
         .next_change => try goToChange(v, false),
@@ -1322,6 +1323,7 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         v.theme_pick.active = false;
         v.theme_pick.event = .cancel;
     }
+    if (v.palette_mode == .line) return @import("go_to_line.zig").build(v, f);
     if (v.palette_mode == .fonts) {
         try @import("font_pick.zig").build(v, f);
         return false;
