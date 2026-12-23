@@ -9,8 +9,10 @@
 //! The repository's `pre-commit` and `commit-msg` hooks
 //! (https://git-scm.com/docs/githooks) run as `git commit` runs them:
 //! pre-commit before the tree is written, in the work tree, with
-//! `GIT_INDEX_FILE`; commit-msg with `.git/COMMIT_EDITMSG` holding the
-//! message, read back after (a hook may edit it); either exiting
+//! `GIT_INDEX_FILE`; commit-msg with a file of the commit's own in the
+//! git folder (`COMMIT_EDITMSG.swala-<random>`: another window's commit
+//! never shares it) holding the message, read back after (a hook may
+//! edit it) and deleted; either exiting
 //! non-zero stops the commit, its words in Output's "Git" channel. Each
 //! on a thread of its own (`format.Job`), at most `hook_ms`. A hook is a
 //! program the repository holds: run only in a trusted folder; one there
@@ -60,6 +62,9 @@ pub const State = struct {
     git_dir: std.ArrayList(u8) = .empty,
     /// The commit-msg hook's path, when there's one to run next.
     msg_hook: std.ArrayList(u8) = .empty,
+    /// The message file commit-msg is given, in the git folder.
+    msg_name_buf: [40]u8 = undefined,
+    msg_name_len: usize = 0,
     /// The repository's work tree and git folders, real paths: trusted
     /// while a hook runs, else it's stopped (`untrusted`).
     trusted_paths: [3]std.ArrayList(u8) = .{ .empty, .empty, .empty },
@@ -243,11 +248,16 @@ fn startHook(v: *View, repo: *Repo, step: Step, path: []const u8) !void {
     // As `git commit -m`: no editor.
     try env.put("GIT_EDITOR", ":");
     var mb: [std.fs.max_path_bytes]u8 = undefined;
-    const msg_file = std.fmt.bufPrint(&mb, "{s}/COMMIT_EDITMSG", .{repo.git_dir}) catch return error.OutOfMemory;
+    if (step == .commit_msg) {
+        var rand: [8]u8 = undefined;
+        bg.io.random(&rand);
+        s.msg_name_len = (std.fmt.bufPrint(&s.msg_name_buf, "COMMIT_EDITMSG.swala-{x}", .{&rand}) catch unreachable).len;
+    }
+    const msg_file = std.fmt.bufPrint(&mb, "{s}/{s}", .{ repo.git_dir, s.msg_name_buf[0..s.msg_name_len] }) catch return error.OutOfMemory;
     if (step == .commit_msg) {
         const cleaned = try commit.cleanup(gpa, s.message.items);
         defer gpa.free(cleaned);
-        writeMessage(bg.io, repo.git_dir, cleaned) catch |e|
+        writeMessage(bg.io, repo.git_dir, s.msg_name_buf[0..s.msg_name_len], cleaned) catch |e|
             return v.say(.warning, "The commit message couldn't be written for the commit-msg hook ({t}): nothing committed.", .{e});
     }
     const argv: []const []const u8 = if (step == .commit_msg) &.{ path, msg_file } else &.{path};
@@ -270,16 +280,16 @@ fn hookName(step: Step) []const u8 {
     };
 }
 
-/// `.git/COMMIT_EDITMSG` made `data`: a temporary file of its own,
+/// `<git_dir>/<name>` made `data`: a temporary file of its own,
 /// created exclusively, renamed over it, so a link there is replaced,
 /// never written through.
-fn writeMessage(io: std.Io, git_dir: []const u8, data: []const u8) !void {
+fn writeMessage(io: std.Io, git_dir: []const u8, name: []const u8, data: []const u8) !void {
     var rand: [8]u8 = undefined;
     io.random(&rand);
     var tb: [std.fs.max_path_bytes]u8 = undefined;
     const tmp = try std.fmt.bufPrint(&tb, "{s}/COMMIT_EDITMSG.{x}.tmp", .{ git_dir, rand });
     var pb: [std.fs.max_path_bytes]u8 = undefined;
-    const path = try std.fmt.bufPrint(&pb, "{s}/COMMIT_EDITMSG", .{git_dir});
+    const path = try std.fmt.bufPrint(&pb, "{s}/{s}", .{ git_dir, name });
     const cwd = std.Io.Dir.cwd();
     cwd.writeFile(io, .{ .sub_path = tmp, .data = data, .flags = .{ .exclusive = true } }) catch |e| {
         cwd.deleteFile(io, tmp) catch {};
@@ -309,6 +319,10 @@ pub fn poll(v: *View) !void {
     if (!j.done()) return;
     s.job = null;
     defer j.deinit();
+    // commit-msg's own message file gone once it's read, however it ended.
+    var gone_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const msg_path: ?[]const u8 = if (s.step == .commit_msg) std.fmt.bufPrint(&gone_buf, "{s}/{s}", .{ s.git_dir.items, s.msg_name_buf[0..s.msg_name_len] }) catch null else null;
+    defer if (msg_path) |mp| std.Io.Dir.cwd().deleteFile(j.io, mp) catch {};
     // A hook may have staged or changed files, whatever its end.
     defer changed(v);
     if (v.output) |out| {
@@ -333,7 +347,7 @@ pub fn poll(v: *View) !void {
     if (s.step == .commit_msg) {
         // The message as the hook left it.
         var mb: [std.fs.max_path_bytes]u8 = undefined;
-        const msg_file = std.fmt.bufPrint(&mb, "{s}/COMMIT_EDITMSG", .{repo.git_dir}) catch return;
+        const msg_file = std.fmt.bufPrint(&mb, "{s}/{s}", .{ repo.git_dir, s.msg_name_buf[0..s.msg_name_len] }) catch return;
         const back = std.Io.Dir.cwd().readFileAlloc(repo.io, msg_file, v.editor.gpa, .limited(commit.max_message)) catch |e|
             return v.say(.warning, "The message the commit-msg hook left can't be read ({t}): nothing committed.", .{e});
         defer v.editor.gpa.free(back);
@@ -358,7 +372,7 @@ fn finish(v: *View, repo: *Repo) !void {
         else => v.say(if (e == error.NothingToCommit or e == error.EmptyMessage) .info else .warning, "Not committed: {s}.", .{refusal(e)}),
     };
     // What git leaves too: the last message, for an editor's next commit.
-    if (commit.cleanup(a, s.message.items)) |m| writeMessage(repo.io, repo.git_dir, m) catch {} else |_| {}
+    if (commit.cleanup(a, s.message.items)) |m| writeMessage(repo.io, repo.git_dir, "COMMIT_EDITMSG", m) catch {} else |_| {}
     if (s.from_box and std.mem.eql(u8, v.scm.box.message.items, s.sent.items)) {
         v.scm.box.message.clearRetainingCapacity();
         if (v.scm.box.history) |*h| h.clear();

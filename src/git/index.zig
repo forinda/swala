@@ -425,7 +425,9 @@ fn expand(gpa: std.mem.Allocator, a: std.mem.Allocator, entries: []Entry, source
                     try todo.append(gpa, .{ .prefix = path, .oid = te.oid, .depth = t.depth + 1 });
                     continue;
                 }
-                try out.append(a, .{ .ctime_s = 0, .ctime_ns = 0, .mtime_s = 0, .mtime_ns = 0, .dev = 0, .ino = 0, .mode = te.mode, .uid = 0, .gid = 0, .size = 0, .oid = te.oid, .stage = 0, .assume_valid = false, .skip_worktree = true, .intent_to_add = false, .path = path });
+                // An old tree's 100664 is a file to the index, as git
+                // reads it (`canon_mode`).
+                try out.append(a, .{ .ctime_s = 0, .ctime_ns = 0, .mtime_s = 0, .mtime_ns = 0, .dev = 0, .ino = 0, .mode = if (kind == .file) 0o100644 else te.mode, .uid = 0, .gid = 0, .size = 0, .oid = te.oid, .stage = 0, .assume_valid = false, .skip_worktree = true, .intent_to_add = false, .path = path });
             }
         }
     }

@@ -111,6 +111,9 @@ pub const SourceControl = struct {
         /// the merge conflicts left in the file on disk (null: not read).
         xy: [2]u8 = .{ 0, 0 },
         conflicts: ?u32 = null,
+        /// A conflicted file deleted from the work tree: resolved as its
+        /// deletion once marked (DU, UD).
+        gone: bool = false,
     };
 
     /// Files bigger than this aren't counted (#420).
@@ -338,6 +341,7 @@ pub const SourceControl = struct {
                 var row = try fileRow(a, tree, e.path, 'C', .merge);
                 row.xy = .{ @backingInt(e.staged), @backingInt(e.unstaged) };
                 row.conflicts = conflictsOnDisk(gpa, io, row.full);
+                if (row.conflicts == null) row.gone = if (std.Io.Dir.cwd().statFile(io, row.full, .{ .follow_symlinks = false })) |_| false else |err| err == error.FileNotFound;
                 try list.append(a, row);
             };
         }
@@ -704,7 +708,7 @@ pub const SourceControl = struct {
             try desc.appendSlice(f.arena, codeWord(r.code));
             if (r.group == .merge) {
                 try desc.print(f.arena, " ({s})", .{mergeWord(r.xy)});
-                if (r.conflicts) |n| if (n == 0) try desc.appendSlice(f.arena, ", resolved") else try desc.print(f.arena, ", {d} conflict{s} left", .{ n, if (n == 1) "" else "s" });
+                if (r.gone) try desc.appendSlice(f.arena, ", deleted") else if (r.conflicts) |n| if (n == 0) try desc.appendSlice(f.arena, ", resolved") else try desc.print(f.arena, ", {d} conflict{s} left", .{ n, if (n == 1) "" else "s" });
             }
             if (r.added) |n| if (n > 0) try desc.print(f.arena, ", {d} added", .{n});
             if (r.removed) |n| if (n > 0) try desc.print(f.arena, ", {d} removed", .{n});
@@ -724,7 +728,7 @@ pub const SourceControl = struct {
                     .staged => &.{.{ .icon = zui.icons.lucide.minus, .verb = "Unstage", .out = .{ .unstage = file } }},
                     .unstaged => &.{ .{ .icon = zui.icons.lucide.undo_2, .verb = "Roll back", .out = .{ .roll_back = file } }, .{ .icon = zui.icons.lucide.plus, .verb = "Stage", .out = .{ .stage = file } } },
                     // Once none are left (#429): git's "mark resolved".
-                    .merge => if (r.conflicts == 0) &.{.{ .icon = zui.icons.lucide.check, .verb = "Mark resolved", .out = .{ .stage = file } }} else &.{},
+                    .merge => if (r.conflicts == 0 or r.gone) &.{.{ .icon = zui.icons.lucide.check, .verb = "Mark resolved", .out = .{ .stage = file } }} else &.{},
                     .stashes, .worktrees => &.{},
                 };
                 var k: usize = acts.len;

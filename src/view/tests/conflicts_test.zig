@@ -264,3 +264,52 @@ test "conflicts (#429): Source Control lists conflicted files first under Merge 
     var rb: [64]u8 = undefined;
     try std.testing.expectEqualStrings("theirs\n", try tmp.dir.readFile(std.testing.io, "c.txt", &rb));
 }
+
+test "conflicts (#479 review): a conflict resolved by deleting the file is marked resolved as its deletion" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer {
+        h.view.show(&h.editor, null, null) catch {};
+        p.deinit();
+    }
+    try p.withFiles(&h);
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    // feat deletes c.txt, main changes it: "deleted by them".
+    try gitIn(root, &.{"init"});
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "c.txt", .data = "base\n" });
+    try gitIn(root, &.{ "add", "." });
+    try gitIn(root, &.{ "commit", "-m", "base" });
+    try gitIn(root, &.{ "checkout", "-b", "feat" });
+    try gitIn(root, &.{ "rm", "-q", "c.txt" });
+    try gitIn(root, &.{ "commit", "-m", "gone" });
+    try gitIn(root, &.{ "checkout", "main" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "c.txt", .data = "ours\n" });
+    try gitIn(root, &.{ "commit", "-am", "ours" });
+    gitIn(root, &.{ "merge", "feat" }) catch {}; // fails: the conflict
+    try tmp.dir.deleteFile(std.testing.io, "c.txt");
+    h.view.scm.walk_options.global = .{};
+    try h.view.setProject(null, root);
+    try h.w.resize(900, 600, 1);
+    try harness.runJsonForTest(&h.view, "{\"toggle_source_control\": {}}");
+    try h.frame();
+    try settle(&h);
+    const row = nodeOf(&h.ui, .treeitem, "c.txt") orelse return error.TestNoRow;
+    try std.testing.expect(std.mem.endsWith(u8, row.description, ", deleted"));
+    h.clickNode(.treeitem, "c.txt");
+    try h.frame();
+    h.clickNode(.button, "Mark c.txt resolved");
+    try h.frame();
+    try settle(&h);
+    try std.testing.expect(nodeOf(&h.ui, .treeitem, "Merge Changes 1") == null);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const res = try std.process.run(arena.allocator(), std.testing.io, .{ .argv = &.{ "git", "status", "--porcelain" }, .cwd = .{ .path = root } });
+    try std.testing.expectEqualStrings("D  c.txt\n", res.stdout);
+}

@@ -186,6 +186,17 @@ test "commit (#328): hooks run only in a trusted folder; pre-commit stops it, co
     try r.settle();
     try expectGit(r.root, &.{ "log", "-1", "--format=%B" }, "With hooks\n\nSigned-off-by: Ada <ada@example.org>\n\n");
     try gitDo(r.root, &.{ "fsck", "--strict", "--no-dangling" });
+    // commit-msg had a file of this commit's own (#479 review), gone now.
+    try r.write("a.txt", "three\n");
+    try gitDo(r.root, &.{ "add", "a.txt" });
+    try r.hook("commit-msg", "#!/bin/sh\ncase \"$1\" in */COMMIT_EDITMSG) exit 1;; esac\n");
+    try harness.runJsonForTest(&r.h.view, "{\"commit\": {\"message\": \"Own file\"}}");
+    try r.settle();
+    try expectGit(r.root, &.{ "log", "-1", "--format=%s" }, "Own file\n");
+    var git_dir = try r.tmp.dir.openDir(std.testing.io, ".git", .{ .iterate = true });
+    defer git_dir.close(std.testing.io);
+    var it = git_dir.iterate();
+    while (try it.next(std.testing.io)) |e| try std.testing.expect(std.mem.indexOf(u8, e.name, "swala-") == null);
 }
 
 test "commit (#328): no identity, a detached HEAD, a merge under way, an empty box: each said, nothing committed" {

@@ -312,12 +312,14 @@ pub fn commit(gpa: std.mem.Allocator, r: *Repo, o: Options) Error!Result {
 }
 
 /// The hook `name` ("pre-commit") git would run: in `hooks_path`
-/// (`core.hooksPath`: `~/` the home folder's, relative the work tree's),
+/// (`core.hooksPath`: `~/` the home folder's, relative the work tree's,
+/// empty none),
 /// else the common git folder's `hooks/`; null when it isn't there or
 /// isn't executable (git passes over those too). In `a`.
 pub fn hook(a: std.mem.Allocator, r: *const Repo, name: []const u8, hooks_path: ?[]const u8, home: ?[]const u8) error{OutOfMemory}!?[]const u8 {
     const dir = if (hooks_path) |hp| blk: {
-        if (hp.len == 0) break :blk try std.fs.path.join(a, &.{ r.common_dir, "hooks" });
+        // Set empty: git runs none (it looks for "/<name>").
+        if (hp.len == 0) return null;
         if (std.mem.startsWith(u8, hp, "~/")) break :blk try std.fs.path.join(a, &.{ home orelse return null, hp[2..] });
         if (std.fs.path.isAbsolute(hp)) break :blk hp;
         break :blk try std.fs.path.join(a, &.{ r.work_tree orelse r.git_dir, hp });
@@ -617,6 +619,8 @@ test "a hook found where git looks: hooks/, core.hooksPath relative or under ~/,
     const home = (try hook(a, &f.r, "commit-msg", "~/hooks", f.root)) orelse null;
     try testing.expectEqual(null, home);
     try testing.expect((try hook(a, &f.r, "commit-msg", "~/tools/hooks", f.root)) != null);
+    // Set empty: no hooks at all, as git (#479 review).
+    try testing.expectEqual(null, try hook(a, &f.r, "pre-commit", "", null));
 }
 
 test "a reflog that's a link is never written through: logs/HEAD, a branch's log or the logs folder linked out (security review)" {

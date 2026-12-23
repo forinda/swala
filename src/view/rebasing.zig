@@ -89,6 +89,8 @@ pub fn start(v: *View, onto: []const u8, name: []const u8) !void {
         break :blk m;
     };
     defer env.deinit();
+    // The repository trusted above, not one the environment names.
+    @import("stashes.zig").dropRepoEnv(&env);
     try env.put("GIT_SEQUENCE_EDITOR", v.git_editor);
     try env.put("GIT_EDITOR", v.git_editor);
     try env.put("SWALA_SOCKET", v.remote_socket);
@@ -121,7 +123,11 @@ pub fn poll(v: *View) void {
         const why = firstLine(j.errors, if (j.outcome == .failed) j.outcome.failed else "git rebase failed");
         v.say(.warning, "Rebase stopped ({s}): {s} Continue or abort it with git.", .{ what, why });
     }
+    // HEAD moved: everything read against it, as `sequencing.poll`.
     v.scm.stale = true;
+    v.review.stale = true;
+    v.diff_view.staged = null;
+    v.git_marks.stale();
     if (v.files) |fs| for (fs.list.items) |o| {
         if (o.doc.isUntitled() or o.doc.modified()) continue;
         o.doc.reload() catch |e| log.info("rebase: {s} not read again: {t}", .{ o.doc.path, e });
