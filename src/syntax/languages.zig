@@ -141,7 +141,16 @@ pub const markdown: Language = .{ .names = &.{ "markdown", "md" }, .extensions =
 pub const markdown_inline: Language = .{ .names = &.{"markdown_inline"}, .extensions = &.{}, .grammar = ts.Language.markdownInline, .highlights = ts.highlights_markdown_inline, .injections = ts.injections_markdown_inline, .later_wins = true, .lexer = markdown_lexer };
 const markdown_lexer: lexer.Rules = .{ .quotes = &.{.{ .char = '`', .name = "markup.raw" }}, .heading = '#' };
 
-pub const all = [_]*const Language{ &json, &zig, &markdown, &markdown_inline };
+/// The message git asks its editor for (#427): a commit's, a merge's,
+/// a tag's, a squash's; its comment lines muted.
+// ponytail: `#` only; git's `core.commentChar` isn't read.
+pub const git_commit: Language = .{ .names = &.{ "git-commit", "gitcommit" }, .extensions = &.{}, .files = &.{ "COMMIT_EDITMSG", "MERGE_MSG", "TAG_EDITMSG", "SQUASH_MSG" }, .highlights = "", .injections = "", .lexer = .{ .comment_lines = '#' } };
+/// An interactive rebase's todo list (#427): its commands colored.
+pub const git_rebase: Language = .{ .names = &.{ "git-rebase", "gitrebase" }, .extensions = &.{}, .files = &.{"git-rebase-todo"}, .highlights = "", .injections = "", .lexer = .{ .comment_lines = '#', .commands = &.{
+    "pick", "p", "reword", "r", "edit", "e", "squash", "s", "fixup", "f", "exec", "x", "break", "b", "drop", "d", "label", "l", "reset", "t", "merge", "m", "update-ref", "u",
+} } };
+
+pub const all = [_]*const Language{ &json, &zig, &markdown, &markdown_inline, &git_commit, &git_rebase };
 
 /// The enabled plugins' languages (#215), after the built-ins in every
 /// look-up. Set once at startup, before a file is opened.
@@ -340,4 +349,13 @@ test "a plugin's grammar probed first (#362): one that works loads; one that fau
     try testing.expect(bad.state == .failed);
     try testing.expect(bad.probed.? == .crashed);
     try testing.expect(bad.reason().len > 0);
+}
+
+test "git's files (#427): commit, merge, tag and squash messages as git-commit, a rebase's todo as git-rebase" {
+    for ([_][]const u8{ "/r/.git/COMMIT_EDITMSG", ".git/MERGE_MSG", "TAG_EDITMSG", ".git/SQUASH_MSG" }) |p|
+        try testing.expectEqualStrings("git-commit", detect(p, "").?.names[0]);
+    try testing.expectEqualStrings("git-rebase", detect("/r/.git/rebase-merge/git-rebase-todo", "pick 1a2b").?.names[0]);
+    try testing.expectEqual(@as(?*const Language, null), detect("COMMIT_EDITMSG.bak", ""));
+    // Colored by their lexer: no grammar.
+    try testing.expectEqual(null, byName("git-commit").?.tsLanguage());
 }

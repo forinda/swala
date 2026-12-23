@@ -47,6 +47,8 @@
 //!   rules (ms), and every path fuzzy-ranked against a query as typed,
 //!   "c" to "component", as zui's palette ranks its items each frame
 //!   (ms per keystroke, the slowest of them per sample).
+//! - `pack_write`, `pack_write_size` (#462): the pack a first push of
+//!   the repository's HEAD sends, deltas and all (ms), and its bytes.
 //! - `wasm_loop`, `wasm_calls`, `wasm_memory` (#232): the WebAssembly
 //!   interpreter on a module built by Zig (`wasm/testdata/run.wasm`): a
 //!   hash loop of 1,000,000 steps, `fib(25)`'s 240,000 calls, and 2 MiB
@@ -77,6 +79,7 @@ const git = struct {
     const object = @import("../git/object.zig");
     const status = @import("../git/status.zig");
     const index_pack = @import("../git/index_pack.zig");
+    const pack_write = @import("../git/pack_write.zig");
 };
 
 /// How big the inputs are: `full` for numbers, `tiny` for tests.
@@ -149,6 +152,7 @@ pub const Bench = struct {
         try b.gitRead();
         try b.gitStatus();
         try b.indexPack();
+        try b.packWrite();
         try b.diffs();
         try b.quickOpen();
         try b.wasm();
@@ -826,6 +830,63 @@ pub const Bench = struct {
         try b.record(name, "throughput", "MB/s", samples);
     }
 
+    /// `pack_write` (#462): the pack a first push of the repository's
+    /// HEAD sends, as `git pack-objects --revs` with no haves: the walk,
+    /// each object tried for a delta in its window, deflated (ms);
+    /// `pack_write_size` its bytes. The working folder's repository or
+    /// `--git`'s; tiny: the fixture's. Self-checked: our own index_pack
+    /// reads it back, every object in it.
+    fn packWrite(b: *Bench) !void {
+        const timing = "pack_write";
+        const sizing = "pack_write_size";
+        if (!b.wants(timing) and !b.wants(sizing)) return;
+        var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const from = b.git_repo orelse cwd_buf[0..try std.Io.Dir.cwd().realPathFile(b.io, ".", &cwd_buf)];
+        var repo = if (b.scale == .tiny and b.git_repo == null)
+            try git.Repo.open(b.gpa, b.io, "src/git/testdata/fixture.git", null, .{})
+        else
+            (try git.Repo.discover(b.gpa, b.io, from, .{})) orelse return error.NoRepository;
+        defer repo.deinit();
+        // A shallow clone (CI's checkout) can't send its whole history:
+        // its edge's parents aren't there. The fixture's pushed instead,
+        // said, so the rest of the run goes on.
+        var shallow_buf: [std.fs.max_path_bytes]u8 = undefined;
+        if (std.Io.Dir.cwd().statFile(b.io, try std.fmt.bufPrint(&shallow_buf, "{s}/shallow", .{repo.common_dir}), .{})) |_| {
+            std.log.scoped(.bench).warn("pack_write: {s} is a shallow clone: the fixture's pushed", .{from});
+            // Opened first: a failure leaves `repo` for the defer.
+            const fixture = try git.Repo.open(b.gpa, b.io, "src/git/testdata/fixture.git", null, .{});
+            repo.deinit();
+            repo = fixture;
+        } else |_| {}
+        const tip = (try repo.resolve("HEAD")) orelse return error.NoHead;
+        const n = @max(3, b.samples / 4);
+        const samples = try b.gpa.alloc(f64, n);
+        defer b.gpa.free(samples);
+        var pack: std.ArrayList(u8) = .empty;
+        defer pack.deinit(b.gpa);
+        var count: usize = 0;
+        b.begin(1 + n);
+        for (0..1 + n) |i| {
+            pack.clearRetainingCapacity();
+            const t = b.now();
+            var plan = try git.pack_write.objects(b.gpa, &repo, &.{tip}, &.{});
+            defer plan.deinit(b.gpa);
+            count = plan.list.len;
+            try git.pack_write.write(b.gpa, &repo, &plan, &pack);
+            const took = b.ms(t);
+            if (i >= 1) samples[i - 1] = took;
+        }
+        if (b.wants(timing)) try b.record(timing, "done", "ms", samples);
+        var x = try git.index_pack.index(b.gpa, null, pack.items, .{});
+        defer x.deinit(b.gpa);
+        if (x.count != count) return error.Malformed;
+        var one = [_]f64{@floatFromInt(pack.items.len)};
+        if (b.wants(sizing)) {
+            b.begin(1);
+            try b.record(sizing, "pack", "bytes", &one);
+        }
+    }
+
     /// Quick open's walk, and its ranking per keystroke.
     fn quickOpen(b: *Bench) !void {
         const walking = "quick_open_walk";
@@ -1446,4 +1507,36 @@ test "index_pack runs on a repository with loose objects only: the fixture's pac
     defer b.deinit();
     try b.all();
     try testing.expectEqual(1, b.count);
+}
+
+test "pack_write runs in a shallow clone (CI's checkout): the fixture's pushed in its place" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buf.deinit();
+    const dir_path = tmpPath(&tmp);
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const root = rb[0..try tmp.dir.realPathFile(testing.io, ".", &rb)];
+    var fb: [std.fs.max_path_bytes]u8 = undefined;
+    const full = try std.fmt.bufPrint(&fb, "{s}/full", .{root});
+    var sb: [std.fs.max_path_bytes]u8 = undefined;
+    const shallow = try std.fmt.bufPrint(&sb, "{s}/shallow", .{root});
+    var ub: [std.fs.max_path_bytes + 8]u8 = undefined;
+    for ([_][]const []const u8{
+        &.{ "git", "init", "-q", full },
+        &.{ "git", "-C", full, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one" },
+        &.{ "git", "-C", full, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "two" },
+        &.{ "git", "clone", "-q", "--depth", "1", try std.fmt.bufPrint(&ub, "file://{s}", .{full}), shallow },
+    }) |argv| {
+        var child = try std.process.spawn(testing.io, .{ .argv = argv, .stdout = .ignore, .stderr = .ignore });
+        _ = try child.wait(testing.io);
+    }
+    const l = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = l;
+    var b: Bench = .{ .gpa = testing.allocator, .io = testing.io, .dir = tmp.dir, .dir_path = &dir_path, .scale = .tiny, .samples = 3, .warmup = 0, .out = &buf.writer, .filter = "pack_write", .git_repo = shallow };
+    defer b.deinit();
+    try b.all();
+    try testing.expectEqual(2, b.count);
 }

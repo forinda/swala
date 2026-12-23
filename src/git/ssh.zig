@@ -167,18 +167,41 @@ pub const Conn = struct {
         var env = try opts.environ.clone(gpa);
         defer env.deinit();
         try env.put("GIT_PROTOCOL", "version=2");
+        return start(gpa, io, argv.items, &env, url.host);
+    }
+
+    /// A remote on this machine (#463): git's own `git-upload-pack
+    /// <path>` (or `git-receive-pack`) from the environment's `PATH`,
+    /// over the same pipes as ssh, as git's local transport runs it: no
+    /// shell, `GIT_PROTOCOL=version=2`, and the variables that would
+    /// point it at another repository (`GIT_DIR`, …) left out.
+    pub fn openLocal(gpa: std.mem.Allocator, io: std.Io, path: []const u8, service: http.Service, environ: *const std.process.Environ.Map) Error!*Conn {
+        if (path.len == 0 or path[0] == '-') return error.InvalidUrl;
+        for (path) |ch| if (ch < 0x20 or ch == 0x7f) return error.InvalidUrl;
+        var env = try environ.clone(gpa);
+        defer env.deinit();
+        for (local_repo_env) |k| _ = env.swapRemove(k);
+        try env.put("GIT_PROTOCOL", "version=2");
+        return start(gpa, io, &.{ service.name(), path }, &env, "the local repository");
+    }
+
+    /// What git's local transport unsets (`local_repo_env`).
+    const local_repo_env = [_][]const u8{ "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR" };
+
+    /// `argv` spawned with its three pipes, stderr read on a thread.
+    fn start(gpa: std.mem.Allocator, io: std.Io, argv: []const []const u8, env: *const std.process.Environ.Map, host: []const u8) Error!*Conn {
         const c = try gpa.create(Conn);
         errdefer gpa.destroy(c);
         c.* = .{
             .gpa = gpa,
             .io = io,
-            .child = std.process.spawn(io, .{ .argv = argv.items, .environ_map = &env, .stdin = .pipe, .stdout = .pipe, .stderr = .pipe }) catch |e| return switch (e) {
+            .child = std.process.spawn(io, .{ .argv = argv, .environ_map = env, .stdin = .pipe, .stdout = .pipe, .stderr = .pipe }) catch |e| return switch (e) {
                 error.OutOfMemory => error.OutOfMemory,
                 else => error.Spawn,
             },
-            .host_len = @min(url.host.len, 256),
+            .host_len = @min(host.len, 256),
         };
-        @memcpy(c.host_buf[0..c.host_len], url.host[0..c.host_len]);
+        @memcpy(c.host_buf[0..c.host_len], host[0..c.host_len]);
         c.in = c.child.stdout.?.readerStreaming(io, &c.rbuf);
         c.out = c.child.stdin.?.writerStreaming(io, &c.wbuf);
         if (comptime builtin.os.tag == .linux) {
@@ -460,21 +483,6 @@ const fake_ok =
     \\
 ;
 
-const fake_refused =
-    \\#!/bin/sh
-    \\echo 'git@example.org: Permission denied (publickey).' >&2
-    \\exit 255
-    \\
-;
-
-const fake_hostkey =
-    \\#!/bin/sh
-    \\echo 'No ED25519 host key is known for example.org and you have requested strict checking.' >&2
-    \\echo 'Host key verification failed.' >&2
-    \\exit 255
-    \\
-;
-
 fn runGit(dir: []const u8, args: []const []const u8) !void {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(testing.allocator);
@@ -486,7 +494,13 @@ fn runGit(dir: []const u8, args: []const []const u8) !void {
     if (term != .exited or term.exited != 0) return error.GitFailed;
 }
 
+/// The fake `ssh` built from `testdata/fake_ssh.zig` (#464): what the
+/// shell scripts above do, on every system.
+const fake_ssh = @import("build_options").fake_ssh;
+
 fn testEnv() !std.process.Environ.Map {
+    // Windows: the test's own (git's PATH, SystemRoot) for the fake.
+    if (comptime builtin.os.tag == .windows) return testing.environ.createMap(testing.allocator);
     var env: std.process.Environ.Map = .init(testing.allocator);
     try env.put("PATH", "/usr/local/bin:/usr/bin:/bin");
     try env.put("HOME", "/nonexistent");
@@ -494,7 +508,6 @@ fn testEnv() !std.process.Environ.Map {
 }
 
 test "ls-refs and a fetch through ssh: its arguments as git gives them, GIT_PROTOCOL set, BatchMode" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -506,13 +519,20 @@ test "ls-refs and a fetch through ssh: its arguments as git gives them, GIT_PROT
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "srv/a", .data = "a\n" });
     try runGit(srv, &.{ "add", "." });
     try runGit(srv, &.{ "commit", "-q", "-m", "one" });
-    try writeFakeSsh(tmp.dir, "fake-ssh", fake_ok);
     var env = try testEnv();
     defer env.deinit();
-    var pb: [std.fs.max_path_bytes]u8 = undefined;
-    const program = try std.fmt.bufPrint(&pb, "{s}/fake-ssh", .{root});
+    var lb: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("FAKE_SSH_LOG", try std.fmt.bufPrint(&lb, "{s}/log", .{root}));
+    const program = fake_ssh;
+    // The URL's path: on Windows `/C:/…` (#464).
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = if (comptime builtin.os.tag == .windows) blk: {
+        const p = try std.fmt.bufPrint(&path_buf, "/{s}", .{srv});
+        std.mem.replaceScalar(u8, p, '\\', '/');
+        break :blk p;
+    } else srv;
     var ub: [std.fs.max_path_bytes]u8 = undefined;
-    const url = (try parseUrl(try std.fmt.bufPrint(&ub, "ssh://me@example.org:2200{s}", .{srv}))).?;
+    const url = (try parseUrl(try std.fmt.bufPrint(&ub, "ssh://me@example.org:2200{s}", .{path}))).?;
     var head: object.Oid = undefined;
     {
         const c = try Conn.open(testing.allocator, testing.io, url, .upload_pack, .{ .program = program, .environ = &env });
@@ -533,7 +553,7 @@ test "ls-refs and a fetch through ssh: its arguments as git gives them, GIT_PROT
     const log = try tmp.dir.readFileAlloc(testing.io, "log", testing.allocator, .limited(4096));
     defer testing.allocator.free(log);
     var want_buf: [1024]u8 = undefined;
-    const want = try std.fmt.bufPrint(&want_buf, "GIT_PROTOCOL=version=2\n-o\nBatchMode=yes\n-o\nSendEnv=GIT_PROTOCOL\n-p\n2200\nme@example.org\ngit-upload-pack '{s}'\n", .{srv});
+    const want = try std.fmt.bufPrint(&want_buf, "GIT_PROTOCOL=version=2\n-o\nBatchMode=yes\n-o\nSendEnv=GIT_PROTOCOL\n-p\n2200\nme@example.org\ngit-upload-pack '{s}'\n", .{path});
     try testing.expectEqualStrings(want, log);
 }
 
@@ -562,13 +582,11 @@ test "a command of the user's runs through the shell with the arguments after it
 }
 
 test "ssh's failures said with what to do: a refused key, an unknown host" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
-    try writeFakeSsh(tmp.dir, "refused", fake_refused);
-    try writeFakeSsh(tmp.dir, "hostkey", fake_hostkey);
+    _ = root;
     var env = try testEnv();
     defer env.deinit();
     const url = (try parseUrl("git@example.org:r.git")).?;
@@ -576,13 +594,18 @@ test "ssh's failures said with what to do: a refused key, an unknown host" {
         .{ .name = "refused", .says = "ssh-add" },
         .{ .name = "hostkey", .says = "ssh example.org" },
     }) |case| {
-        var pb: [std.fs.max_path_bytes]u8 = undefined;
-        const program = try std.fmt.bufPrint(&pb, "{s}/{s}", .{ root, case.name });
+        try env.put("FAKE_SSH_MODE", case.name);
+        const program = fake_ssh;
         const c = try Conn.open(testing.allocator, testing.io, url, .upload_pack, .{ .program = program, .environ = &env });
         defer c.close();
         var s = try protocol.Session.init(testing.allocator);
         defer s.deinit();
         try testing.expectError(error.EndOfStream, s.readCaps(c.reader()));
+        if (comptime builtin.os.tag != .linux) {
+            c.explain(null);
+            if (std.mem.indexOf(u8, c.why(), case.says) == null) return error.TestUnexpectedResult;
+            continue;
+        }
         // The cancel's pid let go before ssh is reaped: a cancel after
         // can't signal a process that took its pid (#469).
         const Probe = struct {

@@ -18,13 +18,16 @@
 //! - `info` (#317) → `[{"key", "label", "value"}]`: the running swala's
 //!   rows of `swala --info` (memory, files open, font, theme, servers,
 //!   plugins, settings, folder); `[]` from a handler without them.
+//! - `open {paths}` (#427): each absolute path shown in a tab, as a
+//!   launch would → `{"serials": [...]}`, each opening's serial; or an
+//!   error naming the file that wasn't opened. `swala --wait`'s.
+//! - `waiting {serials}` (#427) → how many of them still have a tab.
 //!
 //! What clients send is untrusted: bad JSON, params and methods get
 //! JSON-RPC errors; a line over `max_line` closes the connection.
 // ponytail: one client at a time, on one thread: remote calls are short.
 // A client that connects and sends nothing holds up the next ones (not
-// swala's window); a timeout if that shows. Opening another file waits
-// for swala to hold more than one document.
+// swala's window); a timeout if that shows.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -47,7 +50,15 @@ pub const Handler = struct {
     run: *const fn (ctx: *anyopaque, arena: std.mem.Allocator, author: Buffer.Author, name: []const u8, args: ?std.json.Value) Reply,
     /// The `info` result, as JSON (in `arena`); null: `[]`.
     info: ?*const fn (ctx: *anyopaque, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 = null,
+    /// `open` (#427): each of `paths` opened in a tab, its file's serial
+    /// put in `serials` (as many); null, or why one couldn't be opened.
+    open: ?*const fn (ctx: *anyopaque, arena: std.mem.Allocator, paths: []const []const u8, serials: []u64) ?[]const u8 = null,
+    /// `waiting` (#427): how many of `serials` are still open.
+    waiting: ?*const fn (ctx: *anyopaque, serials: []const u64) usize = null,
 };
+
+/// Most files one `open` takes, and serials one `waiting` asks after.
+pub const max_wait = 64;
 
 /// What running a command came to.
 pub const Reply = union(enum) {
@@ -110,7 +121,41 @@ pub fn handle(arena: std.mem.Allocator, h: Handler, line: []const u8) error{OutO
         const i = id orelse return null;
         return try std.fmt.allocPrint(arena, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{s}}}", .{ std.json.fmt(i, .{}), result });
     }
-    return try failure(arena, id orelse return null, -32601, "no such method (list_commands, run_command, info)");
+    if (std.mem.eql(u8, method.string, "open") or std.mem.eql(u8, method.string, "waiting")) {
+        // A notification is still run (JSON-RPC 2.0 § 4.1), its reply dropped.
+        const reply = try waitRequest(arena, h, id orelse .null, method.string, params);
+        return if (id == null) null else reply;
+    }
+    return try failure(arena, id orelse return null, -32601, "no such method (list_commands, run_command, info, open, waiting)");
+}
+
+/// `open {paths}` → `{"serials": [...]}`, `waiting {serials}` → how
+/// many are still open (#427).
+fn waitRequest(arena: std.mem.Allocator, h: Handler, id: std.json.Value, method: []const u8, params: ?std.json.Value) error{OutOfMemory}![]const u8 {
+    const opening = std.mem.eql(u8, method, "open");
+    const key = if (opening) "paths" else "serials";
+    const usage = if (opening) "params: {paths: [absolute paths]}" else "params: {serials: [numbers open returned]}";
+    if ((opening and h.open == null) or (!opening and h.waiting == null)) return failure(arena, id, -32601, "this swala doesn't open files for others");
+    const p = params orelse return failure(arena, id, -32602, usage);
+    if (p != .object) return failure(arena, id, -32602, usage);
+    const list = p.object.get(key) orelse return failure(arena, id, -32602, usage);
+    if (list != .array or list.array.items.len == 0 or list.array.items.len > max_wait) return failure(arena, id, -32602, usage);
+    var serials: [max_wait]u64 = undefined;
+    const n = list.array.items.len;
+    if (opening) {
+        var paths: [max_wait][]const u8 = undefined;
+        for (list.array.items, paths[0..n]) |v, *path| {
+            if (v != .string or !std.fs.path.isAbsolute(v.string)) return failure(arena, id, -32602, usage);
+            path.* = v.string;
+        }
+        if (h.open.?(h.ctx, arena, paths[0..n], serials[0..n])) |why| return failure(arena, id, -32000, why);
+        return std.fmt.allocPrint(arena, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{{\"serials\":{f}}}}}", .{ std.json.fmt(id, .{}), std.json.fmt(serials[0..n], .{}) });
+    }
+    for (list.array.items, serials[0..n]) |v, *serial| {
+        if (v != .integer or v.integer < 0) return failure(arena, id, -32602, usage);
+        serial.* = @intCast(v.integer);
+    }
+    return std.fmt.allocPrint(arena, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{d}}}", .{ std.json.fmt(id, .{}), h.waiting.?(h.ctx, serials[0..n]) });
 }
 
 fn failure(arena: std.mem.Allocator, id: std.json.Value, code: i32, message: []const u8) error{OutOfMemory}![]const u8 {
@@ -373,6 +418,50 @@ const TestHandler = struct {
     }
 };
 
+test "requests (#427): open, each file's serial or why one wasn't; waiting, how many are still open" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Fake = struct {
+        fn open(ctx: *anyopaque, _: std.mem.Allocator, paths: []const []const u8, serials: []u64) ?[]const u8 {
+            _ = ctx;
+            for (paths, serials, 0..) |p, *s, k| {
+                if (std.mem.endsWith(u8, p, "gone")) return "/r/gone: not opened";
+                s.* = 7 + k;
+            }
+            return null;
+        }
+        fn waiting(ctx: *anyopaque, serials: []const u64) usize {
+            _ = ctx;
+            var n: usize = 0;
+            for (serials) |s| n += @intFromBool(s == 7);
+            return n;
+        }
+    };
+    var t: TestHandler = .{};
+    var h = t.handler();
+    // A handler that doesn't open files: said.
+    try testing.expect(std.mem.indexOf(u8, (try handle(a, h, "{\"id\":1,\"method\":\"open\",\"params\":{\"paths\":[\"/r/a\"]}}")).?, "-32601") != null);
+    h.open = Fake.open;
+    h.waiting = Fake.waiting;
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serials\":[7,8]}}", (try handle(a, h, "{\"id\":1,\"method\":\"open\",\"params\":{\"paths\":[\"/r/a\",\"/r/b\"]}}")).?);
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32000,\"message\":\"/r/gone: not opened\"}}", (try handle(a, h, "{\"id\":2,\"method\":\"open\",\"params\":{\"paths\":[\"/r/gone\"]}}")).?);
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":1}", (try handle(a, h, "{\"id\":3,\"method\":\"waiting\",\"params\":{\"serials\":[7,8]}}")).?);
+    // Relative paths (whose folder?), none, too many, not numbers: refused.
+    var many: std.ArrayList(u8) = .empty;
+    try many.appendSlice(a, "{\"id\":4,\"method\":\"open\",\"params\":{\"paths\":[");
+    for (0..max_wait + 1) |k| try many.appendSlice(a, if (k == 0) "\"/a\"" else ",\"/a\"");
+    try many.appendSlice(a, "]}}");
+    for ([_][]const u8{
+        "{\"id\":4,\"method\":\"open\",\"params\":{\"paths\":[\"a\"]}}",
+        "{\"id\":4,\"method\":\"open\",\"params\":{\"paths\":[]}}",
+        many.items,
+        "{\"id\":4,\"method\":\"open\"}",
+        "{\"id\":4,\"method\":\"waiting\",\"params\":{\"serials\":[\"7\"]}}",
+        "{\"id\":4,\"method\":\"waiting\",\"params\":{\"serials\":[-1]}}",
+    }) |line| try testing.expect(std.mem.indexOf(u8, (try handle(a, h, line)).?, "-32602") != null);
+}
+
 test "requests (#317): info, the running swala's rows; [] from a handler without them" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -500,6 +589,24 @@ test "a notification gets no reply, not even for bad params" {
         "{\"method\":\"run_command\",\"params\":{}}",
         "{\"method\":\"run_command\",\"params\":{\"name\":\"x\",\"author\":-1}}",
     }) |line| try testing.expectEqual(null, try handle(arena.allocator(), t.handler(), line));
+}
+
+test "a notification is still run (JSON-RPC 2.0): open opens, with no reply" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const Fake = struct {
+        var opened: usize = 0;
+        fn open(_: *anyopaque, _: std.mem.Allocator, paths: []const []const u8, serials: []u64) ?[]const u8 {
+            opened += paths.len;
+            @memset(serials, 1);
+            return null;
+        }
+    };
+    var t: TestHandler = .{};
+    var h = t.handler();
+    h.open = Fake.open;
+    try testing.expectEqual(null, try handle(arena.allocator(), h, "{\"jsonrpc\":\"2.0\",\"method\":\"open\",\"params\":{\"paths\":[\"/r/a\"]}}"));
+    try testing.expectEqual(1, Fake.opened);
 }
 
 test "the socket is the user's only (0600), whatever the umask" {

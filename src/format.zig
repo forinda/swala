@@ -42,6 +42,8 @@ pub const Job = struct {
     outcome: Outcome = .{ .failed = "" },
     /// What it wrote on stderr (`Options.any_exit`).
     errors: []const u8 = "",
+    /// Its exit code, once it exited (`Options.any_exit` takes any).
+    code: ?u8 = null,
     /// Owns the outcome's bytes.
     arena: std.heap.ArenaAllocator,
     wake: ?Wake,
@@ -174,7 +176,10 @@ pub const Job = struct {
         const first = std.mem.trim(u8, err_text[0 .. std.mem.indexOfScalar(u8, err_text, '\n') orelse err_text.len], " \r\t");
         const why = if (first.len > 0 and std.unicode.utf8ValidateSlice(first)) first[0..@min(first.len, 200)] else "";
         switch (term) {
-            .exited => |code| if (code != 0 and !j.opts.any_exit) return if (why.len > 0) j.fail("{s}: {s}", .{ name, why }) else j.fail("{s} failed (exit {d})", .{ name, code }),
+            .exited => |code| {
+                j.code = code;
+                if (code != 0 and !j.opts.any_exit) return if (why.len > 0) j.fail("{s}: {s}", .{ name, why }) else j.fail("{s} failed (exit {d})", .{ name, code });
+            },
             else => return j.fail("{s} stopped ({t})", .{ name, term }),
         }
         const out = multi.reader(0).buffered();

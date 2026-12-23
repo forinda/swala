@@ -193,6 +193,9 @@ pub fn act(v: *View, a: Act) !void {
             try @import("stage.zig").stageChange(v);
         },
         .open_diff => {
+            // An inactive group's block: that group made active once the
+            // others are drawn, so the diff is of its file (#478 review).
+            if (v.drawing_other) v.group_wanted = v.group;
             v.diff_view.open(v.git_marks.hunks[blk.k].b);
             v.change_block = null;
         },

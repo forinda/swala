@@ -76,6 +76,9 @@ pub const Session = struct {
     why_len: usize = 0,
     /// The largest pack taken.
     max_pack: usize = 2 << 30,
+    /// `fetch` asks for `include-tag`: annotated tags pointing at what's
+    /// sent come with it (#463).
+    include_tag: bool = false,
 
     pub fn init(gpa: std.mem.Allocator) error{OutOfMemory}!Session {
         return .{ .gpa = gpa, .arena = .init(gpa), .buf = try gpa.alloc(u8, pkt.max_data) };
@@ -162,6 +165,7 @@ pub const Session = struct {
         try s.command(w, "fetch");
         try line(w, "thin-pack", .{});
         try line(w, "ofs-delta", .{});
+        if (s.include_tag) try line(w, "include-tag", .{});
         for (wants) |o| try line(w, "want {s}", .{&object.hex(o)});
         for (haves) |o| try line(w, "have {s}", .{&object.hex(o)});
         try line(w, "done", .{});

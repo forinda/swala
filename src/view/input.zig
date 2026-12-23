@@ -646,6 +646,18 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .fetch => if (!k.repeat) try @import("fetching.zig").request(v),
         .push => if (!k.repeat) try @import("fetching.zig").requestPush(v),
         .force_push => if (!k.repeat) try @import("fetching.zig").requestForcePush(v),
+        .push_tags => if (!k.repeat) try @import("fetching.zig").requestPushTags(v),
+        .pull => if (!k.repeat) try @import("fetching.zig").requestPull(v),
+        .sync => if (!k.repeat) try @import("fetching.zig").requestSync(v),
+        .publish_branch => if (!k.repeat) try @import("fetching.zig").requestPublish(v),
+        .stash, .stash_apply, .stash_pop, .stash_drop, .show_stash => if (!k.repeat) try @import("stashes.zig").fromKey(v, @tagName(a)),
+        .switch_worktree => if (!k.repeat) {
+            if (!v.palette_open) v.palette_return = f.input.?.focused;
+            try @import("worktrees.zig").request(v);
+            // Text typed in this frame goes to the palette (#478 review).
+            if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
+        },
+        .manage_remotes => if (!k.repeat) try @import("remotes.zig").request(v),
         .show_plugins => if (!k.repeat) try v.showPlugins(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
         .restrict_folder => if (!k.repeat) try v.restrictFolder(),
@@ -1198,6 +1210,10 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     v.scm.shown = false;
     v.scm.forget();
     v.branches.close(gpa); // its rows were the old folder's (#469)
+    v.remotes.close(gpa);
+    v.stashes.forget(); // a Drop Stash? asked about the old folder's (#478 review)
+    v.review.forget(); // the old folder's stash, or its files
+    v.review.stale = true;
     v.outline_shown = false;
     v.plugins_shown = false;
     const io = if (v.project.background) |bg| bg.io else null;
@@ -1273,6 +1289,10 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         v.theme_pick.event = .cancel;
     }
     if (v.palette_mode == .symbols or v.palette_mode == .workspace_symbols) return lsp_info.buildPalette(v, f);
+    if (v.palette_mode == .worktrees) {
+        try @import("worktrees.zig").buildPalette(v, f);
+        return false;
+    }
     if (v.palette_mode == .profiles) {
         const ps = v.terminals.profiles;
         const items = try f.arena.alloc(zui.widgets.PaletteItem, ps.len);
@@ -1473,7 +1493,10 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     try v.saveChangesDialog(f);
     try @import("scm_actions.zig").dialog(v, f);
+    try @import("stashes.zig").dialogs(v, f);
+    try @import("worktrees.zig").frame(v, f);
     try @import("branches.zig").build(v, f);
+    try @import("remotes.zig").build(v, f);
     // Where to save an untitled document: asked, then answered.
     try v.saveAs(f);
     // What to open (File › Open…): asked, then answered.

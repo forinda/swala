@@ -77,12 +77,15 @@ const Job = struct {
     io: std.Io,
     inputs: []Input,
     wake: Rope.Done,
+    /// A stash's changes instead (#431), in the repository `root` is in.
+    stash: ?@import("../git/object.zig").Oid = null,
+    root: []u8 = &.{},
     thread: std.Thread = undefined,
     done: std.atomic.Value(bool) = .init(false),
     result: error{OutOfMemory}!Result = error.OutOfMemory,
 
     fn run(j: *Job) void {
-        j.result = compare(j.gpa, j.io, j.inputs);
+        j.result = if (j.stash) |oid| compareStash(j.gpa, j.io, j.root, oid) else compare(j.gpa, j.io, j.inputs);
         j.done.store(true, .release);
         j.wake.call(j.wake.ctx);
     }
@@ -95,6 +98,7 @@ const Job = struct {
             j.gpa.free(in.rel);
         }
         j.gpa.free(j.inputs);
+        j.gpa.free(j.root);
         const r = j.result;
         j.gpa.destroy(j);
         return r;
@@ -145,6 +149,54 @@ fn compare(gpa: std.mem.Allocator, io: std.Io, inputs: []const Input) error{OutO
     }
     out.files = files.items;
     return out;
+}
+
+/// A stash's changes (#431), each file's text before (the commit it was
+/// made on) and after (the stash); its untracked files too when the
+/// repository's `stash.showIncludeUntracked` says so, as `git stash
+/// show`. Links, submodules, binary files and those past `max_bytes`
+/// show nothing. On a thread of its own: `gpa` thread-safe.
+fn compareStash(gpa: std.mem.Allocator, io: std.Io, root: []const u8, oid: @import("../git/object.zig").Oid) error{OutOfMemory}!Result {
+    var out: Result = .{ .arena = .init(gpa) };
+    errdefer out.arena.deinit();
+    const a = out.arena.allocator();
+    var repo = (@import("../git/Repo.zig").discover(gpa, io, root, .{ .max_object = max_bytes }) catch return out) orelse return out;
+    defer repo.deinit();
+    const tree = repo.work_tree orelse return out;
+    const untracked = @import("stashes.zig").showUntracked(gpa, &repo);
+    const changes = @import("../git/stash.zig").changes(a, &repo, oid, untracked) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            log.info("review: the stash's changes: {t}", .{e});
+            return out;
+        },
+    };
+    var files: std.ArrayList(File) = .empty;
+    for (changes) |c| {
+        const base = textOf(&repo, a, c.old) catch continue;
+        const now = textOf(&repo, a, c.new) catch continue;
+        if (binary(base) or binary(now) or std.mem.eql(u8, base, now)) continue;
+        const hunks = try diff.lines(a, base, now, .{});
+        if (hunks.len == 0) continue;
+        try files.append(a, .{
+            .path = try std.fs.path.join(a, &.{ tree, c.path }),
+            .rel = c.path,
+            .base = base,
+            .now = now,
+            .a_starts = try starts(a, base),
+            .b_starts = try starts(a, now),
+            .hunks = hunks,
+        });
+    }
+    out.files = files.items;
+    return out;
+}
+
+/// A regular file's text from the repository; "" for none.
+fn textOf(repo: *@import("../git/Repo.zig"), a: std.mem.Allocator, file: ?@import("../git/status.zig").TreeFile) ![]const u8 {
+    const t = file orelse return "";
+    if (t.mode != 0o100644 and t.mode != 0o100755) return error.NotText;
+    return staging.blobIn(repo, a, t.oid);
 }
 
 /// The last repository's index, read once for all its files (they come
@@ -266,10 +318,18 @@ pub const Review = struct {
     selected: usize = 0,
     focus_list: bool = false,
     list_id: zui.Id = .none,
+    /// Whether the list held the keyboard focus the last frame it was
+    /// drawn (#478 review): an `open` from outside hands it to the text
+    /// only then.
+    held_focus: bool = false,
     /// The change the selected row is in: file and hunk.
     selected_change: ?[2]u32 = null,
     /// The file the selected row is in (#202: `stage_file`).
     selected_file: ?u32 = null,
+    /// A stash's changes shown, read-only (#431), in place of HEAD's.
+    stash: ?Stashed = null,
+
+    pub const Stashed = struct { oid: @import("../git/object.zig").Oid, index: u32 };
 
     pub fn deinit(r: *Review) void {
         if (r.job) |j| if (j.finish()) |res| {
@@ -285,6 +345,23 @@ pub const Review = struct {
         r.shown = true;
         r.stale = true;
         r.focus_list = true;
+        if (r.stash != null) r.forget();
+    }
+
+    /// A stash's changes shown (#431), read-only.
+    pub fn openStash(r: *Review, s: Stashed) void {
+        r.forget();
+        r.open();
+        r.stash = s;
+    }
+
+    /// What was read dropped (the other kind's rows aren't these; or
+    /// another folder's). A read under way is dropped when it ends.
+    pub fn forget(r: *Review) void {
+        r.stash = null;
+        if (r.result) |*res| res.arena.deinit();
+        r.result = null;
+        r.selected = 0;
     }
 
     /// A read under way.
@@ -300,12 +377,38 @@ pub const Review = struct {
         if (r.job) |j| {
             if (!j.done.load(.acquire)) return;
             r.job = null;
+            const was_stash = j.stash;
             if (j.finish()) |res| {
-                if (r.result) |*old| old.arena.deinit();
-                r.result = res;
+                // Read for the other kind (a stash, HEAD's): dropped.
+                const same = if (was_stash) |o| if (r.stash) |s| std.mem.eql(u8, &o, &s.oid) else false else r.stash == null;
+                if (same) {
+                    if (r.result) |*old| old.arena.deinit();
+                    r.result = res;
+                } else {
+                    var arena = res.arena;
+                    arena.deinit();
+                    r.stale = true;
+                }
             } else |_| log.warn("review: out of memory comparing the files", .{});
         }
         if (!r.stale) return;
+        if (r.stash) |st| {
+            const root = gpa.dupe(u8, v.project.root) catch return;
+            const j = gpa.create(Job) catch {
+                gpa.free(root);
+                return;
+            };
+            j.* = .{ .gpa = gpa, .io = bg.io, .inputs = &.{}, .wake = bg.wake, .stash = st.oid, .root = root };
+            j.thread = std.Thread.spawn(.{}, Job.run, .{j}) catch |e| {
+                log.warn("review: no thread: {t}", .{e});
+                gpa.free(root);
+                gpa.destroy(j);
+                return;
+            };
+            r.job = j;
+            r.stale = false;
+            return;
+        }
         // A fresh status first.
         v.scm.poll(gpa, bg.io, v.project.root, bg.wake);
         if (v.scm.busy() or v.scm.stale or v.scm.status == null) return;
@@ -373,7 +476,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     try f.beginNode(.{ .role = .group, .label = "Review Changes", .bounds = rect });
     defer f.endNode();
     const close_w = ch;
-    try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = @max(0, rect.w - close_w - 2 * pad), .h = ch }, "Changes since HEAD", .{});
+    // A stash's (#431), read-only.
+    const title = if (r.stash) |st| try std.fmt.allocPrint(f.arena, "Changes in stash@{{{d}}}", .{st.index}) else "Changes since HEAD";
+    try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = @max(0, rect.w - close_w - 2 * pad), .h = ch }, title, .{});
     if (try zui.widgets.iconButton(f, @src(), .{ .x = rect.x + rect.w - close_w, .y = rect.y, .w = close_w, .h = ch }, zui.icons.lucide.x, "Close Review", .{})) {
         r.shown = false;
         return null;
@@ -393,7 +498,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         return null;
     };
     if (res.files.len == 0) {
-        try zui.widgets.label(f, note, if (r.busy() or r.stale) "Reading the changes…" else "No changes since HEAD.", .{ .color = c.text_muted });
+        try zui.widgets.label(f, note, if (r.busy() or r.stale) "Reading the changes…" else if (r.stash != null) "This stash changes no text files." else "No changes since HEAD.", .{ .color = c.text_muted });
         return null;
     }
     // The rows: a header per file, then its lines.
@@ -408,7 +513,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         for (try diff_view.layout(f.arena, file.hunks, a_count, b_count, .@"inline", &none, false)) |line| try rows.append(f.arena, .{ .file = @intCast(fi), .line = line });
     }
     var sel = @min(r.selected, rows.items.len - 1);
-    var l = try zui.widgets.beginList(f, @src(), body, rows.items.len, &sel, .{ .label = "Changes since HEAD in the repository", .row_h = metrics.line_h / f.scale });
+    var l = try zui.widgets.beginList(f, @src(), body, rows.items.len, &sel, .{ .label = if (r.stash != null) title else "Changes since HEAD in the repository", .row_h = metrics.line_h / f.scale });
     r.list_id = l.id;
     if (r.focus_list) {
         f.focus(l.id);
@@ -484,7 +589,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
                 const tw = @ceil(zui.text.width(f.faces, tag, metrics.size));
                 try zui.widgets.label(f, .{ .x = area.x + area.w - tw - pad, .y = area.y, .w = tw + pad, .h = area.h }, tag, .{ .color = c.text_muted });
             }
-            if (first) node.description = if (revert_keys) |keys|
+            if (first) node.description = if (r.stash != null)
+                try std.fmt.allocPrint(f.arena, "Change {d} of {d} in {s}", .{ k + 1, file.hunks.len, file.rel })
+            else if (revert_keys) |keys|
                 try std.fmt.allocPrint(f.arena, "Change {d} of {d} in {s}{s}, {s} reverts it", .{ k + 1, file.hunks.len, file.rel, if (staged) ", staged" else "", keys })
             else
                 try std.fmt.allocPrint(f.arena, "Change {d} of {d} in {s}{s}", .{ k + 1, file.hunks.len, file.rel, if (staged) ", staged" else "" });
@@ -523,6 +630,7 @@ fn number(f: *zui.Ui.Frame, metrics: view_mod.Metrics, x: f32, baseline: f32, w:
 /// (opened), when the file still reads as the review read it.
 pub fn revertSelected(v: *View) !void {
     const r = &v.review;
+    if (r.stash != null) return v.say(.info, "A stash's changes aren't reverted from here: apply or pop it.", .{});
     const sc = r.selected_change orelse {
         v.say(.info, "No change selected: choose a line of one.", .{});
         return;

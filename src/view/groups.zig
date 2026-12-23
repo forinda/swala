@@ -40,6 +40,8 @@ pub const Saved = struct {
     widest: usize,
     geometry: View.Geometry,
     git_marks: @import("../git_marks.zig").Marks,
+    /// Its change block (#470): each group's own.
+    change_block: ?@import("change_block.zig").Block,
     welcome: bool,
     welcome_shown: bool,
     about: bool,
@@ -109,6 +111,7 @@ fn save(v: *View) Saved {
         .widest = v.widest,
         .geometry = v.geometry,
         .git_marks = v.git_marks,
+        .change_block = v.change_block,
         .welcome = v.welcome,
         .welcome_shown = v.welcome_shown,
         .about = v.about,
@@ -137,6 +140,7 @@ fn load(v: *View, s: Saved) void {
     v.widest = s.widest;
     v.geometry = s.geometry;
     v.git_marks = s.git_marks;
+    v.change_block = s.change_block;
     v.welcome = s.welcome;
     v.welcome_shown = s.welcome_shown;
     v.about = s.about;
@@ -204,6 +208,7 @@ pub fn split(v: *View) !bool {
     var s = save(v);
     s.tabs = tabs;
     s.git_marks = .{};
+    s.change_block = null;
     s.welcome = false;
     s.about = false;
     s.about_shown = false;

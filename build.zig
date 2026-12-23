@@ -37,7 +37,6 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "zui", .module = zui }},
         }),
     });
-    swala.root_module.addOptions("build_options", options);
     // A grammar as a plugin ships it (#215): JSON's, renamed, as a shared
     // library, for the test that loads one.
     const test_grammar = b.addLibrary(.{ .name = "test-grammar", .linkage = .dynamic, .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }) });
@@ -53,22 +52,18 @@ pub fn build(b: *std.Build) void {
     const probe_host = b.addExecutable(.{ .name = "grammar-probe", .root_module = b.createModule(.{ .root_source_file = b.path("src/probe_host.zig"), .target = target, .optimize = optimize }) });
     addTreeSitter(b, probe_host.root_module, target, optimize);
     options.addOptionPath("probe_host", probe_host.getEmittedBin());
-    // The desktop entry, for main.zig's test of it.
-    swala.root_module.addAnonymousImport("desktop_entry", .{ .root_source_file = b.path("assets/io.github.forinda.swala.desktop") });
-    // The shipped settings, for config.zig's test that they're the defaults.
-    swala.root_module.addAnonymousImport("shipped_config", .{ .root_source_file = b.path("assets/config.json") });
-    // The built-in plugins' manifests (#105), for plugin.zig's tests.
-    swala.root_module.addAnonymousImport("built_in_typescript", .{ .root_source_file = b.path("assets/plugins/typescript/plugin.json") });
-    swala.root_module.addAnonymousImport("built_in_emmet", .{ .root_source_file = b.path("assets/plugins/emmet/plugin.json") });
-    swala.root_module.addAnonymousImport("built_in_zig", .{ .root_source_file = b.path("assets/plugins/zig/plugin.json") });
-    // The README and the docs, for readme.zig's test that they name
-    // every command, setting and key binding.
-    swala.root_module.addAnonymousImport("readme", .{ .root_source_file = b.path("README.md") });
-    inline for (docs) |name| swala.root_module.addAnonymousImport("docs/" ++ name, .{ .root_source_file = b.path("docs/" ++ name ++ ".md") });
-    addTreeSitter(b, swala.root_module, target, optimize);
-    addVt(b, swala.root_module, target, optimize);
-    // swala's logo, drawn on the Welcome tab.
-    swala.root_module.addAnonymousImport("logo", .{ .root_source_file = b.path("assets/logo.svg") });
+    // A fake `ssh` for the git transport's tests on every system (#464):
+    // runs the remote's git service here (a shell script doesn't run on
+    // Windows).
+    const fake_ssh = b.addExecutable(.{ .name = "fake-ssh", .root_module = b.createModule(.{ .root_source_file = b.path("src/git/testdata/fake_ssh.zig"), .target = target, .optimize = optimize }) });
+    options.addOptionPath("fake_ssh", fake_ssh.getEmittedBin());
+    setUp(b, swala.root_module, options, target, optimize);
+    // What the tests know of the build (#427): the built swala, for git
+    // to run as its editor. The app's own module has none (it would
+    // depend on itself).
+    const no_exe = b.addOptions();
+    no_exe.addOption([]const u8, "swala_exe", "");
+    swala.root_module.addOptions("test_options", no_exe);
     b.installArtifact(swala);
     // The licenses of what's in the binary besides swala's own, beside it
     // in share/licenses/swala/ (the release archives carry the prefix):
@@ -131,7 +126,19 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run tests");
     // `-Dtest-filter=<text>`: only the tests whose names hold it.
     const test_filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names hold this text") orelse &.{};
-    const tests = b.addTest(.{ .root_module = swala.root_module, .filters = test_filters });
+    // The tests' module: the app's, with the built swala (#427) on Linux,
+    // where swala builds.
+    const test_module = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zui", .module = zui }},
+    });
+    setUp(b, test_module, options, target, optimize);
+    const test_options = b.addOptions();
+    if (target.result.os.tag == .linux) test_options.addOptionPath("swala_exe", swala.getEmittedBin()) else test_options.addOption([]const u8, "swala_exe", "");
+    test_module.addOptions("test_options", test_options);
+    const tests = b.addTest(.{ .root_module = test_module, .filters = test_filters });
     // The tests compiled, not run: for a target this machine can't run
     // (CI checks macOS this way, as its runners are scarce).
     b.step("check", "Compile the tests without running them").dependOn(&tests.step);
@@ -189,6 +196,22 @@ pub fn build(b: *std.Build) void {
         bare_run.expectExitCode(1);
         bare_run.expectStdErrMatch("swala: XDG_RUNTIME_DIR is not set");
         test_step.dependOn(&bare_run.step);
+        // `swala --wait` (#427): files only, ones that can be read; with
+        // no swala running and no display, as far as its own window.
+        for ([_]struct { []const []const u8, u8, []const u8 }{
+            .{ &.{"--wait"}, 2, "usage: swala --wait <file>..." },
+            .{ &.{ "--wait", "missing.txt" }, 1, "swala: cannot read missing.txt" },
+            .{ &.{ "--wait", "src" }, 2, "swala: --wait opens files, and src is a folder" },
+            .{ &.{ "--wait", "--", "build.zig" }, 1, "swala: XDG_RUNTIME_DIR is not set" },
+        }) |c| {
+            const wait_run = b.addRunArtifact(swala);
+            wait_run.setCwd(b.path("."));
+            wait_run.clearEnvironment();
+            wait_run.addArgs(c[0]);
+            wait_run.expectExitCode(c[1]);
+            wait_run.expectStdErrMatch(c[2]);
+            test_step.dependOn(&wait_run.step);
+        }
         // The built-in plugins (#105) pass the check plugins are held to.
         const plugins_run = b.addRunArtifact(swala);
         plugins_run.setCwd(b.path("."));
@@ -224,6 +247,28 @@ pub fn build(b: *std.Build) void {
     // The changelog generator's own tests (tools/release.sh runs it).
     const changelog = b.createModule(.{ .root_source_file = b.path("tools/changelog.zig"), .target = target, .optimize = optimize });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = changelog })).step);
+}
+
+/// The app's module set up: its build options, the files its tests read,
+/// tree-sitter and the VT engine. The tests' module is set up alike.
+fn setUp(b: *std.Build, m: *std.Build.Module, options: *std.Build.Step.Options, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+    m.addOptions("build_options", options);
+    // The desktop entry, for main.zig's test of it.
+    m.addAnonymousImport("desktop_entry", .{ .root_source_file = b.path("assets/io.github.forinda.swala.desktop") });
+    // The shipped settings, for config.zig's test that they're the defaults.
+    m.addAnonymousImport("shipped_config", .{ .root_source_file = b.path("assets/config.json") });
+    // The built-in plugins' manifests (#105), for plugin.zig's tests.
+    m.addAnonymousImport("built_in_typescript", .{ .root_source_file = b.path("assets/plugins/typescript/plugin.json") });
+    m.addAnonymousImport("built_in_emmet", .{ .root_source_file = b.path("assets/plugins/emmet/plugin.json") });
+    m.addAnonymousImport("built_in_zig", .{ .root_source_file = b.path("assets/plugins/zig/plugin.json") });
+    // The README and the docs, for readme.zig's test that they name
+    // every command, setting and key binding.
+    m.addAnonymousImport("readme", .{ .root_source_file = b.path("README.md") });
+    inline for (docs) |name| m.addAnonymousImport("docs/" ++ name, .{ .root_source_file = b.path("docs/" ++ name ++ ".md") });
+    addTreeSitter(b, m, target, optimize);
+    addVt(b, m, target, optimize);
+    // swala's logo, drawn on the Welcome tab.
+    m.addAnonymousImport("logo", .{ .root_source_file = b.path("assets/logo.svg") });
 }
 
 /// tree-sitter (vendor/tree-sitter, MIT): swala's one third-party

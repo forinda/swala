@@ -12,7 +12,10 @@
 //! the pointer or the one selected: Merge into the current branch
 //! (fast-forward only, else said), Rename (the field takes the new
 //! name), Delete (asked in "Delete Branch?", saying how many commits
-//! aren't in the current branch; none for the current one). Branches as
+//! aren't in the current branch; none for the current one). On a remote
+//! branch's row Delete deletes it on its remote (#465), asked in "Delete
+//! Remote Branch?" first, then pushed as `git push --delete` (refused
+//! when it moved since the last fetch). Branches as
 //! `git switch` and `git branch` do them
 //! (https://git-scm.com/docs/git-switch, https://git-scm.com/docs/git-branch).
 
@@ -27,6 +30,10 @@ const shortRef = @import("../scm_panel.zig").shortRef;
 
 const Oid = object.Oid;
 const log = std.log.scoped(.swala);
+
+/// Tests only: called once a checkout's files are written, before any
+/// ref moves (#470: the locks seen held there).
+pub var after_apply: ?*const fn (repo: *Repo) void = null;
 
 /// Local branches whose distance from their upstream is counted when the
 /// picker opens; past these, none shown.
@@ -74,6 +81,12 @@ pub const Picker = struct {
         git_dir: []u8 = &.{},
         /// Its commits not in the current branch; null when not counted.
         lost: ?u32,
+        /// A remote branch ("origin/feature"): deleted on its remote, the
+        /// remote and branch its refspecs map it from (`push.sourceOf`),
+        /// shown and passed on as confirmed.
+        remote: bool = false,
+        on_remote: []u8 = &.{},
+        on_branch: []u8 = &.{},
     };
 
     pub fn deinit(p: *Picker, gpa: std.mem.Allocator) void {
@@ -107,6 +120,8 @@ pub const Picker = struct {
         if (p.ask) |a| {
             gpa.free(a.name);
             gpa.free(a.git_dir);
+            gpa.free(a.on_remote);
+            gpa.free(a.on_branch);
         }
         p.ask = null;
         p.ask_open = false;
@@ -210,6 +225,7 @@ const Asked = union(enum) {
     merge: struct { name: []const u8, remote: bool },
     rename: []const u8,
     delete: []const u8,
+    delete_remote: []const u8,
 };
 
 /// The `switch_branch` command: Source Control shown, the picker opened
@@ -388,6 +404,9 @@ fn drawRow(p: *Picker, f: *zui.Ui.Frame, row: zui.widgets.ListRow, what: Row) !?
             try acts.append(f.arena, .{ .icon = zui.icons.lucide.git_merge, .name = try std.fmt.allocPrint(f.arena, "Merge {s} into {s}", .{ b.name, p.current.? }), .out = .{ .merge = .{ .name = b.name, .remote = !local } } });
         if (local) try acts.append(f.arena, .{ .icon = zui.icons.lucide.pencil, .name = try std.fmt.allocPrint(f.arena, "Rename {s}", .{b.name}), .out = .{ .rename = b.name } });
         if (local and !current) try acts.append(f.arena, .{ .icon = zui.icons.lucide.trash, .name = try std.fmt.allocPrint(f.arena, "Delete {s}", .{b.name}), .out = .{ .delete = b.name } });
+        // Which remote and branch it is comes from the refspecs, asked in
+        // the dialog: the name isn't split here.
+        if (!local) try acts.append(f.arena, .{ .icon = zui.icons.lucide.trash, .name = try std.fmt.allocPrint(f.arena, "Delete {s} on its remote", .{b.name}), .out = .{ .delete_remote = b.name } });
         const btn = rect.h;
         var k = acts.items.len;
         while (k > 0) {
@@ -454,6 +473,29 @@ fn act(v: *View, a: Asked) !void {
             p.ask = .{ .name = try gpa.dupe(u8, name), .oid = b.oid, .lost = lost, .git_dir = try gpa.dupe(u8, repo.git_dir) };
             p.ask_open = true;
         },
+        .delete_remote => |name| {
+            const b = for (p.list.?.remote) |x| {
+                if (std.mem.eql(u8, x.name, name)) break x;
+            } else return;
+            // Where it really comes from, through the refspecs: that's what's
+            // asked about and deleted.
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            const remotes = try @import("../git/fetch.zig").remotes(arena.allocator(), &repo);
+            const tracking = try std.fmt.allocPrint(arena.allocator(), "refs/remotes/{s}", .{name});
+            const src = switch (try @import("../git/push.zig").sourceOf(arena.allocator(), remotes, tracking)) {
+                .found => |f| f,
+                .none => return v.say(.info, "{s} isn't a branch of any remote's, as their fetch refspecs say: nothing to delete.", .{name}),
+                .ambiguous => return v.say(.info, "More than one remote branch maps to {s}: it isn't deleted from here.", .{name}),
+            };
+            p.dropAsk(gpa);
+            const on_remote = try gpa.dupe(u8, src.remote.name);
+            errdefer gpa.free(on_remote);
+            const on_branch = try gpa.dupe(u8, src.branch);
+            errdefer gpa.free(on_branch);
+            p.ask = .{ .name = try gpa.dupe(u8, name), .oid = b.oid, .lost = null, .remote = true, .on_remote = on_remote, .on_branch = on_branch, .git_dir = try gpa.dupe(u8, repo.git_dir) };
+            p.ask_open = true;
+        },
     }
 }
 
@@ -476,9 +518,9 @@ fn refusal(e: anyerror) []const u8 {
     };
 }
 
-/// The work tree, index and open files moved to `to`; false (said)
-/// when that would lose work.
-fn moveTo(v: *View, repo: *Repo, to: Oid, what: []const u8) !bool {
+/// The work tree, index and open files moved to `to`; false (said, as
+/// "Can't <verb> <what>: …") when that would lose work.
+fn moveTo(v: *View, repo: *Repo, to: Oid, verb: []const u8, what: []const u8) !bool {
     v.branches.stale_len = 0;
     const gpa = v.editor.gpa;
     const io = repo.io;
@@ -490,7 +532,7 @@ fn moveTo(v: *View, repo: *Repo, to: Oid, what: []const u8) !bool {
         var idx = (repo.readIndex(gpa) catch null) orelse return true;
         defer idx.deinit();
         for (idx.entries) |e| if (e.stage != 0) {
-            v.say(.warning, "Can't switch to {s}: {s} has a merge conflict. Resolve it first.", .{ what, e.path });
+            v.say(.warning, "Can't {s} {s}: {s} has a merge conflict. Resolve it first.", .{ verb, what, e.path });
             return false;
         };
         return true;
@@ -498,7 +540,7 @@ fn moveTo(v: *View, repo: *Repo, to: Oid, what: []const u8) !bool {
     var plan = checkout.plan(gpa, io, repo, from.oid, to) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
-            v.say(.warning, "Can't switch to {s}: {t}.", .{ what, e });
+            v.say(.warning, "Can't {s} {s}: {t}.", .{ verb, what, e });
             return false;
         },
     };
@@ -513,7 +555,7 @@ fn moveTo(v: *View, repo: *Repo, to: Oid, what: []const u8) !bool {
         if (fs.find(full)) |o| if (o.doc.modified()) try unsaved.append(gpa, c.path);
     };
     for (plan.blocked) |b| if (b.why == .unsafe) {
-        v.say(.warning, "Can't switch to {s}: it has a path that would be written outside the folder or into .git ({s}). Not switched.", .{ what, b.path });
+        v.say(.warning, "Can't {s} {s}: it has a path that would be written outside the folder or into .git ({s}). Nothing changed.", .{ verb, what, b.path });
         return false;
     };
     if (plan.blocked.len > 0 or unsaved.items.len > 0) {
@@ -529,13 +571,14 @@ fn moveTo(v: *View, repo: *Repo, to: Oid, what: []const u8) !bool {
             n += 1;
         }
         if (n > 3) try names.print(gpa, " and {d} more", .{n - 3});
-        v.say(.warning, "Can't switch to {s}: your changes to {s} would be lost. Commit, stash or roll them back first.", .{ what, names.items });
+        v.say(.warning, "Can't {s} {s}: your changes to {s} would be lost. Commit, stash or roll them back first.", .{ verb, what, names.items });
         return false;
     }
     checkout.apply(io, repo, &plan) catch |e| {
-        v.say(.warning, "Switching to {s} stopped part way ({t}): see Source Control.", .{ what, e });
+        v.say(.warning, "Can't {s} {s}: it stopped part way ({t}): see Source Control.", .{ verb, what, e });
         return false;
     };
+    if (@import("builtin").is_test) if (after_apply) |f| f(repo);
     // The open files it changed, as they are now; a tab whose file went,
     // or couldn't be read again, said (it shows the old branch's text).
     // Nothing here fails the switch: it's done (#469); a path that
@@ -558,6 +601,14 @@ fn moveTo(v: *View, repo: *Repo, to: Oid, what: []const u8) !bool {
             stale += 1;
             if (first == null) first = c.path;
         }
+    };
+    // A .gitattributes it changed: every open file's line ending and
+    // binary mark worked out again, those it didn't write too (#470).
+    const attrs = for (plan.changes) |c| {
+        if (std.mem.eql(u8, std.fs.path.basenamePosix(c.path), ".gitattributes")) break true;
+    } else false;
+    if (attrs) if (v.files) |fs| for (fs.list.items) |o| o.doc.redoKind() catch |e| {
+        log.info("branches: {s}'s attributes not read again: {t}", .{ o.doc.target, e });
     };
     if (stale > 0) {
         const name = first.?[0..@min(first.?.len, 120)];
@@ -582,10 +633,20 @@ fn done(v: *View, tone: enum { info, warning }, comptime fmt: []const u8, args: 
     }
 }
 
+/// `name`'s lock ("HEAD" or "refs/heads/x") taken and held; null, said,
+/// when another git holds it or it can't be made.
+fn holdOr(v: *View, repo: *Repo, name: []const u8) ?refs.Held {
+    const got = if (std.mem.eql(u8, name, "HEAD")) refs.Held.head(repo) else refs.Held.ref(repo, name);
+    return got catch |e| {
+        if (e == error.Locked) {
+            v.say(.warning, "Git holds a lock on {s} (another git command running?): nothing changed.", .{name});
+        } else v.say(.warning, "{s} couldn't be locked: {s}.", .{ name, refusal(e) });
+        return null;
+    };
+}
+
 /// Whether another git holds `<git dir>/<name>.lock` (a ref it's
 /// writing): said, so nothing in the work tree changes first.
-// ponytail: checked, not held, across the checkout: a lock taken in
-// between still fails the ref write after the files moved (said).
 fn lockedBy(v: *View, repo: *Repo, name: []const u8) bool {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const dir = if (std.mem.eql(u8, name, "HEAD")) repo.git_dir else repo.common_dir;
@@ -600,9 +661,15 @@ fn switchTo(v: *View, repo: *Repo, name: []const u8) !void {
     if (lockedBy(v, repo, "HEAD")) return;
     var buf: [256]u8 = undefined;
     const ref = std.fmt.bufPrint(&buf, "refs/heads/{s}", .{name}) catch return;
+    // HEAD's lock and the branch's held from here until HEAD moves
+    // (#470): nothing moves either while the files are written.
+    var head = holdOr(v, repo, "HEAD") orelse return;
+    defer head.drop(repo);
+    var branch = holdOr(v, repo, ref) orelse return;
+    defer branch.drop(repo);
     const oid = (repo.resolve(ref) catch null) orelse return v.say(.warning, "{s} is gone.", .{name});
-    if (!try moveTo(v, repo, oid, name)) return;
-    refs.setHead(repo, name, null) catch |e| return done(v, .warning, "HEAD couldn't be set to {s}: {s}.", .{ name, refusal(e) });
+    if (!try moveTo(v, repo, oid, "switch to", name)) return;
+    head.setHead(repo, name, null) catch |e| return done(v, .warning, "HEAD couldn't be set to {s}: {s}.", .{ name, refusal(e) });
     done(v, .info, "Switched to {s}.", .{name});
 }
 
@@ -626,12 +693,21 @@ fn switchRemote(v: *View, repo: *Repo, name: []const u8) !void {
     // Refused or failed: the ref made here taken back (only as made; it
     // has no config yet, so the config's lock isn't needed), said when
     // it can't be (#469).
-    const moved = moveTo(v, repo, oid, name) catch |e| {
+    var lb: [256]u8 = undefined;
+    const local = std.fmt.bufPrint(&lb, "refs/heads/{s}", .{branch}) catch return;
+    // Held until HEAD moves (#470), as `switchTo`'s.
+    var head = holdOr(v, repo, "HEAD") orelse return unmake(v, repo, branch, oid);
+    defer head.drop(repo);
+    var held = holdOr(v, repo, local) orelse return unmake(v, repo, branch, oid);
+    const moved = moveTo(v, repo, oid, "switch to", name) catch |e| {
+        held.drop(repo);
         unmake(v, repo, branch, oid);
         return e;
     };
+    // Let go first: taking the branch back needs its lock.
+    held.drop(repo);
     if (!moved) return unmake(v, repo, branch, oid);
-    refs.setHead(repo, branch, null) catch |e| return done(v, .warning, "HEAD couldn't be set to {s}: {s}.", .{ branch, refusal(e) });
+    head.setHead(repo, branch, null) catch |e| return done(v, .warning, "HEAD couldn't be set to {s}: {s}.", .{ branch, refusal(e) });
     refs.setUpstream(repo, branch, remote, branch) catch |e|
         return done(v, .warning, "Switched to {s}, a new branch; it isn't tracking {s}: {s}.", .{ branch, name, refusal(e) });
     done(v, .info, "Switched to {s}, a new branch tracking {s}.", .{ branch, name });
@@ -689,10 +765,22 @@ fn merge(v: *View, repo: *Repo, name: []const u8, remote: bool) !void {
     const ff = (refs.isAncestor(gpa, repo, head, theirs) catch null) orelse
         return v.say(.info, "{s} and {s} are too far apart to tell.", .{ name, current });
     if (!ff) return v.say(.info, "{s} and {s} have diverged: only a fast-forward merge for now.", .{ name, current });
-    if (!try moveTo(v, repo, theirs, name)) return;
     var buf: [256]u8 = undefined;
     const ref = std.fmt.bufPrint(&buf, "refs/heads/{s}", .{current}) catch return;
-    refs.writeRef(repo, ref, theirs, .{ .is = head }) catch |e| return done(v, .warning, "{s} couldn't be moved: {s}.", .{ current, refusal(e) });
+    // HEAD's lock and the branch's held across the checkout (#470, as a
+    // switch and a pull take them), HEAD and the commit checked under
+    // them first: another git switching branches meanwhile waits.
+    var head_held = holdOr(v, repo, "HEAD") orelse return;
+    defer head_held.drop(repo);
+    var held = holdOr(v, repo, ref) orelse return;
+    defer held.drop(repo);
+    var hb2: [512]u8 = undefined;
+    const still = (repo.head(&hb2) catch null) orelse return v.say(.warning, "HEAD doesn't read.", .{});
+    if (still.branch == null or !std.mem.eql(u8, still.branch.?, current)) return v.say(.info, "{s} isn't checked out now: open the branches again.", .{current});
+    const now = (repo.resolve(ref) catch null) orelse return v.say(.warning, "{s} is gone.", .{current});
+    if (!std.mem.eql(u8, &now, &head)) return v.say(.info, "{s} moved: open the branches again.", .{current});
+    if (!try moveTo(v, repo, theirs, "merge", name)) return;
+    held.writeRef(repo, ref, theirs, .{ .is = head }) catch |e| return done(v, .warning, "{s} couldn't be moved: {s}.", .{ current, refusal(e) });
     done(v, .info, "Fast-forwarded {s} to {s}.", .{ current, name });
 }
 
@@ -710,11 +798,13 @@ fn dialog(v: *View, f: *zui.Ui.Frame) !void {
     const text_h = 2 * ctrl;
     const h = 2 * pad + ctrl + gap + text_h + pad + ctrl;
     const cur = p.current orelse "the current branch";
-    const said = if (a.lost) |n| (if (n == 0)
+    const said = if (a.remote)
+        try std.fmt.allocPrint(f.arena, "Delete {s} on {s}? It goes for everyone who fetches from {s}; your {s} goes with it.", .{ a.on_branch, a.on_remote, a.on_remote, a.name })
+    else if (a.lost) |n| (if (n == 0)
         try std.fmt.allocPrint(f.arena, "Delete {s}? It's merged into {s}.", .{ a.name, cur })
     else
         try std.fmt.allocPrint(f.arena, "Delete {s}? Its {d} commit{s} not in {s} will be lost.", .{ a.name, n, if (n == 1) "" else "s", cur })) else try std.fmt.allocPrint(f.arena, "Delete {s}? Its commits not in {s} may be lost.", .{ a.name, cur });
-    const dlg = try zui.widgets.beginDialog(f, @src(), &p.ask_open, w, h, .{ .title = "Delete Branch?" }) orelse return;
+    const dlg = try zui.widgets.beginDialog(f, @src(), &p.ask_open, w, h, .{ .title = if (a.remote) "Delete Remote Branch?" else "Delete Branch?" }) orelse return;
     const r = dlg.rect;
     try zui.widgets.label(f, .{ .x = r.x, .y = r.y, .w = r.w, .h = @max(0, @min(text_h, r.h - ctrl - pad)) }, said, .{ .wrap = true });
     const bw = @min(110 * s, @max(0, (r.w - gap) / 2));
@@ -731,6 +821,9 @@ fn dialog(v: *View, f: *zui.Ui.Frame) !void {
     var repo = openRepo(v) orelse return;
     defer repo.deinit();
     if (!std.mem.eql(u8, repo.git_dir, a.git_dir)) return v.say(.info, "Another folder is open now: {s} wasn't deleted.", .{a.name});
+    // On its remote, in the background: what's there is checked against
+    // what we last fetched (`push.deleteBranch`).
+    if (a.remote) return @import("fetching.zig").requestDeleteRemote(v, a.name, a.on_remote, a.on_branch, a.oid);
     defer changed(v);
     refs.deleteBranch(&repo, a.name, a.oid) catch |e| return v.say(.warning, "{s} couldn't be deleted: {s}.", .{ a.name, refusal(e) });
     v.say(.info, "Deleted {s}.", .{a.name});
@@ -739,4 +832,122 @@ fn dialog(v: *View, f: *zui.Ui.Frame) !void {
 const field_src = fieldSrc();
 fn fieldSrc() std.builtin.SourceLocation {
     return @src();
+}
+
+/// How `fastForward` ended.
+pub const Pulled = enum { up_to_date, forwarded, forwarded_stale, stopped };
+
+/// Pull's second half (#453): `branch`, still checked out, fast-forwarded
+/// to its upstream as just fetched, the files with it (`moveTo`: refused,
+/// naming them, when local changes or unsaved edits would be lost). A
+/// branch that has diverged is said and left to git (`git pull
+/// --ff-only`). Only in `git_dir`, the repository the fetch went
+/// into, and only to `upstream`, the remote-tracking ref its remote was
+/// chosen by. HEAD's lock and the branch's held across the checkout.
+/// What happened is written to `out` unless `stopped`, which says its
+/// own words.
+// ponytail: fast-forwards only; a merge or rebase comes with the commit
+// story.
+pub fn fastForward(v: *View, branch: []const u8, git_dir: []const u8, upstream: []const u8, out: *std.Io.Writer) !Pulled {
+    const gpa = v.editor.gpa;
+    v.branches.stale_len = 0;
+    var repo = openRepo(v) orelse {
+        v.say(.warning, "Not pulled: the repository can't be read now.", .{});
+        return .stopped;
+    };
+    defer repo.deinit();
+    // The repository the fetch went into, and no other (#453 review).
+    if (!std.mem.eql(u8, repo.git_dir, git_dir)) {
+        v.say(.warning, "Not pulled: the folder open is in another repository now. Pull again there.", .{});
+        return .stopped;
+    }
+    defer changed(v);
+    var hb: [512]u8 = undefined;
+    const head = (repo.head(&hb) catch null) orelse {
+        v.say(.warning, "Not pulled: HEAD doesn't read.", .{});
+        return .stopped;
+    };
+    const ours = head.oid orelse {
+        v.say(.info, "Not pulled: {s} has no commit yet.", .{branch});
+        return .stopped;
+    };
+    if (head.branch == null or !std.mem.eql(u8, head.branch.?, branch)) {
+        v.say(.info, "Not pulled: {s} isn't checked out now.", .{branch});
+        return .stopped;
+    }
+    var list = try refs.list(gpa, &repo);
+    defer list.deinit();
+    const b = list.findLocal(branch) orelse {
+        v.say(.warning, "Not pulled: {s} is gone.", .{branch});
+        return .stopped;
+    };
+    const up = shortRef(b.upstream orelse {
+        v.say(.info, "Not pulled: {s} has no upstream.", .{branch});
+        return .stopped;
+    });
+    // Another upstream set while it fetched: not the one fetched.
+    if (!std.mem.eql(u8, b.upstream.?, upstream)) {
+        v.say(.warning, "Not pulled: {s}'s upstream is {s} now, not {s} as fetched. Pull again.", .{ branch, up, shortRef(upstream) });
+        return .stopped;
+    }
+    const theirs = b.upstream_oid orelse {
+        v.say(.warning, "Not pulled: {s}'s upstream {s} isn't there (gone from the remote?).", .{ branch, up });
+        return .stopped;
+    };
+    if (std.mem.eql(u8, &ours, &theirs) or ((refs.isAncestor(gpa, &repo, theirs, ours) catch null) orelse false)) {
+        out.print("{s} is up to date with {s}.", .{ branch, up }) catch {};
+        return .up_to_date;
+    }
+    const ff = (refs.isAncestor(gpa, &repo, ours, theirs) catch null) orelse {
+        v.say(.warning, "Not pulled: {s} and {s} are too far apart to tell whether it's a fast-forward; pull with git.", .{ branch, up });
+        return .stopped;
+    };
+    const ap = refs.apart(gpa, &repo, ours, theirs) catch null;
+    if (!ff) {
+        if (ap) |x|
+            v.say(.warning, "Not pulled: {s} and {s} have diverged ({d} and {d} commits of their own). swala only fast-forwards for now: merge or rebase with git.", .{ branch, up, x.ahead, x.behind })
+        else
+            v.say(.warning, "Not pulled: {s} and {s} have diverged. swala only fast-forwards for now: merge or rebase with git.", .{ branch, up });
+        return .stopped;
+    }
+    var rb: [300]u8 = undefined;
+    const ref = std.fmt.bufPrint(&rb, "refs/heads/{s}", .{branch}) catch return .stopped;
+    // HEAD's lock and the branch's held across the checkout (#470, #478
+    // review), as a switch's: no switch or commit in the middle; both
+    // checked under them first.
+    var head_held = holdOr(v, &repo, "HEAD") orelse return .stopped;
+    defer head_held.drop(&repo);
+    var held = holdOr(v, &repo, ref) orelse return .stopped;
+    defer held.drop(&repo);
+    var hb2: [512]u8 = undefined;
+    const still = (repo.head(&hb2) catch null) orelse {
+        v.say(.warning, "Not pulled: HEAD doesn't read.", .{});
+        return .stopped;
+    };
+    if (still.branch == null or !std.mem.eql(u8, still.branch.?, branch)) {
+        v.say(.info, "Not pulled: {s} isn't checked out now.", .{branch});
+        return .stopped;
+    }
+    const now = (repo.resolve(ref) catch null) orelse {
+        v.say(.warning, "Not pulled: {s} is gone.", .{branch});
+        return .stopped;
+    };
+    if (!std.mem.eql(u8, &now, &ours)) {
+        v.say(.info, "Not pulled: {s} moved meanwhile; pull again.", .{branch});
+        return .stopped;
+    }
+    if (!try moveTo(v, &repo, theirs, "pull", up)) return .stopped;
+    held.writeRef(&repo, ref, theirs, .{ .is = ours }) catch |e| {
+        v.say(.warning, "Pulled {s}'s files, but {s} couldn't be moved: {s}.", .{ up, branch, refusal(e) });
+        return .stopped;
+    };
+    const stale = v.branches.stale_len > 0;
+    if (stale) out.print("{s} ", .{v.branches.stale_buf[0..v.branches.stale_len]}) catch {};
+    v.branches.stale_len = 0;
+    const n: u32 = if (ap) |x| x.behind else 0;
+    if (n > 0)
+        out.print("Pulled {d} commit{s} from {s} into {s}.", .{ n, if (n == 1) "" else "s", up, branch }) catch {}
+    else
+        out.print("Pulled {s} into {s}.", .{ up, branch }) catch {};
+    return if (stale) .forwarded_stale else .forwarded;
 }

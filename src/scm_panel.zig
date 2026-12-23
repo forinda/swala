@@ -23,6 +23,8 @@ const icons = @import("icons.zig");
 const staging = @import("staging.zig");
 const diff = @import("git/diff.zig");
 const refs = @import("git/refs.zig");
+const stash = @import("git/stash.zig");
+const worktree = @import("git/worktree.zig");
 
 const log = std.log.scoped(.swala);
 
@@ -37,8 +39,9 @@ pub const SourceControl = struct {
     job: ?*Job = null,
     selected: usize = 0,
     list_id: zui.Id = .none,
-    /// Groups folded (#420): Staged, Unstaged.
-    folded: [2]bool = .{ false, false },
+    /// Groups folded (#420): Staged, Unstaged; Stashes (#431);
+    /// Worktrees (#444).
+    folded: [4]bool = .{ false, false, false, false },
     /// How untracked files are found (tests leave the user's global
     /// ignore file out).
     walk_options: walk.Options = .{ .hidden = true, .git = true },
@@ -46,11 +49,16 @@ pub const SourceControl = struct {
     branch_at: ?zui.DrawList.Rect = null,
     /// A fetch under way (#451): the Fetch button reads Cancel Fetch.
     fetching: bool = false,
+    /// What runs while `fetching` (#453): "fetch", "push", "pull",
+    /// "sync"; the others say it's why they're off. `verb` the same for
+    /// the Cancel button ("Cancel Pull").
+    doing: []const u8 = "fetch",
+    verb: []const u8 = "Fetch",
     /// Now, in seconds since the epoch, for "Fetched 3 min ago"; set by
     /// the view each frame.
     now_s: i64 = 0,
 
-    pub const Group = enum { staged, unstaged };
+    pub const Group = enum { staged, unstaged, stashes, worktrees };
 
     pub const Row = struct {
         /// A group's title ("Staged 2") or a file's path from the work
@@ -69,6 +77,10 @@ pub const SourceControl = struct {
         removed: ?u32 = null,
         /// A group's files, for its header.
         files: u32 = 0,
+        /// A stash's row (#431): its place in `Read.stashes`.
+        stash: ?u32 = null,
+        /// A worktree's row (#444): its place in `Read.worktrees`.
+        worktree: ?u32 = null,
     };
 
     /// Files bigger than this aren't counted (#420).
@@ -96,6 +108,12 @@ pub const SourceControl = struct {
         /// When the repository was last fetched (#451): `FETCH_HEAD`'s
         /// time, seconds since the epoch.
         fetched_s: ?i64 = null,
+        /// The repository's stashes (#431), newest first.
+        stashes: []const stash.Stash = &.{},
+        /// The repository's worktrees (#444), the main one first, when
+        /// it has more than one; which is the folder open's.
+        worktrees: []const worktree.Worktree = &.{},
+        current_worktree: ?usize = null,
     };
 
     const Job = struct {
@@ -250,7 +268,7 @@ pub const SourceControl = struct {
             break :blk null;
         };
         defer if (index) |*x| x.deinit();
-        var counter: Counter = .{ .gpa = gpa, .io = io, .repo = &repo, .index = if (index) |*x| x else null, .tree = tree, .done = if (unreadable) max_count_files else 0 };
+        var counter: Counter = .{ .gpa = gpa, .io = io, .repo = &repo, .index = if (index) |*x| x else null, .tree = tree, .head = st.head, .done = if (unreadable) max_count_files else 0 };
         if (staged > 0) {
             try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Staged {d}", .{staged}), .group = .staged, .files = @intCast(staged) });
             for (st.entries) |e| if (e.staged != .none and e.staged != .untracked) {
@@ -267,6 +285,32 @@ pub const SourceControl = struct {
                 counter.count(&row, e.path);
                 try list.append(a, row);
             };
+        }
+        // The stashes (#431), after the changes; one that can't be read
+        // leaves them out (said in the log).
+        if (stash.list(gpa, &repo)) |sl| {
+            var l = sl;
+            defer l.deinit();
+            const copy = try a.alloc(stash.Stash, l.stashes.len);
+            for (l.stashes, copy) |x, *y| y.* = .{ .index = x.index, .oid = x.oid, .message = try a.dupe(u8, x.message), .branch = if (x.branch) |b| try a.dupe(u8, b) else null, .time = x.time };
+            out.stashes = copy;
+            if (copy.len > 0) {
+                try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Stashes {d}", .{copy.len}), .group = .stashes, .files = @intCast(copy.len) });
+                for (copy, 0..) |x, i| try list.append(a, .{ .text = x.message, .code = 'S', .group = .stashes, .stash = @intCast(i) });
+            }
+        } else |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => log.info("source control: the stashes: {t}", .{e}),
+        }
+        // The worktrees (#444), when there's more than one.
+        {
+            var wl = try worktree.list(a, &repo);
+            if (wl.worktrees.len > 1) {
+                out.worktrees = wl.worktrees;
+                out.current_worktree = worktree.currentOf(io, abs, wl.worktrees);
+                try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Worktrees {d}", .{wl.worktrees.len}), .group = .worktrees, .files = @intCast(wl.worktrees.len) });
+                for (wl.worktrees, 0..) |w, i| try list.append(a, .{ .text = std.fs.path.basename(w.path), .code = 'W', .group = .worktrees, .worktree = @intCast(i) });
+            } else wl.deinit();
         }
         out.rows = list.items;
         return out;
@@ -300,13 +344,16 @@ pub const SourceControl = struct {
         return .{ .text = try a.dupe(u8, path), .full = try std.fs.path.join(a, &.{ tree, path }), .code = code, .group = group };
     }
 
-    /// Counts rows' lines added and removed, against one index read.
+    /// Counts rows' lines added and removed, against one index read and
+    /// HEAD's files as the status flattened them (#470: each looked up by
+    /// binary search, no tree walked per file).
     const Counter = struct {
         gpa: std.mem.Allocator,
         io: std.Io,
         repo: *Repo,
         index: ?*const @import("git/index.zig").Index,
         tree: []const u8,
+        head: []const staging.TreeFile,
         done: usize = 0,
 
         fn count(c: *Counter, row: *Row, rel: []const u8) void {
@@ -331,9 +378,9 @@ pub const SourceControl = struct {
         /// The row's text before and after: HEAD's and the index's in
         /// Staged, the index's and the file's in Unstaged ("" for none).
         fn texts(c: *Counter, a: std.mem.Allocator, row: Row, rel: []const u8) ![2][]const u8 {
-            const index_text: []const u8 = if (c.index) |x| (if (try staging.entryOf(x, rel)) |e| try staging.blobIn(c.repo, a, e.oid) else "") else "";
+            const index_text: []const u8 = if (c.index) |x| (if (try staging.sortedEntryOf(x, rel)) |e| try staging.blobIn(c.repo, a, e.oid) else "") else "";
             if (row.group == .staged) {
-                const head_text: []const u8 = if (try staging.headEntryIn(c.repo, a, rel)) |e| try staging.blobIn(c.repo, a, e.oid) else "";
+                const head_text: []const u8 = if (try staging.headEntryOf(c.head, rel)) |e| try staging.blobIn(c.repo, a, e.oid) else "";
                 return .{ head_text, index_text };
             }
             if (row.code == 'T') return error.NotText;
@@ -370,9 +417,48 @@ pub const SourceControl = struct {
         cancel_fetch,
         /// Push, or Publish Branch when it has no upstream (#452).
         push,
+        /// Push Tags (#465).
+        push_tags,
+        /// Pull and Sync (#453); Publish Branch in Sync's place without
+        /// an upstream.
+        pull,
+        sync,
+        publish,
+        /// The … menu's Stash… (the dialog) and Stash Staged (#431).
+        stash_ask,
+        stash_staged,
+        /// A stash row's buttons, and the row chosen (its changes shown).
+        stash_apply: StashPick,
+        stash_pop: StashPick,
+        stash_drop: StashPick,
+        show_stash: StashPick,
+        /// A worktree chosen (#444): its folder opened, unless gone.
+        open_worktree: struct { path: []const u8, unopenable: bool, current: bool },
+        /// The … menu's Remotes… (#454): the popup, under this rect.
+        remotes: zui.DrawList.Rect,
     };
 
+    /// A stash, by its `stash@{n}` and the commit it was when listed.
+    pub const StashPick = struct { index: u32, oid: @import("git/object.zig").Oid };
+
     pub const File = struct { full: []const u8, rel: []const u8, code: u8 };
+
+    /// What Sync will do (#453), as last fetched: "Pull 1, then push 2",
+    /// "Pull 1", "Push 2"; "Sync" when level or not known.
+    pub fn syncLabel(a: std.mem.Allocator, apart: ?refs.Apart) ![]const u8 {
+        const ap = apart orelse return "Sync";
+        if (ap.behind > 0 and ap.ahead > 0) return std.fmt.allocPrint(a, "Pull {d}, then push {d}", .{ ap.behind, ap.ahead });
+        if (ap.behind > 0) return std.fmt.allocPrint(a, "Pull {d}", .{ap.behind});
+        if (ap.ahead > 0) return std.fmt.allocPrint(a, "Push {d}", .{ap.ahead});
+        return "Sync";
+    }
+
+    /// A button just drawn off: why, as its description (a disabled
+    /// widget has no region for its tooltip to describe).
+    fn offWhy(f: *zui.Ui.Frame, why: []const u8) !void {
+        if (why.len == 0) return;
+        f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = why;
+    }
 
     /// The rows shown: a folded group's files left out (#420).
     fn shownRows(s: *const SourceControl, a: std.mem.Allocator) ![]const u32 {
@@ -392,20 +478,50 @@ pub const SourceControl = struct {
         if (!no_repo) if (s.status) |st| if (st.branch != null or st.detached != null) {
             const h = zui.widgets.controlHeight(f);
             var bar: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = h };
-            // Fetch at the row's end (#451).
+            // Fetch at the row's end (#451), then Sync (or Publish
+            // Branch) and Pull before it (#453).
             var fetch_asked: ?Outcome = null;
+            // The … menu at the row's end: Remotes… (#454), Stash… and
+            // Stash Staged (#431), Push Tags (#465, detached too); all but
+            // Remotes… off while a job runs.
+            if (bar.w > 5 * h) {
+                const mw = @round(h * 1.5);
+                const mb: zui.DrawList.Rect = .{ .x = bar.x + bar.w - mw, .y = bar.y, .w = mw, .h = h };
+                const items = [_]zui.widgets.MenuItem{ .{ .label = "Remotes…" }, .{ .label = "Stash…", .disabled = s.fetching }, .{ .label = "Stash Staged", .disabled = s.fetching }, .{ .label = "Push Tags", .disabled = s.fetching } };
+                if (try zui.widgets.menuButton(f, @src(), mb, "", &items, .{ .icon = zui.icons.lucide.ellipsis, .label = "More Actions", .variant = .flat })) |pick|
+                    fetch_asked = switch (pick.item) {
+                        0 => .{ .remotes = bar },
+                        1 => .stash_ask,
+                        2 => .stash_staged,
+                        else => .push_tags,
+                    };
+                try zui.widgets.tooltip(f, @src(), mb, "More Actions", .{});
+                bar.w -= mw;
+            }
             if (bar.w > 4 * h) {
                 const b: zui.DrawList.Rect = .{ .x = bar.x + bar.w - h, .y = bar.y, .w = h, .h = h };
-                const label = if (s.fetching) "Cancel Fetch" else "Fetch";
+                const label = if (s.fetching) try std.fmt.allocPrint(f.arena, "Cancel {s}", .{s.verb}) else "Fetch";
                 if (try zui.widgets.iconButton(f, @src(), b, if (s.fetching) zui.icons.lucide.x else zui.icons.lucide.refresh_cw, label, .{ .variant = .flat })) fetch_asked = if (s.fetching) .cancel_fetch else .fetch;
                 try zui.widgets.tooltip(f, @src(), b, label, .{});
                 bar.w -= h;
-                // Push, or Publish Branch (no upstream), on a branch.
-                if (st.branch != null and !s.fetching and bar.w > 4 * h) {
+                // On a branch: off, saying why, while a job runs.
+                const why = if (s.fetching) try std.fmt.allocPrint(f.arena, "A {s} is under way", .{s.doing}) else "";
+                if (st.branch != null and bar.w > 4 * h) {
+                    const sb: zui.DrawList.Rect = .{ .x = bar.x + bar.w - h, .y = bar.y, .w = h, .h = h };
+                    const slabel = if (st.upstream == null) "Publish Branch" else try syncLabel(f.arena, st.apart);
+                    const sicon = if (st.upstream == null) zui.icons.lucide.cloud_upload else zui.icons.lucide.arrow_down_up;
+                    if (try zui.widgets.iconButton(f, @src(), sb, sicon, slabel, .{ .variant = .flat, .disabled = s.fetching, .busy = s.fetching and (std.mem.eql(u8, s.doing, "sync") or st.upstream == null and std.mem.eql(u8, s.doing, "push")) })) fetch_asked = if (st.upstream == null) .publish else .sync;
+                    try offWhy(f, why);
+                    try zui.widgets.tooltip(f, @src(), sb, if (why.len > 0) try std.fmt.allocPrint(f.arena, "{s} ({s})", .{ slabel, why }) else slabel, .{});
+                    bar.w -= h;
+                }
+                if (st.branch != null and st.upstream != null and bar.w > 4 * h) {
                     const pb: zui.DrawList.Rect = .{ .x = bar.x + bar.w - h, .y = bar.y, .w = h, .h = h };
-                    const plabel = if (st.upstream == null) "Publish Branch" else "Push";
-                    if (try zui.widgets.iconButton(f, @src(), pb, if (st.upstream == null) zui.icons.lucide.cloud_upload else zui.icons.lucide.arrow_up, plabel, .{ .variant = .flat })) fetch_asked = .push;
-                    try zui.widgets.tooltip(f, @src(), pb, plabel, .{});
+                    const behind = if (st.apart) |ap| ap.behind else 0;
+                    const plabel = if (behind > 0) try std.fmt.allocPrint(f.arena, "Pull {d}", .{behind}) else "Pull";
+                    if (try zui.widgets.iconButton(f, @src(), pb, zui.icons.lucide.arrow_down, plabel, .{ .variant = .flat, .disabled = s.fetching, .busy = s.fetching and std.mem.eql(u8, s.doing, "pull") })) fetch_asked = .pull;
+                    try offWhy(f, why);
+                    try zui.widgets.tooltip(f, @src(), pb, if (why.len > 0) try std.fmt.allocPrint(f.arena, "{s} ({s})", .{ plabel, why }) else plabel, .{});
                     bar.w -= h;
                 }
             }
@@ -414,12 +530,17 @@ pub const SourceControl = struct {
             if (fetch_asked) |o| return o;
             rect.y += h;
             rect.h = @max(0, rect.h - h);
-            // When it was last fetched, under the button.
-            if (st.fetched_s) |t| {
+            // What it tracks and when it was last fetched, under the
+            // button (#453): "Tracks origin/main · fetched 3 min ago".
+            if (st.fetched_s != null or st.upstream != null) {
                 const small = zui.widgets.controlHeight(f) * 0.75;
                 const pad = @round(8 * f.scale);
                 var ab: [32]u8 = undefined;
-                const text = try std.fmt.allocPrint(f.arena, "Fetched {s}", .{@import("view/fetching.zig").ago(&ab, s.now_s - t)});
+                const ago = if (st.fetched_s) |t| @import("view/fetching.zig").ago(&ab, s.now_s - t) else "";
+                const text = if (st.upstream) |up|
+                    if (ago.len > 0) try std.fmt.allocPrint(f.arena, "Tracks {s} \u{00b7} fetched {s}", .{ up, ago }) else try std.fmt.allocPrint(f.arena, "Tracks {s}", .{up})
+                else
+                    try std.fmt.allocPrint(f.arena, "Fetched {s}", .{ago});
                 if (rect.w > 2 * pad) try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = rect.w - 2 * pad, .h = small }, text, .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
                 rect.y += small;
                 rect.h = @max(0, rect.h - small);
@@ -458,6 +579,7 @@ pub const SourceControl = struct {
                 const buttons: []const Btn = switch (r.group) {
                     .staged => &.{.{ .text = "Unstage all", .out = .unstage_all }},
                     .unstaged => &.{ .{ .text = "Roll back all", .out = .roll_back_all }, .{ .text = "Stage all", .out = .stage_all } },
+                    .stashes, .worktrees => &.{},
                 };
                 var x = end;
                 var k: usize = buttons.len;
@@ -470,6 +592,14 @@ pub const SourceControl = struct {
                     if (try zui.widgets.button(f, @src(), .{ .x = x, .y = row.rect.y, .w = w, .h = row.rect.h }, buttons[k].text, .{ .key = @as(u64, @backingInt(r.group)) * 4 + k, .variant = .flat })) asked = buttons[k].out;
                 }
                 try zui.widgets.label(f, .{ .x = content.x + pad, .y = content.y, .w = @max(0, x - content.x - 2 * pad), .h = content.h }, r.text, .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
+                continue;
+            }
+            if (r.stash) |k| {
+                if (try stashRow(s, f, row, r, k, end, btn, shown[row.index])) |o| asked = o;
+                continue;
+            }
+            if (r.worktree) |k| {
+                try worktreeRow(s, f, row, r, k);
                 continue;
             }
             const name = std.fs.path.basename(r.text);
@@ -494,6 +624,7 @@ pub const SourceControl = struct {
                 const acts: []const Act = switch (r.group) {
                     .staged => &.{.{ .icon = zui.icons.lucide.minus, .verb = "Unstage", .out = .{ .unstage = file } }},
                     .unstaged => &.{ .{ .icon = zui.icons.lucide.undo_2, .verb = "Roll back", .out = .{ .roll_back = file } }, .{ .icon = zui.icons.lucide.plus, .verb = "Stage", .out = .{ .stage = file } } },
+                    .stashes, .worktrees => &.{},
                 };
                 var k: usize = acts.len;
                 while (k > 0) {
@@ -559,9 +690,92 @@ pub const SourceControl = struct {
             s.folded[@backingInt(r.group)] = !s.folded[@backingInt(r.group)];
             return null;
         }
+        // A stash chosen: its changes shown (#431).
+        if (r.stash) |k| {
+            const x = s.status.?.stashes[k];
+            return .{ .show_stash = .{ .index = x.index, .oid = x.oid } };
+        }
+        // A worktree chosen: its folder opened (#444).
+        if (r.worktree) |k| {
+            const st = s.status.?;
+            const w = st.worktrees[k];
+            return .{ .open_worktree = .{ .path = try f.arena.dupe(u8, w.path), .unopenable = w.prunable or w.bare, .current = st.current_worktree == k } };
+        }
         return .{ .open = try f.arena.dupe(u8, r.full) };
     }
+
+    /// A stash's row (#431): its message, when it was made, and on the
+    /// row hovered or selected Apply, Pop and Drop.
+    fn stashRow(s: *SourceControl, f: *zui.Ui.Frame, row: anytype, r: Row, k: u32, end: f32, btn: f32, key: u32) !?Outcome {
+        const c = f.theme.colors;
+        const x = s.status.?.stashes[k];
+        const node = &f.semantics.nodes.items[row.node];
+        var ab: [32]u8 = undefined;
+        const when = @import("view/fetching.zig").ago(&ab, since(s.now_s, x.time));
+        node.label = try std.fmt.allocPrint(f.arena, "stash@{{{d}}}: {s}", .{ x.index, r.text });
+        node.description = try std.fmt.allocPrint(f.arena, "Stash, made {s}", .{when});
+        const content = try row.disclosure(1, .leaf);
+        const pad = @round(4 * f.scale);
+        var right = end;
+        var asked: ?Outcome = null;
+        const hot = if (f.pointer) |p| p.x >= row.rect.x and p.x < row.rect.x + row.rect.w and p.y >= row.rect.y and p.y < row.rect.y + row.rect.h else false;
+        if ((hot or row.index == s.selected) and content.w > 5 * btn) {
+            const pick: StashPick = .{ .index = x.index, .oid = x.oid };
+            const Act = struct { icon: zui.icons.Icon, verb: []const u8, out: Outcome };
+            const acts = [_]Act{
+                .{ .icon = zui.icons.lucide.archive_restore, .verb = "Apply", .out = .{ .stash_apply = pick } },
+                .{ .icon = zui.icons.lucide.arrow_up_from_line, .verb = "Pop", .out = .{ .stash_pop = pick } },
+                .{ .icon = zui.icons.lucide.trash_2, .verb = "Drop", .out = .{ .stash_drop = pick } },
+            };
+            var n: usize = acts.len;
+            while (n > 0) {
+                n -= 1;
+                right -= btn;
+                const named = try std.fmt.allocPrint(f.arena, "{s} stash@{{{d}}}", .{ acts[n].verb, x.index });
+                const b: zui.DrawList.Rect = .{ .x = right, .y = row.rect.y, .w = btn, .h = btn };
+                if (try zui.widgets.iconButton(f, @src(), b, acts[n].icon, named, .{ .key = @as(u64, key) * 4 + n })) asked = acts[n].out;
+                try zui.widgets.tooltip(f, @src(), b, named, .{ .key = @as(u64, key) * 4 + n });
+            }
+        }
+        const small = f.theme.text_sizes.caption;
+        const ww = @ceil(zui.text.width(f.faces, when, small * f.scale));
+        if (right - ww - 2 * pad > content.x + 48 * f.scale) {
+            right -= ww + pad;
+            try zui.widgets.label(f, .{ .x = right, .y = content.y, .w = ww, .h = content.h }, when, .{ .color = c.text_muted, .size = small });
+        }
+        try zui.widgets.icon(f, .{ .x = content.x + pad, .y = content.y + @round((content.h - 16 * f.scale) / 2), .w = @round(16 * f.scale), .h = @round(16 * f.scale) }, zui.icons.lucide.archive, .{ .color = c.text_muted });
+        const x0 = content.x + 2 * pad + @round(16 * f.scale);
+        try zui.widgets.label(f, .{ .x = x0, .y = content.y, .w = @max(0, right - pad - x0), .h = content.h }, r.text, .{});
+        return asked;
+    }
 };
+
+/// A worktree's row (#444): its folder's name, its branch, the current
+/// one marked with a check.
+fn worktreeRow(s: *SourceControl, f: *zui.Ui.Frame, row: anytype, r: SourceControl.Row, k: u32) !void {
+    const c = f.theme.colors;
+    const st = s.status.?;
+    const w = st.worktrees[k];
+    const current = st.current_worktree == k;
+    const node = &f.semantics.nodes.items[row.node];
+    node.label = r.text;
+    node.description = try @import("view/worktrees.zig").describe(f.arena, w, current);
+    const content = try row.disclosure(1, .leaf);
+    const pad = @round(4 * f.scale);
+    const size = @round(16 * f.scale);
+    try zui.widgets.icon(f, .{ .x = content.x + pad, .y = content.y + @round((content.h - size) / 2), .w = size, .h = size }, if (current) zui.icons.lucide.check else zui.icons.lucide.folder_git, .{ .color = if (current) c.accent else c.text_muted });
+    const x0 = content.x + 2 * pad + size;
+    const head = if (w.bare) "bare" else if (w.branch) |b| b else if (w.oid) |o| try f.arena.dupe(u8, @import("git/object.zig").hex(o)[0..7]) else "";
+    const small = f.theme.text_sizes.caption;
+    const hw = @ceil(zui.text.width(f.faces, head, small * f.scale));
+    var right = content.x + content.w - pad;
+    if (right - hw - pad > x0 + 48 * f.scale) {
+        right -= hw;
+        try zui.widgets.label(f, .{ .x = right, .y = content.y, .w = hw, .h = content.h }, head, .{ .color = c.text_muted, .size = small });
+        right -= pad;
+    }
+    try zui.widgets.label(f, .{ .x = x0, .y = content.y, .w = @max(0, right - x0), .h = content.h }, r.text, .{ .color = if (w.prunable) c.text_muted else c.text });
+}
 
 /// The branch, and its distance from its upstream ("main ↑2 ↓1"), as a
 /// flat button after a branch icon; the rect to open the picker under
@@ -610,6 +824,18 @@ pub fn shortRef(name: []const u8) []const u8 {
 
 fn object_hex(o: @import("git/object.zig").Oid) [40]u8 {
     return @import("git/object.zig").hex(o);
+}
+
+test "a stash's age never overflows: a time ahead of now, or far from it (#431 review)" {
+    var ab: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("just now", @import("view/fetching.zig").ago(&ab, since(100, 200)));
+    _ = @import("view/fetching.zig").ago(&ab, since(std.math.maxInt(i64), std.math.minInt(i64)));
+    _ = @import("view/fetching.zig").ago(&ab, since(std.math.minInt(i64), std.math.maxInt(i64)));
+}
+
+/// Seconds from `then` to `now`, saturated (untrusted times).
+fn since(now: i64, then: i64) i64 {
+    return now -| then;
 }
 
 /// A status letter's color (#420): modified yellow, added green, deleted

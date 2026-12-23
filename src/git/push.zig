@@ -18,9 +18,15 @@
 //! hook's own message (what it wrote, which comes over side-band 2). On
 //! success the remote-tracking ref moves to what was pushed, and a branch
 //! with no upstream (Publish) gets one (`branch.<name>.remote`/`.merge`).
-// ponytail: one branch a push; no tags, no deletes (`:dst`), no
-// `push-options`, no `pushurl`'s separate fetch side; a remote's
-// `.have` lines count as haves only when we have them.
+//!
+//! Tags go as `git push --tags` (`pushTags`), a remote branch is deleted
+//! as `git push --delete` with a lease (`deleteBranch`), `push.default`
+//! says where a branch goes (`Default`), `push.pushOption`s are sent when
+//! the remote takes them (#465).
+// ponytail: one branch, or the tags, a push; a tag of a tree or a blob
+// fails the tags' push (`pack_write` follows tags to commits); `matching` pushes the one
+// branch as `current`, not every namesake; no `pushurl`'s separate fetch
+// side.
 
 const std = @import("std");
 const log = std.log.scoped(.git);
@@ -50,10 +56,37 @@ pub const How = enum {
     refused,
 };
 
+/// `push.default` (https://git-scm.com/docs/git-config#Documentation/git-config.txt-pushdefault):
+/// where a branch with an upstream goes.
+pub const Default = enum {
+    /// To its upstream when that's on the remote pushed to and has its
+    /// name; refused when the names differ; else a branch of its name.
+    /// Git's default.
+    simple,
+    /// To a branch of its name.
+    current,
+    /// To its upstream (git's old name: `tracking`).
+    upstream,
+    /// Git's pushes every branch with a namesake there; here the one
+    /// pushed, as `current`.
+    matching,
+    /// Nowhere unless told: refused.
+    nothing,
+
+    pub fn parse(text: []const u8) ?Default {
+        if (std.mem.eql(u8, text, "tracking")) return .upstream;
+        return std.meta.stringToEnum(Default, text);
+    }
+};
+
 pub const Options = struct {
     transport: fetch.Options = .{},
     /// Pushed over the remote's branch, as `--force-with-lease`.
     force: bool = false,
+    /// Where a branch goes.
+    default: Default = .simple,
+    /// `push.pushOption`s: sent when the remote takes `push-options`.
+    push_options: []const []const u8 = &.{},
 };
 
 /// One push's outcome, in `arena`.
@@ -66,6 +99,10 @@ pub const Push = struct {
     published: bool = false,
     /// Objects sent.
     objects: u32 = 0,
+    /// Refs the remote updated (a tag push's tags).
+    updated: u32 = 0,
+    /// Refs not updated: refused here or by the remote.
+    rejected: u32 = 0,
     why_buf: [600]u8 = undefined,
     why_len: usize = 0,
 
@@ -94,35 +131,39 @@ pub const Push = struct {
     }
 };
 
-/// Pushes local branch `branch` ("main") to `remote`: to its upstream
-/// there, else to a branch of its name, which becomes its upstream.
+/// Pushes local branch `branch` ("main") to `remote`: where
+/// `opts.default` says (its upstream there, or a branch of its name);
+/// one with no upstream is published: pushed under its name, which
+/// becomes its upstream.
 pub fn pushBranch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fetch.Remote, branch: []const u8, opts: Options, out: *Push) Error!void {
     const a = out.arena.allocator();
     if (!refs.validBranchName(branch)) return out.fail("{s} isn't a branch name", .{branch});
     const local_ref = try std.fmt.allocPrint(a, "refs/heads/{s}", .{branch});
     const local = (repo.resolve(local_ref) catch null) orelse return out.fail("{s} has no commits to push", .{branch});
-    // Where it goes: its upstream on this remote, else its own name there.
     const config = refs.readConfig(a, repo) catch "";
     const section = try std.fmt.allocPrint(a, "branch \"{s}\"", .{branch});
     const up_remote = try git_config.get(a, config, section, "remote");
     const up_merge = try git_config.get(a, config, section, "merge");
     const publishing = up_remote == null;
-    out.dst = if (up_remote != null and up_merge != null and std.mem.eql(u8, up_remote.?, remote.name) and std.mem.startsWith(u8, up_merge.?, "refs/heads/") and Repo.validRefName(up_merge.?))
-        try a.dupe(u8, up_merge.?)
-    else
-        local_ref;
-    // Our remote-tracking ref for it, as the remote's refspecs map it.
-    var tb: [512]u8 = undefined;
-    const tracking: ?[]const u8 = for (remote.fetch) |spec| {
-        if (spec.map(&tb, out.dst)) |t| break try a.dupe(u8, t);
-    } else null;
+    // Its upstream, when that's a branch on this remote.
+    const upstream: ?[]const u8 = if (up_remote != null and up_merge != null and std.mem.eql(u8, up_remote.?, remote.name) and std.mem.startsWith(u8, up_merge.?, "refs/heads/") and Repo.validRefName(up_merge.?)) up_merge.? else null;
+    out.dst = local_ref;
+    // Publish names where it goes (`git push -u <remote> <branch>`):
+    // push.default isn't asked.
+    if (!publishing) switch (opts.default) {
+        .current, .matching => {},
+        .nothing => return out.refuse("push.default is nothing, so a push must name where it goes: set push.default to simple to push {s} to its upstream", .{branch}),
+        .upstream => out.dst = try a.dupe(u8, upstream orelse return out.refuse("{s}'s upstream isn't a branch on {s} (push.default is upstream): set its upstream, or push.default to current", .{ branch, remote.name })),
+        .simple => if (upstream) |u| {
+            if (!std.mem.eql(u8, u, local_ref)) return out.refuse("{s}'s upstream is {s}, another name, and push.default simple pushes a branch only to its namesake: set push.default to upstream to push there, or to current to push to {s}", .{ branch, shortHead(u), branch });
+        },
+    };
+    const tracking = try trackingOf(a, remote, out.dst);
     const lease: ?Oid = if (tracking) |t| repo.resolve(t) catch null else null;
 
-    // To its push URL when it has one, as git pushes.
-    var link = try fetch.Link.open(gpa, io, remote.push_url orelse remote.url, .receive_pack, opts.transport, out);
+    var link = try openLink(gpa, io, remote, opts, out);
     defer link.close(opts.transport.cancel);
-    const adv = readAdvert(a, try link.advertisement(.receive_pack, out)) catch |e| return link.failed(e, "", out, opts.transport.cancel);
-    if (!adv.has("report-status")) return out.fail("the remote doesn't say what a push did (no report-status): swala doesn't push to it", .{});
+    const adv = try advertised(a, &link, opts, out);
     const old: ?Oid = adv.find(out.dst);
 
     if (old != null and std.mem.eql(u8, &old.?, &local)) {
@@ -136,35 +177,197 @@ pub fn pushBranch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fetch
         const ff = if (repo.has(o) catch false) ((refs.isAncestor(gpa, repo, o, local) catch null) orelse false) else false;
         if (!ff) return out.refuse("{s} on {s} has commits yours doesn't: pull first, then push", .{ shortHead(out.dst), remote.name });
     }
-    if (fetch.Cancel.stopped(opts.transport.cancel)) return error.Cancelled;
+    var fate: [1]?bool = .{null};
+    try send(gpa, repo, &link, adv, &.{.{ .dst = out.dst, .old = old, .new = local }}, opts, out, &fate);
+    if (fate[0] != true) return;
+    out.how = .pushed;
+    out.updated = 1;
+    return after(repo, remote, branch, out, tracking, local, lease, publishing);
+}
 
-    // The command, then the pack of what their refs don't reach.
-    var haves: std.ArrayList(Oid) = .empty;
-    for (adv.oids) |o| if (repo.has(o) catch false) try haves.append(a, o);
-    const list = pack_write.objects(gpa, repo, &.{local}, haves.items) catch |e| return out.fail("what to push couldn't be read ({t})", .{e});
-    defer gpa.free(list);
-    out.objects = @intCast(list.len);
+/// Every local tag (`refs/tags/*`) the remote lacks pushed (#465), as
+/// `git push --tags`: an annotated tag with its tag object and what it
+/// points at. One the remote has at another object is refused and left
+/// as it is there, as git does without `--force`.
+pub fn pushTags(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fetch.Remote, opts: Options, out: *Push) Error!void {
+    const a = out.arena.allocator();
+    const tags = refs.tags(a, repo) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else out.fail("the tags couldn't be read ({t})", .{e});
+    out.dst = "refs/tags/";
+    if (tags.len == 0) {
+        out.how = .up_to_date;
+        return out.say("there are no tags to push", .{});
+    }
+    var link = try openLink(gpa, io, remote, opts, out);
+    defer link.close(opts.transport.cancel);
+    const adv = try advertised(a, &link, opts, out);
+    var cmds: std.ArrayList(Command) = .empty;
+    var clash: ?[]const u8 = null;
+    var not_commit: ?[]const u8 = null;
+    for (tags) |t| {
+        const full = try std.fmt.allocPrint(a, "refs/tags/{s}", .{t.name});
+        if (adv.find(full)) |there| {
+            if (std.mem.eql(u8, &there, &t.oid)) continue;
+            out.rejected += 1;
+            if (clash == null) clash = t.name;
+            continue;
+        }
+        // ponytail: a tag of a tree or blob is left out, the pack planner
+        // following tags to commits only; send its objects to push it.
+        const peeled = pack_write.peeledCommit(a, repo, t.oid, null) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else out.fail("{s} couldn't be read ({t})", .{ t.name, e });
+        if (peeled == null) {
+            out.rejected += 1;
+            if (not_commit == null) not_commit = t.name;
+            continue;
+        }
+        try cmds.append(a, .{ .dst = full, .old = null, .new = t.oid });
+    }
+    if (cmds.items.len == 0) {
+        if (not_commit) |c| return out.refuse("{s} isn't a tag of a commit: swala pushes only those (push it with git)", .{c});
+        if (clash) |c| return out.refuse("{s} is on {s} already, at another object: a tag there isn't moved (delete it there first)", .{ c, remote.name });
+        out.how = .up_to_date;
+        return;
+    }
+    const fates = try a.alloc(?bool, cmds.items.len);
+    @memset(fates, null);
+    try send(gpa, repo, &link, adv, cmds.items, opts, out, fates);
+    for (fates) |f| {
+        if (f == true) out.updated += 1 else out.rejected += 1;
+    }
+    if (out.updated == 0) return;
+    out.how = .pushed;
+    if (not_commit) |c| if (out.why_len == 0) out.say("{s} isn't a tag of a commit: swala pushes only those (push it with git)", .{c});
+    if (clash) |c| if (out.why_len == 0) out.say("{s} is on {s} already, at another object: a tag there isn't moved (delete it there first)", .{ c, remote.name });
+}
+
+/// `branch` ("feature") deleted on `remote` (#465), as
+/// `git push <remote> --delete <branch>`, then our remote-tracking ref
+/// for it. Refused unless the remote's branch is still at `confirmed`,
+/// the commit the person was asked about (a lease): what's deleted is
+/// what was confirmed, however the remote or a fetch moved since.
+pub fn deleteBranch(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, remote: fetch.Remote, branch: []const u8, confirmed: Oid, opts: Options, out: *Push) Error!void {
+    const a = out.arena.allocator();
+    if (!refs.validBranchName(branch)) return out.fail("{s} isn't a branch name", .{branch});
+    out.dst = try std.fmt.allocPrint(a, "refs/heads/{s}", .{branch});
+    const tracking = try trackingOf(a, remote, out.dst);
+    var link = try openLink(gpa, io, remote, opts, out);
+    defer link.close(opts.transport.cancel);
+    const adv = try advertised(a, &link, opts, out);
+    const old = adv.find(out.dst) orelse return out.refuse("{s} has no branch {s} (fetch to see what's there)", .{ remote.name, branch });
+    if (!std.mem.eql(u8, &old, &confirmed)) return out.refuse("{s} on {s} moved since you last fetched it: fetch, look at what's there, then delete it", .{ branch, remote.name });
+    if (!adv.has("delete-refs")) return out.fail("{s} doesn't take deletes (no delete-refs)", .{remote.name});
+    var fate: [1]?bool = .{null};
+    try send(gpa, repo, &link, adv, &.{.{ .dst = out.dst, .old = old, .new = null }}, opts, out, &fate);
+    if (fate[0] != true) return;
+    out.how = .pushed;
+    out.updated = 1;
+    if (tracking) |t| refs.deleteRef(repo, t, .{ .is = old }) catch |e| switch (e) {
+        error.Changed => log.info("deleted; {s} moved meanwhile (a fetch), left as it is", .{t}),
+        else => return out.fail("deleted, but {s} couldn't be removed ({t})", .{ t, e }),
+    };
+}
+
+/// Where a remote-tracking ref ("refs/remotes/origin/feature") comes
+/// from, through every remote's fetch refspecs read backwards.
+pub const Source = union(enum) {
+    found: struct { remote: fetch.Remote, branch: []const u8 },
+    /// No refspec maps a branch to it.
+    none,
+    /// More than one remote branch maps to it: which to delete can't be told.
+    ambiguous,
+};
+
+pub fn sourceOf(a: std.mem.Allocator, remotes: []const fetch.Remote, tracking: []const u8) error{OutOfMemory}!Source {
+    var got: Source = .none;
+    var buf: [512]u8 = undefined;
+    for (remotes) |r| for (r.fetch) |spec| {
+        const back: fetch.Refspec = .{ .force = spec.force, .src = spec.dst, .dst = spec.src };
+        const src = back.map(&buf, tracking) orelse continue;
+        if (!std.mem.startsWith(u8, src, "refs/heads/")) continue;
+        const branch = src["refs/heads/".len..];
+        switch (got) {
+            .none => got = .{ .found = .{ .remote = r, .branch = try a.dupe(u8, branch) } },
+            .found => |f| if (!std.mem.eql(u8, f.remote.name, r.name) or !std.mem.eql(u8, f.branch, branch)) return .ambiguous,
+            .ambiguous => unreachable,
+        }
+    };
+    return got;
+}
+
+/// Our remote-tracking ref for the remote's `dst`, as its refspecs map it.
+fn trackingOf(a: std.mem.Allocator, remote: fetch.Remote, dst: []const u8) error{OutOfMemory}!?[]const u8 {
+    var tb: [512]u8 = undefined;
+    for (remote.fetch) |spec| if (spec.map(&tb, dst)) |t| return try a.dupe(u8, t);
+    return null;
+}
+
+/// To the remote's push URL when it has one, as git pushes.
+fn openLink(gpa: std.mem.Allocator, io: std.Io, remote: fetch.Remote, opts: Options, out: *Push) Error!fetch.Link {
+    return fetch.Link.open(gpa, io, remote.push_url orelse remote.url, .receive_pack, opts.transport, out);
+}
+
+fn advertised(a: std.mem.Allocator, link: *fetch.Link, opts: Options, out: *Push) Error!Advert {
+    const adv = readAdvert(a, try link.advertisement(.receive_pack, out)) catch |e| return link.failed(e, "", out, opts.transport.cancel);
+    if (!adv.has("report-status")) return out.fail("the remote doesn't say what a push did (no report-status): swala doesn't push to it", .{});
+    return adv;
+}
+
+/// One ref's update: `new` null deletes it.
+const Command = struct { dst: []const u8, old: ?Oid, new: ?Oid };
+
+/// `cmds` sent (capabilities on the first; push options when the remote
+/// takes them), then the pack of what the new ids reach that the
+/// remote's refs don't (none for deletes alone); each command's fate in
+/// `fates` (true: done; false: refused, the first said in `out`).
+fn send(gpa: std.mem.Allocator, repo: *Repo, link: *fetch.Link, adv: Advert, cmds: []const Command, opts: Options, out: *Push, fates: []?bool) Error!void {
+    const a = out.arena.allocator();
+    for (opts.push_options) |o| if (o.len > pkt.max_len - 8 or std.mem.indexOfAny(u8, o, "\n\x00") != null)
+        return out.fail("a push option can't hold a newline or be that long", .{});
+    const options = opts.push_options.len > 0 and adv.has("push-options");
+    if (opts.push_options.len > 0 and !options) log.info("push options not sent: the remote doesn't take them", .{});
+    if (fetch.Cancel.stopped(opts.transport.cancel)) return error.Cancelled;
+    var tips: std.ArrayList(Oid) = .empty;
+    for (cmds) |c| if (c.new) |n| try tips.append(a, n);
     const sideband = adv.has("side-band-64k");
     var body: std.Io.Writer.Allocating = .init(gpa);
     defer body.deinit();
-    pkt.writeLine(&body.writer, "{s} {s} {s}\x00report-status{s}{s} agent=swala", .{
-        &object.hex(old orelse zero),           &object.hex(local),                       out.dst,
-        if (sideband) " side-band-64k" else "", if (adv.has("atomic")) " atomic" else "",
-    }) catch return error.OutOfMemory;
+    for (cmds, 0..) |c, i| {
+        const old = object.hex(c.old orelse zero);
+        const new = object.hex(c.new orelse zero);
+        if (i == 0) {
+            pkt.writeLine(&body.writer, "{s} {s} {s}\x00report-status{s}{s}{s}{s} agent=swala", .{
+                &old,
+                &new,
+                c.dst,
+                if (sideband) " side-band-64k" else "",
+                // Git asks for atomic only when told: one ref is atomic anyway.
+                if (cmds.len == 1 and adv.has("atomic")) " atomic" else "",
+                if (tips.items.len < cmds.len) " delete-refs" else "",
+                if (options) " push-options" else "",
+            }) catch return error.OutOfMemory;
+        } else pkt.writeLine(&body.writer, "{s} {s} {s}", .{ &old, &new, c.dst }) catch return error.OutOfMemory;
+    }
     pkt.flush(&body.writer) catch return error.OutOfMemory;
-    var pack: std.ArrayList(u8) = .empty;
-    defer pack.deinit(gpa);
-    pack_write.write(gpa, repo, list, &pack) catch |e| return out.fail("the pack couldn't be written ({t})", .{e});
-    body.writer.writeAll(pack.items) catch return error.OutOfMemory;
+    if (options) {
+        for (opts.push_options) |o| pkt.writeLine(&body.writer, "{s}", .{o}) catch return error.OutOfMemory;
+        pkt.flush(&body.writer) catch return error.OutOfMemory;
+    }
+    if (tips.items.len > 0) {
+        var plan = pack_write.objects(gpa, repo, tips.items, adv.oids) catch |e| return out.fail("what to push couldn't be read ({t})", .{e});
+        defer plan.deinit(gpa);
+        out.objects = @intCast(plan.list.len);
+        var pack: std.ArrayList(u8) = .empty;
+        defer pack.deinit(gpa);
+        pack_write.write(gpa, repo, &plan, &pack) catch |e| return out.fail("the pack couldn't be written ({t})", .{e});
+        body.writer.writeAll(pack.items) catch return error.OutOfMemory;
+    }
     if (fetch.Cancel.stopped(opts.transport.cancel)) return error.Cancelled;
     const answer = link.command(.receive_pack, body.written(), out) catch |e| return interrupted(e, opts.transport.cancel, out);
-    const ok = readReportWith(answer, sideband, out.dst, out, opts.transport.progress) catch |e| switch (e) {
+    const dsts = try a.alloc([]const u8, cmds.len);
+    for (cmds, dsts) |c, *d| d.* = c.dst;
+    readReportMany(answer, sideband, dsts, out, opts.transport.progress, fates) catch |e| switch (e) {
         error.Failed, error.Cancelled, error.Unsupported => return interrupted(e, opts.transport.cancel, out),
         error.OutOfMemory => return e,
     };
-    if (!ok) return;
-    out.how = .pushed;
-    return after(repo, remote, branch, out, tracking, local, lease, publishing);
 }
 
 /// A push stopped (Cancel) once its request went: whether the remote took
@@ -249,7 +452,7 @@ const testing = std.testing;
 fn runOut(dir: []const u8, args: []const []const u8) ![]u8 {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(testing.allocator);
-    try argv.appendSlice(testing.allocator, &.{ "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "-c", "commit.gpgSign=false" });
+    try argv.appendSlice(testing.allocator, &.{ "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false" });
     try argv.appendSlice(testing.allocator, args);
     var child = std.process.spawn(testing.io, .{ .argv = argv.items, .cwd = .{ .path = dir }, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore }) catch |e|
         return if (e == error.FileNotFound) error.SkipZigTest else e;
@@ -296,6 +499,8 @@ const Rig = struct {
     prog_buf: [std.fs.max_path_bytes]u8 = undefined,
     env: std.process.Environ.Map = undefined,
     n: u32 = 0,
+    /// What a delete was asked about; null: our remote-tracking ref.
+    confirmed: ?Oid = null,
 
     fn init(r: *Rig) !void {
         if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
@@ -337,14 +542,32 @@ const Rig = struct {
     }
 
     fn push(r: *Rig, branch: []const u8, force: bool, out: *Push) !void {
+        return r.run(.branch, branch, .{ .force = force }, out);
+    }
+
+    const What = enum { branch, tags, delete };
+
+    /// `what` done from `me` to origin with `opts` (its transport the
+    /// fake ssh).
+    fn run(r: *Rig, what: What, branch: []const u8, opts: Options, out: *Push) !void {
         var repo = (try Repo.discover(testing.allocator, testing.io, r.me, .{})).?;
         defer repo.deinit();
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
         const list = try fetch.remotes(arena.allocator(), &repo);
         const prog = try std.fmt.bufPrint(&r.prog_buf, "{s}/fake-ssh", .{r.root});
-        pushBranch(testing.allocator, testing.io, &repo, list[0], branch, .{ .force = force, .transport = .{ .ssh = .{ .program = prog, .environ = &r.env } } }, out) catch |e| {
-            std.debug.print("why: {s}\n", .{out.why()});
+        var o = opts;
+        o.transport = .{ .ssh = .{ .program = prog, .environ = &r.env } };
+        (switch (what) {
+            .branch => pushBranch(testing.allocator, testing.io, &repo, list[0], branch, o, out),
+            .tags => pushTags(testing.allocator, testing.io, &repo, list[0], o, out),
+            .delete => deleteBranch(testing.allocator, testing.io, &repo, list[0], branch, r.confirmed orelse blk: {
+                var tb: [256]u8 = undefined;
+                break :blk (try repo.resolve(try std.fmt.bufPrint(&tb, "refs/remotes/origin/{s}", .{branch}))) orelse zero;
+            }, o, out),
+        }) catch |e| {
+            // A failure a test expects stays quiet: a passing run prints nothing.
+            if (e != error.Failed) std.debug.print("why: {s}\n", .{out.why()});
             return e;
         };
     }
@@ -442,7 +665,7 @@ test "a push goes to the remote's pushurl when it has one; a quoted upstream nam
     try r.commitIn(r.me, "mine");
     var p: Push = .{ .arena = .init(testing.allocator) };
     defer p.deinit();
-    try r.push("main", false, &p);
+    try r.run(.branch, "main", .{ .default = .upstream }, &p);
     try testing.expectEqualStrings("refs/heads/release", p.dst);
     try expectSame(r.me, "main", srv2, "release");
     const there = try runOut(r.srv, &.{ "for-each-ref", "refs/heads/release" });
@@ -489,18 +712,61 @@ test "reports: each prefix and byte flip of a recorded answer reads or is refuse
     try testing.expect(std.mem.indexOf(u8, p.why(), "pull first") != null);
 }
 
+test "reports: a tag push's report sized by the refs asked for, not a fixed MiB: 10,000 long names each ok (#478)" {
+    const gpa = testing.allocator;
+    var p: Push = .{ .arena = .init(gpa) };
+    defer p.deinit();
+    const a = p.arena.allocator();
+    const n = 10_000;
+    const dsts = try a.alloc([]const u8, n);
+    var inner: std.Io.Writer.Allocating = .init(gpa);
+    defer inner.deinit();
+    try pkt.writeLine(&inner.writer, "unpack ok", .{});
+    for (dsts, 0..) |*d, i| {
+        d.* = try std.fmt.allocPrint(a, "refs/tags/{d:0>110}", .{i});
+        try pkt.writeLine(&inner.writer, "ok {s}", .{d.*});
+    }
+    try pkt.flush(&inner.writer);
+    try testing.expect(inner.written().len > 1 << 20);
+    // Side-band 1 in pieces, then the flush that ends it.
+    var outer: std.Io.Writer.Allocating = .init(gpa);
+    defer outer.deinit();
+    var piece: [60000]u8 = undefined;
+    var rest = inner.written();
+    while (rest.len > 0) {
+        const k = @min(rest.len, piece.len - 1);
+        piece[0] = 1;
+        @memcpy(piece[1 .. k + 1], rest[0..k]);
+        try pkt.write(&outer.writer, piece[0 .. k + 1]);
+        rest = rest[k..];
+    }
+    try pkt.flush(&outer.writer);
+    const fates = try a.alloc(?bool, n);
+    @memset(fates, null);
+    var r: std.Io.Reader = .fixed(outer.written());
+    try readReportMany(&r, true, dsts, &p, null, fates);
+    for (fates) |f| try testing.expectEqual(@as(?bool, true), f);
+}
+
 /// Reads the report (inside side-band 1 when `sideband`): true when
 /// `dst` was updated, false (`out` says why) when refused.
 fn readReport(r: *std.Io.Reader, sideband: bool, dst: []const u8, out: *Push) Error!bool {
-    return readReportWith(r, sideband, dst, out, null);
+    var fate: [1]?bool = .{null};
+    try readReportMany(r, sideband, &.{dst}, out, null, &fate);
+    return fate[0].?;
 }
 
-fn readReportWith(r: *std.Io.Reader, sideband: bool, dst: []const u8, out: *Push, progress: ?@import("protocol.zig").Progress) Error!bool {
+/// Each of `dsts`' fate in `fates`: true updated, false refused (the
+/// first refusal said in `out`); one the report doesn't name fails it.
+fn readReportMany(r: *std.Io.Reader, sideband: bool, dsts: []const []const u8, out: *Push, progress: ?@import("protocol.zig").Progress, fates: []?bool) Error!void {
     const a = out.arena.allocator();
     const buf = try a.alloc(u8, pkt.max_len);
     // What hooks and the server said (side-band 2), for a refusal.
     var said: std.ArrayList(u8) = .empty;
     var report: std.ArrayList(u8) = .empty;
+    // A MiB, and room for each ref's line: a tag push names thousands.
+    var report_max: usize = 1 << 20;
+    for (dsts) |d| report_max += d.len + 64;
     if (sideband) {
         while (true) {
             const d = switch (pkt.read(r, buf) catch return out.fail("the remote's answer to the push didn't read", .{})) {
@@ -511,7 +777,7 @@ fn readReportWith(r: *std.Io.Reader, sideband: bool, dst: []const u8, out: *Push
             if (d.len == 0) continue;
             switch (d[0]) {
                 1 => {
-                    if (report.items.len + d.len > 1 << 20) return out.fail("the remote's report is too long", .{});
+                    if (report.items.len + d.len > report_max) return out.fail("the remote's report is too long", .{});
                     try report.appendSlice(a, d[1..]);
                 },
                 2 => {
@@ -532,21 +798,28 @@ fn readReportWith(r: *std.Io.Reader, sideband: bool, dst: []const u8, out: *Push
     };
     if (!std.mem.startsWith(u8, unpack, "unpack ")) return out.fail("the remote's report didn't read", .{});
     if (!std.mem.eql(u8, unpack["unpack ".len..], "ok")) return out.fail("the remote couldn't unpack what was sent: {f}", .{printable(unpack["unpack ".len..])});
-    var found: ?bool = null;
+    var refused_said = false;
+    // By name: a tag push names thousands.
+    var index: std.StringHashMapUnmanaged(usize) = .empty;
+    for (dsts, 0..) |d, i| try index.put(a, d, i);
     while (true) {
         const line = switch (pkt.read(rr, buf) catch return out.fail("the remote's report didn't read", .{})) {
             .flush => break,
             .data => |d| pkt.text(d),
             else => return out.fail("the remote's report didn't read", .{}),
         };
-        if (std.mem.startsWith(u8, line, "ok ") and std.mem.eql(u8, line[3..], dst)) {
-            found = true;
-        } else if (std.mem.startsWith(u8, line, "ng ") and std.mem.startsWith(u8, line[3..], dst) and line.len > 3 + dst.len and line[3 + dst.len] == ' ') {
-            refusal(out, dst, line[3 + dst.len + 1 ..], said.items);
-            found = false;
+        if (std.mem.startsWith(u8, line, "ok ")) {
+            if (index.get(line[3..])) |i| fates[i] = true;
+        } else if (std.mem.startsWith(u8, line, "ng ")) {
+            const rest = line[3..];
+            const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse continue;
+            const i = index.get(rest[0..sp]) orelse continue;
+            if (!refused_said) refusal(out, dsts[i], rest[sp + 1 ..], said.items);
+            refused_said = true;
+            fates[i] = false;
         }
     }
-    return found orelse out.fail("the remote's report doesn't name {s}", .{dst});
+    for (dsts, fates) |dst, f| if (f == null) return out.fail("the remote's report doesn't name {s}", .{dst});
 }
 
 /// A ref the remote refused, in words with what to do.
@@ -622,4 +895,209 @@ test "a remote-tracking ref a fetch made since Publish read none is kept, the pu
     defer p.deinit();
     try after(&repo, .{ .name = "origin", .url = "", .fetch = &.{} }, "main", &p, t, pushed, null, false);
     try testing.expectEqualSlices(u8, &theirs, &(try repo.resolve(t)).?);
+}
+
+test "tags (#465): each tag the remote lacks pushed, an annotated one with what it points at; again, up to date; one the remote has elsewhere refused" {
+    var r: Rig = .{ .tmp = undefined };
+    try r.init();
+    defer r.deinit();
+    // v1 on a commit the remote has, v2 annotated on one it hasn't.
+    try git(r.me, &.{ "tag", "v1" });
+    try r.commitIn(r.me, "tagged");
+    try git(r.me, &.{ "tag", "-a", "-m", "two", "v2" });
+    var p: Push = .{ .arena = .init(testing.allocator) };
+    defer p.deinit();
+    try r.run(.tags, "", .{}, &p);
+    try testing.expectEqual(How.pushed, p.how);
+    try testing.expectEqual(@as(u32, 2), p.updated);
+    try expectSame(r.me, "refs/tags/v1", r.srv, "refs/tags/v1");
+    try expectSame(r.me, "refs/tags/v2", r.srv, "refs/tags/v2");
+    try expectSame(r.me, "v2^{commit}", r.srv, "v2^{commit}");
+    try git(r.srv, &.{ "fsck", "--strict", "--no-progress" });
+    var q: Push = .{ .arena = .init(testing.allocator) };
+    defer q.deinit();
+    try r.run(.tags, "", .{}, &q);
+    try testing.expectEqual(How.up_to_date, q.how);
+    // v3 there already at another commit: never moved.
+    try git(r.them, &.{ "tag", "v3" });
+    try git(r.them, &.{ "push", "-q", "origin", "v3" });
+    try git(r.me, &.{ "tag", "v3" });
+    try git(r.me, &.{ "tag", "v4" });
+    var t: Push = .{ .arena = .init(testing.allocator) };
+    defer t.deinit();
+    try r.run(.tags, "", .{}, &t);
+    try testing.expectEqual(How.pushed, t.how);
+    try testing.expectEqual(@as(u32, 1), t.updated);
+    try testing.expectEqual(@as(u32, 1), t.rejected);
+    try testing.expect(std.mem.indexOf(u8, t.why(), "v3") != null);
+    try expectSame(r.them, "refs/tags/v3", r.srv, "refs/tags/v3");
+    try expectSame(r.me, "refs/tags/v4", r.srv, "refs/tags/v4");
+    try git(r.srv, &.{ "fsck", "--strict", "--no-progress" });
+}
+
+test "tags (#478): a tag of a tree is left out and said; the commits' tags beside it still pushed" {
+    var r: Rig = .{ .tmp = undefined };
+    try r.init();
+    defer r.deinit();
+    try r.commitIn(r.me, "tagged");
+    try git(r.me, &.{ "tag", "v1" });
+    try git(r.me, &.{ "tag", "snapshot", "HEAD^{tree}" });
+    var p: Push = .{ .arena = .init(testing.allocator) };
+    defer p.deinit();
+    try r.run(.tags, "", .{}, &p);
+    try testing.expectEqual(How.pushed, p.how);
+    try testing.expectEqual(@as(u32, 1), p.updated);
+    try testing.expectEqual(@as(u32, 1), p.rejected);
+    try testing.expect(std.mem.indexOf(u8, p.why(), "snapshot") != null);
+    try expectSame(r.me, "refs/tags/v1", r.srv, "refs/tags/v1");
+    try git(r.srv, &.{ "fsck", "--strict", "--no-progress" });
+    // Alone: refused in words, nothing sent.
+    try git(r.me, &.{ "tag", "-d", "v1" });
+    var q: Push = .{ .arena = .init(testing.allocator) };
+    defer q.deinit();
+    try r.run(.tags, "", .{}, &q);
+    try testing.expectEqual(How.refused, q.how);
+    try testing.expect(std.mem.indexOf(u8, q.why(), "snapshot") != null);
+}
+
+test "delete (#465): the remote's branch deleted and our remote-tracking ref with it; moved since we fetched, refused; gone, said" {
+    var r: Rig = .{ .tmp = undefined };
+    try r.init();
+    defer r.deinit();
+    try git(r.them, &.{ "checkout", "-q", "-b", "feature" });
+    try r.commitIn(r.them, "feature");
+    try git(r.them, &.{ "push", "-q", "origin", "feature" });
+    try git(r.me, &.{ "fetch", "-q", "origin" });
+    // Moved since: refused, kept.
+    try r.commitIn(r.them, "more");
+    try git(r.them, &.{ "push", "-q", "origin", "feature" });
+    var m: Push = .{ .arena = .init(testing.allocator) };
+    defer m.deinit();
+    try r.run(.delete, "feature", .{}, &m);
+    try testing.expectEqual(How.refused, m.how);
+    try testing.expect(std.mem.indexOf(u8, m.why(), "fetch") != null);
+    try expectSame(r.them, "feature", r.srv, "feature");
+    try git(r.me, &.{ "fetch", "-q", "origin" });
+    var p: Push = .{ .arena = .init(testing.allocator) };
+    defer p.deinit();
+    try r.run(.delete, "feature", .{}, &p);
+    try testing.expectEqual(How.pushed, p.how);
+    const there = try runOut(r.srv, &.{ "for-each-ref", "refs/heads/feature" });
+    defer testing.allocator.free(there);
+    try testing.expectEqualStrings("", there);
+    const here = try runOut(r.me, &.{ "for-each-ref", "refs/remotes/origin/feature" });
+    defer testing.allocator.free(here);
+    try testing.expectEqualStrings("", here);
+    try git(r.srv, &.{ "fsck", "--strict", "--no-progress" });
+    var g: Push = .{ .arena = .init(testing.allocator) };
+    defer g.deinit();
+    try r.run(.delete, "feature", .{}, &g);
+    try testing.expectEqual(How.refused, g.how);
+    try testing.expect(std.mem.indexOf(u8, g.why(), "no branch feature") != null);
+}
+
+test "push.default (#465): simple refuses an upstream of another name; upstream pushes there; current to its namesake; nothing refuses" {
+    var r: Rig = .{ .tmp = undefined };
+    try r.init();
+    defer r.deinit();
+    try git(r.me, &.{ "config", "branch.main.merge", "refs/heads/release" });
+    try r.commitIn(r.me, "mine");
+    try testing.expectEqual(Default.upstream, Default.parse("tracking").?);
+    try testing.expectEqual(null, Default.parse("Simple"));
+    var s: Push = .{ .arena = .init(testing.allocator) };
+    defer s.deinit();
+    try r.run(.branch, "main", .{}, &s);
+    try testing.expectEqual(How.refused, s.how);
+    try testing.expect(std.mem.indexOf(u8, s.why(), "push.default") != null);
+    var n: Push = .{ .arena = .init(testing.allocator) };
+    defer n.deinit();
+    try r.run(.branch, "main", .{ .default = .nothing }, &n);
+    try testing.expectEqual(How.refused, n.how);
+    var c: Push = .{ .arena = .init(testing.allocator) };
+    defer c.deinit();
+    try r.run(.branch, "main", .{ .default = .current }, &c);
+    try testing.expectEqual(How.pushed, c.how);
+    try testing.expectEqualStrings("refs/heads/main", c.dst);
+    try expectSame(r.me, "main", r.srv, "main");
+    var u: Push = .{ .arena = .init(testing.allocator) };
+    defer u.deinit();
+    try r.run(.branch, "main", .{ .default = .upstream }, &u);
+    try testing.expectEqual(How.pushed, u.how);
+    try expectSame(r.me, "main", r.srv, "release");
+    try git(r.srv, &.{ "fsck", "--strict", "--no-progress" });
+}
+
+test "push options (#465): sent when the remote takes them, its hook sees them; not offered, pushed without" {
+    var r: Rig = .{ .tmp = undefined };
+    try r.init();
+    defer r.deinit();
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "srv.git/hooks/pre-receive", .data = "#!/bin/sh\nprintf '%s|%s' \"$GIT_PUSH_OPTION_COUNT\" \"$GIT_PUSH_OPTION_1\" > \"$GIT_DIR/heard\"\n", .flags = .{ .permissions = .executable_file } });
+    try r.commitIn(r.me, "mine");
+    var p: Push = .{ .arena = .init(testing.allocator) };
+    defer p.deinit();
+    try r.run(.branch, "main", .{ .push_options = &.{ "ci.skip", "merge_request.create" } }, &p);
+    try testing.expectEqual(How.pushed, p.how);
+    // Not offered: no options went, so the hook heard none.
+    const none = try r.tmp.dir.readFileAlloc(testing.io, "srv.git/heard", testing.allocator, .limited(256));
+    defer testing.allocator.free(none);
+    try testing.expectEqualStrings("0|", none);
+    try git(r.srv, &.{ "config", "receive.advertisePushOptions", "true" });
+    try r.commitIn(r.me, "more");
+    var q: Push = .{ .arena = .init(testing.allocator) };
+    defer q.deinit();
+    try r.run(.branch, "main", .{ .push_options = &.{ "ci.skip", "merge_request.create" } }, &q);
+    try testing.expectEqual(How.pushed, q.how);
+    const heard = try r.tmp.dir.readFileAlloc(testing.io, "srv.git/heard", testing.allocator, .limited(256));
+    defer testing.allocator.free(heard);
+    try testing.expectEqualStrings("2|merge_request.create", heard);
+    // One with a newline isn't sent at all.
+    try r.commitIn(r.me, "third");
+    var b: Push = .{ .arena = .init(testing.allocator) };
+    defer b.deinit();
+    try testing.expectError(error.Failed, r.run(.branch, "main", .{ .push_options = &.{"a\nb"} }, &b));
+}
+
+test "sourceOf (#465): a remote-tracking ref's remote and branch through the refspecs; another remote's mapping, or two, said" {
+    const a = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const std_spec = fetch.Refspec.parse("+refs/heads/*:refs/remotes/origin/*").?;
+    const odd = fetch.Refspec.parse("+refs/heads/*:refs/remotes/up/*").?;
+    // "origin/feature" maps from the remote named up, not origin.
+    const two = [_]fetch.Remote{
+        .{ .name = "origin", .url = "x", .fetch = &.{odd} },
+        .{ .name = "up", .url = "y", .fetch = &.{std_spec} },
+    };
+    const got = try sourceOf(arena.allocator(), &two, "refs/remotes/origin/feature");
+    try testing.expectEqualStrings("up", got.found.remote.name);
+    try testing.expectEqualStrings("feature", got.found.branch);
+    const both = [_]fetch.Remote{
+        .{ .name = "origin", .url = "x", .fetch = &.{std_spec} },
+        .{ .name = "mirror", .url = "y", .fetch = &.{std_spec} },
+    };
+    try testing.expect(try sourceOf(arena.allocator(), &both, "refs/remotes/origin/feature") == .ambiguous);
+    try testing.expect(try sourceOf(arena.allocator(), &both, "refs/remotes/else/feature") == .none);
+}
+
+test "delete (#465): what was confirmed is what's deleted: the remote moved since, even fetched since, refused" {
+    var r: Rig = .{ .tmp = undefined };
+    try r.init();
+    defer r.deinit();
+    try git(r.them, &.{ "checkout", "-q", "-b", "feature" });
+    try r.commitIn(r.them, "feature");
+    try git(r.them, &.{ "push", "-q", "origin", "feature" });
+    try git(r.me, &.{ "fetch", "-q", "origin" });
+    var repo = (try Repo.discover(testing.allocator, testing.io, r.me, .{})).?;
+    const confirmed = (try repo.resolve("refs/remotes/origin/feature")).?;
+    repo.deinit();
+    // Asked about at `confirmed`; meanwhile it moved and a fetch saw it.
+    try r.commitIn(r.them, "more");
+    try git(r.them, &.{ "push", "-q", "origin", "feature" });
+    try git(r.me, &.{ "fetch", "-q", "origin" });
+    var p: Push = .{ .arena = .init(testing.allocator) };
+    defer p.deinit();
+    r.confirmed = confirmed;
+    try r.run(.delete, "feature", .{}, &p);
+    try testing.expectEqual(How.refused, p.how);
+    try expectSame(r.them, "feature", r.srv, "feature");
 }

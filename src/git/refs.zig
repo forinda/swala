@@ -95,6 +95,37 @@ pub fn list(gpa: std.mem.Allocator, repo: *Repo) Error!Branches {
     return .{ .arena = arena, .local = local.items, .remote = remote.items };
 }
 
+/// The local tags (`refs/tags/*`, #465) by name ("v1.0"), loose over
+/// packed, in `a`.
+pub fn tags(a: std.mem.Allocator, repo: *Repo) Error![]Branch {
+    var out: std.ArrayList(Branch) = .empty;
+    try loose(a, repo, "refs/tags", &out);
+    const path = try std.fmt.allocPrint(a, "{s}/packed-refs", .{repo.common_dir});
+    const text = std.Io.Dir.cwd().readFileAlloc(repo.io, path, a, .limited(256 << 20)) catch |e| switch (e) {
+        error.FileNotFound => "",
+        error.OutOfMemory => return error.OutOfMemory,
+        error.StreamTooLong => return error.TooLarge,
+        else => return error.Unreadable,
+    };
+    const loose_n = out.items.len;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        if (line.len == 0 or line[0] == '#' or line[0] == '^') continue;
+        if (line.len < 42 or line[40] != ' ') return error.Malformed;
+        const name = line[41..];
+        if (!std.mem.startsWith(u8, name, "refs/tags/") or !Repo.validRefName(name) or out.items.len >= max_refs) continue;
+        const oid = object.parseHex(line[0..40]) orelse return error.Malformed;
+        const short = name["refs/tags/".len..];
+        const shadowed = for (out.items[0..loose_n]) |b| {
+            if (std.mem.eql(u8, b.name, short)) break true;
+        } else false;
+        if (!shadowed) try out.append(a, .{ .name = short, .oid = oid });
+    }
+    std.mem.sort(Branch, out.items, {}, byName);
+    return out.items;
+}
+
 fn byName(_: void, x: Branch, y: Branch) bool {
     return std.mem.order(u8, x.name, y.name) == .lt;
 }
@@ -164,18 +195,36 @@ pub fn readConfig(a: std.mem.Allocator, repo: *Repo) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(repo.io, path, a, .limited(max_config));
 }
 
-/// The ref `branch` tracks, from `branch.<name>.remote` and `.merge`.
+/// The ref `branch` tracks, from `branch.<name>.remote` and `.merge`:
+/// `.merge` through the remote's fetch refspecs (as git's `@{upstream}`:
+/// the first with a destination that maps it, negative ones passed
+/// over; none mapping it, none). A remote with no fetch refspecs at all:
+/// `refs/remotes/<remote>/<branch>`, git's default one.
 fn upstreamOf(a: std.mem.Allocator, config: []const u8, branch: []const u8) ?[]const u8 {
     const section = std.fmt.allocPrint(a, "branch \"{s}\"", .{branch}) catch return null;
     const remote = (git_config.get(a, config, section, "remote") catch return null) orelse return null;
     const merge = (git_config.get(a, config, section, "merge") catch return null) orelse return null;
-    const up = if (std.mem.eql(u8, remote, "."))
-        merge
-    else if (std.mem.startsWith(u8, merge, "refs/heads/"))
+    if (std.mem.eql(u8, remote, ".")) return if (Repo.validRefName(merge)) merge else null;
+    if (!std.mem.startsWith(u8, merge, "refs/heads/")) return null;
+    const Refspec = @import("fetch.zig").Refspec;
+    const rsection = std.fmt.allocPrint(a, "remote \"{s}\"", .{remote}) catch return null;
+    const lines = git_config.all(a, config, rsection, "fetch") catch return null;
+    var specs: std.ArrayList(Refspec) = .empty;
+    for (lines) |l| if (Refspec.parse(l)) |spec| specs.append(a, spec) catch return null;
+    const up = if (specs.items.len == 0)
         std.fmt.allocPrint(a, "refs/remotes/{s}/{s}", .{ remote, merge["refs/heads/".len..] }) catch return null
-    else
+    else blk: {
+        // git's upstream lookup, not fetch's selection: negative
+        // refspecs and ones with no destination are passed over, never
+        // ending it (#478 review).
+        const buf = a.alloc(u8, 512) catch return null;
+        for (specs.items) |spec| {
+            if (spec.negative or spec.dst.len == 0) continue;
+            if (spec.map(buf, merge)) |d| break :blk d;
+        }
         return null;
-    return if (Repo.validRefName(up)) up else null;
+    };
+    return if (up.len > 0 and Repo.validRefName(up)) up else null;
 }
 
 /// A name `git branch` would take (and that needs no quoting in the
@@ -413,6 +462,52 @@ pub fn setHead(repo: *Repo, branch: ?[]const u8, oid: ?Oid) Error!void {
     try lock.commit(repo, text);
 }
 
+/// A lock held across work that must not race the ref (#470: a checkout
+/// between reading a branch and moving HEAD or it): taken, the work
+/// done, then committed or dropped. Another git meanwhile gets `Locked`.
+pub const Held = struct {
+    file: FileLock,
+
+    /// HEAD's lock (`<git dir>/HEAD.lock`, this worktree's).
+    pub fn head(repo: *Repo) Error!Held {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = std.fmt.bufPrint(&buf, "{s}/HEAD", .{repo.git_dir}) catch return error.Unwritable;
+        return .{ .file = try FileLock.take(repo, path) };
+    }
+
+    /// Ref `name`'s lock ("refs/heads/x").
+    pub fn ref(repo: *Repo, name: []const u8) Error!Held {
+        if (!Repo.validRefName(name) or !std.mem.startsWith(u8, name, "refs/")) return error.BadName;
+        return .{ .file = (try RefLock.take(repo, name)).file };
+    }
+
+    /// HEAD held: pointed at `branch`, or at `oid` when null, as `setHead`.
+    pub fn setHead(h: *Held, repo: *Repo, branch: ?[]const u8, oid: ?Oid) Error!void {
+        var text_buf: [300]u8 = undefined;
+        try h.file.commit(repo, try headText(&text_buf, branch, oid));
+    }
+
+    /// A ref held: set to `oid` when it holds what `expect` says.
+    pub fn writeRef(h: *Held, repo: *Repo, name: []const u8, oid: Oid, expect: Expect) Error!void {
+        try check(repo, name, expect);
+        const hex = object.hex(oid);
+        try h.file.commit(repo, &(hex ++ "\n".*));
+    }
+
+    /// Let go uncommitted (nothing once committed).
+    pub fn drop(h: *Held, repo: *Repo) void {
+        h.file.drop(repo);
+    }
+};
+
+fn headText(buf: []u8, branch: ?[]const u8, oid: ?Oid) Error![]const u8 {
+    if (branch) |b| {
+        if (!validBranchName(b)) return error.BadName;
+        return std.fmt.bufPrint(buf, "ref: refs/heads/{s}\n", .{b}) catch error.BadName;
+    }
+    return std.fmt.bufPrint(buf, "{s}\n", .{&object.hex(oid orelse return error.BadName)}) catch error.BadName;
+}
+
 /// A new branch `name` at `oid`.
 pub fn createBranch(gpa: std.mem.Allocator, repo: *Repo, name: []const u8, oid: Oid) Error!void {
     if (!validBranchName(name)) return error.BadName;
@@ -638,7 +733,8 @@ fn headNames(repo: *Repo, dir: []const u8, self: []const u8, name: []const u8) E
     return std.mem.startsWith(u8, t, "ref: refs/heads/") and std.mem.eql(u8, t["ref: refs/heads/".len..], name);
 }
 
-fn takeConfig(repo: *Repo) Error!FileLock {
+/// The repository's `config` locked (`config.lock`).
+pub fn takeConfig(repo: *Repo) Error!FileLock {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     return FileLock.take(repo, std.fmt.bufPrint(&buf, "{s}/config", .{repo.common_dir}) catch return error.Unwritable);
 }
@@ -774,7 +870,7 @@ fn writeTracking(gpa: std.mem.Allocator, out: *std.ArrayList(u8), remote: []cons
 
 /// A value as git writes it: quoted when a `#` or `;` would start a
 /// comment, `"` and `\\` escaped.
-fn writeValue(gpa: std.mem.Allocator, out: *std.ArrayList(u8), v: []const u8) !void {
+pub fn writeValue(gpa: std.mem.Allocator, out: *std.ArrayList(u8), v: []const u8) !void {
     const quote = std.mem.indexOfAny(u8, v, "#;\"\\") != null;
     if (quote) try out.append(gpa, '"');
     for (v) |c| {
@@ -810,14 +906,14 @@ fn isComment(tail: []const u8) bool {
 
 /// `<path>.lock` held: created exclusively, renamed over `path` to
 /// commit, deleted when dropped uncommitted.
-const FileLock = struct {
+pub const FileLock = struct {
     path: [std.fs.max_path_bytes]u8 = undefined,
     path_len: usize = 0,
     lock: [std.fs.max_path_bytes]u8 = undefined,
     lock_len: usize = 0,
     held: bool = false,
 
-    fn take(repo: *Repo, path: []const u8) Error!FileLock {
+    pub fn take(repo: *Repo, path: []const u8) Error!FileLock {
         var l: FileLock = .{};
         if (path.len + 5 > l.lock.len) return error.Unwritable;
         @memcpy(l.path[0..path.len], path);
@@ -835,7 +931,7 @@ const FileLock = struct {
         return l;
     }
 
-    fn commit(l: *FileLock, repo: *Repo, data: []const u8) Error!void {
+    pub fn commit(l: *FileLock, repo: *Repo, data: []const u8) Error!void {
         const cwd = std.Io.Dir.cwd();
         const lp = l.lock[0..l.lock_len];
         cwd.writeFile(repo.io, .{ .sub_path = lp, .data = data }) catch return error.Unwritable;
@@ -843,7 +939,7 @@ const FileLock = struct {
         l.held = false;
     }
 
-    fn drop(l: *FileLock, repo: *Repo) void {
+    pub fn drop(l: *FileLock, repo: *Repo) void {
         if (l.held) std.Io.Dir.cwd().deleteFile(repo.io, l.lock[0..l.lock_len]) catch {};
         l.held = false;
     }
@@ -1123,6 +1219,35 @@ test "a held lock stops a branch edit before anything moves; deleting keeps the 
     try testing.expectError(error.CheckedOut, deleteBranch(&r, "main", main));
 }
 
+test "Held (#470): HEAD and a ref held across work: another writer Locked meanwhile, committed as setHead and writeRef do, dropped leaves them" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try writeBranchRepo(root);
+    var r = try openRepo(root);
+    defer r.deinit();
+    const main = (try r.resolve("refs/heads/main")).?;
+    const side = (try r.resolve("refs/heads/side")).?;
+    var h = try Held.head(&r);
+    defer h.drop(&r);
+    try testing.expectError(error.Locked, setHead(&r, "side", null));
+    try h.setHead(&r, "side", null);
+    const head = (try git(root, &.{ "symbolic-ref", "HEAD" })).?;
+    defer testing.allocator.free(head);
+    try testing.expectEqualStrings("refs/heads/side\n", head);
+    var m = try Held.ref(&r, "refs/heads/main");
+    try testing.expectError(error.Locked, writeRef(&r, "refs/heads/main", side, .any));
+    try testing.expectError(error.Changed, m.writeRef(&r, "refs/heads/main", side, .{ .is = side }));
+    m.drop(&r);
+    m = try Held.ref(&r, "refs/heads/main");
+    try m.writeRef(&r, "refs/heads/main", side, .{ .is = main });
+    m.drop(&r);
+    try testing.expectEqualDeep(side, (try r.resolve("refs/heads/main")).?);
+    testing.allocator.free((try git(root, &.{ "fsck", "--no-progress" })).?);
+}
+
 test "a clash is found past the listing's cap: packed branches all read (#469)" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
@@ -1249,4 +1374,24 @@ test "a config that can't be edited stops a rename or delete before any ref move
     const head = (try git(wt, &.{ "symbolic-ref", "HEAD" })).?;
     defer testing.allocator.free(head);
     try testing.expectEqualStrings("refs/heads/spare4\n", head);
+}
+
+test "upstreamOf (#478 review): branch.<name>.merge mapped through the remote's fetch refspecs, as git's @{upstream}" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const remote = "[remote \"origin\"]\n\turl = x\n\tfetch = +refs/heads/main:refs/remotes/origin/integration\n";
+    const branch = "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n";
+    try testing.expectEqualStrings("refs/remotes/origin/integration", upstreamOf(a, remote ++ branch, "main").?);
+    // No refspec maps it: no remote-tracking ref, no upstream.
+    try testing.expect(upstreamOf(a, remote ++ "[branch \"side\"]\n\tremote = origin\n\tmerge = refs/heads/side\n", "side") == null);
+    // A local upstream as it is.
+    try testing.expectEqualStrings("refs/heads/main", upstreamOf(a, "[branch \"x\"]\n\tremote = .\n\tmerge = refs/heads/main\n", "x").?);
+    // A negative refspec, or one with no destination, before the usual
+    // one: passed over, as git's @{upstream} (it fetches nothing there,
+    // but the upstream is still origin/main).
+    for ([_][]const u8{ "^refs/heads/main", "refs/heads/main" }) |first| {
+        const c = try std.fmt.allocPrint(a, "[remote \"origin\"]\n\turl = x\n\tfetch = {s}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n", .{first});
+        try testing.expectEqualStrings("refs/remotes/origin/main", upstreamOf(a, try std.mem.concat(a, u8, &.{ c, branch }), "main").?);
+    }
 }

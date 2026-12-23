@@ -604,3 +604,41 @@ test "revert_file (#469): nothing rolled back while the text is hidden (Welcome 
     defer std.testing.allocator.free(after);
     try std.testing.expect(std.mem.indexOf(u8, after, "changed 15") != null);
 }
+
+test "diff view (#470): Guided: a change taller than the list keeps its band with its first row scrolled off" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    // Lines 3 to 28 replaced: one change of 26 rows, taller than the list.
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(std.testing.allocator);
+    for (0..30) |i| try text.print(std.testing.allocator, "{s}{d}\n", .{ if (i >= 2 and i < 28) "n" else "l", i });
+    try h.view.run(.{ .select = .{ .tail = 0, .head = h.view.editor.buffer.len() } });
+    try h.view.run(.{ .insert = .{ .text = text.items } });
+    try settle(&h);
+    try h.w.resize(1000, 300, 1);
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.tab, "Guided");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.diff_view.mode == .guided);
+    h.view.diff_view.reveal = 24;
+    for (0..3) |_| try h.frame();
+    // Its first row isn't drawn; its band (and its buttons) still is.
+    try std.testing.expect(nodeOf(&h.ui, .list_item, "Line 3 removed: l2; Line 3 added: n2") == null);
+    _ = nodeOf(&h.ui, .list_item, "Line 25 removed: l24; Line 25 added: n24") orelse return error.TestNotScrolled;
+    const back = nodeOf(&h.ui, .button, "Roll back change 1: put the committed lines back") orelse return error.TestNoBand;
+    // Its buttons at the list's top, where they can be pressed.
+    const list = nodeOf(&h.ui, .list, "Changes since HEAD") orelse return error.TestNoList;
+    try std.testing.expect(back.bounds.y >= list.bounds.y and back.bounds.y < list.bounds.y + list.bounds.h);
+}
