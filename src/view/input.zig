@@ -161,6 +161,11 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                             v.terminals.cycle(a == .previous_tab);
                             continue;
                         }
+                        // The terminal's own zoom (#398), not the text's.
+                        if (a == .zoom_in or a == .zoom_out or a == .zoom_reset) {
+                            if (!(a == .zoom_reset and k.repeat)) terminalZoom(v, a);
+                            continue;
+                        }
                         if (try v.act(f, a, k, ei)) moved = true;
                         continue;
                     },
@@ -202,6 +207,11 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 if (sc.steps_y != 0) for (0..notches) |_| {
                     if (v.terminals.report(.press, if (up) .wheel_up else .wheel_down, at.x, at.y, v.mods)) told = true;
                 };
+                // Ctrl+wheel: the terminal's zoom (#398).
+                if (!told and v.mods.ctrl) {
+                    if (sc.steps_y < 0 or sc.y < 0) terminalZoom(v, .zoom_in) else if (sc.steps_y > 0 or sc.y > 0) terminalZoom(v, .zoom_out);
+                    continue;
+                }
                 if (!told) v.terminals.wheel(sc.steps_y);
                 continue;
             },
@@ -1110,6 +1120,18 @@ fn setWindowZoom(v: *View, percent: u16) void {
 }
 
 /// The zoom at `percent`, said in a toast (a status for screen readers).
+/// The terminal's zoom a step (`zoom_in`, `zoom_out`) or back
+/// (`zoom_reset`), said as the text's is (#398).
+pub fn terminalZoom(v: *View, a: @import("../keymap.zig").Action) void {
+    v.terminal_zoom = switch (a) {
+        .zoom_in => @min(zoom_max, v.terminal_zoom + zoom_step),
+        .zoom_out => @max(zoom_min, v.terminal_zoom -| zoom_step),
+        else => 100,
+    };
+    var buf: [24]u8 = undefined;
+    _ = v.toasts.show(std.fmt.bufPrint(&buf, "Terminal {d}%", .{v.terminal_zoom}) catch unreachable, .{});
+}
+
 fn setZoom(v: *View, percent: u16) void {
     v.zoom = percent;
     var buf: [16]u8 = undefined;
