@@ -110,6 +110,11 @@ The file is checked against its SHA-256 again as it's unpacked. Once it's instal
 server is running; one that didn't start (a folder mounted `noexec`, say) is said apart, with the log saying why.
 `url` must be `https://`, and a bad entry is left out with a warning in the log.
 
+One language has one server, the first plugin's by id (another plugin's server for it is left out, warned in the
+log; config.json picks one). A server that says `"role": "add-on"` runs beside it instead (Emmet's beside CSS's, at
+most 4 a file): it's told of the file and its edits, its diagnostics are kept apart from the main server's and its completions are merged with the main server's; hover, definitions, references, renames, formatting and
+code actions only ever go to the main server. `"role": "main"` is the default.
+
 A server whose program is a Node.js script says `"runtime": "node"`. swala then runs the plugin's own copy with
 Node.js: the `node` on `PATH` when it's version 22.22.2 or later (typescript-language-server 6.1.0's minimum,
 compared whole), else swala's own. When there's neither, the bar offers to download Node.js (a pinned release from

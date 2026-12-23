@@ -12,16 +12,16 @@
   "contributes": {
     "language_servers": [
       { "name": "emmet-language-server", "language": "html", "file_types": [".html", ".htm"],
-        "command": ["emmet-language-server", "--stdio"],
+        "command": ["emmet-language-server", "--stdio"], "role": "add-on",
         "install_hint": "Node.js is needed: install it, then npm install -g @olrtg/emmet-language-server" },
       { "name": "emmet-language-server-css", "language": "css", "file_types": [".css"],
-        "command": ["emmet-language-server", "--stdio"],
+        "command": ["emmet-language-server", "--stdio"], "role": "add-on",
         "install_hint": "Node.js is needed: install it, then npm install -g @olrtg/emmet-language-server" },
       { "name": "emmet-language-server-scss", "language": "scss", "file_types": [".scss"],
-        "command": ["emmet-language-server", "--stdio"],
+        "command": ["emmet-language-server", "--stdio"], "role": "add-on",
         "install_hint": "Node.js is needed: install it, then npm install -g @olrtg/emmet-language-server" },
       { "name": "emmet-language-server-less", "language": "less", "file_types": [".less"],
-        "command": ["emmet-language-server", "--stdio"],
+        "command": ["emmet-language-server", "--stdio"], "role": "add-on",
         "install_hint": "Node.js is needed: install it, then npm install -g @olrtg/emmet-language-server" }
     ]
   }

@@ -84,6 +84,10 @@ pub const Server = struct {
     download: ?Download = null,
     /// What runs its own copy (#259: `"node"`).
     runtime: ?@import("lsp/runtime.zig").Kind = null,
+    /// `"role": "add-on"` (#403): it runs beside the file's own server
+    /// (Emmet's beside CSS's), its diagnostics and completions taken;
+    /// hover, definitions, renames, formatting and actions never go to it.
+    add_on: bool = false,
 };
 
 pub const Download = @import("lsp/download.zig").Download;
@@ -970,6 +974,10 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
             if (ok) s.install_hint = e.value_ptr.string else warn("{s}/plugin.json: language_servers.{s}.install_hint: not one line of text up to {d} bytes; left out", .{ path, name, max_install_hint });
         } else if (std.mem.eql(u8, k, "download")) {
             if (s.download == null) s.download = try downloadOf(a, path, name, e.value_ptr.*) else warn("{s}/plugin.json: language_servers.{s}: both download and catalog; the first kept", .{ path, name });
+        } else if (std.mem.eql(u8, k, "role")) {
+            const role = e.value_ptr.*;
+            if (role == .string and std.mem.eql(u8, role.string, "add-on")) s.add_on = true else if (!(role == .string and std.mem.eql(u8, role.string, "main")))
+                warn("{s}/plugin.json: language_servers.{s}.role: not \"main\" or \"add-on\"; left out", .{ path, name });
         } else if (std.mem.eql(u8, k, "runtime")) {
             s.runtime = if (e.value_ptr.* == .string) @import("lsp/runtime.zig").Kind.parse(e.value_ptr.string) else null;
             if (s.runtime == null) warn("{s}/plugin.json: language_servers.{s}.runtime: not a runtime swala knows (node); left out", .{ path, name });
