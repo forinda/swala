@@ -113,9 +113,16 @@ pub fn writeBlob(r: *Repo, data: []const u8) Error!object.Oid {
     return oid;
 }
 
-/// An index's bytes: `entries` (sorted by path, then stage) in `version`
-/// (2 to 4), no extensions, the SHA-1 after.
-pub fn encodeIndex(gpa: std.mem.Allocator, version: u32, entries: []const index.Entry) error{OutOfMemory}![]u8 {
+/// An index's bytes: `entries` (sorted by path, then stage) in `wanted`
+/// (2 to 4; 3 at least when an entry has extended flags), no
+/// extensions, the SHA-1 after.
+pub fn encodeIndex(gpa: std.mem.Allocator, wanted: u32, entries: []const index.Entry) error{OutOfMemory}![]u8 {
+    // Extended flags need version 3: raised to it, as git does.
+    var version = wanted;
+    if (version < 3) for (entries) |e| if (e.skip_worktree or e.intent_to_add) {
+        version = 3;
+        break;
+    };
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     try out.appendSlice(gpa, "DIRC");
@@ -586,4 +593,50 @@ test "a sparse index read and written: git's listing and status agree, then afte
     var r = try Repo.open(testing.allocator, testing.io, git_dir, root, .{});
     defer r.deinit();
     try expectAgrees(&r, root, "in/b");
+}
+
+test "a version 2 split index over a version 3 shared one keeps its skip-worktree entry when written back" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const init = try git(root, &.{ "init", "-q", "-b", "main" }) orelse return error.SkipZigTest;
+    testing.allocator.free(init);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "x", .data = "x" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "y", .data = "y" });
+    // Old enough that git never finds x racily clean and writes its
+    // entry into the split index too.
+    const touch = try std.process.run(testing.allocator, testing.io, .{ .argv = &.{ "touch", "-d", "2000-01-01", "x", "y" }, .cwd = .{ .path = root } });
+    testing.allocator.free(touch.stdout);
+    testing.allocator.free(touch.stderr);
+    for ([_][]const []const u8{
+        &.{ "add", "." },                             &.{ "commit", "-q", "-m", "first" },
+        &.{ "update-index", "--skip-worktree", "x" }, &.{ "update-index", "--split-index" },
+        &.{ "update-index", "--index-version", "2" },
+    }) |args| testing.allocator.free((try git(root, args)).?);
+    // Only y in the split index itself: version 2 over the shared one's 3.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "y", .data = "y2" });
+    testing.allocator.free((try git(root, &.{ "add", "y" })).?);
+    const head = try tmp.dir.readFileAlloc(testing.io, ".git/index", testing.allocator, .unlimited);
+    defer testing.allocator.free(head);
+    try testing.expectEqual(2, std.mem.readInt(u32, head[4..8], .big));
+    const git_dir = try std.fmt.allocPrint(testing.allocator, "{s}/.git", .{root});
+    defer testing.allocator.free(git_dir);
+    var r = try Repo.open(testing.allocator, testing.io, git_dir, root, .{});
+    defer r.deinit();
+    try stage(&r, "y", "y3", false);
+    const ls = (try git(root, &.{ "ls-files", "-v" })).?;
+    defer testing.allocator.free(ls);
+    try testing.expectEqualStrings("S x\nH y\n", ls);
+}
+
+test "an index of version 2 with an entry needing extended flags is written as version 3, as git does" {
+    var e: index.Entry = .{ .ctime_s = 0, .ctime_ns = 0, .mtime_s = 0, .mtime_ns = 0, .dev = 0, .ino = 0, .mode = 0o100644, .uid = 0, .gid = 0, .size = 0, .oid = @splat(1), .stage = 0, .assume_valid = false, .skip_worktree = false, .intent_to_add = true, .path = "a" };
+    const bytes = try encodeIndex(testing.allocator, 2, (&e)[0..1]);
+    defer testing.allocator.free(bytes);
+    var back = try index.Index.parse(testing.allocator, bytes);
+    defer back.deinit();
+    try testing.expectEqual(3, back.version);
+    try testing.expect(back.entries[0].intent_to_add);
 }

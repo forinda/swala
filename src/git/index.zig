@@ -111,16 +111,25 @@ pub const Source = struct {
     shared: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator, oid: object.Oid) SourceError!?[]u8,
     /// A tree object's bytes (`Malformed` when the object isn't a tree).
     tree: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator, oid: object.Oid) SourceError!?[]u8,
+    limits: Limits = .{},
+};
+
+/// What expanding a sparse index may take (more: `Unsupported`). Trees
+/// shared under many names (only a damaged or hostile repository
+/// repeats one that much) would otherwise expand without bound.
+pub const Limits = struct {
+    /// Tree entries visited, folders and files.
+    max_entries: usize = 1 << 24,
+    /// Folders deep below a sparse folder.
+    max_depth: usize = 4096,
+    /// Bytes of the paths made.
+    max_path_bytes: usize = 1 << 30,
 };
 
 pub const SourceError = Error || error{
     /// The source couldn't read what it was asked for.
     Unreadable,
 };
-
-/// A sparse index expands to at most this many entries (more: a tree
-/// repeated under itself, `Unsupported`).
-pub const max_entries = 1 << 24;
 
 /// The `link` extension: the shared index's id and the two bitmaps'
 /// EWAH words, as read.
@@ -235,6 +244,13 @@ fn read(gpa: std.mem.Allocator, a: std.mem.Allocator, bytes: []const u8, source:
     }
     if (link) |l| entries = try merge(gpa, a, entries, l, source.?);
     if (sparse) entries = try expand(gpa, a, entries, source.?);
+    // The shared index's or the expansion's extended flags need version
+    // 3, as git writes them.
+    var v = version;
+    if (v < 3) for (entries) |e| if (e.skip_worktree or e.intent_to_add) {
+        v = 3;
+        break;
+    };
     for (entries, 0..) |e, k| {
         // A folder left (a sparse folder outside a sparse index) or a
         // path git wouldn't write.
@@ -249,7 +265,7 @@ fn read(gpa: std.mem.Allocator, a: std.mem.Allocator, bytes: []const u8, source:
             }
         }
     }
-    return .{ .version = version, .entries = entries };
+    return .{ .version = v, .entries = entries };
 }
 
 /// A split index's entries put together, as git's `merge_base_index`
@@ -377,6 +393,9 @@ fn expand(gpa: std.mem.Allocator, a: std.mem.Allocator, entries: []Entry, source
     var above: std.ArrayList(object.Oid) = .empty;
     defer above.deinit(gpa);
     var expanded = false;
+    const limits = source.limits;
+    var visited: usize = 0;
+    var path_bytes: usize = 0;
     for (entries) |e| {
         if (e.mode != 0o040000) {
             try out.append(a, e);
@@ -395,13 +414,17 @@ fn expand(gpa: std.mem.Allocator, a: std.mem.Allocator, entries: []Entry, source
             defer gpa.free(data);
             var it: object.TreeIterator = .init(data);
             while (it.next() catch return error.Malformed) |te| {
-                const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ t.prefix, te.name });
+                // Counted before anything is made of it.
+                visited += 1;
+                path_bytes += t.prefix.len + 1 + te.name.len;
+                if (visited > limits.max_entries or path_bytes > limits.max_path_bytes) return error.Unsupported;
                 const kind = te.kind() orelse return error.Malformed;
+                if (kind == .tree and t.depth + 1 > limits.max_depth) return error.Unsupported;
+                const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ t.prefix, te.name });
                 if (kind == .tree) {
                     try todo.append(gpa, .{ .prefix = path, .oid = te.oid, .depth = t.depth + 1 });
                     continue;
                 }
-                if (out.items.len == max_entries) return error.Unsupported;
                 try out.append(a, .{ .ctime_s = 0, .ctime_ns = 0, .mtime_s = 0, .mtime_ns = 0, .dev = 0, .ino = 0, .mode = te.mode, .uid = 0, .gid = 0, .size = 0, .oid = te.oid, .stage = 0, .assume_valid = false, .skip_worktree = true, .intent_to_add = false, .path = path });
             }
         }
@@ -757,5 +780,104 @@ test "out of memory while reading a split or a sparse index leaks nothing" {
                 x.deinit();
             }
         }.run, .{ bytes, &f });
+    }
+}
+
+/// Trees made up for a sparse folder `s/`: tree `n` (its id's first
+/// byte) holds `fan` folders, each tree `n - 1`; tree 0 holds `files`
+/// files named `name` and a number.
+const Made = struct {
+    fan: u8,
+    files: u8 = 0,
+    name: []const u8 = "f",
+    limits: Limits,
+
+    fn source(m: *Made) Source {
+        return .{ .ctx = m, .shared = noShared, .tree = treeOf, .limits = m.limits };
+    }
+
+    fn noShared(_: *anyopaque, _: std.mem.Allocator, _: object.Oid) SourceError!?[]u8 {
+        return null;
+    }
+
+    fn treeOf(ctx: *anyopaque, gpa: std.mem.Allocator, oid: object.Oid) SourceError!?[]u8 {
+        const m: *Made = @ptrCast(@alignCast(ctx));
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        const w = &out.writer;
+        if (oid[0] == 0) {
+            for (0..m.files) |k| {
+                w.print("100644 {s}{d}\x00", .{ m.name, k }) catch return error.OutOfMemory;
+                w.splatByteAll(0xaa, 20) catch return error.OutOfMemory;
+            }
+        } else for (0..m.fan) |k| {
+            w.print("40000 d{d}\x00", .{k}) catch return error.OutOfMemory;
+            var id: object.Oid = @splat(0);
+            id[0] = oid[0] - 1;
+            w.writeAll(&id) catch return error.OutOfMemory;
+        }
+        return try out.toOwnedSlice();
+    }
+};
+
+/// A version 3 sparse index of one sparse folder `s/` whose tree's id
+/// starts with `top`.
+fn sparseIndexOf(top: u8) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    errdefer out.deinit();
+    const w = &out.writer;
+    try w.writeAll("DIRC");
+    try w.writeInt(u32, 3, .big);
+    try w.writeInt(u32, 1, .big);
+    try w.splatByteAll(0, 24);
+    try w.writeInt(u32, 0o040000, .big);
+    try w.splatByteAll(0, 12);
+    var id: object.Oid = @splat(0);
+    id[0] = top;
+    try w.writeAll(&id);
+    try w.writeInt(u16, 0x4000 | 2, .big);
+    try w.writeInt(u16, 0x4000, .big);
+    try w.writeAll("s/");
+    try w.splatByteAll(0, std.mem.alignForward(usize, 64 + 2 + 1, 8) - 64 - 2);
+    try w.writeAll("sdir");
+    try w.writeInt(u32, 0, .big);
+    var sum: [20]u8 = undefined;
+    std.crypto.hash.Sha1.hash(out.written(), &sum, .{});
+    try w.writeAll(&sum);
+    return out.toOwnedSlice();
+}
+
+test "a sparse folder's expansion is bounded: folders visited count, its depth, its paths' bytes" {
+    // 2^12 folders under s/ and no file: over a budget of 1,000 entries.
+    {
+        const bytes = try sparseIndexOf(12);
+        defer testing.allocator.free(bytes);
+        var m: Made = .{ .fan = 2, .limits = .{ .max_entries = 1000 } };
+        try testing.expectError(error.Unsupported, Index.parseFrom(testing.allocator, bytes, m.source()));
+        // Within one, read: no entries.
+        var big: Made = .{ .fan = 2, .limits = .{ .max_entries = 10_000 } };
+        var x = try Index.parseFrom(testing.allocator, bytes, big.source());
+        defer x.deinit();
+        try testing.expectEqual(0, x.entries.len);
+    }
+    // A chain 100 folders deep, one file at its end: past a depth of 50.
+    {
+        const bytes = try sparseIndexOf(100);
+        defer testing.allocator.free(bytes);
+        var m: Made = .{ .fan = 1, .files = 1, .limits = .{ .max_depth = 50 } };
+        try testing.expectError(error.Unsupported, Index.parseFrom(testing.allocator, bytes, m.source()));
+    }
+    // Ten files of 200-byte names: past 1,000 bytes of paths.
+    {
+        const bytes = try sparseIndexOf(0);
+        defer testing.allocator.free(bytes);
+        const long: [200]u8 = @splat('n');
+        var m: Made = .{ .fan = 0, .files = 10, .name = &long, .limits = .{ .max_path_bytes = 1000 } };
+        try testing.expectError(error.Unsupported, Index.parseFrom(testing.allocator, bytes, m.source()));
+        var ok: Made = .{ .fan = 0, .files = 10, .name = &long, .limits = .{} };
+        var x = try Index.parseFrom(testing.allocator, bytes, ok.source());
+        defer x.deinit();
+        try testing.expectEqual(10, x.entries.len);
+        try testing.expect(x.entries[0].skip_worktree);
     }
 }
