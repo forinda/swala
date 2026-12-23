@@ -58,14 +58,24 @@ fn pathOf(ctx: Context, buf: []u8) !?[]const u8 {
     return try folderDir(buf, ctx.io, ctx.folder orelse return null);
 }
 
-/// `<root>/.swala`, refused when it's a link (`writeFolderSetting`).
+/// `<root>/.swala`, refused when it or its `config.json` is a link or
+/// not what it should be (`writeFolderSetting`).
 pub fn folderDir(buf: []u8, io: Io, root: []const u8) ![]const u8 {
+    // Its `config.json` too: read through a link, a file elsewhere would
+    // be copied into the folder's tree, or opened in a tab (#345 review).
+    // ponytail: checked, then opened by path: a link swapped in between
+    // gets through; opening each step without following links if that
+    // matters.
+    var file_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const file = std.fmt.bufPrint(&file_buf, "{s}/.swala/{s}", .{ root, config.file_name }) catch return error.NameTooLong;
     const path = std.fmt.bufPrint(buf, "{s}/.swala", .{root}) catch return error.NameTooLong;
-    if (Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false })) |st| {
-        if (st.kind == .sym_link) return error.Link;
-    } else |e| switch (e) {
-        error.FileNotFound => {},
-        else => |other| return other,
+    for ([_][]const u8{ path, file }, [_]Io.File.Kind{ .directory, .file }) |p, want| {
+        if (Io.Dir.cwd().statFile(io, p, .{ .follow_symlinks = false })) |st| {
+            if (st.kind != want) return error.Link;
+        } else |e| switch (e) {
+            error.FileNotFound => {},
+            else => |other| return other,
+        }
     }
     return path;
 }
@@ -1484,7 +1494,7 @@ pub const Window = struct {
         return switch (e) {
             error.Broken => if (folder) "This folder's .swala/config.json changed and can't be read: nothing was written." else "Your config.json changed and can't be read: nothing was written.",
             error.NoHome => "There's no home folder to save settings in.",
-            error.Link => "This folder's .swala is a link: swala won't write through it.",
+            error.Link => "This folder's .swala or its config.json is a link: swala won't write through it.",
             else => std.fmt.bufPrint(&w.failed_buf, "{s} couldn't be written: {t}.", .{ if (folder) ".swala/config.json" else "config.json", e }) catch "config.json couldn't be written.",
         };
     }
@@ -1791,6 +1801,18 @@ test "folder settings (#345): written into .swala/config.json, made when missing
     const linked = try std.fmt.bufPrint(&buf, "{s}/other/linked", .{root_buf[0..try tmp.dir.realPath(io, &root_buf)]});
     try testing.expectError(error.Link, writeFolderSetting(testing.allocator, io, linked, "tab_width", "3"));
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "other/elsewhere/config.json", .{}));
+    // Its config.json a link to a file elsewhere (#345 review): not read,
+    // not written, not opened.
+    try tmp.dir.createDirPath(io, "third/.swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "secret.json", .data = "{ \"token\": \"s3cret\" }" });
+    try tmp.dir.symLink(io, "../../secret.json", "third/.swala/config.json", .{});
+    const third = try std.fmt.bufPrint(&buf, "{s}/third", .{root_buf[0..try tmp.dir.realPath(io, &root_buf)]});
+    try testing.expectError(error.Link, writeFolderSetting(testing.allocator, io, third, "tab_width", "3"));
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try testing.expectError(error.Link, folderDir(&dir_buf, io, third));
+    const kept = try tmp.dir.readFileAlloc(io, "secret.json", testing.allocator, .limited(64));
+    defer testing.allocator.free(kept);
+    try testing.expectEqualStrings("{ \"token\": \"s3cret\" }", kept);
 }
 
 test "folder settings (#345): no tabs without a folder; User and Folder with one, the panel named for the tab" {

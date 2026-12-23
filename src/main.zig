@@ -807,7 +807,7 @@ const App = struct {
     };
 
     /// The layers config.json is read from: the folder open's last.
-    // ponytail: the folder's config.json isn't watched: a hand edit
+    // ponytail (#483): the folder's config.json isn't watched: a hand edit
     // applies at the next reload (a change from the settings, to the
     // user's config, the folder opened again); a watch on `.swala/`,
     // restarted by `followProject`, when that matters.
