@@ -2608,10 +2608,15 @@ test {
     _ = @import("terminal/profiles.zig");
     _ = @import("plugins_view.zig");
     _ = @import("dap/Client.zig");
+    _ = @import("jupyter/zmtp.zig");
+    _ = @import("jupyter/wire.zig");
+    _ = @import("jupyter/kernelspec.zig");
     // Language servers run on Linux only (pipes and processes by syscall).
     if (@import("builtin").os.tag == .linux) {
         _ = @import("lsp/Client.zig");
         _ = @import("lsp/Servers.zig");
+        _ = @import("jupyter/Socket.zig");
+        _ = @import("jupyter/Kernel.zig");
     }
     _ = @import("find_bar.zig");
     _ = @import("syntax/lexer.zig");
