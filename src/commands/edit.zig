@@ -139,6 +139,7 @@ const view_ones = [_]Spec{
         .args = spec.schema(struct { argv: []const []const u8 = &.{}, filter: bool = false }),
         .run = pipeSelections,
         .who = .pipe,
+        .keys = &.{"ctrl+k p"},
     },
     .{
         .name = "pipe_result",
@@ -155,6 +156,7 @@ const view_ones = [_]Spec{
         .in_fields = true,
         .edits_text = true,
         .moves = true,
+        .keys = &.{"ctrl+space"},
     },
     .{
         .name = "toggle_conceal",

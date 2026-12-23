@@ -20,12 +20,14 @@ pub const commands = [_]Spec{
         .description = "Ask the file's language server where what is at the caret is defined, and open it there once it answers.",
         .run = simple(View.goToDefinition),
         .edits_text = true,
+        .keys = &.{"f12"},
     },
     .{
         .name = "peek_definition",
         .title = "Peek Definition",
         .description = "Ask the file's language server for the definition at the first caret and show its lines in a panel below the caret's line, without leaving the file: Enter opens it, Escape closes.",
         .run = asAuthor(@import("../view/peek.zig").peekDefinitionAs),
+        .keys = &.{"alt+f12"},
     },
     .{
         .name = "find_references",
@@ -33,6 +35,7 @@ pub const commands = [_]Spec{
         .description = "Ask the file's language server where what is at the caret is used, its declaration included, and list the places in the References panel once it answers.",
         .run = simple(View.findReferences),
         .edits_text = true,
+        .keys = &.{"shift+f12"},
     },
     .{
         .name = "rename_symbol",
@@ -40,6 +43,7 @@ pub const commands = [_]Spec{
         .description = "Ask the file's language server what is at the caret to rename, and ask for its new name in a prompt there; the server's edit is applied across files, one undo step per file.",
         .run = simple(View.renameSymbol),
         .edits_text = true,
+        .keys = &.{"f2"},
     },
     .{
         .name = "code_actions",
@@ -47,6 +51,7 @@ pub const commands = [_]Spec{
         .description = "Ask the file's language server for the code actions at the caret (fixes, refactors) and show them in a menu there.",
         .run = simple(View.codeActions),
         .edits_text = true,
+        .keys = &.{"ctrl+period"},
     },
     .{
         .name = "trigger_signature_help",
@@ -54,6 +59,7 @@ pub const commands = [_]Spec{
         .description = "Ask the file's language server for the signature of the call at the caret, and show it above the caret, its current parameter bold.",
         .run = simple(lsp_info.triggerSignature),
         .edits_text = true,
+        .keys = &.{"ctrl+shift+space"},
     },
     .{
         .name = "go_to_symbol",
@@ -62,6 +68,7 @@ pub const commands = [_]Spec{
         .run = simple(lsp_info.goToSymbol),
         .in_fields = true,
         .opens_palette = true,
+        .keys = &.{"ctrl+shift+o"},
     },
     .{
         .name = "go_to_workspace_symbol",
@@ -70,6 +77,7 @@ pub const commands = [_]Spec{
         .run = simple(lsp_info.goToWorkspaceSymbol),
         .in_fields = true,
         .opens_palette = true,
+        .keys = &.{"ctrl+t"},
     },
     .{
         .name = "toggle_outline",
@@ -84,6 +92,7 @@ pub const commands = [_]Spec{
         .description = "Ask the file's language server to format the file, and apply its edits in one undo step.",
         .run = formatDocument,
         .edits_text = true,
+        .keys = &.{"ctrl+shift+i"},
     },
     .{
         .name = "format_selection",
@@ -91,6 +100,7 @@ pub const commands = [_]Spec{
         .description = "Ask the file's language server to format the first selection (the whole file when nothing is selected), and apply its edits in one undo step.",
         .run = formatSelection,
         .edits_text = true,
+        .keys = &.{"ctrl+k ctrl+f"},
     },
     .{
         .name = "show_hover",
@@ -98,6 +108,7 @@ pub const commands = [_]Spec{
         .description = "Ask the file's language server about what is at the caret, and show its answer in a popup at the caret.",
         .run = simple(View.showHover),
         .edits_text = true,
+        .keys = &.{"ctrl+k ctrl+i"},
     },
 };
 

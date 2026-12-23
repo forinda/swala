@@ -19,6 +19,7 @@ pub const commands = [_]Spec{
         .run = simple(View.selectTheme),
         .in_fields = true,
         .over_terminal = true,
+        .keys = &.{"ctrl+k ctrl+t"},
     },
     .{
         .name = "select_font",
@@ -42,6 +43,7 @@ pub const commands = [_]Spec{
         .in_fields = true,
         .over_terminal = true,
         .repeats = true,
+        .keys = &.{ "ctrl+equal", "ctrl+kp_add" },
     },
     .{
         .name = "zoom_out",
@@ -51,6 +53,7 @@ pub const commands = [_]Spec{
         .in_fields = true,
         .over_terminal = true,
         .repeats = true,
+        .keys = &.{ "ctrl+minus", "ctrl+kp_subtract" },
     },
     .{
         .name = "zoom_reset",
@@ -59,6 +62,7 @@ pub const commands = [_]Spec{
         .run = simple(zoomReset),
         .in_fields = true,
         .over_terminal = true,
+        .keys = &.{ "ctrl+0", "ctrl+kp_0" },
     },
     .{
         .name = "window_zoom_in",
@@ -68,6 +72,7 @@ pub const commands = [_]Spec{
         .in_fields = true,
         .over_terminal = true,
         .repeats = true,
+        .keys = &.{"ctrl+shift+equal"},
     },
     .{
         .name = "window_zoom_out",
@@ -77,6 +82,7 @@ pub const commands = [_]Spec{
         .in_fields = true,
         .over_terminal = true,
         .repeats = true,
+        .keys = &.{"ctrl+shift+minus"},
     },
     .{
         .name = "window_zoom_reset",
@@ -85,6 +91,7 @@ pub const commands = [_]Spec{
         .run = simple(windowZoomReset),
         .in_fields = true,
         .over_terminal = true,
+        .keys = &.{"ctrl+shift+0"},
     },
     .{
         .name = "open_settings",
@@ -93,6 +100,7 @@ pub const commands = [_]Spec{
         .run = simple(View.openSettings),
         .in_fields = true,
         .over_terminal = true,
+        .keys = &.{"ctrl+comma"},
     },
     .{
         .name = "set_option",

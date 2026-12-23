@@ -26,6 +26,7 @@ pub const commands = [_]Spec{
         .run = simple(View.showPlugins),
         .in_fields = true,
         .over_terminal = true,
+        .keys = &.{"ctrl+shift+x"},
     },
     .{
         .name = "reload_plugins",

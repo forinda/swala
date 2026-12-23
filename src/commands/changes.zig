@@ -21,6 +21,7 @@ pub const commands = [_]Spec{
         .run = simple(nextChange),
         .in_fields = true,
         .repeats = true,
+        .keys = &.{"alt+f5"},
     },
     .{
         .name = "previous_change",
@@ -29,6 +30,7 @@ pub const commands = [_]Spec{
         .run = simple(previousChange),
         .in_fields = true,
         .repeats = true,
+        .keys = &.{"shift+alt+f5"},
     },
     .{
         .name = "compare_conflict",
@@ -66,6 +68,7 @@ pub const commands = [_]Spec{
         .run = simple(revertChange),
         .in_fields = true,
         .moves = true,
+        .keys = &.{"ctrl+alt+z"},
     },
     .{
         .name = "stage_change",
@@ -74,6 +77,7 @@ pub const commands = [_]Spec{
         .run = simple(stage.stageChange),
         .in_fields = true,
         .moves = true,
+        .keys = &.{"ctrl+alt+a"},
     },
     .{
         .name = "unstage_change",
@@ -82,6 +86,7 @@ pub const commands = [_]Spec{
         .run = simple(stage.unstageChange),
         .in_fields = true,
         .moves = true,
+        .keys = &.{"ctrl+alt+shift+a"},
     },
     .{
         .name = "stage_file",
@@ -90,6 +95,7 @@ pub const commands = [_]Spec{
         .run = simple(stage.stageFile),
         .in_fields = true,
         .moves = true,
+        .keys = &.{"ctrl+k alt+a"},
     },
     .{
         .name = "unstage_file",
@@ -98,6 +104,7 @@ pub const commands = [_]Spec{
         .run = simple(stage.unstageFile),
         .in_fields = true,
         .moves = true,
+        .keys = &.{"ctrl+k alt+shift+a"},
     },
     .{
         .name = "review_changes",

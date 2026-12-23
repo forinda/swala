@@ -19,6 +19,7 @@ pub const commands = [_]Spec{
         .run = save,
         .in_fields = true,
         .key = keySave,
+        .keys = &.{"ctrl+s"},
     },
     .{
         .name = "open_folder",
@@ -26,6 +27,7 @@ pub const commands = [_]Spec{
         .description = "Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it. Open tabs stay.",
         .run = simple(View.openFolder),
         .in_fields = true,
+        .keys = &.{"ctrl+k ctrl+o"},
     },
     .{
         .name = "trust_folder",
@@ -48,6 +50,7 @@ pub const commands = [_]Spec{
         .description = "Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab.",
         .run = simple(View.toggleExplorer),
         .in_fields = true,
+        .keys = &.{"ctrl+b"},
     },
     .{
         .name = "new_file_in_explorer",
@@ -84,6 +87,7 @@ pub const commands = [_]Spec{
         .run = simple(View.focusExplorer),
         .in_fields = true,
         .over_terminal = true,
+        .keys = &.{"ctrl+shift+e"},
     },
     .{
         .name = "new_file",
@@ -91,6 +95,7 @@ pub const commands = [_]Spec{
         .description = "Open an untitled file in a new tab; saving it asks where.",
         .run = simple(View.newFile),
         .in_fields = true,
+        .keys = &.{"ctrl+n"},
     },
     .{
         .name = "open_file",
@@ -98,6 +103,7 @@ pub const commands = [_]Spec{
         .description = "Ask the desktop's open dialog for files; each one chosen opens in a tab. Needs xdg-desktop-portal.",
         .run = simple(View.openFile_),
         .in_fields = true,
+        .keys = &.{"ctrl+o"},
     },
 };
 

@@ -50,6 +50,7 @@ pub const commands = [_]Spec{
         .run = simple(View.toggleOutput),
         .in_fields = true,
         .over_terminal = true,
+        .keys = &.{"ctrl+k ctrl+h"},
     },
     .{
         .name = "toggle_panel",
@@ -58,6 +59,7 @@ pub const commands = [_]Spec{
         .run = simple(View.toggleProblems),
         .in_fields = true,
         .over_terminal = true,
+        .keys = &.{"ctrl+j"},
     },
     .{
         .name = "toggle_maximized_panel",
@@ -74,6 +76,7 @@ pub const commands = [_]Spec{
         .run = simple(View.focusProblems),
         .in_fields = true,
         .over_terminal = true,
+        .keys = &.{"ctrl+shift+m"},
     },
     .{
         .name = "markdown_preview",
@@ -83,6 +86,7 @@ pub const commands = [_]Spec{
         .in_fields = true,
         .moves = true,
         .redraw = true,
+        .keys = &.{"ctrl+k v"},
     },
     .{
         .name = "markdown_preview_toggle",
@@ -92,6 +96,7 @@ pub const commands = [_]Spec{
         .in_fields = true,
         .moves = true,
         .redraw = true,
+        .keys = &.{"ctrl+shift+v"},
     },
     .{
         .name = "show_welcome",

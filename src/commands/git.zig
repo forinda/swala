@@ -218,6 +218,7 @@ pub const commands = [_]Spec{
         .description = "Show or hide the Source Control view: what changed in the project's Git repository, staged and not; a file chosen opens.",
         .run = simple(View.toggleSourceControl),
         .in_fields = true,
+        .keys = &.{"ctrl+shift+g"},
     },
     .{
         .name = "rebase_list_toggle",

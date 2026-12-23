@@ -73,6 +73,9 @@ pub const Spec = struct {
     args: []const u8 = schema(struct {}),
     run: Run,
     who: Who = .anyone,
+    /// Its keys in the default keymap (VS Code's); the other presets
+    /// are tables in `keymap.zig`.
+    keys: []const []const u8 = &.{},
     /// A `keymap.Action` too: keymap.json and the menus bind it by name.
     /// Needs no arguments.
     action: bool = true,

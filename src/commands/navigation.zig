@@ -19,6 +19,7 @@ pub const commands = [_]Spec{
         .description = "Open the palette on a field for a line number, and a column after a colon (12:5); Enter moves the caret there.",
         .run = simple(View.goToLine),
         .in_fields = true,
+        .keys = &.{"ctrl+g"},
     },
     .{
         .name = "split_editor",
@@ -28,6 +29,7 @@ pub const commands = [_]Spec{
         .in_fields = true,
         .moves = true,
         .redraw = true,
+        .keys = &.{"ctrl+backslash"},
     },
     .{
         .name = "focus_group_1",
@@ -37,6 +39,7 @@ pub const commands = [_]Spec{
         .in_fields = true,
         .moves = true,
         .redraw = true,
+        .keys = &.{"ctrl+1"},
     },
     .{
         .name = "focus_group_2",
@@ -46,6 +49,7 @@ pub const commands = [_]Spec{
         .in_fields = true,
         .moves = true,
         .redraw = true,
+        .keys = &.{"ctrl+2"},
     },
     .{
         .name = "focus_group_3",
@@ -55,6 +59,7 @@ pub const commands = [_]Spec{
         .in_fields = true,
         .moves = true,
         .redraw = true,
+        .keys = &.{"ctrl+3"},
     },
     .{
         .name = "focus_group_4",
@@ -64,6 +69,7 @@ pub const commands = [_]Spec{
         .in_fields = true,
         .moves = true,
         .redraw = true,
+        .keys = &.{"ctrl+4"},
     },
     .{
         .name = "toggle_tab_moves_focus",
@@ -71,6 +77,7 @@ pub const commands = [_]Spec{
         .description = "Make Tab move the focus between regions instead of typing a tab, or type it again.",
         .run = simple(toggleTabMovesFocus),
         .in_fields = true,
+        .keys = &.{"ctrl+m"},
     },
     .{
         .name = "show_accessibility_help",
@@ -78,6 +85,7 @@ pub const commands = [_]Spec{
         .description = "Say the keys for moving between regions, the command palette and Tab's mode.",
         .run = simple(showAccessibilityHelp),
         .in_fields = true,
+        .keys = &.{"shift+alt+f1"},
     },
     .{
         .name = "quick_open",
@@ -88,6 +96,7 @@ pub const commands = [_]Spec{
         .over_terminal = true,
         .opens_palette = true,
         .key = keyQuickOpen,
+        .keys = &.{"ctrl+p"},
     },
 };
 

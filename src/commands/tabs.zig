@@ -20,6 +20,7 @@ pub const commands = [_]Spec{
         .in_fields = true,
         .over_terminal = true,
         .repeats = true,
+        .keys = &.{"ctrl+pagedown"},
     },
     .{
         .name = "previous_tab",
@@ -29,6 +30,7 @@ pub const commands = [_]Spec{
         .in_fields = true,
         .over_terminal = true,
         .repeats = true,
+        .keys = &.{"ctrl+pageup"},
     },
     .{
         .name = "switch_tab",
@@ -39,6 +41,7 @@ pub const commands = [_]Spec{
         .over_terminal = true,
         .repeats = true,
         .key = keySwitchTab,
+        .keys = &.{"ctrl+tab"},
     },
     .{
         .name = "switch_tab_back",
@@ -49,6 +52,7 @@ pub const commands = [_]Spec{
         .over_terminal = true,
         .repeats = true,
         .key = keySwitchTabBack,
+        .keys = &.{"ctrl+shift+tab"},
     },
     .{
         .name = "reopen_closed_tab",
@@ -56,6 +60,7 @@ pub const commands = [_]Spec{
         .description = "Open again the file whose tab was closed last.",
         .run = simple(View.reopenClosedTab),
         .in_fields = true,
+        .keys = &.{"ctrl+shift+t"},
     },
     .{
         .name = "close_other_tabs",
@@ -77,6 +82,7 @@ pub const commands = [_]Spec{
         .description = "Close every tab of the editor group; one with unsaved changes asks first, and the rest wait.",
         .run = simple(View.closeAllTabs),
         .in_fields = true,
+        .keys = &.{"ctrl+k ctrl+w"},
     },
     .{
         .name = "close_tab",
@@ -84,6 +90,7 @@ pub const commands = [_]Spec{
         .description = "Close the file shown; with unsaved changes the window asks first (Save, Discard or Cancel).",
         .run = simple(View.closeShownTab),
         .in_fields = true,
+        .keys = &.{"ctrl+w"},
     },
 };
 

@@ -20,6 +20,7 @@ pub const commands = [_]Spec{
         .who = .person,
         .in_fields = true,
         .over_terminal = true,
+        .keys = &.{"ctrl+grave"},
     },
     .{
         .name = "new_terminal",
@@ -29,6 +30,7 @@ pub const commands = [_]Spec{
         .who = .person,
         .in_fields = true,
         .over_terminal = true,
+        .keys = &.{"ctrl+shift+grave"},
     },
     .{
         .name = "new_terminal_with_profile",
