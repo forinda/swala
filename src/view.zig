@@ -314,6 +314,8 @@ pub const View = struct {
     window_zoom: u16 = 100,
     /// The file shown against HEAD, for the gutter's change bars (#23).
     git_marks: @import("git_marks.zig").Marks = .{},
+    /// The text shown's merge conflicts (#429, `view/conflict_blocks.zig`).
+    conflicts: @import("conflicts.zig").Cache = .{},
     /// A change's old lines shown in place in the text (#419).
     change_block: ?@import("view/change_block.zig").Block = null,
     /// Vim's modes, while `options.vim_mode` (#144).
@@ -1329,6 +1331,7 @@ pub const View = struct {
         if (v.watch_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
         v.git_marks.deinit();
+        v.conflicts.deinit(v.editor.gpa);
         v.vim.deinit();
         v.diff_view.deinit(v.editor.gpa);
         v.md_preview.deinit();
@@ -1818,6 +1821,7 @@ test {
     _ = @import("view/tests/project_test.zig");
     _ = @import("view/tests/save_test.zig");
     _ = @import("view/tests/decorations_test.zig");
+    _ = @import("view/tests/conflicts_test.zig");
     _ = @import("view/tests/lsp_test.zig");
     _ = @import("view/tests/lsp_actions_test.zig");
     _ = @import("view/tests/lsp_info_test.zig");

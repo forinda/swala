@@ -101,6 +101,21 @@ in the window, with the window's size (Display) too, and a **Copy** button that 
 - **The command palette:** Ctrl+Shift+P lists every command that needs no arguments by its title ("Select All
   Matches", with its shortcut), filtered as you type.
 
+## Merge conflicts
+
+A file a merge, a rebase or a cherry-pick left in conflict shows git's blocks as they are, each side tinted: the
+current side (`<<<<<<< HEAD` to `=======`, ours) green, the incoming side (to `>>>>>>>`, theirs) blue, diff3's base
+(after `|||||||`) muted, and the marker lines in muted text. On each block's first line, after the marker, flat
+buttons Accept current, Accept incoming, Accept both and Compare; the gutter has a bar on each of its lines (the first
+names it: "Conflict 1 of 3, lines 12 to 20"; a click takes the caret there), and the file's tab says how many are
+left ("a.zig (2 conflicts)"). Ctrl+K N and Ctrl+K Shift+N go to the next and previous one, Ctrl+K C, Ctrl+K I and
+Ctrl+K B accept the current side, the incoming one or both at the caret; each is one undo step. Compare
+(`compare_conflict`) shows the two sides in the diff view, Split. Markers are read as git writes them: seven
+characters at a line's start, a label after `<<<<<<<` and `>>>>>>>`; a block with no `=======` or no end is plain
+text, and a file over 16 MiB isn't searched. Source Control lists conflicted files first, under "Merge Changes", each
+with how many conflicts are left in it on disk; one opened shows its conflicts (not its diff), and once none are
+left its row offers Mark resolved, which stages it as `git add` does.
+
 ## Selection commands
 
 Commands that work on every selection at once, from the palette or a key: select the matches of a regular expression

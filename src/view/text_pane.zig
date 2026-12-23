@@ -7,6 +7,8 @@
 //! the gutter's markers, and keeping the caret in view.
 
 const change_block = @import("change_block.zig");
+const conflict_blocks = @import("conflict_blocks.zig");
+const conflicts = @import("../conflicts.zig");
 const std = @import("std");
 const zui = @import("zui");
 const Editor = @import("../Editor.zig");
@@ -455,6 +457,15 @@ pub fn drawPreedit(v: *const View, f: *zui.Ui.Frame, caret: zui.DrawList.Rect, b
     }
 }
 
+/// Whether the line starting at `start` is in one of `blocks`.
+fn inBlock(blocks: []const conflicts.Conflict, start: usize) bool {
+    for (blocks) |c| {
+        if (start < c.start) return false;
+        if (start < c.end) return true;
+    }
+    return false;
+}
+
 /// The gutter's markers for the lines in `range`: one a line holding
 /// an error, a warning or an info decoration, the worst (the first of
 /// those on the line), and the range each selects when clicked.
@@ -468,12 +479,36 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
     // button saying what changed, the rest decoration.
     const count = v.lines.count();
     const dc = @import("../diff_colors.zig").resolve(v.diff_colors, &theme);
+    // Merge conflicts (#429): a bar on each line of a block, its side's
+    // color (the markers and base muted), in place of the change bars;
+    // the first a button taking the caret there.
+    const blocks = conflict_blocks.of(v);
+    const tb = &v.editor.buffer.text;
+    for (blocks, 0..) |c, k| {
+        const first = tb.lineOf(c.start) orelse continue;
+        const last = tb.lineOf(c.end - 1) orelse continue;
+        if (last < range.first) continue;
+        if (first >= range.end) break;
+        for (@max(first, range.first)..@min(last + 1, range.end)) |i| {
+            const p = conflicts.partOf(c, v.lines.start(i)) orelse continue;
+            const color = switch (p) {
+                .current => dc.current,
+                .incoming => dc.incoming,
+                else => theme.colors.text_muted,
+            };
+            const label = if (i != first) "" else try std.fmt.allocPrint(arena, "Conflict {d} of {d}, lines {d} to {d}", .{ k + 1, blocks.len, first + 1, last + 1 });
+            try list.append(arena, .{ .line = i, .mark = .{ .bar = .changed }, .color = color, .label = label });
+            try ranges.append(arena, .{ c.start, c.start });
+            try hunks.append(arena, null);
+        }
+    }
     for (v.git_marks.hunks, 0..) |hk, k| {
         const deleted = hk.b_len == 0;
         const first: usize = if (deleted) @min(hk.b, count -| 1) else hk.b;
         const last: usize = if (deleted) first + 1 else hk.b + hk.b_len;
         if (last <= range.first or first >= range.end) continue;
         for (@max(first, range.first)..@min(last, range.end)) |i| {
+            if (blocks.len > 0 and inBlock(blocks, v.lines.start(i))) continue;
             const label = if (i != first) "" else if (deleted)
                 try std.fmt.allocPrint(arena, "Deleted {s} {s} line {d}", .{ if (hk.a_len == 1) "line" else "lines", if (hk.b < count) "above" else "below", first + 1 })
             else if (hk.b_len == 1)
@@ -562,7 +597,9 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     // The icon column holds decorations' markers; always there, so the
     // text doesn't move when they come and go.
     // The bar column only for a file in a repository (#23).
-    const gutter_opts: zui.widgets.GutterOptions = .{ .faces = v.faces, .bars = v.git_marks.base != null };
+    // Merge conflicts (#429): their lines tinted, a bar each in the gutter.
+    const blocks = conflict_blocks.of(v);
+    const gutter_opts: zui.widgets.GutterOptions = .{ .faces = v.faces, .bars = v.git_marks.base != null or blocks.len > 0 };
     const gutter_w = if (v.options.line_numbers) zui.widgets.gutterWidth(f, count, gutter_opts) else 0;
 
     // A row: the gutter, then the text in the rest. The text scrolls
@@ -802,6 +839,10 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     // The first caret, where drawn: a hover popup opens by it.
     var caret_rect: ?zui.DrawList.Rect = null;
 
+    const dc = @import("../diff_colors.zig").resolve(v.diff_colors, f.theme);
+    var block_i: usize = 0;
+    var block_rows: std.ArrayList(conflict_blocks.Row) = .empty;
+
     v.rows_first = range.first;
     v.rows_len = 0;
     v.rows_ops = b.log.items.len;
@@ -842,6 +883,21 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         // up to the first past it (right of the view).
         var mj = if (laid == null) @max(mi, firstEndingAfter(matches, s0)) else mi;
         const llaid: ?*const Laid = if (laid) |*ll| ll else null;
+        // A conflict's sides tinted (#429), under everything else; its
+        // marker lines plain, their text muted.
+        while (block_i < blocks.len and blocks[block_i].end <= start) block_i += 1;
+        const in_block: ?conflicts.Part = if (block_i < blocks.len) conflicts.partOf(blocks[block_i], start) else null;
+        if (in_block) |p| {
+            const fill: ?zui.Color = switch (p) {
+                .current => dc.current_line,
+                .incoming => dc.incoming_line,
+                .base => f.theme.colors.surface,
+                else => null,
+            };
+            if (fill) |col| try f.draw(.{ .rect = .{ .bounds = .{ .x = text_view.x, .y = line_top, .w = text_view.w, .h = line_h }, .color = col } });
+            if (p == .start_marker) try block_rows.append(f.arena, .{ .k = block_i, .y = line_top, .x = text_x + @as(f32, @floatFromInt(part.colOf(end) + 2)) * digit });
+        }
+        const marker_line = if (in_block) |p| p == .start_marker or p == .end_marker or p == .sep_marker or p == .base_marker else false;
         // Decorations' backgrounds, under everything else.
         if (decorated) {
             var it = v.editor.decorations.in(start, end);
@@ -880,6 +936,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             try v.drawConcealed(f, line, hd, from_mark.col, text_x, baseline, size, digit, text_view.x, right, try v.colorsOf(f, s0, line.len))
         else if (laid) |ll|
             try zui.text.run.drawSpan(&f.list, f.arena, &ll.shown, text_x, baseline, f.theme.colors.text, text_view.x, right)
+        else if (marker_line)
+            try v.drawLine(f, line, from_mark.col, text_x, baseline, size, digit, text_view.x, right, &.{.{ .start = 0, .end = @intCast(line.len), .color = f.theme.colors.text_muted }})
         else
             try v.drawLine(f, line, from_mark.col, text_x, baseline, size, digit, text_view.x, right, try v.colorsOf(f, s0, line.len));
         // Decorations' underlines over the text, then their hints
@@ -1021,6 +1079,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         }
     }
     f.endNode(); // document
+    // Each conflict's buttons on its first line (#429), over the text.
+    if (block_rows.items.len > 0) try conflict_blocks.drawActions(v, f, text_view, line_h, block_rows.items);
     if (block_hunk) |hk| if (gap_after) |after| {
         const gy = line0 + v.geometry.below(after) + line_h;
         if (gy < text_view.y + text_view.h and gy + gap_h > text_view.y) {

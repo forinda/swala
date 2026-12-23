@@ -86,7 +86,8 @@ high contrast). A plugin's icon set draws its own icons in the muted color.
 
 Changes are drawn green (added) and red (removed) by default: the diff view, Review Changes and the change bars in the
 gutter. `ui.diff` sets them, each a color or a palette name: `added`, `removed`, `changed` (the gutter's bar on a
-changed line), and `added_word`, `removed_word` (the words changed within a line). `added`, `removed` and `changed`
+changed line), `added_word`, `removed_word` (the words changed within a line), and `current`, `incoming` (a merge
+conflict's two sides: green as added lines and blue by default, filled at 18%). `added`, `removed` and `changed`
 are raised to read at 3:1 on the background (4.5:1 under high contrast); a changed line's fill is its color at 18%,
 its changed words at 45% unless set.
 

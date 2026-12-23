@@ -741,6 +741,12 @@ pub const Keymap = struct {
             .{ "ctrl+k u", .{ .command = .{ .upper_case = .{} } } },
             .{ "ctrl+k l", .{ .command = .{ .lower_case = .{} } } },
             .{ "ctrl+k t", .{ .command = .{ .title_case = .{} } } },
+            // Merge conflicts (#429).
+            .{ "ctrl+k n", .{ .command = .{ .next_conflict = .{} } } },
+            .{ "ctrl+k shift+n", .{ .command = .{ .previous_conflict = .{} } } },
+            .{ "ctrl+k c", .{ .command = .{ .accept_current = .{} } } },
+            .{ "ctrl+k i", .{ .command = .{ .accept_incoming = .{} } } },
+            .{ "ctrl+k b", .{ .command = .{ .accept_both = .{} } } },
             .{ "ctrl+c", .copy },
             .{ "ctrl+insert", .copy },
             .{ "ctrl+x", .cut },
@@ -1088,6 +1094,19 @@ test "language server actions: bound by default, named in keymap.json, shown in 
     try testing.expectEqual(Action.go_to_definition, try Keymap.actionOf(testing.allocator, .{ .string = "go_to_definition" }));
 }
 
+test "merge conflicts (#429): bound by default under Ctrl+K, in every preset" {
+    inline for (.{ Preset.vscode, Preset.jetbrains, Preset.sublime }) |p| {
+        var km = try Keymap.preset(testing.allocator, p);
+        defer km.deinit();
+        var buf: [64]u8 = undefined;
+        try testing.expectEqualStrings("Ctrl+K N", km.shortcut(&buf, "next_conflict").?);
+        try testing.expectEqualStrings("Ctrl+K Shift+N", km.shortcut(&buf, "previous_conflict").?);
+        try testing.expectEqualStrings("Ctrl+K C", km.shortcut(&buf, "accept_current").?);
+        try testing.expectEqualStrings("Ctrl+K I", km.shortcut(&buf, "accept_incoming").?);
+        try testing.expectEqualStrings("Ctrl+K B", km.shortcut(&buf, "accept_both").?);
+    }
+}
+
 test "manage_remotes (#454): named in keymap.json, unbound by default" {
     var km = try Keymap.default(testing.allocator);
     defer km.deinit();
@@ -1102,7 +1121,8 @@ test "a plain Ctrl+K binding works again once the default Ctrl+K chords are unbo
     const json =
         \\{ "ctrl+k ctrl+i": null, "ctrl+k s": null, "ctrl+k shift+s": null, "ctrl+k k": null,
         \\  "ctrl+k shift+k": null, "ctrl+k r": null, "ctrl+k u": null, "ctrl+k l": null,
-        \\  "ctrl+k t": null, "ctrl+k ctrl+o": null, "ctrl+k ctrl+t": null, "ctrl+k ctrl+w": null, "ctrl+k v": null, "ctrl+k ctrl+f": null, "ctrl+k ctrl+h": null, "ctrl+k alt+a": null, "ctrl+k alt+shift+a": null, "ctrl+k ctrl+d": null, "ctrl+k": "save" }
+        \\  "ctrl+k t": null, "ctrl+k ctrl+o": null, "ctrl+k ctrl+t": null, "ctrl+k ctrl+w": null, "ctrl+k v": null, "ctrl+k ctrl+f": null, "ctrl+k ctrl+h": null, "ctrl+k alt+a": null, "ctrl+k alt+shift+a": null, "ctrl+k ctrl+d": null,
+        \\  "ctrl+k n": null, "ctrl+k shift+n": null, "ctrl+k c": null, "ctrl+k i": null, "ctrl+k b": null, "ctrl+k": "save" }
     ;
     try testing.expectEqual(0, try km.apply(json, "keymap.json"));
     try testing.expectEqual(Keymap.Result{ .action = .save }, km.press(stroke(.k, .{ .ctrl = true })));

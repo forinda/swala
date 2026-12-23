@@ -51,6 +51,11 @@ pub const Entry = struct {
     path: []const u8,
     staged: Code,
     unstaged: Code,
+
+    /// A path a merge left unmerged (#429): U on either side, or DD or AA.
+    pub fn unmerged(e: Entry) bool {
+        return e.staged == .unmerged or e.unstaged == .unmerged or (e.staged == .added and e.unstaged == .added) or (e.staged == .deleted and e.unstaged == .deleted);
+    }
 };
 
 pub const Options = struct {
@@ -558,6 +563,12 @@ test "a tree naming itself (a damaged repository) is an error, not a walk foreve
 }
 
 test "an unmerged path's codes say which sides have it, as git status does" {
+    for (0..8) |w| {
+        const st, const un = unmergedCodes(@intCast(w));
+        if (w != 0) try std.testing.expect((Entry{ .path = "", .staged = st, .unstaged = un }).unmerged());
+    }
+    try std.testing.expect(!(Entry{ .path = "", .staged = .added, .unstaged = .modified }).unmerged());
+    try std.testing.expect(!(Entry{ .path = "", .staged = .deleted, .unstaged = .none }).unmerged());
     // git-status(1), Short Format: stages 1 (base), 2 (ours), 3 (theirs).
     const want = [_]struct { u3, *const [2]u8 }{
         .{ 0b001, "DD" }, .{ 0b010, "AU" }, .{ 0b011, "UD" }, .{ 0b100, "UA" },

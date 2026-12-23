@@ -54,6 +54,9 @@ pub const Files = struct {
         /// the view shows an empty page over it, and it goes once a
         /// file is shown.
         stand_in: bool = false,
+        /// Its merge conflicts counted (#429, its tab's label) when its
+        /// text had made `changes` changes.
+        conflicts_seen: struct { changes: usize = std.math.maxInt(usize), n: usize = 0 } = .{},
 
         /// What the view colors this file with.
         pub fn syntax(o: *Open) ?View.Syntax {

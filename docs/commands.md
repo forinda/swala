@@ -25,6 +25,8 @@ with its description and a JSON Schema of its arguments.
 | `align_selections`, `rotate_selections`, `number_selections` | Align in a column, rotate the texts (`backward`), number (`start`, `step`, `width`) |
 | `decorate`, `clear_decorations` | Underline or highlight byte ranges from a `source` (with a `message` and a `hint`), or drop them |
 | `next_problem`, `previous_problem` | Select the next or previous error, warning or info |
+| `next_conflict`, `previous_conflict` | The caret to the next or previous merge conflict's `<<<<<<<` line, wrapping |
+| `accept_current`, `accept_incoming`, `accept_both` | Each merge conflict holding a caret becomes its current side (ours), its incoming side (theirs), or both, the markers removed, as one undo step; with none at a caret it says so |
 | `save` | Save the file |
 | `search_project`, `project_results`, `replace_project` | Search the project, read the results, replace them all |
 | `list_plugins` | The plugins installed (and whether they're on) and those suggested this run |
@@ -48,6 +50,7 @@ with its description and a JSON Schema of its arguments.
 | `revert_file` | The whole file shown back to HEAD's text, unsaved; undo brings it back (the diff view's Roll back file) |
 | `review_changes` | Every changed file's changes since HEAD in one list, a header per file: Enter on a line opens its file there, `revert_change` reverts a change in its file; Escape closes it |
 | `next_change`, `previous_change`, `show_change` | The caret to the next or previous change against HEAD (wrapping); `show_change` (or a change bar clicked) opens the change at the caret in place: under its first line, a block with HEAD's lines (− in red, syntax colored, read-only), "Change 2 of 3 · 2 lines from the last commit, replaced by 6", Roll back, Stage, Open diff, Previous and Next change and Hide; the text moves down for it, and Escape, Hide or an edit closes it. The tab row counts the file's changes ("3 changes since the last commit") |
+| `compare_conflict` | The merge conflict at the caret (or the next) in the diff view, Split: its current side on the left, its incoming side on the right; Enter goes back to it, Escape closes it |
 | `toggle_tab_moves_focus`, `show_accessibility_help` | Tab moves the focus between regions, or types a tab again; the keys a keyboard or screen reader user needs, said |
 | `toggle_conceal` | the shown file's concealed values (a `.env` file's) shown, or hidden again |
 | `zoom_in`, `zoom_out`, `zoom_reset` | The text a 10% step bigger or smaller (50% to 300%), or back to `font_size`; for this run, config.json unchanged |
