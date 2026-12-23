@@ -46,11 +46,16 @@ pub const Colors = struct {
 };
 
 /// Code blocks' spans by their text and language, so a card or README
-/// shown frame after frame is parsed once; dropped whole past `max` or
-/// when the theme's styles change (`Set.generation`).
+/// shown frame after frame is parsed once; dropped when the theme's
+/// styles change (`Set.generation`). Past `max`, the first `max` stay
+/// and each further block is parsed again into `overflow`, its spans
+/// good until the next call.
+// ponytail: a README of more than `max` code blocks parses the rest
+// each frame; an LRU keyed by what's in view when that shows up.
 pub const Cache = struct {
     entries: std.ArrayList(Entry) = .empty,
     generation: u32 = 0,
+    overflow: []zui.widgets.RichSpan = &.{},
 
     pub const max = 32;
     const Entry = struct { key: u64, spans: []zui.widgets.RichSpan };
@@ -63,6 +68,8 @@ pub const Cache = struct {
     fn clear(c: *Cache, gpa: std.mem.Allocator) void {
         for (c.entries.items) |e| gpa.free(e.spans);
         c.entries.clearRetainingCapacity();
+        gpa.free(c.overflow);
+        c.overflow = &.{};
     }
 };
 
@@ -93,7 +100,11 @@ pub fn codeSpans(gpa: std.mem.Allocator, set: *highlight.Set, cache: *Cache, l: 
         out[n] = .{ .start = @intCast(sp.start), .end = @intCast(sp.end), .color = st.color, .style = .{ .bold = st.bold, .italic = st.italic } };
         n += 1;
     }
-    if (cache.entries.items.len >= Cache.max) cache.clear(gpa);
+    if (cache.entries.items.len >= Cache.max) {
+        gpa.free(cache.overflow);
+        cache.overflow = out;
+        return out;
+    }
     try cache.entries.append(gpa, .{ .key = key, .spans = out });
     return out;
 }
@@ -214,4 +225,22 @@ test "a code block in its language's colors (#401): spans from its grammar, kept
     // Asked again: the same spans, not parsed again.
     try std.testing.expectEqual(spans.ptr, (try codeSpans(gpa, &set, &cache, languages.byName("zig"), code)).ptr);
     try std.testing.expectEqual(0, (try codeSpans(gpa, &set, &cache, languages.byName("cobol"), code)).len);
+}
+
+test "codeSpans (#481 review): past the cache's size the first blocks stay cached; a restyle drops them" {
+    const gpa = std.testing.allocator;
+    var set = highlight.Set.init(gpa, &theme_mod.Theme.dark);
+    defer set.deinit();
+    var cache: Cache = .{};
+    defer cache.deinit(gpa);
+    const zig = languages.byName("zig");
+    var bufs: [Cache.max + 2][32]u8 = undefined;
+    var firsts: [Cache.max + 2][*]const zui.widgets.RichSpan = undefined;
+    for (&bufs, &firsts, 0..) |*b, *p, i| p.* = (try codeSpans(gpa, &set, &cache, zig, try std.fmt.bufPrint(b, "const x{d} = 1;", .{i}))).ptr;
+    // Asked again, the first one is still the same spans.
+    try std.testing.expectEqual(firsts[0], (try codeSpans(gpa, &set, &cache, zig, "const x0 = 1;")).ptr);
+    try std.testing.expectEqual(Cache.max, cache.entries.items.len);
+    set.restyle();
+    _ = try codeSpans(gpa, &set, &cache, zig, "const x0 = 1;");
+    try std.testing.expectEqual(1, cache.entries.items.len);
 }

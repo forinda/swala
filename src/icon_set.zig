@@ -111,12 +111,14 @@ pub const Set = struct {
     pub const max_answers = 8192;
 
     fn answer(s: *Set, q: Query) []const u8 {
-        var small: [512]u8 = undefined;
-        const key = q.key(&small, s.gpa) orelse return s.index.lookup(q);
-        defer if (key.ptr != &small) s.gpa.free(key);
-        if (s.answers.get(key)) |icon| return icon;
+        // config.json's file types first: a key that can't be made only
+        // goes uncached, never without them.
         var with = q;
         if (with.language == null and !q.folder) with.language = config.languageIn(s.file_types, q.name);
+        var small: [512]u8 = undefined;
+        const key = q.key(&small, s.gpa) orelse return s.index.lookup(with);
+        defer if (key.ptr != &small) s.gpa.free(key);
+        if (s.answers.get(key)) |icon| return icon;
         const icon = s.index.lookup(with);
         if (s.answers.count() >= max_answers) s.dropAnswers();
         const owned = s.gpa.dupe(u8, key) catch return icon;
@@ -615,6 +617,17 @@ test "config.json's file_types give a file its language's icon (#386), and a rel
     try testing.expectEqualStrings("file", s.answer(.{ .name = "Zonfile" }));
     s.useFileTypes(&.{.{ .pattern = "Zonfile", .language = "zig" }});
     try testing.expectEqualStrings("zig", s.answer(.{ .name = "Zonfile" }));
+    // A path too long for the key's buffer, with no memory for one
+    // (#481 review): answered uncached, the file type still taken.
+    var long_buf: [607]u8 = undefined;
+    @memset(long_buf[0..600], 'd');
+    @memcpy(long_buf[600..], "Zonfile");
+    const long: []const u8 = &long_buf;
+    const gpa = s.gpa;
+    var failing: std.testing.FailingAllocator = .init(gpa, .{ .fail_index = 0 });
+    s.gpa = failing.allocator();
+    try testing.expectEqualStrings("zig", s.answer(.{ .name = "Zonfile", .path = long }));
+    s.gpa = gpa;
     // Reloaded without it: the answer kept isn't.
     s.useFileTypes(&.{});
     try testing.expectEqualStrings("file", s.answer(.{ .name = "Zonfile" }));

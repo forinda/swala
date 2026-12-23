@@ -62,6 +62,27 @@ test "#262: typing ( asks for signature help; it shows above the caret without t
     try testing.expect(nodeOf(&r.ui, .tooltip, "Signature") == null);
 }
 
+test "signature help (#481 review): a press outside it hides it, the text keeping the press" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.initWith("f\n", caps);
+    defer r.deinit();
+    try r.view.runLocal(.{ .select = .{ .tail = 1, .head = 1 } });
+    try r.frame();
+    r.w.inject(.{ .text = .init("(") });
+    try r.frame();
+    try r.answer("textDocument/signatureHelp", "{\"signatures\":[{\"label\":\"fn f(a: u8)\"}]}");
+    const tip = nodeOf(&r.ui, .tooltip, "Signature") orelse return error.TestNoPopup;
+    const x = tip.bounds.x + tip.bounds.w + 40;
+    const y = tip.bounds.y + tip.bounds.h + 60;
+    r.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = x, .y = y } });
+    r.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = x, .y = y } });
+    try r.frame();
+    try r.frame();
+    try testing.expect(r.view.servers.?.signature.doc == null);
+    try testing.expect(nodeOf(&r.ui, .tooltip, "Signature") == null);
+}
+
 test "#262: Ctrl+Shift+O lists the file's symbols in the palette, nested; one chosen is selected" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;

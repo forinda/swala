@@ -1438,6 +1438,8 @@ const App = struct {
         app.scheme = want;
         theme.* = themes.get(want).*;
         ui.theme = theme.ui;
+        // Colors copied from the old variant (code blocks' spans) dropped.
+        if (app.files) |fs| fs.set.restyle();
         app.followFlag();
         f.redrawIn(0);
     }
@@ -1706,7 +1708,9 @@ const App = struct {
             .ui => app.config.ui_font orelse "",
         };
         try names.append(a, if (which == .editor) "monospace" else "Inter (default)");
-        pick.initial = 0;
+        // The default current only when it's what's set: a font file or
+        // a family left out of the list marks none.
+        pick.initial = if (now.len == 0 or (which == .editor and std.ascii.eqlIgnoreCase(now, "monospace"))) 0 else null;
         for (app.families orelse &.{}) |fam| {
             if (which == .editor and !fam.mono) continue;
             if (std.ascii.eqlIgnoreCase(fam.name, now)) pick.initial = names.items.len;
@@ -1892,13 +1896,27 @@ const App = struct {
         };
         // config.json not reading just now: the settings in use kept,
         // the refresh waiting for it (`reload`).
+        const serial = app.view.notice.serial;
         if (!try app.reloadWith(.plugins)) {
             app.plugins_pending = true;
             return true;
         }
         app.plugins_pending = false;
+        // A plugin's icons or theme offered as it came (#405): kept in
+        // the summary's notice, its Use with it.
+        var offer: ?View.Notice.Use = null;
+        var offer_text: [512]u8 = undefined;
+        var offer_len: usize = 0;
+        if (app.view.notice.serial != serial) if (app.view.notice.use) |u| {
+            offer = u;
+            offer_len = app.view.notice.len;
+            @memcpy(offer_text[0..offer_len], app.view.notice.buf[0..offer_len]);
+        };
         if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
-        if (msg.written().len > 0) app.view.say(.info, "Plugins: {s}.", .{msg.written()}) else app.view.say(.info, "Plugins reloaded.", .{});
+        const summary = msg.written();
+        const then = offer_text[0..offer_len];
+        if (summary.len > 0) app.view.say(.info, "Plugins: {s}.{s}{s}", .{ summary, if (then.len > 0) " " else "", then }) else app.view.say(.info, "Plugins reloaded.{s}{s}", .{ if (then.len > 0) " " else "", then });
+        app.view.notice.use = offer;
         return true;
     }
 
@@ -3219,6 +3237,20 @@ test "plugins changed from the command line while swala runs (#275): picked up, 
     try std.testing.expect(try app.followPlugins(false));
     try std.testing.expectEqualStrings("Plugins: removed fancy.", said.text(&s.view));
     try std.testing.expectEqual(0, s.plugins.plugins.len);
+    // #481 review: one with file icons installed: the offer to use them
+    // in the summary's notice, its Use there.
+    try tmp.dir.createDirPath(io, "data/swala/plugins/seti");
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/seti/plugin.json", .data =
+        \\{ "schema": 1, "id": "seti", "name": "Seti", "version": "1.0.0", "swala": ">=0.0.1",
+        \\  "contributes": { "icon_sets": [ { "name": "seti", "set": "seti.json", "files": { "types": { ".zig": "zig" } } } ] } }
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/seti/seti.json", .data = "{ \"prefix\": \"s\", \"icons\": {} }" });
+    try std.testing.expect(try app.followPlugins(false));
+    try std.testing.expectEqualStrings("Plugins: installed seti 1.0.0. Use Seti's file icons?", said.text(&s.view));
+    try std.testing.expectEqualStrings("seti:seti", s.view.notice.use.?.value());
+    try tmp.dir.deleteTree(io, "data/swala/plugins/seti");
+    try std.testing.expect(try app.followPlugins(false));
+    try std.testing.expect(s.view.notice.use == null);
     // #298 review: the user's copy over a distribution's of the same
     // id and version: removing it brings the distribution's into use.
     for ([_][]const u8{ "system/swala/plugins/twin", "data/swala/plugins/twin" }) |dir| {
@@ -3432,6 +3464,13 @@ test "select_font, select_ui_font (#399): the installed families listed, the one
     pick.chosen = 0;
     try app.takeFontPick();
     try std.testing.expect(s.config.ui_font == null);
+    // A font file set (#481 review): no family listed is current, the
+    // default neither.
+    s.config.ui_font = "/fonts/Mine.ttf";
+    try s.view.selectUiFont();
+    try app.listFontPick();
+    try std.testing.expect(pick.initial == null);
+    s.config.ui_font = null;
 }
 
 test "select_theme (#264): the themes listed, the current one first highlighted; previewed, let go, chosen and written" {

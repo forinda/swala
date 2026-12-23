@@ -48,8 +48,11 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, key: u64) !?ke
     try f.draw(.{ .rect = .{ .bounds = rect, .color = f.theme.colors.surface } });
     try @import("../divider.zig").horizontal(f, rect.x, rect.y + rect.h - @max(1, @round(s)), rect.w);
     var chosen: ?keymap.Action = null;
-    for (acts, 0..) |a, i| {
-        const r: zui.DrawList.Rect = .{ .x = rect.x + rect.w - @as(f32, @floatFromInt(acts.len - i)) * rect.h, .y = rect.y, .w = rect.h, .h = rect.h };
+    // As many as fit in `rect`, the first ones kept (the strip gives
+    // them at most half its width).
+    const fit: usize = @min(acts.len, @as(usize, @intFromFloat(@max(0, @floor(rect.w / @max(1, rect.h))))));
+    for (acts[0..fit], 0..) |a, i| {
+        const r: zui.DrawList.Rect = .{ .x = rect.x + rect.w - @as(f32, @floatFromInt(fit - i)) * rect.h, .y = rect.y, .w = rect.h, .h = rect.h };
         const b: zui.DrawList.Rect = .{ .x = r.x + inner, .y = r.y + inner, .w = r.w - 2 * inner, .h = r.h - 2 * inner };
         if (try zui.widgets.iconButton(f, @src(), b, a.icon, a.label, .{ .key = key *% 8 +% i, .variant = .flat })) chosen = a.action;
         // Pressed: an accent bar under it, as the activity bar marks the

@@ -81,6 +81,17 @@ test "theme pick (#264): the command palette opened over it puts the theme befor
     try std.testing.expectEqual(ThemeEvent.cancel, h.view.theme_pick.event.?);
 }
 
+test "theme pick (#481 review): a font palette opened over it puts the theme before back too" {
+    var h: Harness = undefined;
+    try opened(&h);
+    defer h.deinit();
+    h.key(.down, .{});
+    try h.frame();
+    try @import("../font_pick.zig").open(&h.view, .editor);
+    try h.frame();
+    try std.testing.expectEqual(ThemeEvent.cancel, h.view.theme_pick.event.?);
+}
+
 const ThemeEvent = @import("../theme_pick.zig").ThemePick.Event;
 
 test "theme pick (#298 review): closed another way than Enter or Escape, the theme before comes back" {

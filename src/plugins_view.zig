@@ -156,6 +156,15 @@ pub const Item = union(enum) {
 };
 
 /// Whether an installed plugin is turned off (`plugins.disabled`).
+/// Whether `p` is the only plugin turned on with an icon set `name`.
+fn bareIsOnly(c: *const config.Config, p: *const plugin.Plugin, name: []const u8) bool {
+    for (c.enabled) |o| {
+        if (o == p or std.mem.eql(u8, o.id, p.id)) continue;
+        for (o.icon_sets) |set| if (std.mem.eql(u8, set.name, name)) return false;
+    }
+    return true;
+}
+
 fn off(c: *const config.Config, id: []const u8) bool {
     return config.Config.contains(c.disabled, id);
 }
@@ -544,7 +553,9 @@ pub const State = struct {
                 // Its icon set or themes, one press from use (#405).
                 if (!off(c, p.id) and p.icon_sets.len > 0) {
                     const value = try std.fmt.allocPrint(a, "{s}:{s}", .{ p.id, p.icon_sets[0].name });
-                    const in_use = std.mem.eql(u8, c.icon_set, value) or std.mem.eql(u8, c.icon_set, p.icon_sets[0].name);
+                    // A bare name only while no other plugin turned on has a
+                    // set of it: else none is used (`icon_set.find`).
+                    const in_use = std.mem.eql(u8, c.icon_set, value) or (std.mem.eql(u8, c.icon_set, p.icon_sets[0].name) and bareIsOnly(c, p, c.icon_set));
                     const t = "Use as file icons";
                     const bw = @ceil(zui.text.width(f.faces, t, f.theme.text_sizes.body * sc)) + 2 * pad_b;
                     if (try ws.button(f, @src(), .{ .x = ax, .y = y, .w = bw, .h = bh }, t, .{ .disabled = locked }) and !in_use)
@@ -842,6 +853,18 @@ test "the details tab (#405): a plugin's icon set one press from use, pressed wh
     try testing.expect(h.node(.toggle_button, "Use as file icons").?.state.pressed);
     try h.click(.button, "Use theme…");
     try testing.expectEqualStrings("vivid", h.out.themes.?);
+    // A bare name (#481 review): in use while it's the only set of it;
+    // another plugin's set of the name makes it ambiguous, used by none.
+    h.config.icon_set = "vivid";
+    try h.frame();
+    try testing.expect(h.node(.toggle_button, "Use as file icons").?.state.pressed);
+    var twin = test_vivid;
+    twin.id = "twin";
+    const enabled = [_]*const plugin.Plugin{ &h.installed[1], &twin };
+    h.config.enabled = &enabled;
+    defer h.config.enabled = &.{};
+    try h.frame();
+    try testing.expect(!h.node(.toggle_button, "Use as file icons").?.state.pressed);
 }
 
 test "parseQuery (#348): @ words and the text left" {

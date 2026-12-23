@@ -41,9 +41,14 @@ const max_bytes = 16 << 10;
 /// `peek_definition`: the definition at the caret asked for, to be
 /// peeked at when it comes (`Servers.Jump.peek`).
 pub fn peekDefinition(v: *View) @import("../Editor.zig").Error!void {
+    return peekDefinitionAs(v, @import("../Buffer.zig").local);
+}
+
+/// `peek_definition` at `author`'s caret (an agent's own).
+pub fn peekDefinitionAs(v: *View, author: u32) @import("../Editor.zig").Error!void {
     const sv = v.servers orelse return v.say(.info, "No language server is set for this file.", .{});
     const doc = v.document orelse return v.say(.info, "No language server is running for this file.", .{});
-    const caret = (try v.editor.selectionsOf(@import("../Buffer.zig").local)).caret(&v.editor.buffer, 0);
+    const caret = (try v.editor.selectionsOf(author)).caret(&v.editor.buffer, 0);
     if (!try sv.askDefinition(doc, caret)) return v.sayServers(sv);
     sv.definition.?.peek = true;
 }
@@ -77,7 +82,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, text_id: zui.Id, area: zui.DrawList.Rec
     const from = text.lineStart(first) orelse 0;
     const to = text.lineStart(first + fit) orelse text.len();
     var bytes: [max_bytes]u8 = undefined;
-    const shown = std.mem.trimEnd(u8, text.copy(from, bytes[0..@min(max_bytes, to -| from)]), "\n");
+    const shown = std.mem.trimEnd(u8, wholeChars(text.copy(from, bytes[0..@min(max_bytes, to -| from)])), "\n");
     const n: f32 = @floatFromInt(@max(1, std.mem.count(u8, shown, "\n") + 1));
     const h = head_h + n * line_h + pad;
     const y = if (below >= h) caret.y + caret.h else caret.y - h;
@@ -148,6 +153,25 @@ fn open(v: *View, f: *zui.Ui.Frame, text_id: zui.Id) !void {
     const p = v.peek orelse return;
     v.peek = null;
     f.focus(text_id);
-    _ = try v.openAt(p.path(), false, p.start, p.end);
+    if (try v.openAt(p.path(), false, p.start, p.end)) v.reveal_editor = v.editor;
     f.redrawIn(0);
+}
+
+/// `t` without a character the byte limit cut in two at its end.
+fn wholeChars(t: []const u8) []const u8 {
+    var i = t.len;
+    while (i > 0 and t.len - i < 4) {
+        i -= 1;
+        if (t[i] & 0xc0 == 0x80) continue;
+        const n = std.unicode.utf8ByteSequenceLength(t[i]) catch return t;
+        return if (i + n > t.len) t[0..i] else t;
+    }
+    return t;
+}
+
+test "wholeChars: a character cut at the end left out, whole ones kept" {
+    try std.testing.expectEqualStrings("ab", wholeChars("ab\xc3"));
+    try std.testing.expectEqualStrings("ab\xc3\xa9", wholeChars("ab\xc3\xa9"));
+    try std.testing.expectEqualStrings("a", wholeChars("a\xe2\x82"));
+    try std.testing.expectEqualStrings("abc", wholeChars("abc"));
 }

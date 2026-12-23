@@ -313,3 +313,26 @@ test "markdown preview (#395): editor actions at the strip's end: Open Preview p
     // The preview's group still shows doc.md's; the text's group, none.
     try std.testing.expect(n <= 1);
 }
+
+test "markdown preview (#481 review): a narrow strip keeps its actions within the half it gives them, the first ones kept" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &path_buf, doc);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    const tabs = nodeOf(&h.ui, .tab, "doc.md") orelse return error.TestNoTab;
+    // As wide as one action's cell and a half past the tabs' start: room for one.
+    const strip_x = tabs.bounds.x;
+    const cell = tabs.bounds.h;
+    try h.w.resize(@intFromFloat(strip_x + 3 * cell), h.w.height, 1);
+    try h.frame();
+    try h.frame();
+    const toggle = nodeOf(&h.ui, .toggle_button, "Markdown Preview") orelse return error.TestNoAction;
+    const width: f32 = @floatFromInt(h.w.width);
+    try std.testing.expect(toggle.bounds.x >= width - (width - strip_x) / 2);
+    try std.testing.expect(nodeOf(&h.ui, .button, "Open Preview to the Side") == null);
+}

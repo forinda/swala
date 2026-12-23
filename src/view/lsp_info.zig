@@ -72,6 +72,11 @@ pub fn popup(v: *View, f: *zui.Ui.Frame, caret: zui.DrawList.Rect) !void {
     const x = @max(0, @min(caret.x, f.width - width));
     const y = if (caret.y - gap - h >= 0) caret.y - gap - h else caret.y + caret.h + gap;
     const r: zui.DrawList.Rect = .{ .x = x, .y = y, .w = width, .h = h };
+    // A press outside it hides it, as a popup's would, without grabbing.
+    for (f.events) |e| if (e == .pointer_button) {
+        const pb = e.pointer_button;
+        if (pb.pressed and !(pb.x >= r.x and pb.x < r.x + r.w and pb.y >= r.y and pb.y < r.y + r.h)) return sv.dismissSignature();
+    };
     try f.pushLayer(.popup);
     defer f.popLayer() catch {};
     const radius = f.theme.radii.md * sc;

@@ -1317,14 +1317,14 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         try @import("theme_pick.zig").buildThemePalette(v, f);
         return false;
     }
+    if (v.theme_pick.active) {
+        // Another list opened over it (fonts too): the theme before back.
+        v.theme_pick.active = false;
+        v.theme_pick.event = .cancel;
+    }
     if (v.palette_mode == .fonts) {
         try @import("font_pick.zig").build(v, f);
         return false;
-    }
-    if (v.theme_pick.active) {
-        // Another list opened over it: the theme before back.
-        v.theme_pick.active = false;
-        v.theme_pick.event = .cancel;
     }
     if (v.palette_mode == .symbols or v.palette_mode == .workspace_symbols) return lsp_info.buildPalette(v, f);
     if (v.palette_mode == .worktrees) {
