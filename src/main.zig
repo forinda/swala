@@ -3912,7 +3912,9 @@ test "rebase onto (#430): git rebase -i with this swala as its editor: the todo 
     r.h.view.git_editor = editor;
     r.h.view.remote_socket = socket;
     try r.h.w.resize(900, 600, 1);
-    try @import("view/rebasing.zig").start(&r.h.view, "HEAD~2");
+    const onto = try gitOut(root, &.{ "rev-parse", "HEAD~2" });
+    defer std.testing.allocator.free(onto);
+    try @import("view/rebasing.zig").start(&r.h.view, std.mem.trimEnd(u8, onto, "\n"), "HEAD~2");
     const nodeOf = @import("view/test_harness.zig").nodeOf;
     var n: usize = 0;
     // The todo's tab, its list shown and holding the keys.

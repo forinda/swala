@@ -72,8 +72,13 @@ fn ready(v: *View) !bool {
     return true;
 }
 
-/// `git rebase -i <onto>` started in the folder, this swala its editor.
-pub fn start(v: *View, onto: []const u8) !void {
+/// `git rebase -i <onto>` started in the folder, this swala its editor:
+/// `onto` a commit's full hex id (a ref resolved by swala first, so git
+/// never reads a name: not as an option, not as another ref of the same
+/// short name); `name` what it was chosen as, for what's said.
+pub fn start(v: *View, onto: []const u8, name: []const u8) !void {
+    if (onto.len != 40 or @import("../git/object.zig").parseHex(onto) == null)
+        return v.say(.warning, "{s} isn't a commit to rebase onto.", .{name});
     if (!try ready(v)) return;
     const gpa = v.editor.gpa;
     const fs = v.files orelse return;
@@ -94,7 +99,7 @@ pub fn start(v: *View, onto: []const u8) !void {
     }) catch |e| return v.say(.warning, "git rebase didn't start ({t}).", .{e});
     v.rebasing.job = job;
     const branch = if (v.branches.current) |c| c else "the branch";
-    const what = std.fmt.bufPrint(&v.rebasing.what_buf, "{s} onto {s}", .{ branch, onto }) catch "the branch";
+    const what = std.fmt.bufPrint(&v.rebasing.what_buf, "{s} onto {s}", .{ branch, name }) catch "the branch";
     v.rebasing.what_len = what.len;
     v.say(.info, "Rebasing {s}: its todo opens as a list.", .{what});
 }
