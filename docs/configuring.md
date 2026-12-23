@@ -77,6 +77,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "terminal.default_profile": "fish",  // null: $SHELL
   "window_zoom": 100,                  // the whole window, 50 to 300%
   "keymap_preset": "vscode",           // vscode, jetbrains or sublime
+  "pipe": "off",                       // pipe_selections: off, user, or agents too
   "icon_set": "",                      // file icons: "" swala's, or a plugin's set
   "tab_width": 4,                      // 1 to 16
   "line_numbers": true,

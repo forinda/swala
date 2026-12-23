@@ -110,9 +110,12 @@ pub const View = struct {
     server_download: @import("view/download_bar.zig").State = .{},
     /// A formatter running, or the server asked to format (#101).
     formatting: ?@import("view/formatting.zig").Running = null,
+    /// `pipe_selections` (#53): the run under way, or the last one's
+    /// result.
+    piping: ?*@import("view/piping.zig").Run = null,
     /// Linters running (#102).
     linting: @import("view/linting.zig").State = .{},
-    palette_mode: enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, line } = .commands,
+    palette_mode: enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, line, pipe } = .commands,
     /// Signature help (#262): the text and caret when last asked, so a
     /// change asks again.
     sig_asked_ops: usize = 0,
@@ -727,6 +730,7 @@ pub const View = struct {
     pub const openThemePick = theme_pick.openThemePick;
     pub const selectFont = @import("view/font_pick.zig").selectFont;
     pub const goToLine = @import("view/go_to_line.zig").goToLine;
+    pub const pipeSelections = @import("view/piping.zig").ask;
     pub const selectUiFont = @import("view/font_pick.zig").selectUiFont;
     pub const newFile = input.newFile;
     pub const openProjectFile = input.openProjectFile;
@@ -1374,6 +1378,7 @@ pub const View = struct {
     }
 
     pub fn deinit(v: *View) void {
+        @import("view/piping.zig").deinit(v);
         v.code_colors.deinit(v.editor.gpa);
         v.plugins_state.deinit(v.editor.gpa);
         {
@@ -1470,6 +1475,7 @@ pub const View = struct {
         // A formatter's or linter's end, before the notice is drawn: what
         // it says shows in the frame its wake brought.
         try @import("view/formatting.zig").poll(v);
+        try @import("view/piping.zig").poll(v);
         try @import("view/linting.zig").poll(v);
         // The bars across the top of the text (trust, suggestions).
         var notice_h: f32 = 0;
@@ -1898,6 +1904,7 @@ test {
     _ = @import("view/tests/bidi_test.zig");
     _ = @import("view/tests/find_test.zig");
     _ = @import("view/tests/go_to_line_test.zig");
+    _ = @import("view/tests/piping_test.zig");
     _ = @import("view/tests/commands_test.zig");
     _ = @import("view/tests/project_test.zig");
     _ = @import("view/tests/save_test.zig");
