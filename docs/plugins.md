@@ -269,6 +269,10 @@ marketplace, in the side bar in the explorer's place:
   is asked about before it installs. A distribution's plugin is offered the index's version whenever the two differ
   ("Install <name> <version> over the built-in", also under `@updates`): it installs as your copy, which is used
   over the built-in one.
+- A plugin that brings file icons has **Use as file icons** in its details (pressed while its set is in use), and one
+  that brings themes **Use theme…** (the theme picker over its themes alone): each writes `icon_set` or `theme` to
+  your config.json. Installing or turning one on asks in a notice: "Use Vivid's file icons?" (Use, Not Now). With
+  the plugin whose set is in use turned off or removed, swala's own icons are drawn, and that's said.
 
 Settings' sidebar lists the plugins with settings; its **Plugins** row shows this view.
 
