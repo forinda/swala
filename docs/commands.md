@@ -69,6 +69,8 @@ with its description and a JSON Schema of its arguments.
 | `open_settings` | The Settings tab, or its window when it was moved into one |
 | `reload_plugins` | Scans the plugins folders again and uses what's there, though nothing changed (a plugin's files edited by hand), and fetches the plugins index again |
 | `select_theme` | The color themes in the palette, the current one highlighted: each previewed as it's highlighted, Enter writes it to the user's config.json, Escape puts the one before back |
+| `select_font` | The installed monospaced families in the palette ("Preferences: Editor Font"), the one in use highlighted, `monospace` first: Enter writes `font` to the user's config.json, its fallback kept |
+| `select_ui_font` | The installed font families in the palette ("Preferences: Interface Font"), the one in use highlighted, Inter (default) first: Enter writes `ui_font` to the user's config.json |
 | `show_welcome` | The Welcome tab: ways to start, the folders and files opened lately |
 | `show_about` | The About swala tab: swala, its build and the system as `swala --info` prints them, with Copy |
 | `next_tab`, `previous_tab` | The next or previous open file's tab, wrapping |

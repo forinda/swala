@@ -1229,6 +1229,7 @@ const App = struct {
         if (try app.pollProbe(nowMs(app.io))) |ms| f.redrawIn(ms);
         if (app.servers) |s| try s.poll(f);
         try app.listThemePick();
+        try app.listFontPick();
         // #356: the shown theme's file icon colors, for the explorer;
         // copied once the scheme, contrast and folder have had their say
         // (each may swap the theme in), so the view draws in the theme
@@ -1251,6 +1252,7 @@ const App = struct {
         try app.buildView(f);
         if (app.waitOver()) f.redrawIn(0);
         try app.takeThemePick();
+        try app.takeFontPick();
         // A plugin installed from the suggestion bar: used at once (#100).
         if (app.view.suggestion.changed) {
             app.view.suggestion.changed = false;
@@ -1619,6 +1621,58 @@ const App = struct {
             },
             .cancel => app.reloadTheme(),
         }
+    }
+
+    /// A font picker asked for (#399): the installed families listed (the
+    /// editor's monospaced ones first unless `monospace` is all there
+    /// is), the palette opened on them.
+    fn listFontPick(app: *App) !void {
+        const pick = &app.view.font_pick;
+        const which = pick.wanted orelse return;
+        pick.wanted = null;
+        if (app.families == null) try app.listFamilies();
+        const a = pick.listing(app.gpa);
+        var names: std.ArrayList([]const u8) = .empty;
+        const sw = @import("settings_window.zig");
+        const now = switch (which) {
+            .editor => sw.fontParts(app.config.font)[0],
+            .ui => app.config.ui_font orelse "",
+        };
+        try names.append(a, if (which == .editor) "monospace" else "Inter (default)");
+        pick.initial = 0;
+        for (app.families orelse &.{}) |fam| {
+            if (which == .editor and !fam.mono) continue;
+            if (std.ascii.eqlIgnoreCase(fam.name, now)) pick.initial = names.items.len;
+            try names.append(a, fam.name);
+        }
+        pick.names = names.items;
+        pick.chosen = null;
+        try @import("view/font_pick.zig").open(app.view, which);
+    }
+
+    /// The family picked written: `font` with its fallback and the rest
+    /// kept, or `ui_font` (null for Inter).
+    fn takeFontPick(app: *App) !void {
+        const pick = &app.view.font_pick;
+        const i = pick.chosen orelse return;
+        pick.chosen = null;
+        if (i >= pick.names.len) return;
+        const sw = @import("settings_window.zig");
+        var arena: std.heap.ArenaAllocator = .init(app.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const key, const value: ?[]const u8 = switch (pick.which) {
+            .editor => blk: {
+                const parts = sw.fontParts(app.config.font);
+                break :blk .{ "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(try sw.fontJoined(a, .{ pick.names[i], parts[1], parts[2] }), .{})}) };
+            },
+            .ui => .{ "ui_font", if (i == 0) "null" else try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(pick.names[i], .{})}) },
+        };
+        sw.writeSetting(app.gpa, app.io, app.user_path, key, value) catch |e| {
+            app.view.say(.warning, "The font wasn't saved: {t}.", .{e});
+            return;
+        };
+        try app.reload();
     }
 
     fn reloadTheme(app: *App) void {
@@ -3247,6 +3301,62 @@ test "plugin themes (#86): named in config.json, followed as the plugin is turne
     try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/sea/themes/d.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"background\": \"#000022\" } }" });
     try app.reloadPlugins();
     try std.testing.expectEqual(zui.Color.hex(0x000022), s.themes.dark.ui.colors.background);
+}
+
+test "select_font, select_ui_font (#399): the installed families listed, the one in use highlighted; picked and written, the fallback kept" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.createDirPath(io, "config/swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{\n  // mine\n  \"font\": \"Fira Code, Noto Sans\"\n}\n" });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    const fams = [_]@import("settings_window.zig").Family{ .{ .name = "Fira Code", .mono = true }, .{ .name = "Inter", .mono = false }, .{ .name = "JetBrains Mono", .mono = true } };
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path, .startup = &s, .themes = &s.themes, .theme = &s.theme, .families = &fams };
+    defer app.settings.deinit(gpa);
+    const pick = &s.view.font_pick;
+
+    // The editor's: monospace, then the monospaced families.
+    try s.view.selectFont();
+    try app.listFontPick();
+    try std.testing.expect(s.view.palette_open);
+    try std.testing.expectEqual(3, pick.names.len);
+    try std.testing.expectEqualStrings("monospace", pick.names[0]);
+    try std.testing.expectEqualStrings("JetBrains Mono", pick.names[2]);
+    try std.testing.expectEqual(1, pick.initial.?);
+    pick.chosen = 2;
+    try app.takeFontPick();
+    try std.testing.expectEqualStrings("JetBrains Mono, Noto Sans", s.config.font);
+    var buf: [256]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try tmp.dir.readFile(io, "config/swala/config.json", &buf), "// mine") != null);
+
+    // The interface's: Inter by default, every family.
+    try s.view.selectUiFont();
+    try app.listFontPick();
+    try std.testing.expectEqual(4, pick.names.len);
+    try std.testing.expectEqual(0, pick.initial.?);
+    pick.chosen = 2;
+    try app.takeFontPick();
+    try std.testing.expectEqualStrings("Inter", s.config.ui_font.?);
+    // Back to the default: the key null.
+    try s.view.selectUiFont();
+    try app.listFontPick();
+    try std.testing.expectEqual(2, pick.initial.?);
+    pick.chosen = 0;
+    try app.takeFontPick();
+    try std.testing.expect(s.config.ui_font == null);
 }
 
 test "select_theme (#264): the themes listed, the current one first highlighted; previewed, let go, chosen and written" {
