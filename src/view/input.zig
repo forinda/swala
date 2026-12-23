@@ -298,7 +298,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     }
                 }
                 if (e.key.pressed) switch (v.keymap.press(e.key)) {
-                    .action => |a| if (v.find_bar.passes(f, a, ei)) {
+                    .action => |a| if (v.find_bar.passes(f, a, ei) or @import("rebase_list.zig").passes(v, f, a, ei)) {
                         if (try v.act(f, a, e.key, ei)) moved = true;
                     },
                     else => {},
@@ -658,6 +658,11 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
         },
         .manage_remotes => if (!k.repeat) try @import("remotes.zig").request(v),
+        .rebase_list_toggle => if (!k.repeat) {
+            try @import("rebase_list.zig").toggle(v);
+            f.redrawIn(0);
+        },
+        .rebase_onto => if (!k.repeat) try @import("rebasing.zig").request(v),
         .show_plugins => if (!k.repeat) try v.showPlugins(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
         .restrict_folder => if (!k.repeat) try v.restrictFolder(),

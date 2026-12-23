@@ -352,6 +352,15 @@ pub const View = struct {
     md_preview_of: u64 = 0,
     /// What the Markdown preview parsed and measured (#211).
     md_preview: @import("view/markdown_preview.zig").Preview = .{},
+    /// The rebase list in the text's place for a `git-rebase-todo` (#430).
+    rebase_list: @import("view/rebase_list.zig").State = .{},
+    /// A `git rebase -i` running, started by `rebase_onto` (#430).
+    rebasing: @import("view/rebasing.zig").State = .{},
+    /// The command git runs as its editor (`'<swala>' --wait`) and the
+    /// `--remote` socket this swala serves, which it reaches: set by main
+    /// when this swala serves one; empty, nothing rebases.
+    git_editor: []const u8 = "",
+    remote_socket: []const u8 = "",
     /// The first line of text in view, as last drawn (the preview follows it).
     top_line: u32 = 0,
     /// Reveal the caret of this editor's text when next drawn (a click in
@@ -867,7 +876,7 @@ pub const View = struct {
 
     /// The file shown, as `md_preview_of` names it: its serial among the
     /// files open, or, with no `files` (one document), any key but 0.
-    fn previewKey(v: *const View) u64 {
+    pub fn previewKey(v: *const View) u64 {
         if (v.document == null) return 0;
         if (tabs.shownIndex(v)) |i| return v.tabs.items[i].serial;
         return if (v.files == null) std.math.maxInt(u64) else 0;
@@ -1332,6 +1341,8 @@ pub const View = struct {
         v.vim.deinit();
         v.diff_view.deinit(v.editor.gpa);
         v.md_preview.deinit();
+        v.rebase_list.deinit();
+        v.rebasing.deinit();
         v.suggestion.deinit(v.editor.gpa);
         v.completion.deinit(v.editor.gpa);
         v.plugin_panels.deinit();
@@ -1362,6 +1373,7 @@ pub const View = struct {
         v.syncPreview();
         @import("view/fetching.zig").poll(v, f);
         @import("view/stashes.zig").poll(v);
+        @import("view/rebasing.zig").poll(v);
         // The window's zoom (#191): this frame at the last one's, the
         // next at a new one.
         const want = @as(f32, @floatFromInt(v.window_zoom)) / 100;
@@ -1573,6 +1585,8 @@ pub const View = struct {
         } else if (v.md_preview_shown and !v.diff_view.shown) {
             const page = v.pageRect(here, notice_h);
             if (try @import("view/markdown_preview.zig").build(v, f, page)) |a| try v.followPreview(f, a);
+        } else if (@import("view/rebase_list.zig").shown(v)) {
+            try @import("view/rebase_list.zig").build(v, f, v.pageRect(here, notice_h), here_id);
         } else if (v.diff_view.shown) {
             const page = v.pageRect(here, notice_h);
             try f.draw(.{ .rect = .{ .bounds = page, .color = f.theme.colors.background } });
@@ -1843,6 +1857,7 @@ test {
     _ = @import("view/review.zig");
     _ = @import("view/tests/diff_view_test.zig");
     _ = @import("view/tests/markdown_preview_test.zig");
+    _ = @import("view/tests/rebase_list_test.zig");
     _ = @import("view/markdown_preview.zig");
     _ = @import("view/tests/golden_test.zig");
     _ = @import("view/diff_view.zig");

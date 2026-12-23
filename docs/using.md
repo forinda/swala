@@ -56,8 +56,23 @@ git config --global core.editor "swala --wait"   # or GIT_EDITOR="swala --wait"
 ```
 
 A commit, merge, tag or squash message (`COMMIT_EDITMSG`, `MERGE_MSG`, `TAG_EDITMSG`, `SQUASH_MSG`) opens as
-git-commit, its `#` comment lines muted; `git-rebase-todo` as git-rebase, each line's command (pick, reword, squash,
-fixup, drop…) colored. Save, then close the tab: git goes on with what you saved.
+git-commit, its `#` comment lines muted. Save, then close the tab: git goes on with what you saved.
+
+A rebase's todo (`git-rebase-todo`) opens as a list, the rebase list: a row per commit, its command a dropdown (pick,
+reword, edit, squash, fixup, drop), its short id and subject; other lines (`exec`, `break`, `label`, `reset`, `merge`,
+anything swala doesn't know) are rows shown as written, and comments and blank lines aren't shown. Drag a row to a new
+place, or move the selected one with Alt+Up and Alt+Down; p, r, e, s, f and d set its command, as in git's own
+editor. Each change is an edit of the file's text, undone with Ctrl+Z as any other; Edit as Text (or
+`rebase_list_toggle`, Git: Toggle Rebase Todo List in the palette) shows the text as written, and the same command
+the list again. Save, then close the tab: git goes on with what you saved. A todo of more than 10,000 lines shows its
+first 10,000; the rest are in the text.
+
+Git: Rebase onto… in the palette (`rebase_onto`), or Rebase on a branch's row in Source Control's branch picker, runs
+`git rebase -i <branch>` in the folder with this swala as git's editor: the todo opens as its list, and a reword's or
+squash's message as a tab. Once git ends swala says so (a stop, for a conflict or an `edit`, in git's words: continue
+or abort it with git), reads Source Control again and the open files without unsaved edits from disk. Only in a
+trusted folder (git runs the repository's hooks), with no unsaved edits, and from the swala serving the `--remote`
+socket (git reaches it there).
 
 ## swala --info
 
