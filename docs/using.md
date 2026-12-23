@@ -249,7 +249,11 @@ with its JSON a button away.
 - **Saving** is the file's, as for any other (Ctrl+S, hot exit, Save Changes?): what's typed in a cell changes only
   that cell's source in the file; a cell added, moved, deleted or retyped writes it as nbformat does. Everything else
   in the file, metadata swala doesn't know and outputs included, is kept byte for byte.
-- **Running cells** needs a kernel, which swala doesn't have yet: the outputs shown are those the file holds.
+- **Outputs** are those the file holds: streams as text in their ANSI colors (stderr on a red tint), errors as
+  their traceback, results and displays as their PNG, JPEG or SVG image, else their text (HTML is shown as its
+  plain text, and says so; a type swala doesn't show is named as such). A long output shows its first 5,000 lines.
+  Screen readers read each as "Output 1 of cell 2: stdout", its text without the escapes.
+- **Running cells** needs a kernel, which swala doesn't have yet.
 
 ## Syntax highlighting
 

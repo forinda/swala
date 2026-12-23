@@ -18,6 +18,10 @@
 //! - `type_1MB_lsp`: `type_1MB` with a language server (#46) taking the
 //!   edits: each frame also sends its edit (`Client.didChange`) into a
 //!   pipe nothing reads.
+//! - `notebook_open_5k`, `notebook_save_5k` (#319): a notebook of 5,000
+//!   code cells (tiny: 50), each with a 20-line stream output, and one
+//!   16 MiB base64 image (tiny: 64 KiB), read (`Notebook.parse`, ms), then
+//!   a cell edited and the file written again (`toOwned`, ms).
 //! - `icon_lookup_1k` (#383): 1,000 explorer rows' icons asked of a set
 //!   with 4,096 types, names and folders and 1,024 glob rules, none kept
 //!   (`icon_set.Index.lookup`, ms).
@@ -157,9 +161,61 @@ pub const Bench = struct {
         try b.quickOpen();
         try b.wasm();
         try b.iconLookup();
+        try b.notebook();
     }
 
     /// `icon_lookup_1k`: the worst a big icon set asks per row (#383).
+    /// `notebook_open_5k`, `notebook_save_5k` (#319).
+    fn notebook(b: *Bench) !void {
+        const open = "notebook_open_5k";
+        const save = "notebook_save_5k";
+        if (!b.wants(open) and !b.wants(save)) return;
+        const nbm = @import("../notebook.zig");
+        const cells: usize, const image: usize = if (b.scale == .tiny) .{ 50, 64 << 10 } else .{ 5000, 16 << 20 };
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(b.gpa);
+        try text.appendSlice(b.gpa, "{\n \"cells\": [\n");
+        for (0..cells) |i| {
+            if (i > 0) try text.appendSlice(b.gpa, ",\n");
+            try text.print(b.gpa, "  {{\n   \"cell_type\": \"code\",\n   \"execution_count\": {d},\n   \"id\": \"c{d}\",\n   \"metadata\": {{}},\n   \"outputs\": [\n    {{\n     \"name\": \"stdout\",\n     \"output_type\": \"stream\",\n     \"text\": [\n", .{ i + 1, i });
+            for (0..20) |k| try text.print(b.gpa, "      \"line {d} of output {d}\\n\"{s}\n", .{ k, i, if (k < 19) "," else "" });
+            try text.appendSlice(b.gpa, "     ]\n    }");
+            if (i == cells / 2) {
+                try text.appendSlice(b.gpa, ",\n    {\n     \"data\": {\n      \"image/png\": \"");
+                try text.appendNTimes(b.gpa, 'A', image);
+                try text.appendSlice(b.gpa, "\",\n      \"text/plain\": [\"<Figure>\"]\n     },\n     \"metadata\": {},\n     \"output_type\": \"display_data\"\n    }");
+            }
+            try text.print(b.gpa, "\n   ],\n   \"source\": [\n    \"import numpy as np\\n\",\n    \"x = np.arange({d})\\n\",\n    \"print(x.sum())\"\n   ]\n  }}", .{i});
+        }
+        try text.appendSlice(b.gpa, "\n ],\n \"metadata\": {\"language_info\": {\"name\": \"python\"}},\n \"nbformat\": 4,\n \"nbformat_minor\": 5\n}\n");
+        const opens = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(opens);
+        const saves = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(saves);
+        b.begin(b.warmup + b.samples);
+        for (0..b.warmup + b.samples) |s| {
+            var damage: nbm.Damage = .{};
+            const t = b.now();
+            var nb = try nbm.Notebook.parse(b.gpa, text.items, &damage);
+            defer nb.deinit();
+            const opened = b.ms(t);
+            if (nb.cells.items.len != cells) return error.WrongCells;
+            const c = nb.cells.items[cells / 3];
+            try c.buffer.edit(0, &.{.{ .from = 0, .to = 0, .text = "# edited\n" }});
+            const t2 = b.now();
+            const out = try nb.toOwned(b.gpa);
+            const saved = b.ms(t2);
+            defer b.gpa.free(out);
+            if (out.len != text.items.len + "\"# edited\\n\",\n    ".len) return error.WrongSave;
+            if (s >= b.warmup) {
+                opens[s - b.warmup] = opened;
+                saves[s - b.warmup] = saved;
+            }
+        }
+        try b.record(open, "time", "ms", opens);
+        try b.record(save, "time", "ms", saves);
+    }
+
     fn iconLookup(b: *Bench) !void {
         const name = "icon_lookup_1k";
         if (!b.wants(name)) return;

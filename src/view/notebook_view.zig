@@ -690,9 +690,11 @@ fn drawCell(v: *View, f: *zui.Ui.Frame, p: *Page, d: *Document, nb: *nbm.Noteboo
     } else {
         try f.draw(.{ .rect = .{ .bounds = box, .color = colors.surface, .radius = .all(@round(4 * s)) } });
         if (editing_this) try f.draw(.{ .border = .{ .bounds = box, .color = colors.accent, .width = @max(1, @round(s)), .radius = .all(@round(4 * s)) } });
-        try editCell(v, f, p, c, cv, i, l, box, label);
+        try editCell(v, f, p, c, cv, i, box, label);
     }
-    try outputs.draw(v, f, &p.out, c, i, .{ .x = r.x, .y = r.y + box_h, .w = r.w, .h = r.h - box_h }, p.area);
+    // Outputs lined up with the text (zui's text area's `spacing.md`).
+    const in = @round(f.theme.spacing.md * s);
+    try outputs.draw(v, f, &p.out, c, i, .{ .x = r.x + in, .y = r.y + box_h, .w = r.w - in, .h = r.h - box_h }, p.area);
 }
 
 /// Whether this press is the second of a double click on a cell.
@@ -708,7 +710,7 @@ fn editTwice(v: *View, f: *zui.Ui.Frame) bool {
 
 /// The cell's text area over its buffer: what's typed an op by the
 /// person at the keyboard, Ctrl+Z the buffer's undo.
-fn editCell(v: *View, f: *zui.Ui.Frame, p: *Page, c: *nbm.Cell, cv: *CellView, i: usize, l: Look, box: Rect, label: []const u8) !void {
+fn editCell(v: *View, f: *zui.Ui.Frame, p: *Page, c: *nbm.Cell, cv: *CellView, i: usize, box: Rect, label: []const u8) !void {
     const gpa = p.gpa;
     // The keys the cell's editor doesn't take: those are the notebook's.
     if (cv.area != .none) for (f.events, 0..) |e, ei| {
@@ -750,7 +752,9 @@ fn editCell(v: *View, f: *zui.Ui.Frame, p: *Page, c: *nbm.Cell, cv: *CellView, i
     const faces = f.faces;
     if (c.kind == .code or c.kind == .raw) f.faces = v.faces;
     defer f.faces = faces;
-    const inner: Rect = .{ .x = box.x + l.inner, .y = box.y + l.inner, .w = box.w - 2 * l.inner, .h = box.h - 2 * l.inner };
+    // zui's text area pads its text by `spacing.sm` above and below, as
+    // `cellHeight` leaves room for.
+    const inner = box;
     const before = try f.arena.dupe(u8, cv.mirror.items);
     const r = try zui.widgets.textArea(f, @src(), inner, gpa, &cv.mirror, .{ .key = c.serial, .label = label, .spans = spans, .placeholder = if (c.kind == .markdown) "Markdown" else "" });
     cv.area = r.id;

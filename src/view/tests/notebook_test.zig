@@ -12,6 +12,7 @@ const zui = @import("zui");
 const harness = @import("../test_harness.zig");
 const nbv = @import("../notebook_view.zig");
 const nbm = @import("../../notebook.zig");
+const nbv_outputs = @import("../notebook_outputs.zig");
 const Buffer = @import("../../Buffer.zig");
 const Harness = harness.Harness;
 const nodeOf = harness.nodeOf;
@@ -240,7 +241,7 @@ test "notebook view (#320): Shift+Enter with no kernel says so and goes on, past
     defer nb.deinit();
     try std.testing.expectEqual(5, nb.cells.items[1].execution_count.?);
     try std.testing.expectEqualStrings("ran\n", nb.cells.items[1].outputs.items[0].text);
-    _ = nodeOf(&h.ui, .document, "Output 1 of cell 2") orelse return error.TestNoOutput;
+    _ = nodeOf(&h.ui, .document, "Output 1 of cell 2: stdout") orelse return error.TestNoOutput;
 }
 
 test "notebook view (#320): commands for agents: cells read as JSON, a source set as the agent's edit (its undo the agent's), cells selected" {
@@ -349,4 +350,108 @@ test "notebook view (#320): a cell deleted and another added (its memory likely 
     const src = try pg.nb.?.cells.items[pg.selected].text(std.testing.allocator);
     defer std.testing.allocator.free(src);
     try std.testing.expectEqualStrings("!new", src);
+}
+
+fn glyphIn(cmds: []const zui.DrawList.Command, c: zui.Color) bool {
+    for (cmds) |cmd| if (cmd == .glyph and std.meta.eql(cmd.glyph.color, c)) return true;
+    return false;
+}
+
+test "notebook outputs (#322): streams, tracebacks, results and HTML read as text without escapes; ANSI colors drawn, raised; PNG and SVG images shown" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &buf, "nb.ipynb", fixture);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    const out = nodeOf(&h.ui, .document, "Output 1 of cell 2: stdout") orelse return error.TestNoStdout;
+    try std.testing.expectEqualStrings("red and bold green plain\n", out.value);
+    const err = nodeOf(&h.ui, .document, "Output 2 of cell 2: stderr") orelse return error.TestNoStderr;
+    try std.testing.expectEqualStrings("oops\n", err.value);
+    const tb = nodeOf(&h.ui, .document, "Output 1 of cell 3: error") orelse return error.TestNoTraceback;
+    try std.testing.expect(std.mem.endsWith(u8, tb.value, "ZeroDivisionError: division by zero"));
+    try std.testing.expect(std.mem.indexOfScalar(u8, tb.value, 0x1b) == null);
+    _ = nodeOf(&h.ui, .image, "Output 1 of cell 4: display: <Figure size 4x3>") orelse return error.TestNoPng;
+    _ = nodeOf(&h.ui, .image, "Output 2 of cell 4: display: <svg>") orelse return error.TestNoSvg;
+    const html = nodeOf(&h.ui, .document, "Output 3 of cell 4: result") orelse return error.TestNoHtml;
+    try std.testing.expectEqualStrings("Bold('bold')", html.value);
+    const widget = nodeOf(&h.ui, .document, "Output 4 of cell 4: display") orelse return error.TestNoWidget;
+    try std.testing.expectEqualStrings("Widget", widget.value);
+    // Red as the terminal's red for this theme, raised to 4.5:1.
+    var f = try h.ui.begin(800, 900, 1);
+    try h.view.build(&f);
+    defer f.end() catch {};
+    const cmds = f.list.commands.items;
+    const term = @import("../../terminal/colors.zig").forUi(&zui.Theme.dark);
+    const red = @import("../../theme.zig").raised(term.ansi[1], zui.Theme.dark.colors.background, 4.5);
+    try std.testing.expect(glyphIn(cmds, red));
+    var images: usize = 0;
+    for (cmds) |cmd| if (cmd == .image) {
+        images += 1;
+    };
+    try std.testing.expect(images >= 1);
+}
+
+test "notebook outputs (#322): an image that isn't one, or too large, said in words; a long output cut at max_lines and said" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(std.testing.allocator);
+    const a = std.testing.allocator;
+    // A PNG header claiming 100000 × 100000.
+    var png: [33]u8 = undefined;
+    @memcpy(png[0..8], "\x89PNG\r\n\x1a\n");
+    @memcpy(png[8..16], "\x00\x00\x00\x0dIHDR");
+    std.mem.writeInt(u32, png[16..20], 100000, .big);
+    std.mem.writeInt(u32, png[20..24], 100000, .big);
+    @memset(png[24..], 0);
+    var b64: [44]u8 = undefined;
+    _ = std.base64.standard.Encoder.encode(&b64, &png);
+    try text.print(a, "{{\"nbformat\": 4, \"nbformat_minor\": 2, \"metadata\": {{}}, \"cells\": [{{\"cell_type\": \"code\", \"metadata\": {{}}, \"execution_count\": 1, \"source\": \"x\", \"outputs\": [" ++
+        "{{\"output_type\": \"display_data\", \"metadata\": {{}}, \"data\": {{\"image/png\": \"AAAA\"}}}}," ++
+        "{{\"output_type\": \"display_data\", \"metadata\": {{}}, \"data\": {{\"image/png\": \"{s}\"}}}}," ++
+        "{{\"output_type\": \"display_data\", \"metadata\": {{}}, \"data\": {{\"image/jpeg\": \"/9j/AAAA\"}}}}," ++
+        "{{\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": \"", .{&b64});
+    for (0..nbv_outputs.max_lines + 10) |i| try text.print(a, "{d}\\n", .{i});
+    try text.appendSlice(a, "\"}]}]}");
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &buf, "img.ipynb", text.items);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    const bad = nodeOf(&h.ui, .document, "Output 1 of cell 1: display") orelse return error.TestNoBad;
+    try std.testing.expectEqualStrings("(an image that couldn't be read)", bad.value);
+    const big = nodeOf(&h.ui, .document, "Output 2 of cell 1: display") orelse return error.TestNoBig;
+    try std.testing.expectEqualStrings("(an image too large to show)", big.value);
+    const jpeg = nodeOf(&h.ui, .document, "Output 3 of cell 1: display") orelse return error.TestNoJpeg;
+    try std.testing.expectEqualStrings("(an image that couldn't be read)", jpeg.value);
+    // The long stream: its node there; the page laid out to its height
+    // with max_lines and one more saying the rest.
+    const s = nodeOf(&h.ui, .document, "Output 4 of cell 1: stdout") orelse return error.TestNoStream;
+    try std.testing.expect(std.mem.startsWith(u8, s.value, "0\n1\n2\n"));
+    const row = s.bounds.h / @as(f32, nbv_outputs.max_lines + 1);
+    try std.testing.expect(row > 5 and row < 40);
+}
+
+test "golden (#322): a notebook's cells and outputs, the code cell selected" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    h.ui.follow_system = false;
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &buf, "nb.ipynb", fixture);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(640, 720, 1);
+    h.key(.down, .{});
+    try h.frame();
+    try h.frame();
+    try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/notebook_dark.png");
 }
