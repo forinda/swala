@@ -82,6 +82,8 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+O` | Open files through the desktop's file dialog, each in a tab (`open_file`) |
 | `Ctrl+K S`, `Ctrl+K Shift+S` | Select matches, split at them (`select_matches`, `split_selections`) |
 | `Shift+Alt+I` | One selection per line (`split_lines`) |
+| `Ctrl+K N`, `Ctrl+K Shift+N` | The next, previous merge conflict (`next_conflict`, `previous_conflict`) |
+| `Ctrl+K C`, `Ctrl+K I`, `Ctrl+K B` | Accept the conflict's current side, its incoming side, or both (`accept_current`, `accept_incoming`, `accept_both`) |
 | `Ctrl+K K`, `Ctrl+K Shift+K` | Keep, drop the selections that match (`keep_matching`, `drop_matching`) |
 | `Ctrl+K R` | Replace in the selections (`replace_in_selections`) |
 | `Ctrl+K U`, `Ctrl+K L`, `Ctrl+K T` | Upper, lower, title case (`upper_case`, `lower_case`, `title_case`) |

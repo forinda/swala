@@ -40,8 +40,8 @@ pub const SourceControl = struct {
     selected: usize = 0,
     list_id: zui.Id = .none,
     /// Groups folded (#420): Staged, Unstaged; Stashes (#431);
-    /// Worktrees (#444).
-    folded: [4]bool = .{ false, false, false, false },
+    /// Worktrees (#444); Merge Changes (#429).
+    folded: [5]bool = .{ false, false, false, false, false },
     /// How untracked files are found (tests leave the user's global
     /// ignore file out).
     walk_options: walk.Options = .{ .hidden = true, .git = true },
@@ -58,7 +58,7 @@ pub const SourceControl = struct {
     /// the view each frame.
     now_s: i64 = 0,
 
-    pub const Group = enum { staged, unstaged, stashes, worktrees };
+    pub const Group = enum { staged, unstaged, stashes, worktrees, merge };
 
     pub const Row = struct {
         /// A group's title ("Staged 2") or a file's path from the work
@@ -81,6 +81,10 @@ pub const SourceControl = struct {
         stash: ?u32 = null,
         /// A worktree's row (#444): its place in `Read.worktrees`.
         worktree: ?u32 = null,
+        /// A conflicted file's row (#429): git's two letters ("UU"), and
+        /// the merge conflicts left in the file on disk (null: not read).
+        xy: [2]u8 = .{ 0, 0 },
+        conflicts: ?u32 = null,
     };
 
     /// Files bigger than this aren't counted (#420).
@@ -250,7 +254,12 @@ pub const SourceControl = struct {
         var list: std.ArrayList(Row) = .empty;
         var staged: usize = 0;
         var rest: usize = 0;
+        var merging: usize = 0;
         for (st.entries) |e| {
+            if (e.unmerged()) {
+                merging += 1;
+                continue;
+            }
             if (e.staged != .none and e.staged != .untracked) staged += 1;
             if (e.unstaged != .none or e.staged == .untracked) rest += 1;
         }
@@ -269,9 +278,19 @@ pub const SourceControl = struct {
         };
         defer if (index) |*x| x.deinit();
         var counter: Counter = .{ .gpa = gpa, .io = io, .repo = &repo, .index = if (index) |*x| x else null, .tree = tree, .head = st.head, .done = if (unreadable) max_count_files else 0 };
+        // Conflicted files first (#429), as VS Code's Merge Changes.
+        if (merging > 0) {
+            try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Merge Changes {d}", .{merging}), .group = .merge, .files = @intCast(merging) });
+            for (st.entries) |e| if (e.unmerged()) {
+                var row = try fileRow(a, tree, e.path, 'C', .merge);
+                row.xy = .{ @backingInt(e.staged), @backingInt(e.unstaged) };
+                row.conflicts = conflictsOnDisk(gpa, io, row.full);
+                try list.append(a, row);
+            };
+        }
         if (staged > 0) {
             try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Staged {d}", .{staged}), .group = .staged, .files = @intCast(staged) });
-            for (st.entries) |e| if (e.staged != .none and e.staged != .untracked) {
+            for (st.entries) |e| if (!e.unmerged() and e.staged != .none and e.staged != .untracked) {
                 var row = try fileRow(a, tree, e.path, letter(e.staged), .staged);
                 counter.count(&row, e.path);
                 try list.append(a, row);
@@ -279,7 +298,7 @@ pub const SourceControl = struct {
         }
         if (rest > 0) {
             try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Unstaged {d}", .{rest}), .group = .unstaged, .files = @intCast(rest) });
-            for (st.entries) |e| if (e.unstaged != .none or e.staged == .untracked) {
+            for (st.entries) |e| if (!e.unmerged() and (e.unstaged != .none or e.staged == .untracked)) {
                 const code: u8 = if (e.staged == .untracked) 'U' else letter(e.unstaged);
                 var row = try fileRow(a, tree, e.path, code, .unstaged);
                 counter.count(&row, e.path);
@@ -338,6 +357,19 @@ pub const SourceControl = struct {
         out.upstream = try a.dupe(u8, shortRef(up));
         const up_oid = b.upstream_oid orelse return;
         out.apart = try refs.apart(gpa, repo, b.oid, up_oid);
+    }
+
+    /// The merge conflicts in the file at `full` (#429): a regular file
+    /// within `max_counted`, never through a link; null when not read.
+    fn conflictsOnDisk(gpa: std.mem.Allocator, io: std.Io, full: []const u8) ?u32 {
+        const st = std.Io.Dir.cwd().statFile(io, full, .{ .follow_symlinks = false }) catch return null;
+        if (st.kind != .file or st.size > max_counted) return null;
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full, gpa, .limited(max_counted + 1)) catch return null;
+        defer gpa.free(bytes);
+        var rope = @import("rope.zig").Rope.init(gpa, bytes) catch return null;
+        defer rope.deinit();
+        const n = @import("conflicts.zig").count(gpa, &rope) catch return null;
+        return @intCast(n);
     }
 
     fn fileRow(a: std.mem.Allocator, tree: []const u8, path: []const u8, code: u8, group: Group) !Row {
@@ -579,7 +611,7 @@ pub const SourceControl = struct {
                 const buttons: []const Btn = switch (r.group) {
                     .staged => &.{.{ .text = "Unstage all", .out = .unstage_all }},
                     .unstaged => &.{ .{ .text = "Roll back all", .out = .roll_back_all }, .{ .text = "Stage all", .out = .stage_all } },
-                    .stashes, .worktrees => &.{},
+                    .stashes, .worktrees, .merge => &.{},
                 };
                 var x = end;
                 var k: usize = buttons.len;
@@ -607,6 +639,10 @@ pub const SourceControl = struct {
             node.label = name;
             var desc: std.ArrayList(u8) = .empty;
             try desc.appendSlice(f.arena, codeWord(r.code));
+            if (r.group == .merge) {
+                try desc.print(f.arena, " ({s})", .{mergeWord(r.xy)});
+                if (r.conflicts) |n| if (n == 0) try desc.appendSlice(f.arena, ", resolved") else try desc.print(f.arena, ", {d} conflict{s} left", .{ n, if (n == 1) "" else "s" });
+            }
             if (r.added) |n| if (n > 0) try desc.print(f.arena, ", {d} added", .{n});
             if (r.removed) |n| if (n > 0) try desc.print(f.arena, ", {d} removed", .{n});
             if (dir.len > 0) try desc.print(f.arena, ", in {s}", .{dir});
@@ -617,20 +653,22 @@ pub const SourceControl = struct {
             var right = end;
             // On the row under the pointer or the one selected: its buttons.
             const hot = if (f.pointer) |p| p.x >= row.rect.x and p.x < row.rect.x + row.rect.w and p.y >= row.rect.y and p.y < row.rect.y + row.rect.h else false;
-            const n_acts: f32 = if (r.group == .staged) 1 else 2;
+            const n_acts: f32 = if (r.group == .unstaged) 2 else 1;
             if ((hot or row.index == s.selected) and content.w > (n_acts + 2) * btn) {
                 const file: File = .{ .full = r.full, .rel = r.text, .code = r.code };
                 const Act = struct { icon: zui.icons.Icon, verb: []const u8, out: Outcome };
                 const acts: []const Act = switch (r.group) {
                     .staged => &.{.{ .icon = zui.icons.lucide.minus, .verb = "Unstage", .out = .{ .unstage = file } }},
                     .unstaged => &.{ .{ .icon = zui.icons.lucide.undo_2, .verb = "Roll back", .out = .{ .roll_back = file } }, .{ .icon = zui.icons.lucide.plus, .verb = "Stage", .out = .{ .stage = file } } },
+                    // Once none are left (#429): git's "mark resolved".
+                    .merge => if (r.conflicts == 0) &.{.{ .icon = zui.icons.lucide.check, .verb = "Mark resolved", .out = .{ .stage = file } }} else &.{},
                     .stashes, .worktrees => &.{},
                 };
                 var k: usize = acts.len;
                 while (k > 0) {
                     k -= 1;
                     right -= btn;
-                    const named = try std.fmt.allocPrint(f.arena, "{s} {s}", .{ acts[k].verb, name });
+                    const named = if (r.group == .merge) try std.fmt.allocPrint(f.arena, "Mark {s} resolved", .{name}) else try std.fmt.allocPrint(f.arena, "{s} {s}", .{ acts[k].verb, name });
                     if (try zui.widgets.iconButton(f, @src(), .{ .x = right, .y = row.rect.y, .w = btn, .h = btn }, acts[k].icon, named, .{ .key = @as(u64, shown[row.index]) * 4 + k })) asked = acts[k].out;
                 }
             }
@@ -643,6 +681,16 @@ pub const SourceControl = struct {
                 x += size + pad;
             }
             const small = f.theme.text_sizes.caption;
+            // A conflicted file's conflicts left (#429), where counts go.
+            if (r.group == .merge) if (r.conflicts) |n| {
+                const t = if (n == 0) "resolved" else try std.fmt.allocPrint(f.arena, "{d} left", .{n});
+                const w = @ceil(zui.text.width(f.faces, t, small * f.scale));
+                const name_need = @min(@ceil(zui.text.width(f.faces, name, f.theme.text_sizes.body * f.scale)), 96 * f.scale);
+                if (right - w - 2 * pad >= x + name_need) {
+                    right -= w + pad;
+                    try zui.widgets.label(f, .{ .x = right, .y = content.y, .w = w, .h = content.h }, t, .{ .size = small, .color = if (n == 0) c.text_muted else diff_colors.removed_text });
+                }
+            };
             // "+12 −3", both or neither, while the name keeps its room.
             if (r.added != null and r.removed != null) {
                 const parts = [_]struct { n: u32, sign: []const u8, color: zui.Color }{
@@ -854,6 +902,17 @@ fn letterColor(t: *const zui.Theme, dc: @import("diff_colors.zig").Colors, code:
 /// conflict, as VS Code shows it): U means untracked here.
 fn letter(c: git_status.Code) u8 {
     return if (c == .unmerged) 'C' else @backingInt(c);
+}
+
+/// An unmerged path's two letters in words (#429), as `git status` says them.
+fn mergeWord(xy: [2]u8) []const u8 {
+    const pairs = [_]struct { []const u8, []const u8 }{
+        .{ "DD", "both deleted" },  .{ "AU", "added by us" },   .{ "UD", "deleted by them" },
+        .{ "UA", "added by them" }, .{ "DU", "deleted by us" }, .{ "AA", "both added" },
+        .{ "UU", "both modified" },
+    };
+    for (pairs) |pr| if (std.mem.eql(u8, &xy, pr[0])) return pr[1];
+    return "unmerged";
 }
 
 /// A status letter in words, for screen readers.

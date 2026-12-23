@@ -33,6 +33,18 @@ const log = std.log.scoped(.swala);
 /// The tabs that aren't files, before them in the strip.
 const Page = enum { welcome, about, settings, plugin };
 
+/// How many merge conflicts file `o` holds (#429): the shown one's as the
+/// text found them, another's counted again when its text changed.
+fn conflictsIn(v: *View, o: *Files.Open) usize {
+    if (v.document == &o.doc) return @import("conflict_blocks.zig").of(v).len;
+    const b = &o.doc.editor.buffer;
+    if (o.conflicts_seen.changes != b.changes) {
+        const n = @import("../conflicts.zig").count(v.editor.gpa, &b.text) catch return o.conflicts_seen.n;
+        o.conflicts_seen = .{ .changes = b.changes, .n = n };
+    }
+    return o.conflicts_seen.n;
+}
+
 pub fn height(v: *const View, f: *const zui.Ui.Frame) f32 {
     if (v.files == null or f.faces.len == 0) return 0;
     return zui.widgets.controlHeight(f);
@@ -113,7 +125,10 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     const modified = try f.arena.alloc(bool, list.len + off);
     @memset(modified[0..off], false);
     for (list, labels[off..], modified[off..]) |o, *l, *m| {
-        const name = if (o.doc.isUntitled()) "Untitled" else std.fs.path.basename(o.doc.path);
+        const base = if (o.doc.isUntitled()) "Untitled" else std.fs.path.basename(o.doc.path);
+        // Merge conflicts left (#429): "a.zig (2 conflicts)".
+        const left = conflictsIn(v, o);
+        const name = if (left == 0) base else try std.fmt.allocPrint(f.arena, "{s} ({d} conflict{s})", .{ base, left, if (left == 1) "" else "s" });
         l.* = name;
         m.* = o.doc.modified();
         if (v.md_preview_shown and v.document == &o.doc) l.* = try std.fmt.allocPrint(f.arena, "Preview {s}", .{name});

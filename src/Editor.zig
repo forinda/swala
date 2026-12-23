@@ -21,6 +21,7 @@ const Regex = @import("regex/Regex.zig");
 const text_commands = @import("text_commands.zig");
 const lines = @import("lines.zig");
 pub const decoration = @import("decorations.zig");
+pub const conflicts = @import("conflicts.zig");
 pub const Selections = selection.Selections;
 pub const Motion = selection.Motion;
 
@@ -74,6 +75,18 @@ pub const Command = union(enum) {
     next_problem: struct {},
     /// Select the one before the first selection's start, wrapping.
     previous_problem: struct {},
+    /// The caret to the next merge conflict's `<<<<<<<` line after the
+    /// first selection's start, wrapping (#429, conflicts.zig).
+    next_conflict: struct {},
+    /// The caret to the conflict before it, wrapping.
+    previous_conflict: struct {},
+    /// Each merge conflict holding a caret becomes its current side (ours,
+    /// HEAD's), as one undo step; none: `NoConflict`.
+    accept_current: struct {},
+    /// Each one holding a caret becomes its incoming side (theirs).
+    accept_incoming: struct {},
+    /// Each one holding a caret becomes its current side, then its incoming.
+    accept_both: struct {},
 
     // Selection commands (#3): Kakoune's and Helix's "select, then act".
     // Each acts on all of the author's selections; one that edits is one
@@ -129,8 +142,9 @@ pub const Command = union(enum) {
 /// `TooManySelections`: a command that would make more than
 /// `max_selections`. `TooLarge`: a transform of more than
 /// `transform_limit` bytes, or a number past an `i64`. `NothingLeft`: a
-/// command that would leave no selection. Each changes nothing.
-pub const Error = Buffer.Error || error{ Conflict, InvalidPattern, TooManySources, TooManySelections, TooLarge, NothingLeft };
+/// command that would leave no selection. `NoConflict`: an `accept_*`
+/// with no merge conflict at a caret. Each changes nothing.
+pub const Error = Buffer.Error || error{ Conflict, InvalidPattern, TooManySources, TooManySelections, TooLarge, NothingLeft, NoConflict };
 
 /// Most selections a command makes.
 pub const max_selections = 100_000;
@@ -157,7 +171,7 @@ pub const PreviewEdit = struct { from: usize, to: usize, old: []const u8, new: [
 /// (`Summary`, `describe`).
 pub fn summarizes(cmd: Command) bool {
     return switch (cmd) {
-        .select_matches, .split_selections, .split_lines, .keep_matching, .drop_matching, .replace_in_selections, .upper_case, .lower_case, .title_case, .trim_selections, .sort_selections, .unique_selections, .reverse_selections, .rotate_selections, .align_selections, .number_selections => true,
+        .select_matches, .split_selections, .split_lines, .keep_matching, .drop_matching, .replace_in_selections, .upper_case, .lower_case, .title_case, .trim_selections, .sort_selections, .unique_selections, .reverse_selections, .rotate_selections, .align_selections, .number_selections, .accept_current, .accept_incoming, .accept_both => true,
         else => false,
     };
 }
@@ -177,6 +191,7 @@ pub fn describe(sum: Summary, cmd: Command, buf: []u8) []const u8 {
             .sort_selections, .reverse_selections, .rotate_selections => "Moved",
             .align_selections => "Aligned",
             .number_selections => "Numbered",
+            .accept_current, .accept_incoming, .accept_both => "Resolved",
             else => "Changed",
         };
         if (cmd == .unique_selections)
@@ -200,6 +215,7 @@ pub fn refusal(err: Error) ?[]const u8 {
         error.TooManySelections => std.fmt.comptimePrint("Over {d} selections; nothing changed", .{max_selections}),
         error.TooLarge => "Too much text, or a number too big; nothing changed",
         error.InvalidPattern => "Not a pattern, or no find query to use",
+        error.NoConflict => "No merge conflict at the caret",
         else => null,
     };
 }
@@ -332,12 +348,70 @@ fn runCommand(e: *Editor, arena: std.mem.Allocator, author: Buffer.Author, comma
             // caret in each source's sorted items if it shows.
             if (best orelse wrap) |r| try s.set(b, r[0], r[1]);
         },
+        .next_conflict, .previous_conflict => try e.goToConflict(s, b, command == .next_conflict),
+        .accept_current => return e.acceptConflicts(author, s, b, .current),
+        .accept_incoming => return e.acceptConflicts(author, s, b, .incoming),
+        .accept_both => return e.acceptConflicts(author, s, b, .both),
         .select_matches, .split_selections, .split_lines, .keep_matching, .drop_matching => try e.reselect(author, command),
         .replace_in_selections => |r| return e.replaceInSelections(arena, author, r.pattern, r.with, r.preview),
         .upper_case, .lower_case, .title_case, .trim_selections, .number_selections, .align_selections => return e.eachSelection(author, command),
         .sort_selections, .unique_selections, .reverse_selections, .rotate_selections => return e.items(author, command),
     }
     return none;
+}
+
+/// The caret to the next (or previous) conflict's start from the first
+/// selection's start, wrapping.
+fn goToConflict(e: *Editor, s: *Selections, b: *Buffer, forward: bool) Error!void {
+    var list: std.ArrayList(conflicts.Conflict) = .empty;
+    defer list.deinit(e.gpa);
+    try conflicts.find(e.gpa, &b.text, &list);
+    if (list.items.len == 0) return;
+    const from, _ = s.range(b, 0);
+    var pick: ?usize = null;
+    for (list.items) |c| {
+        if (forward and c.start > from) {
+            pick = c.start;
+            break;
+        }
+        if (!forward and c.start < from) pick = c.start;
+    }
+    const at = pick orelse if (forward) list.items[0].start else list.items[list.items.len - 1].start;
+    try s.set(b, at, at);
+}
+
+/// Every conflict holding one of `s`'s carets replaced by `side`, as one
+/// undo step; each caret then at its block's place.
+fn acceptConflicts(e: *Editor, author: Buffer.Author, s: *Selections, b: *Buffer, side: conflicts.Side) Error!Summary {
+    var arena: std.heap.ArenaAllocator = .init(e.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var list: std.ArrayList(conflicts.Conflict) = .empty;
+    try conflicts.find(a, &b.text, &list);
+    // The blocks holding a caret, each once, in order.
+    const held = try a.alloc(bool, list.items.len);
+    @memset(held, false);
+    var n: usize = 0;
+    for (0..s.list.items.len) |k| if (conflicts.holding(list.items, s.caret(b, k), b.len())) |i| {
+        if (!held[i]) n += 1;
+        held[i] = true;
+    };
+    if (n == 0) return error.NoConflict;
+    const edits = try a.alloc(Buffer.Edit, n);
+    const carets = try a.alloc([2]usize, n);
+    var k: usize = 0;
+    var shift: isize = 0;
+    for (list.items, held) |c, h| if (h) {
+        const with = try conflicts.resolved(a, &b.text, c, side);
+        edits[k] = .{ .from = c.start, .to = c.end, .text = with };
+        const at: usize = @intCast(@as(isize, @intCast(c.start)) + shift);
+        carets[k] = .{ at, at };
+        shift += @as(isize, @intCast(with.len)) - @as(isize, @intCast(c.end - c.start));
+        k += 1;
+    };
+    try b.edit(author, edits);
+    try s.setAll(b, carets);
+    return .{ .selections_before = 0, .selections = 0, .changed = n };
 }
 
 /// A rope seen only up to `end`: a selection's text for a regex, the text
@@ -1590,4 +1664,63 @@ test "selection commands run out of memory cleanly" {
             try e.run(Buffer.local, .{ .unique_selections = .{} });
         }
     }.run, .{});
+}
+
+test "merge conflicts (#429): accept current, incoming or both, each one undo step; refused away from one" {
+    const src = "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feat\nb\n";
+    const me = Buffer.local;
+    inline for (.{
+        .{ Command{ .accept_current = .{} }, "a\nours\nb\n" },
+        .{ Command{ .accept_incoming = .{} }, "a\ntheirs\nb\n" },
+        .{ Command{ .accept_both = .{} }, "a\nours\ntheirs\nb\n" },
+    }) |w| {
+        var e = try Editor.init(testing.allocator, src);
+        defer e.deinit();
+        try e.run(me, .{ .select = .{ .tail = 20, .head = 20 } }); // in "ours"
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const sum = try e.runSummary(arena.allocator(), me, w[0]);
+        try testing.expectEqual(1, sum.changed);
+        try expectText(&e, w[1]);
+        // The caret where the block was.
+        try testing.expectEqual(2, (try e.selectionsOf(me)).caret(&e.buffer, 0));
+        try e.run(me, .{ .undo = .{} });
+        try expectText(&e, src);
+        // Away from a block: refused, nothing changed.
+        try e.run(me, .{ .select = .{ .tail = 0, .head = 0 } });
+        try testing.expectError(error.NoConflict, e.run(me, w[0]));
+        try expectText(&e, src);
+    }
+}
+
+test "merge conflicts (#429): every block holding a caret, in one step; next and previous wrap" {
+    const one = "<<<<<<< a\nx\n=======\ny\n>>>>>>> b\n";
+    const src = one ++ "mid\n" ++ one ++ "end";
+    var e = try Editor.init(testing.allocator, src);
+    defer e.deinit();
+    const me = Buffer.local;
+    const second = one.len + 4;
+    try e.run(me, .{ .next_conflict = .{} });
+    try testing.expectEqual(second, (try e.selectionsOf(me)).caret(&e.buffer, 0));
+    try e.run(me, .{ .next_conflict = .{} });
+    try testing.expectEqual(0, (try e.selectionsOf(me)).caret(&e.buffer, 0));
+    try e.run(me, .{ .previous_conflict = .{} });
+    try testing.expectEqual(second, (try e.selectionsOf(me)).caret(&e.buffer, 0));
+    // A caret in each (two in the first: it's resolved once).
+    try e.run(me, .{ .select = .{ .tail = 1, .head = 1 } });
+    try e.run(me, .{ .add_cursor_at = .{ .at = 3 } });
+    try e.run(me, .{ .add_cursor_at = .{ .at = second + 12 } });
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const sum = try e.runSummary(arena.allocator(), me, .{ .accept_incoming = .{} });
+    try testing.expectEqual(2, sum.changed);
+    try expectText(&e, "y\nmid\ny\nend");
+    try e.run(me, .{ .undo = .{} });
+    try expectText(&e, src);
+    // None in the text: next does nothing.
+    var plain = try Editor.init(testing.allocator, "abc");
+    defer plain.deinit();
+    try plain.run(me, .{ .select = .{ .tail = 1, .head = 1 } });
+    try plain.run(me, .{ .next_conflict = .{} });
+    try testing.expectEqual(1, (try plain.selectionsOf(me)).caret(&plain.buffer, 0));
 }

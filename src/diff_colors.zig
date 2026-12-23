@@ -10,7 +10,11 @@
 //! raised color faded (18%), changed words more (45%), unless a theme
 //! gives the word colors itself.
 //!
-//! Used by the diff view, Review Changes and the gutter's change bars.
+//! Merge conflicts' sides (#429): the current one green as added lines,
+//! the incoming one blue (`current`, `incoming`), filled as lines are.
+//!
+//! Used by the diff view, Review Changes, the gutter's change bars and
+//! conflict blocks.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -24,9 +28,12 @@ pub const Own = struct {
     changed: ?zui.Color = null,
     added_word: ?zui.Color = null,
     removed_word: ?zui.Color = null,
+    /// A merge conflict's current side (#429) and its incoming one.
+    current: ?zui.Color = null,
+    incoming: ?zui.Color = null,
 
     /// The keys of `ui.diff`, as a theme file names them.
-    pub const keys = [_][]const u8{ "added", "removed", "changed", "added_word", "removed_word" };
+    pub const keys = [_][]const u8{ "added", "removed", "changed", "added_word", "removed_word", "current", "incoming" };
 };
 
 /// The colors to draw with.
@@ -44,11 +51,19 @@ pub const Colors = struct {
     /// The words changed within a line.
     added_word: zui.Color,
     removed_word: zui.Color,
+    /// A conflict's sides (#429): bars, and their lines' fills.
+    current: zui.Color,
+    incoming: zui.Color,
+    current_line: zui.Color,
+    incoming_line: zui.Color,
 };
 
 /// Green for a dark background and for a light one (GitHub's).
 const green_dark: zui.Color = .hex(0x3fb950);
 const green_light: zui.Color = .hex(0x1a7f37);
+/// Blue for a dark background and for a light one (GitHub's).
+const blue_dark: zui.Color = .hex(0x58a6ff);
+const blue_light: zui.Color = .hex(0x0969da);
 
 /// `own` over the defaults in `t`.
 pub fn resolve(own: Own, t: *const zui.Theme) Colors {
@@ -59,7 +74,13 @@ pub fn resolve(own: Own, t: *const zui.Theme) Colors {
     const added = theme.raised(own.added orelse (if (light) green_light else green_dark), bg, min);
     const removed = theme.raised(own.removed orelse t.colors.invalid, bg, min);
     const changed = theme.raised(own.changed orelse t.colors.warningColor(), bg, min);
+    const current = theme.raised(own.current orelse added, bg, min);
+    const incoming = theme.raised(own.incoming orelse (if (light) blue_light else blue_dark), bg, min);
     return .{
+        .current = current,
+        .incoming = incoming,
+        .current_line = current.fade(0.18),
+        .incoming_line = incoming.fade(0.18),
         .added = added,
         .removed = removed,
         .changed = changed,
@@ -107,4 +128,18 @@ test "diff colors (#469): the counts' and letters' colors are text's, 4.5:1 (7:1
     t.level = .aaa;
     const h = resolve(.{ .added = grey, .removed = grey }, &t);
     try testing.expect(zui.Theme.contrast(h.added_text, t.colors.background) >= 7);
+}
+
+test "diff colors (#429): a conflict's current side green, its incoming blue, filled as lines; a theme's own; raised" {
+    const testing = std.testing;
+    inline for (.{ zui.Theme.dark, zui.Theme.light }) |t| {
+        const c = resolve(.{}, &t);
+        try testing.expectEqual(c.added, c.current);
+        try testing.expect(c.incoming.b > c.incoming.r and c.incoming.b > c.incoming.g);
+        try testing.expect(zui.Theme.contrast(c.incoming, t.colors.background) >= 3);
+        try testing.expectEqual(c.incoming.fade(0.18), c.incoming_line);
+    }
+    const c = resolve(.{ .current = .hex(0xff00ff), .incoming = .hex(0xffff00) }, &zui.Theme.dark);
+    try testing.expectEqual(zui.Color.hex(0xff00ff), c.current);
+    try testing.expectEqual(zui.Color.hex(0xffff00), c.incoming);
 }

@@ -2594,6 +2594,7 @@ test {
     _ = @import("git_marks.zig");
     _ = @import("vim.zig");
     _ = @import("decorations.zig");
+    _ = @import("conflicts.zig");
     _ = @import("lsp/framing.zig");
     _ = @import("lsp/position.zig");
     _ = @import("lsp/download.zig");
