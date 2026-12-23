@@ -514,6 +514,8 @@ pub const View = struct {
     /// Code blocks' colors in hover cards, READMEs and notebooks' Markdown
     /// (#401), kept while they show.
     code_colors: @import("markdown_blocks.zig").Cache = .{},
+    /// The definition peeked at (#402), its panel under the caret.
+    peek: ?@import("view/peek.zig").Peek = null,
     /// A key hid the card: none until the pointer moves.
     tip_hushed: bool = false,
     /// The `show_hover` popup's text (its id), and whether a second

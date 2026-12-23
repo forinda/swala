@@ -104,7 +104,7 @@ pub const Notice = struct { severity: zui.widgets.Severity, text: []const u8 };
 
 /// A place to go: a file (absolute or relative to the working folder)
 /// and a range in it.
-pub const Jump = struct { path: []const u8, start: usize, end: usize, buf: [std.fs.max_path_bytes]u8 = undefined };
+pub const Jump = struct { path: []const u8, start: usize, end: usize, buf: [std.fs.max_path_bytes]u8 = undefined, peek: bool = false };
 
 const Asked = struct {
     server: *Server,
@@ -114,6 +114,8 @@ const Asked = struct {
     at: usize,
     /// Who asked: a formatting's edits go in that author's undo history.
     author: Buffer.Author = Buffer.local,
+    /// A definition to peek at (#402), not go to.
+    peek: bool = false,
 };
 
 /// A place a references reply names: its file (absolute) and its range
@@ -1490,7 +1492,7 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
                 s.notice = .{ .severity = .info, .text = "No definition found." };
                 return;
             };
-            var j: Jump = .{ .path = "", .start = 0, .end = 0 };
+            var j: Jump = .{ .path = "", .start = 0, .end = 0, .peek = asked.peek };
             const path = zui.portal.open_uri.filePath(uri, &j.buf) orelse {
                 s.notice = .{ .severity = .info, .text = "The definition isn't in a file here." };
                 return;
