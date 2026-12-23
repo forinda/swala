@@ -223,7 +223,12 @@ test "conflicts (#429): Source Control lists conflicted files first under Merge 
     try std.testing.expectEqualStrings("Conflict (both modified), 1 conflict left", row.description);
     // Not staged while conflicts are left.
     try std.testing.expect(nodeOf(&h.ui, .button, "Mark c.txt resolved") == null);
-    // Opened: the text with its conflict, not the diff view.
+    // Opened: the text with its conflict, not the diff view, also when
+    // another file's diff was showing (#479 review).
+    h.clickNode(.treeitem, "other.txt");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.diff_view.shown);
     h.clickNode(.treeitem, "c.txt");
     try h.frame();
     try h.frame();

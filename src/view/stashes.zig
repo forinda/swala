@@ -310,6 +310,12 @@ pub fn refuseUnsaved(v: *View) !bool {
 /// at a terminal, its words in English. Its command line in Output's
 /// "Git" channel. Null when refused, said with `what` ("Stashes are
 /// changed": "… by git, which runs programs …").
+/// What points git at another repository than the one its folder is in
+/// (swala started from a hook, say): taken out of `env`.
+pub fn dropRepoEnv(env: *std.process.Environ.Map) void {
+    for ([_][]const u8{ "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX", "GIT_NAMESPACE" }) |k| _ = env.swapRemove(k);
+}
+
 pub fn startGit(v: *View, repo: *Repo, program: ?[]const u8, args: []const []const u8, env_vars: []const [2][]const u8, what: []const u8) !?*format.Job {
     const gpa = v.editor.gpa;
     const bg = v.project.background orelse return null;
@@ -320,6 +326,7 @@ pub fn startGit(v: *View, repo: *Repo, program: ?[]const u8, args: []const []con
     }
     var env = if (v.files) |fs| if (fs.env) |e| try e.merged(gpa, v.project.root, &.{}) else try fallbackEnv(gpa) else try fallbackEnv(gpa);
     defer env.deinit();
+    dropRepoEnv(&env);
     // Never asking at a terminal there isn't; its words in English, so
     // a conflict reads as one (and Output says what git said).
     try env.put("GIT_TERMINAL_PROMPT", "0");
@@ -347,13 +354,16 @@ pub fn startGit(v: *View, repo: *Repo, program: ?[]const u8, args: []const []con
             return null;
         },
     };
+    // Said in Output; never failing once git runs (the job is the caller's).
     if (v.output) |out| {
         var line: std.ArrayList(u8) = .empty;
         defer line.deinit(gpa);
-        try line.appendSlice(gpa, "$ git");
-        for (args) |x| try line.print(gpa, " {s}", .{x});
-        try line.append(gpa, '\n');
-        out.append("Git", line.items);
+        said: {
+            line.appendSlice(gpa, "$ git") catch break :said;
+            for (args) |x| line.print(gpa, " {s}", .{x}) catch break :said;
+            line.append(gpa, '\n') catch break :said;
+            out.append("Git", line.items);
+        }
     }
     return job;
 }

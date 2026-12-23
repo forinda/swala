@@ -55,7 +55,7 @@ pub fn take(v: *View, o: SourceControl.Outcome) !bool {
             // A changed file opens with its changes shown (#24).
             const moved = try v.openFile(path);
             // A file with merge conflicts opens on them, not its diff (#429).
-            if (@import("conflict_blocks.zig").of(v).len == 0) v.diff_view.open(null);
+            if (@import("conflict_blocks.zig").of(v).len == 0) v.diff_view.open(null) else v.diff_view.shown = false;
             return moved;
         },
         .branches => |at| {

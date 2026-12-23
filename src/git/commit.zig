@@ -91,6 +91,16 @@ pub const Options = struct {
     /// HEAD's commit replaced: its parents and author kept. An empty
     /// message keeps its message too.
     amend: bool = false,
+    /// HEAD as it was when the commit was asked for (before its hooks
+    /// ran): `Changed` when the branch or its commit differ now.
+    expect: ?Expect = null,
+
+    pub const Expect = struct {
+        /// `refs/heads/` off.
+        branch: []const u8,
+        /// Null: the branch was unborn.
+        parent: ?Oid,
+    };
 };
 
 pub const Result = struct {
@@ -154,13 +164,14 @@ pub fn cleanup(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]u8 {
 pub fn writeTree(r: *Repo, entries: []const index.Entry) Error!Oid {
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(r.gpa);
-    return subtree(r, entries, 0, &buf);
+    return (try subtree(r, entries, 0, &buf)) orelse write.writeObject(r, .tree, "");
 }
 
 /// The tree of `entries`, all under the folder their first `prefix`
-/// bytes name. `scratch` reused down the folders (each level's bytes
-/// after its parent's).
-fn subtree(r: *Repo, entries: []const index.Entry, prefix: usize, scratch: *std.ArrayList(u8)) Error!Oid {
+/// bytes name; null when none is written (a folder of only intent-to-add
+/// entries, left out as git does). `scratch` reused down the folders (each
+/// level's bytes after its parent's).
+fn subtree(r: *Repo, entries: []const index.Entry, prefix: usize, scratch: *std.ArrayList(u8)) Error!?Oid {
     const start = scratch.items.len;
     defer scratch.shrinkRetainingCapacity(start);
     var last: []const u8 = "";
@@ -177,11 +188,12 @@ fn subtree(r: *Repo, entries: []const index.Entry, prefix: usize, scratch: *std.
                 if (p.len <= prefix + slash or p[prefix + slash] != '/' or !std.mem.eql(u8, p[prefix..][0..slash], dir)) break;
             }
             if (dir.len == 0 or std.mem.eql(u8, dir, last)) return error.Malformed;
-            const oid = try subtree(r, entries[i..j], prefix + slash + 1, scratch);
+            const below = entries[i..j];
+            i = j;
+            last = dir;
+            const oid = (try subtree(r, below, prefix + slash + 1, scratch)) orelse continue;
             try scratch.print(r.gpa, "40000 {s}\x00", .{dir});
             try scratch.appendSlice(r.gpa, &oid);
-            last = dir;
-            i = j;
             continue;
         }
         i += 1;
@@ -196,7 +208,8 @@ fn subtree(r: *Repo, entries: []const index.Entry, prefix: usize, scratch: *std.
         try scratch.appendSlice(r.gpa, &e.oid);
         last = rest;
     }
-    return write.writeObject(r, .tree, scratch.items[start..]);
+    if (scratch.items.len == start) return null;
+    return try write.writeObject(r, .tree, scratch.items[start..]);
 }
 
 /// Commits the index on HEAD's branch: the trees and the commit written,
@@ -226,6 +239,11 @@ pub fn commit(gpa: std.mem.Allocator, r: *Repo, o: Options) Error!Result {
     const still = try r.head(&hb2);
     if (still.branch == null or !std.mem.eql(u8, still.branch.?, out.branch())) return error.Changed;
     const parent = try r.resolve(ref);
+    if (o.expect) |x| {
+        if (!std.mem.eql(u8, x.branch, out.branch())) return error.Changed;
+        if ((x.parent == null) != (parent == null)) return error.Changed;
+        if (x.parent != null and !std.mem.eql(u8, &x.parent.?, &parent.?)) return error.Changed;
+    }
     out.initial = parent == null;
     if (o.amend and parent == null) return error.NoCommitToAmend;
 
@@ -280,13 +298,14 @@ pub fn commit(gpa: std.mem.Allocator, r: *Repo, o: Options) Error!Result {
     w.print("committer {f}\n\n{s}", .{ o.committer, message }) catch return error.OutOfMemory;
     out.oid = try write.writeObject(r, .commit, text.written());
 
-    try ref_lock.writeRef(r, ref, out.oid, if (parent) |p| .{ .is = p } else .absent);
-    // The reflogs once the branch has moved; one that can't be written
-    // leaves the commit made (git says it and goes on too).
+    // The reflogs' text made first: nothing fails once the branch moves.
     const subject = message[0 .. std.mem.indexOfScalar(u8, message, '\n') orelse message.len];
     const verb = if (o.amend) "commit (amend)" else if (parent == null) "commit (initial)" else "commit";
     const why = try std.fmt.allocPrint(a, "{s}: {s}", .{ verb, subject });
     const who = try std.fmt.allocPrint(a, "{f}", .{o.committer});
+    try ref_lock.writeRef(r, ref, out.oid, if (parent) |p| .{ .is = p } else .absent);
+    // The reflogs once the branch has moved; one that can't be written
+    // leaves the commit made (git says it and goes on too).
     refs.appendReflog(r, ref, parent, out.oid, who, why);
     refs.appendReflog(r, "HEAD", parent, out.oid, who, why);
     return out;
@@ -394,6 +413,23 @@ test "a tree written from the index is git's own write-tree, names that sort aro
     try gitDo(f.root, &.{ "update-index", "--chmod=+x", "exec.sh" });
     try f.tmp.dir.symLink(testing.io, "a.txt", "link", .{});
     try gitDo(f.root, &.{ "add", "link" });
+    try f.reopen();
+    var x = (try f.r.readIndex(testing.allocator)).?;
+    defer x.deinit();
+    const ours = try writeTree(&f.r, x.entries);
+    const theirs = (try git(f.root, &.{"write-tree"})).?;
+    defer testing.allocator.free(theirs);
+    try testing.expectEqualStrings(std.mem.trimEnd(u8, theirs, "\n"), &object.hex(ours));
+}
+
+test "a folder of only intent-to-add files is left out of the tree, as git write-tree does (#479 review)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var f: Fixture = .{ .tmp = undefined };
+    try f.init(true);
+    defer f.deinit();
+    try f.tmp.dir.createDirPath(testing.io, "new/deep");
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "new/deep/n.txt", .data = "n\n" });
+    try gitDo(f.root, &.{ "add", "-N", "new/deep/n.txt" });
     try f.reopen();
     var x = (try f.r.readIndex(testing.allocator)).?;
     defer x.deinit();

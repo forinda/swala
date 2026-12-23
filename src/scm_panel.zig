@@ -301,9 +301,8 @@ pub const SourceControl = struct {
             if (e.unstaged != .none or e.staged == .untracked) rest += 1;
         }
         out.changed = st.entries.len;
-        for (st.entries) |e| {
-            if (e.staged == .unmerged or e.unstaged == .unmerged) out.conflicts += 1;
-        }
+        // AA and DD too (both added, both deleted): `Entry.unmerged`.
+        out.conflicts = @intCast(@min(merging, std.math.maxInt(u32)));
         if (try sequence.read(a, io, repo.git_dir)) |seq| {
             out.op = seq.op;
             // The rebase's onto by a branch there, as people name it.

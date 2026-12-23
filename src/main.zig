@@ -1099,6 +1099,11 @@ const App = struct {
             return .{ .failure = "only in a trusted folder (Trust Folder in swala's window)" };
         // A remote's URL is where fetch and push go (#454): changed from
         // here only in a trusted folder too.
+        // A commit or a merge's, rebase's, cherry-pick's or revert's next
+        // step writes the repository and may run its hooks: from here only
+        // in a trusted folder too, whatever author the client names.
+        for ([_][]const u8{ "commit", "continue_operation", "skip_operation", "abort_operation" }) |own|
+            if (std.mem.eql(u8, name, own) and !app.view.trust.trusts(app.view.project.root)) return .{ .failure = "only in a trusted folder (Trust Folder in swala's window)" };
         for ([_][]const u8{ "add_remote", "rename_remote", "remove_remote" }) |own|
             if (std.mem.eql(u8, name, own) and !app.view.trust.trusts(app.view.project.root)) return .{ .failure = "only in a trusted folder (Trust Folder in swala's window)" };
         const result = commands.run(app.view, arena, author, name, args) catch |e| return .{ .failure = switch (e) {
@@ -2215,6 +2220,24 @@ test "a remote client naming the local author can't force-push, nor fetch or pus
         const reply = App.runRemote(&app, arena.allocator(), Buffer.local, name, null);
         try std.testing.expect(reply == .failure);
         try std.testing.expect(!view.fetcher.busy());
+    }
+}
+
+test "a remote client naming the local author can't commit, continue, skip or abort in an untrusted folder (#479 review)" {
+    const gpa = std.testing.allocator;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    try view.setProject(null, "/some/folder");
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    for ([_][]const u8{ "commit", "continue_operation", "skip_operation", "abort_operation" }) |name| {
+        const reply = App.runRemote(&app, arena.allocator(), Buffer.local, name, null);
+        try std.testing.expect(reply == .failure);
     }
 }
 

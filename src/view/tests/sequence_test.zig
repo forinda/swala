@@ -169,6 +169,29 @@ test "operations (#428): a rebase stopped at a conflict: the bar says it, Contin
     _ = nodeOf(&r.h.ui, .button, "feat/x") orelse return error.TestNoBranch;
 }
 
+test "operations (#479 review): nothing runs while swala's own rebase waits for its todo" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true, true);
+    defer r.deinit();
+    try r.rebaseStopped();
+    try r.write("a.txt", "both\n");
+    try gitDo(r.root, &.{ "add", "a.txt" });
+    // A stand-in for the `git rebase -i` waiting on the todo's tab.
+    const job = try @import("../../format.zig").Job.start(std.testing.allocator, std.testing.io, &.{ "sleep", "30" }, r.root, "", null, .{ .any_exit = true });
+    r.h.view.rebasing.job = job;
+    defer {
+        r.h.view.rebasing.job = null;
+        job.cancel();
+        job.deinit();
+    }
+    for ([_][]const u8{ "{\"continue_operation\": {}}", "{\"abort_operation\": {}}" }) |cmd| {
+        try harness.runJsonForTest(&r.h.view, cmd);
+        try std.testing.expect(!r.h.view.sequencing.busy());
+        try std.testing.expect(std.mem.startsWith(u8, r.notice(), "The rebase's todo is open"));
+    }
+}
+
 test "operations (#428): a merge's conflict aborted: back where it was; Skip isn't offered" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
@@ -195,6 +218,43 @@ test "operations (#428): a merge's conflict aborted: back where it was; Skip isn
     try std.testing.expectEqualStrings("Aborted the merge.", r.notice());
     try expectGit(r.root, &.{ "status", "--porcelain" }, "");
     try expectGit(r.root, &.{ "log", "-1", "--format=%s" }, "m\n");
+}
+
+test "operations (#479 review): git run by swala works on the folder's repository, whatever GIT_DIR or GIT_WORK_TREE the environment names" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true, true);
+    defer r.deinit();
+    var other = std.testing.tmpDir(.{});
+    defer other.cleanup();
+    var ob: [std.fs.max_path_bytes]u8 = undefined;
+    const other_root = ob[0..try other.dir.realPathFile(std.testing.io, ".", &ob)];
+    try gitDo(other_root, &.{ "init", "-q" });
+    var gb: [std.fs.max_path_bytes]u8 = undefined;
+    var env: @import("../../env_probe.zig").Env = .{ .gpa = std.testing.allocator, .process = .init(std.testing.allocator) };
+    defer env.deinit();
+    try env.process.put("PATH", "/usr/local/bin:/usr/bin:/bin");
+    try env.process.put("HOME", r.home_buf[0..try r.home.dir.realPathFile(std.testing.io, ".", &r.home_buf)]);
+    try env.process.put("GIT_DIR", try std.fmt.bufPrint(&gb, "{s}/.git", .{other_root}));
+    try env.process.put("GIT_WORK_TREE", other_root);
+    r.p.files.?.env = &env;
+    defer r.p.files.?.env = null;
+    try gitDo(r.root, &.{ "commit", "-q", "-m", "two" });
+    try gitDo(r.root, &.{ "checkout", "-q", "-b", "feat/y" });
+    try r.write("a.txt", "y\n");
+    try gitDo(r.root, &.{ "commit", "-q", "-am", "y" });
+    try gitDo(r.root, &.{ "checkout", "-q", "main" });
+    try r.write("a.txt", "main\n");
+    try gitDo(r.root, &.{ "commit", "-q", "-am", "m" });
+    const res = try std.process.run(std.testing.allocator, std.testing.io, .{ .argv = &.{ "git", "merge", "feat/y" }, .cwd = .{ .path = r.root } });
+    std.testing.allocator.free(res.stdout);
+    std.testing.allocator.free(res.stderr);
+    r.h.view.scm.stale = true;
+    try r.settle();
+    r.h.clickNode(.button, "Abort");
+    try r.settle();
+    try std.testing.expectEqualStrings("Aborted the merge.", r.notice());
+    try expectGit(r.root, &.{ "status", "--porcelain" }, "");
 }
 
 test "operations (#428): refused in a folder not trusted (git runs the repository's config), and for an agent; nothing under way said" {

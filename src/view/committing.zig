@@ -48,8 +48,14 @@ pub const State = struct {
     /// What's being committed while the hooks run.
     message: std.ArrayList(u8) = .empty,
     amend: bool = false,
-    /// The message came from Source Control's box: emptied once done.
+    /// The message came from Source Control's box: emptied once done,
+    /// unless typed in since (`sent`, the box's text when asked).
     from_box: bool = false,
+    sent: std.ArrayList(u8) = .empty,
+    /// HEAD's branch and commit when asked: the commit is refused when
+    /// either moved while the hooks ran.
+    head_branch: std.ArrayList(u8) = .empty,
+    head_oid: ?object.Oid = null,
     /// The repository it's for: a folder switched meanwhile drops it.
     git_dir: std.ArrayList(u8) = .empty,
     /// The commit-msg hook's path, when there's one to run next.
@@ -60,8 +66,15 @@ pub const State = struct {
     untrusted: bool = false,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
-        if (s.job) |j| j.deinit();
+        // A hook is stopped, not waited for (up to `hook_ms`): nothing's
+        // written until it ends.
+        if (s.job) |j| {
+            j.cancel();
+            j.deinit();
+        }
         s.message.deinit(gpa);
+        s.sent.deinit(gpa);
+        s.head_branch.deinit(gpa);
         s.git_dir.deinit(gpa);
         s.msg_hook.deinit(gpa);
         for (&s.trusted_paths) |*p| p.deinit(gpa);
@@ -152,9 +165,21 @@ pub fn request(v: *View, message: []const u8, amend: bool, from_box: bool) !void
         if (!stashes.repoTrusted(v, &repo)) return v.say(.info, "This repository has {s}, programs swala runs only in a trusted folder: trust the folder first (Trust Folder; its work tree and git folder, {s}).", .{ which, tree });
     }
     s.message.clearRetainingCapacity();
-    try s.message.appendSlice(gpa, message);
+    // An amend keeping its message: that message, so commit-msg sees it
+    // (and a trailer it adds goes after it), as `git commit --amend`.
+    if (cleaned.len == 0 and amend and msg != null) {
+        if (head.oid) |oid| if (repo.read(a, oid) catch null) |obj| if (obj.kind == .commit) {
+            if (std.mem.indexOf(u8, obj.data, "\n\n")) |i| try s.message.appendSlice(gpa, obj.data[i + 2 ..]);
+        };
+    }
+    if (s.message.items.len == 0) try s.message.appendSlice(gpa, message);
     s.amend = amend;
     s.from_box = from_box;
+    s.sent.clearRetainingCapacity();
+    if (from_box) try s.sent.appendSlice(gpa, message);
+    s.head_branch.clearRetainingCapacity();
+    try s.head_branch.appendSlice(gpa, head.branch.?);
+    s.head_oid = head.oid;
     s.git_dir.clearRetainingCapacity();
     try s.git_dir.appendSlice(gpa, repo.git_dir);
     s.msg_hook.clearRetainingCapacity();
@@ -212,6 +237,7 @@ fn startHook(v: *View, repo: *Repo, step: Step, path: []const u8) !void {
     if (!stashes.repoTrusted(v, repo)) return v.say(.warning, "Commit stopped: the folder isn't trusted now.", .{});
     var env = if (v.files) |fs| if (fs.env) |e| try e.merged(gpa, v.project.root, &.{}) else try stashes.fallbackEnv(gpa) else try stashes.fallbackEnv(gpa);
     defer env.deinit();
+    stashes.dropRepoEnv(&env);
     var ib: [std.fs.max_path_bytes]u8 = undefined;
     try env.put("GIT_INDEX_FILE", std.fmt.bufPrint(&ib, "{s}/index", .{repo.git_dir}) catch return error.OutOfMemory);
     // As `git commit -m`: no editor.
@@ -233,8 +259,7 @@ fn startHook(v: *View, repo: *Repo, step: Step, path: []const u8) !void {
     if (v.output) |out| {
         var line: std.ArrayList(u8) = .empty;
         defer line.deinit(gpa);
-        try line.print(gpa, "$ {s}\n", .{path});
-        out.append("Git", line.items);
+        if (line.print(gpa, "$ {s}\n", .{path})) out.append("Git", line.items) else |_| {}
     }
 }
 
@@ -284,6 +309,8 @@ pub fn poll(v: *View) !void {
     if (!j.done()) return;
     s.job = null;
     defer j.deinit();
+    // A hook may have staged or changed files, whatever its end.
+    defer changed(v);
     if (v.output) |out| {
         if (j.outcome == .text) out.append("Git", j.outcome.text);
         out.append("Git", j.errors);
@@ -326,13 +353,13 @@ fn finish(v: *View, repo: *Repo) !void {
     const now: i64 = @intCast(@divFloor(std.Io.Clock.real.now(repo.io).nanoseconds, std.time.ns_per_s));
     const who = identity(v, a, repo, now) catch return;
     defer changed(v);
-    const res = commit.commit(gpa, repo, .{ .message = s.message.items, .committer = who, .amend = s.amend }) catch |e| return switch (e) {
+    const res = commit.commit(gpa, repo, .{ .message = s.message.items, .committer = who, .amend = s.amend, .expect = .{ .branch = s.head_branch.items, .parent = s.head_oid } }) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         else => v.say(if (e == error.NothingToCommit or e == error.EmptyMessage) .info else .warning, "Not committed: {s}.", .{refusal(e)}),
     };
     // What git leaves too: the last message, for an editor's next commit.
     if (commit.cleanup(a, s.message.items)) |m| writeMessage(repo.io, repo.git_dir, m) catch {} else |_| {}
-    if (s.from_box) {
+    if (s.from_box and std.mem.eql(u8, v.scm.box.message.items, s.sent.items)) {
         v.scm.box.message.clearRetainingCapacity();
         if (v.scm.box.history) |*h| h.clear();
         v.scm.box.amend = false;

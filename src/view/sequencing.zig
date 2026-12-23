@@ -124,6 +124,9 @@ pub fn argsFor(op: sequence.Op, action: Action) ?[]const []const u8 {
 pub fn act(v: *View, action: Action) !void {
     const s = &v.sequencing;
     if (s.busy()) return v.say(.info, "git is still running.", .{});
+    // swala's own `git rebase` waits on its todo's tab: nothing else
+    // until that tab closes and it goes on.
+    if (v.rebasing.job != null) return v.say(.info, "The rebase's todo is open: close its tab to start the rebase, then Continue, Skip or Abort here.", .{});
     var repo = openRepo(v) orelse return v.say(.info, "No Git repository here.", .{});
     defer repo.deinit();
     if (repo.work_tree == null) return v.say(.info, "A bare repository has nothing under way.", .{});

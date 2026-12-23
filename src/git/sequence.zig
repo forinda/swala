@@ -5,7 +5,8 @@
 //! (https://git-scm.com/docs/gitrepository-layout): `MERGE_HEAD` (a
 //! merge), `rebase-merge/` or `rebase-apply/` (a rebase; `rebase-apply/`
 //! with `applying` is `git am`), `CHERRY_PICK_HEAD`, `REVERT_HEAD`,
-//! `BISECT_LOG`. Each is per worktree: the worktree's own git folder.
+//! `BISECT_LOG`; picks or reverts of several stopped between two,
+//! `sequencer/todo`'s first verb. Each is per worktree: the worktree's own git folder.
 //!
 //! `read` (#428) tells more, as `git status` does: a rebase's step and
 //! steps (`rebase-merge/msgnum` and `end`, `rebase-apply/next` and
@@ -44,6 +45,14 @@ pub fn inProgress(io: std.Io, git_dir: []const u8) ?Op {
     if (there(io, git_dir, "MERGE_HEAD")) return .merge;
     if (there(io, git_dir, "CHERRY_PICK_HEAD")) return .cherry_pick;
     if (there(io, git_dir, "REVERT_HEAD")) return .revert;
+    // Picks or reverts of several, stopped between two (one committed by
+    // hand): the sequencer's todo says which, as `git status` reads it.
+    var b: [max_file]u8 = undefined;
+    if (line(io, git_dir, "sequencer", "todo", &b)) |l| {
+        const verb = l[0 .. std.mem.indexOfAny(u8, l, " \t") orelse l.len];
+        if (std.mem.eql(u8, verb, "pick") or std.mem.eql(u8, verb, "p")) return .cherry_pick;
+        if (std.mem.eql(u8, verb, "revert")) return .revert;
+    }
     if (there(io, git_dir, "BISECT_LOG")) return .bisect;
     return null;
 }
@@ -325,6 +334,30 @@ test "an operation under way, as git leaves it: rebase (merge and apply), merge,
     try testing.expectEqual(Op.bisect, st.op);
     w = .fixed(&tb);
     try testing.expectEqualStrings("BISECTING", tag(testing.io, git_dir, &w).?);
+}
+
+test "a cherry-pick of several commits stays under way after one is committed: sequencer/todo, as git status says (#479 review)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try conflicting(root, tmp.dir);
+    var gb: [std.fs.max_path_bytes]u8 = undefined;
+    const git_dir = try std.fmt.bufPrint(&gb, "{s}/.git", .{root});
+    // f2 conflicts; f3 waits in the sequencer's todo.
+    try gitIn(root, &.{ "cherry-pick", "feat/x~1", "feat/x" }, false);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a", .data = "both\n" });
+    try gitIn(root, &.{ "commit", "-qam", "f2 resolved" }, true);
+    try testing.expect(!there(testing.io, git_dir, "CHERRY_PICK_HEAD"));
+    try testing.expectEqual(Op.cherry_pick, inProgress(testing.io, git_dir).?);
+    try gitIn(root, &.{ "cherry-pick", "--quit" }, true);
+    try testing.expectEqual(null, inProgress(testing.io, git_dir));
+    // A revert of several the same.
+    try gitIn(root, &.{ "revert", "--no-edit", "HEAD", "HEAD~1" }, false);
+    if (!there(testing.io, git_dir, "REVERT_HEAD")) return; // both applied cleanly
+    try gitIn(root, &.{ "commit", "-qam", "reverted" }, true);
+    if (there(testing.io, git_dir, "sequencer/todo")) try testing.expectEqual(Op.revert, inProgress(testing.io, git_dir).?);
 }
 
 test "what doesn't read is left out, never an error: hostile files under rebase-merge/" {

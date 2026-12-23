@@ -253,3 +253,58 @@ test "commit (security review): the folder restricted while pre-commit runs: it'
     try expectGit(r.root, &.{ "log", "--format=%s" }, "first\n");
     try std.testing.expectError(error.FileNotFound, r.tmp.dir.access(std.testing.io, ".git/hooks/ran", .{}));
 }
+
+test "commit (#479 review): an amend keeping its message runs commit-msg on that message, its trailer added" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true, true);
+    defer r.deinit();
+    try harness.runJsonForTest(&r.h.view, "{\"commit\": {\"message\": \"Two\\n\\nThe body.\"}}");
+    try r.settle();
+    try r.hook("commit-msg", "#!/bin/sh\nprintf '\\nSigned-off-by: Ada <ada@example.org>\\n' >> \"$1\"\n");
+    try harness.runJsonForTest(&r.h.view, "{\"commit\": {\"amend\": true}}");
+    try r.settle();
+    try expectGit(r.root, &.{ "log", "-1", "--format=%B" }, "Two\n\nThe body.\n\nSigned-off-by: Ada <ada@example.org>\n\n");
+}
+
+test "commit (#479 review): a pre-commit hook that stops the commit still has Source Control read again (it may have staged)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true, true);
+    defer r.deinit();
+    try r.write("b.txt", "b\n");
+    try r.hook("pre-commit", "#!/bin/sh\ngit add b.txt\nexit 1\n");
+    try harness.runJsonForTest(&r.h.view, "{\"commit\": {\"message\": \"m\"}}");
+    try r.settle();
+    try std.testing.expect(std.mem.startsWith(u8, r.notice(), "The pre-commit hook stopped the commit"));
+    _ = nodeWith(&r.h.ui, .treeitem, "Staged 2") orelse return error.TestNotReadAgain;
+}
+
+test "commit (#479 review): the branch moved while a hook ran: nothing committed over it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true, true);
+    defer r.deinit();
+    try r.hook("pre-commit", "#!/bin/sh\nunset GIT_INDEX_FILE\nc=$(git commit-tree 'HEAD^{tree}' -p HEAD -m elsewhere) && git update-ref refs/heads/main \"$c\"\n");
+    try harness.runJsonForTest(&r.h.view, "{\"commit\": {\"message\": \"mine\"}}");
+    try r.settle();
+    try std.testing.expectEqualStrings("Not committed: HEAD moved meanwhile.", r.notice());
+    try expectGit(r.root, &.{ "log", "--format=%s" }, "elsewhere\nfirst\n");
+}
+
+test "commit (#479 review): what's typed in the box while a hook runs is kept once it's committed" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true, true);
+    defer r.deinit();
+    try r.hook("pre-commit", "#!/bin/sh\nsleep 0.3\n");
+    try r.h.view.scm.box.message.appendSlice(std.testing.allocator, "First");
+    try r.h.frame();
+    r.h.clickNode(.button, "Commit");
+    try r.h.frame();
+    try std.testing.expect(r.h.view.committing.busy());
+    try r.h.view.scm.box.message.appendSlice(std.testing.allocator, " and more");
+    try r.settle();
+    try expectGit(r.root, &.{ "log", "-1", "--format=%s" }, "First\n");
+    try std.testing.expectEqualStrings("First and more", r.h.view.scm.box.message.items);
+}
