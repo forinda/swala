@@ -2594,6 +2594,8 @@ test {
     _ = @import("terminal/profiles.zig");
     _ = @import("plugins_view.zig");
     _ = @import("dap/Client.zig");
+    _ = @import("jupyter/zmtp.zig");
+    _ = @import("jupyter/wire.zig");
     // Language servers run on Linux only (pipes and processes by syscall).
     if (@import("builtin").os.tag == .linux) {
         _ = @import("lsp/Client.zig");
