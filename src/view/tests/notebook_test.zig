@@ -300,3 +300,53 @@ test "notebook view (#320): a damaged notebook is said in words, its JSON a butt
     try h.frame();
     try std.testing.expect(!nbv.shown(&h.view));
 }
+
+test "notebook view (#320): a cell deleted and another added (its memory likely the old one's) edits its own text; an undone delete edits too" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &buf, "nb.ipynb", fixture);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    const pg = page(&h);
+    // Each round: the selected code cell edited (its mirror made), then
+    // deleted, then a new one added and typed into.
+    for (0..4) |_| {
+        h.key(.enter, .{});
+        try h.frame();
+        try typeText(&h, "old");
+        h.key(.escape, .{});
+        try h.frame();
+        h.key(.d, .{});
+        h.key(.d, .{});
+        try h.frame();
+        // The deleted cell's view gone with it: none is left to be
+        // found by a cell made later.
+        try std.testing.expect(pg.views.count() <= pg.nb.?.cells.items.len);
+        h.key(.a, .{});
+        try h.frame();
+        try h.frame();
+        try typeText(&h, "new");
+        const src = try pg.nb.?.cells.items[pg.selected].text(std.testing.allocator);
+        defer std.testing.allocator.free(src);
+        try std.testing.expectEqualStrings("new", src);
+        h.key(.escape, .{});
+        try h.frame();
+    }
+    // A delete undone on the list: the cell back, and edited.
+    h.key(.d, .{});
+    h.key(.d, .{});
+    try h.frame();
+    h.key(.z, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.key(.enter, .{});
+    try h.frame();
+    try typeText(&h, "!");
+    const src = try pg.nb.?.cells.items[pg.selected].text(std.testing.allocator);
+    defer std.testing.allocator.free(src);
+    try std.testing.expectEqualStrings("!new", src);
+}

@@ -51,6 +51,7 @@ const Document = @import("../Document.zig");
 const View = @import("../view.zig").View;
 const outputs = @import("notebook_outputs.zig");
 const Rect = zui.DrawList.Rect;
+const log = std.log.scoped(.notebook);
 
 /// Runs cells (#321): a kernel's client. Set as `View.notebook_runner`;
 /// asked to run cell `index` of `page`'s notebook, whose `run` state is
@@ -86,7 +87,9 @@ pub const Page = struct {
     focus: enum { none, list, cell } = .list,
     /// Scroll the selected cell into view next frame.
     reveal: bool = false,
-    views: std.AutoHashMapUnmanaged(*const nbm.Cell, CellView) = .empty,
+    /// By `Cell.serial`, never by address: a cell deleted and one made
+    /// later can share it.
+    views: std.AutoHashMapUnmanaged(u64, CellView) = .empty,
     /// Each cell's top from the column's top, and the whole height.
     tops: std.ArrayList(f32) = .empty,
     height: f32 = 0,
@@ -339,6 +342,10 @@ fn perform(v: *View, p: *Page, d: *Document, nb: *nbm.Notebook, act: Act, kind: 
             p.reveal = true;
         },
         .delete_cell => if (n > 0) {
+            if (p.views.fetchRemove(nb.cells.items[i].serial)) |kv| {
+                var cv = kv.value;
+                cv.deinit(p.gpa);
+            }
             nb.removeCell(i);
             if (nb.cells.items.len > 0) p.selected = @min(i, nb.cells.items.len - 1);
             p.editing = false;
@@ -592,7 +599,7 @@ fn layout(v: *View, f: *zui.Ui.Frame, p: *Page, nb: *nbm.Notebook, l: Look, w: f
 }
 
 fn viewOf(p: *Page, c: *const nbm.Cell) error{OutOfMemory}!*CellView {
-    const got = try p.views.getOrPut(p.gpa, c);
+    const got = try p.views.getOrPut(p.gpa, c.serial);
     if (!got.found_existing) got.value_ptr.* = .{};
     return got.value_ptr;
 }
@@ -647,7 +654,7 @@ fn drawCell(v: *View, f: *zui.Ui.Frame, p: *Page, d: *Document, nb: *nbm.Noteboo
     try f.beginNode(.{ .role = .list_item, .label = label, .bounds = whole, .selected = selected });
     defer f.endNode();
     // A press beside the text selects the cell, the keys on the list.
-    const cid = f.id(@src(), @intFromPtr(c));
+    const cid = f.id(@src(), c.serial);
     const hit = try f.interact(cid, whole, .{ .click = true });
     if (hit.pressed) {
         p.selected = i;
@@ -674,7 +681,7 @@ fn drawCell(v: *View, f: *zui.Ui.Frame, p: *Page, d: *Document, nb: *nbm.Noteboo
         try parseMarkdown(c, cv);
         if (cv.blocks.len == 0) {
             try zui.widgets.label(f, .{ .x = box.x + l.inner, .y = box.y + l.inner, .w = box.w, .h = p.row_h }, "Empty Markdown cell", .{ .color = colors.text_muted });
-        } else _ = try md_blocks.draw(f, cv.blocks, box.x + l.inner, box.y + l.inner, box.w - 2 * l.inner, .{ .code_faces = v.faces, .key = @intFromPtr(c) });
+        } else _ = try md_blocks.draw(f, cv.blocks, box.x + l.inner, box.y + l.inner, box.w - 2 * l.inner, .{ .code_faces = v.faces, .key = c.serial });
         // A double click, or Enter, edits it.
         if (hit.pressed and v.last_click != null and editTwice(v, f)) {
             p.editing = true;
@@ -732,7 +739,7 @@ fn editCell(v: *View, f: *zui.Ui.Frame, p: *Page, c: *nbm.Cell, cv: *CellView, i
     };
     // The copy the area edits, from the buffer when it moved (an undo,
     // an agent's edit).
-    if (cv.mirror_at != c.buffer.changes) {
+    if (cv.mirror_at != c.buffer.changes or cv.mirror.items.len != c.buffer.len()) {
         cv.mirror.clearRetainingCapacity();
         try cv.mirror.ensureTotalCapacity(gpa, c.buffer.len());
         const t = try c.text(f.arena);
@@ -745,7 +752,7 @@ fn editCell(v: *View, f: *zui.Ui.Frame, p: *Page, c: *nbm.Cell, cv: *CellView, i
     defer f.faces = faces;
     const inner: Rect = .{ .x = box.x + l.inner, .y = box.y + l.inner, .w = box.w - 2 * l.inner, .h = box.h - 2 * l.inner };
     const before = try f.arena.dupe(u8, cv.mirror.items);
-    const r = try zui.widgets.textArea(f, @src(), inner, gpa, &cv.mirror, .{ .key = @intFromPtr(c), .label = label, .spans = spans, .placeholder = if (c.kind == .markdown) "Markdown" else "" });
+    const r = try zui.widgets.textArea(f, @src(), inner, gpa, &cv.mirror, .{ .key = c.serial, .label = label, .spans = spans, .placeholder = if (c.kind == .markdown) "Markdown" else "" });
     cv.area = r.id;
     if (r.visible.row_h > 0) p.row_h = r.visible.row_h;
     if (r.visible.lines.len == r.visible.count) {
@@ -769,7 +776,13 @@ fn editCell(v: *View, f: *zui.Ui.Frame, p: *Page, c: *nbm.Cell, cv: *CellView, i
         if (format.smallestEdit(before, cv.mirror.items)) |e| {
             c.buffer.editWith(Buffer.local, &.{.{ .from = e.from, .to = e.to, .text = e.text }}, .{ .merge = true }) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
-                error.InvalidEdit => unreachable, // within the text it had
+                error.InvalidEdit => {
+                    // The copy wasn't the cell's text: never a crash, the
+                    // copy made from the cell again (what was typed lost).
+                    log.warn("cell {d}: its editor's text wasn't the cell's; read again", .{i + 1});
+                    cv.mirror_at = std.math.maxInt(usize);
+                    return;
+                },
             };
         }
         cv.mirror_at = c.buffer.changes;

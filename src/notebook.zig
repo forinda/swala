@@ -103,6 +103,13 @@ pub const Output = struct {
     pub const Mime = enum { png, jpeg, svg };
 };
 
+/// The next `Cell.serial`.
+var next_serial: std.atomic.Value(u64) = .init(1);
+
+fn newSerial() u64 {
+    return next_serial.fetchAdd(1, .monotonic);
+}
+
 pub const OutputKind = enum { stream, display_data, execute_result, @"error", unknown };
 
 pub const Cell = struct {
@@ -140,6 +147,10 @@ pub const Cell = struct {
     count_changed: bool = false,
     /// Written whole: added, or its type changed.
     whole: bool = false,
+    /// Tells this cell apart from every other one made in this process,
+    /// in any notebook, gone or not: what a view keys a cell's state by
+    /// (a freed cell's address can be a new one's).
+    serial: u64 = 0,
     /// `buffer.changes` when `encoded` was made.
     encoded_at: usize = 0,
 
@@ -316,7 +327,7 @@ pub const Notebook = struct {
             try nb.cells.ensureUnusedCapacity(nb.gpa, 1);
             const c = try nb.gpa.create(Cell);
             errdefer nb.gpa.destroy(c);
-            c.* = .{ .kind = .raw, .type_name = "", .id = "", .buffer = undefined, .origin = n };
+            c.* = .{ .kind = .raw, .type_name = "", .id = "", .buffer = undefined, .origin = n, .serial = newSerial() };
             try nb.readCell(r, c, damage, n + 1);
             c.span = .{ .start = start, .end = r.at() };
             prev_end = r.at();
@@ -406,6 +417,7 @@ pub const Notebook = struct {
         const near = if (nb.cells.items.len > 0) nb.cells.items[@min(at, nb.cells.items.len - 1)] else null;
         const key_indent = if (near) |n| n.key_indent else try std.fmt.allocPrint(nb.arena.allocator(), "{s} ", .{nb.cell_indent});
         c.* = .{
+            .serial = newSerial(),
             .kind = kind,
             .type_name = @tagName(kind),
             .id = if (nb.nbformat_minor >= 5) try nb.newId() else "",
