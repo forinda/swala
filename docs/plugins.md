@@ -184,7 +184,7 @@ largest grammars fit well: SQL's library is 13.6 MB, C++'s, C#'s and Kotlin's 5â
 grammar's `source` (`{ "repository": "https://â€¦", "rev": "<40 hex>", "path": "src" }`) is what the repo builds it
 from. Loading a grammar runs its code: check only plugins you would install. A swala that can't load grammar
 libraries (Windows, a static musl build) says so as a problem for each grammar, so its check never passes: check with
-a release build.
+a release build on glibc Linux (another machine, a VM or a container).
 
 Plugins sit between the machine's settings and yours: a plugin's server replaces the shipped or machine one for its
 language, and yours replaces the plugin's. Two plugins with a server for one language: the first by id is used, and
