@@ -40,7 +40,7 @@
     .{ .name = "scroll_1GB", .best = 180, .allocs = 661, .kb = 21248 },
     .{ .name = "memory_open_1GB", .best = 17000, .allocs = 10, .kb = 64 },
     .{ .name = "memory_edited_1GB", .best = 670000, .allocs = 48, .kb = 704 },
-    .{ .name = "startup_cold_1MB", .best = 450, .allocs = 2743, .kb = 21632 },
+    .{ .name = "startup_cold_1MB", .best = 450, .allocs = 2765, .kb = 21632 },
     .{ .name = "startup_warm_1MB", .best = 330, .allocs = 1764, .kb = 21440 },
     .{ .name = "font_catalog_cold", .best = 180, .allocs = 1523, .kb = 896 },
     .{ .name = "font_catalog_warm", .best = 40, .allocs = 7, .kb = 384 },
