@@ -1253,6 +1253,7 @@ const App = struct {
         if (app.waitOver()) f.redrawIn(0);
         try app.takeThemePick();
         try app.takeFontPick();
+        try app.takeUse();
         // A plugin installed from the suggestion bar: used at once (#100).
         if (app.view.suggestion.changed) {
             app.view.suggestion.changed = false;
@@ -1351,6 +1352,12 @@ const App = struct {
             if (out.install) |id| try suggest_bar.installById(v, f, id);
             if (out.remove) |id| try app.removePlugin(id);
             if (out.wrote) try app.reload();
+            if (out.themes) |id| {
+                const pick = &v.theme_pick;
+                pick.only_len = @min(id.len, pick.only_buf.len);
+                @memcpy(pick.only_buf[0..pick.only_len], id[0..pick.only_len]);
+                pick.wanted = true;
+            }
         }
     }
 
@@ -1552,7 +1559,11 @@ const App = struct {
         app.dropIcons();
         const name = app.config.icon_set;
         if (name.len == 0) return;
-        const found = iconSet.find(app.config.enabled, name) orelse return;
+        const found = iconSet.find(app.config.enabled, name) orelse {
+            // Its plugin off or gone (#405): swala's own, and said.
+            app.view.say(.info, "The file icons \"{s}\" aren't there (their plugin is off or removed); swala's own are used.", .{name});
+            return;
+        };
         const set = app.gpa.create(iconSet.Set) catch return;
         set.* = iconSet.Set.open(app.gpa, app.io, found[0], found[1]) catch |e| {
             std.log.warn("icon set {s}: {s}: {t}; swala's own icons are drawn", .{ name, found[1].set, e });
@@ -1585,6 +1596,22 @@ const App = struct {
         pick.values = list.values;
         pick.names = list.names;
         pick.initial = list.current;
+        // One plugin's alone (#405): its Use theme… button.
+        if (pick.only()) |id| {
+            pick.only_len = 0;
+            const a = pick.arena.?.allocator();
+            var values: std.ArrayList([]const u8) = .empty;
+            var names: std.ArrayList([]const u8) = .empty;
+            pick.initial = null;
+            for (list.values, list.names[0..list.values.len], 0..) |val, nm, i| {
+                if (!(std.mem.startsWith(u8, val, id) and val.len > id.len and val[id.len] == ':')) continue;
+                if (list.current == i) pick.initial = values.items.len;
+                try values.append(a, val);
+                try names.append(a, nm);
+            }
+            pick.values = values.items;
+            pick.names = names.items;
+        }
         try app.view.openThemePick();
     }
 
@@ -1621,6 +1648,43 @@ const App = struct {
             },
             .cancel => app.reloadTheme(),
         }
+    }
+
+    /// A plugin's icon set or theme offered in a notice (#405): "Use
+    /// Vivid's file icons?", with Use and Not Now.
+    fn offerUse(app: *App, p: *const plugin.Plugin, config: *const configMod.Config) void {
+        var u: View.Notice.Use = .{ .key = .icon_set };
+        const what, const name = if (p.icon_sets.len > 0)
+            .{ "file icons", p.icon_sets[0].name }
+        else if (p.themes.len > 0) blk: {
+            u.key = .theme;
+            break :blk .{ "theme", p.themes[0].name };
+        } else return;
+        const value = std.fmt.bufPrint(&u.buf, "{s}:{s}", .{ p.id, name }) catch return;
+        u.len = value.len;
+        const now = if (u.key == .icon_set) config.icon_set else config.theme.dark;
+        if (std.mem.startsWith(u8, now, p.id) and now.len > p.id.len and now[p.id.len] == ':') return;
+        app.view.say(.info, "Use {s}'s {s}?", .{ p.name, what });
+        app.view.notice.use = u;
+    }
+
+    /// The notice's Use pressed: the set or theme written, read again.
+    fn takeUse(app: *App) !void {
+        const u = app.view.use_chosen orelse return;
+        app.view.use_chosen = null;
+        var arena: std.heap.ArenaAllocator = .init(app.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const sw = @import("settings_window.zig");
+        const key, const value = switch (u.key) {
+            .icon_set => .{ "icon_set", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(u.value(), .{})}) },
+            .theme => .{ "theme", try sw.themeValue(a, u.value(), .follow) },
+        };
+        sw.writeSetting(app.gpa, app.io, app.user_path, key, value) catch |e| {
+            app.view.say(.warning, "It wasn't saved: {t}.", .{e});
+            return;
+        };
+        try app.reload();
     }
 
     /// A font picker asked for (#399): the installed families listed (the
@@ -1981,6 +2045,14 @@ const App = struct {
             for (sources, fresh.sources) |*to, x| to.* = try pa.dupe(u8, x);
             try suggest_bar.retarget(app.view, sources);
         };
+        // A plugin just turned on (or installed) with an icon set or
+        // themes: offered (#405), unless one of its is in use already.
+        for (fresh.enabled) |p| {
+            const was = for (app.config.enabled) |q| {
+                if (std.mem.eql(u8, q.id, p.id)) break true;
+            } else false;
+            if (!was and how != .folder) app.offerUse(p, &fresh);
+        }
         app.config.deinit();
         app.config.* = fresh;
         // The associations the set reads are the new config's (#386).
@@ -3579,6 +3651,8 @@ test "plugin icon sets (#103): named in config.json, followed as it changes and 
     try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"icon_set\": \"seti\", \"plugins\": { \"disabled\": [\"seti\"] } }" });
     try app.reload();
     try std.testing.expectEqual(zui.icons.lucide.file_code.shapes.ptr, icons.file("main.zig", false, false).shapes.ptr);
+    // Said (#405): the set named isn't there.
+    try std.testing.expect(std.mem.indexOf(u8, s.view.notice.text(), "\"seti\" aren't there") != null);
     // On again: its icons.
     try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"icon_set\": \"seti\" }" });
     try app.reload();
@@ -3587,6 +3661,17 @@ test "plugin icon sets (#103): named in config.json, followed as it changes and 
     try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{}" });
     try app.reload();
     try std.testing.expectEqual(zui.icons.lucide.file_code.shapes.ptr, icons.file("main.zig", false, false).shapes.ptr);
+    // #405: turned on while another set is in use: offered; Use writes it.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"plugins\": { \"disabled\": [\"seti\"] } }" });
+    try app.reload();
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"plugins\": { \"disabled\": [] } }" });
+    try app.reload();
+    try std.testing.expectEqualStrings("Use Seti's file icons?", s.view.notice.text());
+    try std.testing.expectEqualStrings("seti:seti", s.view.notice.use.?.value());
+    s.view.use_chosen = s.view.notice.use;
+    try app.takeUse();
+    try std.testing.expectEqualStrings("seti:seti", s.config.icon_set);
+    try std.testing.expect(icons.file("main.zig", false, false).shapes.ptr != zui.icons.lucide.file_code.shapes.ptr);
 }
 
 test "plugin panels (#235): a code plugin's panels follow plugins.disabled" {

@@ -20,6 +20,9 @@ const View = @import("../view.zig").View;
 pub const ThemePick = struct {
     /// Asked for (`select_theme`): the app lists the themes and opens it.
     wanted: bool = false,
+    /// Only one plugin's themes (#405: its Use theme… button), by id.
+    only_buf: [64]u8 = undefined,
+    only_len: usize = 0,
     /// Open in the palette, listed.
     active: bool = false,
     /// The themes as config.json's `theme` names them, and as shown; in
@@ -42,6 +45,11 @@ pub const ThemePick = struct {
         /// The theme in config.json back.
         cancel,
     };
+
+    /// The plugin whose themes alone are listed; null: all.
+    pub fn only(p: *const ThemePick) ?[]const u8 {
+        return if (p.only_len > 0) p.only_buf[0..p.only_len] else null;
+    }
 
     pub fn deinit(p: *ThemePick) void {
         if (p.arena) |*a| a.deinit();

@@ -514,6 +514,9 @@ pub const View = struct {
     /// Code blocks' colors in hover cards, READMEs and notebooks' Markdown
     /// (#401), kept while they show.
     code_colors: @import("markdown_blocks.zig").Cache = .{},
+    /// A plugin's icon set or theme its notice's Use asked for (#405),
+    /// for the app to write.
+    use_chosen: ?Notice.Use = null,
     /// The definition peeked at (#402), its panel under the caret.
     peek: ?@import("view/peek.zig").Peek = null,
     /// A key hid the card: none until the pointer moves.
@@ -542,10 +545,24 @@ pub const View = struct {
         about_save: bool = false,
         /// An Output channel its Show Output opens (#361); null: none.
         output: ?[]const u8 = null,
+        /// A plugin's icon set or theme offered (#405): Use writes it.
+        use: ?Use = null,
+
         /// When it was first drawn (an info notice goes `notice_ms` after).
         since_ms: ?i64 = null,
         /// The card's height last frame: it's anchored by its bottom.
         card_h: f32 = 0,
+
+        pub const Use = struct {
+            key: enum { icon_set, theme },
+            /// The setting's value, `<plugin>:<name>`.
+            buf: [128]u8 = undefined,
+            len: usize = 0,
+
+            pub fn value(u: *const Use) []const u8 {
+                return u.buf[0..u.len];
+            }
+        };
 
         pub fn text(n: *const Notice) []const u8 {
             return n.buf[0..n.len];
@@ -1203,15 +1220,20 @@ pub const View = struct {
             try f.draw(.{ .shadow = .{ .bounds = card, .color = .hexa(0x00000060), .blur = 12 * s, .radius = .all(f.theme.radii.md * s) } });
         }
         const show_output: []const zui.Action = &.{.{ .name = "output", .label = "Show Output" }};
+        const use: []const zui.Action = &.{ .{ .name = "use", .label = "Use" }, .{ .name = "not_now", .label = "Not Now" } };
         const r = try zui.widgets.infoBar(f, @src(), .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = f.client.h }, n.text(), &n.revealed, .{
             .severity = n.severity,
             .key = n.serial,
-            .actions = if (n.output != null) show_output else &.{},
+            .actions = if (n.output != null) show_output else if (n.use != null) use else &.{},
         });
-        for (r.pressed) |_| if (n.output) |channel| {
-            v.problems.showOutput(channel);
+        for (r.pressed) |k| {
+            if (n.output) |channel| v.problems.showOutput(channel);
+            // Use: for the app to write (#405).
+            if (n.use) |u| if (k == 0) {
+                v.use_chosen = u;
+            };
             n.revealed = false;
-        };
+        }
         if (n.card_h != r.height) f.redrawIn(0); // placed by it next frame
         n.card_h = r.height;
         if (r.closed) f.focus(click_id);
@@ -1234,6 +1256,7 @@ pub const View = struct {
         n.about_save = false;
         n.since_ms = null;
         n.output = null;
+        n.use = null;
     }
 
     /// `toggle_terminal` (#93): the dock shown and given the keys, a

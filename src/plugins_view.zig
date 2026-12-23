@@ -79,6 +79,8 @@ pub const Outcome = struct {
     details: ?Details = null,
     /// A README.md to open in the Markdown preview, absolute.
     readme: ?[]const u8 = null,
+    /// The theme picker over this plugin's themes (#405), by id.
+    themes: ?[]const u8 = null,
 };
 
 pub const Details = struct { id: []const u8, pin: bool };
@@ -539,6 +541,25 @@ pub const State = struct {
                     acts[n] = .settings;
                     n += 1;
                 }
+                // Its icon set or themes, one press from use (#405).
+                if (!off(c, p.id) and p.icon_sets.len > 0) {
+                    const value = try std.fmt.allocPrint(a, "{s}:{s}", .{ p.id, p.icon_sets[0].name });
+                    const in_use = std.mem.eql(u8, c.icon_set, value) or std.mem.eql(u8, c.icon_set, p.icon_sets[0].name);
+                    const t = "Use as file icons";
+                    const bw = @ceil(zui.text.width(f.faces, t, f.theme.text_sizes.body * sc)) + 2 * pad_b;
+                    if (try ws.button(f, @src(), .{ .x = ax, .y = y, .w = bw, .h = bh }, t, .{ .disabled = locked }) and !in_use)
+                        out.wrote = s.writeKey(ctx, "icon_set", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(value, .{})})) or out.wrote;
+                    const node = &f.semantics.nodes.items[f.semantics.nodes.items.len - 1];
+                    node.role = .toggle_button;
+                    node.state.pressed = in_use;
+                    ax += bw + @round(8 * sc);
+                }
+                if (!off(c, p.id) and p.themes.len > 0) {
+                    const t = "Use theme…";
+                    const bw = @ceil(zui.text.width(f.faces, t, f.theme.text_sizes.body * sc)) + 2 * pad_b;
+                    if (try ws.button(f, @src(), .{ .x = ax, .y = y, .w = bw, .h = bh }, t, .{ .disabled = locked })) out.themes = p.id;
+                    ax += bw + @round(8 * sc);
+                }
                 if (n > 0) {
                     if (try ws.menuButton(f, @src(), .{ .x = ax, .y = y, .w = @round(bh * 1.7), .h = bh }, "", items[0..n], .{ .icon = zui.icons.lucide.ellipsis, .label = try std.fmt.allocPrint(a, "More for {s}", .{p.name}) })) |pk| switch (acts[pk.item]) {
                         .remove => out.remove = p.id,
@@ -692,6 +713,17 @@ pub const State = struct {
         s.failed = "";
         return true;
     }
+
+    /// `key` written to the user's config.json as `value` (JSON); false,
+    /// said in the view, when it can't be.
+    fn writeKey(s: *State, ctx: Context, key: []const u8, value: []const u8) bool {
+        sw.writeSetting(ctx.gpa, ctx.io, ctx.user_path, key, value) catch |e| {
+            s.failed = std.fmt.bufPrint(&s.failed_buf, "config.json couldn't be written: {t}.", .{e}) catch "config.json couldn't be written.";
+            return false;
+        };
+        s.failed = "";
+        return true;
+    }
 };
 
 /// The longest README shown in a plugin's details.
@@ -785,6 +817,7 @@ const test_installed = [_]plugin.Plugin{
     .{ .id = "pets", .name = "Pets", .version = "1.0.0", .path = "/u/pets", .source = .user, .publisher = "Ada", .authors = &.{"Ada Lovelace"}, .description = "A pet in a panel.", .tags = &.{"fun"}, .formatters = &test_formatters, .settings = .{ .title = "Pet panel", .properties = &test_settings } },
     .{ .id = "rust", .name = "Rust", .version = "1.0.0", .path = "/s/rust", .source = .distribution, .description = "Rust support.", .file_types = &.{.{ .pattern = ".rs", .language = "rust" }} },
 };
+const test_vivid: plugin.Plugin = .{ .id = "vivid", .name = "Vivid", .version = "1.0.0", .path = "/u/vivid", .source = .user, .description = "Icons and a theme.", .icon_sets = &.{.{ .name = "vivid", .title = "Vivid", .set = "/u/vivid/icons.json", .files = .{} }}, .themes = &.{.{ .name = "night", .title = "Night", .light = "l.json", .dark = "d.json" }} };
 
 /// Pets' own icon (#360): an SVG in its colors.
 const test_svg =
@@ -793,6 +826,23 @@ const test_svg =
     \\<path fill="#ffffff" d="M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z"/>
     \\</svg>
 ;
+
+test "the details tab (#405): a plugin's icon set one press from use, pressed while in use; Use theme… asks the picker for its themes" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.installed[1] = test_vivid;
+    h.details = "vivid";
+    try h.frame();
+    try testing.expect(!h.node(.toggle_button, "Use as file icons").?.state.pressed);
+    try h.click(.toggle_button, "Use as file icons");
+    try testing.expect(h.out.wrote);
+    try testing.expectEqualStrings("vivid:vivid", h.config.icon_set);
+    try h.frame();
+    try testing.expect(h.node(.toggle_button, "Use as file icons").?.state.pressed);
+    try h.click(.button, "Use theme…");
+    try testing.expectEqualStrings("vivid", h.out.themes.?);
+}
 
 test "parseQuery (#348): @ words and the text left" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -897,6 +947,7 @@ const Harness = struct {
         if (out.remove) |x| h.out.remove = x;
         if (out.settings) |x| h.out.settings = x;
         if (out.details) |x| h.out.details = x;
+        if (out.themes) |x| h.out.themes = x;
         // In the frame's arena: kept here.
         if (out.readme) |x| {
             @memcpy(h.readme_buf[0..x.len], x);
