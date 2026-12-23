@@ -62,19 +62,36 @@ pub fn popup(v: *View, f: *zui.Ui.Frame, caret: zui.DrawList.Rect) !void {
     const run = try f.textRun(v.faces, label, v.textSize() * sc, .ltr);
     const pad = @round(f.theme.spacing.sm * sc);
     const width = @min(@ceil(run.width) + 2 * pad + @round(8 * sc), f.width * 0.8);
-    // Escape or a press outside closes it: zui's popup takes those.
-    var open = true;
-    if (try w.beginPopup(f, @src(), &open, caret, width, caret.h + 2 * pad, .{ .side = .above, .role = .tooltip, .label = "Signature" })) |pop| {
-        const inner = pop.rect;
-        var spans: [1]w.RichSpan = undefined;
-        const bold: []const w.RichSpan = if (g.bold) |b| blk: {
-            spans[0] = .{ .start = @intCast(b[0]), .end = @intCast(b[1]), .style = .{ .bold = true } };
-            break :blk &spans;
-        } else &.{};
-        _ = try w.richLabel(f, @src(), inner, label, bold, .{ .size = v.textSize() });
-        try pop.end();
-    }
-    if (!open) try sv.dismissSignature();
+    const h = caret.h + 2 * pad;
+    // In the window's popup layer, never a popup of its own (#479 run):
+    // zui's would grab the pointer and keys, and completion's grabbing
+    // popup opening beside it while you type is refused by the
+    // compositor ("parent not top most surface"), ending swala. Escape
+    // hides it (input.zig); the caret leaving the call does too.
+    const gap = @round(f.theme.spacing.xs * sc);
+    const x = @max(0, @min(caret.x, f.width - width));
+    const y = if (caret.y - gap - h >= 0) caret.y - gap - h else caret.y + caret.h + gap;
+    const r: zui.DrawList.Rect = .{ .x = x, .y = y, .w = width, .h = h };
+    try f.pushLayer(.popup);
+    defer f.popLayer() catch {};
+    const radius = f.theme.radii.md * sc;
+    const col = f.theme.colors;
+    try f.draw(.{ .shadow = .{ .bounds = r, .color = .hexa(0x00000040), .blur = 12 * sc, .radius = .all(radius) } });
+    try f.draw(.{ .rect = .{ .bounds = r, .color = col.surface, .radius = .all(radius) } });
+    try f.draw(.{ .border = .{ .bounds = r, .color = if (f.theme.level == .aaa) col.border else col.control_hover, .width = @max(1, @round(sc)), .radius = .all(radius) } });
+    const id = f.id(@src(), 0);
+    _ = try f.interact(id, r, .{ .block = true });
+    try f.beginNode(.{ .id = id, .role = .tooltip, .label = "Signature", .bounds = r });
+    defer f.endNode();
+    var spans: [1]w.RichSpan = undefined;
+    const bold: []const w.RichSpan = if (g.bold) |b| blk: {
+        spans[0] = .{ .start = @intCast(b[0]), .end = @intCast(b[1]), .style = .{ .bold = true } };
+        break :blk &spans;
+    } else &.{};
+    const faces = f.faces;
+    f.faces = v.faces;
+    defer f.faces = faces;
+    _ = try w.richLabel(f, @src(), .{ .x = r.x + pad, .y = r.y + pad, .w = r.w - 2 * pad, .h = r.h - 2 * pad }, label, bold, .{ .size = v.textSize() });
 }
 
 fn caretOf(v: *View) Editor.Error!usize {
