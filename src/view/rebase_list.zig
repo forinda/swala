@@ -24,8 +24,10 @@ const Rect = zui.DrawList.Rect;
 
 pub const State = struct {
     arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator),
-    /// What `rows` were read from: the text as of `changes`.
+    /// What `rows` were read from: the text as of `changes`, of the
+    /// opening `serial` (a new todo may get a closed one's `Editor`).
     editor: ?*const Editor = null,
+    serial: u64 = 0,
     changes: usize = std.math.maxInt(usize),
     text: []const u8 = "",
     parsed: todo.Todo = .{ .rows = &.{}, .more = false },
@@ -81,13 +83,15 @@ pub fn passes(v: *const View, f: *const zui.Ui.Frame, a: @import("../keymap.zig"
 /// The rows of the shown text, read again if it changed.
 fn rows(v: *View) ![]const todo.Row {
     const s = &v.rebase_list;
-    if (s.editor == v.editor and s.changes == v.editor.buffer.changes) return s.parsed.rows;
+    const serial = v.openingSerial();
+    if (s.editor == v.editor and s.serial == serial and s.changes == v.editor.buffer.changes) return s.parsed.rows;
     _ = s.arena.reset(.retain_capacity);
     const a = s.arena.allocator();
     s.text = try v.editor.text(a);
     s.parsed = try todo.parse(a, s.text);
-    if (s.editor != v.editor) s.selected = 0;
+    if (s.editor != v.editor or s.serial != serial) s.selected = 0;
     s.editor = v.editor;
+    s.serial = serial;
     s.changes = v.editor.buffer.changes;
     return s.parsed.rows;
 }

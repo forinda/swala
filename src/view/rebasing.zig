@@ -54,7 +54,8 @@ fn ready(v: *View) !bool {
         v.say(.info, "A rebase is under way: finish its todo first (close its tab).", .{});
         return false;
     }
-    if (!v.trust.trusts(v.project.root)) {
+    // Its repository's folders too (a .git file may point elsewhere).
+    if (!@import("stashes.zig").folderTrusted(v)) {
         v.say(.info, "A rebase runs the repository's hooks: trust the folder first.", .{});
         return false;
     }

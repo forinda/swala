@@ -331,9 +331,8 @@ test "rebase todo (#430): git's own todo, from a real `git rebase -i`, reordered
     // for a second run: the first only reads it, aborted.
     var copy_buf: [std.fs.max_path_bytes]u8 = undefined;
     const copy = try std.fmt.bufPrint(&copy_buf, "{s}/todo.copy", .{root});
-    const grab = try std.fmt.allocPrint(testing.allocator, "cp \"$1\" '{s}' && false", .{copy});
-    defer testing.allocator.free(grab);
-    const seq = try std.fmt.allocPrint(testing.allocator, "sh -c '{s}' -", .{grab});
+    // The copy's path as $0 in one layer of quotes, the todo git appends $1.
+    const seq = try std.fmt.allocPrint(testing.allocator, "sh -c 'cp \"$1\" \"$0\" && false' '{s}'", .{copy});
     defer testing.allocator.free(seq);
     try env.put("GIT_SEQUENCE_EDITOR", seq);
     _ = git(root, &env, &.{ "rebase", "-q", "-i", "HEAD~3" }) catch {};

@@ -49,6 +49,8 @@ pub const Conflict = struct {
     close: usize,
     /// After the `>>>>>>>` line's break (the text's end when it has none).
     end: usize,
+    /// The `>>>>>>>` line ends the text with no break: `end` is on it.
+    unbroken: bool = false,
 
     /// The current side's bytes.
     pub fn current(c: Conflict) [2]usize {
@@ -111,6 +113,8 @@ pub fn find(gpa: std.mem.Allocator, text: *const Rope, out: *std.ArrayList(Confl
                 if (state == .theirs) {
                     open.close = at;
                     open.end = after;
+                    var last: [1]u8 = undefined;
+                    open.unbroken = after == len and !std.mem.eql(u8, text.copy(after - 1, &last), "\n");
                     try out.append(gpa, open);
                 }
                 state = .none;
@@ -143,12 +147,11 @@ fn markerAt(text: *const Rope, at: usize) ?u8 {
 }
 
 /// The block holding `offset` (from its `<<<<<<<` line's start to its
-/// end; the end too when it is the text's, `len`: a last line with no
-/// break).
-pub fn holding(list: []const Conflict, offset: usize, len: usize) ?usize {
+/// end; the end too when the `>>>>>>>` line ends the text unbroken).
+pub fn holding(list: []const Conflict, offset: usize) ?usize {
     for (list, 0..) |c, i| {
         if (offset < c.start) return null;
-        if (offset < c.end or (offset == c.end and c.end == len)) return i;
+        if (offset < c.end or (offset == c.end and c.unbroken)) return i;
     }
     return null;
 }
@@ -284,9 +287,15 @@ test "conflicts (#429): resolved to a side, or both; the block holding an offset
         defer testing.allocator.free(got);
         try testing.expectEqualStrings(w[1], got);
     }
-    try testing.expectEqual(0, holding(list.items, 0, text.len).?);
-    try testing.expectEqual(0, holding(list.items, c.end - 1, text.len).?);
-    try testing.expectEqual(null, holding(list.items, c.end, text.len));
-    // A block ending the text without a break holds the text's end.
-    try testing.expectEqual(0, holding(list.items, c.end, c.end).?);
+    try testing.expectEqual(0, holding(list.items, 0).?);
+    try testing.expectEqual(0, holding(list.items, c.end - 1).?);
+    try testing.expectEqual(null, holding(list.items, c.end));
+    // A block ending the text without a break holds the text's end; with
+    // one, the empty line after isn't in it (#479 review).
+    inline for (.{ .{ "<<<<<<< a\nx\n=======\ny\n>>>>>>> b", true }, .{ "<<<<<<< a\nx\n=======\ny\n>>>>>>> b\n", false } }) |w| {
+        var e = try Rope.init(testing.allocator, w[0]);
+        defer e.deinit();
+        try find(testing.allocator, &e, &list);
+        try testing.expectEqual(w[1], holding(list.items, w[0].len) != null);
+    }
 }

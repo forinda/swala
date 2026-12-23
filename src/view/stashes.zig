@@ -310,6 +310,15 @@ pub fn refuseUnsaved(v: *View) !bool {
 /// at a terminal, its words in English. Its command line in Output's
 /// "Git" channel. Null when refused, said with `what` ("Stashes are
 /// changed": "… by git, which runs programs …").
+/// Whether the folder open is trusted, and its repository's work tree
+/// and git folders too when it's in one (`repoTrusted`).
+pub fn folderTrusted(v: *View) bool {
+    if (!v.trust.trusts(v.project.root)) return false;
+    var repo = openRepo(v) orelse return true;
+    defer repo.deinit();
+    return repoTrusted(v, &repo);
+}
+
 /// What points git at another repository than the one its folder is in
 /// (swala started from a hook, say): taken out of `env`.
 pub fn dropRepoEnv(env: *std.process.Environ.Map) void {

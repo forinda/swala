@@ -109,7 +109,7 @@ pub fn compareAtCaret(v: *View) !void {
     }
     const b = &v.editor.buffer;
     const caret = (try v.editor.selectionsOf(Editor.Buffer.local)).caret(b, 0);
-    const k = conflicts.holding(list, caret, b.len()) orelse for (list, 0..) |c, i| {
+    const k = conflicts.holding(list, caret) orelse for (list, 0..) |c, i| {
         if (c.start >= caret) break i;
     } else 0;
     try compare(v, list[k], k, list.len);
@@ -134,6 +134,7 @@ fn compare(v: *View, c: conflicts.Conflict, k: usize, n: usize) !void {
         .line = @intCast(b.text.lineOf(c.start) orelse 0),
         .current = std.fmt.bufPrint(&lb[0], "Current · {s}", .{label}) catch "Current",
         .incoming = std.fmt.bufPrint(&lb[1], "Incoming · {s}", .{in_label}) catch "Incoming",
+        .serial = v.openingSerial(),
     });
 }
 

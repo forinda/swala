@@ -231,6 +231,9 @@ pub const CompareInfo = struct {
     line: u32,
     current: []const u8,
     incoming: []const u8,
+    /// The file's opening (`View.openingSerial`) it's of: another shown
+    /// drops it.
+    serial: u64 = 0,
 };
 
 /// Where each line of `text` starts, and its end.
@@ -390,6 +393,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         };
     }
     d.selected_hunk = null; // set again once the rows are laid out
+    if (d.compare) |cmp| if (cmp.info.serial != v.openingSerial()) d.dropCompare(v.editor.gpa);
     if (d.comparing) if (d.compare) |cmp| return buildCompare(v, f, metrics, rect, cmp);
     const c = f.theme.colors;
     const ch = zui.widgets.controlHeight(f);

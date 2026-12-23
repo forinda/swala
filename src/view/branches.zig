@@ -771,6 +771,13 @@ fn create(v: *View, repo: *Repo, name: []const u8) !void {
 fn rebaseOnto(v: *View, repo: *Repo, name: []const u8, remote: bool) !void {
     if (!remote and v.branches.current != null and std.mem.eql(u8, v.branches.current.?, name))
         return v.say(.info, "{s} is the branch checked out: choose another to rebase onto.", .{name});
+    // HEAD still the branch and commit the picker showed, as for a merge.
+    const current = v.branches.current orelse return;
+    const head = v.branches.head orelse return;
+    var hb: [512]u8 = undefined;
+    const live = (repo.head(&hb) catch null) orelse return;
+    const same = if (live.branch) |br| std.mem.eql(u8, br, current) and live.oid != null and std.mem.eql(u8, &live.oid.?, &head) else false;
+    if (!same) return v.say(.info, "{s} moved or isn't checked out now: open the branches again.", .{current});
     var rb: [300]u8 = undefined;
     const chosen = std.fmt.bufPrint(&rb, "refs/{s}/{s}", .{ if (remote) "remotes" else "heads", name }) catch return;
     const oid = (repo.resolve(chosen) catch null) orelse return v.say(.warning, "{s} is gone.", .{name});

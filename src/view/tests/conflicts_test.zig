@@ -234,6 +234,18 @@ test "conflicts (#429): Source Control lists conflicted files first under Merge 
     try h.frame();
     try std.testing.expect(std.mem.endsWith(u8, h.view.document.?.path, "c.txt"));
     try std.testing.expect(!h.view.diff_view.shown);
+    // Compare's sides are c.txt's: another file shown drops them (#479 review).
+    try harness.runJsonForTest(&h.view, "{\"compare_conflict\": {}}");
+    try h.frame();
+    try std.testing.expect(h.view.diff_view.comparing);
+    h.clickNode(.treeitem, "other.txt");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.diff_view.comparing and h.view.diff_view.compare == null);
+    h.clickNode(.treeitem, "c.txt");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.diff_view.shown);
     // Resolved and saved: the row says so and offers to mark it resolved.
     try harness.runJsonForTest(&h.view, "{\"select\": {\"tail\": 0, \"head\": 0}}");
     try harness.runJsonForTest(&h.view, "{\"accept_incoming\": {}}");

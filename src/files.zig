@@ -174,6 +174,7 @@ pub const Files = struct {
         o.serial = fs.next_serial;
         o.stand_in = false; // `create` leaves fields undefined
         o.notebook = null;
+        o.conflicts_seen = .{};
         fs.next_serial += 1;
         fs.list.appendAssumeCapacity(o);
         return o;
@@ -204,6 +205,7 @@ pub const Files = struct {
         o.serial = fs.next_serial;
         o.stand_in = false; // `create` leaves fields undefined
         o.notebook = null;
+        o.conflicts_seen = .{};
         fs.next_serial += 1;
         fs.list.appendAssumeCapacity(o);
         return o;

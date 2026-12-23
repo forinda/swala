@@ -654,6 +654,29 @@ test "rebase onto (#430): the picker asks which branch; choosing one runs git re
     try expectGit(r.root, &.{ "log", "--topo-order", "--format=%s", "main" }, "c\nb\ns2\ns1\na\n");
 }
 
+test "rebase onto (#479 review): HEAD moved while the picker was open: refused, git not run" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.h.view.trust.set(std.testing.allocator, r.root, true);
+    try identity(r.root);
+    r.h.view.git_editor = "true";
+    r.h.view.remote_socket = "/nowhere";
+    try harness.runJsonForTest(&r.h.view, "{\"rebase_onto\": {}}");
+    for (0..3) |_| try r.h.frame();
+    try settle(&r.h);
+    _ = nodeOf(&r.h.ui, .text_input, "Rebase main onto…") orelse return error.TestNoPicker;
+    std.testing.allocator.free(try git(r.root, &.{ "commit", "-q", "--allow-empty", "-m", "elsewhere" }));
+    r.h.w.inject(.{ .text = .init("sid") });
+    try r.h.frame();
+    try r.h.frame();
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    try std.testing.expect(r.h.view.rebasing.job == null);
+    try std.testing.expectEqualStrings("main moved or isn't checked out now: open the branches again.", r.h.view.notice.text());
+}
+
 test "rebase onto (#430): a rebase git stops (a conflict) is said with git's words; the open files read again" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;

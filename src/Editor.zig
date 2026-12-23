@@ -392,7 +392,7 @@ fn acceptConflicts(e: *Editor, author: Buffer.Author, s: *Selections, b: *Buffer
     const held = try a.alloc(bool, list.items.len);
     @memset(held, false);
     var n: usize = 0;
-    for (0..s.list.items.len) |k| if (conflicts.holding(list.items, s.caret(b, k), b.len())) |i| {
+    for (0..s.list.items.len) |k| if (conflicts.holding(list.items, s.caret(b, k))) |i| {
         if (!held[i]) n += 1;
         held[i] = true;
     };

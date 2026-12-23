@@ -1103,7 +1103,7 @@ const App = struct {
         // step writes the repository and may run its hooks: from here only
         // in a trusted folder too, whatever author the client names.
         for ([_][]const u8{ "commit", "continue_operation", "skip_operation", "abort_operation" }) |own|
-            if (std.mem.eql(u8, name, own) and !app.view.trust.trusts(app.view.project.root)) return .{ .failure = "only in a trusted folder (Trust Folder in swala's window)" };
+            if (std.mem.eql(u8, name, own) and !@import("view/stashes.zig").folderTrusted(app.view)) return .{ .failure = "only in a trusted folder and repository (Trust Folder in swala's window)" };
         for ([_][]const u8{ "add_remote", "rename_remote", "remove_remote" }) |own|
             if (std.mem.eql(u8, name, own) and !app.view.trust.trusts(app.view.project.root)) return .{ .failure = "only in a trusted folder (Trust Folder in swala's window)" };
         const result = commands.run(app.view, arena, author, name, args) catch |e| return .{ .failure = switch (e) {
