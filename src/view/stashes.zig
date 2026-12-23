@@ -276,49 +276,77 @@ pub fn act(v: *View, op: Op, pick: SourceControl.StashPick) !void {
 /// git started with `args` in the work tree, when it may.
 fn start(v: *View, op: Op, index: u32, args: []const []const u8) !void {
     const s = &v.stashes;
-    const gpa = v.editor.gpa;
     if (s.busy()) return v.say(.info, "A stash command is still running.", .{});
     if (!v.hasProject()) return v.say(.info, "Open a folder in a Git repository first.", .{});
-    const bg = v.project.background orelse return;
-    if (op != .drop) {
-        var arena: std.heap.ArenaAllocator = .init(gpa);
-        defer arena.deinit();
-        const changed = try v.changedDocs(arena.allocator());
-        if (changed.len > 0) {
-            const first = if (changed[0].isUntitled()) "Untitled" else std.fs.path.basename(changed[0].path);
-            if (changed.len == 1) return v.say(.info, "Save or undo your edits first: {s} has unsaved changes.", .{first});
-            return v.say(.info, "Save or undo your edits first: {s} and {d} more have unsaved changes.", .{ first, changed.len - 1 });
-        }
-    }
+    if (v.project.background == null) return;
+    if (op != .drop and try refuseUnsaved(v)) return;
     var repo = openRepo(v) orelse return v.say(.info, "No Git repository here.", .{});
     defer repo.deinit();
-    const tree = repo.work_tree orelse return v.say(.info, "A bare repository has no changes to stash.", .{});
-    if (!repoTrusted(v, &repo)) return v.say(.info, "Stashes are changed by git, which runs programs this repository's config names: trust the folder first (Trust Folder; its work tree and git folder, {s}).", .{tree});
+    if (repo.work_tree == null) return v.say(.info, "A bare repository has no changes to stash.", .{});
+    // Read before git can run: a quick push would be its own before.
+    const before = repo.resolve("refs/stash") catch null;
+    s.job = (try startGit(v, &repo, s.program, args, &.{}, "Stashes are changed")) orelse return;
+    s.op = op;
+    s.index = index;
+    s.before = before;
+}
+
+/// True, and said, when an open file has unsaved edits: git would take
+/// the file on disk, not the text.
+pub fn refuseUnsaved(v: *View) !bool {
+    var arena: std.heap.ArenaAllocator = .init(v.editor.gpa);
+    defer arena.deinit();
+    const changed = try v.changedDocs(arena.allocator());
+    if (changed.len == 0) return false;
+    const first = if (changed[0].isUntitled()) "Untitled" else std.fs.path.basename(changed[0].path);
+    if (changed.len == 1) v.say(.info, "Save or undo your edits first: {s} has unsaved changes.", .{first}) else v.say(.info, "Save or undo your edits first: {s} and {d} more have unsaved changes.", .{ first, changed.len - 1 });
+    return true;
+}
+
+/// git started with `args` in `repo`'s work tree on a thread of its own
+/// (`format.Job`, at most `timeout_ms`), when it may: the repository
+/// trusted (`repoTrusted`) and git found on the folder's PATH (or
+/// `program`). `env` laid over the folder's environment; never asking
+/// at a terminal, its words in English. Its command line in Output's
+/// "Git" channel. Null when refused, said with `what` ("Stashes are
+/// changed": "… by git, which runs programs …").
+pub fn startGit(v: *View, repo: *Repo, program: ?[]const u8, args: []const []const u8, env_vars: []const [2][]const u8, what: []const u8) !?*format.Job {
+    const gpa = v.editor.gpa;
+    const bg = v.project.background orelse return null;
+    const tree = repo.work_tree orelse return null;
+    if (!repoTrusted(v, repo)) {
+        v.say(.info, "{s} by git, which runs programs this repository's config names: trust the folder first (Trust Folder; its work tree and git folder, {s}).", .{ what, tree });
+        return null;
+    }
     var env = if (v.files) |fs| if (fs.env) |e| try e.merged(gpa, v.project.root, &.{}) else try fallbackEnv(gpa) else try fallbackEnv(gpa);
     defer env.deinit();
     // Never asking at a terminal there isn't; its words in English, so
     // a conflict reads as one (and Output says what git said).
     try env.put("GIT_TERMINAL_PROMPT", "0");
     try env.put("LC_ALL", "C");
+    for (env_vars) |kv| try env.put(kv[0], kv[1]);
     var pb: [std.fs.max_path_bytes]u8 = undefined;
-    const program = s.program orelse blk: {
-        const found = env_probe.which(&pb, bg.io, &env, "git");
-        if (!std.fs.path.isAbsolute(found)) return v.say(.warning, "git isn't on PATH: stashes are changed by git's own commands for now.", .{});
-        break :blk found;
+    const found = program orelse blk: {
+        const p = env_probe.which(&pb, bg.io, &env, "git");
+        if (!std.fs.path.isAbsolute(p)) {
+            var lb: [128]u8 = undefined;
+            const lower = std.ascii.lowerString(lb[0..@min(what.len, lb.len)], what[0..@min(what.len, lb.len)]);
+            v.say(.warning, "git isn't on PATH: {s} by git's own commands for now.", .{lower});
+            return null;
+        }
+        break :blk p;
     };
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
-    try argv.append(gpa, program);
+    try argv.append(gpa, found);
     try argv.appendSlice(gpa, args);
-    // Read before git can run: a quick push would be its own before.
-    const before = repo.resolve("refs/stash") catch null;
-    s.job = format.Job.start(gpa, bg.io, argv.items, tree, "", .{ .ctx = bg.wake.ctx, .call = bg.wake.call }, .{ .any_exit = true, .env = &env, .timeout_ms = timeout_ms }) catch |e| switch (e) {
+    const job = format.Job.start(gpa, bg.io, argv.items, tree, "", .{ .ctx = bg.wake.ctx, .call = bg.wake.call }, .{ .any_exit = true, .env = &env, .timeout_ms = timeout_ms }) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return v.say(.warning, "git couldn't start ({t}).", .{e}),
+        else => {
+            v.say(.warning, "git couldn't start ({t}).", .{e});
+            return null;
+        },
     };
-    s.op = op;
-    s.index = index;
-    s.before = before;
     if (v.output) |out| {
         var line: std.ArrayList(u8) = .empty;
         defer line.deinit(gpa);
@@ -327,6 +355,7 @@ fn start(v: *View, op: Op, index: u32, args: []const []const u8) !void {
         try line.append(gpa, '\n');
         out.append("Git", line.items);
     }
+    return job;
 }
 
 /// The environment when swala's own isn't known (tests).

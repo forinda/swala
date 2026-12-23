@@ -142,6 +142,8 @@ pub const View = struct {
     stashes: @import("view/stashes.zig").State = .{},
     /// Committing (#328): its hooks while they run.
     committing: @import("view/committing.zig").State = .{},
+    /// git continuing, skipping or aborting an operation (#428).
+    sequencing: @import("view/sequencing.zig").State = .{},
     /// The worktrees' palette, one chosen, the status bar's (#444).
     worktrees: @import("view/worktrees.zig").State = .{},
     scm_ask_open: bool = false,
@@ -1344,6 +1346,7 @@ pub const View = struct {
         v.fetcher.deinit();
         v.stashes.deinit(v.editor.gpa);
         v.committing.deinit(v.editor.gpa);
+        v.sequencing.deinit();
         v.worktrees.deinit(v.editor.gpa);
         v.scm.deinit();
         if (v.scm_ask) |*a| a.deinit(v.editor.gpa);
@@ -1366,6 +1369,7 @@ pub const View = struct {
         @import("view/fetching.zig").poll(v, f);
         @import("view/stashes.zig").poll(v);
         try @import("view/committing.zig").poll(v);
+        @import("view/sequencing.zig").poll(v);
         // The window's zoom (#191): this frame at the last one's, the
         // next at a new one.
         const want = @as(f32, @floatFromInt(v.window_zoom)) / 100;
@@ -1501,6 +1505,7 @@ pub const View = struct {
             v.scm.verb = v.fetcher.verb();
             v.scm.box.gpa = v.editor.gpa;
             v.scm.box.busy = v.committing.busy();
+            v.scm.box.op_busy = v.sequencing.busy();
             v.scm.now_s = if (v.project.background) |bg| @intCast(@divFloor(std.Io.Clock.real.now(bg.io).nanoseconds, std.time.ns_per_s)) else 0;
             if (v.scm.status) |st| if (st.fetched_s != null) {
                 // "Fetched 3 min ago" kept current.
@@ -1863,6 +1868,7 @@ test {
     _ = @import("view/tests/fetch_test.zig");
     _ = @import("view/tests/stash_test.zig");
     _ = @import("view/tests/commit_test.zig");
+    _ = @import("view/tests/sequence_test.zig");
     _ = @import("view/tests/worktree_test.zig");
     _ = @import("view/tests/remotes_test.zig");
     _ = @import("view/tests/push_test.zig");

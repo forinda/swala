@@ -212,6 +212,9 @@ pub const Here = struct {
     detached: bool,
     /// The main worktree's folder when this is a linked one.
     main: ?[]const u8,
+    /// What's under way here, as git's prompt says it ("REBASING 3/7",
+    /// `sequence.tag`; #428).
+    op: ?[]const u8 = null,
 };
 
 /// `start`'s worktree, its strings in `buf`; null outside a repository
@@ -277,11 +280,15 @@ fn headOf(io: std.Io, git_dir: []const u8, main: ?[]const u8, w: *std.Io.Writer)
         const name = t["ref: refs/heads/".len..];
         if (!Repo.validRefName(t[5..])) return null;
         w.writeAll(name) catch return null;
-        return .{ .head = w.buffered()[start..], .detached = false, .main = main };
+        const head = w.buffered()[start..];
+        return .{ .head = head, .detached = false, .main = main, .op = @import("sequence.zig").tag(io, git_dir, w) };
     }
     if (object.parseHex(t) == null) return null;
+    // A rebase detaches HEAD: the branch it's on said instead.
+    if (@import("sequence.zig").rebasing(io, git_dir, w)) |b| return .{ .head = b, .detached = false, .main = main, .op = @import("sequence.zig").tag(io, git_dir, w) };
     w.writeAll(t[0..7]) catch return null;
-    return .{ .head = w.buffered()[start..], .detached = true, .main = main };
+    const head = w.buffered()[start..];
+    return .{ .head = head, .detached = true, .main = main, .op = @import("sequence.zig").tag(io, git_dir, w) };
 }
 
 // Tests, against git.

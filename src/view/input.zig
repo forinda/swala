@@ -652,6 +652,9 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .publish_branch => if (!k.repeat) try @import("fetching.zig").requestPublish(v),
         .stash, .stash_apply, .stash_pop, .stash_drop, .show_stash => if (!k.repeat) try @import("stashes.zig").fromKey(v, @tagName(a)),
         .commit => if (!k.repeat) try @import("committing.zig").request(v, v.scm.box.message.items, v.scm.box.amend, true),
+        .continue_operation => if (!k.repeat) try @import("sequencing.zig").act(v, .proceed),
+        .skip_operation => if (!k.repeat) try @import("sequencing.zig").act(v, .skip),
+        .abort_operation => if (!k.repeat) try @import("sequencing.zig").act(v, .abort),
         .switch_worktree => if (!k.repeat) {
             if (!v.palette_open) v.palette_return = f.input.?.focused;
             try @import("worktrees.zig").request(v);
