@@ -1164,7 +1164,7 @@ pub fn hasProject(v: *View) bool {
 /// No text shows to act on (a page, the empty group, a binary file's
 /// page): editing commands do nothing, from keys, menus or the palette.
 pub fn textHidden(v: *const View) bool {
-    return v.pageShown() or tabs.emptyShown(v) or binary_page.shown(v);
+    return v.pageShown() or tabs.emptyShown(v) or binary_page.shown(v) or @import("notebook_view.zig").shown(v);
 }
 
 fn editsText(a: keymap.Action) bool {

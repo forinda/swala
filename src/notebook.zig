@@ -183,12 +183,27 @@ pub const Notebook = struct {
     structure_changed: bool = false,
     /// Makes ids for new cells.
     prng: std.Random.DefaultPrng,
+    /// Counts the changes made through the notebook (cells added,
+    /// moved, retyped; outputs and counts): a view writes it back when
+    /// this moves. A source typed in moves its cell's `Buffer.changes`.
+    generation: usize = 0,
 
     /// `text` read as a notebook (copied); `damage` says why not.
     pub fn parse(gpa: std.mem.Allocator, text: []const u8, damage: *Damage) Error!Notebook {
         damage.* = .{};
         if (text.len > max_bytes) return damage.say("It's too large to open as a notebook (over {d} MiB).", .{max_bytes >> 20});
-        const base = try gpa.dupe(u8, text);
+        return fromOwned(gpa, try gpa.dupe(u8, text), damage);
+    }
+
+    /// `parse`, taking `base` (in `gpa`): freed with the notebook, or
+    /// here when it isn't one.
+    pub fn fromOwned(gpa: std.mem.Allocator, base: []u8, damage: *Damage) Error!Notebook {
+        damage.* = .{};
+        const text = base;
+        if (text.len > max_bytes) {
+            gpa.free(base);
+            return damage.say("It's too large to open as a notebook (over {d} MiB).", .{max_bytes >> 20});
+        }
         var nb: Notebook = .{
             .gpa = gpa,
             .arena = .init(gpa),
@@ -381,9 +396,10 @@ pub const Notebook = struct {
 
     // ---- Changes ----
 
-    /// A new empty cell of `kind` at `at` (clamped), written whole.
+    /// A new empty cell of `kind` at `at` (clamped), written whole;
+    /// `error.Damaged` past `max_cells`.
     pub fn insertCell(nb: *Notebook, at: usize, kind: Kind) Error!*Cell {
-        if (nb.cells.items.len >= max_cells) return error.OutOfMemory;
+        if (nb.cells.items.len >= max_cells) return error.Damaged;
         try nb.cells.ensureUnusedCapacity(nb.gpa, 1);
         const c = try nb.gpa.create(Cell);
         errdefer nb.gpa.destroy(c);
@@ -402,6 +418,7 @@ pub const Notebook = struct {
         try nb.encode(c);
         nb.cells.insertAssumeCapacity(@min(at, nb.cells.items.len), c);
         nb.structure_changed = true;
+        nb.generation += 1;
         return c;
     }
 
@@ -411,6 +428,7 @@ pub const Notebook = struct {
         c.deinit(nb.gpa);
         nb.gpa.destroy(c);
         nb.structure_changed = true;
+        nb.generation += 1;
     }
 
     /// Cell `from` moved to place `to` (both clamped).
@@ -422,6 +440,7 @@ pub const Notebook = struct {
         const c = nb.cells.orderedRemove(from);
         nb.cells.insertAssumeCapacity(dest, c);
         nb.structure_changed = true;
+        nb.generation += 1;
     }
 
     /// Cell `i` made a `kind` cell: written whole; a code cell's outputs
@@ -437,6 +456,7 @@ pub const Notebook = struct {
         }
         c.whole = true;
         nb.structure_changed = true;
+        nb.generation += 1;
     }
 
     /// `encoded` brought up to date with the cell's buffer.
@@ -458,6 +478,7 @@ pub const Notebook = struct {
         const c = nb.cells.items[i];
         c.outputs.clearRetainingCapacity();
         c.outputs_changed = true;
+        nb.generation += 1;
     }
 
     /// `json` (one nbformat output object: a kernel's display_data,
@@ -477,6 +498,7 @@ pub const Notebook = struct {
         if ((r.peek() catch return error.Damaged) != .end_of_document) return error.Damaged;
         try c.outputs.append(nb.gpa, o);
         c.outputs_changed = true;
+        nb.generation += 1;
     }
 
     /// `text` on stream `name` (stdout, stderr) added to cell `i`: onto
@@ -506,6 +528,7 @@ pub const Notebook = struct {
             try c.outputs.append(nb.gpa, o);
         }
         c.outputs_changed = true;
+        nb.generation += 1;
     }
 
     /// Cell `i`'s execution count (null: not run).
@@ -513,6 +536,7 @@ pub const Notebook = struct {
         const c = nb.cells.items[i];
         c.execution_count = count;
         c.count_changed = true;
+        nb.generation += 1;
     }
 
     // ---- Writing ----
