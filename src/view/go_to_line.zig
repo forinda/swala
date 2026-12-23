@@ -8,7 +8,7 @@
 //! In the find bar Ctrl+G still steps to the next match (zui's find bar
 //! takes it, GNOME's way).
 // ponytail: zui's find bar has no option to leave Ctrl+G to the app;
-// asked for in a zui issue, then Go to Line from the bar too.
+// forinda/z-ui#923, then Go to Line from the bar too.
 
 const std = @import("std");
 const zui = @import("zui");
