@@ -136,9 +136,12 @@ pub const Reader = struct {
             const body = b[at + head ..][0..@intCast(size)];
             at += head + body.len;
             if (command) {
-                if (body.len < 1 or body[0] == 0 or body[0] > body.len - 1) return error.Malformed;
+                if (body.len < 1) return error.Malformed;
+                // Widened first: 1 + a 255-byte length overflows a u8.
+                const name_len: usize = body[0];
+                if (name_len == 0 or name_len > body.len - 1) return error.Malformed;
                 r.taken = at;
-                return .{ .command = .{ .name = body[1..][0..body[0]], .data = body[1 + body[0] ..] } };
+                return .{ .command = .{ .name = body[1..][0..name_len], .data = body[1 + name_len ..] } };
             }
             r.parts[n] = body;
             n += 1;
@@ -158,7 +161,7 @@ pub fn parseProperties(data: []const u8) Error!Properties {
     var p: Properties = .{};
     var at: usize = 0;
     while (at < data.len) {
-        const name_len = data[at];
+        const name_len: usize = data[at];
         if (name_len == 0 or data.len - at - 1 < name_len) return error.Malformed;
         const name = data[at + 1 ..][0..name_len];
         at += 1 + name_len;
@@ -177,8 +180,10 @@ pub fn parseProperties(data: []const u8) Error!Properties {
 
 /// An `ERROR` command's reason ("" when it has none it can say).
 pub fn parseError(data: []const u8) []const u8 {
-    if (data.len < 1 or data[0] > data.len - 1) return "";
-    return data[1..][0..data[0]];
+    if (data.len < 1) return "";
+    const len: usize = data[0];
+    if (len > data.len - 1) return "";
+    return data[1..][0..len];
 }
 
 /// One frame of `body`, flagged.
@@ -381,6 +386,41 @@ test "zmtp (#321): broken frames refused: reserved flags, a command flagged MORE
     try testing.expectError(error.Malformed, parseProperties("\x00\x00\x00\x00\x00"));
     try testing.expectEqualStrings("no", parseError("\x02no"));
     try testing.expectEqualStrings("", parseError("\x09no"));
+}
+
+test "zmtp (#321 review): a 255-byte command name and a 255-byte property name: read, no overflow" {
+    const gpa = testing.allocator;
+    const name: [255]u8 = @splat('N');
+    var s: std.ArrayList(u8) = .empty;
+    defer s.deinit(gpa);
+    try s.appendSlice(gpa, &greeting());
+    // writeCommand asserts swala's own names are short; this one's built by hand.
+    var body: [1 + 255 + 3]u8 = undefined;
+    body[0] = 255;
+    @memcpy(body[1..256], &name);
+    @memcpy(body[256..], "abc");
+    try writeFrame(gpa, &s, flag_command, &body);
+    var r: Reader = .{};
+    defer r.deinit(gpa);
+    try r.feed(gpa, s.items);
+    _ = try r.next();
+    const c = (try r.next()).?.command;
+    try testing.expectEqual(255, c.name.len);
+    try testing.expectEqualStrings("abc", c.data);
+    // An ERROR's reason of 255 bytes: read whole; one byte short of it: none.
+    var reason: [256]u8 = undefined;
+    reason[0] = 255;
+    @memset(reason[1..], 'N');
+    var props: [1 + 255 + 4 + 1]u8 = undefined;
+    props[0] = 255;
+    @memcpy(props[1..256], &name);
+    @memcpy(props[256..260], &[_]u8{ 0, 0, 0, 1 });
+    props[260] = 'v';
+    try testing.expectEqual(null, (try parseProperties(&props)).socket_type);
+    try testing.expectError(error.Malformed, parseProperties(props[0..256]));
+    try testing.expectError(error.Malformed, parseProperties(props[0..259]));
+    try testing.expectEqual(255, parseError(&reason).len);
+    try testing.expectEqualStrings("", parseError(reason[0..255]));
 }
 
 test "zmtp (#321): sizes past the limits refused as soon as the header is in, before their bytes" {
