@@ -1095,6 +1095,11 @@ const App = struct {
         // names whatever author it likes, the local one too.
         for ([_][]const u8{ "trust_folder", "new_terminal", "new_terminal_with_profile", "toggle_terminal", "force_push" }) |own|
             if (std.mem.eql(u8, name, own)) return .{ .failure = "only the person at swala's window may do that" };
+        // Piping selections through a program (#53): from here only when
+        // config.json's `pipe` is "agents", whatever author the client
+        // names ("user" is the window's alone).
+        if (std.mem.eql(u8, name, "pipe_selections") and app.config.pipe != .agents)
+            return .{ .failure = "only when config.json's pipe is \"agents\" (\"user\" allows swala's window alone)" };
         // A fetch or push from here goes through the user's ssh agent and
         // credential helpers to where the folder's config says: only in a
         // trusted folder, whatever author the client names (#469).
@@ -2356,6 +2361,25 @@ test "a remote client can't open a terminal, whatever author it names (#298 revi
         try std.testing.expect(reply == .failure);
         try std.testing.expect(!view.terminals.shown and !view.terminals.want_new);
     }
+}
+
+test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
+    const gpa = std.testing.allocator;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    config.pipe = .user;
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const args = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), "{\"argv\":[\"/bin/true\"]}", .{});
+    const reply = App.runRemote(&app, arena.allocator(), Buffer.local, "pipe_selections", args);
+    try std.testing.expect(reply == .failure);
+    try std.testing.expect(std.mem.indexOf(u8, reply.failure, "agents") != null);
+    try std.testing.expect(view.piping == null);
 }
 
 test "a remote client naming the local author can't force-push, nor fetch or push in an untrusted folder (#469)" {
