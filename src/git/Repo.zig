@@ -522,7 +522,8 @@ pub fn worktrees(r: *Repo, gpa: std.mem.Allocator) error{OutOfMemory}!@import("w
 }
 
 /// The index of this checkout; null when there's none (a bare
-/// repository, or nothing staged yet).
+/// repository, or nothing staged yet). A split index is read with its
+/// shared index, a sparse one expanded from its trees (#329).
 pub fn readIndex(r: *Repo, gpa: std.mem.Allocator) Error!?Index {
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = std.fmt.bufPrint(&path_buf, "{s}/index", .{r.git_dir}) catch return error.Unreadable;
@@ -533,11 +534,40 @@ pub fn readIndex(r: *Repo, gpa: std.mem.Allocator) Error!?Index {
         else => error.Unreadable,
     };
     defer gpa.free(bytes);
-    return Index.parse(gpa, bytes) catch |e| switch (e) {
+    return Index.parseFrom(gpa, bytes, .{ .ctx = r, .shared = readShared, .tree = readTree }) catch |e| switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.Malformed => error.Malformed,
         error.Unsupported => error.Unsupported,
+        error.Unreadable => error.Unreadable,
     };
+}
+
+/// A split index's `sharedindex.<id>`, beside the index (#329).
+fn readShared(ctx: *anyopaque, gpa: std.mem.Allocator, oid: Oid) index.SourceError!?[]u8 {
+    const r: *Repo = @ptrCast(@alignCast(ctx));
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "{s}/sharedindex.{s}", .{ r.git_dir, &object.hex(oid) }) catch return error.Unreadable;
+    return std.Io.Dir.cwd().readFileAlloc(r.io, path, gpa, .limited(1 << 30)) catch |e| switch (e) {
+        error.FileNotFound => null,
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.Unreadable,
+    };
+}
+
+/// A sparse index's folder's tree (#329).
+fn readTree(ctx: *anyopaque, gpa: std.mem.Allocator, oid: Oid) index.SourceError!?[]u8 {
+    const r: *Repo = @ptrCast(@alignCast(ctx));
+    const o = (r.read(gpa, oid) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.Malformed => error.Malformed,
+        error.Unsupported => error.Unsupported,
+        error.TooLarge, error.Unreadable => error.Unreadable,
+    }) orelse return null;
+    if (o.kind != .tree) {
+        gpa.free(o.data);
+        return error.Malformed;
+    }
+    return o.data;
 }
 
 const testing = std.testing;

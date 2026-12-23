@@ -17,8 +17,11 @@
 //! index: never wrongly clean.
 // ponytail: the index's extensions are dropped when it is written: they
 // are all optional ones (an uppercase first letter: the cache tree,
-// resolve-undo, the untracked cache, fsmonitor), which git rebuilds;
-// split and sparse indexes aren't read at all (`index.zig`). Objects are
+// resolve-undo, the untracked cache, fsmonitor), which git rebuilds.
+// A split or sparse index (#329) is written back whole: no `link` to a
+// shared index, its sparse folders as their files (skip-worktree); git
+// reads that as it is, and splits it or makes it sparse again on its
+// next write where `core.splitIndex` or `index.sparse` is set. Objects are
 // written with stored (uncompressed) deflate blocks: valid zlib, as big
 // as the content; `git gc` packs them.
 
@@ -489,4 +492,98 @@ test "a file staged where a file of a folder's name was (a → a/x) takes that o
     const status = (try git(root, &.{ "status", "--porcelain" })).?;
     defer testing.allocator.free(status);
     try testing.expectEqualStrings("D  a\nA  a/x\n", status);
+}
+
+/// swala's status of the repository at `root`, as `git status
+/// --porcelain -uall` writes it.
+fn porcelainOf(r: *Repo) ![]u8 {
+    var st = try @import("status.zig").status(testing.allocator, testing.io, r, .{ .walk = .{ .hidden = true, .git = true, .global = .{} } });
+    defer st.deinit();
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    errdefer out.deinit();
+    try st.writePorcelain(&out.writer);
+    return out.toOwnedSlice();
+}
+
+/// `git ls-files -s` (the index expanded, as git lists it) of swala's
+/// reading of it.
+fn listingOf(r: *Repo) ![]u8 {
+    var x = (try r.readIndex(testing.allocator)).?;
+    defer x.deinit();
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    errdefer out.deinit();
+    for (x.entries) |e| try out.writer.print("{o:0>6} {s} {d}\t{s}\n", .{ e.mode, &object.hex(e.oid), e.stage, e.path });
+    return out.toOwnedSlice();
+}
+
+/// swala's listing and status against git's, then a file staged by
+/// swala: git's listing, status and fsck agree with the index written.
+fn expectAgrees(r: *Repo, root: []const u8, stage_path: []const u8) !void {
+    const quiet = [_][]const u8{ "-c", "core.excludesFile=", "-c", "advice.sparseIndexExpanded=false" };
+    for (0..2) |round| {
+        const want_ls = (try git(root, &(quiet ++ [_][]const u8{ "ls-files", "-s" }))).?;
+        defer testing.allocator.free(want_ls);
+        const ls = try listingOf(r);
+        defer testing.allocator.free(ls);
+        try testing.expectEqualStrings(want_ls, ls);
+        const want_st = (try git(root, &(quiet ++ [_][]const u8{ "status", "--porcelain", "-uall" }))).?;
+        defer testing.allocator.free(want_st);
+        const st = try porcelainOf(r);
+        defer testing.allocator.free(st);
+        try testing.expectEqualStrings(want_st, st);
+        if (round == 1) break;
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var data_buf: [64]u8 = undefined;
+        const data = try std.Io.Dir.cwd().readFile(testing.io, try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ root, stage_path }), &data_buf);
+        try stage(r, stage_path, data, false);
+        testing.allocator.free((try git(root, &.{ "fsck", "--no-dangling", "--no-progress" })).?);
+    }
+}
+
+test "a split index read and written: git's listing and status agree, then after staging, git's fsck too" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const init = try git(root, &.{ "init", "-q", "-b", "main" }) orelse return error.SkipZigTest;
+    testing.allocator.free(init);
+    try tmp.dir.createDirPath(testing.io, "d");
+    for ([_][]const u8{ "a", "b", "c", "d/e", "d/f", "z" }) |p| try tmp.dir.writeFile(testing.io, .{ .sub_path = p, .data = p });
+    for ([_][]const []const u8{ &.{ "add", "." }, &.{ "commit", "-q", "-m", "first" }, &.{ "update-index", "--split-index" } }) |args| testing.allocator.free((try git(root, args)).?);
+    // Replaced, added, deleted against the shared index; c changed, not
+    // staged.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a", .data = "a2" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "n", .data = "n" });
+    for ([_][]const []const u8{ &.{ "add", "a", "n" }, &.{ "rm", "-q", "--cached", "b" } }) |args| testing.allocator.free((try git(root, args)).?);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "c", .data = "c2" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "d/e", .data = "e2" });
+    const git_dir = try std.fmt.allocPrint(testing.allocator, "{s}/.git", .{root});
+    defer testing.allocator.free(git_dir);
+    var r = try Repo.open(testing.allocator, testing.io, git_dir, root, .{});
+    defer r.deinit();
+    try expectAgrees(&r, root, "d/e");
+}
+
+test "a sparse index read and written: git's listing and status agree, then after staging, git's fsck too" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const init = try git(root, &.{ "init", "-q", "-b", "main" }) orelse return error.SkipZigTest;
+    testing.allocator.free(init);
+    for ([_][]const u8{ "in", "out/e", "out2" }) |p| try tmp.dir.createDirPath(testing.io, p);
+    for ([_][]const u8{ "a", "in/b", "in/c", "out/d", "out/e.txt", "out/e/f", "out2/g" }) |p| try tmp.dir.writeFile(testing.io, .{ .sub_path = p, .data = p });
+    for ([_][]const []const u8{ &.{ "add", "." }, &.{ "commit", "-q", "-m", "first" }, &.{ "sparse-checkout", "set", "--sparse-index", "in" } }) |args| testing.allocator.free((try git(root, args)).?);
+    // The index has sparse folders out/ and out2/.
+    const sparse = (try git(root, &.{ "ls-files", "--sparse" })).?;
+    defer testing.allocator.free(sparse);
+    try testing.expectEqualStrings("a\nin/b\nin/c\nout/\nout2/\n", sparse);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "in/b", .data = "b2" });
+    const git_dir = try std.fmt.allocPrint(testing.allocator, "{s}/.git", .{root});
+    defer testing.allocator.free(git_dir);
+    var r = try Repo.open(testing.allocator, testing.io, git_dir, root, .{});
+    defer r.deinit();
+    try expectAgrees(&r, root, "in/b");
 }
