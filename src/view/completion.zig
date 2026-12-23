@@ -110,7 +110,8 @@ pub fn typed(v: *View, text: []const u8) error{OutOfMemory}!void {
     if (!wordChar(last)) return close(v);
     const caret = caretOf(v);
     if (s.open) {
-        // An answer the server says is cut short: asked again.
+        // An answer the server says is cut short: asked again once the
+        // file's own server answered, add-ons not waited for.
         if (s.server) if (v.servers) |sv| if (sv.completion.incomplete and sv.completion.id == null) {
             _ = try sv.askCompletion(s.doc.?, caret, null);
         };
@@ -251,7 +252,7 @@ pub fn popup(v: *View, f: *zui.Ui.Frame, anchor: zui.DrawList.Rect) !void {
     const query = b.text.copy(s.start, try f.arena.alloc(u8, caret - s.start));
     for (query) |c| if (!wordChar(c)) return close(v);
     const cands = candidates(v, query) orelse return close(v);
-    const waiting = s.server and v.servers.?.completion.id != null;
+    const waiting = s.server and v.servers.?.completion.waiting();
     const id = f.id(@src(), 0);
     const ranked = try f.rank(id, query, cands.count(), cands);
     const n = @min(ranked.len, max_rows);

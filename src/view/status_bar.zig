@@ -183,6 +183,25 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
         try zui.widgets.tooltip(f, @src(), .{ .x = x, .y = rect.y + 2 * s, .w = w, .h = w }, if (shown_now) "Hide Values" else "Show Values", .{});
         x -= 2 * pad;
     }
+    // A zoom that isn't 100% (#398): the text's and the terminal's own,
+    // each a button putting it back.
+    for ([_]bool{ true, false }) |terminal| {
+        const pct = if (terminal) v.terminal_zoom else v.zoom;
+        if (pct == 100) continue;
+        const label = try std.fmt.allocPrint(f.arena, "{s} {d}%", .{ if (terminal) "Terminal" else "Zoom", pct });
+        const w = @ceil(zui.text.width(f.faces, label, size)) + 2 * pad;
+        if (x - w < left) break;
+        x -= w;
+        if (try zui.widgets.button(f, @src(), .{ .x = x, .y = rect.y + 2 * s, .w = w, .h = rect.h - 4 * s }, label, .{
+            .variant = .flat,
+            .key = @intFromBool(terminal),
+            .style = .{ .text_size = f.theme.text_sizes.caption },
+        })) {
+            if (terminal) v.terminal_zoom = 100 else chosen = .zoom_reset;
+        }
+        f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = if (terminal) "Puts the terminal's zoom back to 100%" else "Puts the text's zoom back to 100%";
+        x -= pad;
+    }
     var k = items.len;
     while (k > 0) {
         k -= 1;

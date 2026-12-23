@@ -72,7 +72,8 @@ An icon set's `globs` are rules tried in order before its maps. Each is gitignor
 open: `*`, `?`, `[a-z]`, `**` for any number of folders. A rule without a `/` matches the name at any depth, a leading
 `/` anchors it to the folder's root, and a trailing `/` (or `"kind": "folder"`) takes folders only; `"kind": "file"`
 files only. A rule with a `/` inside matches at any depth too (`src/components` is `**/src/components`). A set takes at
-most 1,024 rules and 4,096 entries in each map; the rest are left out, warned.
+most 1,024 rules and 4,096 entries in each map; the rest are left out, warned. `languages` finds a file's language as
+the editor does: config.json's `file_types` first (`"Zonfile": "zig"` gets the set's `zig` icon), then its name.
 
 A language server is found on `PATH` first, then as `bin/<name>` in the plugin's folder. With a `download` for this
 system (`linux-x86_64`, `linux-aarch64`), a bar over the editor offers it the first time a file of its language opens:
@@ -108,6 +109,13 @@ The bar shows progress with Cancel. Not Now holds until swala restarts. A failed
 The file is checked against its SHA-256 again as it's unpacked. Once it's installed, the bar's notice says whether the
 server is running; one that didn't start (a folder mounted `noexec`, say) is said apart, with the log saying why.
 `url` must be `https://`, and a bad entry is left out with a warning in the log.
+
+One language has one server, the first plugin's by id (another plugin's server for it is left out, warned in the
+log; config.json picks one). A server that says `"role": "add-on"` runs beside it instead (Emmet's beside CSS's, at
+most 4 a file): it's told of the file and its edits, its diagnostics are kept apart from the main server's and its completions are merged with the main server's; hover, definitions, references, renames, formatting and
+code actions only ever go to the main server. One picked in config.json as a language's own server
+(`"css": "emmet:emmet-language-server-css"`) runs as that alone, and one whose plugin is turned off stops.
+`"role": "main"` is the default.
 
 A server whose program is a Node.js script says `"runtime": "node"`. swala then runs the plugin's own copy with
 Node.js: the `node` on `PATH` when it's version 22.22.2 or later (typescript-language-server 6.1.0's minimum,
@@ -268,6 +276,10 @@ marketplace, in the side bar in the explorer's place:
   is asked about before it installs. A distribution's plugin is offered the index's version whenever the two differ
   ("Install <name> <version> over the built-in", also under `@updates`): it installs as your copy, which is used
   over the built-in one.
+- A plugin that brings file icons has **Use as file icons** in its details (pressed while its set is in use), and one
+  that brings themes **Use theme…** (the theme picker over its themes alone): each writes `icon_set` or `theme` to
+  your config.json. Installing or turning one on asks in a notice: "Use Vivid's file icons?" (Use, Not Now). With
+  the plugin whose set is in use turned off or removed, swala's own icons are drawn, and that's said.
 
 Settings' sidebar lists the plugins with settings; its **Plugins** row shows this view.
 

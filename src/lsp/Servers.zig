@@ -104,7 +104,7 @@ pub const Notice = struct { severity: zui.widgets.Severity, text: []const u8 };
 
 /// A place to go: a file (absolute or relative to the working folder)
 /// and a range in it.
-pub const Jump = struct { path: []const u8, start: usize, end: usize, buf: [std.fs.max_path_bytes]u8 = undefined };
+pub const Jump = struct { path: []const u8, start: usize, end: usize, buf: [std.fs.max_path_bytes]u8 = undefined, peek: bool = false };
 
 const Asked = struct {
     server: *Server,
@@ -114,6 +114,8 @@ const Asked = struct {
     at: usize,
     /// Who asked: a formatting's edits go in that author's undo history.
     author: Buffer.Author = Buffer.local,
+    /// A definition to peek at (#402), not go to.
+    peek: bool = false,
 };
 
 /// A place a references reply names: its file (absolute) and its range
@@ -256,6 +258,11 @@ pub const Completion = struct {
     incomplete: bool = false,
     /// Counts the answers, so the view sees a new one.
     serial: u64 = 0,
+    /// Add-on servers asked too (#403), their answers merged in.
+    others: [max_beside]Other = undefined,
+    others_len: usize = 0,
+
+    pub const Other = struct { server: *Server, id: ?u64 };
 
     pub const Edit = Buffer.Edit;
     pub const Item = struct {
@@ -276,11 +283,21 @@ pub const Completion = struct {
         if (c.arena) |*a| a.deinit();
         c.* = .{ .serial = c.serial };
     }
+
+    /// Whether any server's answer is still to come.
+    pub fn waiting(c: *const Completion) bool {
+        if (c.id != null) return true;
+        for (c.others[0..c.others_len]) |o| if (o.id != null) return true;
+        return false;
+    }
 };
 
 pub const Server = struct {
     /// The LSP language id; owned.
     language: []u8,
+    /// An add-on's name, `<plugin>:<server>` (#403); owned. Null: the
+    /// language's own server, the one asked for hover and the rest.
+    add_on: ?[]u8 = null,
     /// Owned.
     argv: [][]u8,
     /// `zig → zls` with no setting: a missing zls is no error.
@@ -385,21 +402,7 @@ pub fn setRoot(s: *Servers, sources: ?*zui.Sources, root: []const u8) error{OutO
     errdefer s.gpa.free(owned);
     const uri = try fileUri(s.gpa, "/", root);
     const each: u32 = @intCast(500 / @max(1, s.servers.items.len));
-    for (s.servers.items) |sv| {
-        if (sources) |src| {
-            if (sv.watched_from >= 0) src.unwatchFd(sv.watched_from);
-            if (sv.watched_to >= 0) src.unwatchFd(sv.watched_to);
-            if (sv.watched_err >= 0) src.unwatchFd(sv.watched_err);
-            if (sv.timer) |t| src.removeTimer(t);
-        }
-        for (sv.docs.items) |*e| {
-            e.doc.editor.decorations.clear(sv.source);
-            e.doc.editor.decorations.clear(sv.inlay_source);
-            sv.client.didClose(&e.lsp) catch {};
-        }
-        sv.client.shutdown(each);
-        s.freeServer(sv);
-    }
+    for (s.servers.items) |sv| s.stopServer(sv, sources, each);
     s.servers.clearRetainingCapacity();
     s.definition = null;
     if (s.hover.text) |t| s.gpa.free(t);
@@ -478,6 +481,37 @@ fn drop(s: *Servers, sv: ?*Server, doc: ?*Document) void {
     };
 }
 
+/// `doc` closed on `sv` alone: didClose, its decorations there cleared.
+fn closeOn(s: *Servers, sv: *Server, doc: *Document) void {
+    for (sv.docs.items, 0..) |*e, i| if (e.doc == doc) {
+        doc.editor.decorations.clear(sv.source);
+        doc.editor.decorations.clear(sv.inlay_source);
+        if (sv.client.state != .dead) sv.client.didClose(&e.lsp) catch |err| log.info("{s}: didClose not sent: {t}", .{ sv.language, err });
+        e.lsp.deinit(s.gpa);
+        _ = sv.docs.orderedRemove(i);
+        return;
+    };
+}
+
+/// `sv` stopped: unwatched, its files closed and decorations cleared,
+/// shut down within `ms`, freed. Still in `servers`: the caller takes it
+/// out.
+fn stopServer(s: *Servers, sv: *Server, sources: ?*zui.Sources, ms: u32) void {
+    if (sources) |src| {
+        if (sv.watched_from >= 0) src.unwatchFd(sv.watched_from);
+        if (sv.watched_to >= 0) src.unwatchFd(sv.watched_to);
+        if (sv.watched_err >= 0) src.unwatchFd(sv.watched_err);
+        if (sv.timer) |t| src.removeTimer(t);
+    }
+    for (sv.docs.items) |*e| {
+        e.doc.editor.decorations.clear(sv.source);
+        e.doc.editor.decorations.clear(sv.inlay_source);
+        sv.client.didClose(&e.lsp) catch {};
+    }
+    sv.client.shutdown(ms);
+    s.freeServer(sv);
+}
+
 fn freeServer(s: *Servers, sv: *Server) void {
     for (sv.docs.items) |*e| e.lsp.deinit(s.gpa);
     sv.docs.deinit(s.gpa);
@@ -488,6 +522,7 @@ fn freeServer(s: *Servers, sv: *Server) void {
     if (sv.init_options) |*o| o.deinit();
     s.gpa.free(sv.language);
     s.gpa.free(sv.source);
+    if (sv.add_on) |n| s.gpa.free(n);
     s.gpa.free(sv.inlay_source);
     s.gpa.free(sv.install_hint);
     if (sv.download) |d| download.free(s.gpa, d);
@@ -545,8 +580,19 @@ pub fn channelOf(sv: *const Server, buf: *[output_.max_name]u8) []const u8 {
 pub fn flush(s: *Servers, f: *zui.Ui.Frame) error{OutOfMemory}!void {
     for (s.files.list.items) |o| {
         if (o.doc.isUntitled()) continue;
-        const sv = try s.serverFor(o) orelse continue;
-        try s.sync(sv, &o.doc);
+        if (try s.serverFor(o)) |sv| try s.sync(sv, &o.doc);
+        // Its add-ons beside it (#403), each told of it and its edits.
+        var buf: [max_beside]Set = undefined;
+        const sets = addOnsFor(s.config, o, &buf);
+        for (sets) |set| if (try s.serverOf(set)) |sv| try s.sync(sv, &o.doc);
+        // One no longer among them (the add-ons changed): closed there.
+        for (s.servers.items) |sv| {
+            const name = sv.add_on orelse continue;
+            const still = for (sets) |set| {
+                if (std.mem.eql(u8, set.language, sv.language) and std.mem.eql(u8, set.add_on.?, name)) break true;
+            } else false;
+            if (!still) s.closeOn(sv, &o.doc);
+        }
     }
     // A definition asked before an edit is no longer for this text.
     if (s.definition) |d| if (d.doc.editor.buffer.log.items.len != d.ops) {
@@ -595,14 +641,29 @@ pub fn askHover(s: *Servers, doc: *Document, at: usize, keyboard: bool) error{Ou
 /// typed that asked); false when no server can. A newer question makes
 /// the older answer unused.
 pub fn askCompletion(s: *Servers, doc: *Document, at: usize, trigger: ?u8) error{OutOfMemory}!bool {
-    const sv, const e = s.entryOf(doc) orelse return false;
-    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
-    const id = try sv.client.askCompletion(&e.lsp, at, trigger) orelse return false;
     const c = &s.completion;
     if (c.id) |old| if (c.server) |o| try o.client.cancel(old);
+    for (c.others[0..c.others_len]) |o| if (o.id) |old| try o.server.client.cancel(old);
     c.free();
-    c.* = .{ .server = sv, .id = id, .doc = doc, .at = at, .serial = c.serial };
-    return true;
+    c.* = .{ .doc = doc, .at = at, .serial = c.serial };
+    if (s.entryOf(doc)) |found| {
+        const sv, const e = found;
+        try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+        if (try sv.client.askCompletion(&e.lsp, at, trigger)) |id| {
+            c.server = sv;
+            c.id = id;
+        }
+    }
+    // Its add-ons' too (#403), merged as they come.
+    for (s.servers.items) |sv| {
+        if (sv.add_on == null or sv.client.state != .ready or c.others_len == max_beside) continue;
+        const e = entryIn(sv, doc) orelse continue;
+        try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+        const id = try sv.client.askCompletion(&e.lsp, at, trigger) orelse continue;
+        c.others[c.others_len] = .{ .server = sv, .id = id };
+        c.others_len += 1;
+    }
+    return c.waiting();
 }
 
 /// Asks `doc`'s server where what is at `at` is used (#261); heard in
@@ -1077,7 +1138,7 @@ fn whyNot(s: *Servers, doc: *const Document) []const u8 {
         if (&o.doc == doc) break o;
     } else return none_set;
     const set = setFor(s.config, o) orelse return none_set;
-    for (s.servers.items) |sv| if (std.mem.eql(u8, sv.language, set.language)) {
+    for (s.servers.items) |sv| if (sv.add_on == null and std.mem.eql(u8, sv.language, set.language)) {
         if (!sv.gave_up and sv.client.state != .dead) return "This file's language server is starting; try again in a moment.";
         break;
     };
@@ -1098,6 +1159,46 @@ fn copyIn(a: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!std.json.V
     };
 }
 
+/// Add-on servers asked beside a file's own, at most (#403).
+pub const max_beside = 4;
+
+fn sameAddOn(x: ?[]const u8, y: ?[]const u8) bool {
+    if (x == null or y == null) return x == null and y == null;
+    return std.mem.eql(u8, x.?, y.?);
+}
+
+/// `doc`'s entry on `sv`, when it has it open.
+fn entryIn(sv: *Server, doc: *const Document) ?*Entry {
+    for (sv.docs.items) |*e| if (e.doc == doc and e.lsp.mirror != null) return e;
+    return null;
+}
+
+/// The add-on servers that take `o` (#403), at most `max_beside`, in
+/// `buf`: enabled plugins' with `"role": "add-on"`, matched as
+/// `setFor` matches.
+pub fn addOnsFor(config: *const Config, o: *const Files.Open, buf: *[max_beside]Set) []const Set {
+    var n: usize = 0;
+    for (config.add_ons) |ls| {
+        if (n == buf.len) break;
+        if (!takes(ls, o)) continue;
+        const command = ls.command orelse continue;
+        buf[n] = .{ .language = ls.language, .command = command, .settings = ls.settings, .bundled = command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .add_on = ls.add_on_name };
+        n += 1;
+    }
+    return buf[0..n];
+}
+
+/// Whether a server set in config.json or by a plugin takes `o`: its
+/// `file_types`, else its language.
+fn takes(ls: anytype, o: *const Files.Open) bool {
+    const base = std.fs.path.basename(o.doc.path);
+    return if (ls.file_types.len > 0) for (ls.file_types) |t| {
+        if (patternHits(t, base)) break true;
+    } else false else if (o.language) |l| for (l.names) |n| {
+        if (std.mem.eql(u8, n, ls.language)) break true;
+    } else false else false;
+}
+
 fn none(s: *Servers, text: []const u8) bool {
     s.notice = .{ .severity = .info, .text = text };
     return false;
@@ -1107,7 +1208,7 @@ fn none(s: *Servers, text: []const u8) bool {
 /// has it open.
 fn entryOf(s: *Servers, doc: *const Document) ?struct { *Server, *Entry } {
     for (s.servers.items) |sv| {
-        if (sv.client.state != .ready) continue;
+        if (sv.client.state != .ready or sv.add_on != null) continue;
         for (sv.docs.items) |*e| if (e.doc == doc and e.lsp.mirror != null) return .{ sv, e };
     }
     return null;
@@ -1119,7 +1220,13 @@ fn entryOf(s: *Servers, doc: *const Document) ?struct { *Server, *Entry } {
 /// may; null when none is set or allowed.
 fn serverFor(s: *Servers, o: *Files.Open) error{OutOfMemory}!?*Server {
     const set = setFor(s.config, o) orelse return null;
-    for (s.servers.items) |sv| if (std.mem.eql(u8, sv.language, set.language)) return if (sv.gave_up) null else sv;
+    return s.serverOf(set);
+}
+
+/// The server `set` names, started if it isn't running and may: the
+/// language's own, or an add-on by its name.
+fn serverOf(s: *Servers, set: Set) error{OutOfMemory}!?*Server {
+    for (s.servers.items) |sv| if (std.mem.eql(u8, sv.language, set.language) and sameAddOn(sv.add_on, set.add_on)) return if (sv.gave_up) null else sv;
     var running: usize = 0;
     for (s.servers.items) |sv| running += @intFromBool(!sv.gave_up);
     if (running >= max_servers) {
@@ -1140,10 +1247,13 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     errdefer s.gpa.destroy(sv);
     const language = try s.gpa.dupe(u8, set.language);
     errdefer s.gpa.free(language);
-    const source = try std.fmt.allocPrint(s.gpa, "lsp:{s}", .{set.language});
+    // An add-on's decorations kept apart from the main server's (#403).
+    const source = if (set.add_on) |n| try std.fmt.allocPrint(s.gpa, "lsp:{s}:{s}", .{ set.language, n }) else try std.fmt.allocPrint(s.gpa, "lsp:{s}", .{set.language});
     errdefer s.gpa.free(source);
-    const inlay_source = try std.fmt.allocPrint(s.gpa, "inlay:{s}", .{set.language});
+    const inlay_source = if (set.add_on) |n| try std.fmt.allocPrint(s.gpa, "inlay:{s}:{s}", .{ set.language, n }) else try std.fmt.allocPrint(s.gpa, "inlay:{s}", .{set.language});
     errdefer s.gpa.free(inlay_source);
+    const add_on = if (set.add_on) |n| try s.gpa.dupe(u8, n) else null;
+    errdefer if (add_on) |n| s.gpa.free(n);
     const argv = try s.gpa.alloc([]u8, set.argvLen());
     var n: usize = 0;
     errdefer {
@@ -1170,7 +1280,7 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     errdefer s.gpa.free(hint);
     const dl: ?Download = if (set.download) |d| try download.copy(s.gpa, d) else null;
     errdefer if (dl) |d| download.free(s.gpa, d);
-    sv.* = .{ .language = language, .argv = argv, .builtin = set.builtin, .install_hint = hint, .download = dl, .runtime = set.runtime, .init_options = init_options, .source = source, .inlay_source = inlay_source, .client = .init(s.gpa), .tool = .{
+    sv.* = .{ .language = language, .add_on = add_on, .argv = argv, .builtin = set.builtin, .install_hint = hint, .download = dl, .runtime = set.runtime, .init_options = init_options, .source = source, .inlay_source = inlay_source, .client = .init(s.gpa), .tool = .{
         .env = vars,
         .explicit = b.path != null,
         .ignore_system_path = b.ignore_system_path,
@@ -1185,8 +1295,34 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
 }
 
 /// Plugin settings changed (config.json read again, #268): each server
-/// whose settings differ is given them, and told when it runs.
-pub fn reconfigure(s: *Servers) error{OutOfMemory}!void {
+/// whose settings differ is given them, and told when it runs. An
+/// add-on no longer set (its plugin off, #403) is stopped.
+pub fn reconfigure(s: *Servers, sources: ?*zui.Sources) error{OutOfMemory}!void {
+    var i: usize = 0;
+    while (i < s.servers.items.len) {
+        const sv = s.servers.items[i];
+        const name = sv.add_on orelse {
+            i += 1;
+            continue;
+        };
+        const kept = for (s.config.add_ons) |ls| {
+            if (std.mem.eql(u8, ls.language, sv.language) and std.mem.eql(u8, ls.add_on_name, name)) break true;
+        } else false;
+        if (kept) {
+            i += 1;
+            continue;
+        }
+        // Not waited for in completion's merged list.
+        const c = &s.completion;
+        var n: usize = 0;
+        for (c.others[0..c.others_len]) |o| if (o.server != sv) {
+            c.others[n] = o;
+            n += 1;
+        };
+        c.others_len = n;
+        s.stopServer(sv, sources, 200);
+        _ = s.servers.orderedRemove(i);
+    }
     for (s.servers.items) |sv| try s.configure(sv);
 }
 
@@ -1195,7 +1331,11 @@ fn configure(s: *Servers, sv: *Server) error{OutOfMemory}!void {
     var arena: std.heap.ArenaAllocator = .init(s.gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const ls = for (s.config.language_servers) |ls| {
+    // An add-on's own entry (#403), never its language's main server's:
+    // that one's settings aren't the add-on's to have.
+    const ls = if (sv.add_on) |name| for (s.config.add_ons) |ls| {
+        if (std.mem.eql(u8, ls.language, sv.language) and std.mem.eql(u8, ls.add_on_name, name)) break ls;
+    } else return else for (s.config.language_servers) |ls| {
         if (std.mem.eql(u8, ls.language, sv.language)) break ls;
     } else return;
     const v = try s.config.serverSettings(a, ls);
@@ -1317,7 +1457,7 @@ pub fn shownFor(s: *Servers, arena: std.mem.Allocator, doc: *const Document) err
     } else return null;
     const set = setFor(s.config, o) orelse return null;
     const sv = for (s.servers.items) |sv| {
-        if (std.mem.eql(u8, sv.language, set.language)) break sv;
+        if (sv.add_on == null and std.mem.eql(u8, sv.language, set.language)) break sv;
     } else return null;
     const program = if (sv.tool.ran_len > 0) sv.tool.program() else sv.argv[0];
     const state = if (sv.gave_up) "not running" else switch (sv.client.state) {
@@ -1354,6 +1494,9 @@ fn mourn(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
         s.hover = .{};
     }
     if (s.completion.server == sv) s.completion.free();
+    for (s.completion.others[0..s.completion.others_len]) |*o| if (o.server == sv) {
+        o.id = null;
+    };
     s.drop(sv, null);
     const now = f.time_ms;
     var kept: usize = 0;
@@ -1484,13 +1627,13 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             s.definition = null;
             // Only for the text and caret it was asked at.
             if (asked.doc.editor.buffer.log.items.len != asked.ops) return;
-            const sel = asked.doc.editor.selectionsOf(Buffer.local) catch return;
+            const sel = asked.doc.editor.selectionsOf(asked.author) catch return;
             if (sel.caret(&asked.doc.editor.buffer, 0) != asked.at) return;
             const uri = d.uri orelse {
                 s.notice = .{ .severity = .info, .text = "No definition found." };
                 return;
             };
-            var j: Jump = .{ .path = "", .start = 0, .end = 0 };
+            var j: Jump = .{ .path = "", .start = 0, .end = 0, .peek = asked.peek };
             const path = zui.portal.open_uri.filePath(uri, &j.buf) orelse {
                 s.notice = .{ .severity = .info, .text = "The definition isn't in a file here." };
                 return;
@@ -1513,19 +1656,24 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
         },
         .completion => |cv| {
             const c = &s.completion;
-            if (c.server != sv or c.id != cv.id) return;
-            const doc = c.doc.?;
-            const found = s.entryOf(doc) orelse return c.free();
-            if (found[0] != sv) return c.free();
-            const m = &(found[1].lsp.mirror orelse return c.free());
+            // The main server's answer, or an add-on's (#403).
+            const other = for (c.others[0..c.others_len]) |*o| {
+                if (o.server == sv and o.id != null and o.id.? == cv.id) break o;
+            } else null;
+            if (other == null and (c.server != sv or c.id != cv.id)) return;
+            if (other) |o| o.id = null else c.id = null;
+            const doc = c.doc orelse return;
+            const entry = entryIn(sv, doc) orelse return;
+            const m = &(entry.lsp.mirror orelse return);
             const b = &doc.editor.buffer;
-            const since = found[1].lsp.sent;
+            const since = entry.lsp.sent;
             const enc = sv.client.caps.encoding;
-            var arena: std.heap.ArenaAllocator = .init(s.gpa);
-            errdefer arena.deinit();
-            const a = arena.allocator();
-            const items = try a.alloc(Completion.Item, cv.items.len);
-            for (cv.items, items) |it, *out| {
+            if (c.arena == null) c.arena = .init(s.gpa);
+            const a = c.arena.?.allocator();
+            const before = c.items.len;
+            const items = try a.alloc(Completion.Item, before + cv.items.len);
+            @memcpy(items[0..before], c.items);
+            for (cv.items, items[before..]) |it, *out| {
                 const extra = try a.alloc(Completion.Edit, it.extra.len);
                 for (it.extra, extra) |x, *o| o.* = .{
                     .from = b.follow(position.offset(m, x.range.start, enc), .left, since),
@@ -1548,8 +1696,10 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
                     .extra = extra,
                 };
             }
-            // By the server's order (sortText), then the label.
-            std.mem.sort(Completion.Item, items, {}, struct {
+            // By the server's order (sortText), then the label; a later
+            // answer's after those already listed, so the rows the view
+            // shows keep their indices (#481 review).
+            std.mem.sort(Completion.Item, items[before..], {}, struct {
                 fn lt(_: void, x: Completion.Item, y: Completion.Item) bool {
                     return switch (std.mem.order(u8, x.sort, y.sort)) {
                         .lt => true,
@@ -1558,10 +1708,8 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
                     };
                 }
             }.lt);
-            c.id = null;
-            c.arena = arena;
             c.items = items;
-            c.incomplete = cv.incomplete;
+            c.incomplete = c.incomplete or cv.incomplete;
             c.serial +%= 1;
         },
         .references => |rv| {
@@ -1897,6 +2045,8 @@ pub const Set = struct {
     download: ?Download = null,
     /// What runs its plugin's own copy (#259).
     runtime: ?runtime_.Kind = null,
+    /// An add-on's `<plugin>:<server>` (#403).
+    add_on: ?[]const u8 = null,
 
     /// The program and its arguments: `binary.path` in the command's
     /// first place, `binary.args` in the rest's.
@@ -3729,4 +3879,162 @@ test "watchIn (#379 review): with zui's watches full, a server's stdin takes its
     watchIn(&sources, &sv);
     try std.testing.expectEqual(-1, sv.watched_to);
     try std.testing.expectEqual(pipes[1][0], sv.watched_err);
+}
+
+/// Two fakes, launched by program: `addon` the second, any other the first.
+const TwoFakes = struct {
+    main: *fake.Fake,
+    addon: fake.Fake,
+
+    fn launch(t: *TwoFakes) Client.Launch {
+        return .{ .ctx = t, .call = call };
+    }
+
+    fn call(ctx: *anyopaque, argv: []const []const u8, tool: ?*Client.Tool) Client.LaunchError!Client.Pipes {
+        const t: *TwoFakes = @ptrCast(@alignCast(ctx));
+        const into = if (argv.len > 0 and std.mem.eql(u8, argv[0], "addon")) &t.addon else t.main;
+        return into.launch().call(into, argv, tool);
+    }
+};
+
+test "add-ons (#403): a file's add-on server runs beside its own: both told of it and its edits, diagnostics kept apart, completions merged; hover only the main's; one dying leaves the other" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    // The main server a plugin's, with settings of its own.
+    const plugin = @import("../plugin.zig");
+    const props = [_]plugin.Setting{.{ .key = "css.mainOnly", .default = .{ .boolean = true }, .server = "css-ls" }};
+    const p: plugin.Plugin = .{ .id = "css", .name = "CSS", .version = "1", .path = "/p", .source = .user, .settings = .{ .properties = &props } };
+    const enabled = [_]*const plugin.Plugin{&p};
+    const mains = [_]@import("../config.zig").LanguageServer{.{ .language = "css", .command = &.{"main"}, .file_types = &.{".css"}, .plugin = "css", .server = "css-ls" }};
+    r.config.enabled = &enabled;
+    r.config.language_servers = &mains;
+    var two: TwoFakes = .{ .main = &r.f, .addon = .init(testing.allocator) };
+    defer two.addon.deinit();
+    r.s.launch = two.launch();
+    const add_ons = [_]@import("../config.zig").LanguageServer{.{ .language = "css", .command = &.{"addon"}, .file_types = &.{".css"}, .plugin = "emmet", .server = "emmet", .add_on = true, .add_on_name = "emmet:emmet" }};
+    r.config.add_ons = &add_ons;
+    const g = &two.addon;
+    const o = try r.open("a.css", "a { }");
+    try r.frame(0);
+    try testing.expectEqual(1, r.f.launches);
+    try testing.expectEqual(1, g.launches);
+    // Both answer initialize; both get the file.
+    const completes = "{\"capabilities\":{\"textDocumentSync\":2,\"completionProvider\":{},\"hoverProvider\":true}}";
+    try r.frame(0);
+    g.flush();
+    _ = try g.received();
+    const gi = (try g.named(g.seen.items, "initialize"))[0];
+    try g.send(try std.fmt.allocPrint(r.arena.allocator(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}", .{ gi.object.get("id").?.integer, completes }));
+    try r.answerInit(completes);
+    for (0..3) |_| {
+        g.flush();
+        try r.frame(0);
+        _ = try g.received();
+    }
+    try testing.expectEqual(1, r.count("textDocument/didOpen"));
+    try testing.expectEqual(1, (try g.named(g.seen.items, "textDocument/didOpen")).len);
+    // An edit reaches both.
+    try o.doc.editor.buffer.edit(0, &.{.{ .from = 4, .to = 4, .text = "x" }});
+    try r.frame(0);
+    _ = try g.received();
+    try testing.expect(r.count("textDocument/didChange") >= 1);
+    try testing.expect((try g.named(g.seen.items, "textDocument/didChange")).len >= 1);
+    // Diagnostics from each, apart.
+    var uri_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    const uri = try std.fmt.bufPrint(&uri_buf, "file://{s}/a.css", .{r.s.root});
+    const diag = "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":\"{s}\",\"diagnostics\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":1}}}},\"message\":\"{s}\"}}]}}}}";
+    try r.f.send(try std.fmt.allocPrint(r.arena.allocator(), diag, .{ uri, "main says" }));
+    try g.send(try std.fmt.allocPrint(r.arena.allocator(), diag, .{ uri, "addon says" }));
+    try r.frame(0);
+    try r.frame(0);
+    try testing.expectEqualStrings("main says", only(&o.doc.editor.decorations, "lsp:css")[0].message);
+    try testing.expectEqualStrings("addon says", only(&o.doc.editor.decorations, "lsp:css:emmet:emmet")[0].message);
+    // Completion asked of both, merged as they come.
+    try testing.expect(try r.s.askCompletion(&o.doc, 1, null));
+    try r.frame(0);
+    _ = try g.received();
+    const mid = (try r.last("textDocument/completion")).object.get("id").?.integer;
+    const gc = try g.named(g.seen.items, "textDocument/completion");
+    const gid = gc[gc.len - 1].object.get("id").?.integer;
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"label\":\"zulu\"}}]}}", .{mid});
+    try testing.expect(r.s.completion.waiting());
+    try g.send(try std.fmt.allocPrint(r.arena.allocator(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"label\":\"alpha\"}}]}}", .{gid}));
+    try r.frame(0);
+    try testing.expect(!r.s.completion.waiting());
+    try testing.expectEqual(2, r.s.completion.items.len);
+    // The first answer's rows keep their places (#481 review).
+    try testing.expectEqualStrings("zulu", r.s.completion.items[0].label);
+    try testing.expectEqualStrings("alpha", r.s.completion.items[1].label);
+    // Hover goes to the main server alone.
+    const hovers = (try g.named(g.seen.items, "textDocument/hover")).len;
+    try testing.expect(try r.s.askHover(&o.doc, 1, true));
+    try r.frame(0);
+    _ = try g.received();
+    try testing.expectEqual(1, r.count("textDocument/hover"));
+    try testing.expectEqual(hovers, (try g.named(g.seen.items, "textDocument/hover")).len);
+    // The main server's settings are its, never the add-on's.
+    for (r.s.servers.items) |sv| {
+        const conf = sv.client.configuration;
+        if (sv.add_on == null) {
+            const text = try std.json.Stringify.valueAlloc(r.arena.allocator(), conf.?.value, .{});
+            try testing.expect(std.mem.indexOf(u8, text, "mainOnly") != null);
+        } else try testing.expect(conf == null);
+    }
+    // The add-on dies: the main's decorations stay.
+    g.closeOut();
+    try r.frame(0);
+    try r.frame(0);
+    try testing.expectEqual(0, only(&o.doc.editor.decorations, "lsp:css:emmet:emmet").len);
+    try testing.expectEqualStrings("main says", only(&o.doc.editor.decorations, "lsp:css")[0].message);
+    // Its plugin turned off (#481 review): stopped, not asked again.
+    r.config.add_ons = &.{};
+    try r.s.reconfigure(null);
+    try testing.expectEqual(1, r.s.servers.items.len);
+    try testing.expect(r.s.servers.items[0].add_on == null);
+    try testing.expect(!try r.s.askCompletion(&o.doc, 1, null) or r.s.completion.others_len == 0);
+}
+
+test "add-ons (#481 review): two plugins' add-ons of the same server name are two servers" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{\"language_servers\":{\"css\":null}}");
+    defer r.deinit();
+    var two: TwoFakes = .{ .main = &r.f, .addon = .init(testing.allocator) };
+    defer two.addon.deinit();
+    r.s.launch = two.launch();
+    const add_ons = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "css", .command = &.{"addon"}, .file_types = &.{".css"}, .plugin = "one", .server = "server", .add_on = true, .add_on_name = "one:server" },
+        .{ .language = "css", .command = &.{"addon"}, .file_types = &.{".css"}, .plugin = "two", .server = "server", .add_on = true, .add_on_name = "two:server" },
+    };
+    r.config.add_ons = &add_ons;
+    _ = try r.open("a.css", "a { }");
+    try r.frame(0);
+    try testing.expectEqual(2, two.addon.launches);
+    try testing.expectEqual(2, r.s.servers.items.len);
+    try testing.expectEqualStrings("lsp:css:one:server", r.s.servers.items[0].source);
+    try testing.expectEqualStrings("lsp:css:two:server", r.s.servers.items[1].source);
+}
+
+test "add-ons (#481 review): one no longer among a file's add-ons lets the file go" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{\"language_servers\":{\"css\":null}}");
+    defer r.deinit();
+    const first = [_]@import("../config.zig").LanguageServer{.{ .language = "css", .command = &.{"addon"}, .file_types = &.{".css"}, .plugin = "one", .server = "s", .add_on = true, .add_on_name = "one:s" }};
+    r.config.add_ons = &first;
+    const o = try r.open("a.css", "a { }");
+    try r.frame(0);
+    try r.answerInit("{\"capabilities\":{\"textDocumentSync\":2}}");
+    try testing.expectEqual(1, r.count("textDocument/didOpen"));
+    try testing.expectEqual(1, r.s.servers.items[0].docs.items.len);
+    try o.doc.editor.decorations.set(&o.doc.editor.buffer, r.s.servers.items[0].source, &.{.{ .from = 0, .to = 1, .tone = .warning, .message = "old" }});
+    // Its file types now another's: closed on it, its decorations gone.
+    const other = [_]@import("../config.zig").LanguageServer{.{ .language = "css", .command = &.{"addon"}, .file_types = &.{".scss"}, .plugin = "one", .server = "s", .add_on = true, .add_on_name = "one:s" }};
+    r.config.add_ons = &other;
+    try r.frame(0);
+    try testing.expectEqual(1, r.count("textDocument/didClose"));
+    try testing.expectEqual(0, r.s.servers.items[0].docs.items.len);
+    try testing.expectEqual(0, only(&o.doc.editor.decorations, "lsp:css:one:s").len);
 }

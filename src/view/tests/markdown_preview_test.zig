@@ -273,3 +273,66 @@ test "markdown preview (#394): it belongs to its file: another file in the group
     try std.testing.expect(h.view.md_preview_shown);
     _ = nodeOf(&h.ui, .tab, "Preview doc.md") orelse return error.TestNoTabName;
 }
+
+test "markdown preview (#395): editor actions at the strip's end: Open Preview pressed while it shows, Open Preview to the Side; none for other files" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &path_buf, doc);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    const toggle = nodeOf(&h.ui, .toggle_button, "Markdown Preview") orelse return error.TestNoAction;
+    try std.testing.expect(!toggle.state.pressed);
+    h.clickNode(.toggle_button, "Markdown Preview");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.md_preview_shown);
+    try std.testing.expect((nodeOf(&h.ui, .toggle_button, "Markdown Preview") orelse return error.TestNoAction).state.pressed);
+    // Pressed again: the source.
+    h.clickNode(.toggle_button, "Markdown Preview");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.md_preview_shown);
+    // Beside it: a second group with the preview.
+    h.clickNode(.button, "Open Preview to the Side");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .document, "Preview") orelse return error.TestNoSidePreview;
+    // Another file: no actions.
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "app.ts", .data = "const a = 1;\n" });
+    var ts_buf: [std.fs.max_path_bytes]u8 = undefined;
+    @import("../groups.zig").focus(&h.view, 0);
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&ts_buf, "{s}/app.ts", .{h.view.project.root})));
+    try h.frame();
+    try h.frame();
+    var n: usize = 0;
+    for (h.ui.semantics) |node| n += @intFromBool(node.role == .toggle_button and std.mem.eql(u8, node.label, "Markdown Preview"));
+    // The preview's group still shows doc.md's; the text's group, none.
+    try std.testing.expect(n <= 1);
+}
+
+test "markdown preview (#481 review): a narrow strip keeps its actions within the half it gives them, the first ones kept" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &path_buf, doc);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    const tabs = nodeOf(&h.ui, .tab, "doc.md") orelse return error.TestNoTab;
+    // As wide as one action's cell and a half past the tabs' start: room for one.
+    const strip_x = tabs.bounds.x;
+    const cell = tabs.bounds.h;
+    try h.w.resize(@intFromFloat(strip_x + 3 * cell), h.w.height, 1);
+    try h.frame();
+    try h.frame();
+    const toggle = nodeOf(&h.ui, .toggle_button, "Markdown Preview") orelse return error.TestNoAction;
+    const width: f32 = @floatFromInt(h.w.width);
+    try std.testing.expect(toggle.bounds.x >= width - (width - strip_x) / 2);
+    try std.testing.expect(nodeOf(&h.ui, .button, "Open Preview to the Side") == null);
+}

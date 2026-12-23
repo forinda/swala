@@ -351,3 +351,69 @@ test "lsp: the problems panel lists every source's problems; Enter goes to one; 
     try r.frame();
     try std.testing.expectEqual(22, r.range()[0]);
 }
+
+test "lsp (#481 review): an agent's peek_definition at its own caret, its reply kept though the person's caret is elsewhere" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const a = root_buf[0..try r.tmp.dir.realPathFile(std.testing.io, "a.zig", &root_buf)];
+    const def = try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}}}}", .{a});
+    try r.view.runLocal(.{ .select = .{ .tail = 0, .head = 0 } });
+    try r.view.editor.run(7, .{ .select = .{ .tail = 26, .head = 26 } });
+    try r.frame();
+    _ = try commands.run(&r.view, r.arena.allocator(), 7, "peek_definition", null);
+    try r.frame();
+    const asked = (try r.last("textDocument/definition")).object.get("params").?.object.get("position").?.object;
+    try std.testing.expectEqual(1, asked.get("line").?.integer);
+    try std.testing.expectEqual(11, asked.get("character").?.integer);
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    _ = nodeOf(&r.ui, .region, "Peek: a.zig, line 1") orelse return error.TestNoPeek;
+}
+
+test "lsp (#402): Alt+F12 peeks at the definition below the caret's line, the caret left; Escape closes it; Enter opens it as F12; Ctrl+click goes there" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const a = root_buf[0..try r.tmp.dir.realPathFile(std.testing.io, "a.zig", &root_buf)];
+    const def = try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}}}}", .{a});
+    try r.view.runLocal(.{ .select = .{ .tail = 26, .head = 26 } });
+    r.key(.f12, .{ .alt = true });
+    try r.frame();
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    const panel = nodeOf(&r.ui, .region, "Peek: a.zig, line 1") orelse return error.TestNoPeek;
+    try std.testing.expect(std.mem.indexOf(u8, panel.value, "const abc = 1;") != null);
+    try std.testing.expect(panel.state.focused);
+    try std.testing.expectEqual([2]usize{ 26, 26 }, r.range());
+    r.key(.escape, .{});
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(nodeOf(&r.ui, .region, "Peek: a.zig, line 1") == null);
+    try std.testing.expect(nodeOf(&r.ui, .document, "text").?.state.focused);
+    try std.testing.expectEqual([2]usize{ 26, 26 }, r.range());
+    // Again, then Enter: the definition selected, as F12 does.
+    r.key(.f12, .{ .alt = true });
+    try r.frame();
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    r.key(.enter, .{});
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(nodeOf(&r.ui, .region, "Peek: a.zig, line 1") == null);
+    try std.testing.expectEqual([2]usize{ 6, 9 }, r.range());
+    // Ctrl+click on a name: its definition, as F12.
+    const p = r.at(1, 11.5);
+    r.w.inject(.{ .pointer_motion = p });
+    r.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = p.x, .y = p.y, .mods = .{ .ctrl = true } } });
+    r.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = p.x, .y = p.y, .mods = .{ .ctrl = true } } });
+    try r.frame();
+    try std.testing.expect(nodeOf(&r.ui, .document, "text").?.state.busy); // asked
+    try std.testing.expect(r.range()[0] > 14);
+    try r.answer("textDocument/definition", def);
+    try std.testing.expectEqual([2]usize{ 6, 9 }, r.range());
+}

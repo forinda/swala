@@ -332,7 +332,7 @@ pub fn familiesOf(gpa: std.mem.Allocator, entries: []const zui.fonts.discovery.E
 
 /// The font setting's families (#267): the first, the second (the
 /// fallback; "" for none) and the rest as written.
-fn fontParts(font: []const u8) [3][]const u8 {
+pub fn fontParts(font: []const u8) [3][]const u8 {
     var it = std.mem.splitScalar(u8, font, ',');
     const first = std.mem.trim(u8, it.next() orelse "", " ");
     const second = std.mem.trim(u8, it.next() orelse "", " ");
@@ -340,7 +340,7 @@ fn fontParts(font: []const u8) [3][]const u8 {
 }
 
 /// The font setting from its parts, empty ones left out.
-fn fontJoined(a: std.mem.Allocator, parts: [3][]const u8) ![]const u8 {
+pub fn fontJoined(a: std.mem.Allocator, parts: [3][]const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     for (parts) |p| {
         const t = std.mem.trim(u8, p, " ");
@@ -445,8 +445,8 @@ const RowName = struct { title: []const u8, key: []const u8 };
 const Section = struct { title: []const u8, rows: []const RowName };
 const sections = [_]Section{
     .{ .title = "Editor", .rows = &.{ .{ .title = "Font size", .key = "font_size" }, .{ .title = "Tab width", .key = "tab_width" }, .{ .title = "Line numbers", .key = "line_numbers" }, .{ .title = "Keymap", .key = "keymap_preset" } } },
-    .{ .title = "Appearance", .rows = &.{ .{ .title = "Theme", .key = "theme" }, .{ .title = "Style", .key = "theme" }, .{ .title = "High contrast theme", .key = "theme_high_contrast" }, .{ .title = "File icons", .key = "icon_set" } } },
-    .{ .title = "Font", .rows = &.{ .{ .title = "Editor font", .key = "font" }, .{ .title = "Show only monospaced fonts", .key = "font" }, .{ .title = "Fallback font", .key = "font" }, .{ .title = "Interface font", .key = "ui_font" }, .{ .title = "Interface font size", .key = "ui_font_size" } } },
+    .{ .title = "Appearance", .rows = &.{ .{ .title = "Theme", .key = "theme" }, .{ .title = "Style", .key = "theme" }, .{ .title = "High contrast theme", .key = "theme_high_contrast" }, .{ .title = "File icons", .key = "icon_set" }, .{ .title = "Interface font", .key = "ui_font" }, .{ .title = "Interface font size", .key = "ui_font_size" } } },
+    .{ .title = "Font", .rows = &.{ .{ .title = "Editor font", .key = "font" }, .{ .title = "Show only monospaced fonts", .key = "font" }, .{ .title = "Fallback font", .key = "font" } } },
     .{ .title = "Terminal", .rows = &.{ .{ .title = "Terminal font", .key = "terminal.font" }, .{ .title = "Terminal font size", .key = "terminal.font_size" }, .{ .title = "Default profile", .key = "terminal.default_profile" } } },
 };
 
@@ -1046,6 +1046,37 @@ pub const Window = struct {
                 out.wrote = w.write(ctx, "icon_set", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(sets.items[set_now], .{})})) or out.wrote;
             if (c.from.icon_set == .user and !locked and hit(q, "File icons", "icon_set") and try look.buttonRow(@src(), "Reset file icons", .{}))
                 out.wrote = w.write(ctx, "icon_set", null) or out.wrote;
+            // The interface's font (#366), here where it's looked for
+            // (#399): the bundled Inter unless set.
+            const inter = "Inter (default)";
+            const ui_hash = if (c.ui_font) |t| std.hash.Wyhash.hash(0, t) else 0;
+            if (ui_hash != w.ui_font_from) {
+                w.ui_font.clearRetainingCapacity();
+                try w.ui_font.appendSlice(ctx.gpa, c.ui_font orelse inter);
+                w.ui_font_from = ui_hash;
+            }
+            if (hit(q, "Interface font", "ui_font")) {
+                var faces: std.ArrayList([]const u8) = .empty;
+                try faces.append(a, inter);
+                for (ctx.fonts) |fam| try faces.append(a, fam.name);
+                const ui_sub = if (c.ui_font == null) "The bundled Inter, for menus, panels and dialogs" else try keyed(a, c.from.ui_font, "ui_font");
+                const uf = try look.comboboxRow(@src(), "Interface font", ctx.gpa, &w.ui_font, faces.items, .{ .subtitle = ui_sub, .disabled = locked }, .{ .allow_custom = true });
+                if (uf.changes.len > 0 and !locked) {
+                    const v = std.mem.trim(u8, w.ui_font.items, " ");
+                    if (v.len == 0 or std.mem.eql(u8, v, inter)) {
+                        out.wrote = w.write(ctx, "ui_font", "null") or out.wrote;
+                    } else out.wrote = w.write(ctx, "ui_font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(v, .{})})) or out.wrote;
+                    w.ui_font_from = 1;
+                }
+            }
+            var ui_size: f64 = c.options.ui_font_size orelse 14;
+            const ui_size_sub = if (c.options.ui_font_size == null) "Default" else try keyed(a, c.from.ui_font_size, "ui_font_size");
+            if (hit(q, "Interface font size", "ui_font_size") and try look.spinRow(@src(), "Interface font size", &ui_size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = ui_size_sub, .disabled = locked }))
+                out.wrote = w.write(ctx, "ui_font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(ui_size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
+            if (c.from.ui_font == .user and !locked and hit(q, "Interface font", "ui_font") and try look.buttonRow(@src(), "Reset interface font", .{}))
+                out.wrote = w.write(ctx, "ui_font", null) or out.wrote;
+            if (c.from.ui_font_size == .user and !locked and hit(q, "Interface font size", "ui_font_size") and try look.buttonRow(@src(), "Reset interface font size", .{}))
+                out.wrote = w.write(ctx, "ui_font_size", null) or out.wrote;
             y += try flatEnd(&look) + gap;
         }
 
@@ -1089,36 +1120,6 @@ pub const Window = struct {
                     out.wrote = w.write(ctx, "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(try fontJoined(a, .{ parts[0], v, parts[2] }), .{})})) or out.wrote;
                 }
             }
-            // The interface's (#366): the bundled Inter unless set.
-            const inter = "Inter (default)";
-            const ui_hash = if (c.ui_font) |t| std.hash.Wyhash.hash(0, t) else 0;
-            if (ui_hash != w.ui_font_from) {
-                w.ui_font.clearRetainingCapacity();
-                try w.ui_font.appendSlice(ctx.gpa, c.ui_font orelse inter);
-                w.ui_font_from = ui_hash;
-            }
-            if (hit(q, "Interface font", "ui_font")) {
-                var faces: std.ArrayList([]const u8) = .empty;
-                try faces.append(a, inter);
-                try faces.appendSlice(a, all.items[1..]);
-                const ui_sub = if (c.ui_font == null) "The bundled Inter, for menus, panels and dialogs" else try keyed(a, c.from.ui_font, "ui_font");
-                const uf = try fg.comboboxRow(@src(), "Interface font", ctx.gpa, &w.ui_font, faces.items, .{ .subtitle = ui_sub, .disabled = locked }, .{ .allow_custom = true });
-                if (uf.changes.len > 0 and !locked) {
-                    const v = std.mem.trim(u8, w.ui_font.items, " ");
-                    if (v.len == 0 or std.mem.eql(u8, v, inter)) {
-                        out.wrote = w.write(ctx, "ui_font", "null") or out.wrote;
-                    } else out.wrote = w.write(ctx, "ui_font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(v, .{})})) or out.wrote;
-                    w.ui_font_from = 1;
-                }
-            }
-            var ui_size: f64 = c.options.ui_font_size orelse 14;
-            const ui_size_sub = if (c.options.ui_font_size == null) "Default" else try keyed(a, c.from.ui_font_size, "ui_font_size");
-            if (hit(q, "Interface font size", "ui_font_size") and try fg.spinRow(@src(), "Interface font size", &ui_size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = ui_size_sub, .disabled = locked }))
-                out.wrote = w.write(ctx, "ui_font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(ui_size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
-            if (c.from.ui_font == .user and !locked and hit(q, "Interface font", "ui_font") and try fg.buttonRow(@src(), "Reset interface font", .{}))
-                out.wrote = w.write(ctx, "ui_font", null) or out.wrote;
-            if (c.from.ui_font_size == .user and !locked and hit(q, "Interface font size", "ui_font_size") and try fg.buttonRow(@src(), "Reset interface font size", .{}))
-                out.wrote = w.write(ctx, "ui_font_size", null) or out.wrote;
             if (c.from.font == .user and !locked and hit(q, "Editor font", "font") and try fg.buttonRow(@src(), "Reset font", .{})) {
                 out.wrote = w.write(ctx, "font", null) or out.wrote;
                 w.font_from = 0; // the font below shows in the fields
@@ -1835,6 +1836,32 @@ test "font picker (#267): the installed families, monospaced only by default, mo
     try testing.expectEqualStrings("JetBrains Mono", h.config.font);
 }
 
+test "font picker (#399): opened on a family it doesn't list, every installed family is offered, not \"No matches\"" {
+    // ponytail: zui v0.12.0's combobox opens filtered by its text; fixed
+    // on zui's main (z-ui#845), passing with `--fork=../z-ui`. Taken out
+    // with the move to zui v0.13.0.
+    if (true) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("{ \"font\": \"Iosevka Term\" }", null);
+    defer h.deinit();
+    h.fonts = &test_fonts;
+    try h.frame();
+    try h.click(.combobox, "Editor font");
+    press(&h, .down, .{ .alt = true });
+    try h.frame();
+    try h.frame();
+    var buf: [8][]const u8 = undefined;
+    try testing.expectEqual(3, listItems(&h, &buf).len);
+    press(&h, .escape, .{});
+    try h.frame();
+    // The interface's too.
+    try h.click(.combobox, "Interface font");
+    press(&h, .down, .{ .alt = true });
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(4, listItems(&h, &buf).len);
+}
+
 test "terminal font (#310): Same as the editor by default; a family picked or a size set is written; Reset takes them out" {
     var h: Harness = undefined;
     try h.init("{ \"font_size\": 15 }", null);
@@ -2324,8 +2351,9 @@ test "search (#344): every setting by title and key, plugins' too; sections with
     try testing.expect(h.node(.treeitem, "Editor (1)") != null);
     try testing.expect(h.node(.treeitem, "Terminal (1)") != null);
     try testing.expect(h.node(.spinbutton, "Interface font size") != null); // #366
-    try testing.expect(h.node(.treeitem, "Font (1)") != null);
-    try testing.expect(h.node(.treeitem, "Appearance") == null and h.node(.treeitem, "Appearance (0)") == null);
+    // Under Appearance, where it's looked for (#399).
+    try testing.expect(h.node(.treeitem, "Appearance (1)") != null);
+    try testing.expect(h.node(.treeitem, "Font") == null and h.node(.treeitem, "Font (0)") == null);
     try testing.expect(h.node(.status, "3 settings found") != null);
     try testing.expect(h.node(.group, "Pet panel") == null);
     // By key, and a plugin's setting.

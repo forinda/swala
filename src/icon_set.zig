@@ -10,7 +10,8 @@
 //! (gitignore-style, project/glob.zig: without a `/` the name at any
 //! depth, a leading `/` anchored, a trailing one folders only), then its
 //! whole name's, its type's (the longest suffix from a dot), its
-//! language's (by name, languages.detect), then the set's default; a
+//! language's (config.json's `file_types` first, `Set.useFileTypes`, #386;
+//! then by name, languages.detect), then the set's default; a
 //! folder's a rule's, its name's (open: its open one first), then the
 //! default (open: `folder_open` first). Under a light theme an icon with
 //! a light variant is drawn as that. The maps are hash maps built once;
@@ -25,6 +26,7 @@ const zui = @import("zui");
 const plugin = @import("plugin.zig");
 const glob = @import("project/glob.zig");
 const languages = @import("syntax/languages.zig");
+const config = @import("config.zig");
 
 const log = std.log.scoped(.plugins);
 const Icon = zui.icons.Icon;
@@ -47,6 +49,16 @@ pub const Set = struct {
     icons: std.StringHashMapUnmanaged(?zui.icons.Loaded) = .empty,
     /// How many icons were loaded (tried), for tests.
     loads: usize = 0,
+    /// config.json's associations (#386), borrowed from the config in
+    /// force: given again by each reload.
+    file_types: []const config.FileType = &.{},
+
+    /// The associations a file's language is found by first (#386); the
+    /// answers kept are dropped, so none is from the old ones.
+    pub fn useFileTypes(s: *Set, types: []const config.FileType) void {
+        s.file_types = types;
+        s.dropAnswers();
+    }
 
     /// Reads `def`'s set file.
     pub fn open(gpa: std.mem.Allocator, io: std.Io, p: *const plugin.Plugin, def: *const plugin.IconSet) !Set {
@@ -99,11 +111,15 @@ pub const Set = struct {
     pub const max_answers = 8192;
 
     fn answer(s: *Set, q: Query) []const u8 {
+        // config.json's file types first: a key that can't be made only
+        // goes uncached, never without them.
+        var with = q;
+        if (with.language == null and !q.folder) with.language = config.languageIn(s.file_types, q.name);
         var small: [512]u8 = undefined;
-        const key = q.key(&small, s.gpa) orelse return s.index.lookup(q);
+        const key = q.key(&small, s.gpa) orelse return s.index.lookup(with);
         defer if (key.ptr != &small) s.gpa.free(key);
         if (s.answers.get(key)) |icon| return icon;
-        const icon = s.index.lookup(q);
+        const icon = s.index.lookup(with);
         if (s.answers.count() >= max_answers) s.dropAnswers();
         const owned = s.gpa.dupe(u8, key) catch return icon;
         s.answers.put(s.gpa, owned, icon) catch s.gpa.free(owned);
@@ -129,6 +145,8 @@ pub const Query = struct {
     open: bool = false,
     /// The theme's variant is light.
     light: bool = false,
+    /// Its language when config.json names it (#386), before the name's.
+    language: ?*const languages.Language = null,
 
     /// Flags and the path (else the name) as one key, in `buf` when it
     /// fits, else allocated (`buf` then holds none of it); null when out of
@@ -266,7 +284,7 @@ pub const Index = struct {
         while (i < name.len) : (i += 1) if (name[i] == '.') {
             if (x.types.get(name[i..])) |icon| return icon;
         };
-        if (x.languages.count() > 0) if (languages.detect(q.name, "")) |l| {
+        if (x.languages.count() > 0) if (q.language orelse languages.detect(q.name, "")) |l| {
             for (l.names) |n| {
                 if (n.len > lower.len) continue;
                 if (x.languages.get(std.ascii.lowerString(&lower, n))) |icon| return icon;
@@ -577,4 +595,40 @@ test "a set named in config.json: in full, or alone while one plugin has it; els
     try testing.expect(find(&.{ &a, &b }, "seti") == null); // two have it
     try testing.expect(find(&.{&a}, "c:seti") == null); // gone or off
     try testing.expect(find(&.{&a}, "a:nope") == null);
+}
+
+test "config.json's file_types give a file its language's icon (#386), and a reload changes it" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var def: plugin.IconSet = undefined;
+    var p: plugin.Plugin = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var s = try testSet(&tmp, set_json, &def, &p, &buf);
+    defer {
+        s.deinit();
+        testing.allocator.free(def.set);
+    }
+    var files = def.files;
+    files.languages = &.{.{ .key = "zig", .icon = "zig" }};
+    s.index.deinit();
+    s.index = try .init(testing.allocator, files);
+    // Unknown by name: the set's default.
+    try testing.expect(s.iconAt(.{ .name = "Zonfile" }) != null);
+    try testing.expectEqualStrings("file", s.answer(.{ .name = "Zonfile" }));
+    s.useFileTypes(&.{.{ .pattern = "Zonfile", .language = "zig" }});
+    try testing.expectEqualStrings("zig", s.answer(.{ .name = "Zonfile" }));
+    // A path too long for the key's buffer, with no memory for one
+    // (#481 review): answered uncached, the file type still taken.
+    var long_buf: [607]u8 = undefined;
+    @memset(long_buf[0..600], 'd');
+    @memcpy(long_buf[600..], "Zonfile");
+    const long: []const u8 = &long_buf;
+    const gpa = s.gpa;
+    var failing: std.testing.FailingAllocator = .init(gpa, .{ .fail_index = 0 });
+    s.gpa = failing.allocator();
+    try testing.expectEqualStrings("zig", s.answer(.{ .name = "Zonfile", .path = long }));
+    s.gpa = gpa;
+    // Reloaded without it: the answer kept isn't.
+    s.useFileTypes(&.{});
+    try testing.expectEqualStrings("file", s.answer(.{ .name = "Zonfile" }));
 }

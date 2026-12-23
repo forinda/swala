@@ -161,6 +161,11 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                             v.terminals.cycle(a == .previous_tab);
                             continue;
                         }
+                        // The terminal's own zoom (#398), not the text's.
+                        if (a == .zoom_in or a == .zoom_out or a == .zoom_reset) {
+                            if (!(a == .zoom_reset and k.repeat)) terminalZoom(v, a);
+                            continue;
+                        }
                         if (try v.act(f, a, k, ei)) moved = true;
                         continue;
                     },
@@ -202,6 +207,11 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 if (sc.steps_y != 0) for (0..notches) |_| {
                     if (v.terminals.report(.press, if (up) .wheel_up else .wheel_down, at.x, at.y, v.mods)) told = true;
                 };
+                // Ctrl+wheel: the terminal's zoom (#398).
+                if (!told and v.mods.ctrl) {
+                    if (sc.steps_y < 0 or sc.y < 0) terminalZoom(v, .zoom_in) else if (sc.steps_y > 0 or sc.y > 0) terminalZoom(v, .zoom_out);
+                    continue;
+                }
                 if (!told) v.terminals.wheel(sc.steps_y);
                 continue;
             },
@@ -535,6 +545,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             f.focusAfter(ProjectPanel.queryId(f), ei);
         },
         .go_to_definition => if (!k.repeat) try v.goToDefinition(),
+        .peek_definition => if (!k.repeat) try @import("peek.zig").peekDefinition(v),
         .show_hover => if (!k.repeat) try v.showHover(),
         .find_references => if (!k.repeat) try v.findReferences(),
         .rename_symbol => if (!k.repeat) try v.renameSymbol(),
@@ -557,6 +568,8 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .toggle_output => if (!k.repeat) try v.toggleOutput(),
         .toggle_maximized_panel => if (!k.repeat) try v.toggleMaximizedPanel(),
         .select_theme => if (!k.repeat) try v.selectTheme(),
+        .select_font => if (!k.repeat) try v.selectFont(),
+        .select_ui_font => if (!k.repeat) try v.selectUiFont(),
         .reload_plugins => if (!k.repeat) try v.reloadPlugins(),
         .next_change => try goToChange(v, false),
         .previous_change => try goToChange(v, true),
@@ -1110,6 +1123,18 @@ fn setWindowZoom(v: *View, percent: u16) void {
 }
 
 /// The zoom at `percent`, said in a toast (a status for screen readers).
+/// The terminal's zoom a step (`zoom_in`, `zoom_out`) or back
+/// (`zoom_reset`), said as the text's is (#398).
+pub fn terminalZoom(v: *View, a: @import("../keymap.zig").Action) void {
+    v.terminal_zoom = switch (a) {
+        .zoom_in => @min(zoom_max, v.terminal_zoom + zoom_step),
+        .zoom_out => @max(zoom_min, v.terminal_zoom -| zoom_step),
+        else => 100,
+    };
+    var buf: [24]u8 = undefined;
+    _ = v.toasts.show(std.fmt.bufPrint(&buf, "Terminal {d}%", .{v.terminal_zoom}) catch unreachable, .{});
+}
+
 fn setZoom(v: *View, percent: u16) void {
     v.zoom = percent;
     var buf: [16]u8 = undefined;
@@ -1293,9 +1318,13 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         return false;
     }
     if (v.theme_pick.active) {
-        // Another list opened over it: the theme before back.
+        // Another list opened over it (fonts too): the theme before back.
         v.theme_pick.active = false;
         v.theme_pick.event = .cancel;
+    }
+    if (v.palette_mode == .fonts) {
+        try @import("font_pick.zig").build(v, f);
+        return false;
     }
     if (v.palette_mode == .symbols or v.palette_mode == .workspace_symbols) return lsp_info.buildPalette(v, f);
     if (v.palette_mode == .worktrees) {
@@ -1384,7 +1413,16 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         const was = v.group;
         groups.activate(v, k);
         try f.pushId(groups.scopeOf(v, k));
-        const changed = try v.buildTabs(f, strip);
+        // The shown file's actions at the strip's end (#395).
+        const acts_w = if (v.files != null) @min(strip.w / 2, @import("editor_actions.zig").width(v, strip.h)) else 0;
+        var tabs_rect = strip;
+        tabs_rect.w -= acts_w;
+        const changed = try v.buildTabs(f, tabs_rect);
+        if (acts_w > 0) if (try @import("editor_actions.zig").build(v, f, .{ .x = strip.x + strip.w - acts_w, .y = strip.y, .w = acts_w, .h = strip.h }, k)) |a| {
+            // Run next frame as its keys would, in this group.
+            v.menu_action = a;
+            f.redrawIn(0);
+        };
         f.popId();
         // A press on another group's strip (its tab already shown too).
         const pressed = for (f.events) |e| {

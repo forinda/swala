@@ -34,7 +34,8 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+Shift+P` | The command palette |
 | `Ctrl+Shift+F` | Project search |
 | `F8`, `Shift+F8` | Next, previous problem (`next_problem`, `previous_problem`) |
-| `F12` | Go to definition (`go_to_definition`) |
+| `F12` | Go to definition (`go_to_definition`); also Ctrl+click on a name |
+| `Alt+F12` | Peek at the definition (`peek_definition`): its lines in a panel below the caret's line, the file left as it is; the arrows and the wheel scroll it, Enter or a double click goes there, Escape closes it |
 | `Ctrl+K Ctrl+I` | What's at the caret (`show_hover`) |
 | `Shift+F12` | Where what's at the caret is used, in the References list (`find_references`) |
 | `F2` | Rename what's at the caret across files (`rename_symbol`) |
@@ -65,7 +66,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Alt+F5`, `Shift+Alt+F5` | The next, previous change against HEAD: the gutter's bars (`next_change`, `previous_change`) |
 | `Ctrl+Backslash` | The shown file in a new editor group right of the active one, with its own tabs (`split_editor`) |
 | `Ctrl+K V` | The shown Markdown file's preview beside it, following its scroll (`markdown_preview`) |
-| `Ctrl+Shift+V` | The shown Markdown file's preview in its place, or the text again (`markdown_preview_toggle`); the preview stays with that file: another file shown in the group is its text, and only Markdown files have a preview |
+| `Ctrl+Shift+V` | The shown Markdown file's preview in its place, or the text again (`markdown_preview_toggle`); the preview stays with that file: another file shown in the group is its text, and only Markdown files have a preview. The same, and the preview to the side, are buttons at the end of a Markdown file's tab strip (Markdown Preview, pressed while it shows; Open Preview to the Side) |
 | `P`, `R`, `E`, `S`, `F`, `D` | In the rebase list (a `git-rebase-todo`): the selected row's command pick, reword, edit, squash, fixup, drop, as in git's own editor |
 | `Alt+Up`, `Alt+Down` | In the rebase list: the selected row moved up or down |
 | `Ctrl+1`, `Ctrl+2`, `Ctrl+3`, `Ctrl+4` | The keys to the first to fourth editor group (`focus_group_1` to `focus_group_4`) |
@@ -74,7 +75,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+Alt+Z` | The change against HEAD at the caret, or the diff view's or Review Changes' selected row, back to HEAD's lines, unsaved (`revert_change`) |
 | `Ctrl+M` | Tab moves the focus between regions (as F6), shown in the status bar; again, it types a tab (`toggle_tab_moves_focus`) |
 | `Shift+Alt+F1` | Accessibility help: the keys for regions, the palette and Tab's mode (`show_accessibility_help`) |
-| `Ctrl+Equal`, `Ctrl+Minus`, `Ctrl+0` (and the keypad's `Ctrl+KpAdd`, `Ctrl+KpSubtract`, `Ctrl+Kp0`) | The text bigger, smaller, back to `font_size`: 10% steps from 50% to 300%, for this run; also Ctrl+wheel over the text (`zoom_in`, `zoom_out`, `zoom_reset`) |
+| `Ctrl+Equal`, `Ctrl+Minus`, `Ctrl+0` (and the keypad's `Ctrl+KpAdd`, `Ctrl+KpSubtract`, `Ctrl+Kp0`) | The text bigger, smaller, back to `font_size`: 10% steps from 50% to 300%, for this run; also Ctrl+wheel over the text (`zoom_in`, `zoom_out`, `zoom_reset`). With a terminal's keys, or Ctrl+wheel over it, the terminal's own zoom instead, the text's left as it is. A zoom other than 100% shows in the status bar ("Zoom 120%", "Terminal 110%"); pressed, it's back to 100% |
 | `Ctrl+Shift+Equal`, `Ctrl+Shift+Minus`, `Ctrl+Shift+0` | The whole window bigger, smaller, back to `window_zoom`: panels, popups and the settings window too, 10% steps from 50% to 300%, for this run (`window_zoom_in`, `window_zoom_out`, `window_zoom_reset`) |
 | `Ctrl+Shift+E` | Show the explorer and focus it (`focus_explorer`) |
 | `Ctrl+Shift+G` | Show or hide Source Control, what changed in the project's Git repository (`toggle_source_control`) |
@@ -160,7 +161,7 @@ registers other than `+`, visual block.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `find_references`, `rename_symbol`, `code_actions`, `trigger_signature_help`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline`, `format_document`, `format_selection`, `toggle_problems`, `toggle_output`, `toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `toggle_panel`, `toggle_maximized_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `revert_file`, `review_changes`, `stage_change`, `unstage_change`, `stage_file`, `unstage_file`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `rebase_list_toggle`, `rebase_onto`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `toggle_conceal`, `show_accessibility_help`, `open_settings`, `select_theme`, `reload_plugins`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `new_file_in_explorer`, `new_folder_in_explorer`, `refresh_explorer`, `collapse_explorer`, `toggle_source_control`, `show_plugins`, `trust_folder`, `restrict_folder`, `show_welcome`, `show_about`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `peek_definition`, `show_hover`, `find_references`, `rename_symbol`, `code_actions`, `trigger_signature_help`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline`, `format_document`, `format_selection`, `toggle_problems`, `toggle_output`, `toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `toggle_panel`, `toggle_maximized_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `revert_file`, `review_changes`, `stage_change`, `unstage_change`, `stage_file`, `unstage_file`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `rebase_list_toggle`, `rebase_onto`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `toggle_conceal`, `show_accessibility_help`, `open_settings`, `select_theme`, `select_font`, `select_ui_font`, `reload_plugins`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `new_file_in_explorer`, `new_folder_in_explorer`, `refresh_explorer`, `collapse_explorer`, `toggle_source_control`, `show_plugins`, `trust_folder`, `restrict_folder`, `show_welcome`, `show_about`, or `null` to unbind:
 
 ```jsonc
 {

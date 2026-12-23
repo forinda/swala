@@ -929,7 +929,10 @@ const App = struct {
         // last ones were, so a trust taken back never leaves settings
         // made under it in use; failing that, its servers go.
         const reloaded = app.reloadWith(if (!same or trust_changed) .folder else .edit);
-        if (std.meta.isError(reloaded) and !app.project.trusted) app.config.language_servers = &.{};
+        if (std.meta.isError(reloaded) and !app.project.trusted) {
+            app.config.language_servers = &.{};
+            app.config.add_ons = &.{}; // #403: every server that runs a program
+        }
         // Servers started under the last trust stop, and start again from
         // the settings now in force (#182).
         if (trust_changed) if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
@@ -1229,6 +1232,7 @@ const App = struct {
         if (try app.pollProbe(nowMs(app.io))) |ms| f.redrawIn(ms);
         if (app.servers) |s| try s.poll(f);
         try app.listThemePick();
+        try app.listFontPick();
         // #356: the shown theme's file icon colors, for the explorer;
         // copied once the scheme, contrast and folder have had their say
         // (each may swap the theme in), so the view draws in the theme
@@ -1251,6 +1255,8 @@ const App = struct {
         try app.buildView(f);
         if (app.waitOver()) f.redrawIn(0);
         try app.takeThemePick();
+        try app.takeFontPick();
+        try app.takeUse();
         // A plugin installed from the suggestion bar: used at once (#100).
         if (app.view.suggestion.changed) {
             app.view.suggestion.changed = false;
@@ -1320,7 +1326,7 @@ const App = struct {
             std.fmt.bufPrint(icon_buf[d.len..], "{s}/plugin-icons", .{d}) catch null
         else
             null else null;
-        const ctx: pv.Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = app.userBroken(), .page = page, .icon_dir = icon_dir };
+        const ctx: pv.Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = app.userBroken(), .page = page, .icon_dir = icon_dir, .code_faces = app.view.faces, .code_colors = if (app.view.files) |fs| .{ .gpa = app.gpa, .set = fs.set, .cache = &app.view.code_colors } else null };
         v.plugin_tab_icon = if (v.plugin_tab) v.plugins_state.tabIcon(f, ctx, v.pluginTabId()) else null;
         var outs: [2]pv.Outcome = .{ .{}, .{} };
         if (v.plugins_area) |r| {
@@ -1349,6 +1355,12 @@ const App = struct {
             if (out.install) |id| try suggest_bar.installById(v, f, id);
             if (out.remove) |id| try app.removePlugin(id);
             if (out.wrote) try app.reload();
+            if (out.themes) |id| {
+                const pick = &v.theme_pick;
+                pick.only_len = @min(id.len, pick.only_buf.len);
+                @memcpy(pick.only_buf[0..pick.only_len], id[0..pick.only_len]);
+                pick.wanted = true;
+            }
         }
     }
 
@@ -1379,8 +1391,12 @@ const App = struct {
                 app.view.settings_asked = true;
             } else {
                 // Back into the main window, as a tab (the window closed).
+                // A frame of the main window asked (#407): zui touches it
+                // when another window acts, but not for one closing in
+                // that frame, so on a desktop the tab waited for an event.
                 app.view.settings_window = false;
                 app.view.showSettings();
+                if (app.ui) |u| u.wake();
             }
         }
         if (out.show_plugins and !app.view.plugins_shown) try app.view.showPlugins();
@@ -1422,6 +1438,8 @@ const App = struct {
         app.scheme = want;
         theme.* = themes.get(want).*;
         ui.theme = theme.ui;
+        // Colors copied from the old variant (code blocks' spans) dropped.
+        if (app.files) |fs| fs.set.restyle();
         app.followFlag();
         f.redrawIn(0);
     }
@@ -1546,13 +1564,18 @@ const App = struct {
         app.dropIcons();
         const name = app.config.icon_set;
         if (name.len == 0) return;
-        const found = iconSet.find(app.config.enabled, name) orelse return;
+        const found = iconSet.find(app.config.enabled, name) orelse {
+            // Its plugin off or gone (#405): swala's own, and said.
+            app.view.say(.info, "The file icons \"{s}\" aren't there (their plugin is off or removed); swala's own are used.", .{name});
+            return;
+        };
         const set = app.gpa.create(iconSet.Set) catch return;
         set.* = iconSet.Set.open(app.gpa, app.io, found[0], found[1]) catch |e| {
             std.log.warn("icon set {s}: {s}: {t}; swala's own icons are drawn", .{ name, found[1].set, e });
             app.gpa.destroy(set);
             return;
         };
+        set.useFileTypes(app.config.file_types);
         icons.set = set;
     }
 
@@ -1578,6 +1601,22 @@ const App = struct {
         pick.values = list.values;
         pick.names = list.names;
         pick.initial = list.current;
+        // One plugin's alone (#405): its Use theme… button.
+        if (pick.only()) |id| {
+            pick.only_len = 0;
+            const a = pick.arena.?.allocator();
+            var values: std.ArrayList([]const u8) = .empty;
+            var names: std.ArrayList([]const u8) = .empty;
+            pick.initial = null;
+            for (list.values, list.names[0..list.values.len], 0..) |val, nm, i| {
+                if (!(std.mem.startsWith(u8, val, id) and val.len > id.len and val[id.len] == ':')) continue;
+                if (list.current == i) pick.initial = values.items.len;
+                try values.append(a, val);
+                try names.append(a, nm);
+            }
+            pick.values = values.items;
+            pick.names = names.items;
+        }
         try app.view.openThemePick();
     }
 
@@ -1614,6 +1653,97 @@ const App = struct {
             },
             .cancel => app.reloadTheme(),
         }
+    }
+
+    /// A plugin's icon set or theme offered in a notice (#405): "Use
+    /// Vivid's file icons?", with Use and Not Now.
+    fn offerUse(app: *App, p: *const plugin.Plugin, config: *const configMod.Config) void {
+        var u: View.Notice.Use = .{ .key = .icon_set };
+        const what, const name = if (p.icon_sets.len > 0)
+            .{ "file icons", p.icon_sets[0].name }
+        else if (p.themes.len > 0) blk: {
+            u.key = .theme;
+            break :blk .{ "theme", p.themes[0].name };
+        } else return;
+        const value = std.fmt.bufPrint(&u.buf, "{s}:{s}", .{ p.id, name }) catch return;
+        u.len = value.len;
+        const now = if (u.key == .icon_set) config.icon_set else config.theme.dark;
+        if (std.mem.startsWith(u8, now, p.id) and now.len > p.id.len and now[p.id.len] == ':') return;
+        app.view.say(.info, "Use {s}'s {s}?", .{ p.name, what });
+        app.view.notice.use = u;
+    }
+
+    /// The notice's Use pressed: the set or theme written, read again.
+    fn takeUse(app: *App) !void {
+        const u = app.view.use_chosen orelse return;
+        app.view.use_chosen = null;
+        var arena: std.heap.ArenaAllocator = .init(app.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const sw = @import("settings_window.zig");
+        const key, const value = switch (u.key) {
+            .icon_set => .{ "icon_set", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(u.value(), .{})}) },
+            .theme => .{ "theme", try sw.themeValue(a, u.value(), .follow) },
+        };
+        sw.writeSetting(app.gpa, app.io, app.user_path, key, value) catch |e| {
+            app.view.say(.warning, "It wasn't saved: {t}.", .{e});
+            return;
+        };
+        try app.reload();
+    }
+
+    /// A font picker asked for (#399): the installed families listed (the
+    /// editor's monospaced ones first unless `monospace` is all there
+    /// is), the palette opened on them.
+    fn listFontPick(app: *App) !void {
+        const pick = &app.view.font_pick;
+        const which = pick.wanted orelse return;
+        pick.wanted = null;
+        if (app.families == null) try app.listFamilies();
+        const a = pick.listing(app.gpa);
+        var names: std.ArrayList([]const u8) = .empty;
+        const sw = @import("settings_window.zig");
+        const now = switch (which) {
+            .editor => sw.fontParts(app.config.font)[0],
+            .ui => app.config.ui_font orelse "",
+        };
+        try names.append(a, if (which == .editor) "monospace" else "Inter (default)");
+        // The default current only when it's what's set: a font file or
+        // a family left out of the list marks none.
+        pick.initial = if (now.len == 0 or (which == .editor and std.ascii.eqlIgnoreCase(now, "monospace"))) 0 else null;
+        for (app.families orelse &.{}) |fam| {
+            if (which == .editor and !fam.mono) continue;
+            if (std.ascii.eqlIgnoreCase(fam.name, now)) pick.initial = names.items.len;
+            try names.append(a, fam.name);
+        }
+        pick.names = names.items;
+        pick.chosen = null;
+        try @import("view/font_pick.zig").open(app.view, which);
+    }
+
+    /// The family picked written: `font` with its fallback and the rest
+    /// kept, or `ui_font` (null for Inter).
+    fn takeFontPick(app: *App) !void {
+        const pick = &app.view.font_pick;
+        const i = pick.chosen orelse return;
+        pick.chosen = null;
+        if (i >= pick.names.len) return;
+        const sw = @import("settings_window.zig");
+        var arena: std.heap.ArenaAllocator = .init(app.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const key, const value: ?[]const u8 = switch (pick.which) {
+            .editor => blk: {
+                const parts = sw.fontParts(app.config.font);
+                break :blk .{ "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(try sw.fontJoined(a, .{ pick.names[i], parts[1], parts[2] }), .{})}) };
+            },
+            .ui => .{ "ui_font", if (i == 0) "null" else try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(pick.names[i], .{})}) },
+        };
+        sw.writeSetting(app.gpa, app.io, app.user_path, key, value) catch |e| {
+            app.view.say(.warning, "The font wasn't saved: {t}.", .{e});
+            return;
+        };
+        try app.reload();
     }
 
     fn reloadTheme(app: *App) void {
@@ -1766,13 +1896,27 @@ const App = struct {
         };
         // config.json not reading just now: the settings in use kept,
         // the refresh waiting for it (`reload`).
+        const serial = app.view.notice.serial;
         if (!try app.reloadWith(.plugins)) {
             app.plugins_pending = true;
             return true;
         }
         app.plugins_pending = false;
+        // A plugin's icons or theme offered as it came (#405): kept in
+        // the summary's notice, its Use with it.
+        var offer: ?View.Notice.Use = null;
+        var offer_text: [512]u8 = undefined;
+        var offer_len: usize = 0;
+        if (app.view.notice.serial != serial) if (app.view.notice.use) |u| {
+            offer = u;
+            offer_len = app.view.notice.len;
+            @memcpy(offer_text[0..offer_len], app.view.notice.buf[0..offer_len]);
+        };
         if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
-        if (msg.written().len > 0) app.view.say(.info, "Plugins: {s}.", .{msg.written()}) else app.view.say(.info, "Plugins reloaded.", .{});
+        const summary = msg.written();
+        const then = offer_text[0..offer_len];
+        if (summary.len > 0) app.view.say(.info, "Plugins: {s}.{s}{s}", .{ summary, if (then.len > 0) " " else "", then }) else app.view.say(.info, "Plugins reloaded.{s}{s}", .{ if (then.len > 0) " " else "", then });
+        app.view.notice.use = offer;
         return true;
     }
 
@@ -1922,8 +2066,18 @@ const App = struct {
             for (sources, fresh.sources) |*to, x| to.* = try pa.dupe(u8, x);
             try suggest_bar.retarget(app.view, sources);
         };
+        // A plugin just turned on (or installed) with an icon set or
+        // themes: offered (#405), unless one of its is in use already.
+        for (fresh.enabled) |p| {
+            const was = for (app.config.enabled) |q| {
+                if (std.mem.eql(u8, q.id, p.id)) break true;
+            } else false;
+            if (!was and how != .folder) app.offerUse(p, &fresh);
+        }
         app.config.deinit();
         app.config.* = fresh;
+        // The associations the set reads are the new config's (#386).
+        if (icons.set) |s| s.useFileTypes(app.config.file_types);
         if (new_theme) app.reloadTheme();
         if (new_icons) app.useIcons();
         if (new_font) app.reloadFont();
@@ -1932,7 +2086,7 @@ const App = struct {
         if (new_keys) try app.reloadKeys();
         try app.setPanels();
         try app.apply();
-        if (app.servers) |sv| try sv.reconfigure(); // plugin settings (#268)
+        if (app.servers) |sv| try sv.reconfigure(if (app.ui) |u| &u.sources else null); // plugin settings (#268); add-ons turned off stop (#403)
         std.log.info("{s}: reloaded", .{configMod.file_name});
         return true;
     }
@@ -2928,6 +3082,73 @@ test "Ctrl+, opens the Settings tab; moved into its window and closed there, Ctr
     try std.testing.expect(s.view.settings_shown);
 }
 
+test "settings in its own window (#407): a click there hits the row under it; Move into Main Window shows the tab at once" {
+    const gpa = std.testing.allocator;
+    defer @import("lines.zig").setTabWidth(4);
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("HOME", root);
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    ui.reduced_motion = true;
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path };
+    defer app.settings.deinit(gpa);
+    var w: zui.headless.Window = try .open(gpa, 900, 700, 2);
+    defer w.close();
+    const T = struct {
+        fn center(nodes: anytype, comptime role: anytype, label: []const u8) !zui.Event.Point {
+            for (nodes) |n| if (n.role == role and std.mem.eql(u8, n.label, label))
+                return .{ .x = n.bounds.x + n.bounds.w / 2, .y = n.bounds.y + n.bounds.h / 2 };
+            return error.TestNoNode;
+        }
+        fn click(win: *zui.headless.Window, at: zui.Event.Point) void {
+            win.inject(.{ .pointer_motion = at });
+            win.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = at.x, .y = at.y } });
+            win.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = at.x, .y = at.y } });
+        }
+        fn turn(u: *zui.Ui, i: std.Io, win: *zui.headless.Window, a: *App) !void {
+            for (win.others.items) |o| o.advance(50);
+            win.advance(50);
+            try u.run(i, win, a, App.build);
+        }
+    };
+    try T.turn(&ui, io, &w, &app);
+    w.inject(.{ .key = .{ .sym = .comma, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    try T.turn(&ui, io, &w, &app);
+    try T.turn(&ui, io, &w, &app);
+    T.click(&w, try T.center(ui.semantics, .button, "Move into New Window"));
+    try T.turn(&ui, io, &w, &app);
+    try T.turn(&ui, io, &w, &app);
+    try std.testing.expectEqual(1, w.others.items.len);
+    const sw = w.others.items[0];
+    try T.turn(&ui, io, &w, &app);
+    // The row under the pointer reacts: Line numbers turned off.
+    T.click(sw, try T.center(ui.windows.open.items[0].state.semantics, .@"switch", "Line numbers"));
+    try T.turn(&ui, io, &w, &app);
+    try T.turn(&ui, io, &w, &app);
+    try std.testing.expect(!s.view.options.line_numbers);
+    // Back: the window gone and the tab drawn in the main window with
+    // no event of its own.
+    T.click(sw, try T.center(ui.windows.open.items[0].state.semantics, .button, "Move into Main Window"));
+    try T.turn(&ui, io, &w, &app);
+    try std.testing.expectEqual(0, w.others.items.len);
+    try T.turn(&ui, io, &w, &app);
+    try std.testing.expect(s.view.settings_shown);
+    _ = try T.center(ui.semantics, .button, "Move into New Window");
+}
+
 test "a plugin in the data folder gives a server; turning it off in config.json takes it away on reload" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
@@ -3016,6 +3237,20 @@ test "plugins changed from the command line while swala runs (#275): picked up, 
     try std.testing.expect(try app.followPlugins(false));
     try std.testing.expectEqualStrings("Plugins: removed fancy.", said.text(&s.view));
     try std.testing.expectEqual(0, s.plugins.plugins.len);
+    // #481 review: one with file icons installed: the offer to use them
+    // in the summary's notice, its Use there.
+    try tmp.dir.createDirPath(io, "data/swala/plugins/seti");
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/seti/plugin.json", .data =
+        \\{ "schema": 1, "id": "seti", "name": "Seti", "version": "1.0.0", "swala": ">=0.0.1",
+        \\  "contributes": { "icon_sets": [ { "name": "seti", "set": "seti.json", "files": { "types": { ".zig": "zig" } } } ] } }
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/seti/seti.json", .data = "{ \"prefix\": \"s\", \"icons\": {} }" });
+    try std.testing.expect(try app.followPlugins(false));
+    try std.testing.expectEqualStrings("Plugins: installed seti 1.0.0. Use Seti's file icons?", said.text(&s.view));
+    try std.testing.expectEqualStrings("seti:seti", s.view.notice.use.?.value());
+    try tmp.dir.deleteTree(io, "data/swala/plugins/seti");
+    try std.testing.expect(try app.followPlugins(false));
+    try std.testing.expect(s.view.notice.use == null);
     // #298 review: the user's copy over a distribution's of the same
     // id and version: removing it brings the distribution's into use.
     for ([_][]const u8{ "system/swala/plugins/twin", "data/swala/plugins/twin" }) |dir| {
@@ -3173,6 +3408,69 @@ test "plugin themes (#86): named in config.json, followed as the plugin is turne
     try tmp.dir.writeFile(io, .{ .sub_path = "data/swala/plugins/sea/themes/d.json", .data = "{ \"inherits\": \"dark\", \"ui\": { \"background\": \"#000022\" } }" });
     try app.reloadPlugins();
     try std.testing.expectEqual(zui.Color.hex(0x000022), s.themes.dark.ui.colors.background);
+}
+
+test "select_font, select_ui_font (#399): the installed families listed, the one in use highlighted; picked and written, the fallback kept" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.createDirPath(io, "config/swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{\n  // mine\n  \"font\": \"Fira Code, Noto Sans\"\n}\n" });
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    const fams = [_]@import("settings_window.zig").Family{ .{ .name = "Fira Code", .mono = true }, .{ .name = "Inter", .mono = false }, .{ .name = "JetBrains Mono", .mono = true } };
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path, .startup = &s, .themes = &s.themes, .theme = &s.theme, .families = &fams };
+    defer app.settings.deinit(gpa);
+    const pick = &s.view.font_pick;
+
+    // The editor's: monospace, then the monospaced families.
+    try s.view.selectFont();
+    try app.listFontPick();
+    try std.testing.expect(s.view.palette_open);
+    try std.testing.expectEqual(3, pick.names.len);
+    try std.testing.expectEqualStrings("monospace", pick.names[0]);
+    try std.testing.expectEqualStrings("JetBrains Mono", pick.names[2]);
+    try std.testing.expectEqual(1, pick.initial.?);
+    pick.chosen = 2;
+    try app.takeFontPick();
+    try std.testing.expectEqualStrings("JetBrains Mono, Noto Sans", s.config.font);
+    var buf: [256]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try tmp.dir.readFile(io, "config/swala/config.json", &buf), "// mine") != null);
+
+    // The interface's: Inter by default, every family.
+    try s.view.selectUiFont();
+    try app.listFontPick();
+    try std.testing.expectEqual(4, pick.names.len);
+    try std.testing.expectEqual(0, pick.initial.?);
+    pick.chosen = 2;
+    try app.takeFontPick();
+    try std.testing.expectEqualStrings("Inter", s.config.ui_font.?);
+    // Back to the default: the key null.
+    try s.view.selectUiFont();
+    try app.listFontPick();
+    try std.testing.expectEqual(2, pick.initial.?);
+    pick.chosen = 0;
+    try app.takeFontPick();
+    try std.testing.expect(s.config.ui_font == null);
+    // A font file set (#481 review): no family listed is current, the
+    // default neither.
+    s.config.ui_font = "/fonts/Mine.ttf";
+    try s.view.selectUiFont();
+    try app.listFontPick();
+    try std.testing.expect(pick.initial == null);
+    s.config.ui_font = null;
 }
 
 test "select_theme (#264): the themes listed, the current one first highlighted; previewed, let go, chosen and written" {
@@ -3395,6 +3693,8 @@ test "plugin icon sets (#103): named in config.json, followed as it changes and 
     try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"icon_set\": \"seti\", \"plugins\": { \"disabled\": [\"seti\"] } }" });
     try app.reload();
     try std.testing.expectEqual(zui.icons.lucide.file_code.shapes.ptr, icons.file("main.zig", false, false).shapes.ptr);
+    // Said (#405): the set named isn't there.
+    try std.testing.expect(std.mem.indexOf(u8, s.view.notice.text(), "\"seti\" aren't there") != null);
     // On again: its icons.
     try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"icon_set\": \"seti\" }" });
     try app.reload();
@@ -3403,6 +3703,17 @@ test "plugin icon sets (#103): named in config.json, followed as it changes and 
     try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{}" });
     try app.reload();
     try std.testing.expectEqual(zui.icons.lucide.file_code.shapes.ptr, icons.file("main.zig", false, false).shapes.ptr);
+    // #405: turned on while another set is in use: offered; Use writes it.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"plugins\": { \"disabled\": [\"seti\"] } }" });
+    try app.reload();
+    try tmp.dir.writeFile(io, .{ .sub_path = "config/swala/config.json", .data = "{ \"plugins\": { \"disabled\": [] } }" });
+    try app.reload();
+    try std.testing.expectEqualStrings("Use Seti's file icons?", s.view.notice.text());
+    try std.testing.expectEqualStrings("seti:seti", s.view.notice.use.?.value());
+    s.view.use_chosen = s.view.notice.use;
+    try app.takeUse();
+    try std.testing.expectEqualStrings("seti:seti", s.config.icon_set);
+    try std.testing.expect(icons.file("main.zig", false, false).shapes.ptr != zui.icons.lucide.file_code.shapes.ptr);
 }
 
 test "plugin panels (#235): a code plugin's panels follow plugins.disabled" {

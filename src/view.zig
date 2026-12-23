@@ -112,7 +112,7 @@ pub const View = struct {
     formatting: ?@import("view/formatting.zig").Running = null,
     /// Linters running (#102).
     linting: @import("view/linting.zig").State = .{},
-    palette_mode: enum { commands, files, themes, symbols, workspace_symbols, profiles, worktrees } = .commands,
+    palette_mode: enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees } = .commands,
     /// Signature help (#262): the text and caret when last asked, so a
     /// change asks again.
     sig_asked_ops: usize = 0,
@@ -126,6 +126,8 @@ pub const View = struct {
     outline_selected: usize = 0,
     /// The color theme picker (#264): its themes and what happened.
     theme_pick: theme_pick.ThemePick = .{},
+    /// The font pickers (#399).
+    font_pick: @import("view/font_pick.zig").FontPick = .{},
     /// The project's folders and files, a side bar (#120).
     explorer: Explorer = .{},
     /// The Source Control view (#168), in the explorer's place.
@@ -313,6 +315,9 @@ pub const View = struct {
     mods: zui.Mods = .{},
     /// The text's zoom in percent (#88): 50 to 300, this run only.
     zoom: u16 = 100,
+    /// The terminal's own zoom in percent (#398): Ctrl+= and Ctrl+wheel
+    /// with the terminal's keys or over it; 50 to 300, this run only.
+    terminal_zoom: u16 = 100,
     /// The whole window's zoom in percent (#191), 50 to 300: zui's
     /// `Ui.zoom`; starts at `window_zoom`.
     window_zoom: u16 = 100,
@@ -506,6 +511,14 @@ pub const View = struct {
     /// Where the pointer's hover card was drawn last (#367): the pointer
     /// on it keeps it.
     hover_card: ?zui.DrawList.Rect = null,
+    /// Code blocks' colors in hover cards, READMEs and notebooks' Markdown
+    /// (#401), kept while they show.
+    code_colors: @import("markdown_blocks.zig").Cache = .{},
+    /// A plugin's icon set or theme its notice's Use asked for (#405),
+    /// for the app to write.
+    use_chosen: ?Notice.Use = null,
+    /// The definition peeked at (#402), its panel under the caret.
+    peek: ?@import("view/peek.zig").Peek = null,
     /// A key hid the card: none until the pointer moves.
     tip_hushed: bool = false,
     /// The `show_hover` popup's text (its id), and whether a second
@@ -532,10 +545,24 @@ pub const View = struct {
         about_save: bool = false,
         /// An Output channel its Show Output opens (#361); null: none.
         output: ?[]const u8 = null,
+        /// A plugin's icon set or theme offered (#405): Use writes it.
+        use: ?Use = null,
+
         /// When it was first drawn (an info notice goes `notice_ms` after).
         since_ms: ?i64 = null,
         /// The card's height last frame: it's anchored by its bottom.
         card_h: f32 = 0,
+
+        pub const Use = struct {
+            key: enum { icon_set, theme },
+            /// The setting's value, `<plugin>:<name>`.
+            buf: [128]u8 = undefined,
+            len: usize = 0,
+
+            pub fn value(u: *const Use) []const u8 {
+                return u.buf[0..u.len];
+            }
+        };
 
         pub fn text(n: *const Notice) []const u8 {
             return n.buf[0..n.len];
@@ -692,6 +719,8 @@ pub const View = struct {
     pub const quickOpen = input.quickOpen;
     pub const selectTheme = theme_pick.selectTheme;
     pub const openThemePick = theme_pick.openThemePick;
+    pub const selectFont = @import("view/font_pick.zig").selectFont;
+    pub const selectUiFont = @import("view/font_pick.zig").selectUiFont;
     pub const newFile = input.newFile;
     pub const openProjectFile = input.openProjectFile;
     pub const toggleExplorer = input.toggleExplorer;
@@ -721,10 +750,10 @@ pub const View = struct {
         return if (v.terminal_faces.len > 0) v.terminal_faces else v.faces;
     }
 
-    /// The terminal's text size, zoomed as the text is: `terminal.font_size`,
+    /// The terminal's text size, at its own zoom (#398): `terminal.font_size`,
     /// else the text's.
     pub fn terminalSize(v: *const View) f32 {
-        return (v.options.terminal_font_size orelse v.options.font_size) * @as(f32, @floatFromInt(v.zoom)) / 100;
+        return (v.options.terminal_font_size orelse v.options.font_size) * @as(f32, @floatFromInt(v.terminal_zoom)) / 100;
     }
     pub const focusProblems = input.focusProblems;
     pub const trustFolder = trust_bar.trustFolder;
@@ -1191,15 +1220,20 @@ pub const View = struct {
             try f.draw(.{ .shadow = .{ .bounds = card, .color = .hexa(0x00000060), .blur = 12 * s, .radius = .all(f.theme.radii.md * s) } });
         }
         const show_output: []const zui.Action = &.{.{ .name = "output", .label = "Show Output" }};
+        const use: []const zui.Action = &.{ .{ .name = "use", .label = "Use" }, .{ .name = "not_now", .label = "Not Now" } };
         const r = try zui.widgets.infoBar(f, @src(), .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = f.client.h }, n.text(), &n.revealed, .{
             .severity = n.severity,
             .key = n.serial,
-            .actions = if (n.output != null) show_output else &.{},
+            .actions = if (n.output != null) show_output else if (n.use != null) use else &.{},
         });
-        for (r.pressed) |_| if (n.output) |channel| {
-            v.problems.showOutput(channel);
+        for (r.pressed) |k| {
+            if (n.output) |channel| v.problems.showOutput(channel);
+            // Use: for the app to write (#405).
+            if (n.use) |u| if (k == 0) {
+                v.use_chosen = u;
+            };
             n.revealed = false;
-        };
+        }
         if (n.card_h != r.height) f.redrawIn(0); // placed by it next frame
         n.card_h = r.height;
         if (r.closed) f.focus(click_id);
@@ -1222,6 +1256,7 @@ pub const View = struct {
         n.about_save = false;
         n.since_ms = null;
         n.output = null;
+        n.use = null;
     }
 
     /// `toggle_terminal` (#93): the dock shown and given the keys, a
@@ -1332,6 +1367,7 @@ pub const View = struct {
     }
 
     pub fn deinit(v: *View) void {
+        v.code_colors.deinit(v.editor.gpa);
         v.plugins_state.deinit(v.editor.gpa);
         {
             var it = v.crashes_said.keyIterator();
@@ -1349,6 +1385,7 @@ pub const View = struct {
         v.palette_query.deinit(v.editor.gpa);
         v.rename_text.deinit(v.editor.gpa);
         v.theme_pick.deinit();
+        v.font_pick.deinit();
         if (v.files_arena) |*a| a.deinit();
         if (v.watch_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);

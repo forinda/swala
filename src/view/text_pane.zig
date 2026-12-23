@@ -81,6 +81,11 @@ pub fn press(v: *View, f: *zui.Ui.Frame, p: zui.Event.Point, mods: zui.Mods, tim
         try v.run(.{ .select = .{ .tail = tail, .head = at } });
         v.keepEdge(place);
         v.drag_from = tail;
+        // Ctrl+click (#402): the definition there, as F12.
+        if (mods.ctrl and !mods.shift and v.servers != null) {
+            v.drag_from = null;
+            try v.goToDefinition();
+        }
     }
 }
 
@@ -1058,6 +1063,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     if (!v.drawing_other) {
         try @import("lsp_actions.zig").popups(v, f, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h }, click_id);
         try @import("lsp_info.zig").popup(v, f, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h });
+        try @import("peek.zig").build(v, f, click_id, text_view, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h });
         if (range.end > range.first) try @import("lsp_info.zig").inlayHints(v, v.lines.start(range.first), if (range.end < count) v.lines.start(range.end) else b.len());
     }
     try scroll.bars(f, text_id, bounds, f.theme.scrollbar());
