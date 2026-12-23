@@ -73,6 +73,7 @@ pub const menus = [_]Menu{
         cmd("Split Selections into Lines", .{ .split_lines = .{} }),
         cmd("Select Matching…", .{ .select_matches = .{} }),
         cmd("Split Selections…", .{ .split_selections = .{} }),
+        act("Pipe Through Command…", .pipe_selections),
         cmd("Keep Selections Matching…", .{ .keep_matching = .{} }),
         cmd("Drop Selections Matching…", .{ .drop_matching = .{} }),
         cmd("Keep First Selection", .{ .collapse = .{} }),

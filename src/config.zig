@@ -147,6 +147,8 @@ pub const Options = struct {
 /// Which editor's keys swala starts from (#143); keymap.json goes over
 /// them.
 pub const KeymapPreset = enum { vscode, jetbrains, sublime };
+/// `pipe` (#53): who may run selections through a command.
+pub const Pipe = enum { off, user, agents };
 
 /// Where the settings the settings window shows come from.
 /// The diff view's layouts (#418): changes inline, the two sides beside
@@ -161,6 +163,7 @@ pub const From = struct {
     line_numbers: ?layersMod.Kind = null,
     font_size: ?layersMod.Kind = null,
     keymap_preset: ?layersMod.Kind = null,
+    pipe: ?layersMod.Kind = null,
     icon_set: ?layersMod.Kind = null,
     terminal_font: ?layersMod.Kind = null,
     terminal_font_size: ?layersMod.Kind = null,
@@ -348,6 +351,10 @@ pub const Config = struct {
     theme_high_contrast: ?Themes = null,
     /// Which editor's keys swala starts from (#143).
     keymap_preset: KeymapPreset = .vscode,
+    /// Who may run `pipe_selections` (#53): nobody, the person in the
+    /// window, or agents and remote clients too. Not an `Options` field:
+    /// `set_option` can't turn it on.
+    pipe: Pipe = .off,
     /// The plugin icon set files are drawn with (#103): `<plugin>:<set>`
     /// or `<set>`; "" for swala's own.
     icon_set: []const u8 = "",
@@ -502,6 +509,12 @@ pub const Config = struct {
                     c.icon_set = v.string;
                     c.from.icon_set = c.kind;
                 } else log.warn("{s}: icon_set: not a string; left out", .{file});
+            } else if (std.mem.eql(u8, key, "pipe")) {
+                const p = if (v == .string) std.meta.stringToEnum(Pipe, v.string) else null;
+                if (p) |got| {
+                    c.pipe = got;
+                    c.from.pipe = c.kind;
+                } else log.warn("{s}: pipe: not off, user or agents; left out", .{file});
             } else if (std.mem.eql(u8, key, "keymap_preset")) {
                 const p = if (v == .string) std.meta.stringToEnum(KeymapPreset, v.string) else null;
                 if (p) |got| {
@@ -1365,7 +1378,7 @@ pub fn languageIn(types: []const FileType, path: []const u8) ?*const languages.L
 }
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.profiles", "terminal.default_profile", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "git.autofetch", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.profiles", "terminal.default_profile", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "git.autofetch", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1376,7 +1389,7 @@ pub const Layer = layersMod.Layer;
 /// apply only once its folder is trusted (#152, `trust.zig`).
 // ponytail: swala's own keys; plugins' settings join when plugins
 // declare settings of their own, by a `trust` mark in their schema.
-pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles", "terminal.default_profile" };
+pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles", "terminal.default_profile", "pipe" };
 
 /// swala's own dotted keys, not a plugin's.
 const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "diff.layout", "git.autofetch" };

@@ -83,6 +83,8 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "go_to_symbol", .description = "Ask the file's language server for the file's symbols and list them in the palette; one chosen is shown.", .args = schemaOf(struct {}) },
     .{ .name = "go_to_workspace_symbol", .description = "List the workspace's symbols in the palette, asking the file's language server as you type; one chosen opens.", .args = schemaOf(struct {}) },
     .{ .name = "toggle_outline", .description = "Show or hide the Outline in the side bar: the shown file's symbols from its language server, nested; one chosen is shown.", .args = schemaOf(struct {}) },
+    .{ .name = "pipe_selections", .description = "Run each selection through a program (argv, no shell) and replace it with the program's output; with filter, keep only the selections it exits 0 for. Off unless config.json's pipe allows (user: the window; agents: agents and remote clients too). Without argv, the window asks for the command line.", .args = schemaOf(struct { argv: []const []const u8 = &.{}, filter: bool = false }) },
+    .{ .name = "pipe_result", .description = "What the last pipe_selections did: done, replaced, kept, dropped, skipped (edited meanwhile), failed, and why.", .args = schemaOf(struct {}) },
     .{ .name = "format_document", .description = "Ask the file's language server to format the file, and apply its edits in one undo step.", .args = schemaOf(struct {}) },
     .{ .name = "format_selection", .description = "Ask the file's language server to format the first selection (the whole file when nothing is selected), and apply its edits in one undo step.", .args = schemaOf(struct {}) },
     .{ .name = "show_hover", .description = "Ask the file's language server about what is at the caret, and show its answer in a popup at the caret.", .args = schemaOf(struct {}) },
@@ -319,6 +321,7 @@ const titles = .{
     .number_selections = "Number Selections",
     .save = "Save",
     .project_results = null,
+    .pipe_result = null,
     .list_plugins = null,
     .complete = null,
     .go_to_definition = "Go to Definition",
@@ -343,6 +346,7 @@ const titles = .{
     .toggle_maximized_panel = "Toggle Maximized Panel",
     .select_theme = "Preferences: Color Theme",
     .go_to_line = "Go to Line…",
+    .pipe_selections = "Selection: Pipe Through Command…",
     .select_font = "Preferences: Editor Font",
     .select_ui_font = "Preferences: Interface Font",
     .reload_plugins = "Developer: Reload Plugins",
@@ -634,6 +638,36 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
         if (given.object.count() != 0) return error.BadArguments;
         try @import("view/peek.zig").peekDefinitionAs(v, author);
         return null;
+    }
+    // Piping selections through a program (#53): `pipe` in config.json
+    // says who may.
+    if (std.mem.eql(u8, name, "pipe_selections")) {
+        const piping = @import("view/piping.zig");
+        const o = given.object;
+        var it = o.iterator();
+        while (it.next()) |kv| if (!std.mem.eql(u8, kv.key_ptr.*, "argv") and !std.mem.eql(u8, kv.key_ptr.*, "filter")) return error.BadArguments;
+        const filter = if (o.get("filter")) |f| (if (f == .bool) f.bool else return error.BadArguments) else false;
+        const list = (o.get("argv") orelse {
+            if (author != Buffer.local) return error.BadArguments;
+            try piping.ask(v);
+            return null;
+        });
+        if (list != .array or list.array.items.len == 0 or list.array.items.len > piping.max_args) return error.BadArguments;
+        const argv = try arena.alloc([]const u8, list.array.items.len);
+        for (list.array.items, argv) |x, *y| y.* = if (x == .string) x.string else return error.BadArguments;
+        piping.start(v, author, argv, filter) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.NotAllowed => error.NotAllowed,
+            error.BadArguments => error.BadArguments,
+            error.NotStarted => error.NotStarted,
+            error.TooLarge => error.TooLarge,
+            error.Busy => error.Busy,
+        };
+        return null;
+    }
+    if (std.mem.eql(u8, name, "pipe_result")) {
+        if (given.object.count() != 0) return error.BadArguments;
+        return try @import("view/piping.zig").resultJson(v, arena);
     }
     // Formatting: its edit in the asker's undo history.
     if (std.mem.eql(u8, name, "format_document") or std.mem.eql(u8, name, "format_selection")) {
