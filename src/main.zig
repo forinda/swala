@@ -1379,8 +1379,12 @@ const App = struct {
                 app.view.settings_asked = true;
             } else {
                 // Back into the main window, as a tab (the window closed).
+                // A frame of the main window asked (#407): zui touches it
+                // when another window acts, but not for one closing in
+                // that frame, so on a desktop the tab waited for an event.
                 app.view.settings_window = false;
                 app.view.showSettings();
+                if (app.ui) |u| u.wake();
             }
         }
         if (out.show_plugins and !app.view.plugins_shown) try app.view.showPlugins();
@@ -2929,6 +2933,73 @@ test "Ctrl+, opens the Settings tab; moved into its window and closed there, Ctr
     try ui.run(io, &w, &app, App.build);
     try std.testing.expectEqual(0, w.others.items.len);
     try std.testing.expect(s.view.settings_shown);
+}
+
+test "settings in its own window (#407): a click there hits the row under it; Move into Main Window shows the tab at once" {
+    const gpa = std.testing.allocator;
+    defer @import("lines.zig").setTabWidth(4);
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("HOME", root);
+    inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
+        try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    ui.reduced_motion = true;
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, null, .begin(io), false);
+    defer s.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path };
+    defer app.settings.deinit(gpa);
+    var w: zui.headless.Window = try .open(gpa, 900, 700, 2);
+    defer w.close();
+    const T = struct {
+        fn center(nodes: anytype, comptime role: anytype, label: []const u8) !zui.Event.Point {
+            for (nodes) |n| if (n.role == role and std.mem.eql(u8, n.label, label))
+                return .{ .x = n.bounds.x + n.bounds.w / 2, .y = n.bounds.y + n.bounds.h / 2 };
+            return error.TestNoNode;
+        }
+        fn click(win: *zui.headless.Window, at: zui.Event.Point) void {
+            win.inject(.{ .pointer_motion = at });
+            win.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = at.x, .y = at.y } });
+            win.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = at.x, .y = at.y } });
+        }
+        fn turn(u: *zui.Ui, i: std.Io, win: *zui.headless.Window, a: *App) !void {
+            for (win.others.items) |o| o.advance(50);
+            win.advance(50);
+            try u.run(i, win, a, App.build);
+        }
+    };
+    try T.turn(&ui, io, &w, &app);
+    w.inject(.{ .key = .{ .sym = .comma, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    try T.turn(&ui, io, &w, &app);
+    try T.turn(&ui, io, &w, &app);
+    T.click(&w, try T.center(ui.semantics, .button, "Move into New Window"));
+    try T.turn(&ui, io, &w, &app);
+    try T.turn(&ui, io, &w, &app);
+    try std.testing.expectEqual(1, w.others.items.len);
+    const sw = w.others.items[0];
+    try T.turn(&ui, io, &w, &app);
+    // The row under the pointer reacts: Line numbers turned off.
+    T.click(sw, try T.center(ui.windows.open.items[0].state.semantics, .@"switch", "Line numbers"));
+    try T.turn(&ui, io, &w, &app);
+    try T.turn(&ui, io, &w, &app);
+    try std.testing.expect(!s.view.options.line_numbers);
+    // Back: the window gone and the tab drawn in the main window with
+    // no event of its own.
+    T.click(sw, try T.center(ui.windows.open.items[0].state.semantics, .button, "Move into Main Window"));
+    try T.turn(&ui, io, &w, &app);
+    try std.testing.expectEqual(0, w.others.items.len);
+    try T.turn(&ui, io, &w, &app);
+    try std.testing.expect(s.view.settings_shown);
+    _ = try T.center(ui.semantics, .button, "Move into New Window");
 }
 
 test "a plugin in the data folder gives a server; turning it off in config.json takes it away on reload" {
