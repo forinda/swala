@@ -500,7 +500,8 @@ fn keyed(a: std.mem.Allocator, ctx: Context, key: []const u8) ![]const u8 {
         return std.fmt.allocPrint(a, "Inherited: {c}{s} · {s}", .{ std.ascii.toLower(said[0]), said[1..], key });
     }
     const overridden = if (ctx.in_force) |c| c != ctx.config and fromOf(c.from, key) == .project else false;
-    return std.fmt.allocPrint(a, "{s} · {s}{s}", .{ sourceText(from), key, if (overridden) " · this folder sets its own" else "" });
+    // First, so a narrow row's cut leaves it (#345 review).
+    return std.fmt.allocPrint(a, "{s}{s} · {s}", .{ if (overridden) "This folder sets its own · " else "", sourceText(from), key });
 }
 
 /// Why `key` can't be set on this tab (#345): one that runs programs
@@ -509,6 +510,21 @@ fn gateOf(ctx: Context, key: []const u8) ?[]const u8 {
     if (ctx.kind != .project or ctx.folder_trusted or !config.isGated(key)) return null;
     const set = if (ctx.in_force) |c| config.Config.contains(c.gated, key) else false;
     return if (set) "Set by this folder; off until you trust it" else "Runs programs: trust this folder to set it here";
+}
+
+/// A plugin setting's subtitle (#345): its description (else its key),
+/// after why it's off, or on the Folder tab where its value comes from,
+/// or on the User tab that the folder sets its own.
+fn pluginSub(a: std.mem.Allocator, ctx: Context, st: *const plugin.Setting, gate: ?[]const u8) ![]const u8 {
+    const what = if (st.description.len > 0) st.description else st.key;
+    if (gate) |why| return std.fmt.allocPrint(a, "{s} · {s}", .{ why, what });
+    if (ctx.kind == .project) {
+        if (ctx.config.settingFrom(st) == .project) return std.fmt.allocPrint(a, "Set by this folder · {s}", .{what});
+        const said = sourceText(ctx.config.settingFrom(st));
+        return std.fmt.allocPrint(a, "Inherited: {c}{s} · {s}", .{ std.ascii.toLower(said[0]), said[1..], what });
+    }
+    const overridden = if (ctx.in_force) |c| c != ctx.config and c.settingFrom(st) == .project else false;
+    return if (overridden) std.fmt.allocPrint(a, "This folder sets its own · {s}", .{what}) else st.description;
 }
 
 /// Where `key`'s value comes from, by its field in `config.From`.
@@ -607,6 +623,8 @@ pub const Window = struct {
     mono_only: bool = true,
     /// The tab shown with a folder open (#345): 0 User, 1 Folder.
     tab: usize = 0,
+    /// The tab strip's id, when drawn last frame.
+    strip: ?zui.Id = null,
     /// Why the last change wasn't saved; empty when it was.
     failed_buf: [160]u8 = undefined,
     failed: []const u8 = "",
@@ -938,27 +956,42 @@ pub const Window = struct {
             if (try ws.button(f, @src(), .{ .x = area.x + pad + full - bw, .y = y, .w = bw, .h = bh }, move, .{})) out.move = true;
             // #372: the user's config.json, made when there's none (the
             // app does); not while it can't be read (said below, with
-            // its own button) or there's no home for it.
-            const open_label = if (ctx.kind == .project) "Open .swala/config.json" else "Open config.json";
-            const ow = if (locked) 0 else @ceil(zui.text.width(f.faces, open_label, f.theme.text_sizes.body * s)) + 2 * gap;
+            // its own button) or there's no home for it. With a folder
+            // open, in the tab row (#345 review): it opens the tab's file.
+            const open_label = "Open config.json";
+            const ow = if (locked or given.folder != null) 0 else @ceil(zui.text.width(f.faces, open_label, f.theme.text_sizes.body * s)) + 2 * gap;
             const shows = ow > 0 and full - bw - ow - 2 * gap > @round(160 * s);
-            if (shows and try ws.button(f, @src(), .{ .x = area.x + pad + full - bw - gap - ow, .y = y, .w = ow, .h = bh }, open_label, .{ .variant = .flat })) {
-                if (ctx.kind == .project) out.open_folder_file = true else out.open_file = true;
-            }
+            if (shows and try ws.button(f, @src(), .{ .x = area.x + pad + full - bw - gap - ow, .y = y, .w = ow, .h = bh }, open_label, .{ .variant = .flat })) out.open_file = true;
             const sw = full - bw - gap - (if (shows) ow + gap else 0);
-            if (sw > 0) _ = try ws.searchField(f, @src(), .{ .x = area.x + pad, .y = y, .w = sw, .h = bh }, ctx.gpa, &w.search, .{ .label = "Search settings", .placeholder = "Search settings" });
+            if (sw > 0) {
+                const r = try ws.searchField(f, @src(), .{ .x = area.x + pad, .y = y, .w = sw, .h = bh }, ctx.gpa, &w.search, .{ .label = "Search settings", .placeholder = "Search settings" });
+                // The tabs gone from under the focus (the folder
+                // closed): the search takes it (#345 review).
+                if (given.folder == null) if (w.strip) |id| if (f.input) |inp| if (inp.focused == id) f.focus(r.id);
+            }
             y += bh + gap;
         }
         // User | Folder (#345): which settings the page shows and
-        // changes, with a folder open.
+        // changes, with a folder open; the tab's file to open at the
+        // row's end.
         const panel = f.id(@src(), 0);
-        if (given.folder != null) {
+        const tabbed = given.folder != null;
+        w.strip = null;
+        if (tabbed) {
+            const strip_src = @src();
+            w.strip = f.id(strip_src, 0);
             const th = ws.controlHeight(f);
-            _ = try ws.tabs(f, @src(), .{ .x = area.x + pad, .y = y, .w = full, .h = th }, &.{ "User", "Folder" }, &tab, .{ .label = "Settings for", .panel = panel });
+            const open_label = if (ctx.kind == .project) "Open .swala/config.json" else "Open config.json";
+            const ow = if (locked) 0 else @ceil(zui.text.width(f.faces, open_label, f.theme.text_sizes.body * s)) + 2 * gap;
+            const tw = @max(0, full - ow - gap);
+            if (try ws.tabs(f, strip_src, .{ .x = area.x + pad, .y = y, .w = tw, .h = th }, &.{ "User", "Folder" }, &tab, .{ .label = "Settings for", .panel = panel })) w.failed = "";
+            try f.beginNode(.{ .id = panel, .role = .tab_panel, .label = if (ctx.kind == .project) "Folder settings" else "User settings", .bounds = .{ .x = area.x, .y = y + th, .w = area.w, .h = @max(0, area.y + area.h - y - th) } });
+            if (ow > 0 and try ws.button(f, @src(), .{ .x = area.x + pad + full - ow, .y = y, .w = ow, .h = th }, open_label, .{ .variant = .flat })) {
+                if (ctx.kind == .project) out.open_folder_file = true else out.open_file = true;
+            }
             y += th + gap;
         }
-        try f.beginNode(.{ .id = panel, .role = .tab_panel, .label = if (ctx.kind == .project) "Folder settings" else "User settings", .bounds = .{ .x = area.x, .y = y, .w = area.w, .h = @max(0, area.y + area.h - y) } });
-        defer f.endNode();
+        defer if (tabbed) f.endNode();
         var q = std.mem.trim(u8, w.search.items, " ");
         // A write that failed, said on every page.
         if (w.failed.len > 0) {
@@ -1180,7 +1213,7 @@ pub const Window = struct {
                 var faces: std.ArrayList([]const u8) = .empty;
                 try faces.append(a, inter);
                 for (ctx.fonts) |fam| try faces.append(a, fam.name);
-                const ui_sub = if (c.ui_font == null) "The bundled Inter, for menus, panels and dialogs" else try keyed(a, ctx, "ui_font");
+                const ui_sub = if (c.ui_font == null and ctx.kind == .user) "The bundled Inter, for menus, panels and dialogs" else try keyed(a, ctx, "ui_font");
                 const uf = try look.comboboxRow(@src(), "Interface font", ctx.gpa, &w.ui_font, faces.items, .{ .subtitle = ui_sub, .disabled = locked }, .{ .allow_custom = true });
                 if (uf.changes.len > 0 and !locked) {
                     const v = std.mem.trim(u8, w.ui_font.items, " ");
@@ -1191,7 +1224,7 @@ pub const Window = struct {
                 }
             }
             var ui_size: f64 = c.options.ui_font_size orelse 14;
-            const ui_size_sub = if (c.options.ui_font_size == null) "Default" else try keyed(a, ctx, "ui_font_size");
+            const ui_size_sub = if (c.options.ui_font_size == null and ctx.kind == .user) "Default" else try keyed(a, ctx, "ui_font_size");
             if (hit(q, "Interface font size", "ui_font_size") and try look.spinRow(@src(), "Interface font size", &ui_size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = ui_size_sub, .disabled = locked }))
                 out.wrote = w.write(ctx, "ui_font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(ui_size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
             if (c.from.ui_font == ctx.kind and !locked and hit(q, "Interface font", "ui_font") and try look.buttonRow(@src(), "Reset interface font", .{}))
@@ -1262,7 +1295,7 @@ pub const Window = struct {
         if (found(q, 3) > 0) {
             w.section_y[3] = y - top;
             var tg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Terminal", "", .{});
-            const term_sub = if (c.terminal_font == null) same else try keyed(a, ctx, "terminal.font");
+            const term_sub = if (c.terminal_font == null and ctx.kind == .user) same else try keyed(a, ctx, "terminal.font");
             if (hit(q, "Terminal font", "terminal.font")) {
                 const tf = try tg.comboboxRow(@src(), "Terminal font", ctx.gpa, &w.term_font, terms.items, .{ .subtitle = term_sub, .disabled = locked }, .{ .allow_custom = true });
                 if (tf.changes.len > 0 and !locked) {
@@ -1275,7 +1308,7 @@ pub const Window = struct {
                 }
             }
             var term_size: f64 = c.options.terminal_font_size orelse c.options.font_size;
-            const size_sub = if (c.options.terminal_font_size == null) same else try keyed(a, ctx, "terminal.font_size");
+            const size_sub = if (c.options.terminal_font_size == null and ctx.kind == .user) same else try keyed(a, ctx, "terminal.font_size");
             if (hit(q, "Terminal font size", "terminal.font_size") and try tg.spinRow(@src(), "Terminal font size", &term_size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = size_sub, .disabled = locked }))
                 out.wrote = w.write(ctx, "terminal.font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(term_size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
             if (c.from.terminal_font == ctx.kind and !locked and hit(q, "Terminal font", "terminal.font") and try tg.buttonRow(@src(), "Reset terminal font", .{}))
@@ -1297,7 +1330,7 @@ pub const Window = struct {
             const prof_off = gateOf(ctx, "terminal.default_profile") != null;
             const prof_keyed = try keyed(a, ctx, "terminal.default_profile");
             // None set: what it does, unless there's more to say.
-            const plain = ctx.kind == .user and std.mem.indexOf(u8, prof_keyed, " · this folder sets its own") == null;
+            const plain = ctx.kind == .user and !std.mem.startsWith(u8, prof_keyed, "This folder sets its own");
             const prof_sub = if (c.terminal_default_profile == null and plain) "Ctrl+` and Ctrl+Shift+` open it" else prof_keyed;
             if (hit(q, "Default profile", "terminal.default_profile") and try tg.comboRow(@src(), "Default profile", prof_names.items, &pick, .{ .subtitle = prof_sub, .disabled = locked or prof_off }))
                 out.wrote = w.write(ctx, "terminal.default_profile", if (pick == 0) "null" else try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(prof_names.items[pick], .{})})) or out.wrote;
@@ -1398,7 +1431,7 @@ pub const Window = struct {
             if (!hit(q, title, st.key)) continue;
             const v = c.setting(st);
             const gate = gateOf(ctx, st.key);
-            const sub = if (gate) |y| try std.fmt.allocPrint(a, "{s} · {s}", .{ y, st.key }) else st.description;
+            const sub = try pluginSub(a, ctx, st, gate);
             const locked_here = locked or gate != null;
             switch (v) {
                 .boolean => |b| {
@@ -1820,6 +1853,8 @@ test "folder settings (#345): no tabs without a folder; User and Folder with one
     try h.init("{}", "{}");
     defer h.deinit();
     try testing.expect(h.node(.tab, "Folder") == null);
+    // No panel no tab controls (#345 review).
+    for (h.ui.semantics) |n| try testing.expect(n.role != .tab_panel);
     h.deinit();
     try h.initFolder("{}", "{}", null, true);
     try testing.expect(h.node(.tab_list, "Settings for") != null);
@@ -1859,7 +1894,7 @@ test "folder settings (#345): the User tab shows your own value where the folder
     var h: Harness = undefined;
     try h.initFolder("{}", "{ \"tab_width\": 2 }", "{ \"tab_width\": 6 }", true);
     defer h.deinit();
-    try testing.expectEqualStrings("Set by you · tab_width · this folder sets its own", h.subtitle(.spinbutton, "Tab width"));
+    try testing.expectEqualStrings("This folder sets its own · Set by you · tab_width", h.subtitle(.spinbutton, "Tab width"));
     try testing.expectEqualStrings("2", h.node(.spinbutton, "Tab width").?.value);
     try h.click(.button, "Reset tab width");
     const u = try h.userText();
@@ -1913,6 +1948,118 @@ test "folder settings (#345): a folder file that can't be read locks the Folder 
     defer testing.allocator.free(t);
     try testing.expectEqualStrings("{ \"tab_width\": ", t);
 }
+
+test "folder settings (#345 review): the tabs by keyboard: Tab reaches them, Right picks Folder, the tab controls the panel; the folder closed, the search has the focus" {
+    var h: Harness = undefined;
+    try h.initFolder("{}", "{}", "{ \"tab_width\": 6 }", true);
+    defer h.deinit();
+    var n: usize = 0;
+    while (!h.node(.tab_list, "Settings for").?.state.focused and !h.node(.tab, "User").?.state.focused) : (n += 1) {
+        try testing.expect(n < 12);
+        press(&h, .tab, .{});
+        try h.frame();
+    }
+    press(&h, .right, .{});
+    try h.frame();
+    try h.frame();
+    const panel = h.node(.tab_panel, "Folder settings").?;
+    const tab = h.node(.tab, "Folder").?;
+    try testing.expect(tab.state.selected);
+    try testing.expectEqual(panel.id, tab.controls);
+    try testing.expectEqualStrings("Set by this folder · tab_width", h.subtitle(.spinbutton, "Tab width"));
+    // The strip gone under the focus: the search takes it.
+    h.folder = null;
+    try h.frame();
+    try h.frame();
+    try testing.expect(h.node(.search_input, "Search settings").?.state.focused);
+}
+
+test "folder settings (#345 review): Open sits in the tab row; a failed write isn't said on the other tab" {
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var h: Harness = undefined;
+    try h.initFolder("{}", "{}", null, true);
+    defer h.deinit();
+    try h.tmp.dir.createDirPath(testing.io, "elsewhere");
+    try h.tmp.dir.symLink(testing.io, "../elsewhere", "project/.swala", .{ .is_directory = true });
+    try h.click(.tab, "Folder");
+    const open = h.node(.button, "Open .swala/config.json").?.bounds;
+    const strip = h.node(.tab, "Folder").?.bounds;
+    try testing.expect(open.y < strip.y + strip.h and strip.y < open.y + open.h);
+    try h.click(.@"switch", "Line numbers");
+    try testing.expect(h.node(.group, "Not saved") != null);
+    try h.click(.tab, "User");
+    try testing.expect(h.node(.group, "Not saved") == null);
+}
+
+test "folder settings (#345 review): every row on the Folder tab says where its value comes from, plugins' too" {
+    var h: Harness = undefined;
+    try h.initFolder("{}", "{}", "{ \"pets.catName\": \"Tom\" }", true);
+    defer h.deinit();
+    var set: plugin.Set = .{ .arena = .init(testing.allocator), .plugins = &two_names_installed };
+    defer set.arena.deinit();
+    h.set = &set;
+    h.config.deinit();
+    h.config = try h.load();
+    h.page = .{ .installed = &two_names_installed, .root = "/u", .version = "0.4.0" };
+    try h.frame();
+    // The User tab: the folder's own noted.
+    try h.click(.search_input, "Search settings");
+    h.w.inject(.{ .text = .init("Name") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("This folder sets its own · pets.catName", h.subtitle(.text_input, "Cat name"));
+    try testing.expectEqualStrings("Rex", h.node(.text_input, "Cat name").?.value);
+    try h.click(.tab, "Folder");
+    try h.frame();
+    try testing.expectEqualStrings("Set by this folder · pets.catName", h.subtitle(.text_input, "Cat name"));
+    try testing.expectEqualStrings("Inherited: built in · pets.dogName", h.subtitle(.text_input, "Dog name"));
+    press(&h, .a, .{ .ctrl = true });
+    try h.click(.search_input, "Search settings");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Interface") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("Inherited: built in · ui_font", h.subtitle(.combobox, "Interface font"));
+    try testing.expectEqualStrings("Inherited: built in · ui_font_size", h.subtitle(.spinbutton, "Interface font size"));
+    try h.click(.search_input, "Search settings");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Terminal font") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("Inherited: built in · terminal.font", h.subtitle(.combobox, "Terminal font"));
+    try testing.expectEqualStrings("Inherited: built in · terminal.font_size", h.subtitle(.spinbutton, "Terminal font size"));
+}
+
+test "folder settings (#345 review): an untrusted folder's plugin setting says why it's off, and what it does" {
+    var h: Harness = undefined;
+    try h.initFolder("{}", "{}", null, false);
+    defer h.deinit();
+    var set: plugin.Set = .{ .arena = .init(testing.allocator), .plugins = &described_installed };
+    defer set.arena.deinit();
+    h.set = &set;
+    h.config.deinit();
+    h.config = try h.load();
+    h.page = .{ .installed = &described_installed, .root = "/u", .version = "0.4.0" };
+    try h.click(.tab, "Folder");
+    try h.click(.search_input, "Search settings");
+    h.w.inject(.{ .text = .init("catName") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    const row = h.node(.text_input, "Cat name").?;
+    try testing.expect(row.state.disabled);
+    try testing.expectEqualStrings("Runs programs: trust this folder to set it here · The cat's name", row.description);
+}
+
+const described = [_]plugin.Setting{.{ .key = "pets.catName", .default = .{ .string = "Rex" }, .description = "The cat's name" }};
+const described_installed = [_]plugin.Plugin{
+    .{ .id = "pets", .name = "Pets", .version = "1.0.0", .path = "/u/pets", .source = .user, .settings = .{ .title = "Pet panel", .properties = &described } },
+};
 
 test "folder settings (#345): the folder closed while its tab shows: the User tab, writes to yours" {
     var h: Harness = undefined;
@@ -2792,7 +2939,7 @@ test "terminal (#353 review, #345): a default profile the folder sets: the User 
     const row = h.node(.combobox, "Default profile").?;
     try testing.expect(!row.state.disabled);
     try testing.expectEqualStrings("Default shell ($SHELL)", row.value);
-    try testing.expect(std.mem.indexOf(u8, row.description, "this folder sets its own") != null);
+    try testing.expect(std.mem.startsWith(u8, row.description, "This folder sets its own"));
 }
 
 const two_names = [_]plugin.Setting{
