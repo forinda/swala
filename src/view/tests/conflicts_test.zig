@@ -267,6 +267,10 @@ test "conflicts (#429): Source Control lists conflicted files first under Merge 
 
 test "conflicts (#479 review): a conflict resolved by deleting the file is marked resolved as its deletion" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    // Its row chosen opens the file, gone: said in the log.
+    const level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = level;
     var h: Harness = undefined;
     try h.init("x");
     defer h.deinit();
