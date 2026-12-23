@@ -312,9 +312,13 @@ pub fn refuseUnsaved(v: *View) !bool {
 /// changed": "… by git, which runs programs …").
 /// Whether the folder open is trusted, and its repository's work tree
 /// and git folders too when it's in one (`repoTrusted`).
+/// Fails closed: a repository that can't be read isn't trusted.
 pub fn folderTrusted(v: *View) bool {
     if (!v.trust.trusts(v.project.root)) return false;
-    var repo = openRepo(v) orelse return true;
+    const io = (v.project.background orelse return false).io;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const abs = buf[0 .. std.Io.Dir.cwd().realPathFile(io, v.project.root, &buf) catch return false];
+    var repo = (Repo.discover(v.editor.gpa, io, abs, .{}) catch return false) orelse return true;
     defer repo.deinit();
     return repoTrusted(v, &repo);
 }

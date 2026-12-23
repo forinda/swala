@@ -124,6 +124,10 @@ pub const RunError = error{ OutOfMemory, NotReady, TooMany };
 const Pending = struct {
     run: Run,
     msg_id: [32]u8,
+    /// Asked while starting: the code (owned) and how, sent once the
+    /// kernel's ready (its iopub listened to: no output lost).
+    held: ?[]u8 = null,
+    opts: ExecuteOptions = .{},
     replied: bool = false,
     idle: bool = false,
     status: Status = .ok,
@@ -188,6 +192,7 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io) Kernel {
 pub fn deinit(k: *Kernel) void {
     k.end();
     for (&k.sockets) |*s| s.deinit(k.gpa);
+    k.dropHeld();
     k.runs.deinit(k.gpa);
     if (k.saved) |*s| s.arena.deinit();
     k.* = undefined;
@@ -264,7 +269,12 @@ pub fn start(k: *Kernel, spec: *const kernelspec.Spec, opts: Options) StartError
     k.hb_at = null;
     k.hb_waiting = false;
     k.hb_missed = 0;
-    _ = try k.send(.shell, "kernel_info_request", empty, "{}");
+    // Nothing sent: everything launched taken back (the spec kept, to
+    // start again).
+    _ = k.send(.shell, "kernel_info_request", empty, "{}") catch |e| {
+        k.end();
+        return e;
+    };
 }
 
 fn save(k: *Kernel, spec: *const kernelspec.Spec, opts: Options) error{OutOfMemory}!void {
@@ -327,7 +337,20 @@ pub fn execute(k: *Kernel, code: []const u8, opts: ExecuteOptions) RunError!Run 
     }
     if (k.runs.items.len >= max_runs) return error.TooMany;
     try k.runs.ensureUnusedCapacity(k.gpa, 1);
-    const id = try k.send(.shell, "execute_request", .{
+    const run = k.next_run;
+    if (k.state == .starting) {
+        k.runs.appendAssumeCapacity(.{ .run = run, .msg_id = @splat(0), .held = try k.gpa.dupe(u8, code), .opts = opts });
+        k.next_run += 1;
+        return run;
+    }
+    const id = try k.sendExecute(code, opts);
+    k.next_run += 1;
+    k.runs.appendAssumeCapacity(.{ .run = run, .msg_id = id });
+    return run;
+}
+
+fn sendExecute(k: *Kernel, code: []const u8, opts: ExecuteOptions) error{OutOfMemory}![32]u8 {
+    return k.send(.shell, "execute_request", .{
         .code = code,
         .silent = opts.silent,
         .store_history = opts.store_history,
@@ -335,10 +358,22 @@ pub fn execute(k: *Kernel, code: []const u8, opts: ExecuteOptions) RunError!Run 
         .allow_stdin = opts.allow_stdin,
         .stop_on_error = opts.stop_on_error,
     }, "{}");
-    const run = k.next_run;
-    k.next_run += 1;
-    k.runs.appendAssumeCapacity(.{ .run = run, .msg_id = id });
-    return run;
+}
+
+/// The runs asked while starting, sent in order now it's ready.
+fn sendHeld(k: *Kernel) error{OutOfMemory}!void {
+    for (k.runs.items) |*p| if (p.held) |code| {
+        p.msg_id = try k.sendExecute(code, p.opts);
+        k.gpa.free(code);
+        p.held = null;
+    };
+}
+
+fn dropHeld(k: *Kernel) void {
+    for (k.runs.items) |*p| if (p.held) |code| {
+        k.gpa.free(code);
+        p.held = null;
+    };
 }
 
 /// Answers the input the kernel asked for last.
@@ -451,7 +486,7 @@ fn timers(k: *Kernel, now_ms: i64, arena: std.mem.Allocator, out: *std.ArrayList
             k.started_at = since;
             if (k.info_ok and k.iopub_seen) {
                 k.state = .idle;
-                return;
+                return k.sendHeld();
             }
             if (now_ms - since > start_ms) return k.finish(arena, out, std.fmt.comptimePrint("the kernel didn't answer within {d} s", .{start_ms / 1000}));
             // Answered on shell, nothing on iopub yet: the subscription
@@ -463,13 +498,22 @@ fn timers(k: *Kernel, now_ms: i64, arena: std.mem.Allocator, out: *std.ArrayList
             }
         },
         .idle, .busy => {
-            if (k.sockets[@backingInt(Channel.hb)].state != .ready) return;
+            // A heartbeat not connected yet: within `start_ms` of its
+            // first look, else the kernel's given up on.
+            if (k.sockets[@backingInt(Channel.hb)].state != .ready) {
+                const since = k.hb_at orelse now_ms;
+                k.hb_at = since;
+                if (now_ms - since > start_ms) return k.finish(arena, out, "the kernel's heartbeat never connected");
+                return;
+            }
             if (k.hb_at) |at| if (now_ms - at < hb_ms) return;
             if (k.hb_waiting) {
                 k.hb_missed += 1;
                 if (k.hb_missed >= hb_misses) return k.finish(arena, out, "the kernel stopped answering its heartbeat");
             }
-            try k.sockets[@backingInt(Channel.hb)].send(k.gpa, &.{"ping"});
+            // An empty delimiter first, as a REQ sends: a REP heartbeat
+            // reads it, a ROUTER echo sends it back as it came.
+            try k.sockets[@backingInt(Channel.hb)].send(k.gpa, &.{ "", "ping" });
             k.hb_at = now_ms;
             k.hb_waiting = true;
         },
@@ -546,8 +590,9 @@ fn take(k: *Kernel, ch: Channel, frames: []const []const u8, arena: std.mem.Allo
         .stdin => {
             if (!eql(t, "input_request")) return;
             const p = pending orelse return;
+            const header = try k.gpa.dupe(u8, m.header);
             if (k.input_parent) |old| k.gpa.free(old);
-            k.input_parent = try k.gpa.dupe(u8, m.header);
+            k.input_parent = header;
             try out.append(arena, .{ .input = .{ .run = p.run, .prompt = wire.str(c, "prompt") orelse "", .password = flag(c, "password") } });
         },
         .control, .hb => {},
@@ -672,6 +717,7 @@ fn reap(k: *Kernel, arena: std.mem.Allocator, out: *std.ArrayList(Event)) error{
 /// otherwise than asked.
 fn finish(k: *Kernel, arena: std.mem.Allocator, out: *std.ArrayList(Event), why_text: ?[]const u8) error{OutOfMemory}!void {
     for (k.runs.items) |p| try out.append(arena, .{ .done = .{ .run = p.run, .status = .aborted, .execution_count = null } });
+    k.dropHeld();
     k.runs.clearRetainingCapacity();
     k.end();
     if (why_text) |w| {
@@ -714,8 +760,8 @@ fn removeFile(k: *Kernel) void {
 
 fn tellState(k: *Kernel, arena: std.mem.Allocator, out: *std.ArrayList(Event)) error{OutOfMemory}!void {
     if (k.state == k.told) return;
-    k.told = k.state;
     try out.append(arena, .{ .state = k.state });
+    k.told = k.state;
 }
 
 /// A descriptor to watch: readable, and writable when `write`.
@@ -944,6 +990,23 @@ test "Kernel (#321): a run's outputs as they come, matched to it; done once repl
     const s = try r.states();
     try testing.expectEqual(.busy, s[2]);
     try testing.expectEqual(.idle, s[s.len - 1]);
+}
+
+test "Kernel (#479 review): a run asked while starting is sent once it's ready, its output kept" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.k.start(&r.spec, r.opts());
+    try testing.expectEqual(.starting, r.k.state);
+    const run = try r.k.execute("print early", .{});
+    try testing.expectEqual(0, r.f.sent("execute_request"));
+    try r.untilIdle();
+    try r.pump();
+    const o = try r.outputs(run);
+    try testing.expectEqual(1, o.len);
+    try testing.expectEqualStrings("early\n", o[0].stream.text);
+    try testing.expectEqual(Status.ok, r.done(run).?.status);
 }
 
 test "Kernel (#321): an error's name, value and traceback; output after the reply still the run's, done only at idle" {

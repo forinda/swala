@@ -201,7 +201,7 @@ pub const Fake = struct {
     fn flushOut(p: *Peer) usize {
         var moved: usize = 0;
         while (p.fd >= 0 and p.out.items.len > 0) {
-            const rc = linux.write(p.fd, p.out.items.ptr, p.out.items.len);
+            const rc = linux.sendto(p.fd, p.out.items.ptr, p.out.items.len, linux.MSG.NOSIGNAL, null, 0);
             if (linux.errno(rc) != .SUCCESS) break;
             moved += rc;
             const left = p.out.items.len - rc;

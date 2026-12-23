@@ -204,7 +204,8 @@ fn flush(s: *Socket) void {
             s.out.items[s.written..]
         else
             break;
-        const rc = linux.write(s.fd, left.ptr, left.len);
+        // A kernel gone: EPIPE, not SIGPIPE ending swala.
+        const rc = linux.sendto(s.fd, left.ptr, left.len, linux.MSG.NOSIGNAL, null, 0);
         switch (linux.errno(rc)) {
             .SUCCESS => if (s.hello_written < s.hello.items.len) {
                 s.hello_written += rc;
@@ -368,7 +369,7 @@ const Peer = struct {
     }
 
     fn write(p: *Peer, bytes: []const u8) void {
-        _ = linux.write(p.fd, bytes.ptr, bytes.len);
+        _ = linux.sendto(p.fd, bytes.ptr, bytes.len, linux.MSG.NOSIGNAL, null, 0);
     }
 
     /// The greeting and READY of a peer of `socket_type`.

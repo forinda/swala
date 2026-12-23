@@ -232,7 +232,11 @@ fn property(gpa: std.mem.Allocator, out: *std.ArrayList(u8), name: []const u8, v
 }
 
 /// A message of `parts`, each but the last flagged MORE.
+/// All or nothing: what `out` held before is kept, a part's frame
+/// failing leaves no half message after it.
 pub fn writeMessage(gpa: std.mem.Allocator, out: *std.ArrayList(u8), parts: []const []const u8) error{OutOfMemory}!void {
+    const before = out.items.len;
+    errdefer out.shrinkRetainingCapacity(before);
     for (parts, 0..) |p, i| try writeFrame(gpa, out, if (i + 1 < parts.len) flag_more else 0, p);
 }
 
