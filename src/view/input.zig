@@ -1384,7 +1384,16 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         const was = v.group;
         groups.activate(v, k);
         try f.pushId(groups.scopeOf(v, k));
-        const changed = try v.buildTabs(f, strip);
+        // The shown file's actions at the strip's end (#395).
+        const acts_w = if (v.files != null) @min(strip.w / 2, @import("editor_actions.zig").width(v, strip.h)) else 0;
+        var tabs_rect = strip;
+        tabs_rect.w -= acts_w;
+        const changed = try v.buildTabs(f, tabs_rect);
+        if (acts_w > 0) if (try @import("editor_actions.zig").build(v, f, .{ .x = strip.x + strip.w - acts_w, .y = strip.y, .w = acts_w, .h = strip.h }, k)) |a| {
+            // Run next frame as its keys would, in this group.
+            v.menu_action = a;
+            f.redrawIn(0);
+        };
         f.popId();
         // A press on another group's strip (its tab already shown too).
         const pressed = for (f.events) |e| {
