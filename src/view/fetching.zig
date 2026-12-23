@@ -496,7 +496,7 @@ const Job = struct {
 
 /// Every `key` of `[section]` in the user's git config files then
 /// `repo_config`'s, in order (#465).
-fn configValues(a: std.mem.Allocator, io: std.Io, places: git_config.Places, repo_config: ?[]const u8, section: []const u8, key: []const u8) ![]const []const u8 {
+pub fn configValues(a: std.mem.Allocator, io: std.Io, places: git_config.Places, repo_config: ?[]const u8, section: []const u8, key: []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     for ((try configFiles(a, places, repo_config)).items) |path| {
         const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(git_config.max_file)) catch continue;

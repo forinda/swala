@@ -87,6 +87,9 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 In the find bar: `Enter`/`Shift+Enter` next and previous, `Alt+Enter` select all matches, `Ctrl+Alt+Enter` replace
 all, `Alt+C`/`Alt+W`/`Alt+R` its options, `Escape` back to the text.
 
+In Source Control's commit message box: `Enter` starts a line, `Ctrl+Enter` commits (`commit`; no key of its own
+elsewhere, bind one in keymap.json).
+
 ## Keymap presets
 
 `keymap_preset` in config.json (or Keymap in the settings window) picks which editor's keys swala starts from, as Zed's

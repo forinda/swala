@@ -7,12 +7,14 @@
 //! each file with its status letter and folder. A file chosen (click,
 //! Enter) opens. A tree for screen readers: the two groups, their files.
 //!
+//! Under the branch row, the commit message box and Commit, with Amend
+//! (#328, `Box`; Ctrl+Enter in the box commits: `view/committing.zig`).
+//!
 //! Read again when the view opens, after a save, and when the window
 //! gets the focus back (`stale`), on a thread of its own (`poll`): a
 //! frame never waits for it.
-// ponytail: no staging or committing yet (#202); diffs are the diff view
-// and Review Changes (#24, #156). A read asked for while one runs waits for it to end, not
-// cancelled.
+// ponytail: diffs are the diff view and Review Changes (#24, #156). A
+// read asked for while one runs waits for it to end, not cancelled.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -57,6 +59,26 @@ pub const SourceControl = struct {
     /// Now, in seconds since the epoch, for "Fetched 3 min ago"; set by
     /// the view each frame.
     now_s: i64 = 0,
+    /// The commit message box and Commit (#328).
+    box: Box = .{},
+
+    pub const Box = struct {
+        /// The view's, set each frame before `build`.
+        gpa: ?std.mem.Allocator = null,
+        message: std.ArrayList(u8) = .empty,
+        /// Its undo; made with `gpa` when first drawn.
+        history: ?zui.widgets.TextHistory = null,
+        amend: bool = false,
+        /// A commit's hook running: Commit is off meanwhile.
+        busy: bool = false,
+        /// The box to take the focus next frame.
+        focus: bool = false,
+
+        fn deinit(b: *Box) void {
+            if (b.gpa) |g| b.message.deinit(g);
+            if (b.history) |*h| h.deinit();
+        }
+    };
 
     pub const Group = enum { staged, unstaged, stashes, worktrees };
 
@@ -151,6 +173,7 @@ pub const SourceControl = struct {
             arena.deinit();
         } else |_| {};
         if (s.status) |*r| r.arena.deinit();
+        s.box.deinit();
         s.* = undefined;
     }
 
@@ -425,6 +448,8 @@ pub const SourceControl = struct {
         sync,
         publish,
         /// The … menu's Stash… (the dialog) and Stash Staged (#431).
+        /// Commit pressed, or Ctrl+Enter in the message box (#328).
+        commit,
         stash_ask,
         stash_staged,
         /// A stash row's buttons, and the row chosen (its changes shown).
@@ -545,6 +570,9 @@ pub const SourceControl = struct {
                 rect.y += small;
                 rect.h = @max(0, rect.h - small);
             }
+        };
+        if (!no_repo) if (s.status) |st| if (st.branch != null or st.detached != null) {
+            if (try s.commitBox(f, &rect)) return .commit;
         };
         if (no_repo or s.rows().len == 0) {
             const pad = @round(12 * f.scale);
@@ -706,6 +734,45 @@ pub const SourceControl = struct {
 
     /// A stash's row (#431): its message, when it was made, and on the
     /// row hovered or selected Apply, Pop and Drop.
+    /// The message box and the row under it (Commit, Amend), at the top
+    /// of `rect`, which loses their height; true when Commit is asked
+    /// for (pressed, or Ctrl+Enter in the box).
+    fn commitBox(s: *SourceControl, f: *zui.Ui.Frame, rect: *zui.DrawList.Rect) !bool {
+        const gpa = s.box.gpa orelse return false;
+        const h = zui.widgets.controlHeight(f);
+        const pad = @round(8 * f.scale);
+        const gap = @round(4 * f.scale);
+        const area_h = @round(h * 2.5);
+        if (rect.w < 4 * h or rect.h < area_h + h + 3 * gap) return false;
+        const x = rect.x + pad;
+        const w = rect.w - 2 * pad;
+        var y = rect.y + gap;
+        if (s.box.history == null) s.box.history = .init(gpa);
+        const area = try zui.widgets.textArea(f, @src(), .{ .x = x, .y = y, .w = w, .h = area_h }, gpa, &s.box.message, .{
+            .label = "Commit message",
+            .placeholder = "Message (Ctrl+Enter to commit)",
+            .max_len = @import("git/commit.zig").max_message,
+            .history = &s.box.history.?,
+        });
+        if (s.box.focus) {
+            f.focus(area.id);
+            s.box.focus = false;
+        }
+        y += area_h + gap;
+        const empty = std.mem.trim(u8, s.box.message.items, " \t\r\n").len == 0;
+        const off = s.box.busy or (empty and !s.box.amend);
+        const label = if (s.box.amend) "Amend" else "Commit";
+        const cw = @min(w / 2, @max(@ceil(zui.text.width(f.faces, "Commit", f.theme.text_sizes.body * f.scale)) + 4 * pad, 96 * f.scale));
+        const pressed = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = cw, .h = h }, label, .{ .kind = .primary, .disabled = off, .busy = s.box.busy });
+        try offWhy(f, if (s.box.busy) "A commit's hook is running" else if (off) "Type a message first" else "");
+        try zui.widgets.tooltip(f, @src(), .{ .x = x, .y = y, .w = cw, .h = h }, if (s.box.amend) "Amend the last commit (Ctrl+Enter)" else "Commit what's staged (Ctrl+Enter)", .{});
+        if (w - cw - pad > 3 * h) _ = try zui.widgets.checkbox(f, @src(), .{ .x = x + cw + pad, .y = y, .w = w - cw - pad, .h = h }, "Amend", &s.box.amend, .{});
+        y += h + gap;
+        rect.h = @max(0, rect.h - (y - rect.y));
+        rect.y = y;
+        return (pressed or area.submitted) and !s.box.busy;
+    }
+
     fn stashRow(s: *SourceControl, f: *zui.Ui.Frame, row: anytype, r: Row, k: u32, end: f32, btn: f32, key: u32) !?Outcome {
         const c = f.theme.colors;
         const x = s.status.?.stashes[k];

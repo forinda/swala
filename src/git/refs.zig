@@ -13,8 +13,8 @@
 //! Ahead and behind are counted as git's `rev-list --left-right --count`
 //! does, walking both histories newest first until what's left is
 //! reachable from both (https://git-scm.com/docs/git-rev-list).
-// ponytail: no reflog written (a branch's `logs/` file is moved or
-// deleted with it); a remote's fetch refspec isn't read (its branches are
+// ponytail: no reflog written but a commit's (`appendReflog`, #328): a
+// branch's `logs/` file is moved or deleted with it; a remote's fetch refspec isn't read (its branches are
 // `refs/remotes/<remote>/<branch>`); config subsections are matched case
 // aside, and a branch name with `"` is refused (it would need quoting).
 
@@ -24,6 +24,7 @@ const object = @import("object.zig");
 const git_config = @import("../project/git_config.zig");
 
 const Oid = object.Oid;
+const glog = std.log.scoped(.git);
 
 /// At most this many branches are listed (local and remote apart).
 pub const max_refs = 10_000;
@@ -371,6 +372,32 @@ fn check(repo: *Repo, name: []const u8, expect: Expect) Error!void {
         .absent => if (now != null) return error.Exists,
         .is => |want| if (now == null or !std.mem.eql(u8, &now.?, &want)) return error.Changed,
     }
+}
+
+/// A line appended to `name`'s reflog (`HEAD`'s in this worktree's git
+/// folder, a branch's in the common one): `<old> <new> <who>\t<why>`,
+/// `who` a signature (`Name <email> time zone`), the zero id for a ref
+/// made. Written in a work tree's repository (git's
+/// `core.logAllRefUpdates` default) or where the log is there already;
+/// a log that can't be written is said in the log and left (git warns
+/// and goes on too: the ref has moved).
+pub fn appendReflog(repo: *Repo, name: []const u8, old: ?Oid, new: Oid, who: []const u8, why: []const u8) void {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "{s}/logs/{s}", .{ if (std.mem.eql(u8, name, "HEAD")) repo.git_dir else repo.common_dir, name }) catch return;
+    const cwd = std.Io.Dir.cwd();
+    if (repo.work_tree == null) cwd.access(repo.io, path, .{}) catch return;
+    var line: std.ArrayList(u8) = .empty;
+    defer line.deinit(repo.gpa);
+    const zero: Oid = @splat(0);
+    line.print(repo.gpa, "{s} {s} {s}\t", .{ &object.hex(old orelse zero), &object.hex(new), who }) catch return;
+    // One line: a newline in the message would start another entry.
+    for (why) |c| line.append(repo.gpa, if (c == '\n' or c == '\r') ' ' else c) catch return;
+    line.append(repo.gpa, '\n') catch return;
+    if (std.fs.path.dirname(path)) |d| cwd.createDirPath(repo.io, d) catch {};
+    const file = cwd.createFile(repo.io, path, .{ .truncate = false }) catch |e| return glog.warn("reflog {s}: {t}", .{ name, e });
+    defer file.close(repo.io);
+    const at = file.length(repo.io) catch |e| return glog.warn("reflog {s}: {t}", .{ name, e });
+    file.writePositionalAll(repo.io, line.items, at) catch |e| glog.warn("reflog {s}: {t}", .{ name, e });
 }
 
 /// `name` deleted, loose and packed, with its reflog; folders it leaves

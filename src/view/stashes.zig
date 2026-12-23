@@ -330,7 +330,7 @@ fn start(v: *View, op: Op, index: u32, args: []const []const u8) !void {
 }
 
 /// The environment when swala's own isn't known (tests).
-fn fallbackEnv(gpa: std.mem.Allocator) !std.process.Environ.Map {
+pub fn fallbackEnv(gpa: std.mem.Allocator) !std.process.Environ.Map {
     var m: std.process.Environ.Map = .init(gpa);
     errdefer m.deinit();
     try m.put("PATH", "/usr/local/bin:/usr/bin:/bin");
@@ -385,7 +385,7 @@ fn stashMoved(v: *View, before: ?object.Oid) bool {
 }
 
 /// `text`'s first line that says something, printable, cut; else `none`.
-fn firstLine(text: []const u8, none: []const u8) []const u8 {
+pub fn firstLine(text: []const u8, none: []const u8) []const u8 {
     var it = std.mem.tokenizeAny(u8, text, "\r\n");
     while (it.next()) |l| {
         const t = std.mem.trim(u8, l, " \t");
@@ -396,7 +396,7 @@ fn firstLine(text: []const u8, none: []const u8) []const u8 {
 }
 
 /// Each open file with no unsaved edits made the file on disk again.
-fn reloadOpen(v: *View) void {
+pub fn reloadOpen(v: *View) void {
     const fs = v.files orelse return;
     for (fs.list.items) |o| {
         if (o.doc.isUntitled() or o.doc.modified()) continue;

@@ -89,6 +89,7 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "sync", .description = "Pull, then push the branch checked out, saying both in one notice; nothing is pushed when the pull stops (diverged, or a change in the way). Source Control's Sync button says what it will do: Pull 1, then push 2.", .args = schemaOf(struct {}) },
     .{ .name = "publish_branch", .description = "Publish the branch checked out, which has no upstream: pushed under its name to origin (or the only remote) and made to track it. A branch that tracks one already is said and left alone.", .args = schemaOf(struct {}) },
     .{ .name = "force_push", .description = "Push the branch checked out over the remote's branch, but only if that is still where it was last fetched (as git push --force-with-lease): work pushed by others since is never overwritten.", .args = schemaOf(struct {}) },
+    .{ .name = "commit", .description = "Commit what's staged on the branch checked out: message (else Source Control's message box), amend (replace the last commit, keeping its author; an empty message keeps its message). The repository's pre-commit and commit-msg hooks run first, only in a trusted folder; refused on a detached HEAD, during a merge, rebase, cherry-pick or revert, with files in conflict, or with nothing staged. An agent's only in a trusted folder.", .args = schemaOf(struct { message: []const u8 = "", amend: bool = false }) },
     .{ .name = "stash", .description = "Stash the work tree's changes (git stash push): with no arguments Source Control's Stash dialog asks; message, include_untracked, keep_index (keep staged changes) and staged (stash only what's staged) as git's options. Only in a trusted folder.", .args = schemaOf(struct { message: []const u8 = "", include_untracked: bool = false, keep_index: bool = false, staged: bool = false }) },
     .{ .name = "stash_apply", .description = "Apply stash index (0, the newest, by default) to the work tree, keeping it; a conflict is said and the stash kept. Only in a trusted folder.", .args = schemaOf(struct { index: u32 = 0 }) },
     .{ .name = "stash_pop", .description = "Apply stash index (0, the newest, by default) and drop it; with a conflict it's kept. Only in a trusted folder.", .args = schemaOf(struct { index: u32 = 0 }) },
@@ -349,6 +350,7 @@ const titles = .{
     .pull = "Git: Pull",
     .sync = "Git: Sync",
     .publish_branch = "Git: Publish Branch",
+    .commit = "Git: Commit",
     .stash = "Git: Stash…",
     .stash_apply = "Git: Apply Latest Stash",
     .stash_pop = "Git: Pop Latest Stash",
@@ -523,6 +525,15 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     if (std.mem.eql(u8, name, "force_push") and author != Buffer.local) return error.NotAllowed;
     if (try remoteCommand(v, arena, author, name, given)) |out| return out;
     if ((std.mem.eql(u8, name, "toggle_terminal") or std.mem.eql(u8, name, "new_terminal") or std.mem.eql(u8, name, "new_terminal_with_profile")) and author != Buffer.local) return error.NotAllowed;
+    // Committing (#328): its arguments checked there.
+    if (std.mem.eql(u8, name, "commit")) {
+        @import("view/committing.zig").run(v, author, given) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.BadArguments => error.BadArguments,
+            error.NotAllowed => error.NotAllowed,
+        };
+        return null;
+    }
     // Stashes (#431): their arguments checked there.
     if (@import("view/stashes.zig").handles(name)) {
         @import("view/stashes.zig").run(v, author, name, given) catch |e| return switch (e) {
