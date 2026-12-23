@@ -90,6 +90,7 @@ rebase_list_toggle	fields=true terminal=false edits=false
 rebase_onto	fields=true terminal=false edits=false
 refresh_explorer	fields=true terminal=false edits=false
 reload_plugins	fields=true terminal=false edits=false
+remove_all_breakpoints	fields=false terminal=false edits=false
 rename_symbol	fields=false terminal=false edits=true
 reopen_closed_tab	fields=true terminal=false edits=false
 restrict_folder	fields=true terminal=false edits=false
@@ -120,6 +121,7 @@ switch_tab	fields=true terminal=true edits=false
 switch_tab_back	fields=true terminal=true edits=false
 switch_worktree	fields=true terminal=false edits=false
 sync	fields=true terminal=false edits=false
+toggle_breakpoint	fields=false terminal=false edits=true
 toggle_conceal	fields=true terminal=false edits=false
 toggle_explorer	fields=true terminal=false edits=false
 toggle_maximized_panel	fields=true terminal=true edits=false

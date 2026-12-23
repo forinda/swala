@@ -232,6 +232,7 @@ pub fn sync(v: *View) void {
 /// the backups it no longer names are deleted (`hot_exit.sweep`).
 pub fn syncNow(v: *View) bool {
     const store = v.recent_store orelse return false;
+    @import("view/breakpoints.zig").persist(v);
     if (v.project.root.len == 0 or v.session_held) return false;
     var s: Session = undefined;
     if (!current(v, &s)) return false;
@@ -274,6 +275,7 @@ pub fn restore(v: *View) !bool {
     const store = v.recent_store orelse return false;
     const fs = v.files orelse return false;
     if (v.project.root.len == 0) return false;
+    try @import("view/breakpoints.zig").load(v);
     var name_buf: [64]u8 = undefined;
     const name = nameOf(&name_buf, v.project.root);
     var buf: [max_file + 1]u8 = undefined; // a byte past: too big shows

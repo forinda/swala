@@ -106,6 +106,7 @@ Enter	{"insert":{"text":"\n"}}
 Escape	{"collapse":{}}
 F2	{"next_problem":{}}
 F3	{"find_next":{}}
+F9	toggle_breakpoint
 Home	{"move":{"motion":"line_start","extend":false}}
 Left	{"move":{"motion":"left","extend":false}}
 Right	{"move":{"motion":"right","extend":false}}
@@ -204,6 +205,7 @@ shortcut stage_file	Ctrl+K Alt+A
 shortcut switch_tab	Ctrl+Tab
 shortcut switch_tab_back	Ctrl+Shift+Tab
 shortcut title_case	Ctrl+K T
+shortcut toggle_breakpoint	F9
 shortcut toggle_explorer	Alt+1
 shortcut toggle_output	Ctrl+K Ctrl+H
 shortcut toggle_panel	Ctrl+J

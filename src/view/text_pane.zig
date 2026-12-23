@@ -17,6 +17,7 @@ const lines = @import("../lines.zig");
 const view_mod = @import("../view.zig");
 const draw = @import("draw.zig");
 const hover = @import("hover.zig");
+const bp_view = @import("breakpoints.zig");
 const Buffer = Editor.Buffer;
 const Laid = draw.Laid;
 const Part = draw.Part;
@@ -480,6 +481,19 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
     var list: std.ArrayList(zui.widgets.GutterMarker) = .empty;
     var ranges: std.ArrayList([2]usize) = .empty;
     var hunks: std.ArrayList(?u32) = .empty;
+    var bps: std.ArrayList(?u32) = .empty;
+    // Breakpoints (#324) first: a line's icon is its breakpoint's, a
+    // problem there said in its label.
+    const bp_first = list.items.len;
+    if (bp_view.shownPath(v)) |path| for (v.breakpoints.of(path)) |*bp| {
+        if (bp.line < range.first) continue;
+        if (bp.line >= range.end) break;
+        try list.append(arena, .{ .line = bp.line, .mark = .{ .icon = bp_view.icon(bp) }, .color = bp_view.color(theme, bp), .label = try bp_view.label(arena, bp, null) });
+        try ranges.append(arena, .{ 0, 0 });
+        try hunks.append(arena, null);
+        try bps.append(arena, bp.line);
+    };
+    const bp_marks = list.items[bp_first..list.items.len];
     // Changes against HEAD (#23): a bar on each line; the first line's a
     // button saying what changed, the rest decoration.
     const count = v.lines.count();
@@ -505,6 +519,7 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
             try list.append(arena, .{ .line = i, .mark = .{ .bar = .changed }, .color = color, .label = label });
             try ranges.append(arena, .{ c.start, c.start });
             try hunks.append(arena, null);
+            try bps.append(arena, null);
         }
     }
     for (v.git_marks.hunks, 0..) |hk, k| {
@@ -530,9 +545,10 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
             try list.append(arena, .{ .line = i, .mark = .{ .bar = bar }, .color = color, .label = label });
             try ranges.append(arena, .{ 0, 0 });
             try hunks.append(arena, @intCast(k));
+            try bps.append(arena, null);
         }
     }
-    if (!v.editor.decorations.any()) return .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items };
+    if (!v.editor.decorations.any()) return .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items, .bps = bps.items };
     // The caret's line, where the server offers code actions (#261): its
     // marker a light bulb opening them.
     const bulb_line: ?usize = if (v.servers) |sv| (if (v.document) |doc| (if (sv.offersActions(doc)) v.editor.buffer.text.lineOf((v.editor.selectionsOf(Buffer.local) catch return error.OutOfMemory).caret(&v.editor.buffer, 0)) else null) else null) else null;
@@ -548,8 +564,14 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
             if (d.start < start and d.end == start) continue;
             if (d.tone.rank() > if (worst) |w| w.tone.rank() else 0) worst = d;
         }
-        if (worst) |d| {
+        if (worst) |d| merged: {
             const word = hover.toneWord(d.tone);
+            // A breakpoint's line: its label says the problem too.
+            for (bp_marks, bp_first..) |m, k| if (m.line == i) {
+                const bp = v.breakpoints.at(bp_view.shownPath(v).?, @intCast(i)).?;
+                list.items[k].label = try bp_view.label(arena, bp, if (d.message.len == 0) word else try std.fmt.allocPrint(arena, "{s}: {s}", .{ word, hover.cutText(d.message, 80) }));
+                break :merged;
+            };
             const lit = bulb_line == i;
             if (lit) bulb = list.items.len;
             try list.append(arena, .{
@@ -569,10 +591,11 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
             });
             try ranges.append(arena, .{ d.start, d.end });
             try hunks.append(arena, null);
+            try bps.append(arena, null);
         }
         at = next;
     }
-    return .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items, .bulb = bulb };
+    return .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items, .bulb = bulb, .bps = bps.items };
 }
 
 /// The text, its gutter and scrollbars, carets, selections, matches
@@ -774,10 +797,11 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         const shown_lines = try f.arena.alloc(zui.widgets.VisibleLine, numbered);
         // The gutter reads each line's index and place, not its bytes.
         for (shown_lines, range.first..) |*ln, i| ln.* = .{ .index = i, .start = 0, .end = 0, .y = @floatCast(line0 + v.geometry.below(i)), .rows = 1 };
+        try bp_view.syncAll(v);
         const marks = try v.markers(f.arena, f.theme.*, range, known);
         var opts = gutter_opts;
         opts.markers = marks.markers;
-        opts.label = "Problems";
+        opts.label = "Breakpoints and problems";
         const g = try zui.widgets.gutter(f, @src(), gutter_view, .{
             .lines = shown_lines,
             .count = count,
@@ -788,6 +812,18 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             .clip = text_view,
         }, opts);
         for (g.clicks) |c| {
+            // The icon column toggles a breakpoint (#324): a click left
+            // of the numbers sets one, a click on one takes it out.
+            const bp_line: ?usize = switch (c.on) {
+                .margin => if (bp_view.shownPath(v) != null) b.text.lineOf(v.shownLineStart(c.line)) else null,
+                .marker => |k| if (marks.bps[k]) |ln| ln else null,
+                .number => null,
+            };
+            if (bp_line) |line| {
+                try bp_view.clickAt(v, line);
+                f.focus(click_id);
+                continue;
+            }
             // A change bar shows its old lines in place (#419; the
             // block's Open diff opens the diff view there, #24).
             if (c.on == .marker) if (marks.hunks[c.on.marker]) |k| {

@@ -484,6 +484,10 @@ pub const View = struct {
     /// Languages whose crash `reportCrashes` said (#361).
     /// By name (#379 review): a plugins reload moves their places. Owned keys.
     crashes_said: std.StringHashMapUnmanaged(void) = .empty,
+    /// Breakpoints (#324), every file's, the folder's while one is open.
+    breakpoints: @import("breakpoints.zig").Breakpoints = .{ .gpa = std.heap.page_allocator },
+    /// Their generation last written to the state folder.
+    breakpoints_written: u64 = 0,
     /// The problems panel (Ctrl+Shift+M), below the text.
     problems: problems_panel.ProblemsPanel = .{},
     /// #261: the servers' answers last taken (`refs`, `rename`,
@@ -792,7 +796,7 @@ pub const View = struct {
     pub fn init(gpa: std.mem.Allocator, faces: []const zui.text.Face, editor: *Editor) !View {
         const text = &editor.buffer.text;
         const widest = if (text.len() <= measured) try lines.widest(gpa, text) else 0;
-        return .{ .faces = faces, .editor = editor, .lines = .init(text), .keymap = try .default(gpa), .widest = widest, .vim = .init(gpa) };
+        return .{ .faces = faces, .editor = editor, .lines = .init(text), .keymap = try .default(gpa), .widest = widest, .vim = .init(gpa), .breakpoints = .init(gpa) };
     }
 
     /// Shows `editor` (`document` its file, `syntax` its colors) in
@@ -1381,6 +1385,7 @@ pub const View = struct {
     }
 
     pub fn deinit(v: *View) void {
+        v.breakpoints.deinit();
         @import("view/piping.zig").deinit(v);
         v.code_colors.deinit(v.editor.gpa);
         v.plugins_state.deinit(v.editor.gpa);
@@ -1441,6 +1446,7 @@ pub const View = struct {
         // The file shown may have changed by any path (a tab closed, a
         // link followed): the preview only for its own file (#394).
         v.syncPreview();
+        try @import("view/breakpoints.zig").syncAll(v);
         @import("view/fetching.zig").poll(v, f);
         @import("view/stashes.zig").poll(v);
         @import("view/rebasing.zig").poll(v);
@@ -1757,6 +1763,8 @@ pub const View = struct {
         hunks: []const ?u32 = &.{},
         /// The light bulb's marker (#261), if one shows.
         bulb: ?usize = null,
+        /// Each marker's breakpoint line (#324), if it's a breakpoint.
+        bps: []const ?u32 = &.{},
     };
 
     /// One option set by name, as `set_option` does from a command or a
@@ -1913,6 +1921,7 @@ test {
     _ = @import("view/tests/project_test.zig");
     _ = @import("view/tests/save_test.zig");
     _ = @import("view/tests/decorations_test.zig");
+    _ = @import("view/tests/breakpoints_test.zig");
     _ = @import("view/tests/conflicts_test.zig");
     _ = @import("view/tests/lsp_test.zig");
     _ = @import("view/tests/lsp_actions_test.zig");

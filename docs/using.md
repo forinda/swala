@@ -265,6 +265,20 @@ Screen readers read the terminal as a document, a line per row, its caret the cu
 New output is announced politely, its last three lines at most every half second; what you type isn't read back as
 it echoes. Linux only.
 
+## Breakpoints
+
+`F9` sets a breakpoint on each caret's line, or takes out the one there; so does a click left of the line numbers,
+and a click on a breakpoint takes it out (a click on a number still selects its line). Each is a red dot in the
+gutter, read as "Breakpoint on line 12"; on a line with a problem it names both ("Breakpoint on line 12; Error: …"),
+and the problem stays a keystroke away (`F8`, the hover, Problems). A condition, a hit count or a log message makes it
+a conditional breakpoint (a dot with "=") or a logpoint (a diamond); agents set them through `edit_breakpoint`.
+
+Breakpoints follow the text as you edit: a line typed above moves them down, a line joined into the one above takes
+its breakpoint along. Deleting a breakpoint's line hides it, and the undo that brings the line back brings it back.
+They're kept per folder in swala's state folder beside its session (never in the project, since a debugger runs
+conditions and log messages as code); with no folder open, for the run. A debugger that can't bind one, or can't
+do conditions, hit counts or logpoints, shows it as an outline and says why in its label.
+
 ## Notebooks
 
 A Jupyter notebook (`.ipynb`, nbformat 4) opens as its cells: code cells as editors colored in the notebook's

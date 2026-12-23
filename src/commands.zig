@@ -30,7 +30,8 @@ pub const all: []const Spec = &(@import("commands/edit.zig").commands ++
     @import("commands/terminal.zig").commands ++
     @import("commands/settings.zig").commands ++
     @import("commands/plugins.zig").commands ++
-    @import("commands/notebook.zig").commands);
+    @import("commands/notebook.zig").commands ++
+    @import("commands/debug.zig").commands);
 
 comptime {
     @setEvalBranchQuota(200_000);

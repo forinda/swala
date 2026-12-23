@@ -84,6 +84,7 @@ rebase_onto	Git: Rebase onto…
 redo	Redo
 refresh_explorer	Explorer: Refresh
 reload_plugins	Developer: Reload Plugins
+remove_all_breakpoints	Remove All Breakpoints
 rename_symbol	Rename Symbol
 reopen_closed_tab	Reopen Closed Tab
 replace_in_selections	Replace in Selections
@@ -125,6 +126,7 @@ switch_tab_back	Switch to Least Recently Used Tab
 switch_worktree	Switch Worktree…
 sync	Git: Sync
 title_case	Title Case
+toggle_breakpoint	Toggle Breakpoint
 toggle_conceal	Toggle Concealed Values
 toggle_explorer	Toggle Explorer
 toggle_maximized_panel	Toggle Maximized Panel
