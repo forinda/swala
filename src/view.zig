@@ -140,6 +140,10 @@ pub const View = struct {
     fetcher: @import("view/fetching.zig").Fetcher = .{},
     /// Stashes' dialogs and the git command running (#431).
     stashes: @import("view/stashes.zig").State = .{},
+    /// Committing (#328): its hooks while they run.
+    committing: @import("view/committing.zig").State = .{},
+    /// git continuing, skipping or aborting an operation (#428).
+    sequencing: @import("view/sequencing.zig").State = .{},
     /// The worktrees' palette, one chosen, the status bar's (#444).
     worktrees: @import("view/worktrees.zig").State = .{},
     scm_ask_open: bool = false,
@@ -314,6 +318,8 @@ pub const View = struct {
     window_zoom: u16 = 100,
     /// The file shown against HEAD, for the gutter's change bars (#23).
     git_marks: @import("git_marks.zig").Marks = .{},
+    /// The text shown's merge conflicts (#429, `view/conflict_blocks.zig`).
+    conflicts: @import("conflicts.zig").Cache = .{},
     /// A change's old lines shown in place in the text (#419).
     change_block: ?@import("view/change_block.zig").Block = null,
     /// Vim's modes, while `options.vim_mode` (#144).
@@ -340,6 +346,11 @@ pub const View = struct {
     /// page that held it (Review Changes) closed from outside a frame,
     /// by `swala --remote`'s `open`.
     focus_text: bool = false,
+    /// Runs notebook cells (#321): a kernel's client; none, running
+    /// says so (`view/notebook_view.zig`).
+    notebook_runner: ?@import("view/notebook_view.zig").Runner = null,
+    /// The last press on a notebook's Markdown cell (a double click edits).
+    notebook_click: u32 = 0,
     /// Completion at the caret (#226).
     completion: @import("view/completion.zig").State = .{},
     /// A plugin suggested for the file shown (#217).
@@ -352,6 +363,15 @@ pub const View = struct {
     md_preview_of: u64 = 0,
     /// What the Markdown preview parsed and measured (#211).
     md_preview: @import("view/markdown_preview.zig").Preview = .{},
+    /// The rebase list in the text's place for a `git-rebase-todo` (#430).
+    rebase_list: @import("view/rebase_list.zig").State = .{},
+    /// A `git rebase -i` running, started by `rebase_onto` (#430).
+    rebasing: @import("view/rebasing.zig").State = .{},
+    /// The command git runs as its editor (`'<swala>' --wait`) and the
+    /// `--remote` socket this swala serves, which it reaches: set by main
+    /// when this swala serves one; empty, nothing rebases.
+    git_editor: []const u8 = "",
+    remote_socket: []const u8 = "",
     /// The first line of text in view, as last drawn (the preview follows it).
     top_line: u32 = 0,
     /// Reveal the caret of this editor's text when next drawn (a click in
@@ -810,6 +830,10 @@ pub const View = struct {
             if (try @import("view/markdown_preview.zig").build(v, f, page)) |a| try v.followPreview(f, a);
             return;
         }
+        if (@import("view/notebook_view.zig").shown(v)) {
+            try @import("view/notebook_view.zig").build(v, f, v.pageRect(col, notice_h));
+            return;
+        }
         try v.drawText(f, metrics, col, notice_h, groups.idOf(v, k), false);
     }
 
@@ -867,7 +891,7 @@ pub const View = struct {
 
     /// The file shown, as `md_preview_of` names it: its serial among the
     /// files open, or, with no `files` (one document), any key but 0.
-    fn previewKey(v: *const View) u64 {
+    pub fn previewKey(v: *const View) u64 {
         if (v.document == null) return 0;
         if (tabs.shownIndex(v)) |i| return v.tabs.items[i].serial;
         return if (v.files == null) std.math.maxInt(u64) else 0;
@@ -1329,9 +1353,12 @@ pub const View = struct {
         if (v.watch_arena) |*a| a.deinit();
         v.explorer.deinit(v.editor.gpa);
         v.git_marks.deinit();
+        v.conflicts.deinit(v.editor.gpa);
         v.vim.deinit();
         v.diff_view.deinit(v.editor.gpa);
         v.md_preview.deinit();
+        v.rebase_list.deinit();
+        v.rebasing.deinit();
         v.suggestion.deinit(v.editor.gpa);
         v.completion.deinit(v.editor.gpa);
         v.plugin_panels.deinit();
@@ -1341,6 +1368,8 @@ pub const View = struct {
         v.tabs.deinit(v.editor.gpa);
         v.fetcher.deinit();
         v.stashes.deinit(v.editor.gpa);
+        v.committing.deinit(v.editor.gpa);
+        v.sequencing.deinit();
         v.worktrees.deinit(v.editor.gpa);
         v.scm.deinit();
         if (v.scm_ask) |*a| a.deinit(v.editor.gpa);
@@ -1362,6 +1391,9 @@ pub const View = struct {
         v.syncPreview();
         @import("view/fetching.zig").poll(v, f);
         @import("view/stashes.zig").poll(v);
+        @import("view/rebasing.zig").poll(v);
+        try @import("view/committing.zig").poll(v);
+        @import("view/sequencing.zig").poll(v);
         // The window's zoom (#191): this frame at the last one's, the
         // next at a new one.
         const want = @as(f32, @floatFromInt(v.window_zoom)) / 100;
@@ -1495,6 +1527,9 @@ pub const View = struct {
             v.scm.fetching = v.fetcher.busy();
             v.scm.doing = v.fetcher.doing();
             v.scm.verb = v.fetcher.verb();
+            v.scm.box.gpa = v.editor.gpa;
+            v.scm.box.busy = v.committing.busy();
+            v.scm.box.op_busy = v.sequencing.busy();
             v.scm.now_s = if (v.project.background) |bg| @intCast(@divFloor(std.Io.Clock.real.now(bg.io).nanoseconds, std.time.ns_per_s)) else 0;
             if (v.scm.status) |st| if (st.fetched_s != null) {
                 // "Fetched 3 min ago" kept current.
@@ -1573,6 +1608,10 @@ pub const View = struct {
         } else if (v.md_preview_shown and !v.diff_view.shown) {
             const page = v.pageRect(here, notice_h);
             if (try @import("view/markdown_preview.zig").build(v, f, page)) |a| try v.followPreview(f, a);
+        } else if (@import("view/rebase_list.zig").shown(v)) {
+            try @import("view/rebase_list.zig").build(v, f, v.pageRect(here, notice_h), here_id);
+        } else if (@import("view/notebook_view.zig").shown(v) and !v.diff_view.shown) {
+            try @import("view/notebook_view.zig").build(v, f, v.pageRect(here, notice_h));
         } else if (v.diff_view.shown) {
             const page = v.pageRect(here, notice_h);
             try f.draw(.{ .rect = .{ .bounds = page, .color = f.theme.colors.background } });
@@ -1818,6 +1857,7 @@ test {
     _ = @import("view/tests/project_test.zig");
     _ = @import("view/tests/save_test.zig");
     _ = @import("view/tests/decorations_test.zig");
+    _ = @import("view/tests/conflicts_test.zig");
     _ = @import("view/tests/lsp_test.zig");
     _ = @import("view/tests/lsp_actions_test.zig");
     _ = @import("view/tests/lsp_info_test.zig");
@@ -1843,7 +1883,9 @@ test {
     _ = @import("view/review.zig");
     _ = @import("view/tests/diff_view_test.zig");
     _ = @import("view/tests/markdown_preview_test.zig");
+    _ = @import("view/tests/rebase_list_test.zig");
     _ = @import("view/markdown_preview.zig");
+    _ = @import("view/tests/notebook_test.zig");
     _ = @import("view/tests/golden_test.zig");
     _ = @import("view/diff_view.zig");
     _ = @import("view/tests/title_row_test.zig");
@@ -1856,6 +1898,8 @@ test {
     _ = @import("view/tests/branches_test.zig");
     _ = @import("view/tests/fetch_test.zig");
     _ = @import("view/tests/stash_test.zig");
+    _ = @import("view/tests/commit_test.zig");
+    _ = @import("view/tests/sequence_test.zig");
     _ = @import("view/tests/worktree_test.zig");
     _ = @import("view/tests/remotes_test.zig");
     _ = @import("view/tests/push_test.zig");

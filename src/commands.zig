@@ -42,6 +42,11 @@ const editor_descriptions = .{
     .clear_decorations = "Drop the decorations from `source`.",
     .next_problem = "Select the next error, warning or info decoration after the caret, wrapping.",
     .previous_problem = "Select the error, warning or info decoration before the caret, wrapping.",
+    .next_conflict = "Put the caret at the next merge conflict's start (its <<<<<<< line) after the caret, wrapping.",
+    .previous_conflict = "Put the caret at the merge conflict before the caret, wrapping.",
+    .accept_current = "Resolve each merge conflict holding a caret to its current side (ours, HEAD's), markers removed, as one undo step; refused with no conflict at a caret.",
+    .accept_incoming = "Resolve each merge conflict holding a caret to its incoming side (theirs), markers removed, as one undo step.",
+    .accept_both = "Resolve each merge conflict holding a caret to both sides, current then incoming, markers removed, as one undo step.",
     .select_matches = "Within each selection, select every non-empty match of the regular expression `pattern` (empty: the find query). Returns how many selections there were and are.",
     .split_selections = "Split each selection on the matches of `pattern` (empty: the find query): the pieces between them, empty ones dropped.",
     .split_lines = "One selection per line of each selection, line breaks left out.",
@@ -89,6 +94,10 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "sync", .description = "Pull, then push the branch checked out, saying both in one notice; nothing is pushed when the pull stops (diverged, or a change in the way). Source Control's Sync button says what it will do: Pull 1, then push 2.", .args = schemaOf(struct {}) },
     .{ .name = "publish_branch", .description = "Publish the branch checked out, which has no upstream: pushed under its name to origin (or the only remote) and made to track it. A branch that tracks one already is said and left alone.", .args = schemaOf(struct {}) },
     .{ .name = "force_push", .description = "Push the branch checked out over the remote's branch, but only if that is still where it was last fetched (as git push --force-with-lease): work pushed by others since is never overwritten.", .args = schemaOf(struct {}) },
+    .{ .name = "commit", .description = "Commit what's staged on the branch checked out: message (else Source Control's message box), amend (replace the last commit, keeping its author; an empty message keeps its message). The repository's pre-commit and commit-msg hooks run first, only in a trusted folder; refused on a detached HEAD, during a merge, rebase, cherry-pick or revert, with files in conflict, or with nothing staged. An agent's only in a trusted folder.", .args = schemaOf(struct { message: []const u8 = "", amend: bool = false }) },
+    .{ .name = "continue_operation", .description = "Continue the merge, rebase, cherry-pick, revert or git am under way (git's own --continue, taking the message git prepared), once no file is in conflict; Source Control's bar says what's under way. Only in a trusted folder, with git on PATH.", .args = schemaOf(struct {}) },
+    .{ .name = "skip_operation", .description = "Skip the commit a rebase, cherry-pick, revert or git am stopped at (git's --skip). Only in a trusted folder, with git on PATH.", .args = schemaOf(struct {}) },
+    .{ .name = "abort_operation", .description = "Abort the merge, rebase, cherry-pick, revert or git am under way, back to where it started (git's --abort); a bisect ends with git bisect reset. Only in a trusted folder, with git on PATH.", .args = schemaOf(struct {}) },
     .{ .name = "stash", .description = "Stash the work tree's changes (git stash push): with no arguments Source Control's Stash dialog asks; message, include_untracked, keep_index (keep staged changes) and staged (stash only what's staged) as git's options. Only in a trusted folder.", .args = schemaOf(struct { message: []const u8 = "", include_untracked: bool = false, keep_index: bool = false, staged: bool = false }) },
     .{ .name = "stash_apply", .description = "Apply stash index (0, the newest, by default) to the work tree, keeping it; a conflict is said and the stash kept. Only in a trusted folder.", .args = schemaOf(struct { index: u32 = 0 }) },
     .{ .name = "stash_pop", .description = "Apply stash index (0, the newest, by default) and drop it; with a conflict it's kept. Only in a trusted folder.", .args = schemaOf(struct { index: u32 = 0 }) },
@@ -122,12 +131,33 @@ const view_commands = [_]struct { name: []const u8, description: []const u8, arg
     .{ .name = "focus_problems", .description = "Show the problems panel and give it the keys.", .args = schemaOf(struct {}) },
     .{ .name = "next_change", .description = "Go to the next change against HEAD (the gutter's bars), wrapping round.", .args = schemaOf(struct {}) },
     .{ .name = "previous_change", .description = "Go to the change against HEAD before the caret, wrapping round.", .args = schemaOf(struct {}) },
+    .{ .name = "compare_conflict", .description = "Show the merge conflict at the caret (or the next one) in the diff view: its current side on the left, its incoming side on the right, Split; Enter goes back to it.", .args = schemaOf(struct {}) },
     .{ .name = "show_change", .description = "Show HEAD's lines of the change at the caret in place, under its first line, with Roll back, Stage and Open diff; Escape closes them.", .args = schemaOf(struct {}) },
     .{ .name = "open_diff", .description = "Show the file's changes since HEAD in the text's place, inline or side by side; Escape closes them.", .args = schemaOf(struct {}) },
     .{ .name = "revert_file", .description = "Put the whole file shown back to HEAD's text, unsaved; undo brings it back.", .args = schemaOf(struct {}) },
     .{ .name = "revert_change", .description = "Put the change at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back.", .args = schemaOf(struct {}) },
     .{ .name = "markdown_preview", .description = "The shown Markdown file's preview in a new editor group right of the text, following its scroll; the keys stay with the text.", .args = schemaOf(struct {}) },
     .{ .name = "trigger_completion", .description = "Open completion at the caret: the file's language server's suggestions, else words from the open files.", .args = schemaOf(struct {}) },
+    .{ .name = "rebase_list_toggle", .description = "A rebase's todo (git-rebase-todo) shown as its text as written, or as its list again: commits as rows, each command a dropdown.", .args = schemaOf(struct {}) },
+    .{ .name = "rebase_onto", .description = "Open Source Control's branch picker to rebase the current branch onto the branch chosen, with `git rebase -i` and swala as its editor (its todo opens as a list; closing its tab hands it back). Only in a trusted folder.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_toggle_json", .description = "The notebook shown (an .ipynb file) as its cells, or as its JSON text.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_cells", .description = "The shown notebook's cells as JSON: kind, id, source, execution count, run state, outputs (kind, stream name, text, image type), and which is selected and edited.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_select_cell", .description = "Select cell `index` (from 0) of the shown notebook.", .args = schemaOf(struct { index: u32 }) },
+    .{ .name = "notebook_next_cell", .description = "Select the notebook's next cell.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_previous_cell", .description = "Select the notebook's previous cell.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_edit_cell", .description = "Give the selected cell's editor the keys (a Markdown cell shows its text).", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_stop_editing", .description = "Give the list of cells the keys back (a Markdown cell is drawn again).", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_insert_cell_above", .description = "Add an empty cell of `kind` (code, markdown or raw; code by default) above the selected one, and edit it.", .args = schemaOf(struct { kind: enum { code, markdown, raw } = .code }) },
+    .{ .name = "notebook_insert_cell_below", .description = "Add an empty cell of `kind` (code, markdown or raw; code by default) below the selected one, and edit it.", .args = schemaOf(struct { kind: enum { code, markdown, raw } = .code }) },
+    .{ .name = "notebook_delete_cell", .description = "Delete the selected cell; undo on the list of cells brings it back.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_move_cell_up", .description = "Move the selected cell up one.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_move_cell_down", .description = "Move the selected cell down one.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_cell_to_code", .description = "Make the selected cell a code cell.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_cell_to_markdown", .description = "Make the selected cell a Markdown cell (a code cell's outputs go).", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_cell_to_raw", .description = "Make the selected cell a raw cell (a code cell's outputs go).", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_set_source", .description = "Make cell `index`'s source `text`, as the asker's edit (its undo theirs).", .args = schemaOf(struct { index: u32, text: []const u8 }) },
+    .{ .name = "notebook_run_cell", .description = "Run the selected code cell with the notebook's kernel, when there is one.", .args = schemaOf(struct {}) },
+    .{ .name = "notebook_run_cell_and_select_below", .description = "Run the selected code cell, then select the next (past the last, a new code cell).", .args = schemaOf(struct {}) },
     .{ .name = "markdown_preview_toggle", .description = "The shown Markdown file's preview in the text's place, or the text again.", .args = schemaOf(struct {}) },
     .{ .name = "split_editor", .description = "The shown file in a new editor group right of the active one, which gets the keys; each group has its own tabs, and closing its last tab closes it. At most 4 groups.", .args = schemaOf(struct {}) },
     .{ .name = "focus_group_1", .description = "The keys to the first editor group.", .args = schemaOf(struct {}) },
@@ -262,6 +292,11 @@ const titles = .{
     .clear_decorations = null,
     .next_problem = "Next Problem",
     .previous_problem = "Previous Problem",
+    .next_conflict = "Merge Conflict: Next Conflict",
+    .previous_conflict = "Merge Conflict: Previous Conflict",
+    .accept_current = "Merge Conflict: Accept Current",
+    .accept_incoming = "Merge Conflict: Accept Incoming",
+    .accept_both = "Merge Conflict: Accept Both",
     .select_matches = "Select Matches",
     .split_selections = "Split Selections",
     .split_lines = "Split Selections into Lines",
@@ -308,6 +343,7 @@ const titles = .{
     .next_change = "Go to Next Change",
     .previous_change = "Go to Previous Change",
     .show_change = "Show Change Against HEAD",
+    .compare_conflict = "Merge Conflict: Compare Current and Incoming",
     .open_diff = "Open Changes",
     .revert_change = "Revert Change",
     .revert_file = "Roll Back File",
@@ -319,6 +355,22 @@ const titles = .{
     .split_editor = "Split Editor",
     .markdown_preview = "Open Markdown Preview to the Side",
     .markdown_preview_toggle = "Toggle Markdown Preview",
+    .notebook_toggle_json = "Notebook: Show as JSON or Cells",
+    .notebook_cells = null,
+    .notebook_next_cell = "Notebook: Select Next Cell",
+    .notebook_previous_cell = "Notebook: Select Previous Cell",
+    .notebook_edit_cell = "Notebook: Edit Cell",
+    .notebook_stop_editing = "Notebook: Stop Editing Cell",
+    .notebook_insert_cell_above = "Notebook: Insert Code Cell Above",
+    .notebook_insert_cell_below = "Notebook: Insert Code Cell Below",
+    .notebook_delete_cell = "Notebook: Delete Cell",
+    .notebook_move_cell_up = "Notebook: Move Cell Up",
+    .notebook_move_cell_down = "Notebook: Move Cell Down",
+    .notebook_cell_to_code = "Notebook: Change Cell to Code",
+    .notebook_cell_to_markdown = "Notebook: Change Cell to Markdown",
+    .notebook_cell_to_raw = "Notebook: Change Cell to Raw",
+    .notebook_run_cell = "Notebook: Run Cell",
+    .notebook_run_cell_and_select_below = "Notebook: Run Cell and Select Below",
     .trigger_completion = "Trigger Suggest",
     .focus_group_1 = "Focus First Editor Group",
     .focus_group_2 = "Focus Second Editor Group",
@@ -341,6 +393,8 @@ const titles = .{
     .toggle_source_control = "Toggle Source Control",
     .switch_branch = "Switch Branch…",
     .manage_remotes = "Git: Manage Remotes…",
+    .rebase_list_toggle = "Git: Toggle Rebase Todo List",
+    .rebase_onto = "Git: Rebase onto…",
     .list_remotes = null,
     .fetch = "Git: Fetch",
     .push = "Git: Push",
@@ -349,6 +403,10 @@ const titles = .{
     .pull = "Git: Pull",
     .sync = "Git: Sync",
     .publish_branch = "Git: Publish Branch",
+    .commit = "Git: Commit",
+    .continue_operation = "Git: Continue",
+    .skip_operation = "Git: Skip",
+    .abort_operation = "Git: Abort",
     .stash = "Git: Stash…",
     .stash_apply = "Git: Apply Latest Stash",
     .stash_pop = "Git: Pop Latest Stash",
@@ -523,6 +581,31 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
     if (std.mem.eql(u8, name, "force_push") and author != Buffer.local) return error.NotAllowed;
     if (try remoteCommand(v, arena, author, name, given)) |out| return out;
     if ((std.mem.eql(u8, name, "toggle_terminal") or std.mem.eql(u8, name, "new_terminal") or std.mem.eql(u8, name, "new_terminal_with_profile")) and author != Buffer.local) return error.NotAllowed;
+    // Committing (#328): its arguments checked there.
+    if (std.mem.eql(u8, name, "commit")) {
+        @import("view/committing.zig").run(v, author, given) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.BadArguments => error.BadArguments,
+            error.NotAllowed => error.NotAllowed,
+        };
+        return null;
+    }
+    // Merges, rebases … under way (#428).
+    if (@import("view/sequencing.zig").handles(name)) {
+        @import("view/sequencing.zig").run(v, author, name, given) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.BadArguments => error.BadArguments,
+            error.NotAllowed => error.NotAllowed,
+        };
+        return null;
+    }
+    // Notebooks (#320): their arguments checked there.
+    if (@import("view/notebook_view.zig").handles(name)) {
+        return @import("view/notebook_view.zig").run(v, arena, author, name, given) catch |e| switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.BadArguments, error.NotANotebook => error.BadArguments,
+        };
+    }
     // Stashes (#431): their arguments checked there.
     if (@import("view/stashes.zig").handles(name)) {
         @import("view/stashes.zig").run(v, author, name, given) catch |e| return switch (e) {
@@ -544,7 +627,7 @@ pub fn run(v: *View, arena: std.mem.Allocator, author: Buffer.Author, name: []co
         try formatting.formatAs(v, author, std.mem.eql(u8, name, "format_selection"));
         return null;
     }
-    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "toggle_terminal", View.toggleTerminal }, .{ "new_terminal", View.newTerminal }, .{ "new_terminal_with_profile", View.newTerminalWithProfile }, .{ "show_hover", View.showHover }, .{ "find_references", View.findReferences }, .{ "rename_symbol", View.renameSymbol }, .{ "code_actions", View.codeActions }, .{ "trigger_signature_help", lsp_info.triggerSignature }, .{ "go_to_symbol", lsp_info.goToSymbol }, .{ "go_to_workspace_symbol", lsp_info.goToWorkspaceSymbol }, .{ "toggle_outline", lsp_info.toggleOutline }, .{ "format_document", formatting.formatDocument }, .{ "format_selection", formatting.formatSelection }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_output", View.toggleOutput }, .{ "toggle_panel", View.toggleProblems }, .{ "toggle_maximized_panel", View.toggleMaximizedPanel }, .{ "select_theme", View.selectTheme }, .{ "reload_plugins", View.reloadPlugins }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "next_change", nextChange }, .{ "previous_change", previousChange }, .{ "show_change", showChange }, .{ "open_diff", openDiff }, .{ "revert_change", revertChange }, .{ "revert_file", revertFile }, .{ "review_changes", reviewChanges }, .{ "stage_change", stage.stageChange }, .{ "unstage_change", stage.unstageChange }, .{ "stage_file", stage.stageFile }, .{ "unstage_file", stage.unstageFile }, .{ "split_editor", splitEditor }, .{ "markdown_preview", View.markdownPreview }, .{ "markdown_preview_toggle", View.toggleMarkdownPreview }, .{ "trigger_completion", @import("view/completion.zig").trigger }, .{ "focus_group_1", focusGroup(0) }, .{ "focus_group_2", focusGroup(1) }, .{ "focus_group_3", focusGroup(2) }, .{ "focus_group_4", focusGroup(3) }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "toggle_conceal", toggleConceal }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "window_zoom_in", windowZoomIn }, .{ "window_zoom_out", windowZoomOut }, .{ "window_zoom_reset", windowZoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "new_file_in_explorer", View.newFileInExplorer }, .{ "new_folder_in_explorer", View.newFolderInExplorer }, .{ "refresh_explorer", View.refreshExplorer }, .{ "collapse_explorer", View.collapseExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "switch_branch", @import("view/branches.zig").request }, .{ "switch_worktree", @import("view/worktrees.zig").request }, .{ "fetch", @import("view/fetching.zig").request }, .{ "push", @import("view/fetching.zig").requestPush }, .{ "force_push", @import("view/fetching.zig").requestForcePush }, .{ "push_tags", @import("view/fetching.zig").requestPushTags }, .{ "pull", @import("view/fetching.zig").requestPull }, .{ "sync", @import("view/fetching.zig").requestSync }, .{ "publish_branch", @import("view/fetching.zig").requestPublish }, .{ "show_plugins", View.showPlugins }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "close_other_tabs", View.closeOtherTabs }, .{ "close_tabs_to_right", View.closeTabsToRight }, .{ "close_all_tabs", View.closeAllTabs }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome }, .{ "show_about", View.showAbout } }) |c| if (std.mem.eql(u8, name, c[0])) {
+    inline for (.{ .{ "go_to_definition", View.goToDefinition }, .{ "toggle_terminal", View.toggleTerminal }, .{ "new_terminal", View.newTerminal }, .{ "new_terminal_with_profile", View.newTerminalWithProfile }, .{ "show_hover", View.showHover }, .{ "find_references", View.findReferences }, .{ "rename_symbol", View.renameSymbol }, .{ "code_actions", View.codeActions }, .{ "trigger_signature_help", lsp_info.triggerSignature }, .{ "go_to_symbol", lsp_info.goToSymbol }, .{ "go_to_workspace_symbol", lsp_info.goToWorkspaceSymbol }, .{ "toggle_outline", lsp_info.toggleOutline }, .{ "format_document", formatting.formatDocument }, .{ "format_selection", formatting.formatSelection }, .{ "toggle_problems", View.toggleProblems }, .{ "toggle_output", View.toggleOutput }, .{ "toggle_panel", View.toggleProblems }, .{ "toggle_maximized_panel", View.toggleMaximizedPanel }, .{ "select_theme", View.selectTheme }, .{ "reload_plugins", View.reloadPlugins }, .{ "focus_explorer", View.focusExplorer }, .{ "focus_problems", View.focusProblems }, .{ "next_change", nextChange }, .{ "previous_change", previousChange }, .{ "show_change", showChange }, .{ "compare_conflict", @import("view/conflict_blocks.zig").compareAtCaret }, .{ "open_diff", openDiff }, .{ "revert_change", revertChange }, .{ "revert_file", revertFile }, .{ "review_changes", reviewChanges }, .{ "stage_change", stage.stageChange }, .{ "unstage_change", stage.unstageChange }, .{ "stage_file", stage.stageFile }, .{ "unstage_file", stage.unstageFile }, .{ "split_editor", splitEditor }, .{ "markdown_preview", View.markdownPreview }, .{ "markdown_preview_toggle", View.toggleMarkdownPreview }, .{ "rebase_list_toggle", @import("view/rebase_list.zig").toggle }, .{ "rebase_onto", @import("view/rebasing.zig").request }, .{ "trigger_completion", @import("view/completion.zig").trigger }, .{ "focus_group_1", focusGroup(0) }, .{ "focus_group_2", focusGroup(1) }, .{ "focus_group_3", focusGroup(2) }, .{ "focus_group_4", focusGroup(3) }, .{ "toggle_tab_moves_focus", toggleTabMovesFocus }, .{ "toggle_conceal", toggleConceal }, .{ "show_accessibility_help", showAccessibilityHelp }, .{ "zoom_in", zoomIn }, .{ "zoom_out", zoomOut }, .{ "zoom_reset", zoomReset }, .{ "window_zoom_in", windowZoomIn }, .{ "window_zoom_out", windowZoomOut }, .{ "window_zoom_reset", windowZoomReset }, .{ "toggle_explorer", View.toggleExplorer }, .{ "new_file_in_explorer", View.newFileInExplorer }, .{ "new_folder_in_explorer", View.newFolderInExplorer }, .{ "refresh_explorer", View.refreshExplorer }, .{ "collapse_explorer", View.collapseExplorer }, .{ "toggle_source_control", View.toggleSourceControl }, .{ "switch_branch", @import("view/branches.zig").request }, .{ "switch_worktree", @import("view/worktrees.zig").request }, .{ "fetch", @import("view/fetching.zig").request }, .{ "push", @import("view/fetching.zig").requestPush }, .{ "force_push", @import("view/fetching.zig").requestForcePush }, .{ "push_tags", @import("view/fetching.zig").requestPushTags }, .{ "pull", @import("view/fetching.zig").requestPull }, .{ "sync", @import("view/fetching.zig").requestSync }, .{ "publish_branch", @import("view/fetching.zig").requestPublish }, .{ "show_plugins", View.showPlugins }, .{ "trust_folder", View.trustFolder }, .{ "restrict_folder", View.restrictFolder }, .{ "open_settings", View.openSettings }, .{ "next_tab", View.nextTab }, .{ "previous_tab", View.previousTab }, .{ "close_tab", View.closeShownTab }, .{ "close_other_tabs", View.closeOtherTabs }, .{ "close_tabs_to_right", View.closeTabsToRight }, .{ "close_all_tabs", View.closeAllTabs }, .{ "switch_tab", View.switchTabForward }, .{ "switch_tab_back", View.switchTabBack }, .{ "reopen_closed_tab", View.reopenClosedTab }, .{ "quick_open", View.quickOpen }, .{ "new_file", View.newFile }, .{ "open_file", View.openFile_ }, .{ "open_folder", View.openFolder }, .{ "show_welcome", View.showWelcome }, .{ "show_about", View.showAbout } }) |c| if (std.mem.eql(u8, name, c[0])) {
         if (given.object.count() != 0) return error.BadArguments;
         try c[1](v);
         // An agent's toggle (or focus_*) leaves the keys where they are.

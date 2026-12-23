@@ -15,7 +15,10 @@
 //! aren't in the current branch; none for the current one). On a remote
 //! branch's row Delete deletes it on its remote (#465), asked in "Delete
 //! Remote Branch?" first, then pushed as `git push --delete` (refused
-//! when it moved since the last fetch). Branches as
+//! when it moved since the last fetch). Rebase on a row, or the picker
+//! opened by `rebase_onto` (its field "Rebase <branch> onto…", no branch
+//! made), rebases the current branch onto the one chosen (#430,
+//! `rebasing.zig`). Branches as
 //! `git switch` and `git branch` do them
 //! (https://git-scm.com/docs/git-switch, https://git-scm.com/docs/git-branch).
 
@@ -59,6 +62,9 @@ pub const Picker = struct {
     /// `switch_branch` asked: opened under the branch button once it's
     /// drawn.
     wanted: bool = false,
+    /// `rebase_onto` asked (#430): choosing a branch rebases the current
+    /// one onto it (`rebasing.zig`); no branch is made.
+    rebasing: bool = false,
     /// Enter came in the frame the query changed: picked next frame,
     /// from the list for the new query (#469).
     submit_next: bool = false,
@@ -113,6 +119,7 @@ pub const Picker = struct {
         p.open = false;
         p.submit_next = false;
         p.wanted = false;
+        p.rebasing = false;
         p.dropAsk(gpa);
     }
 
@@ -196,7 +203,7 @@ fn rowsOf(p: *const Picker, a: std.mem.Allocator) ![]Row {
     var remotes: std.ArrayList(Row) = .empty;
     for (l.remote, 0..) |b, i| if (matches(b.name, q)) try remotes.append(a, .{ .remote = i });
     matched = locals.items.len + remotes.items.len > 0;
-    const offer = q.len > 0 and !exact and refs.validBranchName(q) and p.head != null;
+    const offer = !p.rebasing and q.len > 0 and !exact and refs.validBranchName(q) and p.head != null;
     if (offer and !matched) try out.append(a, .create);
     if (locals.items.len > 0) {
         try out.append(a, .{ .heading = "Local branches" });
@@ -226,6 +233,7 @@ const Asked = union(enum) {
     rename: []const u8,
     delete: []const u8,
     delete_remote: []const u8,
+    rebase: struct { name: []const u8, remote: bool },
 };
 
 /// The `switch_branch` command: Source Control shown, the picker opened
@@ -264,7 +272,12 @@ pub fn build(v: *View, f: *zui.Ui.Frame) !void {
     const height = 2 * pad + ch + pad + shown * ch;
     const anchor: zui.DrawList.Rect = .{ .x = p.anchor.x, .y = p.anchor.y, .w = p.anchor.w, .h = p.anchor.h };
     var asked: ?Asked = null;
-    const field_label = if (p.renaming) |r| try std.fmt.allocPrint(f.arena, "New name for {s}", .{r}) else "Find a branch, or type a name to create one";
+    const field_label = if (p.renaming) |r|
+        try std.fmt.allocPrint(f.arena, "New name for {s}", .{r})
+    else if (p.rebasing)
+        try std.fmt.allocPrint(f.arena, "Rebase {s} onto…", .{p.current orelse "HEAD"})
+    else
+        "Find a branch, or type a name to create one";
     if (try w.beginPopup(f, @src(), &p.open, anchor, width, height, .{ .role = .dialog, .label = "Branches" })) |pop| {
         const r = pop.rect;
         const field_id = f.id(field_src, 0);
@@ -317,6 +330,10 @@ pub fn build(v: *View, f: *zui.Ui.Frame) !void {
         if (p.renaming) |rn| gpa.free(rn);
         p.renaming = null;
     }
+    // Closed by a choice or not: the next opening is for switching.
+    defer if (!p.open) {
+        p.rebasing = false;
+    };
     const a = asked orelse return;
     try act(v, a);
 }
@@ -333,6 +350,11 @@ fn nextRow(rows: []const Row, at: usize, step: i32) usize {
 /// What choosing a row does.
 fn pick(p: *Picker, row: Row) ?Asked {
     const l = p.list orelse return null;
+    if (p.rebasing) return switch (row) {
+        .heading, .create => null,
+        .local => |i| .{ .rebase = .{ .name = l.local[i].name, .remote = false } },
+        .remote => |i| .{ .rebase = .{ .name = l.remote[i].name, .remote = true } },
+    };
     return switch (row) {
         .heading => null,
         .local => |i| .{ .switch_local = l.local[i].name },
@@ -402,6 +424,8 @@ fn drawRow(p: *Picker, f: *zui.Ui.Frame, row: zui.widgets.ListRow, what: Row) !?
         var acts: std.ArrayList(Act) = .empty;
         if (!current and p.current != null)
             try acts.append(f.arena, .{ .icon = zui.icons.lucide.git_merge, .name = try std.fmt.allocPrint(f.arena, "Merge {s} into {s}", .{ b.name, p.current.? }), .out = .{ .merge = .{ .name = b.name, .remote = !local } } });
+        if (!current and p.current != null)
+            try acts.append(f.arena, .{ .icon = zui.icons.lucide.git_compare, .name = try std.fmt.allocPrint(f.arena, "Rebase {s} onto {s}", .{ p.current.?, b.name }), .out = .{ .rebase = .{ .name = b.name, .remote = !local } } });
         if (local) try acts.append(f.arena, .{ .icon = zui.icons.lucide.pencil, .name = try std.fmt.allocPrint(f.arena, "Rename {s}", .{b.name}), .out = .{ .rename = b.name } });
         if (local and !current) try acts.append(f.arena, .{ .icon = zui.icons.lucide.trash, .name = try std.fmt.allocPrint(f.arena, "Delete {s}", .{b.name}), .out = .{ .delete = b.name } });
         // Which remote and branch it is comes from the refspecs, asked in
@@ -457,6 +481,7 @@ fn act(v: *View, a: Asked) !void {
         .switch_remote => |name| try switchRemote(v, &repo, name),
         .create => |name| try create(v, &repo, name),
         .merge => |m| try merge(v, &repo, m.name, m.remote),
+        .rebase => |rb| try rebaseOnto(v, &repo, rb.name, rb.remote),
         .rename => {
             const old = p.renaming.?;
             const new = std.mem.trim(u8, p.query.items, " ");
@@ -739,6 +764,25 @@ fn create(v: *View, repo: *Repo, name: []const u8) !void {
     };
     refs.setHead(repo, name, null) catch |e| return v.say(.warning, "HEAD couldn't be set to {s}: {s}.", .{ name, refusal(e) });
     v.say(.info, "Made {s} and switched to it.", .{name});
+}
+
+/// The current branch rebased onto `name` (#430): the local branch or
+/// the remote one of that name resolved here, git given its commit id.
+fn rebaseOnto(v: *View, repo: *Repo, name: []const u8, remote: bool) !void {
+    if (!remote and v.branches.current != null and std.mem.eql(u8, v.branches.current.?, name))
+        return v.say(.info, "{s} is the branch checked out: choose another to rebase onto.", .{name});
+    // HEAD still the branch and commit the picker showed, as for a merge.
+    const current = v.branches.current orelse return;
+    const head = v.branches.head orelse return;
+    var hb: [512]u8 = undefined;
+    const live = (repo.head(&hb) catch null) orelse return;
+    const same = if (live.branch) |br| std.mem.eql(u8, br, current) and live.oid != null and std.mem.eql(u8, &live.oid.?, &head) else false;
+    if (!same) return v.say(.info, "{s} moved or isn't checked out now: open the branches again.", .{current});
+    var rb: [300]u8 = undefined;
+    const chosen = std.fmt.bufPrint(&rb, "refs/{s}/{s}", .{ if (remote) "remotes" else "heads", name }) catch return;
+    const oid = (repo.resolve(chosen) catch null) orelse return v.say(.warning, "{s} is gone.", .{name});
+    const hex = object.hex(oid);
+    try @import("rebasing.zig").start(v, &hex, name);
 }
 
 /// `name` merged into the current branch: a fast-forward only.

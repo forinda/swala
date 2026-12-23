@@ -66,6 +66,8 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+Backslash` | The shown file in a new editor group right of the active one, with its own tabs (`split_editor`) |
 | `Ctrl+K V` | The shown Markdown file's preview beside it, following its scroll (`markdown_preview`) |
 | `Ctrl+Shift+V` | The shown Markdown file's preview in its place, or the text again (`markdown_preview_toggle`); the preview stays with that file: another file shown in the group is its text, and only Markdown files have a preview |
+| `P`, `R`, `E`, `S`, `F`, `D` | In the rebase list (a `git-rebase-todo`): the selected row's command pick, reword, edit, squash, fixup, drop, as in git's own editor |
+| `Alt+Up`, `Alt+Down` | In the rebase list: the selected row moved up or down |
 | `Ctrl+1`, `Ctrl+2`, `Ctrl+3`, `Ctrl+4` | The keys to the first to fourth editor group (`focus_group_1` to `focus_group_4`) |
 | `Ctrl+Alt+A`, `Ctrl+Shift+Alt+A` | Stage or unstage the change at the caret, or Review Changes' selected row (`stage_change`, `unstage_change`) |
 | `Ctrl+K Alt+A`, `Ctrl+K Shift+Alt+A` | Stage or unstage the whole file (`stage_file`, `unstage_file`) |
@@ -80,12 +82,17 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+O` | Open files through the desktop's file dialog, each in a tab (`open_file`) |
 | `Ctrl+K S`, `Ctrl+K Shift+S` | Select matches, split at them (`select_matches`, `split_selections`) |
 | `Shift+Alt+I` | One selection per line (`split_lines`) |
+| `Ctrl+K N`, `Ctrl+K Shift+N` | The next, previous merge conflict (`next_conflict`, `previous_conflict`) |
+| `Ctrl+K C`, `Ctrl+K I`, `Ctrl+K B` | Accept the conflict's current side, its incoming side, or both (`accept_current`, `accept_incoming`, `accept_both`) |
 | `Ctrl+K K`, `Ctrl+K Shift+K` | Keep, drop the selections that match (`keep_matching`, `drop_matching`) |
 | `Ctrl+K R` | Replace in the selections (`replace_in_selections`) |
 | `Ctrl+K U`, `Ctrl+K L`, `Ctrl+K T` | Upper, lower, title case (`upper_case`, `lower_case`, `title_case`) |
 
 In the find bar: `Enter`/`Shift+Enter` next and previous, `Alt+Enter` select all matches, `Ctrl+Alt+Enter` replace
 all, `Alt+C`/`Alt+W`/`Alt+R` its options, `Escape` back to the text.
+
+In Source Control's commit message box: `Enter` starts a line, `Ctrl+Enter` commits (`commit`; no key of its own
+elsewhere, bind one in keymap.json).
 
 ## Keymap presets
 
@@ -153,7 +160,7 @@ registers other than `+`, visual block.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `show_hover`, `find_references`, `rename_symbol`, `code_actions`, `trigger_signature_help`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline`, `format_document`, `format_selection`, `toggle_problems`, `toggle_output`, `toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `toggle_panel`, `toggle_maximized_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `revert_file`, `review_changes`, `stage_change`, `unstage_change`, `stage_file`, `unstage_file`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `toggle_conceal`, `show_accessibility_help`, `open_settings`, `select_theme`, `reload_plugins`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `new_file_in_explorer`, `new_folder_in_explorer`, `refresh_explorer`, `collapse_explorer`, `toggle_source_control`, `show_plugins`, `trust_folder`, `restrict_folder`, `show_welcome`, `show_about`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `show_hover`, `find_references`, `rename_symbol`, `code_actions`, `trigger_signature_help`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline`, `format_document`, `format_selection`, `toggle_problems`, `toggle_output`, `toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `toggle_panel`, `toggle_maximized_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `revert_file`, `review_changes`, `stage_change`, `unstage_change`, `stage_file`, `unstage_file`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `rebase_list_toggle`, `rebase_onto`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `toggle_conceal`, `show_accessibility_help`, `open_settings`, `select_theme`, `reload_plugins`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `new_file_in_explorer`, `new_folder_in_explorer`, `refresh_explorer`, `collapse_explorer`, `toggle_source_control`, `show_plugins`, `trust_folder`, `restrict_folder`, `show_welcome`, `show_about`, or `null` to unbind:
 
 ```jsonc
 {

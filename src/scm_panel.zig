@@ -7,12 +7,14 @@
 //! each file with its status letter and folder. A file chosen (click,
 //! Enter) opens. A tree for screen readers: the two groups, their files.
 //!
+//! Under the branch row, the commit message box and Commit, with Amend
+//! (#328, `Box`; Ctrl+Enter in the box commits: `view/committing.zig`).
+//!
 //! Read again when the view opens, after a save, and when the window
 //! gets the focus back (`stale`), on a thread of its own (`poll`): a
 //! frame never waits for it.
-// ponytail: no staging or committing yet (#202); diffs are the diff view
-// and Review Changes (#24, #156). A read asked for while one runs waits for it to end, not
-// cancelled.
+// ponytail: diffs are the diff view and Review Changes (#24, #156). A
+// read asked for while one runs waits for it to end, not cancelled.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -25,6 +27,7 @@ const diff = @import("git/diff.zig");
 const refs = @import("git/refs.zig");
 const stash = @import("git/stash.zig");
 const worktree = @import("git/worktree.zig");
+const sequence = @import("git/sequence.zig");
 
 const log = std.log.scoped(.swala);
 
@@ -40,8 +43,8 @@ pub const SourceControl = struct {
     selected: usize = 0,
     list_id: zui.Id = .none,
     /// Groups folded (#420): Staged, Unstaged; Stashes (#431);
-    /// Worktrees (#444).
-    folded: [4]bool = .{ false, false, false, false },
+    /// Worktrees (#444); Merge Changes (#429).
+    folded: [5]bool = .{ false, false, false, false, false },
     /// How untracked files are found (tests leave the user's global
     /// ignore file out).
     walk_options: walk.Options = .{ .hidden = true, .git = true },
@@ -57,8 +60,31 @@ pub const SourceControl = struct {
     /// Now, in seconds since the epoch, for "Fetched 3 min ago"; set by
     /// the view each frame.
     now_s: i64 = 0,
+    /// The commit message box and Commit (#328).
+    box: Box = .{},
 
-    pub const Group = enum { staged, unstaged, stashes, worktrees };
+    pub const Box = struct {
+        /// The view's, set each frame before `build`.
+        gpa: ?std.mem.Allocator = null,
+        message: std.ArrayList(u8) = .empty,
+        /// Its undo; made with `gpa` when first drawn.
+        history: ?zui.widgets.TextHistory = null,
+        amend: bool = false,
+        /// A commit's hook running: Commit is off meanwhile.
+        busy: bool = false,
+        /// git continuing or aborting an operation (#428): its buttons
+        /// are off meanwhile.
+        op_busy: bool = false,
+        /// The box to take the focus next frame.
+        focus: bool = false,
+
+        fn deinit(b: *Box) void {
+            if (b.gpa) |g| b.message.deinit(g);
+            if (b.history) |*h| h.deinit();
+        }
+    };
+
+    pub const Group = enum { staged, unstaged, stashes, worktrees, merge };
 
     pub const Row = struct {
         /// A group's title ("Staged 2") or a file's path from the work
@@ -81,6 +107,13 @@ pub const SourceControl = struct {
         stash: ?u32 = null,
         /// A worktree's row (#444): its place in `Read.worktrees`.
         worktree: ?u32 = null,
+        /// A conflicted file's row (#429): git's two letters ("UU"), and
+        /// the merge conflicts left in the file on disk (null: not read).
+        xy: [2]u8 = .{ 0, 0 },
+        conflicts: ?u32 = null,
+        /// A conflicted file deleted from the work tree: resolved as its
+        /// deletion once marked (DU, UD).
+        gone: bool = false,
     };
 
     /// Files bigger than this aren't counted (#420).
@@ -114,7 +147,17 @@ pub const SourceControl = struct {
         /// it has more than one; which is the folder open's.
         worktrees: []const worktree.Worktree = &.{},
         current_worktree: ?usize = null,
+        /// A merge, rebase, cherry-pick, revert or bisect under way
+        /// (#428): which, and in words ("Rebasing feat/x onto main · 3
+        /// of 7").
+        op: ?sequence.Op = null,
+        operation: []const u8 = "",
+        /// Files in conflict (unmerged in the index).
+        conflicts: u32 = 0,
     };
+
+    /// What the operation bar asks for (#428).
+    pub const OpAction = enum { proceed, skip, abort };
 
     const Job = struct {
         gpa: std.mem.Allocator,
@@ -151,6 +194,7 @@ pub const SourceControl = struct {
             arena.deinit();
         } else |_| {};
         if (s.status) |*r| r.arena.deinit();
+        s.box.deinit();
         s.* = undefined;
     }
 
@@ -250,11 +294,32 @@ pub const SourceControl = struct {
         var list: std.ArrayList(Row) = .empty;
         var staged: usize = 0;
         var rest: usize = 0;
+        var merging: usize = 0;
         for (st.entries) |e| {
+            if (e.unmerged()) {
+                merging += 1;
+                continue;
+            }
             if (e.staged != .none and e.staged != .untracked) staged += 1;
             if (e.unstaged != .none or e.staged == .untracked) rest += 1;
         }
         out.changed = st.entries.len;
+        // AA and DD too (both added, both deleted): `Entry.unmerged`.
+        out.conflicts = @intCast(@min(merging, std.math.maxInt(u32)));
+        if (try sequence.read(a, io, repo.git_dir)) |seq| {
+            out.op = seq.op;
+            // The rebase's onto by a branch there, as people name it.
+            var onto: ?[]const u8 = null;
+            if (seq.onto) |o| if (refs.list(gpa, &repo)) |bl| {
+                var l = bl;
+                defer l.deinit();
+                for (l.local) |b| if (std.mem.eql(u8, &b.oid, &o)) {
+                    onto = try a.dupe(u8, b.name);
+                    break;
+                };
+            } else |e| if (e == error.OutOfMemory) return error.OutOfMemory;
+            out.operation = try sequence.describe(a, seq, onto, out.branch);
+        }
         // Staged first, then the rest: changes not staged and files git
         // doesn't track (VS Code's "U").
         // Blobs past the cap refused before they're inflated (counting
@@ -269,9 +334,20 @@ pub const SourceControl = struct {
         };
         defer if (index) |*x| x.deinit();
         var counter: Counter = .{ .gpa = gpa, .io = io, .repo = &repo, .index = if (index) |*x| x else null, .tree = tree, .head = st.head, .done = if (unreadable) max_count_files else 0 };
+        // Conflicted files first (#429), as VS Code's Merge Changes.
+        if (merging > 0) {
+            try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Merge Changes {d}", .{merging}), .group = .merge, .files = @intCast(merging) });
+            for (st.entries) |e| if (e.unmerged()) {
+                var row = try fileRow(a, tree, e.path, 'C', .merge);
+                row.xy = .{ @backingInt(e.staged), @backingInt(e.unstaged) };
+                row.conflicts = conflictsOnDisk(gpa, io, row.full);
+                if (row.conflicts == null) row.gone = if (std.Io.Dir.cwd().statFile(io, row.full, .{ .follow_symlinks = false })) |_| false else |err| err == error.FileNotFound;
+                try list.append(a, row);
+            };
+        }
         if (staged > 0) {
             try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Staged {d}", .{staged}), .group = .staged, .files = @intCast(staged) });
-            for (st.entries) |e| if (e.staged != .none and e.staged != .untracked) {
+            for (st.entries) |e| if (!e.unmerged() and e.staged != .none and e.staged != .untracked) {
                 var row = try fileRow(a, tree, e.path, letter(e.staged), .staged);
                 counter.count(&row, e.path);
                 try list.append(a, row);
@@ -279,7 +355,7 @@ pub const SourceControl = struct {
         }
         if (rest > 0) {
             try list.append(a, .{ .text = try std.fmt.allocPrint(a, "Unstaged {d}", .{rest}), .group = .unstaged, .files = @intCast(rest) });
-            for (st.entries) |e| if (e.unstaged != .none or e.staged == .untracked) {
+            for (st.entries) |e| if (!e.unmerged() and (e.unstaged != .none or e.staged == .untracked)) {
                 const code: u8 = if (e.staged == .untracked) 'U' else letter(e.unstaged);
                 var row = try fileRow(a, tree, e.path, code, .unstaged);
                 counter.count(&row, e.path);
@@ -338,6 +414,19 @@ pub const SourceControl = struct {
         out.upstream = try a.dupe(u8, shortRef(up));
         const up_oid = b.upstream_oid orelse return;
         out.apart = try refs.apart(gpa, repo, b.oid, up_oid);
+    }
+
+    /// The merge conflicts in the file at `full` (#429): a regular file
+    /// within `max_counted`, never through a link; null when not read.
+    fn conflictsOnDisk(gpa: std.mem.Allocator, io: std.Io, full: []const u8) ?u32 {
+        const st = std.Io.Dir.cwd().statFile(io, full, .{ .follow_symlinks = false }) catch return null;
+        if (st.kind != .file or st.size > max_counted) return null;
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full, gpa, .limited(max_counted + 1)) catch return null;
+        defer gpa.free(bytes);
+        var rope = @import("rope.zig").Rope.init(gpa, bytes) catch return null;
+        defer rope.deinit();
+        const n = @import("conflicts.zig").count(gpa, &rope) catch return null;
+        return @intCast(n);
     }
 
     fn fileRow(a: std.mem.Allocator, tree: []const u8, path: []const u8, code: u8, group: Group) !Row {
@@ -425,6 +514,10 @@ pub const SourceControl = struct {
         sync,
         publish,
         /// The … menu's Stash… (the dialog) and Stash Staged (#431).
+        /// Commit pressed, or Ctrl+Enter in the message box (#328).
+        commit,
+        /// The operation bar's Continue, Skip or Abort (#428).
+        operation: OpAction,
         stash_ask,
         stash_staged,
         /// A stash row's buttons, and the row chosen (its changes shown).
@@ -475,6 +568,9 @@ pub const SourceControl = struct {
         // The branch button along the top (#421).
         var rect = whole;
         s.branch_at = null;
+        if (!no_repo) if (s.status) |st| if (st.op != null) {
+            if (try s.operationBar(f, &rect, st)) |act| return .{ .operation = act };
+        };
         if (!no_repo) if (s.status) |st| if (st.branch != null or st.detached != null) {
             const h = zui.widgets.controlHeight(f);
             var bar: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = h };
@@ -546,6 +642,9 @@ pub const SourceControl = struct {
                 rect.h = @max(0, rect.h - small);
             }
         };
+        if (!no_repo) if (s.status) |st| if (st.branch != null or st.detached != null) {
+            if (try s.commitBox(f, &rect)) return .commit;
+        };
         if (no_repo or s.rows().len == 0) {
             const pad = @round(12 * f.scale);
             try f.beginNode(.{ .role = .group, .label = "Source Control", .bounds = rect });
@@ -579,7 +678,7 @@ pub const SourceControl = struct {
                 const buttons: []const Btn = switch (r.group) {
                     .staged => &.{.{ .text = "Unstage all", .out = .unstage_all }},
                     .unstaged => &.{ .{ .text = "Roll back all", .out = .roll_back_all }, .{ .text = "Stage all", .out = .stage_all } },
-                    .stashes, .worktrees => &.{},
+                    .stashes, .worktrees, .merge => &.{},
                 };
                 var x = end;
                 var k: usize = buttons.len;
@@ -607,6 +706,10 @@ pub const SourceControl = struct {
             node.label = name;
             var desc: std.ArrayList(u8) = .empty;
             try desc.appendSlice(f.arena, codeWord(r.code));
+            if (r.group == .merge) {
+                try desc.print(f.arena, " ({s})", .{mergeWord(r.xy)});
+                if (r.gone) try desc.appendSlice(f.arena, ", deleted") else if (r.conflicts) |n| if (n == 0) try desc.appendSlice(f.arena, ", resolved") else try desc.print(f.arena, ", {d} conflict{s} left", .{ n, if (n == 1) "" else "s" });
+            }
             if (r.added) |n| if (n > 0) try desc.print(f.arena, ", {d} added", .{n});
             if (r.removed) |n| if (n > 0) try desc.print(f.arena, ", {d} removed", .{n});
             if (dir.len > 0) try desc.print(f.arena, ", in {s}", .{dir});
@@ -617,20 +720,22 @@ pub const SourceControl = struct {
             var right = end;
             // On the row under the pointer or the one selected: its buttons.
             const hot = if (f.pointer) |p| p.x >= row.rect.x and p.x < row.rect.x + row.rect.w and p.y >= row.rect.y and p.y < row.rect.y + row.rect.h else false;
-            const n_acts: f32 = if (r.group == .staged) 1 else 2;
+            const n_acts: f32 = if (r.group == .unstaged) 2 else 1;
             if ((hot or row.index == s.selected) and content.w > (n_acts + 2) * btn) {
                 const file: File = .{ .full = r.full, .rel = r.text, .code = r.code };
                 const Act = struct { icon: zui.icons.Icon, verb: []const u8, out: Outcome };
                 const acts: []const Act = switch (r.group) {
                     .staged => &.{.{ .icon = zui.icons.lucide.minus, .verb = "Unstage", .out = .{ .unstage = file } }},
                     .unstaged => &.{ .{ .icon = zui.icons.lucide.undo_2, .verb = "Roll back", .out = .{ .roll_back = file } }, .{ .icon = zui.icons.lucide.plus, .verb = "Stage", .out = .{ .stage = file } } },
+                    // Once none are left (#429): git's "mark resolved".
+                    .merge => if (r.conflicts == 0 or r.gone) &.{.{ .icon = zui.icons.lucide.check, .verb = "Mark resolved", .out = .{ .stage = file } }} else &.{},
                     .stashes, .worktrees => &.{},
                 };
                 var k: usize = acts.len;
                 while (k > 0) {
                     k -= 1;
                     right -= btn;
-                    const named = try std.fmt.allocPrint(f.arena, "{s} {s}", .{ acts[k].verb, name });
+                    const named = if (r.group == .merge) try std.fmt.allocPrint(f.arena, "Mark {s} resolved", .{name}) else try std.fmt.allocPrint(f.arena, "{s} {s}", .{ acts[k].verb, name });
                     if (try zui.widgets.iconButton(f, @src(), .{ .x = right, .y = row.rect.y, .w = btn, .h = btn }, acts[k].icon, named, .{ .key = @as(u64, shown[row.index]) * 4 + k })) asked = acts[k].out;
                 }
             }
@@ -643,6 +748,16 @@ pub const SourceControl = struct {
                 x += size + pad;
             }
             const small = f.theme.text_sizes.caption;
+            // A conflicted file's conflicts left (#429), where counts go.
+            if (r.group == .merge) if (r.conflicts) |n| {
+                const t = if (n == 0) "resolved" else try std.fmt.allocPrint(f.arena, "{d} left", .{n});
+                const w = @ceil(zui.text.width(f.faces, t, small * f.scale));
+                const name_need = @min(@ceil(zui.text.width(f.faces, name, f.theme.text_sizes.body * f.scale)), 96 * f.scale);
+                if (right - w - 2 * pad >= x + name_need) {
+                    right -= w + pad;
+                    try zui.widgets.label(f, .{ .x = right, .y = content.y, .w = w, .h = content.h }, t, .{ .size = small, .color = if (n == 0) c.text_muted else diff_colors.removed_text });
+                }
+            };
             // "+12 −3", both or neither, while the name keeps its room.
             if (r.added != null and r.removed != null) {
                 const parts = [_]struct { n: u32, sign: []const u8, color: zui.Color }{
@@ -706,6 +821,95 @@ pub const SourceControl = struct {
 
     /// A stash's row (#431): its message, when it was made, and on the
     /// row hovered or selected Apply, Pop and Drop.
+    /// The bar of an operation under way (#428), at the top of `rect`:
+    /// what it is, the files still in conflict, and Continue (once none
+    /// are), Skip (a rebase, cherry-pick, revert or `git am`) and Abort.
+    fn operationBar(s: *SourceControl, f: *zui.Ui.Frame, rect: *zui.DrawList.Rect, st: Read) !?OpAction {
+        const c = f.theme.colors;
+        const h = zui.widgets.controlHeight(f);
+        const pad = @round(8 * f.scale);
+        if (rect.w < 4 * h or rect.h < 2 * h + pad) return null;
+        const op = st.op.?;
+        const said = if (st.conflicts > 0)
+            try std.fmt.allocPrint(f.arena, "{s} \u{00b7} {d} file{s} in conflict", .{ st.operation, st.conflicts, if (st.conflicts == 1) "" else "s" })
+        else
+            st.operation;
+        const bar: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = 2 * h + pad / 2 };
+        try f.draw(.{ .rect = .{ .bounds = bar, .color = c.surface.mix(c.accent, 0.12) } });
+        try f.beginNode(.{ .role = .group, .label = said, .bounds = bar });
+        defer f.endNode();
+        try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = rect.w - 2 * pad, .h = h }, said, .{});
+        const Btn = struct { text: []const u8, act: OpAction };
+        const continues = op != .bisect;
+        const skips = op == .rebase or op == .cherry_pick or op == .revert or op == .am;
+        var btns: [3]Btn = undefined;
+        var n: usize = 0;
+        if (continues) {
+            btns[n] = .{ .text = "Continue", .act = .proceed };
+            n += 1;
+        }
+        if (skips) {
+            btns[n] = .{ .text = "Skip", .act = .skip };
+            n += 1;
+        }
+        btns[n] = .{ .text = "Abort", .act = .abort };
+        n += 1;
+        var x = rect.x + pad;
+        const y = rect.y + h;
+        var asked: ?OpAction = null;
+        for (btns[0..n], 0..) |b, k| {
+            const w = @ceil(zui.text.width(f.faces, b.text, f.theme.text_sizes.body * f.scale)) + 3 * pad;
+            if (x + w > rect.x + rect.w - pad) break;
+            const blocked = b.act == .proceed and st.conflicts > 0;
+            const off = s.box.op_busy or blocked;
+            if (try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = w, .h = h - pad / 2 }, b.text, .{ .key = k, .kind = if (b.act == .proceed) .primary else .normal, .disabled = off, .busy = s.box.op_busy })) asked = b.act;
+            try offWhy(f, if (s.box.op_busy) "git is running" else if (blocked) try std.fmt.allocPrint(f.arena, "Resolve and stage the {d} file{s} in conflict first", .{ st.conflicts, if (st.conflicts == 1) "" else "s" }) else "");
+            x += w + pad;
+        }
+        rect.y += bar.h;
+        rect.h = @max(0, rect.h - bar.h);
+        return if (s.box.op_busy) null else asked;
+    }
+
+    /// The message box and the row under it (Commit, Amend), at the top
+    /// of `rect`, which loses their height; true when Commit is asked
+    /// for (pressed, or Ctrl+Enter in the box).
+    fn commitBox(s: *SourceControl, f: *zui.Ui.Frame, rect: *zui.DrawList.Rect) !bool {
+        const gpa = s.box.gpa orelse return false;
+        const h = zui.widgets.controlHeight(f);
+        const pad = @round(8 * f.scale);
+        const gap = @round(4 * f.scale);
+        const area_h = @round(h * 2.5);
+        if (rect.w < 4 * h or rect.h < area_h + h + 3 * gap) return false;
+        const x = rect.x + pad;
+        const w = rect.w - 2 * pad;
+        var y = rect.y + gap;
+        if (s.box.history == null) s.box.history = .init(gpa);
+        const area = try zui.widgets.textArea(f, @src(), .{ .x = x, .y = y, .w = w, .h = area_h }, gpa, &s.box.message, .{
+            .label = "Commit message",
+            .placeholder = "Message (Ctrl+Enter to commit)",
+            .max_len = @import("git/commit.zig").max_message,
+            .history = &s.box.history.?,
+        });
+        if (s.box.focus) {
+            f.focus(area.id);
+            s.box.focus = false;
+        }
+        y += area_h + gap;
+        const empty = std.mem.trim(u8, s.box.message.items, " \t\r\n").len == 0;
+        const off = s.box.busy or (empty and !s.box.amend);
+        const label = if (s.box.amend) "Amend" else "Commit";
+        const cw = @min(w / 2, @max(@ceil(zui.text.width(f.faces, "Commit", f.theme.text_sizes.body * f.scale)) + 4 * pad, 96 * f.scale));
+        const pressed = try zui.widgets.button(f, @src(), .{ .x = x, .y = y, .w = cw, .h = h }, label, .{ .kind = .primary, .disabled = off, .busy = s.box.busy });
+        try offWhy(f, if (s.box.busy) "A commit's hook is running" else if (off) "Type a message first" else "");
+        try zui.widgets.tooltip(f, @src(), .{ .x = x, .y = y, .w = cw, .h = h }, if (s.box.amend) "Amend the last commit (Ctrl+Enter)" else "Commit what's staged (Ctrl+Enter)", .{});
+        if (w - cw - pad > 3 * h) _ = try zui.widgets.checkbox(f, @src(), .{ .x = x + cw + pad, .y = y, .w = w - cw - pad, .h = h }, "Amend", &s.box.amend, .{});
+        y += h + gap;
+        rect.h = @max(0, rect.h - (y - rect.y));
+        rect.y = y;
+        return (pressed or area.submitted) and !s.box.busy;
+    }
+
     fn stashRow(s: *SourceControl, f: *zui.Ui.Frame, row: anytype, r: Row, k: u32, end: f32, btn: f32, key: u32) !?Outcome {
         const c = f.theme.colors;
         const x = s.status.?.stashes[k];
@@ -854,6 +1058,17 @@ fn letterColor(t: *const zui.Theme, dc: @import("diff_colors.zig").Colors, code:
 /// conflict, as VS Code shows it): U means untracked here.
 fn letter(c: git_status.Code) u8 {
     return if (c == .unmerged) 'C' else @backingInt(c);
+}
+
+/// An unmerged path's two letters in words (#429), as `git status` says them.
+fn mergeWord(xy: [2]u8) []const u8 {
+    const pairs = [_]struct { []const u8, []const u8 }{
+        .{ "DD", "both deleted" },  .{ "AU", "added by us" },   .{ "UD", "deleted by them" },
+        .{ "UA", "added by them" }, .{ "DU", "deleted by us" }, .{ "AA", "both added" },
+        .{ "UU", "both modified" },
+    };
+    for (pairs) |pr| if (std.mem.eql(u8, &xy, pr[0])) return pr[1];
+    return "unmerged";
 }
 
 /// A status letter in words, for screen readers.

@@ -172,11 +172,21 @@ pub const Action = union(enum) {
     stash_apply,
     stash_pop,
     stash_drop,
+    commit,
+    /// Continue, Skip or Abort the merge, rebase, cherry-pick, revert or
+    /// bisect under way (#428).
+    continue_operation,
+    skip_operation,
+    abort_operation,
     show_stash,
     /// The palette of the repository's worktrees (#444).
     switch_worktree,
     /// The Remotes popup (#454), Source Control shown.
     manage_remotes,
+    /// A rebase's todo as its list, or its text (#430).
+    rebase_list_toggle,
+    /// The branch picker, a branch chosen rebased onto with `git rebase -i` (#430).
+    rebase_onto,
     trust_folder,
     restrict_folder,
     /// File › Open Folder…: the folder dialog; the folder chosen is the project (#121).
@@ -474,9 +484,11 @@ pub const Keymap = struct {
     fn actionOf(a: std.mem.Allocator, v: std.json.Value) error{ UnknownCommand, BadArguments, UnknownOption }!Action {
         switch (v) {
             .string => |name| {
-                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "find_references", "rename_symbol", "code_actions", "trigger_signature_help", "go_to_symbol", "go_to_workspace_symbol", "toggle_outline", "format_document", "format_selection", "toggle_problems", "toggle_output", "toggle_terminal", "new_terminal", "new_terminal_with_profile", "show_plugins", "toggle_panel", "toggle_maximized_panel", "select_theme", "reload_plugins", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "window_zoom_in", "window_zoom_out", "window_zoom_reset", "next_change", "previous_change", "show_change", "open_diff", "revert_change", "revert_file", "review_changes", "stage_change", "unstage_change", "stage_file", "unstage_file", "split_editor", "markdown_preview", "markdown_preview_toggle", "trigger_completion", "focus_group_1", "focus_group_2", "focus_group_3", "focus_group_4", "toggle_tab_moves_focus", "toggle_conceal", "show_accessibility_help", "toggle_explorer", "new_file_in_explorer", "new_folder_in_explorer", "refresh_explorer", "collapse_explorer", "toggle_source_control", "switch_branch", "fetch", "push", "force_push", "push_tags", "pull", "sync", "publish_branch", "stash", "stash_apply", "stash_pop", "stash_drop", "show_stash", "switch_worktree", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "close_other_tabs", "close_tabs_to_right", "close_all_tabs", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome", "show_about" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
+                inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "find_references", "rename_symbol", "code_actions", "trigger_signature_help", "go_to_symbol", "go_to_workspace_symbol", "toggle_outline", "format_document", "format_selection", "toggle_problems", "toggle_output", "toggle_terminal", "new_terminal", "new_terminal_with_profile", "show_plugins", "toggle_panel", "toggle_maximized_panel", "select_theme", "reload_plugins", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "window_zoom_in", "window_zoom_out", "window_zoom_reset", "next_change", "previous_change", "show_change", "open_diff", "revert_change", "revert_file", "review_changes", "stage_change", "unstage_change", "stage_file", "unstage_file", "split_editor", "markdown_preview", "markdown_preview_toggle", "trigger_completion", "focus_group_1", "focus_group_2", "focus_group_3", "focus_group_4", "toggle_tab_moves_focus", "toggle_conceal", "show_accessibility_help", "toggle_explorer", "new_file_in_explorer", "new_folder_in_explorer", "refresh_explorer", "collapse_explorer", "toggle_source_control", "switch_branch", "fetch", "push", "force_push", "push_tags", "pull", "sync", "publish_branch", "commit", "continue_operation", "skip_operation", "abort_operation", "stash", "stash_apply", "stash_pop", "stash_drop", "show_stash", "switch_worktree", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "close_other_tabs", "close_tabs_to_right", "close_all_tabs", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome", "show_about" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 inline for (.{ "save", "copy", "cut", "paste", "open_find", "open_replace", "open_palette", "open_project_search", "go_to_definition", "show_hover", "find_references", "rename_symbol", "code_actions", "trigger_signature_help", "go_to_symbol", "go_to_workspace_symbol", "toggle_outline", "format_document", "format_selection", "toggle_problems", "toggle_output", "toggle_terminal", "new_terminal", "new_terminal_with_profile", "show_plugins", "toggle_panel", "toggle_maximized_panel", "select_theme", "reload_plugins", "focus_explorer", "focus_problems", "zoom_in", "zoom_out", "zoom_reset", "window_zoom_in", "window_zoom_out", "window_zoom_reset", "next_change", "previous_change", "show_change", "open_diff", "revert_change", "revert_file", "review_changes", "stage_change", "unstage_change", "stage_file", "unstage_file", "split_editor", "markdown_preview", "markdown_preview_toggle", "trigger_completion", "focus_group_1", "focus_group_2", "focus_group_3", "focus_group_4", "toggle_tab_moves_focus", "toggle_conceal", "show_accessibility_help", "toggle_explorer", "new_file_in_explorer", "new_folder_in_explorer", "refresh_explorer", "collapse_explorer", "toggle_source_control", "switch_branch", "fetch", "push", "force_push", "trust_folder", "restrict_folder", "open_settings", "next_tab", "previous_tab", "close_tab", "close_other_tabs", "close_tabs_to_right", "close_all_tabs", "switch_tab", "switch_tab_back", "reopen_closed_tab", "quick_open", "new_file", "open_file", "open_folder", "show_welcome", "show_about" }) |n| if (std.mem.eql(u8, name, n)) return @field(Action, n);
                 if (std.mem.eql(u8, name, "manage_remotes")) return .manage_remotes;
+                if (std.mem.eql(u8, name, "rebase_list_toggle")) return .rebase_list_toggle;
+                if (std.mem.eql(u8, name, "rebase_onto")) return .rebase_onto;
                 return error.UnknownCommand;
             },
             .object => |o| {
@@ -741,6 +753,12 @@ pub const Keymap = struct {
             .{ "ctrl+k u", .{ .command = .{ .upper_case = .{} } } },
             .{ "ctrl+k l", .{ .command = .{ .lower_case = .{} } } },
             .{ "ctrl+k t", .{ .command = .{ .title_case = .{} } } },
+            // Merge conflicts (#429).
+            .{ "ctrl+k n", .{ .command = .{ .next_conflict = .{} } } },
+            .{ "ctrl+k shift+n", .{ .command = .{ .previous_conflict = .{} } } },
+            .{ "ctrl+k c", .{ .command = .{ .accept_current = .{} } } },
+            .{ "ctrl+k i", .{ .command = .{ .accept_incoming = .{} } } },
+            .{ "ctrl+k b", .{ .command = .{ .accept_both = .{} } } },
             .{ "ctrl+c", .copy },
             .{ "ctrl+insert", .copy },
             .{ "ctrl+x", .cut },
@@ -1088,6 +1106,19 @@ test "language server actions: bound by default, named in keymap.json, shown in 
     try testing.expectEqual(Action.go_to_definition, try Keymap.actionOf(testing.allocator, .{ .string = "go_to_definition" }));
 }
 
+test "merge conflicts (#429): bound by default under Ctrl+K, in every preset" {
+    inline for (.{ Preset.vscode, Preset.jetbrains, Preset.sublime }) |p| {
+        var km = try Keymap.preset(testing.allocator, p);
+        defer km.deinit();
+        var buf: [64]u8 = undefined;
+        try testing.expectEqualStrings("Ctrl+K N", km.shortcut(&buf, "next_conflict").?);
+        try testing.expectEqualStrings("Ctrl+K Shift+N", km.shortcut(&buf, "previous_conflict").?);
+        try testing.expectEqualStrings("Ctrl+K C", km.shortcut(&buf, "accept_current").?);
+        try testing.expectEqualStrings("Ctrl+K I", km.shortcut(&buf, "accept_incoming").?);
+        try testing.expectEqualStrings("Ctrl+K B", km.shortcut(&buf, "accept_both").?);
+    }
+}
+
 test "manage_remotes (#454): named in keymap.json, unbound by default" {
     var km = try Keymap.default(testing.allocator);
     defer km.deinit();
@@ -1102,7 +1133,8 @@ test "a plain Ctrl+K binding works again once the default Ctrl+K chords are unbo
     const json =
         \\{ "ctrl+k ctrl+i": null, "ctrl+k s": null, "ctrl+k shift+s": null, "ctrl+k k": null,
         \\  "ctrl+k shift+k": null, "ctrl+k r": null, "ctrl+k u": null, "ctrl+k l": null,
-        \\  "ctrl+k t": null, "ctrl+k ctrl+o": null, "ctrl+k ctrl+t": null, "ctrl+k ctrl+w": null, "ctrl+k v": null, "ctrl+k ctrl+f": null, "ctrl+k ctrl+h": null, "ctrl+k alt+a": null, "ctrl+k alt+shift+a": null, "ctrl+k ctrl+d": null, "ctrl+k": "save" }
+        \\  "ctrl+k t": null, "ctrl+k ctrl+o": null, "ctrl+k ctrl+t": null, "ctrl+k ctrl+w": null, "ctrl+k v": null, "ctrl+k ctrl+f": null, "ctrl+k ctrl+h": null, "ctrl+k alt+a": null, "ctrl+k alt+shift+a": null, "ctrl+k ctrl+d": null,
+        \\  "ctrl+k n": null, "ctrl+k shift+n": null, "ctrl+k c": null, "ctrl+k i": null, "ctrl+k b": null, "ctrl+k": "save" }
     ;
     try testing.expectEqual(0, try km.apply(json, "keymap.json"));
     try testing.expectEqual(Keymap.Result{ .action = .save }, km.press(stroke(.k, .{ .ctrl = true })));

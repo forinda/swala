@@ -54,6 +54,11 @@ pub const Files = struct {
         /// the view shows an empty page over it, and it goes once a
         /// file is shown.
         stand_in: bool = false,
+        /// Its merge conflicts counted (#429, its tab's label) when its
+        /// text had made `changes` changes.
+        conflicts_seen: struct { changes: usize = std.math.maxInt(usize), n: usize = 0 } = .{},
+        /// Its notebook view's page (#320), for an `.ipynb` shown.
+        notebook: ?*@import("view/notebook_view.zig").Page = null,
 
         /// What the view colors this file with.
         pub fn syntax(o: *Open) ?View.Syntax {
@@ -70,6 +75,11 @@ pub const Files = struct {
             // The parse reads the buffer: stopped first.
             if (o.background) |bg| bg.stop();
             if (o.highlights) |*h| h.deinit();
+            if (o.notebook) |p| {
+                const gpa = p.gpa;
+                p.deinit();
+                gpa.destroy(p);
+            }
             o.doc.deinit();
         }
     };
@@ -163,6 +173,8 @@ pub const Files = struct {
         o.background = null;
         o.serial = fs.next_serial;
         o.stand_in = false; // `create` leaves fields undefined
+        o.notebook = null;
+        o.conflicts_seen = .{};
         fs.next_serial += 1;
         fs.list.appendAssumeCapacity(o);
         return o;
@@ -192,6 +204,8 @@ pub const Files = struct {
         if (o.language) |l| if (fs.parsing == null or fs.set.isCrashed(l)) o.highlights.?.useLexer();
         o.serial = fs.next_serial;
         o.stand_in = false; // `create` leaves fields undefined
+        o.notebook = null;
+        o.conflicts_seen = .{};
         fs.next_serial += 1;
         fs.list.appendAssumeCapacity(o);
         return o;

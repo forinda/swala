@@ -120,12 +120,14 @@ pub fn statusText(v: *View, f: *zui.Ui.Frame) !?struct { text: []const u8, descr
     }
     f.redrawIn(here_ms);
     const h = s.here orelse return null;
+    // What's under way beside it, as git's prompt (#428): "main · REBASING 3/7".
+    const op = if (h.op) |o| try std.fmt.allocPrint(f.arena, " \u{00b7} {s}", .{o}) else "";
     if (h.main) |m| return .{
-        .text = try std.fmt.allocPrint(f.arena, "{s} (worktree)", .{h.head}),
-        .description = try std.fmt.allocPrint(f.arena, "{s} {s}, in a linked worktree of {s}", .{ if (h.detached) "Detached at" else "Branch", h.head, m }),
+        .text = try std.fmt.allocPrint(f.arena, "{s} (worktree){s}", .{ h.head, op }),
+        .description = try std.fmt.allocPrint(f.arena, "{s} {s}{s}, in a linked worktree of {s}", .{ if (h.detached) "Detached at" else "Branch", h.head, op, m }),
         .linked = true,
     };
-    return .{ .text = h.head, .description = try std.fmt.allocPrint(f.arena, "{s} {s}", .{ if (h.detached) "Detached at" else "Branch", h.head }), .linked = false };
+    return .{ .text = try std.fmt.allocPrint(f.arena, "{s}{s}", .{ h.head, op }), .description = try std.fmt.allocPrint(f.arena, "{s} {s}{s}", .{ if (h.detached) "Detached at" else "Branch", h.head, op }), .linked = false };
 }
 
 test "a worktree described: branch, main, current, locked, gone" {

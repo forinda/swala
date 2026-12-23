@@ -54,7 +54,8 @@ pub fn take(v: *View, o: SourceControl.Outcome) !bool {
         .open => |path| {
             // A changed file opens with its changes shown (#24).
             const moved = try v.openFile(path);
-            v.diff_view.open(null);
+            // A file with merge conflicts opens on them, not its diff (#429).
+            if (@import("conflict_blocks.zig").of(v).len == 0) v.diff_view.open(null) else v.diff_view.shown = false;
             return moved;
         },
         .branches => |at| {
@@ -93,6 +94,8 @@ pub fn take(v: *View, o: SourceControl.Outcome) !bool {
         },
         .roll_back => |file| try ask(v, .{ .all = false, .code = file.code }, file.full, file.rel),
         .roll_back_all => try ask(v, .{ .all = true }, "", ""),
+        .commit => try @import("committing.zig").request(v, v.scm.box.message.items, v.scm.box.amend, true),
+        .operation => |a| try @import("sequencing.zig").act(v, a),
         .stash_ask, .stash_staged, .stash_apply, .stash_pop, .stash_drop, .show_stash => try @import("stashes.zig").take(v, o),
         .open_worktree => |w| try @import("worktrees.zig").choose(v, w.path, w.unopenable, w.current),
     }
@@ -282,7 +285,8 @@ pub fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !Rolled {
         };
         defer lock.drop(&c.repo);
         // Only an index read under it that finds no entry lets it go: a
-        // read that fails (a split index, a conflict) refuses (#469).
+        // read that fails (an index that doesn't read, a conflict) refuses
+        // (#469).
         const again = indexEntryOf(&c) catch |e| {
             v.say(.warning, "{s}: Git's index couldn't be read ({t}): not deleted.", .{ rel, e });
             return .refused;

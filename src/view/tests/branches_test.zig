@@ -595,3 +595,180 @@ test "branches (#470): HEAD's and the branch's locks held across the checkout, l
     try std.testing.expectError(error.FileNotFound, r.tmp.dir.statFile(std.testing.io, ".git/HEAD.lock", .{}));
     try std.testing.expectError(error.FileNotFound, r.tmp.dir.statFile(std.testing.io, ".git/refs/heads/main.lock", .{}));
 }
+
+/// The repository's own committer, for the commits git rebase writes
+/// (it runs with swala's environment, no user config).
+fn identity(root: []const u8) !void {
+    for ([_][]const []const u8{ &.{ "config", "user.name", "t" }, &.{ "config", "user.email", "t@t" }, &.{ "config", "commit.gpgSign", "false" } }) |a| std.testing.allocator.free(try git(root, a));
+}
+
+/// Frames until the rebase `rebase_onto` started has ended.
+fn rebaseDone(h: *Harness) !void {
+    var n: usize = 0;
+    while (h.view.rebasing.job != null) : (n += 1) {
+        if (n > 10_000) return error.TestTimeout;
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+        try h.frame();
+    }
+    try settle(h);
+}
+
+test "rebase onto (#430): refused in a folder that isn't trusted, and with no editor for git" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try harness.runJsonForTest(&r.h.view, "{\"rebase_onto\": {}}");
+    try r.h.frame();
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "trust the folder first") != null);
+    try std.testing.expect(!r.h.view.branches.open and !r.h.view.branches.wanted);
+    try r.h.view.trust.set(std.testing.allocator, r.root, true);
+    try harness.runJsonForTest(&r.h.view, "{\"rebase_onto\": {}}");
+    try r.h.frame();
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "isn't taking files from git") != null);
+}
+
+test "rebase onto (#430): the picker asks which branch; choosing one runs git rebase -i with swala's editor; the result said and read" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.h.view.trust.set(std.testing.allocator, r.root, true);
+    try identity(r.root);
+    // git's editor: here one that leaves the todo as git wrote it.
+    r.h.view.git_editor = "true";
+    r.h.view.remote_socket = "/nowhere";
+    try harness.runJsonForTest(&r.h.view, "{\"rebase_onto\": {}}");
+    for (0..3) |_| try r.h.frame();
+    try settle(&r.h);
+    _ = nodeOf(&r.h.ui, .text_input, "Rebase main onto…") orelse return error.TestNoPicker;
+    // Only branches to rebase onto: no "Create branch".
+    r.h.w.inject(.{ .text = .init("sid") });
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(nodeWith(&r.h.ui, .list_item, "Create branch") == null);
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    try rebaseDone(&r.h);
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "Rebased main onto side") != null);
+    try expectGit(r.root, &.{ "log", "--topo-order", "--format=%s", "main" }, "c\nb\ns2\ns1\na\n");
+}
+
+test "rebase onto (#479 review): HEAD moved while the picker was open: refused, git not run" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.h.view.trust.set(std.testing.allocator, r.root, true);
+    try identity(r.root);
+    r.h.view.git_editor = "true";
+    r.h.view.remote_socket = "/nowhere";
+    try harness.runJsonForTest(&r.h.view, "{\"rebase_onto\": {}}");
+    for (0..3) |_| try r.h.frame();
+    try settle(&r.h);
+    _ = nodeOf(&r.h.ui, .text_input, "Rebase main onto…") orelse return error.TestNoPicker;
+    std.testing.allocator.free(try git(r.root, &.{ "commit", "-q", "--allow-empty", "-m", "elsewhere" }));
+    r.h.w.inject(.{ .text = .init("sid") });
+    try r.h.frame();
+    try r.h.frame();
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    try std.testing.expect(r.h.view.rebasing.job == null);
+    try std.testing.expectEqualStrings("main moved or isn't checked out now: open the branches again.", r.h.view.notice.text());
+}
+
+test "rebase onto (#430): a rebase git stops (a conflict) is said with git's words; the open files read again" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.h.view.trust.set(std.testing.allocator, r.root, true);
+    try identity(r.root);
+    r.h.view.git_editor = "true";
+    r.h.view.remote_socket = "/nowhere";
+    // side changes c as well: c's commit conflicts.
+    const sw = try git(r.root, &.{ "checkout", "-q", "side" });
+    std.testing.allocator.free(sw);
+    try r.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "c", .data = "side's c\n" });
+    for ([_][]const []const u8{ &.{ "add", "c" }, &.{ "commit", "-q", "-m", "c on side" }, &.{ "checkout", "-q", "main" } }) |a| std.testing.allocator.free(try git(r.root, a));
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const c = try r.p.files.?.open(try std.fmt.bufPrint(&path_buf, "{s}/c", .{r.root}));
+    try r.h.view.showOpen(c);
+    defer r.h.view.show(&r.h.editor, null, null) catch {};
+    try r.h.frame();
+    const side = try git(r.root, &.{ "rev-parse", "side" });
+    defer std.testing.allocator.free(side);
+    try @import("../rebasing.zig").start(&r.h.view, std.mem.trimEnd(u8, side, "\n"), "side");
+    try rebaseDone(&r.h);
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "Rebase stopped") != null);
+    const text = try c.doc.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "<<<<<<<") != null);
+    std.testing.allocator.free(try git(r.root, &.{ "rebase", "--abort" }));
+}
+
+/// A saved file of the repository shown (the harness's own text has
+/// unsaved edits, which stop a rebase).
+fn showSaved(r: *Rig, buf: []u8) !void {
+    try r.h.view.showOpen(try r.p.files.?.open(try std.fmt.bufPrint(buf, "{s}/a", .{r.root})));
+}
+
+test "rebase onto (#430 security): a local branch named as a remote one: each row rebases onto its own commit" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.h.view.trust.set(std.testing.allocator, r.root, true);
+    try identity(r.root);
+    r.h.view.git_editor = "true";
+    r.h.view.remote_socket = "/nowhere";
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try showSaved(&r, &path_buf);
+    defer r.h.view.show(&r.h.editor, null, null) catch {};
+    // refs/heads/origin/main at side; refs/remotes/origin/main is main~1.
+    std.testing.allocator.free(try git(r.root, &.{ "branch", "origin/main", "side" }));
+    const before = try git(r.root, &.{ "rev-parse", "main" });
+    defer std.testing.allocator.free(before);
+    for ([_]bool{ true, false }) |remote| {
+        try harness.runJsonForTest(&r.h.view, "{\"rebase_onto\": {}}");
+        for (0..3) |_| try r.h.frame();
+        try settle(&r.h);
+        r.h.w.inject(.{ .text = .init("origin/main") });
+        try r.h.frame();
+        try r.h.frame();
+        // The remote one is listed below the local one.
+        if (remote) r.h.key(.down, .{});
+        try r.h.frame();
+        r.h.key(.enter, .{});
+        try r.h.frame();
+        try rebaseDone(&r.h);
+        try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "Rebased main onto origin/main") != null);
+        const has_side = git(r.root, &.{ "merge-base", "--is-ancestor", "side", "main" }) catch null;
+        if (has_side) |out| std.testing.allocator.free(out);
+        // Onto the remote ref (main~1): main as it was, without side's
+        // commits; onto the local branch: with them.
+        try std.testing.expectEqual(!remote, has_side != null);
+        if (remote) try expectGit(r.root, &.{ "rev-parse", "main" }, before);
+    }
+}
+
+test "rebase onto (#430 security): a target that reads as an option is refused, git not run" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.h.view.trust.set(std.testing.allocator, r.root, true);
+    try identity(r.root);
+    r.h.view.git_editor = "true";
+    r.h.view.remote_socket = "/nowhere";
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try showSaved(&r, &path_buf);
+    defer r.h.view.show(&r.h.editor, null, null) catch {};
+    const before = try git(r.root, &.{ "rev-parse", "main" });
+    defer std.testing.allocator.free(before);
+    try @import("../rebasing.zig").start(&r.h.view, "--root", "--root");
+    try std.testing.expect(r.h.view.rebasing.job == null);
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "isn't a commit") != null);
+    try rebaseDone(&r.h);
+    try expectGit(r.root, &.{ "rev-parse", "main" }, before);
+}

@@ -40,6 +40,8 @@ pub const Saved = struct {
     widest: usize,
     geometry: View.Geometry,
     git_marks: @import("../git_marks.zig").Marks,
+    /// Its text's merge conflicts (#429): each group's own.
+    conflicts: @import("../conflicts.zig").Cache,
     /// Its change block (#470): each group's own.
     change_block: ?@import("change_block.zig").Block,
     welcome: bool,
@@ -111,6 +113,7 @@ fn save(v: *View) Saved {
         .widest = v.widest,
         .geometry = v.geometry,
         .git_marks = v.git_marks,
+        .conflicts = v.conflicts,
         .change_block = v.change_block,
         .welcome = v.welcome,
         .welcome_shown = v.welcome_shown,
@@ -140,6 +143,7 @@ fn load(v: *View, s: Saved) void {
     v.widest = s.widest;
     v.geometry = s.geometry;
     v.git_marks = s.git_marks;
+    v.conflicts = s.conflicts;
     v.change_block = s.change_block;
     v.welcome = s.welcome;
     v.welcome_shown = s.welcome_shown;
@@ -208,6 +212,7 @@ pub fn split(v: *View) !bool {
     var s = save(v);
     s.tabs = tabs;
     s.git_marks = .{};
+    s.conflicts = .{};
     s.change_block = null;
     s.welcome = false;
     s.about = false;
@@ -232,6 +237,7 @@ pub fn addRight(v: *View) error{OutOfMemory}!void {
     var s = save(v);
     s.tabs = .empty;
     s.git_marks = .{};
+    s.conflicts = .{};
     s.welcome = false;
     s.welcome_shown = false;
     s.about = false;
@@ -269,6 +275,7 @@ pub fn closeActive(v: *View) void {
 fn drop(v: *View, s: *Saved) void {
     s.tabs.deinit(v.editor.gpa);
     s.git_marks.deinit();
+    s.conflicts.deinit(v.editor.gpa);
 }
 
 /// One group again: the others' tabs after the active one's (each file

@@ -18,6 +18,9 @@
 //!
 //! Opened by `open_diff` (the palette), a click on a change bar in the
 //! gutter (at that change) and a file chosen in Source Control.
+//!
+//! Compare (#429, `openCompare`): a merge conflict's two sides instead,
+//! its current side on the left and its incoming one on the right, Split.
 // ponytail: against HEAD only (#23's text): the index waits for writing
 // it (#202), other revisions for a revision picker. Long lines aren't scrolled
 // sideways: they're cut at the view's edge.
@@ -133,6 +136,21 @@ pub const DiffView = struct {
     staged_at: u64 = 0,
     /// The document it was read for.
     staged_doc: ?*const anyopaque = null,
+    /// A merge conflict's sides shown instead of HEAD's (#429), while
+    /// `comparing`.
+    compare: ?*Compare = null,
+    comparing: bool = false,
+
+    /// What Compare shows: two texts, their lines, the diff between.
+    pub const Compare = struct {
+        arena: std.heap.ArenaAllocator,
+        a: []const u8,
+        b: []const u8,
+        a_starts: []const u32,
+        b_starts: []const u32,
+        hunks: []const diff.Hunk,
+        info: CompareInfo,
+    };
 
     const Old = struct {
         /// `Marks.generation` of the base it was made from.
@@ -147,6 +165,40 @@ pub const DiffView = struct {
     pub fn deinit(d: *DiffView, gpa: std.mem.Allocator) void {
         d.opened.deinit(gpa);
         d.dropOld(gpa);
+        d.dropCompare(gpa);
+    }
+
+    fn dropCompare(d: *DiffView, gpa: std.mem.Allocator) void {
+        const c = d.compare orelse return;
+        c.arena.deinit();
+        gpa.destroy(c);
+        d.compare = null;
+        d.comparing = false;
+    }
+
+    /// Shows conflict `info.k`'s current side `a` against its incoming
+    /// side `b` (copied), Split, the keys on its rows.
+    pub fn openCompare(d: *DiffView, gpa: std.mem.Allocator, a: []const u8, b: []const u8, info: CompareInfo) error{OutOfMemory}!void {
+        d.dropCompare(gpa);
+        const c = try gpa.create(Compare);
+        errdefer gpa.destroy(c);
+        c.arena = .init(gpa);
+        errdefer c.arena.deinit();
+        const ar = c.arena.allocator();
+        c.a = try ar.dupe(u8, a);
+        c.b = try ar.dupe(u8, b);
+        c.a_starts = try startsOf(ar, c.a);
+        c.b_starts = try startsOf(ar, c.b);
+        c.hunks = try diff.lines(ar, c.a, c.b, .{});
+        c.info = info;
+        c.info.current = try ar.dupe(u8, info.current);
+        c.info.incoming = try ar.dupe(u8, info.incoming);
+        d.compare = c;
+        d.comparing = true;
+        d.shown = true;
+        d.focus_list = true;
+        d.selected = 0;
+        d.anchor = 0;
     }
 
     fn dropOld(d: *DiffView, gpa: std.mem.Allocator) void {
@@ -162,12 +214,125 @@ pub const DiffView = struct {
     /// Shows the view, the keys on its rows; at the change on new line
     /// `line` when given.
     pub fn open(d: *DiffView, line: ?u32) void {
+        d.comparing = false;
         d.from_config = true;
         d.shown = true;
         d.focus_list = true;
         d.reveal = line;
     }
 };
+
+/// Which conflict Compare shows (#429), and its sides' titles.
+pub const CompareInfo = struct {
+    /// The conflict, from 0, of `n`.
+    k: u32,
+    n: u32,
+    /// Its `<<<<<<<` line: where Enter goes.
+    line: u32,
+    current: []const u8,
+    incoming: []const u8,
+    /// The file's opening (`View.openingSerial`) it's of: another shown
+    /// drops it.
+    serial: u64 = 0,
+};
+
+/// Where each line of `text` starts, and its end.
+fn startsOf(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]u32 {
+    var starts: std.ArrayList(u32) = .empty;
+    try starts.append(a, 0);
+    for (text, 0..) |ch, i| if (ch == '\n') try starts.append(a, @intCast(i + 1));
+    if (starts.items[starts.items.len - 1] != text.len) try starts.append(a, @intCast(text.len));
+    return starts.items;
+}
+
+/// Line `i` of `text` (`starts` its line starts), its break left off.
+fn lineIn(text: []const u8, starts: []const u32, i: u32) []const u8 {
+    if (i + 1 >= starts.len) return "";
+    return std.mem.trimEnd(u8, text[starts[i]..starts[i + 1]], "\r\n");
+}
+
+/// Compare (#429): conflict `c`'s current side left, incoming right,
+/// Split; unchanged runs folded. Enter goes to the conflict in the text.
+// ponytail: no syntax colors here, and folds stay folded (both sides
+// are a conflict's few lines).
+fn buildCompare(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect, c: *const DiffView.Compare) !?u32 {
+    const d = &v.diff_view;
+    const col = f.theme.colors;
+    const ch = zui.widgets.controlHeight(f);
+    const pad = @round(8 * f.scale);
+    const title = try std.fmt.allocPrint(f.arena, "Conflict {d} of {d}: current and incoming", .{ c.info.k + 1, c.info.n });
+    try f.beginNode(.{ .role = .group, .label = title, .bounds = rect });
+    defer f.endNode();
+    if (try zui.widgets.iconButton(f, @src(), .{ .x = rect.x + rect.w - ch, .y = rect.y, .w = ch, .h = ch }, zui.icons.lucide.x, "Close Compare", .{})) {
+        d.shown = false;
+        return null;
+    }
+    try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = @max(0, rect.w - ch - 2 * pad), .h = ch }, title, .{ .weight = .bold });
+    const half_w = @round(rect.w / 2);
+    const small = f.theme.text_sizes.caption;
+    try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y + ch, .w = @max(0, half_w - 2 * pad), .h = ch }, c.info.current, .{ .size = small, .color = col.text_muted });
+    try zui.widgets.label(f, .{ .x = rect.x + half_w + pad, .y = rect.y + ch, .w = @max(0, rect.w - half_w - 2 * pad), .h = ch }, c.info.incoming, .{ .size = small, .color = col.text_muted });
+    const body: Rect = .{ .x = rect.x, .y = rect.y + 2 * ch, .w = rect.w, .h = @max(0, rect.h - 2 * ch) };
+    const a_count: u32 = @intCast(c.a_starts.len - 1);
+    const b_count: u32 = @intCast(c.b_starts.len - 1);
+    if (c.hunks.len == 0) {
+        try zui.widgets.label(f, .{ .x = body.x + pad, .y = body.y, .w = @max(0, body.w - 2 * pad), .h = ch }, "The two sides are the same.", .{ .color = col.text_muted });
+    }
+    var none: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    const rows = try layout(f.arena, c.hunks, a_count, b_count, .side_by_side, &none, false);
+    var sel = @min(d.selected, rows.len -| 1);
+    var l = try zui.widgets.beginList(f, @src(), body, rows.len, &sel, .{ .label = "Current and incoming", .row_h = metrics.line_h / f.scale, .anchor = &d.anchor });
+    d.list_id = l.id;
+    if (d.focus_list) {
+        f.focus(l.id);
+        d.focus_list = false;
+    }
+    const digit = metrics.digit;
+    const digits: f32 = @floatFromInt(std.fmt.count("{d}", .{@max(a_count, b_count)}));
+    const num_w = @round((digits + 1) * digit);
+    const sign_w = @round(2 * digit);
+    const dc = @import("../diff_colors.zig").resolve(v.diff_colors, f.theme);
+    while (try l.next()) |r| {
+        const row = rows[r.index];
+        const node = &f.semantics.nodes.items[r.node];
+        const area = r.inner();
+        const baseline = area.y + @round((area.h - (metrics.m.ascent + metrics.m.descent)) / 2) + metrics.m.ascent;
+        if (row.fold > 0) {
+            node.label = try std.fmt.allocPrint(f.arena, "{d} lines the same on both sides, folded", .{row.fold});
+            try zui.widgets.label(f, .{ .x = area.x + num_w + sign_w, .y = area.y, .w = @max(0, area.w - num_w - sign_w), .h = area.h }, try std.fmt.allocPrint(f.arena, "⋯ {d} lines the same", .{row.fold}), .{ .color = col.text_muted });
+            continue;
+        }
+        const half = @round(area.w / 2);
+        const halves = [2]Rect{ .{ .x = area.x, .y = area.y, .w = half, .h = area.h }, .{ .x = area.x + half, .y = area.y, .w = area.w - half, .h = area.h } };
+        const lines_ = [2]?u32{ row.a, row.b };
+        var spoken: std.ArrayList(u8) = .empty;
+        for (halves, lines_, 0..) |hf, n_opt, si| {
+            const n = n_opt orelse {
+                if (row.changed) try f.draw(.{ .rect = .{ .bounds = hf, .color = col.surface } });
+                continue;
+            };
+            const current = si == 0;
+            const line = if (current) lineIn(c.a, c.a_starts, n) else lineIn(c.b, c.b_starts, n);
+            if (row.changed) try f.draw(.{ .rect = .{ .bounds = hf, .color = if (current) dc.current_line else dc.incoming_line } });
+            var x = hf.x;
+            try number(f, metrics, x, baseline, num_w, n + 1, col.text_muted);
+            x += num_w + sign_w;
+            try f.draw(.{ .push_clip = hf });
+            try v.drawLine(f, line, 0, x, baseline, metrics.size, digit, x, hf.x + hf.w, &.{});
+            try f.draw(.pop_clip);
+            if (spoken.items.len > 0) try spoken.appendSlice(f.arena, "; ");
+            try spoken.print(f.arena, "{s} line {d}{s}: {s}", .{ if (current) "Current" else "Incoming", n + 1, if (row.changed) " differs" else "", line });
+        }
+        node.label = spoken.items;
+    }
+    const res = try l.end();
+    d.selected = sel;
+    if (res.activated != null) {
+        d.shown = false;
+        return c.info.line;
+    }
+    return null;
+}
 
 /// HEAD's text as a buffer, parsed like a document's when the file has a
 /// language (else no colors).
@@ -228,6 +393,8 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         };
     }
     d.selected_hunk = null; // set again once the rows are laid out
+    if (d.compare) |cmp| if (cmp.info.serial != v.openingSerial()) d.dropCompare(v.editor.gpa);
+    if (d.comparing) if (d.compare) |cmp| return buildCompare(v, f, metrics, rect, cmp);
     const c = f.theme.colors;
     const ch = zui.widgets.controlHeight(f);
     const pad = @round(8 * f.scale);

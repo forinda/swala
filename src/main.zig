@@ -670,6 +670,18 @@ pub fn main(init: std.process.Init) !u8 {
     else
         null;
     defer if (server) |srv| srv.stop();
+    // git's editor for a rebase started here (#430): this swala, reached
+    // through the socket it serves; a path a shell can't take quoted, none.
+    var editor_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    if (server != null) {
+        var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+        if (std.process.executablePath(io, &exe_buf)) |n| {
+            if (std.mem.indexOfScalar(u8, exe_buf[0..n], '\'') == null) if (std.fmt.bufPrint(&editor_buf, "'{s}' --wait", .{exe_buf[0..n]})) |cmd| {
+                app.view.git_editor = cmd;
+                app.view.remote_socket = remote.socketPath(&remote_buf, env.get("SWALA_SOCKET"), env.get("XDG_RUNTIME_DIR")).?;
+            } else |_| {};
+        } else |e| std.log.info("rebase: swala's own path unknown ({t}): no rebase from here", .{e});
+    }
     s.phases.mark(io, .servers);
     // A close is the view's to answer: "Save Changes?" when a document
     // has unsaved changes (#60).
@@ -1087,6 +1099,11 @@ const App = struct {
             return .{ .failure = "only in a trusted folder (Trust Folder in swala's window)" };
         // A remote's URL is where fetch and push go (#454): changed from
         // here only in a trusted folder too.
+        // A commit or a merge's, rebase's, cherry-pick's or revert's next
+        // step writes the repository and may run its hooks: from here only
+        // in a trusted folder too, whatever author the client names.
+        for ([_][]const u8{ "commit", "continue_operation", "skip_operation", "abort_operation" }) |own|
+            if (std.mem.eql(u8, name, own) and !@import("view/stashes.zig").folderTrusted(app.view)) return .{ .failure = "only in a trusted folder and repository (Trust Folder in swala's window)" };
         for ([_][]const u8{ "add_remote", "rename_remote", "remove_remote" }) |own|
             if (std.mem.eql(u8, name, own) and !app.view.trust.trusts(app.view.project.root)) return .{ .failure = "only in a trusted folder (Trust Folder in swala's window)" };
         const result = commands.run(app.view, arena, author, name, args) catch |e| return .{ .failure = switch (e) {
@@ -2206,6 +2223,24 @@ test "a remote client naming the local author can't force-push, nor fetch or pus
     }
 }
 
+test "a remote client naming the local author can't commit, continue, skip or abort in an untrusted folder (#479 review)" {
+    const gpa = std.testing.allocator;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    try view.setProject(null, "/some/folder");
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    for ([_][]const u8{ "commit", "continue_operation", "skip_operation", "abort_operation" }) |name| {
+        const reply = App.runRemote(&app, arena.allocator(), Buffer.local, name, null);
+        try std.testing.expect(reply == .failure);
+    }
+}
+
 test "the login shell's environment (#150): taken when read; a slow one said, a failed one said; a trusted folder's read in it" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const gpa = std.testing.allocator;
@@ -2533,6 +2568,8 @@ test {
     _ = @import("startup.zig");
     _ = @import("theme.zig");
     _ = @import("jsonc.zig");
+    _ = @import("notebook.zig");
+    _ = @import("ansi.zig");
     _ = @import("config.zig");
     _ = @import("layers.zig");
     _ = @import("settings_window.zig");
@@ -2560,6 +2597,7 @@ test {
     _ = @import("git/pack.zig");
     _ = @import("git/write.zig");
     _ = @import("staging.zig");
+    _ = @import("rebase_todo.zig");
     _ = @import("git/index.zig");
     _ = @import("git/Repo.zig");
     _ = @import("git/status.zig");
@@ -2576,11 +2614,14 @@ test {
     _ = @import("git/pack_write.zig");
     _ = @import("git/push.zig");
     _ = @import("git/stash.zig");
+    _ = @import("git/commit.zig");
+    _ = @import("git/sequence.zig");
     _ = @import("git/worktree.zig");
     _ = @import("git/diff.zig");
     _ = @import("git_marks.zig");
     _ = @import("vim.zig");
     _ = @import("decorations.zig");
+    _ = @import("conflicts.zig");
     _ = @import("lsp/framing.zig");
     _ = @import("lsp/position.zig");
     _ = @import("lsp/download.zig");
@@ -2594,10 +2635,15 @@ test {
     _ = @import("terminal/profiles.zig");
     _ = @import("plugins_view.zig");
     _ = @import("dap/Client.zig");
+    _ = @import("jupyter/zmtp.zig");
+    _ = @import("jupyter/wire.zig");
+    _ = @import("jupyter/kernelspec.zig");
     // Language servers run on Linux only (pipes and processes by syscall).
     if (@import("builtin").os.tag == .linux) {
         _ = @import("lsp/Client.zig");
         _ = @import("lsp/Servers.zig");
+        _ = @import("jupyter/Socket.zig");
+        _ = @import("jupyter/Kernel.zig");
     }
     _ = @import("find_bar.zig");
     _ = @import("syntax/lexer.zig");
@@ -3870,4 +3916,74 @@ test "git's editor (#427): core.editor \"swala --wait\" for commit, rebase -i, t
         }
     }.f);
     try expectGitOut(root, &.{ "log", "-1", "--format=%s" }, "merged in swala\n");
+}
+
+test "rebase onto (#430): git rebase -i with this swala as its editor: the todo opens as its list, a row dropped there, its tab closed, git finishes" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const built = @import("test_options").swala_exe;
+    if (built.len == 0) return error.SkipZigTest;
+    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const exe = exe_buf[0..try std.Io.Dir.cwd().realPathFile(std.testing.io, built, &exe_buf)];
+    var r: WaitRig = undefined;
+    try r.init();
+    defer r.deinit();
+    var sock_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var socket = try std.fmt.bufPrint(&sock_buf, "{s}/s", .{r.root});
+    if (socket.len > std.Io.net.UnixAddress.max_len) {
+        const run = std.testing.environ.getPosix("XDG_RUNTIME_DIR") orelse return error.SkipZigTest;
+        socket = try std.fmt.bufPrint(&sock_buf, "{s}/swala-rebase-test-{d}.sock", .{ run, std.os.linux.getpid() });
+    }
+    const server = try remote.Server.start(std.testing.allocator, std.testing.io, socket, r.app.handler(&r.h.ui));
+    defer server.stop();
+    const root = r.root;
+    for ([_][]const []const u8{ &.{ "init", "-q", "-b", "main" }, &.{ "config", "user.name", "t" }, &.{ "config", "user.email", "t@t" }, &.{ "config", "commit.gpgSign", "false" }, &.{ "add", "." }, &.{ "commit", "-q", "-m", "init" } }) |a| std.testing.allocator.free(try gitOut(root, a));
+    for ([_][]const u8{ "one", "two" }) |m| std.testing.allocator.free(try gitOut(root, &.{ "commit", "-q", "--allow-empty", "-m", m }));
+    try r.h.view.setProject(null, root);
+    try r.h.view.trust.set(std.testing.allocator, root, true);
+    const editor = try std.fmt.allocPrint(std.testing.allocator, "'{s}' --wait", .{exe});
+    defer std.testing.allocator.free(editor);
+    r.h.view.git_editor = editor;
+    r.h.view.remote_socket = socket;
+    try r.h.w.resize(900, 600, 1);
+    const onto = try gitOut(root, &.{ "rev-parse", "HEAD~2" });
+    defer std.testing.allocator.free(onto);
+    try @import("view/rebasing.zig").start(&r.h.view, std.mem.trimEnd(u8, onto, "\n"), "HEAD~2");
+    const nodeOf = @import("view/test_harness.zig").nodeOf;
+    var n: usize = 0;
+    // The todo's tab, its list shown and holding the keys.
+    while (true) : (n += 1) {
+        if (n > 10_000) return error.TestTimeout;
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+        r.app.lock.lockUncancelable(std.testing.io);
+        defer r.app.lock.unlock(std.testing.io);
+        try r.h.frame();
+        if (nodeOf(&r.h.ui, .list, "Rebase todo")) |l| if (l.state.focused) break;
+    }
+    {
+        r.app.lock.lockUncancelable(std.testing.io);
+        defer r.app.lock.unlock(std.testing.io);
+        r.h.key(.d, .{});
+        try r.h.frame();
+        try r.h.frame();
+        try std.testing.expect(nodeOf(&r.h.ui, .list_item, "drop") == null);
+        const text = try r.h.view.editor.text(std.testing.allocator);
+        defer std.testing.allocator.free(text);
+        try std.testing.expect(std.mem.startsWith(u8, text, "drop "));
+        r.h.view.save();
+        const fs = &r.p.files.?;
+        for (fs.list.items) |o| if (std.mem.eql(u8, std.fs.path.basename(o.doc.path), "git-rebase-todo")) {
+            try r.h.view.closeTabNow(o);
+            break;
+        };
+    }
+    n = 0;
+    while (r.h.view.rebasing.job != null) : (n += 1) {
+        if (n > 10_000) return error.TestTimeout;
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+        r.app.lock.lockUncancelable(std.testing.io);
+        defer r.app.lock.unlock(std.testing.io);
+        try r.h.frame();
+    }
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "Rebased") != null);
+    try expectGitOut(root, &.{ "log", "--format=%s" }, "two\ninit\n");
 }

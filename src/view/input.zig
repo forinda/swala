@@ -298,7 +298,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     }
                 }
                 if (e.key.pressed) switch (v.keymap.press(e.key)) {
-                    .action => |a| if (v.find_bar.passes(f, a, ei)) {
+                    .action => |a| if (v.find_bar.passes(f, a, ei) or @import("rebase_list.zig").passes(v, f, a, ei)) {
                         if (try v.act(f, a, e.key, ei)) moved = true;
                     },
                     else => {},
@@ -651,6 +651,10 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .sync => if (!k.repeat) try @import("fetching.zig").requestSync(v),
         .publish_branch => if (!k.repeat) try @import("fetching.zig").requestPublish(v),
         .stash, .stash_apply, .stash_pop, .stash_drop, .show_stash => if (!k.repeat) try @import("stashes.zig").fromKey(v, @tagName(a)),
+        .commit => if (!k.repeat) try @import("committing.zig").request(v, v.scm.box.message.items, v.scm.box.amend, true),
+        .continue_operation => if (!k.repeat) try @import("sequencing.zig").act(v, .proceed),
+        .skip_operation => if (!k.repeat) try @import("sequencing.zig").act(v, .skip),
+        .abort_operation => if (!k.repeat) try @import("sequencing.zig").act(v, .abort),
         .switch_worktree => if (!k.repeat) {
             if (!v.palette_open) v.palette_return = f.input.?.focused;
             try @import("worktrees.zig").request(v);
@@ -658,6 +662,11 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
         },
         .manage_remotes => if (!k.repeat) try @import("remotes.zig").request(v),
+        .rebase_list_toggle => if (!k.repeat) {
+            try @import("rebase_list.zig").toggle(v);
+            f.redrawIn(0);
+        },
+        .rebase_onto => if (!k.repeat) try @import("rebasing.zig").request(v),
         .show_plugins => if (!k.repeat) try v.showPlugins(),
         .trust_folder => if (!k.repeat) try v.trustFolder(),
         .restrict_folder => if (!k.repeat) try v.restrictFolder(),
@@ -1164,7 +1173,7 @@ pub fn hasProject(v: *View) bool {
 /// No text shows to act on (a page, the empty group, a binary file's
 /// page): editing commands do nothing, from keys, menus or the palette.
 pub fn textHidden(v: *const View) bool {
-    return v.pageShown() or tabs.emptyShown(v) or binary_page.shown(v);
+    return v.pageShown() or tabs.emptyShown(v) or binary_page.shown(v) or @import("notebook_view.zig").shown(v);
 }
 
 fn editsText(a: keymap.Action) bool {
