@@ -131,6 +131,14 @@ const editor: []const Spec = blk: {
 };
 
 const view_ones = [_]Spec{
+    // Beside the merge conflict commands just before it (#482 review).
+    .{
+        .name = "compare_conflict",
+        .title = "Merge Conflict: Compare Current and Incoming",
+        .description = "Show the merge conflict at the caret (or the next one) in the diff view: its current side on the left, its incoming side on the right, Split; Enter goes back to it.",
+        .run = simple(@import("../view/conflict_blocks.zig").compareAtCaret),
+        .action = false,
+    },
     .{
         .name = "complete",
         .title = null,
