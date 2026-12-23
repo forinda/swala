@@ -41,9 +41,17 @@ opens. Trusted folders are kept in `~/.local/state/swala/trusted.txt` (`$XDG_STA
 a folder trusted trusts those inside it. The `trust_folder` and `restrict_folder` commands (the palette) change it.
 The rest of a folder's settings (tab width, languages, file types, theme, font) apply either way.
 
-A change is saved at once into your `config.json`: only that key, set where it is or added after the last one, so
-your other settings and comments stay. A `config.json` of yours that can't be read is never written over: the
-window says so and offers to open it.
+With a folder open the settings have two tabs, User and Folder. User shows and changes your own settings, a row the
+folder sets too noting "this folder sets its own". Folder shows what's in force in that folder: "Set by this folder"
+for its own settings, "Inherited: set by you" (or built in, shipped) for the rest. Its changes and Reset go to the
+folder's `.swala/config.json`, made when first needed; a `.swala` that's a link isn't written through. While the
+folder isn't trusted, the settings that run programs are off on its tab, each saying why. A hand edit of the folder's
+`.swala/config.json` applies at the next reload (a change in the settings, to your `config.json`, or the folder opened
+again).
+
+A change is saved at once into the tab's `config.json`: only that key, set where it is or added after the last one,
+so the other settings and comments stay. A `config.json` that can't be read is never written over: the window says
+so and offers to open it.
 
 ## config.json
 
