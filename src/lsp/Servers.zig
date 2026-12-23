@@ -924,7 +924,7 @@ pub fn offer(s: *Servers) ?*Server {
 /// The Node that runs servers wanting one (#259): `node` on the merged
 /// `PATH` when it's `runtime.min_version` or later, else swala's own when
 /// it's there; asked once per folder.
-fn nodePath(s: *Servers) ?[]const u8 {
+pub fn nodePath(s: *Servers) ?[]const u8 {
     switch (s.node) {
         .found => |p| return p,
         .none => return null,

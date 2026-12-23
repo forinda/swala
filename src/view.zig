@@ -76,7 +76,7 @@ pub const blink_timeout_ms = 10_000;
 pub const Metrics = struct { s: f32, size: f32, m: zui.text.LineMetrics, line_h: f32, digit: f32, pad: f32 };
 
 /// What the palette lists (#482: one switch in `input.buildPalette`).
-pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, line, pipe };
+pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, line, pipe, launch };
 
 pub const View = struct {
     /// Fallback chain, primary first; line metrics come from the primary.
@@ -478,6 +478,9 @@ pub const View = struct {
     /// The language servers (main's), if any: definitions, hovers, and
     /// what they say (#46).
     servers: ?*Servers = null,
+    /// Debugging (#325): the session and the configurations offered,
+    /// made on first use.
+    debugging: ?*@import("view/debugging.zig").Debugging = null,
     /// The Output panel's channels (#361): the app's; none in tests that
     /// don't make one.
     output: ?*@import("output.zig").Output = null,
@@ -1389,6 +1392,7 @@ pub const View = struct {
 
     pub fn deinit(v: *View) void {
         v.breakpoints.deinit();
+        @import("view/debugging.zig").deinit(v);
         @import("view/piping.zig").deinit(v);
         v.code_colors.deinit(v.editor.gpa);
         v.plugins_state.deinit(v.editor.gpa);
@@ -1450,6 +1454,7 @@ pub const View = struct {
         // link followed): the preview only for its own file (#394).
         v.syncPreview();
         try @import("view/breakpoints.zig").syncAll(v);
+        try @import("view/debugging.zig").poll(v, f);
         @import("view/fetching.zig").poll(v, f);
         @import("view/stashes.zig").poll(v);
         @import("view/rebasing.zig").poll(v);
@@ -1925,6 +1930,7 @@ test {
     _ = @import("view/tests/save_test.zig");
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/breakpoints_test.zig");
+    _ = @import("view/tests/debug_test.zig");
     _ = @import("view/tests/conflicts_test.zig");
     _ = @import("view/tests/lsp_test.zig");
     _ = @import("view/tests/lsp_actions_test.zig");

@@ -154,6 +154,10 @@ why_buf: [max_why]u8 = undefined,
 why_len: usize = 0,
 /// `max_out`; less in tests.
 out_limit: usize = max_out,
+/// The adapter's stderr when piped (#325), -1 otherwise; what it wrote,
+/// read by `readErrors`, waits in `errors` to be taken.
+err: i32 = -1,
+errors: std.ArrayList(u8) = .empty,
 
 pub fn init(gpa: std.mem.Allocator) Client {
     return .{ .gpa = gpa };
@@ -165,6 +169,7 @@ pub fn deinit(c: *Client) void {
     c.reader.deinit(c.gpa);
     c.out.deinit(c.gpa);
     c.pending.deinit(c.gpa);
+    c.errors.deinit(c.gpa);
     c.* = undefined;
 }
 
@@ -178,6 +183,7 @@ pub fn start(c: *Client, launcher: Launch, argv: []const []const u8, adapter_id:
     c.pid = p.pid;
     c.to = p.to_server;
     c.from = p.from_server;
+    c.err = p.errors;
     c.state = .initializing;
     try c.initialize(adapter_id);
 }
@@ -422,6 +428,10 @@ pub fn writable(c: *Client) void {
 /// Closes the session without a word: the adapter killed if it's
 /// swala's, the connection closed. Nothing is told.
 pub fn close(c: *Client) void {
+    // What it wrote last is kept for `errors`: why it went away.
+    c.readErrors();
+    if (c.err >= 0) _ = linux.close(c.err);
+    c.err = -1;
     if (c.to >= 0) _ = linux.close(c.to);
     if (c.from >= 0 and c.from != c.to) _ = linux.close(c.from);
     c.to = -1;
@@ -436,6 +446,12 @@ pub fn close(c: *Client) void {
     c.pending.clearRetainingCapacity();
     c.out.clearRetainingCapacity();
     c.written = 0;
+}
+
+/// Reads what the adapter wrote to its stderr into `errors` (at most
+/// `lsp.max_errors` waiting), without blocking.
+pub fn readErrors(c: *Client) void {
+    lsp.readErrorsFrom(c.gpa, &c.err, &c.errors);
 }
 
 /// Why the session ended badly ("" while it runs or when it ended as
@@ -1077,4 +1093,30 @@ test "dap (#323): a connection that doesn't come in time ends the session" {
     try r.c.tick(connect_ms + 1, &r.heard, r.a());
     try testing.expectEqual(.dead, r.c.state);
     try testing.expectEqualStrings("the adapter didn't accept the connection in time", r.last().gone);
+}
+
+test "dap (#325): the adapter's stderr read, at most what's kept, and closed with the session" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    r.f.with_errors = true;
+    try r.ready("{}");
+    const fd = r.c.err;
+    try testing.expect(fd >= 0);
+    var chunk: [16 << 10]u8 = @splat('e');
+    var wrote: usize = 0;
+    while (wrote < 128 << 10) {
+        const rc = linux.write(r.f.err, &chunk, chunk.len);
+        if (linux.errno(rc) != .SUCCESS) {
+            r.c.readErrors();
+            continue;
+        }
+        wrote += rc;
+    }
+    r.c.readErrors();
+    try testing.expect(r.c.errors.items.len > 0 and r.c.errors.items.len <= lsp.max_errors);
+    r.c.close();
+    try testing.expectEqual(-1, r.c.err);
+    try testing.expectEqual(linux.E.BADF, linux.errno(linux.fcntl(fd, linux.F.GETFD, 0)));
 }

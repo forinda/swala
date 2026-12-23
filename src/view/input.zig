@@ -1193,6 +1193,10 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
             try @import("worktrees.zig").buildPalette(v, f);
             return false;
         },
+        .launch => {
+            try @import("debugging.zig").buildPalette(v, f);
+            return false;
+        },
         .profiles => {
             const ps = v.terminals.profiles;
             const items = try f.arena.alloc(zui.widgets.PaletteItem, ps.len);

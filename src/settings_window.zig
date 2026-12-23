@@ -61,13 +61,19 @@ fn pathOf(ctx: Context, buf: []u8) !?[]const u8 {
 /// `<root>/.swala`, refused when it or its `config.json` is a link or
 /// not what it should be (`writeFolderSetting`).
 pub fn folderDir(buf: []u8, io: Io, root: []const u8) ![]const u8 {
+    return folderDirFor(buf, io, root, config.file_name);
+}
+
+/// `folderDir`, checking `name` in it (#325: `launch.json`) rather than
+/// `config.json`.
+pub fn folderDirFor(buf: []u8, io: Io, root: []const u8, name: []const u8) ![]const u8 {
     // Its `config.json` too: read through a link, a file elsewhere would
     // be copied into the folder's tree, or opened in a tab (#345 review).
     // ponytail: checked, then opened by path: a link swapped in between
     // gets through; opening each step without following links if that
     // matters.
     var file_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const file = std.fmt.bufPrint(&file_buf, "{s}/.swala/{s}", .{ root, config.file_name }) catch return error.NameTooLong;
+    const file = std.fmt.bufPrint(&file_buf, "{s}/.swala/{s}", .{ root, name }) catch return error.NameTooLong;
     const path = std.fmt.bufPrint(buf, "{s}/.swala", .{root}) catch return error.NameTooLong;
     for ([_][]const u8{ path, file }, [_]Io.File.Kind{ .directory, .file }) |p, want| {
         if (Io.Dir.cwd().statFile(io, p, .{ .follow_symlinks = false })) |st| {
