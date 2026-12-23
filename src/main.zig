@@ -929,7 +929,10 @@ const App = struct {
         // last ones were, so a trust taken back never leaves settings
         // made under it in use; failing that, its servers go.
         const reloaded = app.reloadWith(if (!same or trust_changed) .folder else .edit);
-        if (std.meta.isError(reloaded) and !app.project.trusted) app.config.language_servers = &.{};
+        if (std.meta.isError(reloaded) and !app.project.trusted) {
+            app.config.language_servers = &.{};
+            app.config.add_ons = &.{}; // #403: every server that runs a program
+        }
         // Servers started under the last trust stop, and start again from
         // the settings now in force (#182).
         if (trust_changed) if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);

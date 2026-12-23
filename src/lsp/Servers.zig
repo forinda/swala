@@ -1279,7 +1279,11 @@ fn configure(s: *Servers, sv: *Server) error{OutOfMemory}!void {
     var arena: std.heap.ArenaAllocator = .init(s.gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const ls = for (s.config.language_servers) |ls| {
+    // An add-on's own entry (#403), never its language's main server's:
+    // that one's settings aren't the add-on's to have.
+    const ls = if (sv.add_on) |name| for (s.config.add_ons) |ls| {
+        if (std.mem.eql(u8, ls.language, sv.language) and ls.server != null and std.mem.eql(u8, ls.server.?, name)) break ls;
+    } else return else for (s.config.language_servers) |ls| {
         if (std.mem.eql(u8, ls.language, sv.language)) break ls;
     } else return;
     const v = try s.config.serverSettings(a, ls);
@@ -3842,8 +3846,16 @@ const TwoFakes = struct {
 test "add-ons (#403): a file's add-on server runs beside its own: both told of it and its edits, diagnostics kept apart, completions merged; hover only the main's; one dying leaves the other" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{\"language_servers\":{\"css\":{\"command\":[\"main\"],\"file_types\":[\".css\"]}}}");
+    try r.init("{}");
     defer r.deinit();
+    // The main server a plugin's, with settings of its own.
+    const plugin = @import("../plugin.zig");
+    const props = [_]plugin.Setting{.{ .key = "css.mainOnly", .default = .{ .boolean = true }, .server = "css-ls" }};
+    const p: plugin.Plugin = .{ .id = "css", .name = "CSS", .version = "1", .path = "/p", .source = .user, .settings = .{ .properties = &props } };
+    const enabled = [_]*const plugin.Plugin{&p};
+    const mains = [_]@import("../config.zig").LanguageServer{.{ .language = "css", .command = &.{"main"}, .file_types = &.{".css"}, .plugin = "css", .server = "css-ls" }};
+    r.config.enabled = &enabled;
+    r.config.language_servers = &mains;
     var two: TwoFakes = .{ .main = &r.f, .addon = .init(testing.allocator) };
     defer two.addon.deinit();
     r.s.launch = two.launch();
@@ -3905,6 +3917,14 @@ test "add-ons (#403): a file's add-on server runs beside its own: both told of i
     _ = try g.received();
     try testing.expectEqual(1, r.count("textDocument/hover"));
     try testing.expectEqual(hovers, (try g.named(g.seen.items, "textDocument/hover")).len);
+    // The main server's settings are its, never the add-on's.
+    for (r.s.servers.items) |sv| {
+        const conf = sv.client.configuration;
+        if (sv.add_on == null) {
+            const text = try std.json.Stringify.valueAlloc(r.arena.allocator(), conf.?.value, .{});
+            try testing.expect(std.mem.indexOf(u8, text, "mainOnly") != null);
+        } else try testing.expect(conf == null);
+    }
     // The add-on dies: the main's decorations stay.
     g.closeOut();
     try r.frame(0);

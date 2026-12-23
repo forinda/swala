@@ -594,7 +594,7 @@ test "terminal: Ctrl+J toggles the panel from the terminal, never the shell's LF
     try std.testing.expect(std.mem.indexOf(u8, termNode(&h).?.value, "RAN42") == null);
 }
 
-test "terminal: the zoom keys zoom the text and the window from the terminal, none reaching the shell" {
+test "terminal: the zoom keys zoom the terminal (#398) and the window from the terminal, none reaching the shell" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var h: Harness = undefined;
     try open(&h);
@@ -608,14 +608,15 @@ test "terminal: the zoom keys zoom the text and the window from the terminal, no
     try std.testing.io.sleep(.fromMilliseconds(100), .awake);
     h.key(.equal, .{ .ctrl = true });
     try h.frame();
-    try std.testing.expect(h.view.zoom > 100);
+    try std.testing.expect(h.view.terminal_zoom > 100);
     h.key(.minus, .{ .ctrl = true });
     h.key(.minus, .{ .ctrl = true });
     try h.frame();
-    try std.testing.expect(h.view.zoom < 100);
+    try std.testing.expect(h.view.terminal_zoom < 100);
     h.key(.@"0", .{ .ctrl = true });
     try h.frame();
-    try std.testing.expectEqual(100, h.view.zoom);
+    try std.testing.expectEqual(100, h.view.terminal_zoom);
+    try std.testing.expectEqual(100, h.view.zoom); // the text's left as it was
     const window = h.view.window_zoom;
     h.key(.equal, .{ .ctrl = true, .shift = true });
     try h.frame();
