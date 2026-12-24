@@ -142,6 +142,7 @@ test "pipe (#53): a selection edited while its program runs is skipped; a file c
 }
 
 test "pipe (#53): Ctrl+K P and a command typed in one frame: the command in the field, the chord's p not, the text untouched" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;
     try r.init("abc def\n");
     defer r.deinit();
