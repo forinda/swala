@@ -162,6 +162,9 @@ pub fn start(v: *View, author: Buffer.Author, argv: []const []const u8, filter: 
     if (argv[0].len == 0) return error.BadArguments;
     for (argv) |x| if (std.mem.indexOfScalar(u8, x, 0) != null) return error.BadArguments;
     if (v.piping) |r| if (!r.result.done) return error.Busy;
+    // A page over the text (Settings, Welcome): the person's selections
+    // there aren't what they see (#484 review).
+    if (author == Buffer.local and @import("input.zig").textHidden(v)) return error.NotStarted;
     const doc = v.document orelse return error.NotStarted;
     const o = fs.find(doc.target) orelse return error.NotStarted;
     const b = &v.editor.buffer;
@@ -285,6 +288,8 @@ fn finish(v: *View, r: *Run, e: *@import("../Editor.zig")) error{OutOfMemory}!vo
     const a = scratch.allocator();
     var edits: std.ArrayList(Buffer.Edit) = .empty;
     var keep: std.ArrayList([2]usize) = .empty;
+    // The ones it dropped, put back if it drops them all.
+    var gone: std.ArrayList([2]usize) = .empty;
     const res = &r.result;
     for (r.items) |it| {
         const from = b.offset(it.from);
@@ -302,7 +307,10 @@ fn finish(v: *View, r: *Run, e: *@import("../Editor.zig")) error{OutOfMemory}!vo
             } else if (it.code == null) {
                 res.failed += 1;
                 try keep.append(a, .{ from, to });
-            } else res.dropped += 1;
+            } else {
+                res.dropped += 1;
+                try gone.append(a, .{ from, to });
+            }
             continue;
         }
         const out = it.out orelse {
@@ -323,6 +331,7 @@ fn finish(v: *View, r: *Run, e: *@import("../Editor.zig")) error{OutOfMemory}!vo
     if (none_left) {
         res.kept += res.dropped;
         res.dropped = 0;
+        try keep.appendSlice(a, gone.items);
         note(res, "none exited 0: every selection kept", .{});
     }
     if (edits.items.len > 0) b.edit(r.author, edits.items) catch return error.OutOfMemory;
@@ -402,7 +411,7 @@ test "allowed: off nobody, user the window's person, agents anyone" {
 pub fn ask(v: *View) @import("../Editor.zig").Error!void {
     const fs = v.files orelse return;
     if (!allowed(fs.config.pipe, Buffer.local)) return v.say(.info, "Piping selections is off: set \"pipe\" to \"user\" in config.json to run them through a program.", .{});
-    if (v.document == null) return v.say(.info, "No file is open.", .{});
+    if (v.document == null or @import("input.zig").textHidden(v)) return v.say(.info, "No file is open.", .{});
     try v.openPalette(.pipe);
     v.palette_query.clearRetainingCapacity();
 }
@@ -423,7 +432,8 @@ pub fn build(v: *View, f: *@import("zui").Ui.Frame) !bool {
         .placeholder = "A command line, as jq . or sort -n",
         .return_focus = v.palette_return,
     }) orelse return false;
-    const words = argv orelse return false;
+    // The query as the palette left it: keys of this frame applied.
+    const words = try splitArgs(f.arena, v.palette_query.items) orelse return false;
     start(v, Buffer.local, words, chosen == 1) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.TooLarge => v.say(.warning, "Not piped: past {d} selections or {d} MiB in one.", .{ max_selections, max_input >> 20 }),

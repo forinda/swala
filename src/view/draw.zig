@@ -362,7 +362,11 @@ fn rightCut(text: []const u8, w: Window, at_end: bool, hi: usize) ?usize {
     var stack: [63]u21 = undefined; // BD16's bound
     var depth: usize = 0;
     // Explicit embeddings, overrides and isolates opened since `w` and
-    // not closed: no cut inside one (#484 review).
+    // not closed, innermost last (true: an isolate): no cut inside one
+    // (#484 review). As X6a and X7: a PDI closes its isolate and the
+    // embeddings opened in it, a PDF the embedding on top, not an
+    // isolate. Past BD2's depth: no cut.
+    var scopes: [125]bool = undefined;
     var explicit: usize = 0;
     var it: zui.text.grapheme.Iterator = .{ .bytes = text, .i = w.from };
     var col = w.col;
@@ -375,8 +379,25 @@ fn rightCut(text: []const u8, w: Window, at_end: bool, hi: usize) ?usize {
         const g = it.next() orelse return null;
         const cp = zui.text.utf8.decode(g).cp;
         switch (cp) {
-            0x202a, 0x202b, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068 => explicit += 1,
-            0x202c, 0x2069 => explicit -|= 1,
+            0x202a, 0x202b, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068 => {
+                if (explicit == scopes.len) return null;
+                scopes[explicit] = cp >= 0x2066;
+                explicit += 1;
+            },
+            0x202c => if (explicit > 0 and !scopes[explicit - 1]) {
+                explicit -= 1;
+            },
+            0x2069 => {
+                // To its isolate, if one's open since `w`.
+                var d = explicit;
+                while (d > 0) {
+                    d -= 1;
+                    if (scopes[d]) {
+                        explicit = d;
+                        break;
+                    }
+                }
+            },
             else => {},
         }
         if (bidi.classOf(cp) == .on) if (bidi.bracket(cp)) |b| {

@@ -308,3 +308,30 @@ test "breakpoints (#484 review): more than the file can read back isn't written 
     try std.testing.expectEqualStrings(kept, now);
     try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "not kept") != null);
 }
+
+test "breakpoints (#484 review): out of memory anywhere in a first toggle, its answer is what the model holds" {
+    const view_bp = @import("../breakpoints.zig");
+    var i: usize = 0;
+    while (i < 40) : (i += 1) {
+        var h: Harness = undefined;
+        var p: ProjectFixture = undefined;
+        var buf: [512]u8 = undefined;
+        const path = try opened(&h, &p, "a\nb\nc\n", &buf);
+        defer h.deinit();
+        defer p.deinit();
+        defer h.view.show(&h.editor, null, null) catch {};
+        // The model's own allocations fail from the i-th (it's empty, so
+        // the backing allocator frees what this one made).
+        var failing: std.testing.FailingAllocator = .init(h.view.breakpoints.gpa, .{ .fail_index = i });
+        const was = h.view.breakpoints.gpa;
+        h.view.breakpoints.gpa = failing.allocator();
+        defer h.view.breakpoints.gpa = was;
+        if (view_bp.toggle(&h.view, path, 1)) |on| {
+            try std.testing.expect(on);
+            try std.testing.expect(h.view.breakpoints.at(path, 1) != null);
+        } else |_| try std.testing.expect(h.view.breakpoints.at(path, 1) == null);
+        h.view.breakpoints.gpa = was;
+        try h.frame();
+        if (!failing.has_induced_failure) break;
+    }
+}

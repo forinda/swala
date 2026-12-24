@@ -206,15 +206,13 @@ pub const Job = struct {
         // same deadline, then it's killed.
         if (!exitedBy(&child, j.io, started, budget)) return j.fail("{s} took longer than {d} s", .{ name, budget / 1000 });
         j.group.store(0, .release);
-        const group = child.id;
-        const term = child.wait(j.io) catch |e| return j.fail("{s}: {t}", .{ name, e });
-        killed = true;
         // What it left running in its group (holding stdin unread, the
         // feeder blocked on it) goes too: joining the feeder never waits
-        // past the deadline. `wait` forgets the pid: the one read before.
-        if (builtin.os.tag == .linux) if (group) |pid| {
-            _ = std.os.linux.kill(-pid, .KILL);
-        };
+        // past the deadline. Killed while the leader, exited, is still
+        // unreaped, so its pid (the group's id) can't be another's yet.
+        killGroup(&child);
+        const term = child.wait(j.io) catch |e| return j.fail("{s}: {t}", .{ name, e });
+        killed = true;
         const err_text = multi.reader(1).buffered();
         if (j.opts.any_exit) j.errors = try j.arena.allocator().dupe(u8, err_text);
         const first = std.mem.trim(u8, err_text[0 .. std.mem.indexOfScalar(u8, err_text, '\n') orelse err_text.len], " \r\t");

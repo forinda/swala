@@ -58,14 +58,16 @@ pub fn toggle(v: *View, path: []const u8, line: u32) model.Error!bool {
     const open = openAt(v, path);
     if (open) |o| try v.breakpoints.follow(path, o.serial, o.b);
     const on = try v.breakpoints.toggle(path, line, if (open) |o| o.b else null);
-    try attachNow(v, path, open);
+    attachNow(v, path, open);
     return on;
 }
 
 /// A file's first breakpoint attached to its open text at once, not at
 /// the next frame's `syncAll`: an edit later in this frame moves it.
-fn attachNow(v: *View, path: []const u8, open: ?Open) error{OutOfMemory}!void {
-    if (open) |o| try v.breakpoints.follow(path, o.serial, o.b);
+/// Out of memory, it's left detached for `syncAll` to attach: the change
+/// made stands and isn't reported as failed (#484 review).
+fn attachNow(v: *View, path: []const u8, open: ?Open) void {
+    if (open) |o| v.breakpoints.follow(path, o.serial, o.b) catch {};
 }
 
 /// Sets `fields` on the breakpoint on `line` of `path` (added when
@@ -74,7 +76,7 @@ pub fn edit(v: *View, path: []const u8, line: u32, fields: model.Fields) model.E
     const open = openAt(v, path);
     if (open) |o| try v.breakpoints.follow(path, o.serial, o.b);
     const id = (try v.breakpoints.edit(path, line, fields, if (open) |o| o.b else null)).id;
-    try attachNow(v, path, open);
+    attachNow(v, path, open);
     // Attaching sorts the list (and keeps one a line): found again by
     // its id, else the one kept on the last line.
     const list = v.breakpoints.of(path);
@@ -126,7 +128,7 @@ pub fn toggleLines(v: *View, arena: std.mem.Allocator, path: []const u8, lines_:
         if (try v.breakpoints.toggle(path, l, if (open) |o| o.b else null)) t.set += 1 else t.removed += 1;
         t.line = l;
     }
-    try attachNow(v, path, open);
+    attachNow(v, path, open);
     return t;
 }
 

@@ -293,11 +293,7 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
             return;
         }
     }
-    if (!v.ctrl_down) {
-        v.preview_word = null;
-        v.def_preview = null;
-        dropPreviewFiles(v);
-    }
+    if (!v.ctrl_down) endPreview(v);
     const under = if (on_glyph and !v.tip_hushed and !sv.hover.popup) sv.hoverAt(doc, at) else null;
     if (under) |h| {
         // By what it's about, on this row.
@@ -421,7 +417,17 @@ pub fn takeFromServers(v: *View, f: *zui.Ui.Frame, text: zui.Id) !bool {
     return v.openAt(path, here, j.start, j.end);
 }
 
-/// Files opened for a Ctrl+hover's card alone, closed once it's gone.
+/// Ctrl let go (#402): the card's word and answer dropped, its files
+/// closed. Each frame, whoever draws the tip (#484 review).
+pub fn endPreview(v: *View) void {
+    v.preview_word = null;
+    v.def_preview = null;
+    dropPreviewFiles(v);
+}
+
+/// Files opened for a Ctrl+hover's card alone, closed once it's gone;
+/// one edited meanwhile (an agent's, a workspace edit) becomes a tab
+/// instead, its changes there to save.
 pub fn dropPreviewFiles(v: *View) void {
     const fs = v.files orelse return;
     var i = fs.list.items.len;
@@ -429,6 +435,10 @@ pub fn dropPreviewFiles(v: *View) void {
         i -= 1;
         const o = fs.list.items[i];
         if (!o.preview_only or v.document == &o.doc) continue;
+        if (o.doc.modified()) {
+            o.preview_only = false; // `tabs.adopt` takes it
+            continue;
+        }
         if (v.servers) |sv| sv.forget(&o.doc);
         fs.close(o);
     }

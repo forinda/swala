@@ -237,6 +237,12 @@ test "#333: a window's cuts are the nearest safe ones outside the columns asked;
     const pw = draw.window("a\u{202e}bc\u{202c}debcde", 0, true, false, 0, 3).?;
     try std.testing.expectEqual(@as(usize, 0), pw.from);
     try std.testing.expectEqualStrings("a\u{202e}bc\u{202c}", "a\u{202e}bc\u{202c}debcde"[pw.from..pw.to]);
+    // An isolate's PDI closes the override opened inside it too.
+    const iso = "a\u{2067}\u{202e}\u{5d0}\u{5d1}\u{2069}bcdebcde";
+    const iw = draw.window(iso, 0, true, false, 0, 3).?;
+    try std.testing.expectEqualStrings("a\u{2067}\u{202e}\u{5d0}\u{5d1}\u{2069}", iso[iw.from..iw.to]);
+    // A PDF doesn't close an isolate.
+    try std.testing.expect(draw.window("a\u{2067}b\u{202c}cdebcde", 0, true, false, 0, 2) == null);
 }
 
 test "#333: a window between safe cuts is laid out as the whole line lays it out" {

@@ -168,13 +168,54 @@ test "pipe (#484 review): an empty argument after the program is passed as one; 
     defer r.deinit();
     r.config.pipe = .user;
     try twoSelections(&r);
-    try pipe(&r, local, "{\"argv\":[\"/usr/bin/printf\",\"%s|\",\"\"]}");
+    try pipe(&r, local, "{\"argv\":[\"/usr/bin/printf\",\"%s|\",\"\",\"marker\"]}");
     try settle(&r);
-    try testing.expectEqualStrings("| |\n", try text(&r));
+    try testing.expectEqualStrings("|marker| |marker|\n", try text(&r));
     try twoSelections(&r);
-    try pipe(&r, local, "{\"argv\":[\"/bin/false\"],\"filter\":true}");
+    try pipe(&r, local, "{\"argv\":[\"/bin/sh\",\"-c\",\"sleep 0.2; exit 1\"],\"filter\":true}");
+    // One caret meanwhile, the text untouched: both selections come back.
+    try r.view.runLocal(.{ .select = .{ .tail = 0, .head = 0 } });
     try settle(&r);
+    try testing.expectEqual(2, (try r.view.editor.selectionsOf(local)).list.items.len);
     const got = try result(&r);
     try testing.expect(std.mem.indexOf(u8, got, "\"kept\":2,\"dropped\":0") != null);
     try testing.expect(std.mem.indexOf(u8, got, "none exited 0") != null);
+}
+
+test "pipe (#484 review): with a page over the text, the person's pipe runs nothing; an agent's still does" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("abc def\n");
+    defer r.deinit();
+    r.config.pipe = .agents;
+    try twoSelections(&r);
+    r.view.welcome_shown = true;
+    try testing.expectError(error.NotStarted, pipe(&r, local, "{\"argv\":[\"/usr/bin/tr\",\"a-z\",\"A-Z\"]}"));
+    try settle(&r);
+    try testing.expectEqualStrings("abc def\n", try text(&r));
+    try pipe(&r, 7, "{\"argv\":[\"/usr/bin/tr\",\"a-z\",\"A-Z\"]}");
+    try settle(&r);
+}
+
+test "pipe (#484 review): Backspace then Enter in one frame runs the command as the field ends up" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("abc def\n");
+    defer r.deinit();
+    r.config.pipe = .user;
+    try twoSelections(&r);
+    try pipe(&r, local, "{}");
+    try r.frame();
+    try r.frame();
+    // "test xy = xyz" fails; with its last letter gone it passes.
+    r.w.inject(.{ .text = .init("/usr/bin/test xy = xyz") });
+    try r.frame();
+    r.key(.backspace, .{});
+    r.key(.enter, .{});
+    try r.frame();
+    try settle(&r);
+    const got = try result(&r);
+    try testing.expect(std.mem.indexOf(u8, got, "\"filter\":true") != null);
+    try testing.expect(std.mem.indexOf(u8, got, "none exited 0") == null);
+    try testing.expect(std.mem.indexOf(u8, got, "\"kept\":2") != null);
 }

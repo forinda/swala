@@ -48,6 +48,9 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
     // keys are its own (zui's widgets and its Escape), none for the
     // text, the bar or the panels behind it.
     const dialog_keys = v.close_dialog;
+    // A Ctrl+hover card's word and files go once Ctrl isn't held, the
+    // pointer anywhere (#484 review).
+    defer if (!v.ctrl_down and (v.preview_word != null or v.def_preview != null)) @import("hover.zig").endPreview(v);
     for (f.events, 0..) |e, ei| {
         // Ctrl held (#402's preview): seen whoever draws this frame's tip.
         if (e == .key) v.ctrl_down = if (e.key.sym == .control_left or e.key.sym == .control_right) e.key.pressed else e.key.mods.ctrl;
@@ -411,6 +414,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             .resize => |r| pointer_scale = r.scale,
             .keyboard_leave => {
                 v.mods = .{};
+                v.ctrl_down = false; // let go elsewhere, unseen
                 v.preedit = .{};
                 v.keymap.reset(); // a chord doesn't wait across focus changes
             },
