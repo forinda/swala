@@ -46,7 +46,7 @@ test "#261: Shift+F12 lists the references in the bottom panel by file and line;
         "{{\"uri\":\"{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":4}},\"end\":{{\"line\":0,\"character\":7}}}}}}]", .{ a, b }));
     try testing.expect(r.view.problems.open);
     try testing.expectEqual(.references, r.view.problems.tab);
-    _ = nodeOf(&r.ui, .group, "References") orelse return error.TestNoPanel;
+    _ = nodeOf(&r.ui, .tab_panel, "References") orelse return error.TestNoPanel;
     // Paths under the folder open, relative; here none is: whole.
     try testing.expect(labelEnding(&r, "/a.zig:2:11  const x = foo;"));
     try testing.expect(labelEnding(&r, "/b.zig:1:5"));
@@ -57,7 +57,7 @@ test "#261: Shift+F12 lists the references in the bottom panel by file and line;
     try testing.expectStringEndsWith(r.view.document.?.path, "b.zig");
     try testing.expectEqual([2]usize{ 4, 7 }, r.range());
     // Ctrl+Shift+M: the problems, in the same panel.
-    r.view.problems.toggle();
+    try r.view.toggleProblems();
     try testing.expect(r.view.problems.open);
     try testing.expectEqual(.problems, r.view.problems.tab);
 }

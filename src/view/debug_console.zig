@@ -21,38 +21,37 @@ const debugging = @import("debugging.zig");
 const Session = @import("../debug/Session.zig");
 const problems_panel = @import("../problems_panel.zig");
 
-/// The console in `rect`, the panel's tabs at its top.
-pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, has_refs: bool) !void {
+/// Copy All and Clear in the dock's strip (#369), right-aligned in `r`.
+pub fn actions(v: *View, f: *zui.Ui.Frame, r: zui.DrawList.Rect) !void {
+    const d = try debugging.of(v);
+    const s = f.scale;
+    const text: []const u8 = if (try d.console.read(f.arena, Session.console_channel)) |got| got.text else "";
+    if (text.len == 0) return;
+    const gap = @round(4 * s);
+    const bw = @round(@min(96 * s, (r.w - gap) / 2));
+    if (bw <= 0) return;
+    const row_y = r.y + @round(2 * s);
+    const bh = r.h - @round(4 * s);
+    var x = r.x + r.w - 2 * bw - gap;
+    if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Copy All", .{ .variant = .flat })) _ = try f.copy(text);
+    x += bw + gap;
+    if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Clear", .{ .variant = .flat })) d.console.clear(Session.console_channel);
+}
+
+/// The console in `rect` (the dock's body): the transcript, the field
+/// along the bottom; empty, what goes here.
+pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !void {
     const d = try debugging.of(v);
     const p = &v.problems;
     const s = f.scale;
     const c = f.theme.colors;
-    try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
-    try f.beginNode(.{ .role = .group, .label = "Debug Console", .bounds = rect });
-    defer f.endNode();
     const pad = @round(8 * s);
     const ch = w.controlHeight(f);
-    const tw = try p.tabs(f, rect, ch, has_refs);
     const text: []const u8 = if (try d.console.read(f.arena, Session.console_channel)) |got| got.text else "";
-    // Copy All and Clear after the tabs, as Output's; empty, what goes
-    // here.
-    const row_y = rect.y + @round(2 * s);
-    const bh = ch - @round(4 * s);
-    const room = @max(0, rect.w - tw - 2 * pad);
-    if (text.len == 0) {
-        try w.label(f, .{ .x = rect.x + tw + pad, .y = rect.y, .w = room, .h = ch }, "The program's output and what you evaluate show here", .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
-    } else {
-        const bw = @round(@min(96 * s, room / 2));
-        var x = rect.x + tw + pad;
-        if (bw > 0) {
-            if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Copy All", .{})) _ = try f.copy(text);
-            x += bw + pad / 2;
-            if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Clear", .{})) d.console.clear(Session.console_channel);
-        }
-    }
     // The field along the bottom, the transcript above it.
     const field: zui.DrawList.Rect = .{ .x = rect.x + pad, .y = rect.y + rect.h - ch - pad / 2, .w = @max(0, rect.w - 2 * pad), .h = ch };
-    const body: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, field.y - rect.y - ch - pad / 2) };
+    const body: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = @max(0, field.y - rect.y - pad / 2) };
+    if (text.len == 0) try w.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = @max(0, rect.w - 2 * pad), .h = ch }, "The program's output and what you evaluate show here", .{ .color = c.text_muted });
     const count = problems_panel.lineCount(text);
     const label = try std.fmt.allocPrint(f.arena, "Debug Console, {d} {s}", .{ count, if (count == 1) "line" else "lines" });
     var no_focus = false;

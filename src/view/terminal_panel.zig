@@ -169,8 +169,15 @@ pub const Terminals = struct {
     want_new: bool = false,
     /// The grid takes the keys in the next frame.
     focus_grid: bool = false,
+    /// Give the list the keys next frame (one was closed from it).
+    focus_list: bool = false,
     /// The text takes the keys back in the next frame.
     give_back: bool = false,
+    /// `kill_terminal` (#369): the shown terminal closed in the next
+    /// build (where its fd is unwatched).
+    kill_active: bool = false,
+    /// The terminals' list, last built (two or more); `.none` else.
+    list_id: zui.Id = .none,
     grid_id: zui.Id = .none,
     grid_rect: zui.DrawList.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
     cell: struct { w: f32, h: f32 } = .{ .w = 8, .h = 16 },
@@ -303,12 +310,6 @@ pub const Terminals = struct {
         const r = p.ran;
         p.ran = null;
         return r;
-    }
-
-    /// The dock's height before it's resized (#266's panes).
-    pub fn height(p: *const Terminals, f: *const zui.Ui.Frame) f32 {
-        if (!p.shown) return 0;
-        return @round(@min(f.height * 0.35, 300 * f.scale));
     }
 
     fn spawn(p: *Terminals, rows: u16, cols: u16) !void {
@@ -637,24 +638,60 @@ pub const Terminals = struct {
 
     /// The dock over `rect`: its tabs, a button for a new terminal and
     /// one to hide the dock, and the shown terminal.
+    /// The terminals listed (#369): a row each, the shown one selected,
+    /// a close button on each; Delete closes the selected one.
+    fn buildList(p: *Terminals, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !void {
+        const ch = zui.widgets.controlHeight(f);
+        const n = p.list.items.len;
+        var names: [max_terms][64]u8 = undefined;
+        var sel = p.active;
+        var l = try zui.widgets.beginList(f, @src(), rect, n, &sel, .{ .label = "Terminals" });
+        p.list_id = l.id;
+        if (p.focus_list) {
+            p.focus_list = false;
+            f.focus(l.id);
+        }
+        var close_at: ?usize = null;
+        while (try l.next()) |r| {
+            const label_ = p.list.items[r.index].label(&names[r.index]);
+            try zui.widgets.label(f, .{ .x = r.rect.x + @round(8 * f.scale), .y = r.rect.y, .w = @max(0, r.rect.w - ch - @round(8 * f.scale)), .h = r.rect.h }, label_, .{});
+            const close_label = try std.fmt.allocPrint(f.arena, "Close {s}", .{label_});
+            if (try zui.widgets.iconButton(f, @src(), .{ .x = r.rect.x + r.rect.w - ch, .y = r.rect.y + @round((r.rect.h - ch) / 2), .w = ch, .h = ch }, zui.icons.lucide.x, close_label, .{ .key = p.list.items[r.index].number, .variant = .flat })) close_at = r.index;
+        }
+        const res = try l.end();
+        // Delete on the list closes the selected one.
+        for (f.events, 0..) |e, k| if (e == .key and e.key.pressed and e.key.sym == .delete and k < f.targets.len and f.targets[k] == l.id) {
+            close_at = sel;
+        };
+        // Arrows choose which shows; a press or Enter gives it the keys.
+        if (sel < n) p.active = sel;
+        if (res.pressed != null or res.activated != null) p.focus_grid = true;
+        if (close_at) |i| {
+            p.close(i, f.sources);
+            // The keys stay in the list while it's there, else the grid's.
+            if (p.list.items.len >= 2) p.focus_list = true else if (p.list.items.len == 1) p.focus_grid = true;
+        }
+    }
+
     pub fn build(p: *Terminals, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, faces: []const zui.text.Face, size: f32) !void {
+        if (p.kill_active) {
+            p.kill_active = false;
+            if (p.list.items.len > 0) p.close(p.active, f.sources);
+        }
+        p.list_id = .none;
         if (!p.shown) {
             p.grid_id = .none;
             return;
         }
         const s = f.scale;
         const c = f.theme.colors;
-        try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
-        var pn: [64]u8 = undefined;
-        var pl: [80]u8 = undefined;
-        const panel_label = if (p.current()) |t| std.fmt.bufPrint(&pl, "Terminal {s}", .{t.label(&pn)}) catch "Terminal" else "Terminal";
-        try f.beginNode(.{ .role = .tab_panel, .label = panel_label, .bounds = rect });
-        defer f.endNode();
-        const ch = zui.widgets.controlHeight(f);
         const pad = @round(8 * s);
         const m = zui.text.lineMetrics(faces[0].font, size);
         p.cell = .{ .w = @max(1, zui.text.width(faces, "0", size)), .h = @max(1, @ceil(m.height)) };
-        const grid: zui.DrawList.Rect = .{ .x = rect.x + pad, .y = rect.y + ch, .w = @max(0, rect.w - 2 * pad), .h = @max(0, rect.h - ch - pad / 2) };
+        // Two or more: listed down the right side (#369), each with its
+        // close button; the grid left of them.
+        const list_w: f32 = if (p.list.items.len + @intFromBool(p.want_new) >= 2) @round(@min(rect.w * 0.25, 200 * s)) else 0;
+        const grid: zui.DrawList.Rect = .{ .x = rect.x + pad, .y = rect.y + pad / 2, .w = @max(0, rect.w - 2 * pad - list_w), .h = @max(0, rect.h - pad) };
         const cols: u16 = @intFromFloat(std.math.clamp(@floor(grid.w / p.cell.w), 1, 1000));
         const rows: u16 = @intFromFloat(std.math.clamp(@floor(grid.h / p.cell.h), 1, 500));
         if (p.want_new) {
@@ -662,32 +699,7 @@ pub const Terminals = struct {
             try p.spawn(rows, cols);
         }
 
-        // The title row: the tabs, then New Terminal and Hide.
-        const buttons = 2 * ch;
-        var labels_buf: [max_terms][]const u8 = undefined;
-        var names: [max_terms][64]u8 = undefined;
-        for (p.list.items, 0..) |t, i| labels_buf[i] = t.label(&names[i]);
-        var sel = p.active;
-        // The tabs end a gap before the buttons, a divider in its middle:
-        // the last tab's close button isn't read as one of them.
-        const bx = rect.x + rect.w - buttons - pad / 2;
-        const gap = 2 * pad;
-        const strip: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = @max(0, bx - gap - rect.x), .h = ch };
-        const r = try zui.widgets.tabBar(f, @src(), strip, labels_buf[0..p.list.items.len], &sel, .{ .label = "Terminals", .closable = true, .reorder = true });
-        if (r.moved) |mv| {
-            const t = p.list.orderedRemove(mv.from);
-            p.list.insertAssumeCapacity(mv.to, t);
-        }
-        p.active = sel;
-        var k = r.closed.len;
-        while (k > 0) {
-            k -= 1;
-            p.close(r.closed[k], f.sources);
-        }
-        try divider.vertical(f, @round(bx - gap / 2), rect.y + pad / 2, ch - pad);
-        if (try zui.widgets.iconButton(f, @src(), .{ .x = bx, .y = rect.y, .w = ch, .h = ch }, zui.icons.lucide.plus, "New Terminal", .{ .variant = .flat })) p.openNew();
-        if (try zui.widgets.iconButton(f, @src(), .{ .x = bx + ch, .y = rect.y, .w = ch, .h = ch }, zui.icons.lucide.x, "Hide Terminal", .{ .variant = .flat })) p.toggle();
-
+        if (list_w > 0) try p.buildList(f, .{ .x = rect.x + rect.w - list_w, .y = rect.y, .w = list_w, .h = rect.h });
         p.grid_id = f.id(@src(), 0);
         p.grid_rect = grid;
         const t = p.current() orelse {

@@ -33,6 +33,9 @@ test "regions: F6 goes editor, panel, status bar, side bar and round; Shift+F6 b
     try std.testing.expect(docNode(&h.ui).state.focused);
     h.key(.f6, .{});
     try h.frame();
+    try std.testing.expect(focused(&h, .tab_list, "Panels")); // its tabs (#369)
+    h.key(.f6, .{});
+    try h.frame();
     try std.testing.expect(harness.problemsList(&h.ui).?.state.focused);
     h.key(.f6, .{});
     try h.frame();

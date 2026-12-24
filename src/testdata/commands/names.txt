@@ -29,6 +29,7 @@ go_to_definition
 go_to_line
 go_to_symbol
 go_to_workspace_symbol
+kill_terminal
 manage_remotes
 markdown_preview
 markdown_preview_toggle

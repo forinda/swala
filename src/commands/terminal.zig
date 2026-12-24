@@ -42,4 +42,13 @@ pub const commands = [_]Spec{
         .over_terminal = true,
         .opens_palette = true,
     },
+    .{
+        .name = "kill_terminal",
+        .title = "Terminal: Kill the Active Terminal",
+        .description = "Close the active terminal, its shell hung up; closing the last hides the panel.",
+        .run = simple(View.killTerminal),
+        .who = .person,
+        .in_fields = true,
+        .over_terminal = true,
+    },
 };

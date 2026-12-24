@@ -18,6 +18,7 @@
 const std = @import("std");
 const zui = @import("zui");
 const Background = @import("syntax/Background.zig");
+const dock = @import("view/dock.zig");
 const Document = @import("Document.zig");
 const Editor = @import("Editor.zig");
 const Explorer = @import("explorer.zig").Explorer;
@@ -207,16 +208,10 @@ pub const View = struct {
     plugin_tab_area: ?zui.DrawList.Rect = null,
     /// The Plugins view's own state: its search, sections, a confirm.
     plugins_state: @import("plugins_view.zig").State = .{},
-    /// The bottom panes' heights (#266) as fractions of the room under the
-    /// tabs: a plugin's panel, Problems, Project Search; NaN until moved.
-    pane_sizes: [4]f32 = @splat(std.math.nan(f32)),
-    /// The bottom panes take the text's room too (`toggle_maximized_panel`).
-    panel_maximized: bool = false,
+    /// The bottom dock (#369): which panel shows, its height.
+    dock: @import("view/dock.zig").Dock = .{},
     /// `reload_plugins` asked for; the app takes it.
     plugins_reload: bool = false,
-    /// Where the bottom panes are this frame (`layoutBottom`); empty
-    /// when closed.
-    bottom_rects: [4]zui.DrawList.Rect = @splat(.{ .x = 0, .y = 0, .w = 0, .h = 0 }),
     /// A divider's thickness this frame.
     bottom_line: f32 = 1,
     /// Where `recent` is kept (swala's state folder); none in tests
@@ -1091,29 +1086,20 @@ pub const View = struct {
         }
     }
 
-    /// The panes along the bottom, top first: a plugin's, Problems,
-    /// Project Search, the terminal, as `layoutBottom` sized them this
-    /// frame, each with the divider above it (0 for one closed).
-    pub fn bottomPanes(v: *const View) [4]f32 {
-        var hs: [4]f32 = undefined;
-        for (v.bottom_rects, &hs) |r, *h| h.* = r.h + @as(f32, if (r.h > 0) v.bottom_line else 0);
-        return hs;
+    /// The dock's height as `layoutBottom` sized it this frame, with
+    /// the divider above it (0 hidden).
+    pub fn bottomHeight(v: *const View) f32 {
+        const r = v.dock.rect;
+        return r.h + @as(f32, if (r.h > 0) v.bottom_line else 0);
     }
 
     /// A page's room in a group's column: below the notice, above the
     /// bottom panes, as the text has it.
     pub fn pageRect(v: *const View, col: zui.DrawList.Rect, notice_h: f32) zui.DrawList.Rect {
-        var below: f32 = 0;
-        for (v.bottomPanes()) |h| below += h;
+        const below = v.bottomHeight();
         return .{ .x = col.x, .y = col.y + notice_h, .w = col.w, .h = @max(0, col.h - notice_h - below) };
     }
 
-    /// Lays the text and the bottom panes out over `rect` (#266): zui's
-    /// `splitN`, a divider above each open pane, dragged or moved with
-    /// the arrows; the text keeps `min_text`, each pane `min_pane`. A
-    /// pane not resized yet takes its own height (`height`); one resized
-    /// keeps its fraction of the room in `pane_sizes`. Maximised, the
-    /// text folds away; a divider dragged down opens it again.
     /// `build` in `rect` under `which`'s colors (#357).
     fn regionBuild(v: *View, f: *zui.Ui.Frame, which: @import("region.zig").Region, comptime build_fn: anytype, rect: zui.DrawList.Rect) !?keymap.Action {
         var scope: @import("region.zig").Scope = undefined;
@@ -1122,51 +1108,32 @@ pub const View = struct {
         return build_fn(v, f, rect);
     }
 
+    /// Lays the text and the dock out over `rect` (#266, #369): zui's
+    /// `splitN`, a divider above the dock, dragged or moved with the
+    /// arrows; the text keeps `min_text`, the dock `min_pane`. Not
+    /// resized yet, the dock takes its own height, at most three
+    /// quarters of `whole` (the editor's height, the bars above the
+    /// text in it); resized, its fraction in `dock.size`. Maximised, the
+    /// text folds away; the divider dragged down opens it again.
     pub fn layoutBottom(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, whole: f32) !void {
-        const wanted: [4]f32 = .{ v.plugin_panels.height(f), v.problems.height(f), v.project.height(f), v.terminals.height(f) };
-        v.bottom_rects = @splat(.{ .x = 0, .y = 0, .w = 0, .h = 0 });
+        v.dock.rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
         v.bottom_line = @max(1, @round(f.scale));
-        var panes: [5]zui.widgets.Pane = undefined;
-        var which: [4]usize = undefined;
-        var n: usize = 0;
-        const room = @max(1, rect.h);
-        // Panes at their own heights share at most three quarters of the
-        // room with those resized.
-        var set: f32 = 0;
-        var own: f32 = 0;
-        for (wanted, v.pane_sizes) |w, x| if (w > 0) {
-            if (std.math.isNan(x)) own += w / room else set += x;
-        };
-        // The fractions are of the room less the dividers; the panes at
-        // most three quarters of `whole` (the editor's height, the bars
-        // above the text in it), their dividers and a pixel each of
-        // rounding taken from them.
-        var dividers: f32 = 0;
-        for (wanted) |w| if (w > 0) {
-            dividers += v.bottom_line;
-        };
-        const cap = @min(1, @max(0, 0.75 * whole - 2 * dividers) / @max(1, room - dividers));
-        const scale_own = if (own > 0 and set + own > cap) @max(0, cap - set) / own else 1;
-        var taken: f32 = 0;
-        for (wanted, 0..) |w, i| if (w > 0) {
-            const size = if (std.math.isNan(v.pane_sizes[i])) w / room * scale_own else v.pane_sizes[i];
-            panes[n + 1] = .{ .size = size, .min = min_pane };
-            which[n] = i;
-            taken += size;
-            n += 1;
-        };
-        if (n == 0) {
-            v.panel_maximized = false;
+        if (!v.dock.open) {
+            v.dock.maximized = false;
             return;
         }
-        panes[0] = .{ .size = @max(0.01, 1 - taken), .min = min_text, .collapsible = true, .collapsed = v.panel_maximized };
-        const before = panes;
-        const rects = try zui.widgets.splitN(f, @src(), rect, .column, panes[0 .. n + 1], .{ .label = "Panel" });
-        v.panel_maximized = panes[0].collapsed;
-        for (0..n) |k| {
-            v.bottom_rects[which[k]] = rects[k + 1];
-            if (panes[k + 1].size != before[k + 1].size) v.pane_sizes[which[k]] = panes[k + 1].size;
-        }
+        const room = @max(1, rect.h - v.bottom_line);
+        const cap = @min(1, @max(0, 0.75 * whole - 2 * v.bottom_line) / room);
+        const own = @round(@min(f.height * 0.35, 300 * f.scale)) / room;
+        const size = if (std.math.isNan(v.dock.size)) @min(own, cap) else v.dock.size;
+        var panes = [2]zui.widgets.Pane{
+            .{ .size = @max(0.01, 1 - size), .min = min_text, .collapsible = true, .collapsed = v.dock.maximized },
+            .{ .size = size, .min = min_pane },
+        };
+        const rects = try zui.widgets.splitN(f, @src(), rect, .column, &panes, .{ .label = "Resize Panel" });
+        v.dock.maximized = panes[0].collapsed;
+        v.dock.rect = rects[1];
+        if (panes[1].size != size) v.dock.size = panes[1].size;
     }
 
     /// `reload_plugins` (#275): the app scans the plugins folders again,
@@ -1179,17 +1146,28 @@ pub const View = struct {
     /// The bottom panes take the text's room, or give it back; with none
     /// open, the problems open maximised.
     pub fn toggleMaximizedPanel(v: *View) Editor.Error!void {
-        if (!v.problems.open and v.plugin_panels.shown == null and !v.project.open and !v.terminals.shown) {
-            try v.toggleProblems();
-            v.panel_maximized = true;
+        if (!v.dock.open) {
+            dock.togglePanel(v);
+            v.dock.maximized = true;
             return;
         }
-        v.panel_maximized = !v.panel_maximized;
+        v.dock.maximized = !v.dock.maximized;
+    }
+
+    /// `toggle_panel` (#369): the dock hidden, or shown on the tab shown
+    /// last (the terminal included).
+    pub fn togglePanel(v: *View) Editor.Error!void {
+        dock.togglePanel(v);
+    }
+
+    /// `kill_terminal` (#369): the shown terminal closed.
+    pub fn killTerminal(v: *View) Editor.Error!void {
+        dock.killTerminal(v);
     }
 
     /// The least the text keeps beside the bottom panes, logical pixels.
     pub const min_text = 64;
-    /// The least a bottom pane keeps: its title row and a line or two.
+    /// The least the dock keeps: its strip and a line or two.
     pub const min_pane = 56;
 
     /// A page (Welcome, Settings) is the tab shown, not a file.
@@ -1310,12 +1288,13 @@ pub const View = struct {
     /// `toggle_terminal` (#93): the dock shown and given the keys, a
     /// terminal opened if none is; again, hidden and the keys back.
     pub fn toggleTerminal(v: *View) Editor.Error!void {
-        v.terminals.toggle();
+        dock.toggle(v, .terminal);
     }
 
     /// `new_terminal` (#93): another terminal in the dock.
     pub fn newTerminal(v: *View) Editor.Error!void {
         v.terminals.openNew();
+        dock.sync(v);
     }
 
     /// `new_terminal_with_profile` (#311): the profiles in the palette;
@@ -1329,7 +1308,7 @@ pub const View = struct {
     }
 
     pub fn toggleProblems(v: *View) Editor.Error!void {
-        v.problems.toggle();
+        dock.toggle(v, .problems);
     }
 
     /// The grammars that can't be used (#361, #362): one that crashed
@@ -1404,7 +1383,7 @@ pub const View = struct {
 
     /// `toggle_output` (#361): the panel on Output, or closed when it is.
     pub fn toggleOutput(v: *View) Editor.Error!void {
-        v.problems.toggleOutput();
+        dock.toggle(v, .output);
     }
 
     /// Asks for the settings window: the app opens it (or keeps the one
@@ -1972,6 +1951,7 @@ test {
     _ = @import("view/tests/about_test.zig");
     _ = @import("view/tests/plugins_test.zig");
     _ = @import("view/tests/panels_test.zig");
+    _ = @import("view/tests/dock_test.zig");
     _ = @import("view/tests/output_test.zig");
     _ = @import("view/tests/theme_pick_test.zig");
     _ = @import("view/tests/notices_test.zig");
