@@ -10,6 +10,125 @@ at the top of the next one.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-24
+
+### Added
+
+- **view:** one bottom dock: a tab per panel, the shown panel's actions in its strip ([#369](https://github.com/forinda/swala/pull/369))
+- **view:** right-to-left lines past 4 KiB laid out from the part in view: carets, selections and clicks where the letters are ([#333](https://github.com/forinda/swala/pull/333))
+- **debug:** the Debug Console, values on hover while paused, and a debugger's program run in a terminal tab ([#327](https://github.com/forinda/swala/pull/327))
+- **debug:** the Run and Debug view: pause, step, call stack, variables and watches; the paused line shown; Edit Breakpoint ([#326](https://github.com/forinda/swala/pull/326))
+- **debug:** launch configurations from .swala/launch.json and plugins' debuggers, started as a debug session with your breakpoints ([#325](https://github.com/forinda/swala/pull/325))
+- **debug:** breakpoints in the gutter: F9 and a click left of the numbers, kept through edits and per folder, commands for agents ([#324](https://github.com/forinda/swala/pull/324))
+- **breakpoints:** breakpoints per file kept through edits, hidden with a deleted line and back with its undo, the setBreakpoints arguments and answer, persisted ([#324](https://github.com/forinda/swala/pull/324))
+- **settings:** User and Folder tabs, the folder's settings written to its .swala/config.json ([#345](https://github.com/forinda/swala/pull/345))
+- **editor:** pipe selections through a command (Ctrl+K P), off unless config.json's pipe allows ([#53](https://github.com/forinda/swala/pull/53))
+- **lsp:** Ctrl held over a name: underlined, its definition's first lines in a card ([#402](https://github.com/forinda/swala/pull/402))
+- **view:** Go to Line (Ctrl+G): the palette on a field for line\[:column\], Enter goes there ([#193](https://github.com/forinda/swala/pull/193))
+- **lsp:** add-on servers beside a file's own ("role": "add-on", Emmet's): told of its edits, diagnostics apart, completions merged ([#403](https://github.com/forinda/swala/pull/403))
+- **plugins:** Use as file icons and Use theme… in a plugin's details; offered when one is turned on; the set gone said ([#405](https://github.com/forinda/swala/pull/405))
+- **lsp:** Peek Definition (Alt+F12): the definition's lines in a panel below the caret's line; Ctrl+click goes to a definition ([#402](https://github.com/forinda/swala/pull/402))
+- **settings:** the interface font under Appearance; select_font and select_ui_font in the palette ([#399](https://github.com/forinda/swala/pull/399))
+- **terminal:** its own zoom: Ctrl+= and Ctrl+wheel with its keys or over it; a zoom not 100% in the status bar, pressed back ([#398](https://github.com/forinda/swala/pull/398))
+- **view:** editor actions at the end of a group's tab strip: Markdown Preview and Open Preview to the Side ([#395](https://github.com/forinda/swala/pull/395))
+- **markdown:** code in hover cards, the preview, READMEs and notebooks' Markdown colored by its language (#401, #331)
+- **plugins:** an icon set's languages found through config.json's file_types too ([#386](https://github.com/forinda/swala/pull/386))
+- **notebook:** outputs shown as the file holds them: text in its ANSI colors, images, errors
+- **notebook:** notebook view, cells as editors and Markdown drawn
+- **notebook:** read and write .ipynb notebooks, bytes kept
+- **scm:** a merge, rebase, cherry-pick, revert or bisect under way shown, with Continue, Skip and Abort ([#428](https://github.com/forinda/swala/pull/428))
+- **git:** commit from Source Control: trees, the commit and the branch moved by swala itself ([#328](https://github.com/forinda/swala/pull/328))
+- **git:** split and sparse indexes read; written back whole
+- **jupyter:** kernels launched and run over Jupyter's messaging protocol
+- **jupyter:** a ZMTP connection to a kernel's channel, never blocking
+- **jupyter:** kernelspecs found in Jupyter's data folders
+- **jupyter:** ZMTP 3.1 frames and Jupyter's signed wire messages
+- **view:** merge conflicts tinted, Accept current, incoming or both, Compare, conflicts counted ([#429](https://github.com/forinda/swala/pull/429))
+- **view:** a rebase todo as a list of commits to reorder, each command a dropdown; Rebase onto… from the branch picker
+- **git:** read a rebase todo as rows and edit it as text
+- **cli:** swala --wait opens files and returns once they're closed, so git can use swala as its editor
+- **git:** manage remotes: list, add, rename, remove from Source Control's … menu and as commands
+- **scm:** worktrees in Source Control, Switch Worktree… and the status bar's branch
+- **scm:** stashes in Source Control: list, stash, apply, pop, drop and show
+- **git:** fetch tags, prune deleted branches, fetch and push local remotes ([#463](https://github.com/forinda/swala/pull/463))
+- **scm:** Pull and Sync in Source Control, "Pull 1, then push 2" ([#453](https://github.com/forinda/swala/pull/453))
+- **git:** push tags, delete a remote branch, and follow push.default and push.pushOption
+- **git:** pushes send delta-compressed thin packs, and walk only as far back as the remote's history needs
+
+### Changed
+
+- **commands:** compare_conflict beside the other merge conflict commands (#482 review)
+- **commands:** the palette's order within each area, the common commands first (#482 review)
+- **keymap:** the default keys of each command in its entry; the other presets stay tables ([#482](https://github.com/forinda/swala/pull/482))
+- **keymap:** Action made from the command entries; a key runs its command as the entry says, flags for fields, the terminal and the text from it ([#482](https://github.com/forinda/swala/pull/482))
+- **view:** the palette's modes a named PaletteMode, built through one exhaustive switch ([#482](https://github.com/forinda/swala/pull/482))
+- **commands:** who may run each command in its entry; one check for agents and one for remote clients, stash writes gated for remote clients too ([#482](https://github.com/forinda/swala/pull/482))
+- **commands:** each command one entry in its area's file under src/commands/; the registry, palette and dispatch made from them ([#482](https://github.com/forinda/swala/pull/482))
+- **scm:** Source Control's line counts look each file up in one flattened HEAD and the sorted index
+
+### Fixed
+
+- **lsp:** a Ctrl+hover's file that Peek Definition reuses stays open when Ctrl is let go
+- CodeRabbit's second review of #484
+- CodeRabbit review of #484
+- **commands:** toggle_panel and toggle_maximized_panel are the person's alone: the panel may come back on its terminal (#369 security review)
+- **debug:** a restart waiting for the session to end starts nothing after a Stop or a folder switch, and only in the folder it was asked in (#326 review)
+- **debug:** starting a debugger is the person's alone and breakpoint conditions an agent's only in a trusted folder; breakpoints sent again when a request fails; a session ends with its folder; the pause kept on screen; a broken launch.json still offers plugins' defaults (#325 review)
+- **debug:** breakpoints kept through a formatter's or a reload's edit, identical lines back each on its own, each toggle said, a ring when disabled, markers in line order, written a second after a change (#324 review)
+- **settings:** the folder's note first, Open in the tab row, every Folder row and plugin setting says where its value comes from, the tab panel only with tabs, the focus kept when they go (#345 review)
+- **settings:** a folder's .swala/config.json that's a link neither read, written nor opened (#345 review)
+- **remote:** #53 review: pipe_selections from a remote client only under pipe "agents", whatever author it names
+- **lsp:** #481 review: an agent's peek checked against its own caret; a file let go by an add-on no longer among its add-ons
+- **lsp:** #481 review: an add-on known by its plugin and server, picked as a language's own it isn't one too, turned off it stops; completion answers merged after the rows shown, an incomplete list asked again without waiting on add-ons
+- #481 review: peek at the asker's caret, whole characters, the caret revealed; signature help hidden by a press outside; font palette cancels a theme preview, no default marked current for a font file; editor actions within their width; code colors follow a scheme switch and keep the cache past its size; icon associations uncached too; a bare icon set name ambiguous isn't in use; a plugin's Use offer kept in the plugins summary
+- **view:** a pressed editor action marked by an accent bar, not a fill its icon was under 4.5:1 on ([#395](https://github.com/forinda/swala/pull/395))
+- **lsp:** an add-on gets its own settings, never its language's server's; a trust taken back drops add-ons too (#403 review)
+- **lsp:** signature help drawn in the window, not a popup that grabs: typing with completion opening beside it ended swala on GNOME
+- **settings:** Move into Main Window shows the tab at once; a test of clicks in the settings window at scale 2 ([#407](https://github.com/forinda/swala/pull/407))
+- **scm:** #479 review, second round: hooks, rebases and deleted conflicts as git has them
+- **notebook:** #479 review: outputs read whole, colors carried across lines, edits kept on failure
+- **jupyter:** #479 review: a kernel's start, heartbeat and writes made safe to fail
+- **scm:** #479 review: conflicts, Compare and rebases held to the file and HEAD they're of
+- **scm:** #479 review: commits and git's operations held to the repository and HEAD they were asked in
+- **notebook:** a cell's view keyed by a serial never reused, dropped with the cell
+- **format:** a cancel before the program starts isn't lost
+- **git:** reflogs and COMMIT_EDITMSG never written through a link; hooks stopped once the folder isn't trusted
+- **scm:** rebase onto the chosen ref's commit id, local or remote, never a name git reads as an option
+- **git:** sparse expansion bounded by every entry visited; extended flags kept through a split index
+- **jupyter:** a kernel flooding PINGs and never reading is given up
+- **jupyter:** a 255-byte ZMTP command or property name no longer overflows
+- **scm:** Pull stops when fetch wouldn't update the upstream; an open takes the keys only from Review Changes
+- **git:** second review pass on #478: prune and upstream as git reads them, ambiguous helper paths, comments, focus
+- **scm:** the picker's fast-forward merge holds HEAD's lock too, as Pull does
+- **git:** remote rename and remove as git reads the config, and undone when packed-refs is locked
+- **git:** the push walk's queue a priority queue; tag pushes size their report by the refs, leave out tags of trees
+- **git:** a Windows helper path with spaces and no program extension is passed over, not split at its first space
+- **git:** credential helpers' input stops with the fetch, a Windows path helper's words, file://localhost, the user's fetch.prune, a local service's cancel on Windows
+- **scm:** pull holds HEAD's lock, goes only to the upstream fetched, stops once cancelled; upstream through the fetch refspecs
+- **scm:** stash review fixes: Apply by commit, refs/stash read before git runs, a folder switch ends Drop Stash? and a shown stash, Switch Worktree's palette takes the frame's text
+- **remote:** run open notifications, close Review Changes on --wait, Open diff from an inactive group shows its file
+- **bench:** pack_write pushes the fixture in a shallow clone
+- **git:** a credential helper isn't started once a fetch is cancelled, on every system
+- **git:** credential helpers refuse control characters, find git by absolute path on Windows, log no helper's value, and stop when cancelled
+- **git:** cancelling a fetch stops a credential helper that's waiting
+- **git:** credential helpers run on Windows, without /bin/sh
+- **scm:** a branch switch or fast-forward holds HEAD's and the branch's locks across the checkout
+- **scm:** a branch switch works out open files' line ending and binary mark again
+- **diff:** each editor group keeps its own change block
+- **diff:** Guided keeps a change's band when its first row is scrolled off
+- **scm:** worktrees named through . or .. aren't listed or trusted, and a long .git file doesn't overrun
+- **git:** a cancel stops ssh on Windows too, through TerminateProcess
+- **git:** a web remote URL's whole userinfo masked, a token as user name too
+- **git:** a password in a remote's URL is never shown or handed out
+- **scm:** stashes refuse paths outside the work tree, untrusted repositories and times out of range
+- **git:** local remotes only from a trusted folder; followed tags' names kept ([#463](https://github.com/forinda/swala/pull/463))
+- **scm:** a pull fast-forwards only the folder and repository it fetched for ([#453](https://github.com/forinda/swala/pull/453))
+- **git:** a remote branch is deleted only as confirmed, and a folder's own push options wait for trust
+- **view:** pages leave room for the panels below them ([#474](https://github.com/forinda/swala/pull/474))
+- **plugins:** the index cache keeps plugins' icons ([#473](https://github.com/forinda/swala/pull/473))
+- **terminal:** Ctrl+J toggles the panel instead of running the shell's line ([#472](https://github.com/forinda/swala/pull/472))
+- **lsp:** initialize's capabilities sent as objects, so zls and marksman start ([#471](https://github.com/forinda/swala/pull/471))
+
 ## [0.7.0] - 2026-12-19
 
 ### Added
@@ -283,7 +402,8 @@ at the top of the next one.
 - **build:** read-only agents held to commands that read ([#42](https://github.com/forinda/swala/pull/42))
 - **build:** stacked pull requests each get a changelog line ([#40](https://github.com/forinda/swala/pull/40))
 
-[Unreleased]: https://github.com/forinda/swala/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/forinda/swala/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/forinda/swala/releases/tag/v0.8.0
 [0.7.0]: https://github.com/forinda/swala/releases/tag/v0.7.0
 [0.6.2]: https://github.com/forinda/swala/releases/tag/v0.6.2
 [0.6.1]: https://github.com/forinda/swala/releases/tag/v0.6.1
