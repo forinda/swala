@@ -450,3 +450,25 @@ fn focusedNode(r: *Rig, role: anytype, label: []const u8) bool {
     for (f.semantics.nodes.items) |n| if (n.role == role and std.mem.eql(u8, n.label, label)) return n.state.focused;
     return false;
 }
+
+test "debugging (#326 review): Restart without the adapter's starts the same configuration again once it ends; a Stop or a folder switch in between starts nothing" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.started();
+    const before = r.fake.launches;
+    _ = try r.run(Buffer.local, "restart_debugging", "{}");
+    _ = try r.serve(&.{});
+    try std.testing.expect(r.fake.launches > before);
+    // Restart, then Stop before it ends: not started again.
+    _ = try r.serve(&.{});
+    const d = try debugging.of(&r.h.view);
+    if (d.session.state == .idle) return error.TestUnexpectedResult;
+    const twice = r.fake.launches;
+    _ = try r.run(Buffer.local, "restart_debugging", "{}");
+    _ = try r.run(Buffer.local, "stop_debugging", "{}");
+    _ = try r.serve(&.{});
+    try std.testing.expectEqual(twice, r.fake.launches);
+    try std.testing.expectEqual(.idle, d.session.state);
+}

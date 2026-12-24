@@ -1101,7 +1101,10 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     v.project.stop(gpa);
     // A session is the old folder's: ended, so another folder's
     // breakpoints never go to its program (#325 review).
-    if (v.debugging) |d| try d.session.stop(true);
+    if (v.debugging) |d| {
+        d.restart_after = false; // no restart in the new folder (#326 review)
+        try d.session.stop(true);
+    }
     v.palette_open = false; // quick open lists the old folder's files
     v.explorer.cancelNew(gpa); // its parent was the old folder's (#379 review)
     if (v.project_root) |r| gpa.free(r);

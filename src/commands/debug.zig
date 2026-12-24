@@ -345,6 +345,7 @@ fn stopDebugging(v: *View, c: Call) Error!?[]const u8 {
     }
     const d = v.debugging orelse return nothing(v, c);
     if (d.session.state == .idle) return nothing(v, c);
+    d.restart_after = false; // a Stop wins over a restart under way
     try d.session.stop(terminate);
     return null;
 }

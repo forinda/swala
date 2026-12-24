@@ -56,8 +56,10 @@ pub const Debugging = struct {
     /// line (from 0) and why.
     paused_path: std.ArrayList(u8) = .empty,
     paused_line: u32 = 0,
-    /// Stopped to start again (the adapter has no `restart`).
+    /// Stopped to start again (the adapter has no `restart`), in the
+    /// folder `restart_root` (another stop or a folder switch clears it).
     restart_after: bool = false,
+    restart_root: std.ArrayList(u8) = .empty,
     /// The Run and Debug view's own (#326).
     view: @import("run_debug.zig").State = .{},
     /// The Edit Breakpoint dialog (#326).
@@ -68,6 +70,7 @@ pub const Debugging = struct {
         d.rows_arena.deinit();
         d.last.deinit(gpa);
         d.paused_path.deinit(gpa);
+        d.restart_root.deinit(gpa);
         d.view.deinit(gpa);
         d.edit.deinit(gpa);
     }
@@ -245,7 +248,8 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) !void {
             clearPaused(v, d);
             if (d.restart_after) {
                 d.restart_after = false;
-                try request(v, d.last.items);
+                // Only in the folder it was asked in.
+                if (std.mem.eql(u8, d.restart_root.items, v.project.root)) try request(v, d.last.items);
             } else if (code) |c| v.say(.info, "Debugging {s} ended (exit {d})", .{ d.session.name, c }) else v.say(.info, "Debugging {s} ended", .{d.session.name});
         },
         .failed => |why| {
@@ -348,6 +352,8 @@ pub fn restart(v: *View) error{OutOfMemory}!void {
     d.session.restart() catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Unsupported => {
+            d.restart_root.clearRetainingCapacity();
+            try d.restart_root.appendSlice(v.editor.gpa, v.project.root);
             d.restart_after = true;
             try d.session.stop(true);
         },
