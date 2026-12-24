@@ -42,6 +42,9 @@ pub const Marks = struct {
     kind: Kind = .none,
     /// `base` read for `path` since the last `stale`.
     base_read: bool = false,
+    /// Counts `stale` calls: a read started before the latest is old
+    /// (#490 review).
+    stales: u32 = 0,
     /// Counts each new `base`: what a copy of it is kept by (an address
     /// may be used again by the next).
     generation: u32 = 0,
@@ -89,6 +92,8 @@ pub const Marks = struct {
         base: ?[]u8,
         kind: Kind = .none,
         read_base: bool,
+        /// `Marks.stales` when it started.
+        stales: u32 = 0,
         text: Rope,
         changes: usize,
         wake: Done,
@@ -137,6 +142,7 @@ pub const Marks = struct {
     /// HEAD may have moved: read it again at the next `poll`.
     pub fn stale(m: *Marks) void {
         m.base_read = false;
+        m.stales +%= 1;
     }
 
     /// For the opening `serial` from now on: another's marks dropped
@@ -160,7 +166,7 @@ pub const Marks = struct {
             const same = std.mem.eql(u8, j.path, path) and std.mem.eql(u8, m.path.items, path);
             j.free();
             if (j.read_base) {
-                if (same and !m.base_read) {
+                if (same and !m.base_read and j.stales == m.stales) {
                     if (m.base) |b| gpa.free(b);
                     m.base = j.base;
                     m.kind = j.kind;
@@ -196,7 +202,7 @@ pub const Marks = struct {
         j.* = .{ .gpa = gpa, .io = io, .path = gpa.dupe(u8, path) catch {
             gpa.destroy(j);
             return;
-        }, .crlf = crlf, .base = if (read_base) null else m.base, .read_base = read_base, .text = text.clone(), .changes = changes, .wake = wake };
+        }, .crlf = crlf, .base = if (read_base) null else m.base, .read_base = read_base, .stales = m.stales, .text = text.clone(), .changes = changes, .wake = wake };
         j.thread = std.Thread.spawn(.{}, Job.run, .{j}) catch |e| {
             log.warn("changes against HEAD: no thread: {t}", .{e});
             j.text.deinit();
@@ -248,10 +254,21 @@ pub fn readBase(gpa: std.mem.Allocator, io: std.Io, path: []const u8, crlf: bool
 /// `dir`'s path below the work tree's top `tree_root`, its parts joined
 /// by '/' (git's) whatever the system writes (`windows`: '\\' too,
 /// #490 review); null when `dir` isn't in it, or past `buf`.
+/// Whether `rel` (a path in a work tree) is in git's own files: a part
+/// of it `.git` (.git/HEAD, a submodule's or a worktree's `.git`); '\\'
+/// a separator only on Windows (#490 review).
+pub fn inGit(rel: []const u8, windows: bool) bool {
+    var parts = std.mem.tokenizeAny(u8, rel, if (windows) "/\\" else "/");
+    while (parts.next()) |part| if (std.mem.eql(u8, part, ".git")) return true;
+    return false;
+}
+
 fn relIn(buf: []u8, dir: []const u8, tree_root: []const u8, windows: bool) ?[]const u8 {
     const seps: []const u8 = if (windows) "/\\" else "/";
     if (!std.mem.startsWith(u8, dir, tree_root)) return null;
-    if (dir.len > tree_root.len and std.mem.indexOfScalar(u8, seps, dir[tree_root.len]) == null) return null;
+    // A work tree at the file system's root ends in its separator.
+    const ends_sep = tree_root.len > 0 and std.mem.indexOfScalar(u8, seps, tree_root[tree_root.len - 1]) != null;
+    if (!ends_sep and dir.len > tree_root.len and std.mem.indexOfScalar(u8, seps, dir[tree_root.len]) == null) return null;
     const rest = std.mem.trimStart(u8, dir[tree_root.len..], seps);
     if (rest.len > buf.len) return null;
     for (rest, buf[0..rest.len]) |c, *o| o.* = if (windows and c == '\\') '/' else c;
@@ -274,8 +291,7 @@ fn readBaseOrError(gpa: std.mem.Allocator, io: std.Io, path: []const u8, crlf: b
     const below = relIn(&below_buf, dir, tree_root, @import("builtin").os.tag == .windows) orelse return no_repo;
     // Git's own files (.git/HEAD, a submodule's): not the work tree's,
     // never new files to roll back (#490 review).
-    var in_git = std.mem.tokenizeScalar(u8, below, '/');
-    while (in_git.next()) |part| if (std.mem.eql(u8, part, ".git")) return none;
+    if (inGit(below, false) or std.mem.eql(u8, std.fs.path.basename(path), ".git")) return none;
     var head_buf: [512]u8 = undefined;
     const commit_id = (try repo.head(&head_buf)).oid orelse return newIn(gpa, io, &repo, a, below, path);
     const commit = (try repo.read(a, commit_id)) orelse return error.Malformed;
@@ -476,6 +492,12 @@ test "readBase (#490 review): git's own files, a binary file, a linked .gitignor
         defer if (b.text) |t| gpa.free(t);
         try std.testing.expectEqual(.ignored, b.kind);
     }
+    // The worktree's own .git file: git's, not a new file.
+    {
+        const b = readBase(gpa, io, try std.fmt.bufPrint(&p, "{s}/wt/.git", .{root}), false);
+        try std.testing.expectEqual(null, b.text);
+        try std.testing.expectEqual(.none, b.kind);
+    }
 }
 
 test "relIn (#490 review): a folder's path in the work tree, '/' between parts; Windows' separators too" {
@@ -486,6 +508,50 @@ test "relIn (#490 review): a folder's path in the work tree, '/' between parts; 
     try std.testing.expectEqual(null, relIn(&a_buf, "/elsewhere", "/r", false));
     try std.testing.expectEqualStrings("a/b", relIn(&a_buf, "C:\\r\\a\\b", "C:\\r", true).?);
     try std.testing.expectEqual(null, relIn(&a_buf, "C:\\rx\\a", "C:\\r", true));
+    // A work tree at the root of the file system.
+    try std.testing.expectEqualStrings("a/b", relIn(&a_buf, "/a/b", "/", false).?);
+    try std.testing.expectEqualStrings("", relIn(&a_buf, "/", "/", false).?);
+}
+
+test "inGit (#490 review): a path inside git's own files, by its parts; '\\' a separator only on Windows" {
+    try std.testing.expect(inGit(".git", false));
+    try std.testing.expect(inGit(".git/HEAD", false));
+    try std.testing.expect(inGit("sub/.git", false));
+    try std.testing.expect(!inGit(".github/x", false));
+    try std.testing.expect(!inGit(".git\\notes.txt", false));
+    try std.testing.expect(inGit(".git\\notes.txt", true));
+}
+
+test "Marks (#490 review): a stale while HEAD's text is being read drops that read and reads again" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // the fixture's links
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try @import("git/status.zig").writeWorkTree(tmp.dir);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(io, ".", &buf)];
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&p, "{s}/untracked.txt", .{root});
+    var text = try Rope.init(gpa, "u\n");
+    defer text.deinit();
+    const Nop = struct {
+        fn call(_: *anyopaque) void {}
+    };
+    var ctx: u8 = 0;
+    const wake: Done = .{ .ctx = &ctx, .call = Nop.call };
+    var m: Marks = .{};
+    defer m.deinit();
+    m.poll(gpa, io, path, false, &text, 1, wake);
+    try std.testing.expect(m.busy());
+    m.stale(); // staged meanwhile: what that read finds is old
+    while (!m.job.?.done.load(.acquire)) std.Thread.yield() catch {};
+    m.poll(gpa, io, path, false, &text, 1, wake);
+    try std.testing.expect(!m.base_read);
+    try std.testing.expect(m.busy());
+    while (!m.job.?.done.load(.acquire)) std.Thread.yield() catch {};
+    m.poll(gpa, io, path, false, &text, 1, wake);
+    try std.testing.expect(m.base_read);
 }
 
 test "baseLines (#23): HEAD's lines of a change, each with its newline; none past the end" {
