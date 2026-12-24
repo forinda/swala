@@ -68,6 +68,15 @@ pub const Marks = struct {
         none,
     };
 
+    /// Why there's nothing to compare with, for a `kind` with no base.
+    pub fn why(k: Kind) []const u8 {
+        return switch (k) {
+            .no_repo => "Not in a git repository",
+            .ignored => "Ignored by git",
+            else => "Not a file HEAD can hold (a link, a submodule)",
+        };
+    }
+
     const Job = struct {
         gpa: std.mem.Allocator,
         io: std.Io,

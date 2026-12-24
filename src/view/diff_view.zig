@@ -413,7 +413,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         return null;
     }
     const base = marks.base orelse {
-        try zui.widgets.label(f, .{ .x = body.x + pad, .y = body.y, .w = @max(0, body.w - 2 * pad), .h = ch }, "Not in the repository's HEAD: nothing to compare.", .{ .color = c.text_muted });
+        try zui.widgets.label(f, .{ .x = body.x + pad, .y = body.y, .w = @max(0, body.w - 2 * pad), .h = ch }, try std.fmt.allocPrint(f.arena, "{s}: nothing to compare.", .{@TypeOf(marks.*).why(marks.kind)}), .{ .color = c.text_muted });
         return null;
     };
     const old = try oldOf(v, base);
@@ -913,10 +913,17 @@ fn header(v: *View, f: *zui.Ui.Frame, rect: Rect, name: []const u8) !bool {
     var x = rect.x + pad;
     const end = right - gap;
     const line: Rect = .{ .x = x, .y = rect.y, .w = 0, .h = ch };
-    const m_w = @ceil(zui.text.width(f.faces, "M", body));
+    // The file's status against HEAD (#486): new ones as Source
+    // Control letters them.
+    const letter: []const u8, const said: []const u8, const ink = switch (v.git_marks.kind) {
+        .added => .{ "A", "Added", dc.added_text },
+        .untracked => .{ "U", "Untracked", dc.added_text },
+        else => .{ "M", "Modified", c.warningColor() },
+    };
+    const m_w = @ceil(zui.text.width(f.faces, letter, body));
     if (x + m_w > end) return false;
-    try zui.widgets.labelDraw(f, .{ .x = x, .y = line.y, .w = m_w, .h = ch }, "M", .{ .color = c.warningColor(), .weight = .bold });
-    try f.describe(.{ .role = .label, .label = "Modified", .bounds = .{ .x = x, .y = line.y, .w = m_w, .h = ch } });
+    try zui.widgets.labelDraw(f, .{ .x = x, .y = line.y, .w = m_w, .h = ch }, letter, .{ .color = ink, .weight = .bold });
+    try f.describe(.{ .role = .label, .label = said, .bounds = .{ .x = x, .y = line.y, .w = m_w, .h = ch } });
     x += m_w + pad;
     const counts = try std.fmt.allocPrint(f.arena, "+{d} \u{2212}{d}", .{ added, removed });
     const counts_w = @ceil(zui.text.width(f.faces, counts, body));

@@ -102,6 +102,12 @@ pub fn take(v: *View, o: SourceControl.Outcome) !bool {
     return false;
 }
 
+/// Asks about rolling back the one file `full` (`rel` in its work tree,
+/// Source Control's letter `code`): the diff view's Roll back (#486).
+pub fn askOne(v: *View, full: []const u8, rel: []const u8, code: u8) !void {
+    return ask(v, .{ .all = false, .code = code }, full, rel);
+}
+
 fn ask(v: *View, a: Ask, full: []const u8, rel: []const u8) !void {
     if (v.scm_ask) |*old| old.deinit(v.editor.gpa);
     v.scm_ask = a;

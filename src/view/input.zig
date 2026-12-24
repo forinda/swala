@@ -831,9 +831,11 @@ pub fn revertFileAs(v: *View, author: Buffer.Author) !void {
         return;
     }
     const base = m.base orelse {
-        v.say(.info, "Not in the repository's HEAD: nothing to roll back to.", .{});
+        v.say(.info, "{s}: nothing to roll back to.", .{@TypeOf(m.*).why(m.kind)});
         return;
     };
+    // A file new to the repository (#486): rolled back is deleted.
+    if (m.kind == .untracked or m.kind == .added) return rollBackNew(v, author);
     if (m.hunks.len == 0) {
         v.say(.info, "No changes against HEAD.", .{});
         return;
@@ -848,6 +850,22 @@ pub fn revertFileAs(v: *View, author: Buffer.Author) !void {
     e.run(author, .{ .select = .{ .tail = d.from, .head = d.to } }) catch |err| return skipConflict(err);
     e.run(author, .{ .insert = .{ .text = d.text } }) catch |err| return skipConflict(err);
     e.run(author, .{ .select = .{ .tail = d.from, .head = d.from } }) catch |err| return skipConflict(err);
+}
+
+/// Roll back of a file not in HEAD: an untracked one deleted, asked
+/// first in Source Control's "Roll Back Changes?"; the person's alone
+/// (it deletes a file). One staged as new is left to unstage first.
+fn rollBackNew(v: *View, author: Buffer.Author) !void {
+    const doc = v.document orelse return;
+    const name = std.fs.path.basename(doc.path);
+    if (author != Buffer.local) return v.say(.info, "{s} is new: rolling it back deletes it, so only from the window.", .{name});
+    if (v.git_marks.kind == .added) return v.say(.info, "{s} is staged as a new file: unstage it first, then Roll back deletes it.", .{name});
+    if (doc.modified()) return v.say(.info, "Save or undo your edits to {s} first.", .{name});
+    const io = if (v.files) |fs| fs.io else return;
+    var c = (@import("../staging.zig").Ctx.open(v.editor.gpa, io, doc.path) catch null) orelse
+        return v.say(.info, "{s}: its folder isn't in the repository's work tree.", .{name});
+    defer c.deinit();
+    try @import("scm_actions.zig").askOne(v, doc.path, c.rel, 'U');
 }
 
 fn skipConflict(err: anyerror) !void {
