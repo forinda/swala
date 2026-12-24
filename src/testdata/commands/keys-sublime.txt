@@ -40,6 +40,7 @@ Ctrl+K I	{"accept_incoming":{}}
 Ctrl+K K	{"keep_matching":{"pattern":""}}
 Ctrl+K L	{"lower_case":{}}
 Ctrl+K N	{"next_conflict":{}}
+Ctrl+K O	open_file_from_diff
 Ctrl+K P	pipe_selections
 Ctrl+K R	{"replace_in_selections":{"pattern":"","with":"","preview":false}}
 Ctrl+K S	{"select_matches":{"pattern":""}}
@@ -175,6 +176,7 @@ shortcut next_conflict	Ctrl+K N
 shortcut next_problem	F4
 shortcut next_tab	Ctrl+PageDown
 shortcut open_file	Ctrl+O
+shortcut open_file_from_diff	Ctrl+K O
 shortcut open_find	Ctrl+F
 shortcut open_folder	Ctrl+K Ctrl+O
 shortcut open_palette	Ctrl+Shift+P

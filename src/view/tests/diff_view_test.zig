@@ -784,3 +784,195 @@ test "diff view (#490 review): Stage file on an untracked file shows it Added, U
     try settle(&h);
     _ = nodeOf(&h.ui, .label, "Untracked") orelse return error.TestNotUntracked;
 }
+
+/// The diff open at its change (line 16), the window short (#489).
+fn openShort(h: *Harness) !void {
+    try h.w.resize(700, 200, 1);
+    // The caret on the changed line, the text scrolled to the end.
+    try h.view.run(.{ .select = .{ .tail = 60, .head = 60 } });
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.diff_view.shown);
+}
+
+/// Line 16 (index 15) is the caret's and in view.
+fn expectAtLine16(h: *Harness) !void {
+    try std.testing.expect(!h.view.diff_view.shown);
+    try std.testing.expectEqual(15, h.view.editor.buffer.text.lineOf(h.caret()).?);
+    const y = h.view.geometry.y(15);
+    try std.testing.expect(y >= 0 and y < 200);
+}
+
+test "diff view (#489): Open File in the header shows the text at the selected row's line, in view, the keys there" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try openShort(&h);
+    h.key(.down, .{}); // the added line
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "Open File");
+    try h.frame();
+    try h.frame();
+    try expectAtLine16(&h);
+    // The keys on the text: typing lands there.
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try std.testing.expectEqual(@as(u8, 'x'), h.view.editor.buffer.text.byteAt(h.caret() - 1));
+}
+
+test "diff view (#489): open_file_from_diff and Ctrl+K O from a removed row land on the change's line; nothing without the diff" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try openShort(&h);
+    try std.testing.expect((nodeOf(&h.ui, .list_item, "Line 16 removed: l15") orelse return error.TestNoRow).state.selected);
+    try harness.runJsonForTest(&h.view, "{\"open_file_from_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    try expectAtLine16(&h);
+    // Without the diff: nothing moves.
+    try h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    try harness.runJsonForTest(&h.view, "{\"open_file_from_diff\": {}}");
+    try h.frame();
+    try std.testing.expectEqual(0, h.caret());
+    // The key.
+    try openShort(&h);
+    h.key(.k, .{ .ctrl = true });
+    h.key(.o, .{});
+    try h.frame();
+    try h.frame();
+    try expectAtLine16(&h);
+}
+
+test "diff view (#489): a double click on a line shows the text there; a single click or two far apart stays" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try openShort(&h);
+    // Two clicks a second apart: still the diff.
+    h.clickNode(.list_item, "Line 16 added: changed 15");
+    try h.frame();
+    h.clickNode(.list_item, "Line 16 added: changed 15");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.diff_view.shown);
+    // Two presses in back-to-back frames: the text at that line.
+    const b = (nodeOf(&h.ui, .list_item, "Line 16 added: changed 15") orelse return error.TestNoRow).bounds;
+    const pt: zui.Event.Point = .{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 };
+    for (0..2) |_| {
+        h.w.inject(.{ .pointer_motion = pt });
+        h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = pt.x, .y = pt.y } });
+        h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = pt.x, .y = pt.y } });
+        try h.frame();
+    }
+    try h.frame();
+    try expectAtLine16(&h);
+}
+
+test "diff view (#489): Enter on a line far down brings it into view" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try openShort(&h);
+    h.key(.down, .{});
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    try expectAtLine16(&h);
+}
+
+test "diff view (#489): another file shown, from the Explorer, shows its text; the tab says (Changes) while the diff shows" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try openShort(&h);
+    _ = nodeOf(&h.ui, .tab, "same.txt (Changes)") orelse return error.TestNoChangesTab;
+    try harness.runJsonForTest(&h.view, "{\"toggle_explorer\": {}}");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.treeitem, "a.txt");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.diff_view.shown);
+    try std.testing.expect(std.mem.endsWith(u8, h.view.document.?.path, "a.txt"));
+    // Back to same.txt's tab: its text, not the diff.
+    h.clickNode(.tab, "same.txt");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.diff_view.shown);
+}
+
+test "diff view (#489 review): a double click on a fold opens it and stays in the diff" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(700, 500, 1);
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    var label: ?[]const u8 = null;
+    for (h.ui.semantics) |n| if (n.role == .list_item and std.mem.endsWith(u8, n.label, "unchanged lines, folded")) {
+        label = n.label;
+        break;
+    };
+    const fold = (nodeOf(&h.ui, .list_item, label orelse return error.TestNoFold) orelse return error.TestNoFold).bounds;
+    const pt: zui.Event.Point = .{ .x = fold.x + fold.w / 2, .y = fold.y + fold.h / 2 };
+    for (0..2) |_| {
+        h.w.inject(.{ .pointer_motion = pt });
+        h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = pt.x, .y = pt.y } });
+        h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = pt.x, .y = pt.y } });
+        try h.frame();
+    }
+    try h.frame();
+    try std.testing.expect(h.view.diff_view.shown);
+}

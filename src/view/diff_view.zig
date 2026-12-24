@@ -111,6 +111,16 @@ pub fn layout(arena: std.mem.Allocator, hunks: []const diff.Hunk, a_count: u32, 
 
 pub const DiffView = struct {
     shown: bool = false,
+    /// The opening (`Files.Open.serial`) it shows the changes of (#489):
+    /// another file shown closes it; 0 until the first build after `open`.
+    of: u64 = 0,
+    /// Show the text at the selected row's line next build (#489: Open
+    /// File, `open_file_from_diff`).
+    open_file: bool = false,
+    /// The last press on a row, for a double click (#489).
+    last_press: ?struct { row: usize, ms: u32 } = null,
+    /// `list_id` is a list built last frame (F6 goes there, #489 review).
+    listed: bool = false,
     mode: Mode = .@"inline",
     selected: usize = 0,
     /// Take the layout from config.json's `diff.layout` (when opened).
@@ -180,6 +190,10 @@ pub const DiffView = struct {
     /// side `b` (copied), Split, the keys on its rows.
     pub fn openCompare(d: *DiffView, gpa: std.mem.Allocator, a: []const u8, b: []const u8, info: CompareInfo) error{OutOfMemory}!void {
         d.dropCompare(gpa);
+        // Not the last diff's file (#489 review).
+        d.of = 0;
+        d.open_file = false;
+        d.last_press = null;
         const c = try gpa.create(Compare);
         errdefer gpa.destroy(c);
         c.arena = .init(gpa);
@@ -215,6 +229,9 @@ pub const DiffView = struct {
     /// `line` when given.
     pub fn open(d: *DiffView, line: ?u32) void {
         d.comparing = false;
+        d.of = 0;
+        d.open_file = false;
+        d.last_press = null;
         d.from_config = true;
         d.shown = true;
         d.focus_list = true;
@@ -325,6 +342,7 @@ fn buildCompare(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rec
         }
         node.label = spoken.items;
     }
+    d.listed = true;
     const res = try l.end();
     d.selected = sel;
     if (res.activated != null) {
@@ -393,6 +411,13 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         };
     }
     d.selected_hunk = null; // set again once the rows are laid out
+    // The diff is of the file it was opened for (#489): another shown
+    // (the Explorer, a tab) gets its text.
+    const serial = v.openingSerial();
+    if (d.of == 0) d.of = serial else if (d.of != serial) {
+        d.shown = false;
+        return null;
+    }
     if (d.compare) |cmp| if (cmp.info.serial != v.openingSerial()) d.dropCompare(v.editor.gpa);
     if (d.comparing) if (d.compare) |cmp| return buildCompare(v, f, metrics, rect, cmp);
     const c = f.theme.colors;
@@ -405,9 +430,16 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     // The header (#415): the file, its counts, how much is staged; the
     // layout; Roll back file, Stage file; close. A footer under the rows.
     if (try header(v, f, rect, name)) return null;
+    // Open File asked for (#489): taken here, so it doesn't linger.
+    const want_file = d.open_file;
+    d.open_file = false;
     const foot_h = ch;
     const body: Rect = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, rect.h - ch - foot_h) };
     try footer(v, f, .{ .x = rect.x, .y = body.y + body.h, .w = rect.w, .h = @min(foot_h, @max(0, rect.h - ch)) });
+    if (want_file and (!marks.base_read or marks.base == null or !marks.current(v.editor.buffer.changes) or marks.hunks.len == 0)) {
+        d.shown = false;
+        return null;
+    }
     if (!marks.base_read) {
         try zui.widgets.label(f, .{ .x = body.x + pad, .y = body.y, .w = @max(0, body.w - 2 * pad), .h = ch }, "Reading HEAD…", .{ .color = c.text_muted });
         return null;
@@ -595,6 +627,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
                 try std.fmt.allocPrint(f.arena, "Change {d} of {d}", .{ k + 1, marks.hunks.len });
         };
     }
+    d.listed = true;
     const res = try l.end();
     if (bands.items.len > 0) {
         try f.draw(.{ .push_clip = list_rect });
@@ -623,6 +656,25 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         f.redrawIn(0);
         return null;
     }
+    // Open File (#489): the selected row's line; a change's header row
+    // its first line.
+    if (want_file) {
+        d.shown = false;
+        if (sel >= rows.len) return null;
+        if (rows[sel].head > 0) return @min(marks.hunks[rows[sel].head - 1].b, b_count -| 1);
+        return newLineOf(rows[sel], marks, b_count);
+    }
+    // A double click on a line (#489): two presses on one row within the
+    // desktop's double-click time, by the events' own clock (#441).
+    var twice = false;
+    if (res.pressed) |k| {
+        var ms: u32 = 0;
+        for (f.events) |e| if (e == .pointer_button and e.pointer_button.pressed and e.pointer_button.button == .left) {
+            ms = e.pointer_button.time;
+        };
+        twice = if (d.last_press) |lp| lp.row == k and ms -% lp.ms <= (f.system.double_click_ms orelse 400) else false;
+        d.last_press = if (twice) null else .{ .row = k, .ms = ms };
+    }
     // A fold clicked or Enter on it opens it; Enter on a line goes there.
     const k = res.activated orelse res.pressed orelse return null;
     if (k >= rows.len) return null;
@@ -630,11 +682,19 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     if (row.head > 0) return null;
     if (row.fold > 0) {
         try d.opened.put(v.editor.gpa, row.b.?, {});
+        // The fold's rows take its place: a second press is on them.
+        d.last_press = null;
         f.redrawIn(0);
         return null;
     }
-    if (res.activated == null) return null;
+    if (res.activated == null and !twice) return null;
     d.shown = false;
+    return newLineOf(row, marks, b_count);
+}
+
+/// The new line a row stands for: its own, or for a removed line the new
+/// line where it was.
+fn newLineOf(row: Line, marks: anytype, b_count: u32) u32 {
     return row.b orelse blk: {
         // A removed line: the new line where it was.
         for (marks.hunks) |h| if (row.a.? >= h.a and row.a.? < h.a + h.a_len) break :blk @min(h.b, b_count -| 1);
@@ -886,6 +946,13 @@ fn header(v: *View, f: *zui.Ui.Frame, rect: Rect, name: []const u8) !bool {
         d.shown = false;
         return true;
     }
+    // Open File (#489): the text at the selected row's line.
+    right -= pad + ch;
+    var keys_buf: [64]u8 = undefined;
+    const open_tip = if (v.keymap.shortcut(&keys_buf, "open_file_from_diff")) |keys| try std.fmt.allocPrint(f.arena, "Open File ({s})", .{keys}) else "Open File";
+    const open_rect: Rect = .{ .x = right, .y = rect.y, .w = ch, .h = ch };
+    if (try zui.widgets.iconButton(f, @src(), open_rect, zui.icons.lucide.file_text, "Open File", .{})) d.open_file = true;
+    try zui.widgets.tooltip(f, @src(), open_rect, open_tip, .{});
     const btn = struct {
         fn w(fr: *zui.Ui.Frame, text: []const u8) f32 {
             return @ceil(zui.text.width(fr.faces, text, fr.theme.text_sizes.body * fr.scale)) + 2 * @round(fr.theme.spacing.lg * fr.scale);

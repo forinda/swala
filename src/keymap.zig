@@ -940,7 +940,7 @@ test "a plain Ctrl+K binding works again once the default Ctrl+K chords are unbo
         \\{ "ctrl+k ctrl+i": null, "ctrl+k p": null, "ctrl+k s": null, "ctrl+k shift+s": null, "ctrl+k k": null,
         \\  "ctrl+k shift+k": null, "ctrl+k r": null, "ctrl+k u": null, "ctrl+k l": null,
         \\  "ctrl+k t": null, "ctrl+k ctrl+o": null, "ctrl+k ctrl+t": null, "ctrl+k ctrl+w": null, "ctrl+k v": null, "ctrl+k ctrl+f": null, "ctrl+k ctrl+h": null, "ctrl+k alt+a": null, "ctrl+k alt+shift+a": null, "ctrl+k ctrl+d": null,
-        \\  "ctrl+k n": null, "ctrl+k shift+n": null, "ctrl+k c": null, "ctrl+k i": null, "ctrl+k b": null, "ctrl+k": "save" }
+        \\  "ctrl+k n": null, "ctrl+k shift+n": null, "ctrl+k c": null, "ctrl+k i": null, "ctrl+k b": null, "ctrl+k o": null, "ctrl+k": "save" }
     ;
     try testing.expectEqual(0, try km.apply(json, "keymap.json"));
     try testing.expectEqual(Keymap.Result{ .action = .save }, km.press(stroke(.k, .{ .ctrl = true })));
