@@ -1,4 +1,5 @@
 abort_operation
+add_watch
 close_all_tabs
 close_other_tabs
 close_tab
@@ -6,9 +7,11 @@ close_tabs_to_right
 code_actions
 collapse_explorer
 commit
+continue_debugging
 continue_operation
 copy
 cut
+edit_breakpoint_here
 fetch
 find_references
 focus_explorer
@@ -44,6 +47,7 @@ open_project_search
 open_replace
 open_settings
 paste
+pause_debugging
 peek_definition
 pipe_selections
 previous_change
@@ -60,6 +64,7 @@ reload_plugins
 remove_all_breakpoints
 rename_symbol
 reopen_closed_tab
+restart_debugging
 restrict_folder
 revert_change
 revert_file
@@ -84,6 +89,9 @@ stash
 stash_apply
 stash_drop
 stash_pop
+step_into
+step_out
+step_over
 stop_debugging
 switch_branch
 switch_tab
@@ -98,6 +106,7 @@ toggle_outline
 toggle_output
 toggle_panel
 toggle_problems
+toggle_run_and_debug
 toggle_source_control
 toggle_tab_moves_focus
 toggle_terminal

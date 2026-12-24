@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-//! The window's menu bar (#116): File, Edit, Selection, View and Go,
+//! The window's menu bar (#116): File, Edit, Selection, View, Go and Run,
 //! each item an action swala already has (a keymap action or an editor
 //! command), shown with the keys bound to it in the keymap, rebinding
 //! included. zui's `menuBar` does the rest: hover between menus, F10 or
@@ -92,6 +92,7 @@ pub const menus = [_]Menu{
         act("Source Control", .toggle_source_control),
         act("Plugins", .show_plugins),
         act("Outline", .toggle_outline),
+        act("Run and Debug", .toggle_run_and_debug),
         act("Problems", .toggle_problems),
         act("Output", .toggle_output),
         act("Terminal", .toggle_terminal),
@@ -116,6 +117,25 @@ pub const menus = [_]Menu{
         sep,
         cmd("Next Problem", .{ .next_problem = .{} }),
         cmd("Previous Problem", .{ .previous_problem = .{} }),
+    } },
+    // Alt+U: Alt+R is the find bar's regex toggle.
+    .{ .title = "R&un", .items = &.{
+        act("Start Debugging…", .start_debugging),
+        act("Stop Debugging", .stop_debugging),
+        act("Restart Debugging", .restart_debugging),
+        sep,
+        act("Continue", .continue_debugging),
+        act("Pause", .pause_debugging),
+        act("Step Over", .step_over),
+        act("Step Into", .step_into),
+        act("Step Out", .step_out),
+        sep,
+        act("Toggle Breakpoint", .toggle_breakpoint),
+        act("Edit Breakpoint…", .edit_breakpoint_here),
+        act("Remove All Breakpoints", .remove_all_breakpoints),
+        sep,
+        act("Add Watch Expression…", .add_watch),
+        act("Open launch.json", .open_launch_json),
     } },
     .{ .title = "&Help", .items = &.{
         act("Welcome", .show_welcome),
@@ -149,6 +169,10 @@ pub const State = struct {
     workspace_symbols: bool = false,
     formatting: bool = false,
     outline_shown: bool = false,
+    /// #326: the debug session's state, Run's items enabled by it; the
+    /// bar's own keys (F10, Alt) off while one is on, F10 stepping.
+    debug: enum { idle, running, stopped } = .idle,
+    debug_shown: bool = false,
 };
 
 /// What Edit's item `e` does to a text: with a field (find) having the
@@ -254,6 +278,11 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                     .go_to_workspace_symbol => out.disabled = !state.workspace_symbols,
                     .format_document => out.disabled = !state.formatting,
                     .toggle_outline => out.checked = state.outline_shown,
+                    .toggle_run_and_debug => out.checked = state.debug_shown,
+                    .stop_debugging, .restart_debugging => out.disabled = state.debug == .idle,
+                    .pause_debugging => out.disabled = state.debug != .running,
+                    .step_over, .step_into, .step_out => out.disabled = state.debug != .stopped,
+                    .continue_debugging => out.disabled = state.debug == .running,
                     else => {},
                 }
                 if (editOp(e)) |op| out.disabled = !state.text_keys and !f.canEdit(op);
@@ -278,7 +307,9 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
         count = shown + 1;
     }
     const first_node = f.semantics.nodes.items.len;
-    const choice = try zui.widgets.menuBar(f, @src(), rect, built[0..count], .{ .label = "Main Menu" });
+    // ponytail: the bar's keys all off while debugging (F10 steps);
+    // F10 alone once zui's menuBar has an option for it (forinda/z-ui#934).
+    const choice = try zui.widgets.menuBar(f, @src(), rect, built[0..count], .{ .label = "Main Menu", .keys = state.debug == .idle });
     // Its title is read as "More", not as the ellipsis.
     for (f.semantics.nodes.items[first_node..]) |*n| if (n.role == .menuitem and std.mem.eql(u8, n.label, more_title)) {
         n.label = "More";

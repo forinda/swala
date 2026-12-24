@@ -287,10 +287,30 @@ Start Debugging… in the palette starts a launch configuration: the folder's ow
 ([Launch configurations](configuring.md#launch-configurations)), then those a plugin's debugger brings for the shown
 file's language ("Debug the file"). With several, it lists them, the one started last first. swala starts
 the debugger, sends it your breakpoints (again as you change them), and says what happens: "Debugging Run tests",
-"Paused: breakpoint" (kept until it goes on), "Debugging Run tests ended (exit 3)", or why it couldn't start. What the program and the
-debugger write goes to Output's Debug channel. Stop Debugging ends it, and the program with it when the debugger can. Starting a debugger is yours alone: agents
-can't (it runs programs), and they set a breakpoint's condition or log message only in a trusted folder. One session runs at
-a time; the Run and Debug view, stepping and the call stack come next.
+"Paused on line 12 of main.zig: breakpoint", "Debugging Run tests ended (exit 3)", or why it couldn't start. What the
+program and the debugger write goes to Output's Debug channel. Stop Debugging ends it, and the program with it when the
+debugger can. Starting a debugger is yours alone: agents can't (it runs programs), and they set a breakpoint's
+condition or log message, or add a watch expression, only in a trusted folder. One session runs at a time.
+
+### Run and Debug
+
+Paused, swala shows the frame's file with the caret on its line, the line highlighted ("Paused here: breakpoint" is
+read with the caret there) and an arrow in the gutter ("Paused on line 12: breakpoint") until it goes on. `F5` continues, `F10` steps over, `F11` into, `Shift+F11` out,
+`Shift+F5` stops, `Ctrl+Shift+F5` restarts (the debugger's own restart, else stopped and started again); Pause has no
+key: the toolbar, the Run menu and the palette have it. While debugging, the menu bar's keys (`F10`, `Alt`) are off;
+the debug keys go to the shell while the terminal has the keys.
+
+The Run and Debug view (`Ctrl+Shift+D`, the activity bar's bug, View › Run and Debug; it shows itself the first time
+a session starts) has the toolbar (Continue or Pause, Step Over, Step Into, Step Out, Restart, Stop; with nothing
+running, Start Debugging and Open launch.json), a field adding a watch expression (Enter), and a tree: Call Stack (the
+paused thread's frames; Enter on one shows it), Variables (the frame's scopes; Right and Left open and close them a
+level at a time, and what you open stays open across steps), Watch (each expression's value in the frame shown;
+Delete removes one) and Breakpoints (Enter goes to one, Space turns it on or off, Delete takes it out, F2 edits it).
+Watch expressions are kept per folder in swala's state folder, never in the project.
+
+Edit Breakpoint… (Run › Edit Breakpoint…, the palette) opens a dialog on the caret's line: Condition, Hit count,
+Log message and Enabled, filled from the breakpoint there. Save sets them (an empty field clears its value), Remove
+takes it out, Escape changes nothing.
 
 ## Notebooks
 

@@ -4,9 +4,13 @@
 //! offered (the folder's `.swala/launch.json`, then plugins' defaults for
 //! the shown file's language), picked in the palette's `.launch` mode or
 //! by name; one resolved and started as a `debug/Session.zig`, polled each
-//! frame, what happens said in the window ("Debugging Run tests", "Paused:
-//! breakpoint" kept until it goes on, "Debugging Run tests ended (exit 3)"). The Run and Debug view,
-//! stepping and F5 are #326's.
+//! frame, what happens said in the window ("Debugging Run tests", "Paused
+//! on line 12 of main.zig: breakpoint", "Debugging Run tests ended (exit
+//! 3)"). #326: a stop shows its frame's file with the caret on its line,
+//! the line highlighted (decorations' `debug` source, its message read
+//! with the caret there) until it goes on; `step`, `restart` (the
+//! adapter's, else stopped and started again); the Run and Debug view is
+//! `run_debug.zig`.
 // ponytail: an adapter not installed says its install_hint; offering its
 // download once the download bar takes adapters as well as servers.
 // ponytail: `${selectedText}` is the first selection's text only, at most
@@ -21,6 +25,7 @@ const Session = @import("../debug/Session.zig");
 const dap = @import("../dap/Client.zig");
 const tool_path = @import("../tool_path.zig");
 const bp_view = @import("breakpoints.zig");
+const position = @import("../lsp/position.zig");
 const log = std.log.scoped(.debug);
 
 /// `${selectedText}` at most.
@@ -47,11 +52,24 @@ pub const Debugging = struct {
     tool: tool_path.Tool = .{},
     /// Tests: adapters started here instead of the servers' spawner.
     launcher: ?dap.Launch = null,
+    /// The file whose line is highlighted as paused ("": none), the
+    /// line (from 0) and why.
+    paused_path: std.ArrayList(u8) = .empty,
+    paused_line: u32 = 0,
+    /// Stopped to start again (the adapter has no `restart`).
+    restart_after: bool = false,
+    /// The Run and Debug view's own (#326).
+    view: @import("run_debug.zig").State = .{},
+    /// The Edit Breakpoint dialog (#326).
+    edit: @import("edit_breakpoint.zig").State = .{},
 
     fn deinit(d: *Debugging, gpa: std.mem.Allocator) void {
         d.session.deinit();
         d.rows_arena.deinit();
         d.last.deinit(gpa);
+        d.paused_path.deinit(gpa);
+        d.view.deinit(gpa);
+        d.edit.deinit(gpa);
     }
 };
 
@@ -200,23 +218,142 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !void {
 }
 
 /// Each frame, before the view: the session's news said.
-pub fn poll(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
+pub fn poll(v: *View, f: *zui.Ui.Frame) !void {
     const d = v.debugging orelse return;
     if (d.session.state == .idle) return;
     const said = try d.session.poll(f.arena, f.time_ms, &v.breakpoints, v.output, .{ .ctx = v, .call = modifiedAt });
     for (said) |s| switch (s) {
-        .started => v.say(.info, "Debugging {s}", .{d.session.name}),
-        .paused => |why| {
-            // Kept: nothing else shows the pause yet (#326's view will).
-            v.say(.info, "Paused: {s}", .{why});
-            v.notice.kept = true;
+        .started => {
+            v.say(.info, "Debugging {s}", .{d.session.name});
+            // The view shown at the first start of a run (as VS Code's
+            // openOnFirstSessionStart).
+            if (!v.debug_opened) {
+                v.debug_opened = true;
+                @import("run_debug.zig").show(v);
+            }
         },
-        .resumed => v.say(.info, "Debugging {s}", .{d.session.name}),
-        .ended => |code| if (code) |c| v.say(.info, "Debugging {s} ended (exit {d})", .{ d.session.name, c }) else v.say(.info, "Debugging {s} ended", .{d.session.name}),
-        .failed => |why| v.say(.warning, "Debugging {s}: {s}", .{ d.session.name, why }),
+        // Said once its frame is known (`show`, `no_source`).
+        .paused => {},
+        .show => |at| try showFrame(v, d, f.arena, at.path, at.line, at.column, at.reason),
+        .no_source => |n| {
+            clearPaused(v, d);
+            if (n.name.len > 0) v.say(.info, "Paused in {s}, which has no file to show: {s}", .{ n.name, n.reason }) else v.say(.info, "Paused: {s}", .{n.reason});
+        },
+        .resumed => clearPaused(v, d),
+        .refused => |why| v.say(.warning, "{s}", .{why}),
+        .ended => |code| {
+            clearPaused(v, d);
+            if (d.restart_after) {
+                d.restart_after = false;
+                try request(v, d.last.items);
+            } else if (code) |c| v.say(.info, "Debugging {s} ended (exit {d})", .{ d.session.name, c }) else v.say(.info, "Debugging {s} ended", .{d.session.name});
+        },
+        .failed => |why| {
+            clearPaused(v, d);
+            d.restart_after = false;
+            v.say(.warning, "Debugging {s}: {s}", .{ d.session.name, why });
+        },
     };
     // Its requests' times count with the frames, while any waits.
     if (d.session.state != .idle and (d.session.client.pending.count() > 0 or d.session.client.state == .connecting)) f.redrawIn(250);
+}
+
+/// Decorations' source for the paused line.
+pub const paused_source = "debug";
+
+/// The frame's file shown, the caret at its line and column, the line
+/// highlighted: only a regular file at an absolute path is opened.
+fn showFrame(v: *View, d: *Debugging, arena: std.mem.Allocator, path: []const u8, line: u32, column: u32, reason: []const u8) !void {
+    clearPaused(v, d);
+    const name = try @import("../decorations.zig").clean(arena, std.fs.path.basename(path), 256);
+    const fs = v.files orelse return v.say(.info, "Paused on line {d} of {s}: {s}", .{ line, name, reason });
+    const open = fs.find(path) != null;
+    if (!open) {
+        const ok = if (fs.dir.statFile(fs.io, path, .{})) |st| st.kind == .file else |_| false;
+        if (!ok) return v.say(.info, "Paused on line {d} of {s}, which isn't a file here: {s}", .{ line, name, reason });
+    }
+    if (!try v.openFile(path)) return v.say(.info, "Paused on line {d} of {s}, which couldn't be opened: {s}", .{ line, name, reason });
+    const doc = v.document orelse return;
+    const text = &doc.editor.buffer.text;
+    if (!text.linesKnown() and line > 1) {
+        // Its lines still being counted: the start, and said.
+        try v.runLocal(.{ .select = .{ .tail = 0, .head = 0 } });
+        return v.say(.info, "Paused on line {d} of {s}: {s} (its lines are still being counted)", .{ line, name, reason });
+    }
+    const l: u32 = if (line > 0) line - 1 else 0;
+    const at = position.offset(text, .{ .line = l, .character = if (column > 0) column - 1 else 0 }, .utf16);
+    const from = position.offset(text, .{ .line = l, .character = 0 }, .utf16);
+    const to = position.offset(text, .{ .line = l + 1, .character = 0 }, .utf16);
+    try v.runLocal(.{ .select = .{ .tail = at, .head = at } });
+    const message = try std.fmt.allocPrint(arena, "Paused here: {s}", .{reason});
+    doc.editor.decorations.set(&doc.editor.buffer, paused_source, &.{.{ .from = from, .to = @max(to, from), .tone = .highlight, .message = message }}) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.TooManySources => {},
+    };
+    try d.paused_path.appendSlice(v.editor.gpa, path);
+    d.paused_line = l;
+    v.say(.info, "Paused on line {d} of {s}: {s}", .{ line, name, reason });
+}
+
+/// The frame selected in the view shown, as a stop shows its own.
+pub fn showSelected(v: *View) !void {
+    const d = v.debugging orelse return;
+    const p = d.session.paused() orelse return;
+    const fr = p.shown() orelse return;
+    var arena: std.heap.ArenaAllocator = .init(v.editor.gpa);
+    defer arena.deinit();
+    if (fr.hasSource()) try showFrame(v, d, arena.allocator(), fr.path, fr.line, fr.column, p.reason) else {
+        clearPaused(v, d);
+        v.say(.info, "{s} has no file to show", .{fr.name});
+    }
+}
+
+/// The shown file's paused line (from 0) and why, for the gutter.
+// ponytail: the line as it stopped; an edit above it while paused moves
+// the highlight (a decoration) but not the arrow.
+pub fn pausedLine(v: *View) ?struct { line: u32, reason: []const u8 } {
+    const d = v.debugging orelse return null;
+    if (d.paused_path.items.len == 0) return null;
+    const shown = bp_view.shownPath(v) orelse return null;
+    if (!std.mem.eql(u8, shown, d.paused_path.items)) return null;
+    const p = d.session.paused() orelse return null;
+    return .{ .line = d.paused_line, .reason = p.reason };
+}
+
+fn clearPaused(v: *View, d: *Debugging) void {
+    defer d.paused_path.clearRetainingCapacity();
+    if (d.paused_path.items.len == 0) return;
+    const fs = v.files orelse return;
+    const o = fs.find(d.paused_path.items) orelse return;
+    o.doc.editor.decorations.clear(paused_source);
+}
+
+/// Continue, a step or pause, said when it can't be.
+pub fn step(v: *View, kind: Session.Step) error{OutOfMemory}!void {
+    const d = v.debugging orelse return;
+    d.session.step(kind) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NotStopped => if (d.session.state != .idle) v.say(.info, "{s} is running: pause it first", .{d.session.name}),
+        error.NotRunning => if (d.session.state != .idle) v.say(.info, "{s} is paused already", .{d.session.name}),
+        error.Busy => {},
+        error.TooMany => v.say(.warning, "The debugger has too many requests waiting", .{}),
+    };
+}
+
+/// Starts the session again: the adapter's `restart`, else stopped and
+/// started once it has ended.
+pub fn restart(v: *View) error{OutOfMemory}!void {
+    const d = v.debugging orelse return v.say(.info, "Nothing is being debugged", .{});
+    if (d.session.state == .idle) return v.say(.info, "Nothing is being debugged", .{});
+    d.session.restart() catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Unsupported => {
+            d.restart_after = true;
+            try d.session.stop(true);
+        },
+        error.NotRunning, error.Busy => {},
+        error.TooMany => v.say(.warning, "The debugger has too many requests waiting", .{}),
+    };
 }
 
 fn modifiedAt(ctx: *anyopaque, path: []const u8) bool {

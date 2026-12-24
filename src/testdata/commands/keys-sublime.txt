@@ -66,10 +66,12 @@ Ctrl+Right	{"move":{"motion":"word_right","extend":false}}
 Ctrl+S	save
 Ctrl+Shift+0	window_zoom_reset
 Ctrl+Shift+Alt+A	unstage_change
+Ctrl+Shift+D	toggle_run_and_debug
 Ctrl+Shift+E	focus_explorer
 Ctrl+Shift+End	{"move":{"motion":"doc_end","extend":true}}
 Ctrl+Shift+Equal	window_zoom_in
 Ctrl+Shift+F	open_project_search
+Ctrl+Shift+F5	restart_debugging
 Ctrl+Shift+G	toggle_source_control
 Ctrl+Shift+Grave	new_terminal
 Ctrl+Shift+Home	{"move":{"motion":"doc_start","extend":true}}
@@ -100,10 +102,13 @@ Down	{"move":{"motion":"down","extend":false}}
 End	{"move":{"motion":"line_end","extend":false}}
 Enter	{"insert":{"text":"\n"}}
 Escape	{"collapse":{}}
+F10	step_over
+F11	step_into
 F12	go_to_definition
 F2	rename_symbol
 F3	{"find_next":{}}
 F4	{"next_problem":{}}
+F5	continue_debugging
 Home	{"move":{"motion":"line_start","extend":false}}
 Left	{"move":{"motion":"left","extend":false}}
 Right	{"move":{"motion":"right","extend":false}}
@@ -116,9 +121,11 @@ Shift+Delete	cut
 Shift+Down	{"move":{"motion":"down","extend":true}}
 Shift+End	{"move":{"motion":"line_end","extend":true}}
 Shift+Enter	{"insert":{"text":"\n"}}
+Shift+F11	step_out
 Shift+F12	find_references
 Shift+F3	{"find_previous":{}}
 Shift+F4	{"previous_problem":{}}
+Shift+F5	stop_debugging
 Shift+Home	{"move":{"motion":"line_start","extend":true}}
 Shift+Insert	paste
 Shift+Left	{"move":{"motion":"left","extend":true}}
@@ -136,6 +143,7 @@ shortcut close_all_tabs	Ctrl+K Ctrl+W
 shortcut close_tab	Ctrl+W
 shortcut code_actions	Ctrl+Period
 shortcut collapse	Escape
+shortcut continue_debugging	F5
 shortcut copy	Ctrl+C
 shortcut cut	Ctrl+X
 shortcut delete	Backspace
@@ -184,6 +192,7 @@ shortcut redo	Ctrl+Shift+Z
 shortcut rename_symbol	F2
 shortcut reopen_closed_tab	Ctrl+Shift+T
 shortcut replace_in_selections	Ctrl+K R
+shortcut restart_debugging	Ctrl+Shift+F5
 shortcut revert_change	Ctrl+Alt+Z
 shortcut save	Ctrl+S
 shortcut save	Ctrl+S
@@ -200,12 +209,17 @@ shortcut split_lines	Ctrl+Shift+L
 shortcut split_selections	Ctrl+K Shift+S
 shortcut stage_change	Ctrl+Alt+A
 shortcut stage_file	Ctrl+K Alt+A
+shortcut step_into	F11
+shortcut step_out	Shift+F11
+shortcut step_over	F10
+shortcut stop_debugging	Shift+F5
 shortcut switch_tab	Ctrl+Tab
 shortcut switch_tab_back	Ctrl+Shift+Tab
 shortcut title_case	Ctrl+K T
 shortcut toggle_explorer	Ctrl+K Ctrl+B
 shortcut toggle_output	Ctrl+K Ctrl+H
 shortcut toggle_panel	Ctrl+J
+shortcut toggle_run_and_debug	Ctrl+Shift+D
 shortcut toggle_source_control	Ctrl+Shift+G
 shortcut toggle_tab_moves_focus	Ctrl+M
 shortcut toggle_terminal	Ctrl+Grave

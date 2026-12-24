@@ -1,4 +1,5 @@
 abort_operation	fields=true terminal=false edits=false
+add_watch	fields=false terminal=false edits=false
 close_all_tabs	fields=true terminal=false edits=false
 close_other_tabs	fields=true terminal=false edits=false
 close_tab	fields=true terminal=false edits=false
@@ -40,9 +41,11 @@ command undo	fields=false terminal=false edits=true
 command unique_selections	fields=false terminal=false edits=true
 command upper_case	fields=false terminal=false edits=true
 commit	fields=true terminal=false edits=false
+continue_debugging	fields=false terminal=false edits=false
 continue_operation	fields=true terminal=false edits=false
 copy	fields=false terminal=false edits=true
 cut	fields=false terminal=false edits=true
+edit_breakpoint_here	fields=false terminal=false edits=true
 fetch	fields=true terminal=false edits=false
 find_references	fields=false terminal=false edits=true
 focus_explorer	fields=true terminal=true edits=false
@@ -78,6 +81,7 @@ open_project_search	fields=true terminal=true edits=false
 open_replace	fields=true terminal=false edits=false
 open_settings	fields=true terminal=true edits=false
 paste	fields=false terminal=false edits=true
+pause_debugging	fields=false terminal=false edits=false
 peek_definition	fields=false terminal=false edits=false
 pipe_selections	fields=false terminal=false edits=false
 previous_change	fields=true terminal=false edits=false
@@ -94,6 +98,7 @@ reload_plugins	fields=true terminal=false edits=false
 remove_all_breakpoints	fields=false terminal=false edits=false
 rename_symbol	fields=false terminal=false edits=true
 reopen_closed_tab	fields=true terminal=false edits=false
+restart_debugging	fields=false terminal=false edits=false
 restrict_folder	fields=true terminal=false edits=false
 revert_change	fields=true terminal=false edits=false
 revert_file	fields=true terminal=false edits=false
@@ -118,6 +123,9 @@ stash	fields=true terminal=false edits=false
 stash_apply	fields=true terminal=false edits=false
 stash_drop	fields=true terminal=false edits=false
 stash_pop	fields=true terminal=false edits=false
+step_into	fields=false terminal=false edits=false
+step_out	fields=false terminal=false edits=false
+step_over	fields=false terminal=false edits=false
 stop_debugging	fields=false terminal=false edits=false
 switch_branch	fields=true terminal=false edits=false
 switch_tab	fields=true terminal=true edits=false
@@ -132,6 +140,7 @@ toggle_outline	fields=true terminal=false edits=false
 toggle_output	fields=true terminal=true edits=false
 toggle_panel	fields=true terminal=true edits=false
 toggle_problems	fields=true terminal=true edits=false
+toggle_run_and_debug	fields=true terminal=false edits=false
 toggle_source_control	fields=true terminal=false edits=false
 toggle_tab_moves_focus	fields=true terminal=false edits=false
 toggle_terminal	fields=true terminal=true edits=false

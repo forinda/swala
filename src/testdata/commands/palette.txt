@@ -4,6 +4,7 @@ accept_current	Merge Conflict: Accept Current
 accept_incoming	Merge Conflict: Accept Incoming
 add_cursor	Add Cursor Below
 add_next_match	Add Next Occurrence
+add_watch	Add Watch Expression…
 align_selections	Align Selections
 close_all_tabs	Close All Tabs
 close_other_tabs	Close Other Tabs
@@ -14,9 +15,11 @@ collapse	Keep First Selection
 collapse_explorer	Explorer: Collapse All
 commit	Git: Commit
 compare_conflict	Merge Conflict: Compare Current and Incoming
+continue_debugging	Continue
 continue_operation	Git: Continue
 delete	Delete Left
 drop_matching	Drop Selections Matching
+edit_breakpoint_here	Edit Breakpoint…
 fetch	Git: Fetch
 find_next	Find Next
 find_previous	Find Previous
@@ -69,6 +72,7 @@ open_file	Open File…
 open_folder	Open Folder…
 open_launch_json	Open launch.json
 open_settings	Open Settings
+pause_debugging	Pause
 peek_definition	Peek Definition
 pipe_selections	Selection: Pipe Through Command…
 previous_change	Go to Previous Change
@@ -89,6 +93,7 @@ remove_all_breakpoints	Remove All Breakpoints
 rename_symbol	Rename Symbol
 reopen_closed_tab	Reopen Closed Tab
 replace_in_selections	Replace in Selections
+restart_debugging	Restart Debugging
 restrict_folder	Restrict Folder
 reverse_selections	Reverse Selections
 revert_change	Revert Change
@@ -122,6 +127,9 @@ stash	Git: Stash…
 stash_apply	Git: Apply Latest Stash
 stash_drop	Git: Drop Latest Stash…
 stash_pop	Git: Pop Latest Stash
+step_into	Step Into
+step_out	Step Out
+step_over	Step Over
 stop_debugging	Stop Debugging
 switch_branch	Switch Branch…
 switch_tab	Switch to Last Used Tab
@@ -137,6 +145,7 @@ toggle_outline	Toggle Outline
 toggle_output	Toggle Output
 toggle_panel	Toggle Panel
 toggle_problems	Toggle Problems
+toggle_run_and_debug	Toggle Run and Debug
 toggle_source_control	Toggle Source Control
 toggle_tab_moves_focus	Toggle Tab Key Moves Focus
 toggle_terminal	View: Toggle Terminal

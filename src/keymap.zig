@@ -597,6 +597,15 @@ pub const Keymap = struct {
                 .{ "ctrl+t", null },                                           .{ "ctrl+alt+shift+n", .go_to_workspace_symbol },
                 .{ "ctrl+shift+i", null },                                     .{ "ctrl+alt+l", .format_document },
                 .{ "f9", null },                                               .{ "ctrl+f8", .toggle_breakpoint },
+                // Its debugger's keys (#326).
+                .{ "f5", null },                                               .{ "f10", null },
+                .{ "f11", null },                                              .{ "shift+f11", null },
+                .{ "shift+f5", null },                                         .{ "ctrl+shift+f5", null },
+                .{ "ctrl+shift+d", null },                                     .{ "shift+f9", .start_debugging },
+                .{ "f9", .continue_debugging },                                .{ "f8", .step_over },
+                .{ "f7", .step_into },                                         .{ "shift+f8", .step_out },
+                .{ "ctrl+f2", .stop_debugging },                               .{ "ctrl+f5", .restart_debugging },
+                .{ "alt+5", .toggle_run_and_debug },
             },
             // Sublime Text's Linux keymap.
             .sublime => &.{
