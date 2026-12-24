@@ -295,6 +295,8 @@ publish() {
         (cd "$scratch/dist" && ls -l && cat SHA256SUMS && for f in *.tar.gz; do tar -tzvf "$f"; done)
     fi
     run gh release create "$tag" --verify-tag --title "swala $tag" --notes-file "$notes" "$scratch"/dist/*
+    # The workflow's next step rebuilds the website for it (swala #493).
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "released=$tag" >>"$GITHUB_OUTPUT"; fi
 }
 
 # The empty tree: what the first commit's files were added to.
