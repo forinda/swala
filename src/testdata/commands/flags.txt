@@ -76,6 +76,7 @@ next_change	fields=true terminal=false edits=false
 next_tab	fields=true terminal=true edits=false
 open_diff	fields=true terminal=false edits=false
 open_file	fields=true terminal=false edits=false
+open_file_from_diff	fields=true terminal=false edits=false
 open_find	fields=true terminal=false edits=false
 open_folder	fields=true terminal=false edits=false
 open_launch_json	fields=false terminal=false edits=false

@@ -354,6 +354,9 @@ pub const View = struct {
     /// page that held it (Review Changes) closed from outside a frame,
     /// by `swala --remote`'s `open`.
     focus_text: bool = false,
+    /// The keys to the text next frame whatever holds them (#489 review:
+    /// a file opened from a side bar list).
+    focus_text_now: bool = false,
     /// Runs notebook cells (#321): a kernel's client; none, running
     /// says so (`view/notebook_view.zig`).
     notebook_runner: ?@import("view/notebook_view.zig").Runner = null,
@@ -1543,6 +1546,8 @@ pub const View = struct {
         notice_h += try @import("view/suggest_bar.zig").build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         notice_h += try @import("view/download_bar.zig").build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         var moved = try v.takeEvents(f, click_id);
+        // Set again if this frame builds the diff's rows (F6, #489 review).
+        v.diff_view.listed = false;
         if (try v.buildChrome(f, menu_rect, area, notice_h, click_id)) moved = true;
         // The explorer under the folder's name: what's open (#164).
         if (side) |sr| {
@@ -1698,12 +1703,18 @@ pub const View = struct {
             try f.draw(.{ .rect = .{ .bounds = page, .color = f.theme.colors.background } });
             if (try @import("view/diff_view.zig").build(v, f, metrics, page)) |line| {
                 // Enter on a row: that line in the text, the keys there.
-                const at = v.lines.start(line);
+                const at = v.lines.start(@min(line, v.lines.count() -| 1));
                 try v.run(.{ .select = .{ .tail = at, .head = at } });
+                v.reveal_editor = v.editor; // in view (#489)
                 f.focus(here_id);
                 f.redrawIn(0);
             } else if (!v.diff_view.shown) f.focus(here_id);
         } else try v.drawText(f, metrics, here, notice_h, here_id, moved);
+        if (v.focus_text_now) {
+            v.focus_text_now = false;
+            v.focus_text = false;
+            f.focus(here_id);
+        }
         if (v.focus_text) {
             v.focus_text = false;
             // Unless something took the keys since: none built this

@@ -1521,10 +1521,15 @@ fn panelLabel(v: *View, buf: *[80]u8) []const u8 {
 /// order: side bar, editor, panel, status bar; null with only one.
 // ponytail: a region gets its main control, not the one focused last in it.
 pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
-    var ids: [9]zui.Id = undefined;
+    var ids: [11]zui.Id = undefined;
     var n: usize = 0;
     if (v.explorer.shown and v.explorer.list_id != .none) {
         ids[n] = v.explorer.list_id;
+        n += 1;
+    }
+    // Source Control in the side bar's place (#489).
+    if (v.scm.shown and v.scm.list_id != .none) {
+        ids[n] = v.scm.list_id;
         n += 1;
     }
     // The Run and Debug view in the side bar's place (#326 review).
@@ -1537,7 +1542,8 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
         ids[n] = v.plugins_state.list_id;
         n += 1;
     }
-    ids[n] = text_id;
+    // The editor: the diff's rows while it's in the text's place (#489).
+    ids[n] = if (v.diff_view.shown and v.diff_view.listed) v.diff_view.list_id else text_id;
     n += 1;
     // The bottom panel's tabs, then its panel (#369).
     if (v.dock.open and v.dock.strip_id != .none) {
@@ -1565,7 +1571,8 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
         n += 1;
     }
     if (n == 1) return null;
-    const here = std.mem.indexOfScalar(zui.Id, ids[0..n], at) orelse std.mem.indexOfScalar(zui.Id, ids[0..n], text_id).?; // elsewhere: as from the text
+    const editor = if (v.diff_view.shown and v.diff_view.listed) v.diff_view.list_id else text_id;
+    const here = std.mem.indexOfScalar(zui.Id, ids[0..n], at) orelse std.mem.indexOfScalar(zui.Id, ids[0..n], editor).?; // elsewhere: as from the editor
     return ids[if (back) (here + n - 1) % n else (here + 1) % n];
 }
 

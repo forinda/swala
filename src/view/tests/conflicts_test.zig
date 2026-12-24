@@ -141,6 +141,8 @@ test "conflicts (#429): Compare shows the two sides in the diff view, Split; Ent
     try h.init("x\n" ++ "<<<<<<< HEAD\nsame\nours\n=======\nsame\ntheirs\n>>>>>>> feat\n");
     defer h.deinit();
     try wide(&h);
+    // A diff shown before of another file's (#489 review): Compare still shows.
+    h.view.diff_view.of = 999;
     h.clickNode(.button, "Compare");
     try h.frame();
     try h.frame();

@@ -36,6 +36,8 @@ pub const SourceControl = struct {
     shown: bool = false,
     /// To be read again: `poll` starts a read.
     stale: bool = true,
+    /// The last press on a row, for a double click (#489).
+    last_press: ?struct { row: usize, ms: u32 } = null,
     /// The last status read; null before the first.
     status: ?Read = null,
     /// The read under way, on a thread of its own.
@@ -491,6 +493,8 @@ pub const SourceControl = struct {
     pub const Outcome = union(enum) {
         /// A file chosen: opened with its changes (#24).
         open: []const u8,
+        /// A file double-clicked or Alt+Entered (#489): its text, no diff.
+        open_text: []const u8,
         /// A row's button (#420), for the file at this path.
         stage: File,
         unstage: File,
@@ -797,7 +801,12 @@ pub const SourceControl = struct {
                 return null;
             }
         };
-        const picked = res.pressed orelse res.activated orelse return null;
+        // Alt+Enter on the list (#489): zui's list leaves keys with Alt
+        // held to the app.
+        const alt_enter = for (f.events, 0..) |e, n| {
+            if (e == .key and e.key.pressed and !e.key.repeat and e.key.sym == .enter and e.key.mods.alt and !e.key.mods.ctrl and f.targets.len == f.events.len and f.targets[n] == s.list_id) break true;
+        } else false;
+        const picked = res.pressed orelse res.activated orelse (if (alt_enter) s.selected else return null);
         if (picked >= shown.len) return null;
         const r = s.rows()[shown[picked]];
         // A group's header folds or unfolds it.
@@ -816,7 +825,19 @@ pub const SourceControl = struct {
             const w = st.worktrees[k];
             return .{ .open_worktree = .{ .path = try f.arena.dupe(u8, w.path), .unopenable = w.prunable or w.bare, .current = st.current_worktree == k } };
         }
-        return .{ .open = try f.arena.dupe(u8, r.full) };
+        // A double click (two presses on one row within the desktop's
+        // time, by the events' clock) or Alt+Enter: the text (#489).
+        var text = false;
+        if (res.pressed) |k| {
+            var ms: u32 = 0;
+            for (f.events) |e| if (e == .pointer_button and e.pointer_button.pressed and e.pointer_button.button == .left) {
+                ms = e.pointer_button.time;
+            };
+            text = if (s.last_press) |lp| lp.row == k and ms -% lp.ms <= (f.system.double_click_ms orelse 400) else false;
+            s.last_press = if (text) null else .{ .row = k, .ms = ms };
+        } else if (alt_enter) text = true;
+        const path = try f.arena.dupe(u8, r.full);
+        return if (text) .{ .open_text = path } else .{ .open = path };
     }
 
     /// A stash's row (#431): its message, when it was made, and on the
