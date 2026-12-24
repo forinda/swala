@@ -66,6 +66,9 @@ pub const commands = [_]Spec{
         .title = "Toggle Panel",
         .description = "Show or hide the bottom panel, on the tab shown last (the terminal included).",
         .run = simple(View.togglePanel),
+        // Its last tab may be the terminal: a shell taking the keys, the
+        // person's alone, as `toggle_terminal`.
+        .who = .person,
         .in_fields = true,
         .over_terminal = true,
         .keys = &.{"ctrl+j"},
@@ -75,6 +78,7 @@ pub const commands = [_]Spec{
         .title = "Toggle Maximized Panel",
         .description = "Give the bottom panel the text's room, or give it back (shows the panel on its last tab when hidden).",
         .run = simple(View.toggleMaximizedPanel),
+        .who = .person,
         .in_fields = true,
         .over_terminal = true,
     },
