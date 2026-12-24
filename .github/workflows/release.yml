@@ -33,9 +33,20 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
       - name: Publish a merged release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh auth setup-git && tools/release.sh publish
+      # The website's install page lists the releases (read at its build):
+      # its Netlify build hook, a secret, rebuilds it. A failure here only
+      # warns: the release is out either way.
+      - name: Rebuild the website for the release
+        if: steps.publish.outputs.released != ''
+        env:
+          HOOK: ${{ secrets.NETLIFY_BUILD_HOOK }}
+        run: |
+          if [ -z "$HOOK" ]; then echo "NETLIFY_BUILD_HOOK isn't set: the website isn't rebuilt"; exit 0; fi
+          curl -fsS -X POST --max-time 30 "$HOOK" >/dev/null || echo "::warning::The website's build hook failed: rebuild it by hand (Netlify, Deploys, Trigger deploy)."
       - name: Open or update the release pull request
         env:
           GH_TOKEN: ${{ github.token }}
