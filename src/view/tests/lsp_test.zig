@@ -558,6 +558,28 @@ test "lsp (#484 review): a Ctrl+hover card's file goes when Ctrl is let go with 
     try std.testing.expect(nodeOf(&r.ui, .tab, "b.zig") != null);
 }
 
+test "lsp (#484 review): a Ctrl+hover card's file that Peek then shows stays when Ctrl is let go" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    const b = try previewB(&r);
+    const def = try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":10}},\"end\":{{\"line\":0,\"character\":13}}}}}}", .{b});
+    try r.view.editor.run(7, .{ .select = .{ .tail = 26, .head = 26 } });
+    _ = try commands.run(&r.view, r.arena.allocator(), 7, "peek_definition", null);
+    try r.frame();
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    _ = nodeOf(&r.ui, .region, "Peek: b.zig, line 1") orelse return error.TestNoPeek;
+    r.w.inject(.{ .pointer_motion = .{ .x = 1, .y = 1 } });
+    try r.frame();
+    r.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{}, .pressed = false } });
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(r.files.find(b) != null);
+    _ = nodeOf(&r.ui, .region, "Peek: b.zig, line 1") orelse return error.TestNoPeek;
+}
+
 test "lsp (#484 review): the window losing the keys forgets Ctrl held" {
     var r: LspRig = undefined;
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;

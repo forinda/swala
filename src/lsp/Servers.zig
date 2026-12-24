@@ -1666,7 +1666,11 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
                 if (!asked.preview) s.notice = .{ .severity = .warning, .text = "The definition's file couldn't be opened." };
                 return;
             };
-            if (asked.preview and !was_open) o.preview_only = true;
+            // A Ctrl+hover's file kept only for its card; a jump or a
+            // peek reusing it holds it from then on.
+            if (asked.preview) {
+                if (!was_open) o.preview_only = true;
+            } else o.preview_only = false;
             const text = &o.doc.editor.buffer.text;
             j.start = position.offset(text, d.range.start, sv.client.caps.encoding);
             j.end = @max(j.start, position.offset(text, d.range.end, sv.client.caps.encoding));
