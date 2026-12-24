@@ -81,6 +81,13 @@ pub const Said = union(enum) {
     ended: ?i64,
     /// Over badly, in words.
     failed: []const u8,
+    /// A hover's evaluation answered (#327), for the pause and frame it
+    /// was asked in: the value, or why not (`ok` false).
+    evaluated: struct { token: u64, ok: bool, result: []const u8, type: []const u8 = "", expandable: bool = false },
+    /// The adapter asks for its program run in a terminal (#327): to be
+    /// answered through `answerRun` with `token`. Its strings are the
+    /// frame's: copied by whoever runs it.
+    run_in_terminal: struct { token: u64, request: dap.RunRequest },
 };
 
 pub const StartError = error{ OutOfMemory, Busy, NotFound, NotThere, Failed, Refused };
@@ -129,10 +136,50 @@ watches: std.ArrayList([]const u8) = .empty,
 expanded: std.ArrayList([]const u8) = .empty,
 /// Moves when the watch list changes: an older list's answers dropped.
 watch_gen: u64 = 0,
+/// The Debug Console's transcript (#327; the view's): the debuggee's
+/// output and each evaluation, in the order they came.
+console: ?*Output = null,
+/// Counts evaluations and runs: their tokens.
+tokens: u64 = 0,
+/// The last `max_results` evaluations (gpa), for agents.
+evaluations: std.ArrayList(Evaluation) = .empty,
+/// A `runInTerminal` waiting for the terminal (one at a time).
+run_waiting: ?struct { token: u64, seq: i64, since: ?i64 = null } = null,
 
 pub const max_watches = 64;
 pub const max_watch = 1024;
 pub const max_expanded = 64;
+/// An expression typed in the console (#327), a hover's, a result kept.
+pub const max_expression = 4096;
+pub const max_hover_expression = 256;
+pub const max_result = 64 << 10;
+/// Evaluations kept for agents (`json`'s `evaluations`).
+pub const max_results = 32;
+/// The terminal's time to start a `runInTerminal`'s program.
+pub const run_ms = dap.request_ms;
+/// The Debug Console's channel in its `Output`.
+pub const console_channel = "Debug Console";
+
+/// Where an evaluation runs: the console's, or the pointer's.
+pub const Context = enum { repl, hover };
+
+/// One evaluation, as agents read it.
+pub const Evaluation = struct {
+    token: u64,
+    expression: []const u8,
+    /// Null while it waits.
+    result: ?[]const u8 = null,
+    why: ?[]const u8 = null,
+    type: []const u8 = "",
+    expandable: bool = false,
+
+    fn deinit(e: *Evaluation, gpa: std.mem.Allocator) void {
+        gpa.free(e.expression);
+        if (e.result) |x| gpa.free(x);
+        if (e.why) |x| gpa.free(x);
+        gpa.free(e.type);
+    }
+};
 
 pub const Step = enum {
     @"continue",
@@ -147,7 +194,7 @@ const Want = struct {
     /// The pause's `epoch` and the `watch_gen` when asked.
     epoch: u64 = 0,
     watch_gen: u64 = 0,
-    what: union(enum) { threads, stack, scopes, variables: u32, evaluate: u32, step: Step, restart },
+    what: union(enum) { threads, stack, scopes, variables: u32, evaluate: u32, step: Step, restart, repl: u64, hover: u64 },
 };
 
 pub fn init(gpa: std.mem.Allocator) Session {
@@ -172,6 +219,8 @@ pub fn deinit(s: *Session) void {
     s.watches.deinit(s.gpa);
     s.clearExpanded();
     s.expanded.deinit(s.gpa);
+    for (s.evaluations.items) |*e| e.deinit(s.gpa);
+    s.evaluations.deinit(s.gpa);
     s.sending.deinit(s.gpa);
     s.sent.deinit(s.gpa);
     s.arena.deinit();
@@ -213,7 +262,15 @@ pub fn start(s: *Session, launcher: dap.Launch, argv: []const []const u8, r: lau
     s.state = .starting;
 }
 
+/// The evaluations kept dropped (a folder switch: they're its).
+pub fn forgetEvaluations(s: *Session) void {
+    for (s.evaluations.items) |*e| e.deinit(s.gpa);
+    s.evaluations.clearRetainingCapacity();
+}
+
 fn reset(s: *Session) void {
+    // A session's evaluations its own: none of the last one's kept.
+    s.forgetEvaluations();
     s.sending.clearRetainingCapacity();
     s.sent.clearRetainingCapacity();
     _ = s.arena.reset(.retain_capacity);
@@ -227,6 +284,7 @@ fn reset(s: *Session) void {
     s.dropPause();
     s.wants.clearRetainingCapacity();
     s.stepping = false;
+    s.run_waiting = null;
 }
 
 fn dropPause(s: *Session) void {
@@ -381,9 +439,120 @@ pub fn setWatches(s: *Session, expressions: []const []const u8) error{OutOfMemor
     if (s.pause != null) try s.evaluateWatches();
 }
 
+fn getStr(v: std.json.Value, key: []const u8) ?[]const u8 {
+    if (v != .object) return null;
+    const x = v.object.get(key) orelse return null;
+    return if (x == .string) x.string else null;
+}
+
+fn refOf(v: std.json.Value) i64 {
+    if (v != .object) return 0;
+    const x = v.object.get("variablesReference") orelse return 0;
+    return if (x == .integer and x.integer > 0 and x.integer < (1 << 31)) x.integer else 0;
+}
+
+fn cleanTo(arena: std.mem.Allocator, text: []const u8, max: usize) error{OutOfMemory}![]const u8 {
+    return @import("../decorations.zig").clean(arena, text, max);
+}
+
+pub const EvaluateError = error{ OutOfMemory, NotRunning, TooLong, TooMany, Unsupported };
+
+/// Evaluates `expression` in the frame shown (none while running):
+/// `.repl` echoed into the console and answered there (and kept for
+/// agents); `.hover` answered as `Said.evaluated`, for that pause and
+/// frame only, and only when the adapter does hovers. The token.
+pub fn evaluate(s: *Session, expression: []const u8, context: Context) EvaluateError!u64 {
+    if (s.state != .running and s.state != .stopped) return error.NotRunning;
+    const max: usize = if (context == .hover) max_hover_expression else max_expression;
+    if (expression.len == 0 or expression.len > max) return error.TooLong;
+    if (context == .hover and !s.client.caps.evaluate_for_hovers) return error.Unsupported;
+    const token = s.tokens + 1;
+    const frame_id: ?i64 = if (s.paused()) |p| (if (p.shown()) |f| f.id else null) else null;
+    const what: @FieldType(Want, "what") = if (context == .hover) .{ .hover = token } else .{ .repl = token };
+    if (context == .repl) {
+        // Room first: nothing asked if it can't be kept.
+        try s.evaluations.ensureUnusedCapacity(s.gpa, 1);
+        const owned = try s.gpa.dupe(u8, expression);
+        errdefer s.gpa.free(owned);
+        const t = try s.gpa.dupe(u8, "");
+        errdefer s.gpa.free(t);
+        s.ask("evaluate", .{ .expression = expression, .frameId = frame_id, .context = @tagName(context) }, what) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.TooMany => error.TooMany,
+        };
+        if (s.evaluations.items.len >= max_results) {
+            var old = s.evaluations.orderedRemove(0);
+            old.deinit(s.gpa);
+        }
+        s.evaluations.appendAssumeCapacity(.{ .token = token, .expression = owned, .type = t });
+        if (s.console) |c| {
+            const shown = if (std.mem.indexOfScalar(u8, expression, '\n') == null) expression else "(several lines)";
+            c.append(console_channel, "> ");
+            c.append(console_channel, shown);
+            c.append(console_channel, "\n");
+        }
+    } else s.ask("evaluate", .{ .expression = expression, .frameId = frame_id, .context = @tagName(context) }, what) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.TooMany => error.TooMany,
+    };
+    s.tokens = token;
+    return token;
+}
+
+fn answeredRepl(s: *Session, arena: std.mem.Allocator, token: u64, ok: bool, message: []const u8, body: ?std.json.Value) error{OutOfMemory}!void {
+    const result = if (body) |b| getStr(b, "result") else null;
+    const shown = if (ok and result != null)
+        try cleanTo(arena, result.?, max_result)
+    else
+        try std.fmt.allocPrint(arena, "Error: {s}", .{if (message.len > 0) try cleanTo(arena, message, max_result) else "no value"});
+    if (s.console) |c| {
+        c.append(console_channel, shown);
+        c.append(console_channel, "\n");
+    }
+    for (s.evaluations.items) |*e| if (e.token == token) {
+        if (ok and result != null) {
+            e.result = try s.gpa.dupe(u8, shown);
+            const t = try s.gpa.dupe(u8, try cleanTo(arena, getStr(body.?, "type") orelse "", Pause.max_type));
+            s.gpa.free(e.type);
+            e.type = t;
+            e.expandable = refOf(body.?) != 0;
+        } else e.why = try s.gpa.dupe(u8, shown["Error: ".len..]);
+        break;
+    };
+}
+
+/// The terminal's answer to `Said.run_in_terminal`'s `token`: the
+/// process started, or why not. A token not waited for is dropped.
+pub fn answerRun(s: *Session, token: u64, result: union(enum) { pid: i64, failed: []const u8 }) error{OutOfMemory}!void {
+    const w = s.run_waiting orelse return;
+    if (w.token != token) return;
+    s.run_waiting = null;
+    switch (result) {
+        .pid => |pid| try s.client.answer(w.seq, "runInTerminal", true, "", .{ .processId = pid }),
+        .failed => |why_| try s.client.answer(w.seq, "runInTerminal", false, why_, null),
+    }
+    s.client.writable();
+}
+
 /// What came back for `w`.
 fn answered(s: *Session, arena: std.mem.Allocator, w: Want, ok: bool, message: []const u8, body: ?std.json.Value, said: *std.ArrayList(Said)) error{OutOfMemory}!void {
     switch (w.what) {
+        .repl => |token| return s.answeredRepl(arena, token, ok, message, body),
+        .hover => |token| {
+            // For the pause and frame it was asked in only.
+            const p = s.paused() orelse return;
+            if (p.serial != w.serial or p.epoch != w.epoch) return;
+            const why_ = if (message.len > 0) try clean(arena, message) else "no value";
+            const result = if (body) |b| getStr(b, "result") else null;
+            if (!ok or result == null) return said.append(arena, .{ .evaluated = .{ .token = token, .ok = false, .result = why_ } });
+            return said.append(arena, .{ .evaluated = .{
+                .token = token,
+                .ok = true,
+                .result = try cleanTo(arena, result.?, Pause.max_value),
+                .type = try cleanTo(arena, getStr(body.?, "type") orelse "", Pause.max_type),
+                .expandable = refOf(body.?) != 0,
+            } });
+        },
         .step => |k| {
             s.stepping = false;
             if (!ok) return said.append(arena, .{ .refused = try std.fmt.allocPrint(arena, "Couldn't {s}: {s}", .{ verb(k), if (message.len > 0) try clean(arena, message) else "the debugger refused it" }) });
@@ -471,7 +640,7 @@ fn answered(s: *Session, arena: std.mem.Allocator, w: Want, ok: bool, message: [
             }
         },
         .evaluate => |i| if (i < s.watches.items.len) try p.takeEvaluate(i, s.watches.items[i], ok, message, body),
-        .step, .restart => unreachable,
+        .step, .restart, .repl, .hover => unreachable,
     }
 }
 
@@ -512,6 +681,16 @@ pub fn poll(s: *Session, arena: std.mem.Allocator, now_ms: i64, bs: *Breakpoints
     try s.client.readable(arena, &heard);
     s.client.writable();
     try s.client.tick(now_ms, &heard, arena);
+    // A program the terminal didn't start in time: refused.
+    if (s.run_waiting) |*w| {
+        const since = w.since orelse now_ms;
+        w.since = since;
+        if (now_ms - since >= run_ms) {
+            const seq = w.seq;
+            s.run_waiting = null;
+            try s.client.answer(seq, "runInTerminal", false, "the terminal didn't start it in time", null);
+        }
+    }
     s.client.readErrors();
     if (s.client.errors.items.len > 0) {
         if (out) |o| o.append(channel, s.client.errors.items);
@@ -606,9 +785,21 @@ fn handle(s: *Session, arena: std.mem.Allocator, h: dap.Heard, bs: *Breakpoints,
         },
         .output => |o| if (!std.mem.eql(u8, o.category, "telemetry")) {
             if (out) |x| x.append(channel, o.text);
+            if (s.console) |c| c.append(console_channel, o.text);
+        },
+        .run_in_terminal => |req| {
+            if (s.run_waiting != null) return s.client.answer(req.seq, "runInTerminal", false, "a program is already being started", null);
+            const token = s.tokens + 1;
+            s.tokens = token;
+            s.run_waiting = .{ .token = token, .seq = req.seq };
+            try said.append(arena, .{ .run_in_terminal = .{ .token = token, .request = req } });
         },
         .exited => |e| s.exit_code = e.code,
-        .terminated => try s.client.disconnect(false),
+        .terminated => {
+            // Its program asked for isn't wanted any more (#327 review).
+            s.run_waiting = null;
+            try s.client.disconnect(false);
+        },
         .ended => {
             s.finish(bs);
             if (!s.failed_said) try said.append(arena, .{ .ended = s.exit_code });
@@ -647,6 +838,11 @@ fn setWhy(s: *Session, text: []const u8) void {
 
 fn finish(s: *Session, bs: *Breakpoints) void {
     bs.forgetSession();
+    // Unanswered, said so: agents don't wait on them.
+    for (s.evaluations.items) |*e| if (e.result == null and e.why == null) {
+        e.why = s.gpa.dupe(u8, "the session ended") catch null;
+    };
+    s.run_waiting = null;
     s.dropPause();
     s.wants.clearRetainingCapacity();
     s.stepping = false;
@@ -788,6 +984,7 @@ pub fn json(s: *const Session, arena: std.mem.Allocator) error{OutOfMemory}![]co
         .why = s.why(),
         .pause = pause_,
         .watches = s.watches.items,
+        .evaluations = s.evaluations.items,
     }, .{ .emit_null_optional_fields = false })});
 }
 
@@ -1270,4 +1467,146 @@ test "debug session (#326): an answer for the frame shown before, or for a watch
     try r.answer(ev[1], true, "{\"result\":\"old b\"}");
     try r.answer(ev[0], true, "{\"result\":\"old a\"}");
     try testing.expect(r.s.paused().?.watches[0] == .loading);
+}
+
+test "debug session (#327): a console evaluation in the frame shown, echoed and answered in the console in order with the output; kept for agents; refused idle, too long, a hover without the adapter's support" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    var console: Output = .init(testing.allocator);
+    defer console.deinit();
+    r.s.console = &console;
+    try testing.expectError(error.NotRunning, r.s.evaluate("x", .repl));
+    try running(&r);
+    // While running: no frame.
+    const t1 = try r.s.evaluate("x + 1", .repl);
+    try r.pump();
+    const e1 = (try only(r.a(), try r.f.received(), "evaluate"))[0];
+    const args = e1.object.get("arguments").?.object;
+    try testing.expectEqualStrings("x + 1", args.get("expression").?.string);
+    try testing.expectEqualStrings("repl", args.get("context").?.string);
+    try testing.expect(args.get("frameId") == null);
+    try r.send("{{\"seq\":5,\"type\":\"event\",\"event\":\"output\",\"body\":{{\"category\":\"stdout\",\"output\":\"hello\\n\"}}}}", .{});
+    try r.answer(e1, true, "{\"result\":\"4\",\"type\":\"i32\",\"variablesReference\":0}");
+    // Stopped: the frame shown's id; a failure said.
+    try stopWith(&r, two_frames);
+    _ = try r.f.received();
+    _ = try r.s.evaluate("nope", .repl);
+    try r.pump();
+    const e2 = (try only(r.a(), try r.f.received(), "evaluate"))[0];
+    try testing.expectEqual(11, e2.object.get("arguments").?.object.get("frameId").?.integer);
+    try r.answer(e2, false, "{}");
+    const got = (try console.read(testing.allocator, console_channel)).?;
+    defer testing.allocator.free(got.text);
+    try testing.expectEqualStrings("> x + 1\nhello\n4\n> nope\nError: no value\n", got.text);
+    try testing.expectEqual(1, t1);
+    try testing.expectEqualStrings("4", r.s.evaluations.items[0].result.?);
+    try testing.expectEqualStrings("i32", r.s.evaluations.items[0].type);
+    try testing.expectEqualStrings("no value", r.s.evaluations.items[1].why.?);
+    const j = try r.s.json(r.a());
+    try testing.expect(std.mem.indexOf(u8, j, "\"evaluations\":[{\"token\":1,\"expression\":\"x + 1\",\"result\":\"4\"") != null);
+    try testing.expectError(error.TooLong, r.s.evaluate("", .repl));
+    try testing.expectError(error.TooLong, r.s.evaluate(&@as([max_expression + 1]u8, @splat('a')), .repl));
+    try testing.expectError(error.Unsupported, r.s.evaluate("x", .hover));
+    // At most max_results kept.
+    for (0..max_results + 3) |_| _ = try r.s.evaluate("y", .repl);
+    try testing.expectEqual(max_results, r.s.evaluations.items.len);
+}
+
+test "debug session (#327): a hover's value for its pause and frame only; a console answer written after a step" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    var console: Output = .init(testing.allocator);
+    defer console.deinit();
+    r.s.console = &console;
+    const l = try r.started("{\"supportsConfigurationDoneRequest\":true,\"supportsEvaluateForHovers\":true}");
+    try r.send("{{\"seq\":2,\"type\":\"event\",\"event\":\"initialized\"}}", .{});
+    try r.answer(l, true, "null");
+    try stopWith(&r, two_frames);
+    _ = try r.f.received();
+    const tok = try r.s.evaluate("a.b", .hover);
+    try r.pump();
+    const h = (try only(r.a(), try r.f.received(), "evaluate"))[0];
+    try testing.expectEqualStrings("hover", h.object.get("arguments").?.object.get("context").?.string);
+    r.said.clearRetainingCapacity();
+    try r.answer(h, true, "{\"result\":\"3\",\"type\":\"i32\",\"variablesReference\":4}");
+    var seen = false;
+    for (r.said.items) |x| if (x == .evaluated) {
+        seen = true;
+        try testing.expectEqual(tok, x.evaluated.token);
+        try testing.expect(x.evaluated.ok and x.evaluated.expandable);
+        try testing.expectEqualStrings("3", x.evaluated.result);
+    };
+    try testing.expect(seen);
+    // Another frame before it comes: dropped.
+    _ = try r.s.evaluate("a.b", .hover);
+    try r.pump();
+    const h2 = (try only(r.a(), try r.f.received(), "evaluate"))[0];
+    try r.s.selectFrame(2);
+    _ = try r.f.received();
+    r.said.clearRetainingCapacity();
+    try r.answer(h2, true, "{\"result\":\"old\"}");
+    for (r.said.items) |x| try testing.expect(x != .evaluated);
+    // A console answer after a step: still written.
+    _ = try r.s.evaluate("z", .repl);
+    try r.pump();
+    const e = (try only(r.a(), try r.f.received(), "evaluate"))[0];
+    try r.s.step(.next);
+    try r.pump();
+    try r.answer((try only(r.a(), try r.f.received(), "next"))[0], true, "{}");
+    try r.answer(e, true, "{\"result\":\"9\"}");
+    const got = (try console.read(testing.allocator, console_channel)).?;
+    defer testing.allocator.free(got.text);
+    try testing.expect(std.mem.endsWith(u8, got.text, "> z\n9\n"));
+}
+
+test "debug session (#327): runInTerminal handed to the window once; answered with the process or why not; one at a time; not answered in time refused; dropped at the end" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try running(&r);
+    const run = "{{\"seq\":{d},\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"cwd\":\"/tmp\",\"args\":[\"/bin/echo\",\"hi\"]}}}}";
+    r.said.clearRetainingCapacity();
+    try r.send(run, .{70});
+    var token: u64 = 0;
+    for (r.said.items) |x| if (x == .run_in_terminal) {
+        token = x.run_in_terminal.token;
+        try testing.expectEqualStrings("/bin/echo", x.run_in_terminal.request.args[0]);
+    };
+    try testing.expect(token != 0);
+    // A second while it waits: refused at once.
+    try r.send(run, .{71});
+    const second = (try r.asked("runInTerminal"))[0];
+    try testing.expectEqual(71, second.object.get("request_seq").?.integer);
+    try testing.expect(!flagOf(second, "success"));
+    try r.s.answerRun(token, .{ .pid = 99 });
+    try r.pump();
+    const ans = (try r.asked("runInTerminal"))[0];
+    try testing.expectEqual(70, ans.object.get("request_seq").?.integer);
+    try testing.expectEqual(99, ans.object.get("body").?.object.get("processId").?.integer);
+    // A stale token: nothing.
+    try r.s.answerRun(token, .{ .pid = 1 });
+    try r.pump();
+    try testing.expectEqual(0, (try r.asked("runInTerminal")).len);
+    // Not started in time.
+    try r.send(run, .{72});
+    r.now += run_ms + 1;
+    try r.pump();
+    const late = (try r.asked("runInTerminal"))[0];
+    try testing.expectEqual(72, late.object.get("request_seq").?.integer);
+    try testing.expect(!flagOf(late, "success"));
+    // A failure in words.
+    r.said.clearRetainingCapacity();
+    try r.send(run, .{73});
+    for (r.said.items) |x| if (x == .run_in_terminal) {
+        token = x.run_in_terminal.token;
+    };
+    try r.s.answerRun(token, .{ .failed = "no such program" });
+    try r.pump();
+    const f = (try r.asked("runInTerminal"))[0];
+    try testing.expectEqualStrings("no such program", f.object.get("message").?.string);
 }

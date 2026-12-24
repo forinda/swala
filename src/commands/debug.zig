@@ -174,6 +174,32 @@ pub const commands = [_]Spec{
         .who = .trusted_folder,
     },
     .{
+        .name = "debug_evaluate",
+        .title = "Evaluate in Debug Console…",
+        .description = "Evaluate `expression` in the frame shown (none while running), as the Debug Console does: echoed and answered there. Answers the token; the result comes into debug_session's evaluations by it. With none at the window, the console's field takes the keys.",
+        .args = spec.schema(struct { expression: []const u8 = "" }),
+        .run = debugEvaluate,
+        // Code run in the debuggee: an agent's only in a trusted folder.
+        .who = .trusted_folder,
+    },
+    .{
+        .name = "toggle_debug_console",
+        .title = "Toggle Debug Console",
+        .description = "Show the Debug Console in the bottom panel (the program's output and expressions evaluated), its field with the keys, or close the panel when it shows.",
+        .run = spec.simple(toggleConsole),
+        .keys = &.{"ctrl+shift+y"},
+        .in_fields = true,
+        // The program may run in a terminal tab: the console a key away.
+        .over_terminal = true,
+        .redraw = true,
+    },
+    .{
+        .name = "clear_debug_console",
+        .title = "Clear Debug Console",
+        .description = "Empty the Debug Console.",
+        .run = spec.simple(clearConsole),
+    },
+    .{
         .name = "remove_watch",
         .title = null,
         .description = "Take out watch `index` (from 0). Answers the watches.",
@@ -191,7 +217,7 @@ pub const commands = [_]Spec{
     .{
         .name = "debug_session",
         .title = null,
-        .description = "The debug session as JSON: state (idle, starting, configuring, running, stopped, ending), name, type, stopped (reason, description, thread_id) while stopped, exit_code once told, why when it ended badly; while paused, pause: its serial, threads, frames (id, name, path, line, column), the frame shown, variables loaded (node, name, value, type, expandable, expanded, children) and watches (expression, node or why).",
+        .description = "The debug session as JSON: state (idle, starting, configuring, running, stopped, ending), name, type, stopped (reason, description, thread_id) while stopped, exit_code once told, why when it ended badly; while paused, pause: its serial, threads, frames (id, name, path, line, column), the frame shown, variables loaded (node, name, value, type, expandable, expanded, children) and watches (expression, node or why); evaluations: the last console evaluations (token, expression, result or why, type, expandable).",
         .run = session,
         .action = false,
     },
@@ -312,6 +338,44 @@ fn addWatch(v: *View, c: Call) Error!?[]const u8 {
     if (e.len > Session.max_watch or !std.unicode.utf8ValidateSlice(e)) return error.BadArguments;
     try run_debug.addWatch(v, e);
     return try run_debug.watchesJson(v, c.arena);
+}
+
+fn debugEvaluate(v: *View, c: Call) Error!?[]const u8 {
+    var e: []const u8 = "";
+    if (c.args.get("expression")) |x| {
+        if (x != .string) return error.BadArguments;
+        e = std.mem.trim(u8, x.string, " \t\r\n");
+    }
+    const d = try debugging.of(v);
+    if (e.len == 0) {
+        if (c.author != Buffer.local) return error.BadArguments;
+        d.console_listed = true;
+        v.problems.showConsole();
+        d.focus_field = true;
+        // The selection or the expression at the caret, ready to evaluate
+        // (the keyboard's way to what the pointer's rest shows).
+        if (d.field.items.len == 0) try debugging.fillFromCaret(v, d);
+        return null;
+    }
+    if (!std.unicode.utf8ValidateSlice(e)) return error.BadArguments;
+    const token = d.session.evaluate(e, .repl) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NotRunning => try refusal(c, "Nothing is being debugged"),
+        error.TooLong => try refusal(c, "The expression is too long"),
+        error.TooMany => try refusal(c, "The debugger has too many requests waiting"),
+        error.Unsupported => unreachable,
+    };
+    return try std.fmt.allocPrint(c.arena, "{{\"token\":{d}}}", .{token});
+}
+
+fn toggleConsole(v: *View) Error!void {
+    (try debugging.of(v)).console_listed = true;
+    v.problems.toggleConsole();
+}
+
+fn clearConsole(v: *View) Error!void {
+    const d = v.debugging orelse return;
+    d.console.clear(Session.console_channel);
 }
 
 fn removeWatch(v: *View, c: Call) Error!?[]const u8 {

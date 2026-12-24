@@ -89,6 +89,7 @@ Ctrl+Shift+T	reopen_closed_tab
 Ctrl+Shift+Tab	switch_tab_back
 Ctrl+Shift+V	markdown_preview_toggle
 Ctrl+Shift+X	show_plugins
+Ctrl+Shift+Y	toggle_debug_console
 Ctrl+Shift+Z	{"redo":{}}
 Ctrl+Space	trigger_completion
 Ctrl+T	go_to_workspace_symbol
@@ -220,6 +221,7 @@ shortcut switch_tab	Ctrl+Tab
 shortcut switch_tab_back	Ctrl+Shift+Tab
 shortcut title_case	Ctrl+K T
 shortcut toggle_breakpoint	F9
+shortcut toggle_debug_console	Ctrl+Shift+Y
 shortcut toggle_explorer	Ctrl+B
 shortcut toggle_output	Ctrl+K Ctrl+H
 shortcut toggle_panel	Ctrl+J

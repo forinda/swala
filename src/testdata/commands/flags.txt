@@ -1,5 +1,6 @@
 abort_operation	fields=true terminal=false edits=false
 add_watch	fields=false terminal=false edits=false
+clear_debug_console	fields=false terminal=false edits=false
 close_all_tabs	fields=true terminal=false edits=false
 close_other_tabs	fields=true terminal=false edits=false
 close_tab	fields=true terminal=false edits=false
@@ -45,6 +46,7 @@ continue_debugging	fields=false terminal=false edits=false
 continue_operation	fields=true terminal=false edits=false
 copy	fields=false terminal=false edits=true
 cut	fields=false terminal=false edits=true
+debug_evaluate	fields=false terminal=false edits=false
 edit_breakpoint_here	fields=false terminal=false edits=true
 fetch	fields=true terminal=false edits=false
 find_references	fields=false terminal=false edits=true
@@ -134,6 +136,7 @@ switch_worktree	fields=true terminal=false edits=false
 sync	fields=true terminal=false edits=false
 toggle_breakpoint	fields=false terminal=false edits=true
 toggle_conceal	fields=true terminal=false edits=false
+toggle_debug_console	fields=true terminal=true edits=false
 toggle_explorer	fields=true terminal=false edits=false
 toggle_maximized_panel	fields=true terminal=true edits=false
 toggle_outline	fields=true terminal=false edits=false

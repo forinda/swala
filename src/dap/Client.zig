@@ -26,9 +26,12 @@
 //! that can't be framed, a body that isn't a DAP message, or output it
 //! stops reading (`max_out`) ends the session: never the editor.
 // ponytail: Linux only, as the language servers' client (pipes and
-// sockets read with Linux's syscalls); the adapter's reverse requests
-// (`runInTerminal`, `startDebugging`) are refused until the terminal
-// takes them (E41).
+// sockets read with Linux's syscalls). Of the adapter's reverse requests
+// `runInTerminal` is heard (#327: `Heard.run_in_terminal`, answered by
+// `answer`), only from an adapter swala started: over TCP another local
+// user could be listening on the port (allowed once the listener's uid
+// is checked in /proc/net/tcp); `startDebugging` (child sessions) is
+// refused.
 
 const Client = @This();
 const std = @import("std");
@@ -88,6 +91,27 @@ pub const max_out = 64 << 20;
 pub const max_read = 4 << 20;
 /// Longest `output` event's text kept, in bytes (cut at a character).
 pub const max_output = 64 << 10;
+/// A `runInTerminal`'s bounds (#327): arguments, their bytes together,
+/// environment entries, the tab's title.
+pub const max_run_args = 256;
+pub const max_run_bytes = 256 << 10;
+pub const max_run_env = 256;
+pub const max_run_title = 128;
+
+/// An adapter's `runInTerminal`, checked: run `args` (the program first,
+/// never through a shell) in `cwd` with `env` over the environment.
+pub const RunRequest = struct {
+    seq: i64,
+    /// `kind: "external"`: swala has none; run in a tab all the same.
+    external: bool = false,
+    title: []const u8 = "",
+    /// Absolute.
+    cwd: []const u8,
+    /// At least one: the program.
+    args: []const []const u8,
+    /// A null value unsets.
+    env: []const struct { name: []const u8, value: ?[]const u8 } = &.{},
+};
 /// How long `initialize`, a TCP connection, `launch`/`attach`, any other
 /// request and `disconnect` may take, in milliseconds.
 pub const initialize_ms = 10_000;
@@ -114,6 +138,9 @@ pub const Heard = union(enum) {
     terminated,
     /// Any other event, its body as sent.
     event: struct { name: []const u8, body: ?std.json.Value = null },
+    /// The adapter asks for its program run in a terminal (#327): to be
+    /// answered by `answer` (`processId`) or refused.
+    run_in_terminal: RunRequest,
     /// Closed as asked (`disconnect`).
     ended,
     /// Closed otherwise: the adapter went away, broke the protocol or
@@ -158,6 +185,9 @@ out_limit: usize = max_out,
 /// read by `readErrors`, waits in `errors` to be taken.
 err: i32 = -1,
 errors: std.ArrayList(u8) = .empty,
+/// `initialize` says `supportsRunInTerminalRequest`, and the request is
+/// heard (#327): an adapter swala started, not one over TCP.
+run_in_terminal: bool = false,
 
 pub fn init(gpa: std.mem.Allocator) Client {
     return .{ .gpa = gpa };
@@ -185,6 +215,7 @@ pub fn start(c: *Client, launcher: Launch, argv: []const []const u8, adapter_id:
     c.from = p.from_server;
     c.err = p.errors;
     c.state = .initializing;
+    c.run_in_terminal = true;
     try c.initialize(adapter_id);
 }
 
@@ -226,6 +257,7 @@ pub fn connect(c: *Client, addr: std.Io.net.IpAddress, adapter_id: []const u8) C
         },
     };
     c.reset();
+    c.run_in_terminal = false;
     c.to = fd;
     c.from = fd;
     c.state = if (connected) .initializing else .connecting;
@@ -254,7 +286,7 @@ fn initialize(c: *Client, adapter_id: []const u8) error{OutOfMemory}!void {
         .columnsStartAt1 = true,
         .pathFormat = "path",
         .supportsVariableType = true,
-        .supportsRunInTerminalRequest = false,
+        .supportsRunInTerminalRequest = c.run_in_terminal,
         .supportsStartDebuggingRequest = false,
     }, initialize_ms) catch |e| switch (e) {
         error.OutOfMemory => {
@@ -511,17 +543,25 @@ fn send(c: *Client, command: []const u8, arguments: anytype, timeout_ms: u32) Re
 }
 
 /// Answers the adapter's request `seq` (`command`) with a refusal.
-fn refuse(c: *Client, seq: i64, command: []const u8) error{OutOfMemory}!void {
+fn refuse(c: *Client, seq: i64, command: []const u8, reason: []const u8) error{OutOfMemory}!void {
+    return c.answer(seq, command, false, reason, null);
+}
+
+/// Answers the adapter's request `seq` (`command`): `body` on success,
+/// `message` (words) on a refusal. Nothing once the session is closed.
+pub fn answer(c: *Client, seq: i64, command: []const u8, success: bool, message: []const u8, body_value: anytype) error{OutOfMemory}!void {
+    if (c.to < 0) return;
     var body: std.Io.Writer.Allocating = .init(c.gpa);
     defer body.deinit();
     std.json.Stringify.value(.{
         .seq = c.next_seq,
         .type = "response",
         .request_seq = seq,
-        .success = false,
+        .success = success,
         .command = command,
-        .message = "swala doesn't do this yet",
-    }, .{}, &body.writer) catch return error.OutOfMemory;
+        .message = message,
+        .body = body_value,
+    }, .{ .emit_null_optional_fields = false }, &body.writer) catch return error.OutOfMemory;
     c.compact();
     try framing.write(c.gpa, &c.out, body.written());
     c.next_seq += 1;
@@ -578,14 +618,109 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
     if (std.mem.eql(u8, kind, "response")) return c.response(arena, msg, out);
     if (std.mem.eql(u8, kind, "event")) return c.event(arena, msg, out);
     if (std.mem.eql(u8, kind, "request")) {
-        // ponytail: runInTerminal and startDebugging refused until the
-        // terminal takes them (E41).
         const seq = int(msg, "seq") orelse return c.finish(.gone, "the adapter sent a request without a seq");
         const command = str(msg, "command") orelse "";
+        if (std.mem.eql(u8, command, "runInTerminal")) {
+            if (!c.run_in_terminal) return c.refuse(seq, command, "swala runs programs only for debuggers it started");
+            var reason: []const u8 = "";
+            if (try runRequest(arena, seq, get(msg, "arguments") orelse .null, &reason)) |req| return out.append(arena, .{ .run_in_terminal = req });
+            log.info("the adapter's runInTerminal refused: {s}", .{reason});
+            return c.refuse(seq, command, reason);
+        }
         log.info("the adapter asked for {s}; refused", .{cut(command, max_command)});
-        return c.refuse(seq, cut(command, max_command));
+        return c.refuse(seq, cut(command, max_command), "swala doesn't do this yet");
     }
     log.debug("the adapter sent a {s}; left alone", .{cut(kind, 32)});
+}
+
+/// A `runInTerminal`'s arguments checked into a `RunRequest`, in
+/// `arena`; null with `why` when refused.
+fn runRequest(arena: std.mem.Allocator, seq: i64, args: std.json.Value, reason: *[]const u8) error{OutOfMemory}!?RunRequest {
+    if (args != .object) {
+        reason.* = "its arguments aren't an object";
+        return null;
+    }
+    if (flag(args, "argsCanBeInterpretedByShell")) {
+        reason.* = "swala runs the arguments as a program, not through a shell";
+        return null;
+    }
+    const cwd = str(args, "cwd") orelse {
+        reason.* = "it names no folder to run in";
+        return null;
+    };
+    if (!std.fs.path.isAbsolute(cwd) or std.mem.indexOfScalar(u8, cwd, 0) != null) {
+        reason.* = "its folder isn't an absolute path";
+        return null;
+    }
+    const list = get(args, "args") orelse .null;
+    if (list != .array or list.array.items.len == 0) {
+        reason.* = "it names no program";
+        return null;
+    }
+    if (list.array.items.len > max_run_args) {
+        reason.* = "it has too many arguments";
+        return null;
+    }
+    const out = try arena.alloc([]const u8, list.array.items.len);
+    var bytes: usize = 0;
+    for (list.array.items, out) |x, *o| {
+        if (x != .string or std.mem.indexOfScalar(u8, x.string, 0) != null) {
+            reason.* = "an argument isn't text";
+            return null;
+        }
+        bytes += x.string.len;
+        if (bytes > max_run_bytes) {
+            reason.* = "its arguments are too long";
+            return null;
+        }
+        o.* = x.string;
+    }
+    if (out[0].len == 0) {
+        reason.* = "it names no program";
+        return null;
+    }
+    const Env = @typeInfo(@FieldType(RunRequest, "env")).pointer.child;
+    var env: std.ArrayList(Env) = .empty;
+    if (get(args, "env")) |e| if (e != .null) {
+        if (e != .object) {
+            reason.* = "its environment isn't an object";
+            return null;
+        }
+        if (e.object.count() > max_run_env) {
+            reason.* = "its environment is too big";
+            return null;
+        }
+        var it = e.object.iterator();
+        while (it.next()) |kv| {
+            const name = kv.key_ptr.*;
+            if (name.len == 0 or std.mem.indexOfAny(u8, name, "=\x00") != null) {
+                reason.* = "an environment name isn't one";
+                return null;
+            }
+            const value: ?[]const u8 = switch (kv.value_ptr.*) {
+                .null => null,
+                .string => |v| if (std.mem.indexOfScalar(u8, v, 0) != null) {
+                    reason.* = "an environment value isn't text";
+                    return null;
+                } else v,
+                else => {
+                    reason.* = "an environment value isn't text";
+                    return null;
+                },
+            };
+            bytes += name.len + if (value) |v| v.len else 0;
+            if (bytes > max_run_bytes) {
+                reason.* = "its environment is too big";
+                return null;
+            }
+            try env.append(arena, .{ .name = name, .value = value });
+        }
+    };
+    // The title shown on the tab: printable, one line.
+    const raw = cut(str(args, "title") orelse "", max_run_title);
+    const title = try @import("../decorations.zig").clean(arena, raw, max_run_title);
+    const kind = str(args, "kind") orelse "integrated";
+    return .{ .seq = seq, .external = std.mem.eql(u8, kind, "external"), .title = title, .cwd = cwd, .args = out, .env = env.items };
 }
 
 fn response(c: *Client, arena: std.mem.Allocator, msg: std.json.Value, out: *std.ArrayList(Heard)) error{OutOfMemory}!void {
@@ -931,7 +1066,7 @@ test "dap (#323): the adapter's own requests refused; output cut at a character;
     r.init();
     defer r.deinit();
     try r.ready("{}");
-    try r.send("{{\"seq\":40,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"args\":[\"x\"]}}}}", .{});
+    try r.send("{{\"seq\":40,\"type\":\"request\",\"command\":\"startDebugging\",\"arguments\":{{}}}}", .{});
     try r.pump();
     var got: ?std.json.Value = null;
     for (try r.f.received()) |m| if (std.mem.eql(u8, str(m, "type").?, "response")) {
@@ -940,7 +1075,7 @@ test "dap (#323): the adapter's own requests refused; output cut at a character;
     const ans = got.?;
     try testing.expectEqual(40, int(ans, "request_seq").?);
     try testing.expect(!flag(ans, "success"));
-    try testing.expectEqualStrings("runInTerminal", str(ans, "command").?);
+    try testing.expectEqualStrings("startDebugging", str(ans, "command").?);
     try testing.expectEqual(.ready, r.c.state);
     // Output past max_output: cut before a character it would split.
     const text = try r.a().alloc(u8, max_output + 1);
@@ -1119,4 +1254,90 @@ test "dap (#325): the adapter's stderr read, at most what's kept, and closed wit
     r.c.close();
     try testing.expectEqual(-1, r.c.err);
     try testing.expectEqual(linux.E.BADF, linux.errno(linux.fcntl(fd, linux.F.GETFD, 0)));
+}
+
+test "dap (#327): runInTerminal heard from an adapter swala started (said in initialize), answered with the process; refused over TCP and when hostile" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.c.start(r.f.launch(), &.{"fake-dap"}, "fake");
+    try r.pump();
+    const init_ = (try r.asked("initialize"))[0];
+    try testing.expect(flag(get(init_, "arguments").?, "supportsRunInTerminalRequest"));
+    try r.answer(init_, true, "{}");
+    try r.send("{{\"seq\":7,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"kind\":\"external\",\"title\":\"Node\\u001b[31m\",\"cwd\":\"/tmp\",\"args\":[\"node\",\"a.js\"],\"env\":{{\"A\":\"1\",\"B\":null}}}}}}", .{});
+    const req = r.last().run_in_terminal;
+    try testing.expectEqual(7, req.seq);
+    try testing.expect(req.external);
+    try testing.expectEqualStrings("Node [31m", req.title);
+    try testing.expectEqualStrings("/tmp", req.cwd);
+    try testing.expectEqual(2, req.args.len);
+    try testing.expectEqualStrings("a.js", req.args[1]);
+    try testing.expectEqualStrings("A", req.env[0].name);
+    try testing.expectEqualStrings("1", req.env[0].value.?);
+    try testing.expect(req.env[1].value == null);
+    try r.c.answer(req.seq, "runInTerminal", true, "", .{ .processId = @as(i64, 4242) });
+    try r.pump();
+    const ans = (try r.asked("runInTerminal"))[0];
+    try testing.expectEqual(7, int(ans, "request_seq").?);
+    try testing.expect(flag(ans, "success"));
+    try testing.expectEqual(4242, int(get(ans, "body").?, "processId").?);
+    // Hostile ones refused with a reason; the session goes on.
+    const bad = [_][]const u8{
+        "1",
+        "{}",
+        "{\"cwd\":\"/tmp\"}",
+        "{\"cwd\":\"/tmp\",\"args\":[]}",
+        "{\"cwd\":\"/tmp\",\"args\":[3]}",
+        "{\"cwd\":\"/tmp\",\"args\":[\"\"]}",
+        "{\"cwd\":\"/tmp\",\"args\":[\"a\\u0000b\"]}",
+        "{\"cwd\":\"rel\",\"args\":[\"x\"]}",
+        "{\"args\":[\"x\"]}",
+        "{\"cwd\":\"/tmp\",\"args\":[\"x\"],\"env\":3}",
+        "{\"cwd\":\"/tmp\",\"args\":[\"x\"],\"env\":{\"A\":3}}",
+        "{\"cwd\":\"/tmp\",\"args\":[\"x\"],\"env\":{\"A=B\":\"1\"}}",
+        "{\"cwd\":\"/tmp\",\"args\":[\"x\"],\"argsCanBeInterpretedByShell\":true}",
+    };
+    for (bad, 0..) |b, i| {
+        const before = r.heard.items.len;
+        try r.send("{{\"seq\":{d},\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{s}}}", .{ 100 + i, b });
+        for (r.heard.items[before..]) |h| try testing.expect(h != .run_in_terminal);
+        const got = (try r.asked("runInTerminal"))[0];
+        try testing.expect(!flag(got, "success"));
+        try testing.expect(str(got, "message").?.len > 0);
+        try testing.expectEqual(.ready, r.c.state);
+    }
+    // Every prefix and byte flip of a good body: no crash, no leak.
+    const good = "{\"seq\":9,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{\"cwd\":\"/tmp\",\"args\":[\"x\"],\"env\":{\"A\":\"1\"}}}";
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for (0..good.len) |n| {
+        _ = arena.reset(.retain_capacity);
+        var reason: []const u8 = "";
+        const v = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), good[0..n], .{}) catch continue;
+        _ = try runRequest(arena.allocator(), 1, get(v, "arguments") orelse .null, &reason);
+    }
+    var flipped: [good.len]u8 = good.*;
+    for (0..good.len) |i| for ([_]u8{ 0, 0x22, 0x7f, 0xff }) |b| {
+        _ = arena.reset(.retain_capacity);
+        flipped = good.*;
+        flipped[i] = b;
+        var reason: []const u8 = "";
+        const v = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), &flipped, .{}) catch continue;
+        _ = try runRequest(arena.allocator(), 1, get(v, "arguments") orelse .null, &reason);
+    };
+}
+
+test "dap (#327): over TCP runInTerminal isn't offered and is refused when asked" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.ready("{}");
+    r.c.run_in_terminal = false; // as connect sets it
+    try r.send("{{\"seq\":7,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"cwd\":\"/tmp\",\"args\":[\"x\"]}}}}", .{});
+    try testing.expect(r.last() != .run_in_terminal);
+    const ans = (try r.asked("runInTerminal"))[0];
+    try testing.expect(!flag(ans, "success"));
 }

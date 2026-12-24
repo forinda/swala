@@ -1,5 +1,6 @@
 abort_operation
 add_watch
+clear_debug_console
 close_all_tabs
 close_other_tabs
 close_tab
@@ -11,6 +12,7 @@ continue_debugging
 continue_operation
 copy
 cut
+debug_evaluate
 edit_breakpoint_here
 fetch
 find_references
@@ -100,6 +102,7 @@ switch_worktree
 sync
 toggle_breakpoint
 toggle_conceal
+toggle_debug_console
 toggle_explorer
 toggle_maximized_panel
 toggle_outline

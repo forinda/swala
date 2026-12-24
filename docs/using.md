@@ -312,6 +312,23 @@ Edit Breakpoint… (Run › Edit Breakpoint…, the palette) opens a dialog on t
 Log message and Enabled, filled from the breakpoint there. Save sets them (an empty field clears its value), Remove
 takes it out, Escape changes nothing.
 
+The Debug Console (`Ctrl+Shift+Y`, View › Debug Console, a tab of the bottom panel listed once a session has started)
+shows the program's output and what you evaluate, in the order they came; Output's Debug channel keeps a copy. Type an
+expression in its field and press Enter: it's evaluated in the frame shown (while running, globally), echoed as
+`> expression` and answered below; screen readers hear the answer. Up and Down bring back what you typed before (the
+last 100, not kept between runs); Escape closes the panel; Copy All copies it, Clear empties it. Evaluate in Debug
+Console… (the palette) opens the field with the selection or the expression at the caret in it. Results are text: to
+open a structure, add it as a watch. A new session, or another folder, starts the console empty.
+
+Paused, resting the pointer on a name, an `a.b` or `p->q` chain, or a one-line selection shows its value
+("a.b: i32 = 3") over it in place of the language server's card, when the debugger can evaluate for hovers; while it
+waits, or when the evaluation fails, the server's card shows as before. A key hides it until the pointer moves.
+
+A debugger that asks to run its program in a terminal (DAP's `runInTerminal`, `console: integratedTerminal` in many
+launch configurations) gets a new terminal tab running it, said in a notice; the text keeps the keys. Only debuggers
+swala started itself may ask (not one reached through `debugServer`), never for a shell command line, and one program
+at a time; an external terminal asked for runs in a tab too.
+
 ## Notebooks
 
 A Jupyter notebook (`.ipynb`, nbformat 4) opens as its cells: code cells as editors colored in the notebook's

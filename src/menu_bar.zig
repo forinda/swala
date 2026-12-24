@@ -95,6 +95,7 @@ pub const menus = [_]Menu{
         act("Run and Debug", .toggle_run_and_debug),
         act("Problems", .toggle_problems),
         act("Output", .toggle_output),
+        act("Debug Console", .toggle_debug_console),
         act("Terminal", .toggle_terminal),
         act("Color Theme…", .select_theme),
     } },
@@ -149,6 +150,8 @@ pub const State = struct {
     problems_open: bool,
     /// The panel shows Output (#361).
     output_shown: bool = false,
+    /// The Debug Console the panel's tab shown (#327).
+    console_shown: bool = false,
     /// The explorer is shown (View › Explorer checked).
     explorer_shown: bool = false,
     /// The terminal dock is shown (View › Terminal checked).
@@ -267,6 +270,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                 }) orelse "";
                 if (e.action == .toggle_problems) out.checked = state.problems_open;
                 if (e.action == .toggle_output) out.checked = state.output_shown;
+                if (e.action == .toggle_debug_console) out.checked = state.console_shown;
                 if (e.action == .toggle_explorer) out.checked = state.explorer_shown;
                 if (e.action == .toggle_terminal) out.checked = state.terminal_shown;
                 if (e.action == .open_file or e.action == .open_folder) out.disabled = !state.can_open;

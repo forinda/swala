@@ -14,6 +14,8 @@ const Buffer = @import("../../Buffer.zig");
 const plugin = @import("../../plugin.zig");
 const debugging = @import("../debugging.zig");
 const Fake = @import("../../lsp/test_server.zig").Fake;
+const zui = @import("zui");
+const View = @import("../../view.zig").View;
 
 const agent: Buffer.Author = 9;
 
@@ -108,8 +110,13 @@ const Rig = struct {
 
     /// "Debug the file" started and running.
     fn started(r: *Rig) !void {
+        return r.startedWith(&.{});
+    }
+
+    /// Started, `bodies` answering (`initialize`'s capabilities).
+    fn startedWith(r: *Rig, bodies: []const [2][]const u8) !void {
         _ = try r.run(Buffer.local, "start_debugging", "{\"name\":\"Debug the file\"}");
-        _ = try r.serve(&.{});
+        _ = try r.serve(bodies);
         try std.testing.expectEqual(.running, (try debugging.of(&r.h.view)).session.state);
     }
 
@@ -471,4 +478,193 @@ test "debugging (#326 review): Restart without the adapter's starts the same con
     _ = try r.serve(&.{});
     try std.testing.expectEqual(twice, r.fake.launches);
     try std.testing.expectEqual(.idle, d.session.state);
+}
+
+fn says(r: *Rig, role: anytype, label_part: []const u8) ?zui.semantics.Node {
+    for (r.h.ui.semantics) |n| if (n.role == role and std.mem.indexOf(u8, n.label, label_part) != null) return n;
+    return null;
+}
+
+test "debugging (#327): the Debug Console: Ctrl+Shift+Y opens it with the field's keys; Enter evaluates, the answer in its document; Up and Down walk what was typed; Escape the text's; Clear empties it; the tab listed once a session started" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.h.w.resize(900, 700, 1);
+    try r.h.frame();
+    // No session yet: no tab.
+    try std.testing.expect(says(&r, .tab, "Debug Console") == null);
+    try r.started();
+    _ = try r.stopAt(1, 1);
+    r.h.key(.y, .{ .ctrl = true, .shift = true });
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(r.h.view.problems.open and r.h.view.problems.tab == .debug_console);
+    try std.testing.expect(says(&r, .tab, "Debug Console") != null);
+    try std.testing.expect(says(&r, .text_input, "Debug console expression").?.state.focused);
+    r.h.w.inject(.{ .text = .init("x + 1") });
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    const asked = try r.serve(&.{.{ "evaluate", "{\"result\":\"2\",\"type\":\"i32\"}" }});
+    try std.testing.expect(has(asked, "evaluate"));
+    try r.h.frame();
+    const doc = says(&r, .document, "Debug Console").?;
+    try std.testing.expect(std.mem.indexOf(u8, doc.value, "> x + 1\n2\n") != null);
+    // Heard: the answer as a status.
+    try std.testing.expect(says(&r, .status, "x + 1: 2") != null);
+    // History.
+    r.h.w.inject(.{ .text = .init("y") });
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    _ = try r.serve(&.{.{ "evaluate", "{\"result\":\"0\"}" }});
+    const d = try debugging.of(&r.h.view);
+    r.h.key(.up, .{});
+    try r.h.frame();
+    try std.testing.expectEqualStrings("y", d.field.items);
+    r.h.key(.up, .{});
+    try r.h.frame();
+    try std.testing.expectEqualStrings("x + 1", d.field.items);
+    r.h.key(.down, .{});
+    try r.h.frame();
+    try std.testing.expectEqualStrings("y", d.field.items);
+    r.h.key(.down, .{});
+    try r.h.frame();
+    try std.testing.expectEqualStrings("", d.field.items);
+    // Escape: closed, as the panel's other tabs, the text's keys.
+    r.h.key(.escape, .{});
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(!r.h.view.problems.open);
+    try std.testing.expect(harness.docNode(&r.h.ui).state.focused);
+    // Escape on the transcript closes it too, as Output's.
+    _ = try r.run(Buffer.local, "toggle_debug_console", "{}");
+    try r.h.frame();
+    const tb = says(&r, .document, "Debug Console").?.bounds;
+    r.h.click(.{ .x = tb.x + tb.w / 2, .y = tb.y + tb.h / 2 });
+    try r.h.frame();
+    try std.testing.expect(says(&r, .document, "Debug Console").?.state.focused);
+    r.h.key(.escape, .{});
+    try r.h.frame();
+    try std.testing.expect(!r.h.view.problems.open);
+    _ = try r.run(Buffer.local, "clear_debug_console", "{}");
+    _ = try r.run(Buffer.local, "toggle_debug_console", "{}");
+    try r.h.frame();
+    try std.testing.expectEqualStrings("", says(&r, .document, "Debug Console").?.value);
+}
+
+test "debugging (#327): an agent's debug_evaluate refused untrusted; trusted, a token and its result in debug_session" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.started();
+    try std.testing.expectError(error.NotAllowed, r.run(agent, "debug_evaluate", "{\"expression\":\"x\"}"));
+    try r.trust();
+    try std.testing.expectEqualStrings("{\"token\":1}", (try r.run(agent, "debug_evaluate", "{\"expression\":\"x\"}")).?);
+    _ = try r.serve(&.{.{ "evaluate", "{\"result\":\"7\"}" }});
+    const j = (try r.run(agent, "debug_session", "{}")).?;
+    try std.testing.expect(std.mem.indexOf(u8, j, "\"evaluations\":[{\"token\":1,\"expression\":\"x\",\"result\":\"7\"") != null);
+}
+
+test "debugging (#327): paused, the pointer resting on a name asks its value (hover) and shows it over the name; off it, gone" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.h.w.resize(900, 700, 1);
+    try r.startedWith(&.{.{ "initialize", "{\"supportsConfigurationDoneRequest\":true,\"supportsEvaluateForHovers\":true}" }});
+    _ = try r.stopAt(1, 1);
+    // "const x = 1;": rest on x.
+    r.h.w.inject(.{ .pointer_motion = r.h.atX(0, 6.5) });
+    try r.h.frame();
+    r.h.w.advance(View.hover_rest_ms + 10);
+    try r.h.frame();
+    try r.h.frame();
+    r.fake.flush();
+    var hover_seen = false;
+    for (try r.fake.received()) |m| if (m.object.get("command")) |c| if (std.mem.eql(u8, c.string, "evaluate")) {
+        const args = m.object.get("arguments").?.object;
+        try std.testing.expectEqualStrings("hover", args.get("context").?.string);
+        try std.testing.expectEqualStrings("x", args.get("expression").?.string);
+        hover_seen = true;
+        try r.fake.send(try std.fmt.allocPrint(r.arena.allocator(), "{{\"seq\":9,\"type\":\"response\",\"request_seq\":{d},\"success\":true,\"command\":\"evaluate\",\"body\":{{\"result\":\"3\",\"type\":\"i32\"}}}}", .{m.object.get("seq").?.integer}));
+    };
+    try std.testing.expect(hover_seen);
+    r.fake.flush();
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(says(&r, .tooltip, "x: i32 = 3") != null);
+    // A key hides it until the pointer moves (WCAG 1.4.13).
+    r.h.key(.shift_left, .{ .shift = true });
+    try r.h.frame();
+    try std.testing.expect(says(&r, .tooltip, "x: i32 = 3") == null);
+    r.h.w.inject(.{ .pointer_motion = r.h.atX(0, 6.4) });
+    try r.h.frame();
+    try std.testing.expect(says(&r, .tooltip, "x: i32 = 3") != null);
+    // Off it: gone.
+    r.h.w.inject(.{ .pointer_motion = r.h.atX(0, 1.5) });
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(says(&r, .tooltip, "x: i32 = 3") == null);
+    // An edit drops it: its offsets no longer name that text.
+    r.h.w.inject(.{ .pointer_motion = r.h.atX(0, 6.5) });
+    try r.h.frame();
+    try std.testing.expect(says(&r, .tooltip, "x: i32 = 3") != null);
+    try r.h.view.editor.run(Buffer.local, .{ .insert = .{ .text = "\n" } });
+    try r.h.frame();
+    try std.testing.expect(says(&r, .tooltip, "x: i32 = 3") == null);
+}
+
+test "debugging (#327): debug_evaluate at the window with none fills the console's field with the expression at the caret" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.started();
+    _ = try r.stopAt(1, 1);
+    // "const x = 1;": the caret after x.
+    try r.h.view.editor.run(Buffer.local, .{ .select = .{ .tail = 7, .head = 7 } });
+    _ = try r.run(Buffer.local, "debug_evaluate", "{}");
+    try std.testing.expectEqualStrings("x", (try debugging.of(&r.h.view)).field.items);
+}
+
+test "debugging (#327): a debugger's runInTerminal runs its program in a terminal tab, the text keeping the keys; the adapter told its process" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.h.w.resize(900, 700, 1);
+    r.h.view.terminals.gpa = std.testing.allocator;
+    r.h.view.terminals.io = std.testing.io;
+    try r.started();
+    try r.fake.send("{\"seq\":30,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{\"title\":\"Debuggee\",\"cwd\":\"/tmp\",\"args\":[\"/bin/sh\",\"-c\",\"echo hi; sleep 5\"]}}");
+    var pid: ?i64 = null;
+    var rounds: usize = 0;
+    while (pid == null and rounds < 200) : (rounds += 1) {
+        r.fake.flush();
+        try r.h.frame();
+        for (try r.fake.received()) |m| if (m.object.get("command")) |c| if (std.mem.eql(u8, c.string, "runInTerminal")) {
+            try std.testing.expect(m.object.get("success").?.bool);
+            pid = m.object.get("body").?.object.get("processId").?.integer;
+        };
+    }
+    try std.testing.expectEqual(@as(i64, r.h.view.terminals.list.items[0].pty.pid), pid.?);
+    try std.testing.expect(r.h.view.terminals.shown);
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "runs sh in a terminal") != null);
+}
+
+test "debugging (#327 review): a program asked for whose request is gone (the session ended, Stop, a folder switch) runs nothing when the dock next opens" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.h.w.resize(900, 700, 1);
+    r.h.view.terminals.gpa = std.testing.allocator;
+    r.h.view.terminals.io = std.testing.io;
+    try r.started();
+    // Left from a request the session no longer waits on.
+    try r.h.view.terminals.openRun(99, .{ .name = "old", .path = "/bin/sh", .args = &.{ "-c", "sleep 5" }, .cwd = "/tmp" });
+    var i: usize = 0;
+    while (i < 5) : (i += 1) try r.h.frame();
+    try std.testing.expectEqual(@as(usize, 0), r.h.view.terminals.list.items.len);
 }
