@@ -642,3 +642,145 @@ test "diff view (#470): Guided: a change taller than the list keeps its band wit
     const list = nodeOf(&h.ui, .list, "Changes since HEAD") orelse return error.TestNoList;
     try std.testing.expect(back.bounds.y >= list.bounds.y and back.bounds.y < list.bounds.y + list.bounds.h);
 }
+
+/// The status fixture's `rel` shown (no HEAD set here), compared once.
+fn openFixture(h: *Harness, p: *harness.ProjectFixture, tmp: *std.testing.TmpDir, rel: []const u8, path_buf: []u8) !void {
+    try p.init(h);
+    errdefer p.deinit();
+    try p.withFiles(h);
+    try @import("../../git/status.zig").writeWorkTree(tmp.dir);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "x.log", .data = "l\n" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(path_buf, "{s}/{s}", .{ root, rel })));
+    errdefer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(700, 500, 1);
+    try settle(h);
+}
+
+test "diff view (#486): an untracked file shows its lines added, Untracked; Roll back asks, then deletes it" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try openFixture(&h, &p, &tmp, "untracked.txt", &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .list_item, "Line 1 added: u") orelse return error.TestNoRow;
+    _ = nodeOf(&h.ui, .label, "Untracked") orelse return error.TestNoStatus;
+    _ = nodeOf(&h.ui, .label, "1 added, 0 removed") orelse return error.TestNoCounts;
+    // Roll back file: asked first; Cancel keeps it.
+    h.clickNode(.button, "Roll back file");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .button, "Delete") orelse return error.TestNotAsked;
+    h.clickNode(.button, "Cancel");
+    try h.frame();
+    try h.frame();
+    try tmp.dir.access(std.testing.io, "untracked.txt", .{});
+    // Deleted only in the folder open's repository: the fixture's.
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    h.view.project.root = root_buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &root_buf)];
+    h.clickNode(.button, "Roll back file");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.button, "Delete");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(std.testing.io, "untracked.txt", .{}));
+}
+
+test "diff view (#486): a file added to the index shows Added; an ignored one says so, with nothing to compare" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try openFixture(&h, &p, &tmp, "added.txt", &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .list_item, "Line 1 added: added") orelse return error.TestNoRow;
+    _ = nodeOf(&h.ui, .label, "Added") orelse return error.TestNoStatus;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&path_buf, "{s}/x.log", .{root})));
+    try settle(&h);
+    h.view.diff_view.open(null);
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .label, "Ignored by git: nothing to compare.") orelse return error.TestNoWhy;
+}
+
+test "diff view (#486 review): Roll back on a new file opened through a shorter linked folder asks about it by its path in the work tree" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try openFixture(&h, &p, &tmp, "same.txt", &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &root_buf)];
+    // A link in /tmp to the fixture's newdir/a: "/tmp/<link>/b.txt" is
+    // shorter than "newdir/a/b.txt" in the work tree.
+    var rnd: [2]u8 = undefined;
+    std.testing.io.random(&rnd);
+    var link_buf: [32]u8 = undefined;
+    const link = try std.fmt.bufPrint(&link_buf, "/tmp/s{x}", .{std.mem.readInt(u16, &rnd, .little)});
+    var target_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.Io.Dir.cwd().symLink(std.testing.io, try std.fmt.bufPrint(&target_buf, "{s}/newdir/a", .{root}), link, .{ .is_directory = true });
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, link) catch {};
+    var file_buf: [64]u8 = undefined;
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&file_buf, "{s}/b.txt", .{link})));
+    try settle(&h);
+    h.view.project.root = root;
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    h.clickNode(.button, "Roll back file");
+    try h.frame();
+    try h.frame();
+    const a = h.view.scm_ask orelse return error.TestNotAsked;
+    try std.testing.expectEqualStrings("newdir/a/b.txt", a.full.items[a.full.items.len - a.rel_len ..]);
+    try std.testing.expect(std.mem.startsWith(u8, a.full.items, root));
+}
+
+test "diff view (#490 review): Stage file on an untracked file shows it Added, Unstage file Untracked again" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try openFixture(&h, &p, &tmp, "untracked.txt", &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .label, "Untracked") orelse return error.TestNoStatus;
+    h.clickNode(.button, "Stage file");
+    try settle(&h);
+    _ = nodeOf(&h.ui, .label, "Added") orelse return error.TestNotAdded;
+    h.clickNode(.button, "Unstage file");
+    try settle(&h);
+    _ = nodeOf(&h.ui, .label, "Untracked") orelse return error.TestNotUntracked;
+}
