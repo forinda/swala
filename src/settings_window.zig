@@ -510,6 +510,14 @@ fn keyed(a: std.mem.Allocator, ctx: Context, key: []const u8) ![]const u8 {
     return std.fmt.allocPrint(a, "{s}{s} · {s}", .{ if (overridden) "This folder sets its own · " else "", sourceText(from), key });
 }
 
+/// A row's subtitle: on the User tab with `unset`, `plain` (what the
+/// default is), but for the folder setting its own; else `keyed`'s.
+fn defaultOr(a: std.mem.Allocator, ctx: Context, key: []const u8, unset: bool, plain: []const u8) ![]const u8 {
+    const overridden = if (ctx.in_force) |c| c != ctx.config and fromOf(c.from, key) == .project else false;
+    if (unset and ctx.kind == .user) return if (overridden) std.fmt.allocPrint(a, "This folder sets its own · {s}", .{plain}) else plain;
+    return keyed(a, ctx, key);
+}
+
 /// Why `key` can't be set on this tab (#345): one that runs programs
 /// (`config.isGated`) on an untrusted folder's; null: it can.
 fn gateOf(ctx: Context, key: []const u8) ?[]const u8 {
@@ -629,6 +637,9 @@ pub const Window = struct {
     mono_only: bool = true,
     /// The tab shown with a folder open (#345): 0 User, 1 Folder.
     tab: usize = 0,
+    /// The tab the fields' text was typed on: another tab's drafts are
+    /// never written to this one's file.
+    drafts_tab: usize = 0,
     /// The tab strip's id, when drawn last frame.
     strip: ?zui.Id = null,
     /// Why the last change wasn't saved; empty when it was.
@@ -938,6 +949,13 @@ pub const Window = struct {
         // The tab this frame started on (#345): what it shows and writes,
         // though a tab picked in it shows from the next.
         if (given.folder == null) w.tab = 0;
+        if (w.tab != w.drafts_tab) {
+            w.drafts_tab = w.tab;
+            w.font_from = 0;
+            w.term_font_from = 1;
+            w.ui_font_from = 1;
+            for (w.texts.items) |*x| x.of = 0;
+        }
         var ctx = given;
         ctx.in_force = given.config;
         if (w.tab == 1) {
@@ -1219,7 +1237,7 @@ pub const Window = struct {
                 var faces: std.ArrayList([]const u8) = .empty;
                 try faces.append(a, inter);
                 for (ctx.fonts) |fam| try faces.append(a, fam.name);
-                const ui_sub = if (c.ui_font == null and ctx.kind == .user) "The bundled Inter, for menus, panels and dialogs" else try keyed(a, ctx, "ui_font");
+                const ui_sub = try defaultOr(a, ctx, "ui_font", c.ui_font == null, "The bundled Inter, for menus, panels and dialogs");
                 const uf = try look.comboboxRow(@src(), "Interface font", ctx.gpa, &w.ui_font, faces.items, .{ .subtitle = ui_sub, .disabled = locked }, .{ .allow_custom = true });
                 if (uf.changes.len > 0 and !locked) {
                     const v = std.mem.trim(u8, w.ui_font.items, " ");
@@ -1230,7 +1248,7 @@ pub const Window = struct {
                 }
             }
             var ui_size: f64 = c.options.ui_font_size orelse 14;
-            const ui_size_sub = if (c.options.ui_font_size == null and ctx.kind == .user) "Default" else try keyed(a, ctx, "ui_font_size");
+            const ui_size_sub = try defaultOr(a, ctx, "ui_font_size", c.options.ui_font_size == null, "Default");
             if (hit(q, "Interface font size", "ui_font_size") and try look.spinRow(@src(), "Interface font size", &ui_size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = ui_size_sub, .disabled = locked }))
                 out.wrote = w.write(ctx, "ui_font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(ui_size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
             if (c.from.ui_font == ctx.kind and !locked and hit(q, "Interface font", "ui_font") and try look.buttonRow(@src(), "Reset interface font", .{}))
@@ -1301,7 +1319,7 @@ pub const Window = struct {
         if (found(q, 3) > 0) {
             w.section_y[3] = y - top;
             var tg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Terminal", "", .{});
-            const term_sub = if (c.terminal_font == null and ctx.kind == .user) same else try keyed(a, ctx, "terminal.font");
+            const term_sub = try defaultOr(a, ctx, "terminal.font", c.terminal_font == null, same);
             if (hit(q, "Terminal font", "terminal.font")) {
                 const tf = try tg.comboboxRow(@src(), "Terminal font", ctx.gpa, &w.term_font, terms.items, .{ .subtitle = term_sub, .disabled = locked }, .{ .allow_custom = true });
                 if (tf.changes.len > 0 and !locked) {
@@ -1314,7 +1332,7 @@ pub const Window = struct {
                 }
             }
             var term_size: f64 = c.options.terminal_font_size orelse c.options.font_size;
-            const size_sub = if (c.options.terminal_font_size == null and ctx.kind == .user) same else try keyed(a, ctx, "terminal.font_size");
+            const size_sub = try defaultOr(a, ctx, "terminal.font_size", c.options.terminal_font_size == null, same);
             if (hit(q, "Terminal font size", "terminal.font_size") and try tg.spinRow(@src(), "Terminal font size", &term_size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = size_sub, .disabled = locked }))
                 out.wrote = w.write(ctx, "terminal.font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(term_size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
             if (c.from.terminal_font == ctx.kind and !locked and hit(q, "Terminal font", "terminal.font") and try tg.buttonRow(@src(), "Reset terminal font", .{}))
@@ -1909,6 +1927,14 @@ test "folder settings (#345): the User tab shows your own value where the folder
     const t = try h.folderText();
     defer testing.allocator.free(t);
     try testing.expect(std.mem.indexOf(u8, t, "\"tab_width\": 6") != null);
+}
+
+test "folder settings (#484 review): the User tab at a default still says the folder sets its own font" {
+    var h: Harness = undefined;
+    try h.initFolder("{}", "{}", "{ \"ui_font\": \"Fira Code\", \"terminal.font_size\": 20 }", true);
+    defer h.deinit();
+    try testing.expect(std.mem.startsWith(u8, h.subtitle(.combobox, "Interface font"), "This folder sets its own"));
+    try testing.expect(std.mem.startsWith(u8, h.subtitle(.spinbutton, "Terminal font size"), "This folder sets its own"));
 }
 
 test "folder settings (#345): settings that run programs are off on an untrusted folder's tab, saying why" {
@@ -2984,6 +3010,33 @@ test "search (#353 review): text typed into one plugin setting isn't carried to 
     try h.frame();
     try h.frame();
     try testing.expectEqualStrings("Rex", h.node(.text_input, "Dog name").?.value);
+}
+
+test "folder settings (#484 review): text typed on the User tab, not saved, isn't the Folder tab's" {
+    var h: Harness = undefined;
+    try h.initFolder("{}", "{}", "{ \"pets.catName\": \"Rex\" }", true);
+    defer h.deinit();
+    var set: plugin.Set = .{ .arena = .init(testing.allocator), .plugins = &two_names_installed };
+    defer set.arena.deinit();
+    h.set = &set;
+    h.config.deinit();
+    h.config = try h.load();
+    h.page = .{ .installed = &two_names_installed, .root = "/u", .version = "0.4.0" };
+    try h.frame();
+    try h.click(.search_input, "Search settings");
+    h.w.inject(.{ .text = .init("catName") });
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try h.click(.text_input, "Cat name");
+    press(&h, .a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("Tom") });
+    try h.frame();
+    try testing.expectEqualStrings("Tom", h.node(.text_input, "Cat name").?.value);
+    try h.click(.tab, "Folder");
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings("Rex", h.node(.text_input, "Cat name").?.value);
 }
 
 test "narrow (#344): the sidebar folds into a Section dropdown above the rows" {

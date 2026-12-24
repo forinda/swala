@@ -284,6 +284,15 @@ fn listedNow(v: *const View, t: Tab) bool {
 
 /// The session's tab (`restore`): a plugin's kept by id and index,
 /// found once its panels are listed (Problems while it isn't there).
+/// Before a folder's session is restored: hidden, on Problems, till it
+/// says otherwise; the folder before's panels and tab don't carry over.
+pub fn reset(v: *View) void {
+    hide(v);
+    v.dock.tab = .problems;
+    v.dock.plugin_len = 0;
+    v.dock.maximized = false;
+}
+
 pub fn restore(v: *View, s: Saved) void {
     v.dock.tab = s.tab;
     if (s.tab == .plugin) setPlugin(&v.dock, s.plugin, s.index);
@@ -313,6 +322,14 @@ fn listed(v: *const View, buf: *[max_items]Item) []Item {
 
 fn isShown(v: *const View, it: Item) bool {
     return v.dock.open and v.dock.tab == it.tab and (it.tab != .plugin or pluginPos(v) == it.plugin);
+}
+
+/// `cycle` from a key at event `ei`: what's typed after it in the frame
+/// goes to the strip (nothing), not the panel left (a hidden shell);
+/// the panel shown takes the keys next frame.
+pub fn cycleFrom(v: *View, f: *zui.Ui.Frame, back: bool, ei: usize) void {
+    cycle(v, back);
+    if (v.dock.strip_id != .none) f.focusAfter(v.dock.strip_id, ei);
 }
 
 /// Ctrl+PageDown / Ctrl+PageUp in the dock: the next or previous tab.
@@ -452,5 +469,5 @@ fn terminalActions(v: *View, f: *zui.Ui.Frame, r: zui.DrawList.Rect) !void {
 /// `kill_terminal`: the active terminal closed, its shell hung up; the
 /// last one closing hides the dock.
 pub fn killTerminal(v: *View) void {
-    if (v.terminals.list.items.len > 0) v.terminals.kill_active = true;
+    if (v.terminals.current()) |t| v.terminals.kill_number = t.number;
 }

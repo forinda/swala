@@ -160,6 +160,10 @@ pub const Breakpoints = struct {
     fn fileFor(bs: *Breakpoints, path: []const u8) Error!*File {
         if (!std.fs.path.isAbsolute(path) or !std.unicode.utf8ValidateSlice(path) or !plain(path)) return error.NotAbsolute;
         if (bs.fileOf(path)) |f| return f;
+        // As many as `parse` reads back.
+        var holding: usize = 0;
+        for (bs.files.items) |f| holding += @intFromBool(f.list.items.len > 0);
+        if (holding >= max_files) return error.TooMany;
         const owned = try bs.gpa.dupe(u8, path);
         errdefer bs.gpa.free(owned);
         try bs.files.append(bs.gpa, .{ .path = owned });
@@ -567,11 +571,16 @@ pub const Breakpoints = struct {
 
     /// No session: every state back to none.
     pub fn forgetSession(bs: *Breakpoints) void {
-        for (bs.files.items) |*f| for (f.list.items) |*bp| {
-            if (bp.state == .unverified) bs.gpa.free(bp.state.unverified);
-            bp.state = .none;
-            bp.adapter_id = null;
-        };
+        for (bs.files.items) |*f| {
+            for (f.list.items) |*bp| bs.forgetState(bp);
+            for (f.hidden.items) |*h| bs.forgetState(&h.bp);
+        }
+    }
+
+    fn forgetState(bs: *Breakpoints, bp: *Breakpoint) void {
+        if (bp.state == .unverified) bs.gpa.free(bp.state.unverified);
+        bp.state = .none;
+        bp.adapter_id = null;
     }
 
     /// What `write` wrote; whatever doesn't read is left out (logged).
@@ -716,6 +725,28 @@ fn expectLines(bs: *const Breakpoints, path: []const u8, want: []const u32) !voi
 /// The text's start of `line` (0-based).
 fn lineAt(b: *const Buffer, line: usize) usize {
     return b.text.lineStart(line).?;
+}
+
+test "limits (#484 review): a file past max_files holding breakpoints refused, as parse reads no more back" {
+    var bs: Breakpoints = .init(testing.allocator);
+    defer bs.deinit();
+    var buf: [32]u8 = undefined;
+    for (0..max_files) |i| _ = try bs.toggle(try std.fmt.bufPrint(&buf, "/f{d}", .{i}), 0, null);
+    try testing.expectError(error.TooMany, bs.toggle("/one-more", 0, null));
+}
+
+test "forgetSession (#484 review): a hidden one's state forgotten too, back with undo as none" {
+    var bs: Breakpoints = .init(testing.allocator);
+    defer bs.deinit();
+    _ = try bs.toggle("/f", 0, null);
+    try bs.setState(&bs.files.items[0].list.items[0], .{ .unverified = "why" });
+    bs.files.items[0].list.items[0].adapter_id = 4;
+    const bp = bs.files.items[0].list.pop().?;
+    try bs.files.items[0].hidden.append(testing.allocator, .{ .bp = bp, .group = 0, .at = 0, .off = 0, .len = 0 });
+    bs.forgetSession();
+    const h = bs.files.items[0].hidden.items[0].bp;
+    try testing.expect(h.state == .none);
+    try testing.expect(h.adapter_id == null);
 }
 
 test "toggle: added and taken out, by line, per file; a relative path refused" {

@@ -26,6 +26,8 @@ pub const State = struct {
     enabled: bool = true,
     /// One is there now: Remove offered.
     exists: bool = false,
+    /// That one's id: found again where edits moved it.
+    id: u32 = 0,
     focus: bool = false,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
@@ -53,6 +55,7 @@ pub fn openOn(v: *View, path: []const u8, line: u32) error{OutOfMemory}!void {
     try fill(gpa, &s.log, if (bp) |b| b.log_message else "");
     s.enabled = if (bp) |b| b.enabled else true;
     s.exists = bp != null;
+    s.id = if (bp) |b| b.id else 0;
     s.open = true;
     s.focus = true;
 }
@@ -104,11 +107,18 @@ pub fn dialog(v: *View, f: *zui.Ui.Frame) !void {
     const save = try zui.widgets.button(f, @src(), .{ .x = r.x + r.w - bw, .y = by, .w = bw, .h = ctrl }, "Save", .{ .kind = .primary }) or cond.submitted or hit.submitted or logm.submitted;
     if (remove or cancel or save) s.open = false;
     try dlg.end();
+    if (!remove and !save) return;
+    // The one opened on, wherever edits (anyone's) moved it since.
+    if (s.exists) {
+        try bp_view.syncAll(v);
+        s.line = for (v.breakpoints.of(s.path.items)) |bp| {
+            if (bp.id == s.id) break bp.line;
+        } else return v.say(.info, "That breakpoint was removed meanwhile: nothing changed", .{});
+    }
     if (remove) {
-        if (v.breakpoints.at(s.path.items, s.line) != null) _ = try bp_view.toggle(v, s.path.items, s.line);
+        _ = try bp_view.toggle(v, s.path.items, s.line);
         return v.say(.info, "Removed the breakpoint on line {d}", .{s.line + 1});
     }
-    if (!save) return;
     const got = bp_view.edit(v, s.path.items, s.line, .{ .condition = s.condition.items, .hit_condition = s.hit.items, .log_message = s.log.items, .enabled = s.enabled }) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.TooMany => return v.say(.warning, "At most {d} breakpoints in a file", .{model.max_per_file}),

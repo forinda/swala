@@ -161,6 +161,7 @@ const view_ones = [_]Spec{
         .args = spec.schema(struct { argv: []const []const u8 = &.{}, filter: bool = false }),
         .run = pipeSelections,
         .who = .pipe,
+        .opens_palette = true,
         .keys = &.{"ctrl+k p"},
     },
     .{

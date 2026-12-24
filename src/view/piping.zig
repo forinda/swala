@@ -158,7 +158,9 @@ pub fn start(v: *View, author: Buffer.Author, argv: []const []const u8, filter: 
     const fs = v.files orelse return error.NotAllowed;
     if (!allowed(fs.config.pipe, author)) return error.NotAllowed;
     if (argv.len == 0 or argv.len > max_args) return error.BadArguments;
-    for (argv) |x| if (x.len == 0 or std.mem.indexOfScalar(u8, x, 0) != null) return error.BadArguments;
+    // The program named; its arguments may be empty ('').
+    if (argv[0].len == 0) return error.BadArguments;
+    for (argv) |x| if (std.mem.indexOfScalar(u8, x, 0) != null) return error.BadArguments;
     if (v.piping) |r| if (!r.result.done) return error.Busy;
     const doc = v.document orelse return error.NotStarted;
     const o = fs.find(doc.target) orelse return error.NotStarted;
@@ -187,13 +189,14 @@ pub fn start(v: *View, author: Buffer.Author, argv: []const []const u8, filter: 
     for (argv, copy) |x, *y| y.* = try a.dupe(u8, x);
     copy[0] = try a.dupe(u8, prog);
     r.argv = copy;
-    r.items = try a.alloc(Item, n);
+    const items = try a.alloc(Item, n);
+    // Only those made are the run's: its `deinit` reads each.
     var made: usize = 0;
-    errdefer for (r.items[0..made]) |it| {
+    errdefer for (items[0..made]) |it| {
         b.removeAnchor(it.from);
         b.removeAnchor(it.to);
     };
-    for (r.items, 0..) |*it, i| {
+    for (items, 0..) |*it, i| {
         const from, const to = s.range(b, i);
         const input = try b.text.dupe(a, from, to);
         const fa = try b.addAnchor(from, .right);
@@ -203,10 +206,12 @@ pub fn start(v: *View, author: Buffer.Author, argv: []const []const u8, filter: 
         };
         it.* = .{ .from = fa, .to = ta, .input = input };
         made += 1;
+        r.items = items[0..made];
     }
+    // Started before it's the view's: a failure here leaves none.
+    try pump(v, r);
     if (v.piping) |old| old.deinit(&v.editor.buffer);
     v.piping = r;
-    try pump(v, r);
 }
 
 /// Starts runs while fewer than `max_running` run.
@@ -312,6 +317,14 @@ fn finish(v: *View, r: *Run, e: *@import("../Editor.zig")) error{OutOfMemory}!vo
         res.replaced += 1;
         if (!std.mem.eql(u8, out, it.input)) try edits.append(a, .{ .from = from, .to = to, .text = out });
     }
+    // A filter none passed: the selections can't all go (there's always
+    // one), so all stay, said so.
+    const none_left = r.filter and keep.items.len == 0 and res.dropped > 0;
+    if (none_left) {
+        res.kept += res.dropped;
+        res.dropped = 0;
+        note(res, "none exited 0: every selection kept", .{});
+    }
     if (edits.items.len > 0) b.edit(r.author, edits.items) catch return error.OutOfMemory;
     if (r.filter and keep.items.len > 0) {
         const s = e.selectionsOf(r.author) catch return error.OutOfMemory;
@@ -329,7 +342,7 @@ fn finish(v: *View, r: *Run, e: *@import("../Editor.zig")) error{OutOfMemory}!vo
     r.items = &.{};
     res.done = true;
     if (r.author == Buffer.local) {
-        if (r.filter) v.say(.info, "Kept {d}, dropped {d}{s}", .{ res.kept, res.dropped, tail(a, res) catch "" }) else v.say(.info, "Replaced {d}{s}", .{ res.replaced, tail(a, res) catch "" });
+        if (none_left) v.say(.info, "None of the {d} selections exited 0: all kept.", .{res.kept}) else if (r.filter) v.say(.info, "Kept {d}, dropped {d}{s}", .{ res.kept, res.dropped, tail(a, res) catch "" }) else v.say(.info, "Replaced {d}{s}", .{ res.replaced, tail(a, res) catch "" });
     }
 }
 

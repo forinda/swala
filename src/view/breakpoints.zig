@@ -57,7 +57,15 @@ pub fn syncAll(v: *View) error{OutOfMemory}!void {
 pub fn toggle(v: *View, path: []const u8, line: u32) model.Error!bool {
     const open = openAt(v, path);
     if (open) |o| try v.breakpoints.follow(path, o.serial, o.b);
-    return v.breakpoints.toggle(path, line, if (open) |o| o.b else null);
+    const on = try v.breakpoints.toggle(path, line, if (open) |o| o.b else null);
+    try attachNow(v, path, open);
+    return on;
+}
+
+/// A file's first breakpoint attached to its open text at once, not at
+/// the next frame's `syncAll`: an edit later in this frame moves it.
+fn attachNow(v: *View, path: []const u8, open: ?Open) error{OutOfMemory}!void {
+    if (open) |o| try v.breakpoints.follow(path, o.serial, o.b);
 }
 
 /// Sets `fields` on the breakpoint on `line` of `path` (added when
@@ -65,7 +73,13 @@ pub fn toggle(v: *View, path: []const u8, line: u32) model.Error!bool {
 pub fn edit(v: *View, path: []const u8, line: u32, fields: model.Fields) model.Error!*const model.Breakpoint {
     const open = openAt(v, path);
     if (open) |o| try v.breakpoints.follow(path, o.serial, o.b);
-    return v.breakpoints.edit(path, line, fields, if (open) |o| o.b else null);
+    const id = (try v.breakpoints.edit(path, line, fields, if (open) |o| o.b else null)).id;
+    try attachNow(v, path, open);
+    // Attaching sorts the list (and keeps one a line): found again by
+    // its id, else the one kept on the last line.
+    const list = v.breakpoints.of(path);
+    for (list) |*bp| if (bp.id == id) return bp;
+    return &list[list.len - 1];
 }
 
 /// What toggling some lines did, said in words (`say`).
@@ -112,6 +126,7 @@ pub fn toggleLines(v: *View, arena: std.mem.Allocator, path: []const u8, lines_:
         if (try v.breakpoints.toggle(path, l, if (open) |o| o.b else null)) t.set += 1 else t.removed += 1;
         t.line = l;
     }
+    try attachNow(v, path, open);
     return t;
 }
 
@@ -235,6 +250,12 @@ pub fn persist(v: *View, now: bool) void {
     var out: std.Io.Writer.Allocating = .init(v.editor.gpa);
     defer out.deinit();
     v.breakpoints.write(&out.writer) catch return;
+    // What `load` couldn't read back isn't written over what it can.
+    if (out.written().len > model.max_file) {
+        v.breakpoints_written = v.breakpoints.generation; // said once a change
+        v.breakpoints_dirty_ms = null;
+        return v.say(.warning, "Breakpoints not kept: their conditions and log messages pass {d} MiB; shorten some", .{model.max_file >> 20});
+    }
     var name_buf: [64]u8 = undefined;
     const name = nameOf(&name_buf, v.project.root);
     store.dir.createDirPath(store.io, "sessions") catch |e| return log.warn("sessions: {t}; breakpoints not kept", .{e});

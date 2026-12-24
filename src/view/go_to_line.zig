@@ -48,17 +48,21 @@ pub fn offsetOf(v: *View, p: Place) usize {
     const lines = v.lines.count();
     const i = @min(p.line, @max(1, lines)) - 1;
     const text = &v.editor.buffer.text;
-    const from = v.lines.start(i);
     const to = if (i + 1 < lines) v.lines.start(i + 1) else text.len();
-    var buf: [4096]u8 = undefined;
-    const bytes = text.copy(from, buf[0..@min(buf.len, to - from)]);
-    var at: usize = 0;
+    var at = v.lines.start(i);
     var left = p.column - 1;
-    while (left > 0 and at < bytes.len and bytes[at] != '\n' and bytes[at] != '\r') : (left -= 1) {
-        const n = std.unicode.utf8ByteSequenceLength(bytes[at]) catch 1;
-        at = @min(bytes.len, at + n);
+    // Leaf by leaf: a character's lead byte says its length, which may
+    // run into the next leaf.
+    while (left > 0 and at < to) {
+        const leaf, const base = text.leafAt(at);
+        const end = @min(to, base + leaf.len);
+        while (left > 0 and at < end) : (left -= 1) {
+            const b = leaf[at - base];
+            if (b == '\n' or b == '\r') return at;
+            at = @min(to, at + (std.unicode.utf8ByteSequenceLength(b) catch 1));
+        }
     }
-    return from + at;
+    return at;
 }
 
 /// The palette's row; Enter goes there.

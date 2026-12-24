@@ -446,3 +446,73 @@ test "lsp (#402): Ctrl held over a name asks its definition there, not at the ca
     try r.frame();
     try std.testing.expect(nodeOf(&r.ui, .tooltip, "Definition: a.zig, line 1") == null);
 }
+
+test "lsp (#484 review): a Ctrl+hover card's definition in a file not open opens no tab, and the file goes with the card" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    try r.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "b.zig", .data = "pub const abc = 2;\n" });
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const b = root_buf[0..try r.tmp.dir.realPathFile(std.testing.io, "b.zig", &root_buf)];
+    const def = try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":10}},\"end\":{{\"line\":0,\"character\":13}}}}}}", .{b});
+    const files_before = r.files.list.items.len;
+    try r.frame();
+    r.w.inject(.{ .pointer_motion = r.at(1, 11.5) });
+    r.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    try r.frame();
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(nodeOf(&r.ui, .tooltip, "Definition: b.zig, line 1") != null);
+    try std.testing.expect(nodeOf(&r.ui, .tab, "b.zig") == null);
+    r.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{}, .pressed = false } });
+    try r.frame();
+    try r.frame();
+    try std.testing.expectEqual(files_before, r.files.list.items.len);
+    try std.testing.expect(nodeOf(&r.ui, .tab, "b.zig") == null);
+}
+
+test "lsp (#484 review): Ctrl+hover asks again when the text or the definition's file changes; an answer after the focus left says nothing" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    try r.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "b.zig", .data = "pub const abc = 2;\n" });
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const b = root_buf[0..try r.tmp.dir.realPathFile(std.testing.io, "b.zig", &root_buf)];
+    const def = try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":10}},\"end\":{{\"line\":0,\"character\":13}}}}}}", .{b});
+    try r.frame();
+    r.w.inject(.{ .pointer_motion = r.at(1, 11.5) });
+    r.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    try r.frame();
+    try std.testing.expectEqual(1, r.count("textDocument/definition"));
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(nodeOf(&r.ui, .tooltip, "Definition: b.zig, line 1") != null);
+    // b.zig edited: a line before the definition; asked again.
+    const o = r.files.find(b).?;
+    try o.doc.editor.run(7, .{ .insert = .{ .text = "\n" } });
+    try r.frame();
+    try r.frame();
+    try std.testing.expectEqual(2, r.count("textDocument/definition"));
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    // The text edited at its end (the word's place the same): asked again.
+    const end = r.view.editor.buffer.text.len();
+    try r.view.editor.run(7, .{ .select = .{ .tail = end, .head = end } });
+    try r.view.editor.run(7, .{ .insert = .{ .text = "x" } });
+    try r.frame();
+    try r.frame();
+    try std.testing.expectEqual(3, r.count("textDocument/definition"));
+    // Its answer comes with the focus elsewhere: nothing said.
+    r.key(.m, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(problemsList(&r.ui).?.state.focused);
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(std.mem.indexOf(u8, r.view.notice.text(), "F12") == null);
+}

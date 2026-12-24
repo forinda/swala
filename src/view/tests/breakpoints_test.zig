@@ -181,17 +181,17 @@ test "breakpoints (#324): kept per folder: the next run on it has them; a broken
     var h: Harness = undefined;
     var p: ProjectFixture = undefined;
     var buf: [512]u8 = undefined;
-    _ = try opened(&h, &p, "a\nb\nc\n", &buf);
+    const path = try opened(&h, &p, "a\nb\nc\n", &buf);
     defer h.deinit();
     defer p.deinit();
-    try caretTo(&h, 2);
-    h.key(.f9, .{});
-    try h.frame();
-    try h.frame();
-    // Not yet: a second after the change (more may come).
+    _ = try @import("../breakpoints.zig").toggle(&h.view, path, 1);
+    // Not at the first look after the change: a second after it (more
+    // may come). Called here, not through frames: no clock in it.
+    @import("../breakpoints.zig").persist(&h.view, false);
     var name: [64]u8 = undefined;
     const file = try std.fmt.bufPrint(&name, "sessions/{x:0>16}.breakpoints.json", .{std.hash.Wyhash.hash(0, h.view.project.root)});
     try std.testing.expectError(error.FileNotFound, p.tmp.dir.statFile(std.testing.io, file, .{}));
+    try std.testing.expect(h.view.breakpoints_dirty_ms != null);
     // A quit or a folder switch writes at once.
     _ = session.syncNow(&h.view);
     h.view.show(&h.editor, null, null) catch {};
@@ -260,4 +260,51 @@ test "breakpoints (#324): disabled, conditional and unbound breakpoints each hav
     unbound_cond.state = .{ .unverified = "no" };
     const shapes = [_]zui.icons.Icon{ bp_view.icon(&plain), bp_view.icon(&off), bp_view.icon(&cond), bp_view.icon(&unbound_cond) };
     for (shapes, 0..) |x, i| for (shapes[0..i]) |y| try std.testing.expect(x.shapes.ptr != y.shapes.ptr);
+}
+
+test "breakpoints (#484 review): F9 and Enter above it in one frame: the file's first breakpoint moves down with its line" {
+    var h: Harness = undefined;
+    var p: ProjectFixture = undefined;
+    var buf: [512]u8 = undefined;
+    const path = try opened(&h, &p, "a\nb\nc\n", &buf);
+    defer h.deinit();
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try caretTo(&h, 2); // line 2
+    h.key(.f9, .{});
+    h.key(.home, .{ .ctrl = true });
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(2, h.view.breakpoints.of(path)[0].line);
+}
+
+test "breakpoints (#484 review): more than the file can read back isn't written over what's kept; said once" {
+    const model = @import("../../breakpoints.zig");
+    var h: Harness = undefined;
+    var p: ProjectFixture = undefined;
+    var buf: [512]u8 = undefined;
+    const path = try opened(&h, &p, "a\n", &buf);
+    defer h.deinit();
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    _ = try h.view.breakpoints.toggle(path, 0, null);
+    _ = session.syncNow(&h.view);
+    var name: [64]u8 = undefined;
+    const file = try std.fmt.bufPrint(&name, "sessions/{x:0>16}.breakpoints.json", .{std.hash.Wyhash.hash(0, h.view.project.root)});
+    const kept = try p.tmp.dir.readFileAlloc(std.testing.io, file, std.testing.allocator, .unlimited);
+    defer std.testing.allocator.free(kept);
+    // Long conditions on many lines of many files: past max_file.
+    const long = try std.testing.allocator.alloc(u8, model.max_text);
+    defer std.testing.allocator.free(long);
+    @memset(long, '"');
+    var pbuf: [32]u8 = undefined;
+    for (0..3) |fi| for (0..model.max_per_file) |l| {
+        _ = try h.view.breakpoints.edit(try std.fmt.bufPrint(&pbuf, "/big{d}", .{fi}), @intCast(l), .{ .condition = long, .log_message = long }, null);
+    };
+    _ = session.syncNow(&h.view);
+    const now = try p.tmp.dir.readFileAlloc(std.testing.io, file, std.testing.allocator, .unlimited);
+    defer std.testing.allocator.free(now);
+    try std.testing.expectEqualStrings(kept, now);
+    try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "not kept") != null);
 }

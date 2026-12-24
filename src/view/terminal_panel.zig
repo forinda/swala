@@ -173,9 +173,10 @@ pub const Terminals = struct {
     focus_list: bool = false,
     /// The text takes the keys back in the next frame.
     give_back: bool = false,
-    /// `kill_terminal` (#369): the shown terminal closed in the next
-    /// build (where its fd is unwatched).
-    kill_active: bool = false,
+    /// `kill_terminal` (#369): the terminal shown then, by its number,
+    /// closed in the next build (where its fd is unwatched) if it's
+    /// still there.
+    kill_number: ?u32 = null,
     /// The terminals' list, last built (two or more); `.none` else.
     list_id: zui.Id = .none,
     grid_id: zui.Id = .none,
@@ -674,13 +675,24 @@ pub const Terminals = struct {
     }
 
     pub fn build(p: *Terminals, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, faces: []const zui.text.Face, size: f32) !void {
-        if (p.kill_active) {
-            p.kill_active = false;
-            if (p.list.items.len > 0) p.close(p.active, f.sources);
+        if (p.kill_number) |n| {
+            p.kill_number = null;
+            for (p.list.items, 0..) |t, i| if (t.number == n) {
+                p.close(i, f.sources);
+                break;
+            };
         }
         p.list_id = .none;
         if (!p.shown) {
             p.grid_id = .none;
+            // A debugger's program asked for, the panel left before it
+            // started: refused now, not left waiting till it's shown.
+            if (p.want_run) |*w| {
+                p.ran = .{ .token = w.token, .pid = null, .why = "the terminal was hidden before it started" };
+                w.arena.deinit();
+                p.want_run = null;
+                p.want_new = false;
+            }
             return;
         }
         const s = f.scale;

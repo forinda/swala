@@ -361,16 +361,24 @@ fn rightCut(text: []const u8, w: Window, at_end: bool, hi: usize) ?usize {
     const bidi = zui.text.bidi;
     var stack: [63]u21 = undefined; // BD16's bound
     var depth: usize = 0;
+    // Explicit embeddings, overrides and isolates opened since `w` and
+    // not closed: no cut inside one (#484 review).
+    var explicit: usize = 0;
     var it: zui.text.grapheme.Iterator = .{ .bytes = text, .i = w.from };
     var col = w.col;
     var at = w.from;
     while (true) {
-        if (at > w.from and depth == 0) {
+        if (at > w.from and depth == 0 and explicit == 0) {
             const safe = if (at >= text.len) at_end else cutBefore(text[at..]);
             if (safe and (col >= hi or at >= text.len)) return at;
         }
         const g = it.next() orelse return null;
         const cp = zui.text.utf8.decode(g).cp;
+        switch (cp) {
+            0x202a, 0x202b, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068 => explicit += 1,
+            0x202c, 0x2069 => explicit -|= 1,
+            else => {},
+        }
         if (bidi.classOf(cp) == .on) if (bidi.bracket(cp)) |b| {
             if (b.open) {
                 if (depth == stack.len) return null;

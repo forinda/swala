@@ -49,6 +49,8 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
     // text, the bar or the panels behind it.
     const dialog_keys = v.close_dialog;
     for (f.events, 0..) |e, ei| {
+        // Ctrl held (#402's preview): seen whoever draws this frame's tip.
+        if (e == .key) v.ctrl_down = if (e.key.sym == .control_left or e.key.sym == .control_right) e.key.pressed else e.key.mods.ctrl;
         if (dialog_keys and (e == .key or e == .text or e == .preedit or e == .paste)) {
             if (e == .key) v.trackMods(e.key);
             continue;
@@ -159,7 +161,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                         // (one alone: the panel's, #369).
                         if (a == .next_tab or a == .previous_tab) {
                             v.keymap.reset();
-                            if (v.terminals.list.items.len > 1) v.terminals.cycle(a == .previous_tab) else @import("dock.zig").cycle(v, a == .previous_tab);
+                            if (v.terminals.list.items.len > 1) v.terminals.cycle(a == .previous_tab) else @import("dock.zig").cycleFrom(v, f, a == .previous_tab, ei);
                             continue;
                         }
                         // The terminal's own zoom (#398), not the text's.
@@ -488,7 +490,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
     // Ctrl+PageUp/Down with a control of the dock's keys: its tabs
     // (#369), not the editor's.
     if ((a == .next_tab or a == .previous_tab) and @import("dock.zig").holdsKeys(v, f, ei)) {
-        @import("dock.zig").cycle(v, a == .previous_tab);
+        @import("dock.zig").cycleFrom(v, f, a == .previous_tab, ei);
         return true;
     }
     switch (a) {
@@ -559,8 +561,12 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             if (k.repeat and !s.repeats) return false; // held, most run once
             if (s.opens_palette and !v.palette_open) v.palette_return = f.input.?.focused;
             if (s.key) |run_key| try run_key(v, s.name) else _ = try s.run(v, .{ .arena = f.arena, .author = Buffer.local, .name = s.name, .args = .empty });
-            // What's typed after its key goes to the palette it opened.
-            if (s.opens_palette and v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
+            // What's typed after its key goes to the palette it opened,
+            // but a chord's last key's own letter (Ctrl+K P's p).
+            if (s.opens_palette and v.palette_open) {
+                const own_text = !k.mods.ctrl and !k.mods.alt and !k.mods.super and ei + 1 < f.events.len and f.events[ei + 1] == .text;
+                f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), if (own_text) ei + 1 else ei);
+            }
             if (s.redraw) f.redrawIn(0);
             return s.moves;
         },
@@ -1106,7 +1112,9 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     if (v.debugging) |d| {
         d.restart_after = false; // no restart in the new folder (#326 review)
         try d.session.stop(true);
-        // What it said and answered stays with its folder (#327 review).
+        // What it said and answered stays with its folder (#327 review),
+        // what it says while it ends too (#484 review).
+        d.session.console_muted = true;
         d.session.forgetEvaluations();
         d.console.clear(@import("../debug/Session.zig").console_channel);
         v.terminals.keepRun(null);
@@ -1253,9 +1261,16 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         v.prompt.focus_field = true;
         return false;
     }
-    _ = commands.run(v, f.arena, Buffer.local, name, null) catch |e| {
+    const said = commands.run(v, f.arena, Buffer.local, name, null) catch |e| {
         log.warn("command {s}: {t}", .{ name, e });
         return false;
+    };
+    // A refusal answered as `{"done":false,"why":…}`: said in the window.
+    if (said) |json| if (std.mem.startsWith(u8, json, "{\"done\":false")) {
+        const Refused = struct { why: []const u8 = "" };
+        if (std.json.parseFromSliceLeaky(Refused, f.arena, json, .{ .ignore_unknown_fields = true })) |r| {
+            if (r.why.len > 0) v.say(.info, "{s}", .{r.why});
+        } else |_| {}
     };
     return true;
 }

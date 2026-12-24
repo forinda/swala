@@ -70,18 +70,28 @@ pub const Fake = struct {
         var to: [2]i32 = undefined;
         var from: [2]i32 = undefined;
         if (linux.errno(linux.pipe2(&to, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) return error.Failed;
-        if (linux.errno(linux.pipe2(&from, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) return error.Failed;
+        if (linux.errno(linux.pipe2(&from, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) {
+            for (to) |fd| _ = linux.close(fd);
+            return error.Failed;
+        }
+        var errors: i32 = -1;
+        var err_w: i32 = -1;
+        if (f.with_errors) {
+            var e: [2]i32 = undefined;
+            if (linux.errno(linux.pipe2(&e, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) {
+                for (to ++ from) |fd| _ = linux.close(fd);
+                return error.Failed;
+            }
+            errors = e[0];
+            err_w = e[1];
+        }
         f.in = to[0];
         f.out = from[1];
         f.launches += 1;
         if (f.gone_at_start) f.closeIn();
-        var errors: i32 = -1;
         if (f.with_errors) {
-            var e: [2]i32 = undefined;
-            if (linux.errno(linux.pipe2(&e, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) return error.Failed;
             if (f.err >= 0) _ = linux.close(f.err);
-            f.err = e[1];
-            errors = e[0];
+            f.err = err_w;
         }
         return .{ .to_server = to[1], .from_server = from[0], .errors = errors };
     }

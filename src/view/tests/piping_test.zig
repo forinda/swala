@@ -140,3 +140,40 @@ test "pipe (#53): a selection edited while its program runs is skipped; a file c
     try r.frame();
     try testing.expect(r.view.piping == null);
 }
+
+test "pipe (#53): Ctrl+K P and a command typed in one frame: the command in the field, the chord's p not, the text untouched" {
+    var r: LspRig = undefined;
+    try r.init("abc def\n");
+    defer r.deinit();
+    r.config.pipe = .user;
+    try twoSelections(&r);
+    r.key(.k, .{ .ctrl = true });
+    // The chord's own key types its letter, which goes nowhere.
+    r.w.inject(.{ .key = .{ .sym = .p, .code = 0, .mods = .{}, .pressed = true } });
+    r.w.inject(.{ .text = .init("p") });
+    r.w.inject(.{ .key = .{ .sym = .p, .code = 0, .mods = .{}, .pressed = false } });
+    r.w.inject(.{ .text = .init("tr") });
+    try r.frame();
+    try r.frame();
+    try testing.expect(r.view.palette_open);
+    try testing.expectEqualStrings("tr", r.view.palette_query.items);
+    try testing.expectEqualStrings("abc def\n", try text(&r));
+}
+
+test "pipe (#484 review): an empty argument after the program is passed as one; a filter none passes keeps all and says so" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("abc def\n");
+    defer r.deinit();
+    r.config.pipe = .user;
+    try twoSelections(&r);
+    try pipe(&r, local, "{\"argv\":[\"/usr/bin/printf\",\"%s|\",\"\"]}");
+    try settle(&r);
+    try testing.expectEqualStrings("| |\n", try text(&r));
+    try twoSelections(&r);
+    try pipe(&r, local, "{\"argv\":[\"/bin/false\"],\"filter\":true}");
+    try settle(&r);
+    const got = try result(&r);
+    try testing.expect(std.mem.indexOf(u8, got, "\"kept\":2,\"dropped\":0") != null);
+    try testing.expect(std.mem.indexOf(u8, got, "none exited 0") != null);
+}

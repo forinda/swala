@@ -30,6 +30,7 @@ pub const commands = [_]Spec{
         .description = "Open the palette on a field for a line number, and a column after a colon (12:5); Enter moves the caret there.",
         .run = simple(View.goToLine),
         .in_fields = true,
+        .opens_palette = true,
         .keys = &.{"ctrl+g"},
     },
     .{

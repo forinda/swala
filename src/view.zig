@@ -539,6 +539,10 @@ pub const View = struct {
     /// for it (`start`/`end` in its file) shown in a card.
     ctrl_down: bool = false,
     preview_word: ?[2]usize = null,
+    /// The document and its ops the word was asked in: another, or an
+    /// edit, asks again.
+    preview_doc: ?*const @import("Document.zig") = null,
+    preview_ops: usize = 0,
     def_preview: ?@import("view/peek.zig").Peek = null,
     /// A key hid the card: none until the pointer moves.
     tip_hushed: bool = false,
@@ -851,6 +855,7 @@ pub const View = struct {
 
     /// Shows the open file `o`: its parse started, `shown` told.
     pub fn showOpen(v: *View, o: *@import("files.zig").Files.Open) !void {
+        o.preview_only = false; // shown: a file like any other
         // In the active group's tabs: a new one right of the one shown
         // (#142); then any other file opened and in no group's.
         if (std.mem.indexOfScalar(*@import("files.zig").Files.Open, v.tabs.items, o) == null) {

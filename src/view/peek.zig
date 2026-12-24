@@ -20,6 +20,9 @@ pub const Peek = struct {
     path_len: usize = 0,
     start: usize = 0,
     end: usize = 0,
+    /// The target's ops when the answer came (Ctrl+hover's card): its
+    /// offsets hold only while they're the same.
+    ops: usize = 0,
     /// Lines scrolled from the one shown first (two above the
     /// definition's), up or down.
     scroll: isize = 0,

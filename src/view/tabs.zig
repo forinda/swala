@@ -63,7 +63,7 @@ pub fn shownIndex(v: *const View) ?usize {
 pub fn adopt(v: *View) error{OutOfMemory}!void {
     const fs = v.files orelse return;
     for (fs.list.items) |o| {
-        if (std.mem.indexOfScalar(*Files.Open, v.tabs.items, o) != null or groups.elsewhere(v, o)) continue;
+        if (o.preview_only or std.mem.indexOfScalar(*Files.Open, v.tabs.items, o) != null or groups.elsewhere(v, o)) continue;
         try v.tabs.append(v.editor.gpa, o);
     }
 }

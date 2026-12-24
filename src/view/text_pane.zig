@@ -628,7 +628,13 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
             // A breakpoint's line: its label says the problem too.
             for (bp_first..bp_first + bp_count) |k| if (list.items[k].line == i) {
                 const bp = v.breakpoints.at(bp_view.shownPath(v).?, @intCast(i)).?;
-                list.items[k].label = try bp_view.label(arena, bp, if (d.message.len == 0) word else try std.fmt.allocPrint(arena, "{s}: {s}", .{ word, hover.cutText(d.message, 80) }));
+                const with = try bp_view.label(arena, bp, if (d.message.len == 0) word else try std.fmt.allocPrint(arena, "{s}: {s}", .{ word, hover.cutText(d.message, 80) }));
+                // Paused there too: that said first, as it was.
+                const pl = @import("debugging.zig").pausedLine(v);
+                list.items[k].label = if (pl != null and pl.?.line == i)
+                    try std.fmt.allocPrint(arena, "Paused on line {d}: {s}; {s}", .{ i + 1, pl.?.reason, with })
+                else
+                    with;
                 break :merged;
             };
             const lit = bulb_line == i;

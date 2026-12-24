@@ -1098,7 +1098,7 @@ fn debuggerOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Valu
             }
             const name = if (c == .object) str(c.object, "name") orelse "" else "";
             const request = if (c == .object) str(c.object, "request") orelse "" else "";
-            const ok = name.len > 0 and name.len <= max_install_hint and oneLine(name) and
+            const ok = name.len > 0 and name.len <= @import("debug/launch.zig").max_name and oneLine(name) and
                 (std.mem.eql(u8, request, "launch") or std.mem.eql(u8, request, "attach")) and
                 !config.deeperThan(c, config.max_settings_depth);
             if (ok) try out.append(a, c) else warn("{s}/plugin.json: debuggers.{s}.configurations[{d}]: not an object with a name and request launch or attach; left out", .{ path, d.type, k });
@@ -3394,7 +3394,8 @@ test "debuggers (#325): a full one read; a bad type, no languages, a command out
         \\    { "type": "lldb-dap", "title": "LLDB", "languages": ["c", "zig"], "command": ["bin/lldb-dap", "--x"],
         \\      "install_hint": "apt install lldb", "runtime": "node",
         \\      "configurations": [ { "name": "Debug the file", "request": "launch", "program": "${file}" },
-        \\                          { "name": "no request" }, 3, { "name": "two\nlines", "request": "attach" } ] },
+        \\                          { "name": "no request" }, 3, { "name": "two\nlines", "request": "attach" },
+        \\                          { "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn", "request": "launch" } ] },
         \\    { "type": "Bad Type", "languages": ["c"], "command": ["x"] },
         \\    { "type": "nolang", "command": ["x"] },
         \\    { "type": "slash", "languages": ["c"], "command": ["/usr/bin/x"] },

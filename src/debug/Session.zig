@@ -106,8 +106,9 @@ launch_seq: ?u64 = null,
 configured: bool = false,
 /// `setBreakpoints` requests waiting for their answers.
 sending: std.AutoArrayHashMapUnmanaged(u64, Sent) = .empty,
-/// Each file's last request, hashed: one that hasn't changed isn't sent.
-sent: std.StringHashMapUnmanaged(u64) = .empty,
+/// Each file's last request, hashed (one that hasn't changed isn't
+/// sent), and its seq: an older one's answer coming late is dropped.
+sent: std.StringHashMapUnmanaged(struct { hash: u64, seq: u64 }) = .empty,
 /// `Breakpoints.generation` when they were last looked at.
 seen_generation: u64 = std.math.maxInt(u64),
 stopped: ?struct { reason: []const u8, description: []const u8, thread_id: ?i64 } = null,
@@ -116,6 +117,8 @@ why_buf: [dap.max_why]u8 = undefined,
 why_len: usize = 0,
 watched_from: i32 = -1,
 watched_to: i32 = -1,
+/// The adapter's stderr's fd watched, or -1.
+watched_err: i32 = -1,
 /// Its failure said already: its end isn't said again.
 failed_said: bool = false,
 /// The debuggee stopped, as the adapter tells it; null while it runs.
@@ -139,6 +142,9 @@ watch_gen: u64 = 0,
 /// The Debug Console's transcript (#327; the view's): the debuggee's
 /// output and each evaluation, in the order they came.
 console: ?*Output = null,
+/// The console not written to till the next start: a session stopped
+/// for a folder switch has its last words kept from the new folder's.
+console_muted: bool = false,
 /// Counts evaluations and runs: their tokens.
 tokens: u64 = 0,
 /// The last `max_results` evaluations (gpa), for agents.
@@ -278,6 +284,7 @@ fn reset(s: *Session) void {
     s.configured = false;
     s.seen_generation = std.math.maxInt(u64);
     s.stopped = null;
+    s.console_muted = false;
     s.exit_code = null;
     s.why_len = 0;
     s.failed_said = false;
@@ -419,16 +426,22 @@ pub fn expand(s: *Session, node: u32, open: bool) error{ OutOfMemory, NotStopped
 /// The watch expressions, copied, each cut to `max_watch`; evaluated
 /// now when stopped, else at the next stop.
 pub fn setWatches(s: *Session, expressions: []const []const u8) error{OutOfMemory}!void {
+    const wanted = expressions[0..@min(expressions.len, max_watches)];
     var next: std.ArrayList([]const u8) = .empty;
-    errdefer {
-        for (next.items) |w| s.gpa.free(w);
-        next.deinit(s.gpa);
-    }
-    for (expressions[0..@min(expressions.len, max_watches)]) |e| {
-        // Cut on a character's start.
-        var cut = @min(e.len, max_watch);
-        while (cut < e.len and cut > 0 and e[cut] & 0xC0 == 0x80) cut -= 1;
-        try next.append(s.gpa, try s.gpa.dupe(u8, e[0..cut]));
+    {
+        // Until it's `s.watches`: then the list is the session's, kept
+        // whole whatever evaluating it does.
+        errdefer {
+            for (next.items) |w| s.gpa.free(w);
+            next.deinit(s.gpa);
+        }
+        try next.ensureTotalCapacityPrecise(s.gpa, wanted.len);
+        for (wanted) |e| {
+            // Cut on a character's start.
+            var cut = @min(e.len, max_watch);
+            while (cut < e.len and cut > 0 and e[cut] & 0xC0 == 0x80) cut -= 1;
+            next.appendAssumeCapacity(try s.gpa.dupe(u8, e[0..cut]));
+        }
     }
     for (s.watches.items) |w| s.gpa.free(w);
     s.watches.deinit(s.gpa);
@@ -559,6 +572,7 @@ fn answered(s: *Session, arena: std.mem.Allocator, w: Want, ok: bool, message: [
             // A stop come before this answer is a new pause: kept.
             if (k != .pause and s.state == .stopped and (s.pause == null or s.pause.?.serial == w.serial)) {
                 s.state = .running;
+                s.stopped = null;
                 s.dropPause();
                 try said.append(arena, .resumed);
             }
@@ -567,7 +581,11 @@ fn answered(s: *Session, arena: std.mem.Allocator, w: Want, ok: bool, message: [
         .restart => {
             s.stepping = false;
             if (!ok) return said.append(arena, .{ .refused = try std.fmt.allocPrint(arena, "Couldn't restart: {s}", .{if (message.len > 0) try clean(arena, message) else "the debugger refused it"}) });
+            // A stop come before this answer is the restarted debuggee's:
+            // kept.
+            if (s.pause != null and s.pause.?.serial != w.serial) return;
             if (s.state == .stopped) s.state = .running;
+            s.stopped = null;
             s.dropPause();
             return said.append(arena, .resumed);
         },
@@ -714,6 +732,15 @@ pub fn poll(s: *Session, arena: std.mem.Allocator, now_ms: i64, bs: *Breakpoints
 }
 
 fn handle(s: *Session, arena: std.mem.Allocator, h: dap.Heard, bs: *Breakpoints, out: ?*Output, said: *std.ArrayList(Said), modified: ?Modified) error{OutOfMemory}!void {
+    // Stopped by the person: what comes late doesn't bring it back (a
+    // stop, a frame to show) nor starts a program; only the end, output
+    // and the adapter's answers to its own requests.
+    if (s.state == .ending) switch (h) {
+        .stopped, .event => return,
+        .run_in_terminal => |req| return s.client.answer(req.seq, "runInTerminal", false, "the session is ending", null),
+        .response => |r| if (s.wants.fetchRemove(r.seq)) |_| return,
+        else => {},
+    };
     switch (h) {
         .capabilities => {
             const seq = switch (s.request_kind) {
@@ -747,6 +774,8 @@ fn handle(s: *Session, arena: std.mem.Allocator, h: dap.Heard, bs: *Breakpoints,
             } else if (s.wants.fetchRemove(r.seq)) |kv| {
                 try s.answered(arena, kv.value, r.success, r.message, r.body, said);
             } else if (s.sending.fetchSwapRemove(r.seq)) |kv| {
+                // A newer request for the file went since: its answer counts.
+                if (s.sent.get(kv.value.path)) |last| if (last.seq != r.seq) return;
                 if (!r.success) {
                     _ = s.sent.remove(kv.value.path);
                     s.seen_generation = std.math.maxInt(u64);
@@ -785,7 +814,7 @@ fn handle(s: *Session, arena: std.mem.Allocator, h: dap.Heard, bs: *Breakpoints,
         },
         .output => |o| if (!std.mem.eql(u8, o.category, "telemetry")) {
             if (out) |x| x.append(channel, o.text);
-            if (s.console) |c| c.append(console_channel, o.text);
+            if (!s.console_muted) if (s.console) |c| c.append(console_channel, o.text);
         },
         .run_in_terminal => |req| {
             if (s.run_waiting != null) return s.client.answer(req.seq, "runInTerminal", false, "a program is already being started", null);
@@ -843,6 +872,7 @@ fn finish(s: *Session, bs: *Breakpoints) void {
         e.why = s.gpa.dupe(u8, "the session ended") catch null;
     };
     s.run_waiting = null;
+    s.stopped = null;
     s.dropPause();
     s.wants.clearRetainingCapacity();
     s.stepping = false;
@@ -874,7 +904,7 @@ fn sync(s: *Session, bs: *Breakpoints, all: bool, modified: ?Modified) error{Out
         const made = try bs.arguments(sa, path, caps, changed);
         const text = try std.fmt.allocPrint(sa, "{f}", .{std.json.fmt(made.args, .{ .emit_null_optional_fields = false })});
         const hash = std.hash.Wyhash.hash(0, text);
-        if (!all) if (s.sent.get(path)) |h| if (h == hash) continue;
+        if (!all) if (s.sent.get(path)) |h| if (h.hash == hash) continue;
         const seq = s.client.request("setBreakpoints", made.args, dap.request_ms) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             // Not sent: tried again at the next look.
@@ -886,7 +916,7 @@ fn sync(s: *Session, bs: *Breakpoints, all: bool, modified: ?Modified) error{Out
         const sent: Sent = .{ .path = try a.dupe(u8, made.sent.path), .ids = try a.dupe(u32, made.sent.ids), .generation = made.sent.generation };
         const got = try s.sent.getOrPut(s.gpa, sent.path);
         if (!got.found_existing) got.key_ptr.* = sent.path;
-        got.value_ptr.* = hash;
+        got.value_ptr.* = .{ .hash = hash, .seq = seq };
         try s.sending.put(s.gpa, seq, sent);
     }
     s.seen_generation = bs.generation;
@@ -909,6 +939,15 @@ pub fn watchIn(s: *Session, sources: *zui.Sources) void {
         if (from >= 0) if (sources.watchFd(from, .{ .readable = true })) |_| {
             s.watched_from = from;
         } else |e| log.warn("the adapter's output isn't watched: {t}", .{e});
+    }
+    // Its stderr wakes the window too, for Output's Debug channel.
+    const err = if (live) s.client.err else -1;
+    if (s.watched_err != err) {
+        if (s.watched_err >= 0) sources.unwatchFd(s.watched_err);
+        s.watched_err = -1;
+        if (err >= 0) if (sources.watchFd(err, .{ .readable = true })) |_| {
+            s.watched_err = err;
+        } else |e| log.warn("the adapter's errors aren't watched: {t}", .{e});
     }
     if (s.watched_to != to) {
         if (s.watched_to >= 0 and s.watched_to != s.watched_from) sources.unwatchFd(s.watched_to);
@@ -986,6 +1025,104 @@ pub fn json(s: *const Session, arena: std.mem.Allocator) error{OutOfMemory}![]co
         .watches = s.watches.items,
         .evaluations = s.evaluations.items,
     }, .{ .emit_null_optional_fields = false })});
+}
+
+test "debug session (#484 review): out of memory setting watches while paused: the list set stays whole, nothing leaks or is freed twice" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try running(&r);
+    try stopWith(&r, two_frames);
+    var fail_at: usize = 0;
+    while (fail_at < 64) : (fail_at += 1) {
+        var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = fail_at });
+        r.s.gpa = failing.allocator();
+        const got = r.s.setWatches(&.{ "a", "b" });
+        r.s.gpa = testing.allocator;
+        got catch continue;
+        break;
+    }
+    // Every list it took is still its own: set again, then freed.
+    try r.s.setWatches(&.{"c"});
+    try testing.expectEqualStrings("c", r.s.watches.items[0]);
+}
+
+test "debug session (#484 review): a step answered or a restart clears the stop's reason; a stop come before the restart's answer kept" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try running(&r);
+    try stopWith(&r, two_frames);
+    try r.s.step(.next);
+    try r.pump();
+    try r.answer((try r.asked("next"))[0], true, "null");
+    try testing.expectEqual(.running, r.s.state);
+    try testing.expect(r.s.stopped == null);
+    // A restart asked while stopped; the adapter stops again before it
+    // answers: that pause is the debuggee's now.
+    try stopWith(&r, two_frames);
+    r.s.client.caps.restart = true;
+    try r.s.restart();
+    try r.pump();
+    const rs = (try r.asked("restart"))[0];
+    try stopWith(&r, two_frames);
+    try r.answer(rs, true, "null");
+    try testing.expectEqual(.stopped, r.s.state);
+    try testing.expect(r.s.paused() != null);
+    try testing.expect(r.s.stopped != null);
+}
+
+test "debug session (#484 review): after Stop, a late stop doesn't bring it back, a program to start is refused" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try running(&r);
+    try r.s.stop(true);
+    try r.pump();
+    r.said.clearRetainingCapacity();
+    try r.send("{{\"seq\":3,\"type\":\"event\",\"event\":\"stopped\",\"body\":{{\"reason\":\"breakpoint\",\"threadId\":1}}}}", .{});
+    try testing.expectEqual(.ending, r.s.state);
+    try testing.expect(r.s.paused() == null);
+    try r.send("{{\"seq\":4,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"cwd\":\"/tmp\",\"args\":[\"/bin/echo\",\"hi\"]}}}}", .{});
+    for (r.said.items) |x| try testing.expect(x != .run_in_terminal and x != .paused);
+    const ans = (try r.asked("runInTerminal"))[0];
+    try testing.expect(!flagOf(ans, "success"));
+}
+
+test "debug session (#484 review): the adapter's stderr watched, waking the window" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    r.f.with_errors = true;
+    try running(&r);
+    try testing.expect(r.s.client.err >= 0);
+    var sources = zui.Sources.init(testing.allocator);
+    defer sources.deinit();
+    r.s.watchIn(&sources);
+    try testing.expectEqual(r.s.client.err, r.s.watched_err);
+}
+
+test "debug session (#484 review): a file's older setBreakpoints answered after its newer one changes nothing" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try running(&r);
+    _ = try r.bs.toggle("/p/a.zig", 3, null);
+    try r.pump();
+    const first = (try r.asked("setBreakpoints"))[0];
+    _ = try r.bs.edit("/p/a.zig", 3, .{ .condition = "x > 1" }, null);
+    try r.pump();
+    const second = (try r.asked("setBreakpoints"))[0];
+    try r.answer(second, true, "{\"breakpoints\":[{\"verified\":true,\"id\":7}]}");
+    try r.answer(first, true, "{\"breakpoints\":[{\"verified\":false,\"id\":1,\"message\":\"old\"}]}");
+    const bp = r.bs.at("/p/a.zig", 3).?;
+    try testing.expect(bp.state == .verified);
+    try testing.expectEqual(7, bp.adapter_id.?);
 }
 
 // --- tests

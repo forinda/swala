@@ -1017,6 +1017,15 @@ pub const Config = struct {
             const bit = @as(u16, 1) << @intCast(@min(i, 15));
             var name_buf: [std.fs.max_path_bytes]u8 = undefined;
             const name = std.fmt.bufPrint(&name_buf, "{s}/{s}", .{ l.path, file_name }) catch file_name;
+            // A folder's config.json that's a link (a repository can
+            // commit one) isn't read: its settings are the folder's own.
+            if (l.kind == .project) {
+                const linked = if (l.dir.statFile(io, file_name, .{ .follow_symlinks = false })) |st| st.kind == .sym_link else |_| false;
+                if (linked) {
+                    log.warn("{s}: a link; this file left out", .{name});
+                    continue;
+                }
+            }
             const read = l.dir.readFileAlloc(io, file_name, gpa, .limited(max_size));
             if (!plugins_done and l.kind == .user) {
                 plugins_done = true;
@@ -2417,4 +2426,21 @@ test "diff.layout (#418): unified, split or guided; anything else left out" {
     var d = try Config.parse(gpa, "{ \"diff.layout\": \"sideways\" }", "config.json");
     defer d.deinit();
     try std.testing.expectEqual(DiffLayout.unified, d.options.diff_layout);
+}
+
+test "a project's layer (#484 review): its config.json a link isn't read" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "project");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "outside.json", .data = "{ \"tab_width\": 8 }" });
+    try tmp.dir.symLink(testing.io, "../outside.json", "project/config.json", .{});
+    var project = try tmp.dir.openDir(testing.io, "project", .{});
+    defer project.close(testing.io);
+    const layers: []const Layer = &.{.{ .dir = project, .path = "project", .kind = .project, .trusted = true }};
+    var c = try Config.load(testing.allocator, testing.io, layers);
+    defer c.deinit();
+    try testing.expect(c.options.tab_width != 8);
 }

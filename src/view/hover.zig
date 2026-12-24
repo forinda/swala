@@ -197,10 +197,8 @@ pub fn hoverOpen(v: *const View) bool {
 // popups take a grab, its tooltips no input.
 pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_view: zui.DrawList.Rect) !void {
     for (f.events) |e| switch (e) {
-        .key => |k| if (k.sym == .control_left or k.sym == .control_right) {
-            v.ctrl_down = k.pressed;
-        } else {
-            v.ctrl_down = k.mods.ctrl;
+        // Ctrl's state is takeEvents' (`View.ctrl_down`), seen every frame.
+        .key => |k| if (k.sym != .control_left and k.sym != .control_right) {
             // Copying the card's text (#379 review): it stays for that.
             if (k.mods.ctrl and (k.sym == .c or k.sym == .insert) and onCard(v, f)) continue;
             v.resting = false;
@@ -268,8 +266,11 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
         const word = @import("../selection.zig").wordAt(&v.editor.buffer, at);
         if (word[1] > word[0]) {
             f.cursor = .pointer;
-            if (v.preview_word == null or !std.mem.eql(usize, &v.preview_word.?, &word)) {
+            const ops = doc.editor.buffer.log.items.len;
+            if (v.preview_word == null or !std.mem.eql(usize, &v.preview_word.?, &word) or v.preview_doc != doc or v.preview_ops != ops) {
                 v.preview_word = word;
+                v.preview_doc = doc;
+                v.preview_ops = ops;
                 v.def_preview = null;
                 if (!try sv.askPreview(doc, word[0])) v.preview_word = null;
             }
@@ -280,6 +281,12 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
             v.hover_tip = null;
             v.hover_card = null;
             if (v.def_preview) |*pv| if (v.files) |fs| {
+                // The definition's file edited since: asked again next frame.
+                if (fs.find(pv.path())) |o| if (o.doc.editor.buffer.log.items.len != pv.ops) {
+                    v.preview_word = null;
+                    v.def_preview = null;
+                    return;
+                };
                 const name: zui.DrawList.Rect = .{ .x = x0, .y = row_y, .w = x1 - x0, .h = g.line_h };
                 try @import("peek.zig").drawPreview(v, f, fs, pv, name, text_view);
             };
@@ -289,6 +296,7 @@ pub fn hoverTip(v: *View, f: *zui.Ui.Frame, sv: *Servers, doc: *Document, text_v
     if (!v.ctrl_down) {
         v.preview_word = null;
         v.def_preview = null;
+        dropPreviewFiles(v);
     }
     const under = if (on_glyph and !v.tip_hushed and !sv.hover.popup) sv.hoverAt(doc, at) else null;
     if (under) |h| {
@@ -384,21 +392,24 @@ pub fn takeFromServers(v: *View, f: *zui.Ui.Frame, text: zui.Id) !bool {
     v.sayServers(sv);
     const j = sv.jump orelse return false;
     sv.jump = null;
+    const path = j.buf[0..j.path.len];
+    // Ctrl+hover's (#402): kept for the card while that name's under
+    // the pointer in the document it was asked in; else dropped quietly.
+    if (j.preview) |at| {
+        if (v.preview_word) |w| if (w[0] == at and v.document != null and v.preview_doc == @as(?*const Document, v.document.?) and v.document.?.editor.buffer.log.items.len == v.preview_ops) {
+            v.def_preview = .{ .start = j.start, .end = j.end, .path_len = path.len };
+            @memcpy(v.def_preview.?.buf[0..path.len], path);
+            if (v.files) |fs| if (fs.find(path)) |o| {
+                v.def_preview.?.ops = o.doc.editor.buffer.log.items.len;
+            };
+        };
+        return false;
+    }
     if (f.input) |in| if (in.focused != .none and in.focused != text) {
         v.say(.info, "The definition came after the focus moved on; press F12 again to go there.", .{});
         return false;
     };
-    const path = j.buf[0..j.path.len];
     // Peeked at (#402): its panel under the caret, the file left as it is.
-    // Ctrl+hover's (#402): kept for the card while that name's under
-    // the pointer.
-    if (j.preview) |at| {
-        if (v.preview_word) |w| if (w[0] == at) {
-            v.def_preview = .{ .start = j.start, .end = j.end, .path_len = path.len };
-            @memcpy(v.def_preview.?.buf[0..path.len], path);
-        };
-        return false;
-    }
     if (j.peek) {
         v.peek = .{ .start = j.start, .end = j.end, .path_len = path.len };
         @memcpy(v.peek.?.buf[0..path.len], path);
@@ -408,4 +419,17 @@ pub fn takeFromServers(v: *View, f: *zui.Ui.Frame, text: zui.Id) !bool {
         (if (fs.find(path)) |o| v.document == &o.doc else false)
     else if (v.document) |d| std.mem.eql(u8, d.target, path) else false;
     return v.openAt(path, here, j.start, j.end);
+}
+
+/// Files opened for a Ctrl+hover's card alone, closed once it's gone.
+pub fn dropPreviewFiles(v: *View) void {
+    const fs = v.files orelse return;
+    var i = fs.list.items.len;
+    while (i > 0) {
+        i -= 1;
+        const o = fs.list.items[i];
+        if (!o.preview_only or v.document == &o.doc) continue;
+        if (v.servers) |sv| sv.forget(&o.doc);
+        fs.close(o);
+    }
 }

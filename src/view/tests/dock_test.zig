@@ -382,3 +382,36 @@ test "dock (#369 security review): an agent's toggle_panel or toggle_maximized_p
         try std.testing.expectEqual(0, h.view.terminals.list.items.len);
     }
 }
+
+test "dock (#484 review): a folder's session restored with another's panel open: its own tab, hidden; none saved: Problems" {
+    const session = @import("../../session.zig");
+    var h: Harness = undefined;
+    var p: harness.ProjectFixture = undefined;
+    try h.init("");
+    defer h.deinit();
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    h.view.open_file = null;
+    h.view.recent_store = .{ .io = std.testing.io, .dir = p.tmp.dir };
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(800, 500, 1);
+    dock.show(&h.view, .output);
+    try h.frame();
+    try std.testing.expect(h.view.dock.open);
+    var nb: [64]u8 = undefined;
+    try p.tmp.dir.createDirPath(std.testing.io, "sessions");
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = session.nameOf(&nb, h.view.project.root), .data = "panel search\n" });
+    _ = try session.restore(&h.view);
+    try h.frame();
+    try std.testing.expect(!h.view.dock.open);
+    try std.testing.expectEqual(dock.Tab.search, h.view.dock.tab);
+    // No session for it: Problems, hidden.
+    dock.show(&h.view, .output);
+    try h.frame();
+    try p.tmp.dir.deleteFile(std.testing.io, session.nameOf(&nb, h.view.project.root));
+    _ = try session.restore(&h.view);
+    try h.frame();
+    try std.testing.expect(!h.view.dock.open);
+    try std.testing.expectEqual(dock.Tab.problems, h.view.dock.tab);
+}

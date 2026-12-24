@@ -1660,11 +1660,13 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             // open, else as it is (opened). Only a regular file: a FIFO
             // the server names would hold the open, and the window.
             const regular = if (s.files.dir.statFile(s.files.io, path, .{})) |st| st.kind == .file else |_| false;
+            const was_open = s.files.find(path) != null;
             const o = (if (regular) s.files.open(path) else error.NotAFile) catch |e| {
                 log.warn("{s}: not opened: {t}", .{ path, e });
                 if (!asked.preview) s.notice = .{ .severity = .warning, .text = "The definition's file couldn't be opened." };
                 return;
             };
+            if (asked.preview and !was_open) o.preview_only = true;
             const text = &o.doc.editor.buffer.text;
             j.start = position.offset(text, d.range.start, sv.client.caps.encoding);
             j.end = @max(j.start, position.offset(text, d.range.end, sv.client.caps.encoding));

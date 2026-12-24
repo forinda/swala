@@ -235,11 +235,8 @@ fn stepRun(comptime kind: Session.Step) spec.Run {
             if (c.args.count() != 0) return error.BadArguments;
             // Starting from idle is the key's alone (`keyContinue`): a
             // remote client names the local author too, and starting
-            // runs programs (`start_debugging` is `.person`).
-            if (c.author == Buffer.local and v.debugging != null and v.debugging.?.session.state != .idle) {
-                try debugging.step(v, kind);
-                return null;
-            }
+            // runs programs (`start_debugging` is `.person`). Answered in
+            // JSON for every author; the palette says a refusal's why.
             const d = v.debugging orelse return try refusal(c, "Nothing is being debugged");
             d.session.step(kind) catch |e| return switch (e) {
                 error.OutOfMemory => error.OutOfMemory,

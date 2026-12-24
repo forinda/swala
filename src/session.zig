@@ -292,6 +292,7 @@ pub fn restore(v: *View) !bool {
     const store = v.recent_store orelse return false;
     const fs = v.files orelse return false;
     if (v.project.root.len == 0) return false;
+    dock.reset(v);
     try @import("view/breakpoints.zig").load(v);
     try @import("view/run_debug.zig").loadWatches(v);
     var name_buf: [64]u8 = undefined;

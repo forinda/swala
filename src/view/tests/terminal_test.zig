@@ -995,6 +995,27 @@ test "terminal (#369): kill_terminal closes the one shown; the last closing hide
     try std.testing.expect(!h.view.dock.open);
 }
 
+test "terminal (#484 review): kill_terminal closes the terminal shown when asked, though another is chosen before the next frame" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.key(.grave, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(2, h.view.terminals.list.items.len);
+    const asked = h.view.terminals.current().?.number;
+    try h.view.killTerminal();
+    h.view.terminals.active = 0;
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.terminals.list.items.len);
+    try std.testing.expect(h.view.terminals.list.items[0].number != asked);
+}
+
 test "terminal (#398): Ctrl+= with the terminal's keys zooms it alone; with the text's, the text alone; Ctrl+0 each back" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var h: Harness = undefined;
@@ -1117,4 +1138,45 @@ test "terminal (#369 review): Ctrl+PageDown on the only terminal goes to the pan
     try h.frame();
     try h.frame();
     try std.testing.expect(h.view.dock.tab != .terminal);
+}
+
+test "terminal (#369 review): what's typed in the frame Ctrl+PageDown left the only terminal in doesn't reach its shell" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(termNode(&h).?.state.focused);
+    h.key(.page_down, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("echo zz$((1+1))") });
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.dock.tab != .terminal);
+    try harness.expectContents(&h, "hello\n");
+    // Back on the shell: only what's typed now ran.
+    @import("../dock.zig").show(&h.view, .terminal);
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("echo done$((2+2))") });
+    h.key(.enter, .{});
+    try waitFor(&h, "done4");
+    try std.testing.expect(std.mem.indexOf(u8, termNode(&h).?.value, "zz2") == null);
+}
+
+test "terminal (#484 review): a debugger's program asked for, another tab chosen before it started: refused, not left waiting" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    try h.view.terminals.openRun(5, .{ .name = "run", .path = "/bin/sh", .args = &.{ "-c", "sleep 5" }, .cwd = "/tmp" });
+    @import("../dock.zig").show(&h.view, .output);
+    try h.frame();
+    try h.frame();
+    const ran = h.view.terminals.takeRun().?;
+    try std.testing.expectEqual(5, ran.token);
+    try std.testing.expect(ran.pid == null);
+    try std.testing.expectEqual(0, h.view.terminals.list.items.len);
 }

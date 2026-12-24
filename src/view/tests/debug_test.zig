@@ -300,6 +300,8 @@ test "debugging (#326): F5 with nothing being debugged starts the only configura
     try std.testing.expectEqualStrings("{\"done\":false,\"why\":\"Nothing is being debugged\"}", (try r.run(agent, "step_over", "{}")).?);
     try r.started();
     try std.testing.expectEqualStrings("{\"done\":false,\"why\":\"It isn't paused\"}", (try r.run(agent, "step_over", "{}")).?);
+    // A remote client names the local author: answered the same (#484 review).
+    try std.testing.expectEqualStrings("{\"done\":false,\"why\":\"It isn't paused\"}", (try r.run(Buffer.local, "step_over", "{}")).?);
     _ = try r.stopAt(1, 1);
     const j = (try r.run(agent, "debug_session", "{}")).?;
     try std.testing.expect(std.mem.indexOf(u8, j, "\"serial\":1") != null);
@@ -667,4 +669,103 @@ test "debugging (#327 review): a program asked for whose request is gone (the se
     var i: usize = 0;
     while (i < 5) : (i += 1) try r.h.frame();
     try std.testing.expectEqual(@as(usize, 0), r.h.view.terminals.list.items.len);
+}
+
+test "debugging (#484 review): Step Over chosen in the palette with nothing debugged says why in the window" {
+    var h: harness.Harness = undefined;
+    try h.init("x\n");
+    defer h.deinit();
+    h.key(.p, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    h.w.inject(.{ .text = .init("Step Over") });
+    try h.frame();
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.expectEqualStrings("Nothing is being debugged", h.view.notice.text());
+}
+
+test "debugging (#484 review): paused on a breakpoint's line with an error there: the marker says all three" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "main.zig", .data = "const x = 1;\nconst y = 2;\n" });
+    try r.h.view.document.?.reload();
+    try r.h.frame();
+    _ = try r.h.view.breakpoints.toggle(r.h.view.document.?.target, 1, null);
+    try r.started();
+    _ = try r.stopAt(2, 1);
+    try r.h.view.editor.run(7, .{ .decorate = .{ .source = "test", .items = &.{.{ .from = 13, .to = 14, .tone = .@"error", .message = "bad" }} } });
+    try r.h.frame();
+    try r.h.frame();
+    var found = false;
+    for (r.h.ui.semantics) |n| if (n.role == .button and std.mem.startsWith(u8, n.label, "Paused on line 2: breakpoint; ")) {
+        found = std.mem.indexOf(u8, n.label, "Error: bad") != null;
+    };
+    try std.testing.expect(found);
+}
+
+test "debugging (#484 review): Edit Breakpoint open while an agent adds a line above: Save edits that breakpoint where it moved" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.h.w.resize(900, 700, 1);
+    try r.p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "main.zig", .data = "a\nb\nc\n" });
+    try r.h.view.document.?.reload();
+    try r.h.frame();
+    const path = r.h.view.document.?.target;
+    try r.h.view.editor.run(Buffer.local, .{ .select = .{ .tail = 2, .head = 2 } });
+    _ = try @import("../breakpoints.zig").toggle(&r.h.view, path, 1);
+    _ = try r.run(Buffer.local, "edit_breakpoint_here", "{}");
+    try r.h.frame();
+    const d = try debugging.of(&r.h.view);
+    try std.testing.expect(d.edit.exists);
+    try r.h.view.editor.run(7, .{ .select = .{ .tail = 0, .head = 0 } });
+    try r.h.view.editor.run(7, .{ .insert = .{ .text = "new\n" } });
+    try d.edit.condition.appendSlice(std.testing.allocator, "x > 1");
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    try std.testing.expectEqual(1, r.h.view.breakpoints.count());
+    try std.testing.expectEqualStrings("x > 1", r.h.view.breakpoints.at(path, 2).?.condition);
+}
+
+test "debugging (#484 review): two Deletes in one frame on a breakpoint's row take it out once, adding none back" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.h.w.resize(900, 700, 1);
+    const path = r.h.view.document.?.target;
+    _ = try r.h.view.breakpoints.edit(path, 0, .{ .condition = "x > 1" }, null);
+    r.h.key(.d, .{ .ctrl = true, .shift = true });
+    try r.h.frame();
+    try r.h.frame();
+    const d = try debugging.of(&r.h.view);
+    const all = try @import("../run_debug.zig").rows(&r.h.view, r.arena.allocator(), &d.view);
+    for (all, 0..) |row, i| if (row == .breakpoint) {
+        d.view.selected = i;
+    };
+    try r.h.frame();
+    r.h.key(.delete, .{});
+    r.h.key(.delete, .{});
+    try r.h.frame();
+    try std.testing.expectEqual(0, r.h.view.breakpoints.count());
+}
+
+test "debugging (#484 review): what the old folder's session says while it ends stays out of the new folder's console" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.started();
+    const d = try debugging.of(&r.h.view);
+    try r.p.tmp.dir.createDirPath(std.testing.io, "other");
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try r.h.view.setProject(null, try std.fmt.bufPrint(&buf, "{s}/other", .{r.h.view.project.root}));
+    try r.fake.send("{\"seq\":9,\"type\":\"event\",\"event\":\"output\",\"body\":{\"category\":\"stdout\",\"output\":\"old words\\n\"}}");
+    _ = try r.serve(&.{});
+    const got = try d.console.read(std.testing.allocator, Session.console_channel);
+    defer if (got) |g| std.testing.allocator.free(g.text);
+    if (got) |g| try std.testing.expect(std.mem.indexOf(u8, g.text, "old words") == null);
 }

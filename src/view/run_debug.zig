@@ -406,7 +406,11 @@ fn activate(v: *View, r: Row, enter: bool) !bool {
 
 fn remove(v: *View, r: Row) !void {
     switch (r) {
-        .breakpoint => |b| _ = try bp_view.toggle(v, b.path, b.line),
+        // Only one there: a second Delete in the frame (the same row)
+        // adds none back.
+        .breakpoint => |b| if (v.breakpoints.at(b.path, b.line) != null) {
+            _ = try bp_view.toggle(v, b.path, b.line);
+        },
         .watch => |x| {
             try removeWatch(v, x.index);
             v.say(.info, "Removed the watch expression", .{});

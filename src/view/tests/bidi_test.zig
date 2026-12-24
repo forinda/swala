@@ -231,6 +231,12 @@ test "#333: a window's cuts are the nearest safe ones outside the columns asked;
     try std.testing.expectEqual(@as(usize, 0), tw.from);
     try std.testing.expectEqual(@as(usize, 8), tw.col);
     try std.testing.expectEqualStrings("z\u{5d0}\t", "z\u{5d0}\ty\u{5d1}"[tw.from..tw.to]);
+    // An override opened inside the window and not closed: no right
+    // cut while it's open (#484 review); closed, cut after it.
+    try std.testing.expect(draw.window("a\u{202e}bcdebcdebcde", 0, true, false, 0, 3) == null);
+    const pw = draw.window("a\u{202e}bc\u{202c}debcde", 0, true, false, 0, 3).?;
+    try std.testing.expectEqual(@as(usize, 0), pw.from);
+    try std.testing.expectEqualStrings("a\u{202e}bc\u{202c}", "a\u{202e}bc\u{202c}debcde"[pw.from..pw.to]);
 }
 
 test "#333: a window between safe cuts is laid out as the whole line lays it out" {
