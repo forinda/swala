@@ -176,7 +176,7 @@ pub const State = struct {
     formatting: bool = false,
     outline_shown: bool = false,
     /// #326: the debug session's state, Run's items enabled by it; the
-    /// bar's own keys (F10, Alt) off while one is on, F10 stepping.
+    /// bar's F10 off while one is on (F10 steps), Alt still the bar's.
     debug: enum { idle, running, stopped } = .idle,
     debug_shown: bool = false,
 };

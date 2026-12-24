@@ -108,6 +108,9 @@ pub const commands = [_]Spec{
         .keys = &.{"f10"},
         .repeats = true,
         .redraw = true,
+        // While debugging F10 is the debugger's, a menu or field holding
+        // the keys too (#485 review); nothing when nothing's debugged.
+        .in_fields = true,
     },
     .{
         .name = "step_into",

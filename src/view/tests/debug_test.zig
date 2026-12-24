@@ -285,6 +285,10 @@ test "debugging (#326): a stop shows its file with the caret at its line and UTF
     r.h.key(.f, .{ .alt = true });
     try r.h.frame();
     try std.testing.expect(harness.nodeOf(&r.h.ui, .menuitem, "Save") != null);
+    // F10 with the menu open still steps (#485 review).
+    r.h.key(.f10, .{});
+    try std.testing.expect(has(try r.serve(&.{}), "next"));
+    _ = try r.stopAt(1, 1);
     // Escape closes the menu, a second leaves the bar.
     r.h.key(.escape, .{});
     try r.h.frame();

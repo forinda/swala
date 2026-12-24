@@ -2721,7 +2721,8 @@ fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.proces
     // Wayland here; zui's Diagnostics don't say which backend failed.
     const x_display = env.get("DISPLAY") orelse "";
     const forced = zui.Window.forced(env);
-    if (forced == .x11 or (forced == .either and x_display.len > 0 and (runtime_dir == null or display == null)))
+    // NameTooLong is Wayland's own, never fallen back from (#485 review).
+    if (forced == .x11 or (forced == .either and err != error.NameTooLong and x_display.len > 0 and (runtime_dir == null or display == null)))
         return w.print("swala: cannot open a window on the X server at {s}: {t}.\n" ++
             "  Check that DISPLAY names a running X server you may use (xauth), or run swala in a Wayland session.\n", .{ if (x_display.len > 0) x_display else "(DISPLAY not set)", err });
     switch (err) {
@@ -3059,6 +3060,19 @@ test "no window: a sentence saying what's missing for each reason, from the erro
     try env.put("XDG_RUNTIME_DIR", dir);
     m = try noWindowFor(&buf, &env);
     try std.testing.expect(std.mem.startsWith(u8, m, "swala: neither WAYLAND_DISPLAY nor DISPLAY is set"));
+
+    // #485 review: no WAYLAND_DISPLAY and DISPLAY set, but a runtime
+    // folder too long for Wayland's socket: zui doesn't fall back for
+    // that, and the path is what's said.
+    {
+        const long_dir: [200]u8 = @splat('d');
+        try env.put("XDG_RUNTIME_DIR", &long_dir);
+        try env.put("DISPLAY", ":987");
+        m = try noWindowFor(&buf, &env);
+        try std.testing.expect(std.mem.startsWith(u8, m, "swala: the Wayland socket's path"));
+        _ = env.swapRemove("DISPLAY");
+        try env.put("XDG_RUNTIME_DIR", dir);
+    }
 
     // An X11 session whose server isn't there: zui tried X11, and says so.
     try env.put("DISPLAY", ":987");
