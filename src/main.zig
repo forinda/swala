@@ -571,6 +571,25 @@ pub fn main(init: std.process.Init) !u8 {
         .lc_ctype = env.get("LC_CTYPE"),
         .lang = env.get("LANG"),
     });
+    // The cursor theme: X11 draws themed cursors only from it (without,
+    // the window shows the X server's root cursor, a crosshair on some);
+    // Wayland when the compositor lacks cursor-shape-v1.
+    if (builtin.os.tag == .linux) {
+        // ponytail: zui exports no name for its `xcursor.Env`; taken from
+        // `setCursorEnv`'s parameter (the same type on both backends).
+        const CursorEnv = @typeInfo(@TypeOf(zui.wayland.Window.setCursorEnv)).@"fn".param_types[1].?;
+        const cursor_env: CursorEnv = .{
+            .theme = env.get("XCURSOR_THEME"),
+            .size = env.get("XCURSOR_SIZE"),
+            .path = env.get("XCURSOR_PATH"),
+            .home = env.get("HOME"),
+            .xdg_data_home = env.get("XDG_DATA_HOME"),
+            .xdg_data_dirs = env.get("XDG_DATA_DIRS"),
+        };
+        switch (window) {
+            inline else => |*w| w.setCursorEnv(cursor_env) catch |e| std.log.scoped(.swala).warn("cursor theme not set: {t}", .{e}),
+        }
+    }
     defer window.close();
     // Desktops show the desktop entry's name and icon for the window.
     window.setAppId(app_id) catch |e| std.log.warn("app id not set: {t}", .{e});
