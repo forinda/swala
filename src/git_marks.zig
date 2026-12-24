@@ -61,6 +61,8 @@ pub const Marks = struct {
         untracked,
         /// Ignored by the repository's ignore files: no base.
         ignored,
+        /// A file new to the repository that looks binary: no text to diff.
+        binary,
         /// In no repository's work tree: no base.
         no_repo,
         /// In the work tree but not a file HEAD could hold (a link, a
@@ -73,7 +75,8 @@ pub const Marks = struct {
         return switch (k) {
             .no_repo => "Not in a git repository",
             .ignored => "Ignored by git",
-            else => "Not a file HEAD can hold (a link, a submodule)",
+            .binary => "A binary file new to the repository",
+            else => "Not a file HEAD can hold (a link, a submodule, git's own files)",
         };
     }
 
@@ -242,6 +245,19 @@ pub fn readBase(gpa: std.mem.Allocator, io: std.Io, path: []const u8, crlf: bool
     };
 }
 
+/// `dir`'s path below the work tree's top `tree_root`, its parts joined
+/// by '/' (git's) whatever the system writes (`windows`: '\\' too,
+/// #490 review); null when `dir` isn't in it, or past `buf`.
+fn relIn(buf: []u8, dir: []const u8, tree_root: []const u8, windows: bool) ?[]const u8 {
+    const seps: []const u8 = if (windows) "/\\" else "/";
+    if (!std.mem.startsWith(u8, dir, tree_root)) return null;
+    if (dir.len > tree_root.len and std.mem.indexOfScalar(u8, seps, dir[tree_root.len]) == null) return null;
+    const rest = std.mem.trimStart(u8, dir[tree_root.len..], seps);
+    if (rest.len > buf.len) return null;
+    for (rest, buf[0..rest.len]) |c, *o| o.* = if (windows and c == '\\') '/' else c;
+    return buf[0..rest.len];
+}
+
 fn readBaseOrError(gpa: std.mem.Allocator, io: std.Io, path: []const u8, crlf: bool) !Base {
     const none: Base = .{ .text = null, .kind = .none };
     const no_repo: Base = .{ .text = null, .kind = .no_repo };
@@ -254,11 +270,14 @@ fn readBaseOrError(gpa: std.mem.Allocator, io: std.Io, path: []const u8, crlf: b
     defer repo.deinit();
     const tree_root = repo.work_tree orelse return no_repo;
     // The file's path in the tree: its real folder's under the work tree.
-    if (!std.mem.startsWith(u8, dir, tree_root)) return no_repo;
-    const below = std.mem.trimStart(u8, dir[tree_root.len..], "/");
-    if (dir.len > tree_root.len and dir[tree_root.len] != '/') return no_repo;
+    var below_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const below = relIn(&below_buf, dir, tree_root, @import("builtin").os.tag == .windows) orelse return no_repo;
+    // Git's own files (.git/HEAD, a submodule's): not the work tree's,
+    // never new files to roll back (#490 review).
+    var in_git = std.mem.tokenizeScalar(u8, below, '/');
+    while (in_git.next()) |part| if (std.mem.eql(u8, part, ".git")) return none;
     var head_buf: [512]u8 = undefined;
-    const commit_id = (try repo.head(&head_buf)).oid orelse return newIn(gpa, io, &repo, a, below, std.fs.path.basename(path));
+    const commit_id = (try repo.head(&head_buf)).oid orelse return newIn(gpa, io, &repo, a, below, path);
     const commit = (try repo.read(a, commit_id)) orelse return error.Malformed;
     var oid = (try object.Commit.parse(commit.data)).tree;
     var parts = std.mem.tokenizeScalar(u8, below, '/');
@@ -274,7 +293,7 @@ fn readBaseOrError(gpa: std.mem.Allocator, io: std.Io, path: []const u8, crlf: b
         var it: object.TreeIterator = .init(tree.data);
         const entry = while (try it.next()) |e| {
             if (std.mem.eql(u8, e.name, part)) break e;
-        } else return newIn(gpa, io, &repo, a, below, name);
+        } else return newIn(gpa, io, &repo, a, below, path);
         if (last) {
             const k = entry.kind() orelse return none;
             if (k != .file and k != .executable) return none;
@@ -289,7 +308,7 @@ fn readBaseOrError(gpa: std.mem.Allocator, io: std.Io, path: []const u8, crlf: b
             }
             return .{ .text = try gpa.realloc(out, n), .kind = .head };
         }
-        if (entry.kind() != .tree) return newIn(gpa, io, &repo, a, below, name);
+        if (entry.kind() != .tree) return newIn(gpa, io, &repo, a, below, path);
         oid = entry.oid;
     }
 }
@@ -299,7 +318,8 @@ fn readBaseOrError(gpa: std.mem.Allocator, io: std.Io, path: []const u8, crlf: b
 /// `untracked`; an empty text but for `ignored`.
 // ponytail: `.git/info/exclude` and each folder's `.gitignore` down to
 // the file; the global ignore file (`core.excludesFile`) not read here.
-fn newIn(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, a: std.mem.Allocator, folder: []const u8, name: []const u8) !Base {
+fn newIn(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, a: std.mem.Allocator, folder: []const u8, path: []const u8) !Base {
+    const name = std.fs.path.basename(path);
     const rel = if (folder.len == 0) name else try std.fmt.allocPrint(a, "{s}/{s}", .{ folder, name });
     var in_index = false;
     if (try repo.readIndex(gpa)) |x_| {
@@ -315,7 +335,9 @@ fn newIn(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, a: std.mem.Allocator, 
         defer rules.deinit();
         var top = try std.Io.Dir.cwd().openDir(io, repo.work_tree.?, .{});
         defer top.close(io);
-        const exclude = try std.fs.path.join(a, &.{ repo.git_dir, "info", "exclude" });
+        // The repository's, under its common folder: a linked worktree's
+        // too (#490 review).
+        const exclude = try std.fs.path.join(a, &.{ repo.common_dir, "info", "exclude" });
         if (std.Io.Dir.cwd().readFileAlloc(io, exclude, a, .limited(1 << 20))) |t| try rules.add("", t) else |_| {}
         // Each folder down to the file: its .gitignore, and whether
         // a folder on the way is ignored whole.
@@ -323,13 +345,23 @@ fn newIn(gpa: std.mem.Allocator, io: std.Io, repo: *Repo, a: std.mem.Allocator, 
         while (true) {
             const base = rel[0..at];
             const ig = try std.fs.path.join(a, &.{ base, ".gitignore" });
-            if (top.readFileAlloc(io, ig, a, .limited(1 << 20))) |t| try rules.add(base, t) else |_| {}
+            // Git reads no ignore file that is a link (since 2.32).
+            const regular = if (top.statFile(io, ig, .{ .follow_symlinks = false })) |st| st.kind == .file else |_| false;
+            if (regular) if (top.readFileAlloc(io, ig, a, .limited(1 << 20))) |t| try rules.add(base, t) else |_| {};
             const next = std.mem.indexOfScalarPos(u8, rel, if (at == 0) 0 else at + 1, '/') orelse break;
             if (rules.ignored(rel[0..next], true)) return .{ .text = null, .kind = .ignored };
             at = next;
         }
         if (rules.ignored(rel, false)) return .{ .text = null, .kind = .ignored };
     }
+    // A binary one (a NUL in its first bytes, as git guesses): nothing to
+    // diff as text (#490 review).
+    if (std.Io.Dir.cwd().openFile(io, path, .{})) |f| {
+        defer f.close(io);
+        var head: [8000]u8 = undefined;
+        const n = f.readPositionalAll(io, &head, 0) catch 0;
+        if (std.mem.indexOfScalar(u8, head[0..n], 0) != null) return .{ .text = null, .kind = .binary };
+    } else |_| {}
     return .{ .text = try gpa.alloc(u8, 0), .kind = if (in_index) .added else .untracked };
 }
 
@@ -390,6 +422,70 @@ test "readBase (#486): a file new to the repository compares with nothing, added
     const b = readBase(gpa, io, lone, false);
     try std.testing.expectEqual(null, b.text);
     try std.testing.expectEqual(.no_repo, b.kind);
+}
+
+test "readBase (#490 review): git's own files, a binary file, a linked .gitignore, a linked worktree's exclude rules" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest; // the fixture's links
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try @import("git/status.zig").writeWorkTree(tmp.dir);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(io, ".", &buf)];
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    // git's own files: never new files to roll back (deleting).
+    {
+        const b = readBase(gpa, io, try std.fmt.bufPrint(&p, "{s}/.git/HEAD", .{root}), false);
+        try std.testing.expectEqual(null, b.text);
+        try std.testing.expectEqual(.none, b.kind);
+    }
+    // A binary new file: no text to diff.
+    try tmp.dir.writeFile(io, .{ .sub_path = "blob.bin", .data = "PK\x00\x01" });
+    {
+        const b = readBase(gpa, io, try std.fmt.bufPrint(&p, "{s}/blob.bin", .{root}), false);
+        try std.testing.expectEqual(null, b.text);
+        try std.testing.expectEqual(.binary, b.kind);
+    }
+    // A .gitignore that is a link isn't read (git since 2.32).
+    try tmp.dir.createDirPath(io, "linked");
+    try tmp.dir.writeFile(io, .{ .sub_path = "rules.txt", .data = "visible.txt\n" });
+    try tmp.dir.symLink(io, "../rules.txt", "linked/.gitignore", .{});
+    try tmp.dir.writeFile(io, .{ .sub_path = "linked/visible.txt", .data = "v\n" });
+    {
+        const b = readBase(gpa, io, try std.fmt.bufPrint(&p, "{s}/linked/visible.txt", .{root}), false);
+        defer if (b.text) |t| gpa.free(t);
+        try std.testing.expectEqual(.untracked, b.kind);
+    }
+    // A linked worktree: the repository's info/exclude, under its
+    // common folder, applies there too.
+    try tmp.dir.createDirPath(io, ".git/info");
+    try tmp.dir.writeFile(io, .{ .sub_path = ".git/info/exclude", .data = "*.ex\n" });
+    try tmp.dir.createDirPath(io, ".git/worktrees/wt");
+    try tmp.dir.createDirPath(io, "wt");
+    const head = try tmp.dir.readFileAlloc(io, ".git/HEAD", gpa, .limited(256));
+    defer gpa.free(head);
+    try tmp.dir.writeFile(io, .{ .sub_path = ".git/worktrees/wt/HEAD", .data = head });
+    try tmp.dir.writeFile(io, .{ .sub_path = ".git/worktrees/wt/commondir", .data = "../..\n" });
+    var g: [std.fs.max_path_bytes]u8 = undefined;
+    try tmp.dir.writeFile(io, .{ .sub_path = ".git/worktrees/wt/gitdir", .data = try std.fmt.bufPrint(&g, "{s}/wt/.git\n", .{root}) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "wt/.git", .data = try std.fmt.bufPrint(&g, "gitdir: {s}/.git/worktrees/wt\n", .{root}) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "wt/f.ex", .data = "e\n" });
+    {
+        const b = readBase(gpa, io, try std.fmt.bufPrint(&p, "{s}/wt/f.ex", .{root}), false);
+        defer if (b.text) |t| gpa.free(t);
+        try std.testing.expectEqual(.ignored, b.kind);
+    }
+}
+
+test "relIn (#490 review): a folder's path in the work tree, '/' between parts; Windows' separators too" {
+    var a_buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("", relIn(&a_buf, "/r", "/r", false).?);
+    try std.testing.expectEqualStrings("a/b", relIn(&a_buf, "/r/a/b", "/r", false).?);
+    try std.testing.expectEqual(null, relIn(&a_buf, "/rx/a", "/r", false));
+    try std.testing.expectEqual(null, relIn(&a_buf, "/elsewhere", "/r", false));
+    try std.testing.expectEqualStrings("a/b", relIn(&a_buf, "C:\\r\\a\\b", "C:\\r", true).?);
+    try std.testing.expectEqual(null, relIn(&a_buf, "C:\\rx\\a", "C:\\r", true));
 }
 
 test "baseLines (#23): HEAD's lines of a change, each with its newline; none past the end" {

@@ -282,6 +282,12 @@ pub fn rollBack(v: *View, full: []const u8, rel: []const u8, code: u8) !Rolled {
         return .refused;
     });
     if (code == 'U') {
+        // Git's own files are never deleted as untracked ones (#490 review).
+        var parts = std.mem.tokenizeAny(u8, rel, "/\\");
+        while (parts.next()) |part| if (std.mem.eql(u8, part, ".git")) {
+            v.say(.info, "{s} is git's own file: not deleted.", .{rel});
+            return .refused;
+        };
         if (entry != null) {
             v.say(.info, "{s} is in Git's index now: not deleted.", .{rel});
             return .refused;

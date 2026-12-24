@@ -189,6 +189,7 @@ fn runOn(v: *View, op: Op, t: Target, quiet: bool) !bool {
     v.scm.stale = true;
     v.review.stale = true;
     v.diff_view.staged = null; // #415: read again
+    v.git_marks.stale(); // Added or Untracked again (#490 review)
     if (quiet) return true;
     v.say(.info, "{s} {s}.", .{ switch (op) {
         .stage_change => "Staged a change in",

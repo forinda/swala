@@ -760,3 +760,27 @@ test "diff view (#486 review): Roll back on a new file opened through a shorter 
     try std.testing.expectEqualStrings("newdir/a/b.txt", a.full.items[a.full.items.len - a.rel_len ..]);
     try std.testing.expect(std.mem.startsWith(u8, a.full.items, root));
 }
+
+test "diff view (#490 review): Stage file on an untracked file shows it Added, Unstage file Untracked again" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try openFixture(&h, &p, &tmp, "untracked.txt", &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .label, "Untracked") orelse return error.TestNoStatus;
+    h.clickNode(.button, "Stage file");
+    try settle(&h);
+    _ = nodeOf(&h.ui, .label, "Added") orelse return error.TestNotAdded;
+    h.clickNode(.button, "Unstage file");
+    try settle(&h);
+    _ = nodeOf(&h.ui, .label, "Untracked") orelse return error.TestNotUntracked;
+}
