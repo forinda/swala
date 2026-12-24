@@ -1,7 +1,7 @@
 # Installing
 
 Each [release](https://github.com/forinda/swala/releases) has Linux builds for x86_64 and aarch64 (glibc 2.31 or later,
-no other libraries: Ubuntu 20.04, Debian 11, Fedora 32 and since, with a Wayland desktop; not musl systems such as
+no other libraries: Ubuntu 20.04, Debian 11, Fedora 32 and since, with a Wayland or X11 desktop; not musl systems such as
 Alpine, where you [build it](building.md)), as an AppImage, a Debian package and an archive. The
 examples are for x86_64 (for aarch64, write `aarch64` in its place, and `arm64` for `amd64`):
 

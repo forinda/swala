@@ -168,6 +168,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 |---|---|
 | `SWALA_FONT` | Fonts, as `font` in `config.json` (wins over it) |
 | `SWALA_FONT_DISCOVERY` | `off`: don't scan the system's fonts (the bundled ones only) |
+| `XCURSOR_THEME`, `XCURSOR_SIZE`, `XCURSOR_PATH` | The mouse pointer's theme, size and icon folders, as the desktop sets them; on X11 the pointer comes from them (and from Wayland compositors without cursor-shape-v1) |
 | `SWALA_LOG` | What the log shows: a level for everything (`debug`), per part (`wayland:debug,font:info`) or both (`warn,font:debug`). Levels `off`, `error`, `warn`, `info`, `debug`; default `warn` (`info` in debug builds) |
 | `SWALA_LOG_FILE` | Write the log here instead of to stderr (replaced each run) |
 | `SWALA_SOCKET` | The `--remote` socket (default `$XDG_RUNTIME_DIR/swala.sock`) |

@@ -40,7 +40,7 @@ work on it, and say so when there's none. The folder you start swala in isn't ta
 shows the Welcome tab (Help › Welcome brings it back): New File, Open File…, Open Folder…, Go to File and the Command
 Palette, then the folders and files you opened lately (the last 10, kept in `$XDG_STATE_HOME/swala/recent.txt`; one
 that's gone is dropped). A file you open inside the folder open isn't listed: the folder is, as other editors list a
-workspace and not its files; a file opened on its own, or from outside the folder, is. Tab moves through them and Enter opens one; a folder opens as the project. swala needs a Wayland desktop session; without one it says what's missing and exits (see
+workspace and not its files; a file opened on its own, or from outside the folder, is. Tab moves through them and Enter opens one; a folder opens as the project. swala needs a desktop session, Wayland or X11 (on Wayland when there is one); without one it says what's missing and exits (see
 [Troubleshooting](troubleshooting.md)).
 
 ### As git's editor

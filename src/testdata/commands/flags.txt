@@ -128,7 +128,7 @@ stash_drop	fields=true terminal=false edits=false
 stash_pop	fields=true terminal=false edits=false
 step_into	fields=false terminal=false edits=false
 step_out	fields=false terminal=false edits=false
-step_over	fields=false terminal=false edits=false
+step_over	fields=true terminal=false edits=false
 stop_debugging	fields=false terminal=false edits=false
 switch_branch	fields=true terminal=false edits=false
 switch_tab	fields=true terminal=true edits=false
