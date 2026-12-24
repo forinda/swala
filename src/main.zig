@@ -571,6 +571,25 @@ pub fn main(init: std.process.Init) !u8 {
         .lc_ctype = env.get("LC_CTYPE"),
         .lang = env.get("LANG"),
     });
+    // The cursor theme: X11 draws themed cursors only from it (without,
+    // the window shows the X server's root cursor, a crosshair on some);
+    // Wayland when the compositor lacks cursor-shape-v1.
+    if (builtin.os.tag == .linux) {
+        // ponytail: zui exports no name for its `xcursor.Env`; taken from
+        // `setCursorEnv`'s parameter (the same type on both backends).
+        const CursorEnv = @typeInfo(@TypeOf(zui.wayland.Window.setCursorEnv)).@"fn".param_types[1].?;
+        const cursor_env: CursorEnv = .{
+            .theme = env.get("XCURSOR_THEME"),
+            .size = env.get("XCURSOR_SIZE"),
+            .path = env.get("XCURSOR_PATH"),
+            .home = env.get("HOME"),
+            .xdg_data_home = env.get("XDG_DATA_HOME"),
+            .xdg_data_dirs = env.get("XDG_DATA_DIRS"),
+        };
+        switch (window) {
+            inline else => |*w| w.setCursorEnv(cursor_env) catch |e| std.log.scoped(.swala).warn("cursor theme not set: {t}", .{e}),
+        }
+    }
     defer window.close();
     // Desktops show the desktop entry's name and icon for the window.
     window.setAppId(app_id) catch |e| std.log.warn("app id not set: {t}", .{e});
@@ -2695,13 +2714,24 @@ fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.proces
     const display = env.get("WAYLAND_DISPLAY");
     var buf: [108]u8 = undefined;
     const socket = zui.wayland.Connection.socketPath(&buf, runtime_dir, display) catch null;
+    // zui tries X11 when there's no Wayland (v0.13): with no Wayland
+    // session named and DISPLAY set, or ZUI_BACKEND=x11, the failure is
+    // the X server's.
+    // ponytail: a wayland-0 found without WAYLAND_DISPLAY counts as no
+    // Wayland here; zui's Diagnostics don't say which backend failed.
+    const x_display = env.get("DISPLAY") orelse "";
+    const forced = zui.Window.forced(env);
+    // NameTooLong is Wayland's own, never fallen back from (#485 review).
+    if (forced == .x11 or (forced == .either and err != error.NameTooLong and x_display.len > 0 and (runtime_dir == null or display == null)))
+        return w.print("swala: cannot open a window on the X server at {s}: {t}.\n" ++
+            "  Check that DISPLAY names a running X server you may use (xauth), or run swala in a Wayland session.\n", .{ if (x_display.len > 0) x_display else "(DISPLAY not set)", err });
     switch (err) {
         error.NoDisplay => if (runtime_dir == null)
-            try w.writeAll("swala: XDG_RUNTIME_DIR is not set, so there is no Wayland session here (SSH, a TTY, a container).\n" ++
-                "  Run swala in your desktop session, or set XDG_RUNTIME_DIR (/run/user/<uid>) and WAYLAND_DISPLAY.\n")
+            try w.writeAll("swala: XDG_RUNTIME_DIR is not set, nor DISPLAY, so there is no desktop session here (SSH, a TTY, a container).\n" ++
+                "  Run swala in your desktop session, or set XDG_RUNTIME_DIR (/run/user/<uid>) and WAYLAND_DISPLAY, or DISPLAY for an X server.\n")
         else
-            try w.writeAll("swala: WAYLAND_DISPLAY is not set, so there is no Wayland session here (X11, a TTY, SSH).\n" ++
-                "  swala needs Wayland: log in to a Wayland session (GNOME, KDE Plasma, Sway) and run it there.\n"),
+            try w.writeAll("swala: neither WAYLAND_DISPLAY nor DISPLAY is set, so there is no desktop session here (a TTY, SSH).\n" ++
+                "  Log in to a desktop session (GNOME, KDE Plasma, Sway, or an X11 one) and run swala there.\n"),
         error.ConnectionRefused => if (socket) |path| {
             if (std.Io.Dir.cwd().access(io, path, .{})) |_|
                 try w.print("swala: nothing answers at the Wayland socket {s}: the compositor has stopped.\n" ++
@@ -2718,7 +2748,7 @@ fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.proces
         error.AccessDenied => try w.print("swala: the Wayland socket {s} isn't yours to open (another user's session, or swala run with sudo or su).\n" ++
             "  Run swala as the user logged in to the desktop.\n", .{socket orelse "here"}),
         else => try w.print("swala: cannot open a window: {t}.\n" ++
-            "  Run swala in a Wayland desktop session; SWALA_LOG=debug says more.\n", .{err}),
+            "  Run swala in a Wayland or X11 desktop session; SWALA_LOG=debug says more.\n", .{err}),
     }
 }
 
@@ -3025,10 +3055,30 @@ test "no window: a sentence saying what's missing for each reason, from the erro
     m = try noWindowFor(&buf, &env);
     try std.testing.expect(std.mem.startsWith(u8, m, "swala: XDG_RUNTIME_DIR is not set"));
 
-    // An X11 session: a runtime folder, but no WAYLAND_DISPLAY (and no wayland-0).
+    // A runtime folder, but no WAYLAND_DISPLAY (and no wayland-0) and
+    // no DISPLAY: no session at all.
     try env.put("XDG_RUNTIME_DIR", dir);
     m = try noWindowFor(&buf, &env);
-    try std.testing.expect(std.mem.startsWith(u8, m, "swala: WAYLAND_DISPLAY is not set"));
+    try std.testing.expect(std.mem.startsWith(u8, m, "swala: neither WAYLAND_DISPLAY nor DISPLAY is set"));
+
+    // #485 review: no WAYLAND_DISPLAY and DISPLAY set, but a runtime
+    // folder too long for Wayland's socket: zui doesn't fall back for
+    // that, and the path is what's said.
+    {
+        const long_dir: [200]u8 = @splat('d');
+        try env.put("XDG_RUNTIME_DIR", &long_dir);
+        try env.put("DISPLAY", ":987");
+        m = try noWindowFor(&buf, &env);
+        try std.testing.expect(std.mem.startsWith(u8, m, "swala: the Wayland socket's path"));
+        _ = env.swapRemove("DISPLAY");
+        try env.put("XDG_RUNTIME_DIR", dir);
+    }
+
+    // An X11 session whose server isn't there: zui tried X11, and says so.
+    try env.put("DISPLAY", ":987");
+    m = try noWindowFor(&buf, &env);
+    try std.testing.expect(std.mem.startsWith(u8, m, "swala: cannot open a window on the X server at :987"));
+    _ = env.swapRemove("DISPLAY");
 
     // A name with no socket behind it.
     try env.put("WAYLAND_DISPLAY", "wayland-9");

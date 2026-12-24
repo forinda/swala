@@ -473,25 +473,6 @@ pub fn sourceText(from: ?layers.Kind) []const u8 {
     };
 }
 
-/// Ends a preferences group flat (#372): its rows with a faint line
-/// between them, no card's fill or border round them.
-// ponytail: zui's groups always draw the card; this clears the two
-// commands `end` writes for it, until zui's `GroupOptions` has a flat
-// style (forinda/z-ui#844).
-fn flatEnd(g: *zui.widgets.PreferencesGroup) error{OutOfMemory}!f32 {
-    const f = g.f;
-    const box = g.box;
-    const had = g.rows > 0;
-    const at = f.list.commands.items.len;
-    const h = try g.end();
-    if (had) {
-        const cmds = f.list.commands.items;
-        if (cmds[box] == .rect) cmds[box].rect.color = .transparent;
-        if (at < cmds.len and cmds[at] == .border) cmds[at].border.color = .transparent;
-    }
-    return h;
-}
-
 /// A row's subtitle (#372): where its value comes from, and its key
 /// in config.json ("Set by you · tab_width").
 /// The Folder tab (#345): "Set by this folder", else what's inherited;
@@ -1019,8 +1000,8 @@ pub const Window = struct {
         var q = std.mem.trim(u8, w.search.items, " ");
         // A write that failed, said on every page.
         if (w.failed.len > 0) {
-            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = area.x + pad, .y = y, .w = full, .h = 0 }, "Not saved", w.failed, .{});
-            y += try flatEnd(&g) + gap;
+            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = area.x + pad, .y = y, .w = full, .h = 0 }, "Not saved", w.failed, .{ .style = .flat });
+            y += try g.end() + gap;
         }
         // The sections (#344): a tree beside the rows, or a dropdown
         // above them in a narrow window.
@@ -1109,22 +1090,22 @@ pub const Window = struct {
         w.section_y = @splat(null);
 
         if (ctx.user_broken and ctx.kind == .project) {
-            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "This folder's .swala/config.json can't be read", "swala won't write over it: fix it, then change settings here.", .{});
+            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "This folder's .swala/config.json can't be read", "swala won't write over it: fix it, then change settings here.", .{ .style = .flat });
             if (try g.actionRow(@src(), "Open .swala/config.json", .{ .end_icon = zui.icons.lucide.chevron_right })) out.open_folder_file = true;
-            y += try flatEnd(&g) + gap;
+            y += try g.end() + gap;
         } else if (ctx.user_broken) {
-            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Your config.json can't be read", "swala won't write over it: fix it, then change settings here.", .{});
+            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Your config.json can't be read", "swala won't write over it: fix it, then change settings here.", .{ .style = .flat });
             if (try g.actionRow(@src(), "Open config.json", .{ .end_icon = zui.icons.lucide.chevron_right })) out.open_file = true;
-            y += try flatEnd(&g) + gap;
+            y += try g.end() + gap;
         } else if (ctx.user_path == null and ctx.kind == .user) {
-            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "No home folder", "Settings can't be saved without $HOME or $XDG_CONFIG_HOME.", .{});
-            y += try flatEnd(&g) + gap;
+            var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "No home folder", "Settings can't be saved without $HOME or $XDG_CONFIG_HOME.", .{ .style = .flat });
+            y += try g.end() + gap;
         }
 
         // Editor.
         if (found(q, 0) > 0) {
             w.section_y[0] = y - top;
-            var ed = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Editor", "", .{});
+            var ed = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Editor", "", .{ .style = .flat });
             var size: f64 = c.options.font_size;
             if (hit(q, "Font size", "font_size") and try ed.spinRow(@src(), "Font size", &size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = try keyed(a, ctx, "font_size"), .disabled = locked }))
                 out.wrote = w.write(ctx, "font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
@@ -1147,13 +1128,13 @@ pub const Window = struct {
                 out.wrote = w.write(ctx, "tab_width", null) or out.wrote;
             if (c.from.line_numbers == ctx.kind and !locked and hit(q, "Line numbers", "line_numbers") and try ed.buttonRow(@src(), "Reset line numbers", .{}))
                 out.wrote = w.write(ctx, "line_numbers", null) or out.wrote;
-            y += try flatEnd(&ed) + gap;
+            y += try ed.end() + gap;
         }
 
         // Appearance: the theme, and which of its variants shows.
         if (found(q, 1) > 0) {
             w.section_y[1] = y - top;
-            var look = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Appearance", "", .{});
+            var look = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Appearance", "", .{ .style = .flat });
             const choice = themeChoice(c.theme);
             const listed_themes = try w.themeList(a, c);
             const values = listed_themes.values;
@@ -1255,7 +1236,7 @@ pub const Window = struct {
                 out.wrote = w.write(ctx, "ui_font", null) or out.wrote;
             if (c.from.ui_font_size == ctx.kind and !locked and hit(q, "Interface font size", "ui_font_size") and try look.buttonRow(@src(), "Reset interface font size", .{}))
                 out.wrote = w.write(ctx, "ui_font_size", null) or out.wrote;
-            y += try flatEnd(&look) + gap;
+            y += try look.end() + gap;
         }
 
         // Font (#267): the family and a fallback, from those installed.
@@ -1280,7 +1261,7 @@ pub const Window = struct {
         }
         if (found(q, 2) > 0) {
             w.section_y[2] = y - top;
-            var fg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Font", "The fallback draws the characters the font lacks", .{});
+            var fg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Font", "The fallback draws the characters the font lacks", .{ .style = .flat });
             const font_sub = if (ctx.font_env) "SWALA_FONT is set for this run" else if (installed) try keyed(a, ctx, "font") else try std.fmt.allocPrint(a, "{s}; not installed", .{try keyed(a, ctx, "font")});
             if (hit(q, "Editor font", "font")) {
                 const main = try fg.comboboxRow(@src(), "Editor font", ctx.gpa, &w.font, mains.items, .{ .subtitle = font_sub, .disabled = locked }, .{ .allow_custom = true });
@@ -1302,7 +1283,7 @@ pub const Window = struct {
                 out.wrote = w.write(ctx, "font", null) or out.wrote;
                 w.font_from = 0; // the font below shows in the fields
             }
-            y += try flatEnd(&fg) + gap;
+            y += try fg.end() + gap;
         }
 
         // The terminal's font and size (#310), the editor's unless set.
@@ -1318,7 +1299,7 @@ pub const Window = struct {
         try terms.appendSlice(a, mains.items);
         if (found(q, 3) > 0) {
             w.section_y[3] = y - top;
-            var tg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Terminal", "", .{});
+            var tg = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Terminal", "", .{ .style = .flat });
             const term_sub = try defaultOr(a, ctx, "terminal.font", c.terminal_font == null, same);
             if (hit(q, "Terminal font", "terminal.font")) {
                 const tf = try tg.comboboxRow(@src(), "Terminal font", ctx.gpa, &w.term_font, terms.items, .{ .subtitle = term_sub, .disabled = locked }, .{ .allow_custom = true });
@@ -1360,7 +1341,7 @@ pub const Window = struct {
                 out.wrote = w.write(ctx, "terminal.default_profile", if (pick == 0) "null" else try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(prof_names.items[pick], .{})})) or out.wrote;
             if (c.from.terminal_default_profile == ctx.kind and !locked and hit(q, "Default profile", "terminal.default_profile") and try tg.buttonRow(@src(), "Reset default profile", .{}))
                 out.wrote = w.write(ctx, "terminal.default_profile", null) or out.wrote;
-            y += try flatEnd(&tg) + gap;
+            y += try tg.end() + gap;
         }
         // The preview, in the font applied (a pick is applied at once).
         if (q.len == 0) {
@@ -1381,9 +1362,9 @@ pub const Window = struct {
             var text_k: usize = 0;
             for (pp.installed, 0..) |*p, i| {
                 if (pluginFound(c, p, q) == 0) continue;
-                var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, p.settings.title, "", .{ .key = i });
+                var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, p.settings.title, "", .{ .key = i, .style = .flat });
                 try w.pluginRows(f, ctx, &g, p, q, &text_k, locked, &out);
-                y += try flatEnd(&g) + gap;
+                y += try g.end() + gap;
             }
         };
         y += pad - gap;
@@ -1435,10 +1416,10 @@ pub const Window = struct {
             if (try ws.button(f, @src(), .{ .x = x + width - bw, .y = y + @round((side - bh) / 2), .w = bw, .h = bh }, "Show details", .{ .variant = .outline })) out.details = p.id;
             y += side + gap * 2;
         }
-        var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Settings", "", .{});
+        var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Settings", "", .{ .style = .flat });
         var text_k: usize = 0;
         try w.pluginRows(f, ctx, &g, p, "", &text_k, locked, out);
-        y += try flatEnd(&g) + gap;
+        y += try g.end() + gap;
         try sc.end(f);
         w.settings_h = y - top + bar;
         try sc.bars(f, sid, bounds, f.theme.scrollbar());
@@ -1807,6 +1788,16 @@ const Harness = struct {
     }
 
     fn click(h: *Harness, role: zui.semantics.Role, label: []const u8) !void {
+        // Scrolled into view first, as a person would: zui gives a
+        // control scrolled out of sight no clicks (forinda/z-ui#887).
+        var tries: usize = 0;
+        while (tries < 40) : (tries += 1) {
+            const n = h.node(role, label) orelse break;
+            const dy: f32 = if (n.bounds.y + n.bounds.h > @as(f32, @floatFromInt(h.w.height))) 60 else if (n.bounds.y < 0) -60 else break;
+            h.w.inject(.{ .pointer_motion = .{ .x = 400, .y = 400 } });
+            h.w.inject(.{ .scroll = .{ .x = 0, .y = dy } });
+            try h.frame();
+        }
         const b = h.node(role, label).?.bounds;
         const p: zui.Event.Point = .{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 };
         h.w.inject(.{ .pointer_motion = p });

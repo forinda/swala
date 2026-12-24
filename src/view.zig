@@ -162,6 +162,8 @@ pub const View = struct {
     /// The activity bar (#164) and the status bar (#139) are shown.
     // ponytail: no setting or menu item hides them yet (#149).
     activity_bar_shown: bool = true,
+    /// The title row (menu bar) is shown; off in tests of the text alone.
+    title_row_shown: bool = true,
     /// The status bar's first control, for F6 (#140).
     status_id: zui.Id = .none,
     status_bar_shown: bool = true,
@@ -1509,7 +1511,7 @@ pub const View = struct {
         // The menu bar along the top, then the rest.
         // Below it, the explorer on the left when shown (a divider to
         // resize it), the tabs and the text on the right.
-        const menu_h = @import("view/title_row.zig").height(f);
+        const menu_h = if (!v.title_row_shown) 0 else @import("view/title_row.zig").height(f);
         const menu_rect: zui.DrawList.Rect = .{ .x = f.client.x, .y = f.client.y, .w = f.client.w, .h = menu_h };
         // The status bar along the bottom (#139), the window's width.
         const status_h = if (!v.status_bar_shown) 0 else @min(@max(0, f.client.h - menu_h), @import("view/status_bar.zig").height(f));
