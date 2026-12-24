@@ -18,6 +18,7 @@
 const std = @import("std");
 const View = @import("view.zig").View;
 const hot_exit = @import("hot_exit.zig");
+const dock = @import("view/dock.zig");
 const log = std.log.scoped(.swala);
 
 /// Most files kept.
@@ -56,10 +57,11 @@ pub const Session = struct {
     /// The group with the keys.
     active: u8 = 0,
     explorer: bool = false,
-    /// The side bar's width and the bottom panes' heights (#266), as
-    /// fractions: side bar, plugin panel, Problems, Project Search; null
-    /// when not resized.
-    sizes: [5]?f32 = @splat(null),
+    /// The side bar's width and the dock's height (#266, #369), as
+    /// fractions; null when not resized.
+    sizes: [2]?f32 = @splat(null),
+    /// The dock's tab shown last (#369); it starts hidden.
+    panel: ?dock.Saved = null,
 
     pub fn items(s: *const Session) []const Tab {
         return s.tabs[0..s.len];
@@ -105,7 +107,8 @@ pub const Session = struct {
             } else if (std.mem.startsWith(u8, line, "active ")) {
                 active = std.fmt.parseInt(u8, line[7..], 10) catch 0;
             } else if (std.mem.eql(u8, line, "explorer")) s.explorer = true //
-            else if (std.mem.startsWith(u8, line, "sizes ")) s.sizes = sizesOf(line[6..]);
+            else if (std.mem.startsWith(u8, line, "sizes ")) s.sizes = sizesOf(line[6..]) //
+            else if (std.mem.startsWith(u8, line, "panel ")) s.panel = dock.parseSaved(line[6..]);
         }
         s.groups = if (s.len == 0) 1 else s.tabs[s.len - 1].group + 1;
         for (0..s.groups) |g| if (shown[g]) |i| if (i < s.count(@intCast(g))) {
@@ -150,23 +153,30 @@ pub const Session = struct {
             try w.writeAll("\n");
             break;
         };
+        if (s.panel) |p| try dock.writeSaved(p, w);
     }
 };
 
-/// `<side> <plugin> <problems> <project> [<terminal>]`, each a fraction
-/// strictly between 0 and 1 or `-`; anything else leaves that one unset,
-/// and a line without four or five leaves them all unset (the terminal's,
-/// #93, came later: a line of four leaves it unset).
-fn sizesOf(text: []const u8) [5]?f32 {
-    var out: [5]?f32 = @splat(null);
+/// `<side> <dock>`, each a fraction strictly between 0 and 1 or `-`;
+/// anything else leaves that one unset. Before one dock (#369) the line
+/// was `<side> <plugin> <problems> <project> [<terminal>]`: the dock
+/// takes the largest of those. Another count leaves them all unset.
+fn sizesOf(text: []const u8) [2]?f32 {
+    var got: [5]?f32 = @splat(null);
+    var n: usize = 0;
     var it = std.mem.splitScalar(u8, text, ' ');
-    for (&out, 0..) |*o, i| {
-        const word = it.next() orelse return if (i == 4) out else @splat(null);
+    while (it.next()) |word| : (n += 1) {
+        if (n == got.len) return @splat(null);
         const v = std.fmt.parseFloat(f32, word) catch continue;
-        if (v > 0 and v < 1) o.* = v;
+        if (v > 0 and v < 1) got[n] = v;
     }
-    if (it.next() != null) return @splat(null);
-    return out;
+    if (n == 2) return .{ got[0], got[1] };
+    if (n != 4 and n != 5) return @splat(null);
+    var most: ?f32 = null;
+    for (got[1..n]) |x| if (x) |v| {
+        most = @max(most orelse v, v);
+    };
+    return .{ got[0], most };
 }
 
 /// `x` when it's a fraction strictly between 0 and 1 (#266), else null.
@@ -187,7 +197,9 @@ pub fn current(v: *View, buf: *Session) bool {
     if (v.files == null) return false;
     buf.* = .{ .explorer = v.explorer.shown, .groups = 0 };
     buf.sizes[0] = fraction(v.explorer.fraction);
-    for (v.pane_sizes, buf.sizes[1..]) |x, *o| o.* = fraction(x);
+    buf.sizes[1] = fraction(v.dock.size);
+    // Problems, the default, not written.
+    buf.panel = if (v.dock.tab == .problems) null else v.dock.saved(v);
     for (0..@import("view/groups.zig").count(v)) |k| {
         const active = k == v.group;
         const saved = if (active) null else v.groups.items[k].saved;
@@ -225,12 +237,18 @@ pub fn keeps(v: *const View) bool {
 
 /// Writes the project's session when it changed since last written.
 pub fn sync(v: *View) void {
-    _ = syncNow(v);
+    @import("view/breakpoints.zig").persist(v, false);
+    _ = syncTabs(v);
 }
 
 /// `sync`: whether the session on disk is as it is now. Once written,
 /// the backups it no longer names are deleted (`hot_exit.sweep`).
 pub fn syncNow(v: *View) bool {
+    @import("view/breakpoints.zig").persist(v, true);
+    return syncTabs(v);
+}
+
+fn syncTabs(v: *View) bool {
     const store = v.recent_store orelse return false;
     if (v.project.root.len == 0 or v.session_held) return false;
     var s: Session = undefined;
@@ -274,6 +292,9 @@ pub fn restore(v: *View) !bool {
     const store = v.recent_store orelse return false;
     const fs = v.files orelse return false;
     if (v.project.root.len == 0) return false;
+    dock.reset(v);
+    try @import("view/breakpoints.zig").load(v);
+    try @import("view/run_debug.zig").loadWatches(v);
     var name_buf: [64]u8 = undefined;
     const name = nameOf(&name_buf, v.project.root);
     var buf: [max_file + 1]u8 = undefined; // a byte past: too big shows
@@ -309,7 +330,8 @@ pub fn restore(v: *View) !bool {
     } else fs.open(t.path) catch null; // gone since: left out
     if (s.explorer and !v.explorer.shown) try v.toggleExplorer();
     if (s.sizes[0]) |x| v.explorer.fraction = x;
-    for (s.sizes[1..], &v.pane_sizes) |x, *o| o.* = x orelse std.math.nan(f32);
+    v.dock.size = s.sizes[1] orelse std.math.nan(f32);
+    if (s.panel) |p| dock.restore(v, p);
     // Each group's tabs; one whose files are all gone isn't made.
     var made: usize = 0;
     var active: ?usize = null;
@@ -358,27 +380,45 @@ test "session: written and read back; unknown lines, relative paths and a shown 
     try testing.expectEqual(null, Session.parse("file /a\nshown 3\n").shown[0]);
 }
 
-test "session (#266): the side bar's and bottom panes' sizes kept; a size not a fraction left unset" {
-    const s = Session.parse("file /a/x.zig\nsizes 0.25 - 0.3 0.4\n");
+test "session (#266, #369): the side bar's and the dock's sizes kept; a size not a fraction left unset; an old line of five read" {
+    const s = Session.parse("file /a/x.zig\nsizes 0.25 0.4\n");
     try testing.expectEqual(0.25, s.sizes[0].?);
-    try testing.expectEqual(null, s.sizes[1]);
-    try testing.expectEqual(0.3, s.sizes[2].?);
-    try testing.expectEqual(0.4, s.sizes[3].?);
+    try testing.expectEqual(0.4, s.sizes[1].?);
     var buf: [256]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
     try s.write(&w);
-    try testing.expectEqualStrings("file /a/x.zig\nsizes 0.25 - 0.3 0.4 -\n", w.buffered());
-    // The terminal's (#93), fifth.
-    try testing.expectEqual(0.5, Session.parse("sizes 0.1 0.2 0.3 0.4 0.5\n").sizes[4].?);
-    for ([_][]const u8{ "sizes 2 nan -0.1 inf\n", "sizes 0.5\n", "sizes 0.1 0.2 0.3 0.4 0.5 0.6\n", "sizes x y z w\n" }) |t| {
+    try testing.expectEqualStrings("file /a/x.zig\nsizes 0.25 0.4\n", w.buffered());
+    try testing.expectEqual(null, Session.parse("sizes - 0.3\n").sizes[0]);
+    // Before one dock (#369): the side bar's, and the largest pane's.
+    const old = Session.parse("sizes 0.25 - 0.3 0.4 0.2\n");
+    try testing.expectEqual(0.25, old.sizes[0].?);
+    try testing.expectEqual(0.4, old.sizes[1].?);
+    try testing.expectEqual(0.3, Session.parse("sizes 0.1 - 0.3 -\n").sizes[1].?);
+    for ([_][]const u8{ "sizes 2 nan\n", "sizes 0.5\n", "sizes 0.1 0.2 0.3\n", "sizes 0.1 0.2 0.3 0.4 0.5 0.6\n", "sizes x y\n" }) |t| {
         const bad = Session.parse(t);
         try testing.expectEqual(@as(?f32, null), bad.sizes[1]);
-        try testing.expectEqual(@as(?f32, null), bad.sizes[2]);
     }
     // None set: no line.
     w = .fixed(&buf);
     try Session.parse("file /a/x.zig\n").write(&w);
     try testing.expectEqualStrings("file /a/x.zig\n", w.buffered());
+}
+
+test "session (#369): the dock's tab kept by name; a plugin's by its id and index; anything else left out" {
+    try testing.expectEqual(dock.Tab.output, Session.parse("panel output\n").panel.?.tab);
+    try testing.expectEqual(dock.Tab.terminal, Session.parse("panel terminal\n").panel.?.tab);
+    const pl = Session.parse("panel plugin pets 1\n").panel.?;
+    try testing.expectEqual(dock.Tab.plugin, pl.tab);
+    try testing.expectEqualStrings("pets", pl.plugin);
+    try testing.expectEqual(1, pl.index);
+    for ([_][]const u8{ "panel plugin ../x 1\n", "panel plugin pets 99999999999\n", "panel plugin pets\n", "panel bogus\n", "panel \n", "panel plugin\n", "panel output x\n" }) |t|
+        try testing.expectEqual(null, Session.parse(t).panel);
+    var buf: [256]u8 = undefined;
+    for ([_][]const u8{ "panel output\n", "panel plugin pets 1\n", "panel debug_console\n" }) |t| {
+        var w: std.Io.Writer = .fixed(&buf);
+        try Session.parse(t).write(&w);
+        try testing.expectEqualStrings(t, w.buffered());
+    }
 }
 
 test "session: a folder's file name is its path's hash, never the path" {

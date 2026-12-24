@@ -17,6 +17,7 @@ const lines = @import("../lines.zig");
 const view_mod = @import("../view.zig");
 const draw = @import("draw.zig");
 const hover = @import("hover.zig");
+const bp_view = @import("breakpoints.zig");
 const Buffer = Editor.Buffer;
 const Laid = draw.Laid;
 const Part = draw.Part;
@@ -120,9 +121,10 @@ pub fn offsetAt(v: *View, f: *zui.Ui.Frame, p: zui.Event.Point) !zui.text.hit.Pl
     const line = g.lineAt(@as(f64, p.y) - g.line0_y, v.lines.count());
     const col: usize = @intFromFloat(std.math.clamp(@round((@as(f64, p.x) - g.text_x) / g.column_w), 0, 1 << 24));
     const start = v.shownLineStart(line);
-    if (try v.laidLine(f, start, v.textSize() * g.scale, g.column_w)) |laid| {
-        const place = zui.text.hit.hit(&laid.run, laid.text, @floatCast(@as(f64, p.x) - g.text_x));
-        return .{ .at = start + place.at, .trailing = place.trailing };
+    const wc = windowCols(v, col);
+    if (try v.laidAround(f, start, wc[0], wc[1], v.textSize() * g.scale, g.column_w)) |laid| {
+        const place = zui.text.hit.hit(&laid.run, laid.text, @floatCast(@as(f64, p.x) - g.text_x - laid.x0));
+        return .{ .at = start + laid.at + place.at, .trailing = place.trailing };
     }
     // From the last boundary a column before: the click may be nearer
     // the next cluster's start.
@@ -268,10 +270,13 @@ pub fn reveal(v: *View, f: *zui.Ui.Frame, scroll: *zui.Scroll, bounds: *zui.Scro
     // where it is drawn.
     var col = try v.columnOf(f.arena, caret);
     const start = b.text.lineStartAt(caret);
-    if (try v.laidLine(f, start, v.textSize() * g.scale, g.column_w)) |laid| {
-        const x = zui.text.hit.caretAt(&laid.run, laid.text, v.placeOf(caret, start, laid.text.len));
-        col = @intFromFloat(std.math.clamp(@floor(x / g.column_w), 0, 1 << 24));
-        v.widest = @max(v.widest, draw.columnsOf(laid.run.width, g.column_w));
+    const wc = windowCols(v, col);
+    if (try v.laidAround(f, start, wc[0], wc[1], v.textSize() * g.scale, g.column_w)) |laid| {
+        if (caret >= start + laid.at and caret <= start + laid.at + laid.text.len) {
+            const x = laid.x0 + zui.text.hit.caretAt(&laid.run, laid.text, v.placeOf(caret, start + laid.at, laid.text.len));
+            col = @intFromFloat(std.math.clamp(@floor(x / g.column_w), 0, 1 << 24));
+        }
+        v.widest = @max(v.widest, draw.columnsOf(laid.x0 + laid.run.width, g.column_w));
     }
     v.widest = @max(v.widest, col);
     bounds.content_w = @max(bounds.content_w, @as(f64, @floatFromInt(v.widest + 2)) * g.column_w + bounds.bar);
@@ -299,21 +304,57 @@ pub fn placeOf(v: *const View, at: usize, start: usize, len: usize) zui.text.hit
     return .{ .at = @min(at - start, len), .trailing = kept };
 }
 
-/// The line starting at `start` laid out whole (`Laid`), if it is a
-/// line (not a row the read budget cut), has right-to-left text, and
-/// is at most `View.max_laid` bytes long; null otherwise.
-pub fn laidLine(v: *const View, f: *zui.Ui.Frame, start: usize, size: f32, column_w: f32) !?Laid {
+/// The columns to ask a window for around `col`: those drawn when it's
+/// among them (the same window, so glyphs a fallback font draws wider
+/// than a column are hit where drawn), else `col` alone.
+fn windowCols(v: *const View, col: usize) [2]usize {
+    return if (col >= v.shown_cols[0] and col <= v.shown_cols[1]) v.shown_cols else .{ col, col };
+}
+
+/// The line starting at `start` with right-to-left text laid out
+/// (`Laid`), if it is a line (not a row the read budget cut): whole up
+/// to `View.max_laid` bytes, else the part around columns `lo`..`hi`
+/// between safe cuts (`draw.window`, #333); null without right-to-left
+/// text there, or with no safe cut within `View.window_reach`.
+pub fn laidAround(v: *View, f: *zui.Ui.Frame, start: usize, lo: usize, hi: usize, size: f32, column_w: f32) !?Laid {
     const t = &v.editor.buffer.text;
     if (start > 0 and t.byteAt(start - 1) != '\n') return null;
-    // Its end, reading no further than a line can be laid out.
+    // Its end, reading no further than a line can be laid out whole.
     const limit = start +| (View.max_laid + 2);
-    const end = if (t.nextLineStartBefore(start, limit)) |n| n - 1 else if (limit >= t.len()) t.len() else return null;
-    var text = try t.dupe(f.arena, start, end);
-    // A '\r' before the '\n' ends the line with it (as `Lines.text`
-    // reads it); a lone one ending the file is text.
-    if (end < t.len() and text.len > 0 and text[text.len - 1] == '\r') text.len -= 1;
-    if (text.len > View.max_laid) return null;
-    return try draw.layOutIfRtl(f, v.faces, text, size, column_w);
+    const short_end: ?usize = if (t.nextLineStartBefore(start, limit)) |n| n - 1 else if (limit >= t.len()) t.len() else null;
+    if (short_end) |end| {
+        var text = try t.dupe(f.arena, start, end);
+        // A '\r' before the '\n' ends the line with it (as `Lines.text`
+        // reads it); a lone one ending the file is text.
+        if (end < t.len() and text.len > 0 and text[text.len - 1] == '\r') text.len -= 1;
+        if (text.len <= View.max_laid) return try draw.layOutIfRtl(f, v.faces, text, size, column_w);
+    }
+    // A long line: the window's columns, rounded so a small scroll keeps
+    // its text, read from a mark `window_reach` before them.
+    const q = View.window_quantum;
+    const lq = ((lo -| View.window_margin) / q) * q;
+    const rq = ((hi +| View.window_margin) +| (q - 1)) / q * q;
+    const m = v.walkTo(start, lq -| View.window_reach, std.math.maxInt(usize), .window);
+    const s = start + m.at;
+    var text = try v.lines.text(f.arena, s, (rq +| View.window_reach) -| m.col);
+    // Whether it reached the line's end: `Lines.text` leaves out the
+    // '\r' of a "\r\n" (a read stopped between them keeps it).
+    const after = s + text.len;
+    const at_end = after >= t.len() or t.byteAt(after) == '\n' or
+        (t.byteAt(after) == '\r' and after + 1 < t.len() and t.byteAt(after + 1) == '\n');
+    if (at_end and after < t.len() and t.byteAt(after) == '\n' and text.len > 0 and text[text.len - 1] == '\r') text.len -= 1;
+    // No right-to-left text read: nothing to lay out (before the cuts
+    // are looked for, so long left-to-right lines pay only the read).
+    if (!draw.hasRtl(text)) return null;
+    const w = draw.window(text, m.col, m.at == 0, at_end, lq, rq) orelse return null;
+    if (w.to - w.from > View.max_window) return null;
+    const part = text[w.from..w.to];
+    if (!draw.hasRtl(part)) return null;
+    var laid = try draw.layOut(f, v.faces, part, w.col, size, column_w);
+    laid.at = m.at + w.from;
+    laid.x0 = @as(f32, @floatFromInt(w.col)) * column_w;
+    laid.ends = at_end and w.to == text.len;
+    return laid;
 }
 
 /// Draws `line`, which starts at column `col0` of a line whose
@@ -480,6 +521,38 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
     var list: std.ArrayList(zui.widgets.GutterMarker) = .empty;
     var ranges: std.ArrayList([2]usize) = .empty;
     var hunks: std.ArrayList(?u32) = .empty;
+    var bps: std.ArrayList(?u32) = .empty;
+    // Breakpoints (#324) first: a line's icon is its breakpoint's, a
+    // problem there said in its label.
+    const bp_first = list.items.len;
+    if (bp_view.shownPath(v)) |path| for (v.breakpoints.of(path)) |*bp| {
+        if (bp.line < range.first) continue;
+        if (bp.line >= range.end) break;
+        try list.append(arena, .{ .line = bp.line, .mark = .{ .icon = bp_view.icon(bp) }, .color = bp_view.color(theme, bp), .label = try bp_view.label(arena, bp, null) });
+        try ranges.append(arena, .{ 0, 0 });
+        try hunks.append(arena, null);
+        try bps.append(arena, bp.line);
+    };
+    const bp_count = list.items.len - bp_first;
+    // The paused line (#326): an arrow, in a breakpoint's place there
+    // (its label naming both; a click still toggles it).
+    if (@import("debugging.zig").pausedLine(v)) |pl| if (pl.line >= range.first and pl.line < range.end) {
+        const label = try std.fmt.allocPrint(arena, "Paused on line {d}: {s}", .{ pl.line + 1, pl.reason });
+        const color = theme.colors.warningColor();
+        for (list.items[bp_first..]) |*m| {
+            if (m.line != pl.line) continue;
+            m.mark = .{ .icon = zui.icons.lucide.arrow_right };
+            m.color = color;
+            m.label = try std.fmt.allocPrint(arena, "{s}; {s}", .{ label, m.label });
+            break;
+        } else {
+            const at_ = v.lines.start(pl.line);
+            try list.append(arena, .{ .line = pl.line, .mark = .{ .icon = zui.icons.lucide.arrow_right }, .color = color, .label = label });
+            try ranges.append(arena, .{ at_, at_ });
+            try hunks.append(arena, null);
+            try bps.append(arena, null);
+        }
+    };
     // Changes against HEAD (#23): a bar on each line; the first line's a
     // button saying what changed, the rest decoration.
     const count = v.lines.count();
@@ -505,6 +578,7 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
             try list.append(arena, .{ .line = i, .mark = .{ .bar = .changed }, .color = color, .label = label });
             try ranges.append(arena, .{ c.start, c.start });
             try hunks.append(arena, null);
+            try bps.append(arena, null);
         }
     }
     for (v.git_marks.hunks, 0..) |hk, k| {
@@ -530,9 +604,10 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
             try list.append(arena, .{ .line = i, .mark = .{ .bar = bar }, .color = color, .label = label });
             try ranges.append(arena, .{ 0, 0 });
             try hunks.append(arena, @intCast(k));
+            try bps.append(arena, null);
         }
     }
-    if (!v.editor.decorations.any()) return .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items };
+    if (!v.editor.decorations.any()) return byLine(arena, .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items, .bps = bps.items });
     // The caret's line, where the server offers code actions (#261): its
     // marker a light bulb opening them.
     const bulb_line: ?usize = if (v.servers) |sv| (if (v.document) |doc| (if (sv.offersActions(doc)) v.editor.buffer.text.lineOf((v.editor.selectionsOf(Buffer.local) catch return error.OutOfMemory).caret(&v.editor.buffer, 0)) else null) else null) else null;
@@ -548,8 +623,20 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
             if (d.start < start and d.end == start) continue;
             if (d.tone.rank() > if (worst) |w| w.tone.rank() else 0) worst = d;
         }
-        if (worst) |d| {
+        if (worst) |d| merged: {
             const word = hover.toneWord(d.tone);
+            // A breakpoint's line: its label says the problem too.
+            for (bp_first..bp_first + bp_count) |k| if (list.items[k].line == i) {
+                const bp = v.breakpoints.at(bp_view.shownPath(v).?, @intCast(i)).?;
+                const with = try bp_view.label(arena, bp, if (d.message.len == 0) word else try std.fmt.allocPrint(arena, "{s}: {s}", .{ word, hover.cutText(d.message, 80) }));
+                // Paused there too: that said first, as it was.
+                const pl = @import("debugging.zig").pausedLine(v);
+                list.items[k].label = if (pl != null and pl.?.line == i)
+                    try std.fmt.allocPrint(arena, "Paused on line {d}: {s}; {s}", .{ i + 1, pl.?.reason, with })
+                else
+                    with;
+                break :merged;
+            };
             const lit = bulb_line == i;
             if (lit) bulb = list.items.len;
             try list.append(arena, .{
@@ -569,10 +656,37 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
             });
             try ranges.append(arena, .{ d.start, d.end });
             try hunks.append(arena, null);
+            try bps.append(arena, null);
         }
         at = next;
     }
-    return .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items, .bulb = bulb };
+    return byLine(arena, .{ .markers = list.items, .ranges = ranges.items, .hunks = hunks.items, .bulb = bulb, .bps = bps.items });
+}
+
+/// The markers in line order (Up and Down go through them as the lines
+/// go), what goes with each kept with it.
+fn byLine(arena: std.mem.Allocator, m: View.Markers) error{OutOfMemory}!View.Markers {
+    const n = m.markers.len;
+    const order = try arena.alloc(usize, n);
+    for (order, 0..) |*o, i| o.* = i;
+    std.mem.sort(usize, order, m.markers, struct {
+        fn less(ms: []const zui.widgets.GutterMarker, a: usize, b: usize) bool {
+            return ms[a].line < ms[b].line or (ms[a].line == ms[b].line and a < b);
+        }
+    }.less);
+    const ordered = try arena.alloc(zui.widgets.GutterMarker, n);
+    const ranges = try arena.alloc([2]usize, n);
+    const hunks = try arena.alloc(?u32, n);
+    const bps = try arena.alloc(?u32, n);
+    var bulb: ?usize = null;
+    for (order, 0..) |from, to| {
+        ordered[to] = m.markers[from];
+        ranges[to] = m.ranges[from];
+        hunks[to] = m.hunks[from];
+        bps[to] = m.bps[from];
+        if (m.bulb == from) bulb = to;
+    }
+    return .{ .markers = ordered, .ranges = ranges, .hunks = hunks, .bps = bps, .bulb = bulb };
 }
 
 /// The text, its gutter and scrollbars, carets, selections, matches
@@ -618,7 +732,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     const body = try l.node(window, .{ .width = .grow, .height = .grow });
     const gutter = try l.node(body, .{ .width = .fixed(gutter_w), .height = .grow });
     const text = try l.node(body, .{ .width = .grow, .height = .grow });
-    for (v.bottomPanes()) |h| _ = try l.node(window, .{ .width = .grow, .height = .fixed(h) });
+    if (v.bottomHeight() > 0) _ = try l.node(window, .{ .width = .grow, .height = .fixed(v.bottomHeight()) });
     l.solve(area);
     const gutter_view = l.rect(gutter);
     const text_view = l.rect(text);
@@ -774,10 +888,11 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         const shown_lines = try f.arena.alloc(zui.widgets.VisibleLine, numbered);
         // The gutter reads each line's index and place, not its bytes.
         for (shown_lines, range.first..) |*ln, i| ln.* = .{ .index = i, .start = 0, .end = 0, .y = @floatCast(line0 + v.geometry.below(i)), .rows = 1 };
+        try bp_view.syncAll(v);
         const marks = try v.markers(f.arena, f.theme.*, range, known);
         var opts = gutter_opts;
         opts.markers = marks.markers;
-        opts.label = "Problems";
+        opts.label = "Breakpoints, changes and problems";
         const g = try zui.widgets.gutter(f, @src(), gutter_view, .{
             .lines = shown_lines,
             .count = count,
@@ -788,6 +903,18 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             .clip = text_view,
         }, opts);
         for (g.clicks) |c| {
+            // The icon column toggles a breakpoint (#324): a click left
+            // of the numbers sets one, a click on one takes it out.
+            const bp_line: ?usize = switch (c.on) {
+                .margin => if (bp_view.shownPath(v) != null) b.text.lineOf(v.shownLineStart(c.line)) else null,
+                .marker => |k| if (marks.bps[k]) |ln| ln else null,
+                .number => null,
+            };
+            if (bp_line) |line| {
+                try bp_view.clickAt(v, line);
+                f.focus(click_id);
+                continue;
+            }
             // A change bar shows its old lines in place (#419; the
             // block's Open diff opens the diff view there, #24).
             if (c.on == .marker) if (marks.hunks[c.on.marker]) |k| {
@@ -825,6 +952,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     const visible_columns: usize = if (digit > 0) @intFromFloat(std.math.clamp(@ceil((right - text_x) / digit), 0, 1 << 24)) else 0;
     // Lines are read from a column at or before the view's left edge.
     const first_column: usize = if (digit > 0) @intFromFloat(std.math.clamp(@floor((text_view.x - text_x) / digit), 0, 1 << 24)) else 0;
+    v.shown_cols = .{ first_column, visible_columns };
     const caret_w = @max(1, @round(2 * s));
     var at: ?usize = if (range.end > range.first) v.lines.start(range.first) else null;
     // Matches of the find query, while its bar is open: the first
@@ -876,17 +1004,17 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         // A line with right-to-left text: laid out whole, if short.
         // Decided from the whole line: the part in view may have no
         // right-to-left text and still be reordered with some.
-        const laid = if (end - start > max_laid + 1)
-            null
-        else if (s0 == start and whole and line.len <= max_laid)
+        // Past `max_laid`, the part in view between safe cuts (#333).
+        const laid = if (s0 == start and whole and line.len <= max_laid)
             try layOutIfRtl(f, v.faces, line, size, digit) // all of it read already
         else
-            try v.laidLine(f, start, size, digit);
-        if (laid) |ll| v.widest = @max(v.widest, columnsOf(ll.run.width, digit));
+            try v.laidAround(f, start, first_column, visible_columns, size, digit);
+        if (laid) |ll| v.widest = @max(v.widest, columnsOf(ll.x0 + ll.run.width, digit));
         while (mi < matches.len and matches[mi].end <= start) mi += 1;
-        // Only those in view: from the first reaching what was read,
-        // up to the first past it (right of the view).
-        var mj = if (laid == null) @max(mi, firstEndingAfter(matches, s0)) else mi;
+        // Only those in view: from the first reaching what was read (or
+        // laid out), up to the first past it (right of the view).
+        var mj = @max(mi, firstEndingAfter(matches, if (laid) |ll| start + ll.at else s0));
+        const read_end = if (laid) |ll| start + ll.at + ll.text.len else s0 + line.len;
         const llaid: ?*const Laid = if (laid) |*ll| ll else null;
         // A conflict's sides tinted (#429), under everything else; its
         // marker lines plain, their text muted.
@@ -915,7 +1043,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         }
         while (mj < matches.len and matches[mj].start <= end) : (mj += 1) {
             const from = matches[mj].start;
-            if (laid == null and from > s0 + line.len) break;
+            if (from > read_end) break;
             for (try xSpans(f, llaid, part, start, end, row_end, from, matches[mj].end, text_x, digit)) |sp| try f.draw(.{ .rect = .{
                 .bounds = .{ .x = sp[0], .y = line_top, .w = sp[1] - sp[0], .h = line_h },
                 .color = match_color,
@@ -940,7 +1068,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         if (hide) |hd|
             try v.drawConcealed(f, line, hd, from_mark.col, text_x, baseline, size, digit, text_view.x, right, try v.colorsOf(f, s0, line.len))
         else if (laid) |ll|
-            try zui.text.run.drawSpan(&f.list, f.arena, &ll.shown, text_x, baseline, f.theme.colors.text, text_view.x, right)
+            try zui.text.run.drawSpan(&f.list, f.arena, &ll.shown, text_x + ll.x0, baseline, f.theme.colors.text, text_view.x, right)
         else if (marker_line)
             try v.drawLine(f, line, from_mark.col, text_x, baseline, size, digit, text_view.x, right, &.{.{ .start = 0, .end = @intCast(line.len), .color = f.theme.colors.text_muted }})
         else
@@ -953,9 +1081,12 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         // them; inlay hints between characters wait for text layout
         // (E4). Decorations don't tick the scrollbar as find matches
         // do: a tick when diagnostics want one. On right-to-left lines
-        // past `max_laid` they go by logical column, as selections do.
+        // past `max_laid` with no window laid out they go by logical
+        // column, as selections do.
         if (decorated) {
-            const line_end_x = if (laid) |ll| text_x + ll.run.width else text_x + @as(f32, @floatFromInt(part.colOf(end))) * digit;
+            const line_end_x = if (laid) |ll| text_x + ll.x0 + ll.run.width else text_x + @as(f32, @floatFromInt(part.colOf(end))) * digit;
+            // Where the line's end is known: read whole, or laid out to it.
+            const end_known = whole or if (laid) |ll| ll.ends else false;
             var hint_x = line_end_x + 2 * digit;
             var hint_cols: usize = 0;
             var it = v.editor.decorations.in(start, end);
@@ -974,7 +1105,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
                         if (tip == null or d.tone.rank() > tip.?.item.tone.rank()) tip = here;
                     };
                 }
-                if (d.hint.len > 0 and d.start >= start and (whole or laid != null)) {
+                if (d.hint.len > 0 and d.start >= start and end_known) {
                     const r = try f.textRun(v.faces, d.hint, size, .ltr);
                     try zui.text.run.drawSpan(&f.list, f.arena, r, hint_x, baseline, f.theme.colors.text_muted, text_view.x, right);
                     hint_x += r.width + 2 * digit;
@@ -983,7 +1114,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             }
             // The caret's messages after its line: seen without
             // hovering (keyboard users), as screen readers hear them.
-            if (caret_notes.len > 0 and caret >= start and caret <= end and (whole or laid != null)) {
+            if (caret_notes.len > 0 and caret >= start and caret <= end and end_known) {
                 const shown_text = hover.cutText(caret_notes, 160);
                 const r = try f.textRun(v.faces, shown_text, size, .ltr);
                 try zui.text.run.drawSpan(&f.list, f.arena, r, hint_x, baseline, f.theme.colors.text_muted, text_view.x, right);
@@ -996,9 +1127,11 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             const head = sel.caret(b, k);
             // A caret where a cut row ends is drawn on the next row.
             if (head < start or head > end or (head == end and !row_end.breaks and next != null)) continue;
-            const caret_x = if (laid) |ll|
-                text_x + zui.text.hit.caretAt(&ll.run, ll.text, v.placeOf(head, start, ll.text.len))
-            else x: {
+            const caret_x = if (laid) |ll| x: {
+                // Outside the part laid out: out of view, not drawn.
+                if (head < start + ll.at or head > start + ll.at + ll.text.len) continue;
+                break :x text_x + ll.x0 + zui.text.hit.caretAt(&ll.run, ll.text, v.placeOf(head, start + ll.at, ll.text.len));
+            } else x: {
                 // Left of what was read: left of the view, not drawn.
                 if (head < part.start and part.col > 0) continue;
                 break :x text_x + @as(f32, @floatFromInt(part.colOf(head))) * digit;
@@ -1040,7 +1173,9 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     // Escape hides it and still goes on to the text (no widget of its
     // own to take it).
     v.tip_key = 0;
-    if (tip orelse kept) |t| if (clipTo(t.rect, text_view)) |r| {
+    // While paused, the value under the pointer first (#327).
+    const debug_tip = try @import("debugging.zig").hoverTip(v, f, text_view);
+    if (!debug_tip) if (tip orelse kept) |t| if (clipTo(t.rect, text_view)) |r| {
         v.tip_key = t.key;
         const word = toneWord(t.item.tone);
         const said = try std.fmt.allocPrint(f.arena, "{s}: {s}", .{ word, hover.cutText(t.item.message, 120) });
@@ -1050,7 +1185,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     if (v.servers) |sv| if (v.document) |doc| {
         // Where no decoration speaks, a language server's word on
         // what's under the resting pointer.
-        if (v.tip_key == 0) try v.hoverTip(f, sv, doc, text_view) else v.hover_tip = null;
+        if (v.tip_key == 0 and !debug_tip) try v.hoverTip(f, sv, doc, text_view) else v.hover_tip = null;
         // `show_hover`'s answer, whole, at the caret.
         try hoverPopup(v, f, sv, doc, caret, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h }, click_id);
     };

@@ -1,0 +1,161 @@
+abort_operation	fields=true terminal=false edits=false
+add_watch	fields=false terminal=false edits=false
+clear_debug_console	fields=false terminal=false edits=false
+close_all_tabs	fields=true terminal=false edits=false
+close_other_tabs	fields=true terminal=false edits=false
+close_tab	fields=true terminal=false edits=false
+close_tabs_to_right	fields=true terminal=false edits=false
+code_actions	fields=false terminal=false edits=true
+collapse_explorer	fields=true terminal=false edits=false
+command accept_both	fields=false terminal=false edits=true
+command accept_current	fields=false terminal=false edits=true
+command accept_incoming	fields=false terminal=false edits=true
+command add_cursor	fields=false terminal=false edits=true
+command add_next_match	fields=false terminal=false edits=true
+command align_selections	fields=false terminal=false edits=true
+command collapse	fields=false terminal=false edits=true
+command delete	fields=false terminal=false edits=true
+command drop_matching	fields=false terminal=false edits=true
+command find_next	fields=true terminal=false edits=true
+command find_previous	fields=true terminal=false edits=true
+command keep_matching	fields=false terminal=false edits=true
+command lower_case	fields=false terminal=false edits=true
+command next_conflict	fields=false terminal=false edits=true
+command next_problem	fields=false terminal=false edits=false
+command number_selections	fields=false terminal=false edits=true
+command previous_conflict	fields=false terminal=false edits=true
+command previous_problem	fields=false terminal=false edits=false
+command redo	fields=false terminal=false edits=true
+command replace_in_selections	fields=false terminal=false edits=true
+command reverse_selections	fields=false terminal=false edits=true
+command rotate_selections	fields=false terminal=false edits=true
+command select_all	fields=false terminal=false edits=true
+command select_all_matches	fields=true terminal=false edits=true
+command select_matches	fields=false terminal=false edits=true
+command skip_match	fields=false terminal=false edits=true
+command sort_selections	fields=false terminal=false edits=true
+command split_lines	fields=false terminal=false edits=true
+command split_selections	fields=false terminal=false edits=true
+command title_case	fields=false terminal=false edits=true
+command trim_selections	fields=false terminal=false edits=true
+command undo	fields=false terminal=false edits=true
+command unique_selections	fields=false terminal=false edits=true
+command upper_case	fields=false terminal=false edits=true
+commit	fields=true terminal=false edits=false
+continue_debugging	fields=false terminal=false edits=false
+continue_operation	fields=true terminal=false edits=false
+copy	fields=false terminal=false edits=true
+cut	fields=false terminal=false edits=true
+debug_evaluate	fields=false terminal=false edits=false
+edit_breakpoint_here	fields=false terminal=false edits=true
+fetch	fields=true terminal=false edits=false
+find_references	fields=false terminal=false edits=true
+focus_explorer	fields=true terminal=true edits=false
+focus_group_1	fields=true terminal=false edits=false
+focus_group_2	fields=true terminal=false edits=false
+focus_group_3	fields=true terminal=false edits=false
+focus_group_4	fields=true terminal=false edits=false
+focus_problems	fields=true terminal=true edits=false
+force_push	fields=true terminal=false edits=false
+format_document	fields=false terminal=false edits=true
+format_selection	fields=false terminal=false edits=true
+go_to_definition	fields=false terminal=false edits=true
+go_to_line	fields=true terminal=false edits=false
+go_to_symbol	fields=true terminal=false edits=false
+go_to_workspace_symbol	fields=true terminal=false edits=false
+kill_terminal	fields=true terminal=true edits=false
+manage_remotes	fields=true terminal=false edits=false
+markdown_preview	fields=true terminal=false edits=false
+markdown_preview_toggle	fields=true terminal=false edits=false
+new_file	fields=true terminal=false edits=false
+new_file_in_explorer	fields=true terminal=false edits=false
+new_folder_in_explorer	fields=true terminal=false edits=false
+new_terminal	fields=true terminal=true edits=false
+new_terminal_with_profile	fields=true terminal=true edits=false
+next_change	fields=true terminal=false edits=false
+next_tab	fields=true terminal=true edits=false
+open_diff	fields=true terminal=false edits=false
+open_file	fields=true terminal=false edits=false
+open_find	fields=true terminal=false edits=false
+open_folder	fields=true terminal=false edits=false
+open_launch_json	fields=false terminal=false edits=false
+open_palette	fields=true terminal=true edits=false
+open_project_search	fields=true terminal=true edits=false
+open_replace	fields=true terminal=false edits=false
+open_settings	fields=true terminal=true edits=false
+paste	fields=false terminal=false edits=true
+pause_debugging	fields=false terminal=false edits=false
+peek_definition	fields=false terminal=false edits=false
+pipe_selections	fields=false terminal=false edits=false
+previous_change	fields=true terminal=false edits=false
+previous_tab	fields=true terminal=true edits=false
+publish_branch	fields=true terminal=false edits=false
+pull	fields=true terminal=false edits=false
+push	fields=true terminal=false edits=false
+push_tags	fields=true terminal=false edits=false
+quick_open	fields=true terminal=true edits=false
+rebase_list_toggle	fields=true terminal=false edits=false
+rebase_onto	fields=true terminal=false edits=false
+refresh_explorer	fields=true terminal=false edits=false
+reload_plugins	fields=true terminal=false edits=false
+remove_all_breakpoints	fields=false terminal=false edits=false
+rename_symbol	fields=false terminal=false edits=true
+reopen_closed_tab	fields=true terminal=false edits=false
+restart_debugging	fields=false terminal=false edits=false
+restrict_folder	fields=true terminal=false edits=false
+revert_change	fields=true terminal=false edits=false
+revert_file	fields=true terminal=false edits=false
+review_changes	fields=true terminal=false edits=false
+save	fields=true terminal=false edits=false
+select_font	fields=true terminal=false edits=false
+select_theme	fields=true terminal=true edits=false
+select_ui_font	fields=true terminal=false edits=false
+show_about	fields=true terminal=false edits=false
+show_accessibility_help	fields=true terminal=false edits=false
+show_change	fields=true terminal=false edits=false
+show_hover	fields=false terminal=false edits=true
+show_plugins	fields=true terminal=true edits=false
+show_stash	fields=true terminal=false edits=false
+show_welcome	fields=true terminal=false edits=false
+skip_operation	fields=true terminal=false edits=false
+split_editor	fields=true terminal=false edits=false
+stage_change	fields=true terminal=false edits=false
+stage_file	fields=true terminal=false edits=false
+start_debugging	fields=false terminal=false edits=false
+stash	fields=true terminal=false edits=false
+stash_apply	fields=true terminal=false edits=false
+stash_drop	fields=true terminal=false edits=false
+stash_pop	fields=true terminal=false edits=false
+step_into	fields=false terminal=false edits=false
+step_out	fields=false terminal=false edits=false
+step_over	fields=false terminal=false edits=false
+stop_debugging	fields=false terminal=false edits=false
+switch_branch	fields=true terminal=false edits=false
+switch_tab	fields=true terminal=true edits=false
+switch_tab_back	fields=true terminal=true edits=false
+switch_worktree	fields=true terminal=false edits=false
+sync	fields=true terminal=false edits=false
+toggle_breakpoint	fields=false terminal=false edits=true
+toggle_conceal	fields=true terminal=false edits=false
+toggle_debug_console	fields=true terminal=true edits=false
+toggle_explorer	fields=true terminal=false edits=false
+toggle_maximized_panel	fields=true terminal=true edits=false
+toggle_outline	fields=true terminal=false edits=false
+toggle_output	fields=true terminal=true edits=false
+toggle_panel	fields=true terminal=true edits=false
+toggle_problems	fields=true terminal=true edits=false
+toggle_run_and_debug	fields=true terminal=false edits=false
+toggle_source_control	fields=true terminal=false edits=false
+toggle_tab_moves_focus	fields=true terminal=false edits=false
+toggle_terminal	fields=true terminal=true edits=false
+trigger_completion	fields=true terminal=false edits=true
+trigger_signature_help	fields=false terminal=false edits=true
+trust_folder	fields=true terminal=false edits=false
+unstage_change	fields=true terminal=false edits=false
+unstage_file	fields=true terminal=false edits=false
+window_zoom_in	fields=true terminal=true edits=false
+window_zoom_out	fields=true terminal=true edits=false
+window_zoom_reset	fields=true terminal=true edits=false
+zoom_in	fields=true terminal=true edits=false
+zoom_out	fields=true terminal=true edits=false
+zoom_reset	fields=true terminal=true edits=false

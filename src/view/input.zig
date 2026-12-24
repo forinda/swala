@@ -48,7 +48,12 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
     // keys are its own (zui's widgets and its Escape), none for the
     // text, the bar or the panels behind it.
     const dialog_keys = v.close_dialog;
+    // A Ctrl+hover card's word and files go once Ctrl isn't held, the
+    // pointer anywhere (#484 review).
+    defer if (!v.ctrl_down and (v.preview_word != null or v.def_preview != null)) @import("hover.zig").endPreview(v);
     for (f.events, 0..) |e, ei| {
+        // Ctrl held (#402's preview): seen whoever draws this frame's tip.
+        if (e == .key) v.ctrl_down = if (e.key.sym == .control_left or e.key.sym == .control_right) e.key.pressed else e.key.mods.ctrl;
         if (dialog_keys and (e == .key or e == .text or e == .preedit or e == .paste)) {
             if (e == .key) v.trackMods(e.key);
             continue;
@@ -155,10 +160,11 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     .action => |a| if (terminalPasses(a)) {
                         took = true;
                         for (dropped) |st| _ = v.terminals.key(st.key, .{ .ctrl = st.ctrl, .shift = st.shift, .alt = st.alt }, f.sources);
-                        // Over the terminal, the tabs are the terminals'.
+                        // Over the terminal, the tabs are the terminals'
+                        // (one alone: the panel's, #369).
                         if (a == .next_tab or a == .previous_tab) {
                             v.keymap.reset();
-                            v.terminals.cycle(a == .previous_tab);
+                            if (v.terminals.list.items.len > 1) v.terminals.cycle(a == .previous_tab) else @import("dock.zig").cycleFrom(v, f, a == .previous_tab, ei);
                             continue;
                         }
                         // The terminal's own zoom (#398), not the text's.
@@ -230,14 +236,16 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             .preedit => continue,
             else => {},
         };
-        // A plugin's grid (#235): Escape gives the text the keys back, a
-        // key the keymap binds is swala's, the rest the plugin's.
+        // A plugin's grid (#235): Escape hides the panel (the keys back to
+        // the text), a key the keymap binds is swala's, the rest the
+        // plugin's.
         const on_grid = v.plugin_panels.grid_id != .none and f.targets.len == f.events.len and f.targets[ei] == v.plugin_panels.grid_id;
         if (on_grid and v.plugin_panels.shown != null) switch (e) {
             .key => |k| {
                 v.trackMods(k);
                 if (!k.pressed) continue;
                 if (k.sym == .escape and !f.escape_taken) {
+                    @import("dock.zig").hide(v);
                     f.escape_taken = true;
                     f.focusAfter(click_id, ei);
                     continue;
@@ -288,14 +296,10 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                         f.focusAfter(click_id, ei);
                         continue;
                     }
-                    if (v.problems.open and f.targets[ei] == v.problems.list_id and !v.hoverOpen()) {
-                        v.problems.open = false;
-                        f.escape_taken = true;
-                        f.focusAfter(click_id, ei);
-                        continue;
-                    }
-                    if (v.project.open) {
-                        v.project.close(v.editor.gpa);
+                    // Anywhere in the bottom panel (#369) but the
+                    // terminal's grid (the shell's): it hides.
+                    if (@import("dock.zig").holdsKeys(v, f, ei) and f.targets[ei] != v.terminals.grid_id and !v.hoverOpen()) {
+                        @import("dock.zig").hide(v);
                         f.escape_taken = true;
                         f.focusAfter(click_id, ei);
                         continue;
@@ -410,6 +414,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             .resize => |r| pointer_scale = r.scale,
             .keyboard_leave => {
                 v.mods = .{};
+                v.ctrl_down = false; // let go elsewhere, unseen
                 v.preedit = .{};
                 v.keymap.reset(); // a chord doesn't wait across focus changes
             },
@@ -486,6 +491,12 @@ fn vimQuit(v: *View, f: *zui.Ui.Frame) !void {
 pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: usize) !bool {
     // Menus come here too, not only keys (review of #413).
     if (textHidden(v) and editsText(a)) return false;
+    // Ctrl+PageUp/Down with a control of the dock's keys: its tabs
+    // (#369), not the editor's.
+    if ((a == .next_tab or a == .previous_tab) and @import("dock.zig").holdsKeys(v, f, ei)) {
+        @import("dock.zig").cycleFrom(v, f, a == .previous_tab, ei);
+        return true;
+    }
     switch (a) {
         .command => |bound| {
             // A line break bound to a key is the document's (#17).
@@ -514,7 +525,6 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             try v.run(cmd);
             return true;
         },
-        .save => if (!k.repeat) v.save(), // holding Ctrl+S saves once
         .copy => try v.copy(f, false),
         .cut => {
             try v.copy(f, true);
@@ -544,164 +554,25 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
             // What's typed after the shortcut goes to the query.
             f.focusAfter(ProjectPanel.queryId(f), ei);
         },
-        .go_to_definition => if (!k.repeat) try v.goToDefinition(),
-        .peek_definition => if (!k.repeat) try @import("peek.zig").peekDefinition(v),
-        .show_hover => if (!k.repeat) try v.showHover(),
-        .find_references => if (!k.repeat) try v.findReferences(),
-        .rename_symbol => if (!k.repeat) try v.renameSymbol(),
-        .code_actions => if (!k.repeat) try v.codeActions(),
-        .trigger_signature_help => if (!k.repeat) try lsp_info.triggerSignature(v),
-        .go_to_symbol => if (!k.repeat) {
+        .open_palette => {
             if (!v.palette_open) v.palette_return = f.input.?.focused;
-            try lsp_info.goToSymbol(v);
-            if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
-        },
-        .go_to_workspace_symbol => if (!k.repeat) {
-            if (!v.palette_open) v.palette_return = f.input.?.focused;
-            try lsp_info.goToWorkspaceSymbol(v);
-            if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
-        },
-        .toggle_outline => if (!k.repeat) try lsp_info.toggleOutline(v),
-        .format_document => if (!k.repeat) try formatting.formatDocument(v),
-        .format_selection => if (!k.repeat) try formatting.formatSelection(v),
-        .toggle_problems, .toggle_panel => if (!k.repeat) try v.toggleProblems(),
-        .toggle_output => if (!k.repeat) try v.toggleOutput(),
-        .toggle_maximized_panel => if (!k.repeat) try v.toggleMaximizedPanel(),
-        .select_theme => if (!k.repeat) try v.selectTheme(),
-        .select_font => if (!k.repeat) try v.selectFont(),
-        .select_ui_font => if (!k.repeat) try v.selectUiFont(),
-        .reload_plugins => if (!k.repeat) try v.reloadPlugins(),
-        .next_change => try goToChange(v, false),
-        .previous_change => try goToChange(v, true),
-        .show_change => if (!k.repeat) showChange(v),
-        .open_diff => if (!k.repeat) openDiff(v),
-        .revert_change => if (!k.repeat) {
-            try revertChange(v);
-            return true;
-        },
-        .revert_file => if (!k.repeat) {
-            try revertFile(v);
-            return true;
-        },
-        .review_changes => if (!k.repeat) reviewChanges(v),
-        .stage_change => if (!k.repeat) {
-            try stage.stageChange(v);
-            return true;
-        },
-        .unstage_change => if (!k.repeat) {
-            try stage.unstageChange(v);
-            return true;
-        },
-        .stage_file => if (!k.repeat) {
-            try stage.stageFile(v);
-            return true;
-        },
-        .unstage_file => if (!k.repeat) {
-            try stage.unstageFile(v);
-            return true;
-        },
-        .markdown_preview => if (!k.repeat) {
-            try v.markdownPreview();
-            f.redrawIn(0);
-            return true;
-        },
-        .trigger_completion => if (!k.repeat) {
-            try @import("completion.zig").trigger(v);
-            return true;
-        },
-        .markdown_preview_toggle => if (!k.repeat) {
-            try v.toggleMarkdownPreview();
-            f.redrawIn(0);
-            return true;
-        },
-        .split_editor => if (!k.repeat) {
-            if (try groups.split(v)) v.group_focus = true;
-            f.redrawIn(0);
-            return true;
-        },
-        .focus_group_1, .focus_group_2, .focus_group_3, .focus_group_4 => if (!k.repeat) {
-            groups.focus(v, switch (a) {
-                .focus_group_1 => 0,
-                .focus_group_2 => 1,
-                .focus_group_3 => 2,
-                else => 3,
-            });
-            f.redrawIn(0);
-            return true;
-        },
-        .toggle_tab_moves_focus => if (!k.repeat) toggleTabMovesFocus(v),
-        .toggle_conceal => if (!k.repeat) toggleConceal(v),
-        .show_accessibility_help => if (!k.repeat) showAccessibilityHelp(v),
-        .zoom_in => zoomIn(v),
-        .zoom_out => zoomOut(v),
-        .zoom_reset => if (!k.repeat) zoomReset(v),
-        .window_zoom_in => windowZoomIn(v),
-        .window_zoom_out => windowZoomOut(v),
-        .window_zoom_reset => if (!k.repeat) windowZoomReset(v),
-        .focus_explorer => if (!k.repeat) try v.focusExplorer(),
-        .focus_problems => if (!k.repeat) try v.focusProblems(),
-        .toggle_explorer => if (!k.repeat) try v.toggleExplorer(),
-        .new_file_in_explorer => if (!k.repeat) try v.newFileInExplorer(),
-        .new_folder_in_explorer => if (!k.repeat) try v.newFolderInExplorer(),
-        .refresh_explorer => if (!k.repeat) try v.refreshExplorer(),
-        .collapse_explorer => if (!k.repeat) try v.collapseExplorer(),
-        .toggle_terminal => if (!k.repeat) try v.toggleTerminal(),
-        .new_terminal => if (!k.repeat) try v.newTerminal(),
-        .new_terminal_with_profile => if (!k.repeat) {
-            if (!v.palette_open) v.palette_return = f.input.?.focused;
-            try v.newTerminalWithProfile();
-            // Text typed in this frame goes to the palette (#353 review);
-            // no profiles, no palette.
-            if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
-        },
-        .toggle_source_control => if (!k.repeat) try v.toggleSourceControl(),
-        .switch_branch => if (!k.repeat) try @import("branches.zig").request(v),
-        .fetch => if (!k.repeat) try @import("fetching.zig").request(v),
-        .push => if (!k.repeat) try @import("fetching.zig").requestPush(v),
-        .force_push => if (!k.repeat) try @import("fetching.zig").requestForcePush(v),
-        .push_tags => if (!k.repeat) try @import("fetching.zig").requestPushTags(v),
-        .pull => if (!k.repeat) try @import("fetching.zig").requestPull(v),
-        .sync => if (!k.repeat) try @import("fetching.zig").requestSync(v),
-        .publish_branch => if (!k.repeat) try @import("fetching.zig").requestPublish(v),
-        .stash, .stash_apply, .stash_pop, .stash_drop, .show_stash => if (!k.repeat) try @import("stashes.zig").fromKey(v, @tagName(a)),
-        .commit => if (!k.repeat) try @import("committing.zig").request(v, v.scm.box.message.items, v.scm.box.amend, true),
-        .continue_operation => if (!k.repeat) try @import("sequencing.zig").act(v, .proceed),
-        .skip_operation => if (!k.repeat) try @import("sequencing.zig").act(v, .skip),
-        .abort_operation => if (!k.repeat) try @import("sequencing.zig").act(v, .abort),
-        .switch_worktree => if (!k.repeat) {
-            if (!v.palette_open) v.palette_return = f.input.?.focused;
-            try @import("worktrees.zig").request(v);
-            // Text typed in this frame goes to the palette (#478 review).
-            if (v.palette_open) f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
-        },
-        .manage_remotes => if (!k.repeat) try @import("remotes.zig").request(v),
-        .rebase_list_toggle => if (!k.repeat) {
-            try @import("rebase_list.zig").toggle(v);
-            f.redrawIn(0);
-        },
-        .rebase_onto => if (!k.repeat) try @import("rebasing.zig").request(v),
-        .show_plugins => if (!k.repeat) try v.showPlugins(),
-        .trust_folder => if (!k.repeat) try v.trustFolder(),
-        .restrict_folder => if (!k.repeat) try v.restrictFolder(),
-        .next_tab => try v.nextTab(),
-        .previous_tab => try v.previousTab(),
-        .close_tab => if (!k.repeat) try v.closeShownTab(),
-        .close_other_tabs => if (!k.repeat) try v.closeOtherTabs(),
-        .close_tabs_to_right => if (!k.repeat) try v.closeTabsToRight(),
-        .close_all_tabs => if (!k.repeat) try v.closeAllTabs(),
-        .switch_tab => try v.switchTab(false),
-        .switch_tab_back => try v.switchTab(true),
-        .reopen_closed_tab => if (!k.repeat) try v.reopenClosedTab(),
-        .new_file => if (!k.repeat) try v.newFile(),
-        .open_file => if (!k.repeat) try v.openFile_(),
-        .open_folder => if (!k.repeat) try v.openFolder(),
-        .show_welcome => if (!k.repeat) try v.showWelcome(),
-        .show_about => if (!k.repeat) try v.showAbout(),
-        .open_settings => if (!k.repeat) try v.openSettings(),
-        .open_palette, .quick_open => {
-            if (!v.palette_open) v.palette_return = f.input.?.focused;
-            try v.openPalette(if (a == .quick_open) .files else .commands);
+            try v.openPalette(.commands);
             f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), ei);
+        },
+        // A command's (#482): as its entry says.
+        else => {
+            const s = commands.find(@tagName(a)).?;
+            if (k.repeat and !s.repeats) return false; // held, most run once
+            if (s.opens_palette and !v.palette_open) v.palette_return = f.input.?.focused;
+            if (s.key) |run_key| try run_key(v, s.name) else _ = try s.run(v, .{ .arena = f.arena, .author = Buffer.local, .name = s.name, .args = .empty });
+            // What's typed after its key goes to the palette it opened,
+            // but a chord's last key's own letter (Ctrl+K P's p).
+            if (s.opens_palette and v.palette_open) {
+                const own_text = !k.mods.ctrl and !k.mods.alt and !k.mods.super and ei + 1 < f.events.len and f.events[ei + 1] == .text;
+                f.focusAfter(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0), if (own_text) ei + 1 else ei);
+            }
+            if (s.redraw) f.redrawIn(0);
+            return s.moves;
         },
     }
     return false;
@@ -738,7 +609,7 @@ pub fn walkProject(v: *View, a: std.mem.Allocator) !?[]const []const u8 {
 
 /// Opens the palette listing `mode`'s items: from one list to the
 /// other, its own from an empty query.
-pub fn openPalette(v: *View, mode: @TypeOf(@as(View, undefined).palette_mode)) !void {
+pub fn openPalette(v: *View, mode: view_mod.PaletteMode) !void {
     if (mode != v.palette_mode) v.palette_query.clearRetainingCapacity();
     v.palette_mode = mode;
     if (mode == .files) try v.listProjectFiles();
@@ -771,11 +642,17 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
     // The Outline in its place: the explorer instead.
     if (v.outline_shown) {
         v.outline_shown = false;
+        v.debug_shown = false;
         if (v.explorer.shown) return;
     }
     // The Plugins view (#348) too.
     if (v.plugins_shown) {
         v.plugins_shown = false;
+        if (v.explorer.shown) return;
+    }
+    // The Run and Debug view (#326) too.
+    if (v.debug_shown) {
+        v.debug_shown = false;
         if (v.explorer.shown) return;
     }
     const io = if (v.project.background) |bg| bg.io else null;
@@ -789,6 +666,7 @@ fn showExplorer(v: *View) Editor.Error!bool {
     if (!v.hasProject()) return false;
     v.scm.shown = false;
     v.outline_shown = false;
+    v.debug_shown = false;
     v.plugins_shown = false;
     if (!v.explorer.shown) try toggleExplorer(v);
     return v.explorer.shown;
@@ -820,6 +698,7 @@ pub fn focusExplorer(v: *View) Editor.Error!void {
     if (!v.hasProject()) return;
     v.scm.shown = false;
     v.outline_shown = false;
+    v.debug_shown = false;
     v.plugins_shown = false;
     if (!v.explorer.shown) try toggleExplorer(v);
     v.explorer.focus_list = true;
@@ -1142,10 +1021,7 @@ fn setZoom(v: *View, percent: u16) void {
 }
 
 pub fn focusProblems(v: *View) Editor.Error!void {
-    v.problems.open = true;
-    v.problems.tab = .problems;
-    v.problems.focus_list = true;
-    v.problems.give_back = false;
+    @import("dock.zig").show(v, .problems);
 }
 
 /// View › Source Control (the `toggle_source_control` command, #168):
@@ -1159,6 +1035,7 @@ pub fn toggleSourceControl(v: *View) Editor.Error!void {
     if (!v.hasProject()) return;
     v.explorer.shown = false;
     v.outline_shown = false;
+    v.debug_shown = false;
     v.plugins_shown = false;
     v.scm.shown = true;
     v.scm.stale = true;
@@ -1201,11 +1078,12 @@ pub fn textHidden(v: *const View) bool {
     return v.pageShown() or tabs.emptyShown(v) or binary_page.shown(v) or @import("notebook_view.zig").shown(v);
 }
 
-fn editsText(a: keymap.Action) bool {
+pub fn editsText(a: keymap.Action) bool {
     return switch (a) {
         .command => |c| c != .find and c != .next_problem and c != .previous_problem,
-        .cut, .copy, .paste, .go_to_definition, .show_hover, .find_references, .rename_symbol, .code_actions, .trigger_completion, .trigger_signature_help, .format_document, .format_selection => true,
-        else => false,
+        .cut, .copy, .paste => true,
+        .option, .open_find, .open_replace, .open_palette, .open_project_search => false,
+        else => commands.find(@tagName(a)).?.edits_text,
     };
 }
 
@@ -1233,6 +1111,18 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
         return e;
     };
     v.project.stop(gpa);
+    // A session is the old folder's: ended, so another folder's
+    // breakpoints never go to its program (#325 review).
+    if (v.debugging) |d| {
+        d.restart_after = false; // no restart in the new folder (#326 review)
+        try d.session.stop(true);
+        // What it said and answered stays with its folder (#327 review),
+        // what it says while it ends too (#484 review).
+        d.session.console_muted = true;
+        d.session.forgetEvaluations();
+        d.console.clear(@import("../debug/Session.zig").console_channel);
+        v.terminals.keepRun(null);
+    }
     v.palette_open = false; // quick open lists the old folder's files
     v.explorer.cancelNew(gpa); // its parent was the old folder's (#379 review)
     if (v.project_root) |r| gpa.free(r);
@@ -1249,6 +1139,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     v.review.forget(); // the old folder's stash, or its files
     v.review.stale = true;
     v.outline_shown = false;
+    v.debug_shown = false;
     v.plugins_shown = false;
     const io = if (v.project.background) |bg| bg.io else null;
     try v.explorer.toggle(gpa, io, owned);
@@ -1322,28 +1213,38 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         v.theme_pick.active = false;
         v.theme_pick.event = .cancel;
     }
-    if (v.palette_mode == .fonts) {
-        try @import("font_pick.zig").build(v, f);
-        return false;
-    }
-    if (v.palette_mode == .symbols or v.palette_mode == .workspace_symbols) return lsp_info.buildPalette(v, f);
-    if (v.palette_mode == .worktrees) {
-        try @import("worktrees.zig").buildPalette(v, f);
-        return false;
-    }
-    if (v.palette_mode == .profiles) {
-        const ps = v.terminals.profiles;
-        const items = try f.arena.alloc(zui.widgets.PaletteItem, ps.len);
-        for (ps, items) |p, *it| it.* = .{ .label = p.name, .detail = p.path };
-        const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .label = "Terminal profile", .placeholder = "Select a profile for the new terminal", .return_focus = v.palette_return }) orelse return false;
-        v.terminals.openProfile(chosen);
-        return false;
-    }
-    if (v.palette_mode == .files) {
-        const items = try f.arena.alloc(zui.widgets.PaletteItem, v.project_files.len);
-        for (v.project_files, items) |p, *it| it.* = .{ .label = p };
-        const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = "Go to a file", .return_focus = v.palette_return }) orelse return false;
-        return try v.openProjectFile(f, v.project_files[chosen]);
+    switch (v.palette_mode) {
+        .themes => unreachable, // above
+        .commands => {},
+        .line => return @import("go_to_line.zig").build(v, f),
+        .pipe => return @import("piping.zig").build(v, f),
+        .fonts => {
+            try @import("font_pick.zig").build(v, f);
+            return false;
+        },
+        .symbols, .workspace_symbols => return lsp_info.buildPalette(v, f),
+        .worktrees => {
+            try @import("worktrees.zig").buildPalette(v, f);
+            return false;
+        },
+        .launch => {
+            try @import("debugging.zig").buildPalette(v, f);
+            return false;
+        },
+        .profiles => {
+            const ps = v.terminals.profiles;
+            const items = try f.arena.alloc(zui.widgets.PaletteItem, ps.len);
+            for (ps, items) |p, *it| it.* = .{ .label = p.name, .detail = p.path };
+            const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .label = "Terminal profile", .placeholder = "Select a profile for the new terminal", .return_focus = v.palette_return }) orelse return false;
+            v.terminals.openProfile(chosen);
+            return false;
+        },
+        .files => {
+            const items = try f.arena.alloc(zui.widgets.PaletteItem, v.project_files.len);
+            for (v.project_files, items) |p, *it| it.* = .{ .label = p };
+            const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = "Go to a file", .return_focus = v.palette_return }) orelse return false;
+            return try v.openProjectFile(f, v.project_files[chosen]);
+        },
     }
     // The commands, then a "Show <Title>" per plugin panel (#235).
     const panels = v.plugin_panels.list;
@@ -1364,9 +1265,16 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         v.prompt.focus_field = true;
         return false;
     }
-    _ = commands.run(v, f.arena, Buffer.local, name, null) catch |e| {
+    const said = commands.run(v, f.arena, Buffer.local, name, null) catch |e| {
         log.warn("command {s}: {t}", .{ name, e });
         return false;
+    };
+    // A refusal answered as `{"done":false,"why":…}`: said in the window.
+    if (said) |json| if (std.mem.startsWith(u8, json, "{\"done\":false")) {
+        const Refused = struct { why: []const u8 = "" };
+        if (std.json.parseFromSliceLeaky(Refused, f.arena, json, .{ .ignore_unknown_fields = true })) |r| {
+            if (r.why.len > 0) v.say(.info, "{s}", .{r.why});
+        } else |_| {}
     };
     return true;
 }
@@ -1391,7 +1299,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // The shown file's server's: Go's language items follow it.
     const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
-    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab != .output, .output_shown = v.problems.open and v.problems.tab == .output, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown })) |entry| switch (entry) {
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab == .problems, .output_shown = v.problems.open and v.problems.tab == .output, .console_shown = v.problems.open and v.problems.tab == .debug_console, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .panel_shown = v.dock.open, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown })) |entry| switch (entry) {
         .action => |a| if (!v.text_keys and menu_bar.editOp(entry) != null) {
             // Edit's Cut, Paste… for the field with the keys.
             f.edit(menu_bar.editOp(entry).?);
@@ -1455,49 +1363,60 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     var panel_scope: @import("../region.zig").Scope = undefined;
     panel_scope.begin(f, v.regions.get(.panel));
     errdefer panel_scope.end(f);
+    // One panel shows (#369): one that opened itself since last frame.
+    const dock = @import("dock.zig");
+    dock.noteHeld(v, f);
+    dock.sync(v);
     try v.layoutBottom(f, .{ .x = area.x, .y = area.y + top_h, .w = area.w, .h = @max(0, area.h - top_h) }, area.h);
-    const panes = v.bottom_rects;
-    // A theme's own background behind them: they draw none of theirs.
-    if (v.regions.get(.panel).background) |bg| for (panes) |r| if (r.h > 0) {
-        try f.draw(.{ .rect = .{ .bounds = r, .color = bg } });
+    const dr = v.dock.rect;
+    // A theme's own background behind it: the panels draw none of theirs.
+    if (dr.h > 0) if (v.regions.get(.panel).background) |bg| {
+        try f.draw(.{ .rect = .{ .bounds = dr, .color = bg } });
     };
-    try v.plugin_panels.build(f, panes[0], v.faces, v.textSize() * f.scale);
-    if (v.plugin_panels.give_back) {
-        v.plugin_panels.give_back = false;
-        f.focus(click_id);
-    }
-    // The problems, below the text; one chosen opens.
-    if (v.problems.open) {
-        const rows = try problems_panel.collect(f.arena, try problems_panel.docsOf(f.arena, v.files, v.document));
-        const refs = if (v.servers) |sv| sv.refs.places else &.{};
-        if (try v.problems.build(f, panes[1], rows, refs, v.project_root orelse "", v.output)) |c| {
-            const opened = if (c.ref) |k| try @import("lsp_actions.zig").openReference(v, k) else try v.openAt(c.path, if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false, c.start, c.end);
-            if (opened) {
-                f.focus(click_id);
-                moved = true;
-            }
-        }
-    }
-    if (v.problems.give_back) {
-        v.problems.give_back = false;
-        f.focus(click_id);
-    }
-    // Project search, below the text; a match chosen opens.
-    if (v.project.open) {
-        if (try v.project.build(f, panes[2], v)) |c| {
-            if (try v.openMatch(c)) {
-                f.focus(click_id);
-                moved = true;
-            }
-        }
-    }
-    // The terminal dock (#93), lowest.
+    // The terminal's output read whether it shows or not.
     v.terminals.pump(f);
-    try v.terminals.build(f, panes[3], v.terminalFaces(), v.terminalSize() * f.scale);
-    if (v.terminals.give_back) {
-        v.terminals.give_back = false;
-        f.focus(click_id);
+    if (dr.h > 0) {
+        const rows = try problems_panel.collect(f.arena, try problems_panel.docsOf(f.arena, v.files, v.document));
+        try f.draw(.{ .rect = .{ .bounds = dr, .color = f.theme.colors.surface } });
+        try f.beginNode(.{ .role = .region, .label = "Panel", .bounds = dr });
+        defer f.endNode();
+        const strip = try dock.build(v, f, dr, rows.len);
+        const body = strip.body;
+        var label_buf: [80]u8 = undefined;
+        try f.beginNode(.{ .id = strip.panel, .role = .tab_panel, .label = panelLabel(v, &label_buf), .bounds = body });
+        defer f.endNode();
+        const refs = if (v.servers) |sv| sv.refs.places else &.{};
+        v.problems.has_console = if (v.debugging) |d| d.console_listed else false;
+        switch (v.dock.tab) {
+            .plugin => try v.plugin_panels.build(f, body, v.faces, v.textSize() * f.scale),
+            .debug_console => if (v.problems.has_console) try @import("debug_console.zig").build(v, f, body),
+            .problems, .references, .output => if (try v.problems.build(f, body, rows, refs, v.project_root orelse "", v.output)) |c| {
+                const opened = if (c.ref) |k| try @import("lsp_actions.zig").openReference(v, k) else try v.openAt(c.path, if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false, c.start, c.end);
+                if (opened) {
+                    f.focus(click_id);
+                    moved = true;
+                }
+            },
+            .search => if (try v.project.build(f, body, v)) |c| {
+                if (try v.openMatch(c)) {
+                    f.focus(click_id);
+                    moved = true;
+                }
+            },
+            .terminal => {},
+        }
+        if (v.dock.tab != .plugin) v.plugin_panels.grid_id = .none;
+        try v.terminals.build(f, if (v.dock.tab == .terminal) body else .{ .x = 0, .y = 0, .w = 0, .h = 0 }, v.terminalFaces(), v.terminalSize() * f.scale);
+    } else {
+        v.plugin_panels.grid_id = .none;
+        try v.terminals.build(f, .{ .x = 0, .y = 0, .w = 0, .h = 0 }, v.terminalFaces(), v.terminalSize() * f.scale);
     }
+    // A panel hidden (its own close, Escape, the strip's Hide): the keys
+    // back to the text.
+    inline for (.{ &v.dock.give_back, &v.problems.give_back, &v.terminals.give_back, &v.plugin_panels.give_back }) |g| if (g.*) {
+        g.* = false;
+        f.focus(click_id);
+    };
     panel_scope.end(f);
     if (v.terminals.failed) |why| {
         v.terminals.failed = null;
@@ -1541,6 +1460,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     try v.saveChangesDialog(f);
     try @import("scm_actions.zig").dialog(v, f);
     try @import("stashes.zig").dialogs(v, f);
+    try @import("edit_breakpoint.zig").dialog(v, f);
     try @import("worktrees.zig").frame(v, f);
     try @import("branches.zig").build(v, f);
     try @import("remotes.zig").build(v, f);
@@ -1557,16 +1477,38 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     return moved;
 }
 
+/// The shown panel's name for its `tab_panel` node: "Terminal 1: zsh"
+/// for the terminal.
+fn panelLabel(v: *View, buf: *[80]u8) []const u8 {
+    return switch (v.dock.tab) {
+        .problems => "Problems",
+        .references => "References",
+        .output => "Output",
+        .search => "Search",
+        .debug_console => "Debug Console",
+        .plugin => if (@import("dock.zig").pluginPos(v)) |i| v.plugin_panels.list[i].title else "Panel",
+        .terminal => if (v.terminals.current()) |t| t: {
+            var nb: [64]u8 = undefined;
+            break :t std.fmt.bufPrint(buf, "Terminal {s}", .{t.label(&nb)}) catch "Terminal";
+        } else "Terminal",
+    };
+}
+
 /// The region after (or before) the one holding `at`, in VS Code's
 /// order: side bar, editor, panel, status bar; null with only one.
 // ponytail: a region gets its main control, not the one focused last in it.
 pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
-    var ids: [8]zui.Id = undefined;
+    var ids: [9]zui.Id = undefined;
     var n: usize = 0;
     if (v.explorer.shown and v.explorer.list_id != .none) {
         ids[n] = v.explorer.list_id;
         n += 1;
     }
+    // The Run and Debug view in the side bar's place (#326 review).
+    if (v.debug_shown) if (v.debugging) |d| if (d.view.list_id != .none) {
+        ids[n] = d.view.list_id;
+        n += 1;
+    };
     // The Plugins view in the side bar's place (#353 review).
     if (v.plugins_shown and v.plugins_state.list_id != .none) {
         ids[n] = v.plugins_state.list_id;
@@ -1574,6 +1516,11 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
     }
     ids[n] = text_id;
     n += 1;
+    // The bottom panel's tabs, then its panel (#369).
+    if (v.dock.open and v.dock.strip_id != .none) {
+        ids[n] = v.dock.strip_id;
+        n += 1;
+    }
     if (v.project.open) {
         ids[n] = @import("../project_panel.zig").ProjectPanel.queryId(f);
         n += 1;
@@ -1604,8 +1551,9 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
 /// editing (Ctrl+C, Ctrl+W, Ctrl+K are the shell's).
 pub fn terminalPasses(a: @import("../keymap.zig").Action) bool {
     return switch (a) {
-        .open_palette, .quick_open, .toggle_terminal, .new_terminal, .new_terminal_with_profile, .toggle_problems, .toggle_output, .toggle_panel, .toggle_maximized_panel, .open_settings, .next_tab, .previous_tab, .switch_tab, .switch_tab_back, .focus_explorer, .focus_problems, .open_project_search, .select_theme, .show_plugins, .zoom_in, .zoom_out, .zoom_reset, .window_zoom_in, .window_zoom_out, .window_zoom_reset => true,
-        else => false,
+        .open_palette, .open_project_search => true,
+        .command, .cut, .copy, .paste, .option, .open_find, .open_replace => false,
+        else => commands.find(@tagName(a)).?.over_terminal,
     };
 }
 
@@ -1615,5 +1563,14 @@ fn termButton(b: zui.Event.MouseButton) ?@import("../terminal/vt.zig").Screen.Mo
         .middle => .middle,
         .right => .right,
         else => null,
+    };
+}
+
+fn debugState(v: *const View) @FieldType(@import("../menu_bar.zig").State, "debug") {
+    const d = v.debugging orelse return .idle;
+    return switch (d.session.state) {
+        .idle => .idle,
+        .stopped => .stopped,
+        else => .running,
     };
 }

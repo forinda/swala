@@ -253,7 +253,7 @@ test "lsp: the problems panel with none says so" {
     try std.testing.expectEqualStrings("Problems: 0 errors, 0 warnings, 0 info", problemsList(&r.ui).?.label);
     _ = nodeOf(&r.ui, .label, "No problems in the open files.") orelse return error.TestExpectedEmptyState;
     // The panel itself is named, for screen readers moving by region.
-    _ = nodeOf(&r.ui, .group, "Problems") orelse return error.TestUnnamedPanel;
+    _ = nodeOf(&r.ui, .tab_panel, "Problems") orelse return error.TestUnnamedPanel;
 }
 
 test "lsp: F12 selects the definition the server names; with no server for the file, it says so" {
@@ -416,4 +416,179 @@ test "lsp (#402): Alt+F12 peeks at the definition below the caret's line, the ca
     try std.testing.expect(r.range()[0] > 14);
     try r.answer("textDocument/definition", def);
     try std.testing.expectEqual([2]usize{ 6, 9 }, r.range());
+}
+
+test "lsp (#402): Ctrl held over a name asks its definition there, not at the caret, and shows its lines in a card; let go, the card goes" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const a = root_buf[0..try r.tmp.dir.realPathFile(std.testing.io, "a.zig", &root_buf)];
+    const def = try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":6}},\"end\":{{\"line\":0,\"character\":9}}}}}}", .{a});
+    try r.view.runLocal(.{ .select = .{ .tail = 0, .head = 0 } });
+    try r.frame();
+    r.w.inject(.{ .pointer_motion = r.at(1, 11.5) });
+    r.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    try r.frame();
+    const asked = (try r.last("textDocument/definition")).object.get("params").?.object.get("position").?.object;
+    try std.testing.expectEqual(1, asked.get("line").?.integer);
+    try std.testing.expectEqual(10, asked.get("character").?.integer);
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    try r.frame();
+    const card = nodeOf(&r.ui, .tooltip, "Definition: a.zig, line 1") orelse return error.TestNoCard;
+    try std.testing.expect(std.mem.indexOf(u8, card.value, "const abc = 1;") != null);
+    // The caret didn't move, and nothing was said.
+    try std.testing.expectEqual([2]usize{ 0, 0 }, r.range());
+    // Ctrl let go: gone.
+    r.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{}, .pressed = false } });
+    try r.frame();
+    try std.testing.expect(nodeOf(&r.ui, .tooltip, "Definition: a.zig, line 1") == null);
+}
+
+test "lsp (#484 review): a Ctrl+hover card's definition in a file not open opens no tab, and the file goes with the card" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    try r.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "b.zig", .data = "pub const abc = 2;\n" });
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const b = root_buf[0..try r.tmp.dir.realPathFile(std.testing.io, "b.zig", &root_buf)];
+    const def = try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":10}},\"end\":{{\"line\":0,\"character\":13}}}}}}", .{b});
+    const files_before = r.files.list.items.len;
+    try r.frame();
+    r.w.inject(.{ .pointer_motion = r.at(1, 11.5) });
+    r.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    try r.frame();
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(nodeOf(&r.ui, .tooltip, "Definition: b.zig, line 1") != null);
+    try std.testing.expect(nodeOf(&r.ui, .tab, "b.zig") == null);
+    r.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{}, .pressed = false } });
+    try r.frame();
+    try r.frame();
+    try std.testing.expectEqual(files_before, r.files.list.items.len);
+    try std.testing.expect(nodeOf(&r.ui, .tab, "b.zig") == null);
+}
+
+test "lsp (#484 review): Ctrl+hover asks again when the text or the definition's file changes; an answer after the focus left says nothing" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    try r.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "b.zig", .data = "pub const abc = 2;\n" });
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const b = root_buf[0..try r.tmp.dir.realPathFile(std.testing.io, "b.zig", &root_buf)];
+    const def = try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":10}},\"end\":{{\"line\":0,\"character\":13}}}}}}", .{b});
+    try r.frame();
+    r.w.inject(.{ .pointer_motion = r.at(1, 11.5) });
+    r.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    try r.frame();
+    try std.testing.expectEqual(1, r.count("textDocument/definition"));
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(nodeOf(&r.ui, .tooltip, "Definition: b.zig, line 1") != null);
+    // b.zig edited: a line before the definition; asked again.
+    const o = r.files.find(b).?;
+    try o.doc.editor.run(7, .{ .insert = .{ .text = "\n" } });
+    try r.frame();
+    try r.frame();
+    try std.testing.expectEqual(2, r.count("textDocument/definition"));
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    // The text edited at its end (the word's place the same): asked again.
+    const end = r.view.editor.buffer.text.len();
+    try r.view.editor.run(7, .{ .select = .{ .tail = end, .head = end } });
+    try r.view.editor.run(7, .{ .insert = .{ .text = "x" } });
+    try r.frame();
+    try r.frame();
+    try std.testing.expectEqual(3, r.count("textDocument/definition"));
+    // Its answer comes with the focus elsewhere: nothing said.
+    r.key(.m, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(problemsList(&r.ui).?.state.focused);
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(std.mem.indexOf(u8, r.view.notice.text(), "F12") == null);
+}
+
+/// Ctrl held over `abc` on line 1, its definition answered in b.zig
+/// (not open), the card shown.
+fn previewB(r: *LspRig) ![]const u8 {
+    try r.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "b.zig", .data = "pub const abc = 2;\n" });
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const b = try r.arena.allocator().dupe(u8, root_buf[0..try r.tmp.dir.realPathFile(std.testing.io, "b.zig", &root_buf)]);
+    const def = try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":10}},\"end\":{{\"line\":0,\"character\":13}}}}}}", .{b});
+    try r.frame();
+    r.w.inject(.{ .pointer_motion = r.at(1, 11.5) });
+    r.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    try r.frame();
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(nodeOf(&r.ui, .tooltip, "Definition: b.zig, line 1") != null);
+    return b;
+}
+
+test "lsp (#484 review): a Ctrl+hover card's file goes when Ctrl is let go with the pointer off the text; one edited meanwhile becomes a tab" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    const before = r.files.list.items.len;
+    const b = try previewB(&r);
+    r.w.inject(.{ .pointer_motion = .{ .x = 1, .y = 1 } });
+    try r.frame();
+    r.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{}, .pressed = false } });
+    try r.frame();
+    try r.frame();
+    try std.testing.expectEqual(before, r.files.list.items.len);
+    // Again, the file edited while the card shows: kept, as a tab.
+    _ = try previewB(&r);
+    try r.files.find(b).?.doc.editor.run(7, .{ .insert = .{ .text = "// x\n" } });
+    r.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{}, .pressed = false } });
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(r.files.find(b) != null);
+    try std.testing.expect(nodeOf(&r.ui, .tab, "b.zig") != null);
+}
+
+test "lsp (#484 review): a Ctrl+hover card's file that Peek then shows stays when Ctrl is let go" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("const abc = 1;\nconst d = abc;\n");
+    defer r.deinit();
+    const b = try previewB(&r);
+    const def = try std.fmt.allocPrint(r.arena.allocator(), "{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":10}},\"end\":{{\"line\":0,\"character\":13}}}}}}", .{b});
+    try r.view.editor.run(7, .{ .select = .{ .tail = 26, .head = 26 } });
+    _ = try commands.run(&r.view, r.arena.allocator(), 7, "peek_definition", null);
+    try r.frame();
+    try r.answer("textDocument/definition", def);
+    try r.frame();
+    _ = nodeOf(&r.ui, .region, "Peek: b.zig, line 1") orelse return error.TestNoPeek;
+    r.w.inject(.{ .pointer_motion = .{ .x = 1, .y = 1 } });
+    try r.frame();
+    r.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{}, .pressed = false } });
+    try r.frame();
+    try r.frame();
+    try std.testing.expect(r.files.find(b) != null);
+    _ = nodeOf(&r.ui, .region, "Peek: b.zig, line 1") orelse return error.TestNoPeek;
+}
+
+test "lsp (#484 review): the window losing the keys forgets Ctrl held" {
+    var r: LspRig = undefined;
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    try r.init("x\n");
+    defer r.deinit();
+    r.w.inject(.{ .key = .{ .sym = .control_left, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
+    try r.frame();
+    try std.testing.expect(r.view.ctrl_down);
+    r.w.inject(.keyboard_leave);
+    try r.frame();
+    try std.testing.expect(!r.view.ctrl_down);
 }

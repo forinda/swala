@@ -41,7 +41,9 @@ test "Ctrl+Shift+F searches the project; Enter opens the selected match" {
     h.key(.escape, .{});
     try h.frame();
     try std.testing.expect(!h.view.project.open);
-    try std.testing.expectEqual(null, h.view.project.search); // stopped
+    // Hidden, not stopped (#369): its results there when shown again.
+    try std.testing.expect(h.view.project.search != null);
+    try std.testing.expect(!h.view.project.open);
     try std.testing.expectEqualStrings("678", h.view.project.query.items); // reopened on the selected match: it's the query
 }
 
@@ -56,7 +58,7 @@ test "project search: its options are toggle buttons named in words, pressed whe
     h.w.inject(.{ .text = .init("const cat") }); // in src/b.zig only
     try h.frame();
     try ProjectFixture.settle(&h);
-    _ = nodeOf(&h.ui, .group, "Project Search") orelse return error.TestUnnamedPanel;
+    _ = nodeOf(&h.ui, .tab_panel, "Search") orelse return error.TestUnnamedPanel;
     _ = nodeOf(&h.ui, .label, "1 match in 1 file") orelse return error.TestPlural;
     for ([_][]const u8{ "Match Case", "Match Whole Word", "Use Regular Expression" }) |name| {
         const n = nodeOf(&h.ui, .toggle_button, name) orelse return error.TestNoToggle;

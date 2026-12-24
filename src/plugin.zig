@@ -127,6 +127,37 @@ pub const Linter = struct {
     }
 };
 
+/// A debug adapter a plugin contributes (#325): a program speaking the
+/// Debug Adapter Protocol on stdin and stdout, for launch configurations
+/// of its `type` (`debug/launch.zig`).
+pub const Debugger = struct {
+    /// The configurations' `type` it serves ("lldb-dap", "debugpy").
+    type: []const u8,
+    /// Its name in words ("LLDB"); the type when none.
+    title: []const u8 = "",
+    /// The LSP language ids it debugs: its default configurations are
+    /// offered for their files.
+    languages: []const []const u8,
+    /// The program and its arguments: on `PATH`, or `bin/<name>` made
+    /// absolute.
+    command: []const []const u8,
+    /// How to install its program, said when it isn't there.
+    install_hint: []const u8 = "",
+    /// What runs its own copy (`"node"`).
+    runtime: ?@import("lsp/runtime.zig").Kind = null,
+    /// Its default configurations, each an object with a one-line `name`
+    /// and `request` launch or attach (its `type` is the debugger's).
+    // ponytail: no `download` or `catalog` yet: an adapter not installed
+    // says its install_hint; offered for download once the download bar
+    // takes adapters as well as servers.
+    configurations: []const std.json.Value = &.{},
+};
+
+/// Debuggers one plugin contributes, at most, and default
+/// configurations one debugger has.
+pub const max_debuggers = 16;
+pub const max_default_configurations = 8;
+
 /// Linters one plugin contributes, at most.
 pub const max_linters = 16;
 
@@ -156,6 +187,8 @@ pub const Plugin = struct {
     formatters: []const Formatter = &.{},
     /// Its linters (#102).
     linters: []const Linter = &.{},
+    /// Its debug adapters (#325).
+    debuggers: []const Debugger = &.{},
     grammars: []const Grammar = &.{},
     themes: []const Theme = &.{},
     icon_sets: []const IconSet = &.{},
@@ -578,6 +611,20 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
                 if (try iconSetOf(a, p.path, i, item)) |t| try out.append(a, t);
             }
             p.icon_sets = out.items;
+        } else if (std.mem.eql(u8, k, "debuggers")) {
+            if (v != .array) {
+                warn("{s}/plugin.json: contributes.debuggers: not a list; left out", .{p.path});
+                continue;
+            }
+            var out: std.ArrayList(Debugger) = .empty;
+            for (v.array.items, 0..) |item, i| {
+                if (out.items.len == max_debuggers) {
+                    warn("{s}/plugin.json: contributes.debuggers: over {d}; the rest left out", .{ p.path, max_debuggers });
+                    break;
+                }
+                if (try debuggerOf(a, p.path, i, item)) |d| try out.append(a, d);
+            }
+            p.debuggers = out.items;
         } else if (std.mem.eql(u8, k, "formatters")) {
             if (v != .array) {
                 warn("{s}/plugin.json: contributes.formatters: not a list; left out", .{p.path});
@@ -1021,6 +1068,46 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
     return s;
 }
 
+/// A debugger as the manifest gives it, checked: a formatter's type,
+/// languages and command, then its own keys; a bad one of those left
+/// out alone.
+fn debuggerOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?Debugger {
+    const f = try toolNamed(a, path, "debuggers", "type", i, v, &.{ "title", "install_hint", "runtime", "configurations" }) orelse return null;
+    var d: Debugger = .{ .type = f.name, .languages = f.languages, .command = f.command };
+    const o = v.object;
+    if (o.get("title")) |t| {
+        if (t == .string and t.string.len <= max_install_hint and oneLine(t.string)) d.title = t.string else warn("{s}/plugin.json: debuggers.{s}.title: not one line of text; left out", .{ path, d.type });
+    }
+    if (o.get("install_hint")) |t| {
+        if (t == .string and t.string.len <= max_install_hint and oneLine(t.string)) d.install_hint = t.string else warn("{s}/plugin.json: debuggers.{s}.install_hint: not one line of text up to {d} bytes; left out", .{ path, d.type, max_install_hint });
+    }
+    if (o.get("runtime")) |t| {
+        d.runtime = if (t == .string) @import("lsp/runtime.zig").Kind.parse(t.string) else null;
+        if (d.runtime == null) warn("{s}/plugin.json: debuggers.{s}.runtime: not a runtime swala knows (node); left out", .{ path, d.type });
+    }
+    if (o.get("configurations")) |cs| {
+        if (cs != .array) {
+            warn("{s}/plugin.json: debuggers.{s}.configurations: not a list; left out", .{ path, d.type });
+            return d;
+        }
+        var out: std.ArrayList(std.json.Value) = .empty;
+        for (cs.array.items, 0..) |c, k| {
+            if (out.items.len == max_default_configurations) {
+                warn("{s}/plugin.json: debuggers.{s}.configurations: over {d}; the rest left out", .{ path, d.type, max_default_configurations });
+                break;
+            }
+            const name = if (c == .object) str(c.object, "name") orelse "" else "";
+            const request = if (c == .object) str(c.object, "request") orelse "" else "";
+            const ok = name.len > 0 and name.len <= @import("debug/launch.zig").max_name and oneLine(name) and
+                (std.mem.eql(u8, request, "launch") or std.mem.eql(u8, request, "attach")) and
+                !config.deeperThan(c, config.max_settings_depth);
+            if (ok) try out.append(a, c) else warn("{s}/plugin.json: debuggers.{s}.configurations[{d}]: not an object with a name and request launch or attach; left out", .{ path, d.type, k });
+        }
+        d.configurations = out.items;
+    }
+    return d;
+}
+
 /// A linter as the manifest gives it, checked: a formatter's name,
 /// languages and command, `when` and a `pattern` that compiles with a
 /// `line` group.
@@ -1069,14 +1156,19 @@ fn formatterOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Val
 /// A formatter's or linter's name, languages and command; keys in
 /// `more` are the caller's.
 fn toolOf(a: std.mem.Allocator, path: []const u8, kind: []const u8, i: usize, v: std.json.Value, comptime more: []const []const u8) error{OutOfMemory}!?Formatter {
+    return toolNamed(a, path, kind, "name", i, v, more);
+}
+
+/// `toolOf` with its name under `key` (a debugger's `type`).
+fn toolNamed(a: std.mem.Allocator, path: []const u8, kind: []const u8, comptime key: []const u8, i: usize, v: std.json.Value, comptime more: []const []const u8) error{OutOfMemory}!?Formatter {
     if (v != .object) {
         warn("{s}/plugin.json: {s}[{d}]: not an object; left out", .{ path, kind, i });
         return null;
     }
     const o = v.object;
-    const name = str(o, "name") orelse "";
+    const name = str(o, key) orelse "";
     if (!validId(name)) {
-        warn("{s}/plugin.json: {s}[{d}]: no name (a-z, 0-9 and -); left out", .{ path, kind, i });
+        warn("{s}/plugin.json: {s}[{d}]: no " ++ key ++ " (a-z, 0-9 and -); left out", .{ path, kind, i });
         return null;
     }
     var f: Formatter = .{ .name = name, .languages = &.{}, .command = &.{} };
@@ -1092,7 +1184,7 @@ fn toolOf(a: std.mem.Allocator, path: []const u8, kind: []const u8, i: usize, v:
                 },
             };
             if (k[0] == 'c') f.command = list else f.languages = list;
-        } else if (!known(k, &.{"name"}) and !known(k, more))
+        } else if (!known(k, &.{key}) and !known(k, more))
             warn("{s}/plugin.json: {s}.{s}.{s}: not a setting; left out", .{ path, kind, name, k });
     }
     for (f.languages) |l| if (!languageId(l)) {
@@ -3287,4 +3379,42 @@ test "plugin icon (#360): plugin.json's icon a path in its folder; check reads i
     @memset(big, ' ');
     try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = svg, .data = big });
     try testing.expectEqual(1, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
+}
+
+test "debuggers (#325): a full one read; a bad type, no languages, a command outside bin/, a bad runtime or configuration left out, warned" {
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const manifest =
+        \\{ "schema": 1, "id": "lldb", "name": "LLDB", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "debuggers": [
+        \\    { "type": "lldb-dap", "title": "LLDB", "languages": ["c", "zig"], "command": ["bin/lldb-dap", "--x"],
+        \\      "install_hint": "apt install lldb", "runtime": "node",
+        \\      "configurations": [ { "name": "Debug the file", "request": "launch", "program": "${file}" },
+        \\                          { "name": "no request" }, 3, { "name": "two\nlines", "request": "attach" },
+        \\                          { "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn", "request": "launch" } ] },
+        \\    { "type": "Bad Type", "languages": ["c"], "command": ["x"] },
+        \\    { "type": "nolang", "command": ["x"] },
+        \\    { "type": "slash", "languages": ["c"], "command": ["/usr/bin/x"] },
+        \\    { "type": "dots", "languages": ["c"], "command": ["bin/../x"] },
+        \\    { "type": "rt", "languages": ["c"], "command": ["x"], "runtime": "python", "title": 3 },
+        \\    7 ] } }
+    ;
+    const p = (try parseTest(a, manifest, "lldb")).?;
+    try testing.expectEqual(2, p.debuggers.len);
+    const d = p.debuggers[0];
+    try testing.expectEqualStrings("lldb-dap", d.type);
+    try testing.expectEqualStrings("LLDB", d.title);
+    try testing.expectEqualStrings("apt install lldb", d.install_hint);
+    try testing.expect(std.fs.path.isAbsolute(d.command[0]) and std.mem.endsWith(u8, d.command[0], "/bin/lldb-dap"));
+    try testing.expectEqual(.node, d.runtime.?);
+    try testing.expectEqual(1, d.configurations.len);
+    try testing.expectEqualStrings("Debug the file", d.configurations[0].object.get("name").?.string);
+    // The bad runtime and title left out alone: the debugger stays.
+    try testing.expectEqualStrings("rt", p.debuggers[1].type);
+    try testing.expect(p.debuggers[1].runtime == null);
+    try testing.expectEqualStrings("", p.debuggers[1].title);
 }

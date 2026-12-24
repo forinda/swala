@@ -3,7 +3,7 @@
 A plugin is a folder holding a `plugin.json`, named for its id: `~/.local/share/swala/plugins/<id>/`
 (`$XDG_DATA_HOME/swala/plugins/` when that's set), or a distribution's in `swala/plugins/` in each of
 `$XDG_DATA_DIRS`; the same id in both, yours is used. Install them from the Plugins view ([Installing
-plugins](#installing-plugins)), or add the folder yourself and start swala again. A plugin brings language servers, grammars, file types, themes and icon
+plugins](#installing-plugins)), or add the folder yourself and start swala again. A plugin brings language servers, debuggers, grammars, file types, themes and icon
 sets for now (formatters and linters come later):
 
 ```jsonc
@@ -31,6 +31,13 @@ sets for now (formatters and linters come later):
       { "name": "clippy", "languages": ["rust"], "when": "save",  // open, save or both (the default)
         "command": ["lint", "--format=short", "{file}"],         // {file}: the saved file; without it, the text on stdin
         "pattern": "^[^:]+:(?<line>\\d+):(?<column>\\d+): (?<severity>\\w+): (?<message>.*)$" }
+    ],
+    "debuggers": [
+      { "type": "lldb-dap", "title": "LLDB", "languages": ["rust", "c"], // launch.json's "type"
+        "command": ["lldb-dap"],         // on PATH, or "bin/<name>"; speaks the Debug Adapter Protocol on stdin/stdout
+        "install_hint": "apt install lldb",
+        "configurations": [              // offered for the shown file's language
+          { "name": "Debug the file", "request": "launch", "program": "${fileDirname}/${fileBasenameNoExtension}" } ] }
     ],
     "formatters": [
       { "name": "rustfmt", "languages": ["rust"],  // "formatters": { "rust": "rust:rustfmt" } picks one of several
@@ -144,6 +151,14 @@ The pattern is swala's regex with named groups:
 A new run's problems replace the last run's. Each run has 5 seconds, and its exit code doesn't matter. A run still
 going when the next one is due is run again once it ends. A result for text changed since its run began is dropped.
 The `linters` setting turns them off per language. Linters run only on files in a trusted folder, open or not: many read the config beside the file as code. A file opened before its folder was trusted is linted once it is. A linter turned off while it runs has its result dropped.
+
+A debugger (`debuggers`) is a debug adapter: a program speaking the [Debug Adapter
+Protocol](https://microsoft.github.io/debug-adapter-protocol/) on stdin and stdout, started for launch configurations of
+its `type` ([Launch configurations](configuring.md#launch-configurations)); the first enabled plugin's by id when two
+bring the same type. `runtime: "node"` runs its own copy with Node.js, as a language server's. Its `configurations`
+(at most 8, each a one-line `name` and `request` launch or attach; its `type` the debugger's) are offered for files of
+its `languages` after the folder's own, and run in a folder not trusted too. One not installed says its
+`install_hint`; downloading one comes later.
 
 A formatter is given the file's text on stdin and writes the formatted text on stdout, run in the folder open. It has
 5 seconds, and its output may be at most 8 times the input and 16 MiB. A non-zero exit, or output that isn't UTF-8,

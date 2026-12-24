@@ -147,6 +147,8 @@ pub const Options = struct {
 /// Which editor's keys swala starts from (#143); keymap.json goes over
 /// them.
 pub const KeymapPreset = enum { vscode, jetbrains, sublime };
+/// `pipe` (#53): who may run selections through a command.
+pub const Pipe = enum { off, user, agents };
 
 /// Where the settings the settings window shows come from.
 /// The diff view's layouts (#418): changes inline, the two sides beside
@@ -161,6 +163,7 @@ pub const From = struct {
     line_numbers: ?layersMod.Kind = null,
     font_size: ?layersMod.Kind = null,
     keymap_preset: ?layersMod.Kind = null,
+    pipe: ?layersMod.Kind = null,
     icon_set: ?layersMod.Kind = null,
     terminal_font: ?layersMod.Kind = null,
     terminal_font_size: ?layersMod.Kind = null,
@@ -348,6 +351,10 @@ pub const Config = struct {
     theme_high_contrast: ?Themes = null,
     /// Which editor's keys swala starts from (#143).
     keymap_preset: KeymapPreset = .vscode,
+    /// Who may run `pipe_selections` (#53): nobody, the person in the
+    /// window, or agents and remote clients too. Not an `Options` field:
+    /// `set_option` can't turn it on.
+    pipe: Pipe = .off,
     /// The plugin icon set files are drawn with (#103): `<plugin>:<set>`
     /// or `<set>`; "" for swala's own.
     icon_set: []const u8 = "",
@@ -502,6 +509,12 @@ pub const Config = struct {
                     c.icon_set = v.string;
                     c.from.icon_set = c.kind;
                 } else log.warn("{s}: icon_set: not a string; left out", .{file});
+            } else if (std.mem.eql(u8, key, "pipe")) {
+                const p = if (v == .string) std.meta.stringToEnum(Pipe, v.string) else null;
+                if (p) |got| {
+                    c.pipe = got;
+                    c.from.pipe = c.kind;
+                } else log.warn("{s}: pipe: not off, user or agents; left out", .{file});
             } else if (std.mem.eql(u8, key, "keymap_preset")) {
                 const p = if (v == .string) std.meta.stringToEnum(KeymapPreset, v.string) else null;
                 if (p) |got| {
@@ -1004,6 +1017,15 @@ pub const Config = struct {
             const bit = @as(u16, 1) << @intCast(@min(i, 15));
             var name_buf: [std.fs.max_path_bytes]u8 = undefined;
             const name = std.fmt.bufPrint(&name_buf, "{s}/{s}", .{ l.path, file_name }) catch file_name;
+            // A folder's config.json that's a link (a repository can
+            // commit one) isn't read: its settings are the folder's own.
+            if (l.kind == .project) {
+                const linked = if (l.dir.statFile(io, file_name, .{ .follow_symlinks = false })) |st| st.kind == .sym_link else |_| false;
+                if (linked) {
+                    log.warn("{s}: a link; this file left out", .{name});
+                    continue;
+                }
+            }
             const read = l.dir.readFileAlloc(io, file_name, gpa, .limited(max_size));
             if (!plugins_done and l.kind == .user) {
                 plugins_done = true;
@@ -1365,7 +1387,7 @@ pub fn languageIn(types: []const FileType, path: []const u8) ?*const languages.L
 }
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.profiles", "terminal.default_profile", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "git.autofetch", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.profiles", "terminal.default_profile", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "git.autofetch", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1376,12 +1398,12 @@ pub const Layer = layersMod.Layer;
 /// apply only once its folder is trusted (#152, `trust.zig`).
 // ponytail: swala's own keys; plugins' settings join when plugins
 // declare settings of their own, by a `trust` mark in their schema.
-pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles", "terminal.default_profile" };
+pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles", "terminal.default_profile", "pipe" };
 
 /// swala's own dotted keys, not a plugin's.
 const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "diff.layout", "git.autofetch" };
 
-fn isGated(key: []const u8) bool {
+pub fn isGated(key: []const u8) bool {
     for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
     for (own_dotted) |k| if (std.mem.eql(u8, k, key)) return false;
     // A plugin's setting (dotted, #268): a server may run what it names.
@@ -2404,4 +2426,21 @@ test "diff.layout (#418): unified, split or guided; anything else left out" {
     var d = try Config.parse(gpa, "{ \"diff.layout\": \"sideways\" }", "config.json");
     defer d.deinit();
     try std.testing.expectEqual(DiffLayout.unified, d.options.diff_layout);
+}
+
+test "a project's layer (#484 review): its config.json a link isn't read" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "project");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "outside.json", .data = "{ \"tab_width\": 8 }" });
+    try tmp.dir.symLink(testing.io, "../outside.json", "project/config.json", .{});
+    var project = try tmp.dir.openDir(testing.io, "project", .{});
+    defer project.close(testing.io);
+    const layers: []const Layer = &.{.{ .dir = project, .path = "project", .kind = .project, .trusted = true }};
+    var c = try Config.load(testing.allocator, testing.io, layers);
+    defer c.deinit();
+    try testing.expect(c.options.tab_width != 8);
 }

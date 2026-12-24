@@ -14,7 +14,7 @@ const nodeOf = harness.nodeOf;
 /// The bottom dividers, top first.
 fn dividers(h: *Harness, out: []zui.semantics.Node) []zui.semantics.Node {
     var n: usize = 0;
-    for (h.ui.semantics) |node| if (node.role == .separator and std.mem.eql(u8, node.label, "Panel") and n < out.len) {
+    for (h.ui.semantics) |node| if (node.role == .separator and std.mem.eql(u8, node.label, "Resize Panel") and n < out.len) {
         out[n] = node;
         n += 1;
     };
@@ -37,7 +37,7 @@ test "panels (#266): the divider above Problems moves with the arrows: the panel
     try std.testing.expectEqual(1, before.len);
     const y0 = before[0].bounds.y;
     const text0 = textHeight(&h);
-    h.clickNode(.separator, "Panel");
+    h.clickNode(.separator, "Resize Panel");
     try h.frame();
     h.key(.up, .{});
     try h.frame();
@@ -46,10 +46,10 @@ test "panels (#266): the divider above Problems moves with the arrows: the panel
     const after = dividers(&h, &buf);
     try std.testing.expect(after[0].bounds.y < y0 - 20);
     try std.testing.expect(textHeight(&h) < text0 - 20);
-    try std.testing.expect(!std.math.isNan(h.view.pane_sizes[1]));
+    try std.testing.expect(!std.math.isNan(h.view.dock.size));
 }
 
-test "panels (#266): Problems and Project Search each get a divider" {
+test "panels (#369): Problems then Project Search share one dock: one divider, Search shown" {
     var h: Harness = undefined;
     try h.init("x\n");
     defer h.deinit();
@@ -62,7 +62,9 @@ test "panels (#266): Problems and Project Search each get a divider" {
     try h.frame();
     try h.frame();
     var buf: [4]zui.semantics.Node = undefined;
-    try std.testing.expectEqual(2, dividers(&h, &buf).len);
+    try std.testing.expectEqual(1, dividers(&h, &buf).len);
+    try std.testing.expect(nodeOf(&h.ui, .tab_panel, "Search") != null);
+    try std.testing.expect(!h.view.problems.open);
 }
 
 test "panels (#266): on a small window the text keeps a few lines, Home and End stop there" {
@@ -72,15 +74,15 @@ test "panels (#266): on a small window the text keeps a few lines, Home and End 
     try h.w.resize(400, 220, 1);
     try harness.runJsonForTest(&h.view, "{\"toggle_problems\": {}}");
     try h.frame();
-    h.clickNode(.separator, "Panel");
+    h.clickNode(.separator, "Resize Panel");
     try h.frame();
     h.key(.home, .{}); // the divider as high as it goes
     try h.frame();
     try std.testing.expect(textHeight(&h) >= 40);
-    h.key(.end, .{}); // as low as it goes: the panel keeps its title row
+    h.key(.end, .{}); // as low as it goes: the panel keeps its strip and a line
     try h.frame();
-    const problems = nodeOf(&h.ui, .group, "Problems") orelse return error.TestNoProblems;
-    try std.testing.expect(problems.bounds.h >= 40);
+    const panel = nodeOf(&h.ui, .region, "Panel") orelse return error.TestNoProblems;
+    try std.testing.expect(panel.bounds.h >= 40);
 }
 
 test "panels (#266): toggle_maximized_panel gives the bottom the text's room, and back" {
@@ -94,7 +96,7 @@ test "panels (#266): toggle_maximized_panel gives the bottom the text's room, an
     try std.testing.expect(text0 > 0);
     try harness.runJsonForTest(&h.view, "{\"toggle_maximized_panel\": {}}");
     try h.frame();
-    try std.testing.expect(h.view.panel_maximized);
+    try std.testing.expect(h.view.dock.maximized);
     try std.testing.expect(textHeight(&h) < 1);
     try harness.runJsonForTest(&h.view, "{\"toggle_maximized_panel\": {}}");
     try h.frame();

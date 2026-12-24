@@ -193,12 +193,6 @@ pub const PluginPanels = struct {
         return null;
     }
 
-    /// The panel's height in `f`: 0 when none shows.
-    pub fn height(p: *const PluginPanels, f: *const zui.Ui.Frame) f32 {
-        if (p.shown == null) return 0;
-        return @round(@min(f.height * 0.3, 240 * f.scale));
-    }
-
     /// The shown panel's plugin, started now if it hasn't been.
     fn slotFor(p: *PluginPanels, panel: Panel, dark: bool, now_ms: i64, cols: u16, rows: u16) !*Slot {
         if (p.slotOf(panel.plugin)) |s| return s;
@@ -250,19 +244,9 @@ pub const PluginPanels = struct {
         };
         const panel = p.list[i];
         const s = f.scale;
-        const c = f.theme.colors;
-        try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
-        try f.beginNode(.{ .role = .tab_panel, .label = panel.title, .bounds = rect });
-        defer f.endNode();
-
-        // The title row, a close button at its end.
-        const ch = zui.widgets.controlHeight(f);
+        // The dock (#369) names it and hides it: the grid fills its body.
         const pad = @round(8 * s);
-        const head: zui.DrawList.Rect = .{ .x = rect.x + pad, .y = rect.y, .w = @max(0, rect.w - 2 * pad), .h = ch };
-        try zui.widgets.label(f, .{ .x = head.x, .y = head.y, .w = @max(0, head.w - ch), .h = ch }, panel.title, .{ .weight = .semibold });
-        if (try zui.widgets.iconButton(f, @src(), .{ .x = head.x + head.w - ch, .y = head.y, .w = ch, .h = ch }, zui.icons.lucide.x, "Close Panel", .{ .key = i, .variant = .flat })) p.hide();
-
-        const grid_rect: zui.DrawList.Rect = .{ .x = rect.x + pad, .y = rect.y + ch, .w = @max(0, rect.w - 2 * pad), .h = @max(0, rect.h - ch - pad) };
+        const grid_rect: zui.DrawList.Rect = .{ .x = rect.x + pad, .y = rect.y + pad / 2, .w = @max(0, rect.w - 2 * pad), .h = @max(0, rect.h - pad) };
         const m = zui.text.lineMetrics(faces[0].font, size);
         p.cell = .{ .w = @max(1, zui.text.width(faces, "0", size)), .h = @max(1, @ceil(m.height)) };
         const cols: u16 = @intFromFloat(@min(code_plugin.max_cols, @floor(grid_rect.w / p.cell.w)));

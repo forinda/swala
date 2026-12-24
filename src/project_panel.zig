@@ -126,12 +126,6 @@ pub const ProjectPanel = struct {
         p.selected = 0;
     }
 
-    /// The panel's height in `f`: 0 when closed.
-    pub fn height(p: *const ProjectPanel, f: *const zui.Ui.Frame) f32 {
-        if (!p.open) return 0;
-        return @round(@min(f.height * 0.4, 360 * f.scale));
-    }
-
     /// Searches again for what the fields say (the search in flight
     /// stops). `v`'s open document is searched as its buffer is.
     pub fn restart(p: *ProjectPanel, v: *View) !void {
@@ -221,9 +215,6 @@ pub const ProjectPanel = struct {
         const gap = @round(4 * s);
         const ch = w.controlHeight(f);
         const c = f.theme.colors;
-        try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
-        try f.beginNode(.{ .role = .group, .label = "Project Search", .bounds = rect });
-        defer f.endNode();
         const query_id = queryId(f);
         if (p.focus_query) {
             f.focus(query_id);

@@ -166,7 +166,7 @@ test "session (#266): the side bar's width and the bottom panes' heights come ba
     var b1: [512]u8 = undefined;
     try std.testing.expect(try h.view.openFile(try abs(&b1, &h, "a.txt")));
     h.view.explorer.fraction = 0.3;
-    h.view.pane_sizes[1] = 0.45;
+    h.view.dock.size = 0.45;
     try h.frame(); // written
     h.view.show(&h.editor, null, null) catch {};
 
@@ -181,6 +181,5 @@ test "session (#266): the side bar's width and the bottom panes' heights come ba
     try std.testing.expect(try session.restore(&h2.view));
     defer h2.view.show(&h2.editor, null, null) catch {};
     try std.testing.expectEqual(0.3, h2.view.explorer.fraction);
-    try std.testing.expectEqual(0.45, h2.view.pane_sizes[1]);
-    try std.testing.expect(std.math.isNan(h2.view.pane_sizes[0]));
+    try std.testing.expectEqual(0.45, h2.view.dock.size);
 }

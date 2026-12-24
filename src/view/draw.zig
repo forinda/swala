@@ -39,20 +39,29 @@ pub const Part = struct {
 /// a tab doesn't end one), x in pixels from the line's column 0. Its
 /// carets, selections and clicks come from hit.zig.
 pub const Laid = struct {
-    /// The line, without its ending.
+    /// The line, without its ending; or past `View.max_laid`, the part
+    /// of it around the view between safe cuts (`window`).
     text: []const u8,
+    /// Bytes from the line's start to `text`; 0 when laid out whole.
+    at: usize = 0,
+    /// x of `text`'s first column from the line's column 0 (pixels).
+    x0: f32 = 0,
+    /// `text` reaches the line's end: its line break column, hints
+    /// after it.
+    ends: bool = true,
     /// Its glyphs, tabs too: each tab's advance reaches the next tab stop.
     run: zui.text.run.Run,
     /// `run` without the tabs' glyphs: what is drawn.
     shown: zui.text.run.Run,
 };
 
-/// Lays `text`, a line with right-to-left text, out as `Laid`, in
-/// `f.arena`. Tabs are segment separators: bidi puts them at the
+/// Lays `text`, a line with right-to-left text (or the part of one from
+/// column `col0`, between safe cuts: `window`), out as `Laid`, in
+/// `f.arena`, x from `col0`'s. Tabs are segment separators: bidi puts them at the
 /// paragraph's level (rule L1), so on a left-to-right line each tab
 /// segment stays in place, its glyphs together. Each segment is moved
 /// to start at its tab stop column, as on other lines.
-pub fn layOut(f: *zui.Ui.Frame, faces: []const zui.text.Face, text: []const u8, size: f32, column_w: f32) error{OutOfMemory}!Laid {
+pub fn layOut(f: *zui.Ui.Frame, faces: []const zui.text.Face, text: []const u8, col0: usize, size: f32, column_w: f32) error{OutOfMemory}!Laid {
     const r = try f.textRun(faces, text, size, .ltr);
     const glyphs = try f.arena.dupe(zui.text.run.Glyph, r.glyphs);
     const tabs = std.mem.count(u8, text, "\t");
@@ -61,17 +70,19 @@ pub fn layOut(f: *zui.Ui.Frame, faces: []const zui.text.Face, text: []const u8, 
     const left = try f.arena.alloc(f32, tabs + 1);
     const tab_at = try f.arena.alloc(usize, tabs);
     const tab_x = try f.arena.alloc(f32, tabs); // each tab's glyph, in the run
-    var column: usize = 0;
+    // Columns counted from the line's start (tab stops are), x from
+    // `col0`'s.
+    var column: usize = col0;
     var seg_start: usize = 0;
     var k: usize = 0;
     for (text, 0..) |c, i| if (c == '\t') {
-        stop[k] = @as(f32, @floatFromInt(column)) * column_w;
+        stop[k] = @as(f32, @floatFromInt(column - col0)) * column_w;
         tab_at[k] = i;
-        column = ((column + lines.columns(text[seg_start..i])) / lines.tabWidth() + 1) * lines.tabWidth();
+        column = (lines.columnsFrom(column, text[seg_start..i]) / lines.tabWidth() + 1) * lines.tabWidth();
         seg_start = i + 1;
         k += 1;
     };
-    stop[k] = @as(f32, @floatFromInt(column)) * column_w;
+    stop[k] = @as(f32, @floatFromInt(column - col0)) * column_w;
     @memset(left, std.math.inf(f32));
     @memset(tab_x, -std.math.inf(f32));
     // Glyphs are in byte order: a glyph's segment is the tabs before it.
@@ -111,7 +122,7 @@ pub fn layOut(f: *zui.Ui.Frame, faces: []const zui.text.Face, text: []const u8, 
 
 /// `layOut`, if `text` has right-to-left text; null otherwise.
 pub fn layOutIfRtl(f: *zui.Ui.Frame, faces: []const zui.text.Face, text: []const u8, size: f32, column_w: f32) error{OutOfMemory}!?Laid {
-    return if (hasRtl(text)) try layOut(f, faces, text, size, column_w) else null;
+    return if (hasRtl(text)) try layOut(f, faces, text, 0, size, column_w) else null;
 }
 
 /// A highlight's background: the warning color a quarter of the way over
@@ -149,13 +160,15 @@ pub fn matchColor(t: zui.Theme) zui.Color {
 /// line's end, a column for its line break. None for an empty range.
 pub fn xSpans(f: *zui.Ui.Frame, laid: ?*const Laid, part: Part, start: usize, end: usize, row_end: lines.Lines.RowEnd, from: usize, to: usize, text_x: f32, digit: f32) error{OutOfMemory}![]const [2]f32 {
     if (laid) |ll| {
-        const a = @min(from -| start, ll.text.len);
-        const z = @min(to -| start, ll.text.len);
+        const base = start + ll.at;
+        const a = @min(from -| base, ll.text.len);
+        const z = @min(to -| base, ll.text.len);
         const pieces = try zui.text.hit.selection(f.arena, &ll.run, ll.text, a, z);
         const out = try f.arena.alloc([2]f32, pieces.len + 1);
-        for (pieces, out[0..pieces.len]) |p, *o| o.* = .{ text_x + p.x0, text_x + p.x1 };
-        if (to > end and row_end.breaks) {
-            out[pieces.len] = .{ text_x + ll.run.width, text_x + ll.run.width + digit };
+        const x = text_x + ll.x0;
+        for (pieces, out[0..pieces.len]) |p, *o| o.* = .{ x + p.x0, x + p.x1 };
+        if (to > end and row_end.breaks and ll.ends) {
+            out[pieces.len] = .{ x + ll.run.width, x + ll.run.width + digit };
             return out;
         }
         return out[0..pieces.len];
@@ -171,9 +184,11 @@ pub fn xSpans(f: *zui.Ui.Frame, laid: ?*const Laid, part: Part, start: usize, en
 /// `xSpans` for a decoration: an empty one takes the column after it.
 pub fn decorationSpans(f: *zui.Ui.Frame, laid: ?*const Laid, part: Part, start: usize, end: usize, row_end: lines.Lines.RowEnd, from: usize, to: usize, text_x: f32, digit: f32) error{OutOfMemory}![]const [2]f32 {
     if (from != to) return xSpans(f, laid, part, start, end, row_end, from, to, text_x, digit);
-    const x = if (laid) |ll|
-        text_x + zui.text.hit.caretX(&ll.run, ll.text, @min(from -| start, ll.text.len))
-    else x: {
+    const x = if (laid) |ll| x: {
+        // Outside the part laid out: out of view.
+        if (from < start + ll.at or from > start + ll.at + ll.text.len) return &.{};
+        break :x text_x + ll.x0 + zui.text.hit.caretX(&ll.run, ll.text, from - start - ll.at);
+    } else x: {
         // Left of what was read: left of the view.
         if (from < part.start and part.col > 0) return &.{};
         break :x text_x + @as(f32, @floatFromInt(part.colOf(from))) * digit;
@@ -268,6 +283,155 @@ pub fn hasRtl(text: []const u8) bool {
     }
     return false;
 }
+
+/// Whether bidi can't reach across a cut before `text[i]` (a cluster
+/// boundary) of a whole line: its start or end, or just before a cluster
+/// starting with a strong left-to-right letter, when no bracket pair
+/// spans it (`window` checks that). A line is shaped as a left-to-right
+/// paragraph: before an L every rule looking back or ahead (W2, W7, N1,
+/// N2) stops at it or sees it, and the end of the part before it is seen
+/// as L too (`eos` at level 0), so the part between two such cuts is
+/// laid out as the whole line lays it out (UAX #9,
+/// https://www.unicode.org/reports/tr9/). A tab alone isn't a cut: N1
+/// takes it as neutral, so neutrals before one take a level from past it.
+pub fn safeCut(text: []const u8, i: usize) bool {
+    if (i == 0 or i >= text.len) return true;
+    return cutBefore(text[i..]);
+}
+
+/// A cut before `rest` (a cluster's start).
+fn cutBefore(rest: []const u8) bool {
+    if (rest.len == 0) return false;
+    // A partial character (a read cut short) decodes as U+FFFD: not L.
+    return zui.text.bidi.classOf(zui.text.utf8.decode(rest).cp) == .l;
+}
+
+/// The safe cuts around columns `lo`..`hi` of `text`, a part of a line
+/// starting at a cluster boundary at column `col0` (the line's start
+/// when `at_start`; to its end when `at_end`): one at or before `lo` and
+/// the first after it at or past `hi` (or the line's end before it),
+/// with no bracket pair (BD16) across either, as byte offsets, and the
+/// left one's column. Null when there are none in `text`.
+// ponytail: explicit embeddings, overrides and isolates (RLE … PDI)
+// opened before the window aren't applied: its text shows in logical
+// order there, as by column (#333 D1); carrying their state in the mark
+// would lift it. A bracket left open (or a closer whose opener is past
+// the window's left) rules a cut out even when the whole line pairs it
+// with nothing; only the `max_left` nearest left cuts are tried. So a
+// line nested in brackets throughout (minified JSON) is drawn by
+// column. A pair across a cut holds the cut's L, so N0 makes it L when
+// it pairs on the whole line: carrying the open brackets (and whether
+// each pairs) in the mark would lift it.
+pub fn window(text: []const u8, col0: usize, at_start: bool, at_end: bool, lo: usize, hi: usize) ?Window {
+    // The nearest safe cuts at or before `lo`, the last one latest.
+    var left: [max_left]Window = undefined;
+    var n: usize = 0;
+    var it: zui.text.grapheme.Iterator = .{ .bytes = text };
+    var col = col0;
+    var at: usize = 0;
+    while (col <= lo) {
+        const safe = if (at == 0) at_start or cutBefore(text) else if (at >= text.len) false else cutBefore(text[at..]);
+        if (safe) {
+            if (n == left.len) {
+                std.mem.copyForwards(Window, left[0 .. n - 1], left[1..n]);
+                n -= 1;
+            }
+            left[n] = .{ .from = at, .to = 0, .col = col };
+            n += 1;
+        }
+        const g = it.next() orelse break;
+        col = lines.advance(col, g);
+        at = it.i;
+    }
+    while (n > 0) {
+        n -= 1;
+        if (rightCut(text, left[n], at_end, hi)) |to| return .{ .from = left[n].from, .to = to, .col = left[n].col };
+    }
+    return null;
+}
+
+/// Left cuts `window` tries.
+pub const max_left = 16;
+
+/// From the left cut `w`, the first safe cut at or past column `hi` (or
+/// the line's end) with every bracket opened since closed; null when a
+/// closer pairs with none opened since (its opener is before `w`), or
+/// none comes.
+fn rightCut(text: []const u8, w: Window, at_end: bool, hi: usize) ?usize {
+    const bidi = zui.text.bidi;
+    var stack: [63]u21 = undefined; // BD16's bound
+    var depth: usize = 0;
+    // Explicit embeddings, overrides and isolates opened since `w` and
+    // not closed, innermost last (true: an isolate): no cut inside one
+    // (#484 review). As X6a and X7: a PDI closes its isolate and the
+    // embeddings opened in it, a PDF the embedding on top, not an
+    // isolate. Past BD2's depth: no cut.
+    var scopes: [125]bool = undefined;
+    var explicit: usize = 0;
+    var it: zui.text.grapheme.Iterator = .{ .bytes = text, .i = w.from };
+    var col = w.col;
+    var at = w.from;
+    while (true) {
+        if (at > w.from and depth == 0 and explicit == 0) {
+            const safe = if (at >= text.len) at_end else cutBefore(text[at..]);
+            if (safe and (col >= hi or at >= text.len)) return at;
+        }
+        const g = it.next() orelse return null;
+        const cp = zui.text.utf8.decode(g).cp;
+        switch (cp) {
+            0x202a, 0x202b, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068 => {
+                if (explicit == scopes.len) return null;
+                scopes[explicit] = cp >= 0x2066;
+                explicit += 1;
+            },
+            0x202c => if (explicit > 0 and !scopes[explicit - 1]) {
+                explicit -= 1;
+            },
+            0x2069 => {
+                // To its isolate, if one's open since `w`.
+                var d = explicit;
+                while (d > 0) {
+                    d -= 1;
+                    if (scopes[d]) {
+                        explicit = d;
+                        break;
+                    }
+                }
+            },
+            else => {},
+        }
+        if (bidi.classOf(cp) == .on) if (bidi.bracket(cp)) |b| {
+            if (b.open) {
+                if (depth == stack.len) return null;
+                stack[depth] = canonicalBracket(b.pair);
+                depth += 1;
+            } else {
+                // BD16: the nearest opener of its kind, those above it
+                // dropped; none here, it may pair before the cut.
+                var d = depth;
+                while (true) {
+                    if (d == 0) return null;
+                    d -= 1;
+                    if (stack[d] == canonicalBracket(cp)) break;
+                }
+                depth = d;
+            }
+        };
+        col = lines.advance(col, g);
+        at = it.i;
+    }
+}
+
+/// U+2329/U+232A pair as U+3008/U+3009 (BD16's canonical equivalents).
+fn canonicalBracket(cp: u21) u21 {
+    return switch (cp) {
+        0x2329 => 0x3008,
+        0x232a => 0x3009,
+        else => cp,
+    };
+}
+
+pub const Window = struct { from: usize, to: usize, col: usize };
 
 pub fn isAscii(text: []const u8) bool {
     for (text) |c| if (c >= 0x80) return false;

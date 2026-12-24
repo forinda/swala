@@ -32,12 +32,16 @@ pub const Fake = struct {
     /// The next launches close the server's stdin at once: gone before
     /// it reads `initialize` (EPIPE on the first write).
     gone_at_start: bool = false,
+    /// The next launches pipe a stderr too (#325): its write end.
+    with_errors: bool = false,
+    err: i32 = -1,
 
     pub fn init(gpa: std.mem.Allocator) Fake {
         return .{ .gpa = gpa, .arena = .init(gpa) };
     }
 
     pub fn deinit(f: *Fake) void {
+        if (f.err >= 0) _ = linux.close(f.err);
         f.closeIn();
         f.closeOut();
         f.reader.deinit(f.gpa);
@@ -66,12 +70,30 @@ pub const Fake = struct {
         var to: [2]i32 = undefined;
         var from: [2]i32 = undefined;
         if (linux.errno(linux.pipe2(&to, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) return error.Failed;
-        if (linux.errno(linux.pipe2(&from, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) return error.Failed;
+        if (linux.errno(linux.pipe2(&from, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) {
+            for (to) |fd| _ = linux.close(fd);
+            return error.Failed;
+        }
+        var errors: i32 = -1;
+        var err_w: i32 = -1;
+        if (f.with_errors) {
+            var e: [2]i32 = undefined;
+            if (linux.errno(linux.pipe2(&e, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) {
+                for (to ++ from) |fd| _ = linux.close(fd);
+                return error.Failed;
+            }
+            errors = e[0];
+            err_w = e[1];
+        }
         f.in = to[0];
         f.out = from[1];
         f.launches += 1;
         if (f.gone_at_start) f.closeIn();
-        return .{ .to_server = to[1], .from_server = from[0] };
+        if (f.with_errors) {
+            if (f.err >= 0) _ = linux.close(f.err);
+            f.err = err_w;
+        }
+        return .{ .to_server = to[1], .from_server = from[0], .errors = errors };
     }
 
     /// The server's stdout closed: as it crashing.

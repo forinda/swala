@@ -679,7 +679,7 @@ fn startOpOn(v: *View, quiet: bool, op: Op, expect: []const u8, target: []const 
 }
 
 /// The environment when swala's own isn't known (tests).
-fn fallbackEnv(gpa: std.mem.Allocator) !std.process.Environ.Map {
+pub fn fallbackEnv(gpa: std.mem.Allocator) !std.process.Environ.Map {
     var m: std.process.Environ.Map = .init(gpa);
     errdefer m.deinit();
     try m.put("PATH", "/usr/local/bin:/usr/bin:/bin");

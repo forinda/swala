@@ -150,6 +150,18 @@ Markdown cells), kept open while the pointer is on the name or the card, scrolle
 when long, always within the text, never over the panels below it; a server's plain text shown as written, not as Markdown; a key hides it, but
 Ctrl+C with the pointer on it copies; Ctrl+K Ctrl+I shows the same at the caret), and the problems of every open file in a panel (Ctrl+Shift+M focuses it, Ctrl+J shows or hides the bottom panel).
 
+**The bottom panel** holds Problems (its tab counting them, "Problems (3)"), References while there are some,
+Output, Search (with a folder open), Terminal, the Debug Console once a session has started and each plugin's panel:
+a tab each along its top, one showing at a time. The shown panel's own buttons sit at the strip's end (Output's
+channel, Copy All and Clear; the terminal's New Terminal, New Terminal with Profile… and Kill Terminal), then Maximize
+Panel Size and Hide Panel. Ctrl+J (`toggle_panel`, View › Panel) hides it and brings it back on the tab shown last, the
+terminal included; each panel's own key (Ctrl+Shift+M, Ctrl+K Ctrl+H, Ctrl+\`, Ctrl+Shift+Y, Ctrl+Shift+F) shows
+it there. Ctrl+PageDown and Ctrl+PageUp with the panel's keys go through its tabs (over a terminal, through the
+terminals while there are two or more); F6 stops on its tabs, then its panel. On the tabs the arrows show each panel
+and keep the keys there; a click gives the panel the keys. Escape in it hides it (Search keeps its results), but over a
+terminal, where Escape is the shell's. In a narrow window the shown panel's own buttons give way to the tabs (their
+commands stay in the palette). The folder remembers its height and the tab shown last; it opens hidden.
+
 Where the server offers them (Go's items are disabled where it doesn't):
 
 - **Find references** (Shift+F12) lists where what's at the caret is used, its declaration too, in the bottom panel's
@@ -184,9 +196,9 @@ said once when swala starts, in a warning with Show Output. A server's stderr no
   [plugins](plugins.md)).
 - A server's long task (indexing) shows in the status bar, as "zls: Indexing 40%", until it ends. Files created or
   deleted in the folder outside swala are told to the servers when the window gets the focus back.
- The panes along the bottom (a plugin's panel, Problems, Search) each have a
-divider above them: drag it, or Tab to it and move it with the arrow keys (Home and End to the limits); their heights and
-the explorer's width come back with the folder. `toggle_maximized_panel` gives the bottom panes the text's room, and back.
+ The bottom panel has a divider above it: drag it, or Tab to it and move it with the arrow keys (Home and End to the
+limits); its height and the explorer's width come back with the folder. `toggle_maximized_panel` (the strip's Maximize
+Panel Size) gives it the text's room, and back.
 Zig files get `zls` when it is on your `PATH`; others are set in `config.json` (`language_servers`, below). A server
 runs with your rights and may run the project's own code: `zls` builds the project's `build.zig` to find its
 packages. In a folder you don't trust, set `"zig": null` first. A server that stops is started again after a few
@@ -227,9 +239,11 @@ was set and its variables.
 
 ## Terminal
 
-Ctrl+\` (`toggle_terminal`, View › Terminal) shows a terminal under the text and gives it the keys, opening one if none
-is open; pressed again, it hides the terminal and the text has the keys back. Ctrl+Shift+\` (`new_terminal`, or the +
-button) opens another, each in a tab named by its number and the shell or the title the program set. A terminal runs
+Ctrl+\` (`toggle_terminal`, View › Terminal) shows the bottom panel's Terminal tab and gives it the keys, opening a
+terminal if none is open; pressed again, it hides the panel and the text has the keys back. Ctrl+Shift+\`
+(`new_terminal`, or the strip's New Terminal) opens another; with two or more they're listed down the panel's right
+side, each named by its number and the shell or the title the program set, with a button closing it (Delete on the list
+closes the one selected). Kill Terminal (`kill_terminal`) closes the active one, its shell hung up. A terminal runs
 your `$SHELL` (else `/bin/sh`) in the folder open, or your home folder, in the environment language servers get (your
 login shell's, the folder's, then `env` from config.json), with `TERM=xterm-256color`, `COLORTERM=truecolor` and
 `TERM_PROGRAM=swala`.
@@ -264,6 +278,70 @@ instead.
 Screen readers read the terminal as a document, a line per row, its caret the cursor; scrolled back, the lines shown.
 New output is announced politely, its last three lines at most every half second; what you type isn't read back as
 it echoes. Linux only.
+
+## Breakpoints
+
+`F9` sets a breakpoint on each caret's line, or takes out the one there; so does a click left of the line numbers,
+and a click on a breakpoint takes it out (a click on a number still selects its line). Each is a red dot in the
+gutter, read as "Breakpoint on line 12"; on a line with a problem it names both ("Breakpoint on line 12; Error: …"),
+and the problem stays a keystroke away (`F8`, the hover, Problems). Each one set or taken out is said ("Breakpoint
+removed from line 12 (it had: x > 1)", so a condition taken out by mistake can be typed again). A disabled breakpoint
+is a ring. A condition, a hit count or a log message makes it
+a conditional breakpoint (a dot with "=") or a logpoint (a diamond); agents set them through `edit_breakpoint`.
+
+Breakpoints follow the text as you edit: a line typed above moves them down, a line joined into the one above takes
+its breakpoint along. A formatter or a reload that keeps a line keeps its breakpoint. Deleting a breakpoint's line hides it, and the undo that brings the line back brings it back.
+They're kept per folder in swala's state folder beside its session (never in the project, since a debugger runs
+conditions and log messages as code); with no folder open, for the run. A debugger that can't bind one, or can't
+do conditions, hit counts or logpoints, shows it as an outline and says why in its label.
+
+### Starting a debugger
+
+Start Debugging… in the palette starts a launch configuration: the folder's own in `.swala/launch.json`
+([Launch configurations](configuring.md#launch-configurations)), then those a plugin's debugger brings for the shown
+file's language ("Debug the file"). With several, it lists them, the one started last first. swala starts
+the debugger, sends it your breakpoints (again as you change them), and says what happens: "Debugging Run tests",
+"Paused on line 12 of main.zig: breakpoint", "Debugging Run tests ended (exit 3)", or why it couldn't start. What the
+program and the debugger write goes to Output's Debug channel. Stop Debugging ends it, and the program with it when the
+debugger can. Starting a debugger is yours alone: agents can't (it runs programs), and they set a breakpoint's
+condition or log message, or add a watch expression, only in a trusted folder. One session runs at a time.
+
+### Run and Debug
+
+Paused, swala shows the frame's file with the caret on its line, the line highlighted ("Paused here: breakpoint" is
+read with the caret there) and an arrow in the gutter ("Paused on line 12: breakpoint") until it goes on. `F5` continues, `F10` steps over, `F11` into, `Shift+F11` out,
+`Shift+F5` stops, `Ctrl+Shift+F5` restarts (the debugger's own restart, else stopped and started again); Pause has no
+key: the toolbar, the Run menu and the palette have it. While debugging, the menu bar's keys (`F10`, `Alt`) are off;
+the debug keys go to the shell while the terminal has the keys.
+
+The Run and Debug view (`Ctrl+Shift+D`, the activity bar's bug, View › Run and Debug; it shows itself the first time
+a session starts) has the toolbar (Continue or Pause, Step Over, Step Into, Step Out, Restart, Stop; with nothing
+running, Start Debugging and Open launch.json), a field adding a watch expression (Enter), and a tree: Call Stack (the
+paused thread's frames; Enter on one shows it), Variables (the frame's scopes; Right and Left open and close them a
+level at a time, and what you open stays open across steps), Watch (each expression's value in the frame shown;
+Delete removes one) and Breakpoints (Enter goes to one, Space turns it on or off, Delete takes it out, F2 edits it).
+Watch expressions are kept per folder in swala's state folder, never in the project.
+
+Edit Breakpoint… (Run › Edit Breakpoint…, the palette) opens a dialog on the caret's line: Condition, Hit count,
+Log message and Enabled, filled from the breakpoint there. Save sets them (an empty field clears its value), Remove
+takes it out, Escape changes nothing.
+
+The Debug Console (`Ctrl+Shift+Y`, View › Debug Console, a tab of the bottom panel listed once a session has started)
+shows the program's output and what you evaluate, in the order they came; Output's Debug channel keeps a copy. Type an
+expression in its field and press Enter: it's evaluated in the frame shown (while running, globally), echoed as
+`> expression` and answered below; screen readers hear the answer. Up and Down bring back what you typed before (the
+last 100, not kept between runs); Escape closes the panel; Copy All copies it, Clear empties it. Evaluate in Debug
+Console… (the palette) opens the field with the selection or the expression at the caret in it. Results are text: to
+open a structure, add it as a watch. A new session, or another folder, starts the console empty.
+
+Paused, resting the pointer on a name, an `a.b` or `p->q` chain, or a one-line selection shows its value
+("a.b: i32 = 3") over it in place of the language server's card, when the debugger can evaluate for hovers; while it
+waits, or when the evaluation fails, the server's card shows as before. A key hides it until the pointer moves.
+
+A debugger that asks to run its program in a terminal (DAP's `runInTerminal`, `console: integratedTerminal` in many
+launch configurations) gets a new terminal tab running it, said in a notice; the text keeps the keys. Only debuggers
+swala started itself may ask (not one reached through `debugServer`), never for a shell command line, and one program
+at a time; an external terminal asked for runs in a tab too.
 
 ## Notebooks
 
@@ -305,6 +383,10 @@ instead. A grammar that crashed swala isn't run again until you delete its flag 
   opens with a warning that editing it may damage it.
 - **Large files** open at once, whatever their size: they're mapped, not read, and their lines counted in the
   background (until then the line numbers are hidden and scrolling is by estimate).
+- **Right-to-left text** (Hebrew, Arabic) shows in reading order, with carets, selections and clicks where its letters
+  are. On a line longer than 4 KiB only the part in view is laid out. Where that can't be done (a right-to-left run
+  longer than about 256 columns, or brackets opened or closed outside the part in view, as in minified JSON), the
+  letters still show in reading order but carets, selections and clicks go by column, in the order the text is stored.
 - **Quitting with unsaved changes** asks nothing while `hot_exit` is on (the default) and a folder is open: they come
   back with the folder next time, and they're backed up two seconds after you stop typing, so a crash or a kill keeps
   them too. With it off, or with no folder open (a file opened on its own has no session to keep it), quitting asks

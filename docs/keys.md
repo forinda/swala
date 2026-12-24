@@ -34,13 +34,21 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+Shift+P` | The command palette |
 | `Ctrl+Shift+F` | Project search |
 | `F8`, `Shift+F8` | Next, previous problem (`next_problem`, `previous_problem`) |
-| `F12` | Go to definition (`go_to_definition`); also Ctrl+click on a name |
+| `F9` | Set or take out a breakpoint on each caret's line (`toggle_breakpoint`) |
+| `F5` | Start debugging, or continue from a pause (`continue_debugging`) |
+| `Shift+F5`, `Ctrl+Shift+F5` | Stop debugging (`stop_debugging`), restart it (`restart_debugging`) |
+| `F10`, `F11`, `Shift+F11` | Step over, into, out (`step_over`, `step_into`, `step_out`); with nothing being debugged F10 is the menu bar's, and while debugging the menu bar's keys are off |
+| `Ctrl+Shift+D` | The Run and Debug view (`toggle_run_and_debug`) |
+| `Ctrl+Shift+Y` | The Debug Console (`toggle_debug_console`) |
+| `F12` | Go to definition (`go_to_definition`); also Ctrl+click on a name. Holding Ctrl over a name underlines it and shows its definition's first lines in a card |
 | `Alt+F12` | Peek at the definition (`peek_definition`): its lines in a panel below the caret's line, the file left as it is; the arrows and the wheel scroll it, Enter or a double click goes there, Escape closes it |
 | `Ctrl+K Ctrl+I` | What's at the caret (`show_hover`) |
 | `Shift+F12` | Where what's at the caret is used, in the References list (`find_references`) |
 | `F2` | Rename what's at the caret across files (`rename_symbol`) |
 | `Ctrl+Period` | The language server's code actions at the caret (`code_actions`) |
 | `Ctrl+Shift+Space` | The signature of the call at the caret (`trigger_signature_help`) |
+| `Ctrl+K P` | Pipe the selections through a command (`pipe_selections`), when config.json's `pipe` allows it |
+| `Ctrl+G` | Go to a line, `line:column` (`go_to_line`); in the find bar it still steps to the next match |
 | `Ctrl+Shift+O` | The file's symbols in the palette (`go_to_symbol`) |
 | `Ctrl+T` | The workspace's symbols in the palette (`go_to_workspace_symbol`) |
 | `Ctrl+Shift+I` | Format the file with its formatter or language server (`format_document`) |
@@ -48,7 +56,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+K Ctrl+H` | Output in the bottom panel, or closed (`toggle_output`) |
 | `Ctrl+Space` | Suggestions at the caret (`trigger_completion`) |
 | `Ctrl+Shift+M` | Show the problems panel and focus it (`focus_problems`) |
-| `Ctrl+J` | Show or hide the bottom panel: the problems (`toggle_panel`) |
+| `Ctrl+J` | Show or hide the bottom panel, on the tab shown last (`toggle_panel`) |
 | `Ctrl+Grave` (Ctrl+\`) | Show the terminal and give it the keys, a terminal opened if none is; again, hide it (`toggle_terminal`) |
 | `Ctrl+Shift+Grave` | Open another terminal (`new_terminal`) |
 | `Ctrl+Comma` | The Settings tab (`open_settings`) |
@@ -120,6 +128,8 @@ The others change only keys of actions swala has, from each editor's Linux keyma
 | Close tab | `Ctrl+F4` (not `Ctrl+W`) | |
 | Next, previous tab | `Alt+Right`, `Alt+Left` (not `Ctrl+PageDown`, `Ctrl+PageUp`) | |
 | Redo | `Ctrl+Shift+Z` only (not `Ctrl+Y`) | |
+| Toggle breakpoint | `Ctrl+F8` (not `F9`) | none (`F9` sorts lines there): the palette's Toggle Breakpoint |
+| Debugging | start `Shift+F9`, continue `F9`, step over `F8`, into `F7`, out `Shift+F8`, stop `Ctrl+F2`, restart `Ctrl+F5`, Run and Debug `Alt+5` (not VS Code's) | |
 | Select all matches | | `Alt+F3` (not `Ctrl+Shift+L`) |
 | Split into lines | | `Ctrl+Shift+L` (not `Shift+Alt+I`) |
 | Add a cursor above, below | | `Alt+Shift+Up`, `Alt+Shift+Down` (not `Ctrl+Alt+Up`, `Ctrl+Alt+Down`) |
@@ -161,7 +171,7 @@ registers other than `+`, visual block.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `peek_definition`, `show_hover`, `find_references`, `rename_symbol`, `code_actions`, `trigger_signature_help`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline`, `format_document`, `format_selection`, `toggle_problems`, `toggle_output`, `toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `toggle_panel`, `toggle_maximized_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `revert_file`, `review_changes`, `stage_change`, `unstage_change`, `stage_file`, `unstage_file`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `rebase_list_toggle`, `rebase_onto`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `toggle_conceal`, `show_accessibility_help`, `open_settings`, `select_theme`, `select_font`, `select_ui_font`, `reload_plugins`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `new_file_in_explorer`, `new_folder_in_explorer`, `refresh_explorer`, `collapse_explorer`, `toggle_source_control`, `show_plugins`, `trust_folder`, `restrict_folder`, `show_welcome`, `show_about`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `peek_definition`, `show_hover`, `find_references`, `rename_symbol`, `code_actions`, `trigger_signature_help`, `go_to_line`, `pipe_selections`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline`, `format_document`, `format_selection`, `toggle_problems`, `toggle_output`, `toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `kill_terminal`, `toggle_panel`, `toggle_maximized_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `revert_file`, `review_changes`, `stage_change`, `unstage_change`, `stage_file`, `unstage_file`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `rebase_list_toggle`, `rebase_onto`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `toggle_conceal`, `show_accessibility_help`, `open_settings`, `select_theme`, `select_font`, `select_ui_font`, `reload_plugins`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `new_file_in_explorer`, `new_folder_in_explorer`, `refresh_explorer`, `collapse_explorer`, `toggle_source_control`, `show_plugins`, `trust_folder`, `restrict_folder`, `show_welcome`, `show_about`, or `null` to unbind:
 
 ```jsonc
 {

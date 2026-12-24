@@ -25,6 +25,9 @@
 //! - `icon_lookup_1k` (#383): 1,000 explorer rows' icons asked of a set
 //!   with 4,096 types, names and folders and 1,024 glob rules, none kept
 //!   (`icon_set.Index.lookup`, ms).
+//! - `hscroll_line_100MB`, `hscroll_rtl_line_100MB` (#333): a frame after
+//!   the wheel scrolls a page right on one 100 MB line, of ASCII words
+//!   or of Hebrew and Latin ones (laid out from the part in view).
 //! - `lsp_offset_1MB_line`: a UTF-16 position at the end of a 1 MB line
 //!   made a byte offset and back (`lsp/position.zig`, ms).
 //! - `lsp_diagnose_10k_1MB_line`: 20,000 positions in order on that line
@@ -145,6 +148,8 @@ pub const Bench = struct {
             if (i == 0 and @import("builtin").os.tag == .linux) try b.lspFrames(size);
             if (i == 0) try b.lspOffset(size);
             if (i == 0) try b.inlayHints(size);
+            // One long line: 100 MB in a full run (1 GB walks for minutes).
+            if (i == @min(1, b.scale.sizes().len - 1)) try b.hscroll(size);
             try b.memory(size);
             // Throughput doesn't hang on the size: not 1 GB (minutes).
             if (size <= 100 << 20) try b.findThroughput(size);
@@ -493,6 +498,39 @@ pub const Bench = struct {
             // Self-check: the pages went by.
             if (s.view.rows_first <= before) return error.NothingScrolled;
             try b.record(scrolling, "frame", "ms", samples);
+        }
+    }
+
+    // Scrolling right on one long line (#333): ASCII, then right-to-left.
+    fn hscroll(b: *Bench, size: usize) !void {
+        for ([_]bool{ false, true }) |rtl| {
+            var name_buf: [64]u8 = undefined;
+            const name = try std.fmt.bufPrint(&name_buf, "hscroll_{s}line_{f}", .{ if (rtl) "rtl_" else "", Size{ .bytes = size } });
+            if (!b.wants(name)) continue;
+            const path = try b.lineFile(size, rtl);
+            var s: Screen = undefined;
+            try s.init(b.gpa, b.io, b.dir, path, .counted);
+            defer s.deinit();
+            const samples = try b.gpa.alloc(f64, b.samples);
+            defer b.gpa.free(samples);
+            s.w.inject(.{ .pointer_enter = .{ .x = 960, .y = 540 } });
+            s.w.inject(.{ .scroll = .{ .x = 1000, .y = 0 } });
+            _ = try s.oneFrame();
+            const before = s.view.geometry.text_x;
+            b.begin(b.warmup + b.samples);
+            for (0..b.warmup + b.samples) |i| {
+                s.w.inject(.{ .scroll = .{ .x = 1000, .y = 0 } });
+                const took = try s.oneFrame();
+                if (i >= b.warmup) samples[i - b.warmup] = took;
+            }
+            // Self-check: it went right; the right-to-left one laid out.
+            if (!(s.view.geometry.text_x < before)) return error.NothingScrolled;
+            var f = try s.ui.begin(1920, 1080, 1);
+            const col: usize = @intFromFloat(-s.view.geometry.text_x / s.view.geometry.column_w);
+            const laid = try s.view.laidAround(&f, 0, col, col + 100, s.view.textSize(), s.view.geometry.column_w);
+            try f.end();
+            if ((laid != null) != rtl) return error.NotLaidOut;
+            try b.record(name, "frame", "ms", samples);
         }
     }
 
@@ -1130,6 +1168,27 @@ pub const Bench = struct {
         return path;
     }
 
+    /// One line of `size` bytes in `dir` (made if it isn't there): words
+    /// of ASCII, or Hebrew and Latin ones alternating.
+    fn lineFile(b: *Bench, size: usize, rtl: bool) ![]const u8 {
+        const name = try std.fmt.allocPrint(b.gpa, "line-v{d}-{s}-{d}.txt", .{ generator, if (rtl) "rtl" else "ascii", size });
+        defer b.gpa.free(name);
+        const path = try b.intern(name);
+        if (b.dir.statFile(b.io, path, .{})) |st| {
+            if (st.size == size) return path;
+        } else |_| {}
+        const file = try b.dir.createFile(b.io, path, .{});
+        defer file.close(b.io);
+        var chunk: [1 << 16]u8 = undefined;
+        var w = file.writer(b.io, &chunk);
+        const word: []const u8 = if (rtl) "\u{5e9}\u{5dc}\u{5d5}\u{5dd} abc " else "lorem ipsum ";
+        var left = size;
+        while (left >= word.len) : (left -= word.len) try w.interface.writeAll(word);
+        for (0..left) |_| try w.interface.writeAll("x");
+        try w.interface.flush();
+        return path;
+    }
+
     /// `files` files of `each` bytes under a folder in `dir` (made once).
     fn tree(b: *Bench, files: usize, each: usize) ![]const u8 {
         const name = try std.fmt.allocPrint(b.gpa, "tree-v{d}-{d}x{d}", .{ generator, files, each });
@@ -1468,7 +1527,7 @@ test "every benchmark runs, tiny: one JSON line each, numbers above zero" {
         try names.append(testing.allocator, r.name);
     }
     try testing.expectEqual(b.count, names.items.len);
-    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_cold_64KB", "startup_warm_64KB", "startup_warm_64KB/fonts", "font_catalog_cold", "font_catalog_warm", "project_search_20_files", "highlight_edit_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line", "inlay_hints_10k_64KB", "type_1k_carets", "wasm_loop", "wasm_calls" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
+    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_cold_64KB", "startup_warm_64KB", "startup_warm_64KB/fonts", "font_catalog_cold", "font_catalog_warm", "project_search_20_files", "highlight_edit_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line", "hscroll_line_64KB", "hscroll_rtl_line_64KB", "inlay_hints_10k_64KB", "type_1k_carets", "wasm_loop", "wasm_calls" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
         for (names.items) |n| {
             if (std.mem.eql(u8, n, want)) break;
         } else {

@@ -79,17 +79,11 @@ stays on zui's site (forinda/z-ui-website).
 
 ## 8. Commit and pull request
 
-- Conventional commits with a scope (`feat(find):`, `fix(view):`…), written for users. Each commit ends with:
-
-  ```text
-  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-  Claude-Session: https://claude.ai/code/session_<id>
-  ```
-
-  with the current session's URL (when the session gives its own attribution lines, those win).
+- Conventional commits with a scope (`feat(find):`, `fix(view):`…), written for users. No AI attribution lines
+  (`AGENTS.md` § Commits and PRs).
 - The PR body says `Closes #<N>` and names the docs PR; the docs PR names this one. Edit a body with
-  `gh api -X PATCH repos/OWNER/REPO/pulls/P -F body=@file` (`gh pr edit` fails here). PR bodies end with
-  "🤖 Generated with [Claude Code](https://claude.com/claude-code)" and the session URL.
+  `gh api -X PATCH repos/OWNER/REPO/pulls/P -F body=@file` (`gh pr edit` fails here). No "Generated with" line or
+  session link.
 
 ## 9. Report
 

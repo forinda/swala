@@ -1,0 +1,239 @@
+Alt+F12	peek_definition
+Alt+F3	{"select_all_matches":{}}
+Alt+F5	next_change
+Backspace	{"delete":{"forward":false}}
+Ctrl+0	zoom_reset
+Ctrl+1	focus_group_1
+Ctrl+2	focus_group_2
+Ctrl+3	focus_group_3
+Ctrl+4	focus_group_4
+Ctrl+A	{"select_all":{}}
+Ctrl+Alt+A	stage_change
+Ctrl+Alt+Z	revert_change
+Ctrl+Backslash	split_editor
+Ctrl+Backspace	{"delete":{"forward":false}}
+Ctrl+C	copy
+Ctrl+Comma	open_settings
+Ctrl+D	{"add_next_match":{}}
+Ctrl+Delete	{"delete":{"forward":true}}
+Ctrl+End	{"move":{"motion":"doc_end","extend":false}}
+Ctrl+Equal	zoom_in
+Ctrl+F	open_find
+Ctrl+G	go_to_line
+Ctrl+Grave	toggle_terminal
+Ctrl+H	open_replace
+Ctrl+Home	{"move":{"motion":"doc_start","extend":false}}
+Ctrl+Insert	copy
+Ctrl+J	toggle_panel
+Ctrl+K Alt+A	stage_file
+Ctrl+K B	{"accept_both":{}}
+Ctrl+K C	{"accept_current":{}}
+Ctrl+K Ctrl+B	toggle_explorer
+Ctrl+K Ctrl+D	{"skip_match":{}}
+Ctrl+K Ctrl+F	format_selection
+Ctrl+K Ctrl+H	toggle_output
+Ctrl+K Ctrl+I	show_hover
+Ctrl+K Ctrl+O	open_folder
+Ctrl+K Ctrl+T	select_theme
+Ctrl+K Ctrl+W	close_all_tabs
+Ctrl+K I	{"accept_incoming":{}}
+Ctrl+K K	{"keep_matching":{"pattern":""}}
+Ctrl+K L	{"lower_case":{}}
+Ctrl+K N	{"next_conflict":{}}
+Ctrl+K P	pipe_selections
+Ctrl+K R	{"replace_in_selections":{"pattern":"","with":"","preview":false}}
+Ctrl+K S	{"select_matches":{"pattern":""}}
+Ctrl+K Shift+Alt+A	unstage_file
+Ctrl+K Shift+K	{"drop_matching":{"pattern":""}}
+Ctrl+K Shift+N	{"previous_conflict":{}}
+Ctrl+K Shift+S	{"split_selections":{"pattern":""}}
+Ctrl+K T	{"title_case":{}}
+Ctrl+K U	{"upper_case":{}}
+Ctrl+K V	markdown_preview
+Ctrl+Kp0	zoom_reset
+Ctrl+KpAdd	zoom_in
+Ctrl+KpSubtract	zoom_out
+Ctrl+Left	{"move":{"motion":"word_left","extend":false}}
+Ctrl+M	toggle_tab_moves_focus
+Ctrl+Minus	zoom_out
+Ctrl+N	new_file
+Ctrl+O	open_file
+Ctrl+P	quick_open
+Ctrl+PageDown	next_tab
+Ctrl+PageUp	previous_tab
+Ctrl+Period	code_actions
+Ctrl+Right	{"move":{"motion":"word_right","extend":false}}
+Ctrl+S	save
+Ctrl+Shift+0	window_zoom_reset
+Ctrl+Shift+Alt+A	unstage_change
+Ctrl+Shift+D	toggle_run_and_debug
+Ctrl+Shift+E	focus_explorer
+Ctrl+Shift+End	{"move":{"motion":"doc_end","extend":true}}
+Ctrl+Shift+Equal	window_zoom_in
+Ctrl+Shift+F	open_project_search
+Ctrl+Shift+F5	restart_debugging
+Ctrl+Shift+G	toggle_source_control
+Ctrl+Shift+Grave	new_terminal
+Ctrl+Shift+Home	{"move":{"motion":"doc_start","extend":true}}
+Ctrl+Shift+I	format_document
+Ctrl+Shift+L	{"split_lines":{}}
+Ctrl+Shift+Left	{"move":{"motion":"word_left","extend":true}}
+Ctrl+Shift+M	focus_problems
+Ctrl+Shift+Minus	window_zoom_out
+Ctrl+Shift+O	go_to_symbol
+Ctrl+Shift+P	open_palette
+Ctrl+Shift+Right	{"move":{"motion":"word_right","extend":true}}
+Ctrl+Shift+Space	trigger_signature_help
+Ctrl+Shift+T	reopen_closed_tab
+Ctrl+Shift+Tab	switch_tab_back
+Ctrl+Shift+V	markdown_preview_toggle
+Ctrl+Shift+X	show_plugins
+Ctrl+Shift+Y	toggle_debug_console
+Ctrl+Shift+Z	{"redo":{}}
+Ctrl+Space	trigger_completion
+Ctrl+T	go_to_workspace_symbol
+Ctrl+Tab	switch_tab
+Ctrl+V	paste
+Ctrl+W	close_tab
+Ctrl+X	cut
+Ctrl+Y	{"redo":{}}
+Ctrl+Z	{"undo":{}}
+Delete	{"delete":{"forward":true}}
+Down	{"move":{"motion":"down","extend":false}}
+End	{"move":{"motion":"line_end","extend":false}}
+Enter	{"insert":{"text":"\n"}}
+Escape	{"collapse":{}}
+F10	step_over
+F11	step_into
+F12	go_to_definition
+F2	rename_symbol
+F3	{"find_next":{}}
+F4	{"next_problem":{}}
+F5	continue_debugging
+Home	{"move":{"motion":"line_start","extend":false}}
+Left	{"move":{"motion":"left","extend":false}}
+Right	{"move":{"motion":"right","extend":false}}
+Shift+Alt+Down	{"add_cursor":{"up":false}}
+Shift+Alt+F1	show_accessibility_help
+Shift+Alt+F5	previous_change
+Shift+Alt+Up	{"add_cursor":{"up":true}}
+Shift+Backspace	{"delete":{"forward":false}}
+Shift+Delete	cut
+Shift+Down	{"move":{"motion":"down","extend":true}}
+Shift+End	{"move":{"motion":"line_end","extend":true}}
+Shift+Enter	{"insert":{"text":"\n"}}
+Shift+F11	step_out
+Shift+F12	find_references
+Shift+F3	{"find_previous":{}}
+Shift+F4	{"previous_problem":{}}
+Shift+F5	stop_debugging
+Shift+Home	{"move":{"motion":"line_start","extend":true}}
+Shift+Insert	paste
+Shift+Left	{"move":{"motion":"left","extend":true}}
+Shift+Right	{"move":{"motion":"right","extend":true}}
+Shift+Tab	{"insert":{"text":"\t"}}
+Shift+Up	{"move":{"motion":"up","extend":true}}
+Tab	{"insert":{"text":"\t"}}
+Up	{"move":{"motion":"up","extend":false}}
+shortcut accept_both	Ctrl+K B
+shortcut accept_current	Ctrl+K C
+shortcut accept_incoming	Ctrl+K I
+shortcut add_cursor	Shift+Alt+Down
+shortcut add_next_match	Ctrl+D
+shortcut close_all_tabs	Ctrl+K Ctrl+W
+shortcut close_tab	Ctrl+W
+shortcut code_actions	Ctrl+Period
+shortcut collapse	Escape
+shortcut continue_debugging	F5
+shortcut copy	Ctrl+C
+shortcut cut	Ctrl+X
+shortcut delete	Backspace
+shortcut drop_matching	Ctrl+K Shift+K
+shortcut find_next	F3
+shortcut find_previous	Shift+F3
+shortcut find_references	Shift+F12
+shortcut focus_explorer	Ctrl+Shift+E
+shortcut focus_group_1	Ctrl+1
+shortcut focus_group_2	Ctrl+2
+shortcut focus_group_3	Ctrl+3
+shortcut focus_group_4	Ctrl+4
+shortcut focus_problems	Ctrl+Shift+M
+shortcut format_document	Ctrl+Shift+I
+shortcut format_selection	Ctrl+K Ctrl+F
+shortcut go_to_definition	F12
+shortcut go_to_line	Ctrl+G
+shortcut go_to_symbol	Ctrl+Shift+O
+shortcut go_to_workspace_symbol	Ctrl+T
+shortcut keep_matching	Ctrl+K K
+shortcut lower_case	Ctrl+K L
+shortcut markdown_preview	Ctrl+K V
+shortcut markdown_preview_toggle	Ctrl+Shift+V
+shortcut new_file	Ctrl+N
+shortcut new_terminal	Ctrl+Shift+Grave
+shortcut next_change	Alt+F5
+shortcut next_conflict	Ctrl+K N
+shortcut next_problem	F4
+shortcut next_tab	Ctrl+PageDown
+shortcut open_file	Ctrl+O
+shortcut open_find	Ctrl+F
+shortcut open_folder	Ctrl+K Ctrl+O
+shortcut open_palette	Ctrl+Shift+P
+shortcut open_project_search	Ctrl+Shift+F
+shortcut open_replace	Ctrl+H
+shortcut open_settings	Ctrl+Comma
+shortcut paste	Ctrl+V
+shortcut peek_definition	Alt+F12
+shortcut pipe_selections	Ctrl+K P
+shortcut previous_change	Shift+Alt+F5
+shortcut previous_conflict	Ctrl+K Shift+N
+shortcut previous_problem	Shift+F4
+shortcut previous_tab	Ctrl+PageUp
+shortcut quick_open	Ctrl+P
+shortcut redo	Ctrl+Shift+Z
+shortcut rename_symbol	F2
+shortcut reopen_closed_tab	Ctrl+Shift+T
+shortcut replace_in_selections	Ctrl+K R
+shortcut restart_debugging	Ctrl+Shift+F5
+shortcut revert_change	Ctrl+Alt+Z
+shortcut save	Ctrl+S
+shortcut save	Ctrl+S
+shortcut select_all	Ctrl+A
+shortcut select_all_matches	Alt+F3
+shortcut select_matches	Ctrl+K S
+shortcut select_theme	Ctrl+K Ctrl+T
+shortcut show_accessibility_help	Shift+Alt+F1
+shortcut show_hover	Ctrl+K Ctrl+I
+shortcut show_plugins	Ctrl+Shift+X
+shortcut skip_match	Ctrl+K Ctrl+D
+shortcut split_editor	Ctrl+Backslash
+shortcut split_lines	Ctrl+Shift+L
+shortcut split_selections	Ctrl+K Shift+S
+shortcut stage_change	Ctrl+Alt+A
+shortcut stage_file	Ctrl+K Alt+A
+shortcut step_into	F11
+shortcut step_out	Shift+F11
+shortcut step_over	F10
+shortcut stop_debugging	Shift+F5
+shortcut switch_tab	Ctrl+Tab
+shortcut switch_tab_back	Ctrl+Shift+Tab
+shortcut title_case	Ctrl+K T
+shortcut toggle_debug_console	Ctrl+Shift+Y
+shortcut toggle_explorer	Ctrl+K Ctrl+B
+shortcut toggle_output	Ctrl+K Ctrl+H
+shortcut toggle_panel	Ctrl+J
+shortcut toggle_run_and_debug	Ctrl+Shift+D
+shortcut toggle_source_control	Ctrl+Shift+G
+shortcut toggle_tab_moves_focus	Ctrl+M
+shortcut toggle_terminal	Ctrl+Grave
+shortcut trigger_completion	Ctrl+Space
+shortcut trigger_signature_help	Ctrl+Shift+Space
+shortcut undo	Ctrl+Z
+shortcut unstage_change	Ctrl+Shift+Alt+A
+shortcut unstage_file	Ctrl+K Shift+Alt+A
+shortcut upper_case	Ctrl+K U
+shortcut window_zoom_in	Ctrl+Shift+Equal
+shortcut window_zoom_out	Ctrl+Shift+Minus
+shortcut window_zoom_reset	Ctrl+Shift+0
+shortcut zoom_in	Ctrl+Equal
+shortcut zoom_out	Ctrl+Minus
+shortcut zoom_reset	Ctrl+0

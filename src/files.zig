@@ -54,6 +54,9 @@ pub const Files = struct {
         /// the view shows an empty page over it, and it goes once a
         /// file is shown.
         stand_in: bool = false,
+        /// Opened for a Ctrl+hover's card alone (#484 review): never a
+        /// tab till shown, closed once the card goes.
+        preview_only: bool = false,
         /// Its merge conflicts counted (#429, its tab's label) when its
         /// text had made `changes` changes.
         conflicts_seen: struct { changes: usize = std.math.maxInt(usize), n: usize = 0 } = .{},
@@ -173,6 +176,7 @@ pub const Files = struct {
         o.background = null;
         o.serial = fs.next_serial;
         o.stand_in = false; // `create` leaves fields undefined
+        o.preview_only = false;
         o.notebook = null;
         o.conflicts_seen = .{};
         fs.next_serial += 1;
@@ -204,6 +208,7 @@ pub const Files = struct {
         if (o.language) |l| if (fs.parsing == null or fs.set.isCrashed(l)) o.highlights.?.useLexer();
         o.serial = fs.next_serial;
         o.stand_in = false; // `create` leaves fields undefined
+        o.preview_only = false;
         o.notebook = null;
         o.conflicts_seen = .{};
         fs.next_serial += 1;

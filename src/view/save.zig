@@ -335,6 +335,10 @@ pub fn saveTo(v: *View, doc: *Document, path: []const u8) void {
         v.sayAboutSave(.@"error", "Not saved as {f}: that file is open in swala already. The text is still here; save it under another name.", .{name});
         return;
     };
+    // Its breakpoints (#324) go with it.
+    var old_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const old: ?[]const u8 = if (doc.isUntitled() or doc.target.len > old_buf.len) null else old_buf[0..doc.target.len];
+    if (old) |o| @memcpy(@constCast(o), doc.target);
     doc.saveAs(path) catch |e| {
         log.warn("saving as {f}: {t}", .{ std.unicode.fmtUtf8(path), e });
         const why = switch (e) {
@@ -348,6 +352,7 @@ pub fn saveTo(v: *View, doc: *Document, path: []const u8) void {
         v.sayAboutSave(.@"error", "Not saved as {f}: {s}. The text is still here; {s}.", .{ name, why, again });
         return;
     };
+    if (old) |o| v.breakpoints.rename(o, doc.target) catch v.say(.warning, "Saved as {s}, but its breakpoints stayed with {s}: out of memory", .{ std.fs.path.basename(doc.target), std.fs.path.basename(o) });
     if (v.notice.about_save) v.notice.revealed = false;
     // A stand-in saved (an agent typed in it): a file now, a tab.
     if (v.files) |fs| for (fs.list.items) |o| if (&o.doc == doc) {

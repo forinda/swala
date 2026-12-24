@@ -266,7 +266,7 @@ test "welcome: Ctrl+J opens Problems below the page, not under it" {
     try h.frame();
     try std.testing.expect(h.view.welcome_shown);
     try std.testing.expect(h.view.problems.open);
-    const problems = nodeOf(&h.ui, .group, "Problems") orelse return error.TestNoProblems;
+    const problems = nodeOf(&h.ui, .tab_panel, "Problems") orelse return error.TestNoProblems;
     try std.testing.expect(problems.bounds.h > 0);
     try std.testing.expect(!try coveredFrom(&h, problems.bounds));
     // Settings, drawn by the app, is given the room above it too.

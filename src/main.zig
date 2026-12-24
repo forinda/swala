@@ -786,8 +786,20 @@ const App = struct {
         /// Its settings that run programs apply (`trust.zig`).
         trusted: bool = false,
         all: [layersMod.max_layers + 1]configMod.Layer = undefined,
+        /// The settings without this layer (#345: the settings' User
+        /// tab), read when the settings first show after a reload.
+        // ponytail: a second read of every layer, a lower layer's
+        // mistakes logged twice; `loadWith` keeping each layer's values
+        // would serve both tabs from one read.
+        user_config: ?configMod.Config = null,
+
+        fn dropUserConfig(p: *ProjectLayer) void {
+            if (p.user_config) |*c| c.deinit();
+            p.user_config = null;
+        }
 
         fn deinit(p: *ProjectLayer, io: std.Io, gpa: std.mem.Allocator) void {
+            p.dropUserConfig();
             if (p.dir) |*d| d.close(io);
             if (p.root) |r| gpa.free(r);
             p.* = .{};
@@ -795,7 +807,19 @@ const App = struct {
     };
 
     /// The layers config.json is read from: the folder open's last.
+    // ponytail (#483): the folder's config.json isn't watched: a hand edit
+    // applies at the next reload (a change from the settings, to the
+    // user's config, the folder opened again); a watch on `.swala/`,
+    // restarted by `followProject`, when that matters.
     fn layersNow(app: *App) []const configMod.Layer {
+        // A `.swala/` made since the folder opened (#345: the settings'
+        // Folder tab writes it): read from now on.
+        if (app.project.dir == null) if (app.project.root) |r| {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            if (std.fmt.bufPrint(&buf, "{s}/.swala", .{r})) |sub| {
+                app.project.dir = std.Io.Dir.cwd().openDir(app.io, sub, .{}) catch null;
+            } else |_| {}
+        };
         const d = app.project.dir orelse return app.layers;
         const n = @min(app.layers.len, layersMod.max_layers);
         @memcpy(app.project.all[0..n], app.layers[0..n]);
@@ -1090,25 +1114,12 @@ const App = struct {
         app.lock.lockUncancelable(app.io);
         defer app.lock.unlock(app.io);
         defer if (app.ui) |u| u.wake();
-        // Trust is given at swala's window only (#152), and a terminal
-        // (a shell with the keys) opened there only: a remote client
-        // names whatever author it likes, the local one too.
-        for ([_][]const u8{ "trust_folder", "new_terminal", "new_terminal_with_profile", "toggle_terminal", "force_push" }) |own|
-            if (std.mem.eql(u8, name, own)) return .{ .failure = "only the person at swala's window may do that" };
-        // A fetch or push from here goes through the user's ssh agent and
-        // credential helpers to where the folder's config says: only in a
-        // trusted folder, whatever author the client names (#469).
-        if (commands.reachesRemote(name) and !app.view.trust.trusts(app.view.project.root))
-            return .{ .failure = "only in a trusted folder (Trust Folder in swala's window)" };
-        // A remote's URL is where fetch and push go (#454): changed from
-        // here only in a trusted folder too.
-        // A commit or a merge's, rebase's, cherry-pick's or revert's next
-        // step writes the repository and may run its hooks: from here only
-        // in a trusted folder too, whatever author the client names.
-        for ([_][]const u8{ "commit", "continue_operation", "skip_operation", "abort_operation" }) |own|
-            if (std.mem.eql(u8, name, own) and !@import("view/stashes.zig").folderTrusted(app.view)) return .{ .failure = "only in a trusted folder and repository (Trust Folder in swala's window)" };
-        for ([_][]const u8{ "add_remote", "rename_remote", "remove_remote" }) |own|
-            if (std.mem.eql(u8, name, own) and !app.view.trust.trusts(app.view.project.root)) return .{ .failure = "only in a trusted folder (Trust Folder in swala's window)" };
+        // Each command's `who` (#482): trust given, a shell opened, a
+        // force push only at the window; what reaches a remote or runs a
+        // repository's hooks only in a trusted folder; piping as config
+        // says. A remote client names whatever author it likes, the local
+        // one too: this doesn't go by the author.
+        if (commands.find(name)) |s| if (commands.remoteRefusal(app.view, s, app.config.pipe)) |why| return .{ .failure = why };
         const result = commands.run(app.view, arena, author, name, args) catch |e| return .{ .failure = switch (e) {
             error.UnknownCommand => "no such command (list_commands lists them)",
             error.NotAllowed => "only the person at swala's window may do that",
@@ -1187,7 +1198,12 @@ const App = struct {
     /// `{}` first when there's none (its folder too); never a system
     /// layer's.
     fn openUserConfig(app: *App) !void {
-        const dir = app.user_path orelse return;
+        try app.openConfigIn(app.user_path orelse return);
+    }
+
+    /// `dir`'s config.json in a tab, made with `{}` first when there's
+    /// none (#345: the folder's `.swala/` too).
+    fn openConfigIn(app: *App, dir: []const u8) !void {
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const path = std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, configMod.file_name }) catch return;
         std.Io.Dir.cwd().createDirPath(app.io, dir) catch {};
@@ -1275,6 +1291,7 @@ const App = struct {
         // settings before any server starts for its files (#182).
         try app.followProject();
         if (app.servers) |s| try s.flush(f);
+        @import("view/debugging.zig").flush(app.view, f);
     }
 
     /// The settings' rows: in the tab's `area`, else a frame of their
@@ -1381,7 +1398,28 @@ const App = struct {
         const page = app.pluginsPage();
         if (app.families == null) try app.listFamilies();
         const prof_names = try app.profileNames(f.arena);
-        const ctx: @import("settings_window.zig").Context = .{ .gpa = app.gpa, .io = app.io, .config = app.config, .user_path = app.user_path, .user_broken = user_broken, .plugins = page, .fonts = app.families orelse &.{}, .preview_faces = app.view.faces, .font_env = if (app.startup) |s| s.env.get("SWALA_FONT") != null else false, .profiles = prof_names, .icons = &app.view.plugins_state.icons };
+        // #345: the User tab's settings, without the folder's layer.
+        const has_folder = app.layersNow().len > app.layers.len;
+        if (has_folder and app.project.user_config == null)
+            app.project.user_config = try configMod.Config.loadWith(app.gpa, app.io, app.layers, app.plugins);
+        const folder_bit: u16 = @as(u16, 1) << @intCast(@min(app.layers.len, 15));
+        const ctx: @import("settings_window.zig").Context = .{
+            .gpa = app.gpa,
+            .io = app.io,
+            .config = app.config,
+            .user_path = app.user_path,
+            .user_broken = user_broken,
+            .plugins = page,
+            .fonts = app.families orelse &.{},
+            .preview_faces = app.view.faces,
+            .font_env = if (app.startup) |s| s.env.get("SWALA_FONT") != null else false,
+            .profiles = prof_names,
+            .icons = &app.view.plugins_state.icons,
+            .folder = app.project.root,
+            .folder_trusted = app.project.trusted,
+            .folder_broken = has_folder and app.config.broken & folder_bit != 0,
+            .user_config = if (has_folder) &app.project.user_config.? else null,
+        };
         const out = if (area) |r| try app.settings.build(f, r, ctx, .tab) else try app.settings.buildWindow(f, ctx);
         if (out.move) {
             if (area != null) {
@@ -1404,6 +1442,11 @@ const App = struct {
         if (out.install) |id| try suggest_bar.installById(app.view, f, id);
         if (out.remove) |id| try app.removePlugin(id);
         if (out.open_file) try app.openUserConfig();
+        if (out.open_folder_file) if (app.project.root) |r| {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            // Made through a link no more than a write is (#345).
+            if (@import("settings_window.zig").folderDir(&buf, app.io, r)) |dir| try app.openConfigIn(dir) else |e| std.log.warn("settings: .swala/config.json not opened: {t}", .{e});
+        };
         if (out.details) |id| if (app.plugins) |set| for (set.plugins) |*p| {
             if (std.mem.eql(u8, p.id, id)) app.view.showPluginDetails(p.id, p.name, true);
         };
@@ -2076,6 +2119,7 @@ const App = struct {
         }
         app.config.deinit();
         app.config.* = fresh;
+        app.project.dropUserConfig();
         // The associations the set reads are the new config's (#386).
         if (icons.set) |s| s.useFileTypes(app.config.file_types);
         if (new_theme) app.reloadTheme();
@@ -2199,6 +2243,38 @@ test "a reload of a broken config.json keeps the settings in use" {
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = configMod.file_name, .data = "{ \"tab_width\": 5 }" });
     try app.reload();
     try std.testing.expectEqual(5, view.options.tab_width);
+}
+
+test "a folder's own settings (#345): a .swala/ made after the folder opened is read at the next reload, and opened made" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    defer @import("lines.zig").setTabWidth(4);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "project");
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(io, "project", &buf)];
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    defer app.project.deinit(io, gpa);
+    try view.setProject(null, root);
+    try app.followProject();
+    try @import("settings_window.zig").writeFolderSetting(gpa, io, root, "tab_width", "7");
+    try app.reload();
+    try std.testing.expectEqual(7, view.options.tab_width);
+    try std.testing.expectEqual(.project, config.from.tab_width.?);
+    // Open .swala/config.json on a folder without one: made, opened.
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    try tmp.dir.deleteTree(io, "project/.swala");
+    try app.openConfigIn(try @import("settings_window.zig").folderDir(&pbuf, io, root));
+    const t = try tmp.dir.readFileAlloc(io, "project/.swala/config.json", gpa, .limited(64));
+    defer gpa.free(t);
+    try std.testing.expectEqualStrings("{}\n", t);
 }
 
 test "a folder's own settings: those that run programs wait for its trust (#152); trusted, they apply" {
@@ -2356,6 +2432,55 @@ test "a remote client can't open a terminal, whatever author it names (#298 revi
         try std.testing.expect(reply == .failure);
         try std.testing.expect(!view.terminals.shown and !view.terminals.want_new);
     }
+}
+
+test "commands' who (#482): each gated command refused for a remote client naming the local author, and for an agent, in an untrusted folder" {
+    const gpa = std.testing.allocator;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    config.pipe = .user;
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var gated: usize = 0;
+    for (commands.all) |*s| {
+        if (s.who == .anyone) continue;
+        gated += 1;
+        const reply = App.runRemote(&app, arena.allocator(), Buffer.local, s.name, null);
+        try std.testing.expect(reply == .failure);
+        try std.testing.expectEqualStrings(commands.remoteRefusal(&view, s, .user).?, reply.failure);
+        if (s.who != .pipe) try std.testing.expectError(error.NotAllowed, commands.run(&view, arena.allocator(), 7, s.name, null));
+    }
+    // trust_folder, three terminal commands, force_push; six that reach a
+    // remote, three that change one; commit, three steps, four stash writes;
+    // piping; start_debugging, edit_breakpoint; restart_debugging,
+    // edit_breakpoint_here, add_watch; kill_terminal, toggle_panel,
+    // toggle_maximized_panel (#369: the panel's last tab may be the
+    // terminal).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3, gated);
+}
+
+test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
+    const gpa = std.testing.allocator;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    config.pipe = .user;
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .language = null };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const args = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), "{\"argv\":[\"/bin/true\"]}", .{});
+    const reply = App.runRemote(&app, arena.allocator(), Buffer.local, "pipe_selections", args);
+    try std.testing.expect(reply == .failure);
+    try std.testing.expect(std.mem.indexOf(u8, reply.failure, "agents") != null);
+    try std.testing.expect(view.piping == null);
 }
 
 test "a remote client naming the local author can't force-push, nor fetch or push in an untrusted folder (#469)" {
@@ -2775,6 +2900,10 @@ test {
     _ = @import("git_marks.zig");
     _ = @import("vim.zig");
     _ = @import("decorations.zig");
+    _ = @import("breakpoints.zig");
+    _ = @import("debug/launch.zig");
+    _ = @import("debug/Session.zig");
+    _ = @import("debug/Pause.zig");
     _ = @import("conflicts.zig");
     _ = @import("lsp/framing.zig");
     _ = @import("lsp/position.zig");
