@@ -1104,6 +1104,10 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     if (v.debugging) |d| {
         d.restart_after = false; // no restart in the new folder (#326 review)
         try d.session.stop(true);
+        // What it said and answered stays with its folder (#327 review).
+        d.session.forgetEvaluations();
+        d.console.clear(@import("../debug/Session.zig").console_channel);
+        v.terminals.keepRun(null);
     }
     v.palette_open = false; // quick open lists the old folder's files
     v.explorer.cancelNew(gpa); // its parent was the old folder's (#379 review)
@@ -1274,7 +1278,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // The shown file's server's: Go's language items follow it.
     const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
-    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab != .output, .output_shown = v.problems.open and v.problems.tab == .output, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown })) |entry| switch (entry) {
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab == .problems, .output_shown = v.problems.open and v.problems.tab == .output, .console_shown = v.problems.open and v.problems.tab == .debug_console, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown })) |entry| switch (entry) {
         .action => |a| if (!v.text_keys and menu_bar.editOp(entry) != null) {
             // Edit's Cut, Paste… for the field with the keys.
             f.edit(menu_bar.editOp(entry).?);
@@ -1350,7 +1354,11 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         f.focus(click_id);
     }
     // The problems, below the text; one chosen opens.
-    if (v.problems.open) {
+    v.problems.has_console = if (v.debugging) |d| d.console_listed else false;
+    if (v.problems.open and v.problems.tab == .debug_console and v.problems.has_console) {
+        const refs = if (v.servers) |sv| sv.refs.places else &.{};
+        try @import("debug_console.zig").build(v, f, panes[1], refs.len > 0);
+    } else if (v.problems.open) {
         const rows = try problems_panel.collect(f.arena, try problems_panel.docsOf(f.arena, v.files, v.document));
         const refs = if (v.servers) |sv| sv.refs.places else &.{};
         if (try v.problems.build(f, panes[1], rows, refs, v.project_root orelse "", v.output)) |c| {

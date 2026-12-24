@@ -157,6 +157,10 @@ pub const Terminals = struct {
     want_profile_buf: [128]u8 = undefined,
     /// `failed`'s words when made here.
     failed_buf: [256]u8 = undefined,
+    /// A debugger's program to run (#327, `openRun`), in its own arena,
+    /// opened by the next build; what came of it, for `takeRun`.
+    want_run: ?struct { token: u64, profile: Profile, arena: std.heap.ArenaAllocator } = null,
+    ran: ?struct { token: u64, pid: ?i32, why: []const u8 } = null,
     /// The colors terminals are drawn in (the theme's, #94).
     colors: ?Colors = null,
     next_number: u32 = 1,
@@ -216,6 +220,7 @@ pub const Terminals = struct {
         p.orphans.deinit(gpa);
         if (p.open_link) |l| gpa.free(l);
         if (p.open_file) |l| gpa.free(l);
+        if (p.want_run) |*w| w.arena.deinit();
         p.* = .{};
     }
 
@@ -250,6 +255,56 @@ pub const Terminals = struct {
         p.want_new = true;
     }
 
+    /// A debugger's `runInTerminal` (#327): `profile` (its program, args,
+    /// env, folder; `name` the tab's title) run in a new terminal, the
+    /// dock shown without taking the keys. Copied; what came of it read
+    /// back by `takeRun`. One waiting at a time: a newer one wins and the
+    /// older is answered as not started.
+    pub fn openRun(p: *Terminals, token: u64, profile: Profile) error{OutOfMemory}!void {
+        const gpa = p.gpa orelse return error.OutOfMemory;
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        errdefer arena.deinit();
+        const a = arena.allocator();
+        const args = try a.alloc([]const u8, profile.args.len);
+        for (profile.args, args) |x, *o| o.* = try a.dupe(u8, x);
+        const env = try a.alloc(env_probe.Var, profile.env.len);
+        for (profile.env, env) |x, *o| o.* = .{ .name = try a.dupe(u8, x.name), .value = if (x.value) |v| try a.dupe(u8, v) else null };
+        const owned: Profile = .{
+            .name = try a.dupe(u8, profile.name),
+            .path = try a.dupe(u8, profile.path),
+            .args = args,
+            .env = env,
+            .cwd = if (profile.cwd) |c| try a.dupe(u8, c) else null,
+        };
+        if (p.want_run) |*old| {
+            p.ran = .{ .token = old.token, .pid = null, .why = "another program was started in its place" };
+            old.arena.deinit();
+        }
+        p.want_run = .{ .token = token, .profile = owned, .arena = arena };
+        p.shown = true;
+        p.want_new = true;
+    }
+
+    /// What came of `openRun`'s program: its process, or why not.
+    /// The program asked for, not started yet, dropped unless it's
+    /// `waiting` (its session's request still): a session ended, timed
+    /// out or a folder switched runs nothing later.
+    pub fn keepRun(p: *Terminals, waiting: ?u64) void {
+        const w_ = p.want_run orelse return;
+        if (waiting == w_.token) return;
+        w_.arena.deinit();
+        p.want_run = null;
+        // Nor the tab or the dock it opened.
+        p.want_new = false;
+        if (p.list.items.len == 0) p.shown = false;
+    }
+
+    pub fn takeRun(p: *Terminals) @FieldType(Terminals, "ran") {
+        const r = p.ran;
+        p.ran = null;
+        return r;
+    }
+
     /// The dock's height before it's resized (#266's panes).
     pub fn height(p: *const Terminals, f: *const zui.Ui.Frame) f32 {
         if (!p.shown) return 0;
@@ -263,6 +318,14 @@ pub const Terminals = struct {
         // new_terminal opens the default (#353 review).
         const picked = p.want_profile;
         p.want_profile = null;
+        // A debugger's program (#327): its own profile, its outcome kept.
+        var run = p.want_run;
+        p.want_run = null;
+        defer if (run) |*w| {
+            if (p.ran == null or p.ran.?.token != w.token) p.ran = .{ .token = w.token, .pid = null, .why = p.failed orelse "the terminal couldn't start it" };
+            w.arena.deinit();
+        };
+        if (run != null) p.failed = null;
         if (p.list.items.len >= max_terms) {
             p.failed = "At most 8 terminals are open at once.";
             return;
@@ -272,7 +335,7 @@ pub const Terminals = struct {
         // The profile picked, else the default one, else $SHELL (#311);
         // one gone since it was picked said, nothing run.
         const wanted = picked orelse p.default_profile;
-        const prof: ?*const Profile = if (wanted) |name| for (p.profiles) |*x| {
+        const prof: ?*const Profile = if (run) |*w| &w.profile else if (wanted) |name| for (p.profiles) |*x| {
             if (std.mem.eql(u8, x.name, name)) break x;
         } else {
             p.failed = if (picked != null)
@@ -290,7 +353,10 @@ pub const Terminals = struct {
             };
             const prog = profiles_mod.program(&prog_buf, io, &env, x) orelse {
                 // Not the default shell in its place: said, nothing run.
-                p.failed = std.fmt.bufPrint(&p.failed_buf, "The terminal profile {s} runs {s}, which isn't there; no terminal opened.", .{ x.name, x.path }) catch "A terminal profile's program isn't there.";
+                p.failed = if (run != null)
+                    std.fmt.bufPrint(&p.failed_buf, "The debugger asked to run {s}, which isn't there.", .{x.path}) catch "The debugger's program isn't there."
+                else
+                    std.fmt.bufPrint(&p.failed_buf, "The terminal profile {s} runs {s}, which isn't there; no terminal opened.", .{ x.name, x.path }) catch "A terminal profile's program isn't there.";
                 return;
             };
             try argv.append(gpa, prog);
@@ -319,6 +385,7 @@ pub const Terminals = struct {
         };
         t.* = .{ .pty = pt, .screen = screen, .number = p.next_number, .shell = name, .profiled = prof != null, .rows = rows, .cols = cols };
         p.next_number += 1;
+        if (run) |w| p.ran = .{ .token = w.token, .pid = pt.pid, .why = "" };
         p.list.insertAssumeCapacity(@min(p.active + 1, p.list.items.len), t);
         p.active = @min(p.active + 1, p.list.items.len - 1);
         if (p.list.items.len == 1) p.active = 0;

@@ -51,17 +51,29 @@ pub const ProblemsPanel = struct {
     want_len: usize = 0,
     /// Output's view at its end last frame: kept there as lines come.
     out_follow: bool = true,
+    /// The Debug Console's tab listed (#327: a session started this
+    /// run), set by the view each frame; its view kept at its end.
+    has_console: bool = false,
+    console_follow: bool = true,
 
-    pub const Tab = enum { problems, references, output };
+    pub const Tab = enum { problems, references, output, debug_console };
 
-    /// Problems | References | Output as tabs at the title row's
-    /// start, as other editors' panels have them; References only while
-    /// there are some. Their width: the row's own controls go after.
-    fn tabs(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, ch: f32, has_refs: bool) !f32 {
-        const all = [_]Tab{ .problems, .references, .output };
-        const shown: []const Tab = if (has_refs) &all else &.{ .problems, .output };
-        const all_labels = [_][]const u8{ "Problems", "References", "Output" };
-        var labels: [3][]const u8 = undefined;
+    /// Problems | References | Output | Debug Console as tabs at the
+    /// title row's start, as other editors' panels have them; References
+    /// only while there are some, the console once a session started.
+    /// Their width: the row's own controls go after.
+    pub fn tabs(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, ch: f32, has_refs: bool) !f32 {
+        var shown_buf: [4]Tab = undefined;
+        var n: usize = 0;
+        for ([_]Tab{ .problems, .references, .output, .debug_console }) |t| {
+            if (t == .references and !has_refs) continue;
+            if (t == .debug_console and !p.has_console) continue;
+            shown_buf[n] = t;
+            n += 1;
+        }
+        const shown = shown_buf[0..n];
+        const all_labels = [_][]const u8{ "Problems", "References", "Output", "Debug Console" };
+        var labels: [4][]const u8 = undefined;
         var cur: usize = 0;
         var tw: f32 = 0;
         for (shown, 0..) |t, i| {
@@ -100,6 +112,26 @@ pub const ProblemsPanel = struct {
         p.showOutput(null);
     }
 
+    /// Opens on the Debug Console (#327).
+    pub fn showConsole(p: *ProblemsPanel) void {
+        p.open = true;
+        p.has_console = true;
+        p.tab = .debug_console;
+        p.focus_list = true;
+        p.console_follow = true;
+    }
+
+    /// `toggle_debug_console`: the console shown, or the panel closed
+    /// when it is.
+    pub fn toggleConsole(p: *ProblemsPanel) void {
+        if (p.open and p.tab == .debug_console) {
+            p.open = false;
+            p.give_back = true;
+            return;
+        }
+        p.showConsole();
+    }
+
     /// Opens on the references found (`find_references` answered).
     pub fn showReferences(p: *ProblemsPanel) void {
         p.open = true;
@@ -136,6 +168,7 @@ pub const ProblemsPanel = struct {
     /// any.
     pub fn build(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, rows: []const Problem, refs: []const Reference, root: []const u8, out: ?*output.Output) !?Choice {
         if (refs.len == 0 and p.tab == .references) p.tab = .problems;
+        if (!p.has_console and p.tab == .debug_console) p.tab = .problems;
         if (p.tab == .references) return buildReferences(p, f, rect, refs, root);
         if (p.tab == .output) {
             try buildOutput(p, f, rect, out, refs.len > 0);
@@ -285,28 +318,45 @@ fn buildOutput(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, out
         x += bw + pad / 2;
         if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Clear", .{})) out.?.clear(name);
     }
-    // The lines.
-    var count: usize = std.mem.count(u8, got.text, "\n");
-    if (got.text.len > 0 and got.text[got.text.len - 1] != '\n') count += 1;
+    const count = lineCount(got.text);
+    const label = try std.fmt.allocPrint(f.arena, "Output: {s}, {d} {s}", .{ name, count, if (count == 1) "line" else "lines" });
+    var focus = p.focus_list and p.tab == .output;
+    p.list_id = try drawLines(f, body, got.text, label, &p.out_follow, &focus);
+    // Only while Output is the tab: a switch away this frame keeps the
+    // request for the list it goes to (#379 review).
+    if (p.tab == .output) p.focus_list = focus;
+}
+
+/// `text`'s lines, a last one without a newline counted.
+pub fn lineCount(text: []const u8) usize {
+    var count: usize = std.mem.count(u8, text, "\n");
+    if (text.len > 0 and text[text.len - 1] != '\n') count += 1;
+    return count;
+}
+
+/// `text`'s lines in `body`, a read-only document named `label`, only
+/// those in view drawn, kept at the end while `follow` (updated); given
+/// the keys when `focus` (then cleared). Its id. Output's and the Debug
+/// Console's (#327).
+pub fn drawLines(f: *zui.Ui.Frame, body: zui.DrawList.Rect, text: []const u8, label: []const u8, follow: *bool, focus: *bool) !zui.Id {
+    const s = f.scale;
+    const pad = @round(8 * s);
+    const count = lineCount(text);
     const lines = try f.arena.alloc([]const u8, count);
-    var it = std.mem.splitScalar(u8, got.text, '\n');
+    var it = std.mem.splitScalar(u8, text, '\n');
     for (lines) |*l| l.* = it.next() orelse "";
     const lh = @round(20 * s);
     const sid = f.id(@src(), 0);
     const sc = try f.state(zui.Scroll, sid);
     const bounds: zui.Scroll.Bounds = .{ .hit = body, .view = body, .content_w = body.w, .content_h = @as(f32, @floatFromInt(count)) * lh + pad, .step = 3 * lh, .bar = @round(8 * s) };
-    if (p.out_follow) sc.y = @max(0, bounds.content_h - body.h);
+    if (follow.*) sc.y = @max(0, bounds.content_h - body.h);
     try sc.update(f, sid, bounds);
     _ = try f.interact(sid, body, .{ .focus = true, .click = true });
-    // Only while Output is the tab: a switch away this frame keeps the
-    // request for the list it goes to (#379 review).
-    if (p.focus_list and p.tab == .output) {
+    if (focus.*) {
         f.focus(sid);
-        p.focus_list = false;
+        focus.* = false;
     }
-    p.list_id = sid;
-    const label = try std.fmt.allocPrint(f.arena, "Output: {s}, {d} {s}", .{ name, count, if (count == 1) "line" else "lines" });
-    try f.describe(.{ .id = sid, .role = .document, .label = label, .value = got.text, .bounds = body, .multiline = true, .read_only = true });
+    try f.describe(.{ .id = sid, .role = .document, .label = label, .value = text, .bounds = body, .multiline = true, .read_only = true });
     try sc.begin(f, body);
     const first: usize = @intFromFloat(@max(0, @floor(sc.y / lh)));
     var i = first;
@@ -317,7 +367,8 @@ fn buildOutput(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, out
     }
     try sc.end(f);
     try sc.bars(f, sid, bounds, f.theme.scrollbar());
-    p.out_follow = sc.y + body.h >= bounds.content_h - 1;
+    follow.* = sc.y + body.h >= bounds.content_h - 1;
+    return sid;
 }
 
 /// "src/a.zig:3:7  const x = foo;": its path under `root` (else

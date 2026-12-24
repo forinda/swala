@@ -280,7 +280,10 @@ pub fn clean(arena: std.mem.Allocator, text: []const u8, max: usize) error{OutOf
     while (i < text.len) {
         const dc = zui.text.utf8.decode(text[i..]);
         i += dc.len;
-        const cp: u21 = if (dc.cp < 0x20 or dc.cp == 0x7f or (dc.cp >= 0x80 and dc.cp < 0xa0)) ' ' else dc.cp;
+        // Bidi embeddings, overrides and isolates out too: another's
+        // text can't reorder what's drawn around it.
+        const bidi = (dc.cp >= 0x202a and dc.cp <= 0x202e) or (dc.cp >= 0x2066 and dc.cp <= 0x2069);
+        const cp: u21 = if (dc.cp < 0x20 or dc.cp == 0x7f or (dc.cp >= 0x80 and dc.cp < 0xa0) or bidi) ' ' else dc.cp;
         var buf: [4]u8 = undefined;
         const n = std.unicode.utf8Encode(cp, &buf) catch 3; // a surrogate: never decoded
         if (out.items.len + n > max) break;

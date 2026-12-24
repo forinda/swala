@@ -1121,7 +1121,9 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     // Escape hides it and still goes on to the text (no widget of its
     // own to take it).
     v.tip_key = 0;
-    if (tip orelse kept) |t| if (clipTo(t.rect, text_view)) |r| {
+    // While paused, the value under the pointer first (#327).
+    const debug_tip = try @import("debugging.zig").hoverTip(v, f, text_view);
+    if (!debug_tip) if (tip orelse kept) |t| if (clipTo(t.rect, text_view)) |r| {
         v.tip_key = t.key;
         const word = toneWord(t.item.tone);
         const said = try std.fmt.allocPrint(f.arena, "{s}: {s}", .{ word, hover.cutText(t.item.message, 120) });
@@ -1131,7 +1133,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     if (v.servers) |sv| if (v.document) |doc| {
         // Where no decoration speaks, a language server's word on
         // what's under the resting pointer.
-        if (v.tip_key == 0) try v.hoverTip(f, sv, doc, text_view) else v.hover_tip = null;
+        if (v.tip_key == 0 and !debug_tip) try v.hoverTip(f, sv, doc, text_view) else v.hover_tip = null;
         // `show_hover`'s answer, whole, at the caret.
         try hoverPopup(v, f, sv, doc, caret, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h }, click_id);
     };

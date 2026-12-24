@@ -6,6 +6,7 @@ add_cursor	Add Cursor Below
 add_next_match	Add Next Occurrence
 add_watch	Add Watch Expression…
 align_selections	Align Selections
+clear_debug_console	Clear Debug Console
 close_all_tabs	Close All Tabs
 close_other_tabs	Close Other Tabs
 close_tab	Close Tab
@@ -17,6 +18,7 @@ commit	Git: Commit
 compare_conflict	Merge Conflict: Compare Current and Incoming
 continue_debugging	Continue
 continue_operation	Git: Continue
+debug_evaluate	Evaluate in Debug Console…
 delete	Delete Left
 drop_matching	Drop Selections Matching
 edit_breakpoint_here	Edit Breakpoint…
@@ -139,6 +141,7 @@ sync	Git: Sync
 title_case	Title Case
 toggle_breakpoint	Toggle Breakpoint
 toggle_conceal	Toggle Concealed Values
+toggle_debug_console	Toggle Debug Console
 toggle_explorer	Toggle Explorer
 toggle_maximized_panel	Toggle Maximized Panel
 toggle_outline	Toggle Outline

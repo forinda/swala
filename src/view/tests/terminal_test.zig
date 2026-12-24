@@ -990,3 +990,26 @@ test "terminal (#398): Ctrl+= with the terminal's keys zooms it alone; with the 
     try h.frame();
     try std.testing.expectEqual(term_was, h.view.terminalSize());
 }
+
+test "terminal (#327): a debugger's program run in a new tab in its folder with its environment, the dock shown without the keys; its process told; one not there or past the limit told why, nothing run" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    const Var = @import("../../env_probe.zig").Var;
+    try h.view.terminals.openRun(5, .{ .name = "Node app", .path = "/bin/sh", .args = &.{ "-c", "echo FOO=$FOO; pwd; sleep 5" }, .env = &[_]Var{.{ .name = "FOO", .value = "bar" }}, .cwd = "/tmp" });
+    try waitFor(&h, "FOO=bar");
+    try waitFor(&h, "/tmp");
+    const ran = h.view.terminals.takeRun().?;
+    try std.testing.expectEqual(5, ran.token);
+    try std.testing.expectEqual(h.view.terminals.list.items[0].pty.pid, ran.pid.?);
+    try std.testing.expect(std.mem.startsWith(u8, termNode(&h).?.label, "Terminal 1: Node app"));
+    try std.testing.expect(h.view.terminals.shown and !termNode(&h).?.state.focused);
+    // Not there: why, nothing run.
+    try h.view.terminals.openRun(6, .{ .name = "x", .path = "/no/such/program" });
+    try h.frame();
+    const nope = h.view.terminals.takeRun().?;
+    try std.testing.expectEqual(6, nope.token);
+    try std.testing.expect(nope.pid == null and std.mem.indexOf(u8, nope.why, "/no/such/program") != null);
+    try std.testing.expectEqual(1, h.view.terminals.list.items.len);
+}
