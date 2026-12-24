@@ -155,10 +155,11 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     .action => |a| if (terminalPasses(a)) {
                         took = true;
                         for (dropped) |st| _ = v.terminals.key(st.key, .{ .ctrl = st.ctrl, .shift = st.shift, .alt = st.alt }, f.sources);
-                        // Over the terminal, the tabs are the terminals'.
+                        // Over the terminal, the tabs are the terminals'
+                        // (one alone: the panel's, #369).
                         if (a == .next_tab or a == .previous_tab) {
                             v.keymap.reset();
-                            v.terminals.cycle(a == .previous_tab);
+                            if (v.terminals.list.items.len > 1) v.terminals.cycle(a == .previous_tab) else @import("dock.zig").cycle(v, a == .previous_tab);
                             continue;
                         }
                         // The terminal's own zoom (#398), not the text's.
@@ -230,14 +231,16 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             .preedit => continue,
             else => {},
         };
-        // A plugin's grid (#235): Escape gives the text the keys back, a
-        // key the keymap binds is swala's, the rest the plugin's.
+        // A plugin's grid (#235): Escape hides the panel (the keys back to
+        // the text), a key the keymap binds is swala's, the rest the
+        // plugin's.
         const on_grid = v.plugin_panels.grid_id != .none and f.targets.len == f.events.len and f.targets[ei] == v.plugin_panels.grid_id;
         if (on_grid and v.plugin_panels.shown != null) switch (e) {
             .key => |k| {
                 v.trackMods(k);
                 if (!k.pressed) continue;
                 if (k.sym == .escape and !f.escape_taken) {
+                    @import("dock.zig").hide(v);
                     f.escape_taken = true;
                     f.focusAfter(click_id, ei);
                     continue;
@@ -288,14 +291,10 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                         f.focusAfter(click_id, ei);
                         continue;
                     }
-                    if (v.problems.open and f.targets[ei] == v.problems.list_id and !v.hoverOpen()) {
-                        v.problems.open = false;
-                        f.escape_taken = true;
-                        f.focusAfter(click_id, ei);
-                        continue;
-                    }
-                    if (v.project.open) {
-                        v.project.close(v.editor.gpa);
+                    // Anywhere in the bottom panel (#369) but the
+                    // terminal's grid (the shell's): it hides.
+                    if (@import("dock.zig").holdsKeys(v, f, ei) and f.targets[ei] != v.terminals.grid_id and !v.hoverOpen()) {
+                        @import("dock.zig").hide(v);
                         f.escape_taken = true;
                         f.focusAfter(click_id, ei);
                         continue;
@@ -486,6 +485,12 @@ fn vimQuit(v: *View, f: *zui.Ui.Frame) !void {
 pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: usize) !bool {
     // Menus come here too, not only keys (review of #413).
     if (textHidden(v) and editsText(a)) return false;
+    // Ctrl+PageUp/Down with a control of the dock's keys: its tabs
+    // (#369), not the editor's.
+    if ((a == .next_tab or a == .previous_tab) and @import("dock.zig").holdsKeys(v, f, ei)) {
+        @import("dock.zig").cycle(v, a == .previous_tab);
+        return true;
+    }
     switch (a) {
         .command => |bound| {
             // A line break bound to a key is the document's (#17).
@@ -1006,10 +1011,7 @@ fn setZoom(v: *View, percent: u16) void {
 }
 
 pub fn focusProblems(v: *View) Editor.Error!void {
-    v.problems.open = true;
-    v.problems.tab = .problems;
-    v.problems.focus_list = true;
-    v.problems.give_back = false;
+    @import("dock.zig").show(v, .problems);
 }
 
 /// View › Source Control (the `toggle_source_control` command, #168):
@@ -1278,7 +1280,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // The shown file's server's: Go's language items follow it.
     const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
-    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab == .problems, .output_shown = v.problems.open and v.problems.tab == .output, .console_shown = v.problems.open and v.problems.tab == .debug_console, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown })) |entry| switch (entry) {
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab == .problems, .output_shown = v.problems.open and v.problems.tab == .output, .console_shown = v.problems.open and v.problems.tab == .debug_console, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .panel_shown = v.dock.open, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown })) |entry| switch (entry) {
         .action => |a| if (!v.text_keys and menu_bar.editOp(entry) != null) {
             // Edit's Cut, Paste… for the field with the keys.
             f.edit(menu_bar.editOp(entry).?);
@@ -1342,53 +1344,60 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     var panel_scope: @import("../region.zig").Scope = undefined;
     panel_scope.begin(f, v.regions.get(.panel));
     errdefer panel_scope.end(f);
+    // One panel shows (#369): one that opened itself since last frame.
+    const dock = @import("dock.zig");
+    dock.noteHeld(v, f);
+    dock.sync(v);
     try v.layoutBottom(f, .{ .x = area.x, .y = area.y + top_h, .w = area.w, .h = @max(0, area.h - top_h) }, area.h);
-    const panes = v.bottom_rects;
-    // A theme's own background behind them: they draw none of theirs.
-    if (v.regions.get(.panel).background) |bg| for (panes) |r| if (r.h > 0) {
-        try f.draw(.{ .rect = .{ .bounds = r, .color = bg } });
+    const dr = v.dock.rect;
+    // A theme's own background behind it: the panels draw none of theirs.
+    if (dr.h > 0) if (v.regions.get(.panel).background) |bg| {
+        try f.draw(.{ .rect = .{ .bounds = dr, .color = bg } });
     };
-    try v.plugin_panels.build(f, panes[0], v.faces, v.textSize() * f.scale);
-    if (v.plugin_panels.give_back) {
-        v.plugin_panels.give_back = false;
-        f.focus(click_id);
-    }
-    // The problems, below the text; one chosen opens.
-    v.problems.has_console = if (v.debugging) |d| d.console_listed else false;
-    if (v.problems.open and v.problems.tab == .debug_console and v.problems.has_console) {
-        const refs = if (v.servers) |sv| sv.refs.places else &.{};
-        try @import("debug_console.zig").build(v, f, panes[1], refs.len > 0);
-    } else if (v.problems.open) {
-        const rows = try problems_panel.collect(f.arena, try problems_panel.docsOf(f.arena, v.files, v.document));
-        const refs = if (v.servers) |sv| sv.refs.places else &.{};
-        if (try v.problems.build(f, panes[1], rows, refs, v.project_root orelse "", v.output)) |c| {
-            const opened = if (c.ref) |k| try @import("lsp_actions.zig").openReference(v, k) else try v.openAt(c.path, if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false, c.start, c.end);
-            if (opened) {
-                f.focus(click_id);
-                moved = true;
-            }
-        }
-    }
-    if (v.problems.give_back) {
-        v.problems.give_back = false;
-        f.focus(click_id);
-    }
-    // Project search, below the text; a match chosen opens.
-    if (v.project.open) {
-        if (try v.project.build(f, panes[2], v)) |c| {
-            if (try v.openMatch(c)) {
-                f.focus(click_id);
-                moved = true;
-            }
-        }
-    }
-    // The terminal dock (#93), lowest.
+    // The terminal's output read whether it shows or not.
     v.terminals.pump(f);
-    try v.terminals.build(f, panes[3], v.terminalFaces(), v.terminalSize() * f.scale);
-    if (v.terminals.give_back) {
-        v.terminals.give_back = false;
-        f.focus(click_id);
+    if (dr.h > 0) {
+        const rows = try problems_panel.collect(f.arena, try problems_panel.docsOf(f.arena, v.files, v.document));
+        try f.draw(.{ .rect = .{ .bounds = dr, .color = f.theme.colors.surface } });
+        try f.beginNode(.{ .role = .region, .label = "Panel", .bounds = dr });
+        defer f.endNode();
+        const strip = try dock.build(v, f, dr, rows.len);
+        const body = strip.body;
+        var label_buf: [80]u8 = undefined;
+        try f.beginNode(.{ .id = strip.panel, .role = .tab_panel, .label = panelLabel(v, &label_buf), .bounds = body });
+        defer f.endNode();
+        const refs = if (v.servers) |sv| sv.refs.places else &.{};
+        v.problems.has_console = if (v.debugging) |d| d.console_listed else false;
+        switch (v.dock.tab) {
+            .plugin => try v.plugin_panels.build(f, body, v.faces, v.textSize() * f.scale),
+            .debug_console => if (v.problems.has_console) try @import("debug_console.zig").build(v, f, body),
+            .problems, .references, .output => if (try v.problems.build(f, body, rows, refs, v.project_root orelse "", v.output)) |c| {
+                const opened = if (c.ref) |k| try @import("lsp_actions.zig").openReference(v, k) else try v.openAt(c.path, if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false, c.start, c.end);
+                if (opened) {
+                    f.focus(click_id);
+                    moved = true;
+                }
+            },
+            .search => if (try v.project.build(f, body, v)) |c| {
+                if (try v.openMatch(c)) {
+                    f.focus(click_id);
+                    moved = true;
+                }
+            },
+            .terminal => {},
+        }
+        if (v.dock.tab != .plugin) v.plugin_panels.grid_id = .none;
+        try v.terminals.build(f, if (v.dock.tab == .terminal) body else .{ .x = 0, .y = 0, .w = 0, .h = 0 }, v.terminalFaces(), v.terminalSize() * f.scale);
+    } else {
+        v.plugin_panels.grid_id = .none;
+        try v.terminals.build(f, .{ .x = 0, .y = 0, .w = 0, .h = 0 }, v.terminalFaces(), v.terminalSize() * f.scale);
     }
+    // A panel hidden (its own close, Escape, the strip's Hide): the keys
+    // back to the text.
+    inline for (.{ &v.dock.give_back, &v.problems.give_back, &v.terminals.give_back, &v.plugin_panels.give_back }) |g| if (g.*) {
+        g.* = false;
+        f.focus(click_id);
+    };
     panel_scope.end(f);
     if (v.terminals.failed) |why| {
         v.terminals.failed = null;
@@ -1449,11 +1458,28 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     return moved;
 }
 
+/// The shown panel's name for its `tab_panel` node: "Terminal 1: zsh"
+/// for the terminal.
+fn panelLabel(v: *View, buf: *[80]u8) []const u8 {
+    return switch (v.dock.tab) {
+        .problems => "Problems",
+        .references => "References",
+        .output => "Output",
+        .search => "Search",
+        .debug_console => "Debug Console",
+        .plugin => if (@import("dock.zig").pluginPos(v)) |i| v.plugin_panels.list[i].title else "Panel",
+        .terminal => if (v.terminals.current()) |t| t: {
+            var nb: [64]u8 = undefined;
+            break :t std.fmt.bufPrint(buf, "Terminal {s}", .{t.label(&nb)}) catch "Terminal";
+        } else "Terminal",
+    };
+}
+
 /// The region after (or before) the one holding `at`, in VS Code's
 /// order: side bar, editor, panel, status bar; null with only one.
 // ponytail: a region gets its main control, not the one focused last in it.
 pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
-    var ids: [8]zui.Id = undefined;
+    var ids: [9]zui.Id = undefined;
     var n: usize = 0;
     if (v.explorer.shown and v.explorer.list_id != .none) {
         ids[n] = v.explorer.list_id;
@@ -1471,6 +1497,11 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
     }
     ids[n] = text_id;
     n += 1;
+    // The bottom panel's tabs, then its panel (#369).
+    if (v.dock.open and v.dock.strip_id != .none) {
+        ids[n] = v.dock.strip_id;
+        n += 1;
+    }
     if (v.project.open) {
         ids[n] = @import("../project_panel.zig").ProjectPanel.queryId(f);
         n += 1;

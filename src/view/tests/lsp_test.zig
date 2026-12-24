@@ -253,7 +253,7 @@ test "lsp: the problems panel with none says so" {
     try std.testing.expectEqualStrings("Problems: 0 errors, 0 warnings, 0 info", problemsList(&r.ui).?.label);
     _ = nodeOf(&r.ui, .label, "No problems in the open files.") orelse return error.TestExpectedEmptyState;
     // The panel itself is named, for screen readers moving by region.
-    _ = nodeOf(&r.ui, .group, "Problems") orelse return error.TestUnnamedPanel;
+    _ = nodeOf(&r.ui, .tab_panel, "Problems") orelse return error.TestUnnamedPanel;
 }
 
 test "lsp: F12 selects the definition the server names; with no server for the file, it says so" {

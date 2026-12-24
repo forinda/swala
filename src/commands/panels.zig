@@ -64,8 +64,8 @@ pub const commands = [_]Spec{
     .{
         .name = "toggle_panel",
         .title = "Toggle Panel",
-        .description = "Show or hide the bottom panel (the problems).",
-        .run = simple(View.toggleProblems),
+        .description = "Show or hide the bottom panel, on the tab shown last (the terminal included).",
+        .run = simple(View.togglePanel),
         .in_fields = true,
         .over_terminal = true,
         .keys = &.{"ctrl+j"},
@@ -73,7 +73,7 @@ pub const commands = [_]Spec{
     .{
         .name = "toggle_maximized_panel",
         .title = "Toggle Maximized Panel",
-        .description = "Give the bottom panes the text's room, or give it back (opens the problems when no pane is open).",
+        .description = "Give the bottom panel the text's room, or give it back (shows the panel on its last tab when hidden).",
         .run = simple(View.toggleMaximizedPanel),
         .in_fields = true,
         .over_terminal = true,

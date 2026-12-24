@@ -370,7 +370,7 @@ fn debugEvaluate(v: *View, c: Call) Error!?[]const u8 {
 
 fn toggleConsole(v: *View) Error!void {
     (try debugging.of(v)).console_listed = true;
-    v.problems.toggleConsole();
+    @import("../view/dock.zig").toggle(v, .debug_console);
 }
 
 fn clearConsole(v: *View) Error!void {

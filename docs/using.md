@@ -150,6 +150,18 @@ Markdown cells), kept open while the pointer is on the name or the card, scrolle
 when long, always within the text, never over the panels below it; a server's plain text shown as written, not as Markdown; a key hides it, but
 Ctrl+C with the pointer on it copies; Ctrl+K Ctrl+I shows the same at the caret), and the problems of every open file in a panel (Ctrl+Shift+M focuses it, Ctrl+J shows or hides the bottom panel).
 
+**The bottom panel** holds Problems (its tab counting them, "Problems (3)"), References while there are some,
+Output, Search (with a folder open), Terminal, the Debug Console once a session has started and each plugin's panel:
+a tab each along its top, one showing at a time. The shown panel's own buttons sit at the strip's end (Output's
+channel, Copy All and Clear; the terminal's New Terminal, New Terminal with Profile… and Kill Terminal), then Maximize
+Panel Size and Hide Panel. Ctrl+J (`toggle_panel`, View › Panel) hides it and brings it back on the tab shown last, the
+terminal included; each panel's own key (Ctrl+Shift+M, Ctrl+K Ctrl+H, Ctrl+\`, Ctrl+Shift+Y, Ctrl+Shift+F) shows
+it there. Ctrl+PageDown and Ctrl+PageUp with the panel's keys go through its tabs (over a terminal, through the
+terminals while there are two or more); F6 stops on its tabs, then its panel. On the tabs the arrows show each panel
+and keep the keys there; a click gives the panel the keys. Escape in it hides it (Search keeps its results), but over a
+terminal, where Escape is the shell's. In a narrow window the shown panel's own buttons give way to the tabs (their
+commands stay in the palette). The folder remembers its height and the tab shown last; it opens hidden.
+
 Where the server offers them (Go's items are disabled where it doesn't):
 
 - **Find references** (Shift+F12) lists where what's at the caret is used, its declaration too, in the bottom panel's
@@ -184,9 +196,9 @@ said once when swala starts, in a warning with Show Output. A server's stderr no
   [plugins](plugins.md)).
 - A server's long task (indexing) shows in the status bar, as "zls: Indexing 40%", until it ends. Files created or
   deleted in the folder outside swala are told to the servers when the window gets the focus back.
- The panes along the bottom (a plugin's panel, Problems, Search) each have a
-divider above them: drag it, or Tab to it and move it with the arrow keys (Home and End to the limits); their heights and
-the explorer's width come back with the folder. `toggle_maximized_panel` gives the bottom panes the text's room, and back.
+ The bottom panel has a divider above it: drag it, or Tab to it and move it with the arrow keys (Home and End to the
+limits); its height and the explorer's width come back with the folder. `toggle_maximized_panel` (the strip's Maximize
+Panel Size) gives it the text's room, and back.
 Zig files get `zls` when it is on your `PATH`; others are set in `config.json` (`language_servers`, below). A server
 runs with your rights and may run the project's own code: `zls` builds the project's `build.zig` to find its
 packages. In a folder you don't trust, set `"zig": null` first. A server that stops is started again after a few
@@ -227,9 +239,11 @@ was set and its variables.
 
 ## Terminal
 
-Ctrl+\` (`toggle_terminal`, View › Terminal) shows a terminal under the text and gives it the keys, opening one if none
-is open; pressed again, it hides the terminal and the text has the keys back. Ctrl+Shift+\` (`new_terminal`, or the +
-button) opens another, each in a tab named by its number and the shell or the title the program set. A terminal runs
+Ctrl+\` (`toggle_terminal`, View › Terminal) shows the bottom panel's Terminal tab and gives it the keys, opening a
+terminal if none is open; pressed again, it hides the panel and the text has the keys back. Ctrl+Shift+\`
+(`new_terminal`, or the strip's New Terminal) opens another; with two or more they're listed down the panel's right
+side, each named by its number and the shell or the title the program set, with a button closing it (Delete on the list
+closes the one selected). Kill Terminal (`kill_terminal`) closes the active one, its shell hung up. A terminal runs
 your `$SHELL` (else `/bin/sh`) in the folder open, or your home folder, in the environment language servers get (your
 login shell's, the folder's, then `env` from config.json), with `TERM=xterm-256color`, `COLORTERM=truecolor` and
 `TERM_PROGRAM=swala`.

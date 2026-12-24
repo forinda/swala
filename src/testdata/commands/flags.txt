@@ -63,6 +63,7 @@ go_to_definition	fields=false terminal=false edits=true
 go_to_line	fields=true terminal=false edits=false
 go_to_symbol	fields=true terminal=false edits=false
 go_to_workspace_symbol	fields=true terminal=false edits=false
+kill_terminal	fields=true terminal=true edits=false
 manage_remotes	fields=true terminal=false edits=false
 markdown_preview	fields=true terminal=false edits=false
 markdown_preview_toggle	fields=true terminal=false edits=false

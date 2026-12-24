@@ -9,6 +9,7 @@ const harness = @import("../test_harness.zig");
 const Harness = harness.Harness;
 const plugin = @import("../../plugin.zig");
 const code_plugin = @import("../../code_plugin.zig");
+const dock = @import("../dock.zig");
 
 fn pluginOf(id: []const u8, module: []const u8, title: []const u8) plugin.Plugin {
     return .{
@@ -133,12 +134,12 @@ test "plugin panels (#235): clicks and keys go to the plugin, Escape and shortcu
     try std.testing.expect(h.view.palette_open);
     h.key(.escape, .{});
     try h.frame();
-    // Escape on the grid: the text has the keys again, the panel stays.
+    // Escape on the grid: the panel hides (#369), the text has the keys.
     h.click(.{ .x = grid.bounds.x + 2, .y = grid.bounds.y + 2 });
     try h.frame();
     h.key(.escape, .{});
     try h.frame();
-    try std.testing.expectEqual(0, h.view.plugin_panels.shown);
+    try std.testing.expectEqual(null, h.view.plugin_panels.shown);
     h.w.inject(.{ .text = .init("x") });
     try h.frame();
     const after = try h.contents();
@@ -371,7 +372,7 @@ test "plugin panels (#266): the divider above a panel moved, the plugin's grid f
     try h.frame();
     const rows0 = h.view.plugin_panels.grid_rows;
     try std.testing.expect(rows0 > 0);
-    h.clickNode(.separator, "Panel");
+    h.clickNode(.separator, "Resize Panel");
     try h.frame();
     h.key(.up, .{});
     try h.frame();
@@ -402,4 +403,45 @@ test "plugin panels (#268): a plugin reads its settings, and again when config.j
     var dog: Config = .{ .enabled = &enabled, .plugin_values = &.{.{ .key = "pets.kind", .value = .{ .string = "dog" }, .from = .user, .checks = &.{.{ .setting = &props[0], .value = .{ .string = "dog" } }} }} };
     try h.view.plugin_panels.useSettings(&dog, 0);
     try std.testing.expectEqualStrings("\"dog\"", std.mem.trimEnd(u8, row(&h, 0, &buf), " "));
+}
+
+test "plugin panels (#369 review): the session's plugin tab, named before the panels are listed (as at startup), shows on Ctrl+J" {
+    var h: Harness = undefined;
+    try h.init("hello\n");
+    defer h.deinit();
+    try h.w.resize(480, 320, 1);
+    dock.restore(&h.view, dock.parseSaved("plugin spin 0").?);
+    try h.view.plugin_panels.set(std.testing.allocator, std.testing.io, &.{ &pets, &spin });
+    try h.frame();
+    h.key(.j, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeOf(&h.ui, .tab_panel, "Spin") != null);
+    try std.testing.expectEqualStrings("spin", h.view.dock.saved(&h.view).?.plugin);
+}
+
+test "plugin panels (#369 review): the panel shown last followed by id when a reload reorders them; gone, Problems" {
+    var h: Harness = undefined;
+    try open(&h, &.{ &pets, &spin });
+    defer h.deinit();
+    h.view.plugin_panels.show(1);
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeOf(&h.ui, .tab_panel, "Spin") != null);
+    h.key(.j, .{ .ctrl = true });
+    try h.frame();
+    try h.view.plugin_panels.set(std.testing.allocator, std.testing.io, &.{&spin});
+    try h.frame();
+    h.key(.j, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeOf(&h.ui, .tab_panel, "Spin") != null);
+    h.key(.j, .{ .ctrl = true });
+    try h.frame();
+    try h.view.plugin_panels.set(std.testing.allocator, std.testing.io, &.{&pets});
+    try h.frame();
+    h.key(.j, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeOf(&h.ui, .tab_panel, "Problems") != null);
 }

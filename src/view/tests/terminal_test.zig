@@ -585,12 +585,17 @@ test "terminal: Ctrl+J toggles the panel from the terminal, never the shell's LF
     try waitFor(&h, "RAN$((40+2))");
     h.key(.j, .{ .ctrl = true });
     try h.frame();
-    try std.testing.expect(h.view.problems.open);
+    // The panel hidden (#369: Ctrl+J is the whole panel's).
+    try std.testing.expect(!h.view.dock.open);
     // Ctrl+J as LF would have run the line: given time, no output.
     for (0..20) |_| {
         try h.frame();
         try std.testing.io.sleep(.fromMilliseconds(10), .awake);
     }
+    h.key(.j, .{ .ctrl = true }); // back on the terminal, the same one
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.terminals.list.items.len);
     try std.testing.expect(std.mem.indexOf(u8, termNode(&h).?.value, "RAN42") == null);
 }
 
@@ -938,7 +943,7 @@ test "terminal (#353 review): a profile picked at the terminals' limit is droppe
     try std.testing.expectEqual(null, h.view.terminals.want_profile);
 }
 
-test "terminal: the tabs end well short of New Terminal and Hide, a divider between them, the last tab's close not read as theirs" {
+test "terminal (#369): two terminals listed down the right side, each with its close; a row chosen shows it; one left, no list" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var h: Harness = undefined;
     try open(&h);
@@ -946,13 +951,48 @@ test "terminal: the tabs end well short of New Terminal and Hide, a divider betw
     h.key(.grave, .{ .ctrl = true });
     try h.frame();
     try h.frame();
-    var tabs: ?zui.semantics.Node = null;
-    for (h.ui.semantics) |n| if (std.mem.eql(u8, n.label, "Terminals")) {
-        tabs = n;
+    try std.testing.expect(harness.nodeOf(&h.ui, .list, "Terminals") == null);
+    try std.testing.expect(harness.nodeNamed(&h.ui, "New Terminal") != null);
+    h.clickNode(.button, "New Terminal");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(2, h.view.terminals.list.items.len);
+    const list = harness.nodeOf(&h.ui, .list, "Terminals") orelse return error.TestNoList;
+    try std.testing.expect(list.bounds.x > termNode(&h).?.bounds.x + termNode(&h).?.bounds.w - 1);
+    try std.testing.expectEqual(1, h.view.terminals.active);
+    var first: ?zui.semantics.Node = null;
+    for (h.ui.semantics) |n| if (n.role == .list_item and first == null and n.bounds.x >= list.bounds.x) {
+        first = n;
     };
-    const new = harness.nodeNamed(&h.ui, "New Terminal").?;
-    const strip_end = tabs.?.bounds.x + tabs.?.bounds.w;
-    try std.testing.expect(new.bounds.x - strip_end >= 16);
+    h.click(.{ .x = first.?.bounds.x + 10, .y = first.?.bounds.y + first.?.bounds.h / 2 });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.terminals.active);
+    var close: ?zui.semantics.Node = null;
+    for (h.ui.semantics) |n| if (n.role == .button and std.mem.startsWith(u8, n.label, "Close ") and n.bounds.x >= list.bounds.x) {
+        close = n;
+    };
+    h.click(.{ .x = close.?.bounds.x + close.?.bounds.w / 2, .y = close.?.bounds.y + close.?.bounds.h / 2 });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.terminals.list.items.len);
+    try std.testing.expect(harness.nodeOf(&h.ui, .list, "Terminals") == null);
+}
+
+test "terminal (#369): kill_terminal closes the one shown; the last closing hides the panel" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.terminals.list.items.len);
+    try h.view.killTerminal();
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.terminals.list.items.len);
+    try std.testing.expect(!h.view.dock.open);
 }
 
 test "terminal (#398): Ctrl+= with the terminal's keys zooms it alone; with the text's, the text alone; Ctrl+0 each back" {
@@ -1012,4 +1052,69 @@ test "terminal (#327): a debugger's program run in a new tab in its folder with 
     try std.testing.expectEqual(6, nope.token);
     try std.testing.expect(nope.pid == null and std.mem.indexOf(u8, nope.why, "/no/such/program") != null);
     try std.testing.expectEqual(1, h.view.terminals.list.items.len);
+}
+
+test "terminal (#369 review): arrows in the terminals' list choose one and keep the keys; closing from it keeps them there, one left gives them to its grid" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    try h.w.resize(900, 500, 1);
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.view.terminals.openNew();
+    try h.frame();
+    h.view.terminals.openNew();
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(3, h.view.terminals.list.items.len);
+    h.view.terminals.focus_list = true;
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeOf(&h.ui, .list, "Terminals").?.state.focused);
+    const was = h.view.terminals.active;
+    h.key(.up, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.terminals.active != was);
+    try std.testing.expect(harness.nodeOf(&h.ui, .list, "Terminals").?.state.focused);
+    h.key(.delete, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(2, h.view.terminals.list.items.len);
+    try std.testing.expect(harness.nodeOf(&h.ui, .list, "Terminals").?.state.focused);
+    // A row's Close: its button gone, the keys in the list.
+    h.view.terminals.openNew();
+    try h.frame();
+    try h.frame();
+    var close: ?zui.semantics.Node = null;
+    for (h.ui.semantics) |n| if (n.role == .button and std.mem.startsWith(u8, n.label, "Close ") and close == null) {
+        close = n;
+    };
+    h.click(.{ .x = close.?.bounds.x + close.?.bounds.w / 2, .y = close.?.bounds.y + close.?.bounds.h / 2 });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(2, h.view.terminals.list.items.len);
+    try std.testing.expect(harness.nodeOf(&h.ui, .list, "Terminals").?.state.focused);
+    h.key(.delete, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.terminals.list.items.len);
+    try std.testing.expect(termNode(&h).?.state.focused);
+}
+
+test "terminal (#369 review): Ctrl+PageDown on the only terminal goes to the panel's next tab" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(termNode(&h).?.state.focused);
+    h.key(.page_down, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.dock.tab != .terminal);
 }
