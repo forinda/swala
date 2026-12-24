@@ -80,6 +80,53 @@ const Rig = struct {
         try r.fake.send(try std.fmt.allocPrint(r.arena.allocator(), "{{\"seq\":1,\"type\":\"response\",\"request_seq\":{d},\"success\":true,\"command\":\"{s}\",\"body\":{{}}}}", .{ o.get("seq").?.integer, o.get("command").?.string }));
     }
 
+    /// Frames and the fake answering what came, a few rounds: each
+    /// request by `bodies` (command, body), else `{}`; `initialize` with
+    /// no capabilities; after `launch`, `initialized` sent. Returns the
+    /// commands asked, in order.
+    fn serve(r: *Rig, bodies: []const [2][]const u8) ![]const []const u8 {
+        const a = r.arena.allocator();
+        var asked: std.ArrayList([]const u8) = .empty;
+        for (0..8) |_| {
+            try r.h.frame();
+            r.fake.flush();
+            for (try r.fake.received()) |m| {
+                const o = m.object;
+                if (!std.mem.eql(u8, o.get("type").?.string, "request")) continue;
+                const cmd = o.get("command").?.string;
+                try asked.append(a, try a.dupe(u8, cmd));
+                var body: []const u8 = "{}";
+                for (bodies) |b| if (std.mem.eql(u8, b[0], cmd)) {
+                    body = b[1];
+                };
+                try r.fake.send(try std.fmt.allocPrint(a, "{{\"seq\":1,\"type\":\"response\",\"request_seq\":{d},\"success\":true,\"command\":\"{s}\",\"body\":{s}}}", .{ o.get("seq").?.integer, cmd, body }));
+                if (std.mem.eql(u8, cmd, "launch")) try r.fake.send("{\"seq\":2,\"type\":\"event\",\"event\":\"initialized\"}");
+            }
+        }
+        return asked.items;
+    }
+
+    /// "Debug the file" started and running.
+    fn started(r: *Rig) !void {
+        _ = try r.run(Buffer.local, "start_debugging", "{\"name\":\"Debug the file\"}");
+        _ = try r.serve(&.{});
+        try std.testing.expectEqual(.running, (try debugging.of(&r.h.view)).session.state);
+    }
+
+    /// Stopped at line `line` (from 1) of main.zig, column `column`.
+    fn stopAt(r: *Rig, line: u32, column: u32) ![]const []const u8 {
+        const a = r.arena.allocator();
+        try r.fake.send("{\"seq\":3,\"type\":\"event\",\"event\":\"stopped\",\"body\":{\"reason\":\"breakpoint\",\"threadId\":1}}");
+        const frames = try std.fmt.allocPrint(a, "{{\"stackFrames\":[{{\"id\":7,\"name\":\"main\",\"source\":{{\"path\":\"{s}/main.zig\"}},\"line\":{d},\"column\":{d}}}]}}", .{ r.h.view.project.root, line, column });
+        return r.serve(&.{
+            .{ "threads", "{\"threads\":[{\"id\":1,\"name\":\"main\"}]}" },
+            .{ "stackTrace", frames },
+            .{ "scopes", "{\"scopes\":[{\"name\":\"Locals\",\"variablesReference\":5}]}" },
+            .{ "variables", "{\"variables\":[{\"name\":\"x\",\"value\":\"1\",\"type\":\"i32\"},{\"name\":\"s\",\"value\":\"{...}\",\"variablesReference\":9}]}" },
+            .{ "evaluate", "{\"result\":\"2\",\"type\":\"i32\",\"variablesReference\":0}" },
+        });
+    }
+
     fn trust(r: *Rig) !void {
         try r.h.view.trust.set(std.testing.allocator, r.h.view.project.root, true);
     }
@@ -187,4 +234,219 @@ test "debugging (#325 review): a broken launch.json said, plugins' defaults stil
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     try r.h.view.setProject(null, try std.fmt.bufPrint(&buf, "{s}/other", .{r.h.view.project.root}));
     try std.testing.expect(d.session.state == .idle or d.session.state == .ending);
+}
+
+const Session = @import("../../debug/Session.zig");
+const run_debug = @import("../run_debug.zig");
+
+fn has(list: []const []const u8, x: []const u8) bool {
+    for (list) |y| if (std.mem.eql(u8, x, y)) return true;
+    return false;
+}
+
+test "debugging (#326): a stop shows its file with the caret at its line and UTF-16 column, the line highlighted and said; F10 steps, the highlight gone; F5 continues; Shift+F5 stops" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "main.zig", .data = "const x = 1;\nconst é😀 = 2;\n" });
+    try r.h.view.document.?.reload();
+    try r.h.frame();
+    try r.started();
+    try std.testing.expect(r.h.view.debug_shown); // shown at the first start
+    // Line 2, column 10 in UTF-16 (from 1): after "const é😀", 9 units
+    // (the emoji two), 12 bytes.
+    _ = try r.stopAt(2, 10);
+    try std.testing.expectEqualStrings("Paused on line 2 of main.zig: breakpoint", r.h.view.notice.text());
+    const line2 = "const x = 1;\n".len;
+    try std.testing.expectEqual(line2 + "const é😀".len, r.h.caret());
+    var it = r.h.view.editor.decorations.in(line2, line2 + 1);
+    const item = it.next().?;
+    try std.testing.expectEqual(.highlight, item.tone);
+    try std.testing.expectEqualStrings("Paused here: breakpoint", item.message);
+    // F10: next sent; once answered the highlight goes.
+    r.h.key(.f10, .{});
+    const asked = try r.serve(&.{});
+    try std.testing.expect(has(asked, "next"));
+    var it2 = r.h.view.editor.decorations.in(line2, line2 + 1);
+    try std.testing.expect(it2.next() == null);
+    try std.testing.expectEqual(.running, (try debugging.of(&r.h.view)).session.state);
+    // F5 while running: nothing to continue, said; stopped, it continues.
+    _ = try r.stopAt(1, 1);
+    r.h.key(.f5, .{});
+    try std.testing.expect(has(try r.serve(&.{}), "continue"));
+    r.h.key(.f5, .{ .shift = true });
+    try std.testing.expect(has(try r.serve(&.{}), "disconnect"));
+}
+
+test "debugging (#326): F5 with nothing being debugged starts the only configuration; agents' steps answered in JSON; nothing running answered" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    // Untrusted: the plugin's default is the only one that can run, but
+    // two are offered: the list opens.
+    r.h.key(.f5, .{});
+    try r.h.frame();
+    try std.testing.expect(r.h.view.palette_open and r.h.view.palette_mode == .launch);
+    r.h.view.palette_open = false;
+    try std.testing.expectEqualStrings("{\"done\":false,\"why\":\"Nothing is being debugged\"}", (try r.run(agent, "step_over", "{}")).?);
+    try r.started();
+    try std.testing.expectEqualStrings("{\"done\":false,\"why\":\"It isn't paused\"}", (try r.run(agent, "step_over", "{}")).?);
+    _ = try r.stopAt(1, 1);
+    const j = (try r.run(agent, "debug_session", "{}")).?;
+    try std.testing.expect(std.mem.indexOf(u8, j, "\"serial\":1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, j, "\"name\":\"s\",\"value\":\"{...}\"") != null);
+    // A variable opened by an agent; another pause's refused.
+    const d = try debugging.of(&r.h.view);
+    const s_node = d.session.paused().?.nodes.items[0].children.loaded.first + 1;
+    try std.testing.expectError(error.BadArguments, r.run(agent, "expand_variable", try std.fmt.allocPrint(r.arena.allocator(), "{{\"pause\":2,\"node\":{d}}}", .{s_node})));
+    _ = try r.run(agent, "expand_variable", try std.fmt.allocPrint(r.arena.allocator(), "{{\"pause\":1,\"node\":{d}}}", .{s_node}));
+    try std.testing.expect(has(try r.serve(&.{}), "variables"));
+    // An agent's carets don't move with select_frame.
+    try r.h.view.runLocal(.{ .select = .{ .tail = 3, .head = 3 } });
+    _ = try r.run(agent, "select_frame", "{\"pause\":1,\"index\":0}");
+    try std.testing.expectEqual(3, r.h.caret());
+    try std.testing.expectEqualStrings("{\"done\":true}", (try r.run(agent, "step_into", "{}")).?);
+    try std.testing.expect(has(try r.serve(&.{}), "stepIn"));
+}
+
+test "debugging (#326): the Run and Debug view: Ctrl+Shift+D toggles it; its tree reads the stack, variables, watches and breakpoints" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.h.w.resize(900, 700, 1);
+    r.h.key(.d, .{ .ctrl = true, .shift = true });
+    try r.h.frame();
+    try std.testing.expect(r.h.view.debug_shown and !r.h.view.explorer.shown);
+    _ = try r.run(Buffer.local, "toggle_breakpoint", "{\"line\":1}");
+    try r.started();
+    try r.trust();
+    _ = try r.run(agent, "add_watch", "{\"expression\":\"x + 1\"}");
+    _ = try r.stopAt(1, 1);
+    const a = r.arena.allocator();
+    const d = try debugging.of(&r.h.view);
+    const rows = try run_debug.rows(&r.h.view, a, &d.view);
+    var said: std.ArrayList([]const u8) = .empty;
+    for (rows) |row| try said.append(a, try run_debug.text(&r.h.view, a, row));
+    const want = [_][]const u8{ "Call Stack", "main, main.zig line 1", "Variables", "Locals", "x = 1, i32", "s = {...}", "Watch", "x + 1 = 2, i32", "Breakpoints" };
+    try std.testing.expectEqual(want.len + 1, said.items.len);
+    for (want, said.items[0..want.len]) |x, y| try std.testing.expectEqualStrings(x, y);
+    try std.testing.expect(std.mem.startsWith(u8, said.items[want.len], "main.zig, Breakpoint on line 1"));
+    // The tree read: rows as tree items, the frame shown "current".
+    var f = try r.h.ui.begin(900, 700, 1);
+    try r.h.view.build(&f);
+    try f.end();
+    var tree = false;
+    var current = false;
+    for (f.semantics.nodes.items) |n| {
+        if (n.role == .tree and std.mem.eql(u8, n.label, "Run and Debug")) tree = true;
+        if (n.role == .treeitem and std.mem.eql(u8, n.label, "main, main.zig line 1, current")) current = true;
+    }
+    try std.testing.expect(tree and current);
+    // The toolbar's buttons named without their keys (those in the tooltip).
+    var step_over = false;
+    for (f.semantics.nodes.items) |n| if (n.role == .button and std.mem.eql(u8, n.label, "Step Over")) {
+        step_over = true;
+    };
+    try std.testing.expect(step_over);
+}
+
+test "debugging (#326): watches kept per folder in the state folder; an agent's refused untrusted; removed by index" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    r.h.view.recent_store = .{ .io = std.testing.io, .dir = r.p.tmp.dir };
+    try std.testing.expectError(error.NotAllowed, r.run(agent, "add_watch", "{\"expression\":\"x\"}"));
+    _ = try r.run(Buffer.local, "add_watch", "{\"expression\":\"a.len\"}");
+    _ = try r.run(Buffer.local, "add_watch", "{\"expression\":\"b\"}");
+    try std.testing.expectEqualStrings("{\"watches\":[\"b\"]}", (try r.run(agent, "remove_watch", "{\"index\":0}")).?);
+    const d = try debugging.of(&r.h.view);
+    try d.session.setWatches(&.{});
+    try run_debug.loadWatches(&r.h.view);
+    try std.testing.expectEqual(1, d.session.watches.items.len);
+    try std.testing.expectEqualStrings("b", d.session.watches.items[0]);
+    // With none, the person's field takes the keys.
+    _ = try r.run(Buffer.local, "add_watch", "{}");
+    try std.testing.expect(d.view.focus_field and r.h.view.debug_shown);
+}
+
+test "debugging (#326): Edit Breakpoint on the caret's line: filled, nothing added before Save; Save sets the fields, a running session told; Remove takes it out" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.h.w.resize(900, 700, 1);
+    const path = try std.fmt.allocPrint(r.arena.allocator(), "{s}/main.zig", .{r.h.view.project.root});
+    _ = try r.run(Buffer.local, "edit_breakpoint_here", "{}");
+    try r.h.frame();
+    const d = try debugging.of(&r.h.view);
+    try std.testing.expect(d.edit.open and !d.edit.exists);
+    try std.testing.expect(r.h.view.breakpoints.at(path, 0) == null);
+    // Escape: nothing.
+    r.h.key(.escape, .{});
+    try r.h.frame();
+    try std.testing.expect(!d.edit.open and r.h.view.breakpoints.at(path, 0) == null);
+    try r.started();
+    _ = try r.run(Buffer.local, "edit_breakpoint_here", "{}");
+    try r.h.frame();
+    try d.edit.condition.appendSlice(std.testing.allocator, "x > 1");
+    // Enter in the field: Save.
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    const bp = r.h.view.breakpoints.at(path, 0).?;
+    try std.testing.expectEqualStrings("x > 1", bp.condition);
+    try std.testing.expect(has(try r.serve(&.{}), "setBreakpoints"));
+    _ = try r.run(Buffer.local, "edit_breakpoint_here", "{}");
+    try r.h.frame();
+    try std.testing.expect(d.edit.exists);
+    try std.testing.expectEqualStrings("x > 1", d.edit.condition.items);
+    try r.h.frame();
+    try r.h.frame();
+    r.h.clickNode(.button, "Remove");
+    try r.h.frame();
+    try std.testing.expect(r.h.view.breakpoints.at(path, 0) == null);
+}
+
+test "debugging (#326 review): continue_debugging run as a command starts nothing (a remote client names the local author too); only the key does" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    _ = try r.run(Buffer.local, "continue_debugging", "{}");
+    try r.h.frame();
+    try std.testing.expectEqual(0, r.fake.launches);
+    try std.testing.expect(!r.h.view.palette_open);
+    try std.testing.expect(r.h.view.debugging == null or (try debugging.of(&r.h.view)).session.state == .idle);
+}
+
+test "debugging (#326 review): Ctrl+Shift+D gives the tree the keys and F6 reaches it; View › Outline after it shows the Outline alone" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.h.w.resize(900, 700, 1);
+    r.h.key(.d, .{ .ctrl = true, .shift = true });
+    try r.h.frame();
+    try r.h.frame();
+    const d = try debugging.of(&r.h.view);
+    try std.testing.expect(d.view.list_id != .none);
+    try std.testing.expect(focusedNode(&r, .tree, "Run and Debug"));
+    // Add Watch Expression… with none: the field has the keys.
+    _ = try r.run(Buffer.local, "add_watch", "{}");
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(focusedNode(&r, .text_input, "Watch expression"));
+    try @import("../lsp_info.zig").toggleOutline(&r.h.view);
+    try std.testing.expect(r.h.view.outline_shown and !r.h.view.debug_shown);
+}
+
+fn focusedNode(r: *Rig, role: anytype, label: []const u8) bool {
+    var f = r.h.ui.begin(900, 700, 1) catch return false;
+    r.h.view.build(&f) catch return false;
+    f.end() catch return false;
+    for (f.semantics.nodes.items) |n| if (n.role == role and std.mem.eql(u8, n.label, label)) return n.state.focused;
+    return false;
 }

@@ -35,6 +35,10 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+Shift+F` | Project search |
 | `F8`, `Shift+F8` | Next, previous problem (`next_problem`, `previous_problem`) |
 | `F9` | Set or take out a breakpoint on each caret's line (`toggle_breakpoint`) |
+| `F5` | Start debugging, or continue from a pause (`continue_debugging`) |
+| `Shift+F5`, `Ctrl+Shift+F5` | Stop debugging (`stop_debugging`), restart it (`restart_debugging`) |
+| `F10`, `F11`, `Shift+F11` | Step over, into, out (`step_over`, `step_into`, `step_out`); with nothing being debugged F10 is the menu bar's, and while debugging the menu bar's keys are off |
+| `Ctrl+Shift+D` | The Run and Debug view (`toggle_run_and_debug`) |
 | `F12` | Go to definition (`go_to_definition`); also Ctrl+click on a name. Holding Ctrl over a name underlines it and shows its definition's first lines in a card |
 | `Alt+F12` | Peek at the definition (`peek_definition`): its lines in a panel below the caret's line, the file left as it is; the arrows and the wheel scroll it, Enter or a double click goes there, Escape closes it |
 | `Ctrl+K Ctrl+I` | What's at the caret (`show_hover`) |
@@ -124,6 +128,7 @@ The others change only keys of actions swala has, from each editor's Linux keyma
 | Next, previous tab | `Alt+Right`, `Alt+Left` (not `Ctrl+PageDown`, `Ctrl+PageUp`) | |
 | Redo | `Ctrl+Shift+Z` only (not `Ctrl+Y`) | |
 | Toggle breakpoint | `Ctrl+F8` (not `F9`) | none (`F9` sorts lines there): the palette's Toggle Breakpoint |
+| Debugging | start `Shift+F9`, continue `F9`, step over `F8`, into `F7`, out `Shift+F8`, stop `Ctrl+F2`, restart `Ctrl+F5`, Run and Debug `Alt+5` (not VS Code's) | |
 | Select all matches | | `Alt+F3` (not `Ctrl+Shift+L`) |
 | Split into lines | | `Ctrl+Shift+L` (not `Shift+Alt+I`) |
 | Add a cursor above, below | | `Alt+Shift+Up`, `Alt+Shift+Down` (not `Ctrl+Alt+Up`, `Ctrl+Alt+Down`) |

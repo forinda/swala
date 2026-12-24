@@ -481,6 +481,10 @@ pub const View = struct {
     /// Debugging (#325): the session and the configurations offered,
     /// made on first use.
     debugging: ?*@import("view/debugging.zig").Debugging = null,
+    /// The Run and Debug view in the side bar (#326).
+    debug_shown: bool = false,
+    /// The view shown once this run, at the first session's start.
+    debug_opened: bool = false,
     /// The Output panel's channels (#361): the app's; none in tests that
     /// don't make one.
     output: ?*@import("output.zig").Output = null,
@@ -570,9 +574,6 @@ pub const View = struct {
         /// A plugin's icon set or theme offered (#405): Use writes it.
         use: ?Use = null,
 
-        /// An info notice kept until another comes or it's closed (#325:
-        /// "Paused: breakpoint", nothing else showing the pause yet).
-        kept: bool = false,
         /// When it was first drawn (an info notice goes `notice_ms` after).
         since_ms: ?i64 = null,
         /// The card's height last frame: it's anchored by its bottom.
@@ -1006,6 +1007,7 @@ pub const View = struct {
         v.explorer.shown = false;
         v.scm.shown = false;
         v.outline_shown = false;
+        v.debug_shown = false;
         v.plugins_shown = true;
     }
 
@@ -1226,7 +1228,7 @@ pub const View = struct {
     // both when notices come often enough to need them.
     fn buildNotice(v: *View, f: *zui.Ui.Frame, bottom: zui.DrawList.Rect, click_id: zui.Id) !void {
         const n = &v.notice;
-        if (n.revealed and n.severity == .info and !n.kept) {
+        if (n.revealed and n.severity == .info) {
             const since = n.since_ms orelse f.time_ms;
             n.since_ms = since;
             const left = since + notice_ms - f.time_ms;
@@ -1284,7 +1286,6 @@ pub const View = struct {
         n.since_ms = null;
         n.output = null;
         n.use = null;
-        n.kept = false;
     }
 
     /// `toggle_terminal` (#93): the dock shown and given the keys, a
@@ -1517,9 +1518,9 @@ pub const View = struct {
         main.x += bar_w;
         main.w -= bar_w;
         var side: ?zui.DrawList.Rect = null;
-        if (v.explorer.shown or v.scm.shown or v.outline_shown or v.plugins_shown) {
+        if (v.explorer.shown or v.scm.shown or v.outline_shown or v.plugins_shown or v.debug_shown) {
             // One side bar: its width the explorer's, whichever shows.
-            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else "Explorer" });
+            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else if (v.debug_shown) "Run and Debug" else "Explorer" });
             side = parts[0];
             main = parts[1];
         }
@@ -1549,9 +1550,9 @@ pub const View = struct {
             // below may draw none.
             if (v.regions.get(.side_bar).background) |bg| try f.draw(.{ .rect = .{ .bounds = sr, .color = bg } });
             try f.draw(.{ .rect = .{ .bounds = .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, .color = f.theme.colors.surface } });
-            const heading = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else std.fs.path.basename(v.project.root);
+            const heading = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else if (v.debug_shown) "Run and Debug" else std.fs.path.basename(v.project.root);
             // The explorer's tools at the header's end (#355).
-            const tools = v.explorer.shown and !v.scm.shown and !v.outline_shown and !v.plugins_shown;
+            const tools = v.explorer.shown and !v.scm.shown and !v.outline_shown and !v.plugins_shown and !v.debug_shown;
             const tools_w = if (tools) try explorerTools(v, f, .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }) else 0;
             if (sr.w > 2 * inset + tools_w) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset - tools_w, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
             side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
@@ -1589,6 +1590,10 @@ pub const View = struct {
         if (v.plugins_shown) {
             // The app draws it there, after the view (main.zig).
             v.plugins_area = side;
+        } else if (v.debug_shown) {
+            if (side) |r| if (try @import("view/run_debug.zig").build(v, f, r)) {
+                moved = true;
+            };
         } else if (v.outline_shown) {
             if (side) |r| if (try @import("view/lsp_info.zig").buildOutline(v, f, r)) {
                 moved = true;

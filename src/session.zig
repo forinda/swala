@@ -281,6 +281,7 @@ pub fn restore(v: *View) !bool {
     const fs = v.files orelse return false;
     if (v.project.root.len == 0) return false;
     try @import("view/breakpoints.zig").load(v);
+    try @import("view/run_debug.zig").loadWatches(v);
     var name_buf: [64]u8 = undefined;
     const name = nameOf(&name_buf, v.project.root);
     var buf: [max_file + 1]u8 = undefined; // a byte past: too big shows

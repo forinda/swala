@@ -20,6 +20,7 @@ const top = [_]Item{
     .{ .label = "Explorer", .icon = icons.ui(.explorer), .action = .toggle_explorer },
     .{ .label = "Search", .icon = icons.ui(.search), .action = .open_project_search },
     .{ .label = "Source Control", .icon = icons.ui(.source_control), .action = .toggle_source_control },
+    .{ .label = "Run and Debug", .icon = zui.icons.lucide.bug_play, .action = .toggle_run_and_debug },
     .{ .label = "Plugins", .icon = zui.icons.lucide.blocks, .action = .show_plugins },
     .{ .label = "Problems", .icon = icons.ui(.problems), .action = .toggle_problems },
 };
@@ -37,6 +38,7 @@ fn isOpen(v: *const View, a: keymap.Action) ?bool {
     return switch (a) {
         .toggle_explorer => v.explorer.shown,
         .toggle_source_control => v.scm.shown,
+        .toggle_run_and_debug => v.debug_shown,
         .show_plugins => v.plugins_shown,
         .open_project_search => v.project.open,
         .toggle_problems => v.problems.open,

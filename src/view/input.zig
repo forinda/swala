@@ -627,11 +627,17 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
     // The Outline in its place: the explorer instead.
     if (v.outline_shown) {
         v.outline_shown = false;
+        v.debug_shown = false;
         if (v.explorer.shown) return;
     }
     // The Plugins view (#348) too.
     if (v.plugins_shown) {
         v.plugins_shown = false;
+        if (v.explorer.shown) return;
+    }
+    // The Run and Debug view (#326) too.
+    if (v.debug_shown) {
+        v.debug_shown = false;
         if (v.explorer.shown) return;
     }
     const io = if (v.project.background) |bg| bg.io else null;
@@ -645,6 +651,7 @@ fn showExplorer(v: *View) Editor.Error!bool {
     if (!v.hasProject()) return false;
     v.scm.shown = false;
     v.outline_shown = false;
+    v.debug_shown = false;
     v.plugins_shown = false;
     if (!v.explorer.shown) try toggleExplorer(v);
     return v.explorer.shown;
@@ -676,6 +683,7 @@ pub fn focusExplorer(v: *View) Editor.Error!void {
     if (!v.hasProject()) return;
     v.scm.shown = false;
     v.outline_shown = false;
+    v.debug_shown = false;
     v.plugins_shown = false;
     if (!v.explorer.shown) try toggleExplorer(v);
     v.explorer.focus_list = true;
@@ -1015,6 +1023,7 @@ pub fn toggleSourceControl(v: *View) Editor.Error!void {
     if (!v.hasProject()) return;
     v.explorer.shown = false;
     v.outline_shown = false;
+    v.debug_shown = false;
     v.plugins_shown = false;
     v.scm.shown = true;
     v.scm.stale = true;
@@ -1109,6 +1118,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     v.review.forget(); // the old folder's stash, or its files
     v.review.stale = true;
     v.outline_shown = false;
+    v.debug_shown = false;
     v.plugins_shown = false;
     const io = if (v.project.background) |bg| bg.io else null;
     try v.explorer.toggle(gpa, io, owned);
@@ -1261,7 +1271,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // The shown file's server's: Go's language items follow it.
     const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
-    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab != .output, .output_shown = v.problems.open and v.problems.tab == .output, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown })) |entry| switch (entry) {
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab != .output, .output_shown = v.problems.open and v.problems.tab == .output, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown })) |entry| switch (entry) {
         .action => |a| if (!v.text_keys and menu_bar.editOp(entry) != null) {
             // Edit's Cut, Paste… for the field with the keys.
             f.edit(menu_bar.editOp(entry).?);
@@ -1411,6 +1421,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     try v.saveChangesDialog(f);
     try @import("scm_actions.zig").dialog(v, f);
     try @import("stashes.zig").dialogs(v, f);
+    try @import("edit_breakpoint.zig").dialog(v, f);
     try @import("worktrees.zig").frame(v, f);
     try @import("branches.zig").build(v, f);
     try @import("remotes.zig").build(v, f);
@@ -1437,6 +1448,11 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
         ids[n] = v.explorer.list_id;
         n += 1;
     }
+    // The Run and Debug view in the side bar's place (#326 review).
+    if (v.debug_shown) if (v.debugging) |d| if (d.view.list_id != .none) {
+        ids[n] = d.view.list_id;
+        n += 1;
+    };
     // The Plugins view in the side bar's place (#353 review).
     if (v.plugins_shown and v.plugins_state.list_id != .none) {
         ids[n] = v.plugins_state.list_id;
@@ -1486,5 +1502,14 @@ fn termButton(b: zui.Event.MouseButton) ?@import("../terminal/vt.zig").Screen.Mo
         .middle => .middle,
         .right => .right,
         else => null,
+    };
+}
+
+fn debugState(v: *const View) @FieldType(@import("../menu_bar.zig").State, "debug") {
+    const d = v.debugging orelse return .idle;
+    return switch (d.session.state) {
+        .idle => .idle,
+        .stopped => .stopped,
+        else => .running,
     };
 }

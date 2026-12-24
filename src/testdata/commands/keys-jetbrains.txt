@@ -1,4 +1,5 @@
 Alt+1	toggle_explorer
+Alt+5	toggle_run_and_debug
 Alt+6	toggle_problems
 Alt+Enter	code_actions
 Alt+F12	peek_definition
@@ -30,7 +31,9 @@ Ctrl+End	{"move":{"motion":"doc_end","extend":false}}
 Ctrl+Equal	zoom_in
 Ctrl+F	open_find
 Ctrl+F12	go_to_symbol
+Ctrl+F2	stop_debugging
 Ctrl+F4	close_tab
+Ctrl+F5	restart_debugging
 Ctrl+F8	toggle_breakpoint
 Ctrl+G	go_to_line
 Ctrl+Grave	toggle_terminal
@@ -107,6 +110,9 @@ Enter	{"insert":{"text":"\n"}}
 Escape	{"collapse":{}}
 F2	{"next_problem":{}}
 F3	{"find_next":{}}
+F7	step_into
+F8	step_over
+F9	continue_debugging
 Home	{"move":{"motion":"line_start","extend":false}}
 Left	{"move":{"motion":"left","extend":false}}
 Right	{"move":{"motion":"right","extend":false}}
@@ -122,6 +128,8 @@ Shift+End	{"move":{"motion":"line_end","extend":true}}
 Shift+Enter	{"insert":{"text":"\n"}}
 Shift+F2	{"previous_problem":{}}
 Shift+F3	{"find_previous":{}}
+Shift+F8	step_out
+Shift+F9	start_debugging
 Shift+Home	{"move":{"motion":"line_start","extend":true}}
 Shift+Insert	paste
 Shift+Left	{"move":{"motion":"left","extend":true}}
@@ -139,6 +147,7 @@ shortcut close_all_tabs	Ctrl+K Ctrl+W
 shortcut close_tab	Ctrl+F4
 shortcut code_actions	Alt+Enter
 shortcut collapse	Escape
+shortcut continue_debugging	F9
 shortcut copy	Ctrl+C
 shortcut cut	Ctrl+X
 shortcut delete	Backspace
@@ -186,6 +195,7 @@ shortcut quick_open	Ctrl+Shift+N
 shortcut redo	Ctrl+Shift+Z
 shortcut reopen_closed_tab	Ctrl+Shift+T
 shortcut replace_in_selections	Ctrl+K R
+shortcut restart_debugging	Ctrl+F5
 shortcut revert_change	Ctrl+Alt+Z
 shortcut save	Ctrl+S
 shortcut save	Ctrl+S
@@ -202,6 +212,11 @@ shortcut split_lines	Shift+Alt+I
 shortcut split_selections	Ctrl+K Shift+S
 shortcut stage_change	Ctrl+Alt+A
 shortcut stage_file	Ctrl+K Alt+A
+shortcut start_debugging	Shift+F9
+shortcut step_into	F7
+shortcut step_out	Shift+F8
+shortcut step_over	F8
+shortcut stop_debugging	Ctrl+F2
 shortcut switch_tab	Ctrl+Tab
 shortcut switch_tab_back	Ctrl+Shift+Tab
 shortcut title_case	Ctrl+K T
@@ -210,6 +225,7 @@ shortcut toggle_explorer	Alt+1
 shortcut toggle_output	Ctrl+K Ctrl+H
 shortcut toggle_panel	Ctrl+J
 shortcut toggle_problems	Alt+6
+shortcut toggle_run_and_debug	Alt+5
 shortcut toggle_source_control	Ctrl+Shift+G
 shortcut toggle_tab_moves_focus	Ctrl+M
 shortcut toggle_terminal	Ctrl+Grave

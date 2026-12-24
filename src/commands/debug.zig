@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Debugging (#482's area; E44 #260): breakpoints (#324), so agents and
 //! `swala --remote` can set them as F9 and the gutter do (lines are
-//! 1-based; an empty path is the shown file), and launch configurations
-//! started and stopped (#325).
+//! 1-based; an empty path is the shown file), launch configurations
+//! started and stopped (#325), and a session driven (#326): continue,
+//! pause, steps, restart, the frame shown, variables opened, watches.
 
 const std = @import("std");
 const spec = @import("spec.zig");
@@ -14,6 +15,8 @@ const Buffer = @import("../Buffer.zig");
 const bp_view = @import("../view/breakpoints.zig");
 const model = @import("../breakpoints.zig");
 const debugging = @import("../view/debugging.zig");
+const run_debug = @import("../view/run_debug.zig");
+const Session = @import("../debug/Session.zig");
 
 pub const commands = [_]Spec{
     .{
@@ -37,6 +40,14 @@ pub const commands = [_]Spec{
         // A condition or log message is code the debugger runs when the
         // person debugs: an agent's only in a trusted folder.
         .who = .trusted_folder,
+    },
+    .{
+        .name = "edit_breakpoint_here",
+        .title = "Edit Breakpoint…",
+        .description = "Open the Edit Breakpoint dialog on the caret's line: its condition, hit count, log message and whether it's on, filled from the breakpoint there.",
+        .run = spec.simple(editHere),
+        .who = .person,
+        .edits_text = true,
     },
     .{
         .name = "remove_all_breakpoints",
@@ -69,6 +80,106 @@ pub const commands = [_]Spec{
         .description = "End the debug session; `terminate` (true by default) ends the program debugged too, when the debugger can.",
         .args = spec.schema(struct { terminate: bool = true }),
         .run = stopDebugging,
+        .keys = &.{"shift+f5"},
+    },
+    .{
+        .name = "continue_debugging",
+        .title = "Continue",
+        .description = "Go on from a pause. With nothing being debugged, at the window, it starts debugging as Start Debugging… does. Answers done (true), or done false and why.",
+        .run = stepRun(.@"continue"),
+        .key = keyContinue,
+        .keys = &.{"f5"},
+        .redraw = true,
+    },
+    .{
+        .name = "pause_debugging",
+        .title = "Pause",
+        .description = "Pause the program being debugged. Answers done (true), or done false and why.",
+        .run = stepRun(.pause),
+        .key = stepKey(.pause),
+        .redraw = true,
+    },
+    .{
+        .name = "step_over",
+        .title = "Step Over",
+        .description = "Run the paused thread to its next line. Answers done (true), or done false and why.",
+        .run = stepRun(.next),
+        .key = stepKey(.next),
+        .keys = &.{"f10"},
+        .repeats = true,
+        .redraw = true,
+    },
+    .{
+        .name = "step_into",
+        .title = "Step Into",
+        .description = "Step into the call on the paused line. Answers done (true), or done false and why.",
+        .run = stepRun(.stepIn),
+        .key = stepKey(.stepIn),
+        .keys = &.{"f11"},
+        .repeats = true,
+        .redraw = true,
+    },
+    .{
+        .name = "step_out",
+        .title = "Step Out",
+        .description = "Run until the paused function returns. Answers done (true), or done false and why.",
+        .run = stepRun(.stepOut),
+        .key = stepKey(.stepOut),
+        .keys = &.{"shift+f11"},
+        .repeats = true,
+        .redraw = true,
+    },
+    .{
+        .name = "restart_debugging",
+        .title = "Restart Debugging",
+        .description = "Start the session again: the debugger's own restart, else stopped and started again.",
+        .run = spec.simple(restartDebugging),
+        .keys = &.{"ctrl+shift+f5"},
+        // It starts programs again: the person's, as start_debugging.
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "toggle_run_and_debug",
+        .title = "Toggle Run and Debug",
+        .description = "Show the Run and Debug view in the side bar (the call stack, variables, watch expressions, breakpoints), or hide it.",
+        .run = spec.simple(toggleView),
+        .keys = &.{"ctrl+shift+d"},
+        .in_fields = true,
+        .redraw = true,
+    },
+    .{
+        .name = "select_frame",
+        .title = null,
+        .description = "Show frame `index` (from 0, as debug_session lists them) of the paused thread: its file, its scopes and the watches there. `pause` is debug_session's pause serial; another pause's refused. Answers debug_session.",
+        .args = spec.schema(struct { pause: u64, index: u32 }),
+        .run = selectFrame,
+        .action = false,
+    },
+    .{
+        .name = "expand_variable",
+        .title = null,
+        .description = "Open (`expanded` true, the default) or close variable `node` (an id from debug_session's variables) of pause `pause`: its children asked the first time. Answers debug_session.",
+        .args = spec.schema(struct { pause: u64, node: u32, expanded: bool = true }),
+        .run = expandVariable,
+        .action = false,
+    },
+    .{
+        .name = "add_watch",
+        .title = "Add Watch Expression…",
+        .description = "Add a watch `expression`, evaluated in the frame shown at each pause, kept for the folder. With none at the window, the Run and Debug view's field takes the keys. Answers the watches.",
+        .args = spec.schema(struct { expression: []const u8 = "" }),
+        .run = addWatch,
+        // The debugger runs it: an agent's only in a trusted folder.
+        .who = .trusted_folder,
+    },
+    .{
+        .name = "remove_watch",
+        .title = null,
+        .description = "Take out watch `index` (from 0). Answers the watches.",
+        .args = spec.schema(struct { index: u32 }),
+        .run = removeWatch,
+        .action = false,
     },
     .{
         .name = "list_launch_configurations",
@@ -80,7 +191,7 @@ pub const commands = [_]Spec{
     .{
         .name = "debug_session",
         .title = null,
-        .description = "The debug session as JSON: state (idle, starting, configuring, running, stopped, ending), name, type, stopped (reason, description, thread_id) while stopped, exit_code once told, why when it ended badly.",
+        .description = "The debug session as JSON: state (idle, starting, configuring, running, stopped, ending), name, type, stopped (reason, description, thread_id) while stopped, exit_code once told, why when it ended badly; while paused, pause: its serial, threads, frames (id, name, path, line, column), the frame shown, variables loaded (node, name, value, type, expandable, expanded, children) and watches (expression, node or why).",
         .run = session,
         .action = false,
     },
@@ -91,6 +202,126 @@ pub const commands = [_]Spec{
         .run = spec.simple(openLaunchJson),
     },
 };
+
+fn stepRun(comptime kind: Session.Step) spec.Run {
+    return &struct {
+        fn run(v: *View, c: Call) Error!?[]const u8 {
+            if (c.args.count() != 0) return error.BadArguments;
+            // Starting from idle is the key's alone (`keyContinue`): a
+            // remote client names the local author too, and starting
+            // runs programs (`start_debugging` is `.person`).
+            if (c.author == Buffer.local and v.debugging != null and v.debugging.?.session.state != .idle) {
+                try debugging.step(v, kind);
+                return null;
+            }
+            const d = v.debugging orelse return try refusal(c, "Nothing is being debugged");
+            d.session.step(kind) catch |e| return switch (e) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.NotStopped => try refusal(c, if (d.session.state == .idle) "Nothing is being debugged" else "It isn't paused"),
+                error.NotRunning => try refusal(c, if (d.session.state == .idle) "Nothing is being debugged" else "It isn't running"),
+                error.Busy => try refusal(c, "A step is waiting for the debugger"),
+                error.TooMany => try refusal(c, "The debugger has too many requests waiting"),
+            };
+            return "{\"done\":true}";
+        }
+    }.run;
+}
+
+fn refusal(c: Call, why: []const u8) Error!?[]const u8 {
+    return try std.fmt.allocPrint(c.arena, "{f}", .{std.json.fmt(.{ .done = false, .why = why }, .{})});
+}
+
+fn stepKey(comptime kind: Session.Step) spec.Key {
+    return &struct {
+        fn key(v: *View, _: []const u8) Error!void {
+            // Nothing debugged: nothing (F10 is the menu bar's then).
+            const d = v.debugging orelse return;
+            if (d.session.state == .idle) return;
+            try debugging.step(v, kind);
+        }
+    }.key;
+}
+
+fn keyContinue(v: *View, _: []const u8) Error!void {
+    if (v.debugging == null or v.debugging.?.session.state == .idle) return debugging.request(v, "");
+    try debugging.step(v, .@"continue");
+}
+
+fn restartDebugging(v: *View) Error!void {
+    try debugging.restart(v);
+}
+
+fn toggleView(v: *View) Error!void {
+    run_debug.toggle(v);
+}
+
+fn pauseOf(v: *View, c: Call) Error!*Session.Pause {
+    const d = v.debugging orelse return error.BadArguments;
+    const p = d.session.paused() orelse return error.BadArguments;
+    const serial = c.args.get("pause") orelse return error.BadArguments;
+    if (serial != .integer or serial.integer != p.serial) return error.BadArguments;
+    return p;
+}
+
+fn index(c: Call, key: []const u8) Error!u32 {
+    const x = c.args.get(key) orelse return error.BadArguments;
+    if (x != .integer or x.integer < 0 or x.integer > std.math.maxInt(u32)) return error.BadArguments;
+    return @intCast(x.integer);
+}
+
+fn selectFrame(v: *View, c: Call) Error!?[]const u8 {
+    _ = try pauseOf(v, c);
+    const d = v.debugging.?;
+    d.session.selectFrame(try index(c, "index")) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.TooMuch => try refusal(c, "This pause holds too much: step to see another frame"),
+        else => error.BadArguments,
+    };
+    // The person's view follows; an agent's carets aren't moved.
+    if (c.author == Buffer.local) try debugging.showSelected(v);
+    return try d.session.json(c.arena);
+}
+
+fn expandVariable(v: *View, c: Call) Error!?[]const u8 {
+    _ = try pauseOf(v, c);
+    const d = v.debugging.?;
+    var open = true;
+    if (c.args.get("expanded")) |x| {
+        if (x != .bool) return error.BadArguments;
+        open = x.bool;
+    }
+    d.session.expand(try index(c, "node"), open) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.BadArguments,
+    };
+    return try d.session.json(c.arena);
+}
+
+fn addWatch(v: *View, c: Call) Error!?[]const u8 {
+    var e: []const u8 = "";
+    if (c.args.get("expression")) |x| {
+        if (x != .string) return error.BadArguments;
+        e = std.mem.trim(u8, x.string, " \t");
+    }
+    if (e.len == 0) {
+        if (c.author != Buffer.local) return error.BadArguments;
+        run_debug.show(v);
+        (try debugging.of(v)).view.focus_field = true;
+        return null;
+    }
+    if (e.len > Session.max_watch or !std.unicode.utf8ValidateSlice(e)) return error.BadArguments;
+    try run_debug.addWatch(v, e);
+    return try run_debug.watchesJson(v, c.arena);
+}
+
+fn removeWatch(v: *View, c: Call) Error!?[]const u8 {
+    try run_debug.removeWatch(v, try index(c, "index"));
+    return try run_debug.watchesJson(v, c.arena);
+}
+
+fn editHere(v: *View) Error!void {
+    try @import("../view/edit_breakpoint.zig").openHere(v);
+}
 
 fn openLaunchJson(v: *View) Error!void {
     try debugging.openLaunchJson(v);

@@ -12,12 +12,20 @@
 //! stderr go to Output's "Debug" channel. What happened comes back from
 //! `poll` as `Said`s, for the window to say.
 //!
-//! Stepping, the call stack and variables are #326's, on `request`; the
-//! console is #327's.
+//! Stopped (#326), the call stack, scopes and variables are asked and
+//! routed back into a `Pause` (`Pause.zig`): each request's answer by its
+//! seq (`wants`), dropped when it's an older pause's; `step`, `expand`,
+//! `selectFrame`, `setWatches` (evaluated in the frame shown, `context:
+//! "watch"`), `restart`. The console is #327's, on the same `evaluate`.
 // ponytail: one session at a time, and no child sessions
 // (`startDebugging`, js-debug's); several once an adapter needs them.
 // ponytail: no `setExceptionBreakpoints` (the adapter's
-// `exceptionBreakpointFilters` unused); with #326's breakpoints view.
+// `exceptionBreakpointFilters` unused); a filter list in the view when
+// asked for.
+// ponytail: the `invalidated` event ignored: values read again at the
+// next stop; no `setVariable`.
+// ponytail: only the stopped thread's frames are asked; another
+// thread's when the view can expand one.
 // ponytail: each request sent keeps its path and ids in the session's
 // arena until it ends; a long session toggling breakpoints grows by that.
 // ponytail: watched fds are matched by number, as Servers' are: a number
@@ -32,6 +40,7 @@ const launch = @import("launch.zig");
 const Breakpoints = @import("../breakpoints.zig").Breakpoints;
 const Sent = @import("../breakpoints.zig").Sent;
 const Output = @import("../output.zig").Output;
+pub const Pause = @import("Pause.zig");
 const log = std.log.scoped(.debug);
 
 const Session = @This();
@@ -62,6 +71,12 @@ pub const Said = union(enum) {
     paused: []const u8,
     /// Going on after a pause.
     resumed,
+    /// The frame shown and why it stopped: its file to show.
+    show: struct { path: []const u8, line: u32, column: u32, reason: []const u8 },
+    /// Stopped with no file to show: why, and the frame's name if any.
+    no_source: struct { name: []const u8, reason: []const u8 },
+    /// A step, pause or restart refused or not answered, in words.
+    refused: []const u8,
     /// Over as asked or as the debuggee ended; its exit code if told.
     ended: ?i64,
     /// Over badly, in words.
@@ -96,6 +111,44 @@ watched_from: i32 = -1,
 watched_to: i32 = -1,
 /// Its failure said already: its end isn't said again.
 failed_said: bool = false,
+/// The debuggee stopped, as the adapter tells it; null while it runs.
+pause: ?Pause = null,
+/// Counts the pauses.
+pauses: u64 = 0,
+/// Moves on every change to `pause`: the view rebuilds its rows then.
+changes: u64 = 0,
+/// The thread a pause request goes to.
+last_thread: i64 = 1,
+/// Requests whose answers fill the pause, by seq.
+wants: std.AutoHashMapUnmanaged(u64, Want) = .empty,
+/// A step, pause or restart waiting for its answer.
+stepping: bool = false,
+/// The watch expressions (gpa), at most `max_watches`.
+watches: std.ArrayList([]const u8) = .empty,
+/// Nodes kept open across steps, by `Pause.path` (gpa).
+expanded: std.ArrayList([]const u8) = .empty,
+/// Moves when the watch list changes: an older list's answers dropped.
+watch_gen: u64 = 0,
+
+pub const max_watches = 64;
+pub const max_watch = 1024;
+pub const max_expanded = 64;
+
+pub const Step = enum {
+    @"continue",
+    next,
+    stepIn,
+    stepOut,
+    pause,
+};
+
+const Want = struct {
+    serial: u64,
+    /// The pause's `epoch` and the `watch_gen` when asked.
+    epoch: u64 = 0,
+    watch_gen: u64 = 0,
+    what: union(enum) { threads, stack, scopes, variables: u32, evaluate: u32, step: Step, restart },
+};
 
 pub fn init(gpa: std.mem.Allocator) Session {
     return .{ .gpa = gpa, .client = .init(gpa), .arena = .init(gpa) };
@@ -113,6 +166,12 @@ pub fn deinit(s: *Session) void {
         s.client.writable();
     }
     s.client.deinit();
+    s.dropPause();
+    s.wants.deinit(s.gpa);
+    for (s.watches.items) |w| s.gpa.free(w);
+    s.watches.deinit(s.gpa);
+    s.clearExpanded();
+    s.expanded.deinit(s.gpa);
     s.sending.deinit(s.gpa);
     s.sent.deinit(s.gpa);
     s.arena.deinit();
@@ -165,6 +224,275 @@ fn reset(s: *Session) void {
     s.exit_code = null;
     s.why_len = 0;
     s.failed_said = false;
+    s.dropPause();
+    s.wants.clearRetainingCapacity();
+    s.stepping = false;
+}
+
+fn dropPause(s: *Session) void {
+    if (s.pause) |*p| p.deinit();
+    s.pause = null;
+    s.changes +%= 1;
+}
+
+fn clearExpanded(s: *Session) void {
+    for (s.expanded.items) |e| s.gpa.free(e);
+    s.expanded.clearRetainingCapacity();
+}
+
+/// The pause, while stopped.
+pub fn paused(s: *Session) ?*Pause {
+    return if (s.pause) |*p| p else null;
+}
+
+fn ask(s: *Session, command: []const u8, args: anytype, what: @FieldType(Want, "what")) error{ OutOfMemory, TooMany }!void {
+    const serial = if (s.pause) |p| p.serial else 0;
+    const epoch = if (s.pause) |p| p.epoch else 0;
+    try s.wants.ensureUnusedCapacity(s.gpa, 1);
+    const seq = s.client.request(command, args, dap.request_ms) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.TooMany, error.NotReady => error.TooMany,
+    };
+    s.wants.putAssumeCapacity(seq, .{ .serial = serial, .epoch = epoch, .watch_gen = s.watch_gen, .what = what });
+}
+
+/// Like `ask`, a refusal marking what waits for it failed.
+fn tryAsk(s: *Session, command: []const u8, args: anytype, what: @FieldType(Want, "what"), load: anytype) error{OutOfMemory}!void {
+    s.ask(command, args, what) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.TooMany => {
+            load.* = .{ .failed = "too many requests waiting" };
+            return;
+        },
+    };
+    load.* = .loading;
+}
+
+pub const StepError = error{ OutOfMemory, NotStopped, NotRunning, Busy, TooMany };
+
+/// Continue, step (over, into, out) the stopped thread, or pause the
+/// running one. One at a time (`Busy`); the pause is dropped once the
+/// adapter says yes.
+pub fn step(s: *Session, kind: Step) StepError!void {
+    if (s.stepping) return error.Busy;
+    const thread = switch (kind) {
+        .pause => if (s.state == .running) s.last_thread else return error.NotRunning,
+        else => if (s.state == .stopped) (if (s.pause) |p| p.thread_id else s.last_thread) else return error.NotStopped,
+    };
+    try s.ask(@tagName(kind), .{ .threadId = thread }, .{ .step = kind });
+    s.stepping = true;
+}
+
+/// `restart`, the adapter's own; `Unsupported` without it.
+pub fn restart(s: *Session) error{ OutOfMemory, Unsupported, NotRunning, Busy, TooMany }!void {
+    if (!s.client.caps.restart) return error.Unsupported;
+    if (s.state != .running and s.state != .stopped) return error.NotRunning;
+    if (s.stepping) return error.Busy;
+    try s.ask("restart", .{ .arguments = s.arguments }, .restart);
+    s.stepping = true;
+}
+
+/// Shows frame `index` of the stopped thread: its scopes and the
+/// watches asked again there.
+pub fn selectFrame(s: *Session, index: usize) error{ OutOfMemory, NotStopped, OutOfRange, TooMuch }!void {
+    const p = s.paused() orelse return error.NotStopped;
+    // ponytail: the pause's one arena keeps every frame's text; refused
+    // past max_bytes, an arena per frame if that's ever hit in earnest.
+    if (p.arena.queryCapacity() > Pause.max_bytes) return error.TooMuch;
+    const fs = switch (p.frames) {
+        .loaded => |l| l,
+        else => return error.OutOfRange,
+    };
+    if (index >= fs.len) return error.OutOfRange;
+    p.frame = index;
+    try s.askFrame();
+}
+
+/// Scopes and watches for the frame shown, its nodes made afresh.
+fn askFrame(s: *Session) error{OutOfMemory}!void {
+    const p = s.paused() orelse return;
+    p.nodes.clearRetainingCapacity();
+    p.epoch +%= 1;
+    p.scopes = .not_asked;
+    s.changes +%= 1;
+    const f = p.shown() orelse return;
+    try s.tryAsk("scopes", .{ .frameId = f.id }, .scopes, &p.scopes);
+    try s.evaluateWatches();
+}
+
+fn evaluateWatches(s: *Session) error{OutOfMemory}!void {
+    const p = s.paused() orelse return;
+    p.watches = try p.allocator().alloc(Pause.Load(u32), s.watches.items.len);
+    @memset(p.watches, .not_asked);
+    const f = p.shown() orelse return;
+    for (s.watches.items, 0..) |e, i|
+        try s.tryAsk("evaluate", .{ .expression = e, .frameId = f.id, .context = "watch" }, .{ .evaluate = @intCast(i) }, &p.watches[i]);
+}
+
+/// Opens (or closes) node `node`: its children asked the first time.
+/// Kept open across steps by its path.
+pub fn expand(s: *Session, node: u32, open: bool) error{ OutOfMemory, NotStopped, OutOfRange }!void {
+    const p = s.paused() orelse return error.NotStopped;
+    if (node >= p.nodes.items.len) return error.OutOfRange;
+    const n = &p.nodes.items[node];
+    if (!n.expandable()) return error.OutOfRange;
+    n.expanded = open;
+    s.changes +%= 1;
+    var scratch: std.heap.ArenaAllocator = .init(s.gpa);
+    defer scratch.deinit();
+    const at = try p.path(scratch.allocator(), node);
+    const known = for (s.expanded.items, 0..) |e, i| {
+        if (std.mem.eql(u8, e, at)) break i;
+    } else null;
+    if (open) {
+        if (known == null) {
+            // Full: the oldest forgotten.
+            if (s.expanded.items.len >= max_expanded) s.gpa.free(s.expanded.orderedRemove(0));
+            const owned = try s.gpa.dupe(u8, at);
+            s.expanded.append(s.gpa, owned) catch |e| {
+                s.gpa.free(owned);
+                return e;
+            };
+        }
+        if (n.children == .not_asked or n.children == .failed) try s.tryAsk("variables", .{ .variablesReference = n.ref }, .{ .variables = node }, &p.nodes.items[node].children);
+    } else if (known) |i| s.gpa.free(s.expanded.orderedRemove(i));
+}
+
+/// The watch expressions, copied, each cut to `max_watch`; evaluated
+/// now when stopped, else at the next stop.
+pub fn setWatches(s: *Session, expressions: []const []const u8) error{OutOfMemory}!void {
+    var next: std.ArrayList([]const u8) = .empty;
+    errdefer {
+        for (next.items) |w| s.gpa.free(w);
+        next.deinit(s.gpa);
+    }
+    for (expressions[0..@min(expressions.len, max_watches)]) |e| {
+        // Cut on a character's start.
+        var cut = @min(e.len, max_watch);
+        while (cut < e.len and cut > 0 and e[cut] & 0xC0 == 0x80) cut -= 1;
+        try next.append(s.gpa, try s.gpa.dupe(u8, e[0..cut]));
+    }
+    for (s.watches.items) |w| s.gpa.free(w);
+    s.watches.deinit(s.gpa);
+    s.watches = next;
+    s.watch_gen +%= 1;
+    s.changes +%= 1;
+    // The nodes of old watches stay unreached until the next frame.
+    if (s.pause != null) try s.evaluateWatches();
+}
+
+/// What came back for `w`.
+fn answered(s: *Session, arena: std.mem.Allocator, w: Want, ok: bool, message: []const u8, body: ?std.json.Value, said: *std.ArrayList(Said)) error{OutOfMemory}!void {
+    switch (w.what) {
+        .step => |k| {
+            s.stepping = false;
+            if (!ok) return said.append(arena, .{ .refused = try std.fmt.allocPrint(arena, "Couldn't {s}: {s}", .{ verb(k), if (message.len > 0) try clean(arena, message) else "the debugger refused it" }) });
+            // A stop come before this answer is a new pause: kept.
+            if (k != .pause and s.state == .stopped and (s.pause == null or s.pause.?.serial == w.serial)) {
+                s.state = .running;
+                s.dropPause();
+                try said.append(arena, .resumed);
+            }
+            return;
+        },
+        .restart => {
+            s.stepping = false;
+            if (!ok) return said.append(arena, .{ .refused = try std.fmt.allocPrint(arena, "Couldn't restart: {s}", .{if (message.len > 0) try clean(arena, message) else "the debugger refused it"}) });
+            if (s.state == .stopped) s.state = .running;
+            s.dropPause();
+            return said.append(arena, .resumed);
+        },
+        else => {},
+    }
+    const p = s.paused() orelse return;
+    if (p.serial != w.serial) return;
+    // Nodes of a frame shown before, or watches of a list since changed.
+    switch (w.what) {
+        .scopes, .variables => if (w.epoch != p.epoch) return,
+        .evaluate => if (w.epoch != p.epoch or w.watch_gen != s.watch_gen) return,
+        else => {},
+    }
+    s.changes +%= 1;
+    const why_ = if (ok) "" else if (message.len > 0) try clean(p.allocator(), message) else "the debugger refused it";
+    switch (w.what) {
+        .threads => if (ok) try p.takeThreads(body) else {
+            p.threads = .{ .failed = why_ };
+        },
+        .stack => {
+            if (ok) try p.takeFrames(body) else p.frames = .{ .failed = why_ };
+            if (p.shown()) |f| {
+                if (f.hasSource())
+                    try said.append(arena, .{ .show = .{ .path = try arena.dupe(u8, f.path), .line = f.line, .column = f.column, .reason = try arena.dupe(u8, p.reason) } })
+                else
+                    try said.append(arena, .{ .no_source = .{ .name = try arena.dupe(u8, f.name), .reason = try arena.dupe(u8, p.reason) } });
+                try s.askFrame();
+            } else try said.append(arena, .{ .no_source = .{ .name = "", .reason = try arena.dupe(u8, p.reason) } });
+        },
+        .scopes => {
+            if (!ok) {
+                p.scopes = .{ .failed = why_ };
+                return;
+            }
+            try p.takeScopes(body);
+            const r = switch (p.scopes) {
+                .loaded => |x| x,
+                else => return,
+            };
+            // The first that isn't expensive opened, and any kept open.
+            var opened = false;
+            for (r.first..r.first + r.count) |i| {
+                const n = p.nodes.items[i];
+                if (!n.expandable()) continue;
+                const first = !opened and !n.expensive;
+                if (first) opened = true;
+                if (first or try s.keptOpen(@intCast(i))) s.expand(@intCast(i), true) catch |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => {},
+                };
+            }
+        },
+        .variables => |node| {
+            if (node >= p.nodes.items.len) return;
+            if (!ok) {
+                p.nodes.items[node].children = .{ .failed = why_ };
+                return;
+            }
+            try p.takeVariables(node, body);
+            const r = switch (p.nodes.items[node].children) {
+                .loaded => |x| x,
+                else => return,
+            };
+            for (r.first..r.first + r.count) |i| {
+                if (!p.nodes.items[i].expandable() or !try s.keptOpen(@intCast(i))) continue;
+                s.expand(@intCast(i), true) catch |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => {},
+                };
+            }
+        },
+        .evaluate => |i| if (i < s.watches.items.len) try p.takeEvaluate(i, s.watches.items[i], ok, message, body),
+        .step, .restart => unreachable,
+    }
+}
+
+fn keptOpen(s: *Session, node: u32) error{OutOfMemory}!bool {
+    if (s.expanded.items.len == 0) return false;
+    const p = s.paused() orelse return false;
+    var scratch: std.heap.ArenaAllocator = .init(s.gpa);
+    defer scratch.deinit();
+    const at = try p.path(scratch.allocator(), node);
+    for (s.expanded.items) |e| if (std.mem.eql(u8, e, at)) return true;
+    return false;
+}
+
+fn verb(k: Step) []const u8 {
+    return switch (k) {
+        .@"continue" => "continue",
+        .next => "step over",
+        .stepIn => "step into",
+        .stepOut => "step out",
+        .pause => "pause",
+    };
 }
 
 /// Ends the session: `disconnect`, the debuggee ended too when
@@ -173,12 +501,6 @@ pub fn stop(s: *Session, terminate: bool) error{OutOfMemory}!void {
     if (s.state == .idle) return;
     try s.client.disconnect(terminate);
     if (s.state != .idle) s.state = .ending;
-}
-
-/// Any other request, for #326 (`continue`, `stackTrace`…): answered by
-/// the adapter, its answer not yet taken here.
-pub fn request(s: *Session, command: []const u8, args: anytype) dap.RequestError!u64 {
-    return s.client.request(command, args, dap.request_ms);
 }
 
 /// Each frame, with the time: what the adapter said handled, breakpoints
@@ -243,6 +565,8 @@ fn handle(s: *Session, arena: std.mem.Allocator, h: dap.Heard, bs: *Breakpoints,
                 }
                 if (s.state == .configuring) s.state = .running;
                 try said.append(arena, .started);
+            } else if (s.wants.fetchRemove(r.seq)) |kv| {
+                try s.answered(arena, kv.value, r.success, r.message, r.body, said);
             } else if (s.sending.fetchSwapRemove(r.seq)) |kv| {
                 if (!r.success) {
                     _ = s.sent.remove(kv.value.path);
@@ -253,20 +577,31 @@ fn handle(s: *Session, arena: std.mem.Allocator, h: dap.Heard, bs: *Breakpoints,
         },
         .timed_out => |t| {
             if (s.launch_seq == t.seq) return s.fail(said, arena, try std.fmt.allocPrint(arena, "The adapter didn't answer {t} in time", .{s.request_kind}));
+            if (s.wants.fetchRemove(t.seq)) |kv| return s.answered(arena, kv.value, false, "it didn't answer in time", null, said);
             // Not known to have arrived: sent again at the next look.
             if (s.sending.fetchSwapRemove(t.seq)) |kv| _ = s.sent.remove(kv.value.path);
             s.seen_generation = std.math.maxInt(u64);
         },
         .stopped => |st| {
             s.state = .stopped;
+            s.stepping = false;
             const a = s.arena.allocator();
             s.stopped = .{ .reason = try a.dupe(u8, st.reason), .description = try a.dupe(u8, st.description), .thread_id = st.thread_id };
             // The adapter's words, one plain line, to be said.
-            try said.append(arena, .{ .paused = try clean(arena, if (st.description.len > 0) st.description else st.reason) });
+            const reason = try clean(arena, if (st.description.len > 0) st.description else st.reason);
+            try said.append(arena, .{ .paused = reason });
+            s.dropPause();
+            if (st.thread_id) |t| s.last_thread = t;
+            s.pauses += 1;
+            s.pause = try Pause.init(s.gpa, s.pauses, s.last_thread, reason);
+            const p = &s.pause.?;
+            try s.tryAsk("threads", .{}, .threads, &p.threads);
+            try s.tryAsk("stackTrace", .{ .threadId = s.last_thread, .levels = Pause.max_frames }, .stack, &p.frames);
         },
         .event => |e| if (std.mem.eql(u8, e.name, "continued") and s.state == .stopped) {
             s.state = .running;
             s.stopped = null;
+            s.dropPause();
             try said.append(arena, .resumed);
         },
         .output => |o| if (!std.mem.eql(u8, o.category, "telemetry")) {
@@ -312,6 +647,9 @@ fn setWhy(s: *Session, text: []const u8) void {
 
 fn finish(s: *Session, bs: *Breakpoints) void {
     bs.forgetSession();
+    s.dropPause();
+    s.wants.clearRetainingCapacity();
+    s.stepping = false;
     s.state = .idle;
     s.configured = false;
 }
@@ -389,6 +727,58 @@ pub fn watchIn(s: *Session, sources: *zui.Sources) void {
 pub fn json(s: *const Session, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
     const Stop = struct { reason: []const u8, description: []const u8, thread_id: ?i64 };
     const stop_: ?Stop = if (s.stopped) |st| .{ .reason = st.reason, .description = st.description, .thread_id = st.thread_id } else null;
+    const Var = struct { node: u32, name: []const u8, value: []const u8, type: []const u8, expandable: bool, expanded: bool, children: ?[]const u32 };
+    const Watch = struct { expression: []const u8, node: ?u32 = null, why: ?[]const u8 = null };
+    const Out = struct {
+        serial: u64,
+        thread_id: i64,
+        reason: []const u8,
+        threads: []const Pause.Thread,
+        frames: []const Pause.Frame,
+        frame: ?usize,
+        scopes: []const u32,
+        variables: []const Var,
+        watches: []const Watch,
+    };
+    var pause_: ?Out = null;
+    if (s.pause) |*p| {
+        const vars = try arena.alloc(Var, p.nodes.items.len);
+        for (p.nodes.items, vars, 0..) |n, *o, i| {
+            var kids: ?[]const u32 = null;
+            if (n.children == .loaded) {
+                const r = n.children.loaded;
+                const k = try arena.alloc(u32, r.count);
+                for (k, 0..) |*x, j| x.* = r.first + @as(u32, @intCast(j));
+                kids = k;
+            }
+            o.* = .{ .node = @intCast(i), .name = n.name, .value = n.value, .type = n.type, .expandable = n.expandable(), .expanded = n.expanded, .children = kids };
+        }
+        var scopes: []u32 = &.{};
+        if (p.scopes == .loaded) {
+            scopes = try arena.alloc(u32, p.scopes.loaded.count);
+            for (scopes, 0..) |*x, j| x.* = p.scopes.loaded.first + @as(u32, @intCast(j));
+        }
+        const ws = try arena.alloc(Watch, s.watches.items.len);
+        for (ws, s.watches.items, 0..) |*o, e, i| {
+            o.* = .{ .expression = e };
+            if (i < p.watches.len) switch (p.watches[i]) {
+                .loaded => |n| o.node = n,
+                .failed => |why_| o.why = why_,
+                else => {},
+            };
+        }
+        pause_ = .{
+            .serial = p.serial,
+            .thread_id = p.thread_id,
+            .reason = p.reason,
+            .threads = if (p.threads == .loaded) p.threads.loaded else &.{},
+            .frames = if (p.frames == .loaded) p.frames.loaded else &.{},
+            .frame = p.frame,
+            .scopes = scopes,
+            .variables = vars,
+            .watches = ws,
+        };
+    }
     return std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(.{
         .state = @tagName(s.state),
         .name = s.name,
@@ -396,7 +786,9 @@ pub fn json(s: *const Session, arena: std.mem.Allocator) error{OutOfMemory}![]co
         .stopped = stop_,
         .exit_code = s.exit_code,
         .why = s.why(),
-    }, .{})});
+        .pause = pause_,
+        .watches = s.watches.items,
+    }, .{ .emit_null_optional_fields = false })});
 }
 
 // --- tests
@@ -656,4 +1048,226 @@ test "debug session (#325 review): a setBreakpoints given up or refused is sent 
     try r.answer(third[0], true, "{\"breakpoints\":[{\"verified\":true}]}");
     try r.pump();
     try testing.expectEqual(0, (try r.asked("setBreakpoints")).len);
+}
+
+/// Stopped on thread 1 at a breakpoint, answering threads and the
+/// stack (`frames` as stackTrace's body).
+fn stopWith(r: *Rig, frames: []const u8) !void {
+    try r.send("{{\"seq\":3,\"type\":\"event\",\"event\":\"stopped\",\"body\":{{\"reason\":\"breakpoint\",\"threadId\":1}}}}", .{});
+    const all = try r.f.received();
+    try r.answer((try only(r.a(), all, "threads"))[0], true, "{\"threads\":[{\"id\":1,\"name\":\"main\"},{\"id\":2,\"name\":\"worker\"}]}");
+    const st = (try only(r.a(), all, "stackTrace"))[0];
+    try testing.expectEqual(1, st.object.get("arguments").?.object.get("threadId").?.integer);
+    try testing.expectEqual(Pause.max_frames, st.object.get("arguments").?.object.get("levels").?.integer);
+    try r.answer(st, true, frames);
+}
+
+const two_frames = "{\"stackFrames\":[{\"id\":10,\"name\":\"memcpy\",\"line\":0},{\"id\":11,\"name\":\"main\",\"source\":{\"path\":\"/p/a.zig\"},\"line\":12,\"column\":5},{\"id\":12,\"name\":\"start\",\"source\":{\"path\":\"/p/b.zig\"},\"line\":3}]}";
+
+/// Running: initialized, launched.
+fn running(r: *Rig) !void {
+    const l = try r.started(full_caps);
+    try r.send("{{\"seq\":2,\"type\":\"event\",\"event\":\"initialized\"}}", .{});
+    try r.answer(l, true, "null");
+    _ = try r.f.received();
+}
+
+test "debug session (#326): a stop asks threads and the stack; the first frame with a file shown, its scopes asked, the first cheap scope's variables" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try running(&r);
+    try stopWith(&r, two_frames);
+    const p = r.s.paused().?;
+    try testing.expectEqual(2, p.threads.loaded.len);
+    try testing.expectEqual(1, p.frame.?);
+    const show = r.said.items[r.said.items.len - 1].show;
+    try testing.expectEqualStrings("/p/a.zig", show.path);
+    try testing.expectEqual(12, show.line);
+    try testing.expectEqual(5, show.column);
+    try testing.expectEqualStrings("breakpoint", show.reason);
+    const sc = try r.asked("scopes");
+    try testing.expectEqual(11, sc[0].object.get("arguments").?.object.get("frameId").?.integer);
+    try r.answer(sc[0], true, "{\"scopes\":[{\"name\":\"Registers\",\"variablesReference\":9,\"expensive\":true},{\"name\":\"Locals\",\"variablesReference\":5}]}");
+    const vars = try r.asked("variables");
+    try testing.expectEqual(1, vars.len);
+    try testing.expectEqual(5, vars[0].object.get("arguments").?.object.get("variablesReference").?.integer);
+    try r.answer(vars[0], true, "{\"variables\":[{\"name\":\"x\",\"value\":\"3\",\"type\":\"i32\",\"variablesReference\":0},{\"name\":\"s\",\"value\":\"{...}\",\"variablesReference\":7}]}");
+    try testing.expect(p.nodes.items[1].expanded);
+    const ch = p.nodes.items[1].children.loaded;
+    try testing.expectEqualStrings("x", p.nodes.items[ch.first].name);
+    // An expensive scope asked only when opened; a leaf refused.
+    try r.s.expand(0, true);
+    try testing.expectEqual(9, (try r.asked("variables"))[0].object.get("arguments").?.object.get("variablesReference").?.integer);
+    try testing.expectError(error.OutOfRange, r.s.expand(ch.first, true));
+    // Closed and opened again: what was loaded, not asked again.
+    try r.s.expand(ch.first + 1, true);
+    try r.answer((try r.asked("variables"))[0], true, "{\"variables\":[{\"name\":\"a\",\"value\":\"1\"}]}");
+    try r.s.expand(ch.first + 1, false);
+    try r.s.expand(ch.first + 1, true);
+    try r.pump();
+    try testing.expectEqual(0, (try r.asked("variables")).len);
+    const j = try r.s.json(r.a());
+    try testing.expect(std.mem.indexOf(u8, j, "\"serial\":1") != null and std.mem.indexOf(u8, j, "\"name\":\"s\"") != null);
+}
+
+test "debug session (#326): steps: sent with the thread, the pause dropped once answered; one at a time; refused said; pause while running" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try running(&r);
+    try testing.expectError(error.NotStopped, r.s.step(.next));
+    try r.s.step(.pause);
+    try r.pump();
+    const pz = try r.asked("pause");
+    try testing.expectEqual(1, pz[0].object.get("arguments").?.object.get("threadId").?.integer);
+    try r.answer(pz[0], true, "null");
+    try stopWith(&r, two_frames);
+    _ = try r.f.received();
+    try r.s.step(.next);
+    try testing.expectError(error.Busy, r.s.step(.stepIn));
+    try r.pump();
+    const nx = try r.asked("next");
+    try testing.expect(r.s.paused() != null);
+    try r.answer(nx[0], true, "null");
+    try testing.expectEqual(.running, r.s.state);
+    try testing.expect(r.s.paused() == null);
+    try testing.expectEqual(Said.resumed, r.said.items[r.said.items.len - 1]);
+    // Refused: said, still stopped.
+    try stopWith(&r, two_frames);
+    _ = try r.f.received();
+    try r.s.step(.stepOut);
+    try r.pump();
+    try r.answer((try r.asked("stepOut"))[0], false, "{}");
+    try testing.expectEqual(.stopped, r.s.state);
+    try testing.expectEqualStrings("Couldn't step out: the debugger refused it", r.said.items[r.said.items.len - 1].refused);
+    // Not answered in time: said too.
+    try r.s.step(.@"continue");
+    try r.pump();
+    r.now += dap.request_ms + 1;
+    try r.pump();
+    try testing.expect(std.mem.startsWith(u8, r.said.items[r.said.items.len - 1].refused, "Couldn't continue: it didn't answer in time"));
+}
+
+test "debug session (#326): two pauses: the older one's answers dropped; continued drops the pause; a timed-out stack said" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try running(&r);
+    try r.send("{{\"seq\":3,\"type\":\"event\",\"event\":\"stopped\",\"body\":{{\"reason\":\"breakpoint\",\"threadId\":1}}}}", .{});
+    const first = try only(r.a(), try r.f.received(), "stackTrace");
+    try r.send("{{\"seq\":4,\"type\":\"event\",\"event\":\"stopped\",\"body\":{{\"reason\":\"step\",\"threadId\":2}}}}", .{});
+    try r.answer(first[0], true, two_frames);
+    try testing.expect(r.s.paused().?.frames == .loading);
+    try testing.expectEqual(2, r.s.paused().?.thread_id);
+    r.now += dap.request_ms + 1;
+    try r.pump();
+    try testing.expectEqualStrings("it didn't answer in time", r.s.paused().?.frames.failed);
+    try r.send("{{\"seq\":5,\"type\":\"event\",\"event\":\"continued\",\"body\":{{\"threadId\":2}}}}", .{});
+    try testing.expect(r.s.paused() == null);
+    try testing.expectEqual(.running, r.s.state);
+}
+
+test "debug session (#326): watches evaluated in the frame shown, again in another frame; set while running, at the next stop; opened ones kept across steps" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try running(&r);
+    try r.s.setWatches(&.{ "x + 1", "nope" });
+    try stopWith(&r, two_frames);
+    var ev = try r.asked("evaluate");
+    try testing.expectEqual(2, ev.len);
+    const args = ev[0].object.get("arguments").?.object;
+    try testing.expectEqualStrings("x + 1", args.get("expression").?.string);
+    try testing.expectEqual(11, args.get("frameId").?.integer);
+    try testing.expectEqualStrings("watch", args.get("context").?.string);
+    try r.answer(ev[0], true, "{\"result\":\"4\",\"type\":\"i32\",\"variablesReference\":0}");
+    try r.send("{{\"seq\":101,\"type\":\"response\",\"request_seq\":{d},\"success\":false,\"command\":\"evaluate\",\"message\":\"no such\\nname\"}}", .{ev[1].object.get("seq").?.integer});
+    const p = r.s.paused().?;
+    try testing.expectEqualStrings("4", p.nodes.items[p.watches[0].loaded].value);
+    try testing.expectEqualStrings("no such name", p.watches[1].failed);
+    try r.s.selectFrame(2);
+    ev = try only(r.a(), try r.f.received(), "evaluate");
+    try testing.expectEqual(2, ev.len);
+    try testing.expectEqual(12, ev[0].object.get("arguments").?.object.get("frameId").?.integer);
+    try testing.expectError(error.OutOfRange, r.s.selectFrame(3));
+
+    // Locals › s opened, a step, a stop: s's variables asked unasked.
+    try r.s.selectFrame(1);
+    const sc = (try only(r.a(), try r.f.received(), "scopes"))[0];
+    try r.answer(sc, true, "{\"scopes\":[{\"name\":\"Locals\",\"variablesReference\":5}]}");
+    try r.answer((try r.asked("variables"))[0], true, "{\"variables\":[{\"name\":\"s\",\"value\":\"{...}\",\"variablesReference\":7}]}");
+    const s_node = r.s.paused().?.nodes.items[0].children.loaded.first;
+    try r.s.expand(s_node, true);
+    try r.answer((try r.asked("variables"))[0], true, "{\"variables\":[]}");
+    try r.s.step(.next);
+    try r.pump();
+    try r.answer((try r.asked("next"))[0], true, "null");
+    try stopWith(&r, two_frames);
+    try r.answer((try only(r.a(), try r.f.received(), "scopes"))[0], true, "{\"scopes\":[{\"name\":\"Locals\",\"variablesReference\":15}]}");
+    try r.answer((try r.asked("variables"))[0], true, "{\"variables\":[{\"name\":\"s\",\"value\":\"{...}\",\"variablesReference\":17}]}");
+    const again = try r.asked("variables");
+    try testing.expectEqual(1, again.len);
+    try testing.expectEqual(17, again[0].object.get("arguments").?.object.get("variablesReference").?.integer);
+}
+
+test "debug session (#326): restart: the adapter's own with the launch arguments, else Unsupported" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try running(&r);
+    try testing.expectError(error.Unsupported, r.s.restart());
+    r.s.client.caps.restart = true;
+    try r.s.restart();
+    try r.pump();
+    const rs = try r.asked("restart");
+    try testing.expectEqualStrings("/bin/t", rs[0].object.get("arguments").?.object.get("arguments").?.object.get("program").?.string);
+}
+
+test "debug session (#326): out of memory taking a stack answer: no leak, and a later end still ends it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try running(&r);
+    try r.send("{{\"seq\":3,\"type\":\"event\",\"event\":\"stopped\",\"body\":{{\"reason\":\"breakpoint\",\"threadId\":1}}}}", .{});
+    const st = (try only(r.a(), try r.f.received(), "stackTrace"))[0];
+    try r.f.send(try std.fmt.allocPrint(r.a(), "{{\"seq\":100,\"type\":\"response\",\"request_seq\":{d},\"success\":true,\"command\":\"stackTrace\",\"body\":{s}}}", .{ st.object.get("seq").?.integer, two_frames }));
+    try r.f.send("{\"seq\":101,\"type\":\"event\",\"event\":\"terminated\"}");
+    r.f.flush();
+    // The pause's arena refuses: the answer fails, the end still goes.
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
+    const p = r.s.paused().?;
+    p.arena.child_allocator = failing.allocator();
+    _ = r.s.poll(r.a(), r.now, &r.bs, &r.out, null) catch {};
+    p.arena.child_allocator = testing.allocator;
+    try r.pump();
+    try testing.expectEqual(1, (try r.asked("disconnect")).len);
+}
+
+test "debug session (#326): an answer for the frame shown before, or for a watch list changed since, dropped" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try running(&r);
+    try r.s.setWatches(&.{ "a", "b" });
+    try stopWith(&r, two_frames);
+    const all = try r.f.received();
+    const sc = (try only(r.a(), all, "scopes"))[0];
+    const ev = try only(r.a(), all, "evaluate");
+    // Another frame before the first's scopes come: they're dropped.
+    try r.s.selectFrame(2);
+    try r.answer(sc, true, "{\"scopes\":[{\"name\":\"Old\",\"variablesReference\":5}]}");
+    try testing.expect(r.s.paused().?.scopes == .loading);
+    // The list changed: "a"'s old answer doesn't land on "b".
+    try r.s.setWatches(&.{"b"});
+    try r.answer(ev[1], true, "{\"result\":\"old b\"}");
+    try r.answer(ev[0], true, "{\"result\":\"old a\"}");
+    try testing.expect(r.s.paused().?.watches[0] == .loading);
 }

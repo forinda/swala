@@ -494,6 +494,25 @@ pub fn markers(v: *View, arena: std.mem.Allocator, theme: zui.Theme, range: line
         try bps.append(arena, bp.line);
     };
     const bp_count = list.items.len - bp_first;
+    // The paused line (#326): an arrow, in a breakpoint's place there
+    // (its label naming both; a click still toggles it).
+    if (@import("debugging.zig").pausedLine(v)) |pl| if (pl.line >= range.first and pl.line < range.end) {
+        const label = try std.fmt.allocPrint(arena, "Paused on line {d}: {s}", .{ pl.line + 1, pl.reason });
+        const color = theme.colors.warningColor();
+        for (list.items[bp_first..]) |*m| {
+            if (m.line != pl.line) continue;
+            m.mark = .{ .icon = zui.icons.lucide.arrow_right };
+            m.color = color;
+            m.label = try std.fmt.allocPrint(arena, "{s}; {s}", .{ label, m.label });
+            break;
+        } else {
+            const at_ = v.lines.start(pl.line);
+            try list.append(arena, .{ .line = pl.line, .mark = .{ .icon = zui.icons.lucide.arrow_right }, .color = color, .label = label });
+            try ranges.append(arena, .{ at_, at_ });
+            try hunks.append(arena, null);
+            try bps.append(arena, null);
+        }
+    };
     // Changes against HEAD (#23): a bar on each line; the first line's a
     // button saying what changed, the rest decoration.
     const count = v.lines.count();
