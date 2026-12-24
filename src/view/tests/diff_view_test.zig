@@ -723,3 +723,40 @@ test "diff view (#486): a file added to the index shows Added; an ignored one sa
     try h.frame();
     _ = nodeOf(&h.ui, .label, "Ignored by git: nothing to compare.") orelse return error.TestNoWhy;
 }
+
+test "diff view (#486 review): Roll back on a new file opened through a shorter linked folder asks about it by its path in the work tree" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try openFixture(&h, &p, &tmp, "same.txt", &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &root_buf)];
+    // A link in /tmp to the fixture's newdir/a: "/tmp/<link>/b.txt" is
+    // shorter than "newdir/a/b.txt" in the work tree.
+    var rnd: [2]u8 = undefined;
+    std.testing.io.random(&rnd);
+    var link_buf: [32]u8 = undefined;
+    const link = try std.fmt.bufPrint(&link_buf, "/tmp/s{x}", .{std.mem.readInt(u16, &rnd, .little)});
+    var target_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.Io.Dir.cwd().symLink(std.testing.io, try std.fmt.bufPrint(&target_buf, "{s}/newdir/a", .{root}), link, .{ .is_directory = true });
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, link) catch {};
+    var file_buf: [64]u8 = undefined;
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&file_buf, "{s}/b.txt", .{link})));
+    try settle(&h);
+    h.view.project.root = root;
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    h.clickNode(.button, "Roll back file");
+    try h.frame();
+    try h.frame();
+    const a = h.view.scm_ask orelse return error.TestNotAsked;
+    try std.testing.expectEqualStrings("newdir/a/b.txt", a.full.items[a.full.items.len - a.rel_len ..]);
+    try std.testing.expect(std.mem.startsWith(u8, a.full.items, root));
+}

@@ -105,6 +105,9 @@ pub fn take(v: *View, o: SourceControl.Outcome) !bool {
 /// Asks about rolling back the one file `full` (`rel` in its work tree,
 /// Source Control's letter `code`): the diff view's Roll back (#486).
 pub fn askOne(v: *View, full: []const u8, rel: []const u8, code: u8) !void {
+    // `Ask.rel` is `full`'s last `rel.len` bytes: only a `full` ending
+    // with `rel` keeps that true.
+    if (!std.mem.endsWith(u8, full, rel)) return v.say(.info, "{s}: its path in the work tree couldn't be told: left as it is.", .{rel});
     return ask(v, .{ .all = false, .code = code }, full, rel);
 }
 

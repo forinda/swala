@@ -865,7 +865,12 @@ fn rollBackNew(v: *View, author: Buffer.Author) !void {
     var c = (@import("../staging.zig").Ctx.open(v.editor.gpa, io, doc.path) catch null) orelse
         return v.say(.info, "{s}: its folder isn't in the repository's work tree.", .{name});
     defer c.deinit();
-    try @import("scm_actions.zig").askOne(v, doc.path, c.rel, 'U');
+    // Asked about by its place in the work tree, not the path it was
+    // opened by (a linked folder's needn't end with `c.rel`).
+    const tree = c.repo.work_tree orelse return;
+    const full = try std.fs.path.join(v.editor.gpa, &.{ tree, c.rel });
+    defer v.editor.gpa.free(full);
+    try @import("scm_actions.zig").askOne(v, full, c.rel, 'U');
 }
 
 fn skipConflict(err: anyerror) !void {
