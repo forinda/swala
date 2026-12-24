@@ -129,7 +129,7 @@ fn compare(gpa: std.mem.Allocator, io: std.Io, inputs: []const Input) error{OutO
         };
         if (in.text == null and std.mem.indexOf(u8, now, "\r\n") != null) crlf = true;
         const text = if (crlf and in.text == null) try lf(a, now) else now;
-        const base_owned = git_marks.readBase(gpa, io, in.path, crlf);
+        const base_owned = git_marks.readBase(gpa, io, in.path, crlf).text;
         defer if (base_owned) |b| gpa.free(b);
         const base = try a.dupe(u8, base_owned orelse "");
         if (binary(base) or binary(text) or std.mem.eql(u8, base, text)) continue;
