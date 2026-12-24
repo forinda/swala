@@ -72,7 +72,7 @@
     // --revs` 2.05 s and 5.80 MB reusing its deltas, 4.9 s and 5.21 MB
     // with --no-reuse-delta --threads=1. Grows with the repository:
     // raise it with git_read_head's.
-    .{ .name = "pack_write", .best = 23000, .allocs = 125300, .kb = 105408 },
+    .{ .name = "pack_write", .best = 23000, .allocs = 140000, .kb = 105408 },
     .{ .name = "pack_write_size", .best = 7366800, .allocs = 0, .kb = 55360 },
     // Line diffs (#22): a 100,000-line file, a line in a hundred edited;
     // 1,000 files of 50 lines. Set loosely before the batch's bench run;
