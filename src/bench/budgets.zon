@@ -38,6 +38,8 @@
     .{ .name = "find_regex_100MB", .best = 3.8, .allocs = 0, .kb = 64 },
     .{ .name = "type_1GB", .best = 13, .allocs = 47, .kb = 20864 },
     .{ .name = "scroll_1GB", .best = 180, .allocs = 661, .kb = 21248 },
+    .{ .name = "hscroll_line_100MB", .best = 13, .allocs = 6, .kb = 10816 },
+    .{ .name = "hscroll_rtl_line_100MB", .best = 8.5, .allocs = 23, .kb = 10944 },
     .{ .name = "memory_open_1GB", .best = 17000, .allocs = 10, .kb = 64 },
     .{ .name = "memory_edited_1GB", .best = 670000, .allocs = 48, .kb = 704 },
     .{ .name = "startup_cold_1MB", .best = 450, .allocs = 2765, .kb = 21632 },

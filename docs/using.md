@@ -369,6 +369,10 @@ instead. A grammar that crashed swala isn't run again until you delete its flag 
   opens with a warning that editing it may damage it.
 - **Large files** open at once, whatever their size: they're mapped, not read, and their lines counted in the
   background (until then the line numbers are hidden and scrolling is by estimate).
+- **Right-to-left text** (Hebrew, Arabic) shows in reading order, with carets, selections and clicks where its letters
+  are. On a line longer than 4 KiB only the part in view is laid out. Where that can't be done (a right-to-left run
+  longer than about 256 columns, or brackets opened or closed outside the part in view, as in minified JSON), the
+  letters still show in reading order but carets, selections and clicks go by column, in the order the text is stored.
 - **Quitting with unsaved changes** asks nothing while `hot_exit` is on (the default) and a folder is open: they come
   back with the folder next time, and they're backed up two seconds after you stop typing, so a crash or a kill keeps
   them too. With it off, or with no folder open (a file opened on its own has no session to keep it), quitting asks
