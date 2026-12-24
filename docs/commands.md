@@ -143,5 +143,5 @@ The protocol is JSON-RPC 2.0, one message per line: `list_commands`, and `run_co
 `author` (a number: an agent's edits are its own, undone separately from yours), and `info`: the running swala's rows
 of `swala --info`, each `{"key", "label", "value"}`. Any program can speak it. A few
 commands are only for the person at the window and refused here, whatever author is named: `trust_folder`,
-`toggle_terminal`, `new_terminal`, `new_terminal_with_profile` and `kill_terminal` (a terminal is a shell taking the
-keys).
+`toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `kill_terminal`, `toggle_panel` and
+`toggle_maximized_panel` (a terminal is a shell taking the keys, and the panel may come back on it).

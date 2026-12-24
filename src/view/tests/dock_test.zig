@@ -364,3 +364,21 @@ test "dock (#369): with the panel hidden its tabs are gone; one region, one tab 
     try std.testing.expectEqual(1, count(&h, .tab_panel));
     try std.testing.expect(nodeOf(&h.ui, .region, "Panel") != null);
 }
+
+test "dock (#369 security review): an agent's toggle_panel or toggle_maximized_panel can't bring back the terminal (a shell taking the keys)" {
+    var h: Harness = undefined;
+    try h.init("x\n");
+    defer h.deinit();
+    try h.w.resize(800, 500, 1);
+    dock.restore(&h.view, dock.parseSaved("terminal").?);
+    try h.frame();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const commands = @import("../../commands.zig");
+    for ([_][]const u8{ "toggle_panel", "toggle_maximized_panel" }) |name| {
+        try std.testing.expectError(error.NotAllowed, commands.run(&h.view, arena.allocator(), 7, name, null));
+        try h.frame();
+        try std.testing.expect(!h.view.terminals.shown);
+        try std.testing.expectEqual(0, h.view.terminals.list.items.len);
+    }
+}
