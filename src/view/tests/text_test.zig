@@ -160,6 +160,7 @@ test "swala runs headless: draws a file, and a scroll moves it" {
     defer editor.deinit();
     var view = try View.init(gpa, &faces, &editor);
     defer view.deinit();
+    bare(&view);
     var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
     defer w.close();
     try ui.run(std.testing.io, &w, &view, View.build);
@@ -185,6 +186,7 @@ test "set_option changes the view: no line numbers hides the gutter, the tab wid
     defer editor.deinit();
     var view = try View.init(gpa, &faces, &editor);
     defer view.deinit();
+    bare(&view);
     defer lines.setTabWidth(4);
     try runJsonForTest(&view, "{\"set_option\": {\"name\": \"line_numbers\", \"value\": false}}");
     try runJsonForTest(&view, "{\"set_option\": {\"name\": \"tab_width\", \"value\": 2}}");
@@ -216,6 +218,7 @@ test "a key bound to set_option in keymap.json changes the option" {
     defer editor.deinit();
     var view = try View.init(gpa, &faces, &editor);
     defer view.deinit();
+    bare(&view);
     defer lines.setTabWidth(4);
     try std.testing.expectEqual(0, try view.keymap.apply("{ \"ctrl+l\": { \"set_option\": { \"name\": \"line_numbers\", \"value\": false } } }", "keymap.json"));
     var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
@@ -237,6 +240,7 @@ test "swala draws in the Ui's theme: light shows light" {
     defer editor.deinit();
     var view = try View.init(gpa, &faces, &editor);
     defer view.deinit();
+    bare(&view);
     var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
     defer w.close();
     try ui.run(std.testing.io, &w, &view, View.build);
@@ -256,6 +260,7 @@ test "swala describes itself: window, line numbers, and which lines the text sho
     defer editor.deinit();
     var view = try View.init(gpa, &faces, &editor);
     defer view.deinit();
+    bare(&view);
     var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
     defer w.close();
     try ui.run(std.testing.io, &w, &view, View.build);
@@ -292,6 +297,7 @@ test "before a big file's lines are counted, swala scrolls by estimate and shows
     @import("../../rope.zig").forgetCounts(&editor.buffer.text);
     var view = try View.init(gpa, &faces, &editor);
     defer view.deinit();
+    bare(&view);
     var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
     defer w.close();
     try ui.run(std.testing.io, &w, &view, View.build);
@@ -877,4 +883,12 @@ test "#441: Ctrl+D selects the word at the caret, then adds its next occurrence;
     h.key(.d, .{ .ctrl = true });
     try h.frame();
     try std.testing.expectEqual(@as(usize, 3), (try h.view.editor.selectionsOf(Buffer.local)).list.items.len);
+}
+
+/// The text alone: zui draws the interface in its bundled sans when a
+/// `Ui` has no faces (forinda/z-ui#889), so the bars are turned off.
+fn bare(v: *View) void {
+    v.title_row_shown = false;
+    v.activity_bar_shown = false;
+    v.status_bar_shown = false;
 }

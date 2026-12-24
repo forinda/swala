@@ -25,7 +25,7 @@
 
 ## Platforms
 
-Linux (Wayland) today; Windows and macOS come with zui v1.0.
+Linux (Wayland or X11) today; Windows and macOS come with zui v1.0.
 
 
 ## Installing

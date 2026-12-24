@@ -280,6 +280,16 @@ test "debugging (#326): a stop shows its file with the caret at its line and UTF
     try std.testing.expectEqual(.running, (try debugging.of(&r.h.view)).session.state);
     // F5 while running: nothing to continue, said; stopped, it continues.
     _ = try r.stopAt(1, 1);
+    // The menus still open by Alt+letter while debugging; only F10 is
+    // the debugger's (forinda/z-ui#934).
+    r.h.key(.f, .{ .alt = true });
+    try r.h.frame();
+    try std.testing.expect(harness.nodeOf(&r.h.ui, .menuitem, "Save") != null);
+    // Escape closes the menu, a second leaves the bar.
+    r.h.key(.escape, .{});
+    try r.h.frame();
+    r.h.key(.escape, .{});
+    try r.h.frame();
     r.h.key(.f5, .{});
     try std.testing.expect(has(try r.serve(&.{}), "continue"));
     r.h.key(.f5, .{ .shift = true });

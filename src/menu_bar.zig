@@ -315,9 +315,9 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
         count = shown + 1;
     }
     const first_node = f.semantics.nodes.items.len;
-    // ponytail: the bar's keys all off while debugging (F10 steps);
-    // F10 alone once zui's menuBar has an option for it (forinda/z-ui#934).
-    const choice = try zui.widgets.menuBar(f, @src(), rect, built[0..count], .{ .label = "Main Menu", .keys = state.debug == .idle });
+    // F10 the debugger's while debugging (Step Over); Alt and
+    // Alt+letter still the bar's.
+    const choice = try zui.widgets.menuBar(f, @src(), rect, built[0..count], .{ .label = "Main Menu", .f10 = state.debug == .idle });
     // Its title is read as "More", not as the ellipsis.
     for (f.semantics.nodes.items[first_node..]) |*n| if (n.role == .menuitem and std.mem.eql(u8, n.label, more_title)) {
         n.label = "More";

@@ -3,9 +3,12 @@
 When reporting a problem, paste what `swala --info` prints (or Help › About swala's **Copy**): the version, the build
 and your system in a few lines.
 
-- **"XDG_RUNTIME_DIR is not set" or "WAYLAND_DISPLAY is not set"**: there's no Wayland session where you ran it (SSH,
-  a TTY, a container, an X11 session). Run it in your desktop session. The second line of each message says what to
-  do.
+- **"XDG_RUNTIME_DIR is not set, nor DISPLAY" or "neither WAYLAND_DISPLAY nor DISPLAY is set"**: there's no desktop
+  session where you ran it (SSH, a TTY, a container). Run it in your desktop session. The second line of each message
+  says what to do.
+- **"cannot open a window on the X server at ..."**: with no Wayland session swala opens on the X server `DISPLAY`
+  names, and that one isn't running or won't let swala in (`xauth`). `ZUI_BACKEND=x11` or `ZUI_BACKEND=wayland` picks
+  one of the two whatever the session.
 - **"there is no Wayland socket at ..." or "nothing answers at the Wayland socket ..."**: `WAYLAND_DISPLAY` names a
   socket no compositor runs at (one that stopped, another session's). Set it to your session's socket (in
   `$XDG_RUNTIME_DIR`, `wayland-0` for most), or restart your session.
