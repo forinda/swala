@@ -159,7 +159,7 @@ test "a right-to-left segment wider than its columns pushes the next tab segment
     // Columns half a glyph wide: three letters (3 glyphs wide) pass the
     // tab stop at column 4 (2 glyphs).
     const text = "\u{5d0}\u{5d1}\u{5d2}\tz";
-    const laid = try layOut(&f, &faces, text, 14, digit / 2);
+    const laid = try layOut(&f, &faces, text, 0, 14, digit / 2);
     const tab = laid.run.glyphs[3];
     const z = laid.run.glyphs[4];
     try std.testing.expectApproxEqAbs(3 * digit, tab.x, 0.01);
@@ -177,7 +177,7 @@ test "a click on right-to-left text after a tab lands on the cluster drawn there
     try std.testing.expectEqual(.{ 4, 4 }, h.range(0));
 }
 
-test "a right-to-left line one byte past the layout limit is drawn and clicked by column alike" {
+test "a right-to-left line one byte past the layout limit is laid out from the part in view: drawn and clicked alike" {
     const gpa = std.testing.allocator;
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(gpa);
@@ -194,6 +194,211 @@ test "a right-to-left line one byte past the layout limit is drawn and clicked b
     const f = try h.built();
     const carets = rectsOf(&f, f.theme.colors.caret, &buf);
     try std.testing.expectEqual(@round(h.colX(3)), carets[0].x);
+}
+
+test "#333: safe cuts: a line's ends, before a left-to-right letter's cluster; not after a tab alone" {
+    const t = "a\u{5d0} (1,\tb\u{301}c";
+    // a | alef | space | ( | 1 | , | tab | b+acute | c: bytes 0, 1, 3,
+    // 4, 5, 6, 7, 8 (acute at 9), 11.
+    const yes = [_]usize{ 0, 8, 11, t.len };
+    const no = [_]usize{ 1, 3, 4, 5, 6, 7, 9 };
+    // After a tab, before a neutral: N1 reads on past the tab.
+    try std.testing.expect(!draw.safeCut(",\t,", 2));
+    for (yes) |i| try std.testing.expect(draw.safeCut(t, i));
+    for (no) |i| try std.testing.expect(!draw.safeCut(t, i));
+}
+
+test "#333: a window's cuts are the nearest safe ones outside the columns asked; none in reach, none" {
+    //          0123456789...
+    const t = "ab \u{5d0}\u{5d1} cd \u{5d2}\u{5d3} ef";
+    // Columns 4..5 (bet, space): cut before "cd" (col 6)? No: the last
+    // safe cut at or before 4 is before "b" (col 1); the first at or
+    // after 5 is before "c" (col 6).
+    const w = draw.window(t, 0, true, true, 4, 5).?;
+    try std.testing.expectEqual(@as(usize, 1), w.from);
+    try std.testing.expectEqual(@as(usize, 1), w.col);
+    try std.testing.expectEqualStrings("b \u{5d0}\u{5d1} ", t[w.from..w.to]);
+    // The line's ends count only when the text reaches them.
+    const all = draw.window(t, 0, true, true, 0, 100).?;
+    try std.testing.expectEqual(@as(usize, 0), all.from);
+    try std.testing.expectEqual(t.len, all.to);
+    try std.testing.expect(draw.window(t, 0, true, false, 0, 100) == null);
+    // Hebrew alone: no cut but the line's start, nothing on the right.
+    try std.testing.expect(draw.window("\u{5d0}\u{5d1}\u{5d2}\u{5d3}", 0, true, false, 1, 2) == null);
+    // From column 8, counted through a tab: the cut before "y" is at
+    // column 16.
+    const tw = draw.window("z\u{5d0}\ty\u{5d1}", 8, false, false, 8, 12).?;
+    try std.testing.expectEqual(@as(usize, 0), tw.from);
+    try std.testing.expectEqual(@as(usize, 8), tw.col);
+    try std.testing.expectEqualStrings("z\u{5d0}\t", "z\u{5d0}\ty\u{5d1}"[tw.from..tw.to]);
+}
+
+test "#333: a window between safe cuts is laid out as the whole line lays it out" {
+    const font = try zui.Font.parse(zui.fonts.mono);
+    var ui = zui.Ui.init(std.testing.allocator);
+    defer ui.deinit();
+    var faces: [1]zui.text.Face = undefined;
+    _ = try testView(&ui, &font, &faces);
+    const cw = zui.text.width(&faces, "0", 14);
+    const alphabet = [_][]const u8{ "a", "b", " ", "\u{5d0}", "\u{5d1}", "\u{628}", "1", "2", "(", ")", "[", "]", ",", "\t", "\u{301}" };
+    var prng: std.Random.DefaultPrng = .init(333);
+    const rand = prng.random();
+    var buf: [256]u8 = undefined;
+    for (0..300) |_| {
+        var f = try ui.begin(800, 100, 1);
+        defer f.end() catch {};
+        var n: usize = 0;
+        var after_letter = false;
+        for (0..rand.intRangeAtMost(usize, 1, 40)) |_| {
+            var piece = alphabet[rand.uintLessThan(usize, alphabet.len)];
+            // A mark only on a letter: alone it's a column of no width
+            // (the column count's own quirk, not bidi's).
+            if (piece[0] == 0xcc and !after_letter) piece = "a";
+            after_letter = piece[0] == 'a' or piece[0] == 'b' or piece[0] == 0xd7 or piece[0] == 0xd8;
+            @memcpy(buf[n..][0..piece.len], piece);
+            n += piece.len;
+        }
+        const t = buf[0..n];
+        const whole = try layOut(&f, &faces, t, 0, 14, cw);
+        const cols = @import("../../lines.zig").columns(t);
+        // Every window asked for: laid out as the whole line lays it out.
+        for (0..cols + 1) |lo| for (lo..cols + 1) |hi| {
+            const w = draw.window(t, 0, true, true, lo, hi) orelse continue;
+            const part = try layOut(&f, &faces, t[w.from..w.to], w.col, 14, cw);
+            const x0 = @as(f32, @floatFromInt(w.col)) * cw;
+            for (part.run.glyphs) |g| {
+                const whole_g = for (whole.run.glyphs) |wg| {
+                    if (wg.byte == w.from + g.byte and wg.glyph == g.glyph) break wg;
+                } else return error.TestGlyphMissing;
+                std.testing.expectApproxEqAbs(whole_g.x, x0 + g.x, 0.01) catch |e| {
+                    std.debug.print("line {any} window {d}..{d}\n", .{ t, w.from, w.to });
+                    return e;
+                };
+            }
+        };
+    }
+}
+
+/// A line of about `n` bytes: Hebrew and Latin words, alternating.
+fn longMixed(gpa: std.mem.Allocator, n: usize) ![]u8 {
+    var t: std.ArrayList(u8) = .empty;
+    errdefer t.deinit(gpa);
+    while (t.items.len < n) try t.appendSlice(gpa, "\u{5e9}\u{5dc}\u{5d5}\u{5dd} abc ");
+    return t.toOwnedSlice(gpa);
+}
+
+/// The selection's rects when `from`..`to` is selected.
+fn selRects(h: *Harness, from: usize, to: usize, buf: []zui.DrawList.Rect) ![]zui.DrawList.Rect {
+    try h.editor.run(Buffer.local, .{ .select = .{ .tail = from, .head = to } });
+    const f = try h.built();
+    return rectsOf(&f, f.theme.colors.selection, buf);
+}
+
+test "#333: a right-to-left line past the layout limit, scrolled to its middle: its words right to left, the caret where its glyphs are" {
+    const gpa = std.testing.allocator;
+    const text = try longMixed(gpa, 20 << 10);
+    defer gpa.free(text);
+    var h: Harness = undefined;
+    try h.init(text);
+    defer h.deinit();
+    // A Hebrew word in the middle (words of 13 bytes), scrolled to by
+    // the keys; the caret after its first letter.
+    const w0 = 13 * 770;
+    try std.testing.expectEqual(@as(u8, 0xd7), text[w0]);
+    try h.editor.run(Buffer.local, .{ .select = .{ .tail = w0 + 4, .head = w0 + 4 } });
+    h.key(.left, .{});
+    try h.frame();
+    try std.testing.expectEqual(w0 + 2, h.caret());
+    var buf: [8]zui.DrawList.Rect = undefined;
+    // Its first letter drawn right of its last (by column it'd be left).
+    const first = (try selRects(&h, w0, w0 + 2, &buf))[0];
+    const last = (try selRects(&h, w0 + 6, w0 + 8, &buf))[0];
+    try std.testing.expect(first.x > last.x);
+    // The caret after the first letter: at that letter's left edge.
+    try h.editor.run(Buffer.local, .{ .select = .{ .tail = w0 + 2, .head = w0 + 2 } });
+    const f = try h.built();
+    const carets = rectsOf(&f, f.theme.colors.caret, &buf);
+    try std.testing.expectEqual(1, carets.len);
+    try std.testing.expectEqual(@round(first.x), carets[0].x);
+}
+
+test "#333: a click on a long right-to-left line lands on the cluster drawn under it" {
+    const gpa = std.testing.allocator;
+    const text = try longMixed(gpa, 20 << 10);
+    defer gpa.free(text);
+    var h: Harness = undefined;
+    try h.init(text);
+    defer h.deinit();
+    const w0 = 13 * 800;
+    try h.editor.run(Buffer.local, .{ .select = .{ .tail = w0 + 1, .head = w0 + 1 } });
+    h.key(.left, .{});
+    try h.frame();
+    var buf: [8]zui.DrawList.Rect = undefined;
+    // Just inside the word's left edge: its last letter, drawn there.
+    const word = (try selRects(&h, w0, w0 + 8, &buf))[0];
+    h.click(.{ .x = word.x + 0.25 * h.view.geometry.column_w, .y = word.y + word.h / 2 });
+    try h.frame();
+    const got = h.range(0)[0];
+    try std.testing.expect(got == w0 + 6 or got == w0 + 8);
+}
+
+test "#333: a long right-to-left line ending in CRLF is laid out to its end" {
+    const gpa = std.testing.allocator;
+    const line = try longMixed(gpa, 20 << 10);
+    defer gpa.free(line);
+    // Ending in a Hebrew word: no safe cut after it but the line's end.
+    const text = try std.mem.concat(gpa, u8, &.{ line, "\u{5d0}\u{5d1}\r\nx" });
+    defer gpa.free(text);
+    var h: Harness = undefined;
+    try h.init(text);
+    defer h.deinit();
+    try h.frame();
+    const end = line.len + 4;
+    var f = try h.ui.begin(300, 120, 1);
+    const cols = @import("../../lines.zig").columns(text[0..end]);
+    const laid = (try h.view.laidAround(&f, 0, cols - 10, cols, h.view.textSize(), h.view.geometry.column_w)) orelse return error.TestNotLaidOut;
+    try std.testing.expect(laid.ends);
+    try std.testing.expectEqual(end, laid.at + laid.text.len);
+    try f.end();
+}
+
+test "#333: one right-to-left run longer than the reach is drawn by column" {
+    const gpa = std.testing.allocator;
+    var t: std.ArrayList(u8) = .empty;
+    defer t.deinit(gpa);
+    while (t.items.len < 100 << 10) try t.appendSlice(gpa, "\u{5d0}");
+    var h: Harness = undefined;
+    try h.init(t.items);
+    defer h.deinit();
+    const at = 2 * 20_000;
+    try h.editor.run(Buffer.local, .{ .select = .{ .tail = at + 2, .head = at + 2 } });
+    h.key(.left, .{});
+    try h.frame();
+    const f = try h.built();
+    var buf: [8]zui.DrawList.Rect = undefined;
+    const carets = rectsOf(&f, f.theme.colors.caret, &buf);
+    try std.testing.expectEqual(1, carets.len);
+    try std.testing.expectEqual(@round(h.colX(20_000)), carets[0].x);
+}
+
+test "#333: a small horizontal scroll keeps the window's text (zui's run cache)" {
+    const gpa = std.testing.allocator;
+    const text = try longMixed(gpa, 20 << 10);
+    defer gpa.free(text);
+    var h: Harness = undefined;
+    try h.init(text);
+    defer h.deinit();
+    try h.frame();
+    var f = try h.ui.begin(300, 120, 1);
+    const a = (try h.view.laidAround(&f, 0, 5000, 5030, h.view.textSize(), h.view.geometry.column_w)).?;
+    const b = (try h.view.laidAround(&f, 0, 5003, 5033, h.view.textSize(), h.view.geometry.column_w)).?;
+    try std.testing.expectEqual(a.at, b.at);
+    try std.testing.expectEqual(a.text.len, b.text.len);
+    try std.testing.expect(!a.ends);
+    // Columns 5000..5030 inside it.
+    try std.testing.expect(a.x0 <= 5000 * h.view.geometry.column_w);
+    try std.testing.expect(a.x0 + a.run.width >= 5030 * h.view.geometry.column_w);
+    try f.end();
 }
 
 test "an Alt+click keeps the edge clicked for the cursor it adds" {

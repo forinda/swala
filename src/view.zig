@@ -551,6 +551,10 @@ pub const View = struct {
     /// Ctrl+K Ctrl+I asked for the keys to go into it.
     hover_label: zui.Id = .none,
     hover_focus: bool = false,
+    /// The columns the last frame drew (first, last): a click or a
+    /// reveal in them asks for the window drawn, so it lands where the
+    /// glyphs were drawn (`windowCols`).
+    shown_cols: [2]usize = .{ 0, 0 },
 
     pub const SaveAs = struct { id: u32, doc: *Document };
 
@@ -601,24 +605,39 @@ pub const View = struct {
     pub const Syntax = struct { highlights: *highlight.Highlights, background: ?*Background };
 
     pub const max_rows = 512;
-    /// A view mark and a caret (or click) mark for every row shown.
-    pub const max_marks = 2 * max_rows;
+    /// A view mark, a caret (or click) mark and a window mark for every
+    /// row shown.
+    pub const max_marks = 3 * max_rows;
     /// Lines shorter than this are walked from their start: no mark.
     pub const mark_after = 4096;
     /// Lines with right-to-left text up to this long (bytes) are laid
-    /// out whole (`Laid`); longer ones go by column.
-    // ponytail: past it, right-to-left text is drawn in visual order per
-    // tab segment but carets, selections and clicks go by logical
-    // column; laying out only the part in view (from a mark) would lift
-    // the limit.
+    /// out whole (`Laid`); past it, the part around the view, between
+    /// safe cuts (`draw.window`, #333), from a `.window` mark.
+    // ponytail: with no safe cut within `window_reach` columns (one
+    // right-to-left run longer than that, or brackets open across it)
+    // the line is drawn by column: carets, selections and clicks by
+    // logical column. Reading on to the run's ends would lift it. A
+    // window starts at its cut's column: glyphs before it wider than
+    // their columns (a proportional fallback) and the tab stops they
+    // push aren't carried into it (#333 D3).
     pub const max_laid = mark_after;
+    /// Columns read past the view on each side before the cuts are
+    /// looked for, so a ligature split by a cut is out of view.
+    pub const window_margin = 32;
+    /// The window's columns asked for rounded to this: a small scroll
+    /// keeps its text, and zui's run cache.
+    pub const window_quantum = 64;
+    /// How far past those a safe cut is looked for (columns).
+    pub const window_reach = 256;
+    /// Most bytes a window lays out.
+    pub const max_window = 16 << 10;
 
     /// Column `col` of the line starting at `start` begins `at` bytes in,
     /// at a cluster boundary. A line keeps one of each kind: where the
     /// view's left edge is, and where the caret or a click was, so one
     /// doesn't push out the other.
     pub const Mark = struct { start: usize, col: usize, at: usize, kind: Kind = .view };
-    pub const Kind = enum { view, point };
+    pub const Kind = enum { view, point, window };
 
     pub const Geometry = struct {
         /// x of column 0 and y of line 0's top, scrolled (pixels). y is
@@ -727,7 +746,7 @@ pub const View = struct {
     pub const caretsOn = text_pane.caretsOn;
     pub const reveal = text_pane.reveal;
     pub const placeOf = text_pane.placeOf;
-    pub const laidLine = text_pane.laidLine;
+    pub const laidAround = text_pane.laidAround;
     pub const colorsOf = text_pane.colorsOf;
     pub const contrasted = text_pane.contrasted;
     const colorsIn = text_pane.colorsIn;
