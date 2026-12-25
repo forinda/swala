@@ -312,12 +312,18 @@ fn toolLocations(t: *Thread, a: std.mem.Allocator, v: std.json.Value) error{OutO
     return out.items;
 }
 
-/// An absolute path of at most `max_path` bytes, nothing in it but
-/// printable characters.
+/// An absolute path of at most `max_path` bytes of UTF-8, nothing in it
+/// but printable characters: no controls, no bidi ones to spoof its name.
 fn goodPath(path: []const u8) bool {
     if (path.len == 0 or path.len > max_path or path[0] != '/') return false;
-    for (path) |b| if (b < 0x20 or b == 0x7f) return false;
+    const view = std.unicode.Utf8View.init(path) catch return false;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |cp| if (cp < 0x20 or (cp >= 0x7f and cp < 0xa0) or bidi(cp)) return false;
     return true;
+}
+
+fn bidi(cp: u21) bool {
+    return (cp >= 0x202a and cp <= 0x202e) or (cp >= 0x2066 and cp <= 0x2069);
 }
 
 fn copyContent(a: std.mem.Allocator, from: []const Content) error{OutOfMemory}![]const Content {
@@ -415,8 +421,7 @@ fn cleanInto(gpa: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8, 
         const dc = utf8.decode(text[i..]);
         i += dc.len;
         const cp = dc.cp;
-        const bidi = (cp >= 0x202a and cp <= 0x202e) or (cp >= 0x2066 and cp <= 0x2069);
-        if ((cp < 0x20 and cp != '\n' and cp != '\t') or cp == 0x7f or (cp >= 0x80 and cp < 0xa0) or bidi) continue;
+        if ((cp < 0x20 and cp != '\n' and cp != '\t') or cp == 0x7f or (cp >= 0x80 and cp < 0xa0) or bidi(cp)) continue;
         var buf: [4]u8 = undefined;
         const n = std.unicode.utf8Encode(cp, &buf) catch continue;
         if (out.items.len - start + n > room) {
@@ -507,7 +512,7 @@ test "thread (#512): a tool call's updates merge into it by id; content replaced
     var t: Thread = .init(testing.allocator);
     defer t.deinit();
     try applyAll(&t,
-        \\{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Edit\na.zig","kind":"edit","status":"pending","content":[{"type":"diff","path":"/p/a.zig","oldText":"a","newText":"b"},{"type":"content","content":{"type":"text","text":"ok"}}],"locations":[{"path":"/p/a.zig","line":3},{"path":"rel/x"}]}
+        \\{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Edit\na.zig","kind":"edit","status":"pending","content":[{"type":"diff","path":"/p/a.zig","oldText":"a","newText":"b"},{"type":"content","content":{"type":"text","text":"ok"}}],"locations":[{"path":"/p/a.zig","line":3},{"path":"rel/x"},{"path":"/p/\u202egpj.zig"},{"path":"/p/\u0085x"}]}
         \\{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"in_progress"}
     );
     try testing.expectEqual(1, t.entries.items.len);
@@ -519,7 +524,7 @@ test "thread (#512): a tool call's updates merge into it by id; content replaced
     try testing.expectEqualStrings("b", tool.content[0].diff.new);
     try testing.expectEqualStrings("a", tool.content[0].diff.old.?);
     try testing.expectEqualStrings("ok", tool.content[1].text);
-    // A relative path left out.
+    // A relative path left out; so are ones with bidi or C1 controls.
     try testing.expectEqual(1, tool.locations.len);
     try testing.expectEqual(3, tool.locations[0].line.?);
 

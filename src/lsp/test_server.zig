@@ -138,7 +138,7 @@ pub const Fake = struct {
     }
 
     /// Reads what the client wrote; true when anything came.
-    fn drain(f: *Fake) !bool {
+    pub fn drain(f: *Fake) !bool {
         if (f.in < 0 or f.deaf) return false;
         var buf: [64 << 10]u8 = undefined;
         var any = false;

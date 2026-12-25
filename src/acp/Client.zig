@@ -284,7 +284,8 @@ pub fn start(c: *Client, launcher: Launch, argv: []const []const u8) (LaunchErro
             c.close();
             return error.OutOfMemory;
         },
-        error.TooMany, error.NotReady => unreachable, // the first request
+        error.NotReady => {}, // gone already: told
+        error.TooMany => unreachable, // the first request
     };
 }
 
@@ -390,6 +391,8 @@ pub fn wantsWrite(c: *const Client) bool {
 /// given up, and how the session ended told.
 pub fn tick(c: *Client, now_ms: i64, out: *std.ArrayList(Heard), arena: std.mem.Allocator) error{OutOfMemory}!void {
     defer c.tell(arena, out) catch {};
+    // A line left by running out of memory (`take`), handled again.
+    if (c.state != .dead and c.scanned < c.in.items.len) try c.take(arena, "", out);
     var i: usize = 0;
     while (i < c.pending.count()) {
         const id = c.pending.keys()[i];
@@ -401,10 +404,13 @@ pub fn tick(c: *Client, now_ms: i64, out: *std.ArrayList(Heard), arena: std.mem.
             continue;
         }
         const call = p.call;
-        c.pending.orderedRemoveAt(i);
+        const timeout_ms = p.timeout_ms;
         if (call == .initialize) return c.finish("the agent didn't answer initialize in time");
-        log.info("{s} ({d}) not answered in {d} ms; given up", .{ call.method(), id, p.timeout_ms });
-        try out.append(arena, .{ .timed_out = .{ .request = id, .call = call } });
+        // Room first: out of memory keeps it waiting, given up next frame.
+        try out.ensureUnusedCapacity(arena, 1);
+        c.pending.orderedRemoveAt(i);
+        log.info("{s} ({d}) not answered in {d} ms; given up", .{ call.method(), id, timeout_ms });
+        out.appendAssumeCapacity(.{ .timed_out = .{ .request = id, .call = call } });
     }
 }
 
@@ -448,17 +454,18 @@ pub fn take(c: *Client, arena: std.mem.Allocator, bytes: []const u8, out: *std.A
             return;
         };
         const line = std.mem.trimEnd(u8, c.in.items[from..nl], "\r");
+        if (line.len > max_line) return c.finish("the agent sent a line too long");
+        // Out of memory leaves the line where it was: `tick` takes it again.
+        if (std.mem.trim(u8, line, " \t").len > 0) try c.handle(arena, line, out);
         from = nl + 1;
         c.scanned = from;
-        if (line.len > max_line) return c.finish("the agent sent a line too long");
-        if (std.mem.trim(u8, line, " \t").len == 0) continue;
-        try c.handle(arena, line, out);
     }
 }
 
-/// Writes what waits, to where it would block. An agent gone, or one not
-/// reading while `out_limit` waits, ends the session.
+/// Writes what waits, to where it would block. An agent gone, or one
+/// taking none of it while past `out_limit` waits, ends the session.
 pub fn writable(c: *Client) void {
+    const from = c.written;
     while (c.state != .dead and c.written < c.out.items.len) {
         const left = c.out.items[c.written..];
         const rc = linux.write(c.to, left.ptr, left.len);
@@ -472,7 +479,7 @@ pub fn writable(c: *Client) void {
     if (c.written == c.out.items.len) {
         c.out.clearRetainingCapacity();
         c.written = 0;
-    } else if (c.out.items.len - c.written > c.out_limit) {
+    } else if (c.written == from and c.out.items.len - c.written > c.out_limit) {
         c.finishFmt("the agent stopped reading ({d} bytes waiting)", .{c.out.items.len - c.written});
     }
 }
@@ -488,6 +495,8 @@ pub fn close(c: *Client) void {
     c.to = -1;
     c.from = -1;
     if (c.pid) |pid| {
+        // ponytail: the agent alone, not what it started (`npx` wrappers'
+        // children see stdin close); its own process group when #514 spawns.
         _ = linux.kill(pid, .KILL);
         var status: i32 = 0;
         while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {}
@@ -512,12 +521,20 @@ pub fn why(c: *const Client) []const u8 {
 }
 
 fn finish(c: *Client, text: []const u8) void {
-    const n = @min(text.len, max_why);
-    @memcpy(c.why_buf[0..n], text[0..n]);
-    c.why_len = n;
+    const kept = cut(text, max_why);
+    @memcpy(c.why_buf[0..kept.len], kept);
+    c.why_len = kept.len;
     log.warn("agent: {s}; stopped", .{text});
     c.close();
     c.told = true;
+}
+
+/// `text`'s first `n` bytes at most, never ending inside a character.
+fn cut(text: []const u8, n: usize) []const u8 {
+    if (text.len <= n) return text;
+    var end = n;
+    while (end > 0 and text[end] & 0xc0 == 0x80) end -= 1;
+    return text[0..end];
 }
 
 fn finishFmt(c: *Client, comptime fmt: []const u8, args: anytype) void {
@@ -548,6 +565,8 @@ fn send(c: *Client, call: Call, params: anytype, timeout_ms: u32) RequestError!u
     defer body.deinit();
     std.json.Stringify.value(.{ .jsonrpc = "2.0", .id = id, .method = call.method(), .params = params }, .{ .emit_null_optional_fields = false }, &body.writer) catch return error.OutOfMemory;
     try c.queue(body.written());
+    // Writing it found the agent gone: told by `tell`, nothing waits.
+    if (c.state == .dead) return error.NotReady;
     c.next_id += 1;
     c.pending.putAssumeCapacity(id, .{ .call = call, .timeout_ms = timeout_ms });
     return id;
@@ -680,13 +699,16 @@ fn response(c: *Client, arena: std.mem.Allocator, id: std.json.Value, msg: std.j
     if (id != .integer or id.integer < 1) return log.debug("an answer to none of swala's; dropped", .{});
     const n: u64 = @intCast(id.integer);
     // Not waited for: given up already, or never asked.
-    const kv = c.pending.fetchOrderedRemove(n) orelse return log.debug("an answer to {d}, not waited for; dropped", .{n});
-    const call = kv.value.call;
+    const call = (c.pending.get(n) orelse return log.debug("an answer to {d}, not waited for; dropped", .{n})).call;
+    // All that can run out of memory done before the request is taken:
+    // out of memory leaves it waiting and the line to be handled again.
+    try out.ensureUnusedCapacity(arena, 1);
+    defer _ = c.pending.orderedRemove(n);
     if (get(msg, "error")) |e| {
         const err_code = if (get(e, "code")) |x| (if (x == .integer) x.integer else code.internal) else code.internal;
         const message = try oneLine(arena, str(e, "message") orelse "");
-        if (call == .initialize) return c.finishFmt("the agent refused to start: {s}", .{message[0..@min(message.len, 100)]});
-        return out.append(arena, .{ .failed = .{ .request = n, .call = call, .code = err_code, .message = message } });
+        if (call == .initialize) return c.finishFmt("the agent refused to start: {s}", .{cut(message, 100)});
+        return out.appendAssumeCapacity(.{ .failed = .{ .request = n, .call = call, .code = err_code, .message = message } });
     }
     const result = get(msg, "result") orelse .null;
     switch (call) {
@@ -719,21 +741,21 @@ fn response(c: *Client, arena: std.mem.Allocator, id: std.json.Value, msg: std.j
             const info = get(result, "agentInfo") orelse .null;
             const agent = try oneLine(arena, str(info, "title") orelse str(info, "name") orelse "");
             c.state = .ready;
-            return out.append(arena, .{ .ready = .{ .caps = c.caps, .auth = auth.items, .agent = agent } });
+            return out.appendAssumeCapacity(.{ .ready = .{ .caps = c.caps, .auth = auth.items, .agent = agent } });
         },
         .new_session => {
             const sid = str(result, "sessionId") orelse "";
             if (sid.len == 0 or sid.len > max_id)
-                return out.append(arena, .{ .failed = .{ .request = n, .call = call, .code = code.internal, .message = "the agent's session has no id swala can use" } });
-            return out.append(arena, .{ .session = .{ .request = n, .id = sid, .result = result } });
+                return out.appendAssumeCapacity(.{ .failed = .{ .request = n, .call = call, .code = code.internal, .message = "the agent's session has no id swala can use" } });
+            return out.appendAssumeCapacity(.{ .session = .{ .request = n, .id = sid, .result = result } });
         },
-        .load_session => return out.append(arena, .{ .session = .{ .request = n, .id = "", .result = result } }),
+        .load_session => return out.appendAssumeCapacity(.{ .session = .{ .request = n, .id = "", .result = result } }),
         .prompt => {
             const reason = str(result, "stopReason") orelse "";
             const stop = std.meta.stringToEnum(StopReason, reason) orelse .other;
-            return out.append(arena, .{ .turn_ended = .{ .request = n, .stop = if (stop == .other and reason.len == 0) .end_turn else stop } });
+            return out.appendAssumeCapacity(.{ .turn_ended = .{ .request = n, .stop = if (stop == .other and reason.len == 0) .end_turn else stop } });
         },
-        .authenticate, .set_mode => return out.append(arena, .{ .answered = .{ .request = n, .call = call } }),
+        .authenticate, .set_mode => return out.appendAssumeCapacity(.{ .answered = .{ .request = n, .call = call } }),
     }
 }
 
@@ -1149,6 +1171,111 @@ test "acp (#512): what isn't ACP ends the session, said, never swala; so does th
         try r.pump();
         try testing.expectEqual(.dead, r.c.state);
         try testing.expect(std.mem.startsWith(u8, r.c.why(), "the agent stopped reading"));
+    }
+}
+
+test "acp (#512): a large message to an agent that reads isn't the agent not reading; a write to one gone fails the request, once" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    // Past the limit, but the agent takes it as it comes.
+    {
+        var r: Rig = undefined;
+        r.init();
+        defer r.deinit();
+        try r.ready();
+        r.c.out_limit = 1 << 10;
+        const big = try r.a().alloc(u8, 256 << 10);
+        @memset(big, 'x');
+        _ = try r.c.prompt("s1", [_]struct { type: []const u8, text: []const u8 }{.{ .type = "text", .text = big }});
+        try testing.expectEqual(.ready, r.c.state);
+        while (r.c.wantsWrite()) {
+            _ = try r.f.drain();
+            r.c.writable();
+        }
+        try testing.expectEqual(.ready, r.c.state);
+        _ = try r.one("session/prompt");
+    }
+    // The agent gone before the request is written: refused, and the end told once.
+    {
+        var r: Rig = undefined;
+        r.init();
+        defer r.deinit();
+        try r.ready();
+        r.f.closeIn();
+        try testing.expectError(error.NotReady, r.c.setMode("s1", "ask"));
+        try testing.expectEqual(0, r.c.pending.count());
+        const before = r.heard.items.len;
+        try r.wait(request_ms + 1);
+        var gone: usize = 0;
+        for (r.heard.items[before..]) |h| switch (h) {
+            .gone => gone += 1,
+            .timed_out => return error.TestUnexpectedResult,
+            else => {},
+        };
+        try testing.expectEqual(1, gone);
+    }
+    // Why it ended cut at a character, never inside one.
+    {
+        var r: Rig = undefined;
+        r.init();
+        defer r.deinit();
+        try r.c.start(r.f.launch(), &.{"fake-agent"});
+        try r.pump();
+        const as: [99]u8 = @splat('a');
+        try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":1,\"message\":\"{s}\u{e9}\"}}}}", .{ Rig.idOf(try r.one("initialize")), &as });
+        try testing.expect(std.unicode.utf8ValidateSlice(r.last().gone));
+    }
+}
+
+test "acp (#512): out of memory taking an answer or giving up a request loses nothing: it still waits, handled again" {
+    const lines = [_]struct { Call, []const u8 }{
+        .{ .prompt, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"stopReason\":\"end_turn\"}}\n" },
+        .{ .initialize, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"authMethods\":[{\"id\":\"a\",\"name\":\"A\"}],\"agentInfo\":{\"name\":\"x\"}}}\n" },
+        .{ .new_session, "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":5,\"message\":\"no\"}}\n" },
+    };
+    for (lines) |case| {
+        var fail_at: usize = 0;
+        while (true) : (fail_at += 1) {
+            var c: Client = .init(testing.allocator);
+            defer c.deinit();
+            c.state = if (case[0] == .initialize) .initializing else .ready;
+            try c.pending.put(testing.allocator, 1, .{ .call = case[0], .timeout_ms = 0 });
+            var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = fail_at });
+            var bad: std.heap.ArenaAllocator = .init(failing.allocator());
+            defer bad.deinit();
+            var good: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer good.deinit();
+            var out: std.ArrayList(Heard) = .empty;
+            if (c.take(bad.allocator(), case[1], &out)) |_| {
+                try testing.expectEqual(1, out.items.len);
+                break;
+            } else |_| {
+                try testing.expect(c.pending.contains(1));
+                try testing.expect(c.state != .ready or case[0] != .initialize);
+                var again: std.ArrayList(Heard) = .empty;
+                try c.tick(0, &again, good.allocator());
+                try testing.expectEqual(1, again.items.len);
+                try testing.expect(!c.pending.contains(1));
+            }
+        }
+    }
+    // Giving up: the request kept until it's told.
+    var fail_at: usize = 0;
+    while (true) : (fail_at += 1) {
+        var c: Client = .init(testing.allocator);
+        defer c.deinit();
+        c.state = .ready;
+        try c.pending.put(testing.allocator, 1, .{ .call = .set_mode, .timeout_ms = 10, .since = 0 });
+        var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = fail_at });
+        var bad: std.heap.ArenaAllocator = .init(failing.allocator());
+        defer bad.deinit();
+        var out: std.ArrayList(Heard) = .empty;
+        if (c.tick(100, &out, bad.allocator())) |_| {
+            try testing.expectEqual(.timed_out, std.meta.activeTag(out.items[0]));
+            break;
+        } else |_| try testing.expect(c.pending.contains(1));
     }
 }
 
