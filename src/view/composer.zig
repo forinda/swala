@@ -34,6 +34,7 @@ const View = @import("../view.zig").View;
 const Session = @import("../acp/Session.zig");
 const Thread = @import("../acp/Thread.zig");
 const Client = @import("../acp/Client.zig");
+const fs = @import("../acp/fs.zig");
 const config = @import("../config.zig");
 const md = @import("../markdown.zig");
 const md_blocks = @import("../markdown_blocks.zig");
@@ -47,6 +48,28 @@ const Rect = zui.DrawList.Rect;
 pub const announce_ms = 2000;
 /// A diff's lines shown, at most, each side.
 pub const max_diff_lines = 40;
+/// Writes remembered for Review and Undo, at most (the oldest go).
+pub const max_writes = 64;
+/// A write's texts kept for Review, at most, each side: past it Review
+/// opens the file alone.
+pub const max_review = 2 << 20;
+
+/// An agent's write swala applied (#515): what was there and what it
+/// wrote, for Review; Undo by its path.
+pub const Write = struct {
+    /// As the agent gave it.
+    path: []const u8,
+    /// Null when past `max_review`.
+    before: ?[]const u8,
+    after: ?[]const u8,
+    undone: bool = false,
+
+    fn deinit(w_: *Write, gpa: std.mem.Allocator) void {
+        gpa.free(w_.path);
+        if (w_.before) |b| gpa.free(b);
+        if (w_.after) |a| gpa.free(a);
+    }
+};
 
 /// A composer: its session and what the view keeps.
 pub const Composer = struct {
@@ -93,6 +116,13 @@ pub const Composer = struct {
     said_ms: i64 = -announce_ms,
     /// Permission questions already said as alerts.
     alerted: usize = 0,
+    /// The files the session read and wrote (#515), by its author.
+    tracker: ?fs.Tracker = null,
+    /// Sessions started: each its own author, `1 << 30` and up.
+    sessions: u32 = 0,
+    /// Its writes, oldest first; `writes_gen` moves with each.
+    writes: std.ArrayList(Write) = .empty,
+    writes_gen: u64 = 0,
     /// The descriptors watched (`flush`).
     watched_from: i32 = -1,
     watched_to: i32 = -1,
@@ -108,6 +138,9 @@ pub const Composer = struct {
         c.keys.deinit(gpa);
         c.heights.deinit(gpa);
         c.said.deinit(gpa);
+        if (c.tracker) |*t| t.deinit();
+        for (c.writes.items) |*x| x.deinit(gpa);
+        c.writes.deinit(gpa);
     }
 };
 
@@ -221,6 +254,17 @@ pub fn start(v: *View, arena: std.mem.Allocator) error{OutOfMemory}!?[]const u8 
     c.alerted = 0;
     c.at_end = true;
     c.ran_len = if (keyOf(&c.ran, b)) |k| k.len else |_| 0;
+    // Its own author, its files offered (#515).
+    c.sessions +%= 1;
+    const author: u32 = (1 << 30) + c.sessions;
+    if (c.tracker) |*t| {
+        t.clear();
+        t.author = author;
+    } else c.tracker = .init(v.editor.gpa, author);
+    for (c.writes.items) |*x| x.deinit(v.editor.gpa);
+    c.writes.clearRetainingCapacity();
+    c.writes_gen +%= 1;
+    c.session.fs = v.files != null;
     c.session.start(launcher, argv, v.project.root, titleOf(b)) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.Busy => null,
@@ -279,6 +323,11 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
         v.say(.warning, "{s} was stopped: its folder is closed or no longer trusted", .{s.title.items});
     }
     try s.poll(f.time_ms, f.arena);
+    while (s.takeFileAsk()) |taken| {
+        var ask = taken;
+        defer ask.deinit();
+        try answerFile(v, c, &ask, f.arena);
+    }
     if (s.client.err >= 0) s.client.readErrors();
     if (s.client.errors.items.len > 0) {
         if (v.output) |o| if (chosen(v, c)) |b| o.append(try channel(f.arena, b), s.client.errors.items);
@@ -308,6 +357,101 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
     }
     c.alerted = s.permissions.items.len;
     if (s.state != .idle) f.redrawIn(announce_ms);
+}
+
+/// An agent's read or write answered through swala's buffers.
+fn answerFile(v: *View, c: *Composer, ask: *Session.FileAsk, arena: std.mem.Allocator) error{OutOfMemory}!void {
+    const s = &c.session;
+    if (!stillHome(v, c)) return s.refuseFile(ask.token, false, "The folder is closed or no longer trusted");
+    const files = v.files orelse return s.refuseFile(ask.token, false, "swala has no files open here");
+    const t = if (c.tracker) |*x| x else return s.refuseFile(ask.token, false, "No session");
+    const root = files.dir.realPathFileAlloc(files.io, v.project.root, arena) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return s.refuseFile(ask.token, false, "The folder can't be reached"),
+    };
+    if (!ask.write) return switch (try fs.read(t, files, arena, root, ask.path, ask.line, ask.limit)) {
+        .ok => |text| s.answerRead(ask.token, text),
+        .refused => |why| s.refuseFile(ask.token, false, why),
+        .missing => |why| s.refuseFile(ask.token, true, why),
+    };
+    switch (try fs.write(t, files, arena, root, ask.path, ask.content)) {
+        .refused => |why| return s.refuseFile(ask.token, false, why),
+        .ok => |done| {
+            try remember(v, c, ask.path, done.before, ask.content);
+            try s.answerWrite(ask.token);
+        },
+    }
+}
+
+/// A write kept for Review and Undo.
+fn remember(v: *View, c: *Composer, path: []const u8, before: []const u8, after: []const u8) error{OutOfMemory}!void {
+    const gpa = v.editor.gpa;
+    try c.writes.ensureUnusedCapacity(gpa, 1);
+    var x: Write = .{ .path = try gpa.dupe(u8, path), .before = null, .after = null };
+    errdefer x.deinit(gpa);
+    if (before.len <= max_review and after.len <= max_review) {
+        x.before = try gpa.dupe(u8, before);
+        x.after = try gpa.dupe(u8, after);
+    }
+    if (c.writes.items.len == max_writes) {
+        var old = c.writes.orderedRemove(0);
+        old.deinit(gpa);
+    }
+    c.writes.appendAssumeCapacity(x);
+    c.writes_gen +%= 1;
+}
+
+/// The last write to `path`, if any.
+fn writeOf(c: *Composer, path: []const u8) ?*Write {
+    var i = c.writes.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (std.mem.eql(u8, c.writes.items[i].path, path)) return &c.writes.items[i];
+    }
+    return null;
+}
+
+/// Review: the file shown, and what swala applied beside what was there.
+pub fn review(v: *View, path: []const u8) error{OutOfMemory}!?[]const u8 {
+    const c = v.composer orelse return "No composer session";
+    const x = writeOf(c, path) orelse return "The agent hasn't written that file";
+    if (!(v.openFile(path) catch false)) return "The file can't be opened";
+    const before = x.before orelse return null;
+    const after = x.after.?;
+    var line: u32 = 0;
+    var k: usize = 0;
+    while (k < @min(before.len, after.len) and before[k] == after[k]) : (k += 1) {
+        if (before[k] == '\n') line += 1;
+    }
+    var label_buf: [160]u8 = undefined;
+    try v.diff_view.openCompare(v.editor.gpa, before, after, .{
+        .k = 0,
+        .n = 1,
+        .line = line,
+        .current = "Before",
+        .incoming = std.fmt.bufPrint(&label_buf, "{s}'s change", .{c.session.title.items}) catch "The agent's change",
+        .serial = v.openingSerial(),
+    });
+    return null;
+}
+
+/// Undo: the session's last write to `path` taken back.
+pub fn undoWrite(v: *View, arena: std.mem.Allocator, path: []const u8) error{OutOfMemory}!?[]const u8 {
+    const c = v.composer orelse return "No composer session";
+    const t = if (c.tracker) |*x| x else return "No composer session";
+    const files = v.files orelse return "No files here";
+    const root = files.dir.realPathFileAlloc(files.io, v.project.root, arena) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return "The folder can't be reached",
+    };
+    return switch (try fs.undo(t, files, arena, root, path)) {
+        .ok => blk: {
+            if (writeOf(c, path)) |x| x.undone = true;
+            c.writes_gen +%= 1;
+            break :blk null;
+        },
+        .refused, .missing => |why| why,
+    };
 }
 
 /// After the view: the agent's ends watched, so what it writes wakes
@@ -477,6 +621,24 @@ fn drawItem(v: *View, f: *zui.Ui.Frame, cm: *Composer, it: Item, x: f32, y: f32,
                             const ph = @max(l.line, @ceil(try wrapped(f, d.path, inner)));
                             if (paint) try w.label(f, .{ .x = x + l.pad, .y = y + h, .w = inner, .h = ph }, d.path, .{ .color = c.text_muted, .wrap = true });
                             h += ph;
+                            // A write swala applied there (#515): Review
+                            // what it did, Undo it.
+                            if (writeOf(cm, d.path)) |wr| {
+                                const bh = w.controlHeight(f);
+                                if (paint) {
+                                    const rw = @ceil(zui.text.width(f.faces, "Review", l.size)) + 3 * l.pad;
+                                    if (try w.button(f, @src(), .{ .x = x + l.pad, .y = y + h, .w = rw, .h = bh }, "Review", .{ .key = di })) {
+                                        if (try review(v, d.path)) |why| v.say(.info, "{s}", .{why});
+                                    }
+                                    if (wr.undone) {
+                                        try w.label(f, .{ .x = x + 2 * l.pad + rw, .y = y + h, .w = @max(0, inner - rw - l.pad), .h = bh }, "Undone", .{ .color = c.text_muted });
+                                    } else if (try w.button(f, @src(), .{ .x = x + 2 * l.pad + rw, .y = y + h, .w = @ceil(zui.text.width(f.faces, "Undo", l.size)) + 3 * l.pad, .h = bh }, "Undo", .{ .key = di })) {
+                                        if (try undoWrite(v, f.arena, d.path)) |why| v.say(.warning, "{s}", .{why});
+                                        cm.laid_gen = std.math.maxInt(u64);
+                                    }
+                                }
+                                h += bh + l.pad / 2;
+                            }
                             // Each side's first `max_diff_lines`, until
                             // Show All: what's left counted beside it.
                             // Open per diff: a bit each (at most
@@ -817,7 +979,7 @@ fn transcript(v: *View, f: *zui.Ui.Frame, cm: *Composer, area: Rect) !void {
     const sbar = @round(8 * sc_);
     const width = @max(40, area.w - 2 * l.pad - sbar);
     const all = try items(f.arena, s);
-    const gen = s.thread.generation +% (@as(u64, s.permissions.items.len) << 48) +% (@as(u64, cm.open_thoughts.count()) << 40);
+    const gen = s.thread.generation +% (@as(u64, s.permissions.items.len) << 48) +% (@as(u64, cm.open_thoughts.count()) << 40) +% (cm.writes_gen << 20);
     if (gen != cm.laid_gen or width != cm.laid_w or cm.tops.items.len != all.len) {
         const gpa = v.editor.gpa;
         try cm.tops.resize(gpa, all.len);
@@ -888,11 +1050,11 @@ fn transcript(v: *View, f: *zui.Ui.Frame, cm: *Composer, area: Rect) !void {
 
 /// What an entry's height depends on: its text's length, its tool (a
 /// new one each update), whether it's cut and whether it's open.
-const Key = struct { len: usize, tool: u64, full: bool, open: bool, diffs: u64 };
+const Key = struct { len: usize, tool: u64, full: bool, open: bool, diffs: u64, writes: u64 };
 
 fn keyOf_(s: *const Session, cm: *const Composer, i: usize) Key {
     const e = s.thread.entries.items[i];
-    return .{ .len = e.text.items.len, .tool = if (e.tool) |t| t.rev else 0, .full = e.full, .open = cm.open_thoughts.contains(i), .diffs = cm.open_diffs.get(i) orelse 0 };
+    return .{ .len = e.text.items.len, .tool = if (e.tool) |t| t.rev else 0, .full = e.full, .open = cm.open_thoughts.contains(i), .diffs = cm.open_diffs.get(i) orelse 0, .writes = cm.writes_gen };
 }
 
 /// The first item ending below `y`.
@@ -944,6 +1106,7 @@ pub fn json(v: *View, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
     const E = struct { kind: []const u8, text: []const u8 = "", title: []const u8 = "", status: []const u8 = "" };
     const P = struct { index: usize, title: []const u8, options: []const Session.Option };
     const M = struct { id: []const u8, name: []const u8 };
+    const Wr = struct { path: []const u8, undone: bool };
     const Out = struct {
         available: bool,
         backends: []const []const u8,
@@ -954,12 +1117,13 @@ pub fn json(v: *View, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
         modes: []const M,
         entries: []const E,
         permissions: []const P,
+        writes: []const Wr,
     };
     const list = backends(v);
     const names = try arena.alloc([]const u8, list.len);
     for (list, names) |b, *n| n.* = b.composer.name;
     const cm = v.composer;
-    var out: Out = .{ .available = list.len > 0, .backends = names, .backend = if (cm) |x| if (chosen(v, x)) |b| b.composer.name else null else if (list.len > 0) list[0].composer.name else null, .state = "idle", .why = "", .mode = "", .modes = &.{}, .entries = &.{}, .permissions = &.{} };
+    var out: Out = .{ .available = list.len > 0, .backends = names, .backend = if (cm) |x| if (chosen(v, x)) |b| b.composer.name else null else if (list.len > 0) list[0].composer.name else null, .state = "idle", .why = "", .mode = "", .modes = &.{}, .entries = &.{}, .permissions = &.{}, .writes = &.{} };
     if (cm) |x| {
         const s = &x.session;
         out.state = @tagName(s.state);
@@ -974,6 +1138,9 @@ pub fn json(v: *View, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
         const ps = try arena.alloc(P, s.permissions.items.len);
         for (s.permissions.items, ps, 0..) |p, *o, k| o.* = .{ .index = k, .title = p.title, .options = p.options };
         out.permissions = ps;
+        const ws = try arena.alloc(Wr, x.writes.items.len);
+        for (x.writes.items, ws) |wr, *o| o.* = .{ .path = wr.path, .undone = wr.undone };
+        out.writes = ws;
     }
     return std.json.Stringify.valueAlloc(arena, out, .{});
 }

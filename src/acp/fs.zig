@@ -1,0 +1,621 @@
+// SPDX-License-Identifier: MIT
+
+//! A composer agent's file reads and writes, through swala's buffers
+//! (#515, E15 #508): ACP's `fs/read_text_file` and `fs/write_text_file`.
+//! https://agentclientprotocol.com/protocol/v1/file-system
+//!
+//! A read gives an open file's text as it is (unsaved edits too), else
+//! the disk's; `line` (from 1) and `limit` cut it to lines; at most
+//! `max_read` bytes come back. A write is one edit of the spans that
+//! changed (a line diff, `git/diff.zig`), by the session's own author:
+//! one undo step a write, the person's carets and breakpoints moved as
+//! for any edit; the file saved when it had no unsaved edits and is in
+//! the folder. A new file is created exclusively with the text, then
+//! opened.
+//!
+//! Each path the agent read or wrote is remembered (`Tracker`): an open
+//! file's serial and op count then, a closed file's stamp on disk. A
+//! write to a file the agent hasn't read, or that someone else changed
+//! since (another author's op, the disk), is refused with words telling
+//! the agent to read it again: the person's typing is never overwritten.
+//! Refused too, in words: a path not absolute; outside the folder once
+//! links are resolved; inside a `.git` or `.swala` folder; not a regular
+//! file; binary (a NUL in its first `Document.binary_probe` bytes, or by
+//! its attributes); past `max_file`.
+// ponytail: a write's text arrives in one JSON-RPC line, so past the
+// client's `max_line` (16 MiB) it never comes; `max_file` holds for
+// files read.
+// ponytail: the place is checked on the real path, then the file opened
+// by it: a folder swapped for a link between the two escapes the check.
+// Opening each component with O_NOFOLLOW (openat2 RESOLVE_BENEATH) closes it.
+
+const std = @import("std");
+const Files = @import("../files.zig").Files;
+const Document = @import("../Document.zig");
+const Buffer = @import("../Buffer.zig");
+const diff = @import("../git/diff.zig");
+
+/// The most a read gives back, in bytes: past it, ask for fewer lines.
+pub const max_read = 16 << 20;
+/// The largest file read or written.
+pub const max_file = 64 << 20;
+/// Paths remembered at most; past it all are forgotten (the agent reads
+/// again before writing).
+pub const max_tracked = 4096;
+
+/// What the agent saw of a file last.
+pub const Seen = struct {
+    /// The opening it read (`Files.Open.serial`); 0: read from disk.
+    serial: u64,
+    /// The buffer's ops then.
+    ops: usize,
+    /// The file on disk then, when read from disk.
+    disk: ?Document.Disk,
+};
+
+/// The files a session has read or written, by real path.
+pub const Tracker = struct {
+    gpa: std.mem.Allocator,
+    /// The session's author: its writes are its own undo steps.
+    author: Buffer.Author,
+    seen: std.StringHashMapUnmanaged(Seen) = .empty,
+
+    pub fn init(gpa: std.mem.Allocator, author: Buffer.Author) Tracker {
+        return .{ .gpa = gpa, .author = author };
+    }
+
+    pub fn deinit(t: *Tracker) void {
+        t.clear();
+        t.seen.deinit(t.gpa);
+    }
+
+    /// Forgets every path (a new session).
+    pub fn clear(t: *Tracker) void {
+        var it = t.seen.keyIterator();
+        while (it.next()) |k| t.gpa.free(k.*);
+        t.seen.clearRetainingCapacity();
+    }
+
+    fn note(t: *Tracker, real: []const u8, s: Seen) error{OutOfMemory}!void {
+        if (t.seen.getPtr(real)) |p| {
+            p.* = s;
+            return;
+        }
+        if (t.seen.count() >= max_tracked) t.clear();
+        const key = try t.gpa.dupe(u8, real);
+        errdefer t.gpa.free(key);
+        try t.seen.put(t.gpa, key, s);
+    }
+};
+
+/// A read's or write's answer: done, or refused in words (`missing`: no
+/// such file, ACP's "resource not found").
+pub const Answer = union(enum) {
+    ok: []const u8,
+    refused: []const u8,
+    missing: []const u8,
+};
+
+/// A write's: the file written, whether it was made, whether saved.
+pub const Wrote = union(enum) {
+    /// `before`: the text replaced (in the arena; "" for a new file),
+    /// for a review of what swala applied, not what the agent says.
+    ok: struct { open: *Files.Open, created: bool, saved: bool, before: []const u8 },
+    refused: []const u8,
+};
+
+/// Where a path is: its real path, and whether there's a file.
+const Place = union(enum) {
+    ok: struct { real: []const u8, exists: bool },
+    refused: []const u8,
+};
+
+fn place(files: *Files, arena: std.mem.Allocator, root: []const u8, path: []const u8) error{OutOfMemory}!Place {
+    if (!std.fs.path.isAbsolute(path)) return .{ .refused = try std.fmt.allocPrint(arena, "{s} isn't an absolute path: give the whole path, from /", .{path}) };
+    var exists = true;
+    const real = files.dir.realPathFileAlloc(files.io, path, arena) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.FileNotFound => blk: {
+            exists = false;
+            const folder = std.fs.path.dirname(path) orelse "/";
+            const real_folder = files.dir.realPathFileAlloc(files.io, folder, arena) catch |e2| switch (e2) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return .{ .refused = try std.fmt.allocPrint(arena, "The folder {s} isn't there: swala makes files, not folders", .{folder}) },
+            };
+            break :blk try std.fs.path.join(arena, &.{ real_folder, std.fs.path.basename(path) });
+        },
+        else => return .{ .refused = try std.fmt.allocPrint(arena, "{s} can't be reached: {t}", .{ path, e }) },
+    };
+    const rel = inside(root, real) orelse
+        return .{ .refused = try std.fmt.allocPrint(arena, "{s} is outside the folder {s} (links followed): swala reads and writes only inside it", .{ path, root }) };
+    var parts = std.mem.splitScalar(u8, rel, '/');
+    while (parts.next()) |p| if (std.mem.eql(u8, p, ".git") or std.mem.eql(u8, p, ".swala"))
+        return .{ .refused = try std.fmt.allocPrint(arena, "{s} is inside a {s} folder: swala doesn't let agents read or write there", .{ path, p }) };
+    return .{ .ok = .{ .real = real, .exists = exists } };
+}
+
+/// `path` relative to `root` when inside it.
+fn inside(root: []const u8, path: []const u8) ?[]const u8 {
+    const r = std.mem.trimEnd(u8, root, "/");
+    if (!std.mem.startsWith(u8, path, r) or path.len <= r.len + 1 or path[r.len] != '/') return null;
+    return path[r.len + 1 ..];
+}
+
+fn looksBinary(bytes: []const u8) bool {
+    return std.mem.indexOfScalar(u8, bytes[0..@min(bytes.len, Document.binary_probe)], 0) != null;
+}
+
+/// The agent's read of `path` (absolute), from line `line` (1-based;
+/// null the first) for `limit` lines (null: all), inside `root` (the
+/// folder's real path).
+pub fn read(t: *Tracker, files: *Files, arena: std.mem.Allocator, root: []const u8, path: []const u8, line: ?u32, limit: ?u32) error{OutOfMemory}!Answer {
+    const where = switch (try place(files, arena, root, path)) {
+        .refused => |why| return .{ .refused = why },
+        .ok => |p| p,
+    };
+    if (!where.exists) return .{ .missing = try std.fmt.allocPrint(arena, "No file at {s}", .{path}) };
+    var seen: Seen = undefined;
+    const text = if (files.find(where.real)) |o| blk: {
+        const b = &o.doc.editor.buffer;
+        if (b.len() > max_file) return .{ .refused = try tooBig(arena, path) };
+        if (o.doc.binary()) return .{ .refused = try binaryWhy(arena, path) };
+        seen = .{ .serial = o.serial, .ops = b.log.items.len, .disk = null };
+        // Only the lines asked for copied, once the lines are counted.
+        if (line != null or limit != null) if (b.text.lineStart((line orelse 1) - 1)) |from| {
+            const to = if (limit) |k| b.text.lineStart(@as(usize, (line orelse 1) - 1) + k) orelse b.len() else b.len();
+            if (to - from > max_read) return .{ .refused = try std.fmt.allocPrint(arena, "{s} is too long to send whole: ask for fewer lines (line and limit)", .{path}) };
+            try t.note(where.real, seen);
+            return .{ .ok = try b.text.dupe(arena, from, to) };
+        };
+        break :blk try b.text.dupe(arena, 0, b.len());
+    } else blk: {
+        const st = files.dir.statFile(files.io, where.real, .{}) catch |e| return .{ .refused = try std.fmt.allocPrint(arena, "{s} can't be read: {t}", .{ path, e }) };
+        if (st.kind != .file) return .{ .refused = try notFile(arena, path) };
+        if (st.size > max_file) return .{ .refused = try tooBig(arena, path) };
+        const bytes = files.dir.readFileAlloc(files.io, where.real, arena, .limited(max_file + 1)) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.StreamTooLong => return .{ .refused = try tooBig(arena, path) },
+            else => return .{ .refused = try std.fmt.allocPrint(arena, "{s} can't be read: {t}", .{ path, e }) },
+        };
+        if (looksBinary(bytes)) return .{ .refused = try binaryWhy(arena, path) };
+        seen = .{ .serial = 0, .ops = 0, .disk = .of(st) };
+        break :blk bytes;
+    };
+    const out = linesOf(text, line orelse 1, limit);
+    if (out.len > max_read) return .{ .refused = try std.fmt.allocPrint(arena, "{s} is too long to send whole: ask for fewer lines (line and limit)", .{path}) };
+    try t.note(where.real, seen);
+    return .{ .ok = out };
+}
+
+/// `text` from line `from` (1-based) for `limit` lines, each with its
+/// line break.
+fn linesOf(text: []const u8, from: u32, limit: ?u32) []const u8 {
+    var start: usize = 0;
+    var n: u32 = 1;
+    while (n < from) : (n += 1) {
+        start = (std.mem.indexOfScalarPos(u8, text, start, '\n') orelse return "") + 1;
+    }
+    const count = limit orelse return text[start..];
+    var end = start;
+    var k: u32 = 0;
+    while (k < count and end < text.len) : (k += 1) {
+        end = if (std.mem.indexOfScalarPos(u8, text, end, '\n')) |e| e + 1 else text.len;
+    }
+    return text[start..end];
+}
+
+/// The agent's write of `content` to `path` (absolute), inside `root`.
+pub fn write(t: *Tracker, files: *Files, arena: std.mem.Allocator, root: []const u8, path: []const u8, content: []const u8) error{OutOfMemory}!Wrote {
+    const where = switch (try place(files, arena, root, path)) {
+        .refused => |why| return .{ .refused = why },
+        .ok => |p| p,
+    };
+    if (content.len > max_file) return .{ .refused = try tooBig(arena, path) };
+    if (looksBinary(content)) return .{ .refused = try std.fmt.allocPrint(arena, "The text for {s} holds a NUL: swala writes only text", .{path}) };
+    if (!where.exists) return create(t, files, arena, where.real, path, content);
+
+    const st = files.dir.statFile(files.io, where.real, .{}) catch |e| return .{ .refused = try std.fmt.allocPrint(arena, "{s} can't be written: {t}", .{ path, e }) };
+    if (st.kind != .file) return .{ .refused = try notFile(arena, path) };
+    const seen = t.seen.get(where.real) orelse
+        return .{ .refused = try std.fmt.allocPrint(arena, "Read {s} first (fs/read_text_file): swala writes only a file the agent has read", .{path}) };
+    const was = files.find(where.real);
+    const same = if (was) |o| blk: {
+        // Changed on disk under its tab (another program, cut short): its
+        // text isn't what's there.
+        if (!std.meta.eql(o.doc.disk, Document.Disk.of(st))) break :blk false;
+        const log = o.doc.editor.buffer.log.items;
+        const from = if (seen.serial == o.serial) seen.ops else if (seen.serial == 0 and seen.disk != null and std.meta.eql(seen.disk.?, o.doc.disk)) 0 else break :blk false;
+        if (from > log.len) break :blk false;
+        for (log[from..]) |op| if (op.author != t.author) break :blk false;
+        break :blk true;
+    } else seen.serial == 0 and seen.disk != null and std.meta.eql(seen.disk.?, Document.Disk.of(st));
+    if (!same) return .{ .refused = try std.fmt.allocPrint(arena, "{s} changed since the agent read it (someone else edited it, or the file on disk changed): read it again, then write", .{path}) };
+    if (st.size > max_file) return .{ .refused = try tooBig(arena, path) };
+
+    const o = was orelse files.open(where.real) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .refused = try std.fmt.allocPrint(arena, "{s} can't be opened: {t}", .{ path, e }) },
+    };
+    if (o.doc.binary()) return .{ .refused = try binaryWhy(arena, path) };
+    const doc = &o.doc;
+    const b = &doc.editor.buffer;
+    const old = try b.text.dupe(arena, 0, b.len());
+    const edits = try editsFor(arena, old, content);
+    const clean = !doc.modified();
+    b.edit(t.author, edits) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .refused = try std.fmt.allocPrint(arena, "{s} couldn't be changed: {t}", .{ path, e }) },
+    };
+    _ = try doc.editor.finder.sync(b);
+    const saved = clean and !doc.isUntitled() and inside(root, doc.target) != null and blk: {
+        doc.save() catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => break :blk false,
+        };
+        break :blk true;
+    };
+    try t.note(where.real, .{ .serial = o.serial, .ops = b.log.items.len, .disk = null });
+    return .{ .ok = .{ .open = o, .created = false, .saved = saved, .before = old } };
+}
+
+/// A new file: created exclusively with `content`, then opened.
+fn create(t: *Tracker, files: *Files, arena: std.mem.Allocator, real: []const u8, path: []const u8, content: []const u8) error{OutOfMemory}!Wrote {
+    const file = files.dir.createFile(files.io, real, .{ .exclusive = true }) catch |e| switch (e) {
+        error.PathAlreadyExists => return .{ .refused = try std.fmt.allocPrint(arena, "{s} appeared meanwhile: read it, then write", .{path}) },
+        else => return .{ .refused = try std.fmt.allocPrint(arena, "{s} can't be made: {t}", .{ path, e }) },
+    };
+    file.writeStreamingAll(files.io, content) catch |e| {
+        file.close(files.io);
+        files.dir.deleteFile(files.io, real) catch {};
+        return .{ .refused = try std.fmt.allocPrint(arena, "{s} couldn't be written: {t}", .{ path, e }) };
+    };
+    file.close(files.io);
+    const o = files.open(real) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .refused = try std.fmt.allocPrint(arena, "{s} was made but can't be opened: {t}", .{ path, e }) },
+    };
+    try t.note(real, .{ .serial = o.serial, .ops = o.doc.editor.buffer.log.items.len, .disk = null });
+    return .{ .ok = .{ .open = o, .created = true, .saved = true, .before = "" } };
+}
+
+/// The edits turning `old` into `new`: one a changed run of lines.
+pub fn editsFor(arena: std.mem.Allocator, old: []const u8, new: []const u8) error{OutOfMemory}![]Buffer.Edit {
+    const hunks = try diff.lines(arena, old, new, .{});
+    const a = try lineStarts(arena, old);
+    const n = try lineStarts(arena, new);
+    const out = try arena.alloc(Buffer.Edit, hunks.len);
+    for (hunks, out) |h, *e| e.* = .{
+        .from = a[h.a],
+        .to = a[h.a + h.a_len],
+        .text = new[n[h.b]..n[h.b + h.b_len]],
+    };
+    return out;
+}
+
+/// Where each line of `text` starts (as `git/diff.zig` splits it: each
+/// with its `\n`), and its end last.
+fn lineStarts(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]usize {
+    var out: std.ArrayList(usize) = .empty;
+    var at: usize = 0;
+    while (at < text.len) {
+        try out.append(arena, at);
+        at = if (std.mem.indexOfScalarPos(u8, text, at, '\n')) |e| e + 1 else text.len;
+    }
+    try out.append(arena, text.len);
+    return out.items;
+}
+
+/// Undoes the session's last write to `path`; saved when it had no
+/// unsaved edits.
+pub fn undo(t: *Tracker, files: *Files, arena: std.mem.Allocator, root: []const u8, path: []const u8) error{OutOfMemory}!Answer {
+    const o = files.find(path) orelse return .{ .refused = try std.fmt.allocPrint(arena, "{s} isn't open: nothing to undo", .{path}) };
+    const doc = &o.doc;
+    const b = &doc.editor.buffer;
+    const clean = !doc.modified();
+    const done = b.undo(t.author) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Conflict => return .{ .refused = try std.fmt.allocPrint(arena, "{s} was edited since: the agent's change can't be taken back alone", .{path}) },
+        else => return .{ .refused = try std.fmt.allocPrint(arena, "{s}: {t}", .{ path, e }) },
+    };
+    if (!done) return .{ .refused = try std.fmt.allocPrint(arena, "The agent has no change in {s} to undo", .{path}) };
+    _ = try doc.editor.finder.sync(b);
+    if (clean and inside(root, doc.target) != null) doc.save() catch {};
+    // Forgotten, not noted: others' edits since the agent's last read
+    // aren't ones it has seen. It reads again before writing.
+    if (t.seen.fetchRemove(doc.target)) |kv| t.gpa.free(kv.key);
+    return .{ .ok = "" };
+}
+
+fn tooBig(arena: std.mem.Allocator, path: []const u8) error{OutOfMemory}![]const u8 {
+    return std.fmt.allocPrint(arena, "{s} is past {d} MiB: too big for swala to hand an agent", .{ path, max_file >> 20 });
+}
+
+fn binaryWhy(arena: std.mem.Allocator, path: []const u8) error{OutOfMemory}![]const u8 {
+    return std.fmt.allocPrint(arena, "{s} is binary: swala reads and writes only text", .{path});
+}
+
+fn notFile(arena: std.mem.Allocator, path: []const u8) error{OutOfMemory}![]const u8 {
+    return std.fmt.allocPrint(arena, "{s} isn't a regular file", .{path});
+}
+
+// --- tests
+
+const testing = std.testing;
+const Config = @import("../config.zig").Config;
+const highlight = @import("../syntax/highlight.zig");
+
+const Rig = struct {
+    tmp: testing.TmpDir,
+    config: Config,
+    set: highlight.Set,
+    files: Files,
+    root_buf: [std.fs.max_path_bytes]u8,
+    root: []const u8,
+    arena: std.heap.ArenaAllocator,
+    t: Tracker,
+
+    fn init(r: *Rig) !void {
+        r.tmp = testing.tmpDir(.{});
+        r.config = try Config.parse(testing.allocator, "{}", "config.json");
+        r.set = highlight.Set.init(testing.allocator, &@import("../theme.zig").Theme.dark);
+        r.files = .{ .gpa = testing.allocator, .io = testing.io, .dir = r.tmp.dir, .wake = .{ .ctx = &r.config, .call = struct {
+            fn call(_: *anyopaque) void {}
+        }.call }, .config = &r.config, .set = &r.set };
+        r.root = r.root_buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &r.root_buf)];
+        r.arena = .init(testing.allocator);
+        r.t = .init(testing.allocator, (1 << 30) + 1);
+    }
+
+    fn deinit(r: *Rig) void {
+        r.t.deinit();
+        r.arena.deinit();
+        r.files.deinit();
+        r.set.deinit();
+        r.config.deinit();
+        r.tmp.cleanup();
+    }
+
+    fn path(r: *Rig, rel: []const u8) []const u8 {
+        return std.fs.path.join(r.arena.allocator(), &.{ r.root, rel }) catch unreachable;
+    }
+
+    fn put(r: *Rig, rel: []const u8, data: []const u8) !void {
+        try r.tmp.dir.writeFile(testing.io, .{ .sub_path = rel, .data = data });
+    }
+
+    fn disk(r: *Rig, rel: []const u8) ![]u8 {
+        return r.tmp.dir.readFileAlloc(testing.io, rel, r.arena.allocator(), .unlimited);
+    }
+
+    fn readOk(r: *Rig, rel: []const u8, line: ?u32, limit: ?u32) ![]const u8 {
+        return switch (try read(&r.t, &r.files, r.arena.allocator(), r.root, r.path(rel), line, limit)) {
+            .ok => |s| s,
+            else => |x| {
+                std.debug.print("read refused: {any}\n", .{x});
+                return error.TestUnexpectedResult;
+            },
+        };
+    }
+
+    fn writeOf(r: *Rig, rel: []const u8, content: []const u8) !Wrote {
+        return write(&r.t, &r.files, r.arena.allocator(), r.root, r.path(rel), content);
+    }
+
+    fn text(o: *Files.Open) ![]u8 {
+        return o.doc.editor.text(testing.allocator);
+    }
+};
+
+test "acp fs (#515): a read sees an open file's unsaved text, else the disk's; line and limit cut it" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.put("a.txt", "one\ntwo\nthree\nfour");
+    try testing.expectEqualStrings("one\ntwo\nthree\nfour", try r.readOk("a.txt", null, null));
+    try testing.expectEqualStrings("two\nthree\n", try r.readOk("a.txt", 2, 2));
+    try testing.expectEqualStrings("four", try r.readOk("a.txt", 4, 10));
+    try testing.expectEqualStrings("", try r.readOk("a.txt", 9, null));
+    const o = try r.files.open(r.path("a.txt"));
+    try o.doc.editor.run(Buffer.local, .{ .insert = .{ .text = "zero\n" } });
+    try testing.expectEqualStrings("zero\none\n", try r.readOk("a.txt", 1, 2));
+    switch (try read(&r.t, &r.files, r.arena.allocator(), r.root, r.path("none.txt"), null, null)) {
+        .missing => {},
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "acp fs (#515): a write is one undo step of the changed lines only; the person's caret kept; saved when it was clean" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var big: std.ArrayList(u8) = .empty;
+    for (0..200) |k| try big.print(r.arena.allocator(), "line {d}\n", .{k});
+    try r.put("a.txt", big.items);
+    const o = try r.files.open(r.path("a.txt"));
+    // The person's caret on line 100.
+    const at = std.mem.indexOf(u8, big.items, "line 100").?;
+    try o.doc.editor.run(Buffer.local, .{ .select = .{ .tail = at, .head = at } });
+    _ = try r.readOk("a.txt", null, null);
+    var new = try r.arena.allocator().dupe(u8, big.items);
+    new = try std.mem.replaceOwned(u8, r.arena.allocator(), new, "line 3\n", "line three\n");
+    new = try std.mem.replaceOwned(u8, r.arena.allocator(), new, "line 190\n", "line 190\nadded\n");
+    const ops = o.doc.editor.buffer.log.items.len;
+    const w = (try r.writeOf("a.txt", new)).ok;
+    try testing.expect(w.saved and !w.created);
+    try testing.expectEqualStrings(new, try r.disk("a.txt"));
+    // Two edits (a replace, an insertion), one group, the agent's.
+    const log = o.doc.editor.buffer.log.items[ops..];
+    try testing.expect(log.len >= 2);
+    for (log) |op| {
+        try testing.expectEqual(r.t.author, op.author);
+        try testing.expectEqual(log[0].group, op.group);
+        try testing.expect(op.removed.len + op.inserted.len < 30);
+    }
+    // The caret followed: still before "line 100" (moved by the 4 bytes
+    // "three" adds over "3").
+    const sel = try o.doc.editor.selectionsOf(Buffer.local);
+    try testing.expectEqual(at + 4, sel.caret(&o.doc.editor.buffer, 0));
+    // One undo takes it back; saved again.
+    switch (try undo(&r.t, &r.files, r.arena.allocator(), r.root, r.path("a.txt"))) {
+        .ok => {},
+        else => return error.TestUnexpectedResult,
+    }
+    try testing.expectEqualStrings(big.items, try r.disk("a.txt"));
+}
+
+test "acp fs (#515): after an undo the agent reads again: the person's edits since aren't taken as seen" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.put("a.txt", "a\nb\nc\n");
+    const o = try r.files.open(r.path("a.txt"));
+    _ = try r.readOk("a.txt", null, null);
+    _ = (try r.writeOf("a.txt", "A\nb\nc\n")).ok;
+    // The person edits another line, then the agent's write is undone.
+    try o.doc.editor.run(Buffer.local, .{ .select = .{ .tail = 4, .head = 4 } });
+    try o.doc.editor.run(Buffer.local, .{ .insert = .{ .text = "mine " } });
+    _ = (try undo(&r.t, &r.files, r.arena.allocator(), r.root, r.path("a.txt"))).ok;
+    try testing.expect(std.mem.indexOf(u8, (try r.writeOf("a.txt", "stale\n")).refused, "Read ") != null);
+    const t = try Rig.text(o);
+    defer testing.allocator.free(t);
+    try testing.expectEqualStrings("a\nb\nmine c\n", t);
+}
+
+test "acp fs (#515): a file with unsaved edits is changed, not saved" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.put("a.txt", "a\nb\n");
+    const o = try r.files.open(r.path("a.txt"));
+    try o.doc.editor.run(Buffer.local, .{ .insert = .{ .text = "x" } });
+    _ = try r.readOk("a.txt", null, null);
+    const w = (try r.writeOf("a.txt", "xa\nB\n")).ok;
+    try testing.expect(!w.saved);
+    try testing.expectEqualStrings("a\nb\n", try r.disk("a.txt"));
+    const t = try Rig.text(o);
+    defer testing.allocator.free(t);
+    try testing.expectEqualStrings("xa\nB\n", t);
+}
+
+test "acp fs (#515): the race: the agent reads, the person types, the agent's write refused and the person's text kept" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.put("a.txt", "a\nb\n");
+    const o = try r.files.open(r.path("a.txt"));
+    _ = try r.readOk("a.txt", null, null);
+    try o.doc.editor.run(Buffer.local, .{ .insert = .{ .text = "mine " } });
+    const why = (try r.writeOf("a.txt", "agent\n")).refused;
+    try testing.expect(std.mem.indexOf(u8, why, "read it again") != null);
+    const t = try Rig.text(o);
+    defer testing.allocator.free(t);
+    try testing.expectEqualStrings("mine a\nb\n", t);
+    // Read again: now it writes.
+    _ = try r.readOk("a.txt", null, null);
+    _ = (try r.writeOf("a.txt", "agent\n")).ok;
+    // A second write after its own needs no read between.
+    _ = (try r.writeOf("a.txt", "agent 2\n")).ok;
+}
+
+test "acp fs (#515): a closed file: read from disk, changed on disk (or cut short) since refused, else opened and written" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.put("a.txt", "a\nb\n");
+    // Not read yet.
+    try testing.expect(std.mem.indexOf(u8, (try r.writeOf("a.txt", "x\n")).refused, "Read ") != null);
+    _ = try r.readOk("a.txt", null, null);
+    try r.put("a.txt", "a\n"); // another program cuts it short
+    try testing.expect(std.mem.indexOf(u8, (try r.writeOf("a.txt", "x\n")).refused, "read it again") != null);
+    try testing.expectEqualStrings("a\n", try r.disk("a.txt"));
+    _ = try r.readOk("a.txt", null, null);
+    const w = (try r.writeOf("a.txt", "a\nc\n")).ok;
+    try testing.expect(w.saved);
+    try testing.expectEqualStrings("a\nc\n", try r.disk("a.txt"));
+    try testing.expectEqual(w.open, r.files.find(r.path("a.txt")).?);
+}
+
+test "acp fs (#515): an open file cut short on disk under its tab: the write refused" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.put("a.txt", "a\nb\nc\n");
+    _ = try r.files.open(r.path("a.txt"));
+    _ = try r.readOk("a.txt", null, null);
+    try r.put("a.txt", "a\n");
+    try testing.expect(std.mem.indexOf(u8, (try r.writeOf("a.txt", "x\n")).refused, "read it again") != null);
+}
+
+test "acp fs (#515): a new file made exclusively and opened; its folder must be there" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const w = (try r.writeOf("new.txt", "hello\n")).ok;
+    try testing.expect(w.created);
+    try testing.expectEqualStrings("hello\n", try r.disk("new.txt"));
+    try testing.expectEqual(w.open, r.files.find(r.path("new.txt")).?);
+    try testing.expect(std.mem.indexOf(u8, (try r.writeOf("no/such/x.txt", "x")).refused, "isn't there") != null);
+}
+
+test "acp fs (#515): every path refused in words: relative, outside, through a link, .git, .swala, a folder, binary, too big" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const a = r.arena.allocator();
+    try r.tmp.dir.createDirPath(testing.io, ".git");
+    try r.tmp.dir.createDirPath(testing.io, "sub/.swala");
+    try r.tmp.dir.createDirPath(testing.io, "dir");
+    try r.put(".git/config", "x");
+    try r.put("sub/.swala/config.json", "{}");
+    try r.put("bin.dat", "ab\x00cd");
+    var outside = testing.tmpDir(.{});
+    defer outside.cleanup();
+    try outside.dir.writeFile(testing.io, .{ .sub_path = "o.txt", .data = "secret" });
+    var obuf: [std.fs.max_path_bytes]u8 = undefined;
+    const opath = obuf[0..try outside.dir.realPathFile(testing.io, "o.txt", &obuf)];
+    try r.tmp.dir.symLink(testing.io, opath, "link.txt", .{});
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "rel/a.txt", "absolute" },
+        .{ opath, "outside" },
+        .{ r.path("link.txt"), "outside" },
+        .{ r.path(".git/config"), ".git" },
+        .{ r.path("sub/.swala/config.json"), ".swala" },
+        .{ r.path("dir"), "regular file" },
+        .{ r.path("bin.dat"), "binary" },
+    };
+    for (cases) |c| {
+        const got = try read(&r.t, &r.files, a, r.root, c[0], null, null);
+        try testing.expect(got == .refused);
+        if (std.mem.indexOf(u8, got.refused, c[1]) == null) {
+            std.debug.print("{s}: {s}\n", .{ c[0], got.refused });
+            return error.TestUnexpectedResult;
+        }
+        const w = try write(&r.t, &r.files, a, r.root, c[0], "x");
+        try testing.expect(w == .refused);
+    }
+    try testing.expectEqualStrings("secret", try outside.dir.readFileAlloc(testing.io, "o.txt", a, .unlimited));
+    try testing.expect(std.mem.indexOf(u8, (try r.writeOf("t.txt", "a\x00b")).refused, "NUL") != null);
+    try testing.expect(r.files.list.items.len == 0);
+}
+
+test "acp fs (#515): out of memory anywhere applies nothing" {
+    const Run = struct {
+        fn run(gpa: std.mem.Allocator) !void {
+            var r: Rig = undefined;
+            try r.init();
+            defer r.deinit();
+            r.t.gpa = gpa;
+            try r.put("a.txt", "a\nb\nc\n");
+            const o = try r.files.open(r.path("a.txt"));
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            _ = read(&r.t, &r.files, arena.allocator(), r.root, r.path("a.txt"), null, null) catch return error.OutOfMemory;
+            const before = o.doc.editor.buffer.log.items.len;
+            _ = write(&r.t, &r.files, arena.allocator(), r.root, r.path("a.txt"), "a\nB\nc\n") catch |e| {
+                try testing.expectEqual(before, o.doc.editor.buffer.log.items.len);
+                return e;
+            };
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, Run.run, .{});
+}

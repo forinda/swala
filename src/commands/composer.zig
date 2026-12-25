@@ -76,6 +76,23 @@ pub const commands = [_]Spec{
         .action = false,
     },
     .{
+        .name = "undo_composer_edit",
+        .title = null,
+        .description = "Take back the composer's last write to `path` (absolute, as the agent wrote it): one undo of that file's change by the agent, saved when the file had no unsaved edits. Refused when someone edited it since.",
+        .args = spec.schema(struct { path: []const u8 }),
+        .run = undoEdit,
+        .who = .trusted_folder,
+        .action = false,
+    },
+    .{
+        .name = "review_composer_edit",
+        .title = null,
+        .description = "Show the file the composer wrote at `path` and, beside what was there, what swala applied (not what the agent says it did).",
+        .args = spec.schema(struct { path: []const u8 }),
+        .run = reviewEdit,
+        .action = false,
+    },
+    .{
         .name = "composer_session",
         .title = null,
         .description = "The composer as JSON: whether one is on, the backends, the session's state (and why it ended), its mode and modes, the transcript (each entry's kind and text, or a tool call's title and status) and the permission questions waiting.",
@@ -143,6 +160,19 @@ fn selectMode(v: *View, c: Call) Error!?[]const u8 {
         error.NotReady => refusal(c, "No session open, or a switch still waits for its answer"),
         error.NotFound => refusal(c, "The agent has no such mode"),
     };
+    return try composer.json(v, c.arena);
+}
+
+fn undoEdit(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 1) return error.BadArguments;
+    if (try composer.undoWrite(v, c.arena, try text(c, "path"))) |why| return refusal(c, why);
+    return try composer.json(v, c.arena);
+}
+
+fn reviewEdit(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 1) return error.BadArguments;
+    if (try composer.review(v, try text(c, "path"))) |why| return refusal(c, why);
+    if (c.author != Buffer.local) spec.keepKeys(v);
     return try composer.json(v, c.arena);
 }
 

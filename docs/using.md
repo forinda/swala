@@ -389,7 +389,15 @@ turn (Send turns into Stop while the agent works, and Stop answers its questions
 Send switches the agent's mode, once the agent agrees. New Session (the header's button, `new_composer_session`)
 starts it afresh. A screen reader hears the agent's newest words as a status, at most every 2 seconds.
 
-Files and terminals the agent asks swala for aren't given yet: an agent that can do without them works.
+The agent reads and writes files through swala, so it sees what you see: an open file's text as it is, unsaved
+edits too. A write changes only the lines that differ, as one undo step of its own (your carets and breakpoints stay
+where they were), and is saved when the file had no unsaved edits; a file with unsaved edits is changed in its tab and
+left for you to save. A new file is made and opened. The agent can only write a file it has read, and only if no one
+changed it since (you typing, another program): else it's told to read it again, and your text stays. It can't reach
+past the folder (links are followed first), into a `.git` or `.swala` folder, a binary file or one past 64 MiB; it's
+told why. A card whose diff swala wrote has Review (the file shown, and what swala applied beside what was there:
+`review_composer_edit`) and Undo (that write taken back: `undo_composer_edit`; refused once you edited the lines
+since). Terminals the agent asks for aren't given yet.
 
 ## Notebooks
 

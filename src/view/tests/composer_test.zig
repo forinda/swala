@@ -52,6 +52,8 @@ const Rig = struct {
 
     fn deinit(r: *Rig) void {
         composer.deinit(&r.h.view);
+        // Back on the harness's own editor before the files go.
+        r.h.view.show(&r.h.editor, null, null) catch {};
         r.fake.deinit();
         r.arena.deinit();
         r.p.deinit();
@@ -467,4 +469,67 @@ test "composer (#514 review): F6 reaches its message box, and the text after it"
     r.h.key(.f6, .{ .shift = true });
     try r.frames(2);
     try testing.expect(harness.nodeOf(&r.h.ui, .text_input, "Message Fake").?.state.focused);
+}
+
+/// The answer to the agent's request `id`: its result or error object.
+fn answerTo(r: *Rig, id: i64) !?std.json.Value {
+    _ = try r.fake.received();
+    for (r.fake.seen.items) |m| if (m.object.get("id")) |x| if (x == .integer and x.integer == id and m.object.get("method") == null) return m;
+    return null;
+}
+
+test "composer (#515): the agent reads through swala (unsaved text too), writes saved when clean, Review and Undo on its card" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    // Offered files in initialize.
+    var offered = false;
+    for (r.fake.seen.items) |m| if (m.object.get("method")) |meth| if (std.mem.eql(u8, meth.string, "initialize")) {
+        offered = m.object.get("params").?.object.get("clientCapabilities").?.object.get("fs").?.object.get("writeTextFile").?.bool;
+    };
+    try testing.expect(offered);
+    const a = try std.fs.path.join(r.a(), &.{ r.h.view.project.root, "a.txt" });
+    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"fs/read_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":\"{s}\"}}}}", .{a}));
+    try r.frames(3);
+    try testing.expectEqualStrings("one\ntwo cat\n", (try answerTo(&r, 50)).?.object.get("result").?.object.get("content").?.string);
+    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"fs/write_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":\"{s}\",\"content\":\"one\\ntwo dog\\n\"}}}}", .{a}));
+    try r.frames(3);
+    try testing.expect((try answerTo(&r, 51)).?.object.get("result") != null);
+    const disk = try r.p.read("a.txt");
+    defer testing.allocator.free(disk);
+    try testing.expectEqualStrings("one\ntwo dog\n", disk);
+    // Its card: Review shows what swala applied; Undo takes it back.
+    try r.update(try std.fmt.allocPrint(r.a(), "{{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"title\":\"Edit a.txt\",\"kind\":\"edit\",\"status\":\"completed\",\"content\":[{{\"type\":\"diff\",\"path\":\"{s}\",\"oldText\":\"cat\",\"newText\":\"dog\"}}]}}", .{a}));
+    try r.press(.button, "Review");
+    try testing.expect(r.h.view.diff_view.comparing);
+    try r.press(.button, "Undo");
+    const back = try r.p.read("a.txt");
+    defer testing.allocator.free(back);
+    try testing.expectEqualStrings("one\ntwo cat\n", back);
+    try testing.expect(r.node(.button, "Undo") == null);
+}
+
+test "composer (#515): the race in the view: the agent reads, the person types, the agent's write refused, the person's text kept" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    const a = try std.fs.path.join(r.a(), &.{ r.h.view.project.root, "a.txt" });
+    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"fs/read_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":\"{s}\"}}}}", .{a}));
+    try r.frames(3);
+    const o = try r.h.view.files.?.open(a);
+    try o.doc.editor.run(Buffer.local, .{ .insert = .{ .text = "mine " } });
+    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"fs/write_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":\"{s}\",\"content\":\"agent\\n\"}}}}", .{a}));
+    try r.frames(3);
+    const err = (try answerTo(&r, 51)).?.object.get("error").?;
+    try testing.expect(std.mem.indexOf(u8, err.object.get("message").?.string, "read it again") != null);
+    const t = try o.doc.editor.text(testing.allocator);
+    defer testing.allocator.free(t);
+    try testing.expectEqualStrings("mine one\ntwo cat\n", t);
+    // Agents may undo only in a trusted folder; nothing to undo here.
+    const got = (try r.run(agent, "undo_composer_edit", try std.fmt.allocPrint(r.a(), "{{\"path\":\"{s}\"}}", .{a}))).?;
+    try testing.expect(std.mem.indexOf(u8, got, "\"done\":false") != null);
 }
