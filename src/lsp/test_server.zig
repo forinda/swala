@@ -35,6 +35,9 @@ pub const Fake = struct {
     /// The next launches pipe a stderr too (#325): its write end.
     with_errors: bool = false,
     err: i32 = -1,
+    /// One message a line (#512: an ACP agent), not `Content-Length`
+    /// frames.
+    lines: bool = false,
 
     pub fn init(gpa: std.mem.Allocator) Fake {
         return .{ .gpa = gpa, .arena = .init(gpa) };
@@ -110,7 +113,11 @@ pub const Fake = struct {
 
     /// Sends `body` as a message (framed here).
     pub fn send(f: *Fake, body: []const u8) !void {
-        try framing.write(f.gpa, &f.queued, body);
+        if (f.lines) {
+            try f.queued.ensureUnusedCapacity(f.gpa, body.len + 1);
+            f.queued.appendSliceAssumeCapacity(body);
+            f.queued.appendAssumeCapacity('\n');
+        } else try framing.write(f.gpa, &f.queued, body);
         f.flush();
     }
 
@@ -132,7 +139,7 @@ pub const Fake = struct {
     }
 
     /// Reads what the client wrote; true when anything came.
-    fn drain(f: *Fake) !bool {
+    pub fn drain(f: *Fake) !bool {
         if (f.in < 0 or f.deaf) return false;
         var buf: [64 << 10]u8 = undefined;
         var any = false;
@@ -151,7 +158,13 @@ pub const Fake = struct {
         _ = try f.drain();
         var out: std.ArrayList(std.json.Value) = .empty;
         const a = f.arena.allocator();
-        while (try f.reader.next()) |body| try out.append(a, try std.json.parseFromSliceLeaky(std.json.Value, a, body, .{}));
+        if (f.lines) {
+            const buf = &f.reader.buf;
+            while (std.mem.indexOfScalar(u8, buf.items, '\n')) |nl| {
+                try out.append(a, try std.json.parseFromSliceLeaky(std.json.Value, a, buf.items[0..nl], .{}));
+                buf.replaceRangeAssumeCapacity(0, nl + 1, &.{});
+            }
+        } else while (try f.reader.next()) |body| try out.append(a, try std.json.parseFromSliceLeaky(std.json.Value, a, body, .{}));
         try f.seen.appendSlice(a, out.items);
         return out.items;
     }
