@@ -428,4 +428,43 @@ test "composer (#514 review): a diff shows what hides or reorders text as escape
     try testing.expect(harness.nodeNamed(&r.h.ui, "+ line 44") != null);
     try testing.expect(harness.nodeNamed(&r.h.ui, "+ <U+202E>evil") != null);
     try testing.expect(r.node(.button, "Show Less") != null);
+    try testing.expectEqualStrings("<U+061C><U+E0041><U+FE0F><U+3164>x", try composer.visible(arena.allocator(), "\u{061c}\u{e0041}\u{fe0f}\u{3164}x"));
+}
+
+test "composer (#514 review): two long diffs in one tool call open on their own" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    var lines: std.ArrayList(u8) = .empty;
+    for (0..42) |k| try lines.print(r.a(), "row {d}\\n", .{k});
+    try r.update(try std.fmt.allocPrint(r.a(), "{{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"title\":\"Edit\",\"kind\":\"edit\",\"status\":\"pending\",\"content\":[{{\"type\":\"diff\",\"path\":\"/p/a.zig\",\"newText\":\"{s}a\"}},{{\"type\":\"diff\",\"path\":\"/p/b.zig\",\"newText\":\"{s}b\"}}]}}", .{ lines.items, lines.items }));
+    var shown: usize = 0;
+    var last: ?zui.semantics.Node = null;
+    for (r.h.ui.semantics) |n| if (std.mem.eql(u8, n.label, "Show All (3 more lines not shown)")) {
+        shown += 1;
+        last = n;
+    };
+    try testing.expectEqual(2, shown);
+    // The second's (the first is scrolled above): only it opens.
+    r.h.click(.{ .x = last.?.bounds.x + last.?.bounds.w / 2, .y = last.?.bounds.y + last.?.bounds.h / 2 });
+    try r.frames(3);
+    try testing.expectEqual(2, r.h.view.composer.?.open_diffs.get(0) orelse 0);
+}
+
+test "composer (#514 review): F6 reaches its message box, and the text after it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    // From the box, F6 goes on to the text; Shift+F6 comes back.
+    try testing.expect(harness.nodeOf(&r.h.ui, .text_input, "Message Fake").?.state.focused);
+    r.h.key(.f6, .{});
+    try r.frames(2);
+    try testing.expect(!harness.nodeOf(&r.h.ui, .text_input, "Message Fake").?.state.focused);
+    r.h.key(.f6, .{ .shift = true });
+    try r.frames(2);
+    try testing.expect(harness.nodeOf(&r.h.ui, .text_input, "Message Fake").?.state.focused);
 }

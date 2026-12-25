@@ -82,6 +82,8 @@ pub const Tool = struct {
     locations: []const Location,
     /// Bytes it holds, for `max_bytes`.
     size: usize,
+    /// Its revision: each update a new one, never reused in a thread.
+    rev: u64 = 0,
 };
 
 pub const Entry = struct {
@@ -123,6 +125,8 @@ mode_buf: [max_id]u8 = undefined,
 mode_len: usize = 0,
 /// Moved by every change.
 generation: u64 = 0,
+/// The last tool revision given (`Tool.rev`).
+tool_revs: u64 = 0,
 
 pub fn init(gpa: std.mem.Allocator) Thread {
     return .{ .gpa = gpa, .plan_arena = .init(gpa), .commands_arena = .init(gpa) };
@@ -252,6 +256,8 @@ fn toolCall(t: *Thread, update: std.json.Value, fresh: bool) error{OutOfMemory}!
     tool.content = if (given(update, "content")) |v| try t.toolContent(a, v) else if (base) |b| try copyContent(a, b.content) else &.{};
     tool.locations = if (given(update, "locations")) |v| try t.toolLocations(a, v) else if (base) |b| try copyLocations(a, b.locations) else &.{};
     tool.size = tool.arena.queryCapacity();
+    t.tool_revs +%= 1;
+    tool.rev = t.tool_revs;
 
     if (at) |i| {
         const e = &t.entries.items[i];
@@ -358,7 +364,7 @@ fn goodPath(path: []const u8) bool {
 }
 
 pub fn bidi(cp: u21) bool {
-    return (cp >= 0x202a and cp <= 0x202e) or (cp >= 0x2066 and cp <= 0x2069);
+    return (cp >= 0x202a and cp <= 0x202e) or (cp >= 0x2066 and cp <= 0x2069) or cp == 0x061c or cp == 0x200e or cp == 0x200f;
 }
 
 fn copyContent(a: std.mem.Allocator, from: []const Content) error{OutOfMemory}![]const Content {

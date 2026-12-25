@@ -1567,7 +1567,7 @@ fn panelLabel(v: *View, buf: *[80]u8) []const u8 {
 /// order: side bar, editor, panel, status bar; null with only one.
 // ponytail: a region gets its main control, not the one focused last in it.
 pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
-    var ids: [11]zui.Id = undefined;
+    var ids: [12]zui.Id = undefined;
     var n: usize = 0;
     if (v.explorer.shown and v.explorer.list_id != .none) {
         ids[n] = v.explorer.list_id;
@@ -1586,6 +1586,11 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
     // The Run and Debug view in the side bar's place (#326 review).
     if (v.debug_shown) if (v.debugging) |d| if (d.view.list_id != .none) {
         ids[n] = d.view.list_id;
+        n += 1;
+    };
+    // The composer in the side bar's place (#514): its message box.
+    if (v.composer_shown) if (v.composer) |c| if (c.input_id != .none) {
+        ids[n] = c.input_id;
         n += 1;
     };
     // The Plugins view in the side bar's place (#353 review).

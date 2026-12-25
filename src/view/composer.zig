@@ -73,6 +73,8 @@ pub const Composer = struct {
     launcher: ?Client.Launch = null,
     /// Thoughts opened, by entry index.
     open_thoughts: std.AutoHashMapUnmanaged(usize, void) = .empty,
+    /// Diffs shown whole, by entry index: a bit per diff.
+    open_diffs: std.AutoHashMapUnmanaged(usize, u64) = .empty,
     /// Each item's top, laid out at `laid_w` for `laid_gen`.
     tops: std.ArrayList(f32) = .empty,
     /// Each entry's height and what it was measured for; the first
@@ -101,6 +103,7 @@ pub const Composer = struct {
         c.input.deinit(gpa);
         if (c.history) |*h| h.deinit();
         c.open_thoughts.deinit(gpa);
+        c.open_diffs.deinit(gpa);
         c.tops.deinit(gpa);
         c.keys.deinit(gpa);
         c.heights.deinit(gpa);
@@ -211,6 +214,7 @@ pub fn start(v: *View, arena: std.mem.Allocator) error{OutOfMemory}!?[]const u8 
     }
     launcher.tool = &c.tool;
     _ = c.open_thoughts.clearRetainingCapacity();
+    c.open_diffs.clearRetainingCapacity();
     c.keyed = 0;
     c.focus_on_open = true;
     c.laid_gen = std.math.maxInt(u64);
@@ -460,7 +464,7 @@ fn drawItem(v: *View, f: *zui.Ui.Frame, cm: *Composer, it: Item, x: f32, y: f32,
                         try w.label(f, .{ .x = chip_x + l.line, .y = y + h, .w = cw - l.line, .h = l.line }, chip, .{ .color = tone });
                     }
                     h += l.line;
-                    for (t.content) |ct| switch (ct) {
+                    for (t.content, 0..) |ct, di| switch (ct) {
                         .text => |txt| {
                             const blocks = try md.parse(f.arena, txt);
                             const bh = if (blocks.len == 0) 0 else try md_blocks.height(f, blocks, inner, l.md);
@@ -475,7 +479,11 @@ fn drawItem(v: *View, f: *zui.Ui.Frame, cm: *Composer, it: Item, x: f32, y: f32,
                             h += ph;
                             // Each side's first `max_diff_lines`, until
                             // Show All: what's left counted beside it.
-                            const all = cm.open_thoughts.contains(i);
+                            // Open per diff: a bit each (at most
+                            // `Thread.Limits.max_tool_content`, 64).
+                            const bit: u64 = @as(u64, 1) << @intCast(@min(di, 63));
+                            const mask = cm.open_diffs.get(i) orelse 0;
+                            const all = mask & bit != 0;
                             const old = try diffLines(f, d.old orelse "", '-', l.diff.removed_line, x, y + h, width, l, all, paint);
                             h += old.h;
                             const new = try diffLines(f, d.new, '+', l.diff.added_line, x, y + h, width, l, all, paint);
@@ -483,8 +491,8 @@ fn drawItem(v: *View, f: *zui.Ui.Frame, cm: *Composer, it: Item, x: f32, y: f32,
                             if (old.left + new.left > 0 or all) {
                                 const t_ = if (all) "Show Less" else try std.fmt.allocPrint(f.arena, "Show All ({d} more lines not shown)", .{old.left + new.left});
                                 const bh = w.controlHeight(f);
-                                if (paint and try w.button(f, @src(), .{ .x = x + l.pad, .y = y + h + l.pad / 4, .w = inner, .h = bh }, t_, .{ .variant = .flat, .key = i })) {
-                                    if (all) _ = cm.open_thoughts.remove(i) else try cm.open_thoughts.put(v.editor.gpa, i, {});
+                                if (paint and try w.button(f, @src(), .{ .x = x + l.pad, .y = y + h + l.pad / 4, .w = inner, .h = bh }, t_, .{ .variant = .flat, .key = di })) {
+                                    try cm.open_diffs.put(v.editor.gpa, i, mask ^ bit);
                                     cm.laid_gen = std.math.maxInt(u64);
                                 }
                                 h += bh + l.pad / 2;
@@ -585,6 +593,22 @@ fn diffLines(f: *zui.Ui.Frame, text: []const u8, sign: u8, fill: zui.Color, x: f
     return .{ .h = h, .left = 0 };
 }
 
+/// Whether `c` hides or reorders text: controls but tab, bidi controls,
+/// Unicode's default-ignorable code points (format characters, zero
+/// widths, variation selectors, tags, Hangul fillers), line and
+/// paragraph separators.
+fn hidden(c: u21) bool {
+    const ranges = [_][2]u21{
+        .{ 0x0000, 0x0008 }, .{ 0x000a, 0x001f },   .{ 0x007f, 0x009f },   .{ 0x00ad, 0x00ad },
+        .{ 0x034f, 0x034f }, .{ 0x061c, 0x061c },   .{ 0x115f, 0x1160 },   .{ 0x17b4, 0x17b5 },
+        .{ 0x180b, 0x180f }, .{ 0x200b, 0x200f },   .{ 0x2028, 0x202e },   .{ 0x2060, 0x206f },
+        .{ 0x3164, 0x3164 }, .{ 0xfe00, 0xfe0f },   .{ 0xfeff, 0xfeff },   .{ 0xffa0, 0xffa0 },
+        .{ 0xfff0, 0xfffb }, .{ 0x1bca0, 0x1bca3 }, .{ 0x1d173, 0x1d17a }, .{ 0xe0000, 0xe0fff },
+    };
+    for (ranges) |r| if (c >= r[0] and c <= r[1]) return true;
+    return false;
+}
+
 /// `line` with what would hide or reorder text (controls but tab, bidi
 /// controls, zero-width characters, bytes not UTF-8) as `<U+XXXX>` (a
 /// bad byte as `<XX>`): a change asked about shows what it is.
@@ -595,9 +619,7 @@ pub fn visible(arena: std.mem.Allocator, line: []const u8) error{OutOfMemory}![]
         const n = std.unicode.utf8ByteSequenceLength(line[i]) catch 0;
         const cp: ?u21 = if (n == 0 or i + n > line.len) null else std.unicode.utf8Decode(line[i..][0..n]) catch null;
         if (cp) |c| {
-            const hidden = (c < 0x20 and c != '\t') or (c >= 0x7f and c < 0xa0) or Thread.bidi(c) or
-                (c >= 0x200b and c <= 0x200f) or c == 0x2028 or c == 0x2029 or c == 0x2060 or c == 0xfeff;
-            if (hidden) try out.print(arena, "<U+{X:0>4}>", .{c}) else try out.appendSlice(arena, line[i..][0..n]);
+            if (hidden(c)) try out.print(arena, "<U+{X:0>4}>", .{c}) else try out.appendSlice(arena, line[i..][0..n]);
             i += n;
         } else {
             try out.print(arena, "<{X:0>2}>", .{line[i]});
@@ -866,11 +888,11 @@ fn transcript(v: *View, f: *zui.Ui.Frame, cm: *Composer, area: Rect) !void {
 
 /// What an entry's height depends on: its text's length, its tool (a
 /// new one each update), whether it's cut and whether it's open.
-const Key = struct { len: usize, tool: usize, full: bool, open: bool };
+const Key = struct { len: usize, tool: u64, full: bool, open: bool, diffs: u64 };
 
 fn keyOf_(s: *const Session, cm: *const Composer, i: usize) Key {
     const e = s.thread.entries.items[i];
-    return .{ .len = e.text.items.len, .tool = if (e.tool) |t| @intFromPtr(t) else 0, .full = e.full, .open = cm.open_thoughts.contains(i) };
+    return .{ .len = e.text.items.len, .tool = if (e.tool) |t| t.rev else 0, .full = e.full, .open = cm.open_thoughts.contains(i), .diffs = cm.open_diffs.get(i) orelse 0 };
 }
 
 /// The first item ending below `y`.
