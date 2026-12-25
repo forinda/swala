@@ -407,9 +407,10 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
     saveKept(v, c);
 }
 
-/// The file of `root`'s composer sessions in the state folder.
-fn keptName(buf: []u8, root: []const u8) []const u8 {
-    return std.fmt.bufPrint(buf, "sessions/{x:0>16}.composer.json", .{std.hash.Wyhash.hash(0, root)}) catch unreachable;
+/// The file of the composer sessions of the folder whose root hashes to
+/// `hash`, in the state folder.
+fn keptName(buf: []u8, hash: u64) []const u8 {
+    return std.fmt.bufPrint(buf, "sessions/{x:0>16}.composer.json", .{hash}) catch unreachable;
 }
 
 /// The folder's sessions, read when it's first asked for (none without
@@ -419,10 +420,12 @@ pub fn keptOf(v: *View, c: *Composer) ?*acp_history.History {
     const store = v.recent_store orelse return null;
     const h = std.hash.Wyhash.hash(0, v.project.root);
     if (c.kept != null and c.kept_root == h) return &c.kept.?;
+    // Another folder's: written to its own file first.
+    saveKept(v, c);
     if (c.kept) |*k| k.deinit();
     c.kept = null;
     var name_buf: [64]u8 = undefined;
-    const name = keptName(&name_buf, v.project.root);
+    const name = keptName(&name_buf, h);
     const gpa = v.editor.gpa;
     const bytes = store.dir.readFileAlloc(store.io, name, gpa, .limited(acp_history.max_file)) catch |e| blk: {
         if (e != error.FileNotFound) log.warn("{s}: {t}; no composer sessions read", .{ name, e });
@@ -450,8 +453,9 @@ fn saveKept(v: *View, c: *Composer) void {
     defer out.deinit();
     k.write(&out.writer) catch return;
     c.kept_written = k.generation;
+    // The folder they were read for, whatever is open now.
     var name_buf: [64]u8 = undefined;
-    const name = keptName(&name_buf, v.project.root);
+    const name = keptName(&name_buf, c.kept_root);
     store.dir.createDirPath(store.io, "sessions") catch |e| return log.warn("sessions: {t}; composer sessions not kept", .{e});
     session_file.write(store.dir, store.io, name, out.written()) catch |e| log.warn("{s}: {t}; composer sessions not kept", .{ name, e });
 }

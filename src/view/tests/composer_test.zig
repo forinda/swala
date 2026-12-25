@@ -739,3 +739,27 @@ test "composer (#517 review): a reopen refused (the folder untrusted) isn't left
     try testing.expect((try composer.reopen(&r.h.view, r.a(), "s9")) != null);
     try testing.expectEqual(0, cm.session.load_want.items.len);
 }
+
+test "composer (#517 review): a folder's sessions written to its own file, never another folder's after a switch" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    r.h.view.recent_store = .{ .io = testing.io, .dir = r.p.tmp.dir };
+    const cm = try composer.of(&r.h.view);
+    const old_root = try r.a().dupe(u8, r.h.view.project.root);
+    const k = composer.keptOf(&r.h.view, cm).?;
+    try k.note(.{ .id = "mine", .backend = "b", .time = 1, .reopenable = true });
+    // The root moves (a folder switch) before anything is written.
+    r.h.view.project.root = "/elsewhere";
+    try r.frames(2);
+    var buf: [64]u8 = undefined;
+    const other = try std.fmt.bufPrint(&buf, "sessions/{x:0>16}.composer.json", .{std.hash.Wyhash.hash(0, "/elsewhere")});
+    try testing.expectError(error.FileNotFound, r.p.tmp.dir.access(testing.io, other, .{}));
+    _ = composer.keptOf(&r.h.view, cm);
+    var buf2: [64]u8 = undefined;
+    const own = try std.fmt.bufPrint(&buf2, "sessions/{x:0>16}.composer.json", .{std.hash.Wyhash.hash(0, old_root)});
+    const bytes = try r.p.tmp.dir.readFileAlloc(testing.io, own, r.a(), .limited(1 << 20));
+    try testing.expect(std.mem.indexOf(u8, bytes, "\"mine\"") != null);
+    r.h.view.project.root = old_root;
+}
