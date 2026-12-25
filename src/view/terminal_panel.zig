@@ -36,6 +36,12 @@
 
 const std = @import("std");
 const zui = @import("zui");
+
+fn menuSrc() std.builtin.SourceLocation {
+    return @src();
+}
+/// The terminal menu's place (#487), so a right press on it is told apart.
+const menu_src = menuSrc();
 const pty_mod = @import("../terminal/pty.zig");
 const vt = @import("../terminal/vt.zig");
 const keys = @import("../terminal/keys.zig");
@@ -169,6 +175,9 @@ pub const Terminals = struct {
     want_new: bool = false,
     /// The grid takes the keys in the next frame.
     focus_grid: bool = false,
+    /// Paste chosen from the menu (#487): the clipboard read by the view,
+    /// which waits for it (`View.terminal_paste`).
+    menu_paste: bool = false,
     /// Give the list the keys next frame (one was closed from it).
     focus_list: bool = false,
     /// The text takes the keys back in the next frame.
@@ -726,6 +735,36 @@ pub const Terminals = struct {
             t.screen.resize(rows, cols) catch {};
         }
         const it = try f.interact(p.grid_id, grid, .{ .click = true, .focus = true, .scroll = true });
+        // Its menu (#487): a right click, or Shift+F10 or the Menu key with
+        // the keys on the grid; not while the program has the mouse or a
+        // full-screen program's screen shows (the keys are its).
+        // ponytail: Shift+right click under mouse reporting isn't offered
+        // the menu; zui's contextMenu takes no modifier yet.
+        if (!t.screen.mouseWanted() and !t.screen.altScreen()) {
+            // A right press gives the grid the keys first, so the menu
+            // hands them back here when it closes.
+            const menu_id = f.id(menu_src, 0);
+            for (f.events, 0..) |e, ei| if (ei < f.targets.len and f.targets[ei] == menu_id and e == .pointer_button and
+                e.pointer_button.button == .right and e.pointer_button.pressed) f.focus(p.grid_id);
+            const items = [_]zui.widgets.MenuItem{
+                .{ .label = "Copy", .shortcut = "Ctrl+Shift+C", .disabled = !t.screen.hasSelection() },
+                .{ .label = "Paste", .shortcut = "Ctrl+Shift+V" },
+                .{ .label = "Select All" },
+                .{ .label = "Clear" },
+                .{ .separator = true },
+                .{ .label = "New Terminal" },
+                .{ .label = "Kill Terminal" },
+            };
+            if (try zui.widgets.contextMenu(f, menu_src, grid, &items, .{ .label = "Terminal" })) |pick| switch (pick.item) {
+                0 => _ = try p.copy(f),
+                1 => p.menu_paste = true,
+                2 => t.screen.selectAll(),
+                3 => t.screen.clear(),
+                5 => p.openNew(),
+                6 => p.kill_number = t.number, // as the strip's Kill, next frame
+                else => {},
+            };
+        }
         // A held press selects as the pointer moves.
         if (p.drag) |d| if (it.active) if (f.pointer) |pt| {
             const at = p.cellAt(t, pt.x, pt.y);

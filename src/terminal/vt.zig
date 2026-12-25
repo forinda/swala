@@ -285,6 +285,36 @@ pub const Screen = struct {
         s.term.screens.active.clearSelection();
     }
 
+    /// Select All (#487): from the scrollback's first text to the
+    /// screen's last.
+    pub fn selectAll(s: *Screen) void {
+        const scr = s.term.screens.active;
+        if (scr.selectAll()) |sel| scr.select(sel) catch {};
+    }
+
+    /// Clear (#487), as xterm.js's: the scrollback and the rows above the
+    /// cursor's go, its row at the top; nothing is sent to the program.
+    /// A full-screen program's screen isn't touched (it'd draw over rows
+    /// moved behind its back), nor the rows under a scroll region.
+    pub fn clear(s: *Screen) void {
+        if (s.altScreen()) return;
+        s.clearSelection();
+        const cur = s.term.screens.active.cursor;
+        const region = s.term.scrolling_region;
+        const whole = region.top == 0 and region.bottom + 1 == s.term.rows;
+        if (cur.y > 0 and whole) {
+            s.term.scrollUp(cur.y) catch return; // out of memory: left as it is
+            s.term.setCursorPos(1, @as(usize, cur.x) + 1);
+        }
+        s.term.eraseDisplay(.scrollback, false);
+    }
+
+    /// A full-screen program's alternate screen is shown (mode 1049 and
+    /// its kin): the screen and its keys are the program's.
+    pub fn altScreen(s: *const Screen) bool {
+        return s.term.screens.active_key == .alternate;
+    }
+
     pub fn hasSelection(s: *const Screen) bool {
         return s.term.screens.active.selection != null;
     }
@@ -693,4 +723,44 @@ test "vt (#332 review): with no color of a program's own, the theme's are drawn 
     try testing.expectEqual(tc.background, s.drawnColors().background);
     try testing.expectEqual(tc.foreground, s.drawnColors().foreground);
     try testing.expectEqual(tc.cursor, s.drawnColors().cursor);
+}
+
+test "vt (#487 review): Clear leaves a full-screen program's alternate screen alone, and a scroll region's rows" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 10, testColors());
+    defer s.destroy();
+    s.feed("\x1b[?1049hone\r\ntwo\r\nthree");
+    try testing.expect(s.altScreen());
+    const before = try s.plain(testing.allocator);
+    defer testing.allocator.free(before);
+    s.clear();
+    const after = try s.plain(testing.allocator);
+    defer testing.allocator.free(after);
+    try testing.expectEqualStrings(before, after);
+    // Back on the primary screen, under a scroll region: nothing moves.
+    s.feed("\x1b[?1049l\x1b[2J\x1b[Ha\r\nb\r\nc\x1b[1;2r\x1b[3;1H");
+    try testing.expect(!s.altScreen());
+    const held = try s.plain(testing.allocator);
+    defer testing.allocator.free(held);
+    s.clear();
+    const kept = try s.plain(testing.allocator);
+    defer testing.allocator.free(kept);
+    try testing.expectEqualStrings(held, kept);
+}
+
+test "vt (#487): Select All takes the text on screen and in the scrollback; Clear keeps the cursor's line at the top, nothing above it" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 10, testColors());
+    defer s.destroy();
+    s.feed("one\r\ntwo\r\nthree\r\nfour\r\n$ ls");
+    s.selectAll();
+    const all = (try s.selectionText(testing.allocator)).?;
+    defer testing.allocator.free(all);
+    try testing.expectEqualStrings("one\ntwo\nthree\nfour\n$ ls", all);
+    s.clear();
+    try testing.expect(!s.hasSelection());
+    const after = try s.plain(testing.allocator);
+    defer testing.allocator.free(after);
+    try testing.expectEqualStrings("$ ls", after);
+    s.scroll(-3);
+    var buf: [10]Screen.Cell = undefined;
+    try testing.expectEqual('$', s.row(0, &buf)[0].cp);
 }

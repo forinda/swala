@@ -1989,6 +1989,7 @@ test {
     _ = @import("view/tests/text_test.zig");
     _ = @import("view/tests/plugin_panel_test.zig");
     _ = @import("view/tests/terminal_test.zig");
+    _ = @import("view/tests/context_menu_test.zig");
     _ = @import("view/terminal_panel.zig");
     _ = @import("view/plugin_panel.zig");
     _ = @import("view/status_bar.zig");

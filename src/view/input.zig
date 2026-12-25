@@ -140,6 +140,13 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     v.keymap.reset();
                     for (held.slice()) |st| _ = v.terminals.key(st.key, .{ .ctrl = st.ctrl, .shift = st.shift, .alt = st.alt }, f.sources);
                 }
+                // The terminal's menu's keys (#487), not the shell's, while
+                // the menu can open (zui's contextMenu opens it); a
+                // full-screen program's otherwise.
+                if (!k.mods.ctrl and !k.mods.alt and !k.mods.super and ((k.sym == .menu and !k.mods.shift) or (k.sym == .f10 and k.mods.shift))) if (v.terminals.current()) |t| if (!t.screen.mouseWanted() and !t.screen.altScreen()) {
+                    took = true;
+                    continue;
+                };
                 if (k.sym == .c and k.mods.ctrl and k.mods.shift) {
                     _ = try v.terminals.copy(f);
                     took = true;
@@ -889,7 +896,7 @@ fn skipConflict(err: anyerror) !void {
 }
 
 /// The change against HEAD on the caret's line.
-fn hunkAtCaret(v: *View) ?u32 {
+pub fn hunkAtCaret(v: *View) ?u32 {
     const b = &v.editor.buffer;
     const caret = (v.editor.selectionsOf(Buffer.local) catch return null).caret(b, 0);
     const line = b.text.lineOf(caret) orelse return null;
@@ -1432,6 +1439,10 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         }
         if (v.dock.tab != .plugin) v.plugin_panels.grid_id = .none;
         try v.terminals.build(f, if (v.dock.tab == .terminal) body else .{ .x = 0, .y = 0, .w = 0, .h = 0 }, v.terminalFaces(), v.terminalSize() * f.scale);
+        if (v.terminals.menu_paste) {
+            v.terminals.menu_paste = false;
+            if (try f.paste()) |text| v.terminals.paste(text) else v.terminal_paste = if (v.terminals.current()) |t| t.number else null;
+        }
     } else {
         v.plugin_panels.grid_id = .none;
         try v.terminals.build(f, .{ .x = 0, .y = 0, .w = 0, .h = 0 }, v.terminalFaces(), v.terminalSize() * f.scale);
