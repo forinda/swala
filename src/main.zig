@@ -2955,6 +2955,7 @@ test {
     _ = @import("dap/Client.zig");
     _ = @import("acp/Client.zig");
     _ = @import("acp/Thread.zig");
+    _ = @import("acp/Session.zig");
     _ = @import("jupyter/zmtp.zig");
     _ = @import("jupyter/wire.zig");
     _ = @import("jupyter/kernelspec.zig");

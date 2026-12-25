@@ -1,0 +1,626 @@
+// SPDX-License-Identifier: MIT
+//! One composer session (#514, E15 #508), headless: an agent started
+//! through `Client.zig`, a session opened at the folder's root, its
+//! updates kept in a `Thread.zig`, its permission questions waiting for
+//! the person, its sign-in methods offered when it asks for one, how it
+//! ended said. The view (`view/composing.zig`) draws it and asks.
+//!
+//! Lifecycle: `start` sends `initialize`; once answered, `session/new`
+//! at `cwd`; an "authentication required" answer (-32000) to that waits
+//! in `signing_in` for `authenticate`, then asks again. `send` a prompt,
+//! `cancel` a turn (its waiting permissions answered `cancelled`).
+//! Files and terminals aren't offered yet (#515, #516): requests for
+//! them are refused. https://agentclientprotocol.com/protocol/v1/overview
+
+const std = @import("std");
+const Client = @import("Client.zig");
+const Thread = @import("Thread.zig");
+const clean = @import("../decorations.zig").clean;
+const log = std.log.scoped(.acp);
+
+const Session = @This();
+
+pub const State = enum {
+    /// Not started, or ended (`why` says how).
+    idle,
+    /// `initialize` sent.
+    starting,
+    /// The agent wants sign-in first: `auth` lists how.
+    signing_in,
+    /// `session/new` sent.
+    opening,
+    /// A session open, no turn running.
+    ready,
+    /// A prompt's turn running.
+    prompting,
+};
+
+/// What happened that the view says, taken by `takeSaid`.
+pub const Said = union(enum) {
+    /// The session opened.
+    opened,
+    /// A turn ended (how).
+    turn_ended: Client.StopReason,
+    /// A request refused or not answered, in words.
+    failed: []const u8,
+    /// The agent went away (why); `start` again to go on.
+    ended: []const u8,
+};
+
+/// One of a permission question's options, as the agent gives it.
+pub const Option = struct {
+    id: []const u8,
+    name: []const u8,
+    /// allow_once, allow_always, reject_once, reject_always (or other).
+    kind: []const u8,
+};
+
+/// A permission question waiting for the person.
+pub const Permission = struct {
+    token: u64,
+    /// The tool call it's about, one line.
+    title: []const u8,
+    options: []const Option,
+    arena: std.heap.ArenaAllocator,
+};
+
+/// A mode the agent offers (`session/new`'s `modes`).
+pub const Mode = struct { id: []const u8, name: []const u8 };
+
+/// Permission questions waiting at once, at most; past it refused.
+pub const max_permissions = 16;
+/// Options one question shows, at most.
+pub const max_options = 8;
+/// Modes kept, at most.
+pub const max_modes = 16;
+/// Notices waiting for the view, at most (the oldest dropped).
+pub const max_said = 32;
+/// A prompt's text, at most.
+pub const max_prompt = 1 << 20;
+
+gpa: std.mem.Allocator,
+client: Client,
+thread: Thread,
+state: State = .idle,
+/// The folder the session works in, absolute.
+cwd: std.ArrayList(u8) = .empty,
+/// The agent's name in words (the composer's title, else what
+/// `initialize` said).
+title: std.ArrayList(u8) = .empty,
+session_id: std.ArrayList(u8) = .empty,
+/// Sign-in methods from `initialize`, in `auth_arena`.
+auth: []const Client.AuthMethod = &.{},
+auth_arena: std.heap.ArenaAllocator,
+/// Modes and the current one, in `modes_arena`.
+modes: []const Mode = &.{},
+mode: []const u8 = "",
+modes_arena: std.heap.ArenaAllocator,
+permissions: std.ArrayList(Permission) = .empty,
+said: std.ArrayList(Said) = .empty,
+said_arena: std.heap.ArenaAllocator,
+/// The running prompt's request.
+prompt_req: ?u64 = null,
+/// How the last session ended ("" while one runs).
+why_buf: [Client.max_why]u8 = undefined,
+why_len: usize = 0,
+
+pub fn init(gpa: std.mem.Allocator) Session {
+    var c = Client.init(gpa);
+    // ponytail: files and terminals not offered until #515 and #516
+    // answer them through buffers and the terminal panel.
+    c.offer_fs = false;
+    c.offer_terminal = false;
+    return .{
+        .gpa = gpa,
+        .client = c,
+        .thread = .init(gpa),
+        .auth_arena = .init(gpa),
+        .modes_arena = .init(gpa),
+        .said_arena = .init(gpa),
+    };
+}
+
+pub fn deinit(s: *Session) void {
+    s.client.deinit();
+    s.thread.deinit();
+    s.cwd.deinit(s.gpa);
+    s.title.deinit(s.gpa);
+    s.session_id.deinit(s.gpa);
+    s.auth_arena.deinit();
+    s.modes_arena.deinit();
+    for (s.permissions.items) |*p| p.arena.deinit();
+    s.permissions.deinit(s.gpa);
+    s.said.deinit(s.gpa);
+    s.said_arena.deinit();
+    s.* = undefined;
+}
+
+/// Starts the agent `argv` through `launcher` for a session in `cwd`
+/// (absolute), `title` its name in words. The transcript starts over.
+pub fn start(s: *Session, launcher: Client.Launch, argv: []const []const u8, cwd: []const u8, title: []const u8) (Client.LaunchError || error{ OutOfMemory, Busy })!void {
+    if (s.state != .idle) return error.Busy;
+    s.cwd.clearRetainingCapacity();
+    try s.cwd.appendSlice(s.gpa, cwd);
+    s.title.clearRetainingCapacity();
+    try s.title.appendSlice(s.gpa, title);
+    s.session_id.clearRetainingCapacity();
+    s.forgetPermissions();
+    _ = s.auth_arena.reset(.retain_capacity);
+    s.auth = &.{};
+    _ = s.modes_arena.reset(.retain_capacity);
+    s.modes = &.{};
+    s.mode = "";
+    s.prompt_req = null;
+    s.why_len = 0;
+    s.thread.deinit();
+    s.thread = .init(s.gpa);
+    try s.client.start(launcher, argv);
+    s.state = if (s.client.state == .dead) .idle else .starting;
+}
+
+/// Each frame, with the time in milliseconds: what the agent wrote taken
+/// in, what waits written, requests past their time given up.
+pub fn poll(s: *Session, now_ms: i64, arena: std.mem.Allocator) error{OutOfMemory}!void {
+    var heard: std.ArrayList(Client.Heard) = .empty;
+    try s.client.readable(arena, &heard);
+    s.client.writable();
+    try s.client.tick(now_ms, &heard, arena);
+    for (heard.items) |h| try s.handle(h);
+    // Questions the client answered itself (a cancel) leave the list.
+    var i: usize = 0;
+    while (i < s.permissions.items.len) {
+        if (s.client.waiting(s.permissions.items[i].token)) {
+            i += 1;
+            continue;
+        }
+        var gone = s.permissions.orderedRemove(i);
+        gone.arena.deinit();
+    }
+}
+
+/// Sends `text` as the person's prompt; refused unless a session is open
+/// and no turn runs.
+pub fn send(s: *Session, text: []const u8) error{ OutOfMemory, NotReady, TooLarge }!void {
+    if (s.state != .ready) return error.NotReady;
+    if (text.len > max_prompt) return error.TooLarge;
+    const Block = struct { type: []const u8 = "text", text: []const u8 };
+    const id = s.client.prompt(s.session_id.items, [_]Block{.{ .text = text }}) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.TooMany, error.NotReady => error.NotReady,
+    };
+    s.prompt_req = id;
+    s.state = .prompting;
+    try s.thread.addUser(text);
+}
+
+/// Asks the agent to stop the turn running; its waiting permission
+/// questions answered `cancelled` and dropped. Nothing when none runs.
+pub fn cancel(s: *Session) error{OutOfMemory}!void {
+    if (s.state != .prompting) return;
+    _ = try s.client.cancel(s.session_id.items);
+    s.forgetPermissions();
+}
+
+/// Answers permission question `index` with its option `option_id`.
+pub fn answerPermission(s: *Session, index: usize, option_id: []const u8) error{ OutOfMemory, NotFound }!void {
+    if (index >= s.permissions.items.len) return error.NotFound;
+    const p = &s.permissions.items[index];
+    for (p.options) |o| if (std.mem.eql(u8, o.id, option_id)) {
+        try s.client.answer(p.token, .{ .outcome = .{ .outcome = "selected", .optionId = o.id } });
+        var gone = s.permissions.orderedRemove(index);
+        gone.arena.deinit();
+        return;
+    };
+    return error.NotFound;
+}
+
+/// Signs in with method `id` (one of `auth`), then opens the session.
+pub fn authenticate(s: *Session, id: []const u8) error{ OutOfMemory, NotReady, NotFound }!void {
+    if (s.state != .signing_in) return error.NotReady;
+    for (s.auth) |m| if (std.mem.eql(u8, m.id, id)) {
+        _ = s.client.authenticate(id) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.TooMany, error.NotReady => error.NotReady,
+        };
+        s.state = .starting;
+        return;
+    };
+    return error.NotFound;
+}
+
+/// Switches to the agent's mode `id` (one of `modes`).
+pub fn setMode(s: *Session, id: []const u8) error{ OutOfMemory, NotReady, NotFound }!void {
+    if (s.state != .ready and s.state != .prompting) return error.NotReady;
+    for (s.modes) |m| if (std.mem.eql(u8, m.id, id)) {
+        _ = s.client.setMode(s.session_id.items, id) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.TooMany, error.NotReady => error.NotReady,
+        };
+        s.mode = m.id;
+        return;
+    };
+    return error.NotFound;
+}
+
+/// Ends the session: the agent killed, nothing said.
+pub fn stop(s: *Session) void {
+    s.client.close();
+    s.forgetPermissions();
+    s.state = .idle;
+}
+
+/// How the last session ended ("" while one runs, or none ended).
+pub fn why(s: *const Session) []const u8 {
+    return s.why_buf[0..s.why_len];
+}
+
+/// The notices since last taken, in `said_arena` until the next take.
+pub fn takeSaid(s: *Session, into: *std.ArrayList(Said), arena: std.mem.Allocator) error{OutOfMemory}!void {
+    for (s.said.items) |x| try into.append(arena, switch (x) {
+        .failed => |t| .{ .failed = try arena.dupe(u8, t) },
+        .ended => |t| .{ .ended = try arena.dupe(u8, t) },
+        else => x,
+    });
+    s.said.clearRetainingCapacity();
+    _ = s.said_arena.reset(.retain_capacity);
+}
+
+// --- what came in
+
+fn handle(s: *Session, h: Client.Heard) error{OutOfMemory}!void {
+    switch (h) {
+        .ready => |r| {
+            const a = s.auth_arena.allocator();
+            const list = try a.alloc(Client.AuthMethod, r.auth.len);
+            for (r.auth, list) |m, *o| o.* = .{ .id = try a.dupe(u8, m.id), .name = try a.dupe(u8, m.name), .description = try a.dupe(u8, m.description), .terminal = m.terminal };
+            s.auth = list;
+            if (s.title.items.len == 0 and r.agent.len > 0) try s.title.appendSlice(s.gpa, r.agent);
+            try s.open();
+        },
+        .session => |r| {
+            s.session_id.clearRetainingCapacity();
+            try s.session_id.appendSlice(s.gpa, r.id);
+            try s.readModes(r.result);
+            s.state = .ready;
+            try s.say(.opened);
+        },
+        .answered => |r| if (r.call == .authenticate) try s.open(),
+        .failed => |r| {
+            if (r.call == .new_session and r.code == Client.code.auth_required and s.auth.len > 0) {
+                s.state = .signing_in;
+                return;
+            }
+            if (r.call == .prompt) {
+                s.prompt_req = null;
+                s.state = .ready;
+            } else if (r.call == .new_session or r.call == .authenticate) s.state = .signing_in;
+            try s.sayText(.failed, "{s}: {s}", .{ r.call.method(), r.message });
+        },
+        .timed_out => |r| try s.sayText(.failed, "{s}: the agent didn't answer in time", .{r.call.method()}),
+        .update => |u| if (std.mem.eql(u8, u.session, s.session_id.items)) try s.thread.apply(u.update),
+        .turn_ended => |r| if (s.prompt_req == r.request) {
+            s.prompt_req = null;
+            s.state = .ready;
+            try s.say(.{ .turn_ended = r.stop });
+        },
+        .asked => |q| switch (q.method) {
+            .request_permission => try s.ask(q.token, q.params),
+            else => try s.client.refuse(q.token, Client.code.method_not_found, "swala doesn't do that yet"),
+        },
+        .gone => |w| {
+            const n = @min(w.len, s.why_buf.len);
+            @memcpy(s.why_buf[0..n], w[0..n]);
+            s.why_len = n;
+            s.forgetPermissions();
+            s.prompt_req = null;
+            s.state = .idle;
+            try s.sayText(.ended, "{s}", .{w});
+        },
+    }
+}
+
+/// `session/new` at `cwd`.
+fn open(s: *Session) error{OutOfMemory}!void {
+    _ = s.client.newSession(s.cwd.items) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.TooMany, error.NotReady => return,
+    };
+    s.state = .opening;
+}
+
+fn readModes(s: *Session, result: std.json.Value) error{OutOfMemory}!void {
+    _ = s.modes_arena.reset(.retain_capacity);
+    s.modes = &.{};
+    s.mode = "";
+    const a = s.modes_arena.allocator();
+    const modes = get(result, "modes") orelse return;
+    var out: std.ArrayList(Mode) = .empty;
+    if (get(modes, "availableModes")) |list| if (list == .array) for (list.array.items) |m| {
+        if (out.items.len == max_modes) break;
+        const id = str(m, "id") orelse continue;
+        if (id.len == 0 or id.len > Thread.max_id) continue;
+        try out.append(a, .{ .id = try a.dupe(u8, id), .name = try clean(a, str(m, "name") orelse id, Thread.max_title) });
+    };
+    s.modes = out.items;
+    const current = str(modes, "currentModeId") orelse "";
+    for (s.modes) |m| if (std.mem.eql(u8, m.id, current)) {
+        s.mode = m.id;
+    };
+}
+
+/// A permission question kept for the person; past `max_permissions`,
+/// or one with no option, refused.
+fn ask(s: *Session, token: u64, params: std.json.Value) error{OutOfMemory}!void {
+    const list = get(params, "options") orelse .null;
+    if (s.permissions.items.len == max_permissions or list != .array or list.array.items.len == 0)
+        return s.client.refuse(token, Client.code.invalid_params, "no options swala can show");
+    try s.permissions.ensureUnusedCapacity(s.gpa, 1);
+    var p: Permission = .{ .token = token, .title = "", .options = &.{}, .arena = .init(s.gpa) };
+    errdefer p.arena.deinit();
+    const a = p.arena.allocator();
+    const tool = get(params, "toolCall") orelse .null;
+    p.title = try clean(a, str(tool, "title") orelse "The agent asks", Thread.max_title);
+    var opts: std.ArrayList(Option) = .empty;
+    for (list.array.items) |o| {
+        if (opts.items.len == max_options) break;
+        const id = str(o, "optionId") orelse continue;
+        if (id.len == 0 or id.len > Thread.max_id) continue;
+        try opts.append(a, .{ .id = try a.dupe(u8, id), .name = try clean(a, str(o, "name") orelse id, Thread.max_title), .kind = try a.dupe(u8, kindOf(str(o, "kind") orelse "")) });
+    }
+    if (opts.items.len == 0) {
+        p.arena.deinit();
+        return s.client.refuse(token, Client.code.invalid_params, "no options swala can show");
+    }
+    p.options = opts.items;
+    s.permissions.appendAssumeCapacity(p);
+}
+
+fn kindOf(k: []const u8) []const u8 {
+    for ([_][]const u8{ "allow_once", "allow_always", "reject_once", "reject_always" }) |known| if (std.mem.eql(u8, k, known)) return known;
+    return "other";
+}
+
+fn forgetPermissions(s: *Session) void {
+    for (s.permissions.items) |*p| p.arena.deinit();
+    s.permissions.clearRetainingCapacity();
+}
+
+fn say(s: *Session, x: Said) error{OutOfMemory}!void {
+    if (s.said.items.len == max_said) _ = s.said.orderedRemove(0);
+    try s.said.append(s.gpa, x);
+}
+
+fn sayText(s: *Session, comptime tag: std.meta.Tag(Said), comptime fmt: []const u8, args: anytype) error{OutOfMemory}!void {
+    const text = try std.fmt.allocPrint(s.said_arena.allocator(), fmt, args);
+    try s.say(@unionInit(Said, @tagName(tag), text));
+}
+
+fn get(v: std.json.Value, key: []const u8) ?std.json.Value {
+    if (v != .object) return null;
+    return v.object.get(key);
+}
+
+fn str(v: std.json.Value, key: []const u8) ?[]const u8 {
+    const x = get(v, key) orelse return null;
+    return if (x == .string) x.string else null;
+}
+
+// --- tests
+
+const testing = std.testing;
+const builtin = @import("builtin");
+const Fake = @import("../lsp/test_server.zig").Fake;
+
+const Rig = struct {
+    arena: std.heap.ArenaAllocator,
+    f: Fake,
+    s: Session,
+    now: i64 = 1000,
+    said: std.ArrayList(Said) = .empty,
+
+    fn init(r: *Rig) void {
+        r.* = .{ .arena = .init(testing.allocator), .f = .init(testing.allocator), .s = .init(testing.allocator) };
+        r.f.lines = true;
+    }
+
+    fn deinit(r: *Rig) void {
+        r.s.deinit();
+        r.f.deinit();
+        r.arena.deinit();
+    }
+
+    fn a(r: *Rig) std.mem.Allocator {
+        return r.arena.allocator();
+    }
+
+    fn pump(r: *Rig) !void {
+        var n: usize = 0;
+        while (n < 50) : (n += 1) {
+            r.f.flush();
+            try r.s.poll(r.now, r.a());
+            r.f.flush();
+        }
+        try r.s.takeSaid(&r.said, r.a());
+    }
+
+    fn one(r: *Rig, method: []const u8) !std.json.Value {
+        const all = try r.f.named(try r.f.received(), method);
+        if (all.len != 1) return error.TestUnexpectedResult;
+        return all[0];
+    }
+
+    fn idOf(m: std.json.Value) i64 {
+        return m.object.get("id").?.integer;
+    }
+
+    fn answer(r: *Rig, m: std.json.Value, result: []const u8) !void {
+        try r.f.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}", .{ idOf(m), result }));
+        try r.pump();
+    }
+
+    fn refuse(r: *Rig, m: std.json.Value, err_code: i64, message: []const u8) !void {
+        try r.f.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":{d},\"message\":\"{s}\"}}}}", .{ idOf(m), err_code, message }));
+        try r.pump();
+    }
+
+    fn update(r: *Rig, body: []const u8) !void {
+        try r.f.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"s1\",\"update\":{s}}}}}", .{body}));
+        try r.pump();
+    }
+
+    /// Started, initialized, a session opened with two modes.
+    fn opened(r: *Rig, init_result: []const u8) !void {
+        try r.s.start(r.f.launch(), &.{"fake-agent"}, "/project", "Fake");
+        try r.pump();
+        try r.answer(try r.one("initialize"), init_result);
+        try r.answer(try r.one("session/new"), "{\"sessionId\":\"s1\",\"modes\":{\"currentModeId\":\"ask\",\"availableModes\":[{\"id\":\"ask\",\"name\":\"Ask\"},{\"id\":\"code\",\"name\":\"Code\"}]}}");
+    }
+};
+
+test "session (#514): started, a session opened at the folder, files and terminals not offered; a prompt, its chunks, a tool card, its end" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.s.start(r.f.launch(), &.{"fake-agent"}, "/project", "Fake");
+    try r.pump();
+    try testing.expectEqual(.starting, r.s.state);
+    const init_msg = try r.one("initialize");
+    const caps = init_msg.object.get("params").?.object.get("clientCapabilities").?.object;
+    try testing.expect(!caps.get("terminal").?.bool);
+    try testing.expect(!caps.get("fs").?.object.get("readTextFile").?.bool);
+    try r.answer(init_msg, "{\"protocolVersion\":1}");
+    const new = try r.one("session/new");
+    try testing.expectEqualStrings("/project", new.object.get("params").?.object.get("cwd").?.string);
+    try r.answer(new, "{\"sessionId\":\"s1\",\"modes\":{\"currentModeId\":\"ask\",\"availableModes\":[{\"id\":\"ask\",\"name\":\"Ask\"},{\"id\":\"code\",\"name\":\"Code\"}]}}");
+    try testing.expectEqual(.ready, r.s.state);
+    try testing.expectEqual(.opened, std.meta.activeTag(r.said.items[0]));
+    try testing.expectEqual(2, r.s.modes.len);
+    try testing.expectEqualStrings("ask", r.s.mode);
+
+    try r.s.send("fix the bug");
+    try testing.expectEqual(.prompting, r.s.state);
+    try testing.expectError(error.NotReady, r.s.send("again"));
+    try r.pump();
+    const p = try r.one("session/prompt");
+    try testing.expectEqualStrings("fix the bug", p.object.get("params").?.object.get("prompt").?.array.items[0].object.get("text").?.string);
+    try r.update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"On it\"}}");
+    try r.update("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"title\":\"Read a.zig\",\"kind\":\"read\",\"status\":\"in_progress\"}");
+    // Another session's update isn't this one's.
+    try r.f.send("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s2\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"other\"}}}}");
+    try r.pump();
+    try testing.expectEqual(3, r.s.thread.entries.items.len);
+    try testing.expectEqual(.user, r.s.thread.entries.items[0].kind);
+    try testing.expectEqualStrings("On it", r.s.thread.entries.items[1].text.items);
+    try testing.expectEqualStrings("Read a.zig", r.s.thread.entries.items[2].tool.?.title);
+    try r.answer(p, "{\"stopReason\":\"end_turn\"}");
+    try testing.expectEqual(.ready, r.s.state);
+    try testing.expectEqual(Client.StopReason.end_turn, r.said.items[r.said.items.len - 1].turn_ended);
+
+    try r.s.setMode("code");
+    try testing.expectEqualStrings("code", r.s.mode);
+    try testing.expectError(error.NotFound, r.s.setMode("nope"));
+}
+
+test "session (#514): a permission answered, one cancelled with the turn; files and terminals refused" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.opened("{\"protocolVersion\":1}");
+    try r.s.send("go");
+    try r.pump();
+    const p = try r.one("session/prompt");
+    const ask_body =
+        \\{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"Run\nzig build"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"},{"name":"no id"}]}}
+    ;
+    try r.f.send(ask_body);
+    try r.pump();
+    try testing.expectEqual(1, r.s.permissions.items.len);
+    const q = r.s.permissions.items[0];
+    try testing.expectEqualStrings("Run zig build", q.title);
+    try testing.expectEqual(2, q.options.len);
+    try testing.expectEqualStrings("allow_once", q.options[0].kind);
+    try testing.expectError(error.NotFound, r.s.answerPermission(0, "maybe"));
+    try r.s.answerPermission(0, "yes");
+    try r.pump();
+    try testing.expectEqual(0, r.s.permissions.items.len);
+    const answered = (try r.f.received());
+    var found = false;
+    for (answered) |m| if (m.object.get("id")) |id| if (id == .integer and id.integer == 7) {
+        try testing.expectEqualStrings("yes", m.object.get("result").?.object.get("outcome").?.object.get("optionId").?.string);
+        found = true;
+    };
+    try testing.expect(found);
+
+    // Another, then the turn cancelled: answered cancelled, dropped.
+    try r.f.send(try std.mem.replaceOwned(u8, r.a(), ask_body, "\"id\":7", "\"id\":8"));
+    try r.pump();
+    try testing.expectEqual(1, r.s.permissions.items.len);
+    try r.s.cancel();
+    try r.pump();
+    try testing.expectEqual(0, r.s.permissions.items.len);
+    const after = try r.f.received();
+    var cancelled = false;
+    var cancel_sent = false;
+    for (after) |m| {
+        if (m.object.get("method")) |meth| if (std.mem.eql(u8, meth.string, "session/cancel")) {
+            cancel_sent = true;
+        };
+        if (m.object.get("id")) |id| if (id == .integer and id.integer == 8) {
+            cancelled = std.mem.eql(u8, m.object.get("result").?.object.get("outcome").?.object.get("outcome").?.string, "cancelled");
+        };
+    }
+    try testing.expect(cancel_sent and cancelled);
+    try r.answer(p, "{\"stopReason\":\"cancelled\"}");
+    try testing.expectEqual(.ready, r.s.state);
+
+    // Files aren't offered: a read refused.
+    try r.f.send("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"fs/read_text_file\",\"params\":{\"sessionId\":\"s1\",\"path\":\"/project/a\"}}");
+    try r.pump();
+    var refused = false;
+    for (try r.f.received()) |m| if (m.object.get("id")) |id| if (id == .integer and id.integer == 9) {
+        refused = m.object.get("error") != null;
+    };
+    try testing.expect(refused);
+}
+
+test "session (#514): sign-in asked by the agent, then the session; the agent's death said, started again" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.s.start(r.f.launch(), &.{"fake-agent"}, "/project", "");
+    try r.pump();
+    try r.answer(try r.one("initialize"), "{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"claude\",\"title\":\"Claude\"},\"authMethods\":[{\"id\":\"login\",\"name\":\"Log in\"}]}");
+    try testing.expectEqualStrings("Claude", r.s.title.items);
+    try r.refuse(try r.one("session/new"), Client.code.auth_required, "Authentication required");
+    try testing.expectEqual(.signing_in, r.s.state);
+    try testing.expectEqual(1, r.s.auth.len);
+    try testing.expectError(error.NotFound, r.s.authenticate("other"));
+    try r.s.authenticate("login");
+    try r.pump();
+    try r.answer(try r.one("authenticate"), "{}");
+    try r.answer(try r.one("session/new"), "{\"sessionId\":\"s1\"}");
+    try testing.expectEqual(.ready, r.s.state);
+
+    r.f.closeOut();
+    try r.pump();
+    try testing.expectEqual(.idle, r.s.state);
+    try testing.expectEqualStrings("the agent closed its output", r.s.why());
+    try testing.expectEqualStrings("the agent closed its output", r.said.items[r.said.items.len - 1].ended);
+    // Started again: a fresh transcript.
+    var g: Fake = .init(testing.allocator);
+    defer g.deinit();
+    g.lines = true;
+    r.f.deinit();
+    r.f = g;
+    g = .init(testing.allocator);
+    try r.s.start(r.f.launch(), &.{"fake-agent"}, "/project", "Claude");
+    try testing.expectEqual(.starting, r.s.state);
+    try testing.expectEqual(0, r.s.thread.entries.items.len);
+    try testing.expectEqualStrings("", r.s.why());
+}

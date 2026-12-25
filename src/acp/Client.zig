@@ -236,6 +236,11 @@ why_buf: [max_why]u8 = undefined,
 why_len: usize = 0,
 /// `max_out`; less in tests.
 out_limit: usize = max_out,
+/// What `initialize` offers the agent: files read and written, and
+/// terminals, through swala. Off until the caller answers those
+/// requests (#515, #516); an agent doesn't ask for what isn't offered.
+offer_fs: bool = true,
+offer_terminal: bool = true,
 /// The agent's stderr when piped, -1 otherwise; what it wrote, read by
 /// `readErrors`, waits in `errors` to be taken.
 err: i32 = -1,
@@ -277,7 +282,7 @@ pub fn start(c: *Client, launcher: Launch, argv: []const []const u8) (LaunchErro
     c.state = .initializing;
     _ = c.send(.initialize, .{
         .protocolVersion = protocol_version,
-        .clientCapabilities = .{ .fs = .{ .readTextFile = true, .writeTextFile = true }, .terminal = true },
+        .clientCapabilities = .{ .fs = .{ .readTextFile = c.offer_fs, .writeTextFile = c.offer_fs }, .terminal = c.offer_terminal },
         .clientInfo = .{ .name = "swala", .title = "swala", .version = @import("build_options").version },
     }, initialize_ms) catch |e| switch (e) {
         error.OutOfMemory => {
