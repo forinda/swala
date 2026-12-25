@@ -164,6 +164,15 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 // A chord broken by this key: its strokes the shell's,
                 // whatever the key comes to.
                 const dropped = if (v.keymap.broke) held.slice() else held.slice()[0..0];
+                // Ctrl+F (#491): find over the grid, but a full-screen
+                // program's (less, vim) on its screen.
+                if (result == .action and result.action == .open_find) if (v.terminals.current()) |t| if (!t.screen.altScreen()) {
+                    took = true;
+                    v.keymap.reset();
+                    for (dropped) |st| _ = v.terminals.key(st.key, .{ .ctrl = st.ctrl, .shift = st.shift, .alt = st.alt }, f.sources);
+                    try v.terminals.showFind(f, ei);
+                    continue;
+                };
                 switch (result) {
                     .action => |a| if (terminalPasses(a)) {
                         took = true;
@@ -304,6 +313,14 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                         f.focusAfter(click_id, ei);
                         continue;
                     }
+                    // A panel's filter with text (#491): emptied first.
+                    if (v.problems.out_filter.escape(f.targets[ei]) or v.problems.console_filter.escape(f.targets[ei])) {
+                        f.escape_taken = true;
+                        continue;
+                    }
+                    // The terminal's find bar's (#491): zui closes it,
+                    // the grid given its keys back.
+                    if (v.terminals.find.revealed and v.terminals.findOwns(f, f.targets[ei])) continue;
                     // Anywhere in the bottom panel (#369) but the
                     // terminal's grid (the shell's): it hides.
                     if (@import("dock.zig").holdsKeys(v, f, ei) and f.targets[ei] != v.terminals.grid_id and !v.hoverOpen()) {
@@ -1428,7 +1445,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         switch (v.dock.tab) {
             .plugin => try v.plugin_panels.build(f, body, v.faces, v.textSize() * f.scale),
             .debug_console => if (v.problems.has_console) try @import("debug_console.zig").build(v, f, body),
-            .problems, .references, .output => if (try v.problems.build(f, body, rows, refs, v.project_root orelse "", v.output)) |c| {
+            .problems, .references, .output => if (try v.problems.build(f, v.editor.gpa, body, rows, refs, v.project_root orelse "", v.output)) |c| {
                 const opened = if (c.ref) |k| try @import("lsp_actions.zig").openReference(v, k) else try v.openAt(c.path, if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false, c.start, c.end);
                 if (opened) {
                     f.focus(click_id);

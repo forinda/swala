@@ -1429,6 +1429,8 @@ pub const View = struct {
         v.contrast_cache.deinit(v.editor.gpa);
         v.keymap.deinit();
         v.find_bar.deinit(v.editor.gpa);
+        v.problems.out_filter.deinit(v.editor.gpa);
+        v.problems.console_filter.deinit(v.editor.gpa);
         v.palette_query.deinit(v.editor.gpa);
         v.rename_text.deinit(v.editor.gpa);
         v.theme_pick.deinit();

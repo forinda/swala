@@ -181,7 +181,9 @@ Where the server offers them (Go's items are disabled where it doesn't):
 `swala` (its own log lines, at the level `SWALA_LOG` picks), each language server's stderr (`zls (zig)`), each
 code plugin's log lines (`Plugin: <id>`), and `Grammars` (a grammar that crashed swala last time: its language, its flag, its library). Each keeps its last 256 KiB
 of whole lines, colors and other escape sequences left out. Copy All puts the channel on the clipboard, Clear empties
-it. The view stays at the newest line while it's there; scroll up and it stays put. A grammar that crashed swala is
+it. The Filter lines field above the text shows only the lines that match, with Match Case and Use Regular Expression
+beside it (Alt+C and Alt+R in the field, as in the find bar) and the count ("3 of 120 lines"; a pattern that isn't
+one says why); Escape in it empties it first. The Debug Console has the same filter. The view stays at the newest line while it's there; scroll up and it stays put. A grammar that crashed swala is
 said once when swala starts, in a warning with Show Output. A server's stderr no longer goes to swala's.
 - **Rename** (F2) asks for the new name in a prompt at the name, selected; Enter renames it everywhere the server says.
   Each file changes in one step (Ctrl+Z undoes it there); a file that wasn't open is opened, and one with no unsaved
@@ -289,6 +291,13 @@ A right click on the terminal (Shift+F10 or the Menu key with its keys) opens it
 selected), Paste, Select All (the scrollback too), Clear (the scrollback and the lines above the cursor's go, its line
 at the top; nothing is sent to the program), New Terminal and Kill Terminal. Not while a program has the mouse or a full-screen program (less, vim)
 shows: those keys and clicks are its.
+
+Ctrl+F over the terminal finds text in its scrollback (the last 10 MiB) and on its screen: the find bar over the
+grid's right side, the matches highlighted (the current one stronger and outlined), Enter going to older matches and
+Shift+Enter to newer ones, the view scrolled to each (below the bar), "1 of 4" counted from the newest. New output is counted in
+while it's open; matches that fall out of the scrollback are dropped. Match Case and Whole Word work; Regex isn't
+available in the terminal yet (it says so). Escape closes it and gives the shell its keys back. A full-screen program
+(less, vim) gets Ctrl+F itself.
 
 Screen readers read the terminal as a document, a line per row, its caret the cursor; scrolled back, the lines shown.
 New output is announced politely, its last three lines at most every half second; what you type isn't read back as
