@@ -58,6 +58,8 @@ pub const Option = struct {
 /// A permission question waiting for the person.
 pub const Permission = struct {
     token: u64,
+    /// The tool call it's about (`toolCallId`; its card in `thread`).
+    tool_id: []const u8 = "",
     /// The tool call it's about, one line.
     title: []const u8,
     options: []const Option,
@@ -91,10 +93,15 @@ session_id: std.ArrayList(u8) = .empty,
 /// Sign-in methods from `initialize`, in `auth_arena`.
 auth: []const Client.AuthMethod = &.{},
 auth_arena: std.heap.ArenaAllocator,
-/// Modes and the current one, in `modes_arena`.
+/// Modes, in `modes_arena`; the current one is the thread's
+/// (`currentMode`).
 modes: []const Mode = &.{},
-mode: []const u8 = "",
 modes_arena: std.heap.ArenaAllocator,
+/// A mode switch asked for, made the current one only once the agent
+/// answers it (`set_mode`'s request).
+mode_req: ?u64 = null,
+mode_want: [Thread.max_id]u8 = undefined,
+mode_want_len: usize = 0,
 permissions: std.ArrayList(Permission) = .empty,
 said: std.ArrayList(Said) = .empty,
 said_arena: std.heap.ArenaAllocator,
@@ -149,7 +156,7 @@ pub fn start(s: *Session, launcher: Client.Launch, argv: []const []const u8, cwd
     s.auth = &.{};
     _ = s.modes_arena.reset(.retain_capacity);
     s.modes = &.{};
-    s.mode = "";
+    s.mode_req = null;
     s.prompt_req = null;
     s.why_len = 0;
     s.thread.deinit();
@@ -232,15 +239,25 @@ pub fn authenticate(s: *Session, id: []const u8) error{ OutOfMemory, NotReady, N
 pub fn setMode(s: *Session, id: []const u8) error{ OutOfMemory, NotReady, NotFound }!void {
     if (s.state != .ready and s.state != .prompting) return error.NotReady;
     for (s.modes) |m| if (std.mem.eql(u8, m.id, id)) {
-        _ = s.client.setMode(s.session_id.items, id) catch |e| return switch (e) {
+        s.mode_req = s.client.setMode(s.session_id.items, id) catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
             error.TooMany, error.NotReady => error.NotReady,
         };
-        s.mode = m.id;
+        @memcpy(s.mode_want[0..m.id.len], m.id);
+        s.mode_want_len = m.id.len;
         return;
     };
     return error.NotFound;
 }
+
+/// The agent's mode now: the one it said last, or the one it
+/// confirmed switching to.
+pub fn currentMode(s: *const Session) []const u8 {
+    return s.thread.mode();
+}
+
+/// What a permission question with nothing describing it says.
+pub const undescribed = "An action the agent doesn't describe";
 
 /// Ends the session: the agent killed, nothing said.
 pub fn stop(s: *Session) void {
@@ -284,8 +301,16 @@ fn handle(s: *Session, h: Client.Heard) error{OutOfMemory}!void {
             s.state = .ready;
             try s.say(.opened);
         },
-        .answered => |r| if (r.call == .authenticate) try s.open(),
+        .answered => |r| switch (r.call) {
+            .authenticate => try s.open(),
+            .set_mode => if (s.mode_req == r.request) {
+                s.mode_req = null;
+                s.thread.setMode(s.mode_want[0..s.mode_want_len]);
+            },
+            else => {},
+        },
         .failed => |r| {
+            if (s.mode_req == r.request) s.mode_req = null;
             if (r.call == .new_session and r.code == Client.code.auth_required and s.auth.len > 0) {
                 s.state = .signing_in;
                 return;
@@ -296,7 +321,10 @@ fn handle(s: *Session, h: Client.Heard) error{OutOfMemory}!void {
             } else if (r.call == .new_session or r.call == .authenticate) s.state = .signing_in;
             try s.sayText(.failed, "{s}: {s}", .{ r.call.method(), r.message });
         },
-        .timed_out => |r| try s.sayText(.failed, "{s}: the agent didn't answer in time", .{r.call.method()}),
+        .timed_out => |r| {
+            if (s.mode_req == r.request) s.mode_req = null;
+            try s.sayText(.failed, "{s}: the agent didn't answer in time", .{r.call.method()});
+        },
         .update => |u| if (std.mem.eql(u8, u.session, s.session_id.items)) try s.thread.apply(u.update),
         .turn_ended => |r| if (s.prompt_req == r.request) {
             s.prompt_req = null;
@@ -331,7 +359,6 @@ fn open(s: *Session) error{OutOfMemory}!void {
 fn readModes(s: *Session, result: std.json.Value) error{OutOfMemory}!void {
     _ = s.modes_arena.reset(.retain_capacity);
     s.modes = &.{};
-    s.mode = "";
     const a = s.modes_arena.allocator();
     const modes = get(result, "modes") orelse return;
     var out: std.ArrayList(Mode) = .empty;
@@ -342,10 +369,7 @@ fn readModes(s: *Session, result: std.json.Value) error{OutOfMemory}!void {
         try out.append(a, .{ .id = try a.dupe(u8, id), .name = try clean(a, str(m, "name") orelse id, Thread.max_title) });
     };
     s.modes = out.items;
-    const current = str(modes, "currentModeId") orelse "";
-    for (s.modes) |m| if (std.mem.eql(u8, m.id, current)) {
-        s.mode = m.id;
-    };
+    if (str(modes, "currentModeId")) |current| s.thread.setMode(current);
 }
 
 /// A permission question kept for the person; past `max_permissions`,
@@ -358,8 +382,19 @@ fn ask(s: *Session, token: u64, params: std.json.Value) error{OutOfMemory}!void 
     var p: Permission = .{ .token = token, .title = "", .options = &.{}, .arena = .init(s.gpa) };
     errdefer p.arena.deinit();
     const a = p.arena.allocator();
+    // The tool call it's about, its content taken into the transcript so
+    // its card shows what it would do (a diff, a command).
     const tool = get(params, "toolCall") orelse .null;
-    p.title = try clean(a, str(tool, "title") orelse "The agent asks", Thread.max_title);
+    const call_id = str(tool, "toolCallId") orelse "";
+    if (call_id.len > 0 and call_id.len <= Thread.max_id and tool == .object) {
+        p.tool_id = try a.dupe(u8, call_id);
+        var update = try tool.object.clone(a);
+        try update.put(a, "sessionUpdate", .{ .string = "tool_call_update" });
+        try s.thread.apply(.{ .object = update });
+    }
+    const known = if (p.tool_id.len > 0) if (s.thread.toolById(p.tool_id)) |t| t.title else "" else "";
+    const title = str(tool, "title") orelse known;
+    p.title = if (title.len == 0) undescribed else try titled(a, title);
     var opts: std.ArrayList(Option) = .empty;
     for (list.array.items) |o| {
         if (opts.items.len == max_options) break;
@@ -373,6 +408,15 @@ fn ask(s: *Session, token: u64, params: std.json.Value) error{OutOfMemory}!void 
     }
     p.options = opts.items;
     s.permissions.appendAssumeCapacity(p);
+}
+
+/// `text` cleaned to one line of at most `Thread.max_title` bytes, ending
+/// in "…" when it was cut.
+fn titled(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
+    if (text.len <= Thread.max_title) return clean(a, text, Thread.max_title);
+    const ellipsis = "\u{2026}";
+    const head = try clean(a, text, Thread.max_title - ellipsis.len);
+    return std.mem.concat(a, u8, &.{ head, ellipsis });
 }
 
 fn kindOf(k: []const u8) []const u8 {
@@ -496,7 +540,7 @@ test "session (#514): started, a session opened at the folder, files and termina
     try testing.expectEqual(.ready, r.s.state);
     try testing.expectEqual(.opened, std.meta.activeTag(r.said.items[0]));
     try testing.expectEqual(2, r.s.modes.len);
-    try testing.expectEqualStrings("ask", r.s.mode);
+    try testing.expectEqualStrings("ask", r.s.currentMode());
 
     try r.s.send("fix the bug");
     try testing.expectEqual(.prompting, r.s.state);
@@ -518,7 +562,9 @@ test "session (#514): started, a session opened at the folder, files and termina
     try testing.expectEqual(Client.StopReason.end_turn, r.said.items[r.said.items.len - 1].turn_ended);
 
     try r.s.setMode("code");
-    try testing.expectEqualStrings("code", r.s.mode);
+    try r.pump();
+    try r.answer(try r.one("session/set_mode"), "{}");
+    try testing.expectEqualStrings("code", r.s.currentMode());
     try testing.expectError(error.NotFound, r.s.setMode("nope"));
 }
 
@@ -583,6 +629,64 @@ test "session (#514): a permission answered, one cancelled with the turn; files 
         refused = m.object.get("error") != null;
     };
     try testing.expect(refused);
+}
+
+test "session (#514, security review): a mode is the agent's once it says so: refused, it stays; its own switch followed" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.opened("{\"protocolVersion\":1}");
+    try testing.expectEqualStrings("ask", r.s.currentMode());
+    try r.s.setMode("code");
+    try r.pump();
+    // Not answered yet: still the old one.
+    try testing.expectEqualStrings("ask", r.s.currentMode());
+    try r.refuse(try r.one("session/set_mode"), -32603, "no");
+    try testing.expectEqualStrings("ask", r.s.currentMode());
+    try r.s.setMode("code");
+    try r.pump();
+    const all = try r.f.named(try r.f.received(), "session/set_mode");
+    try r.answer(all[all.len - 1], "{}");
+    try testing.expectEqualStrings("code", r.s.currentMode());
+    // The agent switches on its own, even to a mode it didn't list.
+    try r.update("{\"sessionUpdate\":\"current_mode_update\",\"currentModeId\":\"bypass\"}");
+    try testing.expectEqualStrings("bypass", r.s.currentMode());
+}
+
+test "session (#514, security review): a permission question names its tool call, shows what it does, says when its title was cut or missing" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.opened("{\"protocolVersion\":1}");
+    try r.s.send("go");
+    try r.pump();
+    try r.update("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"title\":\"Edit a.zig\",\"kind\":\"edit\",\"status\":\"pending\"}");
+    // No title in the question: the tool call's, and its diff taken in.
+    try r.f.send("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"t1\",\"content\":[{\"type\":\"diff\",\"path\":\"/project/a.zig\",\"oldText\":\"a\",\"newText\":\"b\"}]},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"}]}}");
+    try r.pump();
+    const q = r.s.permissions.items[0];
+    try testing.expectEqualStrings("t1", q.tool_id);
+    try testing.expectEqualStrings("Edit a.zig", q.title);
+    const tool = r.s.thread.entries.items[r.s.thread.entries.items.len - 1].tool.?;
+    try testing.expectEqual(1, tool.content.len);
+    try testing.expectEqual(.diff, std.meta.activeTag(tool.content[0]));
+    // Nothing describes it: said so.
+    try r.f.send("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"t9\"},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\"}]}}");
+    try r.pump();
+    try testing.expectEqualStrings(undescribed, r.s.permissions.items[1].title);
+    // A title past max_title ends in "…".
+    const long = try r.a().alloc(u8, Thread.max_title + 50);
+    @memset(long, 'x');
+    try r.f.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"session/request_permission\",\"params\":{{\"sessionId\":\"s1\",\"toolCall\":{{\"toolCallId\":\"t8\",\"title\":\"{s}\"}},\"options\":[{{\"optionId\":\"yes\",\"name\":\"Allow\"}}]}}}}", .{long}));
+    try r.pump();
+    const cut_title = r.s.permissions.items[2].title;
+    try testing.expect(cut_title.len <= Thread.max_title);
+    try testing.expect(std.mem.endsWith(u8, cut_title, "\u{2026}"));
 }
 
 test "session (#514): sign-in asked by the agent, then the session; the agent's death said, started again" {

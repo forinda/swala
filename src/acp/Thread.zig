@@ -149,6 +149,19 @@ pub fn mode(t: *const Thread) []const u8 {
     return t.mode_buf[0..t.mode_len];
 }
 
+/// The agent's mode is now `id` (past `max_id` left as it was).
+pub fn setMode(t: *Thread, id: []const u8) void {
+    if (id.len > max_id) return;
+    @memcpy(t.mode_buf[0..id.len], id);
+    t.mode_len = id.len;
+    t.generation +%= 1;
+}
+
+/// The tool call `id`, the latest of that id; null when none.
+pub fn toolById(t: *const Thread, id: []const u8) ?*const Tool {
+    return t.entries.items[findTool(t, id) orelse return null].tool;
+}
+
 /// What the person sent, as an entry of its own.
 pub fn addUser(t: *Thread, text: []const u8) error{OutOfMemory}!void {
     try t.chunk(.user, null, text, false);
@@ -164,13 +177,7 @@ pub fn apply(t: *Thread, update: std.json.Value) error{OutOfMemory}!void {
     if (std.mem.eql(u8, tag, "tool_call_update")) return t.toolCall(update, false);
     if (std.mem.eql(u8, tag, "plan")) return t.setPlan(update);
     if (std.mem.eql(u8, tag, "available_commands_update")) return t.setCommands(update);
-    if (std.mem.eql(u8, tag, "current_mode_update")) {
-        const id = str(update, "currentModeId") orelse return;
-        if (id.len > max_id) return;
-        @memcpy(t.mode_buf[0..id.len], id);
-        t.mode_len = id.len;
-        t.generation +%= 1;
-    }
+    if (std.mem.eql(u8, tag, "current_mode_update")) t.setMode(str(update, "currentModeId") orelse return);
     // Anything else (usage, notices, config options): passed over.
 }
 
