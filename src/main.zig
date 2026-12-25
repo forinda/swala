@@ -2948,6 +2948,8 @@ test {
     _ = @import("terminal/profiles.zig");
     _ = @import("plugins_view.zig");
     _ = @import("dap/Client.zig");
+    _ = @import("acp/Client.zig");
+    _ = @import("acp/Thread.zig");
     _ = @import("jupyter/zmtp.zig");
     _ = @import("jupyter/wire.zig");
     _ = @import("jupyter/kernelspec.zig");
