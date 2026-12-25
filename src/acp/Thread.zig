@@ -363,6 +363,21 @@ fn goodPath(path: []const u8) bool {
     return true;
 }
 
+/// Unicode's default-ignorable code points (format characters, zero
+/// widths, variation selectors, tags, Hangul fillers), line and
+/// paragraph separators.
+pub fn hidden(c: u21) bool {
+    const ranges = [_][2]u21{
+        .{ 0x0000, 0x0008 }, .{ 0x000a, 0x001f },   .{ 0x007f, 0x009f },   .{ 0x00ad, 0x00ad },
+        .{ 0x034f, 0x034f }, .{ 0x061c, 0x061c },   .{ 0x115f, 0x1160 },   .{ 0x17b4, 0x17b5 },
+        .{ 0x180b, 0x180f }, .{ 0x200b, 0x200f },   .{ 0x2028, 0x202e },   .{ 0x2060, 0x206f },
+        .{ 0x3164, 0x3164 }, .{ 0xfe00, 0xfe0f },   .{ 0xfeff, 0xfeff },   .{ 0xffa0, 0xffa0 },
+        .{ 0xfff0, 0xfffb }, .{ 0x1bca0, 0x1bca3 }, .{ 0x1d173, 0x1d17a }, .{ 0xe0000, 0xe0fff },
+    };
+    for (ranges) |r| if (c >= r[0] and c <= r[1]) return true;
+    return false;
+}
+
 pub fn bidi(cp: u21) bool {
     return (cp >= 0x202a and cp <= 0x202e) or (cp >= 0x2066 and cp <= 0x2069) or cp == 0x061c or cp == 0x200e or cp == 0x200f;
 }

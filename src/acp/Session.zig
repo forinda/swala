@@ -107,14 +107,28 @@ said: std.ArrayList(Said) = .empty,
 said_arena: std.heap.ArenaAllocator,
 /// The running prompt's request.
 prompt_req: ?u64 = null,
+/// Offer the agent swala's files (#515): its reads and writes come up
+/// as `FileAsk`s (`takeFileAsk`) for the caller to answer. Set before
+/// `start`.
+fs: bool = false,
+/// The agent's file reads and writes waiting, oldest first.
+file_asks: std.ArrayList(FileAsk) = .empty,
+/// Offer the agent terminals (#516): its `terminal/*` requests come up
+/// as `TermAsk`s (`takeTermAsk`). Set before `start`.
+terminals: bool = false,
+term_asks: std.ArrayList(TermAsk) = .empty,
+/// The session to reopen at the next start (#517, `reopen`), and
+/// whether its `session/load` is waiting.
+load_want: std.ArrayList(u8) = .empty,
+loading: bool = false,
 /// How the last session ended ("" while one runs).
 why_buf: [Client.max_why]u8 = undefined,
 why_len: usize = 0,
 
 pub fn init(gpa: std.mem.Allocator) Session {
     var c = Client.init(gpa);
-    // ponytail: files and terminals not offered until #515 and #516
-    // answer them through buffers and the terminal panel.
+    // Files and terminals only when the caller answers them (`fs`,
+    // `terminals`).
     c.offer_fs = false;
     c.offer_terminal = false;
     return .{
@@ -128,9 +142,13 @@ pub fn init(gpa: std.mem.Allocator) Session {
 }
 
 pub fn deinit(s: *Session) void {
+    s.forgetFiles();
+    s.file_asks.deinit(s.gpa);
+    s.term_asks.deinit(s.gpa);
     s.client.deinit();
     s.thread.deinit();
     s.cwd.deinit(s.gpa);
+    s.load_want.deinit(s.gpa);
     s.title.deinit(s.gpa);
     s.session_id.deinit(s.gpa);
     s.auth_arena.deinit();
@@ -142,15 +160,26 @@ pub fn deinit(s: *Session) void {
     s.* = undefined;
 }
 
+/// The next `start` reopens session `id` (`session/load`) rather than
+/// making a new one; "" a new one.
+pub fn reopen(s: *Session, id: []const u8) error{OutOfMemory}!void {
+    s.load_want.clearRetainingCapacity();
+    try s.load_want.appendSlice(s.gpa, id);
+}
+
 /// Starts the agent `argv` through `launcher` for a session in `cwd`
 /// (absolute), `title` its name in words. The transcript starts over.
 pub fn start(s: *Session, launcher: Client.Launch, argv: []const []const u8, cwd: []const u8, title: []const u8) (Client.LaunchError || error{ OutOfMemory, Busy })!void {
     if (s.state != .idle) return error.Busy;
+    s.client.offer_fs = s.fs;
+    s.client.offer_terminal = s.terminals;
+    s.forgetFiles();
     s.cwd.clearRetainingCapacity();
     try s.cwd.appendSlice(s.gpa, cwd);
     s.title.clearRetainingCapacity();
     try s.title.appendSlice(s.gpa, title);
     s.session_id.clearRetainingCapacity();
+    s.loading = false;
     s.forgetPermissions();
     _ = s.auth_arena.reset(.retain_capacity);
     s.auth = &.{};
@@ -188,10 +217,37 @@ pub fn poll(s: *Session, now_ms: i64, arena: std.mem.Allocator) error{OutOfMemor
 /// Sends `text` as the person's prompt; refused unless a session is open
 /// and no turn runs.
 pub fn send(s: *Session, text: []const u8) error{ OutOfMemory, NotReady, TooLarge }!void {
+    return s.sendWith(text, &.{});
+}
+
+/// One ACP content block after a message's text (#518): text, a link to
+/// a resource, or a resource embedded with its text.
+/// https://agentclientprotocol.com/protocol/content
+pub const Block = struct {
+    type: []const u8 = "text",
+    text: ?[]const u8 = null,
+    uri: ?[]const u8 = null,
+    name: ?[]const u8 = null,
+    resource: ?struct { uri: []const u8, text: []const u8 } = null,
+
+    pub fn link(uri: []const u8, name: []const u8) Block {
+        return .{ .type = "resource_link", .uri = uri, .name = name };
+    }
+    pub fn embedded(uri: []const u8, text: []const u8) Block {
+        return .{ .type = "resource", .resource = .{ .uri = uri, .text = text } };
+    }
+};
+
+/// `send` with `extra` blocks after the text (mentions); the transcript
+/// shows the text as typed.
+pub fn sendWith(s: *Session, text: []const u8, extra: []const Block) error{ OutOfMemory, NotReady, TooLarge }!void {
     if (s.state != .ready) return error.NotReady;
     if (text.len > max_prompt) return error.TooLarge;
-    const Block = struct { type: []const u8 = "text", text: []const u8 };
-    const id = s.client.prompt(s.session_id.items, [_]Block{.{ .text = text }}) catch |e| return switch (e) {
+    const blocks = try s.gpa.alloc(Block, extra.len + 1);
+    defer s.gpa.free(blocks);
+    blocks[0] = .{ .text = text };
+    @memcpy(blocks[1..], extra);
+    const id = s.client.prompt(s.session_id.items, blocks) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.TooMany, error.NotReady => error.NotReady,
     };
@@ -265,6 +321,10 @@ pub const undescribed = "An action the agent doesn't describe";
 pub fn stop(s: *Session) void {
     s.client.close();
     s.forgetPermissions();
+    s.forgetFiles();
+    // A reopen asked for applies to one start only.
+    s.load_want.clearRetainingCapacity();
+    s.loading = false;
     s.state = .idle;
 }
 
@@ -297,8 +357,13 @@ fn handle(s: *Session, h: Client.Heard) error{OutOfMemory}!void {
             try s.open();
         },
         .session => |r| {
-            s.session_id.clearRetainingCapacity();
-            try s.session_id.appendSlice(s.gpa, r.id);
+            // A load's answer names no id: the one asked for.
+            if (!s.loading) {
+                s.session_id.clearRetainingCapacity();
+                try s.session_id.appendSlice(s.gpa, r.id);
+            }
+            s.loading = false;
+            s.load_want.clearRetainingCapacity();
             try s.readModes(r.result);
             s.state = .ready;
             try s.say(.opened);
@@ -313,6 +378,14 @@ fn handle(s: *Session, h: Client.Heard) error{OutOfMemory}!void {
         },
         .failed => |r| {
             if (s.mode_req == r.request) s.mode_req = null;
+            if (r.call == .load_session) {
+                // Not reopened: a new one instead.
+                s.loading = false;
+                s.load_want.clearRetainingCapacity();
+                s.session_id.clearRetainingCapacity();
+                try s.sayText(.failed, "The session couldn't be reopened ({s}): a new one was started", .{r.message});
+                return s.open();
+            }
             if (r.call == .new_session and r.code == Client.code.auth_required and s.auth.len > 0) {
                 s.state = .signing_in;
                 return;
@@ -339,13 +412,17 @@ fn handle(s: *Session, h: Client.Heard) error{OutOfMemory}!void {
         },
         .asked => |q| switch (q.method) {
             .request_permission => try s.ask(q.token, q.params),
-            else => try s.client.refuse(q.token, Client.code.method_not_found, "swala doesn't do that yet"),
+            .read_text_file, .write_text_file => try s.fileAsk(q.token, q.method == .write_text_file, q.session, q.params),
+            .terminal_create, .terminal_output, .terminal_wait_for_exit, .terminal_kill, .terminal_release => try s.termAsk(q.token, q.method, q.session, q.params),
         },
         .gone => |w| {
             const n = @min(w.len, s.why_buf.len);
             @memcpy(s.why_buf[0..n], w[0..n]);
             s.why_len = n;
             s.forgetPermissions();
+            s.forgetFiles();
+            s.load_want.clearRetainingCapacity();
+            s.loading = false;
             s.prompt_req = null;
             s.state = .idle;
             try s.sayText(.ended, "{s}", .{w});
@@ -355,6 +432,23 @@ fn handle(s: *Session, h: Client.Heard) error{OutOfMemory}!void {
 
 /// `session/new` at `cwd`.
 fn open(s: *Session) error{OutOfMemory}!void {
+    // A session to reopen (#517): `session/load` when the agent offers
+    // it, its replay filling the transcript; else a new one, said.
+    if (s.load_want.items.len > 0) {
+        if (s.client.caps.load_session) {
+            s.session_id.clearRetainingCapacity();
+            try s.session_id.appendSlice(s.gpa, s.load_want.items);
+            _ = s.client.loadSession(s.load_want.items, s.cwd.items) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.TooMany, error.NotReady => return,
+            };
+            s.loading = true;
+            s.state = .opening;
+            return;
+        }
+        try s.sayText(.failed, "{s} can't reopen a session: a new one was started", .{s.title.items});
+        s.load_want.clearRetainingCapacity();
+    }
     _ = s.client.newSession(s.cwd.items) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.TooMany, error.NotReady => return,
@@ -420,6 +514,186 @@ fn ask(s: *Session, token: u64, params: std.json.Value) error{OutOfMemory}!void 
 fn kindOf(k: []const u8) []const u8 {
     for ([_][]const u8{ "allow_once", "allow_always", "reject_once", "reject_always" }) |known| if (std.mem.eql(u8, k, known)) return known;
     return "other";
+}
+
+/// An agent's read or write of a file, in its own arena.
+pub const FileAsk = struct {
+    token: u64,
+    write: bool,
+    /// As the agent gave it (checked by the answerer: `acp/fs.zig`).
+    path: []const u8,
+    /// A read's first line (from 1) and line count.
+    line: ?u32 = null,
+    limit: ?u32 = null,
+    /// A write's text.
+    content: []const u8 = "",
+    arena: std.heap.ArenaAllocator,
+
+    pub fn deinit(a: *FileAsk) void {
+        a.arena.deinit();
+    }
+};
+
+/// Longest path an agent may give.
+pub const max_path = std.fs.max_path_bytes;
+
+fn fileAsk(s: *Session, token: u64, write: bool, session: []const u8, params: std.json.Value) error{OutOfMemory}!void {
+    if (!s.client.offer_fs) return s.client.refuse(token, Client.code.method_not_found, "swala doesn't offer files here");
+    if (!std.mem.eql(u8, session, s.session_id.items)) return s.client.refuse(token, Client.code.invalid_params, "no such session");
+    const path = str(params, "path") orelse return s.client.refuse(token, Client.code.invalid_params, "no path");
+    if (path.len == 0 or path.len > max_path or std.mem.indexOfScalar(u8, path, 0) != null) return s.client.refuse(token, Client.code.invalid_params, "a path swala can't use");
+    var a: FileAsk = .{ .token = token, .write = write, .path = "", .arena = .init(s.gpa) };
+    errdefer a.arena.deinit();
+    const ar = a.arena.allocator();
+    a.path = try ar.dupe(u8, path);
+    if (write) {
+        const content = str(params, "content") orelse {
+            a.arena.deinit();
+            return s.client.refuse(token, Client.code.invalid_params, "no content");
+        };
+        a.content = try ar.dupe(u8, content);
+    } else {
+        a.line = count(params, "line", 1) catch {
+            a.arena.deinit();
+            return s.client.refuse(token, Client.code.invalid_params, "line is a number from 1");
+        };
+        a.limit = count(params, "limit", 0) catch {
+            a.arena.deinit();
+            return s.client.refuse(token, Client.code.invalid_params, "limit is a number from 0");
+        };
+    }
+    try s.file_asks.append(s.gpa, a);
+}
+
+/// `key`'s whole number of at least `min`; null when absent.
+fn count(v: std.json.Value, key: []const u8, min: i64) error{Bad}!?u32 {
+    const x = get(v, key) orelse return null;
+    if (x == .null) return null;
+    if (x != .integer or x.integer < min or x.integer > std.math.maxInt(u32)) return error.Bad;
+    return @intCast(x.integer);
+}
+
+/// The oldest file ask waiting; the caller answers it (`answerRead`,
+/// `answerWrite`, `refuseFile`) and frees it.
+pub fn takeFileAsk(s: *Session) ?FileAsk {
+    if (s.file_asks.items.len == 0) return null;
+    return s.file_asks.orderedRemove(0);
+}
+
+/// A read answered with `content`.
+pub fn answerRead(s: *Session, token: u64, content: []const u8) error{OutOfMemory}!void {
+    try s.client.answer(token, .{ .content = content });
+}
+
+/// A write answered done.
+pub fn answerWrite(s: *Session, token: u64) error{OutOfMemory}!void {
+    try s.client.answer(token, .{});
+}
+
+/// A read or write refused in words; `missing`: no such file.
+pub fn refuseFile(s: *Session, token: u64, missing: bool, why_: []const u8) error{OutOfMemory}!void {
+    try s.client.refuse(token, if (missing) Client.code.not_found else Client.code.invalid_params, why_);
+}
+
+fn forgetFiles(s: *Session) void {
+    for (s.file_asks.items) |*a| a.deinit();
+    s.file_asks.clearRetainingCapacity();
+    for (s.term_asks.items) |*a| a.deinit();
+    s.term_asks.clearRetainingCapacity();
+}
+
+/// Arguments and environment variables a terminal takes, at most.
+pub const max_term_args = 256;
+/// A command's, an argument's, a variable's or a folder's bytes, at most.
+pub const max_term_text = 32 << 10;
+
+/// An agent's `terminal/*` request (#516), in its own arena.
+pub const TermAsk = struct {
+    token: u64,
+    method: Client.Method,
+    /// `create`'s: the program, its arguments, environment, folder (null:
+    /// the session's), how much output it keeps (null: the most).
+    command: []const u8 = "",
+    args: []const []const u8 = &.{},
+    env: []const Var = &.{},
+    cwd: ?[]const u8 = null,
+    output_limit: ?u64 = null,
+    /// The others': which terminal.
+    terminal_id: []const u8 = "",
+    arena: std.heap.ArenaAllocator,
+
+    pub const Var = struct { name: []const u8, value: []const u8 };
+
+    pub fn deinit(a: *TermAsk) void {
+        a.arena.deinit();
+    }
+};
+
+fn termAsk(s: *Session, token: u64, method: Client.Method, session: []const u8, params: std.json.Value) error{OutOfMemory}!void {
+    if (!s.client.offer_terminal) return s.client.refuse(token, Client.code.method_not_found, "swala doesn't offer terminals here");
+    if (!std.mem.eql(u8, session, s.session_id.items)) return s.client.refuse(token, Client.code.invalid_params, "no such session");
+    var a: TermAsk = .{ .token = token, .method = method, .arena = .init(s.gpa) };
+    var keep = false;
+    defer if (!keep) a.arena.deinit();
+    const ar = a.arena.allocator();
+    if (method == .terminal_create) {
+        a.command = try ar.dupe(u8, textOf(params, "command") orelse return s.client.refuse(token, Client.code.invalid_params, "command is a program to run, as text"));
+        if (a.command.len == 0) return s.client.refuse(token, Client.code.invalid_params, "an empty command");
+        if (get(params, "args")) |list| if (list != .null) {
+            if (list != .array or list.array.items.len > max_term_args) return s.client.refuse(token, Client.code.invalid_params, "args is a list of at most 256 texts");
+            const out = try ar.alloc([]const u8, list.array.items.len);
+            for (list.array.items, out) |x, *o| o.* = try ar.dupe(u8, plainText(x) orelse return s.client.refuse(token, Client.code.invalid_params, "each argument is text without NUL"));
+            a.args = out;
+        };
+        if (get(params, "env")) |list| if (list != .null) {
+            if (list != .array or list.array.items.len > max_term_args) return s.client.refuse(token, Client.code.invalid_params, "env is a list of at most 256 variables");
+            const out = try ar.alloc(TermAsk.Var, list.array.items.len);
+            for (list.array.items, out) |x, *o| {
+                const name = textOf(x, "name") orelse "";
+                const value = textOf(x, "value") orelse return s.client.refuse(token, Client.code.invalid_params, "each variable has a name and a value, as text");
+                if (name.len == 0 or std.mem.indexOfScalar(u8, name, '=') != null) return s.client.refuse(token, Client.code.invalid_params, "a variable's name is text without = or NUL");
+                o.* = .{ .name = try ar.dupe(u8, name), .value = try ar.dupe(u8, value) };
+            }
+            a.env = out;
+        };
+        if (get(params, "cwd")) |x| if (x != .null) {
+            a.cwd = try ar.dupe(u8, plainText(x) orelse return s.client.refuse(token, Client.code.invalid_params, "cwd is a folder, as text"));
+        };
+        if (get(params, "outputByteLimit")) |x| if (x != .null) {
+            if (x != .integer or x.integer < 0) return s.client.refuse(token, Client.code.invalid_params, "outputByteLimit is a whole number from 0");
+            a.output_limit = @intCast(x.integer);
+        };
+    } else a.terminal_id = try ar.dupe(u8, textOf(params, "terminalId") orelse return s.client.refuse(token, Client.code.invalid_params, "terminalId is text"));
+    try s.term_asks.append(s.gpa, a);
+    keep = true;
+}
+
+/// `key`'s text, without NUL, at most `max_term_text` bytes.
+fn textOf(v: std.json.Value, key: []const u8) ?[]const u8 {
+    return plainText(get(v, key) orelse return null);
+}
+
+fn plainText(v: std.json.Value) ?[]const u8 {
+    if (v != .string or v.string.len > max_term_text or std.mem.indexOfScalar(u8, v.string, 0) != null) return null;
+    return v.string;
+}
+
+/// The oldest terminal request waiting; the caller answers it
+/// (`answerTerm`, `refuseTerm`, or keeps its token to answer later)
+/// and frees it.
+pub fn takeTermAsk(s: *Session) ?TermAsk {
+    if (s.term_asks.items.len == 0) return null;
+    return s.term_asks.orderedRemove(0);
+}
+
+/// A terminal request answered with `result`.
+pub fn answerTerm(s: *Session, token: u64, result: anytype) error{OutOfMemory}!void {
+    try s.client.answer(token, result);
+}
+
+/// A terminal request refused in words.
+pub fn refuseTerm(s: *Session, token: u64, why_: []const u8) error{OutOfMemory}!void {
+    try s.client.refuse(token, Client.code.invalid_params, why_);
 }
 
 fn forgetPermissions(s: *Session) void {
@@ -747,4 +1021,122 @@ test "session (#514): sign-in asked by the agent, then the session; the agent's 
     try testing.expectEqual(.starting, r.s.state);
     try testing.expectEqual(0, r.s.thread.entries.items.len);
     try testing.expectEqualStrings("", r.s.why());
+}
+
+test "session (#515): files offered when asked for: reads and writes queued with their lines, answered or refused; bad ones refused at once" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    r.s.fs = true;
+    try r.opened("{\"protocolVersion\":1}");
+    // Offered in initialize.
+    var offered = false;
+    for (r.f.seen.items) |m| if (m.object.get("method")) |meth| if (std.mem.eql(u8, meth.string, "initialize")) {
+        offered = m.object.get("params").?.object.get("clientCapabilities").?.object.get("fs").?.object.get("readTextFile").?.bool;
+    };
+    try testing.expect(offered);
+    try r.f.send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"fs/read_text_file\",\"params\":{\"sessionId\":\"s1\",\"path\":\"/project/a\",\"line\":3,\"limit\":2}}");
+    try r.f.send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"fs/write_text_file\",\"params\":{\"sessionId\":\"s1\",\"path\":\"/project/b\",\"content\":\"hi\\n\"}}");
+    // Refused at once: no path, line 0, another session, a write with no text.
+    try r.f.send("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"fs/read_text_file\",\"params\":{\"sessionId\":\"s1\"}}");
+    try r.f.send("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"fs/read_text_file\",\"params\":{\"sessionId\":\"s1\",\"path\":\"/project/a\",\"line\":0}}");
+    try r.f.send("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"fs/read_text_file\",\"params\":{\"sessionId\":\"s9\",\"path\":\"/project/a\"}}");
+    try r.f.send("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"fs/write_text_file\",\"params\":{\"sessionId\":\"s1\",\"path\":\"/project/a\"}}");
+    try r.pump();
+    try testing.expectEqual(2, r.s.file_asks.items.len);
+    var rd = r.s.takeFileAsk().?;
+    defer rd.deinit();
+    try testing.expect(!rd.write);
+    try testing.expectEqualStrings("/project/a", rd.path);
+    try testing.expectEqual(3, rd.line.?);
+    try testing.expectEqual(2, rd.limit.?);
+    var wr = r.s.takeFileAsk().?;
+    defer wr.deinit();
+    try testing.expect(wr.write);
+    try testing.expectEqualStrings("hi\n", wr.content);
+    try r.s.answerRead(rd.token, "c\nd\n");
+    try r.s.refuseFile(wr.token, false, "outside the folder");
+    try r.pump();
+    var errors: usize = 0;
+    var content: []const u8 = "";
+    for (try r.f.received()) |m| {
+        const id = (m.object.get("id") orelse continue).integer;
+        if (m.object.get("error")) |e| {
+            errors += 1;
+            if (id == 2) try testing.expectEqualStrings("outside the folder", e.object.get("message").?.string);
+        } else if (id == 1) content = m.object.get("result").?.object.get("content").?.string;
+    }
+    try testing.expectEqual(5, errors);
+    try testing.expectEqualStrings("c\nd\n", content);
+    // A stop drops what waits.
+    try r.f.send("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"fs/read_text_file\",\"params\":{\"sessionId\":\"s1\",\"path\":\"/project/a\"}}");
+    try r.pump();
+    try testing.expectEqual(1, r.s.file_asks.items.len);
+    r.s.stop();
+    try testing.expectEqual(0, r.s.file_asks.items.len);
+}
+
+test "session (#517): reopened by session/load when the agent offers it, its replay the transcript; else a new one, said; a refused load a new one" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    {
+        var r: Rig = undefined;
+        r.init();
+        defer r.deinit();
+        try r.s.reopen("old-1");
+        try r.s.start(r.f.launch(), &.{"fake-agent"}, "/project", "Fake");
+        try r.pump();
+        try r.answer(try r.one("initialize"), "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}");
+        const load = try r.one("session/load");
+        try testing.expectEqualStrings("old-1", load.object.get("params").?.object.get("sessionId").?.string);
+        // The replay, before the answer.
+        try r.f.send("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"old-1\",\"update\":{\"sessionUpdate\":\"user_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"fix the bug\"}}}}");
+        try r.pump();
+        try r.answer(load, "{}");
+        try testing.expectEqual(.ready, r.s.state);
+        try testing.expectEqualStrings("old-1", r.s.session_id.items);
+        try testing.expectEqual(1, r.s.thread.entries.items.len);
+        try testing.expectEqual(0, r.s.load_want.items.len);
+    }
+    {
+        var r: Rig = undefined;
+        r.init();
+        defer r.deinit();
+        try r.s.reopen("old-1");
+        try r.s.start(r.f.launch(), &.{"fake-agent"}, "/project", "Fake");
+        try r.pump();
+        try r.answer(try r.one("initialize"), "{\"protocolVersion\":1}");
+        _ = try r.one("session/new");
+        var said = false;
+        for (r.said.items) |x| if (x == .failed and std.mem.indexOf(u8, x.failed, "can't reopen") != null) {
+            said = true;
+        };
+        try testing.expect(said);
+    }
+    {
+        var r: Rig = undefined;
+        r.init();
+        defer r.deinit();
+        try r.s.reopen("gone");
+        try r.s.start(r.f.launch(), &.{"fake-agent"}, "/project", "Fake");
+        try r.pump();
+        try r.answer(try r.one("initialize"), "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}");
+        try r.refuse(try r.one("session/load"), -32002, "no such session");
+        try r.answer(try r.one("session/new"), "{\"sessionId\":\"s2\"}");
+        try testing.expectEqual(.ready, r.s.state);
+        try testing.expectEqualStrings("s2", r.s.session_id.items);
+    }
+}
+
+test "session (#517 review): a reopen asked for applies to one start: a stop or the agent's end drops it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.s.reopen("old-1");
+    r.s.stop();
+    try r.s.start(r.f.launch(), &.{"fake-agent"}, "/project", "Fake");
+    try r.pump();
+    try r.answer(try r.one("initialize"), "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}");
+    _ = try r.one("session/new");
 }
