@@ -154,6 +154,13 @@ fn place(files: *Files, arena: std.mem.Allocator, root: []const u8, path: []cons
             else => return .{ .refused = try std.fmt.allocPrint(arena, "{s} can't be checked: {t}", .{ path, e }) },
         };
         for (seen.items) |g| if (g.inode == st.inode) return .{ .refused = try inGuarded(arena, path, g.name) };
+        // A git folder by its shape, whatever it's called or however it's
+        // reached (a gitfile's target, a linked store, a bare repository).
+        if (st.kind == .directory) switch (try gitShaped(files, arena, real[0..next])) {
+            .no => {},
+            .yes => return .{ .refused = try inGuarded(arena, path, ".git") },
+            .unsure => return .{ .refused = try std.fmt.allocPrint(arena, "{s} can't be checked: swala couldn't look inside {s}", .{ path, real[0..next] }) },
+        };
         at = next;
     }
     return .{ .ok = .{ .real = real, .exists = exists } };
@@ -214,6 +221,28 @@ fn guardsIn(files: *Files, arena: std.mem.Allocator, folder: []const u8, seen: *
         try seen.append(arena, .{ .inode = st.inode, .name = name });
     }
     return .ok;
+}
+
+/// `folder` holds what git's own folder does: `HEAD` and `objects` and
+/// `refs`, or `HEAD` and `commondir` (a linked worktree's), as git's
+/// `is_git_directory` asks.
+fn gitShaped(files: *Files, arena: std.mem.Allocator, folder: []const u8) error{OutOfMemory}!enum { no, yes, unsure } {
+    const has = struct {
+        fn f(fs: *Files, a: std.mem.Allocator, dir: []const u8, name: []const u8) error{OutOfMemory}!?bool {
+            const p = try std.fmt.allocPrint(a, "{s}/{s}", .{ dir, name });
+            _ = fs.dir.statFile(fs.io, p, .{}) catch |e| return switch (e) {
+                error.FileNotFound, error.NotDir => false,
+                else => null,
+            };
+            return true;
+        }
+    }.f;
+    const head = try has(files, arena, folder, "HEAD") orelse return .unsure;
+    if (!head) return .no;
+    if (try has(files, arena, folder, "commondir") orelse return .unsure) return .yes;
+    const objects = try has(files, arena, folder, "objects") orelse return .unsure;
+    const refs = try has(files, arena, folder, "refs") orelse return .unsure;
+    return if (objects and refs) .yes else .no;
 }
 
 fn inGuarded(arena: std.mem.Allocator, path: []const u8, name: []const u8) error{OutOfMemory}![]const u8 {
@@ -726,6 +755,25 @@ test "acp fs (#515 review): .git and .swala through a link, by another name reac
         const got = try r.writeOf(name, "x");
         try testing.expect(std.mem.indexOf(u8, got.refused, ".git folder") != null);
     }
+    // A git folder elsewhere in the project (`.git` a link to a store, a
+    // worktree's gitfile, a bare repository): refused by its shape.
+    try r.tmp.dir.createDirPath(testing.io, "store/proj.git/objects");
+    try r.tmp.dir.createDirPath(testing.io, "store/proj.git/refs");
+    try r.put("store/proj.git/HEAD", "ref: refs/heads/main\n");
+    try r.put("store/proj.git/config", "[core]\n");
+    try r.tmp.dir.createDirPath(testing.io, "proj");
+    try r.tmp.dir.symLink(testing.io, "../store/proj.git", "proj/.git", .{});
+    for ([_][]const u8{ "store/proj.git/config", "proj/.git/config", "store/proj.git/hooks.txt" }) |name|
+        try testing.expect(std.mem.indexOf(u8, (try r.writeOf(name, "x")).refused, ".git folder") != null);
+    // A worktree's git folder (HEAD and commondir) too; a folder with a
+    // HEAD file alone isn't one.
+    try r.tmp.dir.createDirPath(testing.io, "wt/id");
+    try r.put("wt/id/HEAD", "x");
+    try r.put("wt/id/commondir", "../..");
+    try testing.expect((try r.writeOf("wt/id/a", "x")) == .refused);
+    try r.tmp.dir.createDirPath(testing.io, "docs");
+    try r.put("docs/HEAD", "a heading");
+    try testing.expect((try r.writeOf("docs/new.md", "x")) == .ok);
     // Spellings that once ran past the name's buffer, or weren't UTF-8.
     try testing.expectEqualStrings(".git", guarded(".git....................").?);
     try testing.expectEqualStrings(".swala", guarded(".swala                    ").?);
