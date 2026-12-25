@@ -372,14 +372,18 @@ pub fn main(init: std.process.Init) !u8 {
         log.init(io, env, null);
         defer log.deinit();
         var bad: usize = 0;
-        for (argv[3..]) |arg| {
+        // `--shipped` (#513): read as swala's own, a composer's `default`
+        // allowed; else as a user's, as the plugins repo takes them.
+        const shipped = argv.len > 3 and std.mem.eql(u8, std.mem.span(argv[3]), "--shipped");
+        const folders = argv[@as(usize, 3) + @intFromBool(shipped) ..];
+        for (folders) |arg| {
             const folder = std.mem.trimEnd(u8, std.mem.span(arg), "/");
-            const n = try plugin.check(gpa, io, folder, build_options.version, &plugin.targets);
+            const n = try plugin.check(gpa, io, folder, build_options.version, &plugin.targets, if (shipped) .distribution else .user);
             std.debug.print("{s}: {s}\n", .{ folder, if (n == 0) "ok" else "problems above" });
             bad += n;
         }
-        if (argv.len == 3) std.debug.print("usage: swala --plugin check <folder>...\n", .{});
-        return if (bad == 0 and argv.len > 3) 0 else 1;
+        if (folders.len == 0) std.debug.print("usage: swala --plugin check [--shipped] <folder>...\n", .{});
+        return if (bad == 0 and folders.len > 0) 0 else 1;
     }
     // `swala --plugin probe <library> <symbol>` (#362): a grammar tried,
     // its queries on stdin; what swala runs before it loads one.
@@ -1005,7 +1009,7 @@ const App = struct {
             .name = std.fs.path.basename(o.doc.path),
             .language = o.languageName(),
             .has_server = Servers.setFor(app.config, o) != null,
-        }, .{ .installed = ids[0..n], .disabled = app.config.disabled }, build_options.version);
+        }, .{ .installed = ids[0..n], .disabled = app.config.plugins_off }, build_options.version);
     }
 
     fn handler(app: *App, ui: *zui.Ui) remote.Handler {
@@ -1311,6 +1315,7 @@ const App = struct {
         try app.followProject();
         if (app.servers) |s| try s.flush(f);
         @import("view/debugging.zig").flush(app.view, f);
+        @import("view/composer.zig").flush(app.view, f);
     }
 
     /// The settings' rows: in the tab's `area`, else a frame of their
@@ -2479,8 +2484,9 @@ test "commands' who (#482): each gated command refused for a remote client namin
     // piping; start_debugging, edit_breakpoint; restart_debugging,
     // edit_breakpoint_here, add_watch; kill_terminal, toggle_panel,
     // toggle_maximized_panel (#369: the panel's last tab may be the
-    // terminal).
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3, gated);
+    // terminal); the composer's new session, send, answer, mode (#514), undo of
+    // its write (#515), reopening a session (#517).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
@@ -2805,6 +2811,7 @@ fn pluginCommand(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Env
         .places = places,
         .sources = config.sources,
         .disabled = config.disabled,
+        .enabled = config.enabled_ids,
         .index_path = suggest.indexPath(&index_buf, env.get("XDG_CACHE_HOME"), env.get("HOME")),
         .version = build_options.version,
         .now = std.Io.Clock.real.now(io),
@@ -2950,6 +2957,9 @@ test {
     _ = @import("dap/Client.zig");
     _ = @import("acp/Client.zig");
     _ = @import("acp/Thread.zig");
+    _ = @import("acp/Session.zig");
+    _ = @import("acp/fs.zig");
+    _ = @import("acp/history.zig");
     _ = @import("jupyter/zmtp.zig");
     _ = @import("jupyter/wire.zig");
     _ = @import("jupyter/kernelspec.zig");

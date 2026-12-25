@@ -1,5 +1,6 @@
 abort_operation
 add_watch
+cancel_composer
 clear_debug_console
 close_all_tabs
 close_other_tabs
@@ -33,6 +34,7 @@ kill_terminal
 manage_remotes
 markdown_preview
 markdown_preview_toggle
+new_composer_session
 new_file
 new_file_in_explorer
 new_folder_in_explorer
@@ -103,6 +105,7 @@ switch_tab_back
 switch_worktree
 sync
 toggle_breakpoint
+toggle_composer
 toggle_conceal
 toggle_debug_console
 toggle_explorer

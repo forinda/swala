@@ -100,7 +100,7 @@ pub const Filter = struct {
 };
 
 /// What a plugin can contribute, for `@contributes:`.
-pub const Kind = enum { language_servers, formatters, linters, themes, icon_sets, settings, panels, grammars, file_types };
+pub const Kind = enum { language_servers, formatters, linters, themes, icon_sets, settings, panels, grammars, file_types, composers };
 
 /// The filter menu's words, as typed into the search.
 pub const filter_words = [_][]const u8{ "@installed", "@enabled", "@disabled", "@updates", "@builtin", "@contributes:language_servers", "@contributes:formatters", "@contributes:themes" };
@@ -165,8 +165,8 @@ fn bareIsOnly(c: *const config.Config, p: *const plugin.Plugin, name: []const u8
     return true;
 }
 
-fn off(c: *const config.Config, id: []const u8) bool {
-    return config.Config.contains(c.disabled, id);
+fn off(c: *const config.Config, p: *const plugin.Plugin) bool {
+    return c.pluginOff(p);
 }
 
 /// What the index offers for installed `p`: a newer version; for a
@@ -196,6 +196,7 @@ fn contributes(p: *const plugin.Plugin, k: Kind) bool {
         .panels => if (p.code) |code| code.panels.len > 0 else false,
         .grammars => p.grammars.len > 0,
         .file_types => p.file_types.len > 0,
+        .composers => p.composers.len > 0,
     };
 }
 
@@ -209,8 +210,8 @@ fn any(text: []const u8, words: []const []const u8) bool {
 pub fn matches(f: Filter, c: *const config.Config, pp: sw.PluginsPage, it: Item) bool {
     switch (it) {
         .installed => |p| {
-            if (f.enabled and off(c, p.id)) return false;
-            if (f.disabled and !off(c, p.id)) return false;
+            if (f.enabled and off(c, p)) return false;
+            if (f.disabled and !off(c, p)) return false;
             if (f.updates and newerOf(pp, p) == null) return false;
             if (f.builtin and p.source != .distribution) return false;
             if (f.tag) |t| if (!any(t, p.tags)) return false;
@@ -407,7 +408,7 @@ pub const State = struct {
                 const inset = @round(4 * f.scale);
                 const half = content.h / 2;
                 const name, const version, const line, const mark = switch (item) {
-                    .installed => |p| .{ p.name, p.version, if (p.description.len > 0) p.description else p.publisher, if (off(ctx.config, p.id)) "Off" else if (newerOf(ctx.page, p) != null) "Update" else "" },
+                    .installed => |p| .{ p.name, p.version, if (p.description.len > 0) p.description else p.publisher, if (off(ctx.config, p)) "Off" else if (newerOf(ctx.page, p) != null) "Update" else "" },
                     .offered => |e| .{ e.name, e.version, if (e.description.len > 0) e.description else e.publisher, "" },
                 };
                 node.label = name;
@@ -493,10 +494,11 @@ pub const State = struct {
             const came = if (installed != null and pp.io != null and pp.root != null) plugin_install.sourceOf(pp.io.?, pp.root.?, installed.?.id, &src_buf) else null;
             const from: []const u8 = if (installed) |p| switch (p.source) {
                 .user => if (offered) |e| (if (plugin_index.reviewed(e) and came != null and std.mem.eql(u8, came.?, e.source)) "Reviewed · Installed by you" else "Installed by you") else "Installed by you",
-                .distribution => "Comes with your system: it can only be turned off",
+                .distribution => if (p.off_by_default) "Comes with your system" else "Comes with your system: it can only be turned off",
             } else if (plugin_index.reviewed(offered.?)) "swala's plugins (reviewed)" else try std.fmt.allocPrint(a, "{s} (not reviewed)", .{plugin_index.hostOf(offered.?.source)});
+            const starts_off: []const u8 = if (installed) |p| (if (p.off_by_default) " · Off by default" else "") else "";
             const works: []const u8 = if (offered) |e| (if (e.swala.len > 0) try std.fmt.allocPrint(a, " · swala {s}", .{e.swala}) else "") else "";
-            try ws.label(f, .{ .x = tx, .y = ty, .w = tw, .h = line_h }, try std.fmt.allocPrint(a, "{s}{s}", .{ from, works }), .{ .color = muted, .size = f.theme.text_sizes.caption });
+            try ws.label(f, .{ .x = tx, .y = ty, .w = tw, .h = line_h }, try std.fmt.allocPrint(a, "{s}{s}{s}", .{ from, starts_off, works }), .{ .color = muted, .size = f.theme.text_sizes.caption });
             ty += line_h;
             f.endNode();
             y = @max(y + side, ty) + gap;
@@ -551,7 +553,7 @@ pub const State = struct {
                     n += 1;
                 }
                 // Its icon set or themes, one press from use (#405).
-                if (!off(c, p.id) and p.icon_sets.len > 0) {
+                if (!off(c, p) and p.icon_sets.len > 0) {
                     const value = try std.fmt.allocPrint(a, "{s}:{s}", .{ p.id, p.icon_sets[0].name });
                     // A bare name only while no other plugin turned on has a
                     // set of it: else none is used (`icon_set.find`).
@@ -565,7 +567,7 @@ pub const State = struct {
                     node.state.pressed = in_use;
                     ax += bw + @round(8 * sc);
                 }
-                if (!off(c, p.id) and p.themes.len > 0) {
+                if (!off(c, p) and p.themes.len > 0) {
                     const t = "Use theme…";
                     const bw = @ceil(zui.text.width(f.faces, t, f.theme.text_sizes.body * sc)) + 2 * pad_b;
                     if (try ws.button(f, @src(), .{ .x = ax, .y = y, .w = bw, .h = bh }, t, .{ .disabled = locked })) out.themes = p.id;
@@ -581,7 +583,7 @@ pub const State = struct {
                 }
                 // The switch at the row's end; on a line of its own when
                 // the row has no room for it.
-                var on = !off(c, p.id);
+                var on = !off(c, p);
                 const use = try std.fmt.allocPrint(a, "Use {s}", .{p.name});
                 const sw_w = @ceil(zui.text.width(f.faces, use, f.theme.text_sizes.body * sc)) + @round(56 * sc);
                 var sw_x = x + width - sw_w;
@@ -589,8 +591,24 @@ pub const State = struct {
                     if (ax > x) y += bh + @round(8 * sc);
                     sw_x = x;
                 }
-                if (try ws.toggle(f, @src(), .{ .x = sw_x, .y = y, .w = sw_w, .h = bh }, use, &on, .{ .disabled = locked }))
-                    out.wrote = s.writeDisabled(ctx, try sw.disabledWith(a, c.disabled, p.id, !on)) or out.wrote;
+                if (try ws.toggle(f, @src(), .{ .x = sw_x, .y = y, .w = sw_w, .h = bh }, use, &on, .{ .disabled = locked })) {
+                    // One off by default is turned on by plugins.enabled
+                    // (#513), and out of disabled, which wins.
+                    // A list at config.json's limit takes no more: what
+                    // reads it would refuse it whole (#522 review).
+                    const list = if (p.off_by_default) c.plugins_on else c.plugins_off;
+                    const adding = if (p.off_by_default) on else !on;
+                    if (adding and list.len >= config.max_args and !config.Config.contains(list, p.id)) {
+                        s.failed = std.fmt.bufPrint(&s.failed_buf, "plugins.{s} holds {d} plugins already, its most: take one out first.", .{ if (p.off_by_default) "enabled" else "disabled", config.max_args }) catch "That list is full: take a plugin out first.";
+                    } else if (p.off_by_default) {
+                        const first = s.writeIds(ctx, "enabled", try sw.idsWith(a, c.plugins_on, p.id, on));
+                        // Out of disabled too; a failure there stays said,
+                        // and what was written is still reloaded.
+                        if (first and on and config.Config.contains(c.plugins_off, p.id))
+                            _ = s.writeIds(ctx, "disabled", try sw.idsWith(a, c.plugins_off, p.id, false));
+                        out.wrote = first or out.wrote;
+                    } else out.wrote = s.writeIds(ctx, "disabled", try sw.idsWith(a, c.plugins_off, p.id, !on)) or out.wrote;
+                }
             } else if (offered) |e| {
                 const t = try std.fmt.allocPrint(a, "Install {s}", .{e.name});
                 const bw = @ceil(zui.text.width(f.faces, t, f.theme.text_sizes.body * sc)) + 2 * pad_b;
@@ -710,15 +728,16 @@ pub const State = struct {
         s.confirm_len = n;
     }
 
-    /// `plugins.disabled` written as `value`; true when it was.
-    fn writeDisabled(s: *State, ctx: Context, value: []const u8) bool {
-        sw.writeSettingIn(ctx.gpa, ctx.io, ctx.user_path, "plugins", "disabled", value) catch |e| {
+    /// `plugins.<key>` (disabled, enabled) written as `value`; true when
+    /// it was.
+    fn writeIds(s: *State, ctx: Context, key: []const u8, value: []const u8) bool {
+        sw.writeSettingIn(ctx.gpa, ctx.io, ctx.user_path, "plugins", key, value) catch |e| {
             s.failed = switch (e) {
                 error.Broken => "Your config.json changed and can't be read: nothing was written.",
                 error.NoHome => "There's no home folder to save settings in.",
                 else => std.fmt.bufPrint(&s.failed_buf, "config.json couldn't be written: {t}.", .{e}) catch "config.json couldn't be written.",
             };
-            std.log.warn("plugins: plugins.disabled: {s}", .{s.failed});
+            std.log.warn("plugins: plugins.{s}: {s}", .{ key, s.failed });
             return false;
         };
         s.failed = "";
@@ -770,6 +789,11 @@ fn contributionsOf(f: *zui.Ui.Frame, p: *const plugin.Plugin, x: f32, y_in: f32,
     if (p.linters.len > 0) {
         var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Linters", "", .{});
         for (p.linters, 0..) |ln, i| _ = try g.actionRow(@src(), ln.name, .{ .key = i, .subtitle = try std.mem.join(a, " ", ln.command), .value = try std.mem.join(a, ", ", ln.languages), .activatable = false });
+        y += try g.end() + gap;
+    }
+    if (p.composers.len > 0) {
+        var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Composers", "", .{});
+        for (p.composers, 0..) |cm, i| _ = try g.actionRow(@src(), if (cm.title.len > 0) cm.title else cm.name, .{ .key = i, .subtitle = try std.mem.join(a, " ", cm.command), .value = if (cm.default) "Default" else "", .activatable = false });
         y += try g.end() + gap;
     }
     if (p.file_types.len > 0) {
@@ -824,8 +848,9 @@ const test_index =
 
 const test_settings = [_]plugin.Setting{.{ .key = "pets.kind", .default = .{ .string = "cat" }, .choices = &.{ "cat", "dog" }, .titles = &.{ "Cat", "Dog" } }};
 const test_formatters = [_]plugin.Formatter{.{ .name = "petfmt", .languages = &.{"pet"}, .command = &.{ "petfmt", "-" } }};
+const test_composers = [_]plugin.Composer{.{ .name = "petbot", .title = "Pet Bot", .command = &.{"petbot-acp"} }};
 const test_installed = [_]plugin.Plugin{
-    .{ .id = "pets", .name = "Pets", .version = "1.0.0", .path = "/u/pets", .source = .user, .publisher = "Ada", .authors = &.{"Ada Lovelace"}, .description = "A pet in a panel.", .tags = &.{"fun"}, .formatters = &test_formatters, .settings = .{ .title = "Pet panel", .properties = &test_settings } },
+    .{ .id = "pets", .name = "Pets", .version = "1.0.0", .path = "/u/pets", .source = .user, .publisher = "Ada", .authors = &.{"Ada Lovelace"}, .description = "A pet in a panel.", .tags = &.{"fun"}, .formatters = &test_formatters, .composers = &test_composers, .settings = .{ .title = "Pet panel", .properties = &test_settings } },
     .{ .id = "rust", .name = "Rust", .version = "1.0.0", .path = "/s/rust", .source = .distribution, .description = "Rust support.", .file_types = &.{.{ .pattern = ".rs", .language = "rust" }} },
 };
 const test_vivid: plugin.Plugin = .{ .id = "vivid", .name = "Vivid", .version = "1.0.0", .path = "/u/vivid", .source = .user, .description = "Icons and a theme.", .icon_sets = &.{.{ .name = "vivid", .title = "Vivid", .set = "/u/vivid/icons.json", .files = .{} }}, .themes = &.{.{ .name = "night", .title = "Night", .light = "l.json", .dark = "d.json" }} };
@@ -1119,6 +1144,35 @@ test "the list (#348): searched by text and @ words; the filter menu adds its wo
     try testing.expectEqualStrings("pet @installed ", h.state.query.items);
 }
 
+test "the Use switch (#513): a plugin off by default is off until turned on, written to plugins.enabled; turned on, out of plugins.disabled too" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.installed[0].off_by_default = true;
+    h.details = "pets";
+    try h.frame();
+    try testing.expect(h.node(.label, "Installed by you · Off by default · swala >=0.1.0") != null);
+    try testing.expect(!h.node(.@"switch", "Use Pets").?.state.checked);
+    try h.click(.@"switch", "Use Pets");
+    try testing.expectEqual(1, h.config.enabled_ids.len);
+    try testing.expectEqualStrings("pets", h.config.enabled_ids[0]);
+    try testing.expect(h.node(.@"switch", "Use Pets").?.state.checked);
+    try h.click(.@"switch", "Use Pets");
+    try testing.expectEqual(0, h.config.enabled_ids.len);
+    try testing.expectEqual(0, h.config.disabled.len);
+    // Named in disabled too (it wins): turned on, taken out of it.
+    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "user/config.json", .data = "{ \"plugins\": { \"disabled\": [\"pets\"], \"enabled\": [\"pets\"] } }" });
+    const fresh = try h.load();
+    h.config.deinit();
+    h.config = fresh;
+    try h.frame();
+    try testing.expect(!h.node(.@"switch", "Use Pets").?.state.checked);
+    try h.click(.@"switch", "Use Pets");
+    try testing.expectEqual(0, h.config.disabled.len);
+    try testing.expectEqualStrings("pets", h.config.enabled_ids[0]);
+    try testing.expect(h.node(.@"switch", "Use Pets").?.state.checked);
+}
+
 test "the details tab (#348): the manifest; Use, Update asked first from another source, Remove; a distribution's only turned off" {
     var h: Harness = undefined;
     try h.init();
@@ -1134,6 +1188,7 @@ test "the details tab (#348): the manifest; Use, Update asked first from another
     try testing.expect(h.node(.label, "fun") != null); // its tag
     // General: what it adds; its settings in their own tab.
     try testing.expect(h.node(.group, "Formatters") != null);
+    try testing.expect(h.node(.group, "Composers") != null); // #522 review
     try testing.expect(h.node(.group, "Settings") == null);
     try h.click(.tab, "Settings");
     try testing.expect(h.node(.group, "Pet panel") != null);
@@ -1283,4 +1338,29 @@ fn itemOf(ctx: Context, id: []const u8) ?Item {
     for (ctx.page.installed) |*p| if (std.mem.eql(u8, p.id, id)) return .{ .installed = p };
     if (ctx.page.index) |ix| if (plugin_index.find(ix, id)) |e| return .{ .offered = e };
     return null;
+}
+
+test "the Use switch (#522 review): plugins.enabled full (64): turning another on is refused in words, nothing written" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.installed[0].off_by_default = true;
+    var list: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer list.deinit();
+    try list.writer.writeAll("{ \"plugins\": { \"enabled\": [");
+    for (0..config.max_args) |i| try list.writer.print("{s}\"p{d}\"", .{ if (i > 0) "," else "", i });
+    try list.writer.writeAll("] } }");
+    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "user/config.json", .data = list.written() });
+    const fresh = try h.load();
+    h.config.deinit();
+    h.config = fresh;
+    try testing.expectEqual(config.max_args, h.config.enabled_ids.len);
+    h.details = "pets";
+    try h.frame();
+    try h.click(.@"switch", "Use Pets");
+    try testing.expect(!h.out.wrote);
+    try testing.expect(h.state.failed.len > 0);
+    const after = try h.tmp.dir.readFileAlloc(testing.io, "user/config.json", testing.allocator, .limited(1 << 20));
+    defer testing.allocator.free(after);
+    try testing.expectEqualStrings(list.written(), after);
 }

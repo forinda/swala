@@ -119,12 +119,14 @@
   "language_servers": {},
 
   // Plugins (folders in ~/.local/share/swala/plugins/): those turned off
-  // by id, still installed. { "disabled": ["rust"] }; "suggest": the
+  // by id, still installed. { "disabled": ["rust"] }; "enabled": those off
+  // by default turned on ({ "enabled": ["claude"] }; disabled wins); "suggest": the
   // plugin for a file swala can't color or has no server for, suggested;
   // "sources": the indexes plugins are installed from (https); a plugin
   // the plugins repo's names is its, others' are marked not reviewed.
   "plugins": {
     "disabled": [],
+    "enabled": [],
     "suggest": true,
     "sources": ["https://github.com/forinda/swala-plugins/releases/download/index/index.json"]
   },

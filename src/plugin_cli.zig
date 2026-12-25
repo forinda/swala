@@ -17,6 +17,7 @@ const plugin_install = @import("plugin_install.zig");
 const archive = @import("plugin_archive.zig");
 const suggest = @import("suggest.zig");
 const layers = @import("layers.zig");
+const config = @import("config.zig");
 
 /// Reads a URL's body whole, within `limit` bytes; an error when it can't
 /// (a status other than 2xx too).
@@ -38,8 +39,9 @@ pub const Env = struct {
     places: layers.Places,
     /// `plugins.sources`.
     sources: []const []const u8,
-    /// `plugins.disabled`, for `list`.
+    /// `plugins.disabled` and `plugins.enabled` (#513), for `list`.
     disabled: []const []const u8 = &.{},
+    enabled: []const []const u8 = &.{},
     /// The cached index (`suggest.indexPath`); null: none kept.
     index_path: ?[]const u8,
     version: []const u8,
@@ -62,9 +64,7 @@ pub fn run(e: Env, cmd: []const u8, id: ?[]const u8) error{ OutOfMemory, WriteFa
     if (std.mem.eql(u8, cmd, "list")) {
         if (id != null) return fail(e, "{s}", .{usage});
         for (set.plugins) |p| {
-            const off = for (e.disabled) |d| {
-                if (std.mem.eql(u8, d, p.id)) break true;
-            } else false;
+            const off = config.Config.contains(e.disabled, p.id) or (p.off_by_default and !config.Config.contains(e.enabled, p.id));
             var src_buf: [suggest.max_url + 1]u8 = undefined;
             const from = if (p.source == .user) plugin_install.sourceOf(e.io, root, p.id, &src_buf) else null;
             try e.out.print("{s} {s} ({t}{s}", .{ p.id, p.version, p.source, if (off) ", off" else "" });
@@ -283,6 +283,7 @@ const Rig = struct {
     index_path: [std.fs.max_path_bytes]u8 = undefined,
     index_len: usize = 0,
     out: Io.Writer.Allocating,
+    enabled: []const []const u8 = &.{},
 
     fn init(r: *Rig) !void {
         r.* = .{ .tmp = testing.tmpDir(.{ .iterate = true }), .out = .init(testing.allocator) };
@@ -307,6 +308,7 @@ const Rig = struct {
             // No XDG_DATA_DIRS of the machine's: an empty folder list.
             .places = .{ .home = r.home[0..r.home_len], .xdg_data_dirs = r.home[0..r.home_len] },
             .sources = sources,
+            .enabled = r.enabled,
             .confirm = confirm,
             .index_path = r.index_path[0..r.index_len],
             .version = "0.4.0",
@@ -322,6 +324,20 @@ const Rig = struct {
 };
 
 const plugin_cli = @This();
+
+test "plugin cli (#513): list says a plugin off by default is off until plugins.enabled names it" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.tmp.dir.createDirPath(testing.io, ".local/share/swala/plugins/agent");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = ".local/share/swala/plugins/agent/plugin.json", .data = "{ \"schema\": 1, \"id\": \"agent\", \"name\": \"Agent\", \"version\": \"1.0.0\", \"swala\": \">=0.0.1\", \"off_by_default\": true }" });
+    var fake: Fake = .{ .bodies = &.{} };
+    try testing.expect(try r.run(&fake, "list", null));
+    try testing.expectEqualStrings("agent 1.0.0 (user, off)\n", r.said());
+    r.enabled = &.{"agent"};
+    try testing.expect(try r.run(&fake, "list", null));
+    try testing.expectEqualStrings("agent 1.0.0 (user)\n", r.said());
+}
 
 test "plugin cli (#98): install, list, update, remove" {
     const log_level = testing.log_level;

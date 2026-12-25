@@ -279,10 +279,10 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) !void {
     const d = v.debugging orelse return;
     // A program asked for whose request is gone runs nothing (#327 review).
     // Ending (terminated, stopped) counts as gone.
-    defer v.terminals.keepRun(if (d.session.state == .ending) null else if (d.session.run_waiting) |r| r.token else null);
+    defer v.terminals.keepRun(.debugger, if (d.session.state == .ending) null else if (d.session.run_waiting) |r| r.token else null);
     if (d.session.state == .idle) return;
     // The terminal's answer to a program asked for (#327).
-    if (v.terminals.takeRun()) |ran| {
+    if (v.terminals.takeRun(.debugger)) |ran| {
         if (ran.pid) |pid| try d.session.answerRun(ran.token, .{ .pid = pid }) else {
             try d.session.answerRun(ran.token, .{ .failed = ran.why });
             v.say(.warning, "The debugger's program didn't start: {s}", .{ran.why});

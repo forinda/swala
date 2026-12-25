@@ -82,6 +82,8 @@ pub const Tool = struct {
     locations: []const Location,
     /// Bytes it holds, for `max_bytes`.
     size: usize,
+    /// Its revision: each update a new one, never reused in a thread.
+    rev: u64 = 0,
 };
 
 pub const Entry = struct {
@@ -123,6 +125,8 @@ mode_buf: [max_id]u8 = undefined,
 mode_len: usize = 0,
 /// Moved by every change.
 generation: u64 = 0,
+/// The last tool revision given (`Tool.rev`).
+tool_revs: u64 = 0,
 
 pub fn init(gpa: std.mem.Allocator) Thread {
     return .{ .gpa = gpa, .plan_arena = .init(gpa), .commands_arena = .init(gpa) };
@@ -149,6 +153,19 @@ pub fn mode(t: *const Thread) []const u8 {
     return t.mode_buf[0..t.mode_len];
 }
 
+/// The agent's mode is now `id` (past `max_id` left as it was).
+pub fn setMode(t: *Thread, id: []const u8) void {
+    if (id.len > max_id) return;
+    @memcpy(t.mode_buf[0..id.len], id);
+    t.mode_len = id.len;
+    t.generation +%= 1;
+}
+
+/// The tool call `id`, the latest of that id; null when none.
+pub fn toolById(t: *const Thread, id: []const u8) ?*const Tool {
+    return t.entries.items[findTool(t, id) orelse return null].tool;
+}
+
 /// What the person sent, as an entry of its own.
 pub fn addUser(t: *Thread, text: []const u8) error{OutOfMemory}!void {
     try t.chunk(.user, null, text, false);
@@ -164,13 +181,7 @@ pub fn apply(t: *Thread, update: std.json.Value) error{OutOfMemory}!void {
     if (std.mem.eql(u8, tag, "tool_call_update")) return t.toolCall(update, false);
     if (std.mem.eql(u8, tag, "plan")) return t.setPlan(update);
     if (std.mem.eql(u8, tag, "available_commands_update")) return t.setCommands(update);
-    if (std.mem.eql(u8, tag, "current_mode_update")) {
-        const id = str(update, "currentModeId") orelse return;
-        if (id.len > max_id) return;
-        @memcpy(t.mode_buf[0..id.len], id);
-        t.mode_len = id.len;
-        t.generation +%= 1;
-    }
+    if (std.mem.eql(u8, tag, "current_mode_update")) t.setMode(str(update, "currentModeId") orelse return);
     // Anything else (usage, notices, config options): passed over.
 }
 
@@ -239,12 +250,14 @@ fn toolCall(t: *Thread, update: std.json.Value, fresh: bool) error{OutOfMemory}!
     }
     const a = tool.arena.allocator();
     tool.id = try a.dupe(u8, id);
-    tool.title = if (str(update, "title")) |s| try oneLine(a, s) else if (base) |b| try a.dupe(u8, b.title) else "";
+    tool.title = if (str(update, "title")) |s| try title(a, s) else if (base) |b| try a.dupe(u8, b.title) else "";
     tool.kind = if (str(update, "kind")) |s| std.meta.stringToEnum(ToolKind, s) orelse .other else if (base) |b| b.kind else .other;
     tool.status = if (str(update, "status")) |s| std.meta.stringToEnum(Status, s) orelse .pending else if (base) |b| b.status else .pending;
     tool.content = if (given(update, "content")) |v| try t.toolContent(a, v) else if (base) |b| try copyContent(a, b.content) else &.{};
     tool.locations = if (given(update, "locations")) |v| try t.toolLocations(a, v) else if (base) |b| try copyLocations(a, b.locations) else &.{};
     tool.size = tool.arena.queryCapacity();
+    t.tool_revs +%= 1;
+    tool.rev = t.tool_revs;
 
     if (at) |i| {
         const e = &t.entries.items[i];
@@ -267,11 +280,15 @@ fn given(v: std.json.Value, key: []const u8) ?std.json.Value {
     return if (x == .null) null else x;
 }
 
-/// A title's or command's text: escapes and controls out (`cleanInto`),
-/// then one line of at most `max_title` bytes.
-fn oneLine(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
+/// A title's or command's text: controls out (`cleanInto`), then one
+/// line of at most `max_title` bytes, ending in "…" when cut (room kept
+/// for it: the cut is never itself cut off). An escape's ESC shows as
+/// U+FFFD with what follows it kept: a title says what's asked (a
+/// permission's), and a sequence never ended would hide the rest.
+pub fn title(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
+    const shown = try std.mem.replaceOwned(u8, a, text, "\x1b", "\u{fffd}");
     var kept: std.ArrayList(u8) = .empty;
-    _ = try cleanInto(a, &kept, text, max_title);
+    _ = try cleanInto(a, &kept, shown, max_title - "…".len);
     return clean(a, kept.items, max_title);
 }
 
@@ -346,8 +363,23 @@ fn goodPath(path: []const u8) bool {
     return true;
 }
 
-fn bidi(cp: u21) bool {
-    return (cp >= 0x202a and cp <= 0x202e) or (cp >= 0x2066 and cp <= 0x2069);
+/// Unicode's default-ignorable code points (format characters, zero
+/// widths, variation selectors, tags, Hangul fillers), line and
+/// paragraph separators.
+pub fn hidden(c: u21) bool {
+    const ranges = [_][2]u21{
+        .{ 0x0000, 0x0008 }, .{ 0x000a, 0x001f },   .{ 0x007f, 0x009f },   .{ 0x00ad, 0x00ad },
+        .{ 0x034f, 0x034f }, .{ 0x061c, 0x061c },   .{ 0x115f, 0x1160 },   .{ 0x17b4, 0x17b5 },
+        .{ 0x180b, 0x180f }, .{ 0x200b, 0x200f },   .{ 0x2028, 0x202e },   .{ 0x2060, 0x206f },
+        .{ 0x3164, 0x3164 }, .{ 0xfe00, 0xfe0f },   .{ 0xfeff, 0xfeff },   .{ 0xffa0, 0xffa0 },
+        .{ 0xfff0, 0xfffb }, .{ 0x1bca0, 0x1bca3 }, .{ 0x1d173, 0x1d17a }, .{ 0xe0000, 0xe0fff },
+    };
+    for (ranges) |r| if (c >= r[0] and c <= r[1]) return true;
+    return false;
+}
+
+pub fn bidi(cp: u21) bool {
+    return (cp >= 0x202a and cp <= 0x202e) or (cp >= 0x2066 and cp <= 0x2069) or cp == 0x061c or cp == 0x200e or cp == 0x200f;
 }
 
 fn copyContent(a: std.mem.Allocator, from: []const Content) error{OutOfMemory}![]const Content {
@@ -402,9 +434,9 @@ fn setCommands(t: *Thread, update: std.json.Value) error{OutOfMemory}!void {
         const name = str(item, "name") orelse continue;
         if (name.len == 0 or name.len > max_title) continue;
         try out.append(a, .{
-            .name = try oneLine(a, name),
-            .description = try oneLine(a, str(item, "description") orelse ""),
-            .hint = try oneLine(a, str(get(item, "input") orelse .null, "hint") orelse ""),
+            .name = try title(a, name),
+            .description = try title(a, str(item, "description") orelse ""),
+            .hint = try title(a, str(get(item, "input") orelse .null, "hint") orelse ""),
         });
     }
     t.commands_arena.deinit();
@@ -532,7 +564,7 @@ test "thread (#512): chunks join their message; another kind or messageId starts
     try testing.expectEqualStrings("again", textOf(&t, 5));
 }
 
-test "thread (#512): review: null keeps a tool's content; titles and commands without escapes; a resource name cut at a character" {
+test "thread (#512): review: null keeps a tool's content; titles and commands with escapes shown; a resource name cut at a character" {
     var t: Thread = .init(testing.allocator);
     defer t.deinit();
     const as: [max_title - 1]u8 = @splat('a');
@@ -542,10 +574,11 @@ test "thread (#512): review: null keeps a tool's content; titles and commands wi
         \\{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"web","description":"\u001b]0;x\u0007Search\u001b[1m the web"}]}
     ++ "\n{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"resource_link\",\"name\":\"" ++ &as ++ "\u{e9}\",\"uri\":\"file:///x\"}}");
     const tool = t.entries.items[0].tool.?;
-    try testing.expectEqualStrings("Build", tool.title);
+    // An escape shown, not run nor hidden (#514 security review).
+    try testing.expectEqualStrings("\u{fffd}[31mBuild\u{fffd}[0m", tool.title);
     try testing.expectEqual(1, tool.content.len);
     try testing.expectEqual(1, tool.locations.len);
-    try testing.expectEqualStrings("Search the web", t.commands[0].description);
+    try testing.expectEqualStrings("\u{fffd}]0;xSearch\u{fffd}[1m the web", t.commands[0].description);
     const said = textOf(&t, 1);
     try testing.expect(std.unicode.utf8ValidateSlice(said));
     try testing.expect(std.mem.indexOf(u8, said, "\u{fffd}") == null);

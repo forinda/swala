@@ -93,4 +93,6 @@
     .{ .name = "icon_lookup_1k", .best = 4.2, .allocs = 0, .kb = 2240 },
     .{ .name = "notebook_open_5k", .best = 340, .allocs = 50031, .kb = 85440 },
     .{ .name = "notebook_save_5k", .best = 29, .allocs = 2, .kb = 120256 },
+    .{ .name = "acp_write_1MB", .best = 100, .allocs = 37, .kb = 37784 },
+    .{ .name = "acp_read_1MB_lines", .best = 10, .allocs = 2, .kb = 28783 },
 }

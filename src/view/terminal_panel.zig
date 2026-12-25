@@ -50,6 +50,7 @@ const env_probe = @import("../env_probe.zig");
 const profiles_mod = @import("../terminal/profiles.zig");
 const divider = @import("../divider.zig");
 const Profile = profiles_mod.Profile;
+const output = @import("../output.zig");
 const log = std.log.scoped(.swala);
 
 /// Bytes read from a shell per frame, at most: a program writing without
@@ -93,9 +94,14 @@ pub const Term = struct {
     heard: bool = false,
     /// Output before this time (ms) is typing's echo, not announced.
     echo_until: i64 = 0,
+    /// An agent's terminal (#516): its output kept here too.
+    capture: ?*Capture = null,
 
     fn deinit(t: *Term, gpa: std.mem.Allocator, sources: ?*zui.Sources) void {
         if (t.watched) if (sources) |s| s.unwatchFd(t.pty.primary);
+        // An agent's program killed, not only hung up: one ignoring
+        // SIGHUP doesn't outlive its release (#516 review).
+        if (t.capture != null) t.pty.kill();
         t.pty.hangup();
         _ = t.pty.reap();
         t.pty.deinit();
@@ -118,6 +124,36 @@ pub const Term = struct {
     }
 };
 
+/// Who asked for a program in a terminal (`openRunFor`).
+pub const Owner = enum { debugger, agent };
+
+/// The most an agent's terminal keeps of its output (#516).
+pub const max_capture = 1 << 20;
+
+/// An agent's terminal's output as plain text, its last `limit` bytes
+/// (escapes out, `output.Plain`), and how it ended: kept until released
+/// (`releaseCapture`), its tab closed or not.
+pub const Capture = struct {
+    id: u32,
+    limit: usize,
+    text: std.ArrayList(u8) = .empty,
+    plain: output.Plain = .{},
+    /// Output was dropped from its start for the limit.
+    truncated: bool = false,
+    /// How it ended; a tab closed before it did: SIGHUP's.
+    exit: ?pty_mod.Exit = null,
+
+    fn take(c: *Capture, gpa: std.mem.Allocator, bytes: []const u8) void {
+        c.plain.feed(gpa, &c.text, bytes) catch return;
+        if (c.text.items.len <= c.limit) return;
+        // The oldest dropped, at a character's start.
+        var cut = c.text.items.len - c.limit;
+        while (cut < c.text.items.len and c.text.items[cut] & 0xc0 == 0x80) cut += 1;
+        c.text.replaceRangeAssumeCapacity(0, cut, &.{});
+        c.truncated = true;
+    }
+};
+
 /// `s` without a character cut short at its end.
 fn cutAt(s: []const u8) []const u8 {
     var end = s.len;
@@ -130,6 +166,10 @@ fn cutAt(s: []const u8) []const u8 {
     }
     return s[0..end];
 }
+
+/// What came of `openRunFor`'s program: its process or why not, and an
+/// agent's capture.
+pub const Ran = struct { token: u64, pid: ?i32, why: []const u8, capture: ?u32 = null };
 
 /// The dock's terminals, owned: opened by `toggle` and `new_terminal`,
 /// pumped each frame, closed by `close` or `deinit`.
@@ -163,10 +203,14 @@ pub const Terminals = struct {
     want_profile_buf: [128]u8 = undefined,
     /// `failed`'s words when made here.
     failed_buf: [256]u8 = undefined,
-    /// A debugger's program to run (#327, `openRun`), in its own arena,
-    /// opened by the next build; what came of it, for `takeRun`.
-    want_run: ?struct { token: u64, profile: Profile, arena: std.heap.ArenaAllocator } = null,
-    ran: ?struct { token: u64, pid: ?i32, why: []const u8 } = null,
+    /// A debugger's or an agent's program to run (#327, #516:
+    /// `openRunFor`), in its own arena, opened by the next build; what
+    /// came of it, for `takeRun`, by who asked.
+    want_run: ?struct { token: u64, owner: Owner = .debugger, profile: Profile, arena: std.heap.ArenaAllocator, capture: ?usize = null } = null,
+    ran: [2]?Ran = .{ null, null },
+    /// Agents' terminals' output and exits (#516), by `Capture.id`.
+    captures: std.ArrayList(*Capture) = .empty,
+    next_capture: u32 = 1,
     /// The colors terminals are drawn in (the theme's, #94).
     colors: ?Colors = null,
     next_number: u32 = 1,
@@ -256,6 +300,11 @@ pub const Terminals = struct {
         if (p.open_link) |l| gpa.free(l);
         if (p.open_file) |l| gpa.free(l);
         if (p.want_run) |*w| w.arena.deinit();
+        for (p.captures.items) |c| {
+            c.text.deinit(gpa);
+            gpa.destroy(c);
+        }
+        p.captures.deinit(gpa);
         p.* = .{};
     }
 
@@ -296,6 +345,12 @@ pub const Terminals = struct {
     /// back by `takeRun`. One waiting at a time: a newer one wins and the
     /// older is answered as not started.
     pub fn openRun(p: *Terminals, token: u64, profile: Profile) error{OutOfMemory}!void {
+        return p.openRunFor(.debugger, token, profile, null);
+    }
+
+    /// `openRun` for `owner`; `capture`: an agent's terminal (#516), its
+    /// output's last `capture` bytes kept (at most `max_capture`).
+    pub fn openRunFor(p: *Terminals, owner: Owner, token: u64, profile: Profile, capture: ?usize) error{OutOfMemory}!void {
         const gpa = p.gpa orelse return error.OutOfMemory;
         var arena: std.heap.ArenaAllocator = .init(gpa);
         errdefer arena.deinit();
@@ -312,10 +367,10 @@ pub const Terminals = struct {
             .cwd = if (profile.cwd) |c| try a.dupe(u8, c) else null,
         };
         if (p.want_run) |*old| {
-            p.ran = .{ .token = old.token, .pid = null, .why = "another program was started in its place" };
+            p.ran[@backingInt(old.owner)] = .{ .token = old.token, .pid = null, .why = "another program was started in its place" };
             old.arena.deinit();
         }
-        p.want_run = .{ .token = token, .profile = owned, .arena = arena };
+        p.want_run = .{ .token = token, .owner = owner, .profile = owned, .arena = arena, .capture = if (capture) |c| @min(c, max_capture) else null };
         p.shown = true;
         p.want_new = true;
     }
@@ -324,9 +379,9 @@ pub const Terminals = struct {
     /// The program asked for, not started yet, dropped unless it's
     /// `waiting` (its session's request still): a session ended, timed
     /// out or a folder switched runs nothing later.
-    pub fn keepRun(p: *Terminals, waiting: ?u64) void {
+    pub fn keepRun(p: *Terminals, owner: Owner, waiting: ?u64) void {
         const w_ = p.want_run orelse return;
-        if (waiting == w_.token) return;
+        if (w_.owner != owner or waiting == w_.token) return;
         w_.arena.deinit();
         p.want_run = null;
         // Nor the tab or the dock it opened.
@@ -334,10 +389,51 @@ pub const Terminals = struct {
         if (p.list.items.len == 0) p.shown = false;
     }
 
-    pub fn takeRun(p: *Terminals) @FieldType(Terminals, "ran") {
-        const r = p.ran;
-        p.ran = null;
+    pub fn takeRun(p: *Terminals, owner: Owner) ?Ran {
+        const r = p.ran[@backingInt(owner)];
+        p.ran[@backingInt(owner)] = null;
         return r;
+    }
+
+    /// An agent's terminal's capture, by id.
+    pub fn captureOf(p: *Terminals, id: u32) ?*Capture {
+        for (p.captures.items) |c| if (c.id == id) return c;
+        return null;
+    }
+
+    fn termOf(p: *Terminals, c: *const Capture) ?usize {
+        for (p.list.items, 0..) |t, i| if (t.capture == c) return i;
+        return null;
+    }
+
+    /// An agent's `terminal/kill`: its program killed (its process
+    /// group), the terminal kept.
+    pub fn killCapture(p: *Terminals, id: u32) void {
+        const c = p.captureOf(id) orelse return;
+        if (p.termOf(c)) |i| p.list.items[i].pty.kill();
+    }
+
+    /// An agent's `terminal/release`: its tab closed (its program hung
+    /// up), its capture freed.
+    pub fn releaseCapture(p: *Terminals, id: u32, sources: ?*zui.Sources) void {
+        const gpa = p.gpa orelse return;
+        const c = p.captureOf(id) orelse return;
+        if (p.termOf(c)) |i| p.close(i, sources);
+        for (p.captures.items, 0..) |x, i| if (x == c) {
+            _ = p.captures.orderedRemove(i);
+            break;
+        };
+        c.text.deinit(gpa);
+        gpa.destroy(c);
+    }
+
+    /// An agent's terminal shown in the dock, if its tab is open.
+    pub fn showCapture(p: *Terminals, id: u32) bool {
+        const c = p.captureOf(id) orelse return false;
+        const i = p.termOf(c) orelse return false;
+        p.active = i;
+        p.shown = true;
+        return true;
     }
 
     fn spawn(p: *Terminals, rows: u16, cols: u16) !void {
@@ -351,7 +447,8 @@ pub const Terminals = struct {
         var run = p.want_run;
         p.want_run = null;
         defer if (run) |*w| {
-            if (p.ran == null or p.ran.?.token != w.token) p.ran = .{ .token = w.token, .pid = null, .why = p.failed orelse "the terminal couldn't start it" };
+            const r = &p.ran[@backingInt(w.owner)];
+            if (r.* == null or r.*.?.token != w.token) r.* = .{ .token = w.token, .pid = null, .why = p.failed orelse "the terminal couldn't start it" };
             w.arena.deinit();
         };
         if (run != null) p.failed = null;
@@ -382,8 +479,8 @@ pub const Terminals = struct {
             };
             const prog = profiles_mod.program(&prog_buf, io, &env, x) orelse {
                 // Not the default shell in its place: said, nothing run.
-                p.failed = if (run != null)
-                    std.fmt.bufPrint(&p.failed_buf, "The debugger asked to run {s}, which isn't there.", .{x.path}) catch "The debugger's program isn't there."
+                p.failed = if (run) |w|
+                    std.fmt.bufPrint(&p.failed_buf, "The {s} asked to run {s}, which isn't there.", .{ @tagName(w.owner), x.path }) catch "The program asked for isn't there."
                 else
                     std.fmt.bufPrint(&p.failed_buf, "The terminal profile {s} runs {s}, which isn't there; no terminal opened.", .{ x.name, x.path }) catch "A terminal profile's program isn't there.";
                 return;
@@ -414,9 +511,35 @@ pub const Terminals = struct {
         };
         t.* = .{ .pty = pt, .screen = screen, .number = p.next_number, .shell = name, .profiled = prof != null, .rows = rows, .cols = cols };
         p.next_number += 1;
-        if (run) |w| p.ran = .{ .token = w.token, .pid = pt.pid, .why = "" };
-        p.list.insertAssumeCapacity(@min(p.active + 1, p.list.items.len), t);
-        p.active = @min(p.active + 1, p.list.items.len - 1);
+        // An agent's: its output kept (#516).
+        var capture: ?u32 = null;
+        if (run) |w| if (w.capture) |limit| {
+            const c = gpa.create(Capture) catch |e| {
+                t.deinit(gpa, null);
+                gpa.destroy(t);
+                return e;
+            };
+            c.* = .{ .id = p.next_capture, .limit = limit };
+            p.captures.append(gpa, c) catch |e| {
+                gpa.destroy(c);
+                t.deinit(gpa, null);
+                gpa.destroy(t);
+                return e;
+            };
+            p.next_capture += 1;
+            t.capture = c;
+            capture = c.id;
+        };
+        if (run) |w| p.ran[@backingInt(w.owner)] = .{ .token = w.token, .pid = pt.pid, .why = "", .capture = capture };
+        // An agent's tab goes last and isn't made the one shown: what the
+        // person types stays with the terminal they were using (#516
+        // review); Show Terminal shows it.
+        if (capture != null and p.list.items.len > 0) {
+            p.list.appendAssumeCapacity(t);
+        } else {
+            p.list.insertAssumeCapacity(@min(p.active + 1, p.list.items.len), t);
+            p.active = @min(p.active + 1, p.list.items.len - 1);
+        }
         if (p.list.items.len == 1) p.active = 0;
     }
 
@@ -426,6 +549,10 @@ pub const Terminals = struct {
         if (i >= p.list.items.len) return;
         const t = p.list.orderedRemove(i);
         const pid = t.pty.pid;
+        // An agent's, closed before it ended: hung up, as it is.
+        if (t.capture) |c| if (c.exit == null) {
+            c.exit = .{ .signal = 1 };
+        };
         t.deinit(gpa, sources);
         // Not ended yet: reaped later, by `pump`.
         if (!pty_mod.Pty.reapPid(pid)) p.orphans.append(gpa, pid) catch log.warn("terminal: shell {d} left unreaped", .{pid});
@@ -470,6 +597,7 @@ pub const Terminals = struct {
                 if (n == 0) break;
                 got += n;
                 t.screen.feed(buf[0..n]);
+                if (t.capture) |c| c.take(p.gpa.?, buf[0..n]);
             }
             if (got >= max_read) f.redrawIn(0);
             if (got > 0 and p.now >= t.echo_until) t.heard = true;
@@ -488,6 +616,7 @@ pub const Terminals = struct {
             }
             if (!t.ended) if (t.pty.reap()) |e| {
                 t.ended = true;
+                if (t.capture) |c| c.exit = e;
                 var b: [96]u8 = undefined;
                 const said = switch (e) {
                     .code => |c| std.fmt.bufPrint(&b, "\r\n[Process exited with code {d}]\r\nPress Enter to close.\r\n", .{c}),
@@ -824,7 +953,7 @@ pub const Terminals = struct {
             // A debugger's program asked for, the panel left before it
             // started: refused now, not left waiting till it's shown.
             if (p.want_run) |*w| {
-                p.ran = .{ .token = w.token, .pid = null, .why = "the terminal was hidden before it started" };
+                p.ran[@backingInt(w.owner)] = .{ .token = w.token, .pid = null, .why = "the terminal was hidden before it started" };
                 w.arena.deinit();
                 p.want_run = null;
                 p.want_new = false;
