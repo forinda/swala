@@ -26,7 +26,7 @@ const View = @import("../view.zig").View;
 const ProblemsPanel = @import("../problems_panel.zig").ProblemsPanel;
 
 /// A panel of the dock.
-pub const Tab = enum { problems, references, output, search, terminal, debug_console, plugin };
+pub const Tab = enum { problems, references, output, terminal, debug_console, plugin };
 
 /// What the session keeps of the dock's tab: a plugin's panel by its
 /// plugin's id and its index among that plugin's panels.
@@ -56,7 +56,6 @@ pub fn writeSaved(s: Saved, out: *std.Io.Writer) std.Io.Writer.Error!void {
 /// Which panel's open flag is up (at most one, `sync` makes it so).
 const Flags = struct {
     problems: ?ProblemsPanel.Tab = null,
-    search: bool = false,
     terminal: bool = false,
     plugin: ?usize = null,
 };
@@ -121,7 +120,6 @@ fn setPlugin(d: *Dock, id: []const u8, index: usize) void {
 fn flags(v: *const View) Flags {
     return .{
         .problems = if (v.problems.open) v.problems.tab else null,
-        .search = v.project.open,
         .terminal = v.terminals.shown,
         .plugin = v.plugin_panels.shown,
     };
@@ -150,7 +148,6 @@ fn problemsTab(t: Tab) ?ProblemsPanel.Tab {
 pub fn current(v: *const View) ?Tab {
     const fl = flags(v);
     if (fl.problems) |t| return ofProblems(t);
-    if (fl.search) return .search;
     if (fl.terminal) return .terminal;
     if (fl.plugin != null) return .plugin;
     return null;
@@ -164,7 +161,6 @@ pub fn shows(v: *const View, t: Tab) bool {
 /// Every panel's flag down but `keep`'s; nothing given back.
 fn closeOthers(v: *View, keep: Tab) void {
     if (problemsTab(keep) == null) v.problems.open = false;
-    if (keep != .search) v.project.open = false;
     if (keep != .terminal) v.terminals.shown = false;
     if (keep != .plugin) v.plugin_panels.shown = null;
 }
@@ -179,7 +175,6 @@ pub fn sync(v: *View) void {
     if (now.problems) |t| if (d.last.problems != t) {
         pick = ofProblems(t);
     };
-    if (now.search and !d.last.search) pick = .search;
     if (now.plugin) |i| if (d.last.plugin != i) {
         pick = .plugin;
     };
@@ -220,10 +215,6 @@ fn showFocus(v: *View, t: Tab, focus: bool) void {
         },
         .output => v.problems.showOutput(null),
         .debug_console => v.problems.showConsole(),
-        .search => if (!v.project.open) {
-            v.project.open = true;
-            v.project.focus_query = true;
-        },
         .terminal => if (!v.terminals.shown) {
             v.terminals.shown = true;
             v.terminals.focus_grid = true;
@@ -235,7 +226,6 @@ fn showFocus(v: *View, t: Tab, focus: bool) void {
     }
     if (!focus) {
         v.problems.focus_list = false;
-        v.project.focus_query = false;
         v.terminals.focus_grid = false;
         v.plugin_panels.focus_grid = false;
     }
@@ -251,7 +241,6 @@ fn showFocus(v: *View, t: Tab, focus: bool) void {
 /// they hold (a search's results, the shells).
 pub fn hide(v: *View) void {
     v.problems.open = false;
-    v.project.open = false;
     v.terminals.shown = false;
     v.plugin_panels.shown = null;
     sync(v);
@@ -275,7 +264,6 @@ pub fn togglePanel(v: *View) void {
 fn listedNow(v: *const View, t: Tab) bool {
     return switch (t) {
         .references => (if (v.servers) |sv| sv.refs.places.len else 0) > 0,
-        .search => v.project.root.len > 0,
         .debug_console => if (v.debugging) |dg| dg.console_listed else false,
         .plugin => pluginPos(v) != null,
         else => true,
@@ -302,14 +290,14 @@ pub fn restore(v: *View, s: Saved) void {
 const Item = struct { tab: Tab, plugin: usize = 0 };
 
 /// Most tabs: the fixed ones and each plugin's panel.
-pub const max_items = 6 + max_plugin_tabs;
+pub const max_items = 5 + max_plugin_tabs;
 /// Plugin panels listed as tabs at most (a plugin's many panels past it
 /// reached through the palette's "Show <title>").
 pub const max_plugin_tabs = 16;
 
 fn listed(v: *const View, buf: *[max_items]Item) []Item {
     var n: usize = 0;
-    for ([_]Tab{ .problems, .references, .output, .search, .terminal, .debug_console }) |t| if (listedNow(v, t)) {
+    for ([_]Tab{ .problems, .references, .output, .terminal, .debug_console }) |t| if (listedNow(v, t)) {
         buf[n] = .{ .tab = t };
         n += 1;
     };
@@ -383,7 +371,6 @@ fn labelOf(arena: std.mem.Allocator, v: *const View, it: Item, problems: usize) 
         .problems => if (problems > 0) try std.fmt.allocPrint(arena, "Problems ({d})", .{problems}) else "Problems",
         .references => "References",
         .output => "Output",
-        .search => "Search",
         .terminal => "Terminal",
         .debug_console => "Debug Console",
         .plugin => v.plugin_panels.list[it.plugin].title,

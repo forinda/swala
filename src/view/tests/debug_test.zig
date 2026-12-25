@@ -66,8 +66,8 @@ const Rig = struct {
         debugging.deinit(&r.h.view);
         r.fake.deinit();
         r.arena.deinit();
+        r.p.deinit(); // before the view it stops the search of
         r.h.deinit();
-        r.p.deinit();
     }
 
     fn run(r: *Rig, author: Buffer.Author, name: []const u8, args: []const u8) !?[]const u8 {

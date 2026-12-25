@@ -33,7 +33,7 @@ with its description and a JSON Schema of its arguments.
 | `next_conflict`, `previous_conflict` | The caret to the next or previous merge conflict's `<<<<<<<` line, wrapping |
 | `accept_current`, `accept_incoming`, `accept_both` | Each merge conflict holding a caret becomes its current side (ours), its incoming side (theirs), or both, the markers removed, as one undo step; with none at a caret it says so |
 | `save` | Save the file |
-| `search_project`, `project_results`, `replace_project` | Search the project, read the results, replace them all |
+| `search_project`, `project_results`, `replace_project` | Search the project as the Search view does (the side bar left as it is), read the results, replace them all |
 | `list_plugins` | The plugins installed (and whether they're on) and those suggested this run |
 | `go_to_definition`, `peek_definition`, `show_hover` | Ask the language server; `peek_definition` shows the definition's lines in a panel below the caret's line |
 | `pipe_selections`, `pipe_result` | Each selection run through a program (`argv`, no shell: quotes group words, nothing expands) and replaced by its output, or with `filter` kept only where it exits 0; one undo step, a selection edited meanwhile skipped, at most 8 programs at once, 5 s each. Off unless config.json's `pipe` is `user` (the window) or `agents` (agents and remote clients too). Without `argv` the window asks for the command line. `pipe_result`: what the last run replaced, kept, dropped, skipped and why any failed |

@@ -734,7 +734,9 @@ pub const Terminals = struct {
         // Over a link, a hand, and where it goes in a tooltip: an OSC 8
         // link's text needn't say (it can show one site and go to
         // another), so its target is shown before Ctrl+click opens it.
-        f.cursor = .text;
+        // Over the grid only (or while a drag selects): the divider above
+        // and the rest of the window keep their own.
+        if (it.hovered or it.active) f.cursor = .text;
         if (it.hovered) if (f.pointer) |pt| {
             var buf: [4096]u8 = undefined;
             const at = p.cellAt(t, pt.x, pt.y);
