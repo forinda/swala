@@ -93,6 +93,24 @@ pub const commands = [_]Spec{
         .action = false,
     },
     .{
+        .name = "composer_sessions",
+        .title = null,
+        .description = "The folder's composer sessions, newest first, as JSON: each one's id, composer, title (from its first message), when it began (seconds since 1970) and whether its agent can reopen it.",
+        .run = sessions,
+        .action = false,
+        .shown = on,
+    },
+    .{
+        .name = "open_composer_session",
+        .title = null,
+        .description = "Reopen the folder's composer session `id` in its composer (a trusted folder's): the agent replays it into the transcript. The session running is stopped first.",
+        .args = spec.schema(struct { id: []const u8 }),
+        .run = openSession,
+        .who = .trusted_folder,
+        .action = false,
+        .shown = on,
+    },
+    .{
         .name = "composer_session",
         .title = null,
         .description = "The composer as JSON: whether one is on, the backends, the session's state (and why it ended), its mode and modes, the transcript (each entry's kind and text, or a tool call's title and status) and the permission questions waiting.",
@@ -173,6 +191,28 @@ fn reviewEdit(v: *View, c: Call) Error!?[]const u8 {
     if (c.args.count() != 1) return error.BadArguments;
     if (try composer.review(v, try text(c, "path"))) |why| return refusal(c, why);
     if (c.author != Buffer.local) spec.keepKeys(v);
+    return try composer.json(v, c.arena);
+}
+
+fn sessions(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    const cm = try composer.of(v);
+    const k = composer.keptOf(v, cm) orelse return try c.arena.dupe(u8, "[]");
+    // The composer as `plugin:name`, not its NUL-joined key.
+    const E = struct { id: []const u8, composer: []const u8, title: []const u8, time: i64, reopenable: bool };
+    const list = try c.arena.alloc(E, k.entries.items.len);
+    for (k.entries.items, list) |e, *o| o.* = .{ .id = e.id, .composer = try std.mem.replaceOwned(u8, c.arena, e.backend, "\x00", ":"), .title = e.title, .time = e.time, .reopenable = e.reopenable };
+    var out: std.Io.Writer.Allocating = .init(c.arena);
+    std.json.Stringify.value(list, .{}, &out.writer) catch return error.OutOfMemory;
+    return out.written();
+}
+
+fn openSession(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 1) return error.BadArguments;
+    if (!composer.available(v)) return refusal(c, "No composer is on");
+    const why = try composer.reopen(v, c.arena, try text(c, "id"));
+    if (c.author != Buffer.local) spec.keepKeys(v);
+    if (why) |y| return refusal(c, y);
     return try composer.json(v, c.arena);
 }
 

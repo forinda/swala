@@ -117,6 +117,10 @@ file_asks: std.ArrayList(FileAsk) = .empty,
 /// as `TermAsk`s (`takeTermAsk`). Set before `start`.
 terminals: bool = false,
 term_asks: std.ArrayList(TermAsk) = .empty,
+/// The session to reopen at the next start (#517, `reopen`), and
+/// whether its `session/load` is waiting.
+load_want: std.ArrayList(u8) = .empty,
+loading: bool = false,
 /// How the last session ended ("" while one runs).
 why_buf: [Client.max_why]u8 = undefined,
 why_len: usize = 0,
@@ -144,6 +148,7 @@ pub fn deinit(s: *Session) void {
     s.client.deinit();
     s.thread.deinit();
     s.cwd.deinit(s.gpa);
+    s.load_want.deinit(s.gpa);
     s.title.deinit(s.gpa);
     s.session_id.deinit(s.gpa);
     s.auth_arena.deinit();
@@ -153,6 +158,13 @@ pub fn deinit(s: *Session) void {
     s.said.deinit(s.gpa);
     s.said_arena.deinit();
     s.* = undefined;
+}
+
+/// The next `start` reopens session `id` (`session/load`) rather than
+/// making a new one; "" a new one.
+pub fn reopen(s: *Session, id: []const u8) error{OutOfMemory}!void {
+    s.load_want.clearRetainingCapacity();
+    try s.load_want.appendSlice(s.gpa, id);
 }
 
 /// Starts the agent `argv` through `launcher` for a session in `cwd`
@@ -167,6 +179,7 @@ pub fn start(s: *Session, launcher: Client.Launch, argv: []const []const u8, cwd
     s.title.clearRetainingCapacity();
     try s.title.appendSlice(s.gpa, title);
     s.session_id.clearRetainingCapacity();
+    s.loading = false;
     s.forgetPermissions();
     _ = s.auth_arena.reset(.retain_capacity);
     s.auth = &.{};
@@ -282,6 +295,9 @@ pub fn stop(s: *Session) void {
     s.client.close();
     s.forgetPermissions();
     s.forgetFiles();
+    // A reopen asked for applies to one start only.
+    s.load_want.clearRetainingCapacity();
+    s.loading = false;
     s.state = .idle;
 }
 
@@ -314,8 +330,13 @@ fn handle(s: *Session, h: Client.Heard) error{OutOfMemory}!void {
             try s.open();
         },
         .session => |r| {
-            s.session_id.clearRetainingCapacity();
-            try s.session_id.appendSlice(s.gpa, r.id);
+            // A load's answer names no id: the one asked for.
+            if (!s.loading) {
+                s.session_id.clearRetainingCapacity();
+                try s.session_id.appendSlice(s.gpa, r.id);
+            }
+            s.loading = false;
+            s.load_want.clearRetainingCapacity();
             try s.readModes(r.result);
             s.state = .ready;
             try s.say(.opened);
@@ -330,6 +351,14 @@ fn handle(s: *Session, h: Client.Heard) error{OutOfMemory}!void {
         },
         .failed => |r| {
             if (s.mode_req == r.request) s.mode_req = null;
+            if (r.call == .load_session) {
+                // Not reopened: a new one instead.
+                s.loading = false;
+                s.load_want.clearRetainingCapacity();
+                s.session_id.clearRetainingCapacity();
+                try s.sayText(.failed, "The session couldn't be reopened ({s}): a new one was started", .{r.message});
+                return s.open();
+            }
             if (r.call == .new_session and r.code == Client.code.auth_required and s.auth.len > 0) {
                 s.state = .signing_in;
                 return;
@@ -365,6 +394,8 @@ fn handle(s: *Session, h: Client.Heard) error{OutOfMemory}!void {
             s.why_len = n;
             s.forgetPermissions();
             s.forgetFiles();
+            s.load_want.clearRetainingCapacity();
+            s.loading = false;
             s.prompt_req = null;
             s.state = .idle;
             try s.sayText(.ended, "{s}", .{w});
@@ -374,6 +405,23 @@ fn handle(s: *Session, h: Client.Heard) error{OutOfMemory}!void {
 
 /// `session/new` at `cwd`.
 fn open(s: *Session) error{OutOfMemory}!void {
+    // A session to reopen (#517): `session/load` when the agent offers
+    // it, its replay filling the transcript; else a new one, said.
+    if (s.load_want.items.len > 0) {
+        if (s.client.caps.load_session) {
+            s.session_id.clearRetainingCapacity();
+            try s.session_id.appendSlice(s.gpa, s.load_want.items);
+            _ = s.client.loadSession(s.load_want.items, s.cwd.items) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.TooMany, error.NotReady => return,
+            };
+            s.loading = true;
+            s.state = .opening;
+            return;
+        }
+        try s.sayText(.failed, "{s} can't reopen a session: a new one was started", .{s.title.items});
+        s.load_want.clearRetainingCapacity();
+    }
     _ = s.client.newSession(s.cwd.items) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.TooMany, error.NotReady => return,
@@ -1000,4 +1048,68 @@ test "session (#515): files offered when asked for: reads and writes queued with
     try testing.expectEqual(1, r.s.file_asks.items.len);
     r.s.stop();
     try testing.expectEqual(0, r.s.file_asks.items.len);
+}
+
+test "session (#517): reopened by session/load when the agent offers it, its replay the transcript; else a new one, said; a refused load a new one" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    {
+        var r: Rig = undefined;
+        r.init();
+        defer r.deinit();
+        try r.s.reopen("old-1");
+        try r.s.start(r.f.launch(), &.{"fake-agent"}, "/project", "Fake");
+        try r.pump();
+        try r.answer(try r.one("initialize"), "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}");
+        const load = try r.one("session/load");
+        try testing.expectEqualStrings("old-1", load.object.get("params").?.object.get("sessionId").?.string);
+        // The replay, before the answer.
+        try r.f.send("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"old-1\",\"update\":{\"sessionUpdate\":\"user_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"fix the bug\"}}}}");
+        try r.pump();
+        try r.answer(load, "{}");
+        try testing.expectEqual(.ready, r.s.state);
+        try testing.expectEqualStrings("old-1", r.s.session_id.items);
+        try testing.expectEqual(1, r.s.thread.entries.items.len);
+        try testing.expectEqual(0, r.s.load_want.items.len);
+    }
+    {
+        var r: Rig = undefined;
+        r.init();
+        defer r.deinit();
+        try r.s.reopen("old-1");
+        try r.s.start(r.f.launch(), &.{"fake-agent"}, "/project", "Fake");
+        try r.pump();
+        try r.answer(try r.one("initialize"), "{\"protocolVersion\":1}");
+        _ = try r.one("session/new");
+        var said = false;
+        for (r.said.items) |x| if (x == .failed and std.mem.indexOf(u8, x.failed, "can't reopen") != null) {
+            said = true;
+        };
+        try testing.expect(said);
+    }
+    {
+        var r: Rig = undefined;
+        r.init();
+        defer r.deinit();
+        try r.s.reopen("gone");
+        try r.s.start(r.f.launch(), &.{"fake-agent"}, "/project", "Fake");
+        try r.pump();
+        try r.answer(try r.one("initialize"), "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}");
+        try r.refuse(try r.one("session/load"), -32002, "no such session");
+        try r.answer(try r.one("session/new"), "{\"sessionId\":\"s2\"}");
+        try testing.expectEqual(.ready, r.s.state);
+        try testing.expectEqualStrings("s2", r.s.session_id.items);
+    }
+}
+
+test "session (#517 review): a reopen asked for applies to one start: a stop or the agent's end drops it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.s.reopen("old-1");
+    r.s.stop();
+    try r.s.start(r.f.launch(), &.{"fake-agent"}, "/project", "Fake");
+    try r.pump();
+    try r.answer(try r.one("initialize"), "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}");
+    _ = try r.one("session/new");
 }

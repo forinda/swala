@@ -389,6 +389,13 @@ turn (Send turns into Stop while the agent works, and Stop answers its questions
 Send switches the agent's mode, once the agent agrees. New Session (the header's button, `new_composer_session`)
 starts it afresh. A screen reader hears the agent's newest words as a status, at most every 2 seconds.
 
+Each folder keeps its sessions: under Start, Recent sessions lists the newest eight by their first message and when
+they began. Press one to reopen it: the agent replays it into the transcript. An agent that can't reopen sessions
+has its sessions listed as such, and when one is asked for anyway, a new session starts and swala says so. The
+composer used last in a folder is picked again there. `composer_sessions` lists them all (at most 200 a folder, the
+oldest dropped) and `open_composer_session` reopens one by its `id`. They're kept in swala's state folder
+(`sessions/<hash>.composer.json`), never in the project.
+
 The agent reads and writes files through swala, so it sees what you see: an open file's text as it is, unsaved
 edits too. A write changes only the lines that differ, as one undo step of its own (your carets and breakpoints stay
 where they were), and is saved when the file had no unsaved edits; a file with unsaved edits is changed in its tab and

@@ -35,6 +35,9 @@ const Session = @import("../acp/Session.zig");
 const Thread = @import("../acp/Thread.zig");
 const Client = @import("../acp/Client.zig");
 const fs = @import("../acp/fs.zig");
+const acp_history = @import("../acp/history.zig");
+const session_file = @import("../session.zig");
+const fetching = @import("fetching.zig");
 const builtin = @import("builtin");
 const terminal_panel = @import("terminal_panel.zig");
 const config = @import("../config.zig");
@@ -133,6 +136,11 @@ pub const Composer = struct {
     creates: std.ArrayList(Session.TermAsk) = .empty,
     /// The create the panel is starting, by its token.
     creating: ?u64 = null,
+    /// The folder's sessions (#517), read when the folder is first seen
+    /// (`kept_root`: a hash of its root), written when they change.
+    kept: ?acp_history.History = null,
+    kept_root: u64 = 0,
+    kept_written: u64 = 0,
     /// A session started afresh: the last one's terminals released at
     /// the next poll (where their fds are unwatched).
     drop_terms: bool = false,
@@ -158,6 +166,7 @@ pub const Composer = struct {
         c.terms.deinit(gpa);
         for (c.creates.items) |*a| a.deinit();
         c.creates.deinit(gpa);
+        if (c.kept) |*k| k.deinit();
     }
 };
 
@@ -234,7 +243,7 @@ fn stillHome(v: *View, c: *Composer) bool {
     return false;
 }
 
-fn keyOf(buf: *[256]u8, b: config.ComposerOf) error{NoSpaceLeft}![]const u8 {
+pub fn keyOf(buf: *[256]u8, b: config.ComposerOf) error{NoSpaceLeft}![]const u8 {
     return std.fmt.bufPrint(buf, "{s}\x00{s}", .{ b.plugin.id, b.composer.name });
 }
 
@@ -322,6 +331,7 @@ pub fn send(v: *View, arena: std.mem.Allocator, text: ?[]const u8) error{OutOfMe
         error.NotReady => "The agent isn't ready yet",
         error.TooLarge => "The message is too long",
     };
+    if (c.kept) |*k| try k.title(c.session.session_id.items, body);
     if (text == null) {
         c.input.clearRetainingCapacity();
         if (c.history) |*h| h.clear();
@@ -367,9 +377,17 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
     const title = s.title.items;
     for (said.items) |x| switch (x) {
         // The box takes the keys: what's typed next is the message.
-        .opened => if (c.focus_on_open) {
-            c.focus_input = true;
-            c.focus_on_open = false;
+        .opened => {
+            if (c.focus_on_open) {
+                c.focus_input = true;
+                c.focus_on_open = false;
+            }
+            // Kept for the folder (#517).
+            if (keptOf(v, c)) |k| {
+                const now = if (v.recent_store) |st| std.Io.Clock.real.now(st.io).toSeconds() else 0;
+                try k.note(.{ .id = s.session_id.items, .backend = c.ran[0..c.ran_len], .time = now, .reopenable = s.client.caps.load_session });
+                try k.setBackend(c.ran[0..c.ran_len]);
+            }
         },
         .turn_ended => |stop| switch (stop) {
             .refusal => v.say(.warning, "{s} refused to go on", .{title}),
@@ -386,6 +404,79 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
     }
     c.alerted = s.permissions.items.len;
     if (s.state != .idle) f.redrawIn(announce_ms);
+    saveKept(v, c);
+}
+
+/// The file of `root`'s composer sessions in the state folder.
+fn keptName(buf: []u8, root: []const u8) []const u8 {
+    return std.fmt.bufPrint(buf, "sessions/{x:0>16}.composer.json", .{std.hash.Wyhash.hash(0, root)}) catch unreachable;
+}
+
+/// The folder's sessions, read when it's first asked for (none without
+/// a folder or a state folder); the backend used last chosen again.
+pub fn keptOf(v: *View, c: *Composer) ?*acp_history.History {
+    if (v.project.root.len == 0) return null;
+    const store = v.recent_store orelse return null;
+    const h = std.hash.Wyhash.hash(0, v.project.root);
+    if (c.kept != null and c.kept_root == h) return &c.kept.?;
+    if (c.kept) |*k| k.deinit();
+    c.kept = null;
+    var name_buf: [64]u8 = undefined;
+    const name = keptName(&name_buf, v.project.root);
+    const gpa = v.editor.gpa;
+    const bytes = store.dir.readFileAlloc(store.io, name, gpa, .limited(acp_history.max_file)) catch |e| blk: {
+        if (e != error.FileNotFound) log.warn("{s}: {t}; no composer sessions read", .{ name, e });
+        break :blk null;
+    };
+    defer if (bytes) |b| gpa.free(b);
+    c.kept = acp_history.History.parse(gpa, bytes orelse "") catch return null;
+    c.kept_root = h;
+    c.kept_written = c.kept.?.generation;
+    // The backend used last in this folder, when it's still on.
+    if (c.session.state == .idle) for (backends(v), 0..) |b, i| {
+        var kb: [256]u8 = undefined;
+        const key = keyOf(&kb, b) catch continue;
+        if (std.mem.eql(u8, key, c.kept.?.backend)) c.backend = i;
+    };
+    return &c.kept.?;
+}
+
+/// The folder's sessions written when they changed.
+fn saveKept(v: *View, c: *Composer) void {
+    const k = if (c.kept) |*x| x else return;
+    if (k.generation == c.kept_written) return;
+    const store = v.recent_store orelse return;
+    var out: std.Io.Writer.Allocating = .init(v.editor.gpa);
+    defer out.deinit();
+    k.write(&out.writer) catch return;
+    c.kept_written = k.generation;
+    var name_buf: [64]u8 = undefined;
+    const name = keptName(&name_buf, v.project.root);
+    store.dir.createDirPath(store.io, "sessions") catch |e| return log.warn("sessions: {t}; composer sessions not kept", .{e});
+    session_file.write(store.dir, store.io, name, out.written()) catch |e| log.warn("{s}: {t}; composer sessions not kept", .{ name, e });
+}
+
+/// `open_composer_session`: session `id` of this folder reopened in its
+/// backend (the one running stopped first).
+pub fn reopen(v: *View, arena: std.mem.Allocator, id: []const u8) error{OutOfMemory}!?[]const u8 {
+    const c = try of(v);
+    const k = keptOf(v, c) orelse return "No sessions are kept here";
+    const i = k.find(id) orelse return "No such session in this folder";
+    const e = k.entries.items[i];
+    if (!e.reopenable) return "That session's agent can't reopen it";
+    const at = for (backends(v), 0..) |b, n| {
+        var kb: [256]u8 = undefined;
+        const key = keyOf(&kb, b) catch continue;
+        if (std.mem.eql(u8, key, e.backend)) break n;
+    } else return "That session's composer is off";
+    c.session.stop();
+    c.backend = at;
+    try c.session.reopen(e.id);
+    // Refused or failed: not left for a later start (another folder's).
+    errdefer c.session.load_want.clearRetainingCapacity();
+    const why = try start(v, arena);
+    if (why != null) c.session.load_want.clearRetainingCapacity();
+    return why;
 }
 
 /// Terminals an agent has at once, at most (#516; the panel's own limit).
@@ -1172,9 +1263,44 @@ fn place(v: *View, f: *zui.Ui.Frame, cm: *Composer, b: config.ComposerOf, r: Rec
                 if (try w.button(f, @src(), .{ .x = r.x, .y = y, .w = r.w, .h = ch }, t, .{ .kind = .primary })) try startSaid(v, f.arena);
                 y += ch + pad / 2;
                 if (b.composer.install_hint.len > 0) try line(f, r, &y, b.composer.install_hint, c.text_muted);
+                try recent(v, f, cm, r, &y);
             }
         },
     }
+}
+
+/// Sessions listed in the idle view, at most (`composer_sessions` has all).
+pub const max_listed = 8;
+
+/// The folder's sessions, newest first (#517): a reopenable one a button,
+/// the others said so.
+fn recent(v: *View, f: *zui.Ui.Frame, cm: *Composer, r: Rect, y: *f32) !void {
+    const k = keptOf(v, cm) orelse return;
+    if (k.entries.items.len == 0) return;
+    const c = f.theme.colors;
+    const ch = w.controlHeight(f);
+    const pad = @round(8 * f.scale);
+    y.* += pad;
+    try w.label(f, .{ .x = r.x, .y = y.*, .w = r.w, .h = ch }, "Recent sessions", .{ .role = .heading, .weight = .semibold });
+    y.* += ch;
+    const now = if (v.recent_store) |st| std.Io.Clock.real.now(st.io).toSeconds() else 0;
+    for (k.entries.items[0..@min(k.entries.items.len, max_listed)], 0..) |e, i| {
+        var ab: [32]u8 = undefined;
+        const name = if (e.title.len > 0) e.title else "Untitled session";
+        const when = fetching.ago(&ab, now - e.time);
+        if (e.reopenable) {
+            const t = try std.fmt.allocPrint(f.arena, "{s} · {s}", .{ name, when });
+            if (try w.button(f, @src(), .{ .x = r.x, .y = y.*, .w = r.w, .h = ch }, t, .{ .variant = .flat, .key = i })) {
+                if (try reopen(v, f.arena, e.id)) |why| v.say(.warning, "{s}", .{why});
+                return;
+            }
+        } else {
+            const t = try std.fmt.allocPrint(f.arena, "{s} · {s} (its agent can't reopen it)", .{ name, when });
+            try w.label(f, .{ .x = r.x, .y = y.*, .w = r.w, .h = ch }, t, .{ .color = c.text_muted });
+        }
+        y.* += ch;
+    }
+    if (k.entries.items.len > max_listed) try w.label(f, .{ .x = r.x, .y = y.*, .w = r.w, .h = ch }, try std.fmt.allocPrint(f.arena, "and {d} more", .{k.entries.items.len - max_listed}), .{ .color = c.text_muted });
 }
 
 /// The transcript in `area`, scrolled, at its end while it was there.
