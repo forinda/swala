@@ -134,6 +134,11 @@ pub const Pty = struct {
         if (p.exit == null) _ = linux.kill(-p.pid, .HUP);
     }
 
+    /// SIGKILL to the child's process group (#516: an agent's `kill`).
+    pub fn kill(p: *Pty) void {
+        if (p.exit == null) _ = linux.kill(-p.pid, .KILL);
+    }
+
     /// Closes the primary end (the child sees its terminal hang up).
     pub fn deinit(p: *Pty) void {
         _ = linux.close(p.primary);

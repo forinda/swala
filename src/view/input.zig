@@ -1183,7 +1183,8 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
         d.session.console_muted = true;
         d.session.forgetEvaluations();
         d.console.clear(@import("../debug/Session.zig").console_channel);
-        v.terminals.keepRun(null);
+        v.terminals.keepRun(.debugger, null);
+        v.terminals.keepRun(.agent, null);
     }
     v.palette_open = false; // quick open lists the old folder's files
     v.explorer.cancelNew(gpa); // its parent was the old folder's (#379 review)

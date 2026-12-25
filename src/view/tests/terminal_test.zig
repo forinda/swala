@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const pty = @import("../../terminal/pty.zig");
 const zui = @import("zui");
 const harness = @import("../test_harness.zig");
 const Harness = harness.Harness;
@@ -1062,7 +1063,7 @@ test "terminal (#327): a debugger's program run in a new tab in its folder with 
     try h.view.terminals.openRun(5, .{ .name = "Node app", .path = "/bin/sh", .args = &.{ "-c", "echo FOO=$FOO; pwd; sleep 5" }, .env = &[_]Var{.{ .name = "FOO", .value = "bar" }}, .cwd = "/tmp" });
     try waitFor(&h, "FOO=bar");
     try waitFor(&h, "/tmp");
-    const ran = h.view.terminals.takeRun().?;
+    const ran = h.view.terminals.takeRun(.debugger).?;
     try std.testing.expectEqual(5, ran.token);
     try std.testing.expectEqual(h.view.terminals.list.items[0].pty.pid, ran.pid.?);
     try std.testing.expect(std.mem.startsWith(u8, termNode(&h).?.label, "Terminal 1: Node app"));
@@ -1070,7 +1071,7 @@ test "terminal (#327): a debugger's program run in a new tab in its folder with 
     // Not there: why, nothing run.
     try h.view.terminals.openRun(6, .{ .name = "x", .path = "/no/such/program" });
     try h.frame();
-    const nope = h.view.terminals.takeRun().?;
+    const nope = h.view.terminals.takeRun(.debugger).?;
     try std.testing.expectEqual(6, nope.token);
     try std.testing.expect(nope.pid == null and std.mem.indexOf(u8, nope.why, "/no/such/program") != null);
     try std.testing.expectEqual(1, h.view.terminals.list.items.len);
@@ -1176,7 +1177,7 @@ test "terminal (#484 review): a debugger's program asked for, another tab chosen
     @import("../dock.zig").show(&h.view, .output);
     try h.frame();
     try h.frame();
-    const ran = h.view.terminals.takeRun().?;
+    const ran = h.view.terminals.takeRun(.debugger).?;
     try std.testing.expectEqual(5, ran.token);
     try std.testing.expect(ran.pid == null);
     try std.testing.expectEqual(0, h.view.terminals.list.items.len);
@@ -1487,4 +1488,86 @@ test "terminal (#507 review): the current match wrapped over two rows is the car
         k += 1;
     };
     try std.testing.expectEqualStrings("wrapme", joined[0..k]);
+}
+
+/// Frames until agent capture `id` has ended (at most 5 s).
+fn waitExit(h: *Harness, id: u32) !void {
+    var waited: usize = 0;
+    while (waited < 5000) : (waited += 5) {
+        try h.frame();
+        if (h.view.terminals.captureOf(id).?.exit != null) return;
+        try std.testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    return error.TestNotEnded;
+}
+
+test "terminal (#516): an agent's program: its output kept as plain text, its exit, the limit from the end, kill, release; the debugger's run left alone" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    const t = &h.view.terminals;
+    try t.openRunFor(.agent, 7, .{ .name = "Agent: sh", .path = "/bin/sh", .args = &.{ "-c", "printf '\\033[31mred\\033[0m hi\\n'; exit 3" }, .cwd = "/tmp" }, 1000);
+    // The debugger's keep doesn't drop the agent's run.
+    t.keepRun(.debugger, null);
+    try h.frame();
+    try std.testing.expect(t.takeRun(.debugger) == null);
+    const ran = t.takeRun(.agent).?;
+    try std.testing.expectEqual(7, ran.token);
+    const id = ran.capture.?;
+    try waitExit(&h, id);
+    const c = t.captureOf(id).?;
+    try std.testing.expectEqualStrings("red hi\n", c.text.items);
+    try std.testing.expectEqual(pty.Exit{ .code = 3 }, c.exit.?);
+    try std.testing.expect(!c.truncated);
+    // Past its limit: the last bytes kept, said truncated.
+    try t.openRunFor(.agent, 8, .{ .name = "Agent: sh", .path = "/bin/sh", .args = &.{ "-c", "printf 'abcdefghij'" }, .cwd = "/tmp" }, 4);
+    try h.frame();
+    const id2 = t.takeRun(.agent).?.capture.?;
+    try waitExit(&h, id2);
+    try std.testing.expectEqualStrings("ghij", t.captureOf(id2).?.text.items);
+    try std.testing.expect(t.captureOf(id2).?.truncated);
+    // Killed: ended by SIGKILL, kept until released.
+    try t.openRunFor(.agent, 9, .{ .name = "Agent: sleep", .path = "/bin/sh", .args = &.{ "-c", "sleep 30" }, .cwd = "/tmp" }, 100);
+    try h.frame();
+    const id3 = t.takeRun(.agent).?.capture.?;
+    t.killCapture(id3);
+    try waitExit(&h, id3);
+    try std.testing.expectEqual(pty.Exit{ .signal = 9 }, t.captureOf(id3).?.exit.?);
+    const tabs = t.list.items.len;
+    t.releaseCapture(id3, null);
+    try std.testing.expect(t.captureOf(id3) == null);
+    try std.testing.expectEqual(tabs - 1, t.list.items.len);
+    // Another terminal shown: an agent's new one doesn't take its place.
+    t.openNew();
+    try h.frame();
+    const mine = t.active;
+    const mine_term = t.list.items[mine];
+    try t.openRunFor(.agent, 11, .{ .name = "Agent: sleep", .path = "/bin/sh", .args = &.{ "-c", "trap '' HUP; sleep 30" }, .cwd = "/tmp" }, 100);
+    try h.frame();
+    const id5 = t.takeRun(.agent).?.capture.?;
+    try std.testing.expectEqual(mine_term, t.list.items[t.active]);
+    // Released: killed though it ignores SIGHUP (its pid gone soon).
+    const pid = t.list.items[t.list.items.len - 1].pty.pid;
+    t.releaseCapture(id5, null);
+    var gone = false;
+    for (0..200) |_| {
+        try h.frame();
+        if (std.os.linux.kill(pid, @fromBackingInt(@intCast(0))) != 0) {
+            gone = true;
+            break;
+        }
+        try std.testing.io.sleep(.fromMilliseconds(10), .awake);
+    }
+    try std.testing.expect(gone);
+    try std.testing.expectEqual(mine_term, t.list.items[t.active]);
+    t.close(t.active, null);
+    // A tab closed by the person: the capture stays, hung up.
+    try t.openRunFor(.agent, 10, .{ .name = "Agent: sleep", .path = "/bin/sh", .args = &.{ "-c", "sleep 30" }, .cwd = "/tmp" }, 100);
+    try h.frame();
+    const id4 = t.takeRun(.agent).?.capture.?;
+    try std.testing.expect(t.showCapture(id4));
+    t.close(t.active, null);
+    try std.testing.expectEqual(pty.Exit{ .signal = 1 }, t.captureOf(id4).?.exit.?);
+    try std.testing.expect(!t.showCapture(id4));
 }

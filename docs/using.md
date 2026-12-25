@@ -386,8 +386,22 @@ text, a diff, a terminal), and its plan as a checklist. A diff shows its file's 
 outlined in the warning color with its choices as buttons, also said aloud; only you can answer, an agent or a
 remote client can't. Type in the box at the bottom: `Enter` sends, `Shift+Enter` starts a new line, `Escape` stops the
 turn (Send turns into Stop while the agent works, and Stop answers its questions as cancelled). The mode picker beside
-Send switches the agent's mode, once the agent agrees. New Session (the header's button, `new_composer_session`)
+Send switches the agent's mode, once the agent agrees. Typing `@` in the box lists the folder's files (as quick open walks them),
+`@selection` and `@problems`; Up and Down move, `Enter` or `Tab` puts one in, `Escape` closes the list. A mentioned
+file inside the folder goes with the message as a link, or with its text when the agent takes embedded context (at
+most 1 MiB a file and 8 MiB a message; bigger files, binary ones and those past that go as links); `@selection` sends
+the editor's selection and `@problems` the open files' problems (only of files inside the folder, as the agent's
+own reads are). A mention outside the folder, or of a `.git` or
+`.swala` folder, stays plain text. `/` as the message's first word lists the agent's own commands. The list follows
+the word at the end of the message: a mention typed in the middle isn't offered. New Session (the header's button, `new_composer_session`)
 starts it afresh. A screen reader hears the agent's newest words as a status, at most every 2 seconds.
+
+Each folder keeps its sessions: under Start, Recent sessions lists the newest eight by their first message and when
+they began. Press one to reopen it: the agent replays it into the transcript. An agent that can't reopen sessions
+has its sessions listed as such, and when one is asked for anyway, a new session starts and swala says so. The
+composer used last in a folder is picked again there. `composer_sessions` lists them all (at most 200 a folder, the
+oldest dropped) and `open_composer_session` reopens one by its `id`. They're kept in swala's state folder
+(`sessions/<hash>.composer.json`), never in the project.
 
 The agent reads and writes files through swala, so it sees what you see: an open file's text as it is, unsaved
 edits too. A write changes only the lines that differ, as one undo step of its own (your carets and breakpoints stay
@@ -397,7 +411,11 @@ changed it since (you typing, another program): else it's told to read it again,
 past the folder (links are followed first), into a `.git` or `.swala` folder, a binary file or one past 64 MiB; it's
 told why. A card whose diff swala wrote has Review (the file shown, and what swala applied beside what was there:
 `review_composer_edit`) and Undo (that write taken back: `undo_composer_edit`; refused once you edited the lines
-since). Terminals the agent asks for aren't given yet.
+since). A program the agent runs opens in a terminal tab of its own ("Agent: sh"), in
+the folder or a folder inside it, without taking the keys; at most 8 at once. The agent reads the last of its output as
+plain text (at most 1 MiB, or less if it asks) and its exit code; it can stop the program or let the terminal go, and
+all of them are let go when the session ends or the folder changes. Its card shows the terminal's last lines and Show
+Terminal. Closing the tab yourself ends the program.
 
 ## Notebooks
 
