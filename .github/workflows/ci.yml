@@ -53,6 +53,16 @@ jobs:
             echo "::error::the tests passed but printed output (see above)"
             exit 1
           fi
+      # A screenshot test that failed leaves what it drew and the
+      # difference beside its golden: kept, to see what went wrong.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: goldens-${{ matrix.os }}
+          path: |
+            src/testdata/golden/*.actual.png
+            src/testdata/golden/*.diff.png
+          if-no-files-found: ignore
       # Grammar plugins as the release builds swala (glibc 2.31, dynamic:
       # loaded by dlopen), and in a static musl build, where std's loader
       # can't run a library's relocations: left to their lexers there,
