@@ -217,10 +217,37 @@ pub fn poll(s: *Session, now_ms: i64, arena: std.mem.Allocator) error{OutOfMemor
 /// Sends `text` as the person's prompt; refused unless a session is open
 /// and no turn runs.
 pub fn send(s: *Session, text: []const u8) error{ OutOfMemory, NotReady, TooLarge }!void {
+    return s.sendWith(text, &.{});
+}
+
+/// One ACP content block after a message's text (#518): text, a link to
+/// a resource, or a resource embedded with its text.
+/// https://agentclientprotocol.com/protocol/content
+pub const Block = struct {
+    type: []const u8 = "text",
+    text: ?[]const u8 = null,
+    uri: ?[]const u8 = null,
+    name: ?[]const u8 = null,
+    resource: ?struct { uri: []const u8, text: []const u8 } = null,
+
+    pub fn link(uri: []const u8, name: []const u8) Block {
+        return .{ .type = "resource_link", .uri = uri, .name = name };
+    }
+    pub fn embedded(uri: []const u8, text: []const u8) Block {
+        return .{ .type = "resource", .resource = .{ .uri = uri, .text = text } };
+    }
+};
+
+/// `send` with `extra` blocks after the text (mentions); the transcript
+/// shows the text as typed.
+pub fn sendWith(s: *Session, text: []const u8, extra: []const Block) error{ OutOfMemory, NotReady, TooLarge }!void {
     if (s.state != .ready) return error.NotReady;
     if (text.len > max_prompt) return error.TooLarge;
-    const Block = struct { type: []const u8 = "text", text: []const u8 };
-    const id = s.client.prompt(s.session_id.items, [_]Block{.{ .text = text }}) catch |e| return switch (e) {
+    const blocks = try s.gpa.alloc(Block, extra.len + 1);
+    defer s.gpa.free(blocks);
+    blocks[0] = .{ .text = text };
+    @memcpy(blocks[1..], extra);
+    const id = s.client.prompt(s.session_id.items, blocks) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.TooMany, error.NotReady => error.NotReady,
     };

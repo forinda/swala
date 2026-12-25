@@ -386,7 +386,13 @@ text, a diff, a terminal), and its plan as a checklist. A diff shows its file's 
 outlined in the warning color with its choices as buttons, also said aloud; only you can answer, an agent or a
 remote client can't. Type in the box at the bottom: `Enter` sends, `Shift+Enter` starts a new line, `Escape` stops the
 turn (Send turns into Stop while the agent works, and Stop answers its questions as cancelled). The mode picker beside
-Send switches the agent's mode, once the agent agrees. New Session (the header's button, `new_composer_session`)
+Send switches the agent's mode, once the agent agrees. Typing `@` in the box lists the folder's files (as quick open walks them),
+`@selection` and `@problems`; Up and Down move, `Enter` or `Tab` puts one in, `Escape` closes the list. A mentioned
+file inside the folder goes with the message as a link, or with its text when the agent takes embedded context (at
+most 1 MiB a file and 8 MiB a message; bigger files, binary ones and those past that go as links); `@selection` sends
+the editor's selection and `@problems` the open files' problems. A mention outside the folder, or of a `.git` or
+`.swala` folder, stays plain text. `/` as the message's first word lists the agent's own commands. The list follows
+the word at the end of the message: a mention typed in the middle isn't offered. New Session (the header's button, `new_composer_session`)
 starts it afresh. A screen reader hears the agent's newest words as a status, at most every 2 seconds.
 
 Each folder keeps its sessions: under Start, Recent sessions lists the newest eight by their first message and when
