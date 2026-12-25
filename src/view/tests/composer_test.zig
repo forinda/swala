@@ -854,3 +854,29 @@ test "composer (#518): `/` as the first word lists the agent's commands; Tab ins
     try r.frames(2);
     try testing.expect(cm.pick.open);
 }
+
+test "composer (#518 review): @selection and @problems only from files inside the folder, not in .git: an outside file's text never sent" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    // A file outside the folder shown, all of it selected.
+    var out_dir = testing.tmpDir(.{});
+    defer out_dir.cleanup();
+    try out_dir.dir.writeFile(testing.io, .{ .sub_path = "secret.txt", .data = "TOPSECRET\n" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const outside = try std.fs.path.join(r.a(), &.{ buf[0..try out_dir.dir.realPathFile(testing.io, ".", &buf)], "secret.txt" });
+    try testing.expect(try r.h.view.openFile(outside));
+    try r.frames(2);
+    _ = try r.run(Buffer.local, "select_all", "{}");
+    const cm = r.h.view.composer.?;
+    const blocks = try composer.mentionBlocks(&r.h.view, cm, r.a(), "see @selection @problems");
+    for (blocks) |b| {
+        if (b.text) |t| try testing.expect(std.mem.indexOf(u8, t, "TOPSECRET") == null and std.mem.indexOf(u8, t, "secret.txt") == null);
+        if (b.resource) |res| try testing.expect(std.mem.indexOf(u8, res.text, "TOPSECRET") == null);
+    }
+}

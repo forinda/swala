@@ -326,6 +326,15 @@ fn linesOf(text: []const u8, from: u32, limit: ?u32) []const u8 {
     return text[start..end];
 }
 
+/// Whether `path` (absolute) is a file the agent may be shown: inside
+/// `root` once links are resolved, not in a `.git` or `.swala`, there.
+pub fn allowed(files: *Files, arena: std.mem.Allocator, root: []const u8, path: []const u8) error{OutOfMemory}!bool {
+    return switch (try place(files, arena, root, path)) {
+        .ok => |p| p.exists,
+        .refused => false,
+    };
+}
+
 /// A file mentioned in a message (#518): its text to embed, or a link
 /// to it (too big, binary, or `embed` false), or why it can't be sent
 /// (outside the folder, a `.git` or `.swala`, not a file, missing).

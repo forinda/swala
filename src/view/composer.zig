@@ -216,6 +216,9 @@ pub fn mentionBlocks(v: *View, cm: *Composer, a: std.mem.Allocator, body: []cons
         if (name.len == 0 or (try seen.getOrPut(a, name)).found_existing) continue;
         if (std.mem.eql(u8, name, "selection")) {
             const doc = v.document orelse continue;
+            // Only a file the agent may read itself (#518 review).
+            const files = v.files orelse continue;
+            if (doc.isUntitled() or !v.hasProject() or !try fs.allowed(files, a, v.project.root, doc.path)) continue;
             const sels = v.editor.selectionsOf(@import("../Buffer.zig").local) catch continue;
             var size: usize = 0;
             for (0..sels.list.items.len) |i| {
@@ -224,14 +227,21 @@ pub fn mentionBlocks(v: *View, cm: *Composer, a: std.mem.Allocator, body: []cons
             }
             if (size == 0 or size > max_embed) continue;
             const text = try v.editor.selectedText(@import("../Buffer.zig").local, a);
-            const where = if (doc.isUntitled()) "an untitled file" else doc.path;
-            if (embed and total + text.len <= max_embed_total and !doc.isUntitled()) {
+            const where = doc.path;
+            if (embed and total + text.len <= max_embed_total) {
                 total += text.len;
                 try out.append(a, .embedded(try fileUri(a, doc.path), text));
             } else try out.append(a, .{ .text = try std.fmt.allocPrint(a, "The selection in {s}:\n{s}", .{ where, text }) });
         } else if (std.mem.eql(u8, name, "problems")) {
             const pp = @import("../problems_panel.zig");
-            const rows = try pp.collect(a, try pp.docsOf(a, v.files, v.document));
+            // The problems of files the agent may read itself (#518 review).
+            const files = v.files orelse continue;
+            if (!v.hasProject()) continue;
+            var docs: std.ArrayList(*const @import("../Document.zig")) = .empty;
+            for (try pp.docsOf(a, files, v.document)) |d| {
+                if (!d.isUntitled() and try fs.allowed(files, a, v.project.root, d.path)) try docs.append(a, d);
+            }
+            const rows = try pp.collect(a, docs.items);
             try out.append(a, .{ .text = try std.fmt.allocPrint(a, "The open files' problems:\n{s}", .{try pp.json(a, rows)}) });
         } else {
             if (!v.hasProject() or std.fs.path.isAbsolute(name)) continue;

@@ -390,7 +390,8 @@ Send switches the agent's mode, once the agent agrees. Typing `@` in the box lis
 `@selection` and `@problems`; Up and Down move, `Enter` or `Tab` puts one in, `Escape` closes the list. A mentioned
 file inside the folder goes with the message as a link, or with its text when the agent takes embedded context (at
 most 1 MiB a file and 8 MiB a message; bigger files, binary ones and those past that go as links); `@selection` sends
-the editor's selection and `@problems` the open files' problems. A mention outside the folder, or of a `.git` or
+the editor's selection and `@problems` the open files' problems (only of files inside the folder, as the agent's
+own reads are). A mention outside the folder, or of a `.git` or
 `.swala` folder, stays plain text. `/` as the message's first word lists the agent's own commands. The list follows
 the word at the end of the message: a mention typed in the middle isn't offered. New Session (the header's button, `new_composer_session`)
 starts it afresh. A screen reader hears the agent's newest words as a status, at most every 2 seconds.
