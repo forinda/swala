@@ -12,6 +12,7 @@ const Call = spec.Call;
 const Error = spec.Error;
 const View = @import("../view.zig").View;
 const composer = @import("../view/composer.zig");
+const Buffer = @import("../Buffer.zig");
 
 fn on(v: *const View) bool {
     return composer.available(v);
@@ -107,7 +108,10 @@ fn newSession(v: *View, c: Call) Error!?[]const u8 {
     if (!composer.available(v)) return refusal(c, "No composer is on");
     const cm = try composer.of(v);
     cm.session.stop();
-    if (try composer.start(v, c.arena)) |why| return refusal(c, why);
+    const why = try composer.start(v, c.arena);
+    // An agent's start leaves the keys where they are.
+    if (c.author != Buffer.local) spec.keepKeys(v);
+    if (why) |y| return refusal(c, y);
     return try composer.json(v, c.arena);
 }
 

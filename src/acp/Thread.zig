@@ -357,7 +357,7 @@ fn goodPath(path: []const u8) bool {
     return true;
 }
 
-fn bidi(cp: u21) bool {
+pub fn bidi(cp: u21) bool {
     return (cp >= 0x202a and cp <= 0x202e) or (cp >= 0x2066 and cp <= 0x2069);
 }
 

@@ -21,9 +21,10 @@
 //! line, Escape stops the turn (Send turns Stop); the mode picker beside
 //! Send. New agent text is said as a status, at most every `announce_ms`.
 //! https://agentclientprotocol.com/protocol/v1/overview
-// ponytail: the transcript is laid out again whenever it changes (its
-// entries are bounded by `Thread.Limits`); kept per entry if long
-// transcripts show it.
+// ponytail: each entry's height is kept and measured again only when it
+// changes, but the walk over the entries to place them is O(entries) per
+// change (at most `Thread.Limits.max_entries`); a tree of sums if 10,000
+// entries show it.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -63,6 +64,9 @@ pub const Composer = struct {
     input_id: zui.Id = .none,
     /// Give the box the keys next frame.
     focus_input: bool = false,
+    /// Give them once the session opens: the person started it (an
+    /// agent's start clears it, `spec.keepKeys`).
+    focus_on_open: bool = false,
     /// How the program ran (#151), for Output and the status.
     tool: Client.Tool = .{},
     /// Tests start the fake agent here.
@@ -71,6 +75,12 @@ pub const Composer = struct {
     open_thoughts: std.AutoHashMapUnmanaged(usize, void) = .empty,
     /// Each item's top, laid out at `laid_w` for `laid_gen`.
     tops: std.ArrayList(f32) = .empty,
+    /// Each entry's height and what it was measured for; the first
+    /// `keyed` are good.
+    keys: std.ArrayList(Key) = .empty,
+    heights: std.ArrayList(f32) = .empty,
+    keyed: usize = 0,
+    dropped: usize = 0,
     height: f32 = 0,
     laid_w: f32 = -1,
     laid_gen: u64 = std.math.maxInt(u64),
@@ -92,6 +102,8 @@ pub const Composer = struct {
         if (c.history) |*h| h.deinit();
         c.open_thoughts.deinit(gpa);
         c.tops.deinit(gpa);
+        c.keys.deinit(gpa);
+        c.heights.deinit(gpa);
         c.said.deinit(gpa);
     }
 };
@@ -199,6 +211,8 @@ pub fn start(v: *View, arena: std.mem.Allocator) error{OutOfMemory}!?[]const u8 
     }
     launcher.tool = &c.tool;
     _ = c.open_thoughts.clearRetainingCapacity();
+    c.keyed = 0;
+    c.focus_on_open = true;
     c.laid_gen = std.math.maxInt(u64);
     c.alerted = 0;
     c.at_end = true;
@@ -227,8 +241,8 @@ pub fn newSession(v: *View, arena: std.mem.Allocator) error{OutOfMemory}!void {
     try startSaid(v, arena);
 }
 
-/// Sends the box's text (or `text`), starting the agent first when it
-/// isn't on; why not, in words.
+/// Sends the box's text (or `text`) to the open session; why not, in
+/// words.
 pub fn send(v: *View, arena: std.mem.Allocator, text: ?[]const u8) error{OutOfMemory}!?[]const u8 {
     const c = try of(v);
     const body = std.mem.trim(u8, text orelse c.input.items, " \t\r\n");
@@ -271,7 +285,10 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
     const title = s.title.items;
     for (said.items) |x| switch (x) {
         // The box takes the keys: what's typed next is the message.
-        .opened => c.focus_input = true,
+        .opened => if (c.focus_on_open) {
+            c.focus_input = true;
+            c.focus_on_open = false;
+        },
         .turn_ended => |stop| switch (stop) {
             .refusal => v.say(.warning, "{s} refused to go on", .{title}),
             .max_tokens, .max_turn_requests => v.say(.warning, "{s} stopped: it reached its limit", .{title}),
@@ -456,8 +473,22 @@ fn drawItem(v: *View, f: *zui.Ui.Frame, cm: *Composer, it: Item, x: f32, y: f32,
                             const ph = @max(l.line, @ceil(try wrapped(f, d.path, inner)));
                             if (paint) try w.label(f, .{ .x = x + l.pad, .y = y + h, .w = inner, .h = ph }, d.path, .{ .color = c.text_muted, .wrap = true });
                             h += ph;
-                            h += try diffLines(f, d.old orelse "", '-', l.diff.removed_line, x, y + h, width, l, paint);
-                            h += try diffLines(f, d.new, '+', l.diff.added_line, x, y + h, width, l, paint);
+                            // Each side's first `max_diff_lines`, until
+                            // Show All: what's left counted beside it.
+                            const all = cm.open_thoughts.contains(i);
+                            const old = try diffLines(f, d.old orelse "", '-', l.diff.removed_line, x, y + h, width, l, all, paint);
+                            h += old.h;
+                            const new = try diffLines(f, d.new, '+', l.diff.added_line, x, y + h, width, l, all, paint);
+                            h += new.h;
+                            if (old.left + new.left > 0 or all) {
+                                const t_ = if (all) "Show Less" else try std.fmt.allocPrint(f.arena, "Show All ({d} more lines not shown)", .{old.left + new.left});
+                                const bh = w.controlHeight(f);
+                                if (paint and try w.button(f, @src(), .{ .x = x + l.pad, .y = y + h + l.pad / 4, .w = inner, .h = bh }, t_, .{ .variant = .flat, .key = i })) {
+                                    if (all) _ = cm.open_thoughts.remove(i) else try cm.open_thoughts.put(v.editor.gpa, i, {});
+                                    cm.laid_gen = std.math.maxInt(u64);
+                                }
+                                h += bh + l.pad / 2;
+                            }
                         },
                         .terminal => |id| {
                             if (paint) try w.label(f, .{ .x = x + l.pad, .y = y + h, .w = inner, .h = l.line }, try std.fmt.allocPrint(f.arena, "Terminal {s}", .{id}), .{ .color = c.text_muted });
@@ -529,23 +560,51 @@ fn drawItem(v: *View, f: *zui.Ui.Frame, cm: *Composer, it: Item, x: f32, y: f32,
 }
 
 /// A side of a diff, a line a row (at most `max_diff_lines`).
-fn diffLines(f: *zui.Ui.Frame, text: []const u8, sign: u8, fill: zui.Color, x: f32, y: f32, width: f32, l: Look, comptime paint: bool) !f32 {
-    if (text.len == 0) return 0;
+fn diffLines(f: *zui.Ui.Frame, text: []const u8, sign: u8, fill: zui.Color, x: f32, y: f32, width: f32, l: Look, all: bool, comptime paint: bool) !struct { h: f32, left: usize } {
+    if (text.len == 0) return .{ .h = 0, .left = 0 };
     var h: f32 = 0;
     var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
     var n: usize = 0;
+    const tw = width - 2 * l.pad;
     while (it.next()) |line| : (n += 1) {
-        if (n == max_diff_lines) {
-            if (paint) try w.label(f, .{ .x = x + l.pad, .y = y + h, .w = width - 2 * l.pad, .h = l.line }, "…", .{ .color = f.theme.colors.text_muted });
-            return h + l.line;
+        if (n == max_diff_lines and !all) {
+            var left: usize = 1;
+            while (it.next()) |_| left += 1;
+            return .{ .h = h, .left = left };
         }
+        // Wrapped, never cut at the side; what can hide or reorder
+        // text shown as an escape.
+        const shown = try std.fmt.allocPrint(f.arena, "{c} {s}", .{ sign, try visible(f.arena, line) });
+        const lh = @max(l.line, @ceil(try wrapped(f, shown, tw)));
         if (paint) {
-            try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = y + h, .w = width, .h = l.line }, .color = fill } });
-            try w.label(f, .{ .x = x + l.pad, .y = y + h, .w = width - 2 * l.pad, .h = l.line }, try std.fmt.allocPrint(f.arena, "{c} {s}", .{ sign, line }), .{});
+            try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = y + h, .w = width, .h = lh }, .color = fill } });
+            try w.label(f, .{ .x = x + l.pad, .y = y + h, .w = tw, .h = lh }, shown, .{ .wrap = true });
         }
-        h += l.line;
+        h += lh;
     }
-    return h;
+    return .{ .h = h, .left = 0 };
+}
+
+/// `line` with what would hide or reorder text (controls but tab, bidi
+/// controls, zero-width characters, bytes not UTF-8) as `<U+XXXX>` (a
+/// bad byte as `<XX>`): a change asked about shows what it is.
+pub fn visible(arena: std.mem.Allocator, line: []const u8) error{OutOfMemory}![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < line.len) {
+        const n = std.unicode.utf8ByteSequenceLength(line[i]) catch 0;
+        const cp: ?u21 = if (n == 0 or i + n > line.len) null else std.unicode.utf8Decode(line[i..][0..n]) catch null;
+        if (cp) |c| {
+            const hidden = (c < 0x20 and c != '\t') or (c >= 0x7f and c < 0xa0) or Thread.bidi(c) or
+                (c >= 0x200b and c <= 0x200f) or c == 0x2028 or c == 0x2029 or c == 0x2060 or c == 0xfeff;
+            if (hidden) try out.print(arena, "<U+{X:0>4}>", .{c}) else try out.appendSlice(arena, line[i..][0..n]);
+            i += n;
+        } else {
+            try out.print(arena, "<{X:0>2}>", .{line[i]});
+            i += 1;
+        }
+    }
+    return out.items;
 }
 
 /// The composer in `rect`.
@@ -574,6 +633,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: Rect) !void {
             var sel = @min(cm.backend, list.len - 1);
             if (try w.dropdown(f, @src(), hr, names, &sel, .{ .label = "Composer" }) and sel != cm.backend) {
                 cm.backend = sel;
+                if (s.state != .idle) v.say(.info, "{s} stopped: another composer was chosen", .{s.title.items});
                 s.stop();
             }
         } else try w.label(f, hr, title, .{});
@@ -586,7 +646,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: Rect) !void {
     // The box and its row at the bottom.
     const box_h = @round(ch * 2.5);
     const bottom = rect.y + rect.h - pad - ch - pad / 2 - box_h;
-    const area: Rect = .{ .x = rect.x, .y = y, .w = rect.w, .h = @max(0, bottom - pad - y) };
+    // Ended with a transcript: Start Again under it, not over its end.
+    const ended = s.state == .idle and s.thread.entries.items.len > 0;
+    const area: Rect = .{ .x = rect.x, .y = y, .w = rect.w, .h = @max(0, bottom - pad - y - if (ended) ch + pad / 2 else 0) };
     // What's in place of a transcript before a session is open.
     switch (s.state) {
         .idle, .starting, .opening, .signing_in => if (s.thread.entries.items.len == 0 or s.state != .idle) {
@@ -594,10 +656,10 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: Rect) !void {
         } else try transcript(v, f, cm, area),
         else => try transcript(v, f, cm, area),
     }
-    if (s.state == .idle and s.thread.entries.items.len > 0) {
-        // Ended: the transcript stays, Start Again over its foot.
+    if (ended) {
+        // Ended: the transcript stays, Start Again under it.
         const why = s.why();
-        const r: Rect = .{ .x = rect.x + pad, .y = area.y + area.h - ch, .w = rect.w - 2 * pad, .h = ch };
+        const r: Rect = .{ .x = rect.x + pad, .y = area.y + area.h + pad / 2, .w = rect.w - 2 * pad, .h = ch };
         try f.draw(.{ .rect = .{ .bounds = r, .color = c.surface } });
         const bw = @ceil(zui.text.width(f.faces, "Start Again", f.theme.text_sizes.body * sc_)) + 4 * pad;
         if (why.len > 0) try w.label(f, .{ .x = r.x, .y = r.y, .w = @max(0, r.w - bw - pad), .h = ch }, try std.fmt.allocPrint(f.arena, "Stopped: {s}", .{why}), .{ .color = c.text_muted });
@@ -689,7 +751,7 @@ fn place(v: *View, f: *zui.Ui.Frame, cm: *Composer, b: config.ComposerOf, r: Rec
                 if (try w.button(f, @src(), .{ .x = r.x, .y = y, .w = r.w, .h = ch }, m.name, .{ .key = k })) {
                     s.authenticate(m.id) catch |e| switch (e) {
                         error.OutOfMemory => return error.OutOfMemory,
-                        else => {},
+                        else => v.say(.warning, "{s}: the sign-in couldn't be asked for", .{title}),
                     };
                 }
                 y += ch + pad / 2;
@@ -735,12 +797,35 @@ fn transcript(v: *View, f: *zui.Ui.Frame, cm: *Composer, area: Rect) !void {
     const all = try items(f.arena, s);
     const gen = s.thread.generation +% (@as(u64, s.permissions.items.len) << 48) +% (@as(u64, cm.open_thoughts.count()) << 40);
     if (gen != cm.laid_gen or width != cm.laid_w or cm.tops.items.len != all.len) {
-        try cm.tops.resize(v.editor.gpa, all.len);
+        const gpa = v.editor.gpa;
+        try cm.tops.resize(gpa, all.len);
+        // Entries measured again only when they changed (a chunk, a
+        // tool's update, a thought opened) or the width did: a stream
+        // into a long transcript measures one entry a frame.
+        const n = s.thread.entries.items.len;
+        try cm.keys.resize(gpa, n);
+        try cm.heights.resize(gpa, n);
+        if (cm.keyed > n) cm.keyed = n;
+        // Entries dropped from the front: every index moved.
+        if (width != cm.laid_w or s.thread.dropped != cm.dropped) cm.keyed = 0;
+        cm.dropped = s.thread.dropped;
         var y: f32 = 0;
         for (all, 0..) |it, k| {
             cm.tops.items[k] = y;
-            y += try drawItem(v, f, cm, it, 0, 0, width, l, false) + l.gap;
+            const h = switch (it) {
+                .entry => |i| blk: {
+                    const key = keyOf_(s, cm, i);
+                    if (i < cm.keyed and std.meta.eql(cm.keys.items[i], key)) break :blk cm.heights.items[i];
+                    const hh = try drawItem(v, f, cm, it, 0, 0, width, l, false);
+                    cm.keys.items[i] = key;
+                    cm.heights.items[i] = hh;
+                    break :blk hh;
+                },
+                else => try drawItem(v, f, cm, it, 0, 0, width, l, false),
+            };
+            y += h + l.gap;
         }
+        cm.keyed = n;
         cm.height = y;
         cm.laid_gen = gen;
         cm.laid_w = width;
@@ -779,6 +864,15 @@ fn transcript(v: *View, f: *zui.Ui.Frame, cm: *Composer, area: Rect) !void {
     try sc.bars(f, sid, bounds, f.theme.scrollbar());
 }
 
+/// What an entry's height depends on: its text's length, its tool (a
+/// new one each update), whether it's cut and whether it's open.
+const Key = struct { len: usize, tool: usize, full: bool, open: bool };
+
+fn keyOf_(s: *const Session, cm: *const Composer, i: usize) Key {
+    const e = s.thread.entries.items[i];
+    return .{ .len = e.text.items.len, .tool = if (e.tool) |t| @intFromPtr(t) else 0, .full = e.full, .open = cm.open_thoughts.contains(i) };
+}
+
 /// The first item ending below `y`.
 fn firstAt(tops: []const f32, y: f32) usize {
     var lo: usize = 0;
@@ -812,7 +906,9 @@ fn announce(v: *View, f: *zui.Ui.Frame, cm: *Composer, rect: Rect) !void {
     }
     // Its last sentence or two: what's new.
     const t = cm.said.items;
-    const tail = t[if (t.len > 240) t.len - 240 else 0..];
+    var from: usize = if (t.len > 240) t.len - 240 else 0;
+    while (from < t.len and t[from] & 0xc0 == 0x80) from += 1;
+    const tail = t[from..];
     try f.describe(.{ .role = .status, .label = tail, .bounds = .{ .x = rect.x, .y = rect.y, .w = 0, .h = 0 } });
 }
 

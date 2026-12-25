@@ -331,3 +331,101 @@ test "golden (#514): the composer, dark and light: a message, the agent's answer
         try zui.testing.golden.expectMatchesFile(r.h.w.bitmap(), c[1]);
     }
 }
+
+test "composer (#514 review): the palette offers its commands only while a composer is on" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    for ([_]bool{ false, true }) |on| {
+        var r: Rig = undefined;
+        try r.init(on);
+        defer r.deinit();
+        r.h.key(.p, .{ .ctrl = true, .shift = true });
+        r.h.w.inject(.{ .text = .init("composer") });
+        try r.frames(2);
+        try testing.expect(r.h.view.palette_open);
+        try testing.expectEqual(on, harness.nodeNamed(&r.h.ui, "Toggle Composer") != null);
+    }
+}
+
+test "composer (#514 review): Escape in the box stops the turn; a mode switched once the agent answers, one at a time, the person's alone" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    try testing.expectError(error.NotAllowed, r.run(agent, "select_composer_mode", "{\"mode\":\"code\"}"));
+    _ = try r.run(Buffer.local, "select_composer_mode", "{\"mode\":\"code\"}");
+    try r.frames(2);
+    const m = (try r.last("session/set_mode")) orelse return error.TestUnexpectedResult;
+    try testing.expectEqualStrings("code", m.object.get("params").?.object.get("modeId").?.string);
+    try testing.expectEqualStrings("ask", r.h.view.composer.?.session.currentMode());
+    const again = (try r.run(Buffer.local, "select_composer_mode", "{\"mode\":\"ask\"}")).?;
+    try testing.expect(std.mem.indexOf(u8, again, "still waits") != null);
+    try r.answer("session/set_mode", "{}");
+    try testing.expectEqualStrings("code", r.h.view.composer.?.session.currentMode());
+
+    r.h.w.inject(.{ .text = .init("go") });
+    try r.frames(1);
+    r.h.key(.enter, .{});
+    try r.frames(2);
+    try testing.expectEqual(.prompting, r.h.view.composer.?.session.state);
+    r.h.key(.escape, .{});
+    try r.frames(2);
+    try testing.expect((try r.last("session/cancel")) != null);
+}
+
+test "composer (#514 review): an agent's toggle and new session leave the keys where they are; the person's give them to the box" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.trust();
+    _ = try r.run(agent, "toggle_composer", "{}");
+    try r.frames(1);
+    _ = try r.run(agent, "new_composer_session", "{}");
+    try r.answer("initialize", "{\"protocolVersion\":1}");
+    try r.answer("session/new", "{\"sessionId\":\"s1\"}");
+    try testing.expectEqual(.ready, r.h.view.composer.?.session.state);
+    try testing.expect(!harness.nodeOf(&r.h.ui, .text_input, "Message Fake").?.state.focused);
+    _ = try r.run(Buffer.local, "new_composer_session", "{}");
+    try r.answer("initialize", "{\"protocolVersion\":1}");
+    try r.answer("session/new", "{\"sessionId\":\"s2\"}");
+    try testing.expect(harness.nodeOf(&r.h.ui, .text_input, "Message Fake").?.state.focused);
+}
+
+test "composer (#514 review): two backends: the header picks one, a running one stopped and said" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    var other: plugin.Composer = .{ .name = "other", .title = "Other", .command = &.{"other-agent"} };
+    var two = [2]config.ComposerOf{ r.list[0], .{ .plugin = &r.plug, .composer = &other } };
+    r.p.config.composers = &two;
+    try r.opened();
+    try r.press(.combobox, "Composer");
+    const o = harness.nodeNamed(&r.h.ui, "Other") orelse return error.TestUnexpectedResult;
+    r.h.click(.{ .x = o.bounds.x + o.bounds.w / 2, .y = o.bounds.y + o.bounds.h / 2 });
+    try r.frames(3);
+    try testing.expectEqual(1, r.h.view.composer.?.backend);
+    try testing.expectEqual(.idle, r.h.view.composer.?.session.state);
+    try testing.expectEqualStrings("Fake stopped: another composer was chosen", r.h.view.notice.text());
+    try testing.expect(r.node(.button, "Start Other") != null);
+}
+
+test "composer (#514 review): a diff shows what hides or reorders text as escapes; past its lines, Show All counts the rest" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqualStrings("a<U+202E>b<U+200B>c\t<U+0007><FF>\u{e9}", try composer.visible(arena.allocator(), "a\u{202e}b\u{200b}c\t\x07\xff\u{e9}"));
+
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    var lines: std.ArrayList(u8) = .empty;
+    for (0..45) |k| try lines.print(r.a(), "line {d}\\n", .{k});
+    try r.update(try std.fmt.allocPrint(r.a(), "{{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"title\":\"Edit a.zig\",\"kind\":\"edit\",\"status\":\"pending\",\"content\":[{{\"type\":\"diff\",\"path\":\"/p/a.zig\",\"newText\":\"{s}\\u202eevil\"}}]}}", .{lines.items}));
+    try r.press(.button, "Show All (6 more lines not shown)");
+    try testing.expect(harness.nodeNamed(&r.h.ui, "+ line 44") != null);
+    try testing.expect(harness.nodeNamed(&r.h.ui, "+ <U+202E>evil") != null);
+    try testing.expect(r.node(.button, "Show Less") != null);
+}

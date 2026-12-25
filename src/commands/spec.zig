@@ -109,6 +109,10 @@ pub fn keepKeys(v: *View) void {
     v.problems.give_back = false;
     v.explorer.focus_list = false;
     if (v.explorer.naming) |*n| n.focus = false;
+    if (v.composer) |c| {
+        c.focus_input = false;
+        c.focus_on_open = false;
+    }
 }
 
 /// No arguments; runs `f(v)`. An agent's leaves the keys where they are.
