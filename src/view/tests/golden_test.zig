@@ -100,5 +100,10 @@ test "golden (#488): Search in the side bar, its results a tree, narrow" {
     try harness.ProjectFixture.settle(&h);
     // Drawn done, or the golden is a race (Windows' CI).
     try std.testing.expect(h.view.project.progress.done);
-    try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/search_side_dark.png");
+    // The whole side bar painted: left clear, a frame drawing only its
+    // damage shows an older frame's text through (#492: "searching…"
+    // under "in 2 files" on Windows' CI).
+    const b = h.w.bitmap();
+    for (200..@intCast(b.height)) |y| for (50..170) |x| try std.testing.expect(b.pixels[y * b.stride + x] >> 24 != 0);
+    try zui.testing.golden.expectMatchesFile(b, "src/testdata/golden/search_side_dark.png");
 }
