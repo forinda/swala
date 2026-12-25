@@ -197,6 +197,26 @@ test "source control: the activity bar's button counts the changed files" {
     try std.testing.expectEqualStrings("12 changed", scm.description);
 }
 
+test "source control (#504): the status is read when a folder opens, Source Control never shown" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try repoFixture(&h, &tmp);
+    h.view.activity_bar_shown = true;
+    try h.w.resize(600, 400, 1);
+    try h.frame();
+    try settle(&h);
+    try std.testing.expect(!h.view.scm.shown);
+    const scm = nodeOf(&h.ui, .toggle_button, "Source Control").?;
+    try std.testing.expectEqualStrings("12 changed", scm.description);
+}
+
 test "source control: the window's focus back reads the status again" {
     var h: Harness = undefined;
     try h.init("x");

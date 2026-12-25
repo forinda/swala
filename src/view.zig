@@ -1616,6 +1616,9 @@ pub const View = struct {
         var side_scope: @import("region.zig").Scope = undefined;
         side_scope.begin(f, v.regions.get(.side_bar));
         errdefer side_scope.end(f);
+        // Git's status read whichever side view shows (#504): the
+        // activity bar's count and the branch from the folder's opening.
+        if (v.project.background) |bg| if (v.hasProject()) v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
         // An agent's search runs with Search hidden (#488): its results
         // taken in all the same.
         if (!v.project.open) try v.project.poll(v.editor.gpa);
@@ -1641,7 +1644,6 @@ pub const View = struct {
                 moved = true;
             };
         } else if (v.scm.shown) {
-            if (v.project.background) |bg| v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
             v.scm.fetching = v.fetcher.busy();
             v.scm.doing = v.fetcher.doing();
             v.scm.verb = v.fetcher.verb();
