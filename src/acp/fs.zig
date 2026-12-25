@@ -326,6 +326,53 @@ fn linesOf(text: []const u8, from: u32, limit: ?u32) []const u8 {
     return text[start..end];
 }
 
+/// Whether `path` (absolute) is a file the agent may be shown: inside
+/// `root` once links are resolved, not in a `.git` or `.swala`, there.
+pub fn allowed(files: *Files, arena: std.mem.Allocator, root: []const u8, path: []const u8) error{OutOfMemory}!bool {
+    return switch (try place(files, arena, root, path)) {
+        .ok => |p| p.exists,
+        .refused => false,
+    };
+}
+
+/// A file mentioned in a message (#518): its text to embed, or a link
+/// to it (too big, binary, or `embed` false), or why it can't be sent
+/// (outside the folder, a `.git` or `.swala`, not a file, missing).
+pub const Mention = union(enum) {
+    embed: struct { real: []const u8, text: []const u8 },
+    link: struct { real: []const u8 },
+    refused: []const u8,
+};
+
+/// `path` (absolute) as a mention: embedded when `embed`, it's text and
+/// at most `max_embed` bytes (an open file's text as it is, noted read);
+/// else a link. Checked as `read` checks a path.
+pub fn mention(t: *Tracker, files: *Files, arena: std.mem.Allocator, root: []const u8, path: []const u8, embed: bool, max_embed: usize) error{OutOfMemory}!Mention {
+    const where = switch (try place(files, arena, root, path)) {
+        .refused => |why| return .{ .refused = why },
+        .ok => |p| p,
+    };
+    if (!where.exists) return .{ .refused = try std.fmt.allocPrint(arena, "No file at {s}", .{path}) };
+    const link: Mention = .{ .link = .{ .real = where.real } };
+    if (files.find(where.real)) |o| {
+        const b = &o.doc.editor.buffer;
+        if (!embed or b.len() > max_embed or o.doc.binary()) return link;
+        try t.note(where.real, .{ .serial = o.serial, .ops = b.log.items.len, .disk = null });
+        return .{ .embed = .{ .real = where.real, .text = try b.text.dupe(arena, 0, b.len()) } };
+    }
+    const st = files.dir.statFile(files.io, where.real, .{}) catch |e| return .{ .refused = try std.fmt.allocPrint(arena, "{s} can't be read: {t}", .{ path, e }) };
+    if (st.kind != .file) return .{ .refused = try notFile(arena, path) };
+    if (!embed or st.size > max_embed) return link;
+    const bytes = files.dir.readFileAlloc(files.io, where.real, arena, .limited(max_embed + 1)) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.StreamTooLong => return link,
+        else => return .{ .refused = try std.fmt.allocPrint(arena, "{s} can't be read: {t}", .{ path, e }) },
+    };
+    if (looksBinary(bytes) or !std.unicode.utf8ValidateSlice(bytes)) return link;
+    try t.note(where.real, .{ .serial = 0, .ops = 0, .disk = .of(st) });
+    return .{ .embed = .{ .real = where.real, .text = bytes } };
+}
+
 /// The agent's write of `content` to `path` (absolute), inside `root`.
 pub fn write(t: *Tracker, files: *Files, arena: std.mem.Allocator, root: []const u8, path: []const u8, content: []const u8) error{OutOfMemory}!Wrote {
     const where = switch (try place(files, arena, root, path)) {
@@ -807,4 +854,36 @@ test "acp fs (#515 review): .git and .swala through a link, by another name reac
     try testing.expect(guarded(".gitx") == null);
     try testing.expect(guarded(".g\xffit") == null);
     try testing.expect(guarded("src") == null);
+}
+
+test "acp fs (#518): a mention embeds a small text file, links a big or binary one or with embedding off; refuses what a read refuses" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const a = r.arena.allocator();
+    try r.put("small.txt", "hello\n");
+    try r.put("bin.dat", "a\x00b");
+    // A sparse 1 GB file: linked, never read.
+    {
+        var f = try r.tmp.dir.createFile(testing.io, "big.log", .{});
+        defer f.close(testing.io);
+        try f.setLength(testing.io, 1 << 30);
+    }
+    try r.tmp.dir.createDirPath(testing.io, ".git");
+    try r.put(".git/config", "x");
+    const m = try mention(&r.t, &r.files, a, r.root, r.path("small.txt"), true, 1 << 20);
+    try testing.expectEqualStrings("hello\n", m.embed.text);
+    // Embedded counts as read: a later write needs no read first.
+    try testing.expect(r.t.seen.count() == 1);
+    try testing.expect((try mention(&r.t, &r.files, a, r.root, r.path("small.txt"), false, 1 << 20)) == .link);
+    try testing.expect((try mention(&r.t, &r.files, a, r.root, r.path("big.log"), true, 1 << 20)) == .link);
+    try testing.expect((try mention(&r.t, &r.files, a, r.root, r.path("bin.dat"), true, 1 << 20)) == .link);
+    try testing.expect((try mention(&r.t, &r.files, a, r.root, r.path(".git/config"), true, 1 << 20)) == .refused);
+    try testing.expect((try mention(&r.t, &r.files, a, r.root, "/etc/hostname", true, 1 << 20)) == .refused);
+    try testing.expect((try mention(&r.t, &r.files, a, r.root, r.path("gone.txt"), true, 1 << 20)) == .refused);
+    try testing.expect((try mention(&r.t, &r.files, a, r.root, r.root, true, 1 << 20)) == .refused);
+    // An open file: its unsaved text.
+    const o = try r.files.open(r.path("small.txt"));
+    try o.doc.editor.buffer.edit(1, &.{.{ .from = 0, .to = 5, .text = "howdy" }});
+    try testing.expectEqualStrings("howdy\n", (try mention(&r.t, &r.files, a, r.root, r.path("small.txt"), true, 1 << 20)).embed.text);
 }

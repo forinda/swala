@@ -663,3 +663,220 @@ test "composer (#516 review): trust taken back: the running terminal killed and 
     try testing.expectEqual(0, r.h.view.terminals.list.items.len);
     try testing.expect(r.h.view.terminals.want_run == null);
 }
+
+test "composer (#517): sessions kept per folder, listed after a restart newest first, one reopened through the agent's replay; one whose agent can't isn't; a hostile file is none" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    r.h.view.recent_store = .{ .io = testing.io, .dir = r.p.tmp.dir };
+    try r.trust();
+    _ = try r.run(Buffer.local, "toggle_composer", "{}");
+    try r.frames(2);
+    // A session whose agent can reopen it, titled by its first message.
+    try r.press(.button, "Start Fake");
+    try r.answer("initialize", "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}");
+    try r.answer("session/new", "{\"sessionId\":\"s1\"}");
+    _ = try r.run(Buffer.local, "composer_send", "{\"text\":\"fix the parser\"}");
+    try r.frames(2);
+    // Another, whose agent can't.
+    _ = try r.run(Buffer.local, "new_composer_session", "{}");
+    try r.frames(2);
+    try r.answer("initialize", "{\"protocolVersion\":1}");
+    try r.answer("session/new", "{\"sessionId\":\"s2\"}");
+    try r.frames(2);
+    // A restart: read again from the state folder.
+    const cm = r.h.view.composer.?;
+    cm.kept.?.deinit();
+    cm.kept = null;
+    const listed = try std.json.parseFromSliceLeaky(std.json.Value, r.a(), (try r.run(Buffer.local, "composer_sessions", "{}")).?, .{});
+    try testing.expectEqual(2, listed.array.items.len);
+    try testing.expectEqualStrings("s2", listed.array.items[0].object.get("id").?.string);
+    try testing.expect(!listed.array.items[0].object.get("reopenable").?.bool);
+    try testing.expectEqualStrings("s1", listed.array.items[1].object.get("id").?.string);
+    try testing.expectEqualStrings("fix the parser", listed.array.items[1].object.get("title").?.string);
+    try testing.expectEqualStrings("fake:fake", listed.array.items[1].object.get("composer").?.string);
+    // Idle: both listed, s1 a button, s2 said not reopenable.
+    cm.session.stop();
+    try r.frames(2);
+    try testing.expect(r.node(.label, "Recent sessions") != null);
+    try testing.expect(r.node(.label, "Untitled session · just now (its agent can't reopen it)") != null);
+    // s2 refused; s1 reopened by its replay.
+    const no = (try r.run(Buffer.local, "open_composer_session", "{\"id\":\"s2\"}")).?;
+    try testing.expect(std.mem.indexOf(u8, no, "can't reopen") != null);
+    try r.press(.button, "fix the parser · just now");
+    try r.frames(2);
+    try r.answer("initialize", "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}");
+    const load = (try r.last("session/load")).?;
+    try testing.expectEqualStrings("s1", load.object.get("params").?.object.get("sessionId").?.string);
+    try r.fake.send("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"user_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"fix the parser\"}}}}");
+    try r.frames(2);
+    try r.answer("session/load", "{}");
+    try testing.expectEqual(.ready, cm.session.state);
+    try testing.expectEqualStrings("s1", cm.session.session_id.items);
+    try testing.expectEqual(1, cm.session.thread.entries.items.len);
+    // A hostile file: no sessions, no crash.
+    var name_buf: [64]u8 = undefined;
+    const name = try std.fmt.bufPrint(&name_buf, "sessions/{x:0>16}.composer.json", .{std.hash.Wyhash.hash(0, r.h.view.project.root)});
+    try r.p.tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = "{\"version\":1,\"sessions\":[{\"id\":{}}, 7, null]" });
+    cm.kept.?.deinit();
+    cm.kept = null;
+    try testing.expectEqualStrings("[]", (try r.run(Buffer.local, "composer_sessions", "{}")).?);
+}
+
+test "composer (#517 review): a reopen refused (the folder untrusted) isn't left for the next start" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    r.h.view.recent_store = .{ .io = testing.io, .dir = r.p.tmp.dir };
+    const cm = try composer.of(&r.h.view);
+    const k = composer.keptOf(&r.h.view, cm).?;
+    try k.note(.{ .id = "s9", .backend = cm.ran[0..0], .time = 1, .reopenable = true });
+    var kb: [256]u8 = undefined;
+    k.entries.items[0].backend = try r.a().dupe(u8, try composer.keyOf(&kb, composer.backends(&r.h.view)[0]));
+    // Untrusted: refused, and nothing kept to reopen.
+    try testing.expect((try composer.reopen(&r.h.view, r.a(), "s9")) != null);
+    try testing.expectEqual(0, cm.session.load_want.items.len);
+}
+
+test "composer (#517 review): a folder's sessions written to its own file, never another folder's after a switch" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    r.h.view.recent_store = .{ .io = testing.io, .dir = r.p.tmp.dir };
+    const cm = try composer.of(&r.h.view);
+    const old_root = try r.a().dupe(u8, r.h.view.project.root);
+    const k = composer.keptOf(&r.h.view, cm).?;
+    try k.note(.{ .id = "mine", .backend = "b", .time = 1, .reopenable = true });
+    // The root moves (a folder switch) before anything is written.
+    r.h.view.project.root = "/elsewhere";
+    try r.frames(2);
+    var buf: [64]u8 = undefined;
+    const other = try std.fmt.bufPrint(&buf, "sessions/{x:0>16}.composer.json", .{std.hash.Wyhash.hash(0, "/elsewhere")});
+    try testing.expectError(error.FileNotFound, r.p.tmp.dir.access(testing.io, other, .{}));
+    _ = composer.keptOf(&r.h.view, cm);
+    var buf2: [64]u8 = undefined;
+    const own = try std.fmt.bufPrint(&buf2, "sessions/{x:0>16}.composer.json", .{std.hash.Wyhash.hash(0, old_root)});
+    const bytes = try r.p.tmp.dir.readFileAlloc(testing.io, own, r.a(), .limited(1 << 20));
+    try testing.expect(std.mem.indexOf(u8, bytes, "\"mine\"") != null);
+    r.h.view.project.root = old_root;
+}
+
+test "composer (#518): `@sr` lists the folder's src files, Enter inserts it; sent as a link, or embedded when the agent takes embedded context; outside the folder plain text; a 1 GB file a link" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.p.tmp.dir.createDirPath(testing.io, "src");
+    try r.p.tmp.dir.writeFile(testing.io, .{ .sub_path = "src/lib.zig", .data = "pub fn f() void {}\n" });
+    {
+        var f = try r.p.tmp.dir.createFile(testing.io, "huge.log", .{});
+        defer f.close(testing.io);
+        try f.setLength(testing.io, 1 << 30);
+    }
+    try r.trust();
+    _ = try r.run(Buffer.local, "toggle_composer", "{}");
+    try r.frames(2);
+    try r.press(.button, "Start Fake");
+    try r.answer("initialize", "{\"protocolVersion\":1,\"agentCapabilities\":{\"promptCapabilities\":{\"embeddedContext\":true}}}");
+    try r.answer("session/new", "{\"sessionId\":\"s1\"}");
+    const cm = r.h.view.composer.?;
+    r.h.w.inject(.{ .text = .init("look at @src/li") });
+    try r.frames(2);
+    try testing.expect(cm.pick.open);
+    try testing.expect(r.node(.list_item, "@src/lib.zig") != null);
+    r.h.key(.enter, .{});
+    try r.frames(2);
+    try testing.expectEqualStrings("look at @src/lib.zig ", cm.input.items);
+    try testing.expect(!cm.pick.open);
+    // Typing goes on at the end; Enter now sends.
+    r.h.w.inject(.{ .text = .init("and @huge.log and @/etc/passwd") });
+    try r.frames(2);
+    r.h.key(.escape, .{});
+    try r.frames(1);
+    try testing.expect(!cm.pick.open);
+    r.h.key(.enter, .{});
+    try r.frames(3);
+    const p = (try r.last("session/prompt")) orelse return error.TestUnexpectedResult;
+    const blocks = p.object.get("params").?.object.get("prompt").?.array.items;
+    try testing.expectEqual(3, blocks.len);
+    try testing.expectEqualStrings("resource", blocks[1].object.get("type").?.string);
+    try testing.expectEqualStrings("pub fn f() void {}\n", blocks[1].object.get("resource").?.object.get("text").?.string);
+    try testing.expect(std.mem.endsWith(u8, blocks[1].object.get("resource").?.object.get("uri").?.string, "/src/lib.zig"));
+    try testing.expectEqualStrings("resource_link", blocks[2].object.get("type").?.string);
+    try testing.expectEqualStrings("huge.log", blocks[2].object.get("name").?.string);
+    // Without embedded context: links only.
+    try r.answer("session/prompt", "{\"stopReason\":\"end_turn\"}");
+    cm.session.client.caps.embedded_context = false;
+    _ = try r.run(Buffer.local, "composer_send", "{\"text\":\"see @src/lib.zig @problems\"}");
+    try r.frames(2);
+    const q = (try r.last("session/prompt")).?.object.get("params").?.object.get("prompt").?.array.items;
+    try testing.expectEqual(3, q.len);
+    try testing.expectEqualStrings("resource_link", q[1].object.get("type").?.string);
+    try testing.expect(std.mem.startsWith(u8, q[2].object.get("text").?.string, "The open files' problems:"));
+}
+
+test "composer (#518): `/` as the first word lists the agent's commands; Tab inserts one; Escape closes the list until the text changes" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    try r.update("{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"review\",\"description\":\"Review the changes\"},{\"name\":\"init\",\"description\":\"Write AGENTS.md\"}]}");
+    const cm = r.h.view.composer.?;
+    r.h.w.inject(.{ .text = .init("/re") });
+    try r.frames(2);
+    try testing.expect(r.node(.list_item, "/review") != null);
+    r.h.key(.tab, .{});
+    try r.frames(2);
+    try testing.expectEqualStrings("/review ", cm.input.items);
+    // Not the first word: no list.
+    r.h.w.inject(.{ .text = .init("then /in") });
+    try r.frames(2);
+    try testing.expect(!cm.pick.open);
+    // Escape hushes it; typing opens it again.
+    r.h.key(.a, .{ .ctrl = true });
+    r.h.key(.backspace, .{});
+    try r.frames(1);
+    r.h.w.inject(.{ .text = .init("/i") });
+    try r.frames(2);
+    try testing.expect(cm.pick.open);
+    r.h.key(.escape, .{});
+    try r.frames(2);
+    try testing.expect(!cm.pick.open);
+    try testing.expectEqual(.ready, cm.session.state);
+    r.h.w.inject(.{ .text = .init("n") });
+    try r.frames(2);
+    try testing.expect(cm.pick.open);
+}
+
+test "composer (#518 review): @selection and @problems only from files inside the folder, not in .git: an outside file's text never sent" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    // A file outside the folder shown, all of it selected.
+    var out_dir = testing.tmpDir(.{});
+    defer out_dir.cleanup();
+    try out_dir.dir.writeFile(testing.io, .{ .sub_path = "secret.txt", .data = "TOPSECRET\n" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const outside = try std.fs.path.join(r.a(), &.{ buf[0..try out_dir.dir.realPathFile(testing.io, ".", &buf)], "secret.txt" });
+    try testing.expect(try r.h.view.openFile(outside));
+    try r.frames(2);
+    _ = try r.run(Buffer.local, "select_all", "{}");
+    const cm = r.h.view.composer.?;
+    const blocks = try composer.mentionBlocks(&r.h.view, cm, r.a(), "see @selection @problems");
+    for (blocks) |b| {
+        if (b.text) |t| try testing.expect(std.mem.indexOf(u8, t, "TOPSECRET") == null and std.mem.indexOf(u8, t, "secret.txt") == null);
+        if (b.resource) |res| try testing.expect(std.mem.indexOf(u8, res.text, "TOPSECRET") == null);
+    }
+}

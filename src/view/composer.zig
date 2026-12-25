@@ -35,6 +35,9 @@ const Session = @import("../acp/Session.zig");
 const Thread = @import("../acp/Thread.zig");
 const Client = @import("../acp/Client.zig");
 const fs = @import("../acp/fs.zig");
+const acp_history = @import("../acp/history.zig");
+const session_file = @import("../session.zig");
+const fetching = @import("fetching.zig");
 const builtin = @import("builtin");
 const terminal_panel = @import("terminal_panel.zig");
 const config = @import("../config.zig");
@@ -45,6 +48,219 @@ const keymap = @import("../keymap.zig");
 const log = std.log.scoped(.acp);
 
 const Rect = zui.DrawList.Rect;
+
+/// The list `@` or `/` opens at the end of the box (#518).
+// ponytail: it follows the text's end, not the caret (zui's textArea
+// doesn't say where its caret is, forinda/z-ui#998): a mention typed mid-message isn't
+// offered; the caret's byte from zui's Result would lift that.
+pub const Pick = struct {
+    open: bool = false,
+    selected: usize = 0,
+    query_hash: u64 = 0,
+    /// The box's length when Escape closed it: closed until it changes.
+    hushed: ?usize = null,
+    /// Set by the keys, done once the list is ranked this frame.
+    move: i32 = 0,
+    accept: bool = false,
+    /// Put the box's caret at its end next frame (after an insert).
+    to_end: bool = false,
+    /// The folder's files, walked when `@` first opens the list (`root`
+    /// its hash), dropped when it closes.
+    files: ?std.heap.ArenaAllocator = null,
+    list: []const []const u8 = &.{},
+    root: u64 = 0,
+};
+
+/// Rows the list offers, at most.
+pub const max_pick = 50;
+/// A mentioned file's text embedded, at most; past it a link.
+pub const max_embed = 1 << 20;
+/// Embedded text in one message, at most; past it links.
+pub const max_embed_total = 8 << 20;
+/// What `@` offers before the files.
+const special = [_][]const u8{ "selection", "problems" };
+
+/// The word being typed at the box's end, when it asks for the list:
+/// `@…` anywhere, `/…` as the message's first word.
+pub fn triggerOf(text: []const u8) ?struct { start: usize, slash: bool, query: []const u8 } {
+    const from = if (std.mem.lastIndexOfAny(u8, text, " \t\r\n")) |i| i + 1 else 0;
+    const word = text[from..];
+    if (word.len == 0 or word.len > 256) return null;
+    if (word[0] == '@') return .{ .start = from, .slash = false, .query = word[1..] };
+    if (word[0] == '/' and from == 0) return .{ .start = from, .slash = true, .query = word[1..] };
+    return null;
+}
+
+/// The list's names for `slash` (the agent's commands) or `@` (the
+/// specials, then the folder's files), in `a`.
+fn pickNames(v: *View, cm: *Composer, a: std.mem.Allocator, slash: bool) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    if (slash) {
+        for (cm.session.thread.commands) |k| try out.append(a, k.name);
+        return out.items;
+    }
+    try out.appendSlice(a, &special);
+    const h = std.hash.Wyhash.hash(0, v.project.root);
+    if (cm.pick.files == null or cm.pick.root != h) {
+        if (cm.pick.files) |*x| x.deinit();
+        cm.pick.files = .init(v.editor.gpa);
+        cm.pick.root = h;
+        cm.pick.list = if (v.hasProject()) (try v.walkProject(cm.pick.files.?.allocator())) orelse &.{} else &.{};
+    }
+    try out.appendSlice(a, cm.pick.list);
+    return out.items;
+}
+
+/// The list under `anchor` (the box's caret) while a trigger is typed.
+fn pickPopup(v: *View, f: *zui.Ui.Frame, cm: *Composer, anchor: Rect) !void {
+    const p = &cm.pick;
+    defer {
+        p.move = 0;
+        p.accept = false;
+    }
+    const t = triggerOf(cm.input.items) orelse return closePick(p);
+    if (p.hushed) |n| {
+        if (n == cm.input.items.len) return closePick(p);
+        p.hushed = null;
+    }
+    const names = try pickNames(v, cm, f.arena, t.slash);
+    const Ctx = struct {
+        names: []const []const u8,
+        pub fn label(c: @This(), k: usize) ?[]const u8 {
+            return c.names[k];
+        }
+    };
+    const id = f.id(@src(), 0);
+    const ranked = try f.rank(id, t.query, names.len, Ctx{ .names = names });
+    const n = @min(ranked.len, max_pick);
+    if (n == 0) return closePick(p);
+    const hash = std.hash.Wyhash.hash(@intFromBool(t.slash), t.query);
+    if (hash != p.query_hash) p.selected = 0;
+    p.query_hash = hash;
+    const ni: i32 = @intCast(n);
+    p.selected = @intCast(@mod(@as(i32, @intCast(@min(p.selected, n - 1))) + p.move, ni));
+    if (p.accept) return insertPick(v, cm, t.start, t.slash, names[ranked[p.selected]]);
+    p.open = true;
+    const sc = f.scale;
+    const c = f.theme.colors;
+    const row_h = w.controlHeight(f);
+    const pad = @round(f.theme.spacing.sm * sc);
+    const width = @round(@min(f.width * 0.6, 420 * sc));
+    const rows: f32 = @floatFromInt(@min(n, 8));
+    const label = if (t.slash) "Commands" else "Mentions";
+    const pop = (try w.beginPopup(f, @src(), &p.open, anchor, width, rows * row_h + 2 * pad, .{ .label = label })) orelse return;
+    var sel = p.selected;
+    var l = try w.beginList(f, @src(), pop.rect, n, &sel, .{ .label = label, .row_h = row_h / sc, .focusable = false });
+    while (try l.next()) |row| {
+        const k = ranked[row.index];
+        const name = try std.fmt.allocPrint(f.arena, "{c}{s}", .{ @as(u8, if (t.slash) '/' else '@'), names[k] });
+        f.semantics.nodes.items[row.node].label = name;
+        const r = row.inner();
+        const detail = if (t.slash) cm.session.thread.commands[k].description else if (k < special.len) (if (k == 0) "The editor's selection" else "The open files' problems") else "";
+        const dw = if (detail.len > 0) @round(@min(r.w * 0.45, 200 * sc)) else 0;
+        try w.labelDraw(f, .{ .x = r.x + pad, .y = r.y, .w = @max(0, r.w - dw - 2 * pad), .h = r.h }, name, .{});
+        if (dw > 0) try w.labelDraw(f, .{ .x = r.x + r.w - dw - pad, .y = r.y, .w = dw, .h = r.h }, detail, .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
+    }
+    const res = try l.end();
+    p.selected = sel;
+    try pop.end();
+    if (res.pressed) |k| if (k < n) try insertPick(v, cm, t.start, t.slash, names[ranked[k]]);
+}
+
+fn closePick(p: *Pick) void {
+    p.open = false;
+    if (p.files) |*a| a.deinit();
+    p.files = null;
+    p.list = &.{};
+}
+
+/// The word at `start` replaced by the chosen name and a space.
+fn insertPick(v: *View, cm: *Composer, at: usize, slash: bool, name: []const u8) !void {
+    const gpa = v.editor.gpa;
+    cm.input.shrinkRetainingCapacity(at);
+    try cm.input.append(gpa, if (slash) '/' else '@');
+    try cm.input.appendSlice(gpa, name);
+    try cm.input.append(gpa, ' ');
+    if (cm.history) |*h| h.clear();
+    cm.pick.to_end = true;
+    // Tab (or a click on a row) may have moved the focus: back to the box.
+    cm.focus_input = true;
+    closePick(&cm.pick);
+}
+
+/// `file://` and `path` with what a URI can't hold percent-encoded.
+fn fileUri(a: std.mem.Allocator, path: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, "file://");
+    for (path) |ch| switch (ch) {
+        'A'...'Z', 'a'...'z', '0'...'9', '-', '.', '_', '~', '/' => try out.append(a, ch),
+        else => try out.print(a, "%{X:0>2}", .{ch}),
+    };
+    return out.items;
+}
+
+/// The blocks a message's mentions send (#518): `@<path>` inside the
+/// folder a link, or the file's text when the agent takes embedded
+/// context (each at most `max_embed`, `max_embed_total` in all);
+/// `@selection` the editor's selection; `@problems` the open files'
+/// problems as text. Anything else stays plain text in the message.
+pub fn mentionBlocks(v: *View, cm: *Composer, a: std.mem.Allocator, body: []const u8) ![]const Session.Block {
+    var out: std.ArrayList(Session.Block) = .empty;
+    const embed = cm.session.client.caps.embedded_context;
+    var total: usize = 0;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    var it = std.mem.tokenizeAny(u8, body, " \t\r\n");
+    while (it.next()) |word| {
+        if (word.len < 2 or word[0] != '@') continue;
+        const name = std.mem.trimEnd(u8, word[1..], ".,;:!?)\"'");
+        if (name.len == 0 or (try seen.getOrPut(a, name)).found_existing) continue;
+        if (std.mem.eql(u8, name, "selection")) {
+            const doc = v.document orelse continue;
+            // Only a file the agent may read itself (#518 review).
+            const files = v.files orelse continue;
+            if (doc.isUntitled() or !v.hasProject() or !try fs.allowed(files, a, v.project.root, doc.path)) continue;
+            const sels = v.editor.selectionsOf(@import("../Buffer.zig").local) catch continue;
+            var size: usize = 0;
+            for (0..sels.list.items.len) |i| {
+                const from, const to = sels.range(&v.editor.buffer, i);
+                size += to - from;
+            }
+            if (size == 0 or size > max_embed) continue;
+            const text = try v.editor.selectedText(@import("../Buffer.zig").local, a);
+            const where = doc.path;
+            if (embed and total + text.len <= max_embed_total) {
+                total += text.len;
+                try out.append(a, .embedded(try fileUri(a, doc.path), text));
+            } else try out.append(a, .{ .text = try std.fmt.allocPrint(a, "The selection in {s}:\n{s}", .{ where, text }) });
+        } else if (std.mem.eql(u8, name, "problems")) {
+            const pp = @import("../problems_panel.zig");
+            // The problems of files the agent may read itself (#518 review).
+            const files = v.files orelse continue;
+            if (!v.hasProject()) continue;
+            var docs: std.ArrayList(*const @import("../Document.zig")) = .empty;
+            for (try pp.docsOf(a, files, v.document)) |d| {
+                if (!d.isUntitled() and try fs.allowed(files, a, v.project.root, d.path)) try docs.append(a, d);
+            }
+            const rows = try pp.collect(a, docs.items);
+            try out.append(a, .{ .text = try std.fmt.allocPrint(a, "The open files' problems:\n{s}", .{try pp.json(a, rows)}) });
+        } else {
+            if (!v.hasProject() or std.fs.path.isAbsolute(name)) continue;
+            const files = v.files orelse continue;
+            const t = if (cm.tracker) |*x| x else continue;
+            const path = try std.fs.path.join(a, &.{ v.project.root, name });
+            const room = @min(max_embed, max_embed_total - total);
+            switch (try fs.mention(t, files, a, v.project.root, path, embed, room)) {
+                .embed => |e| {
+                    total += e.text.len;
+                    try out.append(a, .embedded(try fileUri(a, e.real), e.text));
+                },
+                .link => |l| try out.append(a, .link(try fileUri(a, l.real), std.fs.path.basename(l.real))),
+                .refused => {},
+            }
+        }
+    }
+    return out.items;
+}
 
 /// The agent's text said at most this often, in milliseconds.
 pub const announce_ms = 2000;
@@ -91,6 +307,8 @@ pub const Composer = struct {
     input_id: zui.Id = .none,
     /// Give the box the keys next frame.
     focus_input: bool = false,
+    /// The `@` or `/` list over the box (#518).
+    pick: Pick = .{},
     /// Give them once the session opens: the person started it (an
     /// agent's start clears it, `spec.keepKeys`).
     focus_on_open: bool = false,
@@ -133,6 +351,11 @@ pub const Composer = struct {
     creates: std.ArrayList(Session.TermAsk) = .empty,
     /// The create the panel is starting, by its token.
     creating: ?u64 = null,
+    /// The folder's sessions (#517), read when the folder is first seen
+    /// (`kept_root`: a hash of its root), written when they change.
+    kept: ?acp_history.History = null,
+    kept_root: u64 = 0,
+    kept_written: u64 = 0,
     /// A session started afresh: the last one's terminals released at
     /// the next poll (where their fds are unwatched).
     drop_terms: bool = false,
@@ -142,6 +365,7 @@ pub const Composer = struct {
     watched_err: i32 = -1,
 
     fn deinit(c: *Composer, gpa: std.mem.Allocator) void {
+        if (c.pick.files) |*a| a.deinit();
         c.session.deinit();
         c.input.deinit(gpa);
         if (c.history) |*h| h.deinit();
@@ -158,6 +382,7 @@ pub const Composer = struct {
         c.terms.deinit(gpa);
         for (c.creates.items) |*a| a.deinit();
         c.creates.deinit(gpa);
+        if (c.kept) |*k| k.deinit();
     }
 };
 
@@ -234,7 +459,7 @@ fn stillHome(v: *View, c: *Composer) bool {
     return false;
 }
 
-fn keyOf(buf: *[256]u8, b: config.ComposerOf) error{NoSpaceLeft}![]const u8 {
+pub fn keyOf(buf: *[256]u8, b: config.ComposerOf) error{NoSpaceLeft}![]const u8 {
     return std.fmt.bufPrint(buf, "{s}\x00{s}", .{ b.plugin.id, b.composer.name });
 }
 
@@ -317,17 +542,18 @@ pub fn send(v: *View, arena: std.mem.Allocator, text: ?[]const u8) error{OutOfMe
     if (c.session.state == .prompting) return "The agent is still working: wait, or Stop it";
     if (c.session.state != .ready) return "The agent isn't ready yet";
     if (!stillHome(v, c)) return "The agent's folder is closed or no longer trusted";
-    c.session.send(body) catch |e| return switch (e) {
+    const blocks = try mentionBlocks(v, c, arena, body);
+    c.session.sendWith(body, blocks) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.NotReady => "The agent isn't ready yet",
         error.TooLarge => "The message is too long",
     };
+    if (c.kept) |*k| try k.title(c.session.session_id.items, body);
     if (text == null) {
         c.input.clearRetainingCapacity();
         if (c.history) |*h| h.clear();
     }
     c.at_end = true;
-    _ = arena;
     return null;
 }
 
@@ -367,9 +593,17 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
     const title = s.title.items;
     for (said.items) |x| switch (x) {
         // The box takes the keys: what's typed next is the message.
-        .opened => if (c.focus_on_open) {
-            c.focus_input = true;
-            c.focus_on_open = false;
+        .opened => {
+            if (c.focus_on_open) {
+                c.focus_input = true;
+                c.focus_on_open = false;
+            }
+            // Kept for the folder (#517).
+            if (keptOf(v, c)) |k| {
+                const now = if (v.recent_store) |st| std.Io.Clock.real.now(st.io).toSeconds() else 0;
+                try k.note(.{ .id = s.session_id.items, .backend = c.ran[0..c.ran_len], .time = now, .reopenable = s.client.caps.load_session });
+                try k.setBackend(c.ran[0..c.ran_len]);
+            }
         },
         .turn_ended => |stop| switch (stop) {
             .refusal => v.say(.warning, "{s} refused to go on", .{title}),
@@ -386,6 +620,83 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
     }
     c.alerted = s.permissions.items.len;
     if (s.state != .idle) f.redrawIn(announce_ms);
+    saveKept(v, c);
+}
+
+/// The file of the composer sessions of the folder whose root hashes to
+/// `hash`, in the state folder.
+fn keptName(buf: []u8, hash: u64) []const u8 {
+    return std.fmt.bufPrint(buf, "sessions/{x:0>16}.composer.json", .{hash}) catch unreachable;
+}
+
+/// The folder's sessions, read when it's first asked for (none without
+/// a folder or a state folder); the backend used last chosen again.
+pub fn keptOf(v: *View, c: *Composer) ?*acp_history.History {
+    if (v.project.root.len == 0) return null;
+    const store = v.recent_store orelse return null;
+    const h = std.hash.Wyhash.hash(0, v.project.root);
+    if (c.kept != null and c.kept_root == h) return &c.kept.?;
+    // Another folder's: written to its own file first.
+    saveKept(v, c);
+    if (c.kept) |*k| k.deinit();
+    c.kept = null;
+    var name_buf: [64]u8 = undefined;
+    const name = keptName(&name_buf, h);
+    const gpa = v.editor.gpa;
+    const bytes = store.dir.readFileAlloc(store.io, name, gpa, .limited(acp_history.max_file)) catch |e| blk: {
+        if (e != error.FileNotFound) log.warn("{s}: {t}; no composer sessions read", .{ name, e });
+        break :blk null;
+    };
+    defer if (bytes) |b| gpa.free(b);
+    c.kept = acp_history.History.parse(gpa, bytes orelse "") catch return null;
+    c.kept_root = h;
+    c.kept_written = c.kept.?.generation;
+    // The backend used last in this folder, when it's still on.
+    if (c.session.state == .idle) for (backends(v), 0..) |b, i| {
+        var kb: [256]u8 = undefined;
+        const key = keyOf(&kb, b) catch continue;
+        if (std.mem.eql(u8, key, c.kept.?.backend)) c.backend = i;
+    };
+    return &c.kept.?;
+}
+
+/// The folder's sessions written when they changed.
+fn saveKept(v: *View, c: *Composer) void {
+    const k = if (c.kept) |*x| x else return;
+    if (k.generation == c.kept_written) return;
+    const store = v.recent_store orelse return;
+    var out: std.Io.Writer.Allocating = .init(v.editor.gpa);
+    defer out.deinit();
+    k.write(&out.writer) catch return;
+    c.kept_written = k.generation;
+    // The folder they were read for, whatever is open now.
+    var name_buf: [64]u8 = undefined;
+    const name = keptName(&name_buf, c.kept_root);
+    store.dir.createDirPath(store.io, "sessions") catch |e| return log.warn("sessions: {t}; composer sessions not kept", .{e});
+    session_file.write(store.dir, store.io, name, out.written()) catch |e| log.warn("{s}: {t}; composer sessions not kept", .{ name, e });
+}
+
+/// `open_composer_session`: session `id` of this folder reopened in its
+/// backend (the one running stopped first).
+pub fn reopen(v: *View, arena: std.mem.Allocator, id: []const u8) error{OutOfMemory}!?[]const u8 {
+    const c = try of(v);
+    const k = keptOf(v, c) orelse return "No sessions are kept here";
+    const i = k.find(id) orelse return "No such session in this folder";
+    const e = k.entries.items[i];
+    if (!e.reopenable) return "That session's agent can't reopen it";
+    const at = for (backends(v), 0..) |b, n| {
+        var kb: [256]u8 = undefined;
+        const key = keyOf(&kb, b) catch continue;
+        if (std.mem.eql(u8, key, e.backend)) break n;
+    } else return "That session's composer is off";
+    c.session.stop();
+    c.backend = at;
+    try c.session.reopen(e.id);
+    // Refused or failed: not left for a later start (another folder's).
+    errdefer c.session.load_want.clearRetainingCapacity();
+    const why = try start(v, arena);
+    if (why != null) c.session.load_want.clearRetainingCapacity();
+    return why;
 }
 
 /// Terminals an agent has at once, at most (#516; the panel's own limit).
@@ -1068,7 +1379,28 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: Rect) !void {
     for (f.events, 0..) |e, ei| {
         if (e != .key or !e.key.pressed or ei >= f.targets.len or f.targets[ei] != cm.input_id or cm.input_id == .none) continue;
         const m = e.key.mods;
-        if (e.key.sym == .enter and !m.shift and !m.ctrl and !m.alt and !m.super) {
+        const plain = !m.shift and !m.ctrl and !m.alt and !m.super;
+        // The list's keys while it's open (#518).
+        if (cm.pick.open and plain) switch (e.key.sym) {
+            .up, .down => {
+                take(f, ei);
+                cm.pick.move += if (e.key.sym == .up) -1 else 1;
+                continue;
+            },
+            .enter, .tab => {
+                take(f, ei);
+                cm.pick.accept = true;
+                continue;
+            },
+            .escape => {
+                take(f, ei);
+                cm.pick.hushed = cm.input.items.len;
+                closePick(&cm.pick);
+                continue;
+            },
+            else => {},
+        };
+        if (e.key.sym == .enter and plain) {
             take(f, ei);
             sending = true;
         } else if (e.key.sym == .escape and s.state == .prompting) {
@@ -1083,9 +1415,15 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: Rect) !void {
         .placeholder = try std.fmt.allocPrint(f.arena, "{s} (Enter to send, Shift+Enter for a new line)", .{label}),
         .max_len = Session.max_prompt,
         .history = &cm.history.?,
+        .select = if (cm.pick.to_end) .{ .anchor = cm.input.items.len, .caret = cm.input.items.len } else null,
         .disabled = s.state == .idle and !trusted(v),
     });
     cm.input_id = box.id;
+    cm.pick.to_end = false;
+    if (s.state == .ready or s.state == .prompting) {
+        const at: Rect = if (f.text_area) |ta| .{ .x = ta.x, .y = ta.y, .w = ta.w, .h = ta.h } else .{ .x = rect.x + pad, .y = bottom, .w = 1, .h = box_h };
+        try pickPopup(v, f, cm, at);
+    } else closePick(&cm.pick);
     if (cm.focus_input) {
         cm.focus_input = false;
         f.focus(box.id);
@@ -1172,9 +1510,44 @@ fn place(v: *View, f: *zui.Ui.Frame, cm: *Composer, b: config.ComposerOf, r: Rec
                 if (try w.button(f, @src(), .{ .x = r.x, .y = y, .w = r.w, .h = ch }, t, .{ .kind = .primary })) try startSaid(v, f.arena);
                 y += ch + pad / 2;
                 if (b.composer.install_hint.len > 0) try line(f, r, &y, b.composer.install_hint, c.text_muted);
+                try recent(v, f, cm, r, &y);
             }
         },
     }
+}
+
+/// Sessions listed in the idle view, at most (`composer_sessions` has all).
+pub const max_listed = 8;
+
+/// The folder's sessions, newest first (#517): a reopenable one a button,
+/// the others said so.
+fn recent(v: *View, f: *zui.Ui.Frame, cm: *Composer, r: Rect, y: *f32) !void {
+    const k = keptOf(v, cm) orelse return;
+    if (k.entries.items.len == 0) return;
+    const c = f.theme.colors;
+    const ch = w.controlHeight(f);
+    const pad = @round(8 * f.scale);
+    y.* += pad;
+    try w.label(f, .{ .x = r.x, .y = y.*, .w = r.w, .h = ch }, "Recent sessions", .{ .role = .heading, .weight = .semibold });
+    y.* += ch;
+    const now = if (v.recent_store) |st| std.Io.Clock.real.now(st.io).toSeconds() else 0;
+    for (k.entries.items[0..@min(k.entries.items.len, max_listed)], 0..) |e, i| {
+        var ab: [32]u8 = undefined;
+        const name = if (e.title.len > 0) e.title else "Untitled session";
+        const when = fetching.ago(&ab, now - e.time);
+        if (e.reopenable) {
+            const t = try std.fmt.allocPrint(f.arena, "{s} · {s}", .{ name, when });
+            if (try w.button(f, @src(), .{ .x = r.x, .y = y.*, .w = r.w, .h = ch }, t, .{ .variant = .flat, .key = i })) {
+                if (try reopen(v, f.arena, e.id)) |why| v.say(.warning, "{s}", .{why});
+                return;
+            }
+        } else {
+            const t = try std.fmt.allocPrint(f.arena, "{s} · {s} (its agent can't reopen it)", .{ name, when });
+            try w.label(f, .{ .x = r.x, .y = y.*, .w = r.w, .h = ch }, t, .{ .color = c.text_muted });
+        }
+        y.* += ch;
+    }
+    if (k.entries.items.len > max_listed) try w.label(f, .{ .x = r.x, .y = y.*, .w = r.w, .h = ch }, try std.fmt.allocPrint(f.arena, "and {d} more", .{k.entries.items.len - max_listed}), .{ .color = c.text_muted });
 }
 
 /// The transcript in `area`, scrolled, at its end while it was there.

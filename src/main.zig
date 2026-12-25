@@ -2485,8 +2485,8 @@ test "commands' who (#482): each gated command refused for a remote client namin
     // edit_breakpoint_here, add_watch; kill_terminal, toggle_panel,
     // toggle_maximized_panel (#369: the panel's last tab may be the
     // terminal); the composer's new session, send, answer, mode (#514), undo of
-    // its write (#515).
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 5, gated);
+    // its write (#515), reopening a session (#517).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
@@ -2959,6 +2959,7 @@ test {
     _ = @import("acp/Thread.zig");
     _ = @import("acp/Session.zig");
     _ = @import("acp/fs.zig");
+    _ = @import("acp/history.zig");
     _ = @import("jupyter/zmtp.zig");
     _ = @import("jupyter/wire.zig");
     _ = @import("jupyter/kernelspec.zig");
