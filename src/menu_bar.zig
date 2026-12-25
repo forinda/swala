@@ -93,6 +93,7 @@ pub const menus = [_]Menu{
         act("Plugins", .show_plugins),
         act("Outline", .toggle_outline),
         act("Run and Debug", .toggle_run_and_debug),
+        act("Composer", .toggle_composer),
         act("Panel", .toggle_panel),
         act("Problems", .toggle_problems),
         act("Output", .toggle_output),
@@ -175,6 +176,9 @@ pub const State = struct {
     workspace_symbols: bool = false,
     formatting: bool = false,
     outline_shown: bool = false,
+    /// #514: a composer is on (View › Composer listed), and shown.
+    composer: bool = false,
+    composer_shown: bool = false,
     /// #326: the debug session's state, Run's items enabled by it; the
     /// bar's F10 off while one is on (F10 steps), Alt still the bar's.
     debug: enum { idle, running, stopped } = .idle,
@@ -261,8 +265,11 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
     try f.draw(.{ .rect = .{ .bounds = rect, .color = f.theme.colors.surface } });
     var built: [menus.len + 1]zui.widgets.Menu = undefined;
     for (menus, built[0..menus.len]) |m, *b| {
-        const items = try f.arena.alloc(zui.widgets.MenuItem, m.items.len);
-        for (m.items, items) |it, *out| {
+        var list: std.ArrayList(zui.widgets.MenuItem) = .empty;
+        for (m.items) |it| {
+            // The composer's only while one is on (#514).
+            if (it.entry) |e| if (e == .action and e.action == .toggle_composer and !state.composer) continue;
+            const out = try list.addOne(f.arena);
             out.* = .{ .label = it.label, .separator = it.separator };
             const e = it.entry orelse continue;
             if (e == .action) {
@@ -287,6 +294,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                     .format_document => out.disabled = !state.formatting,
                     .toggle_outline => out.checked = state.outline_shown,
                     .toggle_run_and_debug => out.checked = state.debug_shown,
+                    .toggle_composer => out.checked = state.composer_shown,
                     .stop_debugging, .restart_debugging => out.disabled = state.debug == .idle,
                     .pause_debugging => out.disabled = state.debug != .running,
                     .step_over, .step_into, .step_out => out.disabled = state.debug != .stopped,
@@ -296,7 +304,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                 if (editOp(e)) |op| out.disabled = !state.text_keys and !f.canEdit(op);
             }
         }
-        b.* = .{ .label = try title(f.arena, m.title, km), .items = items };
+        b.* = .{ .label = try title(f.arena, m.title, km), .items = list.items };
     }
     const shown = fit(f, rect.w).shown;
     var count = menus.len;

@@ -39,6 +39,7 @@ const log = std.log.scoped(.acp);
 pub const Launch = lsp.Launch;
 pub const Pipes = lsp.Pipes;
 pub const LaunchError = lsp.LaunchError;
+pub const Tool = lsp.Tool;
 /// Starts an agent's program with its stdin and stdout piped.
 pub const spawn = lsp.spawn;
 

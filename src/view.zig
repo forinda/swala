@@ -490,6 +490,10 @@ pub const View = struct {
     debug_shown: bool = false,
     /// The view shown once this run, at the first session's start.
     debug_opened: bool = false,
+    /// The composer (#514): an agent's session, made on first use.
+    composer: ?*@import("view/composer.zig").Composer = null,
+    /// The composer in the side bar.
+    composer_shown: bool = false,
     /// The Output panel's channels (#361): the app's; none in tests that
     /// don't make one.
     output: ?*@import("output.zig").Output = null,
@@ -1053,6 +1057,7 @@ pub const View = struct {
         v.scm.shown = false;
         v.outline_shown = false;
         v.debug_shown = false;
+        v.composer_shown = false;
         v.plugins_shown = false;
         v.project.open = false;
     }
@@ -1428,6 +1433,7 @@ pub const View = struct {
     pub fn deinit(v: *View) void {
         v.breakpoints.deinit();
         @import("view/debugging.zig").deinit(v);
+        @import("view/composer.zig").deinit(v);
         @import("view/piping.zig").deinit(v);
         v.code_colors.deinit(v.editor.gpa);
         v.plugins_state.deinit(v.editor.gpa);
@@ -1492,6 +1498,7 @@ pub const View = struct {
         v.syncPreview();
         try @import("view/breakpoints.zig").syncAll(v);
         try @import("view/debugging.zig").poll(v, f);
+        try @import("view/composer.zig").poll(v, f);
         @import("view/fetching.zig").poll(v, f);
         @import("view/stashes.zig").poll(v);
         @import("view/rebasing.zig").poll(v);
@@ -1550,9 +1557,9 @@ pub const View = struct {
         main.x += bar_w;
         main.w -= bar_w;
         var side: ?zui.DrawList.Rect = null;
-        if (v.explorer.shown or v.scm.shown or v.outline_shown or v.plugins_shown or v.debug_shown or v.project.open) {
+        if (v.explorer.shown or v.scm.shown or v.outline_shown or v.plugins_shown or v.debug_shown or v.composer_shown or v.project.open) {
             // One side bar: its width the explorer's, whichever shows.
-            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.project.open) "Search" else if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else if (v.debug_shown) "Run and Debug" else "Explorer" });
+            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.project.open) "Search" else if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else if (v.debug_shown) "Run and Debug" else if (v.composer_shown) "Composer" else "Explorer" });
             side = parts[0];
             main = parts[1];
         }
@@ -1573,7 +1580,7 @@ pub const View = struct {
         // A side view shown by a key this frame (#488: Ctrl+Shift+F, then
         // typing in the same frame): its part of the window now, as the
         // split will give it next frame, so what's typed lands in it.
-        if (side == null and (v.explorer.shown or v.scm.shown or v.outline_shown or v.plugins_shown or v.debug_shown or v.project.open)) {
+        if (side == null and (v.explorer.shown or v.scm.shown or v.outline_shown or v.plugins_shown or v.debug_shown or v.composer_shown or v.project.open)) {
             const share = if (std.math.isNan(v.explorer.fraction)) 0.22 else v.explorer.fraction;
             const w_side = @max(0, @min(main.w - 200 * f.scale, @max(120 * f.scale, @round(main.w * share))));
             side = .{ .x = main.x, .y = main.y, .w = w_side, .h = main.h };
@@ -1596,9 +1603,9 @@ pub const View = struct {
             // below may draw none.
             if (v.regions.get(.side_bar).background) |bg| try f.draw(.{ .rect = .{ .bounds = sr, .color = bg } });
             try f.draw(.{ .rect = .{ .bounds = .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, .color = f.theme.colors.surface } });
-            const heading = if (v.project.open) "Search" else if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else if (v.debug_shown) "Run and Debug" else std.fs.path.basename(v.project.root);
+            const heading = if (v.project.open) "Search" else if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else if (v.debug_shown) "Run and Debug" else if (v.composer_shown) "Composer" else std.fs.path.basename(v.project.root);
             // The explorer's tools at the header's end (#355).
-            const tools = v.explorer.shown and !v.project.open and !v.scm.shown and !v.outline_shown and !v.plugins_shown and !v.debug_shown;
+            const tools = v.explorer.shown and !v.project.open and !v.scm.shown and !v.outline_shown and !v.plugins_shown and !v.debug_shown and !v.composer_shown;
             const tools_w = if (tools) try explorerTools(v, f, .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }) else 0;
             if (sr.w > 2 * inset + tools_w) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset - tools_w, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
             side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
@@ -1656,6 +1663,8 @@ pub const View = struct {
             if (side) |r| if (try @import("view/run_debug.zig").build(v, f, r)) {
                 moved = true;
             };
+        } else if (v.composer_shown) {
+            if (side) |r| try @import("view/composer.zig").build(v, f, r);
         } else if (v.outline_shown) {
             if (side) |r| if (try @import("view/lsp_info.zig").buildOutline(v, f, r)) {
                 moved = true;
@@ -2023,6 +2032,8 @@ test {
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/breakpoints_test.zig");
     _ = @import("view/tests/debug_test.zig");
+    _ = @import("view/tests/composer_test.zig");
+    _ = @import("commands/composer.zig");
     _ = @import("view/tests/conflicts_test.zig");
     _ = @import("view/tests/lsp_test.zig");
     _ = @import("view/tests/lsp_actions_test.zig");

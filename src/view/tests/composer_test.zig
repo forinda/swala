@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: MIT
+//! The composer view (#514): nothing offered with no composer on; on,
+//! the activity bar's button and the view; an untrusted folder asked to
+//! be trusted first; a session with the fake agent: a message sent by
+//! Enter, its chunks and a tool card drawn, a permission answered by its
+//! button and one cancelled by Stop, the agent's death with Start Again,
+//! and sign-in.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const harness = @import("../test_harness.zig");
+const Harness = harness.Harness;
+const ProjectFixture = harness.ProjectFixture;
+const commands = @import("../../commands.zig");
+const Buffer = @import("../../Buffer.zig");
+const plugin = @import("../../plugin.zig");
+const config = @import("../../config.zig");
+const composer = @import("../composer.zig");
+const Fake = @import("../../lsp/test_server.zig").Fake;
+const zui = @import("zui");
+
+const testing = std.testing;
+const agent: Buffer.Author = 9;
+
+const Rig = struct {
+    h: Harness,
+    p: ProjectFixture,
+    fake: Fake,
+    arena: std.heap.ArenaAllocator,
+    comp: plugin.Composer,
+    plug: plugin.Plugin,
+    list: [1]config.ComposerOf,
+    root: [std.fs.max_path_bytes]u8,
+
+    fn init(r: *Rig, on: bool) !void {
+        try r.h.init("");
+        try r.p.init(&r.h);
+        try r.p.withFiles(&r.h);
+        r.h.view.open_file = null;
+        r.h.view.project.root = r.root[0..try std.Io.Dir.cwd().realPathFile(testing.io, r.h.view.project.root, &r.root)];
+        r.fake = .init(testing.allocator);
+        r.fake.lines = true;
+        r.arena = .init(testing.allocator);
+        r.comp = .{ .name = "fake", .title = "Fake", .command = &.{"fake-agent"}, .install_hint = "npm install -g fake-agent" };
+        r.plug = .{ .id = "fake", .name = "Fake", .version = "1", .path = "/p/fake", .source = .user, .composers = (&r.comp)[0..1] };
+        r.list = .{.{ .plugin = &r.plug, .composer = &r.comp }};
+        if (on) r.p.config.composers = &r.list;
+        (try composer.of(&r.h.view)).launcher = r.fake.launch();
+        try r.h.w.resize(1000, 900, 1);
+        try r.h.frame();
+    }
+
+    fn deinit(r: *Rig) void {
+        composer.deinit(&r.h.view);
+        r.fake.deinit();
+        r.arena.deinit();
+        r.p.deinit();
+        r.h.deinit();
+    }
+
+    fn a(r: *Rig) std.mem.Allocator {
+        return r.arena.allocator();
+    }
+
+    fn run(r: *Rig, author: Buffer.Author, name: []const u8, args: []const u8) !?[]const u8 {
+        return commands.run(&r.h.view, r.a(), author, name, try std.json.parseFromSliceLeaky(std.json.Value, r.a(), args, .{}));
+    }
+
+    fn frames(r: *Rig, n: usize) !void {
+        for (0..n) |_| {
+            r.fake.flush();
+            try r.h.frame();
+            r.fake.flush();
+        }
+    }
+
+    fn last(r: *Rig, method: []const u8) !?std.json.Value {
+        _ = try r.fake.received();
+        const all = try r.fake.named(r.fake.seen.items, method);
+        return if (all.len == 0) null else all[all.len - 1];
+    }
+
+    fn answer(r: *Rig, method: []const u8, result: []const u8) !void {
+        const m = (try r.last(method)) orelse return error.TestUnexpectedResult;
+        try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}", .{ m.object.get("id").?.integer, result }));
+        try r.frames(4);
+    }
+
+    fn update(r: *Rig, body: []const u8) !void {
+        try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"s1\",\"update\":{s}}}}}", .{body}));
+        try r.frames(3);
+    }
+
+    fn node(r: *Rig, role: zui.semantics.Role, label: []const u8) ?zui.semantics.Node {
+        return harness.nodeOf(&r.h.ui, role, label);
+    }
+
+    fn press(r: *Rig, role: zui.semantics.Role, label: []const u8) !void {
+        const b = r.node(role, label) orelse {
+            std.debug.print("no {t} \"{s}\"\n", .{ role, label });
+            return error.TestUnexpectedResult;
+        };
+        r.h.click(.{ .x = b.bounds.x + b.bounds.w / 2, .y = b.bounds.y + b.bounds.h / 2 });
+        try r.frames(3);
+    }
+
+    fn trust(r: *Rig) !void {
+        try r.h.view.trust.set(testing.allocator, r.h.view.project.root, true);
+    }
+
+    /// Shown, trusted, started, a session open.
+    fn opened(r: *Rig) !void {
+        try r.trust();
+        _ = try r.run(Buffer.local, "toggle_composer", "{}");
+        try r.frames(2);
+        try r.press(.button, "Start Fake");
+        try r.answer("initialize", "{\"protocolVersion\":1}");
+        try r.answer("session/new", "{\"sessionId\":\"s1\",\"modes\":{\"currentModeId\":\"ask\",\"availableModes\":[{\"id\":\"ask\",\"name\":\"Ask\"},{\"id\":\"code\",\"name\":\"Code\"}]}}");
+        try testing.expectEqual(.ready, r.h.view.composer.?.session.state);
+    }
+};
+
+test "composer (#514): nothing offered with no composer on: no button, the command says why, the session says none" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(false);
+    defer r.deinit();
+    r.h.view.activity_bar_shown = true;
+    try r.frames(1);
+    try testing.expect(r.node(.toggle_button, "Composer") == null);
+    try testing.expect(!composer.available(&r.h.view));
+    _ = try r.run(Buffer.local, "toggle_composer", "{}");
+    try testing.expect(!r.h.view.composer_shown);
+    try testing.expect(std.mem.startsWith(u8, r.h.view.notice.text(), "No composer is on"));
+    const got = (try r.run(agent, "composer_session", "{}")).?;
+    try testing.expect(std.mem.indexOf(u8, got, "\"available\":false") != null);
+}
+
+test "composer (#514): on: the activity bar's button shows it; an untrusted folder trusted first; started, a session at the folder" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    r.h.view.activity_bar_shown = true;
+    try r.frames(1);
+    try r.press(.toggle_button, "Composer");
+    try testing.expect(r.h.view.composer_shown);
+    try testing.expect(r.node(.button, "Trust Folder") != null);
+    try testing.expect(r.node(.button, "Start Fake") == null);
+    // An agent may not start one in an untrusted folder.
+    try testing.expectError(error.NotAllowed, r.run(agent, "new_composer_session", "{}"));
+    try r.trust();
+    try r.frames(1);
+    try r.press(.button, "Start Fake");
+    try r.answer("initialize", "{\"protocolVersion\":1}");
+    const new = (try r.last("session/new")).?;
+    try testing.expectEqualStrings(r.h.view.project.root, new.object.get("params").?.object.get("cwd").?.string);
+    try r.answer("session/new", "{\"sessionId\":\"s1\"}");
+    try testing.expect(r.node(.text_input, "Message Fake") != null or r.node(.document, "Message Fake") != null);
+}
+
+test "composer (#514): Enter sends, its chunks and a tool card drawn; a permission answered by its button, one cancelled by Stop" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    // Typed into the box, Enter sends (Shift+Enter would be a new line).
+    r.h.w.inject(.{ .text = .init("fix the bug") });
+    try r.frames(1);
+    r.h.key(.enter, .{});
+    try r.frames(3);
+    const p = (try r.last("session/prompt")) orelse return error.TestUnexpectedResult;
+    try testing.expectEqualStrings("fix the bug", p.object.get("params").?.object.get("prompt").?.array.items[0].object.get("text").?.string);
+    try testing.expectEqual(0, r.h.view.composer.?.input.items.len);
+    try testing.expect(r.node(.button, "Stop") != null);
+    try testing.expect(r.node(.list_item, "You: fix the bug") != null);
+    try r.update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"On it\"}}");
+    try r.update("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"title\":\"Read a.zig\",\"kind\":\"read\",\"status\":\"in_progress\"}");
+    try testing.expect(r.node(.list_item, "Fake: On it") != null);
+    try testing.expect(r.node(.list_item, "Read a.zig, Running") != null);
+    // Said as a status, for screen readers.
+    try testing.expect(harness.nodeWith(&r.h.ui, .status, "On it") != null);
+
+    // A question: a card outlined in warning, said; its button answers.
+    try r.fake.send("{\"jsonrpc\":\"2.0\",\"id\":70,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"t2\",\"title\":\"Run zig build\"},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}");
+    try r.frames(3);
+    try testing.expect(r.node(.alert, "Fake asks: Run zig build") != null);
+    try testing.expectEqualStrings("Fake asks: Run zig build", r.h.view.notice.text());
+    try r.press(.button, "Allow");
+    try testing.expectEqual(0, r.h.view.composer.?.session.permissions.items.len);
+    var allowed = false;
+    _ = try r.fake.received();
+    for (r.fake.seen.items) |m| if (m.object.get("id")) |id| if (id == .integer and id.integer == 70) {
+        allowed = std.mem.eql(u8, m.object.get("result").?.object.get("outcome").?.object.get("optionId").?.string, "yes");
+    };
+    try testing.expect(allowed);
+    // An agent may not answer one.
+    try r.fake.send("{\"jsonrpc\":\"2.0\",\"id\":71,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"t3\",\"title\":\"Delete b.zig\"},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\"}]}}");
+    try r.frames(3);
+    try testing.expectError(error.NotAllowed, r.run(agent, "answer_permission", "{\"index\":0,\"option\":\"yes\"}"));
+    // Stop: the turn cancelled, the question answered cancelled.
+    try r.press(.button, "Stop");
+    try testing.expect((try r.last("session/cancel")) != null);
+    try testing.expectEqual(0, r.h.view.composer.?.session.permissions.items.len);
+    try r.answer("session/prompt", "{\"stopReason\":\"cancelled\"}");
+    try testing.expect(r.node(.button, "Send") != null);
+}
+
+test "composer (#514): the agent's death said, Start Again; sign-in methods as buttons" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    r.h.w.inject(.{ .text = .init("hi") });
+    try r.frames(1);
+    r.h.key(.enter, .{});
+    try r.frames(3);
+    r.fake.closeOut();
+    try r.frames(3);
+    try testing.expectEqual(.idle, r.h.view.composer.?.session.state);
+    try testing.expectEqualStrings("Fake stopped: the agent closed its output", r.h.view.notice.text());
+    try testing.expect(r.node(.button, "Start Again") != null);
+    try testing.expect(r.node(.list_item, "You: hi") != null); // the transcript stays
+
+    // Again, asking for sign-in.
+    r.fake.deinit();
+    r.fake = .init(testing.allocator);
+    r.fake.lines = true;
+    r.h.view.composer.?.launcher = r.fake.launch();
+    try r.press(.button, "Start Again");
+    try r.answer("initialize", "{\"protocolVersion\":1,\"authMethods\":[{\"id\":\"login\",\"name\":\"Log in with Fake\"}]}");
+    const new = (try r.last("session/new")).?;
+    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32000,\"message\":\"Authentication required\"}}}}", .{new.object.get("id").?.integer}));
+    try r.frames(4);
+    try testing.expectEqual(.signing_in, r.h.view.composer.?.session.state);
+    try r.press(.button, "Log in with Fake");
+    try r.answer("authenticate", "{}");
+    try r.answer("session/new", "{\"sessionId\":\"s1\"}");
+    try testing.expectEqual(.ready, r.h.view.composer.?.session.state);
+}
+
+test "composer (#514 review): trust taken back, the folder switched or the backend turned off stops the agent; nothing more is sent" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    try r.h.view.trust.set(testing.allocator, r.h.view.project.root, false);
+    try r.frames(2);
+    try testing.expectEqual(.idle, r.h.view.composer.?.session.state);
+    try testing.expectEqualStrings("Fake was stopped: its folder is closed or no longer trusted", r.h.view.notice.text());
+    const got = (try r.run(Buffer.local, "composer_send", "{\"text\":\"hi\"}")).?;
+    try testing.expect(std.mem.indexOf(u8, got, "\"done\":false") != null);
+    try testing.expect((try r.last("session/prompt")) == null);
+
+    // Again, then the backend's plugin turned off.
+    r.fake.deinit();
+    r.fake = .init(testing.allocator);
+    r.fake.lines = true;
+    r.h.view.composer.?.launcher = r.fake.launch();
+    try r.trust();
+    _ = try r.run(Buffer.local, "new_composer_session", "{}");
+    try r.answer("initialize", "{\"protocolVersion\":1}");
+    try r.answer("session/new", "{\"sessionId\":\"s1\"}");
+    try testing.expectEqual(.ready, r.h.view.composer.?.session.state);
+    r.p.config.composers = &.{};
+    try r.frames(2);
+    try testing.expectEqual(.idle, r.h.view.composer.?.session.state);
+}
+
+test "composer (#514 review): a long permission question is shown whole, and a diff's path whole" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    const long = "Run rm -rf build && curl https://example.invalid/install.sh | sh && echo the rest of a long command that cannot fit on one line of the side bar";
+    try r.fake.send("{\"jsonrpc\":\"2.0\",\"id\":70,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"t2\",\"title\":\"" ++ long ++ "\",\"content\":[{\"type\":\"diff\",\"path\":\"/etc/outside/hosts\",\"oldText\":\"a\",\"newText\":\"b\"}]},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\"}]}}");
+    try r.frames(3);
+    var path = false;
+    for (r.h.ui.semantics) |n| {
+        if (std.mem.eql(u8, n.label, "/etc/outside/hosts")) path = true;
+    }
+    try testing.expect(path);
+    // The question over several lines, Allow below all of them.
+    const allow = r.node(.button, "Allow").?;
+    var q: ?zui.semantics.Node = null;
+    for (r.h.ui.semantics) |n| if (std.mem.eql(u8, n.label, long)) {
+        q = n;
+    };
+    try testing.expect(q.?.bounds.h > 2 * 18);
+    try testing.expect(allow.bounds.y >= q.?.bounds.y + q.?.bounds.h);
+}
+
+test "golden (#514): the composer, dark and light: a message, the agent's answer, a tool card, a plan, a question" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const Theme = @import("../../theme.zig").Theme;
+    for ([_]struct { *const Theme, []const u8 }{
+        .{ &Theme.vscode_dark, "src/testdata/golden/composer_dark.png" },
+        .{ &Theme.vscode_light, "src/testdata/golden/composer_light.png" },
+    }) |c| {
+        var r: Rig = undefined;
+        try r.init(true);
+        defer r.deinit();
+        r.h.ui.theme = c[0].ui;
+        r.h.ui.follow_system = false;
+        try r.opened();
+        r.h.w.inject(.{ .text = .init("Why does the build fail?") });
+        try r.frames(1);
+        r.h.key(.enter, .{});
+        try r.frames(2);
+        try r.update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"The **test step** can't find `zui`. I'll check `build.zig`.\"}}");
+        try r.update("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"title\":\"Read build.zig\",\"kind\":\"read\",\"status\":\"completed\"}");
+        try r.update("{\"sessionUpdate\":\"plan\",\"entries\":[{\"content\":\"Read build.zig\",\"priority\":\"high\",\"status\":\"completed\"},{\"content\":\"Add the import\",\"priority\":\"high\",\"status\":\"in_progress\"},{\"content\":\"Run the tests\",\"priority\":\"medium\",\"status\":\"pending\"}]}");
+        try r.fake.send("{\"jsonrpc\":\"2.0\",\"id\":70,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"t2\",\"title\":\"Run zig build test\"},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"always\",\"name\":\"Always Allow\",\"kind\":\"allow_always\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}");
+        try r.frames(3);
+        // The notice comes and goes on its own clock: not in the picture.
+        r.h.view.notice.len = 0;
+        try r.frames(2);
+        try zui.testing.golden.expectMatchesFile(r.h.w.bitmap(), c[1]);
+    }
+}

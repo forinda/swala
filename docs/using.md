@@ -367,6 +367,30 @@ launch configurations) gets a new terminal tab running it, said in a notice; the
 swala started itself may ask (not one reached through `debugServer`), never for a shell command line, and one program
 at a time; an external terminal asked for runs in a tab too.
 
+## Composer
+
+The composer is an agent in the side bar: it reads, edits and runs code in the folder you have open, when you ask it
+to. It is there only while a plugin brings one and is turned on: Claude comes with swala, off until you turn it on
+(its switch in the Plugins view, or `"plugins": { "enabled": ["claude"] }`), and needs Claude's Agent Client Protocol
+adapter (`npm install -g @agentclientprotocol/claude-agent-acp`). Then `Ctrl+Alt+I`, View › Composer or the activity
+bar's robot shows it.
+
+An agent runs programs, so it starts only in a trusted folder (else the view offers Trust Folder). Start opens a
+session at the folder's root; an agent that wants you signed in first shows its ways of signing in as buttons. What
+it writes on stderr is in Output's `Agent: <name>` channel; if it stops, the view says why and offers Start Again,
+the transcript kept.
+
+The transcript shows your messages and the agent's (as Markdown), its thoughts folded (press one to read it), each
+tool call as a card (what kind, its title, its status in words: Waiting, Running, Done, Failed; and what it shows:
+text, a diff, a terminal), and its plan as a checklist. When the agent asks before acting, its question is a card
+outlined in the warning color with its choices as buttons, also said aloud; only you can answer, an agent or a
+remote client can't. Type in the box at the bottom: `Enter` sends, `Shift+Enter` starts a new line, `Escape` stops the
+turn (Send turns into Stop while the agent works, and Stop answers its questions as cancelled). The mode picker beside
+Send switches the agent's mode, once the agent agrees. New Session (the header's button, `new_composer_session`)
+starts it afresh. A screen reader hears the agent's newest words as a status, at most every 2 seconds.
+
+Files and terminals the agent asks swala for aren't given yet: an agent that can do without them works.
+
 ## Notebooks
 
 A Jupyter notebook (`.ipynb`, nbformat 4) opens as its cells: code cells as editors colored in the notebook's

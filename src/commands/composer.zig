@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: MIT
+//! The composer (#482's area; #514, E15 #508): the side bar's agent
+//! shown, a session started, a message sent, a turn stopped, a
+//! permission question answered (the person's alone), its mode picked,
+//! and its session read. Offered by the palette, the menus and the
+//! activity bar only while a plugin's composer is on (`Spec.shown`).
+
+const std = @import("std");
+const spec = @import("spec.zig");
+const Spec = spec.Spec;
+const Call = spec.Call;
+const Error = spec.Error;
+const View = @import("../view.zig").View;
+const composer = @import("../view/composer.zig");
+
+fn on(v: *const View) bool {
+    return composer.available(v);
+}
+
+pub const commands = [_]Spec{
+    .{
+        .name = "toggle_composer",
+        .title = "Toggle Composer",
+        .description = "Show the composer in the side bar (an agent that reads, edits and runs code in the folder at your request), or hide it.",
+        .run = spec.simple(toggle),
+        .keys = &.{"ctrl+alt+i"},
+        .in_fields = true,
+        .redraw = true,
+        .shown = on,
+    },
+    .{
+        .name = "new_composer_session",
+        .title = "New Composer Session",
+        .description = "Start the composer's agent afresh in the folder (a trusted one): the transcript starts over.",
+        .run = newSession,
+        // It starts a program: the person's, or an agent's in a trusted
+        // folder.
+        .who = .trusted_folder,
+        .redraw = true,
+        .shown = on,
+    },
+    .{
+        .name = "composer_send",
+        .title = null,
+        .description = "Send `text` to the composer's agent as a message (the session open, no turn running). Answers composer_session.",
+        .args = spec.schema(struct { text: []const u8 }),
+        .run = send,
+        .who = .trusted_folder,
+        .action = false,
+    },
+    .{
+        .name = "cancel_composer",
+        .title = "Stop Composer",
+        .description = "Stop the composer's turn running: the questions it waits on answered as cancelled.",
+        .run = spec.simple(cancel),
+        .redraw = true,
+        .shown = on,
+    },
+    .{
+        .name = "answer_permission",
+        .title = null,
+        .description = "Answer the composer's permission question `index` (from 0, as composer_session lists them) with its option `option` (an optionId). The person's alone: an agent answering another's question would let it do anything.",
+        .args = spec.schema(struct { index: u32, option: []const u8 }),
+        .run = answer,
+        .who = .person,
+        .action = false,
+    },
+    .{
+        .name = "select_composer_mode",
+        .title = null,
+        .description = "Switch the composer's agent to its mode `mode` (an id composer_session lists); the switch made once the agent answers. The person's alone: a mode can let the agent act without asking.",
+        .args = spec.schema(struct { mode: []const u8 }),
+        .run = selectMode,
+        .who = .person,
+        .action = false,
+    },
+    .{
+        .name = "composer_session",
+        .title = null,
+        .description = "The composer as JSON: whether one is on, the backends, the session's state (and why it ended), its mode and modes, the transcript (each entry's kind and text, or a tool call's title and status) and the permission questions waiting.",
+        .run = session,
+        .action = false,
+    },
+};
+
+fn toggle(v: *View) Error!void {
+    try composer.toggle(v);
+}
+
+fn cancel(v: *View) Error!void {
+    const c = v.composer orelse return;
+    try c.session.cancel();
+}
+
+fn refusal(c: Call, why: []const u8) Error!?[]const u8 {
+    return try std.fmt.allocPrint(c.arena, "{f}", .{std.json.fmt(.{ .done = false, .why = why }, .{})});
+}
+
+fn text(c: Call, key: []const u8) Error![]const u8 {
+    const x = c.args.get(key) orelse return error.BadArguments;
+    if (x != .string) return error.BadArguments;
+    return x.string;
+}
+
+fn newSession(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    if (!composer.available(v)) return refusal(c, "No composer is on");
+    const cm = try composer.of(v);
+    cm.session.stop();
+    if (try composer.start(v, c.arena)) |why| return refusal(c, why);
+    return try composer.json(v, c.arena);
+}
+
+fn send(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 1) return error.BadArguments;
+    const t = try text(c, "text");
+    if (!composer.available(v)) return refusal(c, "No composer is on");
+    if (try composer.send(v, c.arena, t)) |why| return refusal(c, why);
+    return try composer.json(v, c.arena);
+}
+
+fn answer(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 2) return error.BadArguments;
+    const i = c.args.get("index") orelse return error.BadArguments;
+    if (i != .integer or i.integer < 0) return error.BadArguments;
+    const cm = v.composer orelse return refusal(c, "No question is waiting");
+    cm.session.answerPermission(@intCast(i.integer), try text(c, "option")) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NotFound => refusal(c, "No such question or option"),
+    };
+    return try composer.json(v, c.arena);
+}
+
+fn selectMode(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 1) return error.BadArguments;
+    const cm = v.composer orelse return refusal(c, "No composer session");
+    cm.session.setMode(try text(c, "mode")) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NotReady => refusal(c, "No session open, or a switch still waits for its answer"),
+        error.NotFound => refusal(c, "The agent has no such mode"),
+    };
+    return try composer.json(v, c.arena);
+}
+
+fn session(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    return try composer.json(v, c.arena);
+}

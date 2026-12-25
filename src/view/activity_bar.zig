@@ -21,6 +21,8 @@ const top = [_]Item{
     .{ .label = "Search", .icon = icons.ui(.search), .action = .open_project_search },
     .{ .label = "Source Control", .icon = icons.ui(.source_control), .action = .toggle_source_control },
     .{ .label = "Run and Debug", .icon = zui.icons.lucide.bug_play, .action = .toggle_run_and_debug },
+    // Only while a composer is on (#514).
+    .{ .label = "Composer", .icon = zui.icons.lucide.bot, .action = .toggle_composer },
     .{ .label = "Plugins", .icon = zui.icons.lucide.blocks, .action = .show_plugins },
     .{ .label = "Problems", .icon = icons.ui(.problems), .action = .toggle_problems },
 };
@@ -39,6 +41,7 @@ fn isOpen(v: *const View, a: keymap.Action) ?bool {
         .toggle_explorer => v.explorer.shown,
         .toggle_source_control => v.scm.shown,
         .toggle_run_and_debug => v.debug_shown,
+        .toggle_composer => v.composer_shown,
         .show_plugins => v.plugins_shown,
         .open_project_search => v.project.open,
         .toggle_problems => v.problems.open,
@@ -67,8 +70,11 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
     defer f.endNode();
     var chosen: ?keymap.Action = null;
     const size = rect.w - lw;
+    var slots: usize = 0;
     for (top, 0..) |it, i| {
-        const r: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + @as(f32, @floatFromInt(i)) * size, .w = size, .h = size };
+        if (it.action == .toggle_composer and !@import("composer.zig").available(v)) continue;
+        const r: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + @as(f32, @floatFromInt(slots)) * size, .w = size, .h = size };
+        slots += 1;
         if (try button(v, f, r, it, i)) chosen = it.action;
     }
     // A button per plugin panel (#235), after the views; as many as fit
@@ -76,14 +82,14 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
     const panels = v.plugin_panels.list;
     var shown_panels: usize = 0;
     for (panels, 0..) |panel, i| {
-        const y = rect.y + @as(f32, @floatFromInt(top.len + i)) * size;
+        const y = rect.y + @as(f32, @floatFromInt(slots + i)) * size;
         if (y + size > rect.y + rect.h - @as(f32, @floatFromInt(bottom.len)) * size) break;
         if (try panelButton(f, .{ .x = rect.x, .y = y, .w = size, .h = size }, panel.title, v.plugin_panels.shown == i, top.len + bottom.len + i)) v.plugin_panels.toggle(i);
         shown_panels += 1;
     }
     for (bottom, 0..) |it, i| {
         const r: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + rect.h - @as(f32, @floatFromInt(bottom.len - i)) * size, .w = size, .h = size };
-        if (r.y < rect.y + @as(f32, @floatFromInt(top.len + shown_panels)) * size) continue; // no room
+        if (r.y < rect.y + @as(f32, @floatFromInt(slots + shown_panels)) * size) continue; // no room
         if (try button(v, f, r, it, top.len + i)) chosen = it.action;
     }
     return chosen;

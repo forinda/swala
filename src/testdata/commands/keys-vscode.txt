@@ -9,6 +9,7 @@ Ctrl+4	focus_group_4
 Ctrl+A	{"select_all":{}}
 Ctrl+Alt+A	stage_change
 Ctrl+Alt+Down	{"add_cursor":{"up":false}}
+Ctrl+Alt+I	toggle_composer
 Ctrl+Alt+Up	{"add_cursor":{"up":true}}
 Ctrl+Alt+Z	revert_change
 Ctrl+B	toggle_explorer
@@ -223,6 +224,7 @@ shortcut switch_tab	Ctrl+Tab
 shortcut switch_tab_back	Ctrl+Shift+Tab
 shortcut title_case	Ctrl+K T
 shortcut toggle_breakpoint	F9
+shortcut toggle_composer	Ctrl+Alt+I
 shortcut toggle_debug_console	Ctrl+Shift+Y
 shortcut toggle_explorer	Ctrl+B
 shortcut toggle_output	Ctrl+K Ctrl+H

@@ -6,6 +6,7 @@ add_cursor	Add Cursor Below
 add_next_match	Add Next Occurrence
 add_watch	Add Watch Expression…
 align_selections	Align Selections
+cancel_composer	Stop Composer
 clear_debug_console	Clear Debug Console
 close_all_tabs	Close All Tabs
 close_other_tabs	Close Other Tabs
@@ -45,6 +46,7 @@ lower_case	Lower Case
 manage_remotes	Git: Manage Remotes…
 markdown_preview	Open Markdown Preview to the Side
 markdown_preview_toggle	Toggle Markdown Preview
+new_composer_session	New Composer Session
 new_file	New File
 new_file_in_explorer	Explorer: New File
 new_folder_in_explorer	Explorer: New Folder
@@ -142,6 +144,7 @@ switch_worktree	Switch Worktree…
 sync	Git: Sync
 title_case	Title Case
 toggle_breakpoint	Toggle Breakpoint
+toggle_composer	Toggle Composer
 toggle_conceal	Toggle Concealed Values
 toggle_debug_console	Toggle Debug Console
 toggle_explorer	Toggle Explorer

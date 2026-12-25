@@ -40,6 +40,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `F10`, `F11`, `Shift+F11` | Step over, into, out (`step_over`, `step_into`, `step_out`); with nothing being debugged F10 is the menu bar's, and while debugging the menu bar's keys are off |
 | `Ctrl+Shift+D` | The Run and Debug view (`toggle_run_and_debug`) |
 | `Ctrl+Shift+Y` | The Debug Console (`toggle_debug_console`) |
+| `Ctrl+Alt+I` | The composer (`toggle_composer`), while a plugin's composer is on |
 | `F12` | Go to definition (`go_to_definition`); also Ctrl+click on a name. Holding Ctrl over a name underlines it and shows its definition's first lines in a card |
 | `Alt+F12` | Peek at the definition (`peek_definition`): its lines in a panel below the caret's line, the file left as it is; the arrows and the wheel scroll it, Enter or a double click goes there, Escape closes it |
 | `Ctrl+K Ctrl+I` | What's at the caret (`show_hover`) |

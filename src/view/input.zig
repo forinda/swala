@@ -674,6 +674,7 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
     if (v.outline_shown) {
         v.outline_shown = false;
         v.debug_shown = false;
+        v.composer_shown = false;
         if (v.explorer.shown) return;
     }
     // The Plugins view (#348) too.
@@ -684,6 +685,7 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
     // The Run and Debug view (#326) too.
     if (v.debug_shown) {
         v.debug_shown = false;
+        v.composer_shown = false;
         if (v.explorer.shown) return;
     }
     // Search (#488) too.
@@ -703,6 +705,7 @@ fn showExplorer(v: *View) Editor.Error!bool {
     v.scm.shown = false;
     v.outline_shown = false;
     v.debug_shown = false;
+    v.composer_shown = false;
     v.plugins_shown = false;
     v.project.open = false;
     if (!v.explorer.shown) try toggleExplorer(v);
@@ -736,6 +739,7 @@ pub fn focusExplorer(v: *View) Editor.Error!void {
     v.scm.shown = false;
     v.outline_shown = false;
     v.debug_shown = false;
+    v.composer_shown = false;
     v.plugins_shown = false;
     v.project.open = false;
     if (!v.explorer.shown) try toggleExplorer(v);
@@ -1198,6 +1202,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     v.review.stale = true;
     v.outline_shown = false;
     v.debug_shown = false;
+    v.composer_shown = false;
     v.plugins_shown = false;
     v.project.open = false;
     const io = if (v.project.background) |bg| bg.io else null;
@@ -1306,19 +1311,27 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         },
     }
     // The commands, then a "Show <Title>" per plugin panel (#235).
+    // Those offered now (`Spec.shown`, #514).
     const panels = v.plugin_panels.list;
-    const items = try f.arena.alloc(zui.widgets.PaletteItem, commands.palette.len + panels.len);
-    for (commands.palette, items[0..commands.palette.len]) |c, *it| {
+    const offered = try f.arena.alloc(usize, commands.palette.len);
+    var n_offered: usize = 0;
+    for (commands.palette, 0..) |c, k| if (c.shown == null or c.shown.?(v)) {
+        offered[n_offered] = k;
+        n_offered += 1;
+    };
+    const items = try f.arena.alloc(zui.widgets.PaletteItem, n_offered + panels.len);
+    for (offered[0..n_offered], items[0..n_offered]) |k, *it| {
+        const c = commands.palette[k];
         const buf = try f.arena.alloc(u8, 128);
         it.* = .{ .label = c.title, .detail = v.keymap.shortcut(buf, c.name) orelse "" };
     }
-    for (panels, items[commands.palette.len..]) |p, *it| it.* = .{ .label = try std.fmt.allocPrint(f.arena, "Show {s}", .{p.title}) };
+    for (panels, items[n_offered..]) |p, *it| it.* = .{ .label = try std.fmt.allocPrint(f.arena, "Show {s}", .{p.title}) };
     const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = "Run a command", .return_focus = v.palette_return }) orelse return false;
-    if (chosen >= commands.palette.len) {
-        v.plugin_panels.show(chosen - commands.palette.len);
+    if (chosen >= n_offered) {
+        v.plugin_panels.show(chosen - n_offered);
         return false;
     }
-    const name = commands.palette[chosen].name;
+    const name = commands.palette[offered[chosen]].name;
     if (PromptKind.named(name)) |kind| {
         v.prompt.show(kind);
         v.prompt.focus_field = true;
@@ -1358,7 +1371,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     // The shown file's server's: Go's language items follow it.
     const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
-    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab == .problems, .output_shown = v.problems.open and v.problems.tab == .output, .console_shown = v.problems.open and v.problems.tab == .debug_console, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .panel_shown = v.dock.open, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown })) |entry| switch (entry) {
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab == .problems, .output_shown = v.problems.open and v.problems.tab == .output, .console_shown = v.problems.open and v.problems.tab == .debug_console, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .panel_shown = v.dock.open, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown, .composer = @import("composer.zig").available(v), .composer_shown = v.composer_shown })) |entry| switch (entry) {
         .action => |a| if (!v.text_keys and menu_bar.editOp(entry) != null) {
             // Edit's Cut, Paste… for the field with the keys.
             f.edit(menu_bar.editOp(entry).?);

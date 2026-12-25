@@ -1,0 +1,861 @@
+// SPDX-License-Identifier: MIT
+
+//! The composer (#514, E15 #508): an agent in the side bar, in the
+//! explorer's place (`toggle_composer` Ctrl+Alt+I, View › Composer, the
+//! activity bar's button; all of them only while a plugin's composer is
+//! on, `available`). Started as a debugger is: the plugin's program, in
+//! the folder's merged environment (`Servers.launch`), its own copy run
+//! by Node for `runtime: node`; only in a trusted folder (else Trust
+//! Folder). Its session (`acp/Session.zig`) opens at the folder's root;
+//! sign-in methods are buttons when the agent asks for one; its stderr
+//! goes to Output's "Agent: <title>"; its end is said, with Start Again.
+//!
+//! The view: a header (the backend when there are several, New Session),
+//! the transcript laid out by height (only what's in view drawn): the
+//! person's messages and the agent's as Markdown, thoughts folded, tool
+//! calls as cards (kind, title, status as a chip of an icon and words;
+//! content: text, a diff in the diff colors, a terminal), the plan as a
+//! checklist, and permission questions as cards outlined in the warning
+//! color with the agent's options as buttons, said as alerts. Under it
+//! the message box ("Message <title>"): Enter sends, Shift+Enter a new
+//! line, Escape stops the turn (Send turns Stop); the mode picker beside
+//! Send. New agent text is said as a status, at most every `announce_ms`.
+//! https://agentclientprotocol.com/protocol/v1/overview
+// ponytail: the transcript is laid out again whenever it changes (its
+// entries are bounded by `Thread.Limits`); kept per entry if long
+// transcripts show it.
+
+const std = @import("std");
+const zui = @import("zui");
+const w = zui.widgets;
+const lucide = zui.icons.lucide;
+const View = @import("../view.zig").View;
+const Session = @import("../acp/Session.zig");
+const Thread = @import("../acp/Thread.zig");
+const Client = @import("../acp/Client.zig");
+const config = @import("../config.zig");
+const md = @import("../markdown.zig");
+const md_blocks = @import("../markdown_blocks.zig");
+const diff_colors = @import("../diff_colors.zig");
+const keymap = @import("../keymap.zig");
+const log = std.log.scoped(.acp);
+
+const Rect = zui.DrawList.Rect;
+
+/// The agent's text said at most this often, in milliseconds.
+pub const announce_ms = 2000;
+/// A diff's lines shown, at most, each side.
+pub const max_diff_lines = 40;
+
+/// A composer: its session and what the view keeps.
+pub const Composer = struct {
+    session: Session,
+    /// Which of `Config.composers` runs (or will).
+    backend: usize = 0,
+    /// The backend the session runs: its plugin's id, a NUL, its name
+    /// (`keyOf`); empty when none fit, which `stillHome` refuses.
+    ran: [256]u8 = undefined,
+    ran_len: usize = 0,
+    /// The message box.
+    input: std.ArrayList(u8) = .empty,
+    history: ?w.TextHistory = null,
+    /// The box's id last frame, for its keys (Enter, Escape).
+    input_id: zui.Id = .none,
+    /// Give the box the keys next frame.
+    focus_input: bool = false,
+    /// How the program ran (#151), for Output and the status.
+    tool: Client.Tool = .{},
+    /// Tests start the fake agent here.
+    launcher: ?Client.Launch = null,
+    /// Thoughts opened, by entry index.
+    open_thoughts: std.AutoHashMapUnmanaged(usize, void) = .empty,
+    /// Each item's top, laid out at `laid_w` for `laid_gen`.
+    tops: std.ArrayList(f32) = .empty,
+    height: f32 = 0,
+    laid_w: f32 = -1,
+    laid_gen: u64 = std.math.maxInt(u64),
+    /// Keep the transcript at its end while it was there.
+    at_end: bool = true,
+    /// The agent text said last, and when.
+    said: std.ArrayList(u8) = .empty,
+    said_ms: i64 = -announce_ms,
+    /// Permission questions already said as alerts.
+    alerted: usize = 0,
+    /// The descriptors watched (`flush`).
+    watched_from: i32 = -1,
+    watched_to: i32 = -1,
+    watched_err: i32 = -1,
+
+    fn deinit(c: *Composer, gpa: std.mem.Allocator) void {
+        c.session.deinit();
+        c.input.deinit(gpa);
+        if (c.history) |*h| h.deinit();
+        c.open_thoughts.deinit(gpa);
+        c.tops.deinit(gpa);
+        c.said.deinit(gpa);
+    }
+};
+
+/// The view's composer, made on first use.
+pub fn of(v: *View) error{OutOfMemory}!*Composer {
+    if (v.composer) |c| return c;
+    const gpa = v.editor.gpa;
+    const c = try gpa.create(Composer);
+    c.* = .{ .session = .init(gpa) };
+    v.composer = c;
+    return c;
+}
+
+/// Frees it, the agent stopped.
+pub fn deinit(v: *View) void {
+    const c = v.composer orelse return;
+    c.deinit(v.editor.gpa);
+    v.editor.gpa.destroy(c);
+    v.composer = null;
+}
+
+/// The composers enabled plugins bring, the default first.
+pub fn backends(v: *const View) []const config.ComposerOf {
+    return if (v.files) |x| x.config.composers else &.{};
+}
+
+/// Whether there's a composer to show: one plugin's is on.
+pub fn available(v: *const View) bool {
+    return backends(v).len > 0;
+}
+
+/// The backend chosen, or null when none is on.
+fn chosen(v: *const View, c: *const Composer) ?config.ComposerOf {
+    const list = backends(v);
+    if (list.len == 0) return null;
+    return list[@min(c.backend, list.len - 1)];
+}
+
+/// What the composer's title is: the backend's, else its name.
+fn titleOf(b: config.ComposerOf) []const u8 {
+    return if (b.composer.title.len > 0) b.composer.title else b.composer.name;
+}
+
+/// Output's channel for it.
+fn channel(arena: std.mem.Allocator, b: config.ComposerOf) error{OutOfMemory}![]const u8 {
+    return std.fmt.allocPrint(arena, "Agent: {s}", .{titleOf(b)});
+}
+
+/// `toggle_composer`: shown in the side bar (the others hidden), the
+/// box given the keys; or hidden.
+pub fn toggle(v: *View) error{OutOfMemory}!void {
+    if (v.composer_shown) {
+        v.composer_shown = false;
+        return;
+    }
+    try show(v);
+}
+
+pub fn show(v: *View) error{OutOfMemory}!void {
+    if (!available(v)) return v.say(.info, "No composer is on: turn on a plugin that brings one (Claude, in the Plugins view)", .{});
+    v.hideSideViews();
+    v.composer_shown = true;
+    (try of(v)).focus_input = true;
+}
+
+/// Whether the agent's session still runs where it may: the folder it
+/// started in still open and trusted, its backend still on.
+fn stillHome(v: *View, c: *Composer) bool {
+    if (!trusted(v) or !std.mem.eql(u8, c.session.cwd.items, v.project.root) or c.ran_len == 0) return false;
+    for (backends(v)) |b| {
+        var buf: [256]u8 = undefined;
+        if (std.mem.eql(u8, keyOf(&buf, b) catch continue, c.ran[0..c.ran_len])) return true;
+    }
+    return false;
+}
+
+fn keyOf(buf: *[256]u8, b: config.ComposerOf) error{NoSpaceLeft}![]const u8 {
+    return std.fmt.bufPrint(buf, "{s}\x00{s}", .{ b.plugin.id, b.composer.name });
+}
+
+/// Whether the folder is one the agent may run in.
+fn trusted(v: *View) bool {
+    return v.hasProject() and v.trust.trusts(v.project.root);
+}
+
+/// Starts the chosen backend in the folder; why not, in words (in
+/// `arena`), else null.
+pub fn start(v: *View, arena: std.mem.Allocator) error{OutOfMemory}!?[]const u8 {
+    const c = try of(v);
+    const b = chosen(v, c) orelse return "No composer is on";
+    if (!v.hasProject()) return "Open a folder first: an agent works in one";
+    if (!trusted(v)) return try std.fmt.allocPrint(arena, "{s} runs programs in the folder: trust it first (Trust Folder)", .{titleOf(b)});
+    if (c.session.state != .idle) return null;
+    var launcher: Client.Launch = c.launcher orelse if (v.servers) |s| s.launch else return "Agents can't be started here";
+    const argv = b.composer.command;
+    c.tool = .{};
+    if (argv.len > 0 and std.fs.path.isAbsolute(argv[0])) {
+        // The plugin's own copy: PATH's wins; a Node program run by the
+        // Node the servers use.
+        c.tool.bundled = true;
+        if (b.composer.runtime == .node) if (v.servers) |s| {
+            c.tool.node = s.nodePath();
+        };
+    }
+    launcher.tool = &c.tool;
+    _ = c.open_thoughts.clearRetainingCapacity();
+    c.laid_gen = std.math.maxInt(u64);
+    c.alerted = 0;
+    c.at_end = true;
+    c.ran_len = if (keyOf(&c.ran, b)) |k| k.len else |_| 0;
+    c.session.start(launcher, argv, v.project.root, titleOf(b)) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.Busy => null,
+        error.NotFound, error.NotThere => if (b.composer.install_hint.len > 0)
+            try std.fmt.allocPrint(arena, "{s} isn't installed: {s}", .{ std.fs.path.basename(argv[0]), b.composer.install_hint })
+        else
+            try std.fmt.allocPrint(arena, "{s} isn't installed", .{std.fs.path.basename(argv[0])}),
+        error.Failed => try std.fmt.allocPrint(arena, "{s} couldn't be started", .{std.fs.path.basename(argv[0])}),
+    };
+    return null;
+}
+
+/// `start`, what stopped it said.
+pub fn startSaid(v: *View, arena: std.mem.Allocator) error{OutOfMemory}!void {
+    if (try start(v, arena)) |why| v.say(.warning, "{s}", .{why});
+}
+
+/// `new_composer_session`: the agent stopped and started afresh.
+pub fn newSession(v: *View, arena: std.mem.Allocator) error{OutOfMemory}!void {
+    const c = try of(v);
+    c.session.stop();
+    try startSaid(v, arena);
+}
+
+/// Sends the box's text (or `text`), starting the agent first when it
+/// isn't on; why not, in words.
+pub fn send(v: *View, arena: std.mem.Allocator, text: ?[]const u8) error{OutOfMemory}!?[]const u8 {
+    const c = try of(v);
+    const body = std.mem.trim(u8, text orelse c.input.items, " \t\r\n");
+    if (body.len == 0) return "Type a message first";
+    if (c.session.state == .prompting) return "The agent is still working: wait, or Stop it";
+    if (c.session.state != .ready) return "The agent isn't ready yet";
+    if (!stillHome(v, c)) return "The agent's folder is closed or no longer trusted";
+    c.session.send(body) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NotReady => "The agent isn't ready yet",
+        error.TooLarge => "The message is too long",
+    };
+    if (text == null) {
+        c.input.clearRetainingCapacity();
+        if (c.history) |*h| h.clear();
+    }
+    c.at_end = true;
+    _ = arena;
+    return null;
+}
+
+/// Each frame, before the view: what the agent said taken in, notices
+/// said, its stderr into Output.
+pub fn poll(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
+    const c = v.composer orelse return;
+    const s = &c.session;
+    if (s.state == .idle and s.client.state == .dead and s.said.items.len == 0) return;
+    if (s.state != .idle and !stillHome(v, c)) {
+        s.stop();
+        v.say(.warning, "{s} was stopped: its folder is closed or no longer trusted", .{s.title.items});
+    }
+    try s.poll(f.time_ms, f.arena);
+    if (s.client.err >= 0) s.client.readErrors();
+    if (s.client.errors.items.len > 0) {
+        if (v.output) |o| if (chosen(v, c)) |b| o.append(try channel(f.arena, b), s.client.errors.items);
+        s.client.errors.clearRetainingCapacity();
+    }
+    var said: std.ArrayList(Session.Said) = .empty;
+    try s.takeSaid(&said, f.arena);
+    const title = s.title.items;
+    for (said.items) |x| switch (x) {
+        // The box takes the keys: what's typed next is the message.
+        .opened => c.focus_input = true,
+        .turn_ended => |stop| switch (stop) {
+            .refusal => v.say(.warning, "{s} refused to go on", .{title}),
+            .max_tokens, .max_turn_requests => v.say(.warning, "{s} stopped: it reached its limit", .{title}),
+            else => {},
+        },
+        .failed => |why| v.say(.warning, "{s}: {s}", .{ title, why }),
+        .ended => |why| v.say(.warning, "{s} stopped: {s}", .{ title, why }),
+    };
+    // A new question said as an alert (once each).
+    if (s.permissions.items.len > c.alerted) {
+        const p = s.permissions.items[s.permissions.items.len - 1];
+        v.say(.warning, "{s} asks: {s}", .{ title, p.title });
+    }
+    c.alerted = s.permissions.items.len;
+    if (s.state != .idle) f.redrawIn(announce_ms);
+}
+
+/// After the view: the agent's ends watched, so what it writes wakes
+/// the window.
+pub fn flush(v: *View, f: *zui.Ui.Frame) void {
+    const c = v.composer orelse return;
+    const sources = f.sources orelse return;
+    const cl = &c.session.client;
+    const live = cl.state != .dead;
+    watch(sources, &c.watched_from, if (live) cl.from else -1, .{ .readable = true });
+    watch(sources, &c.watched_err, if (live) cl.err else -1, .{ .readable = true });
+    watch(sources, &c.watched_to, if (live and cl.wantsWrite() and cl.to != cl.from) cl.to else -1, .{ .writable = true });
+}
+
+fn watch(sources: *zui.Sources, at: *i32, fd: i32, how: zui.Sources.Ready) void {
+    if (at.* == fd) return;
+    if (at.* >= 0) sources.unwatchFd(at.*);
+    at.* = -1;
+    if (fd >= 0) if (sources.watchFd(fd, how)) |_| {
+        at.* = fd;
+    } else |e| log.warn("the agent isn't watched: {t}", .{e});
+}
+
+// --- the transcript's items
+
+const Item = union(enum) {
+    entry: usize,
+    plan,
+    permission: usize,
+};
+
+fn items(arena: std.mem.Allocator, s: *const Session) error{OutOfMemory}![]Item {
+    var out: std.ArrayList(Item) = .empty;
+    for (0..s.thread.entries.items.len) |i| try out.append(arena, .{ .entry = i });
+    if (s.thread.plan.len > 0) try out.append(arena, .plan);
+    for (0..s.permissions.items.len) |i| try out.append(arena, .{ .permission = i });
+    return out.items;
+}
+
+const Look = struct {
+    pad: f32,
+    gap: f32,
+    line: f32,
+    size: f32,
+    diff: diff_colors.Colors,
+    md: md_blocks.Options,
+};
+
+/// An item's words, read aloud.
+fn itemLabel(arena: std.mem.Allocator, s: *const Session, it: Item) error{OutOfMemory}![]const u8 {
+    return switch (it) {
+        .entry => |i| blk: {
+            const e = s.thread.entries.items[i];
+            break :blk switch (e.kind) {
+                .user => try std.fmt.allocPrint(arena, "You: {s}", .{e.text.items}),
+                .agent => try std.fmt.allocPrint(arena, "{s}: {s}", .{ s.title.items, e.text.items }),
+                .thought => "Thought",
+                .tool => if (e.tool) |t| try std.fmt.allocPrint(arena, "{s}, {s}", .{ t.title, statusWords(t.status) }) else "Tool call",
+            };
+        },
+        .plan => "Plan",
+        .permission => |i| try std.fmt.allocPrint(arena, "{s} asks: {s}", .{ s.title.items, s.permissions.items[i].title }),
+    };
+}
+
+fn statusWords(st: Thread.Status) []const u8 {
+    return switch (st) {
+        .pending => "Waiting",
+        .in_progress => "Running",
+        .completed => "Done",
+        .failed => "Failed",
+    };
+}
+
+fn statusIcon(st: Thread.Status) zui.icons.Icon {
+    return switch (st) {
+        .pending => lucide.clock,
+        .in_progress => lucide.loader,
+        .completed => lucide.circle_check,
+        .failed => lucide.circle_x,
+    };
+}
+
+fn kindIcon(k: Thread.ToolKind) zui.icons.Icon {
+    return switch (k) {
+        .read => lucide.file_text,
+        .edit => lucide.file_pen,
+        .delete => lucide.trash_2,
+        .move => lucide.move,
+        .search => lucide.search,
+        .execute => lucide.terminal,
+        .think => lucide.brain,
+        .fetch => lucide.globe,
+        .switch_mode, .other => lucide.sparkles,
+    };
+}
+
+/// `text` wrapped at `width`: its height.
+fn wrapped(f: *zui.Ui.Frame, text: []const u8, width: f32) error{OutOfMemory}!f32 {
+    const ct = try w.labelContent(f, text, .{ .wrap = true });
+    return ct.height(ct.ctx, width);
+}
+
+/// Item `it` at `x`, `y`, `width` wide: its height; drawn when `paint`.
+fn drawItem(v: *View, f: *zui.Ui.Frame, cm: *Composer, it: Item, x: f32, y: f32, width: f32, l: Look, comptime paint: bool) !f32 {
+    const s = &cm.session;
+    const c = f.theme.colors;
+    const inner = width - 2 * l.pad;
+    switch (it) {
+        .entry => |i| {
+            const e = &s.thread.entries.items[i];
+            switch (e.kind) {
+                .user, .agent => {
+                    const blocks = try md.parse(f.arena, e.text.items);
+                    const head = if (e.kind == .user) "You" else s.title.items;
+                    var h = l.line;
+                    if (paint) try w.label(f, .{ .x = x + l.pad, .y = y, .w = inner, .h = l.line }, head, .{ .color = c.text_muted });
+                    const body_h = if (blocks.len == 0) l.line else try md_blocks.height(f, blocks, inner, l.md);
+                    if (paint) {
+                        if (e.kind == .user) try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = y + h, .w = width, .h = body_h + l.pad }, .color = c.control, .radius = .all(f.theme.radii.sm * f.scale) } });
+                        _ = try md_blocks.draw(f, blocks, x + l.pad, y + h + l.pad / 2, inner, l.md);
+                    }
+                    h += body_h + l.pad;
+                    return h;
+                },
+                .thought => {
+                    const open = cm.open_thoughts.contains(i);
+                    if (paint) {
+                        const r: Rect = .{ .x = x, .y = y, .w = width, .h = l.line };
+                        if (try w.button(f, @src(), r, if (open) "Thought ▾" else "Thought ▸", .{ .key = i, .variant = .flat })) {
+                            if (open) _ = cm.open_thoughts.remove(i) else try cm.open_thoughts.put(v.editor.gpa, i, {});
+                            cm.laid_gen = std.math.maxInt(u64);
+                        }
+                    }
+                    if (!open) return l.line;
+                    const blocks = try md.parse(f.arena, e.text.items);
+                    const body_h = if (blocks.len == 0) 0 else try md_blocks.height(f, blocks, inner, l.md);
+                    if (paint) _ = try md_blocks.draw(f, blocks, x + l.pad, y + l.line, inner, l.md);
+                    return l.line + body_h;
+                },
+                .tool => {
+                    const t = e.tool orelse return 0;
+                    var h: f32 = l.pad / 2;
+                    // Kind, title, status chip.
+                    if (paint) {
+                        try w.icon(f, .{ .x = x + l.pad, .y = y + h, .w = l.line, .h = l.line }, kindIcon(t.kind), .{ .color = c.text_muted });
+                        const chip = statusWords(t.status);
+                        const cw = @ceil(zui.text.width(f.faces, chip, l.size)) + l.line + l.pad;
+                        const tx = x + l.pad + l.line + l.pad / 2;
+                        try w.label(f, .{ .x = tx, .y = y + h, .w = @max(0, width - (tx - x) - cw - l.pad), .h = l.line }, t.title, .{});
+                        const chip_x = x + width - l.pad - cw;
+                        const tone = if (t.status == .failed) c.invalid else c.text_muted;
+                        try w.icon(f, .{ .x = chip_x, .y = y + h, .w = l.line, .h = l.line }, statusIcon(t.status), .{ .color = tone });
+                        try w.label(f, .{ .x = chip_x + l.line, .y = y + h, .w = cw - l.line, .h = l.line }, chip, .{ .color = tone });
+                    }
+                    h += l.line;
+                    for (t.content) |ct| switch (ct) {
+                        .text => |txt| {
+                            const blocks = try md.parse(f.arena, txt);
+                            const bh = if (blocks.len == 0) 0 else try md_blocks.height(f, blocks, inner, l.md);
+                            if (paint) _ = try md_blocks.draw(f, blocks, x + l.pad, y + h, inner, l.md);
+                            h += bh;
+                        },
+                        .diff => |d| {
+                            // The whole path: a file outside the folder
+                            // shows as one.
+                            const ph = @max(l.line, @ceil(try wrapped(f, d.path, inner)));
+                            if (paint) try w.label(f, .{ .x = x + l.pad, .y = y + h, .w = inner, .h = ph }, d.path, .{ .color = c.text_muted, .wrap = true });
+                            h += ph;
+                            h += try diffLines(f, d.old orelse "", '-', l.diff.removed_line, x, y + h, width, l, paint);
+                            h += try diffLines(f, d.new, '+', l.diff.added_line, x, y + h, width, l, paint);
+                        },
+                        .terminal => |id| {
+                            if (paint) try w.label(f, .{ .x = x + l.pad, .y = y + h, .w = inner, .h = l.line }, try std.fmt.allocPrint(f.arena, "Terminal {s}", .{id}), .{ .color = c.text_muted });
+                            h += l.line;
+                        },
+                    };
+                    h += l.pad / 2;
+                    if (paint) try f.draw(.{ .border = .{ .bounds = .{ .x = x, .y = y, .w = width, .h = h }, .color = c.border, .width = @max(1, @round(f.scale)), .radius = .all(f.theme.radii.sm * f.scale) } });
+                    return h;
+                },
+            }
+        },
+        .plan => {
+            var h = l.line;
+            if (paint) try w.label(f, .{ .x = x + l.pad, .y = y, .w = inner, .h = l.line }, "Plan", .{ .color = c.text_muted });
+            for (s.thread.plan) |st| {
+                if (paint) {
+                    const mark = switch (st.status) {
+                        .completed => lucide.square_check,
+                        .in_progress => lucide.square_dot,
+                        else => lucide.square,
+                    };
+                    try f.beginNode(.{ .role = .checkbox, .label = st.text, .checked = st.status == .completed, .checkable = true, .bounds = .{ .x = x, .y = y + h, .w = width, .h = l.line } });
+                    defer f.endNode();
+                    try w.icon(f, .{ .x = x + l.pad, .y = y + h, .w = l.line, .h = l.line }, mark, .{ .color = if (st.status == .completed) c.accent else c.text_muted });
+                    try w.label(f, .{ .x = x + l.pad + l.line + l.pad / 2, .y = y + h, .w = @max(0, inner - l.line - l.pad / 2), .h = l.line }, st.text, .{});
+                }
+                h += l.line;
+            }
+            return h;
+        },
+        .permission => |i| {
+            const p = s.permissions.items[i];
+            var h = l.pad;
+            // The whole question, over as many lines as it takes: what's
+            // allowed is never cut short beside its buttons.
+            const th = @max(l.line, @ceil(try wrapped(f, p.title, inner)));
+            if (paint) try w.label(f, .{ .x = x + l.pad, .y = y + h, .w = inner, .h = th }, p.title, .{ .wrap = true });
+            h += th + l.pad / 2;
+            // The options, as many a row as fit.
+            const bh = w.controlHeight(f);
+            var bx = x + l.pad;
+            for (p.options, 0..) |o, k| {
+                const bw = @min(inner, @ceil(zui.text.width(f.faces, o.name, l.size)) + 4 * l.pad);
+                if (bx > x + l.pad and bx + bw > x + l.pad + inner) {
+                    bx = x + l.pad;
+                    h += bh + l.pad / 2;
+                }
+                if (paint) {
+                    const allow = std.mem.startsWith(u8, o.kind, "allow");
+                    if (try w.button(f, @src(), .{ .x = bx, .y = y + h, .w = bw, .h = bh }, o.name, .{ .key = i * 64 + k, .kind = if (allow and k == 0) .primary else .normal })) {
+                        // The person's answer: this is their window.
+                        s.answerPermission(i, o.id) catch |e| switch (e) {
+                            error.OutOfMemory => return error.OutOfMemory,
+                            error.NotFound => {},
+                        };
+                        cm.laid_gen = std.math.maxInt(u64);
+                        cm.focus_input = true;
+                        return h + bh + l.pad;
+                    }
+                }
+                bx += bw + l.pad / 2;
+            }
+            h += bh + l.pad;
+            if (paint) try f.draw(.{ .border = .{ .bounds = .{ .x = x, .y = y, .w = width, .h = h }, .color = f.theme.colors.warningColor(), .width = @max(2, @round(2 * f.scale)), .radius = .all(f.theme.radii.sm * f.scale) } });
+            return h;
+        },
+    }
+}
+
+/// A side of a diff, a line a row (at most `max_diff_lines`).
+fn diffLines(f: *zui.Ui.Frame, text: []const u8, sign: u8, fill: zui.Color, x: f32, y: f32, width: f32, l: Look, comptime paint: bool) !f32 {
+    if (text.len == 0) return 0;
+    var h: f32 = 0;
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
+    var n: usize = 0;
+    while (it.next()) |line| : (n += 1) {
+        if (n == max_diff_lines) {
+            if (paint) try w.label(f, .{ .x = x + l.pad, .y = y + h, .w = width - 2 * l.pad, .h = l.line }, "…", .{ .color = f.theme.colors.text_muted });
+            return h + l.line;
+        }
+        if (paint) {
+            try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = y + h, .w = width, .h = l.line }, .color = fill } });
+            try w.label(f, .{ .x = x + l.pad, .y = y + h, .w = width - 2 * l.pad, .h = l.line }, try std.fmt.allocPrint(f.arena, "{c} {s}", .{ sign, line }), .{});
+        }
+        h += l.line;
+    }
+    return h;
+}
+
+/// The composer in `rect`.
+pub fn build(v: *View, f: *zui.Ui.Frame, rect: Rect) !void {
+    const cm = try of(v);
+    const s = &cm.session;
+    const c = f.theme.colors;
+    const sc_ = f.scale;
+    const ch = w.controlHeight(f);
+    const pad = @round(8 * sc_);
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
+    const b = chosen(v, cm) orelse {
+        try w.label(f, .{ .x = rect.x + pad, .y = rect.y + pad, .w = rect.w - 2 * pad, .h = ch }, "No composer is on", .{ .color = c.text_muted });
+        return;
+    };
+    const title = titleOf(b);
+    var y = rect.y;
+    // The header: the backend, New Session.
+    {
+        const list = backends(v);
+        const nw = ch;
+        const hr: Rect = .{ .x = rect.x + pad, .y = y, .w = @max(0, rect.w - 3 * pad - nw), .h = ch };
+        if (list.len > 1) {
+            const names = try f.arena.alloc([]const u8, list.len);
+            for (list, names) |x, *n| n.* = titleOf(x);
+            var sel = @min(cm.backend, list.len - 1);
+            if (try w.dropdown(f, @src(), hr, names, &sel, .{ .label = "Composer" }) and sel != cm.backend) {
+                cm.backend = sel;
+                s.stop();
+            }
+        } else try w.label(f, hr, title, .{});
+        if (try w.iconButton(f, @src(), .{ .x = rect.x + rect.w - pad - nw, .y = y, .w = nw, .h = nw }, lucide.message_square_plus, "New Session", .{ .variant = .flat })) {
+            v.menu_action = keymap.Keymap.actionOf(f.arena, .{ .string = "new_composer_session" }) catch null;
+        }
+        try w.tooltip(f, @src(), .{ .x = rect.x + rect.w - pad - nw, .y = y, .w = nw, .h = nw }, "New Session", .{});
+        y += ch + pad;
+    }
+    // The box and its row at the bottom.
+    const box_h = @round(ch * 2.5);
+    const bottom = rect.y + rect.h - pad - ch - pad / 2 - box_h;
+    const area: Rect = .{ .x = rect.x, .y = y, .w = rect.w, .h = @max(0, bottom - pad - y) };
+    // What's in place of a transcript before a session is open.
+    switch (s.state) {
+        .idle, .starting, .opening, .signing_in => if (s.thread.entries.items.len == 0 or s.state != .idle) {
+            try place(v, f, cm, b, .{ .x = area.x + pad, .y = area.y, .w = area.w - 2 * pad, .h = area.h });
+        } else try transcript(v, f, cm, area),
+        else => try transcript(v, f, cm, area),
+    }
+    if (s.state == .idle and s.thread.entries.items.len > 0) {
+        // Ended: the transcript stays, Start Again over its foot.
+        const why = s.why();
+        const r: Rect = .{ .x = rect.x + pad, .y = area.y + area.h - ch, .w = rect.w - 2 * pad, .h = ch };
+        try f.draw(.{ .rect = .{ .bounds = r, .color = c.surface } });
+        const bw = @ceil(zui.text.width(f.faces, "Start Again", f.theme.text_sizes.body * sc_)) + 4 * pad;
+        if (why.len > 0) try w.label(f, .{ .x = r.x, .y = r.y, .w = @max(0, r.w - bw - pad), .h = ch }, try std.fmt.allocPrint(f.arena, "Stopped: {s}", .{why}), .{ .color = c.text_muted });
+        if (try w.button(f, @src(), .{ .x = r.x + r.w - bw, .y = r.y, .w = bw, .h = ch }, "Start Again", .{ .kind = .primary })) try startSaid(v, f.arena);
+    }
+    // The message box: Enter sends, Shift+Enter a new line, Escape stops.
+    var sending = false;
+    for (f.events, 0..) |e, ei| {
+        if (e != .key or !e.key.pressed or ei >= f.targets.len or f.targets[ei] != cm.input_id or cm.input_id == .none) continue;
+        const m = e.key.mods;
+        if (e.key.sym == .enter and !m.shift and !m.ctrl and !m.alt and !m.super) {
+            take(f, ei);
+            sending = true;
+        } else if (e.key.sym == .escape and s.state == .prompting) {
+            take(f, ei);
+            try s.cancel();
+        }
+    }
+    if (cm.history == null) cm.history = .init(v.editor.gpa);
+    const label = try std.fmt.allocPrint(f.arena, "Message {s}", .{title});
+    const box = try w.textArea(f, @src(), .{ .x = rect.x + pad, .y = bottom, .w = rect.w - 2 * pad, .h = box_h }, v.editor.gpa, &cm.input, .{
+        .label = label,
+        .placeholder = try std.fmt.allocPrint(f.arena, "{s} (Enter to send, Shift+Enter for a new line)", .{label}),
+        .max_len = Session.max_prompt,
+        .history = &cm.history.?,
+        .disabled = s.state == .idle and !trusted(v),
+    });
+    cm.input_id = box.id;
+    if (cm.focus_input) {
+        cm.focus_input = false;
+        f.focus(box.id);
+    }
+    if (box.submitted) sending = true;
+    // Send or Stop; the mode beside them.
+    const ry = bottom + box_h + pad / 2;
+    const prompting = s.state == .prompting;
+    const sw = @ceil(zui.text.width(f.faces, "Send", f.theme.text_sizes.body * sc_)) + 4 * pad;
+    const sr: Rect = .{ .x = rect.x + rect.w - pad - sw, .y = ry, .w = sw, .h = ch };
+    if (prompting) {
+        if (try w.button(f, @src(), sr, "Stop", .{})) try s.cancel();
+    } else {
+        const empty = std.mem.trim(u8, cm.input.items, " \t\r\n").len == 0;
+        if (try w.button(f, @src(), sr, "Send", .{ .kind = .primary, .disabled = empty or s.state != .ready })) sending = true;
+    }
+    if (s.modes.len > 0) {
+        const names = try f.arena.alloc([]const u8, s.modes.len);
+        var sel: usize = s.modes.len;
+        for (s.modes, names, 0..) |m, *n, k| {
+            n.* = m.name;
+            if (std.mem.eql(u8, m.id, s.currentMode())) sel = k;
+        }
+        const was = sel;
+        if (sel == s.modes.len) sel = 0;
+        const mr: Rect = .{ .x = rect.x + pad, .y = ry, .w = @max(0, @min(rect.w / 2, sr.x - rect.x - 2 * pad)), .h = ch };
+        if (try w.dropdown(f, @src(), mr, names, &sel, .{ .label = "Mode" }) and sel != was) {
+            s.setMode(s.modes[sel].id) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.NotReady, error.NotFound => v.say(.info, "{s} is still switching modes", .{title}),
+            };
+        }
+    }
+    if (sending and !prompting) if (try send(v, f.arena, null)) |why| {
+        if (s.state == .ready) v.say(.info, "{s}", .{why});
+    };
+    try announce(v, f, cm, rect);
+}
+
+/// What shows before the transcript: Start, Trust Folder, starting,
+/// sign-in.
+fn place(v: *View, f: *zui.Ui.Frame, cm: *Composer, b: config.ComposerOf, r: Rect) !void {
+    const s = &cm.session;
+    const c = f.theme.colors;
+    const ch = w.controlHeight(f);
+    const pad = @round(8 * f.scale);
+    const title = titleOf(b);
+    var y = r.y;
+    const line = struct {
+        fn at(fr: *zui.Ui.Frame, rr: Rect, yy: *f32, text: []const u8, color: zui.Color) !void {
+            try w.label(fr, .{ .x = rr.x, .y = yy.*, .w = rr.w, .h = w.controlHeight(fr) }, text, .{ .color = color });
+            yy.* += w.controlHeight(fr);
+        }
+    }.at;
+    switch (s.state) {
+        .starting, .opening => try line(f, r, &y, try std.fmt.allocPrint(f.arena, "Starting {s}…", .{title}), c.text_muted),
+        .signing_in => {
+            try line(f, r, &y, try std.fmt.allocPrint(f.arena, "Sign in to {s}:", .{title}), c.text);
+            y += pad / 2;
+            for (s.auth, 0..) |m, k| {
+                if (try w.button(f, @src(), .{ .x = r.x, .y = y, .w = r.w, .h = ch }, m.name, .{ .key = k })) {
+                    s.authenticate(m.id) catch |e| switch (e) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        else => {},
+                    };
+                }
+                y += ch + pad / 2;
+                if (m.description.len > 0) try line(f, r, &y, m.description, c.text_muted);
+            }
+        },
+        else => {
+            const why = s.why();
+            if (why.len > 0) try line(f, r, &y, try std.fmt.allocPrint(f.arena, "{s} stopped: {s}", .{ title, why }), c.text_muted);
+            if (!v.hasProject()) {
+                try line(f, r, &y, "Open a folder first: an agent works in one.", c.text_muted);
+            } else if (!trusted(v)) {
+                try line(f, r, &y, try std.fmt.allocPrint(f.arena, "{s} runs programs in this folder: trust it first.", .{title}), c.text_muted);
+                y += pad / 2;
+                if (try w.button(f, @src(), .{ .x = r.x, .y = y, .w = r.w, .h = ch }, "Trust Folder", .{ .kind = .primary }))
+                    v.menu_action = keymap.Keymap.actionOf(f.arena, .{ .string = "trust_folder" }) catch null;
+            } else {
+                y += pad / 2;
+                const t = if (why.len > 0) try std.fmt.allocPrint(f.arena, "Start {s} Again", .{title}) else try std.fmt.allocPrint(f.arena, "Start {s}", .{title});
+                if (try w.button(f, @src(), .{ .x = r.x, .y = y, .w = r.w, .h = ch }, t, .{ .kind = .primary })) try startSaid(v, f.arena);
+                y += ch + pad / 2;
+                if (b.composer.install_hint.len > 0) try line(f, r, &y, b.composer.install_hint, c.text_muted);
+            }
+        },
+    }
+}
+
+/// The transcript in `area`, scrolled, at its end while it was there.
+fn transcript(v: *View, f: *zui.Ui.Frame, cm: *Composer, area: Rect) !void {
+    const s = &cm.session;
+    const sc_ = f.scale;
+    const size = f.theme.text_sizes.body * sc_;
+    const l: Look = .{
+        .pad = @round(8 * sc_),
+        .gap = @round(8 * sc_),
+        .line = w.controlHeight(f),
+        .size = size,
+        .diff = diff_colors.resolve(v.diff_colors, f.theme),
+        .md = .{ .code_faces = v.faces, .key = 1 },
+    };
+    const sbar = @round(8 * sc_);
+    const width = @max(40, area.w - 2 * l.pad - sbar);
+    const all = try items(f.arena, s);
+    const gen = s.thread.generation +% (@as(u64, s.permissions.items.len) << 48) +% (@as(u64, cm.open_thoughts.count()) << 40);
+    if (gen != cm.laid_gen or width != cm.laid_w or cm.tops.items.len != all.len) {
+        try cm.tops.resize(v.editor.gpa, all.len);
+        var y: f32 = 0;
+        for (all, 0..) |it, k| {
+            cm.tops.items[k] = y;
+            y += try drawItem(v, f, cm, it, 0, 0, width, l, false) + l.gap;
+        }
+        cm.height = y;
+        cm.laid_gen = gen;
+        cm.laid_w = width;
+    }
+    const sid = f.id(@src(), 0);
+    const sc = try f.state(zui.Scroll, sid);
+    const bounds: zui.Scroll.Bounds = .{ .hit = area, .view = area, .content_w = area.w, .content_h = cm.height + l.pad, .step = 3 * l.line, .bar = sbar };
+    const end_y = @max(0, cm.height + l.pad - area.h);
+    if (cm.at_end) sc.y = end_y;
+    try sc.update(f, sid, bounds);
+    cm.at_end = sc.y >= end_y - 1;
+    try f.beginNode(.{ .role = .list, .label = try std.fmt.allocPrint(f.arena, "Transcript: {d}", .{all.len}), .bounds = area });
+    defer f.endNode();
+    try sc.begin(f, area);
+    const y0 = area.y + l.pad / 2 - @as(f32, @floatCast(sc.y));
+    var k = firstAt(cm.tops.items, @floatCast(sc.y));
+    while (k < all.len) : (k += 1) {
+        const top = y0 + cm.tops.items[k];
+        if (top > area.y + area.h) break;
+        const h = (if (k + 1 < all.len) cm.tops.items[k + 1] else cm.height) - cm.tops.items[k] - l.gap;
+        const it = all[k];
+        const r: Rect = .{ .x = area.x + l.pad, .y = top, .w = width, .h = h };
+        const role: zui.semantics.Role = if (it == .permission) .alert else .list_item;
+        try f.beginNode(.{ .role = role, .label = try itemLabel(f.arena, s, it), .bounds = r });
+        defer f.endNode();
+        try f.pushId(.of(sid, @src(), k));
+        defer f.popId();
+        _ = try drawItem(v, f, cm, it, r.x, r.y, r.w, l, true);
+        // An answer drops the question: laid out anew next frame.
+        if (cm.laid_gen == std.math.maxInt(u64)) {
+            f.redrawIn(0);
+            break;
+        }
+    }
+    try sc.end(f);
+    try sc.bars(f, sid, bounds, f.theme.scrollbar());
+}
+
+/// The first item ending below `y`.
+fn firstAt(tops: []const f32, y: f32) usize {
+    var lo: usize = 0;
+    var hi: usize = tops.len;
+    while (lo < hi) {
+        const mid = (lo + hi) / 2;
+        if (tops[mid] <= y) lo = mid + 1 else hi = mid;
+    }
+    return lo -| 1;
+}
+
+/// The agent's newest words as a status node, changed at most every
+/// `announce_ms`: a screen reader hears what it says as it works.
+fn announce(v: *View, f: *zui.Ui.Frame, cm: *Composer, rect: Rect) !void {
+    _ = v;
+    const s = &cm.session;
+    var latest: []const u8 = "";
+    var i = s.thread.entries.items.len;
+    while (i > 0) {
+        i -= 1;
+        const e = s.thread.entries.items[i];
+        if (e.kind == .agent) {
+            latest = e.text.items;
+            break;
+        }
+    }
+    if (!std.mem.eql(u8, latest, cm.said.items) and f.time_ms - cm.said_ms >= announce_ms) {
+        cm.said.clearRetainingCapacity();
+        try cm.said.appendSlice(s.gpa, latest);
+        cm.said_ms = f.time_ms;
+    }
+    // Its last sentence or two: what's new.
+    const t = cm.said.items;
+    const tail = t[if (t.len > 240) t.len - 240 else 0..];
+    try f.describe(.{ .role = .status, .label = tail, .bounds = .{ .x = rect.x, .y = rect.y, .w = 0, .h = 0 } });
+}
+
+fn take(f: *zui.Ui.Frame, ei: usize) void {
+    const targets: []zui.Id = @constCast(f.targets);
+    targets[ei] = .none;
+}
+
+/// The session as agents read it (`composer_session`).
+pub fn json(v: *View, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
+    const E = struct { kind: []const u8, text: []const u8 = "", title: []const u8 = "", status: []const u8 = "" };
+    const P = struct { index: usize, title: []const u8, options: []const Session.Option };
+    const M = struct { id: []const u8, name: []const u8 };
+    const Out = struct {
+        available: bool,
+        backends: []const []const u8,
+        backend: ?[]const u8,
+        state: []const u8,
+        why: []const u8,
+        mode: []const u8,
+        modes: []const M,
+        entries: []const E,
+        permissions: []const P,
+    };
+    const list = backends(v);
+    const names = try arena.alloc([]const u8, list.len);
+    for (list, names) |b, *n| n.* = b.composer.name;
+    const cm = v.composer;
+    var out: Out = .{ .available = list.len > 0, .backends = names, .backend = if (cm) |x| if (chosen(v, x)) |b| b.composer.name else null else if (list.len > 0) list[0].composer.name else null, .state = "idle", .why = "", .mode = "", .modes = &.{}, .entries = &.{}, .permissions = &.{} };
+    if (cm) |x| {
+        const s = &x.session;
+        out.state = @tagName(s.state);
+        out.why = s.why();
+        out.mode = s.currentMode();
+        const ms = try arena.alloc(M, s.modes.len);
+        for (s.modes, ms) |m, *o| o.* = .{ .id = m.id, .name = m.name };
+        out.modes = ms;
+        const es = try arena.alloc(E, s.thread.entries.items.len);
+        for (s.thread.entries.items, es) |e, *o| o.* = if (e.tool) |t| .{ .kind = "tool", .title = t.title, .status = @tagName(t.status) } else .{ .kind = @tagName(e.kind), .text = e.text.items };
+        out.entries = es;
+        const ps = try arena.alloc(P, s.permissions.items.len);
+        for (s.permissions.items, ps, 0..) |p, *o, k| o.* = .{ .index = k, .title = p.title, .options = p.options };
+        out.permissions = ps;
+    }
+    return std.json.Stringify.valueAlloc(arena, out, .{});
+}

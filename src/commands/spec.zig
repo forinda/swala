@@ -97,6 +97,10 @@ pub const Spec = struct {
     over_terminal: bool = false,
     /// It acts on the text: nothing while no text shows (`input.editsText`).
     edits_text: bool = false,
+    /// Whether the palette, the menus and the activity bar offer it now
+    /// (#514: the composer's while one is on); null: always. Its key and
+    /// `run` work either way.
+    shown: ?*const fn (v: *const View) bool = null,
 };
 
 /// The keys moved back to the text after an agent's toggle or focus.
