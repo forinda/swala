@@ -393,7 +393,8 @@ most 1 MiB a file and 8 MiB a message; bigger files, binary ones and those past 
 the editor's selection and `@problems` the open files' problems (only of files inside the folder, as the agent's
 own reads are). A mention outside the folder, or of a `.git` or
 `.swala` folder, stays plain text. `/` as the message's first word lists the agent's own commands. The list follows
-the word at the end of the message: a mention typed in the middle isn't offered. New Session (the header's button, `new_composer_session`)
+the word at the caret, anywhere in the message. A mention put in from the list is a chip: the caret steps over it and
+`Backspace` removes it whole. New Session (the header's button, `new_composer_session`)
 starts it afresh. A screen reader hears the agent's newest words as a status, at most every 2 seconds.
 
 Each folder keeps its sessions: under Start, Recent sessions lists the newest eight by their first message and when
