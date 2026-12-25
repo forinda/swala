@@ -99,6 +99,9 @@ pub const Term = struct {
 
     fn deinit(t: *Term, gpa: std.mem.Allocator, sources: ?*zui.Sources) void {
         if (t.watched) if (sources) |s| s.unwatchFd(t.pty.primary);
+        // An agent's program killed, not only hung up: one ignoring
+        // SIGHUP doesn't outlive its release (#516 review).
+        if (t.capture != null) t.pty.kill();
         t.pty.hangup();
         _ = t.pty.reap();
         t.pty.deinit();
@@ -528,8 +531,15 @@ pub const Terminals = struct {
             capture = c.id;
         };
         if (run) |w| p.ran[@backingInt(w.owner)] = .{ .token = w.token, .pid = pt.pid, .why = "", .capture = capture };
-        p.list.insertAssumeCapacity(@min(p.active + 1, p.list.items.len), t);
-        p.active = @min(p.active + 1, p.list.items.len - 1);
+        // An agent's tab goes last and isn't made the one shown: what the
+        // person types stays with the terminal they were using (#516
+        // review); Show Terminal shows it.
+        if (capture != null and p.list.items.len > 0) {
+            p.list.appendAssumeCapacity(t);
+        } else {
+            p.list.insertAssumeCapacity(@min(p.active + 1, p.list.items.len), t);
+            p.active = @min(p.active + 1, p.list.items.len - 1);
+        }
         if (p.list.items.len == 1) p.active = 0;
     }
 

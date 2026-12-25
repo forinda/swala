@@ -1538,6 +1538,30 @@ test "terminal (#516): an agent's program: its output kept as plain text, its ex
     t.releaseCapture(id3, null);
     try std.testing.expect(t.captureOf(id3) == null);
     try std.testing.expectEqual(tabs - 1, t.list.items.len);
+    // Another terminal shown: an agent's new one doesn't take its place.
+    t.openNew();
+    try h.frame();
+    const mine = t.active;
+    const mine_term = t.list.items[mine];
+    try t.openRunFor(.agent, 11, .{ .name = "Agent: sleep", .path = "/bin/sh", .args = &.{ "-c", "trap '' HUP; sleep 30" }, .cwd = "/tmp" }, 100);
+    try h.frame();
+    const id5 = t.takeRun(.agent).?.capture.?;
+    try std.testing.expectEqual(mine_term, t.list.items[t.active]);
+    // Released: killed though it ignores SIGHUP (its pid gone soon).
+    const pid = t.list.items[t.list.items.len - 1].pty.pid;
+    t.releaseCapture(id5, null);
+    var gone = false;
+    for (0..200) |_| {
+        try h.frame();
+        if (std.os.linux.kill(pid, @fromBackingInt(@intCast(0))) != 0) {
+            gone = true;
+            break;
+        }
+        try std.testing.io.sleep(.fromMilliseconds(10), .awake);
+    }
+    try std.testing.expect(gone);
+    try std.testing.expectEqual(mine_term, t.list.items[t.active]);
+    t.close(t.active, null);
     // A tab closed by the person: the capture stays, hung up.
     try t.openRunFor(.agent, 10, .{ .name = "Agent: sleep", .path = "/bin/sh", .args = &.{ "-c", "sleep 30" }, .cwd = "/tmp" }, 100);
     try h.frame();
