@@ -274,12 +274,15 @@ fn given(v: std.json.Value, key: []const u8) ?std.json.Value {
     return if (x == .null) null else x;
 }
 
-/// A title's or command's text: escapes and controls out (`cleanInto`),
-/// then one line of at most `max_title` bytes, ending in "…" when cut
-/// (room kept for it: the cut is never itself cut off).
+/// A title's or command's text: controls out (`cleanInto`), then one
+/// line of at most `max_title` bytes, ending in "…" when cut (room kept
+/// for it: the cut is never itself cut off). An escape's ESC shows as
+/// U+FFFD with what follows it kept: a title says what's asked (a
+/// permission's), and a sequence never ended would hide the rest.
 pub fn title(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
+    const shown = try std.mem.replaceOwned(u8, a, text, "\x1b", "\u{fffd}");
     var kept: std.ArrayList(u8) = .empty;
-    _ = try cleanInto(a, &kept, text, max_title - "…".len);
+    _ = try cleanInto(a, &kept, shown, max_title - "…".len);
     return clean(a, kept.items, max_title);
 }
 
@@ -540,7 +543,7 @@ test "thread (#512): chunks join their message; another kind or messageId starts
     try testing.expectEqualStrings("again", textOf(&t, 5));
 }
 
-test "thread (#512): review: null keeps a tool's content; titles and commands without escapes; a resource name cut at a character" {
+test "thread (#512): review: null keeps a tool's content; titles and commands with escapes shown; a resource name cut at a character" {
     var t: Thread = .init(testing.allocator);
     defer t.deinit();
     const as: [max_title - 1]u8 = @splat('a');
@@ -550,10 +553,11 @@ test "thread (#512): review: null keeps a tool's content; titles and commands wi
         \\{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"web","description":"\u001b]0;x\u0007Search\u001b[1m the web"}]}
     ++ "\n{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"resource_link\",\"name\":\"" ++ &as ++ "\u{e9}\",\"uri\":\"file:///x\"}}");
     const tool = t.entries.items[0].tool.?;
-    try testing.expectEqualStrings("Build", tool.title);
+    // An escape shown, not run nor hidden (#514 security review).
+    try testing.expectEqualStrings("\u{fffd}[31mBuild\u{fffd}[0m", tool.title);
     try testing.expectEqual(1, tool.content.len);
     try testing.expectEqual(1, tool.locations.len);
-    try testing.expectEqualStrings("Search the web", t.commands[0].description);
+    try testing.expectEqualStrings("\u{fffd}]0;xSearch\u{fffd}[1m the web", t.commands[0].description);
     const said = textOf(&t, 1);
     try testing.expect(std.unicode.utf8ValidateSlice(said));
     try testing.expect(std.mem.indexOf(u8, said, "\u{fffd}") == null);

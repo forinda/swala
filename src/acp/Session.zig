@@ -703,6 +703,10 @@ test "session (#514, security review): a permission question names its tool call
     try r.f.send("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"t6\",\"title\":\"  \\n\\u202e \"},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\"}]}}");
     try r.pump();
     try testing.expectEqualStrings(undescribed, r.s.permissions.items[4].title);
+    // An escape sequence never ended doesn't hide what follows it.
+    try r.f.send("{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"t5\",\"title\":\"Read a.txt\\u001b] then rm -rf ~\"},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\"}]}}");
+    try r.pump();
+    try testing.expectEqualStrings("Read a.txt\u{fffd}] then rm -rf ~", r.s.permissions.items[5].title);
 }
 
 test "session (#514): sign-in asked by the agent, then the session; the agent's death said, started again" {
