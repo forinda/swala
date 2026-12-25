@@ -763,3 +763,120 @@ test "composer (#517 review): a folder's sessions written to its own file, never
     try testing.expect(std.mem.indexOf(u8, bytes, "\"mine\"") != null);
     r.h.view.project.root = old_root;
 }
+
+test "composer (#518): `@sr` lists the folder's src files, Enter inserts it; sent as a link, or embedded when the agent takes embedded context; outside the folder plain text; a 1 GB file a link" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.p.tmp.dir.createDirPath(testing.io, "src");
+    try r.p.tmp.dir.writeFile(testing.io, .{ .sub_path = "src/lib.zig", .data = "pub fn f() void {}\n" });
+    {
+        var f = try r.p.tmp.dir.createFile(testing.io, "huge.log", .{});
+        defer f.close(testing.io);
+        try f.setLength(testing.io, 1 << 30);
+    }
+    try r.trust();
+    _ = try r.run(Buffer.local, "toggle_composer", "{}");
+    try r.frames(2);
+    try r.press(.button, "Start Fake");
+    try r.answer("initialize", "{\"protocolVersion\":1,\"agentCapabilities\":{\"promptCapabilities\":{\"embeddedContext\":true}}}");
+    try r.answer("session/new", "{\"sessionId\":\"s1\"}");
+    const cm = r.h.view.composer.?;
+    r.h.w.inject(.{ .text = .init("look at @src/li") });
+    try r.frames(2);
+    try testing.expect(cm.pick.open);
+    try testing.expect(r.node(.list_item, "@src/lib.zig") != null);
+    r.h.key(.enter, .{});
+    try r.frames(2);
+    try testing.expectEqualStrings("look at @src/lib.zig ", cm.input.items);
+    try testing.expect(!cm.pick.open);
+    // Typing goes on at the end; Enter now sends.
+    r.h.w.inject(.{ .text = .init("and @huge.log and @/etc/passwd") });
+    try r.frames(2);
+    r.h.key(.escape, .{});
+    try r.frames(1);
+    try testing.expect(!cm.pick.open);
+    r.h.key(.enter, .{});
+    try r.frames(3);
+    const p = (try r.last("session/prompt")) orelse return error.TestUnexpectedResult;
+    const blocks = p.object.get("params").?.object.get("prompt").?.array.items;
+    try testing.expectEqual(3, blocks.len);
+    try testing.expectEqualStrings("resource", blocks[1].object.get("type").?.string);
+    try testing.expectEqualStrings("pub fn f() void {}\n", blocks[1].object.get("resource").?.object.get("text").?.string);
+    try testing.expect(std.mem.endsWith(u8, blocks[1].object.get("resource").?.object.get("uri").?.string, "/src/lib.zig"));
+    try testing.expectEqualStrings("resource_link", blocks[2].object.get("type").?.string);
+    try testing.expectEqualStrings("huge.log", blocks[2].object.get("name").?.string);
+    // Without embedded context: links only.
+    try r.answer("session/prompt", "{\"stopReason\":\"end_turn\"}");
+    cm.session.client.caps.embedded_context = false;
+    _ = try r.run(Buffer.local, "composer_send", "{\"text\":\"see @src/lib.zig @problems\"}");
+    try r.frames(2);
+    const q = (try r.last("session/prompt")).?.object.get("params").?.object.get("prompt").?.array.items;
+    try testing.expectEqual(3, q.len);
+    try testing.expectEqualStrings("resource_link", q[1].object.get("type").?.string);
+    try testing.expect(std.mem.startsWith(u8, q[2].object.get("text").?.string, "The open files' problems:"));
+}
+
+test "composer (#518): `/` as the first word lists the agent's commands; Tab inserts one; Escape closes the list until the text changes" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    try r.update("{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"review\",\"description\":\"Review the changes\"},{\"name\":\"init\",\"description\":\"Write AGENTS.md\"}]}");
+    const cm = r.h.view.composer.?;
+    r.h.w.inject(.{ .text = .init("/re") });
+    try r.frames(2);
+    try testing.expect(r.node(.list_item, "/review") != null);
+    r.h.key(.tab, .{});
+    try r.frames(2);
+    try testing.expectEqualStrings("/review ", cm.input.items);
+    // Not the first word: no list.
+    r.h.w.inject(.{ .text = .init("then /in") });
+    try r.frames(2);
+    try testing.expect(!cm.pick.open);
+    // Escape hushes it; typing opens it again.
+    r.h.key(.a, .{ .ctrl = true });
+    r.h.key(.backspace, .{});
+    try r.frames(1);
+    r.h.w.inject(.{ .text = .init("/i") });
+    try r.frames(2);
+    try testing.expect(cm.pick.open);
+    r.h.key(.escape, .{});
+    try r.frames(2);
+    try testing.expect(!cm.pick.open);
+    try testing.expectEqual(.ready, cm.session.state);
+    r.h.w.inject(.{ .text = .init("n") });
+    try r.frames(2);
+    try testing.expect(cm.pick.open);
+}
+
+test "composer (#518 review): @selection and @problems only from files inside the folder, not in .git: an outside file's text never sent" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    // A file outside the folder shown, all of it selected.
+    var out_dir = testing.tmpDir(.{});
+    defer out_dir.cleanup();
+    try out_dir.dir.writeFile(testing.io, .{ .sub_path = "secret.txt", .data = "TOPSECRET\n" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const outside = try std.fs.path.join(r.a(), &.{ buf[0..try out_dir.dir.realPathFile(testing.io, ".", &buf)], "secret.txt" });
+    try testing.expect(try r.h.view.openFile(outside));
+    try r.frames(2);
+    _ = try r.run(Buffer.local, "select_all", "{}");
+    const cm = r.h.view.composer.?;
+    const blocks = try composer.mentionBlocks(&r.h.view, cm, r.a(), "see @selection @problems");
+    for (blocks) |b| {
+        if (b.text) |t| try testing.expect(std.mem.indexOf(u8, t, "TOPSECRET") == null and std.mem.indexOf(u8, t, "secret.txt") == null);
+        if (b.resource) |res| try testing.expect(std.mem.indexOf(u8, res.text, "TOPSECRET") == null);
+    }
+}

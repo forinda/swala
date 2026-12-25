@@ -49,6 +49,219 @@ const log = std.log.scoped(.acp);
 
 const Rect = zui.DrawList.Rect;
 
+/// The list `@` or `/` opens at the end of the box (#518).
+// ponytail: it follows the text's end, not the caret (zui's textArea
+// doesn't say where its caret is, forinda/z-ui#998): a mention typed mid-message isn't
+// offered; the caret's byte from zui's Result would lift that.
+pub const Pick = struct {
+    open: bool = false,
+    selected: usize = 0,
+    query_hash: u64 = 0,
+    /// The box's length when Escape closed it: closed until it changes.
+    hushed: ?usize = null,
+    /// Set by the keys, done once the list is ranked this frame.
+    move: i32 = 0,
+    accept: bool = false,
+    /// Put the box's caret at its end next frame (after an insert).
+    to_end: bool = false,
+    /// The folder's files, walked when `@` first opens the list (`root`
+    /// its hash), dropped when it closes.
+    files: ?std.heap.ArenaAllocator = null,
+    list: []const []const u8 = &.{},
+    root: u64 = 0,
+};
+
+/// Rows the list offers, at most.
+pub const max_pick = 50;
+/// A mentioned file's text embedded, at most; past it a link.
+pub const max_embed = 1 << 20;
+/// Embedded text in one message, at most; past it links.
+pub const max_embed_total = 8 << 20;
+/// What `@` offers before the files.
+const special = [_][]const u8{ "selection", "problems" };
+
+/// The word being typed at the box's end, when it asks for the list:
+/// `@…` anywhere, `/…` as the message's first word.
+pub fn triggerOf(text: []const u8) ?struct { start: usize, slash: bool, query: []const u8 } {
+    const from = if (std.mem.lastIndexOfAny(u8, text, " \t\r\n")) |i| i + 1 else 0;
+    const word = text[from..];
+    if (word.len == 0 or word.len > 256) return null;
+    if (word[0] == '@') return .{ .start = from, .slash = false, .query = word[1..] };
+    if (word[0] == '/' and from == 0) return .{ .start = from, .slash = true, .query = word[1..] };
+    return null;
+}
+
+/// The list's names for `slash` (the agent's commands) or `@` (the
+/// specials, then the folder's files), in `a`.
+fn pickNames(v: *View, cm: *Composer, a: std.mem.Allocator, slash: bool) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    if (slash) {
+        for (cm.session.thread.commands) |k| try out.append(a, k.name);
+        return out.items;
+    }
+    try out.appendSlice(a, &special);
+    const h = std.hash.Wyhash.hash(0, v.project.root);
+    if (cm.pick.files == null or cm.pick.root != h) {
+        if (cm.pick.files) |*x| x.deinit();
+        cm.pick.files = .init(v.editor.gpa);
+        cm.pick.root = h;
+        cm.pick.list = if (v.hasProject()) (try v.walkProject(cm.pick.files.?.allocator())) orelse &.{} else &.{};
+    }
+    try out.appendSlice(a, cm.pick.list);
+    return out.items;
+}
+
+/// The list under `anchor` (the box's caret) while a trigger is typed.
+fn pickPopup(v: *View, f: *zui.Ui.Frame, cm: *Composer, anchor: Rect) !void {
+    const p = &cm.pick;
+    defer {
+        p.move = 0;
+        p.accept = false;
+    }
+    const t = triggerOf(cm.input.items) orelse return closePick(p);
+    if (p.hushed) |n| {
+        if (n == cm.input.items.len) return closePick(p);
+        p.hushed = null;
+    }
+    const names = try pickNames(v, cm, f.arena, t.slash);
+    const Ctx = struct {
+        names: []const []const u8,
+        pub fn label(c: @This(), k: usize) ?[]const u8 {
+            return c.names[k];
+        }
+    };
+    const id = f.id(@src(), 0);
+    const ranked = try f.rank(id, t.query, names.len, Ctx{ .names = names });
+    const n = @min(ranked.len, max_pick);
+    if (n == 0) return closePick(p);
+    const hash = std.hash.Wyhash.hash(@intFromBool(t.slash), t.query);
+    if (hash != p.query_hash) p.selected = 0;
+    p.query_hash = hash;
+    const ni: i32 = @intCast(n);
+    p.selected = @intCast(@mod(@as(i32, @intCast(@min(p.selected, n - 1))) + p.move, ni));
+    if (p.accept) return insertPick(v, cm, t.start, t.slash, names[ranked[p.selected]]);
+    p.open = true;
+    const sc = f.scale;
+    const c = f.theme.colors;
+    const row_h = w.controlHeight(f);
+    const pad = @round(f.theme.spacing.sm * sc);
+    const width = @round(@min(f.width * 0.6, 420 * sc));
+    const rows: f32 = @floatFromInt(@min(n, 8));
+    const label = if (t.slash) "Commands" else "Mentions";
+    const pop = (try w.beginPopup(f, @src(), &p.open, anchor, width, rows * row_h + 2 * pad, .{ .label = label })) orelse return;
+    var sel = p.selected;
+    var l = try w.beginList(f, @src(), pop.rect, n, &sel, .{ .label = label, .row_h = row_h / sc, .focusable = false });
+    while (try l.next()) |row| {
+        const k = ranked[row.index];
+        const name = try std.fmt.allocPrint(f.arena, "{c}{s}", .{ @as(u8, if (t.slash) '/' else '@'), names[k] });
+        f.semantics.nodes.items[row.node].label = name;
+        const r = row.inner();
+        const detail = if (t.slash) cm.session.thread.commands[k].description else if (k < special.len) (if (k == 0) "The editor's selection" else "The open files' problems") else "";
+        const dw = if (detail.len > 0) @round(@min(r.w * 0.45, 200 * sc)) else 0;
+        try w.labelDraw(f, .{ .x = r.x + pad, .y = r.y, .w = @max(0, r.w - dw - 2 * pad), .h = r.h }, name, .{});
+        if (dw > 0) try w.labelDraw(f, .{ .x = r.x + r.w - dw - pad, .y = r.y, .w = dw, .h = r.h }, detail, .{ .color = c.text_muted, .size = f.theme.text_sizes.caption });
+    }
+    const res = try l.end();
+    p.selected = sel;
+    try pop.end();
+    if (res.pressed) |k| if (k < n) try insertPick(v, cm, t.start, t.slash, names[ranked[k]]);
+}
+
+fn closePick(p: *Pick) void {
+    p.open = false;
+    if (p.files) |*a| a.deinit();
+    p.files = null;
+    p.list = &.{};
+}
+
+/// The word at `start` replaced by the chosen name and a space.
+fn insertPick(v: *View, cm: *Composer, at: usize, slash: bool, name: []const u8) !void {
+    const gpa = v.editor.gpa;
+    cm.input.shrinkRetainingCapacity(at);
+    try cm.input.append(gpa, if (slash) '/' else '@');
+    try cm.input.appendSlice(gpa, name);
+    try cm.input.append(gpa, ' ');
+    if (cm.history) |*h| h.clear();
+    cm.pick.to_end = true;
+    // Tab (or a click on a row) may have moved the focus: back to the box.
+    cm.focus_input = true;
+    closePick(&cm.pick);
+}
+
+/// `file://` and `path` with what a URI can't hold percent-encoded.
+fn fileUri(a: std.mem.Allocator, path: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, "file://");
+    for (path) |ch| switch (ch) {
+        'A'...'Z', 'a'...'z', '0'...'9', '-', '.', '_', '~', '/' => try out.append(a, ch),
+        else => try out.print(a, "%{X:0>2}", .{ch}),
+    };
+    return out.items;
+}
+
+/// The blocks a message's mentions send (#518): `@<path>` inside the
+/// folder a link, or the file's text when the agent takes embedded
+/// context (each at most `max_embed`, `max_embed_total` in all);
+/// `@selection` the editor's selection; `@problems` the open files'
+/// problems as text. Anything else stays plain text in the message.
+pub fn mentionBlocks(v: *View, cm: *Composer, a: std.mem.Allocator, body: []const u8) ![]const Session.Block {
+    var out: std.ArrayList(Session.Block) = .empty;
+    const embed = cm.session.client.caps.embedded_context;
+    var total: usize = 0;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    var it = std.mem.tokenizeAny(u8, body, " \t\r\n");
+    while (it.next()) |word| {
+        if (word.len < 2 or word[0] != '@') continue;
+        const name = std.mem.trimEnd(u8, word[1..], ".,;:!?)\"'");
+        if (name.len == 0 or (try seen.getOrPut(a, name)).found_existing) continue;
+        if (std.mem.eql(u8, name, "selection")) {
+            const doc = v.document orelse continue;
+            // Only a file the agent may read itself (#518 review).
+            const files = v.files orelse continue;
+            if (doc.isUntitled() or !v.hasProject() or !try fs.allowed(files, a, v.project.root, doc.path)) continue;
+            const sels = v.editor.selectionsOf(@import("../Buffer.zig").local) catch continue;
+            var size: usize = 0;
+            for (0..sels.list.items.len) |i| {
+                const from, const to = sels.range(&v.editor.buffer, i);
+                size += to - from;
+            }
+            if (size == 0 or size > max_embed) continue;
+            const text = try v.editor.selectedText(@import("../Buffer.zig").local, a);
+            const where = doc.path;
+            if (embed and total + text.len <= max_embed_total) {
+                total += text.len;
+                try out.append(a, .embedded(try fileUri(a, doc.path), text));
+            } else try out.append(a, .{ .text = try std.fmt.allocPrint(a, "The selection in {s}:\n{s}", .{ where, text }) });
+        } else if (std.mem.eql(u8, name, "problems")) {
+            const pp = @import("../problems_panel.zig");
+            // The problems of files the agent may read itself (#518 review).
+            const files = v.files orelse continue;
+            if (!v.hasProject()) continue;
+            var docs: std.ArrayList(*const @import("../Document.zig")) = .empty;
+            for (try pp.docsOf(a, files, v.document)) |d| {
+                if (!d.isUntitled() and try fs.allowed(files, a, v.project.root, d.path)) try docs.append(a, d);
+            }
+            const rows = try pp.collect(a, docs.items);
+            try out.append(a, .{ .text = try std.fmt.allocPrint(a, "The open files' problems:\n{s}", .{try pp.json(a, rows)}) });
+        } else {
+            if (!v.hasProject() or std.fs.path.isAbsolute(name)) continue;
+            const files = v.files orelse continue;
+            const t = if (cm.tracker) |*x| x else continue;
+            const path = try std.fs.path.join(a, &.{ v.project.root, name });
+            const room = @min(max_embed, max_embed_total - total);
+            switch (try fs.mention(t, files, a, v.project.root, path, embed, room)) {
+                .embed => |e| {
+                    total += e.text.len;
+                    try out.append(a, .embedded(try fileUri(a, e.real), e.text));
+                },
+                .link => |l| try out.append(a, .link(try fileUri(a, l.real), std.fs.path.basename(l.real))),
+                .refused => {},
+            }
+        }
+    }
+    return out.items;
+}
+
 /// The agent's text said at most this often, in milliseconds.
 pub const announce_ms = 2000;
 /// A diff's lines shown, at most, each side.
@@ -94,6 +307,8 @@ pub const Composer = struct {
     input_id: zui.Id = .none,
     /// Give the box the keys next frame.
     focus_input: bool = false,
+    /// The `@` or `/` list over the box (#518).
+    pick: Pick = .{},
     /// Give them once the session opens: the person started it (an
     /// agent's start clears it, `spec.keepKeys`).
     focus_on_open: bool = false,
@@ -150,6 +365,7 @@ pub const Composer = struct {
     watched_err: i32 = -1,
 
     fn deinit(c: *Composer, gpa: std.mem.Allocator) void {
+        if (c.pick.files) |*a| a.deinit();
         c.session.deinit();
         c.input.deinit(gpa);
         if (c.history) |*h| h.deinit();
@@ -326,7 +542,8 @@ pub fn send(v: *View, arena: std.mem.Allocator, text: ?[]const u8) error{OutOfMe
     if (c.session.state == .prompting) return "The agent is still working: wait, or Stop it";
     if (c.session.state != .ready) return "The agent isn't ready yet";
     if (!stillHome(v, c)) return "The agent's folder is closed or no longer trusted";
-    c.session.send(body) catch |e| return switch (e) {
+    const blocks = try mentionBlocks(v, c, arena, body);
+    c.session.sendWith(body, blocks) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.NotReady => "The agent isn't ready yet",
         error.TooLarge => "The message is too long",
@@ -337,7 +554,6 @@ pub fn send(v: *View, arena: std.mem.Allocator, text: ?[]const u8) error{OutOfMe
         if (c.history) |*h| h.clear();
     }
     c.at_end = true;
-    _ = arena;
     return null;
 }
 
@@ -1163,7 +1379,28 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: Rect) !void {
     for (f.events, 0..) |e, ei| {
         if (e != .key or !e.key.pressed or ei >= f.targets.len or f.targets[ei] != cm.input_id or cm.input_id == .none) continue;
         const m = e.key.mods;
-        if (e.key.sym == .enter and !m.shift and !m.ctrl and !m.alt and !m.super) {
+        const plain = !m.shift and !m.ctrl and !m.alt and !m.super;
+        // The list's keys while it's open (#518).
+        if (cm.pick.open and plain) switch (e.key.sym) {
+            .up, .down => {
+                take(f, ei);
+                cm.pick.move += if (e.key.sym == .up) -1 else 1;
+                continue;
+            },
+            .enter, .tab => {
+                take(f, ei);
+                cm.pick.accept = true;
+                continue;
+            },
+            .escape => {
+                take(f, ei);
+                cm.pick.hushed = cm.input.items.len;
+                closePick(&cm.pick);
+                continue;
+            },
+            else => {},
+        };
+        if (e.key.sym == .enter and plain) {
             take(f, ei);
             sending = true;
         } else if (e.key.sym == .escape and s.state == .prompting) {
@@ -1178,9 +1415,15 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: Rect) !void {
         .placeholder = try std.fmt.allocPrint(f.arena, "{s} (Enter to send, Shift+Enter for a new line)", .{label}),
         .max_len = Session.max_prompt,
         .history = &cm.history.?,
+        .select = if (cm.pick.to_end) .{ .anchor = cm.input.items.len, .caret = cm.input.items.len } else null,
         .disabled = s.state == .idle and !trusted(v),
     });
     cm.input_id = box.id;
+    cm.pick.to_end = false;
+    if (s.state == .ready or s.state == .prompting) {
+        const at: Rect = if (f.text_area) |ta| .{ .x = ta.x, .y = ta.y, .w = ta.w, .h = ta.h } else .{ .x = rect.x + pad, .y = bottom, .w = 1, .h = box_h };
+        try pickPopup(v, f, cm, at);
+    } else closePick(&cm.pick);
     if (cm.focus_input) {
         cm.focus_input = false;
         f.focus(box.id);
