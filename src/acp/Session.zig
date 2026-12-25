@@ -238,6 +238,8 @@ pub fn authenticate(s: *Session, id: []const u8) error{ OutOfMemory, NotReady, N
 /// Switches to the agent's mode `id` (one of `modes`).
 pub fn setMode(s: *Session, id: []const u8) error{ OutOfMemory, NotReady, NotFound }!void {
     if (s.state != .ready and s.state != .prompting) return error.NotReady;
+    // One at a time: the answers wouldn't say which switch they're for.
+    if (s.mode_req != null) return error.NotReady;
     for (s.modes) |m| if (std.mem.eql(u8, m.id, id)) {
         s.mode_req = s.client.setMode(s.session_id.items, id) catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
@@ -322,7 +324,11 @@ fn handle(s: *Session, h: Client.Heard) error{OutOfMemory}!void {
             try s.sayText(.failed, "{s}: {s}", .{ r.call.method(), r.message });
         },
         .timed_out => |r| {
-            if (s.mode_req == r.request) s.mode_req = null;
+            // Not answered in time: it may have switched or not.
+            if (s.mode_req == r.request) {
+                s.mode_req = null;
+                s.thread.setMode("");
+            }
             try s.sayText(.failed, "{s}: the agent didn't answer in time", .{r.call.method()});
         },
         .update => |u| if (std.mem.eql(u8, u.session, s.session_id.items)) try s.thread.apply(u.update),
@@ -366,7 +372,7 @@ fn readModes(s: *Session, result: std.json.Value) error{OutOfMemory}!void {
         if (out.items.len == max_modes) break;
         const id = str(m, "id") orelse continue;
         if (id.len == 0 or id.len > Thread.max_id) continue;
-        try out.append(a, .{ .id = try a.dupe(u8, id), .name = try clean(a, str(m, "name") orelse id, Thread.max_title) });
+        try out.append(a, .{ .id = try a.dupe(u8, id), .name = try Thread.title(a, str(m, "name") orelse id) });
     };
     s.modes = out.items;
     if (str(modes, "currentModeId")) |current| s.thread.setMode(current);
@@ -394,13 +400,14 @@ fn ask(s: *Session, token: u64, params: std.json.Value) error{OutOfMemory}!void 
     }
     const known = if (p.tool_id.len > 0) if (s.thread.toolById(p.tool_id)) |t| t.title else "" else "";
     const title = str(tool, "title") orelse known;
-    p.title = if (title.len == 0) undescribed else try titled(a, title);
+    const shown = try Thread.title(a, title);
+    p.title = if (std.mem.trim(u8, shown, " ").len == 0) undescribed else shown;
     var opts: std.ArrayList(Option) = .empty;
     for (list.array.items) |o| {
         if (opts.items.len == max_options) break;
         const id = str(o, "optionId") orelse continue;
         if (id.len == 0 or id.len > Thread.max_id) continue;
-        try opts.append(a, .{ .id = try a.dupe(u8, id), .name = try clean(a, str(o, "name") orelse id, Thread.max_title), .kind = try a.dupe(u8, kindOf(str(o, "kind") orelse "")) });
+        try opts.append(a, .{ .id = try a.dupe(u8, id), .name = try Thread.title(a, str(o, "name") orelse id), .kind = try a.dupe(u8, kindOf(str(o, "kind") orelse "")) });
     }
     if (opts.items.len == 0) {
         p.arena.deinit();
@@ -408,15 +415,6 @@ fn ask(s: *Session, token: u64, params: std.json.Value) error{OutOfMemory}!void 
     }
     p.options = opts.items;
     s.permissions.appendAssumeCapacity(p);
-}
-
-/// `text` cleaned to one line of at most `Thread.max_title` bytes, ending
-/// in "…" when it was cut.
-fn titled(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
-    if (text.len <= Thread.max_title) return clean(a, text, Thread.max_title);
-    const ellipsis = "\u{2026}";
-    const head = try clean(a, text, Thread.max_title - ellipsis.len);
-    return std.mem.concat(a, u8, &.{ head, ellipsis });
 }
 
 fn kindOf(k: []const u8) []const u8 {
@@ -642,6 +640,8 @@ test "session (#514, security review): a mode is the agent's once it says so: re
     try r.opened("{\"protocolVersion\":1}");
     try testing.expectEqualStrings("ask", r.s.currentMode());
     try r.s.setMode("code");
+    // One switch at a time: their answers can't be told apart.
+    try testing.expectError(error.NotReady, r.s.setMode("ask"));
     try r.pump();
     // Not answered yet: still the old one.
     try testing.expectEqualStrings("ask", r.s.currentMode());
@@ -655,6 +655,12 @@ test "session (#514, security review): a mode is the agent's once it says so: re
     // The agent switches on its own, even to a mode it didn't list.
     try r.update("{\"sessionUpdate\":\"current_mode_update\",\"currentModeId\":\"bypass\"}");
     try testing.expectEqualStrings("bypass", r.s.currentMode());
+    // Not answered in time: which mode it's in isn't known.
+    try r.s.setMode("ask");
+    try r.pump();
+    r.now += Client.request_ms + 1;
+    try r.pump();
+    try testing.expectEqualStrings("", r.s.currentMode());
 }
 
 test "session (#514, security review): a permission question names its tool call, shows what it does, says when its title was cut or missing" {
@@ -687,6 +693,16 @@ test "session (#514, security review): a permission question names its tool call
     const cut_title = r.s.permissions.items[2].title;
     try testing.expect(cut_title.len <= Thread.max_title);
     try testing.expect(std.mem.endsWith(u8, cut_title, "\u{2026}"));
+    // Two-byte characters, a cut between them: still said.
+    var bad: std.ArrayList(u8) = .empty;
+    for (0..Thread.max_title) |_| try bad.appendSlice(r.a(), "\u{e9}");
+    try r.f.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"session/request_permission\",\"params\":{{\"sessionId\":\"s1\",\"toolCall\":{{\"toolCallId\":\"t7\",\"title\":\"{s}\"}},\"options\":[{{\"optionId\":\"yes\",\"name\":\"Allow\"}}]}}}}", .{bad.items}));
+    try r.pump();
+    try testing.expect(std.mem.endsWith(u8, r.s.permissions.items[3].title, "\u{2026}"));
+    // A title of only spaces, line breaks and bidi controls: undescribed.
+    try r.f.send("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"t6\",\"title\":\"  \\n\\u202e \"},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\"}]}}");
+    try r.pump();
+    try testing.expectEqualStrings(undescribed, r.s.permissions.items[4].title);
 }
 
 test "session (#514): sign-in asked by the agent, then the session; the agent's death said, started again" {

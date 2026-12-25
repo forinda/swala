@@ -246,7 +246,7 @@ fn toolCall(t: *Thread, update: std.json.Value, fresh: bool) error{OutOfMemory}!
     }
     const a = tool.arena.allocator();
     tool.id = try a.dupe(u8, id);
-    tool.title = if (str(update, "title")) |s| try oneLine(a, s) else if (base) |b| try a.dupe(u8, b.title) else "";
+    tool.title = if (str(update, "title")) |s| try title(a, s) else if (base) |b| try a.dupe(u8, b.title) else "";
     tool.kind = if (str(update, "kind")) |s| std.meta.stringToEnum(ToolKind, s) orelse .other else if (base) |b| b.kind else .other;
     tool.status = if (str(update, "status")) |s| std.meta.stringToEnum(Status, s) orelse .pending else if (base) |b| b.status else .pending;
     tool.content = if (given(update, "content")) |v| try t.toolContent(a, v) else if (base) |b| try copyContent(a, b.content) else &.{};
@@ -275,10 +275,11 @@ fn given(v: std.json.Value, key: []const u8) ?std.json.Value {
 }
 
 /// A title's or command's text: escapes and controls out (`cleanInto`),
-/// then one line of at most `max_title` bytes.
-fn oneLine(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
+/// then one line of at most `max_title` bytes, ending in "…" when cut
+/// (room kept for it: the cut is never itself cut off).
+pub fn title(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
     var kept: std.ArrayList(u8) = .empty;
-    _ = try cleanInto(a, &kept, text, max_title);
+    _ = try cleanInto(a, &kept, text, max_title - "…".len);
     return clean(a, kept.items, max_title);
 }
 
@@ -409,9 +410,9 @@ fn setCommands(t: *Thread, update: std.json.Value) error{OutOfMemory}!void {
         const name = str(item, "name") orelse continue;
         if (name.len == 0 or name.len > max_title) continue;
         try out.append(a, .{
-            .name = try oneLine(a, name),
-            .description = try oneLine(a, str(item, "description") orelse ""),
-            .hint = try oneLine(a, str(get(item, "input") orelse .null, "hint") orelse ""),
+            .name = try title(a, name),
+            .description = try title(a, str(item, "description") orelse ""),
+            .hint = try title(a, str(get(item, "input") orelse .null, "hint") orelse ""),
         });
     }
     t.commands_arena.deinit();
