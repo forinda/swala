@@ -382,7 +382,7 @@ the transcript kept.
 
 The transcript shows your messages and the agent's (as Markdown), its thoughts folded (press one to read it), each
 tool call as a card (what kind, its title, its status in words: Waiting, Running, Done, Failed; and what it shows:
-text, a diff, a terminal), and its plan as a checklist. When the agent asks before acting, its question is a card
+text, a diff, a terminal), and its plan as a checklist. A diff shows its file's whole path and each side's first 40 lines, wrapped, with Show All for the rest (it says how many lines aren't shown); characters that could hide or reorder text (bidi and zero-width ones, controls, bytes that aren't UTF-8) show as escapes such as `<U+202E>`. When the agent asks before acting, its question is a card
 outlined in the warning color with its choices as buttons, also said aloud; only you can answer, an agent or a
 remote client can't. Type in the box at the bottom: `Enter` sends, `Shift+Enter` starts a new line, `Escape` stops the
 turn (Send turns into Stop while the agent works, and Stop answers its questions as cancelled). The mode picker beside
