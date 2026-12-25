@@ -979,3 +979,34 @@ test "safe: .git as NTFS and HFS spell it refused on every system, as git's prot
         return error.TestRefused;
     };
 }
+
+test "commitFiles (#504 review): a tree naming one subtree at every entry, level after level, is refused past the limits, not expanded" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try gitDo(root, &.{ "init", "-q" });
+    var r = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+    defer r.deinit();
+    var below = try write.writeObject(&r, .blob, "x\n");
+    var mode: []const u8 = "100644";
+    // 16 entries a tree, 3 levels: 4096 files, past 100 entries.
+    for (0..3) |_| {
+        var tree: std.ArrayList(u8) = .empty;
+        defer tree.deinit(testing.allocator);
+        for ("abcdefghijklmnop") |c| {
+            try tree.print(testing.allocator, "{s} {c}\x00", .{ mode, c });
+            try tree.appendSlice(testing.allocator, &below);
+        }
+        below = try write.writeObject(&r, .tree, tree.items);
+        mode = "40000";
+    }
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    try text.print(testing.allocator, "tree {s}\nauthor a <a> 0 +0000\ncommitter a <a> 0 +0000\n\nm\n", .{&object.hex(below)});
+    const commit = try write.writeObject(&r, .commit, text.items);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectError(error.TooLarge, status_.commitFilesWithin(arena.allocator(), &r, commit, .{ .max_entries = 100 }));
+    try testing.expectEqual(4096, (try status_.commitFilesWithin(arena.allocator(), &r, commit, .{})).len);
+}
