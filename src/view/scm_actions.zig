@@ -60,6 +60,7 @@ pub fn take(v: *View, o: SourceControl.Outcome) !bool {
         },
         .open_text => |path| {
             const moved = try v.openFile(path);
+            if (!moved) return false; // not opened: the view as it was
             v.diff_view.shown = false;
             v.focus_text_now = true; // the keys on the text (#489 review)
             return moved;

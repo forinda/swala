@@ -295,7 +295,7 @@ pub fn commitFilesWithin(a: std.mem.Allocator, repo: *Repo, commit_id: object.Oi
         var it: object.TreeIterator = .init(tree.data);
         while (try it.next()) |e| {
             visited += 1;
-            path_bytes += t.prefix.len + 1 + e.name.len;
+            path_bytes += t.prefix.len + @intFromBool(t.prefix.len != 0) + e.name.len;
             if (visited > limits.max_entries or path_bytes > limits.max_path_bytes) return error.TooLarge;
             const path = if (t.prefix.len == 0) try a.dupe(u8, e.name) else try std.fmt.allocPrint(a, "{s}/{s}", .{ t.prefix, e.name });
             if (e.kind() == .tree) {

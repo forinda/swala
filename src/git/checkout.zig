@@ -1010,3 +1010,26 @@ test "commitFiles (#504 review): a tree naming one subtree at every entry, level
     try testing.expectError(error.TooLarge, status_.commitFilesWithin(arena.allocator(), &r, commit, .{ .max_entries = 100 }));
     try testing.expectEqual(4096, (try status_.commitFilesWithin(arena.allocator(), &r, commit, .{})).len);
 }
+
+test "commitFiles (#507 review): a file at the root counts its name's bytes, no separator" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try gitDo(root, &.{ "init", "-q" });
+    var r = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+    defer r.deinit();
+    const blob = try write.writeObject(&r, .blob, "x\n");
+    var tree: std.ArrayList(u8) = .empty;
+    defer tree.deinit(testing.allocator);
+    try tree.appendSlice(testing.allocator, "100644 a\x00");
+    try tree.appendSlice(testing.allocator, &blob);
+    const t = try write.writeObject(&r, .tree, tree.items);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    try text.print(testing.allocator, "tree {s}\nauthor a <a> 0 +0000\ncommitter a <a> 0 +0000\n\nm\n", .{&object.hex(t)});
+    const commit = try write.writeObject(&r, .commit, text.items);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqual(1, (try status_.commitFilesWithin(arena.allocator(), &r, commit, .{ .max_path_bytes = 1 })).len);
+}

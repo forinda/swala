@@ -37,7 +37,9 @@ pub const SourceControl = struct {
     /// To be read again: `poll` starts a read.
     stale: bool = true,
     /// The last press on a row, for a double click (#489).
-    last_press: ?struct { row: usize, ms: u32 } = null,
+    /// The last press on a file's row: the file and group it was (a row's
+    /// index moves when the status is read again or a group folds).
+    last_press: ?struct { file: u64, ms: u32 } = null,
     /// The last status read; null before the first.
     status: ?Read = null,
     /// The read under way, on a thread of its own.
@@ -828,13 +830,14 @@ pub const SourceControl = struct {
         // A double click (two presses on one row within the desktop's
         // time, by the events' clock) or Alt+Enter: the text (#489).
         var text = false;
-        if (res.pressed) |k| {
+        if (res.pressed) |_| {
             var ms: u32 = 0;
             for (f.events) |e| if (e == .pointer_button and e.pointer_button.pressed and e.pointer_button.button == .left) {
                 ms = e.pointer_button.time;
             };
-            text = if (s.last_press) |lp| lp.row == k and ms -% lp.ms <= (f.system.double_click_ms orelse 400) else false;
-            s.last_press = if (text) null else .{ .row = k, .ms = ms };
+            const file = std.hash.Wyhash.hash(@backingInt(r.group), r.full);
+            text = if (s.last_press) |lp| lp.file == file and ms -% lp.ms <= (f.system.double_click_ms orelse 400) else false;
+            s.last_press = if (text) null else .{ .file = file, .ms = ms };
         } else if (alt_enter) text = true;
         const path = try f.arena.dupe(u8, r.full);
         return if (text) .{ .open_text = path } else .{ .open = path };

@@ -28,7 +28,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+X`, `Shift+Delete` | Cut |
 | `Ctrl+V`, `Shift+Insert` | Paste |
 | `Ctrl+S` | Save (`save`) |
-| `Ctrl+F`, `Ctrl+H` | The find bar, the replace bar; over the terminal, find in its scrollback |
+| `Ctrl+F`, `Ctrl+H` | The find bar, the replace bar. Over the terminal, `Ctrl+F` finds in its scrollback (a full-screen program keeps it) |
 | `F3`, `Shift+F3` | Next, previous match (`find_next`, `find_previous`) |
 | `Ctrl+Shift+L` | Select every match (`select_all_matches`) |
 | `Ctrl+Shift+P` | The command palette |

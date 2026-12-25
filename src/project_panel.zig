@@ -80,7 +80,7 @@ pub const ProjectPanel = struct {
     serials: std.StringHashMapUnmanaged(u64) = .empty,
     /// The query, replacement, files field and results last frame: Escape
     /// in them gives the text the keys (#488).
-    ids: [4]zui.Id = @splat(.none),
+    ids: [8]zui.Id = @splat(.none),
 
     const query_src = srcHere();
     fn srcHere() std.builtin.SourceLocation {
@@ -92,6 +92,14 @@ pub const ProjectPanel = struct {
     }
     const files_src = filesHere();
     fn filesHere() std.builtin.SourceLocation {
+        return @src();
+    }
+    const toggle_src = toggleHere();
+    fn toggleHere() std.builtin.SourceLocation {
+        return @src();
+    }
+    const all_src = allHere();
+    fn allHere() std.builtin.SourceLocation {
         return @src();
     }
 
@@ -194,6 +202,12 @@ pub const ProjectPanel = struct {
             break :one one;
         };
         defer gpa.free(buffers);
+        // The search frees the texts once started; until then, ours.
+        var texts_ours = true;
+        errdefer if (texts_ours) for (buffers) |b| {
+            var t = b.text;
+            t.deinit();
+        };
         // Which opening each was (#488 review).
         try p.serials.ensureTotalCapacity(gpa, @intCast(buffers.len));
         for (buffers) |b| {
@@ -211,6 +225,7 @@ pub const ProjectPanel = struct {
             }
             p.serials.putAssumeCapacity(own, serial);
         }
+        texts_ours = false;
         p.search = Search.start(gpa, bg.io, p.root, .{
             .query = .{ .pattern = p.query.items, .regex = p.regex, .case_sensitive = p.case_sensitive, .whole_word = p.whole_word },
             .walk = .{ .include = include.items, .exclude = exclude.items, .global = p.global_ignore },
@@ -355,7 +370,7 @@ pub const ProjectPanel = struct {
             const on = &@field(p, t[2]);
             const r: zui.DrawList.Rect = .{ .x = x, .y = toggles_y, .w = @min(toggle_w, @max(0, rect.x + rect.w - gap - x)), .h = ch };
             const nodes = f.semantics.nodes.items.len;
-            if (try w.toggleButton(f, @src(), r, t[0], on, .{ .key = i })) {
+            if (try w.toggleButton(f, toggle_src, r, t[0], on, .{ .key = i })) {
                 again = true;
                 f.focus(query_id);
             }
@@ -367,7 +382,7 @@ pub const ProjectPanel = struct {
         const with_w = @max(0, inner_w - ch - gap);
         _ = try w.textInput(f, with_src, .{ .x = rect.x + gap, .y = row_r, .w = with_w, .h = ch }, gpa, &p.with, .{ .placeholder = "Replace", .label = "replace with" });
         const all_rect: zui.DrawList.Rect = .{ .x = rect.x + gap + with_w + gap, .y = row_r, .w = @min(ch, inner_w), .h = ch };
-        if (try w.iconButton(f, @src(), all_rect, zui.icons.lucide.replace_all, "Replace All", .{})) replace_all = true;
+        if (try w.iconButton(f, all_src, all_rect, zui.icons.lucide.replace_all, "Replace All", .{})) replace_all = true;
         try w.tooltip(f, @src(), all_rect, "Replace All (Ctrl+Alt+Enter)", .{});
         const files_y = row_r + ch + gap;
         const files_id = f.id(files_src, 0);
@@ -407,7 +422,8 @@ pub const ProjectPanel = struct {
         const list_rect: zui.DrawList.Rect = .{ .x = rect.x, .y = list_y, .w = rect.w, .h = @max(0, rect.y + rect.h - list_y) };
         var sel = p.selected;
         var l = try w.beginList(f, @src(), list_rect, n, &sel, .{ .label = "Search results", .tree = true });
-        p.ids = .{ query_id, with_id, files_id, l.id };
+        // Every control of the view: Escape and F6 know them as its.
+        p.ids = .{ query_id, with_id, files_id, l.id, f.id(toggle_src, 0), f.id(toggle_src, 1), f.id(toggle_src, 2), f.id(all_src, 0) };
         const pad = @round(4 * s);
         while (l.next() catch |err| {
             _ = try l.end();

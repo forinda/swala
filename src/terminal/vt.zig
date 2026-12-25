@@ -72,6 +72,8 @@ pub const Screen = struct {
     find_row: ?u16 = null,
     /// Caught up last time, to recount as the search completes.
     find_done: bool = false,
+    /// What was found changed since the count (paced): count again.
+    find_stale: bool = false,
 
     /// A screen of `rows` × `cols` (each at least 1) in `colors`.
     pub fn create(gpa: std.mem.Allocator, io: std.Io, rows: u16, cols: u16, colors: Colors) !*Screen {
@@ -332,7 +334,7 @@ pub const Screen = struct {
         s.clearSelection();
         const cur = s.term.screens.active.cursor;
         const region = s.term.scrolling_region;
-        const whole = region.top == 0 and region.bottom + 1 == s.term.rows;
+        const whole = region.top == 0 and region.bottom + 1 == s.term.rows and region.left == 0 and region.right + 1 == s.term.cols;
         if (cur.y > 0 and whole) {
             s.term.scrollUp(cur.y) catch return; // out of memory: left as it is
             s.term.setCursorPos(1, @as(usize, cur.x) + 1);
@@ -386,7 +388,7 @@ pub const Screen = struct {
         const f = if (s.find) |*f| f else return true;
         const was_done = s.find_done;
         if (!s.find_dirty and was_done) {
-            if (recount_too) s.recount();
+            if (recount_too and s.find_stale) s.recount();
             return true;
         }
         f.feed(&s.term, s.find_dirty);
@@ -394,7 +396,9 @@ pub const Screen = struct {
         var n: usize = 0;
         while (n < budget and f.status() == .running) : (n += 1) _ = f.tick();
         s.find_done = f.status() == .complete;
-        if (recount_too or (s.find_done and !was_done)) s.recount();
+        if (recount_too or (s.find_done and !was_done)) s.recount() else {
+            s.find_stale = true;
+        }
         s.collectSpans();
         return s.find_done;
     }
@@ -417,7 +421,12 @@ pub const Screen = struct {
     /// libghostty-vt's results and selected there, if it bites.
     pub fn findStep(s: *Screen, older: bool) !bool {
         const f = if (s.find) |*f| f else return false;
-        if (s.find_count.total == 0 and !s.find_count.more) return false;
+        if (s.find_count.total == 0 and !s.find_count.more) {
+            // The count may be behind new output (it's paced): counted now,
+            // at most `max_checked` checks.
+            s.recount();
+            if (s.find_count.total == 0 and !s.find_count.more) return false;
+        }
         const to: vt.search.Screen.Select = if (older) .next else .prev;
         // One select first: it prunes what scrolled away, so the results
         // looked at below are live.
@@ -435,13 +444,20 @@ pub const Screen = struct {
                 const m = ss.matchAt(i) orelse break false;
                 if (s.passes(m)) break true;
             } else false;
-            if (!found) return false;
+            if (!found) {
+                // The one stepped onto doesn't pass: back to where it was,
+                // so the count and highlights still name a passing one.
+                _ = try f.select(&s.term, if (older) .prev else .next, .none);
+                return false;
+            }
             for (0..k) |_| if (!try f.select(&s.term, to, .none)) return false;
             ss = f.activeScreenSearch() orelse return false;
             hl = ss.selectedMatch() orelse return false;
         }
         const pages = &s.term.screens.active.pages;
-        if (pages.pointFromPin(.viewport, hl.startPin()) == null) s.term.screens.active.scroll(.{ .pin = hl.startPin() });
+        // Above the view (no point) or below it (past its last row).
+        const seen = pages.pointFromPin(.viewport, hl.startPin());
+        if (seen == null or seen.?.viewport.y >= s.term.rows) s.term.screens.active.scroll(.{ .pin = hl.startPin() });
         const at = pages.pointFromPin(.viewport, hl.startPin());
         s.find_row = if (at) |p| @intCast(p.viewport.y) else null;
         s.find_dirty = true;
@@ -493,6 +509,7 @@ pub const Screen = struct {
     /// The count again: matches whose pages are still there (scrollback
     /// drops the oldest), and that pass the options.
     fn recount(s: *Screen) void {
+        s.find_stale = false;
         const f = if (s.find) |*f| f else return;
         const ss = f.activeScreenSearch() orelse {
             s.find_count = .{};
@@ -1181,4 +1198,56 @@ test "vt (#491 review): a step passes over matches that don't pass, to one that 
     try testing.expect(!s.atBottom());
     var buf: [20]Screen.Cell = undefined;
     try testing.expectEqual('E', s.row(s.findRow().?, &buf)[0].cp);
+}
+
+test "vt (#507 review): a step right after new output counts it first; a scan that gives up keeps the passing match; one below the view is scrolled to" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 20, testColors());
+    defer s.destroy();
+    s.feed("error\r\n");
+    try s.findSet("ERROR", .{ .case = true });
+    findAll(s);
+    try testing.expectEqual(0, s.findCount().total);
+    // New output, the count not due yet.
+    s.feed("ERROR new\r\n");
+    _ = s.findUpdate(1 << 20, false);
+    try testing.expect(try s.findStep(true));
+    try testing.expectEqual(1, s.findCount().current.?);
+    // An older passing one past max_step non-passing ones: not reached,
+    // the newer one still current.
+    const r = try Screen.create(testing.allocator, testing.io, 3, 20, testColors());
+    defer r.destroy();
+    r.feed("ERROR old\r\n");
+    for (0..max_step + 20) |_| r.feed("error\r\n");
+    r.feed("ERROR new\r\n");
+    try r.findSet("ERROR", .{ .case = true });
+    findAll(r);
+    try testing.expectEqual(2, r.findCount().total);
+    try testing.expect(try r.findStep(true));
+    try testing.expect(!try r.findStep(true));
+    findAll(r);
+    try testing.expectEqual(1, r.findCount().current.?);
+    // Below the view: up at the oldest, then newer to the newest.
+    const q = try Screen.create(testing.allocator, testing.io, 3, 20, testColors());
+    defer q.destroy();
+    q.feed("hit old\r\n");
+    for (0..20) |_| q.feed("x\r\n");
+    q.feed("hit new\r\n");
+    try q.findSet("hit", .{});
+    findAll(q);
+    try testing.expect(try q.findStep(true));
+    try testing.expect(try q.findStep(true));
+    try testing.expect(!q.atBottom());
+    try testing.expect(try q.findStep(false));
+    try testing.expect(q.findRow().? < 3);
+}
+
+test "vt (#507 review): Clear under left and right margins leaves the rows where they are" {
+    const s = try Screen.create(testing.allocator, testing.io, 4, 20, testColors());
+    defer s.destroy();
+    // Columns 2 to 10 inside the margins: column 1 (index 1) moves with them.
+    s.feed("xa\r\nxb\r\nxc");
+    s.feed("\x1b[?69h\x1b[2;10s\x1b[3;1H"); // margins home the cursor: back down
+    s.clear();
+    var buf: [20]Screen.Cell = undefined;
+    try testing.expectEqual('a', s.row(0, &buf)[1].cp);
 }

@@ -178,6 +178,14 @@ pub const Terminals = struct {
     /// Paste chosen from the menu (#487): the clipboard read by the view,
     /// which waits for it (`View.terminal_paste`).
     menu_paste: bool = false,
+    /// The menu opened by Shift+right click while the program has the
+    /// mouse (#487): where, and whether it's up.
+    shift_menu: bool = false,
+    /// While the program has the mouse, the grid's region for right
+    /// presses (zui sends them only to context regions): plain ones the
+    /// program's, Shift's the menu.
+    right_id: zui.Id = .none,
+    shift_menu_at: zui.DrawList.Rect = .{ .x = 0, .y = 0, .w = 1, .h = 1 },
     /// Give the list the keys next frame (one was closed from it).
     focus_list: bool = false,
     /// The text takes the keys back in the next frame.
@@ -622,7 +630,8 @@ pub const Terminals = struct {
                 t.screen.clearSelection();
             }
         };
-        p.find_for = null; // set on the screen when next built
+        // The screen it was on stops; set on the shown one when built.
+        p.stopFind();
     }
 
     /// Whether widget `id` is part of the terminal's find bar.
@@ -661,7 +670,11 @@ pub const Terminals = struct {
         const due = f.time_ms - p.find_counted_at >= announce_ms;
         if (due) p.find_counted_at = f.time_ms;
         const done = t.screen.findUpdate(find_budget, due);
-        if (!done) f.redrawIn(16);
+        if (!done) f.redrawIn(16) else if (t.screen.find_stale) {
+            // Matches changed since the count: counted at the next due time.
+            const since = f.time_ms - p.find_counted_at;
+            f.redrawIn(@intCast(@max(0, announce_ms - since)));
+        }
         return done;
     }
 
@@ -699,6 +712,17 @@ pub const Terminals = struct {
             if (row < covered) t.screen.scroll(-(covered - row));
         };
         if (r.changes.len > 0) f.redrawIn(0);
+    }
+
+    /// Shift+right click at (`x`, `y`) while the program has the mouse
+    /// or a full-screen program shows (#487): the menu there, the grid
+    /// given the keys (the menu hands them back when it closes).
+    pub fn openShiftMenu(p: *Terminals, f: *zui.Ui.Frame, x: f32, y: f32) void {
+        const t = p.current() orelse return;
+        if (!t.screen.mouseWanted() and !t.screen.altScreen()) return;
+        p.shift_menu = true;
+        p.shift_menu_at = .{ .x = x, .y = y, .w = 1, .h = 1 };
+        f.focus(p.grid_id);
     }
 
     pub fn copy(p: *Terminals, f: *zui.Ui.Frame) !bool {
@@ -839,35 +863,42 @@ pub const Terminals = struct {
         }
         const it = try f.interact(p.grid_id, grid, .{ .click = true, .focus = true, .scroll = true });
         // Its menu (#487): a right click, or Shift+F10 or the Menu key with
-        // the keys on the grid; not while the program has the mouse or a
-        // full-screen program's screen shows (the keys are its).
-        // ponytail: Shift+right click under mouse reporting isn't offered
-        // the menu; zui's contextMenu takes no modifier yet.
+        // the keys on the grid; while the program has the mouse or a
+        // full-screen program's screen shows, Shift+right click (as xterm
+        // keeps Shift's presses for itself).
+        const items = [_]zui.widgets.MenuItem{
+            .{ .label = "Copy", .shortcut = "Ctrl+Shift+C", .disabled = !t.screen.hasSelection() },
+            .{ .label = "Paste", .shortcut = "Ctrl+Shift+V" },
+            .{ .label = "Select All" },
+            .{ .label = "Clear" },
+            .{ .separator = true },
+            .{ .label = "New Terminal" },
+            .{ .label = "Kill Terminal" },
+        };
+        var pick: ?zui.widgets.MenuPick = null;
         if (!t.screen.mouseWanted() and !t.screen.altScreen()) {
+            p.shift_menu = false;
+            p.right_id = .none;
             // A right press gives the grid the keys first, so the menu
             // hands them back here when it closes.
             const menu_id = f.id(menu_src, 0);
             for (f.events, 0..) |e, ei| if (ei < f.targets.len and f.targets[ei] == menu_id and e == .pointer_button and
                 e.pointer_button.button == .right and e.pointer_button.pressed) f.focus(p.grid_id);
-            const items = [_]zui.widgets.MenuItem{
-                .{ .label = "Copy", .shortcut = "Ctrl+Shift+C", .disabled = !t.screen.hasSelection() },
-                .{ .label = "Paste", .shortcut = "Ctrl+Shift+V" },
-                .{ .label = "Select All" },
-                .{ .label = "Clear" },
-                .{ .separator = true },
-                .{ .label = "New Terminal" },
-                .{ .label = "Kill Terminal" },
-            };
-            if (try zui.widgets.contextMenu(f, menu_src, grid, &items, .{ .label = "Terminal" })) |pick| switch (pick.item) {
-                0 => _ = try p.copy(f),
-                1 => p.menu_paste = true,
-                2 => t.screen.selectAll(),
-                3 => t.screen.clear(),
-                5 => p.openNew(),
-                6 => p.kill_number = t.number, // as the strip's Kill, next frame
-                else => {},
-            };
+            pick = try zui.widgets.contextMenu(f, menu_src, grid, &items, .{ .label = "Terminal" });
+        } else {
+            p.right_id = f.id(menu_src, 1);
+            _ = try f.interact(p.right_id, grid, .{ .context = true });
+            if (p.shift_menu) pick = try zui.widgets.popupMenu(f, p.grid_id, p.shift_menu_at, &p.shift_menu, &items, .{ .label = "Terminal" });
         }
+        if (pick) |got| switch (got.item) {
+            0 => _ = try p.copy(f),
+            1 => p.menu_paste = true,
+            2 => t.screen.selectAll(),
+            3 => t.screen.clear(),
+            5 => p.openNew(),
+            6 => p.kill_number = t.number, // as the strip's Kill, next frame
+            else => {},
+        };
         // A held press selects as the pointer moves.
         if (p.drag) |d| if (it.active) if (f.pointer) |pt| {
             const at = p.cellAt(t, pt.x, pt.y);
@@ -1008,6 +1039,7 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
     var caret: usize = 0;
     // The current match as the node's caret, a selection (#491 review).
     var found: ?[2]usize = null;
+    var found_from: ?usize = null;
     const min: f32 = if (f.theme.level == .aaa) 7 else 4.5;
     // Matches mixed from the terminal's own background, so its colors,
     // raised against that, are raised again only over the fill.
@@ -1095,18 +1127,21 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
         // The screen as text for screen readers, a line per row.
         if (ri > 0) try text.append(f.arena, '\n');
         const line_start = text.items.len;
-        var found_from: ?usize = null;
         for (row, 0..) |cell, ci| if (!cell.tail) {
             if (caret_shown and ri == cur.row and ci == cur.col) caret = text.items.len;
-            if (cur_span) |sp| if (found == null) {
-                if (ci == sp.from) found_from = text.items.len;
+            // A match wrapped over rows: from its first row's start to its
+            // last row's end.
+            if (cur_span) |sp| {
+                if (ci == sp.from and found_from == null) found_from = text.items.len;
                 if (ci == sp.to and found_from != null) found = .{ found_from.?, text.items.len };
-            };
+            }
             try appendCp(f.arena, &text, if (cell.cp == 0) ' ' else cell.cp);
             for (cell.more) |cp| try appendCp(f.arena, &text, cp);
         };
         if (caret_shown and ri == cur.row and cur.col >= row.len) caret = text.items.len;
-        if (found_from != null and found == null) found = .{ found_from.?, text.items.len };
+        if (cur_span) |sp| if (found_from != null and sp.to >= row.len) {
+            found = .{ found_from.?, text.items.len };
+        };
         while (text.items.len > line_start and text.items[text.items.len - 1] == ' ') text.items.len -= 1;
         // A caret past the line's end (blanks trimmed) is at its end.
         if (caret_shown and ri == cur.row) caret = @min(caret, text.items.len);

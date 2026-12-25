@@ -433,6 +433,8 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     // Open File asked for (#489): taken here, so it doesn't linger.
     const want_file = d.open_file;
     d.open_file = false;
+    // The file's text, not its Markdown preview or notebook view.
+    if (want_file) v.showAsText();
     const foot_h = ch;
     const body: Rect = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, rect.h - ch - foot_h) };
     try footer(v, f, .{ .x = rect.x, .y = body.y + body.h, .w = rect.w, .h = @min(foot_h, @max(0, rect.h - ch)) });

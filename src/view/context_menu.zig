@@ -49,12 +49,16 @@ pub fn text(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect, text_id: zui.Id
     const sels = try v.editor.selectionsOf(Buffer.local);
     // A right press outside every selection: the caret there.
     for (f.events, 0..) |e, n| if (e == .pointer_button and e.pointer_button.button == .right and e.pointer_button.pressed and n < f.targets.len and f.targets[n] == id) {
-        const at = (try v.offsetAt(f, .{ .x = e.pointer_button.x, .y = e.pointer_button.y })).at;
+        const place = try v.offsetAt(f, .{ .x = e.pointer_button.x, .y = e.pointer_button.y });
+        const at = place.at;
         const inside = for (0..sels.list.items.len) |i| {
             const r = sels.range(b, i);
             if (r[0] < r[1] and at >= r[0] and at <= r[1]) break true;
         } else false;
-        if (!inside) try v.run(.{ .select = .{ .tail = at, .head = at } });
+        if (!inside) {
+            try v.run(.{ .select = .{ .tail = at, .head = at } });
+            v.keepEdge(place); // a line's end where pressed past it, as a left press
+        }
         f.focus(text_id);
     };
     // Its items' states only while it's open or opening: not each frame.

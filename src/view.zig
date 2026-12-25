@@ -975,6 +975,16 @@ pub const View = struct {
         v.syncPreview();
     }
 
+    /// The shown file's text in its place: not its Markdown preview, a
+    /// notebook as its JSON (Open File from the diff view, #489).
+    pub fn showAsText(v: *View) void {
+        v.md_preview_of = 0;
+        v.md_preview_shown = false;
+        if (tabs.shownIndex(v)) |i| if (v.tabs.items[i].notebook) |p| {
+            p.as_text = true;
+        };
+    }
+
     /// The file shown, as `md_preview_of` names it: its serial among the
     /// files open, or, with no `files` (one document), any key but 0.
     pub fn previewKey(v: *const View) u64 {

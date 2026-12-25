@@ -183,6 +183,9 @@ pub const Startup = struct {
     /// The text's fonts were made with the catalog, its fallbacks in
     /// (#503); else made again once it's read (`catchUpUiFonts`).
     text_with_catalog: bool = false,
+    /// The terminal's fonts were looked up with the catalog at hand (or
+    /// none is set): no catching up when it comes.
+    term_with_catalog: bool = true,
     /// Fonts replaced while swala ran (`setFont`), kept until `deinit`.
     retired: std.ArrayList(Retired),
     /// What startup read; fonts read it again (`setFont`).
@@ -502,6 +505,8 @@ pub const Startup = struct {
         if (s.catalog == null) return;
         // The text's too (#503), with what it was loaded from.
         if (!s.text_with_catalog) s.setFont(ui, s.env.get("SWALA_FONT") orelse s.config.font) catch |e| std.log.warn("text fonts: {t}; kept as they are", .{e});
+        // The terminal's own font too (#507 review).
+        if (!s.term_with_catalog) s.setTerminalFont(ui, s.config.terminal_font) catch |e| std.log.warn("terminal fonts: {t}; kept as they are", .{e});
         if (s.ui_with_catalog) return;
         s.setUiFont(ui, s.config.ui_font) catch |e| std.log.warn("interface fonts: {t}; kept as they are", .{e});
     }
@@ -514,6 +519,9 @@ pub const Startup = struct {
         try s.loadUiFonts(ui, setting);
         s.retired.appendAssumeCapacity(old);
         ui.glyphs.clear();
+        // A `ui_font` naming a family read the catalog: the text's and
+        // the terminal's fonts take its fallbacks too (#507 review).
+        s.catchUpUiFonts(ui);
     }
 
     /// Another font while swala runs (config.json's `font` changed): the
@@ -537,12 +545,17 @@ pub const Startup = struct {
     /// (warned): the text's are drawn. Nothing changes on an error.
     fn loadTerminalFonts(s: *Startup, ui: *zui.Ui, setting: ?[]const u8) !void {
         const gpa = s.gpa;
+        s.term_with_catalog = true;
         const want = setting orelse return;
         const discover = !std.mem.eql(u8, s.env.get("SWALA_FONT_DISCOVERY") orelse "on", "off") and d.wantsCatalog(want);
         if (discover and s.catalog == null) s.catalog = try catalogFor(gpa, s.io, s.env);
+        // The catalog whenever it's at hand, for the system's fallbacks
+        // (a generic family or a path asks for none itself).
+        const cat: ?*const d.Catalog = if (s.catalog) |*c| c else null;
+        s.term_with_catalog = cat != null;
         var sources: std.ArrayList(d.Source) = .empty;
         defer sources.deinit(gpa);
-        if (!try terminalSources(gpa, if (discover) &s.catalog.? else null, want, &sources)) {
+        if (!try terminalSources(gpa, cat, want, &sources)) {
             std.log.warn("terminal.font: {s}: not installed; the editor's font instead", .{want});
             return;
         }

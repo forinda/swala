@@ -118,7 +118,8 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             }
         }
         if (e == .pointer_button and !e.pointer_button.pressed and e.pointer_button.button == .left and v.terminals.drag != null) try v.terminals.release(f);
-        const on_term = v.terminals.grid_id != .none and f.targets.len == f.events.len and f.targets[ei] == v.terminals.grid_id;
+        // Right presses go to the grid's context region (`right_id`).
+        const on_term = v.terminals.grid_id != .none and f.targets.len == f.events.len and (f.targets[ei] == v.terminals.grid_id or (v.terminals.right_id != .none and f.targets[ei] == v.terminals.right_id));
         // A clipboard read answered goes to what asked, wherever the
         // focus is now: a terminal's Ctrl+Shift+V (only into that
         // terminal: one opened, closed or moved to since doesn't get
@@ -133,9 +134,10 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             .key => |k| {
                 v.trackMods(k);
                 if (!k.pressed) continue;
-                // Copy and paste aren't chords' strokes: one held before
-                // them is the shell's, first.
-                if ((k.sym == .c or k.sym == .v) and k.mods.ctrl and k.mods.shift and v.keymap.pending.len > 0) {
+                // Copy, paste and the menu's keys aren't chords' strokes:
+                // one held before them is the shell's, first.
+                const menu_key = !k.mods.ctrl and !k.mods.alt and !k.mods.super and ((k.sym == .menu and !k.mods.shift) or (k.sym == .f10 and k.mods.shift));
+                if (((k.sym == .c or k.sym == .v) and k.mods.ctrl and k.mods.shift or menu_key) and v.keymap.pending.len > 0) {
                     const held = v.keymap.pending;
                     v.keymap.reset();
                     for (held.slice()) |st| _ = v.terminals.key(st.key, .{ .ctrl = st.ctrl, .shift = st.shift, .alt = st.alt }, f.sources);
@@ -143,7 +145,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 // The terminal's menu's keys (#487), not the shell's, while
                 // the menu can open (zui's contextMenu opens it); a
                 // full-screen program's otherwise.
-                if (!k.mods.ctrl and !k.mods.alt and !k.mods.super and ((k.sym == .menu and !k.mods.shift) or (k.sym == .f10 and k.mods.shift))) if (v.terminals.current()) |t| if (!t.screen.mouseWanted() and !t.screen.altScreen()) {
+                if (menu_key) if (v.terminals.current()) |t| if (!t.screen.mouseWanted() and !t.screen.altScreen()) {
                     took = true;
                     continue;
                 };
@@ -247,6 +249,8 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 switch (pb.button) {
                     .left => if (pb.pressed) v.terminals.press(pb.x * k, pb.y * k, pb.time, pb.mods, f.system.double_click_ms orelse 400),
                     .middle => if (pb.pressed) if (try f.pastePrimary()) |text| v.terminals.paste(text),
+                    // Its menu while the program has the mouse (#487).
+                    .right => if (pb.pressed and pb.mods.shift) v.terminals.openShiftMenu(f, pb.x, pb.y),
                     else => {},
                 }
             },

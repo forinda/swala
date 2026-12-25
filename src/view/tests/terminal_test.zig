@@ -1394,3 +1394,97 @@ test "terminal (#491 review): find follows the terminal shown; the one left and 
     try h.frame();
     try std.testing.expect(first.screen.find == null);
 }
+
+test "terminal (#507 review): Shift+right click opens the menu while the program has the mouse; a plain one stays the program's" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.view.terminals.current().?.screen.feed("\x1b[?1000h");
+    const grid = termNode(&h).?.bounds;
+    const p: zui.Event.Point = .{ .x = grid.x + 40, .y = grid.y + 10 };
+    // A plain right press is the program's (reported, held until let go).
+    try h.frame();
+    h.w.inject(.{ .pointer_motion = p });
+    h.w.inject(.{ .pointer_button = .{ .button = .right, .pressed = true, .x = p.x, .y = p.y } });
+    try h.frame();
+    try std.testing.expect(h.view.terminals.mouse_held != null);
+    h.w.inject(.{ .pointer_button = .{ .button = .right, .pressed = false, .x = p.x, .y = p.y } });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Select All") == null);
+    h.w.inject(.{ .pointer_motion = p });
+    h.w.inject(.{ .pointer_button = .{ .button = .right, .pressed = true, .x = p.x, .y = p.y, .mods = .{ .shift = true } } });
+    h.w.inject(.{ .pointer_button = .{ .button = .right, .pressed = false, .x = p.x, .y = p.y, .mods = .{ .shift = true } } });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .menuitem, "Select All") orelse return error.TestNoMenu;
+    h.clickNode(.menuitem, "Select All");
+    try h.frame();
+    try std.testing.expect(h.view.terminals.current().?.screen.hasSelection());
+}
+
+test "terminal (#507 review): a chord stroke held before the Menu key reaches the shell" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("cat -v") });
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
+    h.key(.k, .{ .ctrl = true });
+    h.key(.menu, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.keymap.pending.len);
+    h.key(.escape, .{});
+    try h.frame();
+    h.key(.enter, .{});
+    try waitFor(&h, "^K");
+}
+
+test "terminal (#507 review): the current match wrapped over two rows is the caret's selection whole" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    const t = h.view.terminals.current().?;
+    var line: std.ArrayList(u8) = .empty;
+    defer line.deinit(std.testing.allocator);
+    try line.appendSlice(std.testing.allocator, "\r\n");
+    try line.appendNTimes(std.testing.allocator, '.', t.cols - 3);
+    try line.appendSlice(std.testing.allocator, "wrapme\r\n");
+    t.screen.feed(line.items);
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("wrapme") });
+    var n: usize = 0;
+    while (t.screen.findCount().total < 1) : (n += 1) {
+        if (n > 200) return error.TestTimeout;
+        try h.frame();
+    }
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    const node = termNode(&h).?;
+    const c = node.caret orelse return error.TestNoCaret;
+    const sel = node.value[@min(c.at, c.anchor)..@max(c.at, c.anchor)];
+    var joined: [32]u8 = undefined;
+    var k: usize = 0;
+    for (sel) |b| if (b != '\n' and k < joined.len) {
+        joined[k] = b;
+        k += 1;
+    };
+    try std.testing.expectEqualStrings("wrapme", joined[0..k]);
+}
