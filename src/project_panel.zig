@@ -316,6 +316,9 @@ pub const ProjectPanel = struct {
         const ch = w.controlHeight(f);
         const c = f.theme.colors;
         const query_id = queryId(f);
+        // Every pixel painted, as the explorer does: one left clear shows
+        // an older frame through where only damage is drawn again.
+        try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
         if (p.focus_query) {
             f.focus(query_id);
             try w.textInputSelectAll(f, query_id);

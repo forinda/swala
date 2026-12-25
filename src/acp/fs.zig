@@ -30,6 +30,7 @@
 // Opening each component with O_NOFOLLOW (openat2 RESOLVE_BENEATH) closes it.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Files = @import("../files.zig").Files;
 const Document = @import("../Document.zig");
 const Buffer = @import("../Buffer.zig");
@@ -576,6 +577,7 @@ const Rig = struct {
 };
 
 test "acp fs (#515): a read sees an open file's unsaved text, else the disk's; line and limit cut it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -594,6 +596,7 @@ test "acp fs (#515): a read sees an open file's unsaved text, else the disk's; l
 }
 
 test "acp fs (#515): a write is one undo step of the changed lines only; the person's caret kept; saved when it was clean" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -633,6 +636,7 @@ test "acp fs (#515): a write is one undo step of the changed lines only; the per
 }
 
 test "acp fs (#515): after an undo the agent reads again: the person's edits since aren't taken as seen" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -651,6 +655,7 @@ test "acp fs (#515): after an undo the agent reads again: the person's edits sin
 }
 
 test "acp fs (#515): a file with unsaved edits is changed, not saved" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -667,6 +672,7 @@ test "acp fs (#515): a file with unsaved edits is changed, not saved" {
 }
 
 test "acp fs (#515): the race: the agent reads, the person types, the agent's write refused and the person's text kept" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -687,6 +693,7 @@ test "acp fs (#515): the race: the agent reads, the person types, the agent's wr
 }
 
 test "acp fs (#515): a closed file: read from disk, changed on disk (or cut short) since refused, else opened and written" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -705,6 +712,7 @@ test "acp fs (#515): a closed file: read from disk, changed on disk (or cut shor
 }
 
 test "acp fs (#515): an open file cut short on disk under its tab: the write refused" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -716,6 +724,7 @@ test "acp fs (#515): an open file cut short on disk under its tab: the write ref
 }
 
 test "acp fs (#515): a new file made exclusively and opened; its folder must be there" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -727,6 +736,7 @@ test "acp fs (#515): a new file made exclusively and opened; its folder must be 
 }
 
 test "acp fs (#515): every path refused in words: relative, outside, through a link, .git, .swala, a folder, binary, too big" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -777,6 +787,7 @@ test "acp fs (#515): every path refused in words: relative, outside, through a l
 }
 
 test "acp fs (#515 review): a folder open that is itself a bare repository: nothing in it reached" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -789,6 +800,7 @@ test "acp fs (#515 review): a folder open that is itself a bare repository: noth
 }
 
 test "acp fs (#515): out of memory anywhere applies nothing" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
     const Run = struct {
         fn run(gpa: std.mem.Allocator) !void {
             var r: Rig = undefined;
@@ -811,6 +823,7 @@ test "acp fs (#515): out of memory anywhere applies nothing" {
 }
 
 test "acp fs (#515 review): .git and .swala through a link, by another name reaching the same folder, or spelt with many dots, spaces or a stream: refused" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -857,6 +870,7 @@ test "acp fs (#515 review): .git and .swala through a link, by another name reac
 }
 
 test "acp fs (#518): a mention embeds a small text file, links a big or binary one or with embedding off; refuses what a read refuses" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
