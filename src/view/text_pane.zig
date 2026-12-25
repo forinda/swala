@@ -823,6 +823,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             moved = true;
         };
     } else if (!click.active) v.drag_from = null;
+    // Its menu (#487).
+    try @import("context_menu.zig").text(v, f, text_view, click_id);
 
     if (moved) {
         try v.reveal(f, scroll, &bounds, pad);
@@ -902,6 +904,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             .scroll_y = scroll.y,
             .clip = text_view,
         }, opts);
+        try @import("context_menu.zig").gutter(v, f, gutter_view, @floatCast(text_x), click_id);
         for (g.clicks) |c| {
             // The icon column toggles a breakpoint (#324): a click left
             // of the numbers sets one, a click on one takes it out.

@@ -119,6 +119,12 @@ in the window, with the window's size (Display) too, and a **Copy** button that 
 - **Undo and redo:** Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y. Each edit command is one step.
 - **The command palette:** Ctrl+Shift+P lists every command that needs no arguments by its title ("Select All
   Matches", with its shortcut), filtered as you type.
+- **Context menus:** a right click on the text opens its menu at the pointer (Shift+F10 or the Menu key, under the
+  text): Cut, Copy, Paste; Go to Definition, Find References, Rename Symbol…, Code Actions…, Format Document; Stage
+  Change, Roll Back Change. A right click outside the selection moves the caret there first; one inside keeps it.
+  Items that can't act are off: Cut and Copy with nothing selected, the language items without a server that does
+  them, the change items without a change on the caret's line. A right click on the line numbers offers Toggle
+  Breakpoint and Edit Breakpoint… for that line (F9 and the palette do them by key).
 
 ## Merge conflicts
 
@@ -278,6 +284,11 @@ go to another; anything but plain ASCII in it is shown escaped). A `file://` lin
 in the desktop's app for it, so output can't start a program. A program that takes the mouse (`htop`, `vim` with
 `mouse=a`, `tmux`) is told its presses, releases, wheel and, when it asks, motion; hold Shift to select or scroll back
 instead.
+
+A right click on the terminal (Shift+F10 or the Menu key with its keys) opens its menu: Copy (off with nothing
+selected), Paste, Select All (the scrollback too), Clear (the scrollback and the lines above the cursor's go, its line
+at the top; nothing is sent to the program), New Terminal and Kill Terminal. Not while a program has the mouse or a full-screen program (less, vim)
+shows: those keys and clicks are its.
 
 Screen readers read the terminal as a document, a line per row, its caret the cursor; scrolled back, the lines shown.
 New output is announced politely, its last three lines at most every half second; what you type isn't read back as

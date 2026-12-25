@@ -142,6 +142,13 @@ pub const Harness = struct {
         h.w.inject(.{ .pointer_motion = .{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 } });
     }
 
+    /// A right click at `p` (#487: context menus).
+    pub fn rightClick(h: *Harness, p: zui.Event.Point) void {
+        h.w.inject(.{ .pointer_motion = p });
+        h.w.inject(.{ .pointer_button = .{ .button = .right, .pressed = true, .x = p.x, .y = p.y } });
+        h.w.inject(.{ .pointer_button = .{ .button = .right, .pressed = false, .x = p.x, .y = p.y } });
+    }
+
     /// A click, a second after the last one (never a double click).
     pub fn click(h: *Harness, p: zui.Event.Point) void {
         h.click_ms +%= 1000;

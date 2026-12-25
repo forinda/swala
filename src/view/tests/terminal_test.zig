@@ -8,6 +8,7 @@ const builtin = @import("builtin");
 const zui = @import("zui");
 const harness = @import("../test_harness.zig");
 const Harness = harness.Harness;
+const nodeOf = harness.nodeOf;
 
 fn open(h: *Harness) !void {
     try h.init("hello\n");
@@ -1200,4 +1201,99 @@ test "terminal: the pointer is a text cursor over the grid only; over the panel'
     h.w.inject(.{ .pointer_motion = .{ .x = grid.bounds.x + 20, .y = grid.bounds.y + 10 } });
     try h.frame();
     try std.testing.expectEqual(.text, h.w.cursor);
+}
+
+test "terminal (#487): a right click opens its menu: Copy (off with nothing selected), Paste, Select All, Clear, New Terminal, Kill Terminal" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    h.w.inject(.{ .text = .init("echo got$((40+2))") });
+    h.key(.enter, .{});
+    try waitFor(&h, "got42");
+    const grid = termNode(&h).?.bounds;
+    h.rightClick(.{ .x = grid.x + 40, .y = grid.y + 10 });
+    try h.frame();
+    try h.frame();
+    for ([_][]const u8{ "Copy", "Paste", "Select All", "Clear", "New Terminal", "Kill Terminal" }) |name|
+        _ = nodeOf(&h.ui, .menuitem, name) orelse return error.TestNoItem;
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Copy").?.state.disabled);
+    h.clickNode(.menuitem, "Select All");
+    try h.frame();
+    try std.testing.expect(h.view.terminals.current().?.screen.hasSelection());
+    // Copy is on now; Clear empties the scrollback, the prompt kept.
+    h.rightClick(.{ .x = grid.x + 40, .y = grid.y + 10 });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!nodeOf(&h.ui, .menuitem, "Copy").?.state.disabled);
+    h.clickNode(.menuitem, "Clear");
+    try h.frame();
+    const text = try h.view.terminals.current().?.screen.plain(std.testing.allocator);
+    defer std.testing.allocator.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "got42") == null);
+    // New Terminal opens a second.
+    h.rightClick(.{ .x = grid.x + 40, .y = grid.y + 10 });
+    try h.frame();
+    try h.frame();
+    h.clickNode(.menuitem, "New Terminal");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(2, h.view.terminals.list.items.len);
+}
+
+test "terminal (#487): Shift+F10 on the grid opens its menu, not sent to the shell" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(termNode(&h).?.state.focused);
+    h.key(.f10, .{ .shift = true });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .menuitem, "Select All") orelse return error.TestNoMenu;
+}
+
+test "terminal (#487 review): a right click on the grid with the keys in the text gives the grid the keys; Escape leaves them there" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    // The keys back in the text, the panel still shown.
+    h.click(h.at(0, 0));
+    try h.frame();
+    try std.testing.expect(!termNode(&h).?.state.focused);
+    const grid = termNode(&h).?.bounds;
+    h.rightClick(.{ .x = grid.x + 40, .y = grid.y + 10 });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .menuitem, "Select All") orelse return error.TestNoMenu;
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Select All") == null);
+    try std.testing.expect(termNode(&h).?.state.focused);
+}
+
+test "terminal (#487 review): a full-screen program gets Shift+F10 and the Menu key; no menu opens" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.view.terminals.current().?.screen.feed("\x1b[?1049h");
+    try std.testing.expect(h.view.terminals.current().?.screen.altScreen());
+    h.key(.f10, .{ .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Select All") == null);
 }
