@@ -129,14 +129,32 @@ fn place(files: *Files, arena: std.mem.Allocator, root: []const u8, path: []cons
     };
     const rel = inside(root, real) orelse
         return .{ .refused = try std.fmt.allocPrint(arena, "{s} is outside the folder {s} (links followed): swala reads and writes only inside it", .{ path, root }) };
-    var parts = std.mem.splitScalar(u8, rel, '/');
-    while (parts.next()) |p| {
-        const name = guarded(p) orelse blk: {
-            // Each folder on the way (and the file, when there) by inode.
-            const end = if (parts.index) |i| real.len - rel.len + i - 1 else if (exists) real.len else break :blk null;
-            break :blk sameAsGuarded(files, real[0..end]);
-        } orelse continue;
-        return .{ .refused = try std.fmt.allocPrint(arena, "{s} is inside a {s} folder: swala doesn't let agents read or write there", .{ path, name }) };
+    // The names asked for, before links, and the names reached.
+    for ([_][]const u8{ path, rel }) |names| {
+        var it = std.mem.splitScalar(u8, names, '/');
+        while (it.next()) |p| if (guarded(p)) |name| return .{ .refused = try inGuarded(arena, path, name) };
+    }
+    // Each folder on the way (and the file, when there) by inode against
+    // the `.git` and `.swala` of the root and of every folder before it,
+    // links followed: another name for one (a case-folding file system,
+    // a link to it) refused too.
+    var seen: std.ArrayList(Guard) = .empty;
+    var at: usize = real.len - rel.len - 1;
+    while (true) {
+        const here = real[0..at];
+        switch (try guardsIn(files, arena, here, &seen)) {
+            .ok => {},
+            .refused => return .{ .refused = try std.fmt.allocPrint(arena, "{s} can't be checked: swala couldn't look inside {s}", .{ path, here }) },
+        }
+        if (at == real.len) break;
+        const next = std.mem.indexOfScalarPos(u8, real, at + 1, '/') orelse real.len;
+        if (next == real.len and !exists) break;
+        const st = files.dir.statFile(files.io, real[0..next], .{}) catch |e| switch (e) {
+            error.FileNotFound => break,
+            else => return .{ .refused = try std.fmt.allocPrint(arena, "{s} can't be checked: {t}", .{ path, e }) },
+        };
+        for (seen.items) |g| if (g.inode == st.inode) return .{ .refused = try inGuarded(arena, path, g.name) };
+        at = next;
     }
     return .{ .ok = .{ .real = real, .exists = exists } };
 }
@@ -148,37 +166,58 @@ fn place(files: *Files, arena: std.mem.Allocator, root: []const u8, path: []cons
 /// `is_ntfs_dotgit` and `is_hfs_dotgit`, for both names). `place` also
 /// compares each folder by inode with its parent's own two.
 fn guarded(part: []const u8) ?[]const u8 {
-    var buf: [16]u8 = undefined;
+    var buf: [8]u8 = undefined;
     var n: usize = 0;
-    var view = std.unicode.Utf8View.init(part) catch return null;
-    var it = view.iterator();
-    while (it.nextCodepoint()) |cp| {
-        if (Thread.hidden(cp)) continue;
-        if (cp == ':') break;
-        const ch: u8 = if (cp == 0x17f) 's' else if (cp < 0x80) std.ascii.toLower(@intCast(cp)) else return null;
-        if (n == buf.len) return null;
+    // Dots and spaces not stored yet: dropped at the name's end.
+    var pend: [8]u8 = undefined;
+    var trailing: usize = 0;
+    var i: usize = 0;
+    while (i < part.len) {
+        // A stream: the rest is the stream's name, whatever it holds.
+        if (part[i] == ':') break;
+        const len = std.unicode.utf8ByteSequenceLength(part[i]) catch 1;
+        const cp: ?u21 = if (i + len <= part.len) std.unicode.utf8Decode(part[i..][0..len]) catch null else null;
+        i += if (cp != null) len else 1;
+        if (cp) |c| if (Thread.hidden(c)) continue;
+        // Not UTF-8, or not a letter any of the names folds from: no
+        // match, so the name is nothing guarded.
+        const ch: u8 = if (cp) |c| (if (c == 0x17f) 's' else if (c < 0x80) std.ascii.toLower(@intCast(c)) else return null) else return null;
+        if (ch == '.' or ch == ' ') {
+            if (trailing < pend.len) pend[trailing] = ch;
+            trailing += 1;
+            continue;
+        }
+        if (n + trailing + 1 > buf.len) return null;
+        @memcpy(buf[n..][0..trailing], pend[0..trailing]);
+        n += trailing;
+        trailing = 0;
         buf[n] = ch;
         n += 1;
     }
-    const name = std.mem.trimEnd(u8, buf[0..n], ". ");
+    const name = buf[0..n];
     for ([_][2][]const u8{ .{ ".git", ".git" }, .{ "git~1", ".git" }, .{ ".swala", ".swala" }, .{ "swala~1", ".swala" } }) |x|
         if (std.mem.eql(u8, name, x[0])) return x[1];
     return null;
 }
 
-/// A folder `real` (inside the folder open) is its parent's `.git` or
-/// `.swala` under another name (a case-folding file system): the same
-/// file by device and inode.
-fn sameAsGuarded(files: *Files, real: []const u8) ?[]const u8 {
-    const parent = std.fs.path.dirname(real) orelse return null;
-    const st = files.dir.statFile(files.io, real, .{ .follow_symlinks = false }) catch return null;
+const Guard = struct { inode: std.Io.File.INode, name: []const u8 };
+
+/// `folder`'s `.git` and `.swala`, links followed, onto `seen`; refused
+/// when one is there but can't be looked at.
+fn guardsIn(files: *Files, arena: std.mem.Allocator, folder: []const u8, seen: *std.ArrayList(Guard)) error{OutOfMemory}!enum { ok, refused } {
     for ([_][]const u8{ ".git", ".swala" }) |name| {
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
-        const p = std.fmt.bufPrint(&buf, "{s}/{s}", .{ parent, name }) catch continue;
-        const g = files.dir.statFile(files.io, p, .{ .follow_symlinks = false }) catch continue;
-        if (g.inode == st.inode) return name;
+        const p = try std.fmt.allocPrint(arena, "{s}/{s}", .{ folder, name });
+        const st = files.dir.statFile(files.io, p, .{}) catch |e| switch (e) {
+            error.FileNotFound, error.NotDir => continue,
+            else => return .refused,
+        };
+        try seen.append(arena, .{ .inode = st.inode, .name = name });
     }
-    return null;
+    return .ok;
+}
+
+fn inGuarded(arena: std.mem.Allocator, path: []const u8, name: []const u8) error{OutOfMemory}![]const u8 {
+    return std.fmt.allocPrint(arena, "{s} is inside a {s} folder: swala doesn't let agents read or write there", .{ path, name });
 }
 
 /// `path` relative to `root` when inside it.
@@ -676,16 +715,24 @@ test "acp fs (#515): out of memory anywhere applies nothing" {
     try testing.checkAllAllocationFailures(testing.allocator, Run.run, .{});
 }
 
-test "acp fs (#515 review): a folder that is its parent's .git or .swala by inode is refused whatever it's called" {
+test "acp fs (#515 review): .git and .swala through a link, by another name reaching the same folder, or spelt with many dots, spaces or a stream: refused" {
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
-    try r.tmp.dir.createDirPath(testing.io, ".git");
-    try r.tmp.dir.createDirPath(testing.io, ".swala");
-    try r.tmp.dir.createDirPath(testing.io, "src");
-    // On a case-folding file system `.GIT` opens `.git` itself: the same
-    // inode. Here the two real names stand in for it.
-    try testing.expectEqualStrings(".git", sameAsGuarded(&r.files, r.path(".git")).?);
-    try testing.expectEqualStrings(".swala", sameAsGuarded(&r.files, r.path(".swala")).?);
-    try testing.expect(sameAsGuarded(&r.files, r.path("src")) == null);
+    // `.git` a link to a folder in the project: by either name.
+    try r.tmp.dir.createDirPath(testing.io, "inner/hooks");
+    try r.tmp.dir.symLink(testing.io, "inner", ".git", .{});
+    for ([_][]const u8{ ".git/hooks/pre-commit", "inner/hooks/pre-commit" }) |name| {
+        const got = try r.writeOf(name, "x");
+        try testing.expect(std.mem.indexOf(u8, got.refused, ".git folder") != null);
+    }
+    // Spellings that once ran past the name's buffer, or weren't UTF-8.
+    try testing.expectEqualStrings(".git", guarded(".git....................").?);
+    try testing.expectEqualStrings(".swala", guarded(".swala                    ").?);
+    try testing.expectEqualStrings(".git", guarded(".git:\xff").?);
+    try testing.expectEqualStrings(".git", guarded(".G\u{200b}iT. .").?);
+    try testing.expect(guarded(" git") == null);
+    try testing.expect(guarded(".gitx") == null);
+    try testing.expect(guarded(".g\xffit") == null);
+    try testing.expect(guarded("src") == null);
 }
