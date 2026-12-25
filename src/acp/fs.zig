@@ -140,6 +140,12 @@ fn place(files: *Files, arena: std.mem.Allocator, root: []const u8, path: []cons
     // a link to it) refused too.
     var seen: std.ArrayList(Guard) = .empty;
     var at: usize = real.len - rel.len - 1;
+    // The folder open itself a git folder (a bare repository): nothing in it.
+    switch (try gitShaped(files, arena, real[0..at])) {
+        .no => {},
+        .yes => return .{ .refused = try inGuarded(arena, path, ".git") },
+        .unsure => return .{ .refused = try std.fmt.allocPrint(arena, "{s} can't be checked: swala couldn't look inside {s}", .{ path, real[0..at] }) },
+    }
     while (true) {
         const here = real[0..at];
         switch (try guardsIn(files, arena, here, &seen)) {
@@ -230,7 +236,8 @@ fn gitShaped(files: *Files, arena: std.mem.Allocator, folder: []const u8) error{
     const has = struct {
         fn f(fs: *Files, a: std.mem.Allocator, dir: []const u8, name: []const u8) error{OutOfMemory}!?bool {
             const p = try std.fmt.allocPrint(a, "{s}/{s}", .{ dir, name });
-            _ = fs.dir.statFile(fs.io, p, .{}) catch |e| return switch (e) {
+            // Any entry, a dangling link too: git reads a HEAD link.
+            _ = fs.dir.statFile(fs.io, p, .{ .follow_symlinks = false }) catch |e| return switch (e) {
                 error.FileNotFound, error.NotDir => false,
                 else => null,
             };
@@ -722,6 +729,18 @@ test "acp fs (#515): every path refused in words: relative, outside, through a l
     try testing.expect(r.files.list.items.len == 0);
 }
 
+test "acp fs (#515 review): a folder open that is itself a bare repository: nothing in it reached" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.tmp.dir.createDirPath(testing.io, "objects");
+    try r.tmp.dir.createDirPath(testing.io, "refs");
+    try r.put("HEAD", "ref: refs/heads/main\n");
+    try r.put("description", "x");
+    try testing.expect((try read(&r.t, &r.files, r.arena.allocator(), r.root, r.path("description"), null, null)) == .refused);
+    try testing.expect((try r.writeOf("config", "x")) == .refused);
+}
+
 test "acp fs (#515): out of memory anywhere applies nothing" {
     const Run = struct {
         fn run(gpa: std.mem.Allocator) !void {
@@ -774,6 +793,11 @@ test "acp fs (#515 review): .git and .swala through a link, by another name reac
     try r.tmp.dir.createDirPath(testing.io, "docs");
     try r.put("docs/HEAD", "a heading");
     try testing.expect((try r.writeOf("docs/new.md", "x")) == .ok);
+    // A HEAD that's a dangling link counts.
+    try r.tmp.dir.createDirPath(testing.io, "dl/objects");
+    try r.tmp.dir.createDirPath(testing.io, "dl/refs");
+    try r.tmp.dir.symLink(testing.io, "nowhere", "dl/HEAD", .{});
+    try testing.expect((try r.writeOf("dl/a", "x")) == .refused);
     // Spellings that once ran past the name's buffer, or weren't UTF-8.
     try testing.expectEqualStrings(".git", guarded(".git....................").?);
     try testing.expectEqualStrings(".swala", guarded(".swala                    ").?);
