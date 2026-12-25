@@ -51,7 +51,7 @@ const Rect = zui.DrawList.Rect;
 
 /// The list `@` or `/` opens at the end of the box (#518).
 // ponytail: it follows the text's end, not the caret (zui's textArea
-// doesn't say where its caret is): a mention typed mid-message isn't
+// doesn't say where its caret is, forinda/z-ui#998): a mention typed mid-message isn't
 // offered; the caret's byte from zui's Result would lift that.
 pub const Pick = struct {
     open: bool = false,
