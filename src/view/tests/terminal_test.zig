@@ -1180,3 +1180,24 @@ test "terminal (#484 review): a debugger's program asked for, another tab chosen
     try std.testing.expect(ran.pid == null);
     try std.testing.expectEqual(0, h.view.terminals.list.items.len);
 }
+
+test "terminal: the pointer is a text cursor over the grid only; over the panel's divider it resizes" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.terminals.shown);
+    const div = for (h.ui.semantics) |n| {
+        if (n.role == .separator and std.mem.eql(u8, n.label, "Resize Panel")) break n;
+    } else return error.TestNoDivider;
+    h.w.inject(.{ .pointer_motion = .{ .x = div.bounds.x + div.bounds.w / 2, .y = div.bounds.y + div.bounds.h / 2 } });
+    try h.frame();
+    try std.testing.expectEqual(.ns_resize, h.w.cursor);
+    const grid = termNode(&h).?;
+    h.w.inject(.{ .pointer_motion = .{ .x = grid.bounds.x + 20, .y = grid.bounds.y + 10 } });
+    try h.frame();
+    try std.testing.expectEqual(.text, h.w.cursor);
+}
