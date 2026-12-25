@@ -1315,6 +1315,7 @@ const App = struct {
         try app.followProject();
         if (app.servers) |s| try s.flush(f);
         @import("view/debugging.zig").flush(app.view, f);
+        @import("view/composer.zig").flush(app.view, f);
     }
 
     /// The settings' rows: in the tab's `area`, else a frame of their
@@ -2483,8 +2484,9 @@ test "commands' who (#482): each gated command refused for a remote client namin
     // piping; start_debugging, edit_breakpoint; restart_debugging,
     // edit_breakpoint_here, add_watch; kill_terminal, toggle_panel,
     // toggle_maximized_panel (#369: the panel's last tab may be the
-    // terminal).
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3, gated);
+    // terminal); the composer's new session, send, answer, mode (#514), undo of
+    // its write (#515), reopening a session (#517).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
@@ -2955,6 +2957,9 @@ test {
     _ = @import("dap/Client.zig");
     _ = @import("acp/Client.zig");
     _ = @import("acp/Thread.zig");
+    _ = @import("acp/Session.zig");
+    _ = @import("acp/fs.zig");
+    _ = @import("acp/history.zig");
     _ = @import("jupyter/zmtp.zig");
     _ = @import("jupyter/wire.zig");
     _ = @import("jupyter/kernelspec.zig");

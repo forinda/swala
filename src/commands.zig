@@ -31,7 +31,8 @@ pub const all: []const Spec = &(@import("commands/edit.zig").commands ++
     @import("commands/settings.zig").commands ++
     @import("commands/plugins.zig").commands ++
     @import("commands/notebook.zig").commands ++
-    @import("commands/debug.zig").commands);
+    @import("commands/debug.zig").commands ++
+    @import("commands/composer.zig").commands);
 
 comptime {
     @setEvalBranchQuota(200_000);
@@ -80,8 +81,9 @@ pub const no_args: []const Described = blk: {
     break :blk out;
 };
 
-/// What the command palette lists: a command and its title.
-pub const Titled = struct { name: []const u8, title: []const u8 };
+/// What the command palette lists: a command and its title, and whether
+/// it's offered now (`Spec.shown`).
+pub const Titled = struct { name: []const u8, title: []const u8, shown: ?*const fn (v: *const View) bool = null };
 
 /// The commands the palette lists: those needing no arguments with a
 /// title, in `all`'s order.
@@ -89,7 +91,7 @@ pub const palette: []const Titled = blk: {
     @setEvalBranchQuota(200_000);
     var out: []const Titled = &.{};
     for (all) |c| if (std.mem.indexOf(u8, c.args, "\"required\"") == null) if (c.title) |t| {
-        out = out ++ [_]Titled{.{ .name = c.name, .title = t }};
+        out = out ++ [_]Titled{.{ .name = c.name, .title = t, .shown = c.shown }};
     };
     break :blk out;
 };

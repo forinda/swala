@@ -1,5 +1,6 @@
 abort_operation	fields=true terminal=false edits=false
 add_watch	fields=false terminal=false edits=false
+cancel_composer	fields=false terminal=false edits=false
 clear_debug_console	fields=false terminal=false edits=false
 close_all_tabs	fields=true terminal=false edits=false
 close_other_tabs	fields=true terminal=false edits=false
@@ -67,6 +68,7 @@ kill_terminal	fields=true terminal=true edits=false
 manage_remotes	fields=true terminal=false edits=false
 markdown_preview	fields=true terminal=false edits=false
 markdown_preview_toggle	fields=true terminal=false edits=false
+new_composer_session	fields=false terminal=false edits=false
 new_file	fields=true terminal=false edits=false
 new_file_in_explorer	fields=true terminal=false edits=false
 new_folder_in_explorer	fields=true terminal=false edits=false
@@ -137,6 +139,7 @@ switch_tab_back	fields=true terminal=true edits=false
 switch_worktree	fields=true terminal=false edits=false
 sync	fields=true terminal=false edits=false
 toggle_breakpoint	fields=false terminal=false edits=true
+toggle_composer	fields=true terminal=false edits=false
 toggle_conceal	fields=true terminal=false edits=false
 toggle_debug_console	fields=true terminal=true edits=false
 toggle_explorer	fields=true terminal=false edits=false

@@ -22,6 +22,10 @@
 //!   code cells (tiny: 50), each with a 20-line stream output, and one
 //!   16 MiB base64 image (tiny: 64 KiB), read (`Notebook.parse`, ms), then
 //!   a cell edited and the file written again (`toOwned`, ms).
+//! - `acp_write_1MB`, `acp_read_1MB_lines` (#515): a composer agent's
+//!   write of a 1 MB file open and clean (two far lines changed: diffed,
+//!   one edit, saved; tiny: 64 KB), and its read of 100 lines in the
+//!   middle of it (ms).
 //! - `icon_lookup_1k` (#383): 1,000 explorer rows' icons asked of a set
 //!   with 4,096 types, names and folders and 1,024 glob rules, none kept
 //!   (`icon_set.Index.lookup`, ms).
@@ -167,6 +171,83 @@ pub const Bench = struct {
         try b.wasm();
         try b.iconLookup();
         try b.notebook();
+        try b.acpFiles();
+    }
+
+    /// `acp_write_1MB` (#515): an agent's write of a 1 MB file open and
+    /// clean, two far lines changed: diffed, one edit, saved.
+    /// `acp_read_1MB_lines`: its read of 100 lines in the middle of it.
+    fn acpFiles(b: *Bench) !void {
+        const write_name = "acp_write_1MB";
+        const read_name = "acp_read_1MB_lines";
+        const want_write = b.wants(write_name);
+        const want_read = b.wants(read_name);
+        if (!want_write and !want_read) return;
+        const acp_fs = @import("../acp/fs.zig");
+        const Files = @import("../files.zig").Files;
+        const Config = @import("../config.zig").Config;
+        const highlight = @import("../syntax/highlight.zig");
+        const size: usize = if (b.scale == .tiny) 64 << 10 else 1 << 20;
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(b.gpa);
+        var n: usize = 0;
+        while (text.items.len < size) : (n += 1) try text.print(b.gpa, "const value_{d} = compute({d}, \"some text on the line\");\n", .{ n, n });
+        try b.dir.createDirPath(b.io, "acp");
+        try b.dir.writeFile(b.io, .{ .sub_path = "acp/a.zig", .data = text.items });
+        var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const root = root_buf[0..try b.dir.realPathFile(b.io, "acp", &root_buf)];
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = try std.fmt.bufPrint(&path_buf, "{s}/a.zig", .{root});
+        var config = try Config.parse(b.gpa, "{}", "config.json");
+        defer config.deinit();
+        var set = highlight.Set.init(b.gpa, &@import("../theme.zig").Theme.dark);
+        defer set.deinit();
+        const Noop = struct {
+            fn call(_: *anyopaque) void {}
+        };
+        var files: Files = .{ .gpa = b.gpa, .io = b.io, .dir = b.dir, .wake = .{ .ctx = &config, .call = Noop.call }, .config = &config, .set = &set };
+        defer files.deinit();
+        var t = acp_fs.Tracker.init(b.gpa, (1 << 30) + 1);
+        defer t.deinit();
+        var arena: std.heap.ArenaAllocator = .init(b.gpa);
+        defer arena.deinit();
+        const o = try files.open(path);
+        // Lines counted before timing (the rope counts them in the background).
+        while (o.doc.editor.buffer.text.lineCount() == null) try b.io.sleep(.fromMilliseconds(1), .awake);
+        if (try acp_fs.read(&t, &files, arena.allocator(), root, path, null, null) != .ok) return error.Refused;
+        const samples = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(samples);
+        if (want_write) {
+            // Two versions, a line near each end changed, written in turn.
+            const versions = [2][]u8{
+                try std.mem.replaceOwned(u8, b.gpa, text.items, "const value_3 =", "const value_3x ="),
+                try std.mem.replaceOwned(u8, b.gpa, text.items, "const value_5 =", "const value_5y ="),
+            };
+            defer for (versions) |v| b.gpa.free(v);
+            b.begin(b.warmup + b.samples);
+            for (0..b.warmup + b.samples) |s| {
+                _ = arena.reset(.retain_capacity);
+                const started = b.now();
+                const got = try acp_fs.write(&t, &files, arena.allocator(), root, path, versions[s % 2]);
+                const took = b.ms(started);
+                if (got != .ok or !got.ok.saved) return error.Refused;
+                if (s >= b.warmup) samples[s - b.warmup] = took;
+            }
+            try b.record(write_name, "time", "ms", samples);
+        }
+        if (want_read) {
+            const lines: u32 = @intCast(n);
+            b.begin(b.warmup + b.samples);
+            for (0..b.warmup + b.samples) |s| {
+                _ = arena.reset(.retain_capacity);
+                const started = b.now();
+                const got = try acp_fs.read(&t, &files, arena.allocator(), root, path, lines / 2, 100);
+                const took = b.ms(started);
+                if (got != .ok or std.mem.count(u8, got.ok, "\n") != 100) return error.WrongRead;
+                if (s >= b.warmup) samples[s - b.warmup] = took;
+            }
+            try b.record(read_name, "time", "ms", samples);
+        }
     }
 
     /// `icon_lookup_1k`: the worst a big icon set asks per row (#383).
