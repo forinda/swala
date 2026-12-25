@@ -595,11 +595,11 @@ pub const State = struct {
                     // One off by default is turned on by plugins.enabled
                     // (#513), and out of disabled, which wins.
                     if (p.off_by_default) {
-                        var wrote = s.writeIds(ctx, "enabled", try sw.idsWith(a, c.enabled_ids, p.id, on));
-                        if (wrote and on and config.Config.contains(c.disabled, p.id))
-                            wrote = s.writeIds(ctx, "disabled", try sw.idsWith(a, c.disabled, p.id, false));
+                        var wrote = s.writeIds(ctx, "enabled", try sw.idsWith(a, c.plugins_on, p.id, on));
+                        if (wrote and on and config.Config.contains(c.plugins_off, p.id))
+                            wrote = s.writeIds(ctx, "disabled", try sw.idsWith(a, c.plugins_off, p.id, false));
                         out.wrote = wrote or out.wrote;
-                    } else out.wrote = s.writeIds(ctx, "disabled", try sw.idsWith(a, c.disabled, p.id, !on)) or out.wrote;
+                    } else out.wrote = s.writeIds(ctx, "disabled", try sw.idsWith(a, c.plugins_off, p.id, !on)) or out.wrote;
                 }
             } else if (offered) |e| {
                 const t = try std.fmt.allocPrint(a, "Install {s}", .{e.name});

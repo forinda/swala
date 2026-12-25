@@ -215,7 +215,7 @@ pub fn build(b: *std.Build) void {
         // The built-in plugins (#105) pass the check plugins are held to.
         const plugins_run = b.addRunArtifact(swala);
         plugins_run.setCwd(b.path("."));
-        plugins_run.addArgs(&.{ "--plugin", "check", "assets/plugins/typescript", "assets/plugins/emmet", "assets/plugins/zig", "assets/plugins/claude" });
+        plugins_run.addArgs(&.{ "--plugin", "check", "--shipped", "assets/plugins/typescript", "assets/plugins/emmet", "assets/plugins/zig", "assets/plugins/claude" });
         plugins_run.expectExitCode(0);
         plugins_run.expectStdErrMatch("assets/plugins/emmet: ok");
         plugins_run.expectStdErrMatch("assets/plugins/zig: ok");

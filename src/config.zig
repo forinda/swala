@@ -396,6 +396,12 @@ pub const Config = struct {
     /// #513; a higher layer's list replaces a lower one's). `disabled`
     /// wins.
     enabled_ids: []const []const u8 = &.{},
+    /// The lists plugins were applied from (#513): the user's own, else
+    /// the machine's; never a folder's, which can't turn a plugin on or
+    /// off (its plugins load before the folder opens). What a switch
+    /// writes into the user's config starts from these.
+    plugins_off: []const []const u8 = &.{},
+    plugins_on: []const []const u8 = &.{},
     /// The enabled plugins' composers (#513), the default first, then by
     /// plugin id.
     composers: []const ComposerOf = &.{},
@@ -1028,7 +1034,7 @@ pub const Config = struct {
     pub fn loadWith(gpa: std.mem.Allocator, io: Io, layers: []const Layer, plugins: ?*const plugin.Set) error{OutOfMemory}!Config {
         var c: Config = .{};
         errdefer c.deinit();
-        var plugins_done = plugins == null;
+        var plugins_done = false;
         for (layers, 0..) |l, i| {
             const bit = @as(u16, 1) << @intCast(@min(i, 15));
             var name_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1047,7 +1053,9 @@ pub const Config = struct {
                 plugins_done = true;
                 const own_off = if (read) |t| try idsIn(&c, gpa, t, "disabled") else |_| null;
                 const own_on = if (read) |t| try idsIn(&c, gpa, t, "enabled") else |_| null;
-                try c.applyPlugins(gpa, plugins.?, own_off orelse c.disabled, own_on orelse c.enabled_ids);
+                c.plugins_off = own_off orelse c.disabled;
+                c.plugins_on = own_on orelse c.enabled_ids;
+                if (plugins) |set| try c.applyPlugins(gpa, set, c.plugins_off, c.plugins_on);
             }
             const text = read catch |e| switch (e) {
                 error.FileNotFound => continue,
@@ -1073,7 +1081,11 @@ pub const Config = struct {
             if (!c.usable) c.broken |= bit;
             c.usable = before;
         }
-        if (!plugins_done) try c.applyPlugins(gpa, plugins.?, c.disabled, c.enabled_ids);
+        if (!plugins_done) {
+            c.plugins_off = c.disabled;
+            c.plugins_on = c.enabled_ids;
+            if (plugins) |set| try c.applyPlugins(gpa, set, c.plugins_off, c.plugins_on);
+        }
         if (plugins != null) try c.resolvePicks();
         if (plugins) |set| if (c.arena != null) try c.checkPluginSettings(set);
         c.usable = c.broken == 0;
@@ -1194,9 +1206,10 @@ pub const Config = struct {
     }
 
     /// Whether plugin `p` is off: named in `plugins.disabled`, or off by
-    /// default and not named in `plugins.enabled`.
+    /// default and not named in `plugins.enabled`, as plugins were
+    /// applied (`plugins_off`, `plugins_on`).
     pub fn pluginOff(c: *const Config, p: *const plugin.Plugin) bool {
-        return off(p, c.disabled, c.enabled_ids);
+        return off(p, c.plugins_off, c.plugins_on);
     }
 
     fn off(p: *const plugin.Plugin, disabled: []const []const u8, enabled_ids: []const []const u8) bool {
@@ -2008,6 +2021,38 @@ test "plugins.enabled (#513): a plugin off by default stays off until enabled; d
     defer own.deinit();
     try testing.expect(own.pluginOff(claude));
     try testing.expectEqual(1, own.composers.len);
+}
+
+test "plugins.enabled (#513): a folder's own lists, trusted or not, don't turn a plugin on or off: plugins are applied from the user's and the machine's" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var set = try testManifests(&.{
+        .{ "aider", "{ \"schema\": 1, \"id\": \"aider\", \"name\": \"Aider\", \"version\": \"1.0.0\", \"swala\": \">=0.0.1\" }" },
+        .{ "claude", "{ \"schema\": 1, \"id\": \"claude\", \"name\": \"Claude\", \"version\": \"1.0.0\", \"swala\": \">=0.0.1\", \"off_by_default\": true, \"contributes\": { \"composers\": [ { \"name\": \"claude\", \"command\": [\"claude-agent-acp\"] } ] } }" },
+    });
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "u");
+    try tmp.dir.createDirPath(testing.io, "p");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "u/config.json", .data = "{}" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "p/config.json", .data = "{ \"plugins\": { \"enabled\": [\"claude\"], \"disabled\": [\"aider\"] } }" });
+    var u = try tmp.dir.openDir(testing.io, "u", .{});
+    defer u.close(testing.io);
+    var p = try tmp.dir.openDir(testing.io, "p", .{});
+    defer p.close(testing.io);
+    for ([_]bool{ false, true }) |trusted| {
+        var c = try Config.loadWith(testing.allocator, testing.io, &.{ .{ .dir = u, .path = "u", .kind = .user }, .{ .dir = p, .path = "p", .kind = .project, .trusted = trusted } }, &set);
+        defer c.deinit();
+        try testing.expect(c.pluginOff(&set.plugins[1]));
+        try testing.expect(!c.pluginOff(&set.plugins[0]));
+        try testing.expectEqual(0, c.composers.len);
+        // What a switch writes starts from the user's lists, not the folder's.
+        try testing.expectEqual(0, c.plugins_on.len);
+        try testing.expectEqual(0, c.plugins_off.len);
+        if (!trusted) try testing.expectEqualStrings("plugins", c.gated[0]);
+    }
 }
 
 test "plugins.suggest turns suggestions off; on by default (#217)" {

@@ -1648,7 +1648,7 @@ pub const targets = [_][]const u8{ "x86_64-linux", "aarch64-linux" };
 /// It loads that library: native code that runs as it loads. Check only
 /// plugins you'd install, or somewhere with nothing to lose (the plugins
 /// repo's CI: a read-only token, no secrets).
-pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []const u8, need: []const []const u8) error{OutOfMemory}!usize {
+pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []const u8, need: []const []const u8, source: Source) error{OutOfMemory}!usize {
     const before = problems;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -1663,9 +1663,9 @@ pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []
     };
     const manifest = try std.fmt.allocPrint(a, "{s}/plugin.json", .{dir});
     const text = try readFile(a, io, manifest, max_manifest) orelse return problems - before;
-    // Read as a distribution's (#513): what any plugin may hold passes,
-    // a composer's `default` too; installed by a user, that's left out.
-    var p = try parse(a, text, std.fs.path.basename(dir), dir, .distribution, swala_version) orelse return problems - before;
+    // Read as `source`'s (#513): a user's for the plugins repo, so a
+    // composer's `default` is a problem; `--shipped`, swala's own.
+    var p = try parse(a, text, std.fs.path.basename(dir), dir, source, swala_version) orelse return problems - before;
     p.grammars = try readQueries(a, io, p.grammars);
     try installable(a, io, dir);
     if (p.authors.len == 0) warn("{s}: authors: none; the plugins repo needs one at least", .{manifest});
@@ -2915,6 +2915,25 @@ fn grammarManifest(a: std.mem.Allocator, id: []const u8, extra: []const u8, gram
     , .{ id, extra, grammar_extra });
 }
 
+test "plugin check (#513): a composer's default is a problem in a plugin for the repo, not in one swala ships (--shipped)" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "p/agent");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "p/agent/plugin.json", .data =
+        \\{ "schema": 1, "id": "agent", "name": "Agent", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "authors": ["A <a@example.org>"], "tags": ["agent"],
+        \\  "contributes": { "composers": [ { "name": "agent", "command": ["agent-acp"], "default": true } ] } }
+    });
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.allocPrint(testing.allocator, "{s}/p/agent", .{try tmpRoot(&tmp, &root_buf)});
+    defer testing.allocator.free(path);
+    try testing.expect(try check(testing.allocator, testing.io, path, "1.0.0", &.{}, .user) > 0);
+    try testing.expectEqual(0, try check(testing.allocator, testing.io, path, "1.0.0", &.{}, .distribution));
+}
+
 test "plugin check (#97): a plugin the repo takes has no problems" {
     // This build loads no grammar libraries (Windows, Linux without libc).
     if (!languages.Library.loads_grammars) return error.SkipZigTest;
@@ -2927,7 +2946,7 @@ test "plugin check (#97): a plugin the repo takes has no problems" {
     const path = try putGrammarPlugin(a, &tmp, "good", try grammarManifest(a, "good", ", \"authors\": [\"A <a@example.org>\"], \"tags\": [\"g\"]",
         \\, "source": { "repository": "https://github.com/example/tree-sitter-g", "rev": "0123456789abcdef0123456789abcdef01234567", "path": "src" }
     ), "(string) @string");
-    try testing.expectEqual(0, try check(testing.allocator, testing.io, path, "1.0.0", &.{host}));
+    try testing.expectEqual(0, try check(testing.allocator, testing.io, path, "1.0.0", &.{host}, .user));
 }
 
 test "plugin check (#97): every problem counted" {
@@ -2947,12 +2966,12 @@ test "plugin check (#97): every problem counted" {
     // (review of #354).
     const loads: usize = 1;
     const path = try putGrammarPlugin(a, &tmp, "bad", try grammarManifest(a, "bad", ", \"colour\": 1", ""), "((((");
-    try testing.expectEqual(4 + loads, try check(testing.allocator, testing.io, path, "1.0.0", &.{ host, "riscv64-plan9" }));
+    try testing.expectEqual(4 + loads, try check(testing.allocator, testing.io, path, "1.0.0", &.{ host, "riscv64-plan9" }, .user));
     // A symbol the library doesn't have; a source that isn't pinned.
     const sym = try putGrammarPlugin(a, &tmp, "sym", try grammarManifest(a, "sym", ", \"authors\": [\"A\"], \"tags\": [\"g\"]", ""), "(string) @string");
     var m = try std.fmt.allocPrint(a, "{s}/plugin.json", .{sym});
     try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = m, .data = try std.mem.replaceOwned(u8, a, try grammarManifest(a, "sym", ", \"authors\": [\"A\"], \"tags\": [\"g\"]", ""), "tree_sitter_testgrammar", "tree_sitter_nope") });
-    try testing.expectEqual(loads, try check(testing.allocator, testing.io, sym, "1.0.0", &.{host}));
+    try testing.expectEqual(loads, try check(testing.allocator, testing.io, sym, "1.0.0", &.{host}, .user));
     for ([_][]const u8{
         \\, "source": { "repository": "http://example.org/g", "rev": "0123456789abcdef0123456789abcdef01234567" }
         ,
@@ -2964,7 +2983,7 @@ test "plugin check (#97): every problem counted" {
     }) |src| {
         m = try std.fmt.allocPrint(a, "{s}/plugin.json", .{sym});
         try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = m, .data = try grammarManifest(a, "sym", ", \"authors\": [\"A\"], \"tags\": [\"g\"]", src) });
-        testing.expect(try check(testing.allocator, testing.io, sym, "1.0.0", &.{host}) > 0) catch |e| {
+        testing.expect(try check(testing.allocator, testing.io, sym, "1.0.0", &.{host}, .user) > 0) catch |e| {
             std.debug.print("taken: {s}\n", .{src});
             return e;
         };
@@ -2976,9 +2995,9 @@ test "plugin check (#97): every problem counted" {
         \\{ "schema": 1, "id": "lexed", "name": "L", "version": "1.0.0", "swala": ">=0.1.0", "authors": ["A"], "tags": ["l"],
         \\  "contributes": { "grammars": [ { "name": "l", "file_types": [".l"], "lexer": { "line_comments": ["#"] } } ] } }
     });
-    try testing.expectEqual(0, try check(testing.allocator, testing.io, lexed, "1.0.0", &.{ host, "riscv64-plan9" }));
+    try testing.expectEqual(0, try check(testing.allocator, testing.io, lexed, "1.0.0", &.{ host, "riscv64-plan9" }, .user));
     // A folder named by a path ending in `.` is the folder (review of #221).
-    try testing.expectEqual(0, try check(testing.allocator, testing.io, try std.fmt.allocPrint(a, "{s}/.", .{lexed}), "1.0.0", &.{host}));
+    try testing.expectEqual(0, try check(testing.allocator, testing.io, try std.fmt.allocPrint(a, "{s}/.", .{lexed}), "1.0.0", &.{host}, .user));
     // A manifest over max_manifest, which swala wouldn't read.
     const big = try std.fmt.allocPrint(a, "{s}/big", .{std.fs.path.dirname(sym).?});
     try Io.Dir.cwd().createDirPath(testing.io, big);
@@ -2986,16 +3005,16 @@ test "plugin check (#97): every problem counted" {
     const spaces = try a.alloc(u8, max_manifest);
     @memset(spaces, ' ');
     try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/plugin.json", .{big}), .data = try std.mem.concat(a, u8, &.{ padded[0 .. padded.len - 1], spaces, "}" }) });
-    try testing.expect(try check(testing.allocator, testing.io, big, "1.0.0", &.{host}) > 0);
+    try testing.expect(try check(testing.allocator, testing.io, big, "1.0.0", &.{host}, .user) > 0);
     // A query pattern the highlighter leaves out is a problem; and this
     // system's library is checked even when the repo builds none for it.
     if (languages.Library.loads_grammars) {
         const off = try putGrammarPlugin(a, &tmp, "off", try grammarManifest(a, "off", ", \"authors\": [\"A\"], \"tags\": [\"g\"]", ""), "((string) @string (#unknown-match? @string \"x\"))");
-        try testing.expectEqual(1, try check(testing.allocator, testing.io, off, "1.0.0", &.{host}));
-        try testing.expectEqual(1, try check(testing.allocator, testing.io, off, "1.0.0", &.{"riscv64-plan9"}) - 1); // its library missing, and the pattern
+        try testing.expectEqual(1, try check(testing.allocator, testing.io, off, "1.0.0", &.{host}, .user));
+        try testing.expectEqual(1, try check(testing.allocator, testing.io, off, "1.0.0", &.{"riscv64-plan9"}, .user) - 1); // its library missing, and the pattern
     }
     // No folder, no manifest.
-    try testing.expectEqual(1, try check(testing.allocator, testing.io, try std.fmt.allocPrint(a, "{s}/none", .{sym}), "1.0.0", &.{host}));
+    try testing.expectEqual(1, try check(testing.allocator, testing.io, try std.fmt.allocPrint(a, "{s}/none", .{sym}), "1.0.0", &.{host}, .user));
 }
 
 test "check (#234): a module reached through a link out of its folder is refused" {
@@ -3027,7 +3046,7 @@ test "check (#234): a module reached through a link out of its folder is refused
             \\  "contributes": {{ "wasm": {{ "module": "{s}", "api": 1, "panels": [ {{ "id": "pets", "title": "Pets" }} ] }} }} }}
         , .{ i, c.module }) });
         try Io.Dir.cwd().symLink(testing.io, c.target, try std.fmt.allocPrint(a, "{s}/{s}", .{ dir, c.link }), .{ .is_directory = c.dir });
-        try testing.expectEqual(1, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
+        try testing.expectEqual(1, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}, .user));
         // Panels read it the same way.
         var why: []const u8 = "";
         try testing.expectError(error.NotInside, readModule(testing.allocator, testing.io, try std.fmt.allocPrint(a, "{s}/{s}", .{ dir, c.module }), dir.len + 1, &why));
@@ -3072,7 +3091,7 @@ test "check (#234): a plugin's code is read and checked" {
             \\  "contributes": {{ "wasm": {{ "module": "p.wasm", "api": 1, "panels": [ {{ "id": "pets", "title": "Pets" }} ] }} }} }}
         , .{i}) });
         if (c.module) |m| try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/p.wasm", .{dir}), .data = m });
-        try testing.expectEqual(c.problems, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
+        try testing.expectEqual(c.problems, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}, .user));
     }
 }
 
@@ -3125,7 +3144,7 @@ test "check (#318): a grammar's library over its budget, a plugin over what an i
         try sparse.make(try std.fmt.allocPrint(a, "{s}/grammars/big/{s}.so", .{ dir, other }), c.lib);
         if (c.extra > 0) try sparse.make(try std.fmt.allocPrint(a, "{s}/data.bin", .{dir}), c.extra);
         for (0..c.files) |k| try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/queries/q{d}.scm", .{ dir, k }), .data = "" });
-        const n = try check(testing.allocator, testing.io, dir, "1.0.0", &.{other});
+        const n = try check(testing.allocator, testing.io, dir, "1.0.0", &.{other}, .user);
         const b = base orelse blk: {
             base = n;
             break :blk n;
@@ -3157,7 +3176,7 @@ test "check (#353 review): a file whose size can't be read is a problem, not a p
         // The second's folder listed but not entered: its file's size unknown.
         if (i == 1) _ = std.os.linux.chmod(data, 0o600);
         defer _ = std.os.linux.chmod(data, 0o755);
-        n.* = try check(testing.allocator, testing.io, dir, "1.0.0", &.{});
+        n.* = try check(testing.allocator, testing.io, dir, "1.0.0", &.{}, .user);
     }
     try testing.expectEqual(counts[0] + 1, counts[1]);
 }
@@ -3470,24 +3489,24 @@ test "plugin icon (#360): plugin.json's icon a path in its folder; check reads i
     const text = try Io.Dir.cwd().readFileAlloc(testing.io, manifest, a, .limited(4096));
     const p = (try parse(a, text, "iconed", dir, .user, "1.0.0")).?;
     try testing.expectEqualStrings(svg, p.icon);
-    try testing.expectEqual(0, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
+    try testing.expectEqual(0, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}, .user));
     // Outside its folder, not a string, not an image's name: left out, a problem.
     for ([_][]const u8{ "\"../icon.svg\"", "\"/etc/icon.svg\"", "3", "\"icon.gif\"" }) |bad| {
         try write(manifest, bad);
         const t = try Io.Dir.cwd().readFileAlloc(testing.io, manifest, a, .limited(4096));
         try testing.expectEqualStrings("", (try parse(a, t, "iconed", dir, .user, "1.0.0")).?.icon);
-        try testing.expectEqual(1, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
+        try testing.expectEqual(1, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}, .user));
     }
     // Missing, not an image, too large.
     try write(manifest, "\"none.svg\"");
-    try testing.expectEqual(1, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
+    try testing.expectEqual(1, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}, .user));
     try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = svg, .data = "not an icon" });
     try write(manifest, "\"icon.svg\"");
-    try testing.expectEqual(1, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
+    try testing.expectEqual(1, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}, .user));
     const big = try a.alloc(u8, plugin_icon.max_bytes + 10);
     @memset(big, ' ');
     try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = svg, .data = big });
-    try testing.expectEqual(1, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}));
+    try testing.expectEqual(1, try check(testing.allocator, testing.io, dir, "1.0.0", &.{}, .user));
 }
 
 test "debuggers (#325): a full one read; a bad type, no languages, a command outside bin/, a bad runtime or configuration left out, warned" {
