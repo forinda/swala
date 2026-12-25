@@ -83,6 +83,7 @@ pub const Harness = struct {
         // The text's tests place clicks by the text alone in a small
         // window; the bars' own tests show them.
         h.view.activity_bar_shown = false;
+        h.view.scm_on_open = false;
         h.view.status_bar_shown = false;
         h.w = try .open(gpa, 300, 120, 1);
         try h.frame();

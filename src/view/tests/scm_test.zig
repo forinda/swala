@@ -209,6 +209,7 @@ test "source control (#504): the status is read when a folder opens, Source Cont
     defer tmp.cleanup();
     try repoFixture(&h, &tmp);
     h.view.activity_bar_shown = true;
+    h.view.scm_on_open = true;
     try h.w.resize(600, 400, 1);
     try h.frame();
     try settle(&h);

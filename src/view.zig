@@ -139,6 +139,11 @@ pub const View = struct {
     explorer: Explorer = .{},
     /// The Source Control view (#168), in the explorer's place.
     scm: @import("scm_panel.zig").SourceControl = .{},
+    /// The repository's status read as soon as a folder opens (#504),
+    /// Source Control shown or not. The test harness turns it off: its
+    /// fixtures sit inside swala's own checkout, whose status would come
+    /// in at any frame; tests of Source Control turn it back on.
+    scm_on_open: bool = true,
     /// Source Control's Roll back, asked (#420).
     scm_ask: ?@import("view/scm_actions.zig").Ask = null,
     /// The branch picker (#421).
@@ -1620,7 +1625,7 @@ pub const View = struct {
         errdefer side_scope.end(f);
         // Git's status read whichever side view shows (#504): the
         // activity bar's count and the branch from the folder's opening.
-        if (v.project.background) |bg| if (v.hasProject()) v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
+        if (v.project.background) |bg| if (v.hasProject() and (v.scm_on_open or v.scm.shown)) v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
         // An agent's search runs with Search hidden (#488): its results
         // taken in all the same.
         if (!v.project.open) try v.project.poll(v.editor.gpa);
