@@ -114,8 +114,9 @@ pub const Fake = struct {
     /// Sends `body` as a message (framed here).
     pub fn send(f: *Fake, body: []const u8) !void {
         if (f.lines) {
-            try f.queued.appendSlice(f.gpa, body);
-            try f.queued.append(f.gpa, '\n');
+            try f.queued.ensureUnusedCapacity(f.gpa, body.len + 1);
+            f.queued.appendSliceAssumeCapacity(body);
+            f.queued.appendAssumeCapacity('\n');
         } else try framing.write(f.gpa, &f.queued, body);
         f.flush();
     }

@@ -422,6 +422,8 @@ pub fn readable(c: *Client, arena: std.mem.Allocator, out: *std.ArrayList(Heard)
     var buf: [64 << 10]u8 = undefined;
     var total: usize = 0;
     while (total < max_read) {
+        // Room first: bytes out of the pipe must never be lost to memory.
+        try c.in.ensureUnusedCapacity(c.gpa, buf.len);
         const rc = linux.read(c.from, &buf, buf.len);
         switch (linux.errno(rc)) {
             .SUCCESS => {},
@@ -707,7 +709,15 @@ fn response(c: *Client, arena: std.mem.Allocator, id: std.json.Value, msg: std.j
     // All that can run out of memory done before the request is taken:
     // out of memory leaves it waiting and the line to be handled again.
     try out.ensureUnusedCapacity(arena, 1);
-    defer _ = c.pending.orderedRemove(n);
+    try c.answered(arena, n, call, msg, out);
+    // Taken only once handled (a session ended by it has none left).
+    _ = c.pending.orderedRemove(n);
+}
+
+fn answered(c: *Client, arena: std.mem.Allocator, n: u64, call: Call, msg: std.json.Value, out: *std.ArrayList(Heard)) error{OutOfMemory}!void {
+    // JSON-RPC: exactly one of them.
+    if ((get(msg, "result") == null) == (get(msg, "error") == null))
+        return c.finish("the agent sent an answer with neither a result nor an error");
     if (get(msg, "error")) |e| {
         const err_code = if (get(e, "code")) |x| (if (x == .integer) x.integer else code.internal) else code.internal;
         const message = try oneLine(arena, str(e, "message") orelse "");
@@ -1251,6 +1261,22 @@ test "acp (#512): a large message to an agent that reads isn't the agent not rea
     }
 }
 
+test "acp (#512): an answer with neither a result nor an error isn't taken for success: it ends the session" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.ready();
+    _ = try r.c.setMode("s1", "ask");
+    try r.pump();
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d}}}", .{Rig.idOf(try r.one("session/set_mode"))});
+    for (r.heard.items) |h| if (h == .answered) return error.TestUnexpectedResult;
+    try testing.expectEqualStrings("the agent sent an answer with neither a result nor an error", r.last().gone);
+}
+
 test "acp (#512): out of memory taking an answer or giving up a request loses nothing: it still waits, handled again" {
     const lines = [_]struct { Call, []const u8 }{
         .{ .prompt, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"stopReason\":\"end_turn\"}}\n" },
@@ -1264,13 +1290,15 @@ test "acp (#512): out of memory taking an answer or giving up a request loses no
             defer c.deinit();
             c.state = if (case[0] == .initialize) .initializing else .ready;
             try c.pending.put(testing.allocator, 1, .{ .call = case[0], .timeout_ms = 0 });
-            var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = fail_at });
-            var bad: std.heap.ArenaAllocator = .init(failing.allocator());
-            defer bad.deinit();
+            // Each allocation reaches the failing allocator (an arena's
+            // chunks would hide most of them).
+            var backing: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer backing.deinit();
+            var failing: std.testing.FailingAllocator = .init(backing.allocator(), .{ .fail_index = fail_at });
             var good: std.heap.ArenaAllocator = .init(testing.allocator);
             defer good.deinit();
             var out: std.ArrayList(Heard) = .empty;
-            if (c.take(bad.allocator(), case[1], &out)) |_| {
+            if (c.take(failing.allocator(), case[1], &out)) |_| {
                 try testing.expectEqual(1, out.items.len);
                 break;
             } else |_| {

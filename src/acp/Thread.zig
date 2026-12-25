@@ -52,6 +52,8 @@ pub const Kind = enum { user, agent, thought, tool };
 pub const ToolKind = enum { read, edit, delete, move, search, execute, think, fetch, switch_mode, other };
 pub const Status = enum { pending, in_progress, completed, failed };
 
+/// A diff's text as the file has it, not cleaned (bidi controls in source
+/// are what a review must see): a view draws its controls visibly.
 pub const Diff = struct {
     path: []const u8,
     /// Null: a new file.
@@ -192,7 +194,7 @@ fn blockText(block: std.json.Value, buf: []u8) []const u8 {
         str(get(block, "resource") orelse .null, "uri") orelse ""
     else
         return "";
-    return std.fmt.bufPrint(buf, "[{s}]", .{name[0..@min(name.len, max_title)]}) catch "";
+    return std.fmt.bufPrint(buf, "[{s}]", .{cut(name, max_title)}) catch "";
 }
 
 /// `text` onto the last entry when it's `kind`'s and `mid`'s (`join`),
@@ -237,11 +239,11 @@ fn toolCall(t: *Thread, update: std.json.Value, fresh: bool) error{OutOfMemory}!
     }
     const a = tool.arena.allocator();
     tool.id = try a.dupe(u8, id);
-    tool.title = if (str(update, "title")) |s| try clean(a, s, max_title) else if (base) |b| try a.dupe(u8, b.title) else "";
+    tool.title = if (str(update, "title")) |s| try oneLine(a, s) else if (base) |b| try a.dupe(u8, b.title) else "";
     tool.kind = if (str(update, "kind")) |s| std.meta.stringToEnum(ToolKind, s) orelse .other else if (base) |b| b.kind else .other;
     tool.status = if (str(update, "status")) |s| std.meta.stringToEnum(Status, s) orelse .pending else if (base) |b| b.status else .pending;
-    tool.content = if (get(update, "content")) |v| try t.toolContent(a, v) else if (base) |b| try copyContent(a, b.content) else &.{};
-    tool.locations = if (get(update, "locations")) |v| try t.toolLocations(a, v) else if (base) |b| try copyLocations(a, b.locations) else &.{};
+    tool.content = if (given(update, "content")) |v| try t.toolContent(a, v) else if (base) |b| try copyContent(a, b.content) else &.{};
+    tool.locations = if (given(update, "locations")) |v| try t.toolLocations(a, v) else if (base) |b| try copyLocations(a, b.locations) else &.{};
     tool.size = tool.arena.queryCapacity();
 
     if (at) |i| {
@@ -257,6 +259,28 @@ fn toolCall(t: *Thread, update: std.json.Value, fresh: bool) error{OutOfMemory}!
         t.bytes += tool.size;
     }
     t.changed();
+}
+
+/// `key`'s value unless absent or null: ACP's "unchanged".
+fn given(v: std.json.Value, key: []const u8) ?std.json.Value {
+    const x = get(v, key) orelse return null;
+    return if (x == .null) null else x;
+}
+
+/// A title's or command's text: escapes and controls out (`cleanInto`),
+/// then one line of at most `max_title` bytes.
+fn oneLine(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
+    var kept: std.ArrayList(u8) = .empty;
+    _ = try cleanInto(a, &kept, text, max_title);
+    return clean(a, kept.items, max_title);
+}
+
+/// `text`'s first `n` bytes at most, never ending inside a character.
+fn cut(text: []const u8, n: usize) []const u8 {
+    if (text.len <= n) return text;
+    var end = n;
+    while (end > 0 and text[end] & 0xc0 == 0x80) end -= 1;
+    return text[0..end];
 }
 
 fn findTool(t: *const Thread, id: []const u8) ?usize {
@@ -378,9 +402,9 @@ fn setCommands(t: *Thread, update: std.json.Value) error{OutOfMemory}!void {
         const name = str(item, "name") orelse continue;
         if (name.len == 0 or name.len > max_title) continue;
         try out.append(a, .{
-            .name = try clean(a, name, max_title),
-            .description = try clean(a, str(item, "description") orelse "", max_title),
-            .hint = try clean(a, str(get(item, "input") orelse .null, "hint") orelse "", max_title),
+            .name = try oneLine(a, name),
+            .description = try oneLine(a, str(item, "description") orelse ""),
+            .hint = try oneLine(a, str(get(item, "input") orelse .null, "hint") orelse ""),
         });
     }
     t.commands_arena.deinit();
@@ -506,6 +530,25 @@ test "thread (#512): chunks join their message; another kind or messageId starts
     // The person's entries never join.
     try testing.expectEqualStrings("thanks", textOf(&t, 4));
     try testing.expectEqualStrings("again", textOf(&t, 5));
+}
+
+test "thread (#512): review: null keeps a tool's content; titles and commands without escapes; a resource name cut at a character" {
+    var t: Thread = .init(testing.allocator);
+    defer t.deinit();
+    const as: [max_title - 1]u8 = @splat('a');
+    try applyAll(&t,
+        \\{"sessionUpdate":"tool_call","toolCallId":"t1","title":"\u001b[31mBuild\u001b[0m","content":[{"type":"content","content":{"type":"text","text":"ok"}}],"locations":[{"path":"/p/a.zig"}]}
+        \\{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":null,"locations":null}
+        \\{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"web","description":"\u001b]0;x\u0007Search\u001b[1m the web"}]}
+    ++ "\n{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"resource_link\",\"name\":\"" ++ &as ++ "\u{e9}\",\"uri\":\"file:///x\"}}");
+    const tool = t.entries.items[0].tool.?;
+    try testing.expectEqualStrings("Build", tool.title);
+    try testing.expectEqual(1, tool.content.len);
+    try testing.expectEqual(1, tool.locations.len);
+    try testing.expectEqualStrings("Search the web", t.commands[0].description);
+    const said = textOf(&t, 1);
+    try testing.expect(std.unicode.utf8ValidateSlice(said));
+    try testing.expect(std.mem.indexOf(u8, said, "\u{fffd}") == null);
 }
 
 test "thread (#512): a tool call's updates merge into it by id; content replaced when sent; an unknown id starts one" {
