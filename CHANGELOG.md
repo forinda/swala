@@ -10,6 +10,36 @@ at the top of the next one.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-25
+
+### Added
+
+- **composer:** mentions at the caret, as chips ([#530](https://github.com/forinda/swala/pull/530))
+- **plugins:** composers in plugins; Claude's ACP agent built in, off by default ([#522](https://github.com/forinda/swala/pull/522))
+- **composer:** the composer in the side bar ([#523](https://github.com/forinda/swala/pull/523))
+- **composer:** an agent's file reads and writes through swala's buffers, with Review and Undo ([#524](https://github.com/forinda/swala/pull/524))
+- **composer:** an agent's terminals through the integrated terminal ([#525](https://github.com/forinda/swala/pull/525))
+- **composer:** sessions kept per folder and reopened ([#526](https://github.com/forinda/swala/pull/526))
+- **composer:** @​ mentions and the agent's / commands in the input ([#527](https://github.com/forinda/swala/pull/527))
+- **acp:** an Agent Client Protocol client and a session's transcript, headless ([#520](https://github.com/forinda/swala/pull/520))
+- **terminal:** find in the scrollback; filter Output and the Debug Console
+- **menus:** right-click menus for the text, the gutter and the terminal
+- **search:** Search in the side bar, next to the Explorer
+- **diff:** open the file from the diff view
+- **diff:** a new file shows its lines added, Untracked or Added; Roll back deletes an untracked one when asked ([#490](https://github.com/forinda/swala/pull/490))
+- zui v0.13.0: on X11 when there's no Wayland, F10 alone the debugger's ([#485](https://github.com/forinda/swala/pull/485))
+
+### Fixed
+
+- **search:** the Search side bar paints its background; acp fs tests skipped off Linux ([#528](https://github.com/forinda/swala/pull/528))
+- PR #507 review findings
+- **search:** on Windows, a match in an open file follows its edits
+- **terminal:** bound a find step's walk past matches that don't pass
+- **fonts:** fallbacks for the text and the terminal, so CJK, symbols and emoji draw
+- **git:** bound a commit's tree when flattening it
+- **scm:** read git status when a folder opens, not only when Source Control shows
+- **terminal:** the text cursor over its grid only, so the panel's divider shows the resize cursor
+
 ## [0.8.0] - 2026-12-24
 
 ### Added
@@ -402,7 +432,8 @@ at the top of the next one.
 - **build:** read-only agents held to commands that read ([#42](https://github.com/forinda/swala/pull/42))
 - **build:** stacked pull requests each get a changelog line ([#40](https://github.com/forinda/swala/pull/40))
 
-[Unreleased]: https://github.com/forinda/swala/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/forinda/swala/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/forinda/swala/releases/tag/v0.9.0
 [0.8.0]: https://github.com/forinda/swala/releases/tag/v0.8.0
 [0.7.0]: https://github.com/forinda/swala/releases/tag/v0.7.0
 [0.6.2]: https://github.com/forinda/swala/releases/tag/v0.6.2
