@@ -34,7 +34,7 @@ const Files = @import("../files.zig").Files;
 const Document = @import("../Document.zig");
 const Buffer = @import("../Buffer.zig");
 const diff = @import("../git/diff.zig");
-const checkout = @import("../git/checkout.zig");
+const Thread = @import("Thread.zig");
 
 /// The most a read gives back, in bytes: past it, ask for fewer lines.
 pub const max_read = 16 << 20;
@@ -130,43 +130,54 @@ fn place(files: *Files, arena: std.mem.Allocator, root: []const u8, path: []cons
     const rel = inside(root, real) orelse
         return .{ .refused = try std.fmt.allocPrint(arena, "{s} is outside the folder {s} (links followed): swala reads and writes only inside it", .{ path, root }) };
     var parts = std.mem.splitScalar(u8, rel, '/');
-    while (parts.next()) |p| if (guarded(p)) |name|
+    while (parts.next()) |p| {
+        const name = guarded(p) orelse blk: {
+            // Each folder on the way (and the file, when there) by inode.
+            const end = if (parts.index) |i| real.len - rel.len + i - 1 else if (exists) real.len else break :blk null;
+            break :blk sameAsGuarded(files, real[0..end]);
+        } orelse continue;
         return .{ .refused = try std.fmt.allocPrint(arena, "{s} is inside a {s} folder: swala doesn't let agents read or write there", .{ path, name }) };
+    }
     return .{ .ok = .{ .real = real, .exists = exists } };
 }
 
-/// `.git` or `.swala` when `part` names one on some file system: any
-/// case, an NTFS short name (`git~1`, `swala~1`) or stream, trailing dots
-/// and spaces, HFS+'s ignored code points (git's `is_ntfs_dotgit` and
-/// `is_hfs_dotgit`, for both names).
+/// `.git` or `.swala` when `part` could name one on some file system:
+/// any case (U+017F `ſ` folding to `s`), Unicode's default-ignorable code
+/// points left out (HFS+ ignores some), an NTFS short name (`git~1`,
+/// `swala~1`) or stream (`:`), trailing dots and spaces (git's
+/// `is_ntfs_dotgit` and `is_hfs_dotgit`, for both names). `place` also
+/// compares each folder by inode with its parent's own two.
 fn guarded(part: []const u8) ?[]const u8 {
-    if (checkout.ntfsDotGit(part) or checkout.hfsDotGit(part)) return ".git";
-    // `.swala` the same ways: the ignorable code points out, then a
-    // stream, trailing dots and spaces cut.
     var buf: [16]u8 = undefined;
     var n: usize = 0;
-    var i: usize = 0;
-    while (i < part.len) {
-        if (part.len - i >= 3) {
-            const a = part[i];
-            const b = part[i + 1];
-            const c = part[i + 2];
-            if ((a == 0xE2 and b == 0x80 and ((c >= 0x8C and c <= 0x8F) or (c >= 0xAA and c <= 0xAE))) or
-                (a == 0xE2 and b == 0x81 and c >= 0xAA and c <= 0xAF) or
-                (a == 0xEF and b == 0xBB and c == 0xBF))
-            {
-                i += 3;
-                continue;
-            }
-        }
-        if (part[i] == ':') break;
+    var view = std.unicode.Utf8View.init(part) catch return null;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |cp| {
+        if (Thread.hidden(cp)) continue;
+        if (cp == ':') break;
+        const ch: u8 = if (cp == 0x17f) 's' else if (cp < 0x80) std.ascii.toLower(@intCast(cp)) else return null;
         if (n == buf.len) return null;
-        buf[n] = part[i];
+        buf[n] = ch;
         n += 1;
-        i += 1;
     }
     const name = std.mem.trimEnd(u8, buf[0..n], ". ");
-    if (std.ascii.eqlIgnoreCase(name, ".swala") or std.ascii.eqlIgnoreCase(name, "swala~1")) return ".swala";
+    for ([_][2][]const u8{ .{ ".git", ".git" }, .{ "git~1", ".git" }, .{ ".swala", ".swala" }, .{ "swala~1", ".swala" } }) |x|
+        if (std.mem.eql(u8, name, x[0])) return x[1];
+    return null;
+}
+
+/// A folder `real` (inside the folder open) is its parent's `.git` or
+/// `.swala` under another name (a case-folding file system): the same
+/// file by device and inode.
+fn sameAsGuarded(files: *Files, real: []const u8) ?[]const u8 {
+    const parent = std.fs.path.dirname(real) orelse return null;
+    const st = files.dir.statFile(files.io, real, .{ .follow_symlinks = false }) catch return null;
+    for ([_][]const u8{ ".git", ".swala" }) |name| {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const p = std.fmt.bufPrint(&buf, "{s}/{s}", .{ parent, name }) catch continue;
+        const g = files.dir.statFile(files.io, p, .{ .follow_symlinks = false }) catch continue;
+        if (g.inode == st.inode) return name;
+    }
     return null;
 }
 
@@ -634,7 +645,7 @@ test "acp fs (#515): every path refused in words: relative, outside, through a l
     // Other spellings of the two folders (a case-folding file system,
     // NTFS short names, HFS+'s ignored code points): refused, a new
     // file's name too.
-    for ([_][]const u8{ ".GIT/x", "git~1/x", ".g\u{200c}it/x", ".git./x", ".Swala/x", "swala~1/x", ".swala /x", ".git:stream", ".sw\u{feff}ala/x" }) |name| {
+    for ([_][]const u8{ ".GIT/x", "git~1/x", ".g\u{200c}it/x", ".git./x", ".Swala/x", "swala~1/x", ".swala /x", ".git:stream", ".sw\u{feff}ala/x", ".\u{17f}wala/x", ".g\u{ad}it/x", ".sw\u{2060}ala/x" }) |name| {
         try r.tmp.dir.createDirPath(testing.io, std.fs.path.dirname(name) orelse ".");
         const got = try r.writeOf(name, "x");
         try testing.expect(got == .refused);
@@ -663,4 +674,18 @@ test "acp fs (#515): out of memory anywhere applies nothing" {
         }
     };
     try testing.checkAllAllocationFailures(testing.allocator, Run.run, .{});
+}
+
+test "acp fs (#515 review): a folder that is its parent's .git or .swala by inode is refused whatever it's called" {
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.tmp.dir.createDirPath(testing.io, ".git");
+    try r.tmp.dir.createDirPath(testing.io, ".swala");
+    try r.tmp.dir.createDirPath(testing.io, "src");
+    // On a case-folding file system `.GIT` opens `.git` itself: the same
+    // inode. Here the two real names stand in for it.
+    try testing.expectEqualStrings(".git", sameAsGuarded(&r.files, r.path(".git")).?);
+    try testing.expectEqualStrings(".swala", sameAsGuarded(&r.files, r.path(".swala")).?);
+    try testing.expect(sameAsGuarded(&r.files, r.path("src")) == null);
 }

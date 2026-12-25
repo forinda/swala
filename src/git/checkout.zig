@@ -189,7 +189,7 @@ fn safe(path: []const u8, tree: []const TreeFile) bool {
 /// NTFS's `.git`: `.git` or its short name `git~1`, any case, then only
 /// dots and spaces (dropped at a name's end), or `:` (a stream) and
 /// anything (git's `is_ntfs_dotgit`).
-pub fn ntfsDotGit(part: []const u8) bool {
+fn ntfsDotGit(part: []const u8) bool {
     const rest = if (part.len >= 4 and std.ascii.eqlIgnoreCase(part[0..4], ".git"))
         part[4..]
     else if (part.len >= 5 and std.ascii.eqlIgnoreCase(part[0..5], "git~1"))
@@ -207,7 +207,7 @@ pub fn ntfsDotGit(part: []const u8) bool {
 /// HFS+'s `.git`: `.git`, any case, once the code points HFS+ ignores
 /// are left out (git's `is_hfs_dotgit`: U+200C–U+200F, U+202A–U+202E,
 /// U+206A–U+206F, U+FEFF).
-pub fn hfsDotGit(part: []const u8) bool {
+fn hfsDotGit(part: []const u8) bool {
     var buf: [4]u8 = undefined;
     var n: usize = 0;
     var i: usize = 0;

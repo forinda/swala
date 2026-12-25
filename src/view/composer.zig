@@ -763,21 +763,6 @@ fn diffLines(f: *zui.Ui.Frame, text: []const u8, sign: u8, fill: zui.Color, x: f
 }
 
 /// Whether `c` hides or reorders text: controls but tab, bidi controls,
-/// Unicode's default-ignorable code points (format characters, zero
-/// widths, variation selectors, tags, Hangul fillers), line and
-/// paragraph separators.
-fn hidden(c: u21) bool {
-    const ranges = [_][2]u21{
-        .{ 0x0000, 0x0008 }, .{ 0x000a, 0x001f },   .{ 0x007f, 0x009f },   .{ 0x00ad, 0x00ad },
-        .{ 0x034f, 0x034f }, .{ 0x061c, 0x061c },   .{ 0x115f, 0x1160 },   .{ 0x17b4, 0x17b5 },
-        .{ 0x180b, 0x180f }, .{ 0x200b, 0x200f },   .{ 0x2028, 0x202e },   .{ 0x2060, 0x206f },
-        .{ 0x3164, 0x3164 }, .{ 0xfe00, 0xfe0f },   .{ 0xfeff, 0xfeff },   .{ 0xffa0, 0xffa0 },
-        .{ 0xfff0, 0xfffb }, .{ 0x1bca0, 0x1bca3 }, .{ 0x1d173, 0x1d17a }, .{ 0xe0000, 0xe0fff },
-    };
-    for (ranges) |r| if (c >= r[0] and c <= r[1]) return true;
-    return false;
-}
-
 /// `line` with what would hide or reorder text (controls but tab, bidi
 /// controls, zero-width characters, bytes not UTF-8) as `<U+XXXX>` (a
 /// bad byte as `<XX>`): a change asked about shows what it is.
@@ -788,7 +773,7 @@ pub fn visible(arena: std.mem.Allocator, line: []const u8) error{OutOfMemory}![]
         const n = std.unicode.utf8ByteSequenceLength(line[i]) catch 0;
         const cp: ?u21 = if (n == 0 or i + n > line.len) null else std.unicode.utf8Decode(line[i..][0..n]) catch null;
         if (cp) |c| {
-            if (hidden(c)) try out.print(arena, "<U+{X:0>4}>", .{c}) else try out.appendSlice(arena, line[i..][0..n]);
+            if (Thread.hidden(c)) try out.print(arena, "<U+{X:0>4}>", .{c}) else try out.appendSlice(arena, line[i..][0..n]);
             i += n;
         } else {
             try out.print(arena, "<{X:0>2}>", .{line[i]});
