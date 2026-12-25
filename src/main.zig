@@ -4031,6 +4031,7 @@ test "the font pickers (#366): the installed families listed though startup read
     defer s.deinit();
     try std.testing.expect(s.catalog == null); // "monospace" needs none
     try std.testing.expect(!s.ui_with_catalog);
+    try std.testing.expect(!s.text_with_catalog);
     var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .language = null, .ui = &ui, .phases = &s.phases, .themes = &s.themes, .theme = &s.theme, .files = &s.files, .startup = &s, .user_path = s.layers.user_path };
     defer app.settings.deinit(gpa);
     defer if (app.families) |fs| gpa.free(fs);
@@ -4041,6 +4042,8 @@ test "the font pickers (#366): the installed families listed though startup read
     // #379 review: the interface's fonts made again with the system's
     // fallbacks, now that the catalog is read.
     try std.testing.expect(s.ui_with_catalog);
+    // #503: the text's too.
+    try std.testing.expect(s.text_with_catalog);
 }
 
 test "the interface's fonts (#366): Inter, never the editor's font; ui_font and ui_font_size apply while swala runs" {
