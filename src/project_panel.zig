@@ -202,8 +202,13 @@ pub const ProjectPanel = struct {
                 const full = if (std.mem.eql(u8, p.root, ".")) b.path else std.fmt.bufPrint(&pb, "{s}/{s}", .{ p.root, b.path }) catch break :sr 0;
                 break :sr if (fs.find(full)) |o| o.serial else 0;
             } else v.openingSerial();
-            if (p.serials.contains(b.path)) continue;
+            // Keyed as results name files: `/`-separated (Windows gives `\`).
             const own = try gpa.dupe(u8, b.path);
+            if (std.fs.path.sep != '/') std.mem.replaceScalar(u8, own, std.fs.path.sep, '/');
+            if (p.serials.contains(own)) {
+                gpa.free(own);
+                continue;
+            }
             p.serials.putAssumeCapacity(own, serial);
         }
         p.search = Search.start(gpa, bg.io, p.root, .{
