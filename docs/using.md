@@ -397,7 +397,11 @@ changed it since (you typing, another program): else it's told to read it again,
 past the folder (links are followed first), into a `.git` or `.swala` folder, a binary file or one past 64 MiB; it's
 told why. A card whose diff swala wrote has Review (the file shown, and what swala applied beside what was there:
 `review_composer_edit`) and Undo (that write taken back: `undo_composer_edit`; refused once you edited the lines
-since). Terminals the agent asks for aren't given yet.
+since). A program the agent runs opens in a terminal tab of its own ("Agent: sh"), in
+the folder or a folder inside it, without taking the keys; at most 8 at once. The agent reads the last of its output as
+plain text (at most 1 MiB, or less if it asks) and its exit code; it can stop the program or let the terminal go, and
+all of them are let go when the session ends or the folder changes. Its card shows the terminal's last lines and Show
+Terminal. Closing the tab yourself ends the program.
 
 ## Notebooks
 

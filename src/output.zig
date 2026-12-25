@@ -34,7 +34,15 @@ const Channel = struct {
     text: std.ArrayList(u8) = .empty,
     /// Moves on each change: readers compare it.
     generation: u64 = 1,
-    /// An escape sequence open across appends.
+    plain: Plain = .{},
+};
+
+/// A program's output made plain text as it comes, in pieces: escape
+/// sequences and controls but tab and line feed left out, what isn't
+/// UTF-8 U+FFFD, a line cut at `max_line` ("…"). Also the composer's
+/// agent terminals' (#516).
+pub const Plain = struct {
+    /// An escape sequence open across pieces.
     esc: Esc = .none,
     /// A UTF-8 sequence's first bytes, the rest to come.
     pending: [4]u8 = undefined,
@@ -43,6 +51,82 @@ const Channel = struct {
     line: usize = 0,
 
     const Esc = enum { none, esc, csi, osc, osc_esc };
+
+    /// `bytes` made plain onto `text`.
+    pub fn feed(c: *Plain, gpa: std.mem.Allocator, text: *std.ArrayList(u8), bytes: []const u8) error{OutOfMemory}!void {
+        try text.ensureUnusedCapacity(gpa, @min(bytes.len, max_bytes) + 8);
+        for (bytes) |b| {
+            switch (c.esc) {
+                .none => {},
+                .esc => {
+                    c.esc = switch (b) {
+                        '[' => .csi,
+                        ']' => .osc,
+                        else => .none,
+                    };
+                    continue;
+                },
+                .csi => {
+                    if (b >= 0x40 and b <= 0x7e) c.esc = .none;
+                    continue;
+                },
+                .osc => {
+                    if (b == 0x07) c.esc = .none else if (b == 0x1b) c.esc = .osc_esc;
+                    continue;
+                },
+                .osc_esc => {
+                    c.esc = if (b == '\\') .none else .osc;
+                    continue;
+                },
+            }
+            if (c.pending_len > 0) {
+                if (b & 0xc0 == 0x80) {
+                    c.pending[c.pending_len] = b;
+                    c.pending_len += 1;
+                    const want = std.unicode.utf8ByteSequenceLength(c.pending[0]) catch unreachable;
+                    if (c.pending_len < want) continue;
+                    const seq = c.pending[0..want];
+                    c.pending_len = 0;
+                    try c.put(gpa, text, if (std.unicode.utf8ValidateSlice(seq)) seq else "\u{FFFD}");
+                    continue;
+                }
+                c.pending_len = 0;
+                try c.put(gpa, text, "\u{FFFD}");
+            }
+            switch (b) {
+                0x1b => c.esc = .esc,
+                '\n' => {
+                    try text.append(gpa, '\n');
+                    c.line = 0;
+                },
+                '\t' => try c.put(gpa, text, "\t"),
+                0...0x08, 0x0a + 1...0x1a, 0x1c...0x1f, 0x7f => {},
+                0x20...0x7e => try c.put(gpa, text, &.{b}),
+                else => {
+                    // A lead byte: the rest to come; else not UTF-8.
+                    _ = std.unicode.utf8ByteSequenceLength(b) catch {
+                        try c.put(gpa, text, "\u{FFFD}");
+                        continue;
+                    };
+                    c.pending[0] = b;
+                    c.pending_len = 1;
+                },
+            }
+        }
+    }
+
+    /// `bytes` (a character) onto the last line, unless it's past
+    /// `max_line`: then "…" once.
+    fn put(c: *Plain, gpa: std.mem.Allocator, text: *std.ArrayList(u8), bytes: []const u8) error{OutOfMemory}!void {
+        if (c.line > max_line) return;
+        if (c.line + bytes.len > max_line) {
+            try text.appendSlice(gpa, "…");
+            c.line = max_line + 1;
+            return;
+        }
+        try text.appendSlice(gpa, bytes);
+        c.line += bytes.len;
+    }
 };
 
 /// The channels. Safe across threads.
@@ -103,78 +187,7 @@ pub const Output = struct {
     }
 
     fn feed(o: *Output, c: *Channel, bytes: []const u8) error{OutOfMemory}!void {
-        try c.text.ensureUnusedCapacity(o.gpa, @min(bytes.len, max_bytes) + 8);
-        for (bytes) |b| {
-            switch (c.esc) {
-                .none => {},
-                .esc => {
-                    c.esc = switch (b) {
-                        '[' => .csi,
-                        ']' => .osc,
-                        else => .none,
-                    };
-                    continue;
-                },
-                .csi => {
-                    if (b >= 0x40 and b <= 0x7e) c.esc = .none;
-                    continue;
-                },
-                .osc => {
-                    if (b == 0x07) c.esc = .none else if (b == 0x1b) c.esc = .osc_esc;
-                    continue;
-                },
-                .osc_esc => {
-                    c.esc = if (b == '\\') .none else .osc;
-                    continue;
-                },
-            }
-            if (c.pending_len > 0) {
-                if (b & 0xc0 == 0x80) {
-                    c.pending[c.pending_len] = b;
-                    c.pending_len += 1;
-                    const want = std.unicode.utf8ByteSequenceLength(c.pending[0]) catch unreachable;
-                    if (c.pending_len < want) continue;
-                    const seq = c.pending[0..want];
-                    c.pending_len = 0;
-                    try o.put(c, if (std.unicode.utf8ValidateSlice(seq)) seq else "\u{FFFD}");
-                    continue;
-                }
-                c.pending_len = 0;
-                try o.put(c, "\u{FFFD}");
-            }
-            switch (b) {
-                0x1b => c.esc = .esc,
-                '\n' => {
-                    try c.text.append(o.gpa, '\n');
-                    c.line = 0;
-                },
-                '\t' => try o.put(c, "\t"),
-                0...0x08, 0x0a + 1...0x1a, 0x1c...0x1f, 0x7f => {},
-                0x20...0x7e => try o.put(c, &.{b}),
-                else => {
-                    // A lead byte: the rest to come; else not UTF-8.
-                    _ = std.unicode.utf8ByteSequenceLength(b) catch {
-                        try o.put(c, "\u{FFFD}");
-                        continue;
-                    };
-                    c.pending[0] = b;
-                    c.pending_len = 1;
-                },
-            }
-        }
-    }
-
-    /// `bytes` (a character) onto the channel's last line, unless it's
-    /// past `max_line`: then "…" once.
-    fn put(o: *Output, c: *Channel, bytes: []const u8) error{OutOfMemory}!void {
-        if (c.line > max_line) return;
-        if (c.line + bytes.len > max_line) {
-            try c.text.appendSlice(o.gpa, "…");
-            c.line = max_line + 1;
-            return;
-        }
-        try c.text.appendSlice(o.gpa, bytes);
-        c.line += bytes.len;
+        try c.plain.feed(o.gpa, &c.text, bytes);
     }
 
     /// The oldest quarter's whole lines dropped.
@@ -190,7 +203,7 @@ pub const Output = struct {
         defer o.lock.unlock();
         const c = o.find(name) orelse return;
         c.text.clearRetainingCapacity();
-        c.line = 0;
+        c.plain.line = 0;
         c.generation +%= 1;
     }
 

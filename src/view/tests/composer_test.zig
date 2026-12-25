@@ -533,3 +533,133 @@ test "composer (#515): the race in the view: the agent reads, the person types, 
     const got = (try r.run(agent, "undo_composer_edit", try std.fmt.allocPrint(r.a(), "{{\"path\":\"{s}\"}}", .{a}))).?;
     try testing.expect(std.mem.indexOf(u8, got, "\"done\":false") != null);
 }
+
+/// Frames (real time passing) until the agent's request `id` is answered.
+fn waitAnswer(r: *Rig, id: i64) !std.json.Value {
+    var waited: usize = 0;
+    while (waited < 5000) : (waited += 5) {
+        try r.frames(1);
+        if (try answerTo(r, id)) |m| return m;
+        try std.testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    return error.TestNotAnswered;
+}
+
+fn askTerm(r: *Rig, id: i64, method: []const u8, params: []const u8) !void {
+    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"terminal/{s}\",\"params\":{{\"sessionId\":\"s1\",{s}}}}}", .{ id, method, params }));
+}
+
+fn termsOn(r: *Rig) void {
+    r.h.view.terminals.gpa = testing.allocator;
+    r.h.view.terminals.io = testing.io;
+}
+
+test "composer (#516): the agent's terminal: made in the panel, its output and exit, a wait answered when it ends, its card's last lines and Show Terminal, released then unknown" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    termsOn(&r);
+    try r.opened();
+    var offered = false;
+    for (r.fake.seen.items) |m| if (m.object.get("method")) |meth| if (std.mem.eql(u8, meth.string, "initialize")) {
+        offered = m.object.get("params").?.object.get("clientCapabilities").?.object.get("terminal").?.bool;
+    };
+    try testing.expect(offered);
+    try askTerm(&r, 60, "create", "\"command\":\"/bin/sh\",\"args\":[\"-c\",\"echo hello; sleep 0.2; exit 4\"],\"outputByteLimit\":1000");
+    const made = try waitAnswer(&r, 60);
+    const id = made.object.get("result").?.object.get("terminalId").?.string;
+    try askTerm(&r, 61, "wait_for_exit", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{id}));
+    const ended = try waitAnswer(&r, 61);
+    try testing.expectEqual(4, ended.object.get("result").?.object.get("exitCode").?.integer);
+    try askTerm(&r, 62, "output", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{id}));
+    const out = (try waitAnswer(&r, 62)).object.get("result").?.object;
+    try testing.expectEqualStrings("hello\n", out.get("output").?.string);
+    try testing.expect(!out.get("truncated").?.bool);
+    try testing.expectEqual(4, out.get("exitStatus").?.object.get("exitCode").?.integer);
+    // Its card: the last lines, Show Terminal.
+    try r.update(try std.fmt.allocPrint(r.a(), "{{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"title\":\"Run tests\",\"kind\":\"execute\",\"status\":\"completed\",\"content\":[{{\"type\":\"terminal\",\"terminalId\":\"{s}\"}}]}}", .{id}));
+    try testing.expect(r.node(.label, "hello") != null);
+    try testing.expect(r.node(.label, "Terminal: exited with code 4") != null);
+    try r.press(.button, "Show Terminal");
+    try testing.expect(r.h.view.terminals.shown);
+    // Released: its tab gone, then unknown.
+    const tabs = r.h.view.terminals.list.items.len;
+    try askTerm(&r, 63, "release", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{id}));
+    _ = try waitAnswer(&r, 63);
+    try testing.expectEqual(tabs - 1, r.h.view.terminals.list.items.len);
+    try askTerm(&r, 64, "output", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{id}));
+    try testing.expect(std.mem.indexOf(u8, (try waitAnswer(&r, 64)).object.get("error").?.object.get("message").?.string, "No terminal") != null);
+}
+
+test "composer (#516): past its limit the last bytes kept, said truncated; killed: SIGKILL; the session's end releases its terminals" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    termsOn(&r);
+    try r.opened();
+    try askTerm(&r, 70, "create", "\"command\":\"/bin/sh\",\"args\":[\"-c\",\"printf abcdefghij\"],\"outputByteLimit\":4");
+    const a = (try waitAnswer(&r, 70)).object.get("result").?.object.get("terminalId").?.string;
+    try askTerm(&r, 71, "wait_for_exit", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{a}));
+    _ = try waitAnswer(&r, 71);
+    try askTerm(&r, 72, "output", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{a}));
+    const out = (try waitAnswer(&r, 72)).object.get("result").?.object;
+    try testing.expectEqualStrings("ghij", out.get("output").?.string);
+    try testing.expect(out.get("truncated").?.bool);
+    try askTerm(&r, 73, "create", "\"command\":\"/bin/sh\",\"args\":[\"-c\",\"sleep 30\"]");
+    const b = (try waitAnswer(&r, 73)).object.get("result").?.object.get("terminalId").?.string;
+    try askTerm(&r, 74, "kill", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{b}));
+    _ = try waitAnswer(&r, 74);
+    try askTerm(&r, 75, "wait_for_exit", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{b}));
+    try testing.expectEqualStrings("SIGKILL", (try waitAnswer(&r, 75)).object.get("result").?.object.get("signal").?.string);
+    try testing.expectEqual(2, r.h.view.terminals.captures.items.len);
+    _ = try r.run(Buffer.local, "new_composer_session", "{}");
+    try r.frames(2);
+    try testing.expectEqual(0, r.h.view.terminals.captures.items.len);
+}
+
+test "composer (#516): refused in words: a folder outside the project or not absolute, past 8 at once, a bad request" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    termsOn(&r);
+    try r.opened();
+    try askTerm(&r, 80, "create", "\"command\":\"/bin/true\",\"cwd\":\"/tmp\"");
+    try testing.expect(std.mem.indexOf(u8, (try waitAnswer(&r, 80)).object.get("error").?.object.get("message").?.string, "outside the folder") != null);
+    try askTerm(&r, 81, "create", "\"command\":\"/bin/true\",\"cwd\":\"src\"");
+    try testing.expect(std.mem.indexOf(u8, (try waitAnswer(&r, 81)).object.get("error").?.object.get("message").?.string, "absolute") != null);
+    try askTerm(&r, 82, "create", "\"args\":[]");
+    try testing.expect((try waitAnswer(&r, 82)).object.get("error") != null);
+    try askTerm(&r, 83, "create", "\"command\":\"/bin/true\",\"env\":[{\"name\":\"A=B\",\"value\":\"x\"}]");
+    try testing.expect(std.mem.indexOf(u8, (try waitAnswer(&r, 83)).object.get("error").?.object.get("message").?.string, "without =") != null);
+    for (0..8) |k| try askTerm(&r, 90 + @as(i64, @intCast(k)), "create", "\"command\":\"/bin/sh\",\"args\":[\"-c\",\"sleep 30\"]");
+    try askTerm(&r, 98, "create", "\"command\":\"/bin/sh\",\"args\":[\"-c\",\"sleep 30\"]");
+    try testing.expect(std.mem.indexOf(u8, (try waitAnswer(&r, 98)).object.get("error").?.object.get("message").?.string, "At most 8") != null);
+    for (0..8) |k| _ = try waitAnswer(&r, 90 + @as(i64, @intCast(k)));
+    try testing.expectEqual(8, r.h.view.terminals.captures.items.len);
+}
+
+test "composer (#516 review): trust taken back: the running terminal killed and released, a create queued in the same frame never started" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    termsOn(&r);
+    try r.opened();
+    try askTerm(&r, 60, "create", "\"command\":\"/bin/sh\",\"args\":[\"-c\",\"sleep 30\"]");
+    _ = try waitAnswer(&r, 60);
+    try testing.expectEqual(1, r.h.view.terminals.captures.items.len);
+    // Another asked for, then trust taken back before it's handled.
+    try askTerm(&r, 61, "create", "\"command\":\"/bin/sh\",\"args\":[\"-c\",\"sleep 30\"]");
+    try r.h.view.trust.set(testing.allocator, r.h.view.project.root, false);
+    try r.frames(3);
+    try testing.expectEqual(.idle, r.h.view.composer.?.session.state);
+    try testing.expectEqual(0, r.h.view.terminals.captures.items.len);
+    try testing.expectEqual(0, r.h.view.terminals.list.items.len);
+    try testing.expect(r.h.view.terminals.want_run == null);
+}

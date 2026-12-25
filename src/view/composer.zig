@@ -35,6 +35,8 @@ const Session = @import("../acp/Session.zig");
 const Thread = @import("../acp/Thread.zig");
 const Client = @import("../acp/Client.zig");
 const fs = @import("../acp/fs.zig");
+const builtin = @import("builtin");
+const terminal_panel = @import("terminal_panel.zig");
 const config = @import("../config.zig");
 const md = @import("../markdown.zig");
 const md_blocks = @import("../markdown_blocks.zig");
@@ -125,6 +127,15 @@ pub const Composer = struct {
     /// Its writes, oldest first; `writes_gen` moves with each.
     writes: std.ArrayList(Write) = .empty,
     writes_gen: u64 = 0,
+    /// The agent's terminals (#516), in the terminal panel by capture.
+    terms: std.ArrayList(AgentTerm) = .empty,
+    /// `terminal/create`s waiting for the panel's run slot, oldest first.
+    creates: std.ArrayList(Session.TermAsk) = .empty,
+    /// The create the panel is starting, by its token.
+    creating: ?u64 = null,
+    /// A session started afresh: the last one's terminals released at
+    /// the next poll (where their fds are unwatched).
+    drop_terms: bool = false,
     /// The descriptors watched (`flush`).
     watched_from: i32 = -1,
     watched_to: i32 = -1,
@@ -143,6 +154,10 @@ pub const Composer = struct {
         if (c.tracker) |*t| t.deinit();
         for (c.writes.items) |*x| x.deinit(gpa);
         c.writes.deinit(gpa);
+        for (c.terms.items) |*t| t.waiters.deinit(gpa);
+        c.terms.deinit(gpa);
+        for (c.creates.items) |*a| a.deinit();
+        c.creates.deinit(gpa);
     }
 };
 
@@ -258,6 +273,7 @@ pub fn start(v: *View, arena: std.mem.Allocator) error{OutOfMemory}!?[]const u8 
     c.ran_len = if (keyOf(&c.ran, b)) |k| k.len else |_| 0;
     // Its own author, its files offered (#515).
     c.sessions +%= 1;
+    c.drop_terms = true;
     const author: u32 = (1 << 30) + c.sessions;
     if (c.tracker) |*t| {
         t.clear();
@@ -267,6 +283,7 @@ pub fn start(v: *View, arena: std.mem.Allocator) error{OutOfMemory}!?[]const u8 
     c.writes.clearRetainingCapacity();
     c.writes_gen +%= 1;
     c.session.fs = v.files != null;
+    c.session.terminals = builtin.os.tag == .linux and v.terminals.gpa != null;
     c.session.start(launcher, argv, v.project.root, titleOf(b)) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.Busy => null,
@@ -319,9 +336,13 @@ pub fn send(v: *View, arena: std.mem.Allocator, text: ?[]const u8) error{OutOfMe
 pub fn poll(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
     const c = v.composer orelse return;
     const s = &c.session;
+    // Its terminals released once the session is over (a folder switch
+    // or lost trust stops it first: killed).
+    if (s.state == .idle or c.drop_terms) dropTerms(v, c, f.sources);
     if (s.state == .idle and s.client.state == .dead and s.said.items.len == 0) return;
     if (s.state != .idle and !stillHome(v, c)) {
         s.stop();
+        dropTerms(v, c, f.sources);
         v.say(.warning, "{s} was stopped: its folder is closed or no longer trusted", .{s.title.items});
     }
     try s.poll(f.time_ms, f.arena);
@@ -335,6 +356,7 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
         try answerFile(v, c, &ask, ask.arena.allocator());
     }
     if (s.file_asks.items.len > 0) f.redrawIn(0);
+    try pumpTerms(v, c, f);
     if (s.client.err >= 0) s.client.readErrors();
     if (s.client.errors.items.len > 0) {
         if (v.output) |o| if (chosen(v, c)) |b| o.append(try channel(f.arena, b), s.client.errors.items);
@@ -364,6 +386,185 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
     }
     c.alerted = s.permissions.items.len;
     if (s.state != .idle) f.redrawIn(announce_ms);
+}
+
+/// Terminals an agent has at once, at most (#516; the panel's own limit).
+pub const max_terminals = 8;
+
+/// One of the agent's terminals: its capture in the panel, and the
+/// `terminal/wait_for_exit`s waiting on it.
+pub const AgentTerm = struct {
+    capture: u32,
+    waiters: std.ArrayList(u64) = .empty,
+};
+
+/// `terminal/*` answered: creates handed to the panel one at a time,
+/// output read from its capture, waits answered once it ends.
+fn pumpTerms(v: *View, c: *Composer, f: *zui.Ui.Frame) error{OutOfMemory}!void {
+    const s = &c.session;
+    const gpa = v.editor.gpa;
+    while (s.takeTermAsk()) |taken| {
+        var ask = taken;
+        var keep = false;
+        defer if (!keep) ask.deinit();
+        if (ask.method == .terminal_create) {
+            if (try refuseCreate(v, c, &ask)) |why| {
+                try s.refuseTerm(ask.token, why);
+                continue;
+            }
+            try c.creates.append(gpa, ask);
+            keep = true;
+            continue;
+        }
+        const k = termIndex(c, ask.terminal_id) orelse {
+            try s.refuseTerm(ask.token, try std.fmt.allocPrint(ask.arena.allocator(), "No terminal {s}: released, or never made", .{ask.terminal_id}));
+            continue;
+        };
+        const t = &c.terms.items[k];
+        const cap = v.terminals.captureOf(t.capture) orelse {
+            try s.refuseTerm(ask.token, "That terminal is gone");
+            continue;
+        };
+        switch (ask.method) {
+            .terminal_output => try s.answerTerm(ask.token, .{ .output = cap.text.items, .truncated = cap.truncated, .exitStatus = exitStatus(cap.exit) }),
+            .terminal_wait_for_exit => if (cap.exit) |e| try s.answerTerm(ask.token, exitStatus(e).?) else try t.waiters.append(gpa, ask.token),
+            .terminal_kill => {
+                v.terminals.killCapture(t.capture);
+                try s.answerTerm(ask.token, .{});
+            },
+            .terminal_release => {
+                for (t.waiters.items) |w_| try s.refuseTerm(w_, "The terminal was released");
+                t.waiters.deinit(gpa);
+                v.terminals.releaseCapture(t.capture, f.sources);
+                _ = c.terms.orderedRemove(k);
+                try s.answerTerm(ask.token, .{});
+            },
+            else => unreachable,
+        }
+    }
+    // The panel's answer to the create it was starting; one nobody
+    // waits for any more (its session gone) released, its program too.
+    if (v.terminals.takeRun(.agent)) |ran| {
+        if (c.creating == ran.token) {
+            c.creating = null;
+            if (ran.capture) |id| {
+                try c.terms.append(gpa, .{ .capture = id });
+                try s.answerTerm(ran.token, .{ .terminalId = try termId(f.arena, id) });
+            } else try s.refuseTerm(ran.token, ran.why);
+        } else if (ran.capture) |id| v.terminals.releaseCapture(id, f.sources);
+    }
+    v.terminals.keepRun(.agent, c.creating);
+    // Nothing more started once the session is over or its folder isn't
+    // home and trusted any more.
+    if (s.state == .idle or !stillHome(v, c)) {
+        dropTerms(v, c, f.sources);
+        return;
+    }
+    // The next create, once the panel's slot is free.
+    if (c.creating == null and v.terminals.want_run == null and c.creates.items.len > 0) {
+        var ask = c.creates.orderedRemove(0);
+        defer ask.deinit();
+        const ar = ask.arena.allocator();
+        const env = try ar.alloc(@import("../env_probe.zig").Var, ask.env.len);
+        for (ask.env, env) |x, *o| o.* = .{ .name = x.name, .value = x.value };
+        const title = try std.fmt.allocPrint(ar, "Agent: {s}", .{std.fs.path.basename(ask.command)});
+        try v.terminals.openRunFor(.agent, ask.token, .{ .name = title, .path = ask.command, .args = ask.args, .env = env, .cwd = ask.cwd }, @intCast(@min(ask.output_limit orelse terminal_panel.max_capture, terminal_panel.max_capture)));
+        c.creating = ask.token;
+    }
+    if (c.creating != null or c.creates.items.len > 0) f.redrawIn(16);
+    // Waits answered once their terminal ended.
+    for (c.terms.items) |*t| if (t.waiters.items.len > 0) {
+        const cap = v.terminals.captureOf(t.capture) orelse continue;
+        const e = cap.exit orelse {
+            f.redrawIn(50);
+            continue;
+        };
+        for (t.waiters.items) |w_| try s.answerTerm(w_, exitStatus(e).?);
+        t.waiters.clearRetainingCapacity();
+    };
+}
+
+/// Why `ask`'s terminal can't be made: past the limit, an untrusted
+/// folder, a folder outside the project. Its `cwd` made real (the
+/// project's root when none).
+fn refuseCreate(v: *View, c: *Composer, ask: *Session.TermAsk) error{OutOfMemory}!?[]const u8 {
+    if (c.terms.items.len + c.creates.items.len + @intFromBool(c.creating != null) >= max_terminals) return "At most 8 terminals at once: release one first";
+    if (!stillHome(v, c)) return "The folder is closed or no longer trusted";
+    const ar = ask.arena.allocator();
+    const io = v.terminals.io orelse return "Terminals aren't open here";
+    const root = std.Io.Dir.cwd().realPathFileAlloc(io, v.project.root, ar) catch return "The folder can't be reached";
+    const want = ask.cwd orelse root;
+    if (!std.fs.path.isAbsolute(want)) return "cwd isn't an absolute path";
+    const real = std.Io.Dir.cwd().realPathFileAlloc(io, want, ar) catch return "cwd isn't a folder swala can reach";
+    if (!std.mem.eql(u8, real, std.mem.trimEnd(u8, root, "/")) and fs.inside(root, real) == null) return "cwd is outside the folder: terminals run only inside it";
+    ask.cwd = real;
+    return null;
+}
+
+/// Lines of a terminal shown on its card.
+pub const term_lines = 5;
+
+/// The last `n` lines of `text` (a last line break left out), oldest first.
+fn lastLines(text: []const u8, n: usize) std.mem.SplitIterator(u8, .scalar) {
+    const t = std.mem.trimEnd(u8, text, "\n");
+    var from = t.len;
+    var k: usize = 0;
+    while (from > 0) {
+        if (t[from - 1] == '\n') {
+            k += 1;
+            if (k == n) break;
+        }
+        from -= 1;
+    }
+    return std.mem.splitScalar(u8, t[from..], '\n');
+}
+
+/// The terminal named `id` ("term-3").
+fn termIndex(c: *Composer, id: []const u8) ?usize {
+    const n = std.fmt.parseInt(u32, if (std.mem.startsWith(u8, id, "term-")) id[5..] else return null, 10) catch return null;
+    for (c.terms.items, 0..) |t, i| if (t.capture == n) return i;
+    return null;
+}
+
+fn termId(arena: std.mem.Allocator, capture: u32) error{OutOfMemory}![]const u8 {
+    return std.fmt.allocPrint(arena, "term-{d}", .{capture});
+}
+
+const ExitStatus = struct { exitCode: ?u32 = null, signal: ?[]const u8 = null };
+
+fn exitStatus(e: ?@import("../terminal/pty.zig").Exit) ?ExitStatus {
+    return switch (e orelse return null) {
+        .code => |x| .{ .exitCode = x },
+        .signal => |x| .{ .signal = switch (x) {
+            1 => "SIGHUP",
+            2 => "SIGINT",
+            3 => "SIGQUIT",
+            6 => "SIGABRT",
+            9 => "SIGKILL",
+            11 => "SIGSEGV",
+            13 => "SIGPIPE",
+            15 => "SIGTERM",
+            else => "SIGNAL",
+        } },
+    };
+}
+
+/// The session's terminals released (their programs hung up), the
+/// creates waiting dropped.
+fn dropTerms(v: *View, c: *Composer, sources: ?*zui.Sources) void {
+    const gpa = v.editor.gpa;
+    for (c.terms.items) |*t| {
+        v.terminals.releaseCapture(t.capture, sources);
+        t.waiters.deinit(gpa);
+    }
+    c.terms.clearRetainingCapacity();
+    for (c.creates.items) |*a| a.deinit();
+    c.creates.clearRetainingCapacity();
+    v.terminals.keepRun(.agent, null);
+    // Started but not claimed yet: released, its program hung up.
+    if (v.terminals.takeRun(.agent)) |ran| if (ran.capture) |id| v.terminals.releaseCapture(id, sources);
+    c.creating = null;
+    c.drop_terms = false;
 }
 
 /// An agent's read or write answered through swala's buffers.
@@ -668,8 +869,29 @@ fn drawItem(v: *View, f: *zui.Ui.Frame, cm: *Composer, it: Item, x: f32, y: f32,
                             }
                         },
                         .terminal => |id| {
-                            if (paint) try w.label(f, .{ .x = x + l.pad, .y = y + h, .w = inner, .h = l.line }, try std.fmt.allocPrint(f.arena, "Terminal {s}", .{id}), .{ .color = c.text_muted });
+                            // Its last lines and Show Terminal (#516); the
+                            // height fixed, so the output moving doesn't
+                            // lay the transcript out again.
+                            const cap = if (termIndex(cm, id)) |k| v.terminals.captureOf(cm.terms.items[k].capture) else null;
+                            if (paint) {
+                                const head = if (cap) |cp| (if (cp.exit) |how| switch (how) {
+                                    .code => |x_| try std.fmt.allocPrint(f.arena, "Terminal: exited with code {d}", .{x_}),
+                                    .signal => |x_| try std.fmt.allocPrint(f.arena, "Terminal: ended by signal {d}", .{x_}),
+                                } else "Terminal: running") else "Terminal: released";
+                                try w.label(f, .{ .x = x + l.pad, .y = y + h, .w = inner, .h = l.line }, head, .{ .color = c.text_muted });
+                            }
                             h += l.line;
+                            if (paint) if (cap) |cp| {
+                                var lines = lastLines(cp.text.items, term_lines);
+                                var k: usize = 0;
+                                while (lines.next()) |line| : (k += 1)
+                                    try w.label(f, .{ .x = x + l.pad, .y = y + h + @as(f32, @floatFromInt(k)) * l.line, .w = inner, .h = l.line }, try visible(f.arena, line), .{ .color = c.text });
+                            };
+                            h += l.line * term_lines;
+                            const bh = w.controlHeight(f);
+                            if (paint and cap != null and try w.button(f, @src(), .{ .x = x + l.pad, .y = y + h + l.pad / 4, .w = @ceil(zui.text.width(f.faces, "Show Terminal", l.size)) + 3 * l.pad, .h = bh }, "Show Terminal", .{ .key = di }))
+                                if (!v.terminals.showCapture(cm.terms.items[termIndex(cm, id).?].capture)) v.say(.info, "That terminal's tab was closed", .{});
+                            h += bh + l.pad / 2;
                         },
                     };
                     h += l.pad / 2;

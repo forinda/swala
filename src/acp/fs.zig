@@ -257,7 +257,7 @@ fn inGuarded(arena: std.mem.Allocator, path: []const u8, name: []const u8) error
 }
 
 /// `path` relative to `root` when inside it.
-fn inside(root: []const u8, path: []const u8) ?[]const u8 {
+pub fn inside(root: []const u8, path: []const u8) ?[]const u8 {
     const r = std.mem.trimEnd(u8, root, "/");
     if (!std.mem.startsWith(u8, path, r) or path.len <= r.len + 1 or path[r.len] != '/') return null;
     return path[r.len + 1 ..];

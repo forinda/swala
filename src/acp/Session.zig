@@ -113,14 +113,18 @@ prompt_req: ?u64 = null,
 fs: bool = false,
 /// The agent's file reads and writes waiting, oldest first.
 file_asks: std.ArrayList(FileAsk) = .empty,
+/// Offer the agent terminals (#516): its `terminal/*` requests come up
+/// as `TermAsk`s (`takeTermAsk`). Set before `start`.
+terminals: bool = false,
+term_asks: std.ArrayList(TermAsk) = .empty,
 /// How the last session ended ("" while one runs).
 why_buf: [Client.max_why]u8 = undefined,
 why_len: usize = 0,
 
 pub fn init(gpa: std.mem.Allocator) Session {
     var c = Client.init(gpa);
-    // ponytail: terminals not offered until #516 answers them through
-    // the terminal panel. Files only when the caller answers them (`fs`).
+    // Files and terminals only when the caller answers them (`fs`,
+    // `terminals`).
     c.offer_fs = false;
     c.offer_terminal = false;
     return .{
@@ -136,6 +140,7 @@ pub fn init(gpa: std.mem.Allocator) Session {
 pub fn deinit(s: *Session) void {
     s.forgetFiles();
     s.file_asks.deinit(s.gpa);
+    s.term_asks.deinit(s.gpa);
     s.client.deinit();
     s.thread.deinit();
     s.cwd.deinit(s.gpa);
@@ -155,6 +160,7 @@ pub fn deinit(s: *Session) void {
 pub fn start(s: *Session, launcher: Client.Launch, argv: []const []const u8, cwd: []const u8, title: []const u8) (Client.LaunchError || error{ OutOfMemory, Busy })!void {
     if (s.state != .idle) return error.Busy;
     s.client.offer_fs = s.fs;
+    s.client.offer_terminal = s.terminals;
     s.forgetFiles();
     s.cwd.clearRetainingCapacity();
     try s.cwd.appendSlice(s.gpa, cwd);
@@ -351,7 +357,7 @@ fn handle(s: *Session, h: Client.Heard) error{OutOfMemory}!void {
         .asked => |q| switch (q.method) {
             .request_permission => try s.ask(q.token, q.params),
             .read_text_file, .write_text_file => try s.fileAsk(q.token, q.method == .write_text_file, q.session, q.params),
-            else => try s.client.refuse(q.token, Client.code.method_not_found, "swala doesn't do that yet"),
+            .terminal_create, .terminal_output, .terminal_wait_for_exit, .terminal_kill, .terminal_release => try s.termAsk(q.token, q.method, q.session, q.params),
         },
         .gone => |w| {
             const n = @min(w.len, s.why_buf.len);
@@ -517,6 +523,102 @@ pub fn refuseFile(s: *Session, token: u64, missing: bool, why_: []const u8) erro
 fn forgetFiles(s: *Session) void {
     for (s.file_asks.items) |*a| a.deinit();
     s.file_asks.clearRetainingCapacity();
+    for (s.term_asks.items) |*a| a.deinit();
+    s.term_asks.clearRetainingCapacity();
+}
+
+/// Arguments and environment variables a terminal takes, at most.
+pub const max_term_args = 256;
+/// A command's, an argument's, a variable's or a folder's bytes, at most.
+pub const max_term_text = 32 << 10;
+
+/// An agent's `terminal/*` request (#516), in its own arena.
+pub const TermAsk = struct {
+    token: u64,
+    method: Client.Method,
+    /// `create`'s: the program, its arguments, environment, folder (null:
+    /// the session's), how much output it keeps (null: the most).
+    command: []const u8 = "",
+    args: []const []const u8 = &.{},
+    env: []const Var = &.{},
+    cwd: ?[]const u8 = null,
+    output_limit: ?u64 = null,
+    /// The others': which terminal.
+    terminal_id: []const u8 = "",
+    arena: std.heap.ArenaAllocator,
+
+    pub const Var = struct { name: []const u8, value: []const u8 };
+
+    pub fn deinit(a: *TermAsk) void {
+        a.arena.deinit();
+    }
+};
+
+fn termAsk(s: *Session, token: u64, method: Client.Method, session: []const u8, params: std.json.Value) error{OutOfMemory}!void {
+    if (!s.client.offer_terminal) return s.client.refuse(token, Client.code.method_not_found, "swala doesn't offer terminals here");
+    if (!std.mem.eql(u8, session, s.session_id.items)) return s.client.refuse(token, Client.code.invalid_params, "no such session");
+    var a: TermAsk = .{ .token = token, .method = method, .arena = .init(s.gpa) };
+    var keep = false;
+    defer if (!keep) a.arena.deinit();
+    const ar = a.arena.allocator();
+    if (method == .terminal_create) {
+        a.command = try ar.dupe(u8, textOf(params, "command") orelse return s.client.refuse(token, Client.code.invalid_params, "command is a program to run, as text"));
+        if (a.command.len == 0) return s.client.refuse(token, Client.code.invalid_params, "an empty command");
+        if (get(params, "args")) |list| if (list != .null) {
+            if (list != .array or list.array.items.len > max_term_args) return s.client.refuse(token, Client.code.invalid_params, "args is a list of at most 256 texts");
+            const out = try ar.alloc([]const u8, list.array.items.len);
+            for (list.array.items, out) |x, *o| o.* = try ar.dupe(u8, plainText(x) orelse return s.client.refuse(token, Client.code.invalid_params, "each argument is text without NUL"));
+            a.args = out;
+        };
+        if (get(params, "env")) |list| if (list != .null) {
+            if (list != .array or list.array.items.len > max_term_args) return s.client.refuse(token, Client.code.invalid_params, "env is a list of at most 256 variables");
+            const out = try ar.alloc(TermAsk.Var, list.array.items.len);
+            for (list.array.items, out) |x, *o| {
+                const name = textOf(x, "name") orelse "";
+                const value = textOf(x, "value") orelse return s.client.refuse(token, Client.code.invalid_params, "each variable has a name and a value, as text");
+                if (name.len == 0 or std.mem.indexOfScalar(u8, name, '=') != null) return s.client.refuse(token, Client.code.invalid_params, "a variable's name is text without = or NUL");
+                o.* = .{ .name = try ar.dupe(u8, name), .value = try ar.dupe(u8, value) };
+            }
+            a.env = out;
+        };
+        if (get(params, "cwd")) |x| if (x != .null) {
+            a.cwd = try ar.dupe(u8, plainText(x) orelse return s.client.refuse(token, Client.code.invalid_params, "cwd is a folder, as text"));
+        };
+        if (get(params, "outputByteLimit")) |x| if (x != .null) {
+            if (x != .integer or x.integer < 0) return s.client.refuse(token, Client.code.invalid_params, "outputByteLimit is a whole number from 0");
+            a.output_limit = @intCast(x.integer);
+        };
+    } else a.terminal_id = try ar.dupe(u8, textOf(params, "terminalId") orelse return s.client.refuse(token, Client.code.invalid_params, "terminalId is text"));
+    try s.term_asks.append(s.gpa, a);
+    keep = true;
+}
+
+/// `key`'s text, without NUL, at most `max_term_text` bytes.
+fn textOf(v: std.json.Value, key: []const u8) ?[]const u8 {
+    return plainText(get(v, key) orelse return null);
+}
+
+fn plainText(v: std.json.Value) ?[]const u8 {
+    if (v != .string or v.string.len > max_term_text or std.mem.indexOfScalar(u8, v.string, 0) != null) return null;
+    return v.string;
+}
+
+/// The oldest terminal request waiting; the caller answers it
+/// (`answerTerm`, `refuseTerm`, or keeps its token to answer later)
+/// and frees it.
+pub fn takeTermAsk(s: *Session) ?TermAsk {
+    if (s.term_asks.items.len == 0) return null;
+    return s.term_asks.orderedRemove(0);
+}
+
+/// A terminal request answered with `result`.
+pub fn answerTerm(s: *Session, token: u64, result: anytype) error{OutOfMemory}!void {
+    try s.client.answer(token, result);
+}
+
+/// A terminal request refused in words.
+pub fn refuseTerm(s: *Session, token: u64, why_: []const u8) error{OutOfMemory}!void {
+    try s.client.refuse(token, Client.code.invalid_params, why_);
 }
 
 fn forgetPermissions(s: *Session) void {
