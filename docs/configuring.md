@@ -101,7 +101,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 
 ```jsonc
 {
-  "font": "JetBrains Mono, monospace", // fonts in order, the bundled JetBrains Mono always last
+  "font": "JetBrains Mono, monospace", // fonts in order, then the bundled JetBrains Mono, then system fallbacks
   "theme": "dark",                     // dark, light, or a theme file's name
   "font_size": 14,                     // logical pixels, 6 to 72
   "ui_font": null,                     // the interface's; null: the bundled Inter
