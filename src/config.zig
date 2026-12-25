@@ -323,6 +323,12 @@ pub fn deeperThan(v: std.json.Value, limit: usize) bool {
 pub const max_args = 64;
 pub const max_arg_len = 4096;
 
+/// A composer and the plugin it comes from (#513).
+pub const ComposerOf = struct {
+    plugin: *const plugin.Plugin,
+    composer: *const plugin.Composer,
+};
+
 pub const Config = struct {
     /// Holds the strings; null for the defaults.
     arena: ?std.heap.ArenaAllocator = null,
@@ -386,6 +392,13 @@ pub const Config = struct {
     /// The plugins turned off (`plugins.disabled`; a higher layer's list
     /// replaces a lower one's).
     disabled: []const []const u8 = &.{},
+    /// The plugins turned on that are off by default (`plugins.enabled`,
+    /// #513; a higher layer's list replaces a lower one's). `disabled`
+    /// wins.
+    enabled_ids: []const []const u8 = &.{},
+    /// The enabled plugins' composers (#513), the default first, then by
+    /// plugin id.
+    composers: []const ComposerOf = &.{},
     /// Plugins suggested for files swala can't color or has no server
     /// for (`plugins.suggest`, #217).
     suggest: bool = true,
@@ -584,17 +597,20 @@ pub const Config = struct {
                         c.sources = ok.items;
                         continue;
                     }
-                    if (!std.mem.eql(u8, pe.key_ptr.*, "disabled")) {
-                        log.warn("{s}: plugins.{s}: not a setting; left out", .{ file, pe.key_ptr.* });
+                    const which = pe.key_ptr.*;
+                    const is_enabled = std.mem.eql(u8, which, "enabled");
+                    if (!is_enabled and !std.mem.eql(u8, which, "disabled")) {
+                        log.warn("{s}: plugins.{s}: not a setting; left out", .{ file, which });
                         continue;
                     }
-                    c.disabled = strings(a, pe.value_ptr.*) catch |err| switch (err) {
+                    const ids = strings(a, pe.value_ptr.*) catch |err| switch (err) {
                         error.OutOfMemory => return error.OutOfMemory,
                         error.Bad => {
-                            log.warn("{s}: plugins.disabled: not a list of plugin ids; left out", .{file});
+                            log.warn("{s}: plugins.{s}: not a list of plugin ids; left out", .{ file, which });
                             continue;
                         },
                     };
+                    if (is_enabled) c.enabled_ids = ids else c.disabled = ids;
                 }
             } else if (std.mem.eql(u8, key, "terminal.profiles")) {
                 c.terminal_profiles = try merge(Profile, "name", a, c.terminal_profiles, try parseProfiles(a, v, file));
@@ -1029,8 +1045,9 @@ pub const Config = struct {
             const read = l.dir.readFileAlloc(io, file_name, gpa, .limited(max_size));
             if (!plugins_done and l.kind == .user) {
                 plugins_done = true;
-                const own = if (read) |t| try disabledIn(&c, gpa, t) else |_| null;
-                try c.applyPlugins(gpa, plugins.?, own orelse c.disabled);
+                const own_off = if (read) |t| try idsIn(&c, gpa, t, "disabled") else |_| null;
+                const own_on = if (read) |t| try idsIn(&c, gpa, t, "enabled") else |_| null;
+                try c.applyPlugins(gpa, plugins.?, own_off orelse c.disabled, own_on orelse c.enabled_ids);
             }
             const text = read catch |e| switch (e) {
                 error.FileNotFound => continue,
@@ -1056,7 +1073,7 @@ pub const Config = struct {
             if (!c.usable) c.broken |= bit;
             c.usable = before;
         }
-        if (!plugins_done) try c.applyPlugins(gpa, plugins.?, c.disabled);
+        if (!plugins_done) try c.applyPlugins(gpa, plugins.?, c.disabled, c.enabled_ids);
         if (plugins != null) try c.resolvePicks();
         if (plugins) |set| if (c.arena != null) try c.checkPluginSettings(set);
         c.usable = c.broken == 0;
@@ -1156,8 +1173,9 @@ pub const Config = struct {
         c.plugin_values = vals[0..kept];
     }
 
-    /// `plugins.disabled` in a layer's `text`, when it says.
-    fn disabledIn(c: *Config, gpa: std.mem.Allocator, text: []const u8) error{OutOfMemory}!?[]const []const u8 {
+    /// `plugins.<key>` (disabled, enabled) in a layer's `text`, when it
+    /// says.
+    fn idsIn(c: *Config, gpa: std.mem.Allocator, text: []const u8, key: []const u8) error{OutOfMemory}!?[]const []const u8 {
         if (c.arena == null) c.arena = .init(gpa);
         const a = c.arena.?.allocator();
         var place: jsonc.Place = undefined;
@@ -1168,19 +1186,31 @@ pub const Config = struct {
         if (root != .object) return null;
         const p = root.object.get("plugins") orelse return null;
         if (p != .object) return null;
-        const d = p.object.get("disabled") orelse return null;
+        const d = p.object.get(key) orelse return null;
         return strings(a, d) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Bad => null,
         };
     }
 
+    /// Whether plugin `p` is off: named in `plugins.disabled`, or off by
+    /// default and not named in `plugins.enabled`.
+    pub fn pluginOff(c: *const Config, p: *const plugin.Plugin) bool {
+        return off(p, c.disabled, c.enabled_ids);
+    }
+
+    fn off(p: *const plugin.Plugin, disabled: []const []const u8, enabled_ids: []const []const u8) bool {
+        return contains(disabled, p.id) or (p.off_by_default and !contains(enabled_ids, p.id));
+    }
+
     /// The enabled plugins' file types and servers over what's there. Two
     /// plugins giving one language or pattern: the first by id, warned.
-    fn applyPlugins(c: *Config, gpa: std.mem.Allocator, set: *const plugin.Set, disabled: []const []const u8) error{OutOfMemory}!void {
+    fn applyPlugins(c: *Config, gpa: std.mem.Allocator, set: *const plugin.Set, disabled: []const []const u8, enabled_ids: []const []const u8) error{OutOfMemory}!void {
         if (c.arena == null) c.arena = .init(gpa);
         const a = c.arena.?.allocator();
         for (disabled) |id| if (set.get(id) == null) log.warn("plugins.disabled: {s}: no such plugin", .{id});
+        for (enabled_ids) |id| if (set.get(id) == null) log.warn("plugins.enabled: {s}: no such plugin", .{id});
+        var composers: std.ArrayList(ComposerOf) = .empty;
         var used: std.ArrayList([]const u8) = .empty;
         var enabled: std.ArrayList(*const plugin.Plugin) = .empty;
         var types: std.ArrayList(FileType) = .empty;
@@ -1189,7 +1219,15 @@ pub const Config = struct {
         var owner: std.StringHashMapUnmanaged([]const u8) = .empty;
         var type_owner: std.StringHashMapUnmanaged([]const u8) = .empty;
         for (set.plugins) |*p| {
-            if (contains(disabled, p.id)) continue;
+            if (off(p, disabled, enabled_ids)) continue;
+            for (p.composers) |*one| {
+                const at = if (one.default) defaults: {
+                    var n: usize = 0;
+                    while (n < composers.items.len and composers.items[n].composer.default) n += 1;
+                    break :defaults n;
+                } else composers.items.len;
+                try composers.insert(a, at, .{ .plugin = p, .composer = one });
+            }
             try used.append(a, p.id);
             try enabled.append(a, p);
             for (p.file_types) |t| {
@@ -1219,6 +1257,7 @@ pub const Config = struct {
             }
         }
         c.plugins_used = used.items;
+        c.composers = composers.items;
         c.enabled = enabled.items;
         c.file_types = try merge(FileType, "pattern", a, c.file_types, types.items);
         const all = try merge(LanguageServer, "language", a, c.language_servers, servers.items);
@@ -1917,6 +1956,58 @@ test "plugins.disabled turns a plugin off" {
     var unknown = try loadTest(&tmp, "{}", "{ \"plugins\": { \"disabled\": [\"nope\"] } }", &set);
     defer unknown.deinit();
     try testing.expect(serverFor(&unknown, "rust") != null and serverFor(&unknown, "go") != null);
+}
+
+/// Plugins from whole manifests (`testPlugins` takes contributions only).
+fn testManifests(list: []const [2][]const u8) !plugin.Set {
+    var set: plugin.Set = .{ .arena = .init(testing.allocator) };
+    errdefer set.deinit();
+    const a = set.arena.allocator();
+    const out = try a.alloc(plugin.Plugin, list.len);
+    for (list, out) |item, *p| p.* = (try plugin.parse(a, item[1], item[0], try std.fmt.allocPrint(a, "/p/{s}", .{item[0]}), .distribution, "1.0.0")).?;
+    set.plugins = out;
+    return set;
+}
+
+test "plugins.enabled (#513): a plugin off by default stays off until enabled; disabled wins; the user's own disabled list doesn't turn it on; composers the default first" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // an unknown id warns
+    var set = try testManifests(&.{
+        .{ "aider", "{ \"schema\": 1, \"id\": \"aider\", \"name\": \"Aider\", \"version\": \"1.0.0\", \"swala\": \">=0.0.1\", \"contributes\": { \"composers\": [ { \"name\": \"aider\", \"command\": [\"aider-acp\"] } ] } }" },
+        .{ "claude", "{ \"schema\": 1, \"id\": \"claude\", \"name\": \"Claude\", \"version\": \"1.0.0\", \"swala\": \">=0.0.1\", \"off_by_default\": true, \"contributes\": { \"composers\": [ { \"name\": \"claude\", \"command\": [\"claude-agent-acp\"], \"default\": true } ] } }" },
+    });
+    defer set.deinit();
+    const claude = &set.plugins[1];
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var none = try loadTest(&tmp, "{}", null, &set);
+    defer none.deinit();
+    try testing.expect(none.pluginOff(claude) and !none.pluginOff(&set.plugins[0]));
+    try testing.expectEqual(1, none.composers.len);
+    try testing.expectEqualStrings("aider", none.composers[0].composer.name);
+
+    var on = try loadTest(&tmp, "{}", "{ \"plugins\": { \"enabled\": [\"claude\", \"nope\"] } }", &set);
+    defer on.deinit();
+    try testing.expect(!on.pluginOff(claude));
+    try testing.expectEqual(2, on.composers.len);
+    try testing.expectEqualStrings("claude", on.composers[0].composer.name); // the default first
+    try testing.expectEqualStrings("claude", on.composers[0].plugin.id);
+
+    var machine_on = try loadTest(&tmp, "{ \"plugins\": { \"enabled\": [\"claude\"] } }", "{}", &set);
+    defer machine_on.deinit();
+    try testing.expect(!machine_on.pluginOff(claude));
+
+    var wins = try loadTest(&tmp, "{}", "{ \"plugins\": { \"enabled\": [\"claude\"], \"disabled\": [\"claude\"] } }", &set);
+    defer wins.deinit();
+    try testing.expect(wins.pluginOff(claude));
+    try testing.expectEqual(1, wins.composers.len);
+
+    var own = try loadTest(&tmp, "{}", "{ \"plugins\": { \"disabled\": [\"rust\"] } }", &set);
+    defer own.deinit();
+    try testing.expect(own.pluginOff(claude));
+    try testing.expectEqual(1, own.composers.len);
 }
 
 test "plugins.suggest turns suggestions off; on by default (#217)" {

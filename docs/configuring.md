@@ -157,7 +157,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `formatters` | none | The formatter per language when plugins give several: its name or `<plugin>:<name>` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
 | `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](using.md#language-servers)); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`). A plugin's add-on servers (Emmet's) run beside the one set here ([Plugins](plugins.md)) |
-| `plugins` | `{ "disabled": [], "sources": [...] }` | `disabled`: plugins turned off by id, still installed; `sources`: the indexes plugins are installed from; `suggest`: false stops suggestions ([Plugins](plugins.md)) |
+| `plugins` | `{ "disabled": [], "enabled": [], "sources": [...] }` | `disabled`: plugins turned off by id, still installed; `enabled`: plugins that are off by default turned on (Claude's composer); `disabled` wins; `sources`: the indexes plugins are installed from; `suggest`: false stops suggestions ([Plugins](plugins.md)) |
 | `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 
 `font_size`, `tab_width`, `line_numbers`, `hot_exit`, `vim_mode` and `completion` can also be set from a key or a script with `set_option`.

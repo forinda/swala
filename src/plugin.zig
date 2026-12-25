@@ -153,6 +153,29 @@ pub const Debugger = struct {
     configurations: []const std.json.Value = &.{},
 };
 
+/// An agent a plugin contributes for composers (#513, #508): a program
+/// speaking the Agent Client Protocol on stdin and stdout
+/// (`acp/Client.zig`).
+pub const Composer = struct {
+    /// Its name in the plugin (`validId`).
+    name: []const u8,
+    /// Its name in words ("Claude"); the name when none.
+    title: []const u8 = "",
+    /// The program and its arguments: on `PATH`, or `bin/<name>` made
+    /// absolute.
+    command: []const []const u8,
+    /// How to install its program, said when it isn't there.
+    install_hint: []const u8 = "",
+    /// What runs its own copy (`"node"`).
+    runtime: ?@import("lsp/runtime.zig").Kind = null,
+    /// Offered first; only a distribution's plugin may say so (one the
+    /// user installed can't put itself first).
+    default: bool = false,
+};
+
+/// Composers one plugin contributes, at most.
+pub const max_composers = 8;
+
 /// Debuggers one plugin contributes, at most, and default
 /// configurations one debugger has.
 pub const max_debuggers = 16;
@@ -189,6 +212,11 @@ pub const Plugin = struct {
     linters: []const Linter = &.{},
     /// Its debug adapters (#325).
     debuggers: []const Debugger = &.{},
+    /// Its agents for composers (#513).
+    composers: []const Composer = &.{},
+    /// Off until `plugins.enabled` names it (#513): what it does is
+    /// asked for, not given (an agent that edits files).
+    off_by_default: bool = false,
     grammars: []const Grammar = &.{},
     themes: []const Theme = &.{},
     icon_sets: []const IconSet = &.{},
@@ -519,6 +547,8 @@ pub fn parse(a: std.mem.Allocator, text: []const u8, id: []const u8, path: []con
                 warn("{s}/plugin.json: icon: not a path to an .svg or .png in its folder; left out", .{path});
                 continue;
             });
+        } else if (std.mem.eql(u8, k, "off_by_default")) {
+            if (e.value_ptr.* == .bool) p.off_by_default = e.value_ptr.bool else warn("{s}/plugin.json: off_by_default: not true or false; left out", .{path});
         } else if (!known(k, &.{ "schema", "id", "name", "version", "swala", "license", "homepage" }))
             warn("{s}/plugin.json: {s}: not a setting; left out", .{ path, k });
     }
@@ -611,6 +641,20 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
                 if (try iconSetOf(a, p.path, i, item)) |t| try out.append(a, t);
             }
             p.icon_sets = out.items;
+        } else if (std.mem.eql(u8, k, "composers")) {
+            if (v != .array) {
+                warn("{s}/plugin.json: contributes.composers: not a list; left out", .{p.path});
+                continue;
+            }
+            var out: std.ArrayList(Composer) = .empty;
+            for (v.array.items, 0..) |item, i| {
+                if (out.items.len == max_composers) {
+                    warn("{s}/plugin.json: contributes.composers: over {d}; the rest left out", .{ p.path, max_composers });
+                    break;
+                }
+                if (try composerOf(a, p.path, p.source, i, item)) |one| try out.append(a, one);
+            }
+            p.composers = out.items;
         } else if (std.mem.eql(u8, k, "debuggers")) {
             if (v != .array) {
                 warn("{s}/plugin.json: contributes.debuggers: not a list; left out", .{p.path});
@@ -1195,21 +1239,76 @@ fn toolNamed(a: std.mem.Allocator, path: []const u8, kind: []const u8, comptime 
         warn("{s}/plugin.json: {s}.{s}: no command or languages; left out", .{ path, kind, name });
         return null;
     }
-    const program = f.command[0];
+    f.command = try programIn(a, path, kind, name, f.command) orelse return null;
+    return f;
+}
+
+/// `command` (not empty) with its program checked: a name found on
+/// `PATH`, or `bin/<name>` made absolute in the plugin's folder; else
+/// null, warned.
+fn programIn(a: std.mem.Allocator, path: []const u8, kind: []const u8, name: []const u8, command: []const []const u8) error{OutOfMemory}!?[]const []const u8 {
+    const program = command[0];
     if (std.mem.startsWith(u8, program, "bin/")) {
         const base = program["bin/".len..];
         if (base.len == 0 or std.mem.indexOfScalar(u8, base, '/') != null or std.mem.eql(u8, base, ".") or std.mem.eql(u8, base, "..")) {
             warn("{s}/plugin.json: {s}.{s}.command: not a program in bin/; left out", .{ path, kind, name });
             return null;
         }
-        const cmd = try a.dupe([]const u8, f.command);
+        const cmd = try a.dupe([]const u8, command);
         cmd[0] = try std.fmt.allocPrint(a, "{s}/{s}", .{ path, program });
-        f.command = cmd;
-    } else if (program.len == 0 or std.mem.indexOfScalar(u8, program, '/') != null) {
+        return cmd;
+    }
+    if (program.len == 0 or std.mem.indexOfScalar(u8, program, '/') != null) {
         warn("{s}/plugin.json: {s}.{s}.command: neither a program's name nor bin/<name>; left out", .{ path, kind, name });
         return null;
     }
-    return f;
+    return command;
+}
+
+/// A composer as the manifest gives it, checked: a `validId` name and a
+/// command (as a formatter's), then its own keys, a bad one of those
+/// left out alone. `default` only from a distribution's plugin.
+fn composerOf(a: std.mem.Allocator, path: []const u8, source: Source, i: usize, v: std.json.Value) error{OutOfMemory}!?Composer {
+    if (v != .object) {
+        warn("{s}/plugin.json: composers[{d}]: not an object; left out", .{ path, i });
+        return null;
+    }
+    const o = v.object;
+    const name = str(o, "name") orelse "";
+    if (!validId(name)) {
+        warn("{s}/plugin.json: composers[{d}]: no name (a-z, 0-9 and -); left out", .{ path, i });
+        return null;
+    }
+    const command = if (o.get("command")) |c| config.Config.strings(a, c) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Bad => &.{},
+    } else &.{};
+    if (command.len == 0) {
+        warn("{s}/plugin.json: composers.{s}: no command (a list of strings); left out", .{ path, name });
+        return null;
+    }
+    var c: Composer = .{ .name = name, .command = try programIn(a, path, "composers", name, command) orelse return null };
+    var it = o.iterator();
+    while (it.next()) |e| {
+        const k = e.key_ptr.*;
+        const t = e.value_ptr.*;
+        if (std.mem.eql(u8, k, "title") or std.mem.eql(u8, k, "install_hint")) {
+            if (t == .string and t.string.len <= max_install_hint and oneLine(t.string)) {
+                if (k[0] == 't') c.title = t.string else c.install_hint = t.string;
+            } else warn("{s}/plugin.json: composers.{s}.{s}: not one line of text up to {d} bytes; left out", .{ path, name, k, max_install_hint });
+        } else if (std.mem.eql(u8, k, "runtime")) {
+            c.runtime = if (t == .string) @import("lsp/runtime.zig").Kind.parse(t.string) else null;
+            if (c.runtime == null) warn("{s}/plugin.json: composers.{s}.runtime: not a runtime swala knows (node); left out", .{ path, name });
+        } else if (std.mem.eql(u8, k, "default")) {
+            if (t != .bool) {
+                warn("{s}/plugin.json: composers.{s}.default: not true or false; left out", .{ path, name });
+            } else if (t.bool and source != .distribution) {
+                warn("{s}/plugin.json: composers.{s}.default: only a plugin swala ships may be the default; left out", .{ path, name });
+            } else c.default = t.bool;
+        } else if (!known(k, &.{ "name", "command" }))
+            warn("{s}/plugin.json: composers.{s}.{s}: not a setting; left out", .{ path, name, k });
+    }
+    return c;
 }
 
 /// This system's entry of a server's `download`, checked: an `https://`
@@ -1564,7 +1663,9 @@ pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []
     };
     const manifest = try std.fmt.allocPrint(a, "{s}/plugin.json", .{dir});
     const text = try readFile(a, io, manifest, max_manifest) orelse return problems - before;
-    var p = try parse(a, text, std.fs.path.basename(dir), dir, .user, swala_version) orelse return problems - before;
+    // Read as a distribution's (#513): what any plugin may hold passes,
+    // a composer's `default` too; installed by a user, that's left out.
+    var p = try parse(a, text, std.fs.path.basename(dir), dir, .distribution, swala_version) orelse return problems - before;
     p.grammars = try readQueries(a, io, p.grammars);
     try installable(a, io, dir);
     if (p.authors.len == 0) warn("{s}: authors: none; the plugins repo needs one at least", .{manifest});
@@ -3246,6 +3347,14 @@ test "built-in plugins (#105): TypeScript and Emmet's manifests read whole" {
     try testing.expectEqual(1, zig.language_servers.len);
     try testing.expectEqualStrings(if (@import("lsp/download.zig").system != null) "/usr/share/swala/plugins/zig/bin/zls" else "zls", zig.language_servers[0].command[0]);
     if (@import("lsp/download.zig").system != null) try testing.expectEqual(.zigtools, zig.language_servers[0].download.?.catalog.?);
+    // #513: Claude's ACP adapter, off by default, the default composer.
+    const claude = (try parse(a, @embedFile("built_in_claude"), "claude", "/usr/share/swala/plugins/claude", .distribution, "0.8.0")).?;
+    try testing.expect(claude.off_by_default);
+    try testing.expectEqual(1, claude.composers.len);
+    try testing.expectEqualStrings("claude-agent-acp", claude.composers[0].command[0]);
+    try testing.expect(claude.composers[0].default);
+    try testing.expectEqual(.node, claude.composers[0].runtime.?);
+    try testing.expect(claude.composers[0].install_hint.len > 0);
 }
 
 test "built-in plugins (#105): a distribution's plugin downloads its servers into the user's servers folder" {
@@ -3417,4 +3526,54 @@ test "debuggers (#325): a full one read; a bad type, no languages, a command out
     try testing.expectEqualStrings("rt", p.debuggers[1].type);
     try testing.expect(p.debuggers[1].runtime == null);
     try testing.expectEqualStrings("", p.debuggers[1].title);
+}
+
+test "composers (#513): a full one read; off by default; default only for a distribution's plugin; a bad one left out alone, warned" {
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const manifest =
+        \\{ "schema": 1, "id": "claude", "name": "Claude", "version": "1.0.0", "swala": ">=0.1.0", "off_by_default": true,
+        \\  "contributes": { "composers": [
+        \\    { "name": "claude", "title": "Claude", "command": ["claude-agent-acp"], "install_hint": "npm install -g x", "runtime": "node", "default": true },
+        \\    { "name": "own", "command": ["bin/agent", "--acp"] },
+        \\    { "name": "Bad Name", "command": ["x"] },
+        \\    { "name": "nocommand" },
+        \\    { "name": "slash", "command": ["/usr/bin/x"] },
+        \\    { "name": "dots", "command": ["bin/../x"] },
+        \\    { "name": "rough", "command": ["x"], "title": "two\nlines", "runtime": "python", "default": "yes", "extra": 1 },
+        \\    7 ] } }
+    ;
+    const user = (try parseTest(a, manifest, "claude")).?;
+    try testing.expect(user.off_by_default);
+    try testing.expectEqual(3, user.composers.len);
+    const c = user.composers[0];
+    try testing.expectEqualStrings("claude", c.name);
+    try testing.expectEqualStrings("Claude", c.title);
+    try testing.expectEqualStrings("claude-agent-acp", c.command[0]);
+    try testing.expectEqualStrings("npm install -g x", c.install_hint);
+    try testing.expectEqual(.node, c.runtime.?);
+    // A plugin of the user's own can't make itself the default.
+    try testing.expect(!c.default);
+    try testing.expect(std.fs.path.isAbsolute(user.composers[1].command[0]) and std.mem.endsWith(u8, user.composers[1].command[0], "/bin/agent"));
+    // Bad title, runtime and default left out alone: the composer stays.
+    const rough = user.composers[2];
+    try testing.expectEqualStrings("rough", rough.name);
+    try testing.expectEqualStrings("", rough.title);
+    try testing.expect(rough.runtime == null and !rough.default);
+
+    const shipped = (try parse(a, manifest, "claude", "/usr/share/swala/plugins/claude", .distribution, "0.3.0")).?;
+    try testing.expect(shipped.composers[0].default);
+
+    // At most max_composers; off_by_default must be a boolean.
+    var many: std.Io.Writer.Allocating = .init(a);
+    try many.writer.writeAll("{ \"schema\": 1, \"id\": \"many\", \"name\": \"M\", \"version\": \"1.0.0\", \"swala\": \">=0.1.0\", \"off_by_default\": \"yes\", \"contributes\": { \"composers\": [");
+    for (0..max_composers + 2) |i| try many.writer.print("{s}{{ \"name\": \"c{d}\", \"command\": [\"x\"] }}", .{ if (i > 0) "," else "", i });
+    try many.writer.writeAll("] } }");
+    const m = (try parseTest(a, many.written(), "many")).?;
+    try testing.expectEqual(max_composers, m.composers.len);
+    try testing.expect(!m.off_by_default);
 }

@@ -220,8 +220,9 @@ pub fn wordsOf(a: std.mem.Allocator, e: *const suggest.Entry) ![]const u8 {
     return out.written();
 }
 
-/// `plugins.disabled` with `id` in it (`off`) or not, as JSON.
-pub fn disabledWith(a: std.mem.Allocator, now: []const []const u8, id: []const u8, off: bool) ![]const u8 {
+/// A list of plugin ids (`plugins.disabled`, `plugins.enabled`) with `id`
+/// in it (`in`) or not, as JSON.
+pub fn idsWith(a: std.mem.Allocator, now: []const []const u8, id: []const u8, in: bool) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
     try w.writeAll("[");
@@ -231,7 +232,7 @@ pub fn disabledWith(a: std.mem.Allocator, now: []const []const u8, id: []const u
         try w.print("{s}{f}", .{ if (n > 0) ", " else "", std.json.fmt(d, .{}) });
         n += 1;
     }
-    if (off) try w.print("{s}{f}", .{ if (n > 0) ", " else "", std.json.fmt(id, .{}) });
+    if (in) try w.print("{s}{f}", .{ if (n > 0) ", " else "", std.json.fmt(id, .{}) });
     try w.writeAll("]");
     return out.written();
 }
@@ -569,7 +570,7 @@ fn found(q: []const u8, k: usize) usize {
 /// How many of plugin `p`'s settings match `q`; none for a plugin
 /// turned off or without settings.
 fn pluginFound(c: *const config.Config, p: *const plugin.Plugin, q: []const u8) usize {
-    if (p.settings.properties.len == 0 or config.Config.contains(c.disabled, p.id)) return 0;
+    if (p.settings.properties.len == 0 or c.pluginOff(p)) return 0;
     var n: usize = 0;
     var buf: [256]u8 = undefined;
     for (p.settings.properties) |*st| {
@@ -791,7 +792,7 @@ pub const Window = struct {
         var kids: std.ArrayList(Entry) = .empty;
         var total: usize = 0;
         for (pp.installed) |*p| {
-            if (p.settings.properties.len == 0 or config.Config.contains(ctx.config.disabled, p.id)) continue;
+            if (p.settings.properties.len == 0 or ctx.config.pluginOff(p)) continue;
             const n = pluginFound(ctx.config, p, q);
             if (q.len > 0 and n == 0) continue;
             total += n;

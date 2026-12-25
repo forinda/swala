@@ -16,6 +16,7 @@ sets for now (formatters and linters come later):
   "tags": ["rust", "language-server"],
   "swala": ">=0.3.0",                  // the swala versions it works with
   "icon": "icon.svg",                  // an SVG or PNG in its folder, shown in the Plugins view
+  "off_by_default": false,             // true: off until "plugins": { "enabled": [...] } names it
   "contributes": {
     "file_types": { ".ron": "json" },
     "language_servers": [
@@ -38,6 +39,11 @@ sets for now (formatters and linters come later):
         "install_hint": "apt install lldb",
         "configurations": [              // offered for the shown file's language
           { "name": "Debug the file", "request": "launch", "program": "${fileDirname}/${fileBasenameNoExtension}" } ] }
+    ],
+    "composers": [
+      { "name": "agent", "title": "Agent",   // an agent for composers
+        "command": ["agent-acp"],        // on PATH, or "bin/<name>"; speaks the Agent Client Protocol on stdin/stdout
+        "install_hint": "npm install -g agent-acp", "runtime": "node" }
     ],
     "formatters": [
       { "name": "rustfmt", "languages": ["rust"],  // "formatters": { "rust": "rust:rustfmt" } picks one of several
@@ -160,6 +166,13 @@ bring the same type. `runtime: "node"` runs its own copy with Node.js, as a lang
 its `languages` after the folder's own, and run in a folder not trusted too. One not installed says its
 `install_hint`; downloading one comes later.
 
+A composer (`composers`, at most 8) is an agent: a program speaking the [Agent Client
+Protocol](https://agentclientprotocol.com/) on stdin and stdout, which reads, edits and runs code in your folder at
+your request. `runtime: "node"` runs its own copy with Node.js. One not installed says its `install_hint`. `default`
+puts it first among the composers offered, and only a plugin swala ships may say so (in one you install it's left
+out, warned). A plugin of composers is best `off_by_default`: what an agent does is asked for, not given. Composers
+are shown and started by the composer view, which comes in a later release.
+
 A formatter is given the file's text on stdin and writes the formatted text on stdout, run in the folder open. It has
 5 seconds, and its output may be at most 8 times the input and 16 MiB. A non-zero exit, or output that isn't UTF-8,
 changes nothing, and the first line it wrote on stderr is shown. With no formatter for a language, Format Document
@@ -213,7 +226,8 @@ Plugins sit between the machine's settings and yours: a plugin's server replaces
 language, and yours replaces the plugin's. Two plugins with a server for one language: the first by id is used, and
 the log says how to pick the other by its full name, `<plugin>:<server>`:
 `"language_servers": { "rust": "other-rust:ra" }`. `"plugins": { "disabled": ["rust"] }` turns a plugin off
-without removing it. A plugin whose manifest is wrong, or whose `swala` range leaves this version out, is left out
+without removing it. A plugin that is `off_by_default` stays off until `"plugins": { "enabled": ["claude"] }` names
+it; `disabled` wins over `enabled`. A plugin whose manifest is wrong, or whose `swala` range leaves this version out, is left out
 and the log says why; the plugins in use are logged at the start.
 
 ### A plugin's settings
@@ -250,7 +264,7 @@ hasn't), and its optional `settings_changed` export is called when they change.
 
 ## Built-in plugins
 
-swala comes with three plugins, installed with it in `share/swala/plugins/`:
+swala comes with four plugins, installed with it in `share/swala/plugins/`:
 
 - **TypeScript** (`typescript`): `typescript-language-server` for `.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.mjs`,
   `.cjs` and `.jsx` files. It uses the project's own TypeScript from `node_modules`, else TypeScript 5.9.3 downloaded
@@ -259,6 +273,9 @@ swala comes with three plugins, installed with it in `share/swala/plugins/`:
 - **Zig** (`zig`): ZLS for `.zig` and `.zon` files. The `zls` on `PATH` is used first. Otherwise swala offers to
   download the ZLS build that matches your Zig from zigtools, checked by its signature, into
   `~/.local/share/swala/servers/zig/bin/`. Zig itself isn't downloaded yet.
+- **Claude** (`claude`), off by default: Claude as a composer, through Claude's Agent Client Protocol adapter
+  (`claude-agent-acp`, from npm: `npm install -g @agentclientprotocol/claude-agent-acp@0.119.2`, Node.js 22 or
+  later). Turn it on with its switch in the Plugins view, or `"plugins": { "enabled": ["claude"] }`.
 
 Each server is found on `PATH` first. If typescript-language-server isn't there, swala offers to download its pinned
 release from npm, with TypeScript 5.9.3 for projects that have none, into
@@ -280,13 +297,14 @@ marketplace, in the side bar in the explorer's place:
   `~/.cache/swala/plugin-icons/`, each checked against its SHA-256).
 - The search field matches name, id, description, tags and publisher, and takes filters: `@installed`, `@enabled`,
   `@disabled`, `@updates`, `@builtin` (the distribution's), `@tag:<tag>` and `@contributes:<kind>` (`grammars`,
-  `language_servers`, `formatters`, `linters`, `themes`, `icon_sets`, `file_types`, `settings`, `panels`). The filter
+  `language_servers`, `formatters`, `linters`, `themes`, `icon_sets`, `file_types`, `settings`, `panels`, `composers`). The filter
   button beside it adds them.
 - A plugin pressed opens its details in a tab, a preview the next one replaces; a double press or Enter keeps it.
   The tab's top row is its icon, name and version, who made it, what it does, where it comes from and the swala
   versions it works with. Below it: Update or Install, a **…** menu (Remove (a distribution's can only be turned
   off), Open README in the Markdown preview, its settings in the settings window), its tags, and a switch turning it
-  on or off (`plugins.disabled`). Then two tabs: **General**, its `README.md` and everything it contributes, and
+  on or off (`plugins.disabled`; for a plugin off by default, `plugins.enabled`, and "Off by default" among its
+  facts). Then two tabs: **General**, its `README.md` and everything it contributes, and
   **Settings**, its settings with their values and where each is set. A plugin from an index other than swala's own
   is asked about before it installs. A distribution's plugin is offered the index's version whenever the two differ
   ("Install <name> <version> over the built-in", also under `@updates`): it installs as your copy, which is used
